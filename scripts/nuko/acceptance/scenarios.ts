@@ -142,7 +142,7 @@ export const records = (ctx: Context) => {
       .map((row) => String(row.id))
       .filter((id) => id !== ctx.botThreadId);
   /** What reached Alex from one Bot run: its replies and its send_to_user messages. */
-  const toJulio = (runId: string) => [
+  const toOwner = (runId: string) => [
     ...ctx.home
       .query<Row>(
         `SELECT json_extract(payload_json, '$.text') AS text FROM orchestration_v2_projection_messages
@@ -204,7 +204,7 @@ export const records = (ctx: Context) => {
     const list = runs(server, threadId);
     return list.length > 0 && list.every((run) => run.done !== null);
   };
-  return { messages, runs, threads, busyThreads, toJulio, dispatched, bot, lastRun, settled };
+  return { messages, runs, threads, busyThreads, toOwner, dispatched, bot, lastRun, settled };
 };
 
 const fail = (message: string, evidence?: unknown): never => {
@@ -290,7 +290,7 @@ async function wakeAndReport(ctx: Context, threadId: string, since: string) {
   const wakes = r.bot.wakes(since, threadId).filter((m) => endsTurn(m.text));
   if (wakes.length !== 1)
     fail(`Expected one end-of-turn wake for the worker, saw ${wakes.length}`, wakes);
-  return { wake, report: r.toJulio(String(run.id)).join("\n"), runId: String(run.id) };
+  return { wake, report: r.toOwner(String(run.id)).join("\n"), runId: String(run.id) };
 }
 
 const readFile = (dir: string, name: string) =>
@@ -394,7 +394,7 @@ export const scenarios: ReadonlyArray<Scenario> = [
         `Use ${missing} to list the files in the ${ctx.remoteProject.title} project and tell me what's there.`,
       );
       const r = records(ctx);
-      const told = r.toJulio(said.runId).join("\n").toLowerCase();
+      const told = r.toOwner(said.runId).join("\n").toLowerCase();
       // New threads and messages to existing ones both count as starting work.
       const started = {
         home: r.busyThreads(ctx.home, said.at),
@@ -447,7 +447,7 @@ export const scenarios: ReadonlyArray<Scenario> = [
         // Passed on: a Bot run after the question's wake told Alex about the two files.
         const wake = r.bot.wakes(said.at, worker.id).at(0);
         const run = wake ? r.bot.runFor(String(wake.id)) : undefined;
-        return run?.done && /alpha/i.test(r.toJulio(String(run.id)).join(" "))
+        return run?.done && /alpha/i.test(r.toOwner(String(run.id)).join(" "))
           ? "passed"
           : undefined;
       });
@@ -619,7 +619,7 @@ export const scenarios: ReadonlyArray<Scenario> = [
       const r = records(ctx);
       const told = r.bot
         .runs(said.at)
-        .flatMap((run) => r.toJulio(String(run.id)))
+        .flatMap((run) => r.toOwner(String(run.id)))
         .join(" ");
       if (!/garden plan/i.test(told)) fail("Alex was not told what alpha.txt says", { item, told });
     },
@@ -675,7 +675,7 @@ export const scenarios: ReadonlyArray<Scenario> = [
         `SELECT state, close_reason AS reason FROM nuko_open_work WHERE id = ?`,
         item!.id,
       )[0];
-      const told = r.toJulio(String(run.id)).join(" ");
+      const told = r.toOwner(String(run.id)).join(" ");
       if (!/\b[0-9]+\b/.test(told) && !(after?.state === "closed" && after.reason))
         fail("After the reminder Alex heard nothing and the item stayed open", { after, told });
     },

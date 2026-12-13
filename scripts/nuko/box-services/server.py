@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """nuko-box-services: Neon (Antigravity) tokens and a narrow memory relay for instabox worker boxes.
 
-Runs on hermes-home as a user service on loopback. `tailscale serve --tcp` publishes it on the
+Runs on home-server as a user service on loopback. `tailscale serve --tcp` publishes it on the
 tailnet with PROXY protocol v1, so each connection starts with the caller's tailnet address. A
 caller is accepted only when `tailscale whois` shows a `tag:agentbox` node whose name matches a
 running instabox box with metadata `role=nuko-worker`.
@@ -18,7 +18,7 @@ Routes (see README.md):
   CONNECT <host>:443                                        a tunnel to one of Antigravity's
                                                             Google hosts or Go's module hosts
                                                             (EGRESS_HOSTS), so Google sees
-                                                            hermes-home's address, not a box's
+                                                            home-server's address, not a box's
 Everything else answers 403. Standard library only, Python 3.12.
 """
 
@@ -62,7 +62,7 @@ WORKER_ROLE = 'nuko-worker'
 # with a tool call, provider status, model list and usage, captured on 2026-12-09 through a
 # logging proxy with all other egress blocked (README, "Egress for Antigravity"). Exact names only.
 # Go's module proxy and checksum database are added so Go in a Neon thread's shell commands can
-# download modules (approved by Julio, 2026-12-09). A host missing here shows up in the log as
+# download modules (approved by the owner, 2026-12-09). A host missing here shows up in the log as
 # `CONNECT <host> 403`.
 EGRESS_HOSTS = frozenset(
     {
@@ -416,7 +416,7 @@ def parse_connect_target(target: str, allowed: frozenset[str]) -> str:
 
 
 def connect_public(host: str, port: int, timeout: float = 10.0) -> socket.socket:
-    """Connects from hermes-home to a public address of `host`; never a private, loopback or
+    """Connects from home-server to a public address of `host`; never a private, loopback or
     tailnet one, whatever DNS answers."""
     last: OSError | None = None
     for family, kind, proto, _, address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
@@ -1123,7 +1123,7 @@ class App:
 
     def open_tunnel(self, target: str, tailnet_ip: str | None, test_caller: str | None) -> Tunnel:
         """The caller check, the host list, the rate limit and the open-tunnel limits, then a
-        connection from hermes-home to the host."""
+        connection from home-server to the host."""
         caller = self.caller(tailnet_ip, test_caller)
         try:
             host = parse_connect_target(target, self.config.egress_hosts)
@@ -1271,7 +1271,7 @@ class App:
         self, base: str | None, key: str | None, method: str, rel: str, body: Any, timeout: float
     ) -> tuple[int, Any]:
         if base is None:
-            return 503, {'error': 'this memory engine is not configured on hermes-home'}
+            return 503, {'error': 'this memory engine is not configured on home-server'}
         try:
             status, answer = self.upstream(method, base + rel, key, body, timeout)
         except OSError:

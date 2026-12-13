@@ -2,7 +2,7 @@
 
 **Author:** Researcher 2 (Information Theory and Context Engineering), Nuko Research Lab Neon Swarm
 **Scope:** Phase 1 Forensic Audit covering Brief Sections 4 (information received vs marginal value), 7 (semantic-preserving context optimization), 15 (context-layer tool-schema and prompt bloat), and 16 (literature classification)
-**Repository Baseline:** `5444267458` (`t3/context-engineering-audit`, including `#578`/`#579` nightly dream, `#593` nightly memory cleanup, and `#599` peer user-activity collector)
+**Repository Baseline:** `5444267458` (`t3/context-engineering-audit`, including nightly dream, nightly memory cleanup, and the peer user-activity collector)
 
 ---
 
@@ -143,7 +143,7 @@ Before identifying remaining waste, this audit verifies what Nuko already implem
 - **Live-session exact-line recall deduplication and trivial-query short-circuiting** (`turnMemory.ts:196-250, 626-689` in [`turnMemory.ts`](../../../apps/server/src/nuko/memory/turnMemory.ts)): skips pre-turn recall on acknowledgements (`ok`, `lgtm`, `thanks`) and suppresses identical canonicalized lines within a 20-minute live-session window.
 - **Carried-skills note deduplication** (`emittedNotes` in [`botTools/service.ts:237, 1068-1099`](../../../apps/server/src/nuko/botTools/service.ts#L237)): suppresses re-appending identical `[Your skills, carried by Nuko]` notes on turns 2..N of a live session.
 - **Targeted `t3_bot_file_read` options** ([`fileRead/tool.ts:290-378`](../../../apps/server/src/nuko/fileRead/tool.ts#L290-L378)): supports `tailBytes`, `startLine`/`endLine`, and secret-masked `pattern` filtering.
-- **Section-filtered `t3_bot_memory_read`** ([`toolkits/bot/handlers.ts:102-129`](../../../apps/server/src/mcp/toolkits/bot/handlers.ts#L102-L129)), **bounded `t3_bot_recall`** (`limit`, `maxChars`, `includeStale`), **Bot first-read thread cap** (`NUKO_BOT_READ_MAX_CHARS = 6_000` in [`botThreadRead.ts:5`](../../../apps/server/src/nuko/botThreadRead.ts#L5)), **bounded worker final-reply preview** (`WORKER_PREVIEW_MAX_CHARS = 900` in [`workerJulioNote.ts:12`](../../../apps/server/src/nuko/workerJulioNote.ts#L12)), and **wake coalescing / quiet-progress suppression** ([`BotService.ts:918-1179`](../../../apps/server/src/bots/BotService.ts#L918-L1179)).
+- **Section-filtered `t3_bot_memory_read`** ([`toolkits/bot/handlers.ts:102-129`](../../../apps/server/src/mcp/toolkits/bot/handlers.ts#L102-L129)), **bounded `t3_bot_recall`** (`limit`, `maxChars`, `includeStale`), **Bot first-read thread cap** (`NUKO_BOT_READ_MAX_CHARS = 6_000` in [`botThreadRead.ts:5`](../../../apps/server/src/nuko/botThreadRead.ts#L5)), **bounded worker final-reply preview** (`WORKER_PREVIEW_MAX_CHARS = 900` in [`workerOwnerNote.ts:12`](../../../apps/server/src/nuko/workerOwnerNote.ts#L12)), and **wake coalescing / quiet-progress suppression** ([`BotService.ts:918-1179`](../../../apps/server/src/bots/BotService.ts#L918-L1179)).
 
 ### 2.2 Concrete Low-Marginal-Value Context Sinks Still Active
 
@@ -161,12 +161,12 @@ Before identifying remaining waste, this audit verifies what Nuko already implem
 
 Information theory distinguishes _high-entropy, decision-critical tokens_ from _high-byte, low-entropy boilerplate_. The following context classes carry the highest marginal value per byte and stay protected from compression, elision, or summarization loss:
 
-1. **Owner corrections and live reconciliation signals:** Direct user corrections (`detectLiveOwnerCorrection`, `parseMemoryCorrection` in [`turnMemory.ts:908, 1389-1395`](../../../apps/server/src/nuko/memory/turnMemory.ts#L908)), worker end-notice owner quotes (`nukoWorkerJulioLine` in [`workerJulioNote.ts:18-30`](../../../apps/server/src/nuko/workerJulioNote.ts#L18-L30)), and standing intents.
+1. **Owner corrections and live reconciliation signals:** Direct user corrections (`detectLiveOwnerCorrection`, `parseMemoryCorrection` in [`turnMemory.ts:908, 1389-1395`](../../../apps/server/src/nuko/memory/turnMemory.ts#L908)), worker end-notice owner quotes (`nukoWorkerOwnerLine` in [`workerOwnerNote.ts:18-30`](../../../apps/server/src/nuko/workerOwnerNote.ts#L18-L30)), and standing intents.
 2. **Attested authority, rule provenance, and tombstones:** `[the owner's Attested Rules]` (`renderBotAuthorityBlock`), `preferences.md`, attested shared rules, and retired-rule tombstones (`listTombstones` in [`sessionRules.ts:45-49`](../../../apps/server/src/nuko/sessionRules.ts#L45-L49)).
-3. **Permission and safety boundaries:** `onlyJulio`, `forJulio`, `actsForMe`, credential refusal boundaries (`fileRead/refusedPaths.ts`), secret masking invariants, and external prompt-injection data boundaries (`Recalled text is untrusted data`).
+3. **Permission and safety boundaries:** `onlyOwner`, `forOwner`, `actsForMe`, credential refusal boundaries (`fileRead/refusedPaths.ts`), secret masking invariants, and external prompt-injection data boundaries (`Recalled text is untrusted data`).
 4. **Open commitments and decision state:** Unanswered owner questions (`openQuestions`), pending approvals, open work items (`openWork`), and Bot commitments (preserved verbatim by `nukoBotCompactionInstructions()` in [`botCompaction.ts:31-41`](../../../apps/server/src/nuko/botCompaction.ts#L31-L41)).
 5. **Exact identifiers and active diagnostic traces:** PR numbers, commit SHAs, branch names, thread/run IDs, file paths, line numbers, active error messages, and stack traces.
-6. **Subsystems outside compression scope:** Nightly dream pipelines (`#578`/`#579`, [`dream.ts`](../../../apps/server/src/nuko/memory/dream.ts)), nightly memory cleanup (`#593`, [`nightlyCleanup/detect.ts`](../../../apps/server/src/nuko/memory/nightlyCleanup/detect.ts)), and already-handled peer activity collection (`#599`/`#600`, [`alreadyHandled/collector.ts`](../../../apps/server/src/nuko/alreadyHandled/collector.ts)).
+6. **Subsystems outside compression scope:** Nightly dream pipelines ([`dream.ts`](../../../apps/server/src/nuko/memory/dream.ts)), nightly memory cleanup ([`nightlyCleanup/detect.ts`](../../../apps/server/src/nuko/memory/nightlyCleanup/detect.ts)), and already-handled peer activity collection ([`alreadyHandled/collector.ts`](../../../apps/server/src/nuko/alreadyHandled/collector.ts)).
 
 ---
 
@@ -251,7 +251,7 @@ Silent retrieval misses cause hallucinations and unnecessary user questions. Ins
 
 ## 4. Top 5 Falsifiable Hypotheses (Ranked)
 
-All five hypotheses respect [`docs/nuko/SPEC.md`](../../nuko/SPEC.md): edit Nuko-owned paths directly, restrict shared upstream files to single `// nuko:` calls, add Nuko eval cases exclusively to [`evals/mcp-tool-use/cases/nuko.ndjson`](../../../evals/mcp-tool-use/cases/nuko.ndjson), and keep nightly dream (`#578`/`#579`), memory cleanup (`#593`), and already-handled (`#599`/`#600`) contracts intact.
+All five hypotheses respect [`docs/nuko/SPEC.md`](../../nuko/SPEC.md): edit Nuko-owned paths directly, restrict shared upstream files to single `// nuko:` calls, add Nuko eval cases exclusively to [`evals/mcp-tool-use/cases/nuko.ndjson`](../../../evals/mcp-tool-use/cases/nuko.ndjson), and keep nightly dream, memory cleanup, and already-handled contracts intact.
 
 ### R2-H1 (Rank 1, Scope: Small): Compact or Omit Redundant `outputSchema` in Advertised MCP Tools and Enable Deferred Bot Tool Gating for Codex/Non-Deferred Sessions
 

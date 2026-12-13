@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Turns a fresh agy sign-in into the box grant for nuko-box-services, then deletes the sign-in.
 
-Usage (on hermes-home, after signing agy in with HOME set to a new empty folder):
+Usage (on home-server, after signing agy in with HOME set to a new empty folder):
 
   python3 make_grant.py --token-file <home>/.gemini/antigravity-cli/antigravity-oauth-token \
       --agy <path to the antigravity binary> --out ~/.nuko/box-services/neon-grant.json

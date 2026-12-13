@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs nuko-box-services as a user service on hermes-home. Run as hermes from a Nuko checkout;
+# Installs nuko-box-services as a user service on home-server. Run as the service user from a Nuko checkout;
 # safe to rerun. It never restarts nuko.service and never reads ~/.nuko/userdata.
 #
 #   bash scripts/nuko/box-services/install.sh            install or update, then restart it
