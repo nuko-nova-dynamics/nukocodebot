@@ -650,7 +650,7 @@ for net in fc00::/7 fe80::/10; do ip6tables -A OUTPUT -d "$net" -j REJECT; done`
             `set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends git curl ca-certificates libsecret-1-dev pkg-config build-essential python3 xz-utils unzip zstd tzdata procps iptables >/dev/null`,
+apt-get install -y -qq --no-install-recommends git curl ca-certificates libsecret-1-dev pkg-config build-essential python3 xz-utils unzip zstd tzdata procps iptables rsync >/dev/null`,
             { root: true },
           );
           // Root installs its own verified Node from nodejs.org before nuko exists or runs anything.
