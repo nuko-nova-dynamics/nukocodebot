@@ -205,12 +205,16 @@ export function remoteRegenerate(options: {
       maxBuffer: 256 * 1024 * 1024,
       ...(input === undefined ? {} : { input }),
     });
-  const diff = git(["diff", "--binary", base, "HEAD", "--"]);
+  // The agent's fixes after a failed check can still be unstaged.
+  const staged = git(["add", "-A"]);
+  if (staged.status !== 0) throw new Error(`git add: ${staged.stderr.trim()}`);
+  const diff = git(["diff", "--cached", "--binary", base, "--"]);
   if (diff.status !== 0) throw new Error(`git diff ${base}: ${diff.stderr.trim()}`);
   const end = `NUKO_PATCH_END_${NodeCrypto.randomBytes(8).toString("hex")}`;
   const script = [
     NodeFS.readFileSync(NodePath.join(import.meta.dirname, "runtime.sh"), "utf8"),
-    `regenerate_commands() {\n${commands.map((args) => `  nice -n 10 vp ${args.map(shellQuote).join(" ")}`).join("\n")}\n}`,
+    // Exit 3 means the host cannot build for us, so a failed command exits 1.
+    `regenerate_commands() {\n${commands.map((args) => `  nice -n 10 vp ${args.map(shellQuote).join(" ")} || exit 1`).join("\n")}\n}`,
     `patch_file=$(mktemp) || exit 3\ncat > "$patch_file" <<'${end}'\n${diff.stdout}${end}`,
     NodeFS.readFileSync(NodePath.join(import.meta.dirname, "remote-build.sh"), "utf8"),
   ].join("\n");

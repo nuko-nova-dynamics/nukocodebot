@@ -264,6 +264,8 @@ export function macPassed(status: Pick<Status, "steps" | "setupError">) {
 export type MacResult = {
   /** The Mac passed every check. Otherwise instabox decides, with its rerun of timed-out tests. */
   readonly passed: boolean;
+  /** The checks that failed on the Mac, when it ran them. */
+  readonly failed?: string;
   /** This host's database copy was upgraded during the Mac's run, so instabox need not repeat it. */
   readonly hostProbed: boolean;
 };
@@ -502,7 +504,11 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult>
             .slice(-30)
             .join("\n")}`,
         );
-      return skip("a check failed there; instabox decides on the fleet's platform");
+      const failed = status.steps.filter((entry) => entry.status === "failed");
+      return {
+        ...skip("a check failed there; instabox decides on the fleet's platform"),
+        failed: `The Mac failed ${failed.map((entry) => entry.name).join(", ") || "a check"}.`,
+      };
     }
 
     log(`Mac verification passed in ${elapsed()}`);

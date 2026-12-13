@@ -31,6 +31,7 @@ import {
   git,
   gitFetch,
   job,
+  loadWindowsServiceEnv,
   migrationFile,
   json,
   refspec,
@@ -106,6 +107,8 @@ const testFile = /\.test\.[cm]?[jt]sx?$/;
 /** The t3 package's tests, matching the root Vitest include (`test`, `spec` and `story` files). */
 const t3TestFile = /^apps\/server\/.+\.(?:test|spec|story)\.[cm]?[jt]sx?$/;
 const splitFiles = (output: string) => output.split("\0").filter(Boolean);
+// The agent runs this script directly, not through nightly.sh, so the host's settings load here too.
+loadWindowsServiceEnv(root);
 /**
  * A host with build hosts runs Bots: it never installs, builds or runs checks itself. The build
  * hosts regenerate its merges, and the Mac or instabox boxes run its checks.
@@ -194,7 +197,6 @@ await job(
     }) {
       const { cwd, base, upstreamMain, scratch, migrationParents, rollback = base } = options;
       const { nukoMain } = options;
-      const { vp, env, node } = toolchain(cwd);
       step("Verify migration manifests and generated files");
       verifyMigrations(cwd, [...new Set(migrationParents ?? [base, upstreamMain])]);
       // Upstream ships files whose content has trailing whitespace (a vendored .patch, for
@@ -243,7 +245,7 @@ await job(
         nukoMain,
         home: root,
         hostScratch: scratch,
-        env,
+        env: process.env,
         step,
         note,
       };
@@ -252,11 +254,15 @@ await job(
         mac !== undefined &&
         (mac.passed || (await verifyOnBoxes({ ...remoteOptions, hostProbed: mac.hostProbed })));
       if (remote) return;
-      // A full run here took a Bot host down; the timer tries again.
-      if (hosts.length > 0)
+      // A full run here took a Bot host down; the timer tries again, unless the Mac failed a check.
+      if (hosts.length > 0) {
+        if (mac?.failed) throw new Error(`${mac.failed} No instabox box could check it again.`);
         throw new Skip(
           "No Mac or instabox box could run the checks, and this host runs Bots (NUKO_BUILD_HOSTS is set), so it does not run them itself.",
         );
+      }
+      // Resolved only here: the candidate's Node pin need not exist on this host to verify remotely.
+      const { vp, env, node } = toolchain(cwd);
       if (options.install) {
         step("Install dependencies");
         vp(["i", "--frozen-lockfile"]);

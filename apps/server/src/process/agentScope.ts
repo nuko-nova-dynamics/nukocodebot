@@ -56,7 +56,7 @@ const DEFAULT_SCOPE_MEMORY_PERCENT = 40;
  * kills a runaway in its own scope before systemd-oomd kills across sessions. MemoryHigh must equal
  * MemoryMax: a lower MemoryHigh stalls the runaway, and that stall is the user manager's pressure.
  */
-export function agentScopeMemoryLimit(totalBytes: number, percent: string | undefined): number {
+function agentScopeMemoryLimit(totalBytes: number, percent: string | undefined): number {
   const share = Number(percent?.trim() || DEFAULT_SCOPE_MEMORY_PERCENT);
   const valid = Number.isFinite(share) && share > 0 && share <= 100;
   return Math.floor((totalBytes * (valid ? share : DEFAULT_SCOPE_MEMORY_PERCENT)) / 100);

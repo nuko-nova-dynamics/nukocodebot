@@ -1691,7 +1691,7 @@ NodeTest.test(
       NodeFS.mkdirSync(remoteBin);
       NodeFS.writeFileSync(
         NodePath.join(remoteBin, "vp"),
-        `#!/bin/bash\necho "$*" >> ${JSON.stringify(remoteLog)}\nif [[ "$1" == i ]]; then echo regenerated >> pnpm-lock.yaml; fi\n`,
+        `#!/bin/bash\necho "$*" >> ${JSON.stringify(remoteLog)}\nif [[ "$1" == i ]]; then echo regenerated >> pnpm-lock.yaml; fi\nif [[ "$2" == nuko:rebrand && -f fix.txt ]]; then cp fix.txt generated.txt; fi\n`,
         { mode: 0o755 },
       );
       const sshBin = NodePath.join(sandbox, "ssh-bin");
@@ -1709,7 +1709,7 @@ HOME=${JSON.stringify(NodePath.join(sandbox, "builder-home"))} VITE_PLUS_BIN_DIR
         spawnCatchUp(sandbox, repo, phaseName, [], {
           VITE_PLUS_BIN_DIR: binDir,
           NUKO_NODE: process.execPath,
-          NUKO_BUILD_HOSTS: hosts,
+          ...(hosts === undefined ? {} : { NUKO_BUILD_HOSTS: hosts }),
           PATH: `${sshBin}:${process.env.PATH}`,
         });
       const logOf = (ran) => NodeFS.readFileSync(ran.stdout.trim().split("\n").at(-1), "utf8");
@@ -1741,6 +1741,16 @@ HOME=${JSON.stringify(NodePath.join(sandbox, "builder-home"))} VITE_PLUS_BIN_DIR
       const { cwd } = json(NodePath.join(sandbox, "catch-up", "prepared.json"));
       NodeAssert.match(git(cwd, "show", "HEAD:pnpm-lock.yaml"), /regenerated$/);
       NodeAssert.strict.equal(git(cwd, "status", "--porcelain"), "");
+      NodeAssert.strict.equal(hostRan(), "");
+
+      // The agent's unstaged fix reaches the build host, and an agent's own run of the script
+      // reads the host's settings from service.env.
+      NodeFS.writeFileSync(NodePath.join(cwd, "fix.txt"), "fixed\n");
+      NodeFS.writeFileSync(NodePath.join(sandbox, "service.env"), "NUKO_BUILD_HOSTS=builder\n");
+      const fixed = runTool("verify", undefined);
+      NodeAssert.strict.equal(fixed.status, 0, fixed.stderr);
+      NodeAssert.match(logOf(fixed), /does not run them itself/);
+      NodeAssert.strict.equal(git(cwd, "show", "HEAD:generated.txt"), "fixed");
       NodeAssert.strict.equal(hostRan(), "");
       // The build host keeps no checkout or change from the run.
       NodeAssert.deepStrictEqual(
