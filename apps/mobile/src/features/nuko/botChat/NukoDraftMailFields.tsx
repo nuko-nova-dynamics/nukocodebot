@@ -20,6 +20,7 @@ import { Pressable, View } from "react-native";
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../../components/ui/AppText";
 import { Menu } from "../../../components/ui/Menu";
+import { useComposerCamera } from "../../threads/ComposerCamera";
 import { uploadComposerAttachment } from "../../../lib/attachmentUpload";
 import {
   convertPastedImagesToAttachments,
@@ -383,6 +384,7 @@ export function DraftMailEditorFields(props: {
   const gt = useGT();
   const m = useMessages();
   const labels = useRecipientLabels();
+  const { camera, takePhoto } = useComposerCamera();
   const [copies, setCopies] = useState(props.mail.cc.length > 0 || props.mail.bcc.length > 0);
   const mailboxes =
     useEnvironmentQuery(
@@ -409,7 +411,7 @@ export function DraftMailEditorFields(props: {
           }).then((result) => ({ attachments: result.files, error: result.error }))
         : await pickComposerMedia({
             existingCount: 0,
-            source: source === "camera" ? "camera" : "library",
+            source: source === "camera" ? { takePhoto } : "library",
           });
     if (picked.attachments.length > 0 || picked.error !== null) {
       props.onAddFiles(picked.attachments, picked.error);
@@ -422,6 +424,7 @@ export function DraftMailEditorFields(props: {
   );
   return (
     <View className="px-1">
+      {camera}
       <FieldRow label={labels.from} divided>
         {props.fromLocked || mailboxes.length < 2 ? (
           fromText

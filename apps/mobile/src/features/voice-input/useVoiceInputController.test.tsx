@@ -7,15 +7,28 @@ const harness = vi.hoisted(() => ({
 }));
 
 vi.mock("@react-navigation/native", () => ({
+  StackActions: { pop: () => ({}), push: () => ({}) },
   useFocusEffect: (callback: () => void | (() => void)) => useEffect(callback, [callback]),
+  useRoute: () => ({ key: "thread", name: "Thread" }),
 }));
-vi.mock("./VoiceInputProvider", () => ({
-  useGlobalVoiceInput: () => {
-    const session = harness.session!;
-    const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
-    return { ...snapshot, isAvailable: true, isBusy: false, session };
-  },
+vi.mock("../../lib/rootNavigation", () => ({
+  rootNavigationRef: { getRootState: () => undefined, dispatch: () => {} },
 }));
+vi.mock("./voiceDestination", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return { prewarmVoiceDestination: () => {}, voicePrewarmConnectionAtom: Atom.make(null) };
+});
+vi.mock("./VoiceInputProvider", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    voiceInputAvailableAtom: Atom.make(true),
+    useGlobalVoiceInput: () => {
+      const session = harness.session!;
+      const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
+      return { ...snapshot, isAvailable: true, isBusy: false, session };
+    },
+  };
+});
 
 import { useVoiceInputController } from "./useVoiceInputController";
 import { VoiceInputSession } from "./voiceInputSession";
@@ -56,6 +69,7 @@ function setup(transcribe?: () => Promise<string>) {
     configureRecording: async () => {},
     releaseRecording: async () => {},
     deleteRecording: () => {},
+    canStart: () => true,
     sampleRecording: () => null,
     publishAudioLevels: () => {},
     keepAwake: () => () => {},
