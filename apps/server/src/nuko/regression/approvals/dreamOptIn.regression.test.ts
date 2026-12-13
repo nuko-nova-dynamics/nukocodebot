@@ -28,8 +28,6 @@ import { ServerActivation } from "../../../serverActivation.ts";
 import { nukoRunLive } from "../../botCallsInFlight.ts";
 import { nukoQuestionAnswerMessageId } from "../../botChat/answerMessage.ts";
 import * as CheckBackService from "../../checkBacks/CheckBackService.ts";
-import * as IntentService from "../../intents/IntentService.ts";
-import * as ProposalService from "../../proposals/ProposalService.ts";
 import * as RoutineHandlers from "../../routines/handlers.ts";
 import * as RoutineService from "../../routines/RoutineService.ts";
 import { botId, makeRoutineWorld } from "../../routines/RoutineTestkit.ts";
@@ -126,8 +124,6 @@ it.effect(
           Layer.mock(WaitService.WaitService)({}),
           Layer.mock(CheckBackService.CheckBackService)({}),
           Layer.mock(HistorySearchService.BotHistorySearchService)({}),
-          Layer.mock(IntentService.IntentService)({}),
-          Layer.mock(ProposalService.ProposalService)({}),
         ),
       ),
     );

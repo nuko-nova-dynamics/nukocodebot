@@ -228,11 +228,10 @@ export function resolveWriteProvenance(input: {
   };
 }
 
-// Recall-loop prevention: structurally strip injected memory/intent/anchor envelopes before
+// Recall-loop prevention: structurally strip injected memory/anchor envelopes before
 // background `observe()` or `threadStateSync.ts` extract state changes.
 const INJECTED_MEMORY_BLOCK_PATTERNS: ReadonlyArray<RegExp> = [
   /\n*\[Bot memory\.[^\]]*\][\s\S]*?\[End of bot memory\]\n*/gu,
-  /\n*\[Standing intents triggered[^\]]*\][\s\S]*?\[End of standing intents\]\n*/gu,
   /\n*\[Active State Anchor[^\]]*\][\s\S]*?\[End of active state anchor\]\n*/gu,
   /\n*\[Triggered directives[^\]]*\][\s\S]*?\[End of triggered directives\]\n*/gu,
   /\n*\[Active memory recall[^\]]*\][\s\S]*?\[End of active memory recall\]\n*/gu,
@@ -240,7 +239,7 @@ const INJECTED_MEMORY_BLOCK_PATTERNS: ReadonlyArray<RegExp> = [
 ];
 
 /**
- * Strips all server-injected memory/intent/anchor blocks from text so recalled facts can never
+ * Strips all server-injected memory/anchor blocks from text so recalled facts can never
  * be re-extracted into memory engines or background thread sync (zero recall-loop feedback).
  */
 export function stripInjectedMemoryBlocks(text: string): string {

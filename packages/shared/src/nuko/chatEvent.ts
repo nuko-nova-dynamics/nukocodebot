@@ -28,7 +28,6 @@ const NUKO_CHAT_TOOLS: ReadonlySet<string> = new Set([
   "t3_bot_remember",
   "t3_bot_share",
   "t3_bot_instructions",
-  "t3_bot_propose",
   "t3_bot_ask",
   "t3_thread_send",
   "t3_bot_message",

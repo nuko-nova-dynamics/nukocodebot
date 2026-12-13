@@ -592,7 +592,6 @@ describe("Nuko RSI compiler and nightly self-play", () => {
           ),
           "Stop asking me for approval cards on routine tests.",
         );
-        expect(steerPrep.hasStandingIntents).toBe(false);
         expect(steerPrep.hasOwnerCorrection).toBe(true);
         expect(
           activeRsiCompilerStore().correctionCount(steerBotId, "no-unrequested-approvals"),
@@ -602,7 +601,7 @@ describe("Nuko RSI compiler and nightly self-play", () => {
           activeRsiCompilerStore().correctionCount(steerBotId, "no-unrequested-approvals"),
         ).toBe(beforeSteerCount + 1);
 
-        // Deferred Claude/Pi steer without standing intents: offer + cancel must NOT record or forget.
+        // Deferred Claude/Pi steer: offer + cancel must NOT record or forget.
         const deferredId = MessageId.make("msg-steer-rsi-deferred-cancel");
         const deferredPrep = yield* nukoPrepareSteerPrompt(
           {
@@ -616,7 +615,6 @@ describe("Nuko RSI compiler and nightly self-play", () => {
           makeSteerMessage(deferredId, "Stop asking me for approval cards on routine tests."),
           "Stop asking me for approval cards on routine tests.",
         );
-        expect(deferredPrep.hasStandingIntents).toBe(false);
         expect(deferredPrep.hasOwnerCorrection).toBe(true);
         yield* nukoBeginDeferredSteerCommit(
           steerBotId,

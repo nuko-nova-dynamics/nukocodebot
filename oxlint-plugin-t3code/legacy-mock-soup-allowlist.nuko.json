@@ -56,7 +56,6 @@
   "apps/server/src/nuko/openWork/openWorkTasks.test.ts",
   "apps/server/src/nuko/promises/tool.test.ts",
   "apps/server/src/nuko/promptSurfaceGolden.test.ts",
-  "apps/server/src/nuko/proposals/ProposalService.test.ts",
   "apps/server/src/nuko/push/events.test.ts",
   "apps/server/src/nuko/push/rpc.test.ts",
   "apps/server/src/nuko/restartPause.test.ts",

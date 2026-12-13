@@ -17,7 +17,6 @@ import { describe, expect } from "vite-plus/test";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { buildActiveStateAnchor } from "../botCompaction.ts";
 import { evaluateOutboundContextualIntegrityPreAction } from "../constitution/preAction.ts";
-import { ensureIntentsTable } from "../intents/store.ts";
 import { ensurePromisesTable } from "../promises/store.ts";
 import { persistDreamSettlement, readDreamRsiContext } from "../rsi/dreamIntegration.ts";
 import {
@@ -313,7 +312,6 @@ describe("Cycle 2 Long-Horizon Memory & RSI Eval Suites", () => {
         const sql = yield* SqlClient.SqlClient;
         yield* ensurePromisesTable(sql);
         yield* ensureWaitsTable(sql);
-        yield* ensureIntentsTable(sql);
         yield* sql`
           CREATE TABLE IF NOT EXISTS nuko_attested_rules (
             rule_id TEXT PRIMARY KEY,
@@ -342,10 +340,6 @@ describe("Cycle 2 Long-Horizon Memory & RSI Eval Suites", () => {
           VALUES ('w-1', ${botId}, '{}', 'Waiting for staging soak CI run #884', 'notify owner', 'armed', 'julio', ${nowIso}, ${futureIso}, 'wake-1')
         `;
         yield* sql`
-          INSERT INTO nuko_standing_intents (intent_id, bot_thread_id, trigger_terms_json, action_note, state, set_by, created_at, expires_at, updated_at)
-          VALUES ('i-1', ${botId}, '["deploy","tag"]', 'Always confirm before pushing production tags', 'armed', 'julio', ${nowIso}, ${futureIso}, ${nowIso})
-        `;
-        yield* sql`
           INSERT INTO nuko_attested_rules (rule_id, scope, bot_thread_id, text, status, attestation, tombstone_reason, created_at_ms, updated_at_ms)
           VALUES ('r-1', 'shared', NULL, 'Legacy Heroku CLI deploy step', 'tombstoned', 'sig', 'Retired', ${nowMs}, ${nowMs})
         `;
@@ -356,17 +350,15 @@ describe("Cycle 2 Long-Horizon Memory & RSI Eval Suites", () => {
 
         let droppedCycles = 0;
         for (let cycle = 1; cycle <= 15; cycle += 1) {
-          const anchor = yield* buildActiveStateAnchor(sql, botId, { nowIso, nowMs });
+          const anchor = yield* buildActiveStateAnchor(sql, botId, { nowMs });
           const block = anchor.block ?? "";
           const ok =
             anchor.counts.promises === 1 &&
             anchor.counts.waits === 1 &&
-            anchor.counts.intents === 1 &&
             anchor.counts.retiredRules === 1 &&
             anchor.counts.forgetTombstones === 1 &&
             block.includes("Deliver Q4 reliability report to Alex") &&
             block.includes("Waiting for staging soak CI run #884") &&
-            block.includes("Always confirm before pushing production tags") &&
             block.includes("Legacy Heroku CLI deploy step") &&
             block.includes("Forgotten topics");
           if (!ok) droppedCycles += 1;

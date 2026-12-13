@@ -301,6 +301,16 @@ export const hiddenFromNonScriptBots = (): boolean => {
   return isBotCaller(thread) && nukoScriptEnabled(process.env, thread!.threadId);
 };
 
+/** nuko: `McpSchema.EnabledWhen` for a read only a routine that opted in to its Bot's memory lists. */
+export const memoryRoutineOnly = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const thread = (fiber && Context.getOrUndefined(fiber.context, McpInvocationContext))?.thread;
+  return thread?.routineMemoryOf !== undefined && thread.subagent !== true;
+};
+
+/** nuko: `McpSchema.EnabledWhen` for a Bot tool kept in code but offered to no thread or client. */
+export const hiddenFromAll = (): boolean => false;
+
 /** `McpSchema.EnabledWhen` for tools only a client outside a thread drives, such as the CLI. */
 export const hiddenFromThreads = (): boolean => {
   const fiber = Fiber.getCurrent();

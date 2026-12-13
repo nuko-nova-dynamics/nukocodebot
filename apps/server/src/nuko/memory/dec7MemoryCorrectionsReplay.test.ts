@@ -675,10 +675,6 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
         expect(graphiti.ends).toHaveLength(0);
         expect(graphiti.episodes).toHaveLength(0);
 
-        // Dropping the turn leaves memory untouched.
-        yield* prepared.onTurnDropped.pipe(Effect.provide(memoryLayer));
-        expect(graphiti.ends).toHaveLength(0);
-
         // Accepting the turn retires the blanket fact and saves the scoped Clerk -> Ardia fact.
         yield* prepared.onTurnAccepted.pipe(Effect.provide(memoryLayer));
         expect(graphiti.ends.map((e) => e.uuid)).toContain("edge-turn-blanket");

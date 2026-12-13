@@ -740,9 +740,13 @@ it.effect(
       yield* w2.start((service) =>
         Effect.gen(function* () {
           yield* service.onDomainEvent(sendMessage(bot, worker2, run2, "m2"));
+          // Restart recovery cancels the run and plans its continuation in one write, so no
+          // reconcile sees it cancelled with nothing planned.
+          yield* restart.plan(worker2, run2);
           w2.runs.set(`${worker2}:${run2}`, { ordinal: 1, status: "cancelled" });
           w2.shells.get(worker2)!.activeRunId = null;
-          yield* restart.plan(worker2, run2);
+          // The startup reconcile can land here; one that does must keep the item running.
+          yield* service.reconcile;
           yield* service.onMilestone(settled(worker2, run2, "cancelled"));
           assert.strictEqual(
             openWorkOf(w2.shells.get(bot)).find((item) => item.threadId === worker2)?.state,

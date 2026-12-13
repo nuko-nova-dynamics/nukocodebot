@@ -15,7 +15,7 @@ export interface NeedsYouSummary {
 
 /** What waits on the user, worked out once for the rail, the tab bar, Chats and the Desk. */
 export interface SharedNeedsYou extends NeedsYouSummary {
-  /** Every needs-you item, proposals and suggestions included, newest first. */
+  /** Every needs-you item, proposals included, newest first. */
   readonly items: ReadonlyArray<DeskItem<EnvironmentThreadShell>>;
 }
 

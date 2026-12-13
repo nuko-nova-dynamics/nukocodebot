@@ -9,10 +9,8 @@ import * as NukoBotChat from "../botChat/BotChatService.ts";
 import * as NukoQuestions from "../botChat/questions.ts";
 import * as NukoDraftMail from "../behest/draftMail.ts";
 import * as CheckBacks from "../checkBacks/CheckBackService.ts";
-import * as Intents from "../intents/IntentService.ts";
 import * as HistorySearch from "../memory/HistorySearchService.ts";
 import * as OpenWork from "../openWork/OpenWorkService.ts";
-import * as Proposals from "../proposals/ProposalService.ts";
 import * as Rsi from "../rsi/RsiService.ts";
 import { restartPauseLayer } from "../restartPause.ts";
 import * as Waits from "../waits/WaitService.ts";
@@ -101,12 +99,6 @@ export const withRoutines = <E, R>(bots: Layer.Layer<BotService.BotService, E, R
           ),
         ),
         Layer.provideMerge(HistorySearch.layer),
-        Layer.provideMerge(Intents.layer),
-        Layer.provideMerge(
-          Proposals.daemon.pipe(
-            Layer.provideMerge(Proposals.layer.pipe(Layer.provide(restartPauseLayer))),
-          ),
-        ),
       ),
     ),
   );

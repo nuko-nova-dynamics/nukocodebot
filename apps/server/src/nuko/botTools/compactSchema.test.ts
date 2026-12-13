@@ -24,14 +24,12 @@ import { ProjectService } from "../../project/ProjectService.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ScheduledTaskService } from "../../scheduledTasks/ScheduledTaskService.ts";
 import { CheckBackService } from "../checkBacks/CheckBackService.ts";
-import { IntentService } from "../intents/IntentService.ts";
 import { NukoMaintenanceToolkit, nukoMaintenanceHandlers } from "../maintenanceStatus.ts";
 import { BotHistorySearchService } from "../memory/HistorySearchService.ts";
 import { registerBotMemoryTools } from "../memory/register.ts";
 import { BotMemoryToolkit } from "../memory/tools.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { renderOwnerJson, setNukoOwner } from "../owner.ts";
-import { ProposalService } from "../proposals/ProposalService.ts";
 import * as NukoRoutineTools from "../routines/mcp.ts";
 import { RoutineService } from "../routines/RoutineService.ts";
 import * as NukoThreadMove from "../threadProjectMove/mcp.ts";
@@ -44,7 +42,6 @@ const mockServices = Layer.mergeAll(
   Layer.mock(BotHistorySearchService)({}),
   Layer.mock(BotService)({}),
   Layer.mock(CheckBackService)({}),
-  Layer.mock(IntentService)({}),
   Layer.mock(ManagedProjectFolders)({ namedProjectsRoot: "" }),
   Layer.mock(OpenWork)({}),
   Layer.mock(OrchestratorMcpService)({}),
@@ -52,7 +49,6 @@ const mockServices = Layer.mergeAll(
   Layer.mock(PeerMcpClient)({}),
   Layer.mock(ProjectService)({}),
   Layer.mock(ProjectionStoreV2)({}),
-  Layer.mock(ProposalService)({}),
   Layer.mock(ProviderRegistry)({}),
   Layer.mock(RoutineService)({}),
   Layer.mock(ScheduledTaskService)({}),
@@ -428,7 +424,7 @@ describe("nukoCompactOutputSchema", () => {
     const rawByName = rawNukoToolsByName();
 
     expect(advertisedTools.length).toBe(rawByName.size);
-    expect(advertisedTools.length).toBeGreaterThanOrEqual(72);
+    expect(advertisedTools.length).toBeGreaterThanOrEqual(71);
 
     let allBeforeChars = 0;
     let allAfterChars = 0;

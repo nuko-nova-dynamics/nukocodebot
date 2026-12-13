@@ -22,12 +22,10 @@ import { PullRequestService } from "../../pullRequest/PullRequestService.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { nukoAttestedTurn, nukoCallerRunFor } from "../botTurnNote.ts";
 import { nukoBotCheckBackHandler } from "../checkBacks/tool.ts";
-import { nukoBotIntentHandler } from "../intents/tool.ts";
 import { heartbeatMaintenanceView } from "../maintenanceStatus.ts";
 import { nukoBotHistorySearchHandler } from "../memory/historySearch.ts";
 import { isMorningBrief } from "../morningBrief.ts";
 import { isVoiceCheck } from "../voice/check.ts";
-import { nukoBotProposeHandler } from "../proposals/tool.ts";
 import { nukoBotKnowledgeHandler, nukoBotRecipeHandler, nukoBotRsiHandler } from "../rsi/tools.ts";
 import { nukoBotRoutineProgramHandler } from "../script/tool.ts";
 import { nukoBotWaitHandler } from "../waits/tool.ts";
@@ -412,8 +410,6 @@ export const layer = McpToolAccess.toLayer(
     t3_bot_wait: nukoBotWaitHandler,
     t3_bot_check_back: nukoBotCheckBackHandler,
     t3_bot_history_search: nukoBotHistorySearchHandler,
-    t3_bot_intent: nukoBotIntentHandler,
-    t3_bot_propose: nukoBotProposeHandler,
     t3_bot_rsi: nukoBotRsiHandler,
     t3_bot_knowledge: nukoBotKnowledgeHandler,
     t3_bot_recipe: nukoBotRecipeHandler,

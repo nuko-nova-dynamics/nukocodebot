@@ -21941,7 +21941,6 @@
   "1574ced5749955e4": "Updating settings",
   "db27ef8d561ce058": "Updating goals",
   "c10c818433246f41": "Checking promises",
-  "f0ec62122c402783": "Drafting a proposal",
   "5bce3646cfce23d0": "Checking alerts",
   "0261ce8d71f13f2b": "Loading a skill",
   "5a1424ef72da1940": "Checking routines",
@@ -22808,12 +22807,6 @@
   "41b680486d9a3d52": "适用于所有 Bot 的规则：更新时也会保存到共享记忆中。",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "更新",
-  "c063e1b40127540e": "Accepted.",
-  "c3a3d14746c44590": "已忽略。此建议不会再被提出。",
-  "a68459ba97a35dbb": "已撤回。",
-  "1c8ead535ab5d4ef": "该操作未送达或结果未知。Nuko 再次响应后会在此显示。",
-  "0d520df40c9252a9": "接受",
-  "68965c391101effe": "忽略",
   "870af6b844cabc9f": [
     "Asked ",
     {
@@ -23255,7 +23248,6 @@
   "41557df2d71f4807": "最近动态",
   "ce97bf46c897b503": [["title"], " 等待你的输入"],
   "eb535a7c68d647a0": "建议修改它的指令",
-  "0aee096b9bc92a22": "有一条建议给你",
   "cb1114b72cd05d06": "运行此命令？",
   "c0242ad8f4c5315a": "修改此文件？",
   "148b9f849222bc2d": "读取此文件？",
@@ -23270,16 +23262,8 @@
   "d9802316d50bf810": "已过期：指令已更改",
   "8296c1767ef32016": "已更新",
   "c842ad1c82fba522": "暂不",
-  "aef83e73f199a71a": "已接受",
   "ef82e97e915dc485": "打开聊天",
   "a79ed0a130d1c8ec": "打开会话",
-  "56f4501a0300dfba": [
-    "将会：",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "6b67d75d1ab8e512": [
     "收件人：",
     {

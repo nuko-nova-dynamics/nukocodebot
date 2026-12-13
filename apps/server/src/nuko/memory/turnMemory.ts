@@ -26,7 +26,6 @@ import {
 } from "../constitution/rsiCompiler.ts";
 import { RsiService } from "../rsi/RsiService.ts";
 import { nukoAlreadyHandledTurnNote } from "../alreadyHandled/hooks.ts";
-import * as IntentService from "../intents/IntentService.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
 import { nukoOwner, ownerWords } from "../owner.ts";
 import { nukoFormatSenderDeviceContext } from "../clientDevice.ts";
@@ -793,36 +792,6 @@ const effectiveExpiry = (match: MemoryMatch) =>
 
 const typedByJulio = (message: TurnMessage) =>
   message.role === "user" && nukoIsJulioMessage(message);
-
-const EMPTY_STANDING_INTENTS = {
-  block: null,
-  commit: Effect.void,
-  rollback: Effect.void,
-  release: Effect.void,
-};
-
-const prepareStandingIntents = Effect.fn("Nuko.prepareStandingIntents")(function* (
-  threadId: ThreadId,
-  messageText: string,
-  sql: SqlClient.SqlClient | undefined,
-  options?: { readonly reserve?: boolean },
-) {
-  const intentService = yield* Effect.serviceOption(IntentService.IntentService);
-  if (intentService._tag === "Some") {
-    return yield* intentService.value
-      .prepareForTurn(threadId, messageText, options)
-      .pipe(Effect.orElseSucceed(() => EMPTY_STANDING_INTENTS));
-  }
-  if (sql !== undefined) {
-    return yield* IntentService.prepareStandingIntentsForTurn(
-      sql,
-      threadId,
-      messageText,
-      options,
-    ).pipe(Effect.orElseSucceed(() => EMPTY_STANDING_INTENTS));
-  }
-  return EMPTY_STANDING_INTENTS;
-});
 
 const chatLine = (message: TurnMessage, author: ChatLine["author"]): ChatLine => ({
   id: message.id,
@@ -2262,8 +2231,8 @@ const runOwnerMemoryCorrection = Effect.fn("NukoMemory.runOwnerMemoryCorrection"
 );
 
 /**
- * Observes a steered Julio message for learning engines and appends any matching standing intents
- * to the steered text, reserving fires until the provider acknowledges or cancels the steer.
+ * Observes a steered Julio message for learning engines and defers its owner corrections until the
+ * provider acknowledges the steer.
  */
 export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(function* <E>(
   projections: {
@@ -2279,7 +2248,6 @@ export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(funct
   if (!typedByJulio(message)) {
     return {
       text,
-      hasStandingIntents: false,
       hasOwnerCorrection: false,
       onSteerAccepted: Effect.void,
       onSteerCancelled: Effect.void,
@@ -2289,7 +2257,6 @@ export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(funct
   if (!nukoIsBot(thread, true)) {
     return {
       text,
-      hasStandingIntents: false,
       hasOwnerCorrection: false,
       onSteerAccepted: Effect.void,
       onSteerCancelled: Effect.void,
@@ -2306,13 +2273,11 @@ export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(funct
           : text.trim() === ""
             ? deviceContext
             : `${text}\n\n${deviceContext}`,
-      hasStandingIntents: false,
       hasOwnerCorrection: false,
       onSteerAccepted: Effect.void,
       onSteerCancelled: Effect.void,
     };
   }
-  const prepared = yield* prepareStandingIntents(threadId, message.text, sql, { reserve: true });
   const detectedRsiCorrection = !isSlashCommandMessage(message)
     ? detectLiveOwnerCorrection(message.text)
     : null;
@@ -2355,18 +2320,16 @@ export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(funct
       { discard: true },
     ),
   );
-  const baseText = prepared.block === null ? text : text + prepared.block;
   return {
     text:
       deviceContext === null
-        ? baseText
-        : baseText.trim() === ""
+        ? text
+        : text.trim() === ""
           ? deviceContext
-          : `${baseText}\n\n${deviceContext}`,
-    hasStandingIntents: prepared.block !== null,
+          : `${text}\n\n${deviceContext}`,
     hasOwnerCorrection,
-    onSteerAccepted: prepared.commit.pipe(Effect.andThen(steerCorrection), Effect.asVoid),
-    onSteerCancelled: prepared.release,
+    onSteerAccepted: steerCorrection,
+    onSteerCancelled: Effect.void,
   };
 });
 
@@ -2400,11 +2363,9 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
     return {
       text: prompt,
       fullText: prompt,
-      hasStandingIntents: false,
       onTurnAccepted: Effect.void,
       onTurnAcceptedFor: (_acceptedNativeThreadId?: string | null, _recovered?: boolean) =>
         Effect.void,
-      onTurnDropped: Effect.void,
     };
   }
   // A skill command takes all text after it as its ARGUMENTS, so Nuko appends nothing to one.
@@ -2434,10 +2395,8 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
     return {
       text: noted,
       fullText: fullNoted,
-      hasStandingIntents: false,
       onTurnAccepted: commitNote(),
       onTurnAcceptedFor: commitNote,
-      onTurnDropped: Effect.void,
     };
   }
   const contextGeneration = yield* nukoReadContextGeneration(sql, thread.id);
@@ -2508,10 +2467,8 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
     return {
       text: withAlreadyHandled(withMemory),
       fullText: withAlreadyHandled(fullWithMemory),
-      hasStandingIntents: false,
       onTurnAccepted: acceptFor(),
       onTurnAcceptedFor: acceptFor,
-      onTurnDropped: Effect.void,
     };
   }
   const deviceContext = nukoFormatSenderDeviceContext(message.nukoSenderDevice);
@@ -2525,13 +2482,10 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
       text: withMemory.trim() === "" ? deviceContext : `${withMemory}\n\n${deviceContext}`,
       fullText:
         fullWithMemory.trim() === "" ? deviceContext : `${fullWithMemory}\n\n${deviceContext}`,
-      hasStandingIntents: false,
       onTurnAccepted: acceptFor(),
       onTurnAcceptedFor: acceptFor,
-      onTurnDropped: Effect.void,
     };
   }
-  const prepared = yield* prepareStandingIntents(thread.id, message.text, sql);
   const rsiOpt = yield* Effect.serviceOption(RsiService);
   const detectedRsiCorrection = detectLiveOwnerCorrection(message.text);
   const recordCorrectionToRsi =
@@ -2567,25 +2521,15 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
   const acceptFor = (acceptedNativeThreadId?: string | null, recovered?: boolean) =>
     commitNote(acceptedNativeThreadId, recovered).pipe(
       Effect.andThen(commitRecall(acceptedNativeThreadId, recovered)),
-      Effect.andThen(prepared.commit),
       Effect.andThen(unlessIncognito(thread.id, message.text, ownerCorrections)),
       Effect.asVoid,
     );
   const deviceBlock = `\n\n${deviceContext}`;
-  const baseWithAlreadyHandled = withAlreadyHandled(withMemory);
-  const fullBaseWithAlreadyHandled = withAlreadyHandled(fullWithMemory);
   return {
-    text:
-      (prepared.block === null ? baseWithAlreadyHandled : baseWithAlreadyHandled + prepared.block) +
-      deviceBlock,
-    fullText:
-      (prepared.block === null
-        ? fullBaseWithAlreadyHandled
-        : fullBaseWithAlreadyHandled + prepared.block) + deviceBlock,
-    hasStandingIntents: prepared.block !== null,
+    text: withAlreadyHandled(withMemory) + deviceBlock,
+    fullText: withAlreadyHandled(fullWithMemory) + deviceBlock,
     onTurnAccepted: acceptFor(),
     onTurnAcceptedFor: acceptFor,
-    onTurnDropped: prepared.rollback,
   };
 });
 

@@ -456,7 +456,7 @@ export const layer: Layer.Layer<
             input.threadId,
           );
           const deferNukoSteerCommit =
-            (nukoSteer.hasStandingIntents || nukoSteer.hasOwnerCorrection) &&
+            nukoSteer.hasOwnerCorrection &&
             (loaded.providerThread.driver === "claudeAgent" ||
               loaded.providerThread.driver === "pi"); // nuko:
           if (deferNukoSteerCommit) {
@@ -496,7 +496,7 @@ export const layer: Layer.Layer<
                 deferNukoSteerCommit
                   ? nukoFinishDeferredSteerOffer(input.threadId, message.id)
                   : nukoSteer.onSteerAccepted,
-              ), // nuko: commit standing intent fires only after provider acknowledges steer
+              ), // nuko: commit owner corrections only after provider acknowledges steer
               Effect.onError(() =>
                 deferNukoSteerCommit
                   ? nukoDropPendingSteerCommit(input.threadId, message.id)

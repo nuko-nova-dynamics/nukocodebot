@@ -24,9 +24,7 @@ import { ServerActivation } from "../../serverActivation.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
 import * as CheckBackService from "../checkBacks/CheckBackService.ts";
-import * as IntentService from "../intents/IntentService.ts";
 import * as HistorySearchService from "../memory/HistorySearchService.ts";
-import * as ProposalService from "../proposals/ProposalService.ts";
 import * as WaitService from "../waits/WaitService.ts";
 import * as WatcherService from "../watchers/WatcherService.ts";
 import {
@@ -593,8 +591,6 @@ it.effect(
       Layer.provide(Layer.mock(WaitService.WaitService)({})),
       Layer.provide(Layer.mock(CheckBackService.CheckBackService)({})),
       Layer.provide(Layer.mock(HistorySearchService.BotHistorySearchService)({})),
-      Layer.provide(Layer.mock(IntentService.IntentService)({})),
-      Layer.provide(Layer.mock(ProposalService.ProposalService)({})),
     );
     const clientInfo = { name: "heartbeat-tools-test", version: "1" };
     const client = McpSchema.McpServerClient.of({

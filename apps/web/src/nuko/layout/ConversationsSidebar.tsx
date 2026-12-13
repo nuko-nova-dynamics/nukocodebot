@@ -22,7 +22,7 @@ const NO_SHELLS_ATOM = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([]).pipe
 
 /**
  * Works out what waits on the user once, for the switch, the tab bar, the Bots list and Bot home:
- * the Needs you list, and each Bot's open proposals and suggestions. Also keeps the layout's mode
+ * the Needs you list, and each Bot's open proposals. Also keeps the layout's mode
  * on the page. Classic reads no threads here and watches nothing: its own Needs you section
  * keeps its list.
  */

@@ -23610,7 +23610,6 @@
   "1574ced5749955e4": "Updating settings",
   "db27ef8d561ce058": "Updating goals",
   "c10c818433246f41": "Checking promises",
-  "f0ec62122c402783": "Drafting a proposal",
   "5bce3646cfce23d0": "Checking alerts",
   "0261ce8d71f13f2b": "Loading a skill",
   "5a1424ef72da1940": "Checking routines",
@@ -24522,12 +24521,6 @@
   "41b680486d9a3d52": "Une règle pour chaque Bot : Mettre à jour l’enregistre aussi dans la mémoire partagée.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Mettre à jour",
-  "c063e1b40127540e": "Accepted.",
-  "c3a3d14746c44590": "Ignoré. Cette suggestion ne sera plus proposée.",
-  "a68459ba97a35dbb": "Retiré.",
-  "1c8ead535ab5d4ef": "Cela n’a pas été transmis, ou son résultat est inconnu. Il s’affichera ici dès que Nuko répondra à nouveau.",
-  "0d520df40c9252a9": "Accepter",
-  "68965c391101effe": "Ignorer",
   "870af6b844cabc9f": [
     "Asked ",
     {
@@ -24973,7 +24966,6 @@
   "41557df2d71f4807": "Ce qui s’est passé",
   "ce97bf46c897b503": [["title"], " attend votre réponse"],
   "eb535a7c68d647a0": "Propose une modification de ses instructions",
-  "0aee096b9bc92a22": "A une suggestion pour vous",
   "cb1114b72cd05d06": "Exécuter cette commande ?",
   "c0242ad8f4c5315a": "Modifier ce fichier ?",
   "148b9f849222bc2d": "Lire ce fichier ?",
@@ -24988,16 +24980,8 @@
   "d9802316d50bf810": "Obsolète : les instructions ont changé",
   "8296c1767ef32016": "Mis à jour",
   "c842ad1c82fba522": "Pas maintenant",
-  "aef83e73f199a71a": "Accepté",
   "ef82e97e915dc485": "Ouvrir la discussion",
   "a79ed0a130d1c8ec": "Ouvrir la conversation",
-  "56f4501a0300dfba": [
-    "Action prévue : ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "6b67d75d1ab8e512": [
     "À ",
     {

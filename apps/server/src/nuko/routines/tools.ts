@@ -24,9 +24,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import { NukoBotCheckBack } from "../checkBacks/tool.ts";
-import { NukoBotIntent } from "../intents/tool.ts";
 import { NukoBotHistorySearch } from "../memory/historySearch.ts";
-import { NukoBotPropose } from "../proposals/tool.ts";
 import { NukoBotKnowledge, NukoBotRecipe, NukoBotRsi } from "../rsi/tools.ts";
 import { NukoBotRoutineProgram } from "../script/tool.ts";
 import { NukoBotWait } from "../waits/tool.ts";
@@ -270,8 +268,6 @@ export const RoutineToolkit = Toolkit.make(
   NukoBotWait,
   NukoBotCheckBack,
   NukoBotHistorySearch,
-  NukoBotIntent,
-  NukoBotPropose,
   NukoBotRsi,
   NukoBotKnowledge,
   NukoBotRecipe,

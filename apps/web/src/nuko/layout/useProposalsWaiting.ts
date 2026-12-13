@@ -12,7 +12,7 @@ const proposalsWaitingAtom = environmentAtomList("web-nuko-proposals-needs-you",
 );
 
 /**
- * Each Bot's open proposals and pending suggestions, on every machine with one of these Bots. A
+ * Each Bot's open proposals, on every machine with one of these Bots. A
  * machine whose server does not list them yet adds nothing.
  */
 export function useNukoProposalsWaiting(

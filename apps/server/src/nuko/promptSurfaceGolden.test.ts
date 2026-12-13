@@ -42,13 +42,11 @@ import type {
   LineageTombstoneEntry,
 } from "./constitution/lineage.ts";
 import type { ConstitutionStore } from "./constitution/store.ts";
-import { IntentService } from "./intents/IntentService.ts";
 import { NukoMaintenanceToolkit, nukoMaintenanceHandlers } from "./maintenanceStatus.ts";
 import { BotHistorySearchService } from "./memory/HistorySearchService.ts";
 import { registerBotMemoryTools } from "./memory/register.ts";
 import { OpenWork } from "./openWork/OpenWorkService.ts";
 import { hasOwnerTokens, ownerWords, setNukoOwner } from "./owner.ts";
-import { ProposalService } from "./proposals/ProposalService.ts";
 import * as NukoRoutineTools from "./routines/mcp.ts";
 import { RoutineService } from "./routines/RoutineService.ts";
 import { renderActiveBehaviorRulesText } from "./rsi/behaviorCurator.ts";
@@ -161,7 +159,6 @@ const layerNukoTools = Layer.mergeAll(
       Layer.mock(BotHistorySearchService)({}),
       Layer.mock(BotService)({}),
       Layer.mock(CheckBackService)({}),
-      Layer.mock(IntentService)({}),
       Layer.mock(ManagedProjectFolders)({ namedProjectsRoot: "" }),
       Layer.mock(OpenWork)({}),
       Layer.mock(OrchestratorMcpService)({}),
@@ -169,7 +166,6 @@ const layerNukoTools = Layer.mergeAll(
       Layer.mock(PeerMcpClient)({}),
       Layer.mock(ProjectService)({}),
       Layer.mock(ProjectionStoreV2)({}),
-      Layer.mock(ProposalService)({}),
       Layer.mock(ProviderRegistry)({}),
       Layer.mock(RoutineService)({}),
       Layer.mock(ScheduledTaskService)({}),

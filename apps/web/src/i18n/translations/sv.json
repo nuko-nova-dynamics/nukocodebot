@@ -23361,7 +23361,6 @@
   "1574ced5749955e4": "Updating settings",
   "db27ef8d561ce058": "Updating goals",
   "c10c818433246f41": "Checking promises",
-  "f0ec62122c402783": "Drafting a proposal",
   "5bce3646cfce23d0": "Checking alerts",
   "0261ce8d71f13f2b": "Loading a skill",
   "5a1424ef72da1940": "Checking routines",
@@ -24259,12 +24258,6 @@
   "41b680486d9a3d52": "En regel för alla Bots: Uppdatera sparar den också i det delade minnet.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Uppdatera",
-  "c063e1b40127540e": "Accepted.",
-  "c3a3d14746c44590": "Avfärdad. Det här förslaget kommer inte att föreslås igen.",
-  "a68459ba97a35dbb": "Återkallad.",
-  "1c8ead535ab5d4ef": "Det gick inte igenom, eller så är resultatet okänt. Det visas här så snart Nuko svarar igen.",
-  "0d520df40c9252a9": "Acceptera",
-  "68965c391101effe": "Avfärda",
   "870af6b844cabc9f": [
     "Asked ",
     {
@@ -24710,7 +24703,6 @@
   "41557df2d71f4807": "Vad som har hänt",
   "ce97bf46c897b503": [["title"], " väntar på ditt svar"],
   "eb535a7c68d647a0": "Föreslår en ändring i sina instruktioner",
-  "0aee096b9bc92a22": "Har ett förslag till dig",
   "cb1114b72cd05d06": "Köra det här kommandot?",
   "c0242ad8f4c5315a": "Ändra den här filen?",
   "148b9f849222bc2d": "Läsa den här filen?",
@@ -24725,16 +24717,8 @@
   "d9802316d50bf810": "Inaktuell: instruktionerna har ändrats",
   "8296c1767ef32016": "Uppdaterad",
   "c842ad1c82fba522": "Inte nu",
-  "aef83e73f199a71a": "Accepterat",
   "ef82e97e915dc485": "Öppna chatt",
   "a79ed0a130d1c8ec": "Öppna tråd",
-  "56f4501a0300dfba": [
-    "Den kommer att: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "6b67d75d1ab8e512": [
     "Till ",
     {

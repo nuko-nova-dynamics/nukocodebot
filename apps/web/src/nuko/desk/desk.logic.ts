@@ -19,7 +19,6 @@ import {
   type NukoBotChatState,
   type NukoBotQuestion,
   type NukoInstructionsProposal,
-  type NukoProactiveProposal,
   type NukoProposalsWaiting,
   nukoBotMessagePreview,
   nukoIsBot,
@@ -33,18 +32,16 @@ const keyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) =>
 
 /**
  * One card on the Desk: a needs-you item; a card from a Bot's chat (a question or draft, a change
- * to its instructions, a suggestion); or a Bot's open work waiting for input (`work`).
+ * to its instructions); or a Bot's open work waiting for input (`work`).
  */
 export type DeskItem<T> = Omit<NukoNeedsYouItem<T>, "kind"> & {
-  readonly kind: NukoNeedsYouItem<T>["kind"] | "work" | "proposal" | "suggestion";
+  readonly kind: NukoNeedsYouItem<T>["kind"] | "work" | "proposal";
   /** For `work`: the thread that waits. */
   readonly work?: { readonly id: string; readonly title: string; readonly thread: ScopedThreadRef };
   /** The Bot's question card as its chat draws it: options, draft, multiple choice. */
   readonly card?: NukoBotQuestion;
   /** For `proposal`: the change to its instructions. */
   readonly proposal?: NukoInstructionsProposal;
-  /** For `suggestion`: the proactive suggestion. */
-  readonly suggestion?: NukoProactiveProposal;
   /**
    * For a question asked through a pending request: the request its card shows, the thread's
    * oldest. The shell names only the newest, so the card and its confirmation are tied to this.
@@ -55,7 +52,6 @@ export type DeskItem<T> = Omit<NukoNeedsYouItem<T>, "kind"> & {
 /** What a Bot's chat holds that may wait on the user; null while it has not loaded. */
 export interface DeskBotCards {
   readonly chat: Pick<NukoBotChatState, "proposals" | "questions"> | null;
-  readonly suggestions: ReadonlyArray<NukoProactiveProposal> | null;
 }
 
 /**
@@ -73,11 +69,11 @@ const isQuestionSummary = <T>(item: DeskItem<T>) =>
   item.worker === null &&
   (item.questionId !== undefined || item.answerFailed === true);
 
-/** A Bots' waiting proposals or suggestions as the server lists them, with one entry per machine. */
+/** A Bots' waiting proposals as the server lists them, with one entry per machine. */
 export type DeskProposalsWaiting = NukoProposalsWaiting & { readonly environmentId: EnvironmentId };
 
 /**
- * Each Bot's open proposals and pending suggestions, as the server lists them across Bots: one
+ * Each Bot's open proposals, as the server lists them across Bots: one
  * Needs you item per card, keyed as its card on the Desk. So a Bot with nothing else waiting is
  * counted, and the Desk opens its chat for the cards themselves.
  */
@@ -90,28 +86,19 @@ export function proposalNeedsYouItems<T extends EnvironmentThreadShell>(
     const botKey = scopedThreadKey(scopeThreadRef(entry.environmentId, entry.threadId));
     const bot = botByKey.get(botKey);
     if (bot === undefined) return [];
-    return [
-      ...entry.proposals.map((proposal): DeskItem<T> => ({
-        key: `proposal:${botKey}:${proposal.proposalId}`,
-        bot,
-        worker: null,
-        kind: "proposal",
-        since: proposal.createdAt,
-      })),
-      ...entry.suggestions.map((suggestion): DeskItem<T> => ({
-        key: `suggestion:${botKey}:${suggestion.proposalId}`,
-        bot,
-        worker: null,
-        kind: "suggestion",
-        since: suggestion.createdAt,
-      })),
-    ];
+    return entry.proposals.map((proposal): DeskItem<T> => ({
+      key: `proposal:${botKey}:${proposal.proposalId}`,
+      bot,
+      worker: null,
+      kind: "proposal",
+      since: proposal.createdAt,
+    }));
   });
 }
 
 /**
  * Each Bot's waiting cards from its chat, in place of the Needs you rows that stand for them. A
- * question row gives way once the chat loads; a proposal or suggestion row only to its own card,
+ * question row gives way once the chat loads; a proposal row only to its own card,
  * since the chat lists a bounded number and an open one past that bound must stay listed.
  */
 export function mergeBotCards<T extends EnvironmentThreadShell>(
@@ -155,23 +142,11 @@ export function mergeBotCards<T extends EnvironmentThreadShell>(
         proposal,
       });
     }
-    for (const suggestion of botCards?.suggestions ?? []) {
-      if (suggestion.state !== "pending") continue;
-      cards.push({
-        key: `suggestion:${botKey}:${suggestion.proposalId}`,
-        bot,
-        worker: null,
-        kind: "suggestion",
-        since: suggestion.createdAt,
-        suggestion,
-      });
-    }
   }
-  // A proposal or suggestion row and its card share one key.
+  // A proposal row and its card share one key.
   const cardKeys = new Set(cards.map((card) => card.key));
   const rows = items.filter((item) => {
     if (item.kind === "proposal") return item.proposal !== undefined || !cardKeys.has(item.key);
-    if (item.kind === "suggestion") return item.suggestion !== undefined || !cardKeys.has(item.key);
     return !(isQuestionSummary(item) && cardsByBot.get(keyOf(item.bot))?.chat != null);
   });
   return [...rows, ...cards];
@@ -253,8 +228,6 @@ export function deskDecisionKey<T extends EnvironmentThreadShell>(item: DeskItem
     return `approval:${scopedThreadKey(item.approval.thread)}:${item.approval.requestId}`;
   if (item.openWork !== undefined) return `open-work:${keyOf(item.bot)}:${item.openWork.id}`;
   if (item.proposal !== undefined) return `proposal:${keyOf(item.bot)}:${item.proposal.proposalId}`;
-  if (item.suggestion !== undefined)
-    return `suggestion:${keyOf(item.bot)}:${item.suggestion.proposalId}`;
   return `item:${item.key}`;
 }
 

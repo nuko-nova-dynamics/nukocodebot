@@ -39,7 +39,7 @@ type BotTurnFoldRow = Extract<MessagesTimelineRow, { kind: "nuko-bot-turn-fold" 
 
 /**
  * Whether a settled turn folds this action line: something the Bot did, which the user can open
- * but need not read. What asks the user (questions, suggestions, a routine waiting on approval)
+ * but need not read. What asks the user (questions, a routine waiting on approval)
  * and a memory save the user may undo stay in the chat.
  */
 function botActionFolds(action: NukoBotAction | null): boolean {

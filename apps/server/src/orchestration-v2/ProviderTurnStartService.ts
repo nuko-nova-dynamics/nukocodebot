@@ -1797,9 +1797,7 @@ export const layer: Layer.Layer<
       const {
         text: userText,
         fullText: nukoFullUserText,
-        hasStandingIntents: nukoHasStandingIntents,
         onTurnAcceptedFor: nukoTurnAcceptedFor,
-        onTurnDropped: nukoTurnDropped,
       } = yield* nukoPrepareTurnPrompt(
         projection.thread,
         plainCommand,
@@ -3222,7 +3220,7 @@ export const layer: Layer.Layer<
                   delivery.delivered,
                   ...(turnInput.resume && !prompted
                     ? []
-                    : [nukoTurnAcceptedFor(nativeThreadId, resumeFellBack)]), // nuko: commit standing intents, recall, and carried-skills note only after provider accepts prompted turn
+                    : [nukoTurnAcceptedFor(nativeThreadId, resumeFellBack)]), // nuko: commit recall and carried-skills note only after provider accepts prompted turn
                   ...(sideChatContext === "" ||
                   sideChatHandoff === undefined ||
                   nativeThreadId == null
@@ -3379,10 +3377,8 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      const deliverySession = standbyDelivery.session(
-        session,
-        carriesPendingContext || nukoHasStandingIntents,
-        () => makeDeliverySession(session, startWithHandoffs),
+      const deliverySession = standbyDelivery.session(session, carriesPendingContext, () =>
+        makeDeliverySession(session, startWithHandoffs),
       ); // nuko:
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
@@ -3420,9 +3416,8 @@ export const layer: Layer.Layer<
         hasWorkspaceMoved: runControls.hasWorkspaceMoved,
         loadDroppedInlineHandoffs: () =>
           inlineDeliveryLock.withPermits(1)(
-            Effect.gen(function* () {
+            Effect.sync(() => {
               promptDroppedOnTerminal = true;
-              yield* nukoTurnDropped; // nuko: restore standing intent fire if provider dropped the prompt
               return inlineDeliveredHandoffs;
             }),
           ),

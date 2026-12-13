@@ -44,7 +44,6 @@ import {
   pruneExpiredCompactionStateRows,
 } from "./botCompaction.ts";
 import { recordForgetTombstone, resetMemoryControlStoreForTest } from "./memory/controlRules.ts";
-import { ensureIntentsTable } from "./intents/store.ts";
 import { ensurePromisesTable } from "./promises/store.ts";
 import { ensureWaitsTable } from "./waits/store.ts";
 import { JULIO_OWNER, swapNukoOwner } from "./owner.ts";
@@ -685,7 +684,6 @@ describe("Nuko Bot compaction", () => {
         const sql = yield* SqlClient.SqlClient;
         yield* ensurePromisesTable(sql);
         yield* ensureWaitsTable(sql);
-        yield* ensureIntentsTable(sql);
         yield* sql`
           CREATE TABLE IF NOT EXISTS nuko_attested_rules (
             rule_id TEXT PRIMARY KEY,
@@ -711,10 +709,6 @@ describe("Nuko Bot compaction", () => {
           VALUES ('w-1', ${threadId}, '{}', 'CI green on PR #402', 'notify owner', 'armed', 'julio', ${nowIso}, ${futureIso}, 'wake-1')
         `;
         yield* sql`
-          INSERT INTO nuko_standing_intents (intent_id, bot_thread_id, trigger_terms_json, action_note, state, set_by, created_at, expires_at, updated_at)
-          VALUES ('i-1', ${threadId}, '["deploy","canary"]', 'Verify Railway staging health before production push', 'armed', 'julio', ${nowIso}, ${futureIso}, ${nowIso})
-        `;
-        yield* sql`
           INSERT INTO nuko_attested_rules (rule_id, scope, bot_thread_id, text, status, attestation, tombstone_reason, created_at_ms, updated_at_ms)
           VALUES ('r-1', 'shared', NULL, 'Always deploy straight to prod without tests', 'tombstoned', 'sig', 'Retired', ${NOW_MS}, ${NOW_MS})
         `;
@@ -729,11 +723,10 @@ describe("Nuko Bot compaction", () => {
 
         let firstBlock: string | null = null;
         for (let cycle = 0; cycle < 50; cycle += 1) {
-          const anchor = yield* buildActiveStateAnchor(sql, threadId, { nowIso, nowMs: NOW_MS });
+          const anchor = yield* buildActiveStateAnchor(sql, threadId, { nowMs: NOW_MS });
           expect(anchor.counts).toEqual({
             promises: 1,
             waits: 1,
-            intents: 1,
             retiredRules: 1,
             forgetTombstones: 1,
           });
@@ -742,10 +735,9 @@ describe("Nuko Bot compaction", () => {
           else expect(anchor.block).toBe(firstBlock);
         }
 
-        const convenience = yield* nukoBotPostCompactionAnchorText(sql, threadId, { nowIso });
+        const convenience = yield* nukoBotPostCompactionAnchorText(sql, threadId);
         expect(convenience).toContain("Send updated Q4 budget sheet");
         expect(convenience).toContain("CI green on PR #402");
-        expect(convenience).toContain("Verify Railway staging health");
         expect(convenience).toContain("Always deploy straight to prod without tests");
         expect(convenience).toContain("Forgotten topics");
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),

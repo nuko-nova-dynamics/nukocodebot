@@ -23508,7 +23508,6 @@
   "1574ced5749955e4": "Updating settings",
   "db27ef8d561ce058": "Updating goals",
   "c10c818433246f41": "Checking promises",
-  "f0ec62122c402783": "Drafting a proposal",
   "5bce3646cfce23d0": "Checking alerts",
   "0261ce8d71f13f2b": "Loading a skill",
   "5a1424ef72da1940": "Checking routines",
@@ -24407,12 +24406,6 @@
   "41b680486d9a3d52": "Una regla para todos los Bots: Actualizar también la guarda en la memoria compartida.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Actualizar",
-  "c063e1b40127540e": "Accepted.",
-  "c3a3d14746c44590": "Descartado. Esta sugerencia no se volverá a proponer.",
-  "a68459ba97a35dbb": "Retirado.",
-  "1c8ead535ab5d4ef": "Eso no se envió o su resultado es desconocido. Aparecerá aquí en cuanto Nuko vuelva a responder.",
-  "0d520df40c9252a9": "Aceptar",
-  "68965c391101effe": "Descartar",
   "870af6b844cabc9f": [
     "Asked ",
     {
@@ -24858,7 +24851,6 @@
   "41557df2d71f4807": "Lo que ha pasado",
   "ce97bf46c897b503": [["title"], " espera tu respuesta"],
   "eb535a7c68d647a0": "Propone un cambio en sus instrucciones",
-  "0aee096b9bc92a22": "Tiene una sugerencia para ti",
   "cb1114b72cd05d06": "¿Ejecutar este comando?",
   "c0242ad8f4c5315a": "¿Cambiar este archivo?",
   "148b9f849222bc2d": "¿Leer este archivo?",
@@ -24873,16 +24865,8 @@
   "d9802316d50bf810": "Desactualizado: las instrucciones cambiaron",
   "8296c1767ef32016": "Actualizado",
   "c842ad1c82fba522": "Ahora no",
-  "aef83e73f199a71a": "Aceptado",
   "ef82e97e915dc485": "Abrir chat",
   "a79ed0a130d1c8ec": "Abrir hilo",
-  "56f4501a0300dfba": [
-    "Hará: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "6b67d75d1ab8e512": [
     "Para ",
     {

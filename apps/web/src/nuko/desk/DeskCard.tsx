@@ -141,8 +141,6 @@ function useStatement(item: Item): string {
     // Until the Bot's chat loads the card itself.
     case "proposal":
       return gt`Proposes a change to its instructions`;
-    case "suggestion":
-      return gt`Has a suggestion for you`;
     case "approval":
       switch (item.approval?.requestKind) {
         case "command":
@@ -225,24 +223,6 @@ function DeskContent(props: { item: Item; open: boolean; approval: ThreadPending
             </T>
           </p>
         )}
-      </div>
-    );
-  }
-  if (item.suggestion !== undefined) {
-    return (
-      <div className="flex flex-col gap-2">
-        <Clamp open={open} lines={2} className="text-sm font-semibold text-foreground">
-          {item.suggestion.title}
-        </Clamp>
-        <Clamp open={open} lines={3} className="text-sm leading-6 text-muted-foreground">
-          {item.suggestion.rationale}
-        </Clamp>
-        {/* What Accept does, next to the decision. */}
-        <Clamp open={open} lines={3} className="text-sm leading-6">
-          <T>
-            It will: <Var>{item.suggestion.proposedAction}</Var>
-          </T>
-        </Clamp>
       </div>
     );
   }
@@ -640,54 +620,6 @@ function ProposalActions(props: ActionsProps) {
   );
 }
 
-/** A suggestion the Bot queued: Accept or Dismiss, as its chat offers. */
-function SuggestionActions(props: ActionsProps) {
-  const gt = useGT();
-  const { bot } = props.item;
-  const suggestion = props.item.suggestion!;
-  const decide = useAtomCommand(botChatEnvironment.decideProactiveProposal, {
-    label: "proactive proposal decide",
-  });
-  const canDecide = useAtomValue(
-    botChatEnvironment.decideProactiveProposal.permissionAtom(bot.environmentId),
-  );
-  const { busy, run } = useDeskDecision();
-  const answer = (decision: "accept" | "dismiss") => {
-    void run(() =>
-      decide({
-        environmentId: bot.environmentId,
-        input: { threadId: bot.id, proposalId: suggestion.proposalId, decision },
-      }),
-    )?.then((result) => {
-      if (result._tag === "Success")
-        props.onResolved(
-          decision === "accept"
-            ? gt({ context: "a Bot's suggestion was accepted" })`Accepted`
-            : gt({ context: "a card was removed from the Desk" })`Dismissed`,
-        );
-    });
-  };
-  return (
-    <ActionRow
-      details={props.details}
-      primary={
-        <DeskButton disabled={!canDecide || busy} onClick={() => answer("accept")}>
-          <T>Accept</T>
-        </DeskButton>
-      }
-      secondary={
-        <DeskButton
-          variant="ghost-muted"
-          disabled={!canDecide || busy}
-          onClick={() => answer("dismiss")}
-        >
-          {gt({ context: "button: remove an item from the Desk" })`Dismiss`}
-        </DeskButton>
-      }
-    />
-  );
-}
-
 /** Finished work the Bot never reported: news, so a quiet way to its chat and a Dismiss. */
 function UnreportedActions(props: ActionsProps) {
   const gt = useGT();
@@ -870,7 +802,6 @@ function DeskActions(props: ActionsProps & { approvalLoaded: boolean }) {
   if (item.approval !== undefined && (item.approval.yes || item.approval.no))
     return <ApprovalActions {...actions} loaded={approvalLoaded} />;
   if (item.proposal !== undefined) return <ProposalActions {...actions} />;
-  if (item.suggestion !== undefined) return <SuggestionActions {...actions} />;
   if (item.kind === "question" && item.questionId !== undefined)
     return item.answerFailed === true ? (
       <FailedAnswerActions {...actions} />

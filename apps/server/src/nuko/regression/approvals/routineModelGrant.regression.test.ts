@@ -28,9 +28,7 @@ import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { ServerActivation } from "../../../serverActivation.ts";
 import * as CheckBackService from "../../checkBacks/CheckBackService.ts";
-import * as IntentService from "../../intents/IntentService.ts";
 import * as HistorySearchService from "../../memory/HistorySearchService.ts";
-import * as ProposalService from "../../proposals/ProposalService.ts";
 import { nukoAttestedTurn, nukoBotTurn, nukoCaptureWithThreads } from "../../botTurnNote.ts";
 import { nukoRunLive } from "../../botCallsInFlight.ts";
 import * as WaitService from "../../waits/WaitService.ts";
@@ -211,8 +209,6 @@ it.effect(
       Layer.provide(Layer.mock(WaitService.WaitService)({})),
       Layer.provide(Layer.mock(CheckBackService.CheckBackService)({})),
       Layer.provide(Layer.mock(HistorySearchService.BotHistorySearchService)({})),
-      Layer.provide(Layer.mock(IntentService.IntentService)({})),
-      Layer.provide(Layer.mock(ProposalService.ProposalService)({})),
       Layer.provide(attestedThreads),
     );
 

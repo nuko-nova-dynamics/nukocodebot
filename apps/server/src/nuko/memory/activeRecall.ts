@@ -77,14 +77,14 @@ const normalizeForTriggerMatch = (text: string): string =>
 
 const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
-// Matches IntentService.ts Unicode spaced/unspaced script boundary logic.
+// Unicode spaced/unspaced script boundary logic.
 const UNSPACED_SCRIPTS =
   "\\p{scx=Han}\\p{scx=Hiragana}\\p{scx=Katakana}\\p{scx=Thai}\\p{scx=Lao}\\p{scx=Khmer}\\p{scx=Myanmar}";
 const UNSPACED_SCRIPT_START = new RegExp(`^[${UNSPACED_SCRIPTS}]`, "u");
 const UNSPACED_SCRIPT_END = new RegExp(`[${UNSPACED_SCRIPTS}]$`, "u");
 const SPACED_WORD_CHAR = `(?:(?![${UNSPACED_SCRIPTS}])[\\p{L}\\p{N}\\p{M}])`;
 
-/** Unicode boundary-aware trigger phrase matcher (reusing IntentService semantics). */
+/** Unicode boundary-aware trigger phrase matcher. */
 export function triggerPhraseMatchesText(text: string, rawTrigger: string): boolean {
   const normalizedText = normalizeForTriggerMatch(text);
   const trigger = normalizeForTriggerMatch(rawTrigger);

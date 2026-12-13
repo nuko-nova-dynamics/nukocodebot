@@ -50,7 +50,6 @@ import {
   installFakeEnvironment,
   PROJECT_ID,
   replaceFakeThread,
-  serveProposalsWaiting,
   threadWithApproval,
   threadWithHistory,
   threadWithQuestion,
@@ -624,7 +623,6 @@ describe("Bots-first layout", () => {
       return Stream.never;
     };
     using _chat = answerRpc(NUKO_BOT_CHAT_WS_METHODS.subscribe, record);
-    using _suggestions = answerRpc(NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals, record);
     await page.viewport(1280, 760);
     const { screen } = await openApp("/bots");
     await using _screen = screen;
@@ -632,56 +630,6 @@ describe("Bots-first layout", () => {
     await expect.element(page.getByText(QUESTION)).toBeVisible();
     await vi.waitFor(() => expect(opened).toContain("desk-asking"));
     expect(opened).not.toContain("desk-idle");
-  });
-
-  it("shows an idle Bot's suggestion on Bot home, and counts it", async () => {
-    using _style = useStylesheet();
-    // Fresh Bots, so no chat an earlier test opened is still held.
-    const busy = { ...threadWithHistory("desk-busy", 1), title: "Busy", botConfig: BOT };
-    const idle = { ...threadWithHistory("desk-proposing", 1), title: "Proposing", botConfig: BOT };
-    using _env = installFakeEnvironment([busy, idle], { acceptCommands: true });
-    using _layout = useLayout("conversations");
-    const suggestion = {
-      proposalId: "suggestion-1",
-      dedupKey: "nightly-pr-digest",
-      title: "Send a nightly PR digest",
-      rationale: "You asked about open PRs three evenings in a row.",
-      proposedAction: "Create a 19:00 routine that lists open PRs.",
-      state: "pending" as const,
-      createdAt: "2026-03-17T19:00:00.000Z",
-      decidedAt: null,
-    };
-    const opened: Array<string> = [];
-    // The server lists only the idle Bot's suggestion: nothing else waits on the user.
-    using _waiting = serveProposalsWaiting([
-      {
-        threadId: idle.id,
-        proposals: [],
-        suggestions: [{ proposalId: suggestion.proposalId, createdAt: suggestion.createdAt }],
-      },
-    ]);
-    using _suggestions = answerRpc(
-      NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals,
-      (input: { readonly threadId: string }) => {
-        opened.push(input.threadId);
-        return Stream.make({
-          proposals: input.threadId === idle.id ? [suggestion] : [],
-          truncated: false,
-        }).pipe(Stream.concat(Stream.never));
-      },
-    );
-    await page.viewport(1280, 760);
-    const { screen } = await openApp("/bots");
-    await using _screen = screen;
-
-    // The card itself, from the Bot's own list, with its decision.
-    const card = page.getByRole("listitem").filter({ hasText: suggestion.title });
-    await expect.element(card.getByText(suggestion.rationale)).toBeVisible();
-    await expect.element(card.getByRole("button", { name: "Accept" })).toBeVisible();
-    await expect.element(page.getByRole("heading", { name: "Needs you 1" })).toBeVisible();
-    await expect.element(segment(/^Bots, 1 need you$/)).toBeVisible();
-    expect(opened).toContain(idle.id);
-    expect(opened).not.toContain(busy.id);
   });
 
   it("draws a neutral focus ring on its own controls in the stock theme", async () => {

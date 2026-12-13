@@ -25147,7 +25147,6 @@
   "1574ced5749955e4": "Updating settings",
   "db27ef8d561ce058": "Updating goals",
   "c10c818433246f41": "Checking promises",
-  "f0ec62122c402783": "Drafting a proposal",
   "5bce3646cfce23d0": "Checking alerts",
   "0261ce8d71f13f2b": "Loading a skill",
   "5a1424ef72da1940": "Checking routines",
@@ -26070,12 +26069,6 @@
   "41b680486d9a3d52": "Reguła dla każdego Bota: Aktualizuj zapisze ją też w pamięci wspólnej.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Update",
-  "c063e1b40127540e": "Accepted.",
-  "c3a3d14746c44590": "Odrzucono. Ta propozycja nie zostanie ponownie zasugerowana.",
-  "a68459ba97a35dbb": "Wycofano.",
-  "1c8ead535ab5d4ef": "To nie zostało wysłane albo wynik jest nieznany. Pojawi się tutaj, gdy Nuko ponownie odpowie.",
-  "0d520df40c9252a9": "Akceptuj",
-  "68965c391101effe": "Odrzuć",
   "870af6b844cabc9f": [
     "Asked ",
     {
@@ -26529,7 +26522,6 @@
   "41557df2d71f4807": "Co się działo",
   "ce97bf46c897b503": [["title"], " czeka na Twoją odpowiedź"],
   "eb535a7c68d647a0": "Proponuje zmianę swoich instrukcji",
-  "0aee096b9bc92a22": "Ma dla Ciebie sugestię",
   "cb1114b72cd05d06": "Uruchomić to polecenie?",
   "c0242ad8f4c5315a": "Zmienić ten plik?",
   "148b9f849222bc2d": "Odczytać ten plik?",
@@ -26544,16 +26536,8 @@
   "d9802316d50bf810": "Nieaktualne: instrukcje się zmieniły",
   "8296c1767ef32016": "Zaktualizowano",
   "c842ad1c82fba522": "Nie teraz",
-  "aef83e73f199a71a": "Zaakceptowano",
   "ef82e97e915dc485": "Otwórz czat",
   "a79ed0a130d1c8ec": "Otwórz wątek",
-  "56f4501a0300dfba": [
-    "Zrobi: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "6b67d75d1ab8e512": [
     "Do ",
     {
