@@ -81,6 +81,9 @@ export function refreshMaintenance(root: string, build: string, repo: string) {
     "update.sh",
     "service.ts",
     "maintenance.ts",
+    "build-manifest.ts",
+    "remote-build.ts",
+    "remote-build.sh",
     "catch-up.ts",
     "catch-up-prompt.md",
     "merge.ts",
@@ -1153,11 +1156,13 @@ export function returnRequest(root: string, launcher: number) {
   return "returned" as const;
 }
 
+export const builtFiles = [serverEntry, "apps/server/dist/client/index.html"];
+
 export function build(cwd: string) {
   const tools = toolchain(cwd);
   tools.vp(["i", "--frozen-lockfile"]);
   tools.vp(["run", "--filter", "t3", "build"]);
-  for (const file of [serverEntry, "apps/server/dist/client/index.html"]) {
+  for (const file of builtFiles) {
     if (!NodeFS.existsSync(NodePath.join(cwd, file)))
       throw new Error(`Build did not produce ${file}.`);
   }
