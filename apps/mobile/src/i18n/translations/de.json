@@ -16071,5 +16071,15 @@
   "c4ae929fdb6fc4e8": "Server-Updates",
   "4b615738deb70c94": "Alle aktualisieren",
   "21f3082feec7a4a3": "Updates nicht verfügbar",
-  "7ecfa9a382e5f9d8": "Ein Nuko-Update ist verfügbar."
+  "7ecfa9a382e5f9d8": "Ein Nuko-Update ist verfügbar.",
+  "41cf34ce7b5df3ed": "Glas",
+  "9973ccc33f829f18": [["preset"], ", Glas-Vorlage"],
+  "11b39d76dab0b8e3": "Bots",
+  "b684c896df8188cc": "Threads",
+  "5a326f2a6eba8a23": "Hier erscheinen deine Bots und was jeder von dir braucht.",
+  "88653c580add46dd": "Layout",
+  "4a932283a3536ea5": "Klassisch",
+  "cd0737ce3c0a66e5": "Bots zuerst",
+  "d205c135bc8777b2": "Öffnet bei deinen Bots, mit einem Umschalter Bots | Threads oben in der Liste.",
+  "533fb0544a395150": "Deine Bots stehen über deinen Threads in einer Liste."
 }

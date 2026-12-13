@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import type { GlassPicks } from "./glassPresets";
+import type { GlassPicks } from "@t3tools/shared/nukoGlass/glassPresets";
 
 const NEWER: GlassPicks = { preset: "sage", sky: null, accent: null, clarity: 90, blur: 28 };
 
@@ -10,7 +10,7 @@ async function loadTab() {
   const themePalette = await import("../../themePalette");
   const glassTheme = await import("./glassTheme");
   const storage = await import("./glassCustomizerStorage");
-  const presets = await import("./glassPresets");
+  const presets = await import("@t3tools/shared/nukoGlass/glassPresets");
   return { ...themePalette, ...glassTheme, ...storage, ...presets };
 }
 

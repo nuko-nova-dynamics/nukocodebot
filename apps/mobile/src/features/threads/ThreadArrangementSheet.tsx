@@ -54,6 +54,7 @@ import {
 import { useThreadListNow } from "./use-thread-list-now";
 import { useThreadListV2ShelfPreferences } from "./use-thread-list-v2-shelf-preferences";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { GlassSky } from "../nuko/glass/GlassSky"; // nuko:
 
 const keyOf = (thread: EnvironmentThreadShell) => scopedThreadKey(thread.environmentId, thread.id);
 type Section = "pinned" | "active" | "snoozed" | "settled";
@@ -434,6 +435,8 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
             insets for the camera, instead of the presenting screen's. */}
         <SafeAreaProvider style={{ flex: 1 }}>
           <View className="flex-1 bg-screen">
+            {/* nuko: a modal paints its own Glass sky */}
+            <GlassSky />
             <SafeAreaView style={{ flex: 1 }}>
               <SheetHeader
                 presentation="inline"

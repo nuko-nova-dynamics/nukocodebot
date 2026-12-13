@@ -9,7 +9,7 @@ import { refreshTheme } from "../../hooks/useTheme";
 import { applyThemePalette } from "../../themePalette";
 import { NukoGlassCustomizerSection } from "./glassCustomizer";
 import { GLASS_CUSTOMIZATION_STORAGE_KEY } from "./glassCustomizerStorage";
-import { resolveGlassLook } from "./glassPresets";
+import { resolveGlassLook } from "@t3tools/shared/nukoGlass/glassPresets";
 import { GLASS_THEME_ID, getGlassPicks, setGlassPicks } from "./glassTheme";
 import { createGlassWindowMaterialSync } from "./glassWindowMaterial";
 

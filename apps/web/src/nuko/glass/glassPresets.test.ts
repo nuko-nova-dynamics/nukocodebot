@@ -12,7 +12,7 @@ import {
   saturate,
   toOklch,
   type Rgb,
-} from "./glassColor";
+} from "@t3tools/shared/nukoGlass/glassColor";
 import {
   accentInk,
   DEFAULT_GLASS_PICKS,
@@ -30,7 +30,7 @@ import {
   type GlassAppearance,
   type GlassModeLook,
   type GlassPaneAlphas,
-} from "./glassPresets";
+} from "@t3tools/shared/nukoGlass/glassPresets";
 
 const glassCss = NodeFS.readFileSync(new URL("./glass.css", import.meta.url), "utf8");
 const APPEARANCES = ["light", "dark"] as const;

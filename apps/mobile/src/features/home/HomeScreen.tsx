@@ -133,6 +133,7 @@ import {
 import { buildHomeBots } from "../bots/homeBots";
 import { HomeBotSection } from "../bots/HomeBotSection";
 import { nukoHome } from "../nuko/home/NukoThreadsSection"; // nuko:
+import { useNukoHomeMode } from "../nuko/layout/nukoLayout"; // nuko:
 
 interface HomeScreenProps {
   /** Whether this list is the one on screen; see `useHomeRouteVisible`. */
@@ -406,6 +407,7 @@ export function HomeScreen(props: HomeScreenProps) {
     [projectScopes],
   );
   const { threads } = props;
+  const nukoHomeMode = useNukoHomeMode(); // nuko:
   const homeBots = useMemo(
     () =>
       buildHomeBots({ threads, environmentId: selectedEnvironmentId, searching: hasSearchQuery }),
@@ -939,7 +941,20 @@ export function HomeScreen(props: HomeScreenProps) {
   }
 
   const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
-  const nuko = nukoHome(homeBots, threadListV2Items, hasSearchQuery, props); // nuko:
+  // nuko: leaving the threads for the Bots ends a selection of rows the Bots side does not show.
+  const nuko = nukoHome(
+    homeBots,
+    threadListV2Items,
+    hasSearchQuery,
+    props,
+    nukoHomeMode && {
+      mode: nukoHomeMode.mode,
+      setMode: (mode) => {
+        if (mode === "bots" && selectionMode) cancelSelection();
+        nukoHomeMode.setMode(mode);
+      },
+    },
+  );
 
   const v2ListHeader = (
     <>
@@ -1060,7 +1075,7 @@ export function HomeScreen(props: HomeScreenProps) {
                 onTouchEnd={(event) => trackListTouches(event, false)}
                 onTouchCancel={(event) => trackListTouches(event, false)}
                 renderScrollComponent={Platform.OS === "ios" ? renderHomeScrollView : undefined}
-                data={homeListItems}
+                data={nuko.items(homeListItems)} // nuko:
                 renderItem={renderV2Item}
                 keyExtractor={v2KeyExtractor}
                 getItemType={(item) =>
@@ -1075,7 +1090,8 @@ export function HomeScreen(props: HomeScreenProps) {
                 ListHeaderComponent={nuko.header(v2ListHeader)} // nuko:
                 // Lifted above the rows so an iOS filter menu's dismissal morph is not covered.
                 ListHeaderComponentStyle={{ zIndex: 1 }}
-                ListFooterComponent={
+                ListFooterComponent={nuko.footer(
+                  // nuko:
                   settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0 ? (
                     <ThreadListV2ShowMoreRow
                       pane={sidebarSurface ? "sidebar" : "screen"}
@@ -1087,8 +1103,8 @@ export function HomeScreen(props: HomeScreenProps) {
                           : {})}
                       onPress={() => showMoreOlderSettled(olderSettledShelf, showMoreSettled)}
                     />
-                  ) : null
-                }
+                  ) : null,
+                )}
                 ListEmptyComponent={nuko.empty(v2ListEmpty)} // nuko:
                 style={{ flex: 1 }}
                 automaticallyAdjustsScrollIndicatorInsets={Platform.OS === "ios"}

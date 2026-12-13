@@ -1,4 +1,4 @@
-import type { ThemeColors } from "@t3tools/shared/themePalettes";
+import type { ThemeColors } from "../themePalettes.ts";
 
 /*
  * The solid half of Glass for the default preset (Dusk): each surface's color when translucency

@@ -12,7 +12,7 @@ import {
 } from "../../themePalette";
 import { scheduleGlassPicks } from "./glassCustomizer";
 import { GLASS_CUSTOMIZATION_STORAGE_KEY, readStoredGlassPicks } from "./glassCustomizerStorage";
-import { GLASS_CSS_VARIABLE_NAMES, resolveGlassLook } from "./glassPresets";
+import { GLASS_CSS_VARIABLE_NAMES, resolveGlassLook } from "@t3tools/shared/nukoGlass/glassPresets";
 import { GLASS_THEME, GLASS_THEME_ID, getGlassPicks, setGlassPicks } from "./glassTheme";
 
 const root = document.documentElement;

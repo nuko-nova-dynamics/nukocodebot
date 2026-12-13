@@ -1,4 +1,4 @@
-import type { ThemeColorRole, ThemeColors } from "@t3tools/shared/themePalettes";
+import type { ThemeColorRole, ThemeColors } from "../themePalettes.ts";
 
 import {
   contrastRatio,
@@ -12,8 +12,8 @@ import {
   toHex,
   toOklch,
   type Rgb,
-} from "./glassColor";
-import { GLASS_DARK_COLORS, GLASS_LIGHT_COLORS } from "./glassPalette";
+} from "./glassColor.ts";
+import { GLASS_DARK_COLORS, GLASS_LIGHT_COLORS } from "./glassPalette.ts";
 
 /*
  * Presets and custom picks, resolved into the sky, each pane's tint and the theme colors. A pane's

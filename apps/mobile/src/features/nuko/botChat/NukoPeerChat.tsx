@@ -22,6 +22,7 @@ import type { BotIdentity } from "../../bots/useBotSenders";
 import { NukoUsageReviewSheet } from "../rsi/NukoUsageReviewSheet";
 import { assessPeerConversationBurn } from "./peerChatBurn";
 import { useNukoMinuteClock } from "./useGroupChatBurn";
+import { GlassSky } from "../glass/GlassSky";
 
 function useResolvedPeer(homeEnvironmentId: EnvironmentId, peer: NukoPeerRef) {
   const peerEnvId = peer.environmentId ?? homeEnvironmentId;
@@ -480,6 +481,8 @@ export function NukoPeerChatSheet(props: {
       onRequestClose={props.onClose}
     >
       <View className="flex-1 bg-screen" style={{ paddingBottom: Math.max(insets.bottom, 12) }}>
+        {/* A modal sits outside the screen that paints Glass's sky, so it paints its own. */}
+        <GlassSky />
         <View className="border-b border-border px-4 py-3">
           <View className="flex-row items-center justify-between gap-2">
             <View className="min-w-0 flex-1 flex-row items-center gap-2.5">
