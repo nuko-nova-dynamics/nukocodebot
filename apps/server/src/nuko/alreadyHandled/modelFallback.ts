@@ -322,8 +322,9 @@ export type ToolFreeClassifierCall = (input: {
 }) => Effect.Effect<DayReviewGenerationResult, TextGenerationError>;
 
 /**
- * Gray-zone classifier backed by `generateDayReview` (zero-tool TextGenerators or OpenCode v1
- * isolated empty-dir server): tries primary (8 s) then failover (12 s), failing open on error.
+ * Gray-zone classifier backed by `generateDayReview` (zero-tool TextGenerators, an OpenCode v1
+ * isolated empty-dir server, or an OpenCode v2 session that denies every action): tries primary
+ * (8 s) then failover (12 s), failing open on error.
  */
 export const makeGrayZoneClassifier = (deps: {
   readonly primary: ModelSelection | null;

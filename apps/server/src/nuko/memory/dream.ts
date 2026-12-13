@@ -1132,8 +1132,9 @@ export const DREAM_MANAGED_HOOKS_REASON =
 
 /**
  * The providers whose sessions can run with no tool, no MCP server and no skill: Claude (no
- * built-in tool, strict MCP config, hooks off) and OpenCode (a deny-all ruleset in an empty
- * folder its own server serves). Null: the dream does not run there.
+ * built-in tool, strict MCP config, hooks off) and OpenCode (1.x: a deny-all ruleset in an empty
+ * folder its own server serves; 2.x: a session ruleset that denies every action, which leaves it
+ * no tool). Null: the dream does not run there.
  */
 export type DreamIsolation = "claude" | "opencode";
 

@@ -2538,6 +2538,77 @@ it.layer(Layer.merge(McpProviderSessions.layer, NodeCrypto.layer))("OpenCode2 ad
       assert.equal(created.nativeThreadRef?.nativeId, SESSION);
     }),
   );
+  // nuko: a tool-free run (a nightly dream) keeps a deny-all ruleset whatever the mode.
+  const toolFreeRules = [{ action: "*", resource: "*", effect: "deny" }];
+  const markToolFree = Effect.gen(function* () {
+    const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+    yield* mcpSessions.set({
+      environmentId: EnvironmentId.make("environment:opencode2-adapter"),
+      threadId,
+      providerSessionId: "mcp:opencode2-adapter",
+      providerInstanceId: instanceId,
+      endpoint: "http://127.0.0.1:3773/mcp",
+      authorizationHeader: "Bearer thread-credential",
+      browserToolsAvailable: false,
+      tools: {
+        servers: [
+          {
+            name: "docs",
+            transport: { type: "http", url: "https://docs.example/mcp", headers: [] },
+          },
+        ],
+        disabledSkills: [],
+        fingerprint: "docs",
+        nukoNoTools: true,
+      },
+    });
+    yield* Effect.addFinalizer(() => mcpSessions.clear(threadId));
+  });
+
+  it.effect("opens a tool-free run's session with no tool and a fixed title", () =>
+    Effect.gen(function* () {
+      yield* markToolFree;
+      const runtime = yield* openCode2ReplayRuntime([
+        ...opening,
+        out("session.create", {
+          location: { directory: WORK },
+          model: { providerID: "opencode", id: "big-pickle" },
+          permissions: toolFreeRules,
+          title: "Nuko tool-free run",
+        }),
+        replyData(
+          "session.create",
+          sessionInfo({ permissions: toolFreeRules, title: "Nuko tool-free run" }),
+        ),
+      ]);
+      const created = yield* runtime.ensureThread({
+        threadId,
+        modelSelection: bigPickle,
+        runtimePolicy: policy("full-access"),
+      });
+      assert.equal(created.nativeThreadRef?.nativeId, SESSION);
+    }),
+  );
+
+  it.effect("narrows a resumed tool-free session to no tool and sends its text literally", () =>
+    Effect.gen(function* () {
+      yield* markToolFree;
+      // A command or skill would run before the rules apply, so neither is looked up.
+      const text = "/review the day $grill-me";
+      const { runtime, thread } = yield* resumed([
+        out("session.update", { sessionID: SESSION, permissions: toolFreeRules }),
+        reply("session.update", null),
+        out("session.prompt", { sessionID: SESSION, text }),
+        promptAccepted,
+        event("session.execution.succeeded", { sessionID: SESSION }),
+      ]);
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      const input = turnInput(thread);
+      yield* runtime.startTurn({ ...input, message: { ...input.message, text } });
+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+    }),
+  );
+
   const reconnected = (
     active: Record<string, unknown>,
     ended?: "succeeded" | "failed",
