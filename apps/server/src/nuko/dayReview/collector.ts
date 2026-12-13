@@ -16,7 +16,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
 import { nukoAnswerTurnItemTypes, nukoRunAnswerText } from "../botChat/replyToSender.ts";
-import { nukoIsJulioMessage } from "../julioMessage.ts";
+import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
 import type {
   DayReviewLeftover,
@@ -346,7 +346,7 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
     const briefMessage = messages.find((entry) => entry.first)?.message;
     const brief = reviewText(briefMessage?.text ?? "", BRIEF_MAX_CHARS);
     const julio = messages
-      .filter((entry) => !entry.first && nukoIsJulioMessage(entry.message))
+      .filter((entry) => !entry.first && nukoIsOwnerMessage(entry.message))
       .slice(-JULIO_MAX_MESSAGES)
       .map((entry) => reviewText(entry.message.text, JULIO_MAX_CHARS));
     const answer =

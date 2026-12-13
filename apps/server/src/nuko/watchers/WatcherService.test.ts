@@ -486,7 +486,7 @@ it.effect(
         const routine = yield* routines.save(
           {
             botThreadId: botId,
-            title: "AHF mail",
+            title: "Example Health mail",
             prompt: "Look at:\n{{body}}",
             schedule: { type: "webhook" },
           },

@@ -148,7 +148,7 @@ export const setupWorker = (leaderTitle?: string) => {
   const recorded = new Map<RunId, OrchestrationV2Run>();
   const record = Effect.fn("test.recordWorkerRun")(function* (
     ordinal: number,
-    origin: "julio" | "monitor" | "delegated" | ThreadId,
+    origin: "owner" | "monitor" | "delegated" | ThreadId,
     text = "The build still has work to do.",
     staged = true,
     /** How the turn ended. A restart that cuts a turn ends it as cancelled. */
@@ -184,8 +184,8 @@ export const setupWorker = (leaderTitle?: string) => {
         {
           id: inputId,
           role: "user",
-          createdBy: origin === "julio" ? "user" : "agent",
-          creationSource: origin === "julio" ? "web" : "server",
+          createdBy: origin === "owner" ? "user" : "agent",
+          creationSource: origin === "owner" ? "web" : "server",
           ...(origin === "monitor"
             ? {
                 notification: {
@@ -202,7 +202,7 @@ export const setupWorker = (leaderTitle?: string) => {
                     taskIds: [NodeId.make(`task-${ordinal}`)],
                   },
                 }
-              : origin !== "julio"
+              : origin !== "owner"
                 ? { senderThreadId: origin }
                 : {}),
         },

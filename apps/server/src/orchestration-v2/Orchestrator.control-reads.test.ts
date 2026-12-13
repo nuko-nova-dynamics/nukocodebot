@@ -1001,7 +1001,7 @@ it.effect("ends a Bot's provider session only when its home project changes", ()
       commandId: CommandId.make("create-home-bot"),
       threadId,
       projectId: ProjectId.make("project:scratch"),
-      title: "MWA",
+      title: "Example Studio",
       modelSelection,
       runtimeMode: "full-access",
       interactionMode: "default",
@@ -1042,7 +1042,7 @@ it.effect("ends a Bot's provider session only when its home project changes", ()
       .pipe(Effect.map((context) => context.providerSessions.map((session) => session.id)));
     const home = {
       environmentId: EnvironmentId.make("env:local"),
-      projectId: ProjectId.make("project:mwa"),
+      projectId: ProjectId.make("project:studio"),
     };
 
     yield* attach("session:scratch");

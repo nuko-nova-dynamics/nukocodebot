@@ -1,6 +1,6 @@
 import { nukoQuestionDispatch } from "../../../nuko/botQuestionAnswer.ts"; // nuko:
 import { nukoMcpPendingQuestions } from "../../../nuko/pluginUserInput.ts"; // nuko:
-import { nukoIsJulioMessage, nukoKeepOwnerWords } from "../../../nuko/julioMessage.ts"; // nuko:
+import { nukoIsOwnerMessage, nukoKeepOwnerWords } from "../../../nuko/ownerMessage.ts"; // nuko:
 import { hasHeldWorkerEnd, hasPendingThreadReminder } from "../../../nuko/autoSettle/dbGuards.ts"; // nuko:
 import {
   type CommandId,
@@ -548,7 +548,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           const { messages } = yield* threads
             .getThreadRecords(target.id, ["messages"], { messageRoles: ["user"] })
             .pipe(Effect.mapError(unavailable));
-          if (messages.slice(1).some((message) => nukoIsJulioMessage(message))) {
+          if (messages.slice(1).some((message) => nukoIsOwnerMessage(message))) {
             return yield* new OrchestratorMcpFailure({
               code: "invalid_request",
               message: `Thread ${target.id} has a human follow-up message.`,

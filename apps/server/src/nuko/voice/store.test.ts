@@ -9,7 +9,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../../config.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import { swapNukoOwner } from "../owner.ts";
+import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
 import {
   NUKO_DEFAULT_VOICE,
   NUKO_LEGACY_VOICE,
@@ -61,11 +61,7 @@ it.layer(NodeServices.layer)("Nuko voice profile", (it) => {
 
   it.effect("keeps the old profile for an install from before the owner setting", () =>
     Effect.gen(function* () {
-      const restore = swapNukoOwner({
-        name: "Julio",
-        pronouns: "he",
-        timeZone: "America/New_York",
-      });
+      const restore = swapNukoOwner(JULIO_OWNER);
       yield* Effect.ensuring(
         Effect.gen(function* () {
           yield* insertThread("2026-11-20T00:00:00.000Z");
@@ -88,7 +84,7 @@ it.layer(NodeServices.layer)("Nuko voice profile", (it) => {
             yield* insertThread("2026-11-20T00:00:00.000Z");
             const titled = nukoLegacyVoice();
             assert.include(titled, "# Alex's voice");
-            assert.notInclude(titled, "Julio");
+            assert.notInclude(titled, JULIO_OWNER.name);
             assert.strictEqual(yield* nukoReadVoice(), titled);
             // A file saved under the old title still loads exactly as stored.
             const { baseDir } = yield* ServerConfig.ServerConfig;
@@ -105,11 +101,7 @@ it.layer(NodeServices.layer)("Nuko voice profile", (it) => {
 
   it.effect("publishes the old profile whole, owner-only, with no temp file left", () =>
     Effect.gen(function* () {
-      const restore = swapNukoOwner({
-        name: "Julio",
-        pronouns: "he",
-        timeZone: "America/New_York",
-      });
+      const restore = swapNukoOwner(JULIO_OWNER);
       yield* Effect.ensuring(
         Effect.gen(function* () {
           yield* insertThread("2026-11-20T00:00:00.000Z");
@@ -133,11 +125,7 @@ it.layer(NodeServices.layer)("Nuko voice profile", (it) => {
 
   it.effect("never shows a reader an empty profile while it writes the old one", () =>
     Effect.gen(function* () {
-      const restore = swapNukoOwner({
-        name: "Julio",
-        pronouns: "he",
-        timeZone: "America/New_York",
-      });
+      const restore = swapNukoOwner(JULIO_OWNER);
       yield* Effect.ensuring(
         Effect.gen(function* () {
           yield* insertThread("2026-11-20T00:00:00.000Z");

@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Writes a file Julio added on a card to the attachment store.
+// oxlint-disable effecttsgo/node-builtin-import -- Writes a file Alex added on a card to the attachment store.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -16,7 +16,7 @@ import { ServerSettingsService } from "../../serverSettings.ts";
 import { setNukoOwner } from "../owner.ts";
 import { make, NukoDraftMail } from "./draftMail.ts";
 
-beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
 const bot = ThreadId.make("bot-mail");
 
@@ -32,7 +32,7 @@ const world = (actions: (action: Record<string, unknown>) => Response) => {
   const respond = (request: HttpClientRequest.HttpClientRequest): Response => {
     if (request.url.endsWith("/v1/me")) {
       return Response.json({
-        agent: { id: "agt_1" },
+        agent: { id: "agt_example0000000000" },
         mailboxes: [
           { id: "mb_outlook", address: "alex@acme.test", policy: { levels: { send: "ask" } } },
           { id: "mb_gmail", address: "alex@gmail.example", policy: { levels: { send: "allow" } } },
@@ -90,7 +90,7 @@ const draft: NukoBotDraft = {
   kind: "email",
   to: "management@acme-fitness.example",
   subject: "Re: Membership freeze",
-  body: "Hi,\n\nPlease freeze my membership for December.\n\nJulio",
+  body: "Hi,\n\nPlease freeze my membership for December.\n\nAlex",
   mail: {
     from: { mailboxId: "mb_outlook", address: "alex@acme.test" },
     to: ["management@acme-fitness.example"],
@@ -110,7 +110,7 @@ const draft: NukoBotDraft = {
 };
 
 it.effect(
-  "replies in one action to the pinned message, with Julio's fields and his signed Send",
+  "replies in one action to the pinned message, with Alex's fields and his signed Send",
   () => {
     const test = world(() =>
       Response.json({ status: "executed", result: { messageId: "msg_sent" } }),
@@ -150,7 +150,7 @@ it.effect(
           quote: true,
           cc: ["Ana <ana@example.com>"],
           bcc: [],
-          text: "Hi,\n\nPlease freeze my membership for December.\n\nJulio",
+          text: "Hi,\n\nPlease freeze my membership for December.\n\nAlex",
           attachments: [
             {
               filename: "note.txt",
@@ -170,11 +170,11 @@ it.effect(
       const claims = JSON.parse(
         Buffer.from(reply!.instruction!.split(".")[0]!, "base64url").toString(),
       ) as Record<string, unknown>;
-      assert.strictEqual(claims.agentId, "agt_1");
+      assert.strictEqual(claims.agentId, "agt_example0000000000");
       assert.strictEqual(claims.messageId, "nuko-draft-card:q-1");
-      assert.include(String(claims.text), "Julio pressed Send");
+      assert.include(String(claims.text), "Alex pressed Send");
 
-      // A new email goes with send, from the mailbox Julio left.
+      // A new email goes with send, from the mailbox Alex left.
       const fresh: NukoBotDraft = {
         ...draft,
         mail: {
@@ -190,7 +190,7 @@ it.effect(
         cc: [],
         bcc: [],
         subject: "Re: Membership freeze",
-        text: "Hi,\n\nPlease freeze my membership for December.\n\nJulio",
+        text: "Hi,\n\nPlease freeze my membership for December.\n\nAlex",
         attachments: [],
         signature: false,
       });

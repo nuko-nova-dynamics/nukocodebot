@@ -8,7 +8,7 @@ import * as NodeSqlite from "node:sqlite";
 import { MessageId } from "@t3tools/contracts";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 
-import { nukoIsJulioMessage } from "../../src/nuko/botCreateTool.ts";
+import { nukoIsOwnerMessage } from "../../src/nuko/botCreateTool.ts";
 import { isProviderCommand } from "../../src/orchestration-v2/runOutput.ts";
 
 import { BOTS } from "./cases.ts";
@@ -76,7 +76,7 @@ export async function coverageReport(stateDb: string, since = "2026-11-29T14:00:
     for (const row of rows) {
       const payload = JSON.parse(row.payload) as Payload;
       if (
-        !nukoIsJulioMessage(payload as Parameters<typeof nukoIsJulioMessage>[0]) ||
+        !nukoIsOwnerMessage(payload as Parameters<typeof nukoIsOwnerMessage>[0]) ||
         (payload.text ?? "").trim() === ""
       )
         continue;

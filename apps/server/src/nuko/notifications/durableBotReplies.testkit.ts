@@ -22,7 +22,7 @@ import { ensureUserDeliveryOutboxTable } from "./userDeliveryOutbox.ts";
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 export const botId = ThreadId.make("thread:nico");
-export const envId = EnvironmentId.make("env:hermes-home");
+export const envId = EnvironmentId.make("env:home-server");
 export const providerInstanceId = ProviderInstanceId.make("claude-main");
 export const baseMs = Date.parse("2026-12-10T02:49:00.000Z");
 export const at = (offsetMs: number) => DateTime.makeUnsafe(baseMs + offsetMs);

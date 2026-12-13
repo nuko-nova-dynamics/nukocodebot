@@ -3495,7 +3495,7 @@ it.effect("strips nukoBotTurn attestation when editing a queued Bot message", ()
         senderThreadId: ThreadId.make("thread:nico"),
         nukoBotTurn: {
           bot: "Nico",
-          personRunId: RunId.make("run:nico-julio"),
+          personRunId: RunId.make("run:nico-owner"),
           personOnly: true,
         },
         text: "Original manager instruction.",

@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { nukoClip } from "./botChat/clip.ts";
-import { nukoIsJulioMessage } from "./julioMessage.ts";
+import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import { maskSecretsIncludingCitations } from "./memory/secrets.ts";
 import { ownerWords } from "./owner.ts";
 
@@ -15,11 +15,11 @@ const WORKER_PREVIEW_MAX_CHARS = 900;
  * The line a worker's end notice adds when the owner wrote to it in that turn, so its Bot sees a
  * repeated correction. A steer joins the run, so every message of his in it counts.
  */
-export const nukoWorkerJulioLine = (
+export const nukoWorkerOwnerLine = (
   messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
 ) => {
   const quotes = messages
-    .filter(nukoIsJulioMessage)
+    .filter(nukoIsOwnerMessage)
     .map((message) => message.text.replace(/\s+/g, " ").trim())
     .filter((text) => text !== "")
     .slice(-MAX_QUOTES)
@@ -54,7 +54,7 @@ export const nukoWorkerOwnerNote = (
 ) =>
   projections.getThreadRecords(threadId, ["messages"], { messageRunIds: [runId] }).pipe(
     Effect.map(
-      ({ messages }) => `${nukoWorkerJulioLine(messages)}${nukoWorkerReplyPreviewLine(messages)}`,
+      ({ messages }) => `${nukoWorkerOwnerLine(messages)}${nukoWorkerReplyPreviewLine(messages)}`,
     ),
     Effect.orElseSucceed(() => ""),
   );

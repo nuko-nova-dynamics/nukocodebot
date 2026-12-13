@@ -44,7 +44,7 @@ import {
 } from "../constitution/lineage.ts";
 import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
-import { nukoIsJulioMessage } from "../julioMessage.ts";
+import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import {
   nukoLoadRunHumanReplies,
   nukoResolveRunContinuationContext,
@@ -781,7 +781,7 @@ const make = Effect.gen(function* () {
         threads,
       }))?.grant;
     }
-    const byJulio =
+    const byOwner =
       origin === "julio" || derivedGrant !== undefined
         ? OPEN_WORK_BY_JULIO
         : origin === "other"
@@ -805,7 +805,7 @@ const make = Effect.gen(function* () {
         runId: input.runId,
         title: nukoOpenWorkTitle(input.title) || "Thread",
         machine: input.machine ?? null,
-        byJulio,
+        byOwner,
         mergeGrantJson: kind === "assignment" ? assignmentGrantJson : undefined,
         ...(reconcileGrant === undefined ? {} : { reconcileGrant }),
         at: iso(now),
@@ -968,20 +968,20 @@ const make = Effect.gen(function* () {
   const reachesOwner = Effect.fn("OpenWork.reachesOwner")(
     function* (botThreadId: ThreadId, runId: RunId) {
       const startedBy = yield* projections.getRunMessage(botThreadId, runId);
-      if (startedBy !== undefined && nukoIsJulioMessage(startedBy)) return true;
+      if (startedBy !== undefined && nukoIsOwnerMessage(startedBy)) return true;
       const { chain, effectiveStartedBy } = yield* nukoResolveRunContinuationContext(
         projections,
         botThreadId,
         runId,
         startedBy,
       );
-      if (effectiveStartedBy !== undefined && nukoIsJulioMessage(effectiveStartedBy)) return true;
+      if (effectiveStartedBy !== undefined && nukoIsOwnerMessage(effectiveStartedBy)) return true;
       const chainRunIds = chain.length > 0 ? chain.map((candidate) => candidate.id) : [runId];
       const { messages } = yield* projections.getThreadRecords(botThreadId, ["messages"], {
         messageRunIds: chainRunIds,
         messageRoles: ["user"],
       });
-      return messages.some((entry) => entry.role === "user" && nukoIsJulioMessage(entry));
+      return messages.some((entry) => entry.role === "user" && nukoIsOwnerMessage(entry));
     },
     Effect.orElseSucceed(() => false),
   );
@@ -1069,7 +1069,7 @@ const make = Effect.gen(function* () {
    * nuko: the Bot is in a turn the owner's own message started or joined. A reminder queued now would
    * run after it, even when that turn tells him.
    */
-  const julioTurnRuns = Effect.fn("OpenWork.julioTurnRuns")(
+  const ownerTurnRuns = Effect.fn("OpenWork.ownerTurnRuns")(
     function* (botThreadId: ThreadId) {
       const active = (yield* threads.getThreadShell(botThreadId))?.activeRunId;
       if (active == null) return false;
@@ -1494,7 +1494,7 @@ const make = Effect.gen(function* () {
           // nuko: also catches a result that reached the owner before its item was seen to end.
           // A turn of the owner's that still runs can tell him, so the reminder waits for it to end.
           // Read first: a turn that replies after this read is seen by the delivery check.
-          const turnRuns = yield* julioTurnRuns(ThreadId.make(row.bot_thread_id));
+          const turnRuns = yield* ownerTurnRuns(ThreadId.make(row.bot_thread_id));
           const heard = yield* reportIfHeard(row);
           if (heard === "heard") touched.add(row.bot_thread_id);
           else if (heard === "no" && !turnRuns) yield* wake(row, "unreported", now);
@@ -1766,7 +1766,7 @@ const make = Effect.gen(function* () {
         .createTasks({
           botThreadId: input.botThreadId,
           owner: input.owner,
-          byJulio: OPEN_WORK_NOT_JULIO,
+          byOwner: OPEN_WORK_NOT_JULIO,
           tasks: specs,
           ...(input.claim === undefined
             ? {}

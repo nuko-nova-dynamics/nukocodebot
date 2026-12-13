@@ -118,7 +118,7 @@ it.effect(
       setConstitutionStoreForTest(store);
       try {
         const releaseGrant = deriveTaskGrantFromOwnerTurn({
-          byJulio: true,
+          byOwner: true,
           originBotThreadId: botId,
           originRunId: "run-julio-1",
           grantedAtMs: 1_000,
@@ -500,7 +500,7 @@ it.effect(
       try {
         const heldWorkerId = ThreadId.make("worker-live-hold");
         const holdGrant = deriveTaskGrantFromOwnerTurn({
-          byJulio: true,
+          byOwner: true,
           originBotThreadId: regularBotId,
           originRunId: "run-live-hold",
           grantedAtMs: 9_000,
