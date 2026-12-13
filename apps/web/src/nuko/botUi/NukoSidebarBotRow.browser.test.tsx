@@ -40,13 +40,13 @@ function makeBot(input: {
 describe("NukoSidebarBotRowBody", () => {
   it("renders expanded citation comments instead of 'You: Assistant quote Assistant quote'", async () => {
     const rawUserMessage =
-      "[Assistant quote](t3-citation://v1/env-home/bot-miami/msg-1?text=Stripe+requires+onboarding&start=0&end=24&prefix=&suffix=&comment=they+need+bank+account+odnt+them%3F) " +
-      "[Assistant quote](t3-citation://v1/env-home/bot-miami/msg-1?text=Domain+registered+in+JJ%27s+name&start=25&end=55&prefix=&suffix=)";
+      "[Assistant quote](t3-citation://v1/env-home/bot-studio/msg-1?text=Stripe+requires+onboarding&start=0&end=24&prefix=&suffix=&comment=they+need+bank+account+odnt+them%3F) " +
+      "[Assistant quote](t3-citation://v1/env-home/bot-studio/msg-1?text=Domain+registered+in+JJ%27s+name&start=25&end=55&prefix=&suffix=)";
     const preview = nukoBotMessagePreview(rawUserMessage);
     expect(preview).toBe("they need bank account odnt them? Domain registered in JJ's name");
 
     const bot = makeBot({
-      id: "bot-miami",
+      id: "bot-studio",
       title: "Acme",
       chatLine: {
         at: "2026-12-08T22:44:07.447Z",

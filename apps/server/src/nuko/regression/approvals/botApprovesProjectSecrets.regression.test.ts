@@ -554,7 +554,7 @@ it.effect(
       expect(resiApproval.threadId).toBe(WORKER_ID);
       expect(resiApproval.requestId).toBe(resiRequestId);
       expect(resiApproval.decisions).toEqual(["accept", "decline"]);
-      expect(resiApproval.onlyJulio).toBeUndefined();
+      expect(resiApproval.onlyOwner).toBeUndefined();
 
       const accepted = yield* nukoApprovalActions.respond({
         action: "respond",
@@ -594,7 +594,7 @@ it.effect(
         (entry) => entry.requestId === hiddenGlobalId,
       );
       expect(hiddenApproval?.decisions).toEqual(["decline"]);
-      expect(hiddenApproval?.onlyJulio).toContain("EXPO_TOKEN_NUKO_NOVA");
+      expect(hiddenApproval?.onlyOwner).toContain("EXPO_TOKEN_NUKO_NOVA");
 
       // 3. Global / outside-project secret: stays owner-only; Bot may still decline ("Don't allow").
       const outsideRequestId = RuntimeRequestId.make("req:outside-secret");
@@ -674,7 +674,7 @@ it.effect(
         (entry) => entry.requestId === otherProjectReqId,
       );
       expect(otherApproval?.decisions).toEqual(["decline"]);
-      expect(otherApproval?.onlyJulio).toContain("project list");
+      expect(otherApproval?.onlyOwner).toContain("project list");
 
       // 6. UI-grouped user thread (never launched by the Bot): stays owner-only in both
       //    t3_bot_approval AND under the orchestrator commit lock (botChain.ts).
@@ -1092,7 +1092,7 @@ it.effect(
       expect(listed.skippedWorkers).toBeUndefined();
       expect(listed.approvals).toHaveLength(1);
       expect(listed.approvals[0]?.decisions).toEqual(["accept", "decline"]);
-      expect(listed.approvals[0]?.onlyJulio).toBeUndefined();
+      expect(listed.approvals[0]?.onlyOwner).toBeUndefined();
 
       const answered = yield* nukoApprovalActions
         .respond({
@@ -1188,7 +1188,7 @@ it.effect(
         .pipe(Effect.provide(askRuleLayer));
       const ruledEntry = listedRuled.approvals.find((entry) => entry.requestId === ruledReqId);
       expect(ruledEntry?.decisions).toEqual(["decline"]);
-      expect(ruledEntry?.onlyJulio).toBeDefined();
+      expect(ruledEntry?.onlyOwner).toBeDefined();
 
       const peerCallsBefore = peerCalls.length;
       const acceptRuled = yield* nukoApprovalActions
@@ -1234,7 +1234,7 @@ it.effect(
         (entry) => entry.requestId === clippedReqId,
       );
       expect(clippedEntry?.decisions).toEqual(["decline"]);
-      expect(clippedEntry?.onlyJulio).toContain("too long");
+      expect(clippedEntry?.onlyOwner).toContain("too long");
     }).pipe(Effect.provide(baseLayer));
   },
 );

@@ -134,7 +134,7 @@ export const nukoBotPromisesAction = Effect.fn("Nuko.botPromises")(function* (
   // message records or settles a promise. A brief that read mail is such text too.
   const turn = yield* nukoCallerTurn(threads, callerId);
   if (turn.runId === null) return yield* failure("This turn could not be read.");
-  if (!turn.byJulio) {
+  if (!turn.byOwner) {
     return yield* failure(
       renderOwnerText(
         "Only a turn {{owner's}} own message started can record or settle {{their}} promises. When {{their}} morning brief lists one under Done, ask {{them}} to confirm it.",
@@ -145,7 +145,7 @@ export const nukoBotPromisesAction = Effect.fn("Nuko.botPromises")(function* (
   const id = (yield* SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
     Effect.provide(SecureRandom.layerWebCrypto),
   )).slice(0, 8);
-  const sourceRef = `${callerId}:${turn.julioMessageId ?? turn.runId}`;
+  const sourceRef = `${callerId}:${turn.ownerMessageId ?? turn.runId}`;
 
   if (input.action === "add") {
     if (input.text === undefined || input.who === undefined) {

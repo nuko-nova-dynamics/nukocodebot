@@ -16,7 +16,7 @@ import * as Effect from "effect/Effect";
 
 import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import { nukoIsJulioMessage } from "./julioMessage.ts";
+import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import {
   nukoMessaged,
   nukoResolveRunContinuationContext,
@@ -118,7 +118,7 @@ export const makeNukoBotChatLine = (
       key: `user:${item.id}`,
       at: itemAt(item),
       text,
-      byUser: nukoIsJulioMessage(sender),
+      byUser: nukoIsOwnerMessage(sender),
     } satisfies ShownLine;
   });
 

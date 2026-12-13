@@ -19,9 +19,10 @@ import { nukoBotGoalsUpdateAction } from "./botGoalsTool.ts";
 import { nukoBotProjectsUpdateAction } from "./botProjectsTool.ts";
 import { nukoBotNotificationsAction } from "./notifications/tools.ts";
 import { nukoTestBotRun } from "./testing/botRun.ts";
-import { JULIO_OWNER, setNukoOwner, swapNukoOwner } from "./owner.ts";
+import { setNukoOwner, swapNukoOwner } from "./owner.ts";
+import { TEST_OWNER } from "./testOwner.ts";
 
-beforeEach(() => swapNukoOwner(JULIO_OWNER));
+beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 const here = EnvironmentId.make("env-here");
 const botId = ThreadId.make("bot-nico");
@@ -29,10 +30,10 @@ const runId = RunId.make("run-1");
 const at = "2026-12-01T00:00:00.000Z";
 
 /**
- * A chief Bot in a run that Julio's own message started, one he only steered (nothing of his
+ * A chief Bot in a run that Alex's own message started, one he only steered (nothing of his
  * started it), or a wake the server dispatched that he steered. The tools act only in the first.
  */
-const world = (start: "julio" | "onlySteered" | "notification") => {
+const world = (start: "owner" | "onlySteered" | "notification") => {
   const orchestration = makeOrchestration();
   const bot = orchestration.addThread(botId, {
     botConfig: {
@@ -58,7 +59,7 @@ const world = (start: "julio" | "onlySteered" | "notification") => {
     getThreadShell: (threadId) => Effect.succeed((threadId === botId ? { ...bot } : null) as never),
     getThreadRecords: () =>
       Effect.succeed(
-        start === "julio"
+        start === "owner"
           ? nukoTestBotRun({ threadId: botId, runId })
           : nukoTestBotRun({
               threadId: botId,
@@ -79,7 +80,7 @@ const world = (start: "julio" | "onlySteered" | "notification") => {
         environmentId: here,
         capabilities: new Set(["orchestration"] as const),
         issuedAt: 1,
-        requestNamespace: "julio-turn-test",
+        requestNamespace: "alex-turn-test",
         client: undefined,
         thread: {
           threadId: botId,
@@ -94,9 +95,9 @@ const world = (start: "julio" | "onlySteered" | "notification") => {
   return { orchestration, run };
 };
 
-// nuko: regression: every message in the run was Julio's, so a run he only steered passed as his
+// nuko: regression: every message in the run was Alex's, so a run he only steered passed as his
 // turn for the tools that act only in it, though his message did not start it.
-describe("tools that act only in a turn Julio's own message started", () => {
+describe("tools that act only in a turn Alex's own message started", () => {
   it.effect.each([
     {
       name: "goals",
@@ -115,20 +116,20 @@ describe("tools that act only in a turn Julio's own message started", () => {
             projectId: ProjectId.make("project:web"),
           }),
         ),
-      refusal: "Only a turn Julio's own message started",
+      refusal: "Only a turn Alex's own message started",
     },
     {
       name: "notifications",
       action: () => Effect.asVoid(nukoBotNotificationsAction({ message: "list" })),
-      refusal: "Only a turn Julio's own message started",
+      refusal: "Only a turn Alex's own message started",
     },
   ])(
-    "$name: acts in Julio's turn, refused in runs he only steered or wakes he steered",
+    "$name: acts in Alex's turn, refused in runs he only steered or wakes he steered",
     ({ action, refusal }) =>
       Effect.gen(function* () {
-        const julio = world("julio");
-        yield* julio.run(action());
-        assert.lengthOf(julio.orchestration.dispatched, 1);
+        const alex = world("owner");
+        yield* alex.run(action());
+        assert.lengthOf(alex.orchestration.dispatched, 1);
 
         for (const mode of ["onlySteered", "notification"] as const) {
           const steered = world(mode);
@@ -142,13 +143,13 @@ describe("tools that act only in a turn Julio's own message started", () => {
 
 it.effect("names another owner when it refuses a notification change", () =>
   Effect.gen(function* () {
-    setNukoOwner({ name: "Alex", pronouns: "they" });
+    setNukoOwner({ name: "Sam", pronouns: "they" });
     const refused = yield* Effect.flip(
       world("onlySteered").run(Effect.asVoid(nukoBotNotificationsAction({ message: "list" }))),
     );
     assert.strictEqual(
       refused.message,
-      "Only a turn Alex's own message started can change notification settings. Tell them what you would change and change it when they ask.",
+      "Only a turn Sam's own message started can change notification settings. Tell them what you would change and change it when they ask.",
     );
   }),
 );

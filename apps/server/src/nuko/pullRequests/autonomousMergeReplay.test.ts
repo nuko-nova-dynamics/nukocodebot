@@ -28,7 +28,7 @@ const BOT_ID = ThreadId.make("bot-acme");
 const WORKER_ID = ThreadId.make("worker-acme-1");
 const SHOT_UUID = "https://github.com/user-attachments/assets/12345678-1234-1234-1234-123456789abc";
 
-const JULIO_GRANT = { kind: "julio" as const, allowedBaseBranches: [] as ReadonlyArray<string> };
+const OWNER_GRANT = { kind: "julio" as const, allowedBaseBranches: [] as ReadonlyArray<string> };
 
 const baseGate = (overrides: Partial<MergeGateInput> = {}): MergeGateInput => ({
   state: "OPEN",
@@ -54,7 +54,7 @@ const baseGate = (overrides: Partial<MergeGateInput> = {}): MergeGateInput => ({
     checks: [{ name: `vp test run (7,218 tests passed, ${HEAD_SHORT})`, result: "passed" }],
     screenshots: [],
   },
-  taskGrant: JULIO_GRANT,
+  taskGrant: OWNER_GRANT,
   ...overrides,
 });
 
@@ -1348,7 +1348,7 @@ it.effect(
       setConstitutionStoreForTest(store);
       try {
         const grant = deriveTaskGrantFromOwnerTurn({
-          byJulio: true,
+          byOwner: true,
           originBotThreadId: BOT_ID,
           originRunId: "bot-run-690",
           grantedAtMs: 1_000,

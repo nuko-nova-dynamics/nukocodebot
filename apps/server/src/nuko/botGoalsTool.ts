@@ -107,7 +107,7 @@ const failure = (message: string) =>
 export function nukoBotGoalToolEdit(input: {
   readonly params: GoalsUpdateInput;
   readonly goals: ReadonlyArray<NukoBotGoal>;
-  readonly byJulio: boolean;
+  readonly byOwner: boolean;
   /** the owner's message and another thread's share the turn, so who asked is unclear. */
   readonly mixed?: boolean;
   readonly at: string;
@@ -136,7 +136,7 @@ export function nukoBotGoalToolEdit(input: {
         ...(params.cadence == null ? {} : { cadence: params.cadence }),
         ...(params.waitingOn == null ? {} : { waitingOn: params.waitingOn }),
         state: "open",
-        setBy: input.byJulio ? "julio" : "bot",
+        setBy: input.byOwner ? "julio" : "bot",
         createdAt: at,
         changedAt: at,
       },
@@ -148,7 +148,7 @@ export function nukoBotGoalToolEdit(input: {
   if (params.action === "remove") {
     if (goal.state === "open")
       return "This goal is still open. Complete or drop it first, then remove it.";
-    if (goal.setBy === "julio" && !input.byJulio)
+    if (goal.setBy === "julio" && !input.byOwner)
       return renderOwnerText(
         "{{Owner}} set this goal, so only a turn {{their}} own message started can remove it.",
       );
@@ -180,7 +180,7 @@ export function nukoBotGoalToolEdit(input: {
       return "Only an open goal can have a blocker (waitingOn).";
     }
   }
-  if (goal.setBy === "julio" && !input.byJulio && params.action !== "complete") {
+  if (goal.setBy === "julio" && !input.byOwner && params.action !== "complete") {
     return renderOwnerText(
       "{{Owner}} set this goal, so only a turn {{their}} own message started can change, drop or reopen it. You may complete it once it is met.",
     );
@@ -216,8 +216,8 @@ export const nukoBotGoalsUpdateAction = Effect.fn("Nuko.botGoalsUpdate")(functio
   const edit = nukoBotGoalToolEdit({
     params,
     goals: shell.botConfig.goals ?? [],
-    byJulio: turn.byJulio,
-    mixed: turn.someByJulio && !turn.byJulio,
+    byOwner: turn.byOwner,
+    mixed: turn.someByOwner && !turn.byOwner,
     at,
     newId,
     protectedPaths,

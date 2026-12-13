@@ -6432,7 +6432,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           message: {
             createdBy: "user",
             creationSource: "mobile",
-            messageId: MessageId.make("julio-streamed-steer"),
+            messageId: MessageId.make("owner-streamed-steer"),
             text: "Settle threads that are done and check Ember.",
             attachments: [],
           },
@@ -6551,7 +6551,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           message: {
             createdBy: "user",
             creationSource: "mobile",
-            messageId: MessageId.make("julio-unstreamed-steer"),
+            messageId: MessageId.make("owner-unstreamed-steer"),
             text: "One more follow-up.",
             attachments: [],
           },
@@ -6598,12 +6598,12 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         );
         assert.deepEqual(steerEvents, [
           {
-            messageId: MessageId.make("julio-streamed-steer"),
+            messageId: MessageId.make("owner-streamed-steer"),
             atPromptStart: false,
             beforeTurnItemId: expectedStreamedReplyItemId,
           },
           {
-            messageId: MessageId.make("julio-unstreamed-steer"),
+            messageId: MessageId.make("owner-unstreamed-steer"),
             atPromptStart: true,
             beforeTurnItemId: undefined,
           },
@@ -8115,7 +8115,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         freshQueueOnReopen: true,
       });
       const now = yield* DateTime.now;
-      const oldRules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+      const oldRules = "[Nuko Bot rules]\n- Ask Alex before you send anything.";
       const newRules = `${oldRules}\n- End every reply with the word KIWI.`;
       const turn = (ordinal: number, rules: string) => ({
         ...makeClaudeTestTurnInput({
@@ -8170,7 +8170,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         freshQueueOnReopen: true,
       });
       const now = yield* DateTime.now;
-      const oldRules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+      const oldRules = "[Nuko Bot rules]\n- Ask Alex before you send anything.";
       const newRules = `${oldRules}\n- End every reply with the word KIWI.`;
       const turn = (ordinal: number, rules: string) => ({
         ...makeClaudeTestTurnInput({
@@ -8221,7 +8221,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.include(contents[2], "nuko_session_rules_update");
       assert.notInclude(contents[2], "KIWI");
       assert.include(contents[3], "nuko_session_rules_update");
-      assert.include(contents[3], "Ask Julio before you send anything.");
+      assert.include(contents[3], "Ask Alex before you send anything.");
       assert.notInclude(contents[3], "KIWI");
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
@@ -17115,7 +17115,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* Queue.shutdown(processQueues[0]!);
         yield* Deferred.await(exitAsked);
 
-        const julio = {
+        const owner = {
           ...makeClaudeTestTurnInput({
             threadId,
             providerThread: { ...providerThread, status: "active" },
@@ -17128,8 +17128,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           runOrdinal: 2,
         };
         yield* nukoTurnHanded(session, threadId, providerThread.id, 2);
-        yield* runtime.startTurn(julio);
-        yield* nukoTurnTaken(threadId, julio.runId, 2);
+        yield* runtime.startTurn(owner);
+        yield* nukoTurnTaken(threadId, owner.runId, 2);
         assert.lengthOf(processQueues, 2);
         const prompt = offered.at(-1)!.uuid!;
         yield* Queue.offer(
@@ -17152,11 +17152,11 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         );
         yield* changes.until(() =>
           events.some(
-            (event) => event.type === "turn_item.updated" && event.turnItem.runId === julio.runId,
+            (event) => event.type === "turn_item.updated" && event.turnItem.runId === owner.runId,
           ),
         );
 
-        assert.isNull(nukoCallRun(threadId, nukoCallArrival(), julio.runId), "the old wake works");
+        assert.isNull(nukoCallRun(threadId, nukoCallArrival(), owner.runId), "the old wake works");
         if (first === "the new turn's result") {
           yield* Queue.offer(
             processQueues[1]!,
@@ -17167,14 +17167,14 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           );
           yield* changes.until(() => terminals().length === 2);
           assert.isNull(
-            nukoCallRun(threadId, nukoCallArrival(), julio.runId),
+            nukoCallRun(threadId, nukoCallArrival(), owner.runId),
             "the old process may still work on its wake",
           );
           return;
         }
         yield* Deferred.succeed(exited, undefined);
         yield* changes.until(
-          () => nukoCallRun(threadId, nukoCallArrival(), julio.runId) === julio.runId,
+          () => nukoCallRun(threadId, nukoCallArrival(), owner.runId) === owner.runId,
         );
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );

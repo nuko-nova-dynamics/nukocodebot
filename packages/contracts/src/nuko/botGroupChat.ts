@@ -94,7 +94,7 @@ const WORD_CHAR = /[\p{L}\p{N}_]/u;
 
 /**
  * Finds members explicitly addressed via `@<Name>` in `message`.
- * Resolves each `@` mention to the longest matching roster name so `@Miami Web AI` never matches `Miami`.
+ * Resolves each `@` mention to the longest matching roster name so `@Example Studio` never matches `Example`.
  */
 export function nukoFindAddressedMemberKeys<M extends NukoBotGroupMember>(
   message: string,
@@ -193,7 +193,7 @@ export function nukoSelectGroupRecipients<M extends NukoBotGroupMember>(input: {
   }
 
   // Match @mentions against the full roster (including the caller) before excluding self so
-  // quoting "@Miami Web AI" as Miami Web AI never falls through to a shorter name like "Miami".
+  // quoting "@Example Studio" as Example Studio never falls through to a shorter name like "Example".
   const addressedKeys = nukoFindAddressedMemberKeys(input.message, input.members);
   const addressedOthers = others.filter((member) =>
     addressedKeys.has(nukoBotGroupMemberKey(member.threadId, member.environmentId)),

@@ -194,7 +194,7 @@ export function DraftFileList(props: {
             </Text>
             {file.status === "failed" ? (
               <Text className="font-sans text-xs text-warning-foreground">
-                <T context="a Bot's email draft card: a file Julio added did not upload">
+                <T context="a Bot's email draft card: a file the owner added did not upload">
                   Not uploaded
                 </T>
               </Text>

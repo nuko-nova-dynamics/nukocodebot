@@ -102,7 +102,7 @@ export const nukoMemoryOffNotice = Effect.fn("Nuko.memoryOffNotice")(function* (
     // Loaded on use: callerTurn reaches the orchestrator, which imports botChain, which imports this.
     const { nukoCallerTurn } = yield* Effect.promise(() => import("../callerTurn.ts"));
     // The owner started the run; a Bot's steer since does not take the nudge away.
-    if (!(yield* nukoCallerTurn(threads, botId)).startedByJulio) return false;
+    if (!(yield* nukoCallerTurn(threads, botId)).startedByOwner) return false;
     const now = yield* DateTime.now;
     return yield* claimMemorySetupNudge(sql.value, botId, DateTime.toEpochMillis(now));
   }).pipe(Effect.orElseSucceed(() => false));

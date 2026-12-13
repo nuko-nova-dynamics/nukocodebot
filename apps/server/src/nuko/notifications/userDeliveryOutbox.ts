@@ -28,7 +28,7 @@ import type * as SqlError from "effect/sql/SqlError";
 import type * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import type { NukoBotChat } from "../botChat/BotChatService.ts";
-import { nukoIsJulioMessage } from "../julioMessage.ts";
+import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import type {
   buildNukoPushDelivery,
   NukoPushCurrentItem,
@@ -644,7 +644,7 @@ export const makeNukoUserDeliveryProcessor = (deps: {
             );
       const chainRunIds =
         chain.length > 0 ? chain.map((r) => r.id) : row.runId === null ? [] : [row.runId];
-      const julioJoined =
+      const ownerJoined =
         inheritedOwner === "human" ||
         (chainRunIds.length === 0
           ? false
@@ -653,7 +653,7 @@ export const makeNukoUserDeliveryProcessor = (deps: {
               messageRoles: ["user"],
             })).messages.some(
               (message) =>
-                nukoIsJulioMessage(message) &&
+                nukoIsOwnerMessage(message) &&
                 (message.runId !== row.runId ||
                   DateTime.toEpochMillis(message.createdAt) <= Date.parse(row.occurredAt)),
             ));
@@ -661,7 +661,7 @@ export const makeNukoUserDeliveryProcessor = (deps: {
         effectiveStartedBy,
         nukoStoredPreview(text),
         urgent,
-        julioJoined,
+        ownerJoined,
       );
       yield* dispatchMessagedIfNotOlder(thread, row.deliveryId, row.occurredAt, messaged);
       yield* dispatchChatLineIfNewer(thread, row.deliveryId, row.occurredAt, text);
@@ -806,21 +806,21 @@ export const makeNukoPushOutboxDeliverer = (deps: {
       const lastReply = replies.at(-1);
       if (lastReply === undefined) return null;
       const chainRunIds = chain.length > 0 ? chain.map((r) => r.id) : [runId];
-      const julioJoined =
+      const ownerJoined =
         inheritedOwner === "human" ||
         (yield* projections.getThreadRecords(row.threadId, ["messages"], {
           messageRunIds: chainRunIds,
           messageRoles: ["user"],
         })).messages.some(
           (message) =>
-            nukoIsJulioMessage(message) &&
+            nukoIsOwnerMessage(message) &&
             (message.runId !== runId || DateTime.toEpochMillis(message.createdAt) <= lastReply.at),
         );
       const derived = nukoMessagedKind(
         effectiveStartedBy,
         nukoStoredPreview(lastReply.text),
         false,
-        julioJoined,
+        ownerJoined,
       );
       const effectiveConfig = {
         ...thread.botConfig,
@@ -869,7 +869,7 @@ export const makeNukoPushOutboxDeliverer = (deps: {
             );
       const chainRunIds =
         chain.length > 0 ? chain.map((r) => r.id) : row.runId === null ? [] : [row.runId];
-      const julioJoined =
+      const ownerJoined =
         inheritedOwner === "human" ||
         (chainRunIds.length === 0
           ? false
@@ -878,7 +878,7 @@ export const makeNukoPushOutboxDeliverer = (deps: {
               messageRoles: ["user"],
             })).messages.some(
               (message) =>
-                nukoIsJulioMessage(message) &&
+                nukoIsOwnerMessage(message) &&
                 (message.runId !== row.runId ||
                   DateTime.toEpochMillis(message.createdAt) <= Date.parse(row.occurredAt)),
             ));
@@ -886,7 +886,7 @@ export const makeNukoPushOutboxDeliverer = (deps: {
         effectiveStartedBy,
         nukoStoredPreview(text),
         urgent,
-        julioJoined,
+        ownerJoined,
       );
       const effectiveConfig = {
         ...thread.botConfig,

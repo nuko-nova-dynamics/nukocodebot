@@ -396,7 +396,7 @@ describe("createBotFeedDeriver", () => {
 
   it("moves Bot-to-Bot messages, handoffs, and peer replies to a compact marker while keeping send_to_user in main chat", () => {
     const peerRun = RunId.make("turn-peer");
-    const replyRun = RunId.make("turn-miami-reply");
+    const replyRun = RunId.make("turn-studio-reply");
     const baseFromNico = message("from-nico", "user", 2, "Hey Acme, check Sam's email.", peerRun);
     if (baseFromNico.type !== "message") throw new Error("expected message");
     const fromNico: ThreadFeedEntry = {
@@ -410,7 +410,7 @@ describe("createBotFeedDeriver", () => {
     };
     const peerActions = group("peer-actions", 3, [
       {
-        ...(activity("ask-miami", 3, {
+        ...(activity("ask-studio", 3, {
           type: "dynamic_tool",
           status: "completed",
           runId: peerRun,
@@ -419,7 +419,7 @@ describe("createBotFeedDeriver", () => {
           output: {
             nukoChat: {
               kind: "handoff",
-              threadId: "bot-miami",
+              threadId: "bot-studio",
               name: "Acme",
               text: "Check the live stream schedule for Sam.",
             },
@@ -444,24 +444,24 @@ describe("createBotFeedDeriver", () => {
         runId: peerRun,
       } as never,
     ]);
-    const baseMiamiAnswer = message(
-      "from-miami",
+    const baseStudioAnswer = message(
+      "from-studio",
       "user",
       6,
       "Acme's answer to your message:\n\nLive stream is up.",
       replyRun,
     );
-    if (baseMiamiAnswer.type !== "message") throw new Error("expected message");
-    const fromMiami: ThreadFeedEntry = {
-      ...baseMiamiAnswer,
+    if (baseStudioAnswer.type !== "message") throw new Error("expected message");
+    const fromStudio: ThreadFeedEntry = {
+      ...baseStudioAnswer,
       message: {
-        ...baseMiamiAnswer.message,
+        ...baseStudioAnswer.message,
         createdBy: "agent",
         creationSource: "server",
-        senderThreadId: ThreadId.make("bot-miami"),
+        senderThreadId: ThreadId.make("bot-studio"),
       },
     };
-    const sentToJulio: ThreadFeedEntry = {
+    const sentToOwner: ThreadFeedEntry = {
       type: "sent-message",
       id: "turn-item:tool:9",
       createdAt: at(7),
@@ -471,13 +471,13 @@ describe("createBotFeedDeriver", () => {
     const feed: ThreadFeedEntry[] = [
       message("setup", "user", 0),
       message("alex-ask", "user", 1, "Yes, send it"),
-      message("acme-reply-julio", "assistant", 1, "Sent to Sam."),
+      message("acme-reply-owner", "assistant", 1, "Sent to Sam."),
       fromNico,
       peerActions,
       message("acme-reply-nico", "assistant", 5, "Sent you the findings.", peerRun),
-      fromMiami,
-      sentToJulio,
-      message("acme-internal-after-miami", "assistant", 8, "Told Alex.", replyRun),
+      fromStudio,
+      sentToOwner,
+      message("acme-internal-after-studio", "assistant", 8, "Told Alex.", replyRun),
     ];
 
     const derive = createBotFeedDeriver();
@@ -492,17 +492,17 @@ describe("createBotFeedDeriver", () => {
       }),
     ).toEqual([
       "alex-ask",
-      "acme-reply-julio",
+      "acme-reply-owner",
       "peer:bot-nico:2",
-      "peer:bot-miami:2",
+      "peer:bot-studio:2",
       "turn-item:tool:9",
-      "peer:bot-miami:1",
+      "peer:bot-studio:1",
     ]);
     // Re-deriving keeps memo identity for unchanged peer marker rows.
     expect(derive(feed, settled).rows[2]).toBe(rows[2]);
 
     const conversations = deriveBotPeerConversations(feed, { latestRun: null });
-    expect(conversations.map((c) => c.peer.key)).toEqual(["bot-miami", "bot-nico"]);
+    expect(conversations.map((c) => c.peer.key)).toEqual(["bot-studio", "bot-nico"]);
     expect(conversations[0]?.messages.map((m) => [m.direction, m.text])).toEqual([
       ["to-peer", "Check the live stream schedule for Sam."],
       ["from-peer", "Live stream is up."],
@@ -561,9 +561,9 @@ describe("createBotFeedDeriver", () => {
         peerWorker,
         message("a-nico", "assistant", 3, "Deploy checked.", mixedRun),
         steer1,
-        message("a-julio-1", "assistant", 5, "Metrics look good.", mixedRun),
+        message("a-owner-1", "assistant", 5, "Metrics look good.", mixedRun),
         steer2,
-        message("a-julio-2", "assistant", 7, "Zero alerts.", mixedRun),
+        message("a-owner-2", "assistant", 7, "Zero alerts.", mixedRun),
       ],
       settled,
     );
@@ -580,9 +580,9 @@ describe("createBotFeedDeriver", () => {
       "nuko-action:peer-worker",
       "peer:bot-nico:1",
       "alex-steer-1",
-      "a-julio-1",
+      "a-owner-1",
       "alex-steer-2",
-      "a-julio-2",
+      "a-owner-2",
     ]);
   });
 
@@ -638,24 +638,30 @@ describe("createBotFeedDeriver", () => {
     const homeEnv = EnvironmentId.make("env-home");
     const remoteEnv = EnvironmentId.make("env-laptop");
     const nicoId = ThreadId.make("bot-nico");
-    const jwcId = ThreadId.make("bot-acme");
-    const miamiId = ThreadId.make("bot-miami");
+    const acmeId = ThreadId.make("bot-acme");
+    const studioId = ThreadId.make("bot-studio");
     const groupRun = RunId.make("run-life-chat");
     const members = [
       { threadId: nicoId, environmentId: homeEnv, name: "Nico" },
-      { threadId: jwcId, environmentId: homeEnv, name: "Acme" },
-      { threadId: miamiId, environmentId: remoteEnv, name: "Acme Web" },
+      { threadId: acmeId, environmentId: homeEnv, name: "Acme" },
+      { threadId: studioId, environmentId: remoteEnv, name: "Acme Web" },
     ];
 
-    const fromJwcBase = message("g-in", "user", 2, "Should we move Sunday lunch to 1pm?", groupRun);
-    if (fromJwcBase.type !== "message") throw new Error("expected message");
-    const fromJwc: ThreadFeedEntry = {
-      ...fromJwcBase,
+    const fromAcmeBase = message(
+      "g-in",
+      "user",
+      2,
+      "Should we move Sunday lunch to 1pm?",
+      groupRun,
+    );
+    if (fromAcmeBase.type !== "message") throw new Error("expected message");
+    const fromAcme: ThreadFeedEntry = {
+      ...fromAcmeBase,
       message: {
-        ...fromJwcBase.message,
+        ...fromAcmeBase.message,
         createdBy: "agent",
         creationSource: "mcp",
-        senderThreadId: jwcId,
+        senderThreadId: acmeId,
         projectedItem: {
           item: {
             type: "user_message",
@@ -665,7 +671,7 @@ describe("createBotFeedDeriver", () => {
               sender: members[1]!,
               members,
               hop: 0,
-              recentSpeakers: [nukoBotGroupMemberKey(jwcId, homeEnv)],
+              recentSpeakers: [nukoBotGroupMemberKey(acmeId, homeEnv)],
             },
           },
         } as never,
@@ -692,7 +698,7 @@ describe("createBotFeedDeriver", () => {
         runId: groupRun,
       } as never,
     ]);
-    const passiveMiami = group("g-passive-group", 5, [
+    const passiveStudio = group("g-passive-group", 5, [
       activity("g-passive", 5, {
         type: "notification",
         status: "completed",
@@ -703,7 +709,7 @@ describe("createBotFeedDeriver", () => {
           groupName: "Life chat",
           members,
           sender: {
-            threadId: miamiId,
+            threadId: studioId,
             environmentId: remoteEnv,
             name: "Acme Web",
             avatar: { shape: "rocket", color: "#1f7cf2" },
@@ -716,11 +722,11 @@ describe("createBotFeedDeriver", () => {
 
     const feed: ThreadFeedEntry[] = [
       message("setup", "user", 0),
-      message("julio-1", "user", 1, "Any plans for Sunday?", RunId.make("run-human")),
-      fromJwc,
+      message("owner-1", "user", 1, "Any plans for Sunday?", RunId.make("run-human")),
+      fromAcme,
       replyOut,
       message("a-wrap", "assistant", 4, "Posted in Life chat.", groupRun),
-      passiveMiami,
+      passiveStudio,
     ];
     const derive = createBotFeedDeriver();
     const { rows } = derive(feed, { ...settled, homeEnvironmentId: homeEnv });
@@ -734,7 +740,7 @@ describe("createBotFeedDeriver", () => {
         }
         return row.id;
       }),
-    ).toEqual(["julio-1", `group:${nukoBotGroupKey("life-chat")}:Life chat:3`]);
+    ).toEqual(["owner-1", `group:${nukoBotGroupKey("life-chat")}:Life chat:3`]);
 
     const conversations = deriveBotPeerConversations(feed, {
       latestRun: null,
@@ -1001,10 +1007,10 @@ describe("createBotFeedDeriver", () => {
     const feed: ThreadFeedEntry[] = [
       {
         type: "message",
-        id: "u-julio",
+        id: "u-owner",
         createdAt: at(1),
         message: {
-          id: MessageId.make("u-julio"),
+          id: MessageId.make("u-owner"),
           role: "user",
           text: "Figure it out - who is it",
           attachments: [],
@@ -1020,7 +1026,7 @@ describe("createBotFeedDeriver", () => {
       },
       workerReply,
       message(
-        "a-julio",
+        "a-owner",
         "assistant",
         3,
         "It's Google Play reviewing the new Android build.",
@@ -1029,6 +1035,6 @@ describe("createBotFeedDeriver", () => {
     ];
 
     const { rows } = derive(feed, { ...settled, greeting: null });
-    expect(rows.map((row) => row.id)).toEqual(["u-julio", "nuko-peer-chat:w-reply", "a-julio"]);
+    expect(rows.map((row) => row.id)).toEqual(["u-owner", "nuko-peer-chat:w-reply", "a-owner"]);
   });
 });

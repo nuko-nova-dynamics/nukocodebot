@@ -26,7 +26,7 @@ import {
 } from "../constitution/rsiCompiler.ts";
 import { RsiService } from "../rsi/RsiService.ts";
 import { nukoAlreadyHandledTurnNote } from "../alreadyHandled/hooks.ts";
-import { nukoIsJulioMessage } from "../julioMessage.ts";
+import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { nukoOwner, ownerWords } from "../owner.ts";
 import { nukoFormatSenderDeviceContext } from "../clientDevice.ts";
 import * as BotMemory from "./BotMemory.ts";
@@ -791,7 +791,7 @@ const effectiveExpiry = (match: MemoryMatch) =>
   match.expiresAt === null ? undefined : (match.expiresAt ?? expiryFromText(match.text));
 
 const typedByJulio = (message: TurnMessage) =>
-  message.role === "user" && nukoIsJulioMessage(message);
+  message.role === "user" && nukoIsOwnerMessage(message);
 
 const chatLine = (message: TurnMessage, author: ChatLine["author"]): ChatLine => ({
   id: message.id,
@@ -806,7 +806,7 @@ function previousAssistantReplyFor(
 ): { readonly previous: TurnMessage | undefined; readonly reply: TurnMessage | undefined } {
   const end = history.findIndex(({ id }) => id === message.id);
   const before = end === -1 ? history : history.slice(0, end);
-  const previous = before.findLast((entry) => entry.role === "user" && nukoIsJulioMessage(entry));
+  const previous = before.findLast((entry) => entry.role === "user" && nukoIsOwnerMessage(entry));
   const reply =
     previous?.runId != null
       ? before.findLast(

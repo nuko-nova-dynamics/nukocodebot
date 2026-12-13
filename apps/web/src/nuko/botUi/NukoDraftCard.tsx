@@ -55,13 +55,13 @@ function MailLine(props: {
   switch (mail.state) {
     case "sending":
       return (
-        <T context="a Bot's email draft card: Julio pressed Send; Nuko is sending it through Behest">
+        <T context="a Bot's email draft card: the owner pressed Send; Nuko is sending it through Behest">
           Sending
         </T>
       );
     case "sent":
       return props.edited ? (
-        <T context="a Bot's email draft card: the email went out with Julio's edits, from this address">
+        <T context="a Bot's email draft card: the email went out with the owner's edits, from this address">
           Sent with your edits from <Var>{props.from}</Var>
         </T>
       ) : (
@@ -112,35 +112,35 @@ function DeliveryLine(props: {
         />
       ) : view.edited ? (
         waiting ? (
-          <T context="a Bot's draft card: Julio edited the draft and pressed Send; the Bot has not read it yet">
+          <T context="a Bot's draft card: the owner edited the draft and pressed Send; the Bot has not read it yet">
             Approved with your edits. Waiting for the Bot.
           </T>
         ) : (
-          <T context="a Bot's email or message draft card: Julio edited the draft and pressed Send">
+          <T context="a Bot's email or message draft card: the owner edited the draft and pressed Send">
             Approved with your edits
           </T>
         )
       ) : waiting ? (
-        <T context="a Bot's draft card: Julio pressed Send; the Bot has not read it yet">
+        <T context="a Bot's draft card: the owner pressed Send; the Bot has not read it yet">
           Approved. Waiting for the Bot.
         </T>
       ) : (
-        <T context="a Bot's email or message draft card: Julio pressed Send">Approved</T>
+        <T context="a Bot's email or message draft card: the owner pressed Send">Approved</T>
       )
     ) : view.status === "discarded" ? (
       waiting ? (
-        <T context="a Bot's draft card: Julio pressed Discard; the Bot has not read it yet">
+        <T context="a Bot's draft card: the owner pressed Discard; the Bot has not read it yet">
           Discarded. Waiting for the Bot.
         </T>
       ) : (
-        <T context="a Bot's email or message draft card: Julio pressed Discard">Discarded</T>
+        <T context="a Bot's email or message draft card: the owner pressed Discard">Discarded</T>
       )
     ) : waiting ? (
-      <T context="a Bot's draft card Julio answered in his own words; the Bot has not read it yet">
+      <T context="a Bot's draft card the owner answered in their own words; the Bot has not read it yet">
         Answered. Waiting for the Bot.
       </T>
     ) : (
-      <T context="a Bot's email or message draft card that Julio answered in his own words">
+      <T context="a Bot's email or message draft card that the owner answered in their own words">
         Answered
       </T>
     );
@@ -152,7 +152,7 @@ function DeliveryLine(props: {
       {view.delivery === "failed" ? (
         <>
           <span className="text-warning-foreground">
-            <T context="a Bot's draft card: Julio's Send or Discard did not reach the Bot">
+            <T context="a Bot's draft card: the owner's Send or Discard did not reach the Bot">
               Your answer did not reach the Bot.
             </T>
           </span>
@@ -162,7 +162,7 @@ function DeliveryLine(props: {
             disabled={!props.canOperate || props.busy}
             onClick={props.onSendAgain}
           >
-            <T context="button on a Bot's draft card: send Julio's same answer to the Bot again">
+            <T context="button on a Bot's draft card: send the owner's same answer to the Bot again">
               Send again
             </T>
           </Button>
@@ -632,7 +632,7 @@ export function NukoDraftCard(props: {
       )}
       {dragging ? (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-2xl bg-card/85 text-sm font-medium text-foreground">
-          <T context="a Bot's email draft card: shown while Julio drags files over it">
+          <T context="a Bot's email draft card: shown while the owner drags files over it">
             Drop to attach to the email
           </T>
         </div>
@@ -675,7 +675,7 @@ export function NukoDraftCard(props: {
               <T context="a Bot's draft card that the Bot closed">Resolved</T>
             )
           ) : (
-            <T context="a Bot's draft card that Julio dismissed">Dismissed</T>
+            <T context="a Bot's draft card that the owner dismissed">Dismissed</T>
           )}
         </div>
       ) : view.status === "unknown" ? null : (

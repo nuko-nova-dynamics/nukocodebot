@@ -19,7 +19,7 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ServerActivation } from "../../serverActivation.ts";
-import { nukoIsJulioMessage } from "../botCreateTool.ts";
+import { nukoIsOwnerMessage } from "../botCreateTool.ts";
 import { nukoDreamFallbackMessageId } from "./dreamFallback.ts";
 import { routineChatEvent } from "./handlers.ts";
 import { routineRunCheck } from "./routineQuiet.ts";
@@ -205,7 +205,7 @@ it.effect(
         // Resuming runs at hourly default while the faster clock waits; edits/pauses keep it separate.
         const resumed = yield* routines.save(
           { botThreadId: botId, id: created.task.id, enabled: true, title: "Deploy queue" },
-          { kind: "bot", julioMessageId: "message:julio" },
+          { kind: "bot", ownerMessageId: "message:julio" },
         );
         assert.isTrue(resumed.task.enabled);
         assert.deepStrictEqual(resumed.task.schedule, { type: "interval", everyMs: 3_600_000 });
@@ -273,7 +273,7 @@ it.effect(
 
         const julioFast = yield* routines.save(
           { botThreadId: botId, id: hook.task.id, webhookEveryMs: fiveMinutes },
-          { kind: "bot", julioMessageId: "message:julio" },
+          { kind: "bot", ownerMessageId: "message:julio" },
         );
         assert.isNull(julioFast.pendingChange);
         assert.strictEqual(julioFast.webhookEveryMs, fiveMinutes);
@@ -296,7 +296,7 @@ it.effect(
           (yield* Effect.flip(
             routines.save(
               { botThreadId: botId, id: hook.task.id, webhookEveryMs: 30_000 },
-              { kind: "bot", julioMessageId: "message:julio" },
+              { kind: "bot", ownerMessageId: "message:julio" },
             ),
           )).message,
           "once a minute",
@@ -310,7 +310,7 @@ it.effect(
                 prompt: "Check.",
                 schedule: { type: "interval", everyMs: 30_000 },
               },
-              { kind: "bot", julioMessageId: "message:julio" },
+              { kind: "bot", ownerMessageId: "message:julio" },
             ),
           )).message,
           "once a minute",
@@ -374,7 +374,7 @@ it.effect(
 
       yield* routines.save(
         { botThreadId: botId, id: hook.task.id, webhookEveryMs: fiveMinutes },
-        { kind: "bot", julioMessageId: "message:julio" },
+        { kind: "bot", ownerMessageId: "message:julio" },
       );
       yield* TestClock.adjust("2 minutes");
       yield* Effect.flip(fire("four"));
@@ -479,7 +479,7 @@ it.effect(
           [world.sent[0]!.commandId, world.sent[0]!.commandId],
         );
         assert.include(world.sent[0]!.text, "CI on main is red.");
-        assert.isFalse(nukoIsJulioMessage(world.messages.get(botId)!.at(-1)!));
+        assert.isFalse(nukoIsOwnerMessage(world.messages.get(botId)!.at(-1)!));
 
         // (d) Transient Bot projection read failure leaves wake pending and retries on reconcile.
         const retry = yield* routines.save(
@@ -1119,7 +1119,7 @@ it.effect(
         const refused = yield* routines
           .save(
             { id: hook.task.id, botThreadId: botId, botServers: true },
-            { kind: "bot", julioMessageId: "message:julio" },
+            { kind: "bot", ownerMessageId: "message:julio" },
           )
           .pipe(Effect.flip);
         assert.include(refused.message, "Only the user");

@@ -879,7 +879,7 @@ const sentMailSections = (facts: MorningBriefFacts): ReadonlyArray<string> => {
       `- "${oneLine(thread.subject, RESULT_MAX_CHARS)}" (${mailLink(facts.behestWeb, thread.id)}):`,
       ...thread.messages.map(
         (message) =>
-          `    ${message.sentByJulio ? `${ownerWords().Name} to ${message.to || "someone"}` : message.from} at ${message.at}: ${message.text}`,
+          `    ${message.sentByOwner ? `${ownerWords().Name} to ${message.to || "someone"}` : message.from} at ${message.at}: ${message.text}`,
       ),
     ].join("\n"),
   );

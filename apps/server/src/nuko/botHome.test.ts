@@ -29,7 +29,7 @@ import { nukoHomeProjectChanges, nukoLayerBotHome } from "./botHome.ts";
 
 const here = EnvironmentId.make("env:laptop");
 const scratchId = ProjectId.make("project:scratch");
-const homeId = ProjectId.make("project:mwa");
+const homeId = ProjectId.make("project:studio");
 const goneId = ProjectId.make("project:gone");
 const emptyId = ProjectId.make("project:no-folder");
 const instanceId = ProviderInstanceId.make("claude");
@@ -47,7 +47,7 @@ const thread = (
     creationSource: "server",
     id,
     projectId: scratchId,
-    title: "MWA",
+    title: "Example Studio",
     providerInstanceId: instanceId,
     modelSelection,
     runtimeMode: "full-access",
@@ -81,7 +81,7 @@ const roots = Effect.gen(function* () {
   const path = yield* Path.Path;
   const base = yield* fileSystem.makeTempDirectoryScoped({ prefix: "nuko-bot-home-" });
   const scratch = path.join(base, "scratch");
-  const home = path.join(base, "mwa");
+  const home = path.join(base, "studio");
   yield* fileSystem.makeDirectory(scratch);
   yield* fileSystem.makeDirectory(home);
   const own = path.join(scratch, "2026-12-01-new-bot");

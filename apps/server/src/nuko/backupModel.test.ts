@@ -41,7 +41,7 @@ import {
   nukoRoutineModelFallback,
 } from "./backupModel.ts";
 import { nukoQuestionAnswerMessageId } from "./botChat/answerMessage.ts";
-import { nukoIsJulioMessage } from "./julioMessage.ts";
+import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 
 const claude = ProviderInstanceId.make("claudeAgent");
 const codex = ProviderInstanceId.make("codex");
@@ -598,7 +598,7 @@ it("preserves guest and senderThreadId starter origins on backup continuations",
   } as unknown as OrchestrationV2ConversationMessage;
   const guestOrigin = nukoBackupStarterOrigin(guestRun, [forwarded]);
   assert.equal(guestOrigin.createdBy, "user");
-  assert.isFalse(nukoIsJulioMessage({ ...guestOrigin, context: undefined } as never));
+  assert.isFalse(nukoIsOwnerMessage({ ...guestOrigin, context: undefined } as never));
 
   const sender = ThreadId.make("thread:other-bot");
   const agentRun = { userMessageId: "agent:1" } as unknown as OrchestrationV2Run;

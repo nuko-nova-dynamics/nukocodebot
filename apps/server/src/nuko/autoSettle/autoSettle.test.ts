@@ -26,6 +26,8 @@ import { makeBotAutoSettleService } from "./service.ts";
 import { evaluateTier0, extractLastSubstantiveReport } from "./tier0.ts";
 import { classifyGrayCase, resolveAutoSettleModels } from "./tier1.ts";
 import { BOT_A, baseCandidate, NOW_MS } from "./autoSettle.testkit.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
 
 describe("BotAutoSettle Tier 0", () => {
   it("settles a completed, delivered, quiet Bot worker with merged/no open PRs at Tier 0", () => {
@@ -64,6 +66,77 @@ describe("BotAutoSettle Tier 0", () => {
     assert.strictEqual(decision.action, "gray");
     if (decision.action === "gray") {
       assert.strictEqual(decision.matchedSignal, "needs_decision");
+    }
+  });
+
+  it("reads a report that waits on the owner by name as needing a decision", () => {
+    const restore = swapNukoOwner(TEST_OWNER);
+    try {
+      const decision = evaluateTier0(
+        baseCandidate({ finalReportText: "PR #702 is green. It needs Alex's approval to merge." }),
+        NOW_MS,
+        { sweepBotThreadId: BOT_A },
+      );
+      assert.strictEqual(decision.action, "gray");
+      if (decision.action === "gray") {
+        assert.strictEqual(decision.matchedSignal, "needs_decision");
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  it("reads the owner's first name alone as the owner", () => {
+    const restore = swapNukoOwner({ ...TEST_OWNER, name: "Alex Chen" });
+    try {
+      const decision = evaluateTier0(
+        baseCandidate({ finalReportText: "The cutover needs Alex's approval." }),
+        NOW_MS,
+        { sweepBotThreadId: BOT_A },
+      );
+      assert.strictEqual(
+        decision.action === "gray" ? decision.matchedSignal : undefined,
+        "needs_decision",
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it("reads an owner name ending in s with a bare apostrophe", () => {
+    const restore = swapNukoOwner({ ...TEST_OWNER, name: "James" });
+    try {
+      const decision = evaluateTier0(
+        baseCandidate({ finalReportText: "The cutover needs James' approval." }),
+        NOW_MS,
+        { sweepBotThreadId: BOT_A },
+      );
+      assert.strictEqual(
+        decision.action === "gray" ? decision.matchedSignal : undefined,
+        "needs_decision",
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it("does not read another name's approval in a finished report as waiting on the owner", () => {
+    const restore = swapNukoOwner(TEST_OWNER);
+    try {
+      const decision = evaluateTier0(
+        baseCandidate({
+          finalReportText:
+            'I changed the tooltip to say "This needs GitHub\'s approval." All checks passed.',
+        }),
+        NOW_MS,
+        { sweepBotThreadId: BOT_A },
+      );
+      assert.notStrictEqual(
+        decision.action === "gray" ? decision.matchedSignal : undefined,
+        "needs_decision",
+      );
+    } finally {
+      restore();
     }
   });
 
@@ -248,7 +321,7 @@ describe("BotAutoSettleService sweep", () => {
         relay: {},
         promise: {},
         repeatPromise: {},
-        linked: { linkOrigin: { nukoOriginEnvironmentId: "hopper" } },
+        linked: { linkOrigin: { nukoOriginEnvironmentId: "spare-box" } },
         bot: { botConfig: { enabled: true, muteChildren: false } },
         manual: { createdBy: "user" },
         watched: {
@@ -287,8 +360,8 @@ describe("BotAutoSettleService sweep", () => {
         Effect.provide(
           Layer.mergeAll(
             Layer.mock(ServerEnvironment.ServerEnvironment)({
-              getEnvironmentId: Effect.succeed(EnvironmentId.make("buypower")),
-              getDescriptor: Effect.succeed({ label: "buypower" } as never),
+              getEnvironmentId: Effect.succeed(EnvironmentId.make("build-box")),
+              getDescriptor: Effect.succeed({ label: "build-box" } as never),
             }),
             Layer.mock(ProjectionStore.ProjectionStoreV2)({ listBots: () => Effect.succeed([]) }),
             Layer.mock(ThreadManagement.ThreadManagementService)({
@@ -836,7 +909,7 @@ describe("BotAutoSettleService sweep", () => {
                       items: [
                         {
                           itemId: "item-trunc",
-                          text: " Still waiting on Julio's approval before deploying.",
+                          text: " Still waiting on Alex's approval before deploying.",
                           textTruncated: false,
                           nextTextOffset: null,
                         },

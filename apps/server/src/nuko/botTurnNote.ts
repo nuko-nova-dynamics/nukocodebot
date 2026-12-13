@@ -25,7 +25,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
-import { nukoIsJulioMessage } from "./julioMessage.ts";
+import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { nukoImageResult } from "./fileRead/imageResult.ts";
 import {
@@ -150,7 +150,7 @@ const carriedOwnerQuote = Effect.fn("Nuko.carriedOwnerQuote")(function* (
         message.threadId === threadId &&
         message.role === "user" &&
         before(message, call.enteredAt) &&
-        nukoIsJulioMessage(message),
+        nukoIsOwnerMessage(message),
     )
     .toSorted(
       (left, right) =>
@@ -175,7 +175,7 @@ const carriedOwnerQuote = Effect.fn("Nuko.carriedOwnerQuote")(function* (
     run?.startedAt == null ||
     DateTime.toEpochMillis(run.startedAt) > call.enteredAt ||
     starter === undefined ||
-    !nukoIsJulioMessage(starter) ||
+    !nukoIsOwnerMessage(starter) ||
     !nukoIsQuestionAnswerMessage(starter.id)
   )
     return undefined;
@@ -185,7 +185,7 @@ const carriedOwnerQuote = Effect.fn("Nuko.carriedOwnerQuote")(function* (
     return undefined;
   return ownerQuote(
     messages
-      .filter((message) => nukoIsJulioMessage(message) && before(message, call.enteredAt))
+      .filter((message) => nukoIsOwnerMessage(message) && before(message, call.enteredAt))
       .toSorted(
         (left, right) =>
           DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
@@ -223,7 +223,7 @@ export const nukoBotTurn = Effect.fn("Nuko.botTurn")(function* (
     quoting && turn.starter !== undefined ? ownerQuote([turn.starter, ...turn.steers]) : undefined;
   // Carry only from a turn with no word of the owner's in it: a steer of his here is newer.
   const carriedWords =
-    quoting && turn.starter === undefined && !turn.someByJulio
+    quoting && turn.starter === undefined && !turn.someByOwner
       ? yield* carriedOwnerQuote(threads, caller.id, captured)
       : undefined;
   // The quote is read across turns, so the call must still be in the run it arrived in.
@@ -236,7 +236,7 @@ export const nukoBotTurn = Effect.fn("Nuko.botTurn")(function* (
         ? { actsForMe: true as const }
         : {}),
       ...(attested && turn.starter !== undefined ? { personRunId: turn.runId } : {}),
-      ...(attested && turn.byJulio ? { personOnly: true as const } : {}),
+      ...(attested && turn.byOwner ? { personOnly: true as const } : {}),
       ...(attested ? {} : { unattested: true as const }),
       ...(turnWords === undefined ? {} : ownerFields(turnWords)),
       ...(carriedWords === undefined || !stillAttested
@@ -731,7 +731,7 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
           continue;
         if (item.startedAt != null && DateTime.toEpochMillis(item.startedAt) >= enteredAt) continue;
         const message = ancestorById.get(item.messageId);
-        if (message !== undefined && before(message, enteredAt) && nukoIsJulioMessage(message)) {
+        if (message !== undefined && before(message, enteredAt) && nukoIsOwnerMessage(message)) {
           ancestorSteers.push(message);
         }
       }
@@ -760,32 +760,32 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
     }
   }
   const starter =
-    original !== undefined && nukoIsJulioMessage(original) && before(original, enteredAt)
+    original !== undefined && nukoIsOwnerMessage(original) && before(original, enteredAt)
       ? original
       : undefined;
   for (const item of inputs) {
     if (item.inputIntent !== "steer" && item.inputIntent !== "promoted_queued_to_steer") continue;
     if (item.startedAt != null && DateTime.toEpochMillis(item.startedAt) >= enteredAt) continue;
     const message = messages.get(item.messageId);
-    if (message !== undefined && before(message, enteredAt) && nukoIsJulioMessage(message)) {
+    if (message !== undefined && before(message, enteredAt) && nukoIsOwnerMessage(message)) {
       steers.push(message);
     }
   }
-  const julio = effectiveUserMessages.filter(nukoIsJulioMessage);
+  const ownerMessages = effectiveUserMessages.filter(nukoIsOwnerMessage);
   // the owner's turn: his own message started the run, and every other message in it (if any) is only
   // a server-generated status notice (such as a Bot reply notice, delegated completion, or system
   // notification) rather than another person, guest, group, or MCP thread steer. A steer of his
   // into a run something else started does not make it his.
-  const byJulio =
+  const byOwner =
     starter !== undefined &&
     effectiveUserMessages.every(
-      (message) => nukoIsJulioMessage(message) || isServerNoticeMessage(message),
+      (message) => nukoIsOwnerMessage(message) || isServerNoticeMessage(message),
     );
   // A single-source attested Bot turn: one Bot's server-attested the owner-turn message started the
   // run before the call, and every message in the run came from that same Bot with the same
   // attestation (no mixed-source steers). Callers still verify the sender is a live manager Bot.
   const attestedBotSender: ThreadId | null =
-    !byJulio &&
+    !byOwner &&
     original !== undefined &&
     before(original, enteredAt) &&
     nukoIsAttestedOwnerBotMessage(original) &&
@@ -805,10 +805,10 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
     /** His steers into the run before the call. */
     steers,
     /** the owner's own message started the run, before the call, and he typed every message in it. */
-    byJulio,
-    someByJulio: julio.length > 0,
+    byOwner,
+    someByOwner: ownerMessages.length > 0,
     /** When he typed them all: his latest. */
-    julioMessageId: byJulio ? (julio.at(-1)?.id ?? null) : null,
+    ownerMessageId: byOwner ? (ownerMessages.at(-1)?.id ?? null) : null,
     /** Sender of an attested the owner-turn Bot message that started and solely drove this run. */
     attestedBotSender,
   };

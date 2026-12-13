@@ -77,7 +77,7 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
-import { nukoIsJulioMessage } from "../nuko/julioMessage.ts";
+import { nukoIsOwnerMessage } from "../nuko/ownerMessage.ts";
 import { resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -4592,7 +4592,7 @@ describe("OrchestratorMcpService thread lookup", () => {
       for (const message of [here!, linked!]) {
         assert.equal(message.createdBy, "agent");
         assert.equal(message.creationSource, "mcp");
-        assert.isFalse(nukoIsJulioMessage({ ...message, scheduledTaskId: undefined }));
+        assert.isFalse(nukoIsOwnerMessage({ ...message, scheduledTaskId: undefined }));
         assert.match(
           withMessageSenderNote(message, message.text),
           /^\[T3 Code: the agent in T3 thread "thread:film"( on linked environment "environment:mac")? sent this message, not the user\.\]\n\n> \[T3 Code, Bot turn attested/u,

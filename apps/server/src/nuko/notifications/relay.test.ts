@@ -197,7 +197,7 @@ it.effect(
     }),
 );
 
-it.effect("shows a routine change waiting for Julio on the Bot's card at notify only", () =>
+it.effect("shows a routine change waiting for Alex on the Bot's card at notify only", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(noon);
     const sql = yield* SqlClient.SqlClient;
@@ -237,7 +237,7 @@ it.effect("shows a routine change waiting for Julio on the Bot's card at notify 
 );
 
 it("classifies message priority/list-only, shown text, and secret-safe stored previews", () => {
-  const julio = { id: "m1", createdBy: "user" } as never;
+  const owner = { id: "m1", createdBy: "user" } as never;
   const wake = { id: "routine-wake:2", createdBy: "system" } as never;
   expect(
     nukoMessagedKind({ id: `${NUKO_LIST_ONLY_MESSAGE_PREFIX}routine-wake:1` } as never).nukoBotChain
@@ -245,7 +245,7 @@ it("classifies message priority/list-only, shown text, and secret-safe stored pr
   ).toBe(true);
   expect(nukoMessagedKind(wake).nukoBotChain.messagedListOnly).toBeNull();
   expect(nukoMessagedKind(wake, null, true).nukoBotChain.messagedPriority).toBe("urgent");
-  expect(nukoMessagedKind(julio).nukoBotChain.messagedPriority).toBe("reply");
+  expect(nukoMessagedKind(owner).nukoBotChain.messagedPriority).toBe("reply");
   const steered = nukoMessagedKind(
     { id: `${NUKO_LIST_ONLY_MESSAGE_PREFIX}routine-wake:3` } as never,
     null,
@@ -287,7 +287,7 @@ it("classifies message priority/list-only, shown text, and secret-safe stored pr
   );
 });
 
-it.effect("previews Julio's steered reply when Julio joins a peer-started run", () =>
+it.effect("previews Alex's steered reply when Alex joins a peer-started run", () =>
   Effect.gen(function* () {
     const runId = RunId.make("run:peer-steered");
     const peerStarter = {
@@ -296,12 +296,12 @@ it.effect("previews Julio's steered reply when Julio joins a peer-started run", 
       text: "Check Joel's email.",
       createdBy: "agent" as const,
       creationSource: "mcp" as const,
-      senderThreadId: ThreadId.make("thread:jwc"),
+      senderThreadId: ThreadId.make("thread:church"),
       runId,
       createdAt: DateTime.makeUnsafe("2026-12-08T15:00:00.000Z"),
     };
-    const julioSteer = {
-      id: MessageId.make("m:julio"),
+    const ownerSteer = {
+      id: MessageId.make("m:owner"),
       role: "user" as const,
       text: "Also check staging for me",
       createdBy: "user" as const,
@@ -312,12 +312,12 @@ it.effect("previews Julio's steered reply when Julio joins a peer-started run", 
     const peerReply = {
       id: MessageId.make("a:peer"),
       role: "assistant" as const,
-      text: "Sent Joel findings to JWC.",
+      text: "Sent the findings to Example Church.",
       runId,
       createdAt: DateTime.makeUnsafe("2026-12-08T15:01:00.000Z"),
     };
-    const julioReply = {
-      id: MessageId.make("a:julio"),
+    const ownerReply = {
+      id: MessageId.make("a:owner"),
       role: "assistant" as const,
       text: "Staging is green too.",
       runId,
@@ -326,17 +326,17 @@ it.effect("previews Julio's steered reply when Julio joins a peer-started run", 
     const latePeerSteer = {
       id: MessageId.make("m:peer-2"),
       role: "user" as const,
-      text: "Also ping Miami Web AI.",
+      text: "Also ping Example Studio.",
       createdBy: "agent" as const,
       creationSource: "mcp" as const,
-      senderThreadId: ThreadId.make("thread:jwc"),
+      senderThreadId: ThreadId.make("thread:church"),
       runId,
       createdAt: DateTime.makeUnsafe("2026-12-08T15:04:00.000Z"),
     };
     const latePeerReply = {
       id: MessageId.make("a:peer-2"),
       role: "assistant" as const,
-      text: "Pinged Miami Web AI for you.",
+      text: "Pinged Example Studio for you.",
       runId,
       createdAt: DateTime.makeUnsafe("2026-12-08T15:05:00.000Z"),
     };
@@ -351,9 +351,9 @@ it.effect("previews Julio's steered reply when Julio joins a peer-started run", 
         if (fields.includes("runs")) return Effect.succeed({ runs: [] });
         if (fields.includes("turnItems")) return Effect.succeed({ turnItems: [] });
         if (filter?.messageRoles?.includes("user")) {
-          return Effect.succeed({ messages: [peerStarter, julioSteer, latePeerSteer] });
+          return Effect.succeed({ messages: [peerStarter, ownerSteer, latePeerSteer] });
         }
-        return Effect.succeed({ messages: [peerReply, julioReply, latePeerReply] });
+        return Effect.succeed({ messages: [peerReply, ownerReply, latePeerReply] });
       },
     } as never;
 
@@ -371,9 +371,9 @@ it.effect(
       const miamiId = ThreadId.make("thread:miami");
       const turnItems = [
         {
-          id: "item-julio",
+          id: "item-owner",
           type: "user_message",
-          messageId: MessageId.make("m:julio"),
+          messageId: MessageId.make("m:owner"),
           threadId: botId,
           runId,
           ordinal: 1,
@@ -409,7 +409,7 @@ it.effect(
           createdBy: "agent",
           creationSource: "server",
           senderThreadId: miamiId,
-          text: "Miami Web AI's answer to your message:\n\nAll good.",
+          text: "Example Studio's answer to your message:\n\nAll good.",
           startedAt: DateTime.makeUnsafe("2026-12-08T22:43:33.887Z"),
           updatedAt: DateTime.makeUnsafe("2026-12-08T22:43:33.887Z"),
         },

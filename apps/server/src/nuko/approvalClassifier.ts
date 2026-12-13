@@ -48,7 +48,7 @@ export interface BotApprovalFacts {
   readonly secretsPaths: ReadonlyArray<string>;
 }
 
-const julio = (reason: string) => ({ kind: "julio" as const, reason });
+const ownerOnly = (reason: string) => ({ kind: "julio" as const, reason });
 
 // Paths a command may name outside its workspace without reading or writing anything there.
 const HARMLESS_PATHS = new Set(["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/stdin"]);
@@ -338,18 +338,18 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
       ),
     };
   }
-  if (item === undefined) return julio("Its details have not arrived.");
+  if (item === undefined) return ownerOnly("Its details have not arrived.");
   const workspace = facts.workspace?.replace(/\/+$/u, "");
-  if (workspace === undefined || workspace === "") return julio("The worker has no workspace.");
+  if (workspace === undefined || workspace === "") return ownerOnly("The worker has no workspace.");
   if (
     !workspace.startsWith("/") ||
     inside(facts.home, workspace) ||
     protectedPath(workspace, facts)
   ) {
-    return julio("The worker's workspace cannot be used as an approval scope.");
+    return ownerOnly("The worker's workspace cannot be used as an approval scope.");
   }
   if (request.kind === "permission") {
-    return julio("It grants file or network access beyond one action.");
+    return ownerOnly("It grants file or network access beyond one action.");
   }
   // Codex prefixes its structured cwd and grant details with the command verbatim.
   const prompt =
@@ -359,10 +359,10 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
       : item.prompt;
   const lines = (prompt ?? "").split("\n");
   if (lines.some((line) => line.startsWith("network "))) {
-    return julio("It grants network access.");
+    return ownerOnly("It grants network access.");
   }
   if (lines.some((line) => line.startsWith("write "))) {
-    return julio("It grants write access to a whole folder.");
+    return ownerOnly("It grants write access to a whole folder.");
   }
   const floor = (texts: ReadonlyArray<string | undefined>) =>
     credentialFloorMatch([...texts, item.reason], facts.secretsPaths);
@@ -379,9 +379,9 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
     let needsAuthority = false;
     for (const path of paths) {
       if (path.split("/").includes(".."))
-        return julio("The server cannot verify a path that traverses a parent directory.");
+        return ownerOnly("The server cannot verify a path that traverses a parent directory.");
       const resolved = resolvePath(path, cwd, facts.home);
-      if (resolved === undefined) return julio("It names a path the server cannot place.");
+      if (resolved === undefined) return ownerOnly("It names a path the server cannot place.");
       const inWorkspace = inside(resolved, workspace);
       if (
         PROTECTED_PATH.test(path) ||
@@ -390,9 +390,9 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
         (!inWorkspace && /(?:^|\/)\.git(?:\/|$)/iu.test(resolved)) ||
         floor([resolved]) !== undefined
       )
-        return julio("It names a protected path.");
+        return ownerOnly("It names a protected path.");
       if (!allowed.some((root) => inside(resolved, root)))
-        return julio(`It names a path outside the Bot's approval scope: ${path}`);
+        return ownerOnly(`It names a path outside the Bot's approval scope: ${path}`);
       facts.inspectPath?.(resolved);
       if (!inWorkspace) needsAuthority = true;
     }
@@ -403,27 +403,27 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
 
   if (request.kind === "command") {
     if (action?.type !== "command_execution" || action.input.trim() === "") {
-      return julio("Its command has not arrived.");
+      return ownerOnly("Its command has not arrived.");
     }
     const cwdLine = lines
       .find((line) => line.startsWith("cwd "))
       ?.slice(4)
       .trim();
     if (cwdLine?.split("/").includes(".."))
-      return julio(
+      return ownerOnly(
         "The server cannot verify a working directory that traverses a parent directory.",
       );
     const cwd = cwdLine === undefined ? workspace : resolvePath(cwdLine, workspace, facts.home);
-    if (cwd === undefined) return julio("Its working directory cannot be placed.");
+    if (cwd === undefined) return ownerOnly("Its working directory cannot be placed.");
     const strippedInput = stripUnquotedShellComments(action.input);
-    if (strippedInput === undefined) return julio("Its command cannot be read reliably.");
+    if (strippedInput === undefined) return ownerOnly("Its command cannot be read reliably.");
     const shellParts = commandParts(strippedInput);
     if (shellParts === undefined || shellParts.length === 0)
-      return julio("Its command cannot be read reliably.");
+      return ownerOnly("Its command cannot be read reliably.");
     const parts = [];
     for (const shellPart of shellParts) {
       const part = readCommandPart(strippedInput, shellPart);
-      if (part === undefined) return julio("Its command cannot be read reliably.");
+      if (part === undefined) return ownerOnly("Its command cannot be read reliably.");
       parts.push(part);
     }
 
@@ -443,23 +443,23 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
         )
         .map((command) => credentialFloorMatch([command], facts.secretsPaths))
         .find(Boolean);
-    if (matched !== undefined) return julio(`It ${matched.reason}.`);
+    if (matched !== undefined) return ownerOnly(`It ${matched.reason}.`);
     if (WINDOWS_PATH.test(commandText))
-      return julio("It uses Windows paths, which a Bot cannot check.");
+      return ownerOnly("It uses Windows paths, which a Bot cannot check.");
 
     const paths = [cwd];
     for (const { name, words, redirects, values } of parts) {
       paths.push(...values, ...redirects.filter((path) => !HARMLESS_PATHS.has(path)));
       const program = name.split("/").at(-1)!;
       if (/^(?:crontab|systemctl|launchctl)$/u.test(program))
-        return julio("It manages system startup or scheduled jobs.");
+        return ownerOnly("It manages system startup or scheduled jobs.");
       if (
         runsInlineCode(program, words) ||
         (program === "git" &&
           words[0]?.startsWith("-") &&
           words.some((word) => /^-c|^--(?:config-env|exec-path)(?:=|$)/u.test(word)))
       )
-        return julio("It can run code the server cannot check.");
+        return ownerOnly("It can run code the server cannot check.");
       // In a plain `git push <remote> <branch>`, branch names are refs, not file operands.
       const plainGitPush =
         program === "git" &&
@@ -467,7 +467,7 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
         /^\w[\w.-]*$/u.test(words[1] ?? "") &&
         words.slice(2).every((word) => /^\+?\w[\w./-]*(?::\w[\w./-]*)?$/u.test(word));
       const args = plainGitPush ? words.slice(0, 2) : words;
-      if (sendsData(program, args)) return julio("It can send data off the machine.");
+      if (sendsData(program, args)) return ownerOnly("It can send data off the machine.");
       if (name.includes("/") || name.startsWith(".") || name.startsWith("~")) paths.push(name);
       const destructive = /^(?:rm|rmdir|mv)$/u.test(program);
       const urlOperand = /^(?:curl|wget|git|rsync)$/u.test(program);
@@ -508,7 +508,7 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
           }
           const value = optionPath(program, word);
           if (value === undefined)
-            return julio("It has an option whose path the server cannot place.");
+            return ownerOnly("It has an option whose path the server cannot place.");
           path = value;
         }
         if (
@@ -526,7 +526,7 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
             (flag.startsWith("--p") && "--parents".startsWith(flag)),
         )
       ) {
-        return julio("It can remove parent directories beyond the named path.");
+        return ownerOnly("It can remove parent directories beyond the named path.");
       }
       if (facts.actsForMe && destructive) {
         const recursive =
@@ -542,9 +542,9 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
             target !== undefined &&
             (managedRoots.includes(target) || /(?:^|\/)\.git$/iu.test(target))
           )
-            return julio("It removes or moves a project root, worker folder or Git directory.");
+            return ownerOnly("It removes or moves a project root, worker folder or Git directory.");
           if (recursive && !inside(target, workspace))
-            return julio("It recursively removes a path outside the workspace.");
+            return ownerOnly("It recursively removes a path outside the workspace.");
         }
       }
       paths.push(...operands);
@@ -561,25 +561,25 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
         ) ||
         /[[\]*?{}]/u.test(commandText)
       )
-        return julio("The server cannot check every part or path in this command.");
+        return ownerOnly("The server cannot check every part or path in this command.");
     }
     return verdict;
   }
 
   if (request.kind === "file-change") {
-    if (action?.type !== "file_change") return julio("Its file change has not arrived.");
+    if (action?.type !== "file_change") return ownerOnly("Its file change has not arrived.");
     // `fileName` can be a display title when the provider gave no path, so only `changes` counts.
     const paths = (action.changes ?? []).flatMap((change) =>
       change.oldPath === undefined ? [change.path] : [change.path, change.oldPath],
     );
-    if (paths.length === 0) return julio("Its file path is not known.");
+    if (paths.length === 0) return ownerOnly("Its file path is not known.");
     if (paths.some((path) => WINDOWS_PATH.test(path) || path.includes("\\"))) {
-      return julio("It uses Windows paths, which a Bot cannot check.");
+      return ownerOnly("It uses Windows paths, which a Bot cannot check.");
     }
     const matched = floor(paths);
-    if (matched !== undefined) return julio(`It ${matched.reason}.`);
+    if (matched !== undefined) return ownerOnly(`It ${matched.reason}.`);
     return checkPaths([workspace, ...paths], workspace);
   }
 
-  return julio("A Bot accepts only one command or one file change in the workspace.");
+  return ownerOnly("A Bot accepts only one command or one file change in the workspace.");
 }

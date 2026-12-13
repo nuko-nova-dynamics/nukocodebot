@@ -31,7 +31,7 @@ export const lowRisk: MergeGateInput = {
   },
 };
 
-// 140 files and 7,000 lines: size alone no longer holds a merge (Julio, Dec 6 2026).
+// 140 files and 7,000 lines: size alone no longer holds a merge (Alex, Dec 6 2026).
 export const large: MergeGateInput = {
   ...lowRisk,
   files: Array.from({ length: 140 }, (_, index) => ({

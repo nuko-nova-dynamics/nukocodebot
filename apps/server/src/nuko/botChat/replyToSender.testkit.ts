@@ -20,14 +20,14 @@ import { NukoBotReplyNotDeliveredError, nukoDeliverBotReply } from "./replyToSen
 
 export const chief = ThreadId.make("bot-nico");
 export const peer = ThreadId.make("bot-peer");
-export const report = ThreadId.make("bot-ahf");
+export const report = ThreadId.make("bot-health");
 export const worker = ThreadId.make("thread-worker");
-/** Another Bot's worker, as the JWC film thread was to Nico. */
+/** Another Bot's worker, as the Example Church film thread was to Nico. */
 export const filmThread = ThreadId.make("thread-film");
-export const runId = RunId.make("run-ahf-1");
+export const runId = RunId.make("run-health-1");
 export const ask = MessageId.make("message-ask");
 export const olderRun = {
-  id: RunId.make("run-ahf-previous"),
+  id: RunId.make("run-health-previous"),
   status: "completed",
   userMessageId: MessageId.make("message-previous"),
 };
@@ -88,7 +88,7 @@ export const world = (input: {
     [peer, shell(peer, "Peer")],
     [
       report,
-      shell(report, "SH AHF", {
+      shell(report, "SH Example Health", {
         runtimeMode: input.reportMode ?? "full-access",
         background: input.background ?? [],
       }),
@@ -186,14 +186,14 @@ export const fromBot = (sender: ThreadId, fields: Fake = {}) => ({
   id: ask,
   runId,
   role: "user",
-  text: "Take over the AHF mail watch.",
+  text: "Take over the Example Health mail watch.",
   createdBy: "agent",
   creationSource: "mcp",
   senderThreadId: sender,
   ...fields,
 });
-export const fromJulio = {
-  id: "message-julio",
+export const fromOwner = {
+  id: "message-owner",
   runId,
   role: "user",
   text: "Also file it.",
@@ -214,7 +214,7 @@ export const reply = (threads: Parameters<typeof nukoDeliverBotReply>[0], run: R
   nukoDeliverBotReply(threads, report, run);
 
 // A restart cut the turn off; it finished as a continuation whose only message is the prompt.
-export const continued = RunId.make("run-ahf-continued");
+export const continued = RunId.make("run-health-continued");
 export const continuePrompt = {
   id: "message-continue",
   runId: continued,

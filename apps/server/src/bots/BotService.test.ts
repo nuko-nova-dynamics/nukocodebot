@@ -362,10 +362,10 @@ it.effect("creates a Bot with a home project on its own machine, and refuses one
     const bots = yield* BotService.BotService;
     const homeProject = {
       environmentId: EnvironmentId.make("env:here"),
-      projectId: ProjectId.make("project:mwa"),
+      projectId: ProjectId.make("project:studio"),
     };
     const { threadId } = yield* bots.create({
-      title: "MWA",
+      title: "Example Studio",
       instructions: "Look after the Acme Web repos.",
       modelSelection: model,
       nukoChain: { homeProject },
@@ -479,7 +479,7 @@ it.effect.each([
       const wakeMessage = MessageId.make("message:pr-watch:fixture");
       const base = milestone(`pr.watch_wake:${wakeMessage}`, { threadId: thread.id });
       const arrived = DateTime.makeUnsafe(base.occurredAt);
-      const other = yield* record(1, "julio", "", false);
+      const other = yield* record(1, "owner", "", false);
       const entry = orchestration.workerRuns.get(other.runId)!;
       const isRunningOther =
         worker === "running-with-wake" ||
@@ -584,14 +584,14 @@ it.effect(
       note(0);
       yield* TestClock.adjust("1 second");
       // Only a reply that asks something is sent before the worker's end.
-      yield* bots.handleMilestone(yield* record(1, "julio", "Which base should I use?"));
+      yield* bots.handleMilestone(yield* record(1, "owner", "Which base should I use?"));
       assert.lengthOf(orchestration.sent, 0);
       note(2_000);
       leader.activeRunId = null;
       yield* bots.flushWorkerReplies(leader.id);
       assert.lengthOf(orchestration.sent, 0);
       yield* TestClock.adjust("2 seconds");
-      yield* bots.handleMilestone(yield* record(2, "julio", "Should I rebase first?"));
+      yield* bots.handleMilestone(yield* record(2, "owner", "Should I rebase first?"));
       assert.lengthOf(orchestration.sent, 1);
       assert.include(orchestration.sent[0]!.text, "It replied to a message Alex typed");
     }).pipe(provideBots(orchestration));
@@ -661,7 +661,7 @@ it.effect("holds a worker's end while Nuko continues the worker after a restart"
     yield* bots.recoverWorkerEnds(settle);
     assert.lengthOf(orchestration.sent, 0, "not finished: Nuko continues it");
     yield* restart.settle;
-    const continued = yield* record(2, "julio");
+    const continued = yield* record(2, "owner");
     yield* bots.handleMilestone(continued);
     yield* bots.recoverWorkerEnds(settle);
     assert.deepStrictEqual(
@@ -691,7 +691,7 @@ it.effect.each([
       const cut = yield* Effect.gen(function* () {
         const bots = yield* BotService.BotService;
         yield* bots.addWatch(observer.id, { threadId: worker.id, reason: "manual" });
-        const cut = yield* record(1, "julio", "Working on it.", true, "cancelled");
+        const cut = yield* record(1, "owner", "Working on it.", true, "cancelled");
         yield* restart.plan(worker.id, cut.runId);
         yield* bots.handleMilestone(cut);
         yield* scan;
@@ -700,7 +700,7 @@ it.effect.each([
       assert.lengthOf(orchestration.sent, 0);
       // The server restarts again before the continuation runs; the cut end is on disk.
       const continued =
-        next === "continues" ? yield* record(2, "julio", "Done.", false) : undefined;
+        next === "continues" ? yield* record(2, "owner", "Done.", false) : undefined;
       if (continued !== undefined)
         continues(cut.runId, continued.runId, { status: "running", completedAt: null });
       yield* restart.settle;
@@ -736,7 +736,7 @@ it.effect("a Stop on a worker's running turn tells the Bot the turn was cancelle
   return Effect.gen(function* () {
     const bots = yield* BotService.BotService;
     // A Stop ends a running turn as interrupted and leaves its request on the run.
-    const stopped = yield* record(1, "julio", "Working on it.", true, "interrupted");
+    const stopped = yield* record(1, "owner", "Working on it.", true, "interrupted");
     orchestration.stops.add(stopped.runId);
     yield* bots.handleMilestone(stopped);
     assert.deepStrictEqual(
@@ -870,7 +870,7 @@ it.effect(
           updatedAt: DateTime.makeUnsafe("2026-12-06T03:50:00.000Z"),
         },
       } as unknown as OrchestrationV2DomainEvent;
-      const julioSays = (
+      const ownerSays = (
         id: string,
         at: string,
         text: string,
@@ -903,19 +903,19 @@ it.effect(
           // Run 32 still runs: its reply came, and Alex steered twice after it.
           yield* Queue.offerAll(events, [
             reply,
-            julioSays(
+            ownerSays(
               "steer-1",
               "2026-12-06T03:52:00.000Z",
               "so you are saying its not profitable",
             ),
-            julioSays("steer-2", "2026-12-06T03:54:00.000Z", "ehhh sooo the issue here is…"),
+            ownerSays("steer-2", "2026-12-06T03:54:00.000Z", "ehhh sooo the issue here is…"),
             // A queued follow-up is not in the chat until its turn starts.
-            julioSays("queued", "2026-12-06T03:55:00.000Z", "and after that, the pricing", {
+            ownerSays("queued", "2026-12-06T03:55:00.000Z", "and after that, the pricing", {
               inputIntent: "queued_turn",
               status: "pending",
             }),
             // A late update of an older message does not replace the newer line.
-            julioSays(
+            ownerSays(
               "steer-1",
               "2026-12-06T03:52:00.000Z",
               "so you are saying its not profitable",
@@ -972,7 +972,7 @@ it.effect(
           yield* (yield* BotWake.BotWakeReactor).start();
           yield* TestClock.adjust(0);
           orchestration.onSend.failures = 1;
-          const ended = yield* record(1, "julio");
+          const ended = yield* record(1, "owner");
           yield* bots.handleMilestone(ended);
           assert.lengthOf(orchestration.sent, 0, "the live wake failed");
           // The failed wake stays queued, and the 5 s loop sends it again.
