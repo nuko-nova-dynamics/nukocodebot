@@ -46,7 +46,12 @@ import {
   takeRequest,
   upgradeProbe,
   waitForIdle,
+  worktree,
+  buildHosts,
+  missingMaintenanceFiles,
+  stopWaitingForBuildHost,
 } from "./maintenance.ts";
+import { NoBuildHost, remoteBuild, waitForBuildHost } from "./remote-build.ts";
 import { mergeCatalog, unstaged, verifyMigrations } from "./merge.ts";
 import {
   collectHandEdits,
@@ -2334,4 +2339,260 @@ NodeTest.test(
     const [code, signal] = await NodeEvents.once(child, "exit");
     NodeAssert.deepStrictEqual({ code, signal }, { code: 130, signal: null });
   },
+);
+
+/**
+ * A Nuko main commit, and build hosts that are this machine: the real remote-build.sh runs under
+ * bash with a stand-in Vite+ that logs each call, and rsync copies local folders.
+ */
+function buildHostSandbox(sandbox) {
+  const origin = initGitRepo(NodePath.join(sandbox, "origin.git"), true);
+  const repo = initGitRepo(NodePath.join(sandbox, "checkout"));
+  git(repo, "remote", "add", "origin", origin);
+  const commit = commitFile(
+    repo,
+    "package.json",
+    JSON.stringify({ engines: { node: process.versions.node } }),
+  );
+  git(repo, "push", "origin", "main");
+  const vpBin = NodePath.join(sandbox, "vp-bin");
+  const vpLog = NodePath.join(sandbox, "vp.log");
+  NodeFS.mkdirSync(vpBin);
+  NodeFS.writeFileSync(
+    NodePath.join(vpBin, "vp"),
+    `#!/bin/bash
+echo "$*" >> ${JSON.stringify(vpLog)}
+case "$1" in
+  i) mkdir -p node_modules/dep && echo 'module.exports = 1;' > node_modules/dep/index.js ;;
+  run) mkdir -p apps/server/dist/client && echo 'console.log(1);' > apps/server/dist/bin.mjs &&
+    echo '<html></html>' > apps/server/dist/client/index.html ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  const home = NodePath.join(sandbox, "host-home");
+  NodeFS.mkdirSync(home);
+  const env = {
+    PATH: process.env.PATH,
+    HOME: home,
+    NUKO_NODE: process.execPath,
+    VITE_PLUS_BIN_DIR: vpBin,
+    NUKO_BUILD_CACHE: NodePath.join(sandbox, "build-cache"),
+  };
+  const transport = ({ away = [], afterCopy } = {}) => ({
+    build: (host, script, args) =>
+      away.includes(host)
+        ? { status: 255, stdout: "", stderr: "ssh: connect to host away port 22: timed out\n" }
+        : NodeChildProcess.spawnSync("bash", ["-s", "--", ...args], {
+            input: script,
+            env,
+            encoding: "utf8",
+          }),
+    copy: (_host, source, target, linkDest) => {
+      const copied = NodeChildProcess.spawnSync(
+        "rsync",
+        [
+          "-a",
+          "--delete",
+          "--exclude=/.git",
+          ...(linkDest === undefined ? [] : [`--link-dest=${linkDest}`]),
+          `${source}/`,
+          `${target}/`,
+        ],
+        { encoding: "utf8" },
+      );
+      afterCopy?.(target);
+      return copied;
+    },
+  });
+  const candidate = () => worktree(repo, NodePath.join(sandbox, "builds"), commit);
+  const builds = () => NodeFS.readFileSync(vpLog, "utf8").trim().split("\n");
+  return { repo, origin, commit, candidate, builds, transport };
+}
+
+NodeTest.test(
+  "a build host builds a commit once, and a copy installs only if it matches the host's hash",
+  () =>
+    withTempDir("nuko-build-host-", (sandbox) => {
+      const { origin, commit, candidate, builds, transport } = buildHostSandbox(sandbox);
+      const notes = [];
+      const install = (target, active, options) =>
+        remoteBuild({
+          hosts: ["builder"],
+          candidate: target,
+          commit,
+          origin,
+          active,
+          note: (message) => notes.push(message),
+          transport: transport(options),
+        });
+
+      const first = candidate();
+      NodeAssert.strict.equal(install(first, undefined), "builder");
+      NodeAssert.ok(NodeFS.existsSync(NodePath.join(first, "apps/server/dist/client/index.html")));
+      NodeAssert.deepStrictEqual(builds(), ["i --frozen-lockfile", "run --filter t3 build"]);
+
+      // A second machine gets the same build; files unchanged from its active build are links.
+      const second = candidate();
+      install(second, first);
+      NodeAssert.strict.equal(builds().length, 2);
+      const inode = (dir) => NodeFS.statSync(NodePath.join(dir, "node_modules/dep/index.js")).ino;
+      NodeAssert.strict.equal(inode(second), inode(first));
+
+      // A copy that differs from what the host built is refused.
+      const changed = candidate();
+      NodeAssert.throws(
+        () =>
+          install(changed, first, {
+            afterCopy: (target) =>
+              NodeFS.appendFileSync(NodePath.join(target, "apps/server/dist/bin.mjs"), "evil();\n"),
+          }),
+        /does not match the hash it reported/,
+      );
+    }),
+);
+
+NodeTest.test("without a build host an update waits and then reports, and never builds here", () =>
+  withTempDir("nuko-no-build-host-", (sandbox) => {
+    const { origin, commit, candidate, builds, transport } = buildHostSandbox(sandbox);
+    NodeAssert.deepStrictEqual(buildHosts({ NUKO_BUILD_HOSTS: "first, second third" }), [
+      "first",
+      "second",
+      "third",
+    ]);
+    NodeAssert.throws(() => buildHosts({ NUKO_BUILD_HOSTS: "-oProxyCommand=x" }), /invalid/);
+    const install = (hosts) =>
+      remoteBuild({
+        hosts,
+        candidate: candidate(),
+        commit,
+        origin,
+        active: undefined,
+        note: () => {},
+        transport: transport({ away: ["away"] }),
+      });
+
+    // An unreachable host gives way to the next one.
+    NodeAssert.strict.equal(install(["away", "builder"]), "builder");
+
+    let missing;
+    try {
+      install(["away"]);
+    } catch (error) {
+      missing = error;
+    }
+    NodeAssert.ok(missing instanceof NoBuildHost, String(missing));
+    const root = NodePath.join(sandbox, "home");
+    const start = new Date("2026-12-13T05:00:00Z");
+    const at = (minutes) => new Date(start.getTime() + minutes * 60_000);
+    NodeAssert.ok(waitForBuildHost(root, missing, start, at(30)) instanceof Skip);
+    NodeAssert.ok(waitForBuildHost(root, missing, at(100), at(110)) instanceof Skip);
+    // A run that began before the deadline and gave up after it reports.
+    const late = waitForBuildHost(root, missing, at(110), at(140));
+    NodeAssert.ok(!(late instanceof Skip) && /does not build Nuko/.test(late.message));
+    // A host that answers ends the wait; the next outage waits again before it reports.
+    stopWaitingForBuildHost(root);
+    NodeAssert.ok(waitForBuildHost(root, missing, at(300), at(330)) instanceof Skip);
+    // Only the reachable host ever ran a build.
+    NodeAssert.strict.equal(builds().length, 2);
+  }),
+);
+
+NodeTest.test("a build host drops only registrations whose checkout is gone", () =>
+  withTempDir("nuko-registrations-", (sandbox) => {
+    const registrations = NodePath.join(sandbox, "repo.git", "worktrees");
+    const register = (name, gitdir) => {
+      NodeFS.mkdirSync(NodePath.join(registrations, name), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(registrations, name, "gitdir"), `${gitdir}\n`);
+    };
+    NodeFS.mkdirSync(NodePath.join(sandbox, "kept"));
+    NodeFS.writeFileSync(NodePath.join(sandbox, "kept", ".git"), "");
+    // A relative gitdir (worktree.useRelativePaths) counts from its registration folder.
+    register("relative", "../../../kept/.git");
+    register("absolute", NodePath.join(sandbox, "kept", ".git"));
+    register("gone", NodePath.join(sandbox, "gone", ".git"));
+    const result = NodeChildProcess.spawnSync(
+      "bash",
+      [
+        "-c",
+        'source "$1" && drop_stale_registrations "$2"',
+        "nuko",
+        NodePath.join(import.meta.dirname, "remote-build.sh"),
+        NodePath.join(sandbox, "repo.git"),
+      ],
+      { encoding: "utf8", env: { ...process.env, NUKO_REMOTE_BUILD_LIBRARY: "1" } },
+    );
+    NodeAssert.strict.equal(result.status, 0, result.stderr);
+    NodeAssert.deepStrictEqual(NodeFS.readdirSync(registrations).sort(), ["absolute", "relative"]);
+  }),
+);
+
+NodeTest.test("the installed maintenance set holds every file its scripts import", () => {
+  const listed = json(NodePath.join(import.meta.dirname, "maintenance-files.json"));
+  for (const file of listed) {
+    NodeAssert.ok(
+      NodeFS.existsSync(NodePath.join(import.meta.dirname, file)),
+      `${file} is missing`,
+    );
+    if (!/\.(ts|mjs)$/.test(file)) continue;
+    // Block comments can sit between `import(` and its specifier.
+    const text = NodeFS.readFileSync(NodePath.join(import.meta.dirname, file), "utf8").replace(
+      /\/\*[\s\S]*?\*\//g,
+      "",
+    );
+    // Top-level static imports and dynamic imports of sibling files, which an installed updater
+    // loads from its folder. Indented `from "./…"` lines are code the scripts write for a checkout.
+    for (const match of text.matchAll(
+      /^(?:import|export)\b[^\n]*?"\.\/([^"]+)"|^\} from "\.\/([^"]+)"|import\(\s*(?:"\.\/([^"]+)"|`\.\/([^`$]+)`)/gm,
+    )) {
+      const imported = match[1] ?? match[2] ?? match[3] ?? match[4];
+      NodeAssert.ok(
+        listed.includes(imported),
+        `${file} imports ${imported}, which is not installed`,
+      );
+    }
+  }
+});
+
+NodeTest.test("an updater installs the files the new build lists, not the ones it knows", () =>
+  withTempDir("nuko-listed-", (root) => {
+    const build = NodePath.join(root, "build");
+    const source = NodePath.join(build, "scripts", "nuko");
+    NodeFS.mkdirSync(source, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(build, "package.json"), "{}");
+    for (const file of ["serve.sh", "added-later.ts"])
+      NodeFS.writeFileSync(NodePath.join(source, file), file);
+    NodeFS.writeFileSync(
+      NodePath.join(source, "maintenance-files.json"),
+      JSON.stringify(["serve.sh", "added-later.ts", "maintenance-files.json"]),
+    );
+    refreshMaintenance(root, build, build);
+    NodeAssert.deepStrictEqual(NodeFS.readdirSync(NodePath.join(root, "maintenance")).sort(), [
+      "added-later.ts",
+      "config.json",
+      "maintenance-files.json",
+      "package.json",
+      "serve.sh",
+    ]);
+    // A file an older updater left out is found, so the next run can install it.
+    NodeFS.rmSync(NodePath.join(root, "maintenance", "added-later.ts"));
+    NodeAssert.deepStrictEqual(missingMaintenanceFiles(root, build), ["added-later.ts"]);
+
+    // A build from before the list, like an old migration bridge: the entry points and some,
+    // not all, of the files added since.
+    const legacy = NodePath.join(root, "legacy");
+    NodeFS.mkdirSync(NodePath.join(legacy, "scripts", "nuko"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(legacy, "package.json"), "{}");
+    for (const file of [
+      "serve.sh",
+      "runtime.sh",
+      "update.sh",
+      "service.ts",
+      "maintenance.ts",
+      "merge.ts",
+    ])
+      NodeFS.writeFileSync(NodePath.join(legacy, "scripts", "nuko", file), file);
+    refreshMaintenance(root, legacy, legacy);
+    NodeAssert.ok(NodeFS.existsSync(NodePath.join(root, "maintenance", "merge.ts")));
+  }),
 );

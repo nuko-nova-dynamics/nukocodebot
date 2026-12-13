@@ -9,7 +9,7 @@ import { botChatEnvironment } from "~/nuko/botUi/state";
 import type { DeskBotCards } from "./desk.logic";
 
 /**
- * Each Bot's chat state and pending suggestions, from the same subscriptions its chat renders.
+ * Each Bot's chat state, from the same subscription its chat renders.
  * Keyed by the Bots' refs so the same list reuses the atom.
  */
 const botCardsAtom = Atom.family((key: string) =>
@@ -23,19 +23,7 @@ const botCardsAtom = Atom.family((key: string) =>
             input: { threadId: ref.threadId },
           }),
         );
-        const suggestions = get(
-          botChatEnvironment.listProactiveProposals({
-            environmentId: ref.environmentId,
-            input: { threadId: ref.threadId, includeDecided: false },
-          }),
-        );
-        return [
-          scopedThreadKey(ref),
-          {
-            chat: AsyncResult.getOrElse(chat, () => null),
-            suggestions: AsyncResult.getOrElse(suggestions, () => null)?.proposals ?? null,
-          },
-        ] as const;
+        return [scopedThreadKey(ref), { chat: AsyncResult.getOrElse(chat, () => null) }] as const;
       }),
     );
   }).pipe(Atom.withLabel(`web-desk-bot-cards:${key}`)),

@@ -44,10 +44,10 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
         sessionSubject: "desktop-bootstrap",
         sessionMeta: { label: "Nuko Desktop", deviceType: "desktop", os: "macOS", browser: null },
         analyticsProps: { surface: "desktop", clientOs: "macOS", clientDeviceType: "desktop" },
-        environmentLabel: "Julio's MacBook Pro OLED Touch",
+        environmentLabel: "Alex's MacBook Pro laptop Touch",
         creationSource: "web",
       }),
-      "Mac app on Julio's MacBook Pro OLED Touch",
+      "Mac app on Alex's MacBook Pro laptop Touch",
     );
 
     assert.strictEqual(
@@ -60,7 +60,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
           browser: null,
         },
         analyticsProps: { surface: "desktop", clientOs: "macOS", clientDeviceType: "desktop" },
-        environmentLabel: "hermes-home",
+        environmentLabel: "laptop",
         creationSource: "web",
       }),
       "Mac app (via Linux Hub)",
@@ -70,7 +70,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
       formatNukoSenderDevice({
         sessionSubject: "one-time-token",
         sessionMeta: {
-          label: "Nuko Mobile · via Julio's MacBook Pro OLED Touch",
+          label: "Nuko Mobile · via Alex's MacBook Pro laptop Touch",
           deviceType: "mobile",
           os: "iOS",
           browser: null,
@@ -81,10 +81,10 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
           clientDeviceType: "mobile",
           clientDeviceModel: "iPhone 16 Pro",
         },
-        environmentLabel: "hermes-home",
+        environmentLabel: "laptop",
         creationSource: "mobile",
       }),
-      "iPhone app (via Julio's MacBook Pro OLED Touch)",
+      "iPhone app (via Alex's MacBook Pro laptop Touch)",
     );
 
     assert.strictEqual(
@@ -106,7 +106,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
       formatNukoSenderDevice({
         sessionSubject: "one-time-token",
         sessionMeta: {
-          label: "Julio's iPhone",
+          label: "Alex's iPhone",
           deviceType: "mobile",
           os: "iOS",
           browser: null,
@@ -114,7 +114,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
         analyticsProps: { surface: "mobile", clientOs: "iOS", clientDeviceType: "mobile" },
         creationSource: "mobile",
       }),
-      "iPhone app (Julio's iPhone)",
+      "iPhone app (Alex's iPhone)",
     );
 
     assert.strictEqual(
@@ -146,7 +146,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
       formatNukoSenderDevice({
         sessionSubject: "one-time-token",
         sessionMeta: {
-          label: "Link · via buypower",
+          label: "Link · via laptop",
           deviceType: "unknown",
           os: null,
           browser: null,
@@ -154,7 +154,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
         analyticsProps: {},
         creationSource: "web",
       }),
-      "linked machine (buypower)",
+      "linked machine (laptop)",
     );
 
     assert.strictEqual(
@@ -208,7 +208,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const sessionId = AuthSessionId.make("sess:mac-oled");
+        const sessionId = AuthSessionId.make("sess:mac-laptop");
         yield* sql`DELETE FROM auth_sessions WHERE session_id = ${sessionId}`;
         yield* sql`
           INSERT INTO auth_sessions (
@@ -218,7 +218,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
             issued_at, expires_at
           ) VALUES (
             ${sessionId}, 'one-time-token', '[]', 'bearer-access-token',
-            'Nuko Desktop · via Julio''s MacBook Pro OLED Touch',
+            'Nuko Desktop · via Alex''s MacBook Pro laptop Touch',
             '203.0.113.42',
             'Mozilla/5.0 SecretUserAgent',
             'desktop', 'macOS', NULL,
@@ -227,7 +227,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
         `;
         const meta = yield* readNukoSessionDeviceMeta(sql, sessionId);
         assert.deepStrictEqual(meta, {
-          label: "Nuko Desktop · via Julio's MacBook Pro OLED Touch",
+          label: "Nuko Desktop · via Alex's MacBook Pro laptop Touch",
           deviceType: "desktop",
           os: "macOS",
           browser: null,
@@ -238,11 +238,11 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
           session: { sessionId, subject: "one-time-token" },
           analyticsProps: { surface: "desktop", clientOs: "macOS" },
           serverEnvironment: {
-            getDescriptor: Effect.succeed({ label: "hermes-home" } as never),
+            getDescriptor: Effect.succeed({ label: "laptop" } as never),
           },
         });
         const label = resolveDevice("web");
-        assert.strictEqual(label, "Mac app (via Julio's MacBook Pro OLED Touch)");
+        assert.strictEqual(label, "Mac app (via Alex's MacBook Pro laptop Touch)");
         assert.isFalse(label.includes("203.0.113.42"));
         assert.isFalse(label.includes("SecretUserAgent"));
 
@@ -259,7 +259,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
         });
         assert.strictEqual(
           resolveWithUnimplementedEnv("web"),
-          "Mac app (via Julio's MacBook Pro OLED Touch)",
+          "Mac app (via Alex's MacBook Pro laptop Touch)",
         );
 
         // ThreadLaunchInitialMessage preserves nukoSenderDevice through nukoCopyBotTurn.
@@ -275,10 +275,10 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
   );
 
   it.effect(
-    "injects sent from device context into Bot turn and steer prompts for Julio across client types",
+    "injects sent from device context into Bot turn and steer prompts for Alex across client types",
     () =>
       Effect.gen(function* () {
-        const makeJulioMsg = (id: string, text: string, nukoSenderDevice?: string) => ({
+        const makeAlexMsg = (id: string, text: string, nukoSenderDevice?: string) => ({
           id: MessageId.make(id),
           role: "user" as const,
           text,
@@ -295,7 +295,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
         const fromIphone = yield* nukoPrepareTurnPrompt(
           botThread,
           false,
-          makeJulioMsg("msg:iphone", "Check the server logs.", "iPhone app"),
+          makeAlexMsg("msg:iphone", "Check the server logs.", "iPhone app"),
           [],
           "Check the server logs.",
         );
@@ -305,17 +305,17 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
         const fromMac = yield* nukoPrepareTurnPrompt(
           botThread,
           false,
-          makeJulioMsg("msg:mac", "Open the PR diff.", "Mac app on Julio's MacBook Pro OLED Touch"),
+          makeAlexMsg("msg:mac", "Open the PR diff.", "Mac app on Alex's MacBook Pro laptop Touch"),
           [],
           "Open the PR diff.",
         );
-        assert.include(fromMac.text, "sent from: Mac app on Julio's MacBook Pro OLED Touch");
-        assert.include(fromMac.fullText, "sent from: Mac app on Julio's MacBook Pro OLED Touch");
+        assert.include(fromMac.text, "sent from: Mac app on Alex's MacBook Pro laptop Touch");
+        assert.include(fromMac.fullText, "sent from: Mac app on Alex's MacBook Pro laptop Touch");
 
         const fromWeb = yield* nukoPrepareTurnPrompt(
           botThread,
           false,
-          makeJulioMsg("msg:web", "Check status.", "web browser (Safari on macOS)"),
+          makeAlexMsg("msg:web", "Check status.", "web browser (Safari on macOS)"),
           [],
           "Check status.",
         );
@@ -324,7 +324,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
         const fromUnknown = yield* nukoPrepareTurnPrompt(
           botThread,
           false,
-          makeJulioMsg("msg:unknown", "Hey."),
+          makeAlexMsg("msg:unknown", "Hey."),
           [],
           "Hey.",
         );
@@ -335,7 +335,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
         const slash = yield* nukoPrepareTurnPrompt(
           botThread,
           false,
-          makeJulioMsg("msg:slash", "/compact", "iPhone app"),
+          makeAlexMsg("msg:slash", "/compact", "iPhone app"),
           [],
           "/compact",
         );
@@ -344,7 +344,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
         const coding = yield* nukoPrepareTurnPrompt(
           codingThread,
           false,
-          makeJulioMsg("msg:coding", "Fix the bug.", "iPhone app"),
+          makeAlexMsg("msg:coding", "Fix the bug.", "iPhone app"),
           [],
           "Fix the bug.",
         );
@@ -354,8 +354,8 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
         const steer = yield* nukoPrepareSteerPrompt(
           { findThread: () => Effect.succeed(botThread) },
           botThreadId,
-          makeJulioMsg("msg:steer", "Wait, check buypower too.", "iPhone app"),
-          "Wait, check buypower too.",
+          makeAlexMsg("msg:steer", "Wait, check laptop too.", "iPhone app"),
+          "Wait, check laptop too.",
         );
         assert.include(steer.text, "sent from: iPhone app");
 
@@ -363,7 +363,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
         const attachmentStart = yield* nukoPrepareTurnPrompt(
           botThread,
           false,
-          makeJulioMsg("msg:attach-start", "", "iPhone app"),
+          makeAlexMsg("msg:attach-start", "", "iPhone app"),
           [],
           "",
         );
@@ -373,7 +373,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("Nuko sender device attribu
         const attachmentSteer = yield* nukoPrepareSteerPrompt(
           { findThread: () => Effect.succeed(botThread) },
           botThreadId,
-          makeJulioMsg("msg:attach-steer", "", "iPhone app"),
+          makeAlexMsg("msg:attach-steer", "", "iPhone app"),
           "",
         );
         assert.strictEqual(attachmentSteer.text, "[Message context: sent from: iPhone app]");

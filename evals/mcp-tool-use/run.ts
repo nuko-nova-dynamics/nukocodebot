@@ -746,6 +746,12 @@ const memoryToolNames = new Set(
     Object.values(toolkit.tools).map((tool: Tool.Any) => `${T3_PREFIX}${tool.name}`),
   ),
 );
+// nuko: T3 keeps these in code but lists them to no thread, and these only to a routine that
+// opted in to its Bot's memory, which no eval case runs as.
+const hiddenFromAll = new Set([
+  ...enabledWhen(McpInvocationContext.hiddenFromAll),
+  ...enabledWhen(McpInvocationContext.memoryRoutineOnly),
+]);
 // T3 lists these only to a Bot thread.
 // nuko: and these to a Bot thread and its heartbeat run.
 const heartbeatReads = enabledWhen(McpInvocationContext.hiddenFromNonBotsExceptHeartbeats);
@@ -781,6 +787,7 @@ const visibleT3Tools = (options: {
     .filter(
       (tool) =>
         !(options.arm === "raw" && forgeToolNames.has(tool.name)) &&
+        !hiddenFromAll.has(tool.name) && // nuko:
         !(options.memoryOff === true && memoryToolNames.has(tool.name)) && // nuko:
         (options.bot === true ||
           !botOnly.has(tool.name) ||
@@ -3731,7 +3738,7 @@ const main = Effect.gen(function* () {
       context: { type: "boolean", default: false },
       // nuko: who the Bots work for, as Settings sets it. The defaults send main's text from before
       // the owner setting. An empty name is unset: the text says "the user", with they pronouns.
-      "owner-name": { ...string, default: "Julio" },
+      "owner-name": { ...string, default: "Alex" },
       "owner-pronouns": { ...string, default: "he" },
       // nuko: Prints the agent and proxy shell models this harness runs, as JSON, then exits.
       models: { type: "boolean", default: false },

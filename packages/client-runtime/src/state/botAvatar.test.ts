@@ -35,7 +35,7 @@ describe("botAvatarFor", () => {
 });
 
 describe("botAvatarEngineState", () => {
-  it("draws a Bot that needs Julio with open eyes on him, not the renderer's bored slits", () => {
+  it("draws a Bot that needs Alex with open eyes on him, not the renderer's bored slits", () => {
     expect(botAvatarEngineState("waiting")).toBe(BOT_NEEDS_YOU_STATE);
     expect(botAvatarEngineState("idle")).toBe("idle");
     const avatar = botAvatarFor("bot-1", { shape: "cat", color: "#f8a01c" });

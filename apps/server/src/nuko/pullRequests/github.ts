@@ -489,6 +489,90 @@ const PULL_URL = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)\/?$/
 
 const readFailed = (message: string) => () => new NukoGhError({ message });
 
+/** Owner, repository and number of a GitHub pull request URL, or null. */
+export const parsePullRequestUrl = (url: string) => {
+  const match = PULL_URL.exec(url.trim());
+  return match === null ? null : { owner: match[1]!, repo: match[2]!, number: match[3]! };
+};
+
+const PROGRESS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+    state
+    commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 1) {
+      checkRunCountsByState { state count }
+      statusContextCountsByState { state count }
+    } } } } }
+  } }
+}`;
+
+export interface PullRequestProgress {
+  /** OPEN, CLOSED or MERGED. */
+  readonly state: string;
+  /** The head commit's check rollup: SUCCESS, FAILURE, ERROR, PENDING, EXPECTED, or null with no checks. */
+  readonly checks: string | null;
+  /** Every check on the head commit has finished, counted across all of them by state. */
+  readonly checksDone: boolean;
+}
+
+// Check run and commit status states that still wait for a result.
+const UNFINISHED_CHECK_STATES = new Set([
+  "QUEUED",
+  "IN_PROGRESS",
+  "WAITING",
+  "PENDING",
+  "EXPECTED",
+]);
+
+/** Reads PROGRESS_QUERY's answer; throws on a shape without the pull request's state. */
+const parsePullRequestProgress = (stdout: string): PullRequestProgress => {
+  const pull = record(
+    record(record(record(JSON.parse(stdout) as unknown).data).repository).pullRequest,
+  );
+  const state = text(pull.state);
+  if (state === "") throw new Error("missing state");
+  const rollup = record(record(list(record(pull.commits).nodes)[0]).commit).statusCheckRollup;
+  if (rollup == null) return { state, checks: null, checksDone: false };
+  const checks = text(record(rollup).state) || null;
+  // A failure sets the rollup while other checks still run, so count unfinished checks too.
+  const contexts = record(record(rollup).contexts);
+  const counts = [
+    ...list(contexts.checkRunCountsByState),
+    ...list(contexts.statusContextCountsByState),
+  ];
+  const total = counts.reduce((sum, entry) => sum + count(entry.count), 0);
+  const unfinished = counts
+    .filter((entry) => UNFINISHED_CHECK_STATES.has(text(entry.state)))
+    .reduce((sum, entry) => sum + count(entry.count), 0);
+  return { state, checks, checksDone: total > 0 && unfinished === 0 };
+};
+
+/** A pull request's state and check rollup in one small query, for conditions polled often. */
+export const pullRequestProgress = Effect.fn("Nuko.pullRequestProgress")(function* (url: string) {
+  const parsed = parsePullRequestUrl(url);
+  if (parsed === null) {
+    return yield* new NukoGhError({
+      message: "Give the pull request as https://github.com/owner/repo/pull/N.",
+    });
+  }
+  const gh = yield* NukoGh;
+  const stdout = yield* gh.run([
+    "api",
+    "graphql",
+    "-f",
+    `query=${PROGRESS_QUERY}`,
+    "-f",
+    `owner=${parsed.owner}`,
+    "-f",
+    `repo=${parsed.repo}`,
+    "-F",
+    `number=${parsed.number}`,
+  ]);
+  return yield* Effect.try({
+    try: () => parsePullRequestProgress(stdout),
+    catch: readFailed("gh returned a pull request Nuko could not read."),
+  });
+});
+
 export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (url: string) {
   const match = PULL_URL.exec(url.trim());
   if (match === null) {

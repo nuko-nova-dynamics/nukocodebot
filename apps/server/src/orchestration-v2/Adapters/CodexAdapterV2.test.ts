@@ -4152,7 +4152,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   it.effect("restores a Bot's rules after compaction", () =>
     Effect.gen(function* () {
       const nativeThreadId = "bot-rules-thread";
-      const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+      const rules = "[Nuko Bot rules]\n- Ask Alex before you send anything.";
       const nativeTurnId = "bot-rules-turn";
       // An explicit Standard must reach Codex, or Codex falls back to Daybreak.
       const modelSelection = {

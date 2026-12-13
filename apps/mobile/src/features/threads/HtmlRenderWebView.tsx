@@ -34,10 +34,11 @@ export function htmlRenderRowHeight(frameHeight: number) {
 }
 
 export function useHtmlRenderTheme() {
-  const { themeId, themeAppearance, themeVariables, systemColorsActive } =
+  const { themeId, themeAppearance, themeVariables, systemColorsActive, glassPreset } =
     useAppearancePreferences();
   return mobileHtmlRenderTheme({
     themeId,
+    glassPreset,
     appearance: themeAppearance,
     variables: themeVariables,
     systemColors: systemColorsActive,

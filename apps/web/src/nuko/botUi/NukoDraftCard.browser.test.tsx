@@ -42,7 +42,7 @@ vi.mock(
   },
 );
 
-// The fake server takes no uploads: a file Julio adds is held as this upload id.
+// The fake server takes no uploads: a file Alex adds is held as this upload id.
 vi.mock(import("./draftFileUpload"), () => ({
   uploadDraftFile: async () => "pending-11111111-2222-4333-8444-555555555555-png",
 }));
@@ -56,7 +56,7 @@ const draft: NukoBotDraft = {
   kind: "email",
   to: "dana@acme.example",
   subject: "Sunday livestream",
-  body: "Hi Dana,\n\nYes, the new booth works for Sunday.\n\nJulio",
+  body: "Hi Dana,\n\nYes, the new booth works for Sunday.\n\nAlex",
 };
 
 const draftCard = (questionId: string): NukoBotQuestion => ({
@@ -112,8 +112,8 @@ async function openDraftChat(name: string, card: NukoBotQuestion) {
   const mailboxes = answerRpc(NUKO_BOT_CHAT_WS_METHODS.draftMailboxes, () =>
     Effect.succeed({
       mailboxes: [
-        { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
-        { mailboxId: "mb_gmail", address: "julio@gmail.example" },
+        { mailboxId: "mb_outlook", address: "alex@acme.test" },
+        { mailboxId: "mb_gmail", address: "alex@gmail.example" },
       ],
     }),
   );
@@ -174,7 +174,7 @@ async function openDraftChat(name: string, card: NukoBotQuestion) {
 }
 
 describe("Bot draft card", () => {
-  it("sends the draft with Julio's edits, then shows what was sent", async () => {
+  it("sends the draft with Alex's edits, then shows what was sent", async () => {
     await using ctx = await openDraftChat("bot-draft-send", draftCard("draft-send"));
     await expect.element(page.getByText("dana@acme.example")).toBeVisible();
     const body = page.getByRole("textbox", { name: "Email body" });
@@ -214,7 +214,7 @@ describe("Bot draft card", () => {
     await expect.element(page.getByRole("button", { name: "Discard" })).not.toBeInTheDocument();
   });
 
-  it("updates when Julio sends it from another device", async () => {
+  it("updates when Alex sends it from another device", async () => {
     await using ctx = await openDraftChat("bot-draft-elsewhere", draftCard("draft-elsewhere"));
     await expect.element(page.getByRole("textbox", { name: "Email body" })).toBeVisible();
     ctx.push({
@@ -235,15 +235,15 @@ describe("Bot draft card", () => {
     expect(ctx.answers).toEqual([]);
   });
 
-  it("sends an email with the mailbox, recipients and files Julio left on the card", async () => {
+  it("sends an email with the mailbox, recipients and files Alex left on the card", async () => {
     const mailDraft: NukoBotDraft = {
       kind: "email",
-      to: "management@elev8tionfitness.com",
-      body: "Hi,\n\nPlease freeze my membership for December.\n\nJulio",
+      to: "management@acme-fitness.example",
+      body: "Hi,\n\nPlease freeze my membership for December.\n\nAlex",
       subject: "Membership freeze",
       mail: {
-        from: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
-        to: ["management@elev8tionfitness.com"],
+        from: { mailboxId: "mb_outlook", address: "alex@acme.test" },
+        to: ["management@acme-fitness.example"],
         attachments: [
           { name: "form.pdf", file: { type: "behest-upload", uploadId: "uploads/a/b/form.pdf" } },
         ],
@@ -251,12 +251,12 @@ describe("Bot draft card", () => {
     };
     await using ctx = await openDraftChat("bot-draft-mail", {
       ...draftCard("draft-mail"),
-      question: "Send this email to Elev8tion?",
+      question: "Send this email to Acme Fitness?",
       draft: mailDraft,
     });
     const card = ctx.card();
     await userEvent.click(card.getByRole("combobox", { name: "From" }));
-    await userEvent.click(page.getByRole("option", { name: "julio@gmail.example" }));
+    await userEvent.click(page.getByRole("option", { name: "alex@gmail.example" }));
     await userEvent.click(card.getByRole("button", { name: "Cc and Bcc" }));
     await userEvent.type(card.getByRole("combobox", { name: "Cc" }), "ana");
     await userEvent.click(page.getByRole("option", { name: /Ana Ruiz/ }));
@@ -285,10 +285,10 @@ describe("Bot draft card", () => {
             option: 0,
             draft: {
               ...mailDraft,
-              to: "management@elev8tionfitness.com",
+              to: "management@acme-fitness.example",
               mail: {
-                from: { mailboxId: "mb_gmail", address: "julio@gmail.example" },
-                to: ["management@elev8tionfitness.com"],
+                from: { mailboxId: "mb_gmail", address: "alex@gmail.example" },
+                to: ["management@acme-fitness.example"],
                 cc: ["Ana Ruiz <ana.ruiz@example.com>"],
                 bcc: ["me@example.com"],
                 attachments: [
@@ -310,7 +310,7 @@ describe("Bot draft card", () => {
     );
     ctx.push({
       ...draftCard("draft-mail"),
-      question: "Send this email to Elev8tion?",
+      question: "Send this email to Acme Fitness?",
       draft: mailDraft,
       status: "answered",
       answer: { option: 0 },
@@ -321,7 +321,7 @@ describe("Bot draft card", () => {
       delivery: "pending",
     });
     await expect
-      .element(card.getByText(/^Sent with your edits from\s*julio@gmail\.example$/))
+      .element(card.getByText(/^Sent with your edits from\s*alex@gmail.example$/))
       .toBeVisible();
   });
 });

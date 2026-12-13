@@ -16,6 +16,7 @@ import * as RoutineService from "../routines/RoutineService.ts";
 import { decorateBots } from "../routines/routineWakes.ts";
 import * as CheckBackService from "./CheckBackService.ts";
 import { nukoBotCheckBackAction } from "./tool.ts";
+import { CheckBackProbes } from "./until.ts";
 
 const botId = ThreadId.make("bot-checkback-1");
 const otherBotId = ThreadId.make("bot-checkback-2");
@@ -43,6 +44,11 @@ const makeWorld = () => {
     failSend: false,
     ownedThreadArchived: false,
     ownedThreadGroupedUnder: botId as ThreadId | null,
+    prState: "OPEN",
+    prChecks: "PENDING" as string | null,
+    httpStatus: 503,
+    threadBusy: true,
+    threadLastEnded: null as { readonly at: string; readonly status: string } | null,
   };
   const botRow = {
     id: botId,
@@ -172,6 +178,24 @@ const makeWorld = () => {
       thread: { threadId: botId, bot: true, subagent: false },
     } as never),
     Layer.succeed(NukoRestartPause)(Effect.sync(() => state.restartPaused)),
+    Layer.mock(CheckBackProbes)({
+      pullRequest: () =>
+        Effect.sync(() => ({
+          state: state.prState,
+          checks: state.prChecks,
+          checksDone: state.prChecks === "SUCCESS",
+        })),
+      httpGet: () =>
+        Effect.sync(() => ({
+          status: state.httpStatus,
+          etag: null,
+          lastModified: null,
+          body: "",
+          truncated: false,
+        })),
+      threadRuns: () =>
+        Effect.sync(() => ({ busy: state.threadBusy, lastEnded: state.threadLastEnded })),
+    }),
   );
 
   const run = <A, E>(
@@ -226,6 +250,103 @@ it.effect("fires at most once when due and never fires before runAt", () => {
       // Repeated polls never re-send.
       yield* service.pollDue();
       assert.lengthOf(world.sent, 1);
+    }),
+  );
+});
+
+it.effect(
+  "until: wakes once when the condition comes true, before the deadline, with no model turn",
+  () => {
+    const world = makeWorld();
+    return world.run(
+      Effect.gen(function* () {
+        const service = yield* CheckBackService.CheckBackService;
+        yield* nukoBotCheckBackAction({
+          action: "schedule",
+          delayMinutes: 60,
+          note: "If checks pass, merge #12.",
+          until: { type: "pr_checks_done", pr: "https://github.com/acme/app/pull/12" },
+        });
+
+        yield* TestClock.adjust("1 minute");
+        yield* service.pollDue();
+        assert.lengthOf(world.sent, 0);
+
+        world.state.prChecks = "SUCCESS";
+        yield* TestClock.adjust("30 seconds");
+        yield* service.pollDue();
+        assert.lengthOf(world.sent, 1);
+        assert.include(world.sent[0]!.text, "Condition met before the deadline");
+        assert.include(
+          world.sent[0]!.text,
+          "Checks passed on https://github.com/acme/app/pull/12.",
+        );
+        assert.include(world.sent[0]!.text, "If checks pass, merge #12.");
+
+        // The deadline passing later sends nothing more.
+        yield* TestClock.adjust("2 hours");
+        yield* service.pollDue();
+        assert.lengthOf(world.sent, 1);
+      }),
+    );
+  },
+);
+
+it.effect("until: wakes at the deadline and says the condition was not met", () => {
+  const world = makeWorld();
+  return world.run(
+    Effect.gen(function* () {
+      const service = yield* CheckBackService.CheckBackService;
+      yield* nukoBotCheckBackAction({
+        action: "schedule",
+        delayMinutes: 10,
+        note: "Check the status page.",
+        until: { type: "url", url: "https://status.acme.dev/version", text: "v2.4" },
+      });
+      for (let minute = 0; minute < 10; minute += 1) {
+        yield* TestClock.adjust("1 minute");
+        yield* service.pollDue();
+      }
+      assert.lengthOf(world.sent, 1);
+      assert.include(world.sent[0]!.text, "Deadline reached; the condition was not met");
+      assert.notInclude(world.sent[0]!.text, "Condition met");
+    }),
+  );
+});
+
+it.effect("until thread_idle: counts only a run that ends after scheduling", () => {
+  const world = makeWorld();
+  return world.run(
+    Effect.gen(function* () {
+      const service = yield* CheckBackService.CheckBackService;
+      world.state.threadBusy = false;
+      world.state.threadLastEnded = { at: "1970-01-01T00:00:00.000Z", status: "completed" };
+      yield* TestClock.adjust("1 second");
+      yield* nukoBotCheckBackAction({
+        action: "schedule",
+        delayMinutes: 60,
+        note: "Review the worker's result.",
+        until: { type: "thread_idle", threadId: ownedThreadId },
+      });
+      yield* TestClock.adjust("1 minute");
+      yield* service.pollDue();
+      assert.lengthOf(world.sent, 0);
+
+      world.state.threadLastEnded = { at: "1970-01-01T00:01:30.000Z", status: "completed" };
+      yield* TestClock.adjust("1 minute");
+      yield* service.pollDue();
+      assert.lengthOf(world.sent, 1);
+      assert.include(world.sent[0]!.text, `Thread ${ownedThreadId} is idle`);
+
+      const refused = yield* Effect.flip(
+        nukoBotCheckBackAction({
+          action: "schedule",
+          delayMinutes: 60,
+          note: "Not mine.",
+          until: { type: "thread_idle", threadId: unownedThreadId },
+        }),
+      );
+      assert.include(refused.message, "another Bot or a thread you lead");
     }),
   );
 });
@@ -317,7 +438,7 @@ it.effect("enforces 1m..90d bounds, rejects secrets in note, and supports cancel
 });
 
 it.effect(
-  "B4 proof: thread-scoped reminder wakes the target thread once, stays silent to Julio, and creates no routine",
+  "B4 proof: thread-scoped reminder wakes the target thread once, stays silent to Alex, and creates no routine",
   () => {
     const world = makeWorld();
     return world.run(
@@ -362,7 +483,7 @@ it.effect(
         yield* service.pollDue();
         assert.lengthOf(world.sent, 0);
 
-        // Due at 5m -> wakes ownedThreadId (not botId) once, silent to Julio (createdBy: agent),
+        // Due at 5m -> wakes ownedThreadId (not botId) once, silent to Alex (createdBy: agent),
         // carrying the silent wakeId prefix and dispatch-lock ownership guard.
         yield* TestClock.adjust("1 minute");
         yield* service.pollDue();
@@ -373,7 +494,9 @@ it.effect(
         assert.strictEqual(delivered.creationSource, "server");
         assert.strictEqual(delivered.mode, "queue");
         assert.strictEqual(delivered.requireOwnerBotThreadId, botId);
-        assert.isTrue(delivered.messageId.startsWith(CheckBackService.SILENT_THREAD_REMINDER_WAKE_PREFIX));
+        assert.isTrue(
+          delivered.messageId.startsWith(CheckBackService.SILENT_THREAD_REMINDER_WAKE_PREFIX),
+        );
         assert.isFalse(isBotChatMessage({ createdBy: delivered.createdBy }));
         assert.include(delivered.text, `Thread reminder (${scheduled.checkBackId}`);
         assert.include(delivered.text, "Silent reminder (noSync)");
@@ -581,6 +704,7 @@ it.effect("keeps legacy nuko_check_backs rows readable alongside nuko_thread_rem
         Layer.mock(ProjectionStoreV2)({ findThread: () => Effect.succeed(null) }),
         Layer.mock(ThreadManagementService.ThreadManagementService)({}),
         Layer.succeed(NukoRestartPause)(Effect.succeed(false)),
+        Layer.mock(CheckBackProbes)({}),
       ),
     ),
   ),
@@ -610,7 +734,9 @@ it.effect(
       [
         runSilent,
         {
-          runs: [{ id: runSilent, userMessageId: MessageId.make("nuko:thread-reminder:silent:cb_1") }],
+          runs: [
+            { id: runSilent, userMessageId: MessageId.make("nuko:thread-reminder:silent:cb_1") },
+          ],
           messages: [
             {
               id: MessageId.make("nuko:thread-reminder:silent:cb_1"),
@@ -638,7 +764,9 @@ it.effect(
       [
         runSteered,
         {
-          runs: [{ id: runSteered, userMessageId: MessageId.make("nuko:thread-reminder:silent:cb_3") }],
+          runs: [
+            { id: runSteered, userMessageId: MessageId.make("nuko:thread-reminder:silent:cb_3") },
+          ],
           messages: [
             {
               id: MessageId.make("nuko:thread-reminder:silent:cb_3"),
@@ -683,7 +811,9 @@ it.effect(
               ),
             getThreadRecords: (_threadId, _sections, opts) => {
               const id = opts?.runIds?.[0];
-              return Effect.succeed((id !== undefined ? recordsByRun.get(id) : { runs: [], messages: [] }) as never);
+              return Effect.succeed(
+                (id !== undefined ? recordsByRun.get(id) : { runs: [], messages: [] }) as never,
+              );
             },
           }),
         ),
@@ -746,7 +876,7 @@ it.effect(
       assert.include(forwarded, `thread.run_settled:${runSteered}`);
 
       // 5) Silent reminder on the Bot's OWN main thread -> NOT swallowed so noteMessaged still
-      // stamps messagedAt if the Bot alerts Julio via send_to_user.
+      // stamps messagedAt if the Bot alerts Alex via send_to_user.
       forwarded.length = 0;
       yield* bots.handleMilestone(
         {

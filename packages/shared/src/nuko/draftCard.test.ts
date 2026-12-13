@@ -35,7 +35,7 @@ const card = (over: Partial<NukoBotQuestion> = {}): NukoBotQuestion => ({
 });
 
 describe("draft card", () => {
-  it("sends the draft as Julio left it, keeping the recipient", () => {
+  it("sends the draft as Alex left it, keeping the recipient", () => {
     const edit = { ...nukoDraftEditOf(draft), body: "Hi Dana,\n\nSee you Sunday." };
     expect(nukoDraftEdited(draft, nukoDraftEditOf(draft))).toBe(false);
     expect(nukoDraftEdited(draft, edit)).toBe(true);
@@ -105,12 +105,12 @@ describe("draft card", () => {
 
 const email: NukoBotDraft = {
   kind: "email",
-  to: "management@elev8tionfitness.com",
+  to: "management@acme-fitness.example",
   subject: "Membership freeze",
   body: "Please freeze my membership.",
   mail: {
-    from: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
-    to: ["management@elev8tionfitness.com"],
+    from: { mailboxId: "mb_outlook", address: "alex@acme.test" },
+    to: ["management@acme-fitness.example"],
     context: { mode: "reply", threadId: "thr_9" },
   },
 };
@@ -130,14 +130,14 @@ describe("email draft fields", () => {
     );
   });
 
-  it("sends the mail fields Julio left, with a To line written from them, and what it answers kept", () => {
+  it("sends the mail fields Alex left, with a To line written from them, and what it answers kept", () => {
     const edit = nukoDraftEditOf(email);
     expect(nukoDraftEdited(email, edit)).toBe(false);
     const changed = {
       ...edit,
       mail: {
         ...edit.mail!,
-        from: { mailboxId: "mb_gmail", address: "julio@gmail.example" },
+        from: { mailboxId: "mb_gmail", address: "alex@gmail.example" },
         to: [...edit.mail!.to, "Ana <ana@example.com>"],
         bcc: ["me@example.com"],
       },
@@ -147,10 +147,10 @@ describe("email draft fields", () => {
       option: 0,
       draft: {
         ...email,
-        to: "management@elev8tionfitness.com, Ana <ana@example.com>",
+        to: "management@acme-fitness.example, Ana <ana@example.com>",
         mail: {
-          from: { mailboxId: "mb_gmail", address: "julio@gmail.example" },
-          to: ["management@elev8tionfitness.com", "Ana <ana@example.com>"],
+          from: { mailboxId: "mb_gmail", address: "alex@gmail.example" },
+          to: ["management@acme-fitness.example", "Ana <ana@example.com>"],
           bcc: ["me@example.com"],
           context: { mode: "reply", threadId: "thr_9" },
         },

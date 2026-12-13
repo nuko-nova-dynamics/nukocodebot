@@ -573,7 +573,7 @@ const proposalsWaiting = Effect.runSync(
   SubscriptionRef.make<ReadonlyArray<NukoProposalsWaiting>>([]),
 );
 
-/** nuko: the server lists these Bots' open proposals and pending suggestions until disposed. */
+/** nuko: the server lists these Bots' open proposals until disposed. */
 export function serveProposalsWaiting(waiting: ReadonlyArray<NukoProposalsWaiting>): Disposable {
   Effect.runSync(SubscriptionRef.set(proposalsWaiting, waiting));
   return { [Symbol.dispose]: () => Effect.runSync(SubscriptionRef.set(proposalsWaiting, [])) };

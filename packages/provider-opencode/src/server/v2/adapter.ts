@@ -41,7 +41,6 @@ import {
   type PlanId,
   type ProviderApprovalDecision,
   mcpServerVariableRecord,
-  ProviderSetupError,
   type ProviderInstanceId,
   type RunId,
   type RuntimeRequestId,
@@ -118,6 +117,7 @@ import {
   openCodeToolTurnItem,
   stripOpenCodeReturnedSentMessage,
 } from "../toolItems.ts";
+import { OPENCODE2_TOOL_FREE_RULES, OPENCODE_TOOL_FREE_SESSION_TITLE } from "../toolFree.ts";
 
 const NativeGoal = Schema.NullOr(
   Schema.Struct({
@@ -4452,15 +4452,17 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       appThreadId: string | null,
       registered: ReadonlyArray<{ readonly name: string }> = [],
     ) {
+      const tools =
+        appThreadId === null
+          ? undefined
+          : (yield* mcpSessions.read(ThreadId.make(appThreadId)))?.tools;
+      // nuko: a tool-free run's session, and any forked from it, gets no tool in any mode.
+      if (tools?.nukoNoTools === true) return OPENCODE2_TOOL_FREE_RULES;
       const plan = policy.interactionMode === "plan";
       const paths =
         policy.runtimeMode === "full-access" && !plan
           ? []
           : yield* pathsFor(thread.directory, plan ? [thread.agent, "plan"] : [thread.agent]);
-      const tools =
-        appThreadId === null
-          ? undefined
-          : (yield* mcpSessions.read(ThreadId.make(appThreadId)))?.tools;
       const servers = tools?.servers ?? [];
       const prefix =
         appThreadId === null || servers.length === 0
@@ -4907,7 +4909,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       state: ThreadState,
       turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
     ) {
-      const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+      const registeredSession = yield* mcpSessions.read(turnInput.threadId);
+      // nuko: a tool-free run registers no MCP server; its rules would deny them anyway.
+      const mcpSession =
+        registeredSession?.tools?.nukoNoTools === true ? undefined : registeredSession;
       const directory = turnInput.runtimePolicy.cwd ?? host.paths.cwd;
       const name = yield* mcpServerNameFor(turnInput.threadId);
       // An external server may not reach T3's MCP endpoint, as with 1.x.
@@ -5201,10 +5206,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
 
     // A directory OpenCode is still scanning lists none or some of its skills.
     // OpenCode 2.2.5 answers its model list only once the scan has ended (observed, not documented).
+    // nuko: a tool-free run's text stays literal: OpenCode loads a mentioned skill and expands a
+    // command (which can run shell or start a subagent) before the session's rules apply.
+    const isToolFreeThread = (threadId: ThreadId) =>
+      mcpSessions.read(threadId).pipe(Effect.map((mcp) => mcp?.tools?.nukoNoTools === true));
     const skillsMentioned = Effect.fnUntraced(function* (
+      threadId: ThreadId,
       location: { readonly directory: string },
       text: string,
     ) {
+      if (yield* isToolFreeThread(threadId)) return [];
       const mentions = skillMentions(text);
       if (mentions.length === 0) return [];
       const known = yield* listSkills(location);
@@ -5241,18 +5252,20 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const text = turnInput.message.text.trim();
       const bare = turnInput.message.attachments.length === 0;
       const id = turnPromptId(sessionId, turnInput.attemptId);
-      const goalCommand = supportsNativeGoals() ? parseGoalCommand(turnInput.message) : null;
+      const literal = yield* isToolFreeThread(turnInput.threadId);
+      const goalCommand =
+        !literal && supportsNativeGoals() ? parseGoalCommand(turnInput.message) : null;
       if (goalCommand?.type === "show") {
         if (!sending()) return;
         yield* readGoal(state);
         return yield* finishControl(true);
       }
-      if (bare && text === "/compact") {
+      if (!literal && bare && text === "/compact") {
         if (!sending()) return;
         return yield* client.session.compact({ sessionID, id }).pipe(Effect.asVoid);
       }
       const location = { directory: turnInput.runtimePolicy.cwd ?? host.paths.cwd };
-      const command = bare ? commandOf(text) : undefined;
+      const command = bare && !literal ? commandOf(text) : undefined;
       if (command !== undefined) {
         const commands = yield* client.command.list({ location }).pipe(
           Effect.timeout(INVENTORY_TIMEOUT),
@@ -5371,7 +5384,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           );
         }
       }
-      const skills = yield* skillsMentioned(location, text);
+      const skills = yield* skillsMentioned(turnInput.threadId, location, text);
       const files = yield* promptFiles(turnInput.message.attachments);
       const messageText = turnInput.resume ? "" : yield* promptText(turnInput);
       if (!sending()) return;
@@ -5433,11 +5446,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             policy,
             threadInput.threadId,
           );
-          // A session created with a title is never titled by OpenCode's own model, so leave it unset.
+          // A session created with a title is never titled by OpenCode's own model, so leave it
+          // unset, except on a tool-free run, whose prompt no other model may see. nuko:
           const created = yield* client.session.create({
             location: Location.PublicRef.make({ directory: AbsolutePath.make(directory) }),
             model,
             permissions,
+            ...(permissions === OPENCODE2_TOOL_FREE_RULES
+              ? { title: OPENCODE_TOOL_FREE_SESSION_TITLE }
+              : {}),
           });
           const createdAt = yield* DateTime.now;
           const providerThread: OrchestrationV2ProviderThread = {
@@ -5726,6 +5743,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               }),
             );
             const skills = yield* skillsMentioned(
+              turn.input.threadId,
               { directory: directoryOf(turn.input.runtimePolicy.cwd) },
               steerInput.message.text,
             );
@@ -6202,15 +6220,6 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     // spawned server is not idle-stopped under a long tool call.
     openSession: Effect.fn("OpenCode2Adapter.borrowAndOpenSession")(
       function* (input) {
-        // nuko: OpenCode 2.x shares one server per instance, whose MCP servers and plugins a run
-        // cannot turn off, so a tool-free run (session tools marked nukoNoTools) never opens here.
-        if ((yield* mcpSessions.read(input.threadId))?.tools?.nukoNoTools === true) {
-          return yield* new ProviderSetupError({
-            instanceId,
-            operation: "runtime",
-            detail: "A tool-free run needs OpenCode 1.x; OpenCode 2.x cannot run one.",
-          });
-        }
         const scope = yield* Scope.make();
         yield* Effect.addFinalizer((exit) => Scope.close(scope, exit));
         const connection = yield* borrow.pipe(Effect.provideService(Scope.Scope, scope));

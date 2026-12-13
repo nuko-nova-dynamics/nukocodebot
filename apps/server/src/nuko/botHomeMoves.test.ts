@@ -112,7 +112,7 @@ it.effect("ends it when the home's root or tracked folders change, and not for o
       yield* endedFor([
         event(1, "project.meta-updated", mwa, { workspaceRoot: "/repos/mwa-moved" }),
         event(2, "project.meta-updated", docs, { trackedFolders: [] }),
-        event(3, "project.meta-updated", mwa, { title: "Miami Web AI" }),
+        event(3, "project.meta-updated", mwa, { title: "Acme" }),
       ]),
       ["bot:mwa", "bot:docs"],
     );

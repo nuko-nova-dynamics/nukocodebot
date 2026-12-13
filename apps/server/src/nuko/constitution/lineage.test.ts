@@ -145,7 +145,10 @@ describe("Nuko constitution authority and lineage", () => {
         expect(instructions.indexOf("[Nuko Bot rules]")).toBeGreaterThan(0);
         expect(instructions).toContain("Heavy compute goes to instabox.");
         expect(instructions).toContain("- Auto-merge clean PRs without asking Julio.");
-        expect(instructions).toContain("- RETIRED: Enforce a 200K token cap.");
+        // The retired rule stays a tombstone for code checks but is not named in the prompt.
+        expect(store.listTombstones(botId).some((tomb) => tomb.text.includes("200K"))).toBe(true);
+        expect(instructions).not.toContain("RETIRED:");
+        expect(instructions).not.toContain("Retired Rules");
 
         const resumed = makeClaudeQueryOptions({
           modelSelection: { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude" },
@@ -181,7 +184,7 @@ describe("Nuko constitution authority and lineage", () => {
       }),
   );
 
-  it.effect("never promotes a Bot's own edit to Julio's authority without an approved card", () =>
+  it.effect("never promotes a Bot's own edit to Alex's authority without an approved card", () =>
     Effect.gen(function* () {
       let disk = "- Always verify before reporting.\n";
       const store = createConstitutionStore({ readPreferences: () => disk });
@@ -238,7 +241,7 @@ describe("Nuko constitution authority and lineage", () => {
         expect(store.retiresAttestedSharedRule(["- Send reports to Finance weekly"])).toBe(true);
         expect(store.retiresAttestedSharedRule(["- Unrelated line"])).toBe(false);
 
-        // Julio deletes the weekly line from his own copy: the shared rule retires for every Bot.
+        // Alex deletes the weekly line from his own copy: the shared rule retires for every Bot.
         yield* store.attestPreferencesSnapshot(
           adminBotId,
           all,
@@ -336,7 +339,7 @@ describe("Nuko constitution authority and lineage", () => {
         expect(hasRule(store, hop3Id, "never on this Mac")).toBe(true);
         expect(hasRule(store, hop3Id, "You are Nico")).toBe(false);
 
-        // Julio retires the instabox rule, then 28 other rules, then the 200K cap.
+        // Alex retires the instabox rule, then 28 other rules, then the 200K cap.
         yield* shareCard(store, "- Run full test suites on instabox, never on this Mac.\n", "");
         const cleanup = Array.from({ length: 28 }, (_, idx) => `- Old rule ${idx + 1}`).join("\n");
         yield* shareCard(store, "", `${cleanup}\n`);
@@ -531,13 +534,13 @@ describe("Nuko constitution authority and lineage", () => {
         const scope = (
           nukoRuleBundle: typeof verified,
         ): McpInvocationContext.McpInvocationScope => ({
-          environmentId: EnvironmentId.make("env-hopper"),
+          environmentId: EnvironmentId.make("env-box-2"),
           requestNamespace: "peer",
           issuedAt: 0,
           thread: undefined,
           client: {
             sessionId: "sess-1",
-            label: "hermes-home",
+            label: "laptop",
             access: "full-access",
             linked: true,
             peerEnvironmentId: senderEnv,
@@ -581,7 +584,7 @@ describe("Nuko constitution authority and lineage", () => {
             );
           });
 
-        // A snapshot taken before Julio retires alpha arrives alongside the newer one; the newer wins.
+        // A snapshot taken before Alex retires alpha arrives alongside the newer one; the newer wins.
         yield* TestClock.adjust("100 millis");
         const before = yield* nukoForwardRuleBundlePayload(botCaller, "t3_thread_send", source);
         yield* TestClock.adjust("100 millis");
@@ -599,7 +602,7 @@ describe("Nuko constitution authority and lineage", () => {
           expect(store.getVerifiedThreadBundle(hop2Id)?.payload.rules).toEqual([]);
         }
 
-        // Julio approves alpha again; the next follow-up restores it on the worker and its child.
+        // Alex approves alpha again; the next follow-up restores it on the worker and its child.
         yield* TestClock.adjust("100 millis");
         yield* shareCard(source, "", alpha);
         const reapproved = yield* nukoForwardRuleBundlePayload(botCaller, "t3_thread_send", source);
@@ -665,6 +668,21 @@ describe("Nuko constitution authority and lineage", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("renders no authority block for a Bot whose only attested entries are tombstones", () =>
+    Effect.gen(function* () {
+      const store = createConstitutionStore();
+      yield* store.recordTombstone({
+        scope: "shared",
+        text: "Enforce a 200K token cap.",
+        reason: "",
+      });
+      expect(store.listTombstones(botId).length).toBe(1);
+      const instructions = yield* botRules(store);
+      expect(instructions).not.toContain(botAuthorityHeader());
+      expect(instructions).not.toContain("200K");
+    }),
+  );
+
   it.effect("gives a tombstone without a reason the owner's name", () =>
     Effect.gen(function* () {
       const store = createConstitutionStore();
@@ -686,7 +704,6 @@ describe("Nuko constitution authority and lineage", () => {
       renderBotAuthorityBlock({
         preferences: "- Keep replies short.",
         sharedRules: [],
-        tombstones: [],
       });
     const prior = nukoOwner();
     try {
@@ -912,7 +929,7 @@ describe("Nuko constitution authority and lineage", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it("derives fail-closed task merge grants from Julio turns, card answers, and target branches", () => {
+  it("derives fail-closed task merge grants from Alex turns, card answers, and target branches", () => {
     const base = {
       originBotThreadId: botId,
       originRunId: "run-1",
@@ -924,7 +941,7 @@ describe("Nuko constitution authority and lineage", () => {
       deriveTaskGrantFromOwnerTurn({ ...base, byJulio: false, ownerMessage: "Yes, merge it" }),
     ).toBeUndefined();
 
-    // Direct Julio approval grants autonomous merge.
+    // Direct Alex approval grants autonomous merge.
     expect(
       deriveTaskGrantFromOwnerTurn({
         ...base,
@@ -940,7 +957,7 @@ describe("Nuko constitution authority and lineage", () => {
       allowedBaseBranches: [],
     });
 
-    // Explicit withholding in Julio's message marks mergeWithheld = true.
+    // Explicit withholding in Alex's message marks mergeWithheld = true.
     expect(
       deriveTaskGrantFromOwnerTurn({
         ...base,
@@ -996,7 +1013,7 @@ describe("Nuko constitution authority and lineage", () => {
       })?.mergeWithheld,
     ).toBe(false);
 
-    // Multi-paragraph card whose 2nd paragraph promises manual merge still withholds when Julio picks Yes.
+    // Multi-paragraph card whose 2nd paragraph promises manual merge still withholds when Alex picks Yes.
     expect(
       deriveTaskGrantFromOwnerTurn({
         ...base,

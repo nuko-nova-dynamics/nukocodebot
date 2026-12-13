@@ -247,7 +247,7 @@ const detect = (
 const MERGED_AT = "2026-12-08T15:00:00.000Z";
 const merged578: DayReviewResolved = {
   kind: "pr_merged",
-  machine: "hermes-home",
+  machine: "laptop",
   threadId: "thread:578",
   title: "Nightly day review",
   number: 578,
@@ -278,7 +278,7 @@ describe("nightly memory cleanup", () => {
   });
 
   it("never removes a standing rule, even an exact copy of one", () => {
-    const rule = "Julio wants every finished thread settled right away, without being asked.";
+    const rule = "Alex wants every finished thread settled right away, without being asked.";
     assert.deepStrictEqual(
       detect([line(rule, NOW - 9 * DAY, { id: "a" }), line(rule, NOW - DAY, { id: "b" })]),
       [],
@@ -355,12 +355,12 @@ describe("nightly memory cleanup", () => {
 
   it("proposes an expired line that other lines differ from only in numbers", () => {
     const expired = line(
-      "Julio put the assistant in charge of Codex reviews for PRs #262 and #264 on December 7, 2026",
+      "Alex put the assistant in charge of Codex reviews for PRs #262 and #264 on December 7, 2026",
       Date.parse("2026-12-07T03:00:00.000Z"),
       { id: "expired", permanent: undefined, expiresAtMs: isoDayEndMs("2026-12-07")! },
     );
     const other = line(
-      "Julio put the assistant in charge of Codex reviews for PRs #301 and #305 on December 9, 2026",
+      "Alex put the assistant in charge of Codex reviews for PRs #301 and #305 on December 9, 2026",
       Date.parse("2026-12-09T03:00:00.000Z"),
       { id: "other" },
     );
@@ -400,7 +400,7 @@ describe("nightly memory cleanup", () => {
           expiresAtMs: Date.parse("2026-12-31T12:00:00Z"),
         }),
         line(base, NOW - 5 * DAY, { id: "shared", memory: "shared" }),
-        line(`[Scope: service=vercel; account=jwc] ${base}`, NOW - 4 * DAY, { id: "scoped" }),
+        line(`[Scope: service=vercel; account=acme] ${base}`, NOW - 4 * DAY, { id: "scoped" }),
       ],
       today: "2026-12-10",
       resolved: [],
@@ -430,7 +430,7 @@ describe("nightly memory cleanup", () => {
   it.effect("keeps the sourced copy, else the newest, and never removes the kept copy", () => {
     const text = "Deploys to Vercel go through the `land` skill.";
     const world = makeWorld([
-      own("h-sourced", `[Source: Julio, Dec 1] ${text}`, NOW - 9 * DAY, "Julio, Dec 1"),
+      own("h-sourced", `[Source: Alex, Dec 1] ${text}`, NOW - 9 * DAY, "Alex, Dec 1"),
       own("h-new", text, NOW - DAY),
       own("h-mid", text, NOW - 3 * DAY),
     ]);
@@ -540,7 +540,7 @@ describe("nightly memory cleanup", () => {
 
   it.effect("skips a line that names no work subject, and never counts or logs it", () => {
     const world = makeWorld([
-      own("h-rule", "Julio prefers short answers (until 2026-12-01)", NOW - 20 * DAY),
+      own("h-rule", "Alex prefers short answers (until 2026-12-01)", NOW - 20 * DAY),
       own("h-ahf", "The AHF Vercel intake board is frozen (until 2026-12-01)", NOW - 20 * DAY),
       // A backticked phrase alone names no tool.
       own("h-tick", "Answers use `the long form` here (until 2026-12-01)", NOW - 20 * DAY),
@@ -800,7 +800,7 @@ describe("nightly memory cleanup", () => {
     const world = makeWorld([
       own("h-new", text, NOW - DAY),
       own("h-mid", text, NOW - 3 * DAY),
-      own("h-sourced", `[Source: Julio, Dec 1] ${text}`, NOW - 9 * DAY, "Julio, Dec 1"),
+      own("h-sourced", `[Source: Alex, Dec 1] ${text}`, NOW - 9 * DAY, "Alex, Dec 1"),
     ]);
     return Effect.gen(function* () {
       yield* TestClock.setTime(NOW);

@@ -22,8 +22,8 @@ import { nukoQuestionAnswerContext } from "./questionAnswerPrompt.ts";
 import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "./owner.ts";
 
-// These tests assert the text Julio's installs get.
-beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+// These tests assert the text Alex's installs get.
+beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
 it.effect("delivers an attested Bot answer through the linked MCP question route", () =>
   Effect.gen(function* () {
@@ -158,7 +158,7 @@ it.effect("delivers an attested Bot answer through the linked MCP question route
     expect(result).toEqual({ sequence: 12 });
     expect(deliver.answers).toEqual({ clean: "Yes" });
     expect(deliver.prompt).toContain(
-      `on linked environment "${home.environmentId}" sent this message, acting for Julio (verified by Nuko).]`,
+      `on linked environment "${home.environmentId}" sent this message, acting for Alex (verified by Nuko).]`,
     );
     expect(deliver.prompt).toContain("Remove the unused build directory?\nYes");
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),

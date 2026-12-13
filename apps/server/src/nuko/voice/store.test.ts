@@ -54,7 +54,7 @@ it.layer(NodeServices.layer)("Nuko voice profile", (it) => {
     Effect.gen(function* () {
       yield* insertThread("2026-12-11T00:00:00.000Z");
       assert.strictEqual(yield* nukoReadVoice(), NUKO_DEFAULT_VOICE);
-      assert.notInclude(NUKO_DEFAULT_VOICE, "Julio");
+      assert.notInclude(NUKO_DEFAULT_VOICE, "Alex");
       assert.isTrue((yield* savedVoice)._tag === "None");
     }).pipe(Effect.provide(freshInstall())),
   );

@@ -504,7 +504,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
     },
   );
 
-  // nuko: rows as the OLED Mac's `ps` listed them for an app started with `/usr/bin/open` from a
+  // nuko: rows as the laptop Mac's `ps` listed them for an app started with `/usr/bin/open` from a
   // shell carrying the CLI's marker, its helper, and a `nohup … &` job from such a shell.
   it("spares an app macOS LaunchServices started, but not a job the CLI detached", () => {
     const app = { pid: 1700, ppid: 1, pgid: 1700, startTimeSeconds: 5 };

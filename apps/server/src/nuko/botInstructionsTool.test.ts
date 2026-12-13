@@ -82,7 +82,7 @@ const world = (starter: Starter | null, steer?: Partial<Starter>) => {
 };
 
 describe("t3_bot_instructions", () => {
-  it.effect("keeps every replaced text, from Julio's box and from the Bot, newest first", () => {
+  it.effect("keeps every replaced text, from Alex's box and from the Bot, newest first", () => {
     const { asBot, provide } = world(julio);
     return Effect.gen(function* () {
       const bots = yield* BotService.BotService;
@@ -135,7 +135,7 @@ describe("t3_bot_instructions", () => {
     }).pipe(provide);
   });
 
-  it.effect("shows Julio a change made in a turn his own message did not start", () => {
+  it.effect("shows Alex a change made in a turn his own message did not start", () => {
     const { asBot, provide } = world(worker);
     return Effect.gen(function* () {
       const bots = yield* BotService.BotService;
@@ -164,9 +164,9 @@ describe("t3_bot_instructions", () => {
     }).pipe(provide);
   });
 
-  // nuko: regression: every message in the run was Julio's, so a run he only steered passed as his
+  // nuko: regression: every message in the run was Alex's, so a run he only steered passed as his
   // turn and the change went untold.
-  it.effect("shows Julio a change made in a run he only steered", () => {
+  it.effect("shows Alex a change made in a run he only steered", () => {
     const { asBot, provide } = world(null, {});
     return Effect.gen(function* () {
       const bots = yield* BotService.BotService;
@@ -214,7 +214,7 @@ describe("t3_bot_instructions", () => {
 
   const nico = [
     "Look after acme/web.",
-    "Send Julio a summary every evening.",
+    "Send Alex a summary every evening.",
     "Ask before any deploy.",
     "Reply in Spanish.",
     "Behest design: brushed metal.",

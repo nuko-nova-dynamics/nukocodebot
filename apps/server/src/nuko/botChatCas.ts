@@ -53,11 +53,18 @@ export interface GroupCasCommitInput {
   readonly text: string;
   readonly createdAt: string;
   readonly idempotencyKey?: string | undefined;
+  /**
+   * Without an `expectedLatestMessageId`, the message the caller answers: the post commits anyway,
+   * and the result lists what other Bots posted after it.
+   */
+  readonly sinceMessageId?: string | undefined;
 }
 
 export interface GroupCasCommitResult {
   readonly committed: true;
   readonly alreadyCommitted: boolean;
+  /** Other Bots' posts after `sinceMessageId`, oldest first. */
+  readonly newer?: ReadonlyArray<BotChatCasEntry> | undefined;
 }
 
 const MembersJson = Schema.fromJsonString(Schema.Array(NukoBotGroupMember));
@@ -70,6 +77,32 @@ const encodeMemberKeys = Schema.encodeEffect(MemberKeysJson);
 /** Redacts webhook URL tokens and secrets before storing or displaying conflict text. */
 const redactCasSnippet = (text: string, maxChars: number): string =>
   nukoClip(maskSecretsIn(withoutWebhookUrlToken(text)).text.replace(/\s+/gu, " ").trim(), maxChars);
+
+/** Redacted lines for the newest `max` messages, as a conflict or a crossing post shows them. */
+export const formatNewerEntries = (
+  entries: ReadonlyArray<BotChatCasEntry>,
+  max = MAX_NEWER_IN_ERROR,
+): string =>
+  entries
+    .slice(-max)
+    .map(
+      (entry) =>
+        `- [${entry.messageId}] ${entry.senderName}: ${redactCasSnippet(entry.text, MAX_TEXT_IN_ERROR)}`,
+    )
+    .join("\n");
+
+/**
+ * What other callers posted after `sinceMessageId`, every retained one; nothing when that message
+ * is not stored.
+ */
+const newerThan = (
+  entries: ReadonlyArray<BotChatCasEntry>,
+  sinceMessageId: string,
+  callerKey: string,
+) => {
+  const since = entries.findLastIndex((entry) => entry.messageId === sinceMessageId);
+  return since < 0 ? [] : entries.slice(since + 1).filter((entry) => entry.callerKey !== callerKey);
+};
 
 /** Formats an actionable `newer_message` error showing redacted newer message(s). */
 export function formatNewerMessageDetail(input: {
@@ -86,13 +119,8 @@ export function formatNewerMessageDetail(input: {
     (entry) => entry.messageId === input.ifLatestMessageId,
   );
   const newerAll = matchIdx >= 0 ? input.entries.slice(matchIdx + 1) : input.entries;
-  const newer = newerAll.slice(-MAX_NEWER_IN_ERROR);
-  const lines = newer.map(
-    (entry) =>
-      `- [${entry.messageId}] ${entry.senderName}: ${redactCasSnippet(entry.text, MAX_TEXT_IN_ERROR)}`,
-  );
   const header = `Newer message arrived in ${input.targetLabel} after ${input.ifLatestMessageId} (latest: ${latest.messageId}). Your message was not sent. Read what arrived and decide whether you still need to reply; if so, call ${input.retryTool} again with ifLatestMessageId: ${JSON.stringify(latest.messageId)}.`;
-  return `${header}\n\n${lines.join("\n")}`;
+  return `${header}\n\n${formatNewerEntries(newerAll)}`;
 }
 
 interface CasRow {
@@ -261,7 +289,7 @@ const evaluateGroupCommit = (
   storedEntries: ReadonlyArray<BotChatCasEntry>,
 ):
   | { readonly action: "replay" }
-  | { readonly action: "commit" }
+  | { readonly action: "commit"; readonly newer: ReadonlyArray<BotChatCasEntry> }
   | { readonly action: "reject"; readonly failure: OrchestratorMcpFailure } => {
   if (existingMembers.length > 0 && !existingMembers.includes(input.callerKey)) {
     return {
@@ -279,7 +307,11 @@ const evaluateGroupCommit = (
     return { action: "replay" };
   }
   if (input.expectedLatestMessageId === undefined) {
-    return { action: "commit" };
+    const since = input.sinceMessageId;
+    return {
+      action: "commit",
+      newer: since === undefined ? [] : newerThan(storedEntries, since, input.callerKey),
+    };
   }
   const entries =
     storedEntries.length === 0 &&
@@ -290,7 +322,7 @@ const evaluateGroupCommit = (
   const latest = entries.at(-1);
   if (latest === undefined) {
     if (!input.requireMatchOnEmpty) {
-      return { action: "commit" };
+      return { action: "commit", newer: [] };
     }
     return {
       action: "reject",
@@ -306,7 +338,7 @@ const evaluateGroupCommit = (
     };
   }
   if (latest.messageId === input.expectedLatestMessageId) {
-    return { action: "commit" };
+    return { action: "commit", newer: [] };
   }
   return {
     action: "reject",
@@ -321,6 +353,12 @@ const evaluateGroupCommit = (
     ),
   };
 };
+
+const committed = (newer: ReadonlyArray<BotChatCasEntry>): GroupCasCommitResult => ({
+  committed: true,
+  alreadyCommitted: false,
+  ...(newer.length === 0 ? {} : { newer }),
+});
 
 const makeSqlite = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -433,7 +471,7 @@ const makeSqlite = Effect.gen(function* () {
             }),
           )
           .pipe(Effect.mapError(storageError));
-        return { committed: true as const, alreadyCommitted: false };
+        return committed(decision.newer);
       }),
     );
   });
@@ -677,7 +715,7 @@ export const makeMemory = (): BotChatCasServiceShape => {
           }
           entriesByChannel.set(channelKey, list);
         }
-        return Effect.succeed({ committed: true as const, alreadyCommitted: false });
+        return Effect.succeed(committed(decision.newer));
       }),
     );
   });

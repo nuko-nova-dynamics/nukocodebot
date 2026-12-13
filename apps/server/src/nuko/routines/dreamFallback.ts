@@ -27,7 +27,8 @@ export const isDreamFallbackStatus = (
 /**
  * The routine's fallback model a nightly dream retries on once after failure or cancellation.
  * It must be offered and up, keep the run tool-free, and be on the provider instance the worker
- * thread was marked tool-free for. On OpenCode that takes 1.x and a server T3 starts itself.
+ * thread was marked tool-free for. OpenCode 1.x also needs a server T3 starts itself; 2.x denies
+ * every tool in the session on any server.
  */
 export const nukoDreamFallbackSelection = (input: {
   readonly providers: ReadonlyArray<ServerProvider>;
@@ -38,7 +39,7 @@ export const nukoDreamFallbackSelection = (input: {
   readonly consecutiveFailures?: number | undefined;
   /** Claude's managed hooks would see the dream's input; read only for a Claude fallback. */
   readonly claudeManagedHooks: () => boolean;
-  /** The server URL configured for the failed run's instance; a shared server is never tool-free. */
+  /** The server URL configured for the failed run's instance; OpenCode 1.x can't run tool-free there. */
   readonly openCodeServerUrl?: string | undefined;
 }): ModelSelection | null => {
   const { failedRun, fallbackModel } = input;
@@ -60,7 +61,8 @@ export const nukoDreamFallbackSelection = (input: {
   const provider = input.providers.find((entry) => entry.instanceId === selection.instanceId);
   if (
     isolation === "opencode" &&
-    ((input.openCodeServerUrl ?? "").trim() !== "" || provider?.version?.startsWith("1.") !== true)
+    (provider?.version == null ||
+      (provider.version.startsWith("1.") && (input.openCodeServerUrl ?? "").trim() !== ""))
   ) {
     return null;
   }

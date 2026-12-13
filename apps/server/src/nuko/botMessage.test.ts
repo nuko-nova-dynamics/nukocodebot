@@ -22,7 +22,7 @@ import { nukoSendToBot } from "./botMessage.ts";
 const home = EnvironmentId.make("env-hermes");
 const mac = EnvironmentId.make("env-mac");
 const nico = ThreadId.make("bot-nico");
-const jwc = ThreadId.make("bot-jwc");
+const acme = ThreadId.make("bot-acme");
 const film = ThreadId.make("thread-film");
 const macNico = ThreadId.make("bot-nico-on-mac");
 
@@ -59,7 +59,7 @@ const run = (
       otherBots: () => Effect.succeed(input.here),
     } as never),
     Effect.provideService(ServerEnvironment.ServerEnvironment, {
-      getDescriptor: Effect.succeed({ environmentId: home, label: "hermes-home" }),
+      getDescriptor: Effect.succeed({ environmentId: home, label: "laptop" }),
     } as never),
     Effect.provideService(Threads.ThreadManagementService, {
       getThreadShell: (threadId: ThreadId) => Effect.succeed(liveThreadShell(threadId)),
@@ -83,7 +83,7 @@ const run = (
       links: () =>
         Effect.succeed({
           environmentId: home,
-          links: [{ environmentId: mac, label: "Julio's Mac", status: "ok" }],
+          links: [{ environmentId: mac, label: "Alex's Mac", status: "ok" }],
           notListed: "",
         }),
       call: (
@@ -123,7 +123,7 @@ describe("t3_bot_message", () => {
       { bot: "@nico", message },
       {
         here: [
-          { threadId: jwc, name: "JWC" },
+          { threadId: acme, name: "Acme" },
           { threadId: nico, name: "Nico" },
         ],
       },
@@ -144,7 +144,7 @@ describe("t3_bot_message", () => {
     const { provided, localSends, forwarded } = run(
       { bot: "Nico", message },
       {
-        here: [{ threadId: jwc, name: "JWC" }],
+        here: [{ threadId: acme, name: "Acme" }],
         there: [{ threadId: macNico, name: "Nico" }],
       },
     );
@@ -179,8 +179,8 @@ describe("t3_bot_message", () => {
             linked: true,
             senderThread: {
               environmentId: home,
-              threadId: jwc,
-              title: "JWC",
+              threadId: acme,
+              title: "Acme",
               nukoBot: {},
             },
           },

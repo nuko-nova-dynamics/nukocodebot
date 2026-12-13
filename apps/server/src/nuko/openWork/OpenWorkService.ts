@@ -1292,9 +1292,6 @@ const make = Effect.gen(function* () {
 
   const markReported: OpenWork["Service"]["markReported"] = Effect.fn("OpenWork.markReported")(
     function* (input) {
-      // Only the run the MCP scope attests counts; the Bot's active run could be another turn.
-      if (input.callerRun === null)
-        return { refused: "This turn could not be attested, so the mark cannot be checked." };
       const row = yield* store.byId(input.id);
       // nuko: already reported, for example by the owner's turn that gave him a delegate's result.
       if (row?.state === "reported" && row.bot_thread_id === input.botThreadId)
@@ -1307,27 +1304,28 @@ const make = Effect.gen(function* () {
             "It has not ended yet. Mark it once it ends and {{owner}} has the outcome.",
           ),
         };
+      // Only the run the MCP scope attests counts; the Bot's active run could be another turn. A
+      // call no run is attested for (a turn Claude opens by itself to report a finished background
+      // command) still counts every completed send_to_user, its own turn's included.
       const run = input.callerRun;
       // While the turn runs, only a completed send_to_user has surely reached the owner.
-      const sent = yield* sentInRun(input.botThreadId, run.id, false);
+      const sent = run === null ? [] : yield* sentInRun(input.botThreadId, run.id, false);
       // nuko: or something reached him from the Bot in an earlier turn since the work ended.
       const endedAtMs = ms(row.ended_at);
       if (
         reachedOwnerAfter(endedAtMs, sent) ||
-        (yield* heardSince(input.botThreadId, endedAtMs, run.id))
+        (yield* heardSince(input.botThreadId, endedAtMs, run?.id ?? null))
       ) {
         const moved = yield* store.transition(row.id, expectRead(row), "reported", yield* nowIso);
         if (moved) yield* changed([input.botThreadId]);
         return moved ? { status: "reported" as const } : { refused: "It changed meanwhile." };
       }
       // In a turn the owner's own message started or joined, the reply reaches him if the turn completes.
-      const reachesPerson = yield* nukoBotTurnReachesPerson(
-        threads,
-        input.botThreadId,
-        run.id,
-        run.enteredAt,
-      );
-      if (reachesPerson && (yield* store.markReportPending(row.id, row.round, run.id)))
+      if (
+        run !== null &&
+        (yield* nukoBotTurnReachesPerson(threads, input.botThreadId, run.id, run.enteredAt)) &&
+        (yield* store.markReportPending(row.id, row.round, run.id))
+      )
         return { status: "pending" as const };
       return {
         refused: renderOwnerText(

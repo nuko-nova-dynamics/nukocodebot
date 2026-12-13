@@ -298,7 +298,7 @@ it.effect(
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("interrupts as Time Sensitive only for what needs Julio now", () =>
+it.effect("interrupts as Time Sensitive only for what needs Alex now", () =>
   Effect.gen(function* () {
     const { setBot, request, next } = yield* setup();
     const interruption = function* () {
@@ -316,7 +316,7 @@ it.effect("interrupts as Time Sensitive only for what needs Julio now", () =>
 
     yield* message({});
     assert.deepEqual(yield* interruption(), ["active", 0.2]);
-    // A reply to Julio's message ranks above other messages but can wait.
+    // A reply to Alex's message ranks above other messages but can wait.
     yield* message({ messagedPriority: "reply" });
     assert.deepEqual(yield* interruption(), ["active", 0.6]);
     // A heartbeat's message is list only unless the Bot flags it urgent.
@@ -327,7 +327,7 @@ it.effect("interrupts as Time Sensitive only for what needs Julio now", () =>
     yield* request({ id: "deploy", threadId: botId, choices: ["accept", "decline"] });
     assert.deepEqual(yield* interruption(), ["time-sensitive", 0.8]);
 
-    // Julio turned urgent alerts off: everything is an ordinary alert again.
+    // Alex turned urgent alerts off: everything is an ordinary alert again.
     yield* message({ chief: true, messagedKind: "failedNight", notifications: { urgent: false } });
     assert.deepEqual(yield* interruption(), ["active", 1]);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),

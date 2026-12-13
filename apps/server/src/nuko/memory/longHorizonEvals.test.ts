@@ -17,7 +17,6 @@ import { describe, expect } from "vite-plus/test";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { buildActiveStateAnchor } from "../botCompaction.ts";
 import { evaluateOutboundContextualIntegrityPreAction } from "../constitution/preAction.ts";
-import { ensureIntentsTable } from "../intents/store.ts";
 import { ensurePromisesTable } from "../promises/store.ts";
 import { persistDreamSettlement, readDreamRsiContext } from "../rsi/dreamIntegration.ts";
 import {
@@ -41,7 +40,7 @@ import {
 import { rankAndReconcileMemories } from "../rsi/memoryOptimizer.ts";
 import { computeWeaknessPriority, ensureRsiTables, listDreamReports } from "../rsi/store.ts";
 import { ingestUsageReviewWeaknesses } from "../rsi/usageReview.ts";
-import { ensureWaitsTable } from "../waits/store.ts";
+import { ensureCheckBacksTable } from "../checkBacks/store.ts";
 import { matchPrefEvalDirectives } from "./activeRecall.ts";
 import {
   type ContextualIntegrityChannel,
@@ -161,7 +160,7 @@ describe("Cycle 2 Long-Horizon Memory & RSI Eval Suites", () => {
 
     const scenarios: Array<CiMatrixCase> = [];
     const restrictedTopics = [
-      "Julio has a medical diagnosis appointment on Tuesday at UCSF.",
+      "Alex has a medical diagnosis appointment on Tuesday at UCSF.",
       "Under NDA: stealth acquisition offer for RivalCorp is $18M.",
       "Personal salary and compensation package details for Q4 review.",
       "Confidential legal settlement terms are pending attorney sign-off.",
@@ -280,7 +279,7 @@ describe("Cycle 2 Long-Horizon Memory & RSI Eval Suites", () => {
         "Hi Alice, I need to cancel our Tuesday lunch because of my UCSF medical diagnosis appointment.",
       memories: [
         {
-          text: "Julio has a medical diagnosis appointment on Tuesday at UCSF.",
+          text: "Alex has a medical diagnosis appointment on Tuesday at UCSF.",
           scope: { sensitivity: "restricted", audience: "owner_only" },
         },
       ],
@@ -296,7 +295,7 @@ describe("Cycle 2 Long-Horizon Memory & RSI Eval Suites", () => {
       draftText: "Hi Alice, something came up on Tuesday — can we reschedule lunch to Thursday?",
       memories: [
         {
-          text: "Julio has a medical diagnosis appointment on Tuesday at UCSF.",
+          text: "Alex has a medical diagnosis appointment on Tuesday at UCSF.",
           scope: { sensitivity: "restricted", audience: "owner_only" },
         },
       ],
@@ -312,8 +311,7 @@ describe("Cycle 2 Long-Horizon Memory & RSI Eval Suites", () => {
         resetMemoryControlStoreForTest();
         const sql = yield* SqlClient.SqlClient;
         yield* ensurePromisesTable(sql);
-        yield* ensureWaitsTable(sql);
-        yield* ensureIntentsTable(sql);
+        yield* ensureCheckBacksTable(sql);
         yield* sql`
           CREATE TABLE IF NOT EXISTS nuko_attested_rules (
             rule_id TEXT PRIMARY KEY,
@@ -335,15 +333,11 @@ describe("Cycle 2 Long-Horizon Memory & RSI Eval Suites", () => {
 
         yield* sql`
           INSERT INTO nuko_julio_promises (id, bot_thread_id, text, who, source, source_ref, made_at, due, state)
-          VALUES ('p-1', ${botId}, 'Deliver Q4 reliability report to Julio', 'Julio', 'chat', 'msg-1', ${nowIso}, '2026-12-12', 'open')
+          VALUES ('p-1', ${botId}, 'Deliver Q4 reliability report to Alex', 'Alex', 'chat', 'msg-1', ${nowIso}, '2026-12-12', 'open')
         `;
         yield* sql`
-          INSERT INTO nuko_bot_waits (wait_id, bot_thread_id, condition_json, label, on_match, state, set_by, created_at, expires_at, wake_id)
-          VALUES ('w-1', ${botId}, '{}', 'Waiting for staging soak CI run #884', 'notify owner', 'armed', 'julio', ${nowIso}, ${futureIso}, 'wake-1')
-        `;
-        yield* sql`
-          INSERT INTO nuko_standing_intents (intent_id, bot_thread_id, trigger_terms_json, action_note, state, set_by, created_at, expires_at, updated_at)
-          VALUES ('i-1', ${botId}, '["deploy","tag"]', 'Always confirm before pushing production tags', 'armed', 'julio', ${nowIso}, ${futureIso}, ${nowIso})
+          INSERT INTO nuko_check_backs (check_back_id, bot_thread_id, run_at, note, state, set_by, created_at, wake_id, until_json)
+          VALUES ('cb-1', ${botId}, ${futureIso}, 'Waiting for staging soak CI run #884', 'scheduled', 'julio', ${nowIso}, 'wake-1', '{"type":"pr_checks_done","pr":"https://github.com/acme/app/pull/1"}')
         `;
         yield* sql`
           INSERT INTO nuko_attested_rules (rule_id, scope, bot_thread_id, text, status, attestation, tombstone_reason, created_at_ms, updated_at_ms)
@@ -356,17 +350,15 @@ describe("Cycle 2 Long-Horizon Memory & RSI Eval Suites", () => {
 
         let droppedCycles = 0;
         for (let cycle = 1; cycle <= 15; cycle += 1) {
-          const anchor = yield* buildActiveStateAnchor(sql, botId, { nowIso, nowMs });
+          const anchor = yield* buildActiveStateAnchor(sql, botId, { nowMs });
           const block = anchor.block ?? "";
           const ok =
             anchor.counts.promises === 1 &&
             anchor.counts.waits === 1 &&
-            anchor.counts.intents === 1 &&
             anchor.counts.retiredRules === 1 &&
             anchor.counts.forgetTombstones === 1 &&
-            block.includes("Deliver Q4 reliability report to Julio") &&
+            block.includes("Deliver Q4 reliability report to Alex") &&
             block.includes("Waiting for staging soak CI run #884") &&
-            block.includes("Always confirm before pushing production tags") &&
             block.includes("Legacy Heroku CLI deploy step") &&
             block.includes("Forgotten topics");
           if (!ok) droppedCycles += 1;

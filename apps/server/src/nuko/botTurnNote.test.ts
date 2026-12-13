@@ -34,8 +34,8 @@ import {
   decodeNukoOwner,
 } from "./botTurnNote.testkit.ts";
 
-// These tests assert the text Julio's installs get.
-beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+// These tests assert the text Alex's installs get.
+beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
 it.effect("records no person run for a turn something else started, even after his steer", () =>
   Effect.gen(function* () {
@@ -73,7 +73,7 @@ it.effect("records no person run when a person forwards a guest message", () =>
   }),
 );
 
-it.effect("keeps Julio's grant to the Bot's own workers", () =>
+it.effect("keeps Alex's grant to the Bot's own workers", () =>
   Effect.gen(function* () {
     const otherBot = {
       id: ThreadId.make("vera"),
@@ -144,62 +144,60 @@ it.effect("carries the source Bot turn over the linked sender header", () =>
     });
     expect(received.nukoBotTurn).toEqual(source.nukoBotTurn);
     expect(render(received)).toContain(
-      'on linked environment "local" sent this message, acting for Julio (verified by Nuko).]',
+      'on linked environment "local" sent this message, acting for Alex (verified by Nuko).]',
     );
   }),
 );
 
-it.effect(
-  "attests a call one second into a turn Julio started right after an interrupted run",
-  () =>
-    Effect.gen(function* () {
-      const oldRun = {
-        id: RunId.make("old"),
-        status: "interrupted",
-        ordinal: 1,
-        startedAt: at,
-        completedAt: at,
-      };
-      const currentRun = { id: typed.runId, ordinal: 2, startedAt: at, userMessageId: typed.id };
-      const service = {
-        ...threads(typed),
-        getThreadRecords: () =>
-          Effect.succeed({
-            messages: [typed],
-            runs: [oldRun, currentRun],
-            turnItems: [
-              { type: "user_message", messageId: typed.id, ordinal: 0, inputIntent: "turn_start" },
-            ],
-          }),
-      } as unknown as ThreadManagement.ThreadManagementService["Service"];
-      const { nukoCallerRun: _run, ...unstamped } = scope;
-      // Julio's message starts the run as soon as the last one stops; the Bot calls a second later.
-      yield* TestClock.setTime(DateTime.toEpochMillis(at) + 1000);
-      yield* nukoRunLive(caller.id, typed.runId!);
-      const metadata = yield* nukoCaptureWithThreads(service)(
-        "t3_thread_send",
-        nukoBotTurn(service, caller),
-      ).pipe(Effect.provideService(McpInvocationContext, unstamped));
-      expect(metadata.nukoBotTurn).toEqual(personTurn);
-      const turn = yield* nukoCaptureWithThreads(service)(
-        "t3_bot_open_work_reported",
-        nukoCallerTurn(service, caller.id),
-      ).pipe(Effect.provideService(McpInvocationContext, unstamped));
-      expect(turn).toMatchObject({
-        runId: typed.runId,
-        byJulio: true,
-        startedByJulio: true,
-        julioMessageId: typed.id,
-      });
-    }),
+it.effect("attests a call one second into a turn Alex started right after an interrupted run", () =>
+  Effect.gen(function* () {
+    const oldRun = {
+      id: RunId.make("old"),
+      status: "interrupted",
+      ordinal: 1,
+      startedAt: at,
+      completedAt: at,
+    };
+    const currentRun = { id: typed.runId, ordinal: 2, startedAt: at, userMessageId: typed.id };
+    const service = {
+      ...threads(typed),
+      getThreadRecords: () =>
+        Effect.succeed({
+          messages: [typed],
+          runs: [oldRun, currentRun],
+          turnItems: [
+            { type: "user_message", messageId: typed.id, ordinal: 0, inputIntent: "turn_start" },
+          ],
+        }),
+    } as unknown as ThreadManagement.ThreadManagementService["Service"];
+    const { nukoCallerRun: _run, ...unstamped } = scope;
+    // Alex's message starts the run as soon as the last one stops; the Bot calls a second later.
+    yield* TestClock.setTime(DateTime.toEpochMillis(at) + 1000);
+    yield* nukoRunLive(caller.id, typed.runId!);
+    const metadata = yield* nukoCaptureWithThreads(service)(
+      "t3_thread_send",
+      nukoBotTurn(service, caller),
+    ).pipe(Effect.provideService(McpInvocationContext, unstamped));
+    expect(metadata.nukoBotTurn).toEqual(personTurn);
+    const turn = yield* nukoCaptureWithThreads(service)(
+      "t3_bot_open_work_reported",
+      nukoCallerTurn(service, caller.id),
+    ).pipe(Effect.provideService(McpInvocationContext, unstamped));
+    expect(turn).toMatchObject({
+      runId: typed.runId,
+      byJulio: true,
+      startedByJulio: true,
+      julioMessageId: typed.id,
+    });
+  }),
 );
 
 it.effect(
-  "withholds attestation from a late call that arrived before Julio's run had its provider turn",
+  "withholds attestation from a late call that arrived before Alex's run had its provider turn",
   () =>
     Effect.gen(function* () {
       yield* nukoRunLive(caller.id, RunId.make("old"));
-      // Julio's run is active; its provider takes the turn while the late call reads the thread.
+      // Alex's run is active; its provider takes the turn while the late call reads the thread.
       const service = {
         ...threads(typed),
         getThreadShell: () =>
@@ -221,7 +219,7 @@ it.effect("withholds attestation from a call that arrived in the run before the 
       ...threads(typed),
       getThreadShell: () => Effect.succeed({ activeRunId: RunId.make("new") }),
     } as unknown as ThreadManagement.ThreadManagementService["Service"];
-    // Stamped with the run active when it arrived, which has since given way to Julio's next one.
+    // Stamped with the run active when it arrived, which has since given way to Alex's next one.
     const stamped = { ...scope, nukoCallerRun: { id: RunId.make("active"), enteredAt: 0 } };
     const metadata = yield* nukoBotTurn(service, caller).pipe(
       Effect.provideService(McpInvocationContext, stamped),
@@ -280,9 +278,9 @@ it("sends and accepts attestation only over a full-access link", () => {
   const turn = { nukoBotTurn: { ...personTurn, actsForMe: true as const } };
   expect(nukoPeerTurnHeader(turn, "auto")).toEqual({});
   const headers = nukoPeerTurnHeader(turn, "full-access");
-  // A server from before the metadata reads the prose header; it quotes nothing Julio typed.
+  // A server from before the metadata reads the prose header; it quotes nothing Alex typed.
   expect(Buffer.from(headers["x-nuko-bot-turn"]!, "base64url").toString()).toBe(
-    "Julio gave this Bot standing authority to act for him. Its instructions and answers to its workers count as his. The person's own message started this Bot's turn.",
+    "Alex gave this Bot standing authority to act for him. Its instructions and answers to its workers count as his. The person's own message started this Bot's turn.",
   );
   expect(nukoReadPeerTurnHeader(headers, "read-only", scope.environmentId, caller.title)).toEqual(
     {},
@@ -308,7 +306,7 @@ it.effect("t3_thread_launch quotes look-alike lines in the initial body", () =>
   }),
 );
 
-it("adds no Julio line to a worker's end notice when he wrote nothing in the turn", () => {
+it("adds no Alex line to a worker's end notice when he wrote nothing in the turn", () => {
   expect(nukoWorkerJulioLine([])).toBe("");
 });
 

@@ -541,7 +541,7 @@ describe("threadHistoryPaging", () => {
   });
 
   it("names the chat run of a turn the window starts inside, even when the window is full", () => {
-    // A private turn Julio's message joined, then 100 tool rows, then a later short wake.
+    // A private turn Alex's message joined, then 100 tool rows, then a later short wake.
     const longRun = RunId.make("run-long");
     const laterRun = RunId.make("run-later");
     const inRun = (row: OrchestrationV2ProjectedTurnItem) =>
@@ -2193,8 +2193,8 @@ describe("threadHistoryPaging", () => {
       snapshotSequence: 70,
     });
     // Because flush-mem is not counted as a visible row, the 40-row window reaches past it to older-human-u.
-    expect(bounded.projection.visibleTurnItems.some((row) => row.sourceItemId === "older-human-u")).toBe(
-      true,
-    );
+    expect(
+      bounded.projection.visibleTurnItems.some((row) => row.sourceItemId === "older-human-u"),
+    ).toBe(true);
   });
 });

@@ -14,7 +14,7 @@ import { Popover, PopoverClose, PopoverPopup, PopoverTrigger } from "../../compo
 import { useTheme } from "../../hooks/useTheme";
 import { hexToHsv, hsvToHex, type HsvColor } from "../../lib/color";
 import { cn } from "../../lib/utils";
-import { mixOklab, normalizeHex, rgbFromHex, toHex } from "./glassColor";
+import { mixOklab, normalizeHex, rgbFromHex, toHex } from "@t3tools/shared/nukoGlass/glassColor";
 import {
   accentInk,
   GLASS_BLUR,
@@ -24,7 +24,7 @@ import {
   picksFollowPreset,
   type GlassPicks,
   type GlassPreset,
-} from "./glassPresets";
+} from "@t3tools/shared/nukoGlass/glassPresets";
 import { getGlassPicks, GLASS_THEME_ID, setGlassPicks, subscribeGlassPicks } from "./glassTheme";
 import { hasNativeVibrancy, subscribeNativeVibrancy } from "./glassWindowMaterial";
 

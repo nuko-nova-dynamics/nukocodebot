@@ -6409,7 +6409,7 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
           // 2) Correct owner succeeds with a silent thread reminder. While active/running, the
           // shell preserves live activity (watchBatch still sees the thread working); once
           // completed, ProjectionStore hides the completed silent run so ThreadNotificationCoordinator
-          // never emits "Thread completed" to Julio.
+          // never emits "Thread completed" to Alex.
           yield* orchestrator.dispatch({
             type: "message.dispatch",
             commandId: CommandId.make("b4-silent-ok"),

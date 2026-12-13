@@ -165,7 +165,7 @@ export function nukoRenderBotTurnNote(
     const replyHint =
       group.messageId === undefined
         ? "reply with t3_bot_group_message"
-        : `messageId: ${quoted(group.messageId)}; reply with t3_bot_group_message passing ifLatestMessageId: ${quoted(group.messageId)}`;
+        : `messageId: ${quoted(group.messageId)}; reply with t3_bot_group_message`;
     const line = `[T3 Code: Bot ${quoted(group.sender.name)} in ${where} posted in Bot group chat ${quoted(group.groupName)} (members: ${nukoAgentText(memberNames)}; ${replyHint}, mention @BotName to address someone directly) (verified by Nuko).]`;
     return `${line}\n\n${body}`;
   }

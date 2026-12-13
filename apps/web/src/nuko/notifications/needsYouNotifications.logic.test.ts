@@ -35,7 +35,7 @@ const announce = (rows: ReadonlyArray<ReturnType<typeof row>>, announced = new S
   }).map((candidate) => candidate.key);
 
 describe("nukoApprovalRowsToAnnounce", () => {
-  it("never alerts for a routine's run: its Bot tells Julio", () => {
+  it("never alerts for a routine's run: its Bot tells Alex", () => {
     expect(announce([row("routine-run:req-1", startedAt + 1, { routine: true })])).toEqual([]);
   });
 

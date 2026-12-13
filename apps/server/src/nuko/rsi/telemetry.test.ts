@@ -1042,15 +1042,15 @@ describe("Nuko RSI telemetry & cost observer", () => {
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const remoteBotId = ThreadId.make("bot-hermes-home-nico");
-        const linkedRootWorkerId = ThreadId.make("worker-buypower-root");
-        const linkedSubagentDirectId = ThreadId.make("worker-buypower-sub-direct");
-        const linkedSubagentInheritedId = ThreadId.make("worker-buypower-sub-inherited");
+        const remoteBotId = ThreadId.make("bot-laptop-nico");
+        const linkedRootWorkerId = ThreadId.make("worker-laptop-root");
+        const linkedSubagentDirectId = ThreadId.make("worker-laptop-sub-direct");
+        const linkedSubagentInheritedId = ThreadId.make("worker-laptop-sub-inherited");
         const userForkOfLinkedId = ThreadId.make("user-fork-of-linked");
 
         const linkOrigin = {
-          sessionId: "sess-hermes-buypower",
-          label: "hermes-home",
+          sessionId: "sess-hermes-laptop",
+          label: "laptop",
           access: "auto" as const,
           nukoBotThreadId: remoteBotId,
         };
@@ -1094,7 +1094,7 @@ describe("Nuko RSI telemetry & cost observer", () => {
           },
         });
 
-        // No local Bot threads exist in projections (mirrors linked worker host like buypower).
+        // No local Bot threads exist in projections (mirrors linked worker host like laptop).
         const projections = makeMockProjections({
           threads: new Map([
             [linkedRootWorkerId, linkedRootWorker],
@@ -1119,7 +1119,7 @@ describe("Nuko RSI telemetry & cost observer", () => {
         assert.isNull(yield* resolveOwningBotThreadId(projections, userForkOfLinked));
 
         // Multi-hop subagent ancestry, subagent-of-fork exclusion, cycle safety, and missing-parent preservation.
-        const multiHopSubId = ThreadId.make("worker-buypower-sub-hop2");
+        const multiHopSubId = ThreadId.make("worker-laptop-sub-hop2");
         const subagentOfForkId = ThreadId.make("subagent-of-user-fork");
         const missingParentSubId = ThreadId.make("subagent-missing-parent");
         const cycleAId = ThreadId.make("cycle-a");
@@ -1378,7 +1378,7 @@ describe("Nuko RSI telemetry & cost observer", () => {
     });
     assert.strictEqual(bareFallbackCost, 2);
 
-    // Matches observed buypower unpriced gpt-sol-latest workload: 21.9M input (93.2% cached), 0.11M output.
+    // Matches observed laptop unpriced gpt-sol-latest workload: 21.9M input (93.2% cached), 0.11M output.
     const inputTokens = 21_900_000;
     const cachedTokens = Math.round(inputTokens * 0.932);
     const outputTokens = 110_000;

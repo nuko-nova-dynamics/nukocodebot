@@ -31,21 +31,21 @@ import { nukoPeerSharedAskAction } from "./sharedAskPeer.ts";
 import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "../owner.ts";
 
-// These tests assert the text Julio's installs get.
-beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+// These tests assert the text Alex's installs get.
+beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
 type Chat = NukoBotChat.NukoBotChat["Service"];
 
-const home = EnvironmentId.make("env-hermes-home");
-const oled = EnvironmentId.make("env-oled");
-const hermes = { environmentId: home, label: "hermes-home" };
-const oledLink = { environmentId: oled, label: "OLED" };
+const home = EnvironmentId.make("env-box-1");
+const laptop = EnvironmentId.make("env-laptop");
+const hermes = { environmentId: home, label: "box-1" };
+const boxLink = { environmentId: laptop, label: "laptop" };
 const mwai = ThreadId.make("bot-miami-web-ai");
-const jwc = ThreadId.make("bot-jwc");
+const acme = ThreadId.make("bot-acme");
 const studio = ThreadId.make("bot-acme-studio");
 const titles = new Map<string, string>([
-  [mwai, "Miami Web AI"],
-  [jwc, "JWC"],
+  [mwai, "Acme Web"],
+  [acme, "Acme"],
   [studio, "Acme Studio"],
 ]);
 /** The Behest mail thread of the email both Bots read. */
@@ -53,7 +53,7 @@ const mailThread = "thr_19c3a7f2e5d0";
 const question = "Dana asks whether the Sunday livestream can run from the new booth. Say yes?";
 const options = [{ label: "Yes" }, { label: "No, ask him to wait" }];
 
-/** A server's own card store: hermes-home and the OLED each have their own database. */
+/** A server's own card store: laptop and the laptop each have their own database. */
 const chatOnServer = Effect.gen(function* () {
   const context = yield* Layer.build(
     Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(
@@ -83,7 +83,7 @@ const asBot = (
   botId: ThreadId,
   chat: Chat,
   port?: NukoAskSourcePort,
-  /** Bots Julio archived. */
+  /** Bots Alex archived. */
   archived: ReadonlyArray<ThreadId> = [],
 ) => {
   const orchestration = makeOrchestration();
@@ -269,17 +269,17 @@ it("writes one key for each way a Bot may write the same item's id", () => {
 });
 
 it.effect(
-  "two Bots asking about the same mail thread draw one card, and Julio's answer reaches both",
+  "two Bots asking about the same mail thread draw one card, and Alex's answer reaches both",
   () =>
     Effect.gen(function* () {
       const chat = yield* chatOnServer;
       const first = yield* asBot(
         home,
-        jwc,
+        acme,
         chat,
       )(nukoBotAskAction({ question, options, subject: mailThread }));
       const questionId = cardOf(first);
-      // The Miami Web AI Bot read the same mail and asks in its own words.
+      // The Acme Bot read the same mail and asks in its own words.
       const second = yield* asBot(
         home,
         mwai,
@@ -294,10 +294,10 @@ it.effect(
       assert.isUndefined("nukoChat" in second ? second.nukoChat : undefined);
       assert.deepStrictEqual("sharedCard" in second ? second.sharedCard : undefined, {
         questionId,
-        bot: "JWC",
+        bot: "Acme",
       });
       assert.include(second.next, "Do not ask it again or another way.");
-      assert.lengthOf(yield* chat.openQuestions(jwc), 1);
+      assert.lengthOf(yield* chat.openQuestions(acme), 1);
       assert.lengthOf(yield* chat.openQuestions(mwai), 0);
       // The refused Bot's chat shows no card.
       const shown = yield* Stream.runHead(chat.subscribe(mwai));
@@ -306,7 +306,7 @@ it.effect(
       const onServer = deliveryOn(chat);
       const delivery = yield* onServer.make;
       const recorded = yield* delivery.answer({
-        threadId: jwc,
+        threadId: acme,
         questionId,
         answer: { option: 0 },
         client: "ios",
@@ -315,22 +315,22 @@ it.effect(
       yield* delivery.reconcile;
       assert.deepStrictEqual(
         onServer.sent.map((message) => message.threadId),
-        [jwc, mwai],
+        [acme, mwai],
       );
       const [toOwner, toFollower] = onServer.sent;
       assert.include(toOwner!.text, "> A. Yes");
       // The follower hears the owner's question and his pick, and that the owner has it too.
       assert.include(toFollower!.text, `> ${question}`);
       assert.include(toFollower!.text, "> A. Yes");
-      assert.include(toFollower!.text, "Julio answered this on JWC's card");
+      assert.include(toFollower!.text, "Alex answered this on Acme's card");
       assert.include(toFollower!.text, `(${mailThread})`);
-      // Delivered once each, even when the Miami Web AI Bot asks again later that day.
+      // Delivered once each, even when the Acme Bot asks again later that day.
       const again = yield* asBot(
         home,
         mwai,
         chat,
       )(nukoBotAskAction({ question, options, subject: mailThread }));
-      assert.include(again.next, "Julio already answered this on JWC's card");
+      assert.include(again.next, "Alex already answered this on Acme's card");
       yield* delivery.reconcile;
       yield* delivery.reconcile;
       assert.lengthOf(onServer.sent, 2);
@@ -343,7 +343,7 @@ it.effect("a named owner with they pronouns reads singular verbs after the name"
     const chat = yield* chatOnServer;
     const first = yield* asBot(
       home,
-      jwc,
+      acme,
       chat,
     )(nukoBotAskAction({ question, options, subject: mailThread }));
     assert.include(
@@ -355,19 +355,19 @@ it.effect("a named owner with they pronouns reads singular verbs after the name"
       mwai,
       chat,
     )(nukoBotAskAction({ question, options, subject: mailThread }));
-    assert.include(second.next, "Alex is already asked about this on JWC's card");
+    assert.include(second.next, "Alex is already asked about this on Acme's card");
   }).pipe(Effect.scoped),
 );
 
-// Sol round 1 on U5: Julio's answer about a mail held the draft reply to it for a day.
+// Sol round 1 on U5: Alex's answer about a mail held the draft reply to it for a day.
 it.effect("a draft about a mail gets its own card, which Bots sending the same draft share", () =>
   Effect.gen(function* () {
     const chat = yield* chatOnServer;
     const asked = cardOf(
-      yield* asBot(home, jwc, chat)(nukoBotAskAction({ question, options, subject: mailThread })),
+      yield* asBot(home, acme, chat)(nukoBotAskAction({ question, options, subject: mailThread })),
     );
     yield* chat.recordAnswer({
-      threadId: jwc,
+      threadId: acme,
       questionId: asked,
       answer: { option: 0 },
       source: "web",
@@ -380,7 +380,7 @@ it.effect("a draft about a mail gets its own card, which Bots sending the same d
     const drafted = cardOf(
       yield* asBot(
         home,
-        jwc,
+        acme,
         chat,
       )(nukoBotAskAction({ question: "Send this reply?", options, subject: mailThread, draft })),
     );
@@ -399,9 +399,13 @@ it.effect("a Bot on a linked machine is refused for the card there and gets its 
     const onHome = yield* chatOnServer;
     const onOled = yield* chatOnServer;
     const questionId = cardOf(
-      yield* asBot(oled, jwc, onOled)(nukoBotAskAction({ question, options, subject: mailThread })),
+      yield* asBot(
+        laptop,
+        acme,
+        onOled,
+      )(nukoBotAskAction({ question, options, subject: mailThread })),
     );
-    const port = linkedPort(hermes, { environmentId: oled, label: "OLED", chat: onOled });
+    const port = linkedPort(hermes, { environmentId: laptop, label: "laptop", chat: onOled });
     const refused = yield* asBot(
       home,
       mwai,
@@ -416,16 +420,16 @@ it.effect("a Bot on a linked machine is refused for the card there and gets its 
     );
     assert.deepStrictEqual("sharedCard" in refused ? refused.sharedCard : undefined, {
       questionId,
-      bot: "JWC",
-      machine: "OLED",
+      bot: "Acme",
+      machine: "laptop",
     });
-    assert.include(refused.next, "on JWC's card on OLED");
+    assert.include(refused.next, "on Acme's card on laptop");
     assert.lengthOf(yield* onHome.openQuestions(mwai), 0);
 
-    // Julio answers on the OLED; hermes-home finds it at its next look over the link.
+    // Alex answers on box-1; the laptop finds it at its next look over the link.
     const oledDelivery = deliveryOn(onOled);
     yield* (yield* oledDelivery.make).answer({
-      threadId: jwc,
+      threadId: acme,
       questionId,
       answer: { text: "Yes, but only after 10am" },
       client: "web",
@@ -441,7 +445,7 @@ it.effect("a Bot on a linked machine is refused for the card there and gets its 
       [mwai],
     );
     assert.include(homeDelivery.sent[0]!.text, "Yes, but only after 10am");
-    assert.include(homeDelivery.sent[0]!.text, "Julio answered this on JWC's card on OLED");
+    assert.include(homeDelivery.sent[0]!.text, "Alex answered this on Acme's card on laptop");
   }).pipe(Effect.scoped),
 );
 
@@ -449,7 +453,7 @@ it.effect("Bots on two machines asking at the same moment keep the first card", 
   Effect.gen(function* () {
     const onHome = yield* chatOnServer;
     const onOled = yield* chatOnServer;
-    const toOled = linkedPort(hermes, { environmentId: oled, label: "OLED", chat: onOled });
+    const toOled = linkedPort(hermes, { environmentId: laptop, label: "laptop", chat: onOled });
     /** The port as it was when this Bot looked first, before the other machine saved its card. */
     const lookedTooEarly = (port: NukoAskSourcePort): NukoAskSourcePort => {
       let looks = 0;
@@ -457,15 +461,19 @@ it.effect("Bots on two machines asking at the same moment keep the first card", 
         ...port,
         findSubject: (botThreadId, key, only) =>
           looks++ === 0
-            ? Effect.succeed({ cards: [], reached: [home, oled] })
+            ? Effect.succeed({ cards: [], reached: [home, laptop] })
             : port.findSubject!(botThreadId, key, only),
       };
     };
 
-    // Each machine saved its card before it heard of the other's. The JWC Bot's card on the
-    // OLED is older: the Miami Web AI Bot's card gives way to it.
+    // Each machine saved its card before it heard of the other's. The Acme Bot's card on the
+    // laptop is older: the Acme Bot's card gives way to it.
     const older = cardOf(
-      yield* asBot(oled, jwc, onOled)(nukoBotAskAction({ question, options, subject: mailThread })),
+      yield* asBot(
+        laptop,
+        acme,
+        onOled,
+      )(nukoBotAskAction({ question, options, subject: mailThread })),
     );
     yield* TestClock.adjust("1 second");
     const later = yield* asBot(
@@ -476,24 +484,24 @@ it.effect("Bots on two machines asking at the same moment keep the first card", 
     )(nukoBotAskAction({ question, options, subject: mailThread }));
     assert.deepStrictEqual("sharedCard" in later ? later.sharedCard : undefined, {
       questionId: older,
-      bot: "JWC",
-      machine: "OLED",
+      bot: "Acme",
+      machine: "laptop",
     });
     assert.lengthOf(yield* onHome.openQuestions(mwai), 0);
-    assert.lengthOf(yield* onOled.openQuestions(jwc), 1);
+    assert.lengthOf(yield* onOled.openQuestions(acme), 1);
 
-    // Saved at the same moment: both machines pick the same card, here hermes-home's.
+    // Saved at the same moment: both machines pick the same card, here laptop's.
     const issue = "https://github.com/nuko-nova-dynamics/nuko/issues/510";
     const there = cardOf(
       yield* asBot(
-        oled,
-        jwc,
+        laptop,
+        acme,
         onOled,
       )(nukoBotAskAction({ question: "Fix the routines rate limit?", options, subject: issue })),
     );
-    // A Bot on the OLED already follows the JWC Bot's card.
+    // A Bot on box-1 already follows the Acme Bot's card.
     yield* asBot(
-      oled,
+      laptop,
       studio,
       onOled,
     )(nukoBotAskAction({ question: "Fix the routines rate limit?", options, subject: issue }));
@@ -506,23 +514,23 @@ it.effect("Bots on two machines asking at the same moment keep the first card", 
     const kept = cardOf(mine);
     assert.deepStrictEqual((yield* onOled.questionState(there))?.closed, {
       by: "bot",
-      reason: "Miami Web AI's card on hermes-home asks Julio about this",
+      reason: "Acme Web's card on box-1 asks Alex about this",
     });
-    assert.lengthOf(yield* onOled.openQuestions(jwc), 1);
-    // The JWC Bot and the Bot that followed its card now follow that card, so Julio's answer
+    assert.lengthOf(yield* onOled.openQuestions(acme), 1);
+    // The Acme Bot and the Bot that followed its card now follow that card, so Alex's answer
     // there reaches both.
     const keptCard = {
       environmentId: home,
-      machine: "hermes-home",
+      machine: "box-1",
       questionId: kept,
-      owner: "Miami Web AI",
+      owner: "Acme Web",
     };
     const waiting = yield* onOled.subjects.waiting;
     assert.deepStrictEqual(
       waiting.map((row) => [row.botThreadId, row.shared]),
       [
+        [acme, keptCard],
         [studio, keptCard],
-        [jwc, keptCard],
       ],
     );
   }).pipe(Effect.scoped),
@@ -532,16 +540,16 @@ it.effect("a Bot on a machine with no link back follows the card offered to it",
   Effect.gen(function* () {
     const onHome = yield* chatOnServer;
     const onOled = yield* chatOnServer;
-    // Only the OLED links to hermes-home.
-    const toHome = linkedPort(oledLink, {
+    // Only box-1 links to the laptop.
+    const toHome = linkedPort(boxLink, {
       environmentId: home,
-      label: "hermes-home",
+      label: "laptop",
       chat: onHome,
     });
     const questionId = cardOf(
       yield* asBot(
-        oled,
-        jwc,
+        laptop,
+        acme,
         onOled,
         toHome,
       )(nukoBotAskAction({ question, options, subject: mailThread })),
@@ -553,13 +561,13 @@ it.effect("a Bot on a machine with no link back follows the card offered to it",
     )(nukoBotAskAction({ question, options, subject: mailThread }));
     assert.deepStrictEqual("sharedCard" in refused ? refused.sharedCard : undefined, {
       questionId,
-      bot: "JWC",
-      machine: "OLED",
+      bot: "Acme",
+      machine: "laptop",
     });
-    // Julio answers on the OLED, which offers the answered card at its next look.
+    // Alex answers on the laptop, which offers the answered card at its next look.
     const oled_ = deliveryOn(onOled, toHome);
     const oledLooks = yield* oled_.make;
-    yield* oledLooks.answer({ threadId: jwc, questionId, answer: { option: 1 }, client: "web" });
+    yield* oledLooks.answer({ threadId: acme, questionId, answer: { option: 1 }, client: "web" });
     yield* oledLooks.followLinkedShared;
     const home_ = deliveryOn(onHome);
     const homeLooks = yield* home_.make;
@@ -577,22 +585,22 @@ it.effect("a card dismissed on its machine no longer holds the subject on a link
   Effect.gen(function* () {
     const onHome = yield* chatOnServer;
     const onOled = yield* chatOnServer;
-    const toHome = linkedPort(oledLink, {
+    const toHome = linkedPort(boxLink, {
       environmentId: home,
-      label: "hermes-home",
+      label: "laptop",
       chat: onHome,
     });
-    const toOled = linkedPort(hermes, { environmentId: oled, label: "OLED", chat: onOled });
+    const toOled = linkedPort(hermes, { environmentId: laptop, label: "laptop", chat: onOled });
     const questionId = cardOf(
       yield* asBot(
-        oled,
-        jwc,
+        laptop,
+        acme,
         onOled,
         toHome,
       )(nukoBotAskAction({ question, options, subject: mailThread })),
     );
-    // Julio dismisses it before the OLED offers it again; hermes-home still holds the old offer.
-    yield* onOled.dismissQuestion({ threadId: jwc, questionId });
+    // Alex dismisses it before box-1 offers it again; the laptop still holds the old offer.
+    yield* onOled.dismissQuestion({ threadId: acme, questionId });
     cardOf(
       yield* asBot(
         home,
@@ -610,12 +618,16 @@ it.effect("over a one-way read-only link the offered card gives way, not the car
     const onOled = yield* chatOnServer;
     const toOled = linkedPort(
       hermes,
-      { environmentId: oled, label: "OLED", chat: onOled },
+      { environmentId: laptop, label: "laptop", chat: onOled },
       { access: "read-only", back: false },
     );
-    // Both saved at the same moment; hermes-home's card would come first.
+    // Both saved at the same moment; laptop's card would come first.
     const there = cardOf(
-      yield* asBot(oled, jwc, onOled)(nukoBotAskAction({ question, options, subject: mailThread })),
+      yield* asBot(
+        laptop,
+        acme,
+        onOled,
+      )(nukoBotAskAction({ question, options, subject: mailThread })),
     );
     const refused = yield* asBot(home, mwai, onHome, {
       ...toOled,
@@ -623,15 +635,15 @@ it.effect("over a one-way read-only link the offered card gives way, not the car
     })(nukoBotAskAction({ question, options, subject: mailThread }));
     assert.deepStrictEqual("sharedCard" in refused ? refused.sharedCard : undefined, {
       questionId: there,
-      bot: "JWC",
-      machine: "OLED",
+      bot: "Acme",
+      machine: "laptop",
     });
-    assert.lengthOf(yield* onOled.openQuestions(jwc), 1);
+    assert.lengthOf(yield* onOled.openQuestions(acme), 1);
     assert.lengthOf(yield* onHome.openQuestions(mwai), 0);
   }).pipe(Effect.scoped),
 );
 
-it.effect("Julio hears of a card about a subject only once it stands", () =>
+it.effect("Alex hears of a card about a subject only once it stands", () =>
   Effect.gen(function* () {
     const chat = yield* chatOnServer;
     const waiting = Stream.runHead(chat.questionsWaiting).pipe(
@@ -639,7 +651,7 @@ it.effect("Julio hears of a card about a subject only once it stands", () =>
     );
     // An ask cut off before its card was known to stand.
     const { questionId } = yield* chat.ask({
-      botThreadId: jwc,
+      botThreadId: acme,
       question,
       options,
       runId: null,
@@ -651,8 +663,8 @@ it.effect("Julio hears of a card about a subject only once it stands", () =>
     assert.deepStrictEqual(yield* waiting, []);
     yield* TestClock.adjust("3 minutes");
     yield* chat.announceStale;
-    assert.deepStrictEqual(yield* waiting, [jwc]);
-    assert.lengthOf(yield* chat.openQuestions(jwc), 1);
+    assert.deepStrictEqual(yield* waiting, [acme]);
+    assert.lengthOf(yield* chat.openQuestions(acme), 1);
     assert.isString(questionId);
   }).pipe(Effect.scoped),
 );
@@ -661,10 +673,10 @@ it.effect("an open card of an archived Bot no longer holds its subject", () =>
   Effect.gen(function* () {
     const chat = yield* chatOnServer;
     const orphan = cardOf(
-      yield* asBot(home, jwc, chat)(nukoBotAskAction({ question, options, subject: mailThread })),
+      yield* asBot(home, acme, chat)(nukoBotAskAction({ question, options, subject: mailThread })),
     );
-    // Julio archived the JWC Bot; the Miami Web AI Bot asks about the same mail.
-    const asked = yield* asBot(home, mwai, chat, undefined, [jwc])(
+    // Alex archived the Acme Bot; the Acme Bot asks about the same mail.
+    const asked = yield* asBot(home, mwai, chat, undefined, [acme])(
       nukoBotAskAction({ question, options, subject: mailThread }),
     );
     cardOf(asked);
@@ -681,7 +693,11 @@ it.effect(
     Effect.gen(function* () {
       const chat = yield* chatOnServer;
       const questionId = cardOf(
-        yield* asBot(home, jwc, chat)(nukoBotAskAction({ question, options, subject: mailThread })),
+        yield* asBot(
+          home,
+          acme,
+          chat,
+        )(nukoBotAskAction({ question, options, subject: mailThread })),
       );
       yield* asBot(home, mwai, chat)(nukoBotAskAction({ question, options, subject: mailThread }));
       const shown = (bot: ThreadId) =>
@@ -689,10 +705,10 @@ it.effect(
           Effect.map((state) => Option.getOrThrow(state).questions ?? []),
         );
       assert.lengthOf(yield* shown(mwai), 0);
-      // The Miami Web AI Bot's thread refuses the message.
+      // The Acme Bot's thread refuses the message.
       const onServer = deliveryOn(chat, undefined, mwai);
       const delivery = yield* onServer.make;
-      yield* delivery.answer({ threadId: jwc, questionId, answer: { option: 0 }, client: "web" });
+      yield* delivery.answer({ threadId: acme, questionId, answer: { option: 0 }, client: "web" });
       yield* delivery.reconcile;
       const [failed] = yield* shown(mwai);
       assert.strictEqual(failed?.delivery, "failed");
@@ -702,7 +718,7 @@ it.effect(
         Option.getOrThrow(waiting).map((entry) => entry.threadId),
         mwai,
       );
-      // Julio can dismiss it there.
+      // Alex can dismiss it there.
       const dismissed = yield* chat.dismissQuestion({
         threadId: mwai,
         questionId: failed!.questionId,
@@ -715,10 +731,10 @@ it.effect("a card closed without an answer sends nothing to the Bots that follow
   Effect.gen(function* () {
     const chat = yield* chatOnServer;
     const questionId = cardOf(
-      yield* asBot(home, jwc, chat)(nukoBotAskAction({ question, options, subject: mailThread })),
+      yield* asBot(home, acme, chat)(nukoBotAskAction({ question, options, subject: mailThread })),
     );
     yield* asBot(home, mwai, chat)(nukoBotAskAction({ question, options, subject: mailThread }));
-    yield* chat.closeQuestion({ botThreadId: jwc, questionId, reason: "Dana withdrew it" });
+    yield* chat.closeQuestion({ botThreadId: acme, questionId, reason: "Dana withdrew it" });
     const onServer = deliveryOn(chat);
     yield* (yield* onServer.make).reconcile;
     assert.lengthOf(onServer.sent, 0);

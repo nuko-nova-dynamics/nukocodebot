@@ -215,7 +215,7 @@ it("strips the quoted question from queued question-card answers while keeping o
     {
       questionId: "q-1",
       createdAt: "2026-12-06T00:00:00.000Z",
-      question: "Instabox: buypower and hopper cannot reach your Pro workspace.",
+      question: "Instabox: laptop and box-2 cannot reach your Pro workspace.",
       options: [
         { label: "API token on each" },
         { label: "Full sign-in on each", detail: "Run instabox login on both" },
@@ -234,7 +234,7 @@ it("strips the quoted question from queued question-card answers while keeping o
     queuedRuns: [
       {
         run: { id: "run:queued-opt", userMessageId: "nuko-question-answer:q-1" },
-        text: "> Instabox: buypower and hopper cannot reach your Pro workspace.\n>\n> B. Full sign-in on each\n> Run instabox login on both\n\nB",
+        text: "> Instabox: laptop and box-2 cannot reach your Pro workspace.\n>\n> B. Full sign-in on each\n> Run instabox login on both\n\nB",
         attachments: [],
       },
       {
@@ -256,7 +256,7 @@ it("strips the quoted question from queued question-card answers while keeping o
     .element(page.getByText("Only on weekdays, skip weekends.", { exact: true }))
     .toBeVisible();
   await expect.element(page.getByText("B", { exact: true })).toBeVisible();
-  expect(page.getByText(/Instabox: buypower and hopper/).query()).toBeNull();
+  expect(page.getByText(/Instabox: laptop and box-2/).query()).toBeNull();
   expect(page.getByText(/Enable nightly checks\?/).query()).toBeNull();
   expect(page.getByText(/Apply to prod/).query()).toBeNull();
 });

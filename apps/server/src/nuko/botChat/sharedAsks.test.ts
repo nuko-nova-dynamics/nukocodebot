@@ -38,16 +38,16 @@ import { makeNukoQuestionDelivery } from "./questions.ts";
 import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "../owner.ts";
 
-// These tests assert the text Julio's installs get.
-beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+// These tests assert the text Alex's installs get.
+beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
-const home = EnvironmentId.make("env-hermes-home");
-const oled = EnvironmentId.make("env-oled");
+const home = EnvironmentId.make("env-laptop");
+const laptop = EnvironmentId.make("env-box-1");
 const nico = ThreadId.make("bot-nico");
-const jwc = ThreadId.make("bot-jwc");
-const workerThread = ThreadId.make("thread-jwc-worker");
+const acme = ThreadId.make("bot-acme");
+const workerThread = ThreadId.make("thread-acme-worker");
 const requestId = RuntimeRequestId.make("request-live-streaming");
-const source: NukoAskSource = { environmentId: oled, threadId: workerThread, requestId };
+const source: NukoAskSource = { environmentId: laptop, threadId: workerThread, requestId };
 const question = "Turn on live streaming on the sandbox server?";
 const options = [{ label: "Yes, turn it on" }, { label: "No" }];
 const workerQuestions = [
@@ -61,13 +61,13 @@ const chatLayer = () =>
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 
-/** A server's own card store, as on hermes-home or the OLED: each has its own database. */
+/** A server's own card store, as on the laptop or box-1: each has its own database. */
 const chatOnServer = Effect.gen(function* () {
   const context = yield* Layer.build(chatLayer());
   return Context.get(context, NukoBotChat.NukoBotChat);
 });
 
-/** The worker's question on the OLED, as every server reads it over the link. */
+/** The worker's question on box-1, as every server reads it over the link. */
 const makeWorker = () => {
   const worker = {
     pending: true,
@@ -92,12 +92,12 @@ const makeWorker = () => {
   return worker;
 };
 
-/** `t3_bot_ask` as one Bot calls it on a server whose Bots are Nico and the JWC Bot. */
+/** `t3_bot_ask` as one Bot calls it on a server whose Bots are Nico and the Acme Bot. */
 const asBot = (botId: ThreadId, port: NukoAskSourcePort) => {
   const orchestration = makeOrchestration();
   const shells = new Map([
     [nico, orchestration.addThread(nico, { botConfig: {} as ThreadBotConfig, title: "Nico" })],
-    [jwc, orchestration.addThread(jwc, { botConfig: {} as ThreadBotConfig, title: "JWC" })],
+    [acme, orchestration.addThread(acme, { botConfig: {} as ThreadBotConfig, title: "Acme" })],
   ]);
   const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
     getThreadShell: (id) =>
@@ -176,7 +176,7 @@ it.effect("a second Bot relaying the same worker question gets the first card ba
     const chat = yield* NukoBotChat.NukoBotChat;
     const worker = makeWorker();
     const first = yield* asBot(
-      jwc,
+      acme,
       worker.port,
     )(nukoBotAskAction({ question, options, source: { ...source } }));
     const questionId = cardOf(first);
@@ -192,22 +192,22 @@ it.effect("a second Bot relaying the same worker question gets the first card ba
       worker.port,
     )(nukoBotAskAction({ question: "Live streaming on sandbox?", options, source: { ...source } }));
     assert.isUndefined(second.nukoChat);
-    assert.include(second.next, "already with Julio on JWC's card");
+    assert.include(second.next, "already with Alex on Acme's card");
     assert.include(second.next, "Do not ask it again or another way.");
     assert.lengthOf(yield* chat.openQuestions(nico), 0);
-    assert.lengthOf(yield* chat.openQuestions(jwc), 1);
+    assert.lengthOf(yield* chat.openQuestions(acme), 1);
     // The Bot that asked it gets its own card back, not a second one.
     const again = yield* asBot(
-      jwc,
+      acme,
       worker.port,
     )(nukoBotAskAction({ question, options, source: { ...source } }));
     assert.isUndefined(again.nukoChat);
-    assert.lengthOf(yield* chat.openQuestions(jwc), 1);
+    assert.lengthOf(yield* chat.openQuestions(acme), 1);
     // Redrawn with its options in another order, it still shows the stored card that his tap is
     // read against (Codex round 1, S1).
     yield* chat.delivery.place(stored!, "composer");
     const redrawn = yield* asBot(
-      jwc,
+      acme,
       worker.port,
     )(
       nukoBotAskAction({
@@ -242,19 +242,19 @@ it.effect("an answer in the worker's own thread closes the Bot's card", () =>
     const worker = makeWorker();
     const questionId = cardOf(
       yield* asBot(
-        jwc,
+        acme,
         worker.port,
       )(nukoBotAskAction({ question, options, source: { ...source } })),
     );
     const delivery = yield* deliveryOn(chat, worker.port).make;
     yield* delivery.settleSources;
     assert.strictEqual((yield* chat.questionState(questionId))?.closed, undefined);
-    // Julio answers on the worker's own card on the OLED.
+    // Alex answers on the worker's own card on box-1.
     worker.pending = false;
     yield* delivery.settleSources;
     const card = yield* chat.questionState(questionId);
     assert.deepStrictEqual(card?.closed, { by: "bot", reason: "Answered in Live streaming" });
-    assert.lengthOf(yield* chat.openQuestions(jwc), 0);
+    assert.lengthOf(yield* chat.openQuestions(acme), 0);
   }).pipe(Effect.provide(chatLayer())),
 );
 
@@ -263,7 +263,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const worker = makeWorker();
-      // The JWC Bot on hermes-home and a Bot on another server both relayed the question.
+      // The Acme Bot on laptop and a Bot on another server both relayed the question.
       const hermes = yield* chatOnServer;
       const other = yield* chatOnServer;
       const relay = (chat: NukoBotChat.NukoBotChat["Service"], botId: ThreadId) =>
@@ -274,14 +274,14 @@ it.effect(
           Effect.provideService(NukoBotChat.NukoBotChat, chat),
           Effect.map(cardOf),
         );
-      const jwcCard = yield* relay(hermes, jwc);
+      const jwcCard = yield* relay(hermes, acme);
       const nicoCard = yield* relay(other, nico);
       const onHermes = deliveryOn(hermes, worker.port);
       const hermesDelivery = yield* onHermes.make;
       const otherDelivery = yield* deliveryOn(other, worker.port).make;
 
       const recorded = yield* hermesDelivery.answer({
-        threadId: jwc,
+        threadId: acme,
         questionId: jwcCard,
         answer: { option: 0 },
         client: "web",
@@ -312,7 +312,7 @@ it.effect("an answer the worker cannot take is left to the Bot, which hears why"
     const worker = makeWorker();
     const questionId = cardOf(
       yield* asBot(
-        jwc,
+        acme,
         worker.port,
       )(
         nukoBotAskAction({
@@ -324,7 +324,7 @@ it.effect("an answer the worker cannot take is left to the Bot, which hears why"
     );
     const onServer = deliveryOn(chat, worker.port);
     const delivery = yield* onServer.make;
-    yield* delivery.answer({ threadId: jwc, questionId, answer: { option: 0 }, client: "web" });
+    yield* delivery.answer({ threadId: acme, questionId, answer: { option: 0 }, client: "web" });
     yield* delivery.reconcile;
     assert.isTrue(worker.pending);
     assert.strictEqual((yield* chat.delivery.find(questionId))?.sourceState, "manual");
@@ -334,7 +334,7 @@ it.effect("an answer the worker cannot take is left to the Bot, which hears why"
   }).pipe(Effect.provide(chatLayer())),
 );
 
-it("maps Julio's card answer onto the worker's question", () => {
+it("maps Alex's card answer onto the worker's question", () => {
   const multi = [{ id: "pick", multiSelect: true, options: [{ label: "A" }, { label: "B" }] }];
   assert.deepStrictEqual(nukoAnswersForSource(workerQuestions, options, { option: 1 }), {
     answers: { stream: "No" },
@@ -395,50 +395,53 @@ it.effect("reads and answers a worker question on a linked machine through its l
           })) as never,
         readThread: () => Effect.succeed({ thread: { title: "Live streaming" } } as never),
       },
-      scopeFor: () => Effect.succeed({ requestNamespace: "linked-worker:bot-jwc" } as never),
+      scopeFor: () => Effect.succeed({ requestNamespace: "linked-worker:bot-acme" } as never),
     });
-    assert.deepStrictEqual(yield* port.read(jwc, source, true), {
+    assert.deepStrictEqual(yield* port.read(acme, source, true), {
       kind: "pending",
       title: "Live streaming",
       questions: [{ id: "stream", options: [{ label: "Yes, turn it on", value: "yes" }] }],
     });
     reply = Effect.succeed({ sequence: 4 });
-    yield* port.respond(jwc, source, { stream: "yes" });
-    // Julio's answer goes as an automatic reply, so the worker's server adds no Bot note to it.
+    yield* port.respond(acme, source, { stream: "yes" });
+    // Alex's answer goes as an automatic reply, so the worker's server adds no Bot note to it.
     assert.deepStrictEqual(
       calls.map((call) => [call.namespace, call.environmentId, call.params]),
       [
-        ["linked-worker:bot-jwc", oled, { action: "read", threadId: workerThread, requestId }],
+        ["linked-worker:bot-acme", laptop, { action: "read", threadId: workerThread, requestId }],
         [
-          `${NUKO_BOT_REPLY_NAMESPACE}${jwc}`,
-          oled,
+          `${NUKO_BOT_REPLY_NAMESPACE}${acme}`,
+          laptop,
           { action: "respond", threadId: workerThread, requestId, answers: { stream: "yes" } },
         ],
       ],
     );
-    // Answered on the OLED meanwhile: settled, not a failure to retry.
+    // Answered on the laptop meanwhile: settled, not a failure to retry.
     reply = Effect.fail(
       new OrchestratorMcpFailure({
         code: "invalid_request",
         message: "The user-input request was already answered.",
       }),
     );
-    assert.deepStrictEqual(yield* port.read(jwc, source), { kind: "settled", answered: true });
-    assert.strictEqual(yield* Effect.flip(port.respond(jwc, source, { stream: "yes" })), "settled");
+    assert.deepStrictEqual(yield* port.read(acme, source), { kind: "settled", answered: true });
+    assert.strictEqual(
+      yield* Effect.flip(port.respond(acme, source, { stream: "yes" })),
+      "settled",
+    );
     // The link is down: tried again later.
     reply = Effect.fail(
       new OrchestratorMcpFailure({ code: "orchestration_error", message: "Link unavailable" }),
     );
-    assert.strictEqual(yield* Effect.flip(port.read(jwc, source)), "unreachable");
+    assert.strictEqual(yield* Effect.flip(port.read(acme, source)), "unreachable");
     assert.strictEqual(
-      yield* Effect.flip(port.respond(jwc, source, { stream: "yes" })),
+      yield* Effect.flip(port.respond(acme, source, { stream: "yes" })),
       "unreachable",
     );
     // Links turned off on this server: the card stays open, the question was not answered.
     reply = Effect.fail(
       new OrchestratorMcpFailure({ code: "capability_denied", message: "Links are off." }),
     );
-    assert.strictEqual(yield* Effect.flip(port.read(jwc, source)), "unreachable");
+    assert.strictEqual(yield* Effect.flip(port.read(acme, source)), "unreachable");
   }),
 );
 
@@ -473,12 +476,12 @@ it.effect("answers a worker question on this machine with the worker's own comma
       forwarding: { call: () => Effect.die("no link"), readThread: () => Effect.die("no link") },
       scopeFor: () => Effect.undefined,
     });
-    assert.deepStrictEqual(yield* port.read(jwc, here), {
+    assert.deepStrictEqual(yield* port.read(acme, here), {
       kind: "pending",
       title: "Live streaming",
       questions: [{ id: "stream", options: [{ label: "No" }] }],
     });
-    yield* port.respond(jwc, here, { stream: "No" });
+    yield* port.respond(acme, here, { stream: "No" });
     assert.deepStrictEqual(dispatched, [
       {
         type: "runtime-request.respond",
@@ -489,26 +492,26 @@ it.effect("answers a worker question on this machine with the worker's own comma
       },
     ]);
     status = "resolved";
-    assert.deepStrictEqual(yield* port.read(jwc, here), { kind: "settled", answered: true });
+    assert.deepStrictEqual(yield* port.read(acme, here), { kind: "settled", answered: true });
     // A try after a restart sends the same command, which replays the answer it already gave.
-    yield* port.respond(jwc, here, { stream: "No" });
+    yield* port.respond(acme, here, { stream: "No" });
     assert.lengthOf(dispatched, 2);
     assert.deepStrictEqual(dispatched[1], dispatched[0]);
   }),
 );
 
-// Codex round 1, S2: a relay checked between Julio's answer and its delivery to the worker.
+// Codex round 1, S2: a relay checked between Alex's answer and its delivery to the worker.
 it.effect("a card is not stored for a worker question whose answer is still on its way", () =>
   Effect.gen(function* () {
     const chat = yield* NukoBotChat.NukoBotChat;
     const worker = makeWorker();
     const questionId = cardOf(
       yield* asBot(
-        jwc,
+        acme,
         worker.port,
       )(nukoBotAskAction({ question, options, source: { ...source } })),
     );
-    yield* chat.recordAnswer({ threadId: jwc, questionId, answer: { option: 0 }, source: "web" });
+    yield* chat.recordAnswer({ threadId: acme, questionId, answer: { option: 0 }, source: "web" });
     const sql = yield* SqlClient.SqlClient;
     const racing = (id: string) =>
       insertQuestion(sql, {
@@ -545,10 +548,10 @@ it.effect("a card is not stored for a worker question whose answer is still on i
       worker.port,
     )(nukoBotAskAction({ question, options, source: { ...source } }));
     assert.isUndefined(late.nukoChat);
-    assert.include(late.next, "Julio already answered this worker question on JWC's card");
+    assert.include(late.next, "Alex already answered this worker question on Acme's card");
     // Codex round 3, M2: the Bot that asked it hears its card was answered, not that it is open.
     const own = yield* asBot(
-      jwc,
+      acme,
       worker.port,
     )(nukoBotAskAction({ question, options, source: { ...source } }));
     assert.isUndefined(own.nukoChat);
@@ -571,11 +574,11 @@ it.effect("a lost reply that answered the worker tells the Bot it may have been 
           : Effect.fail("settled" as const),
     };
     const questionId = cardOf(
-      yield* asBot(jwc, lost)(nukoBotAskAction({ question, options, source: { ...source } })),
+      yield* asBot(acme, lost)(nukoBotAskAction({ question, options, source: { ...source } })),
     );
     const onServer = deliveryOn(chat, lost);
     const delivery = yield* onServer.make;
-    yield* delivery.answer({ threadId: jwc, questionId, answer: { option: 0 }, client: "web" });
+    yield* delivery.answer({ threadId: acme, questionId, answer: { option: 0 }, client: "web" });
     yield* delivery.reconcile;
     assert.strictEqual((yield* chat.delivery.find(questionId))?.sourceState, "tried");
     assert.isUndefined(onServer.dispatched.find((command) => command.type === "message.dispatch"));
@@ -599,11 +602,11 @@ it.effect("a refused retry after a lost reply leaves the outcome unknown", () =>
         Effect.fail((tries += 1) === 1 ? ("unreachable" as const) : ("refused" as const)),
     };
     const questionId = cardOf(
-      yield* asBot(jwc, flaky)(nukoBotAskAction({ question, options, source: { ...source } })),
+      yield* asBot(acme, flaky)(nukoBotAskAction({ question, options, source: { ...source } })),
     );
     const onServer = deliveryOn(chat, flaky);
     const delivery = yield* onServer.make;
-    yield* delivery.answer({ threadId: jwc, questionId, answer: { option: 0 }, client: "web" });
+    yield* delivery.answer({ threadId: acme, questionId, answer: { option: 0 }, client: "web" });
     yield* delivery.reconcile;
     yield* delivery.reconcile;
     assert.strictEqual((yield* chat.delivery.find(questionId))?.sourceState, "unsure");

@@ -185,7 +185,9 @@ export const NukoBotKnowledge = Tool.make("t3_bot_knowledge", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.botOrMemoryRoutine);
+  // Off the Bot's list: the RSI pipeline records knowledge on its own, and recall covers a Bot's
+  // lookups. A routine that opted in to its Bot's memory still searches it.
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.memoryRoutineOnly);
 
 const mapErr = (error: { readonly message: string }) => mcpFailure(error.message);
 
@@ -995,7 +997,8 @@ export const NukoBotRecipe = Tool.make("t3_bot_recipe", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+  // Off the Bot's list: no Bot used recipes; routines cover recurring checks.
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromAll);
 
 const makeAuthorizedRecipeExecutor = (input: {
   readonly callerId: ThreadId;

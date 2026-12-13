@@ -858,7 +858,7 @@ const mailDraft = {
   subject: "Membership freeze",
   body: "Hi,\n\nPlease freeze my membership for December.\n\nJulio",
   mail: {
-    from: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
+    from: { mailboxId: "mb_outlook", address: "alex@acme.test" },
     to: ["management@elev8tionfitness.com"],
     attachments: [
       {
@@ -881,12 +881,12 @@ const fakeDraftMail = Layer.succeed(NukoDraftMail, {
   contacts: () => Effect.succeed({ contacts: [] }),
   fromMailbox: (_bot, mailboxId) =>
     mailboxId === "mb_outlook"
-      ? Effect.succeed({ mailboxId, address: "judiazm@outlook.com" })
+      ? Effect.succeed({ mailboxId, address: "alex@acme.test" })
       : Effect.fail(`Your Behest agent cannot send from mailbox ${mailboxId}.`),
   pinReply: (_bot, threadId) =>
     threadId === "thr_9"
       ? Effect.succeed({
-          mailbox: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
+          mailbox: { mailboxId: "mb_outlook", address: "alex@acme.test" },
           messageId: "msg_latest",
           to: ["Elev8tion Fitness <hello@elev8tionfitness.com>"],
           from: "Elev8tion Fitness <hello@elev8tionfitness.com>",
@@ -896,7 +896,7 @@ const fakeDraftMail = Layer.succeed(NukoDraftMail, {
         })
       : threadId === "thr_spaced" || threadId === "thr_long"
         ? Effect.succeed({
-            mailbox: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
+            mailbox: { mailboxId: "mb_outlook", address: "alex@acme.test" },
             messageId: "msg_x",
             to: ["shop@example.com"],
             from: "shop@example.com",
@@ -960,7 +960,7 @@ it.effect(
       const text = world.state.texts[0]!;
       assert.include(text, "Julio edited it, and Nuko sent it through Behest as written below.");
       assert.include(text, "do not send it again");
-      assert.include(text, "> From: judiazm@outlook.com\n> To: management@elev8tionfitness.com");
+      assert.include(text, "> From: alex@acme.test\n> To: management@elev8tionfitness.com");
       assert.include(text, "> Cc: Ana <ana@example.com>\n> Bcc: me@example.com\n> Files: form.pdf");
       // Later looks never send it again.
       yield* delivery.reconcile;
@@ -1156,7 +1156,7 @@ it.effect(
       assert.include(long.message, "cannot show it as it goes");
       assert.deepStrictEqual(event.draft.mail?.from, {
         mailboxId: "mb_outlook",
-        address: "judiazm@outlook.com",
+        address: "alex@acme.test",
       });
       assert.deepStrictEqual(event.draft.mail?.attachments, [
         { name: "form.pdf", file: { type: "behest-upload", uploadId: "uploads/a/b/form.pdf" } },

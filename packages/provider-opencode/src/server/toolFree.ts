@@ -32,6 +32,14 @@ const OPENCODE_TOOL_FREE_CONFIG_PERMISSION = { "*": "deny", read: "allow" } as c
 export const OPENCODE_TOOL_FREE_SESSION_TITLE = "Nuko tool-free run";
 
 /**
+ * nuko: an OpenCode 2.x tool-free session's whole ruleset. Session rules follow the agent's and
+ * the last match wins, so every action is denied, and OpenCode leaves a wholly denied action's
+ * tool out of the session's tools: built-in, MCP and plugin tools, subagents and Code Mode's
+ * `execute` alike. Managed policies can only deny more.
+ */
+export const OPENCODE2_TOOL_FREE_RULES = [{ action: "*", resource: "*", effect: "deny" }] as const;
+
+/**
  * nuko: the whole config of a tool-free run's server, which reads no config folder of the user's.
  * Only the model settings of the user's effective config carry over, so its providers still
  * resolve; its MCP servers, plugins, agents, commands, skills, instructions and tools do not.

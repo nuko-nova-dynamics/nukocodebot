@@ -890,7 +890,7 @@ describe("CursorAdapterV2", () => {
       const workspace = yield* fileSystem.makeTempDirectoryScoped({
         prefix: "cursor-v2-bot-rules-",
       });
-      const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+      const rules = "[Nuko Bot rules]\n- Ask Alex before you send anything.";
       const checkpointedRuns = new Set<string>();
       const sentMessages: Array<string> = [];
       const instanceId = ProviderInstanceId.make("cursor");
@@ -1021,7 +1021,7 @@ describe("CursorAdapterV2", () => {
         const workspace = yield* fileSystem.makeTempDirectoryScoped({
           prefix: "cursor-v2-bot-rules-stop-",
         });
-        const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+        const rules = "[Nuko Bot rules]\n- Ask Alex before you send anything.";
         const sentMessages: Array<string> = [];
         const runEnds: Array<Deferred.Deferred<"finished" | "cancelled">> = [];
         const runDeltas: Array<(update: InteractionUpdate) => Effect.Effect<void>> = [];

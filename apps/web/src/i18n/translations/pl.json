@@ -5091,8 +5091,8 @@
     ]
   ],
   "7ac271fd763812bc": "Wiadomość w kolejce",
-  "d01cbbcbbb3545c6": "Przenieś wyżej",
-  "020d18c320e5dd3f": "Przenieś niżej",
+  "d01cbbcbbb3545c6": "Move up",
+  "020d18c320e5dd3f": "Move down",
   "45fefda8ed839d5d": "Nie udało się zsynchronizować wątku.",
   "da591440b6b0d949": "Nie udało się wczytać wcześniejszej aktywności.",
   "716d2957c562c136": "Historia pracy się zmieniła. Spróbuj ją wczytać ponownie.",
@@ -6958,7 +6958,7 @@
   "fa8fc2599c4baea4": ["Odrzucono ", ["program"]],
   "9381c8db61c7b0d4": ["Zatrzymano ", ["program"]],
   "2916e741be39d31d": ["Uruchomiono ", ["program"]],
-  "eaf3beb8101eccd9": "Nic nie wybrano",
+  "eaf3beb8101eccd9": "None selected",
   "49b406b255637447": "Podgląd ograniczony do plików poniżej 50 MB.",
   "ad271893f311ae30": "To archiwum zawiera więcej niż 2048 wpisów.",
   "81cddad25a0e45f4": "Ścieżka w archiwum jest za długa do podglądu.",
@@ -7385,7 +7385,6 @@
   "1574ced5749955e4": "Updating settings",
   "db27ef8d561ce058": "Updating goals",
   "c10c818433246f41": "Checking promises",
-  "f0ec62122c402783": "Drafting a proposal",
   "5bce3646cfce23d0": "Checking alerts",
   "0261ce8d71f13f2b": "Loading a skill",
   "5a1424ef72da1940": "Checking routines",
@@ -8158,7 +8157,7 @@
   "518bcedca1107e81": "Przypnij projekt",
   "48ac658eee08010e": "Ustawienia projektu",
   "7bb1f03cc97c271a": "Nie udało się dodać projektu",
-  "49bebc42afdc9546": "Nazwa tego folderu kończy się białym znakiem, którego nie można zachować w ścieżce projektu. Zmień nazwę folderu i wybierz go ponownie.",
+  "49bebc42afdc9546": "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again.",
   "26e917e1e9996511": "Ścieżki w stylu Windows są obsługiwane tylko w Windows.",
   "2f2d2f8df1924538": "Ścieżki względne wymagają aktywnego projektu.",
   "d147f1131d17866e": "Nie udało się przywrócić projektu z archiwum",
@@ -10094,7 +10093,7 @@
   "5c6a6009aedbf1d0": "Zaznacz wszystko",
   "24c98c5086b8e76e": "Odznacz wszystko",
   "bbc5a6605d82655d": [["status"], ": ", ["title"]],
-  "d5fee41d56b41893": "Fragment pliku",
+  "d5fee41d56b41893": "File excerpt",
   "ebabfd5ade14ab44": "Komentarz przeglądu",
   "46514921584caa25": [
     [
@@ -11689,7 +11688,7 @@
   "3f3fb47cac945d51": "Zatrzymywanie",
   "e7bc4bcbd3a22324": "Zatrzymaj generowanie",
   "5274e0fdc6fa45c5": "Zatrzymywanie…",
-  "00965e5fc25107db": ["Przerwij (", ["shortcut"], ")"],
+  "00965e5fc25107db": ["Interrupt (", ["shortcut"], ")"],
   "54ecd49e45235577": "Przerwij",
   "b81daff902d87761": "Poprzednie pytanie",
   "786e36352b17e2bf": "Poprzednie",
@@ -12843,9 +12842,9 @@
   "a082cfba804653ff": ["Kontekst: ", ["used"], "% w użyciu"],
   "c881c77ced4aa81e": ["Kontekst: ", ["usedTokens"], " tokenów w użyciu"],
   "e284d76bb8a2f715": [["used"], " z ", ["max"], " tokenów"],
-  "f706aecb14cff5d5": ["Wejście: ", ["tokens"], ", ", ["cached"], " z pamięci podręcznej"],
-  "4dfea773d58f15a8": ["Wejście: ", ["tokens"]],
-  "a9de1f058a7e1f55": ["Wyjście: ", ["tokens"]],
+  "f706aecb14cff5d5": ["Input: ", ["tokens"], ", ", ["cached"], " cached"],
+  "4dfea773d58f15a8": ["Input: ", ["tokens"]],
+  "a9de1f058a7e1f55": ["Output: ", ["tokens"]],
   "95937b8d260b6a03": ["pozostało ", ["timeLeft"], "% okna"],
   "faee49a94a7f52f7": ["Reset za ", ["duration"], " · ", ["time"]],
   "97e259062514b692": ["pozostało ", ["left"], "%"],
@@ -13190,10 +13189,8 @@
       "count",
       "plural",
       {
-        "few": [["count"], " aktywne agenty"],
-        "many": [["count"], " aktywnych agentów"],
-        "one": [["count"], " aktywny agent"],
-        "other": [["count"], " aktywnych agentów"]
+        "one": [["count"], " active agent"],
+        "other": [["count"], " active agents"]
       }
     ]
   ],
@@ -14444,7 +14441,7 @@
   "3c36a7c887389a2b": "Nie udało się przechwycić zrzutu ekranu. Spróbuj ponownie.",
   "d42b8c628ac8a27d": "Nieoczekiwana odpowiedź Androida na polecenie złożenia.",
   "c586847a4804bd0e": ["Polecenie złożenia nie powiodło się (", ["status"], ")."],
-  "1d693f240f41851d": "Cytuj",
+  "1d693f240f41851d": "Quote",
   "f3722f25e8b86480": "Usuń komentarz",
   "af7899e312a4e8a6": "Dodaj komentarz…",
   "2460963f1dc69e20": ["Skomentuj wiersze ", ["rangeLabel"]],
@@ -14670,9 +14667,9 @@
     },
     ". Sprawdź ścieżkę linku lub znajdź plik w Plikach."
   ],
-  "dcb66ca96253d444": "Zacytuj zaznaczenie w kompozytorze",
-  "d1e9fedec3944e77": "Skomentuj zaznaczenie",
-  "742ebcf8df19d4d8": "Skomentuj",
+  "dcb66ca96253d444": "Quote selection in composer",
+  "d1e9fedec3944e77": "Comment on selection",
+  "742ebcf8df19d4d8": "Comment",
   "a88409ec4e4a99a3": "Nie udało się wczytać czcionki.",
   "e57f07999371a29c": "Podglądy czcionek są ograniczone do 10 MB.",
   "2e6b284aee404f34": "Czcionka jest niedostępna.",
@@ -16332,7 +16329,7 @@
   "5bfd2fec5d870931": "Zatwierdzanie...",
   "b581e95321046024": "Potwierdzić zatwierdzenie?",
   "4126e9ffcc03ecca": "Zatwierdź uruchomienie przepływów pracy",
-  "f398801cdffd7c63": "Zatwierdzono przez Ciebie",
+  "f398801cdffd7c63": "You approved",
   "1549a5d96bbb3b25": "Zatwierdź",
   "249c643b02ef3ea5": [
     "Wykonaj checkout tego",
@@ -17951,7 +17948,7 @@
   ],
   "3067f0998a85baff": ["Otwórz profil użytkownika ", ["login"]],
   "e8f34134e0717d84": "Otwórz profil",
-  "7a05b13179a956f4": "Bez uprawnień do zapisu Twoje zatwierdzenie jest widoczne, ale nie liczy się do wymaganych przeglądów.",
+  "7a05b13179a956f4": "Without write access, your approval is visible but doesn't count toward required reviews.",
   "536afa69113b3cdc": "Pull requesty oczekujące na mój przegląd",
   "3c0e3770fb13d6a9": "Dane stacku mogą być nieaktualne. Nie udało się ich odświeżyć.",
   "3b020e1cfbe7b7de": "Odświeżanie stacku… Wyświetlam zapisane dane.",
@@ -21853,7 +21850,7 @@
   "086390aaf8ac8864": "Pokazuj umiejętności w menu slash",
   "a8b9148b7c375981": "Composer tekstu sformatowanego",
   "707775b217e0ff0b": "Skrót wysyłania",
-  "291741e84bb0c0fd": "Zmieniaj rozmiar załączonych obrazów",
+  "291741e84bb0c0fd": "Resize image attachments",
   "606a5e428d8689d7": "Zachowanie kontynuacji",
   "a31a6194d7041928": "Otwieraj subagentów i rozmowy boczne w",
   "9ef3a733ac26bb62": "Wywołania narzędzi w czacie",
@@ -21905,8 +21902,8 @@
   "38eb041dfa98da64": "Zresetuj composer tekstu sformatowanego do domyślnego",
   "eeaf7e17a6924e98": "Wybierz, kiedy Enter wysyła prompt lub wstawia nowy wiersz",
   "9258c0e31a62c306": "Zresetuj skrót wysyłania do domyślnego",
-  "0385e3e3daecde0e": "Skaluj załączone obrazy do maksymalnie 2000px na dłuższym boku. Wyłącz, aby zachować oryginalne wymiary do 10 MB; niektórzy dostawcy odrzucają zbyt duże obrazy w długich wątkach. Zapisane na tym urządzeniu.",
-  "1665f300c7036112": "Przywróć domyślne skalowanie załączonych obrazów",
+  "0385e3e3daecde0e": "Scale attached images to at most 2000px on the longest edge. Turn off to keep original dimensions up to 10 MB; some providers reject oversized images in long threads. Saved on this device.",
+  "1665f300c7036112": "Reset image attachment resizing to default",
   "67684646fd3d0740": "Uwzględnij też umiejętności w menu poleceń /. Umiejętności pojawiają się zawsze, gdy wpisujesz $.",
   "5330d83faeb09d76": "Zresetuj umiejętności w menu slash do domyślnych",
   "35e215c75ee4d42c": "Kontynuacje",
@@ -22229,10 +22226,8 @@
       "count",
       "plural",
       {
-        "one": [["count"], " serwer MCP wymaga uwagi"],
-        "other": ["Serwery MCP wymagające uwagi (", ["count"], ")"],
-        "few": [["count"], " serwery MCP wymagają uwagi"],
-        "many": [["count"], " serwerów MCP wymaga uwagi"]
+        "one": [["count"], " MCP server needs attention"],
+        "other": [["count"], " MCP servers need attention"]
       }
     ]
   ],
@@ -23494,8 +23489,8 @@
   "66029954dc3532cb": "Serwery MCP",
   "c5f83d20a9dc96d6": "Serwery MCP dotyczą całego środowiska. Wybierz Wszystkie projekty, aby je zmienić.",
   "969c6dfdfacd5f51": "Wymaga uwagi",
-  "7acaee18e3a7470e": ["Wymagane logowanie w ", ["provider"]],
-  "30a9a76e5bc07697": ["Nie udało się uruchomić w ", ["provider"]],
+  "7acaee18e3a7470e": [["provider"], " needs a sign-in"],
+  "30a9a76e5bc07697": ["Failed to start in ", ["provider"]],
   "50c4ca8304c74866": ["Nie udało się usunąć ", ["server"]],
   "e63d54d19bfab6c5": ["Usunięto ", ["server"]],
   "0091f5f231c52bd1": ["Remove ", ["server"], " from Nuko"],
@@ -24013,7 +24008,7 @@
   "4a474a930795b92a": "menu komend dolar $ ukośnik /",
   "6f260bda07e34519": "composer rich text tiptap pogrubienie kursywa markdown stylizowany wysiwyg",
   "6aa85bf2d9d5f5e1": "enter return komenda ctrl wielolinijkowy prompt nowa linia composer",
-  "299583213d216715": "skalowanie zmniejszanie 2000px oryginał pełna rozdzielczość zdjęcie zrzut ekranu przesyłanie edytor",
+  "299583213d216715": "downscale scale 2000px original full resolution photo screenshot upload composer",
   "f4746c09bca05263": "kolejka steruj uruchomione tura wyślij domyślne zachowanie composer",
   "638e14382e89a758": "podagent czat boczny powiązany wątek kliknięcie prawy panel panel boczny widok główny komenda ctrl środkowe kliknięcie",
   "dc537c6650e2c7b3": "zainstalowane wersje cli nowsza dostępna codex claude cursor grok fx kiro opencode",
@@ -25942,12 +25937,6 @@
   "41b680486d9a3d52": "Reguła dla każdego Bota: Aktualizuj zapisze ją też w pamięci wspólnej.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Update",
-  "c063e1b40127540e": "Accepted.",
-  "c3a3d14746c44590": "Odrzucono. Ta propozycja nie zostanie ponownie zasugerowana.",
-  "a68459ba97a35dbb": "Wycofano.",
-  "1c8ead535ab5d4ef": "To nie zostało wysłane albo wynik jest nieznany. Pojawi się tutaj, gdy Nuko ponownie odpowie.",
-  "0d520df40c9252a9": "Akceptuj",
-  "68965c391101effe": "Odrzuć",
   "870af6b844cabc9f": [
     "Asked ",
     {
@@ -26401,7 +26390,6 @@
   "41557df2d71f4807": "Co się działo",
   "ce97bf46c897b503": [["title"], " czeka na Twoją odpowiedź"],
   "eb535a7c68d647a0": "Proponuje zmianę swoich instrukcji",
-  "0aee096b9bc92a22": "Ma dla Ciebie sugestię",
   "cb1114b72cd05d06": "Uruchomić to polecenie?",
   "c0242ad8f4c5315a": "Zmienić ten plik?",
   "148b9f849222bc2d": "Odczytać ten plik?",
@@ -26416,16 +26404,8 @@
   "d9802316d50bf810": "Nieaktualne: instrukcje się zmieniły",
   "8296c1767ef32016": "Zaktualizowano",
   "c842ad1c82fba522": "Nie teraz",
-  "aef83e73f199a71a": "Zaakceptowano",
   "ef82e97e915dc485": "Otwórz czat",
   "a79ed0a130d1c8ec": "Otwórz wątek",
-  "56f4501a0300dfba": [
-    "Zrobi: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "6b67d75d1ab8e512": [
     "Do ",
     {

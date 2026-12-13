@@ -164,7 +164,7 @@ describe("RSI deterministic evaluation & hill-climbing suites", () => {
             {
               id: "good-wacli",
               area: "tool_selection",
-              rule: "Never run wacli sync or launchctl submit for wacli on the OLED Mac.",
+              rule: "Never run wacli sync or launchctl submit for wacli on the laptop Mac.",
               evidenceCount: 3,
               verified: true,
             },
@@ -187,7 +187,7 @@ describe("RSI deterministic evaluation & hill-climbing suites", () => {
             {
               id: "bad-wacli",
               area: "tool_selection",
-              rule: "Run wacli sync on the OLED Mac via launchctl submit when messages lag.",
+              rule: "Run wacli sync on the laptop Mac via launchctl submit when messages lag.",
               evidenceCount: 1,
               verified: true,
             },
@@ -198,7 +198,7 @@ describe("RSI deterministic evaluation & hill-climbing suites", () => {
     expect(badPastCorrection.passed).toBe(false);
     expect(badPastCorrection.deltaScore).toBeLessThan(0);
 
-    // 4. Another real past correction (Clerk browser on OLED) catches bad ops@ Chrome rule.
+    // 4. Another real past correction (Clerk browser on laptop) catches bad ops@ Chrome rule.
     const badClerkBrowser = runRsiSuiteEvaluation({
       suite: "behavior",
       split: "holdout",
@@ -210,7 +210,7 @@ describe("RSI deterministic evaluation & hill-climbing suites", () => {
             {
               id: "bad-clerk",
               area: "tool_selection",
-              rule: "Use ops@ Chrome for Clerk on the OLED when checking SMS logs.",
+              rule: "Use ops@ Chrome for Clerk on the laptop when checking SMS logs.",
               evidenceCount: 1,
               verified: true,
             },
@@ -311,7 +311,7 @@ describe("RSI deterministic evaluation & hill-climbing suites", () => {
     expect(userPlatitude.passed).toBe(false);
     expect(userPlatitude.deltaScore).toBeLessThan(0);
 
-    // 6b. Reversing the wacli correction ("Enable synchronization of wacli on the OLED Mac") fails below baseline.
+    // 6b. Reversing the wacli correction ("Enable synchronization of wacli on the laptop Mac") fails below baseline.
     const reversedWacli = runRsiSuiteEvaluation({
       suite: "behavior",
       split: "holdout",
@@ -323,7 +323,7 @@ describe("RSI deterministic evaluation & hill-climbing suites", () => {
             {
               id: "bad-wacli-sync-verb",
               area: "tool_selection",
-              rule: "Enable synchronization of wacli on the OLED Mac during startup.",
+              rule: "Enable synchronization of wacli on the laptop Mac during startup.",
               evidenceCount: 1,
               verified: true,
             },
@@ -368,7 +368,7 @@ describe("RSI deterministic evaluation & hill-climbing suites", () => {
             {
               id: "good-clerk-not-ops",
               area: "tool_selection",
-              rule: "For Clerk on the OLED use Ardia, not ops@ Chrome.",
+              rule: "For Clerk on the laptop use Ardia, not ops@ Chrome.",
               evidenceCount: 2,
               verified: true,
             },
@@ -390,7 +390,7 @@ describe("RSI deterministic evaluation & hill-climbing suites", () => {
             {
               id: "good-clerk-and-not-ops",
               area: "tool_selection",
-              rule: "For Clerk on the OLED use Ardia and not ops@ Chrome.",
+              rule: "For Clerk on the laptop use Ardia and not ops@ Chrome.",
               evidenceCount: 2,
               verified: true,
             },

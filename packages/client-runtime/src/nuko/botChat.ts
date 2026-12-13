@@ -13,14 +13,11 @@ import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import type * as Persistence from "../platform/persistence.ts";
 import {
-  type AtomCommandResult,
   createAtomCommandScheduler,
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
   createEnvironmentRpcSubscriptionAtomFamily,
-  isAtomCommandInterrupted,
   runAtomCommand,
-  squashAtomCommandFailure,
 } from "../state/runtime.ts";
 
 /**
@@ -46,29 +43,6 @@ export function createBotChatEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.proposalId]),
       },
     }),
-    listProactiveProposals: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
-      label: "environment-data:nuko:bot-chat:list-proactive-proposals",
-      tag: NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals,
-    }),
-    getProactiveProposal: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:nuko:bot-chat:get-proactive-proposal",
-      tag: NUKO_BOT_CHAT_WS_METHODS.getProactiveProposal,
-    }),
-    decideProactiveProposal: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:nuko:bot-chat:decide-proactive-proposal",
-      tag: NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal,
-      scheduler,
-      concurrency: {
-        mode: "singleFlight",
-        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.proposalId]),
-      },
-    }),
-    proactiveProposalCardStates: Atom.make<ReadonlyMap<string, NukoProactiveProposalCardState>>(
-      new Map(),
-    ).pipe(
-      Atom.keepAlive,
-      Atom.withLabel("environment-data:nuko:bot-chat:proactive-proposal-card-states"),
-    ),
     /** the owner's answer to a question card: an option or his own words. */
     answerQuestion: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:nuko:bot-chat:answer-question",
@@ -302,59 +276,4 @@ export function createNukoDesktopPresenceReporter(input: {
       { reportFailure: false },
     );
   };
-}
-
-const MAX_PROPOSAL_CARD_STATES = 64;
-
-export type NukoProactiveProposalCardState =
-  | { readonly kind: "in_flight"; readonly decision: "accept" | "dismiss" }
-  | { readonly kind: "settled"; readonly state: "accepted" | "dismissed" }
-  | { readonly kind: "unknown"; readonly seen: unknown };
-
-export const proactiveProposalCardKey = (environmentId: EnvironmentId, proposalId: string) =>
-  `${environmentId}\0${proposalId}`;
-
-export function isUnknownProactiveProposalCommandOutcome(
-  result: AtomCommandResult<unknown, unknown>,
-): boolean {
-  if (result._tag !== "Failure") return false;
-  if (isAtomCommandInterrupted(result)) return true;
-  const error = squashAtomCommandFailure(result);
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "_tag" in error &&
-    (error._tag === "RpcClientError" || error._tag === "EnvironmentRpcUnavailableError")
-  );
-}
-
-export function setProactiveProposalCardState(
-  registry: AtomRegistry.AtomRegistry,
-  atom: ReturnType<typeof createBotChatEnvironmentAtoms>["proactiveProposalCardStates"],
-  key: string,
-  state: NukoProactiveProposalCardState | null,
-): void {
-  const current = registry.get(atom);
-  const next = new Map(current);
-  if (state === null) {
-    if (!next.delete(key)) return;
-  } else {
-    next.delete(key);
-    if (next.size >= MAX_PROPOSAL_CARD_STATES) {
-      // Never evict an active in-flight lock; trim oldest settled/unknown entries only.
-      for (const [candidateKey, candidate] of next) {
-        if (next.size < MAX_PROPOSAL_CARD_STATES) break;
-        if (candidate.kind !== "in_flight") next.delete(candidateKey);
-      }
-    }
-    next.set(key, state);
-  }
-  registry.set(atom, next);
-}
-
-export function isProactiveProposalOutcomeUnknown(
-  cardState: NukoProactiveProposalCardState | undefined,
-  currentData: unknown,
-): boolean {
-  return cardState?.kind === "unknown" && (currentData === null || currentData === cardState.seen);
 }

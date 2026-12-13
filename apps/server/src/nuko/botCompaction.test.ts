@@ -44,9 +44,8 @@ import {
   pruneExpiredCompactionStateRows,
 } from "./botCompaction.ts";
 import { recordForgetTombstone, resetMemoryControlStoreForTest } from "./memory/controlRules.ts";
-import { ensureIntentsTable } from "./intents/store.ts";
 import { ensurePromisesTable } from "./promises/store.ts";
-import { ensureWaitsTable } from "./waits/store.ts";
+import { ensureCheckBacksTable } from "./checkBacks/store.ts";
 import { JULIO_OWNER, swapNukoOwner } from "./owner.ts";
 
 const NOW_MS = Date.parse("2026-11-29T12:00:00.000Z");
@@ -243,6 +242,8 @@ describe("Nuko Bot compaction", () => {
       "- Every question you asked Julio that he has not answered yet, with its Yes / No wording.",
     );
     expect(nukoBotCompactionInstructions()).toContain("- What Julio last asked for, in his words.");
+    expect(nukoBotCompactionInstructions()).toContain("- Active rule changes.");
+    expect(nukoBotCompactionInstructions()).not.toMatch(/retired|tombstone/iu);
     expect(nukoBotCompactionInstructions()).toContain(
       "- Every open item of work: its thread id, machine, state, and who started it (Julio or routine).",
     );
@@ -682,8 +683,7 @@ describe("Nuko Bot compaction", () => {
         resetMemoryControlStoreForTest();
         const sql = yield* SqlClient.SqlClient;
         yield* ensurePromisesTable(sql);
-        yield* ensureWaitsTable(sql);
-        yield* ensureIntentsTable(sql);
+        yield* ensureCheckBacksTable(sql);
         yield* sql`
           CREATE TABLE IF NOT EXISTS nuko_attested_rules (
             rule_id TEXT PRIMARY KEY,
@@ -705,12 +705,8 @@ describe("Nuko Bot compaction", () => {
           VALUES ('p-1', ${threadId}, 'Send updated Q4 budget sheet', 'Maria', 'chat', 'msg-1', ${nowIso}, '2026-12-15', 'open')
         `;
         yield* sql`
-          INSERT INTO nuko_bot_waits (wait_id, bot_thread_id, condition_json, label, on_match, state, set_by, created_at, expires_at, wake_id)
-          VALUES ('w-1', ${threadId}, '{}', 'CI green on PR #402', 'notify owner', 'armed', 'julio', ${nowIso}, ${futureIso}, 'wake-1')
-        `;
-        yield* sql`
-          INSERT INTO nuko_standing_intents (intent_id, bot_thread_id, trigger_terms_json, action_note, state, set_by, created_at, expires_at, updated_at)
-          VALUES ('i-1', ${threadId}, '["deploy","canary"]', 'Verify Railway staging health before production push', 'armed', 'julio', ${nowIso}, ${futureIso}, ${nowIso})
+          INSERT INTO nuko_check_backs (check_back_id, bot_thread_id, run_at, note, state, set_by, created_at, wake_id, until_json)
+          VALUES ('cb-1', ${threadId}, ${futureIso}, 'CI green on PR #402', 'scheduled', 'julio', ${nowIso}, 'wake-1', '{"type":"pr_checks_done","pr":"https://github.com/acme/app/pull/1"}')
         `;
         yield* sql`
           INSERT INTO nuko_attested_rules (rule_id, scope, bot_thread_id, text, status, attestation, tombstone_reason, created_at_ms, updated_at_ms)
@@ -727,11 +723,10 @@ describe("Nuko Bot compaction", () => {
 
         let firstBlock: string | null = null;
         for (let cycle = 0; cycle < 50; cycle += 1) {
-          const anchor = yield* buildActiveStateAnchor(sql, threadId, { nowIso, nowMs: NOW_MS });
+          const anchor = yield* buildActiveStateAnchor(sql, threadId, { nowMs: NOW_MS });
           expect(anchor.counts).toEqual({
             promises: 1,
             waits: 1,
-            intents: 1,
             retiredRules: 1,
             forgetTombstones: 1,
           });
@@ -740,10 +735,9 @@ describe("Nuko Bot compaction", () => {
           else expect(anchor.block).toBe(firstBlock);
         }
 
-        const convenience = yield* nukoBotPostCompactionAnchorText(sql, threadId, { nowIso });
+        const convenience = yield* nukoBotPostCompactionAnchorText(sql, threadId);
         expect(convenience).toContain("Send updated Q4 budget sheet");
         expect(convenience).toContain("CI green on PR #402");
-        expect(convenience).toContain("Verify Railway staging health");
         expect(convenience).toContain("Always deploy straight to prod without tests");
         expect(convenience).toContain("Forgotten topics");
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),

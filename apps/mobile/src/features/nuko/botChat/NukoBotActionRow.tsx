@@ -1,12 +1,5 @@
-import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  isProactiveProposalOutcomeUnknown,
-  isUnknownProactiveProposalCommandOutcome,
-  proactiveProposalCardKey,
-  setProactiveProposalCardState,
-} from "@t3tools/client-runtime/nuko/bot-chat";
-import { AsyncResult } from "effect/reactivity";
 import {
   type NukoRoutineRun,
   type NukoWorkerLineState,
@@ -26,7 +19,7 @@ import {
 } from "@t3tools/shared/nuko/chatCards";
 import type { NukoBotAction } from "@t3tools/shared/nuko/chatEvent";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react-native";
-import { type ReactNode, useContext, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { SymbolView, type AppSymbolName } from "../../../components/ui/AppSymbol";
@@ -610,190 +603,6 @@ function ProposalCard(props: {
   );
 }
 
-/** A proactive suggestion the Bot queued for the owner, with Accept and Dismiss. */
-function ProactiveProposalCard(props: {
-  readonly environmentId: EnvironmentId;
-  readonly botThreadId: ThreadId;
-  readonly event: Extract<NukoBotChatEvent, { kind: "proactive_proposal" }>;
-}) {
-  const gt = useGT();
-  const registry = useContext(RegistryContext);
-  const listAtom = botChatEnvironment.listProactiveProposals({
-    environmentId: props.environmentId,
-    input: { threadId: props.botThreadId, includeDecided: true },
-  });
-  const query = useEnvironmentQuery(listAtom);
-  const cardStates = useAtomValue(botChatEnvironment.proactiveProposalCardStates);
-  const cardKey = proactiveProposalCardKey(props.environmentId, props.event.proposalId);
-  const cardState = cardStates.get(cardKey);
-  const decide = useAtomCommand(botChatEnvironment.decideProactiveProposal, {
-    label: "proactive proposal decide",
-    reportFailure: false,
-  });
-  const canOperate = useAtomValue(
-    botChatEnvironment.decideProactiveProposal.permissionAtom(props.environmentId),
-  );
-  const busy = cardState?.kind === "in_flight" ? cardState.decision : null;
-  const pageProposal = query.data?.proposals.find((p) => p.proposalId === props.event.proposalId);
-  const lookupQuery = useEnvironmentQuery(
-    pageProposal === undefined && query.data?.truncated === true
-      ? botChatEnvironment.getProactiveProposal({
-          environmentId: props.environmentId,
-          input: { threadId: props.botThreadId, proposalId: props.event.proposalId },
-        })
-      : null,
-  );
-  const proposal = pageProposal ?? lookupQuery.data?.proposal ?? undefined;
-  const state = cardState?.kind === "settled" ? cardState.state : proposal?.state;
-  const outcomeUnknown = isProactiveProposalOutcomeUnknown(cardState, query.data);
-  const resolvedMissing =
-    proposal === undefined &&
-    ((query.data != null && !query.data.truncated) ||
-      (query.data?.truncated === true &&
-        lookupQuery.data != null &&
-        lookupQuery.data.proposal === null));
-  const answer = (decision: "accept" | "dismiss") => {
-    const current = registry.get(botChatEnvironment.proactiveProposalCardStates).get(cardKey);
-    if (current?.kind === "in_flight" || current?.kind === "settled") return;
-    setProactiveProposalCardState(
-      registry,
-      botChatEnvironment.proactiveProposalCardStates,
-      cardKey,
-      {
-        kind: "in_flight",
-        decision,
-      },
-    );
-    void decide({
-      environmentId: props.environmentId,
-      input: {
-        threadId: props.botThreadId,
-        proposalId: props.event.proposalId,
-        decision,
-      },
-    }).then(
-      (result) => {
-        if (result._tag === "Success") {
-          setProactiveProposalCardState(
-            registry,
-            botChatEnvironment.proactiveProposalCardStates,
-            cardKey,
-            { kind: "settled", state: result.value.state },
-          );
-        } else if (isUnknownProactiveProposalCommandOutcome(result)) {
-          // Shared atom + snapshot at failure time keeps remounted/inspector cards consistent until refresh.
-          const seenAtFailure = AsyncResult.getOrElse(registry.get(listAtom), () => null);
-          const alreadySettled = seenAtFailure?.proposals.some(
-            (row) => row.proposalId === props.event.proposalId && row.state !== "pending",
-          );
-          setProactiveProposalCardState(
-            registry,
-            botChatEnvironment.proactiveProposalCardStates,
-            cardKey,
-            alreadySettled ? null : { kind: "unknown", seen: seenAtFailure },
-          );
-          if (!alreadySettled) query.refresh();
-        } else {
-          setProactiveProposalCardState(
-            registry,
-            botChatEnvironment.proactiveProposalCardStates,
-            cardKey,
-            null,
-          );
-          alertOnFailure(props.event.title, result);
-          query.refresh();
-        }
-      },
-      () => {
-        setProactiveProposalCardState(
-          registry,
-          botChatEnvironment.proactiveProposalCardStates,
-          cardKey,
-          null,
-        );
-      },
-    );
-  };
-  return (
-    <Card>
-      <CardTitle icon="square.and.pencil">{props.event.title}</CardTitle>
-      <Text className="font-sans text-sm text-foreground">{props.event.rationale}</Text>
-      <Text className="font-sans text-xs text-foreground-muted">{props.event.proposedAction}</Text>
-      {state === "accepted" ? (
-        <Text className="font-sans text-xs text-foreground-muted">
-          <T>Accepted.</T>
-        </Text>
-      ) : state === "dismissed" ? (
-        <Text className="font-sans text-xs text-foreground-muted">
-          <T>Dismissed. This suggestion will not be proposed again.</T>
-        </Text>
-      ) : state === "withdrawn" || resolvedMissing ? (
-        <Text className="font-sans text-xs text-foreground-muted">
-          <T>Withdrawn.</T>
-        </Text>
-      ) : outcomeUnknown ? (
-        <UnknownOutcome />
-      ) : state === "pending" ? (
-        <View className="flex-row flex-wrap items-center gap-2 pt-1">
-          <Button
-            size="compact"
-            tone="primary"
-            label={gt({ context: "accept a Bot's proactive proposal" })`Accept`}
-            disabled={!canOperate || busy !== null}
-            loading={busy === "accept"}
-            onPress={() => answer("accept")}
-          />
-          <Button
-            size="compact"
-            tone="secondary"
-            label={gt({ context: "permanently dismiss a Bot's proactive proposal" })`Dismiss`}
-            disabled={!canOperate || busy !== null}
-            loading={busy === "dismiss"}
-            onPress={() => answer("dismiss")}
-          />
-        </View>
-      ) : null}
-    </Card>
-  );
-}
-
-/**
- * Live pending proactive proposals for a Bot, rendered in the Bot inspector so pending suggestions
- * remain decidable even if a `t3_bot_propose` tool result was lost before reaching the chat timeline.
- */
-export function NukoPendingProactiveProposals(props: {
-  readonly environmentId: EnvironmentId;
-  readonly botThreadId: ThreadId;
-}) {
-  const query = useEnvironmentQuery(
-    botChatEnvironment.listProactiveProposals({
-      environmentId: props.environmentId,
-      input: { threadId: props.botThreadId, includeDecided: false },
-    }),
-  );
-  const pending = (query.data?.proposals ?? []).filter((row) => row.state === "pending");
-  if (pending.length === 0) return null;
-  return (
-    <View className="gap-2 px-4 pb-2">
-      {pending.map((row) => (
-        <ProactiveProposalCard
-          key={row.proposalId}
-          environmentId={props.environmentId}
-          botThreadId={props.botThreadId}
-          event={{
-            kind: "proactive_proposal",
-            proposalId: row.proposalId,
-            dedupKey: row.dedupKey,
-            title: row.title,
-            rationale: row.rationale,
-            proposedAction: row.proposedAction,
-          }}
-        />
-      ))}
-    </View>
-  );
-}
-
 /** A line in a Bot's chat for something it did, opening what it made or reached. */
 export function NukoBotActionRow(props: {
   readonly environmentId: EnvironmentId;
@@ -877,14 +686,6 @@ export function NukoBotActionRow(props: {
             />
           ))}
         </View>
-      );
-    case "proactive_proposal":
-      return (
-        <ProactiveProposalCard
-          environmentId={environmentId}
-          botThreadId={bot.threadId}
-          event={action}
-        />
       );
   }
 }

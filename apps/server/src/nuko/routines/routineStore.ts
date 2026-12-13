@@ -18,6 +18,7 @@ import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts"
 import { DREAM_WAKE_ID_PREFIX, pruneDreamRuns } from "../memory/dream.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
 import { renderOwnerText } from "../owner.ts";
+import { settleScriptTick } from "../script/store.ts";
 import { failureSignature } from "./checklist.ts";
 import {
   clearRoutinePreCheckBaseline,
@@ -997,6 +998,11 @@ export const settleOccurrence = (
         resultKind: result.kind,
         settledAt: result.at,
         isLatest,
+      });
+      // nuko: what the model found on a tick a NukoScript program also judged.
+      yield* settleScriptTick(sql, {
+        occurrenceId: occurrence.occurrenceId,
+        resultKind: result.kind,
       });
       yield* settleRoutinePreCheckShadowPredictions(sql, {
         taskId: occurrence.taskId,

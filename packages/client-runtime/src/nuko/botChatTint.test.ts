@@ -22,7 +22,7 @@ const palettes = [
 const botColors = [...BOT_AVATAR_COLORS, "#ffffff", "#000000", "#1a1a1a", "#ff0000", "#ffee00"];
 
 describe("nukoBotTint", () => {
-  it.each(palettes)("keeps Julio's text readable in $name for every Bot color", ({ colors }) => {
+  it.each(palettes)("keeps Alex's text readable in $name for every Bot color", ({ colors }) => {
     const surface = parseCssColor(colors.messageSurface)!;
     const text = parseCssColor(colors.messageForeground)!;
     const floor = Math.min(4.5, contrastRatio(surface, text));

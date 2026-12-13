@@ -53,6 +53,12 @@ import {
 } from "./liveReplay.ts";
 import { detectClaimRelationship, tokenizeForMatching } from "./knowledge.ts";
 import { type MemoryCandidate, rankAndReconcileMemories } from "./memoryOptimizer.ts";
+import {
+  evaluateHillclimbGate,
+  type HillclimbEvidence,
+  type HillclimbGateResult,
+  round4,
+} from "./hillclimb.ts";
 import { computeEffectiveConfidence } from "./store.ts";
 import {
   computeCacheHitRate,
@@ -91,6 +97,7 @@ export interface RsiSuiteEvaluationResult {
   readonly metrics: RsiMetricBag;
   readonly caseResults: ReadonlyArray<RsiCaseScore>;
   readonly summary: string;
+  readonly hillclimb?: HillclimbGateResult | undefined;
 }
 
 const round3 = (value: number): number => Math.round(value * 1000) / 1000;
@@ -1172,6 +1179,25 @@ const aggregateScore = (results: ReadonlyArray<RsiCaseScore>): number =>
  * against a candidate bundle on either `train` or protected `holdout` benchmark splits,
  * including any harvested live failure replay cases for that split.
  */
+const hillclimbMetrics = (gate: HillclimbGateResult): RsiMetricBag => {
+  const out: Record<string, number> = {
+    hillclimb_beat_noise: gate.beatNoise ? 1 : 0,
+    hillclimb_confirmed: gate.heldOutConfirmed ? 1 : 0,
+  };
+  const numbers = {
+    hillclimb_noise_floor: gate.noiseFloor,
+    hillclimb_control_score: gate.controlScore,
+    hillclimb_candidate_score: gate.candidateScore,
+    hillclimb_delta_vs_control: gate.deltaVsControl,
+    hillclimb_heldout_base: gate.heldOutBaseScore,
+    hillclimb_heldout_winner: gate.heldOutWinnerScore,
+  };
+  for (const [key, value] of Object.entries(numbers)) {
+    if (value !== null) out[key] = round4(value);
+  }
+  return out;
+};
+
 export const runRsiSuiteEvaluation = (input: {
   readonly suite: RsiEvalSuite;
   readonly split: RsiEvalSplit;
@@ -1180,6 +1206,8 @@ export const runRsiSuiteEvaluation = (input: {
   readonly liveCases?: ReadonlyArray<RsiLiveEvalCase> | undefined;
   readonly candidateContext?: RsiEvalCandidateContext | undefined;
   readonly requireGain?: boolean | undefined;
+  /** Climb evidence for a model-scored change: adds the noise, control and held-out gates. */
+  readonly hillclimb?: HillclimbEvidence | undefined;
 }): RsiSuiteEvaluationResult => {
   const baselineBundle: RsiEvalPolicyBundle = input.baseline ?? {
     memoryPolicy: DEFAULT_RSI_MEMORY_POLICY,
@@ -1224,20 +1252,29 @@ export const runRsiSuiteEvaluation = (input: {
   const hasGain = deltaScore > 0 || hasProvenMetricCostCut(baseOut.metrics, candOut.metrics);
   const gainOk = !requireGain || hasGain;
 
+  const hillclimb =
+    input.hillclimb === undefined ? undefined : evaluateHillclimbGate(input.hillclimb);
   const passed =
-    regressions.length === 0 && deltaScore >= 0 && staticAllPassed && mustPassOk && gainOk;
+    regressions.length === 0 &&
+    deltaScore >= 0 &&
+    staticAllPassed &&
+    mustPassOk &&
+    gainOk &&
+    (hillclimb === undefined || hillclimb.passed);
 
   const failedLiveOrCand = candOut.results.filter(
     (c) => !c.passed && (c.isLive === true || c.isCandidateCheck === true),
   );
   const summary =
-    regressions.length > 0
-      ? `${input.suite}/${input.split}: regressed on ${regressions.map((r) => r.id).join(", ")} (score ${baselineScore} -> ${candidateScore}).`
-      : !passed && failedLiveOrCand.length > 0
-        ? `${input.suite}/${input.split}: blocked by ${failedLiveOrCand.map((r) => r.id).join(", ")} (score ${baselineScore} -> ${candidateScore}).`
-        : !passed && !gainOk
-          ? `${input.suite}/${input.split}: no measurable gain (delta ${deltaScore >= 0 ? "+" : ""}${deltaScore}, no cost cut; score ${baselineScore} -> ${candidateScore}).`
-          : `${input.suite}/${input.split}: ${casesPassed}/${casesTotal} passed, score ${baselineScore} -> ${candidateScore} (delta ${deltaScore >= 0 ? "+" : ""}${deltaScore}).`;
+    hillclimb !== undefined && !hillclimb.passed
+      ? `${input.suite}/${input.split}: climb gate rejected (${hillclimb.reason}).`
+      : regressions.length > 0
+        ? `${input.suite}/${input.split}: regressed on ${regressions.map((r) => r.id).join(", ")} (score ${baselineScore} -> ${candidateScore}).`
+        : !passed && failedLiveOrCand.length > 0
+          ? `${input.suite}/${input.split}: blocked by ${failedLiveOrCand.map((r) => r.id).join(", ")} (score ${baselineScore} -> ${candidateScore}).`
+          : !passed && !gainOk
+            ? `${input.suite}/${input.split}: no measurable gain (delta ${deltaScore >= 0 ? "+" : ""}${deltaScore}, no cost cut; score ${baselineScore} -> ${candidateScore}).`
+            : `${input.suite}/${input.split}: ${casesPassed}/${casesTotal} passed, score ${baselineScore} -> ${candidateScore} (delta ${deltaScore >= 0 ? "+" : ""}${deltaScore}).`;
 
   return {
     suite: input.suite,
@@ -1249,8 +1286,12 @@ export const runRsiSuiteEvaluation = (input: {
     casesPassed,
     casesTotal,
     baselineMetrics: baseOut.metrics,
-    metrics: candOut.metrics,
+    metrics:
+      hillclimb === undefined
+        ? candOut.metrics
+        : { ...candOut.metrics, ...hillclimbMetrics(hillclimb) },
     caseResults: candOut.results,
     summary,
+    ...(hillclimb === undefined ? {} : { hillclimb }),
   };
 };

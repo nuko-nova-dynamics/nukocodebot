@@ -14,6 +14,22 @@ Configuration lives in `~/.nuko/service.env` (mode `600`, literal `KEY=value` pe
 node "$HOME/.nuko/current/apps/server/dist/bin.mjs" pair --base-dir "$HOME/.nuko" --tailscale
 ```
 
+### Building on another machine
+
+A host that runs Bots should not build Nuko: the build takes 4 to 9 GB of memory for a few minutes. Set `NUKO_BUILD_HOSTS` to SSH destinations, in order (for example `NUKO_BUILD_HOSTS=builder1 builder2`), and the update asks them for the build instead of making it:
+
+- The update sends `remote-build.sh` (with `runtime.sh` and `build-manifest.ts`) to the first host over `ssh -o BatchMode=yes`. The host fetches the commit from this host's `origin` URL, installs and builds it once in `~/.cache/nuko-builds/<commit>` (kept for every machine that asks, newest three and anything used in two days), and prints the hash of its manifest: every file's SHA-256 and executable bit and every symlink's target.
+- The update copies that folder into the candidate checkout with `rsync --link-dest` against the running build, so unchanged files become hard links and only changes cross the network. It hashes its whole copy the same way and installs it only if the hashes agree. Then the usual migration test on a copy of the database, backup, restart and rollback run as before.
+- The installed updater is the one from the running build, so the setting takes effect only once that build includes this feature. On a host that runs an older build, install the new maintenance scripts first, from a checkout of a main that has them, so the next update does not build here:
+
+  ```sh
+  node --input-type=module -e 'const [checkout, repo] = process.argv.slice(1); const m = await import(`${checkout}/scripts/nuko/maintenance.ts`); m.refreshMaintenance(`${process.env.HOME}/.nuko`, checkout, repo)' <checkout> "$(node -p 'require(process.env.HOME + "/.nuko/maintenance/config.json").repo')"
+  ```
+
+- A build host must run the same OS and CPU architecture and have the commit's exact Node (`NUKO_NODE` in its own `~/.nuko/service.env`, or fnm/mise) and Vite+, and must be able to fetch `origin`. A host that cannot answer, cannot build for this machine, or drops the copy gives way to the next one; a host that fails the build fails the update.
+- When no build host answers, the run skips and the next 10-minute run asks again. After 2 hours without an answer the run fails, which sends the chief Bot the maintenance failure notice; the commit then waits for a newer main, the next day, or a tap on Update. The host never builds by itself while `NUKO_BUILD_HOSTS` is set.
+- Unset `NUKO_BUILD_HOSTS` to build on the host itself again.
+
 Read outcomes from `~/.nuko/{catch-up,update}/last.json` or via `t3_bot_nuko_status`. Dry-run/sandbox rehearsals: `nightly.sh --dry-run`, `nightly.sh accept --dry-run`, `update.sh --dry-run`, or `--sandbox <dir> --repo <checkout>`. See [Catching Nuko up to upstream](../../docs/nuko/CATCHING-UP.md).
 
 ## Bot memory servers (`the memory host`)

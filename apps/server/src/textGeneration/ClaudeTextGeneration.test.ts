@@ -337,33 +337,43 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
     }),
   );
 
-  it.effect("passes --settings from the instance launch args to Claude text generation", () =>
-    withFakeClaudeEnv(
-      {
-        output: JSON.stringify({
-          structured_output: {
-            title: "Use instance settings",
-          },
-        }),
-        argsMustContain: `"env":{"ANTHROPIC_VERTEX_PROJECT_ID":"vertex-project-a"}`,
-        claudeConfig: {
-          launchArgs: `--settings '{"env":{"ANTHROPIC_VERTEX_PROJECT_ID":"vertex-project-a"}}'`,
-        },
-      },
-      (textGeneration) =>
-        Effect.gen(function* () {
-          const generated = yield* textGeneration.generateThreadTitle({
-            cwd: process.cwd(),
-            message: "thread title",
-            modelSelection: {
-              instanceId: ProviderInstanceId.make("claudeAgent"),
-              model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+  it.effect("passes --settings from the instance launch args through a file, not argv", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const settingsLog = path.join(yield* fs.makeTempDirectoryScoped(), "settings.json");
+      yield* withFakeClaudeEnv(
+        {
+          output: JSON.stringify({
+            structured_output: {
+              title: "Use instance settings",
             },
-          });
+          }),
+          argsMustNotContain: "launch-token-value",
+          settingsLog,
+          claudeConfig: {
+            launchArgs: `--settings '{"env":{"ANTHROPIC_VERTEX_PROJECT_ID":"vertex-project-a","ANTHROPIC_AUTH_TOKEN":"launch-token-value"}}'`,
+          },
+        },
+        (textGeneration) =>
+          Effect.gen(function* () {
+            const generated = yield* textGeneration.generateThreadTitle({
+              cwd: process.cwd(),
+              message: "thread title",
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("claudeAgent"),
+                model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+              },
+            });
 
-          expect(generated.title).toBe(sanitizeThreadTitle("Use instance settings"));
-        }),
-    ),
+            expect(generated.title).toBe(sanitizeThreadTitle("Use instance settings"));
+          }),
+      );
+      expect(JSON.parse(yield* fs.readFileString(settingsLog)).env).toEqual({
+        ANTHROPIC_VERTEX_PROJECT_ID: "vertex-project-a",
+        ANTHROPIC_AUTH_TOKEN: "launch-token-value",
+      });
+    }),
   );
 
   it.effect.each([{ previousTitle: undefined, label: "generating" }])(

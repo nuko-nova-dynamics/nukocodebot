@@ -1,6 +1,10 @@
 import { ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
+
+import { CheckBackUntil } from "./until.ts";
 
 export const MAX_SCHEDULED_CHECK_BACKS_PER_BOT = 20;
 export const CHECK_BACK_MIN_DELAY_MS = 60_000; // 1 minute
@@ -24,6 +28,12 @@ export interface CheckBackRecord {
   readonly createdAt: string;
   readonly wakeId: string;
   readonly sentAt: string | null;
+  /** Wakes early when this is true; `runAt` is then the deadline. */
+  readonly until: CheckBackUntil | null;
+  /** What the server observed when `until` came true, set once it did. */
+  readonly untilMet: string | null;
+  /** The last failed check of `until`, cleared by a successful one. */
+  readonly untilError: string | null;
 }
 
 interface CheckBackRow {
@@ -39,7 +49,12 @@ interface CheckBackRow {
   readonly created_at: string;
   readonly wake_id: string;
   readonly sent_at: string | null;
+  readonly until_json: string | null;
+  readonly until_met: string | null;
+  readonly until_error: string | null;
 }
+
+const UNTIL_COLUMNS = ["until_json", "until_met", "until_error"] as const;
 
 export const ensureCheckBacksTable = Effect.fn("CheckBackStore.ensureTable")(function* (
   sql: SqlClient.SqlClient,
@@ -76,7 +91,22 @@ export const ensureCheckBacksTable = Effect.fn("CheckBackStore.ensureTable")(fun
       sent_at TEXT
     )
   `;
+  // Tables made before check-backs could wait on a condition lack these columns.
+  for (const table of ["nuko_check_backs", "nuko_thread_reminders"] as const) {
+    const columns = new Set(
+      (yield* sql<{ readonly name: string }>`PRAGMA table_info(${sql.literal(table)})`).map(
+        (row) => row.name,
+      ),
+    );
+    for (const column of UNTIL_COLUMNS) {
+      if (!columns.has(column)) {
+        yield* sql`ALTER TABLE ${sql.literal(table)} ADD COLUMN ${sql.literal(column)} TEXT`;
+      }
+    }
+  }
 });
+
+const decodeUntil = Schema.decodeUnknownOption(Schema.fromJsonString(CheckBackUntil));
 
 const fromRow = (row: CheckBackRow): CheckBackRecord => ({
   checkBackId: row.check_back_id,
@@ -91,6 +121,9 @@ const fromRow = (row: CheckBackRow): CheckBackRecord => ({
   createdAt: row.created_at,
   wakeId: row.wake_id,
   sentAt: row.sent_at,
+  until: row.until_json === null ? null : Option.getOrNull(decodeUntil(row.until_json)),
+  untilMet: row.until_met,
+  untilError: row.until_error,
 });
 
 /** Atomic cap check across both Bot check-backs and thread reminders + insert. */
@@ -106,31 +139,34 @@ export const insertCheckBackIfUnderCap = (
     readonly setBy: CheckBackSetBy;
     readonly createdAt: string;
     readonly wakeId: string;
+    readonly until: CheckBackUntil | null;
   },
-) =>
-  (input.targetThreadId !== null
-    ? sql<{ readonly check_back_id: string }>`
+) => {
+  const untilJson = input.until === null ? null : JSON.stringify(input.until);
+  return (
+    input.targetThreadId !== null
+      ? sql<{ readonly check_back_id: string }>`
         INSERT INTO nuko_thread_reminders (
-          check_back_id, bot_thread_id, target_thread_id, run_at, note, no_sync, state, starting_at, set_by, created_at, wake_id, sent_at
+          check_back_id, bot_thread_id, target_thread_id, run_at, note, no_sync, state, starting_at, set_by, created_at, wake_id, sent_at, until_json
         )
         SELECT
           ${input.checkBackId}, ${input.botThreadId}, ${input.targetThreadId}, ${input.runAt},
           ${input.note}, ${input.noSync ? 1 : 0}, 'scheduled', NULL, ${input.setBy},
-          ${input.createdAt}, ${input.wakeId}, NULL
+          ${input.createdAt}, ${input.wakeId}, NULL, ${untilJson}
         WHERE (
           (SELECT COUNT(*) FROM nuko_check_backs WHERE bot_thread_id = ${input.botThreadId} AND state = 'scheduled')
           + (SELECT COUNT(*) FROM nuko_thread_reminders WHERE bot_thread_id = ${input.botThreadId} AND state = 'scheduled')
         ) < ${MAX_SCHEDULED_CHECK_BACKS_PER_BOT}
         RETURNING check_back_id
       `
-    : sql<{ readonly check_back_id: string }>`
+      : sql<{ readonly check_back_id: string }>`
         INSERT INTO nuko_check_backs (
-          check_back_id, bot_thread_id, run_at, note, state, starting_at, set_by, created_at, wake_id, sent_at
+          check_back_id, bot_thread_id, run_at, note, state, starting_at, set_by, created_at, wake_id, sent_at, until_json
         )
         SELECT
           ${input.checkBackId}, ${input.botThreadId}, ${input.runAt},
           ${input.note}, 'scheduled', NULL, ${input.setBy},
-          ${input.createdAt}, ${input.wakeId}, NULL
+          ${input.createdAt}, ${input.wakeId}, NULL, ${untilJson}
         WHERE (
           (SELECT COUNT(*) FROM nuko_check_backs WHERE bot_thread_id = ${input.botThreadId} AND state = 'scheduled')
           + (SELECT COUNT(*) FROM nuko_thread_reminders WHERE bot_thread_id = ${input.botThreadId} AND state = 'scheduled')
@@ -138,6 +174,7 @@ export const insertCheckBackIfUnderCap = (
         RETURNING check_back_id
       `
   ).pipe(Effect.map((rows) => rows.length > 0));
+};
 
 export const listBotCheckBacks = (
   sql: SqlClient.SqlClient,
@@ -148,13 +185,13 @@ export const listBotCheckBacks = (
   (targetThreadId !== undefined
     ? includeSettled
       ? sql<CheckBackRow>`
-          SELECT check_back_id, bot_thread_id, target_thread_id, run_at, note, no_sync, state, starting_at, set_by, created_at, wake_id, sent_at
+          SELECT check_back_id, bot_thread_id, target_thread_id, run_at, note, no_sync, state, starting_at, set_by, created_at, wake_id, sent_at, until_json, until_met, until_error
           FROM nuko_thread_reminders
           WHERE bot_thread_id = ${botThreadId} AND target_thread_id = ${targetThreadId}
           ORDER BY run_at DESC LIMIT 30
         `
       : sql<CheckBackRow>`
-          SELECT check_back_id, bot_thread_id, target_thread_id, run_at, note, no_sync, state, starting_at, set_by, created_at, wake_id, sent_at
+          SELECT check_back_id, bot_thread_id, target_thread_id, run_at, note, no_sync, state, starting_at, set_by, created_at, wake_id, sent_at, until_json, until_met, until_error
           FROM nuko_thread_reminders
           WHERE bot_thread_id = ${botThreadId}
             AND target_thread_id = ${targetThreadId}
@@ -163,21 +200,21 @@ export const listBotCheckBacks = (
         `
     : includeSettled
       ? sql<CheckBackRow>`
-          SELECT check_back_id, bot_thread_id, NULL AS target_thread_id, run_at, note, 1 AS no_sync, state, starting_at, set_by, created_at, wake_id, sent_at
+          SELECT check_back_id, bot_thread_id, NULL AS target_thread_id, run_at, note, 1 AS no_sync, state, starting_at, set_by, created_at, wake_id, sent_at, until_json, until_met, until_error
           FROM nuko_check_backs
           WHERE bot_thread_id = ${botThreadId}
           UNION ALL
-          SELECT check_back_id, bot_thread_id, target_thread_id, run_at, note, no_sync, state, starting_at, set_by, created_at, wake_id, sent_at
+          SELECT check_back_id, bot_thread_id, target_thread_id, run_at, note, no_sync, state, starting_at, set_by, created_at, wake_id, sent_at, until_json, until_met, until_error
           FROM nuko_thread_reminders
           WHERE bot_thread_id = ${botThreadId}
           ORDER BY run_at DESC LIMIT 30
         `
       : sql<CheckBackRow>`
-          SELECT check_back_id, bot_thread_id, NULL AS target_thread_id, run_at, note, 1 AS no_sync, state, starting_at, set_by, created_at, wake_id, sent_at
+          SELECT check_back_id, bot_thread_id, NULL AS target_thread_id, run_at, note, 1 AS no_sync, state, starting_at, set_by, created_at, wake_id, sent_at, until_json, until_met, until_error
           FROM nuko_check_backs
           WHERE bot_thread_id = ${botThreadId} AND state IN ('scheduled', 'starting')
           UNION ALL
-          SELECT check_back_id, bot_thread_id, target_thread_id, run_at, note, no_sync, state, starting_at, set_by, created_at, wake_id, sent_at
+          SELECT check_back_id, bot_thread_id, target_thread_id, run_at, note, no_sync, state, starting_at, set_by, created_at, wake_id, sent_at, until_json, until_met, until_error
           FROM nuko_thread_reminders
           WHERE bot_thread_id = ${botThreadId} AND state IN ('scheduled', 'starting')
           ORDER BY run_at ASC
@@ -226,11 +263,11 @@ export const cancelCheckBack = (
 /** Lists due scheduled check-backs & thread reminders and any interrupted `starting` rows that need recovery. */
 export const listDueOrStartingCheckBacks = (sql: SqlClient.SqlClient, nowIso: string) =>
   sql<CheckBackRow>`
-    SELECT check_back_id, bot_thread_id, NULL AS target_thread_id, run_at, note, 1 AS no_sync, state, starting_at, set_by, created_at, wake_id, sent_at
+    SELECT check_back_id, bot_thread_id, NULL AS target_thread_id, run_at, note, 1 AS no_sync, state, starting_at, set_by, created_at, wake_id, sent_at, until_json, until_met, until_error
     FROM nuko_check_backs
     WHERE state = 'starting' OR (state = 'scheduled' AND run_at <= ${nowIso})
     UNION ALL
-    SELECT check_back_id, bot_thread_id, target_thread_id, run_at, note, no_sync, state, starting_at, set_by, created_at, wake_id, sent_at
+    SELECT check_back_id, bot_thread_id, target_thread_id, run_at, note, no_sync, state, starting_at, set_by, created_at, wake_id, sent_at, until_json, until_met, until_error
     FROM nuko_thread_reminders
     WHERE state = 'starting' OR (state = 'scheduled' AND run_at <= ${nowIso})
     ORDER BY run_at ASC
@@ -278,3 +315,54 @@ export const finishCheckBack = (
         SET state = ${state}, sent_at = ${state === "sent" ? at : null}
         WHERE check_back_id = ${row.checkBackId} AND state = 'starting'
       `;
+
+/** Scheduled check-backs that wait on a condition and have not reached their deadline. */
+export const listWaitingCheckBacks = (sql: SqlClient.SqlClient, nowIso: string) =>
+  sql<CheckBackRow>`
+    SELECT check_back_id, bot_thread_id, NULL AS target_thread_id, run_at, note, 1 AS no_sync, state, starting_at, set_by, created_at, wake_id, sent_at, until_json, until_met, until_error
+    FROM nuko_check_backs
+    WHERE state = 'scheduled' AND until_json IS NOT NULL AND run_at > ${nowIso}
+    UNION ALL
+    SELECT check_back_id, bot_thread_id, target_thread_id, run_at, note, no_sync, state, starting_at, set_by, created_at, wake_id, sent_at, until_json, until_met, until_error
+    FROM nuko_thread_reminders
+    WHERE state = 'scheduled' AND until_json IS NOT NULL AND run_at > ${nowIso}
+    ORDER BY run_at ASC
+  `.pipe(Effect.map((rows) => rows.map(fromRow)));
+
+/** Records the last check of a waiting check-back's condition: its error, or null after a clean check. */
+export const recordUntilCheck = (
+  sql: SqlClient.SqlClient,
+  row: Pick<CheckBackRecord, "checkBackId" | "targetThreadId">,
+  error: string | null,
+) =>
+  row.targetThreadId !== null
+    ? sql`
+        UPDATE nuko_thread_reminders SET until_error = ${error}
+        WHERE check_back_id = ${row.checkBackId} AND state = 'scheduled'
+      `
+    : sql`
+        UPDATE nuko_check_backs SET until_error = ${error}
+        WHERE check_back_id = ${row.checkBackId} AND state = 'scheduled'
+      `;
+
+/** Atomic at-most-once claim of a check-back whose condition came true before its deadline. */
+export const claimMetCheckBack = (
+  sql: SqlClient.SqlClient,
+  row: Pick<CheckBackRecord, "checkBackId" | "targetThreadId">,
+  nowIso: string,
+  observed: string,
+) =>
+  (row.targetThreadId !== null
+    ? sql<{ readonly check_back_id: string }>`
+        UPDATE nuko_thread_reminders
+        SET state = 'starting', starting_at = ${nowIso}, until_met = ${observed}, until_error = NULL
+        WHERE check_back_id = ${row.checkBackId} AND state = 'scheduled' AND run_at > ${nowIso}
+        RETURNING check_back_id
+      `
+    : sql<{ readonly check_back_id: string }>`
+        UPDATE nuko_check_backs
+        SET state = 'starting', starting_at = ${nowIso}, until_met = ${observed}, until_error = NULL
+        WHERE check_back_id = ${row.checkBackId} AND state = 'scheduled' AND run_at > ${nowIso}
+        RETURNING check_back_id
+      `
+  ).pipe(Effect.map((rows) => rows.length > 0));

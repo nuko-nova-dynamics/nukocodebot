@@ -501,7 +501,6 @@ function mapKnownTool(
       return { phrase: resolve(msg("Searching threads")), icon: "search" };
     case "t3_thread_wait":
     case "t3_background_wait":
-    case "t3_bot_wait":
       return { phrase: resolve(msg("Waiting on a task")), icon: "routine" };
     case "t3_thread_organize":
     case "t3_thread_update":
@@ -635,14 +634,11 @@ function mapKnownTool(
     case "t3_bot_rsi":
     case "t3_bot_recipe":
     case "t3_bot_voice":
-    case "t3_bot_intent":
       return { phrase: resolve(msg("Updating settings")), icon: "memory" };
     case "t3_bot_goals_update":
       return { phrase: resolve(msg("Updating goals")), icon: "routine" };
     case "t3_bot_promises":
       return { phrase: resolve(msg("Checking promises")), icon: "routine" };
-    case "t3_bot_propose":
-      return { phrase: resolve(msg("Drafting a proposal")), icon: "file" };
     case "t3_bot_notifications":
       return { phrase: resolve(msg("Checking alerts")), icon: "tool" };
     case "t3_bot_skill":

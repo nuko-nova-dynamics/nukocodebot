@@ -765,7 +765,19 @@
     "./nuko/motionTokens": "./src/nuko/motionTokens.ts",
     "./nuko/groupChatUsage": "./src/nuko/groupChatUsage.ts",
     "./nuko/boxBadge": "./src/nuko/boxBadge.ts",
-    "./nuko/usageReview": "./src/nuko/usageReview.ts"
+    "./nuko/usageReview": "./src/nuko/usageReview.ts",
+    "./nukoGlass/glassColor": {
+      "types": "./src/nukoGlass/glassColor.ts",
+      "import": "./src/nukoGlass/glassColor.ts"
+    },
+    "./nukoGlass/glassPalette": {
+      "types": "./src/nukoGlass/glassPalette.ts",
+      "import": "./src/nukoGlass/glassPalette.ts"
+    },
+    "./nukoGlass/glassPresets": {
+      "types": "./src/nukoGlass/glassPresets.ts",
+      "import": "./src/nukoGlass/glassPresets.ts"
+    }
   },
   "scripts": {
     "test": "vp test run --config ../../vite.config.ts --dir ."

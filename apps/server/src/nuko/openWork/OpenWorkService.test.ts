@@ -124,6 +124,39 @@ it.effect("reminds with the id, refuses a mark Julio never heard, and settles a 
   }).pipe(provideSql),
 );
 
+it.effect("marks a report from a turn no run is attested for once the owner was told", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    let id = "";
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+        id = openWorkOf(w.shells.get(bot))[0]!.id;
+        w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+        yield* service.onMilestone(settled(worker, workerRun));
+      }),
+    );
+    // Claude opened a turn by itself to report a finished background command: no run is attested.
+    const ownTurn = RunId.make("run-bot-background-done");
+    w.shells.get(bot)!.activeRunId = ownTurn;
+    w.runs.set(`${bot}:${ownTurn}`, { ordinal: 2, status: "running" });
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        assert.isTrue(
+          "refused" in (yield* service.markReported({ botThreadId: bot, id, callerRun: null })),
+        );
+        w.sent.set(`${bot}:${ownTurn}`, [{ text: "The login test is fixed.", at: START + MINUTE }]);
+        assert.deepStrictEqual(
+          yield* service.markReported({ botThreadId: bot, id, callerRun: null }),
+          { status: "reported" },
+        );
+        assert.deepStrictEqual(openWorkOf(w.shells.get(bot)), []);
+      }),
+    );
+  }).pipe(provideSql),
+);
+
 it.effect(
   "bounds and rotates due PR claims while excluding unavailable owners, superseded rounds and expired reports",
   () =>
@@ -707,9 +740,13 @@ it.effect(
       yield* w2.start((service) =>
         Effect.gen(function* () {
           yield* service.onDomainEvent(sendMessage(bot, worker2, run2, "m2"));
+          // Restart recovery cancels the run and plans its continuation in one write, so no
+          // reconcile sees it cancelled with nothing planned.
+          yield* restart.plan(worker2, run2);
           w2.runs.set(`${worker2}:${run2}`, { ordinal: 1, status: "cancelled" });
           w2.shells.get(worker2)!.activeRunId = null;
-          yield* restart.plan(worker2, run2);
+          // The startup reconcile can land here; one that does must keep the item running.
+          yield* service.reconcile;
           yield* service.onMilestone(settled(worker2, run2, "cancelled"));
           assert.strictEqual(
             openWorkOf(w2.shells.get(bot)).find((item) => item.threadId === worker2)?.state,

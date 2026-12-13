@@ -237,7 +237,7 @@ it.effect(
           status: "completed",
           source: { kind: "system" },
           outcome: "updated",
-          summary: "Miami Web AI answered",
+          summary: "Acme answered",
         } as unknown as OrchestrationV2TurnItem,
       ]);
       yield* watchReply.progress.onEvent(assistantSays(botId, "Processing peer answer."));

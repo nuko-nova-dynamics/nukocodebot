@@ -62,7 +62,7 @@ const preferences = Effect.gen(function* () {
 const before = "Look after acme/web.\nSend a summary every evening.\n";
 const after = "Look after acme/web.\nSend a summary on Friday mornings.\n";
 
-it.effect("changes the instructions only when Julio picks Update, and Not now keeps them", () =>
+it.effect("changes the instructions only when Alex picks Update, and Not now keeps them", () =>
   Effect.gen(function* () {
     const chat = yield* NukoBotChat.NukoBotChat;
     const file = yield* preferences;
@@ -108,7 +108,7 @@ it.effect("changes the instructions only when Julio picks Update, and Not now ke
   }).pipe(withChat()),
 );
 
-it.effect("lists every Bot's open proposal for Needs you, until Julio decides it", () =>
+it.effect("lists every Bot's open proposal for Needs you, until Alex decides it", () =>
   Effect.gen(function* () {
     const chat = yield* NukoBotChat.NukoBotChat;
     const file = yield* preferences;
@@ -274,7 +274,7 @@ it.live("Undo removes a save from Hindsight and Graphiti", () =>
     const memory = BotMemory.make(settings, () => Effect.succeed(bot), {
       background: (write) => write,
     });
-    const text = "Julio ships on Thursdays.";
+    const text = "Alex ships on Thursdays.";
     const { hindsightBank, destinations } = yield* memory.remember(botId, text, "save-1");
     assert.deepStrictEqual(
       graphiti.episodes.map(({ id }) => id),
@@ -306,10 +306,10 @@ it.live("Undo removes a save from Hindsight and Graphiti", () =>
   }),
 );
 
-it.effect("offers Undo for a save only in a turn Julio started", () =>
+it.effect("offers Undo for a save only in a turn Alex started", () =>
   Effect.gen(function* () {
     const saved = (records: ReturnType<typeof nukoTestBotRun>) =>
-      nukoMemorySaved(botId, "own", "Julio ships on Thursdays.", () =>
+      nukoMemorySaved(botId, "own", "Alex ships on Thursdays.", () =>
         Effect.succeed({ hindsightBank: undefined, destinations: [] }),
       ).pipe(
         Effect.provide(
@@ -332,9 +332,9 @@ it.effect("offers Undo for a save only in a turn Julio started", () =>
     assert.isString((yield* saved(run())).saveId);
     const worker = { createdBy: "user", creationSource: "server", senderThreadId: "worker-1" };
     assert.isUndefined((yield* saved(run(worker))).saveId);
-    // A wake the server dispatched is the agent's message, so Julio's steer into it is not his turn.
+    // A wake the server dispatched is the agent's message, so Alex's steer into it is not his turn.
     assert.isUndefined((yield* saved(run("notification", { text: "Remember that." }))).saveId);
-    // nuko: regression: every message in the run was Julio's, so a run he only steered passed as his
+    // nuko: regression: every message in the run was Alex's, so a run he only steered passed as his
     // turn though his message did not start it.
     assert.isUndefined((yield* saved(run(null, { text: "Remember that." }))).saveId);
   }).pipe(withChat()),
@@ -464,7 +464,7 @@ const rule = `${before}Keep replies to three lines.\n`;
 
 describe("a rule for every Bot", () => {
   const spy = shareSpy();
-  it.effect("shares the added lines once Julio picks Update, and not on Not now", () =>
+  it.effect("shares the added lines once Alex picks Update, and not on Not now", () =>
     Effect.gen(function* () {
       const chat = yield* NukoBotChat.NukoBotChat;
       const file = yield* preferences;
@@ -512,7 +512,7 @@ describe("a rule for every Bot", () => {
   );
 });
 
-describe("a change to Julio's voice", () => {
+describe("a change to Alex's voice", () => {
   const voiceFile = Effect.gen(function* () {
     const path = yield* Path.Path;
     const { baseDir } = yield* ServerConfig.ServerConfig;

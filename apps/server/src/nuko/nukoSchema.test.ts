@@ -78,6 +78,26 @@ describe("Nuko schema", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("drops the standing intents and proactive proposals tables, rows and all", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      yield* sql`CREATE TABLE nuko_standing_intents (intent_id TEXT PRIMARY KEY)`;
+      yield* sql`CREATE INDEX nuko_standing_intents_idx ON nuko_standing_intents (intent_id)`;
+      yield* sql`INSERT INTO nuko_standing_intents (intent_id) VALUES ('intent-1')`;
+      yield* sql`CREATE TABLE nuko_bot_proposals (proposal_id TEXT PRIMARY KEY)`;
+      yield* sql`INSERT INTO nuko_bot_proposals (proposal_id) VALUES ('prop-1')`;
+
+      yield* runMigrations();
+
+      const left = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master WHERE name LIKE 'nuko_standing_intents%'
+          OR name LIKE 'nuko_bot_proposals%'
+      `;
+      assert.deepStrictEqual(left, []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("checks a current database without writing", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -172,6 +192,18 @@ describe("Nuko schema", () => {
         "orchestration_v2_projection_runs_manual_continuation_idx",
         "orchestration_v2_projection_runs_scheduled_prompt_idx",
       ]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("drops the condition waits table on a current database, rows included", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      yield* sql`CREATE TABLE nuko_bot_waits (wait_id TEXT PRIMARY KEY, state TEXT NOT NULL)`;
+      yield* sql`INSERT INTO nuko_bot_waits (wait_id, state) VALUES ('wait_1', 'armed')`;
+      yield* runMigrations();
+      const left = yield* sql`SELECT name FROM sqlite_master WHERE name = 'nuko_bot_waits'`;
+      assert.deepStrictEqual(left, []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

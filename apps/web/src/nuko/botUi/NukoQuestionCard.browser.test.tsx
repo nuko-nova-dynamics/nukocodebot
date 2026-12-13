@@ -584,7 +584,7 @@ describe("Bot question card draft targeting on web", () => {
         status: "answered",
         delivery: "delivered",
         answeredAt: "2026-12-06T15:05:00.000Z",
-        closed: { by: "bot", reason: "Julio answered in chat" },
+        closed: { by: "bot", reason: "Alex answered in chat" },
       },
     ]);
 

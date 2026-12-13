@@ -592,7 +592,6 @@ describe("Nuko RSI compiler and nightly self-play", () => {
           ),
           "Stop asking me for approval cards on routine tests.",
         );
-        expect(steerPrep.hasStandingIntents).toBe(false);
         expect(steerPrep.hasOwnerCorrection).toBe(true);
         expect(
           activeRsiCompilerStore().correctionCount(steerBotId, "no-unrequested-approvals"),
@@ -602,7 +601,7 @@ describe("Nuko RSI compiler and nightly self-play", () => {
           activeRsiCompilerStore().correctionCount(steerBotId, "no-unrequested-approvals"),
         ).toBe(beforeSteerCount + 1);
 
-        // Deferred Claude/Pi steer without standing intents: offer + cancel must NOT record or forget.
+        // Deferred Claude/Pi steer: offer + cancel must NOT record or forget.
         const deferredId = MessageId.make("msg-steer-rsi-deferred-cancel");
         const deferredPrep = yield* nukoPrepareSteerPrompt(
           {
@@ -616,7 +615,6 @@ describe("Nuko RSI compiler and nightly self-play", () => {
           makeSteerMessage(deferredId, "Stop asking me for approval cards on routine tests."),
           "Stop asking me for approval cards on routine tests.",
         );
-        expect(deferredPrep.hasStandingIntents).toBe(false);
         expect(deferredPrep.hasOwnerCorrection).toBe(true);
         yield* nukoBeginDeferredSteerCommit(
           steerBotId,
@@ -726,14 +724,14 @@ describe("Nuko RSI compiler and nightly self-play", () => {
   });
 
   it.effect(
-    "replays Julio's real casual/typo/multi-clause corrections with 1x->2x->3x escalation while staying fail-closed on questions, conditionals, and quotes",
+    "replays Alex's real casual/typo/multi-clause corrections with 1x->2x->3x escalation while staying fail-closed on questions, conditionals, and quotes",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const rsi = yield* createHydratedRsiCompilerStore(sql);
         const botId = ThreadId.make("bot-julio-replay");
 
-        // Julio's three real missed settle-threads corrections escalate warn -> block_and_tombstone -> hard_guard.
+        // Alex's three real missed settle-threads corrections escalate warn -> block_and_tombstone -> hard_guard.
         const msg1 =
           "dude are you keeping trakc of all those therads? cuz i dont see them settled?";
         const msg2 = "Settle the threads that are done";
@@ -810,7 +808,7 @@ describe("Nuko RSI compiler and nightly self-play", () => {
           detectLiveOwnerCorrection("Never run the emulators after tests")?.ruleKey,
         );
 
-        // Assistant citation editor stores Julio's comment inside the ?comment=... query param.
+        // Assistant citation editor stores Alex's comment inside the ?comment=... query param.
         const commentCitation =
           "[Assistant quote](t3-citation://v1/env/t/m?text=14%3A30+UTC&start=0&end=9&prefix=&suffix=&comment=Never+use+UTC)";
         const commentDetected = detectLiveOwnerCorrection(commentCitation);
@@ -853,7 +851,7 @@ describe("Nuko RSI compiler and nightly self-play", () => {
           // Quotes & foreign sources (including owner-introduced pastes and attributed rhetorical complaints)
           "> Settle the threads that are done",
           '"Settle the threads that are done"',
-          "Julio wrote: 'Settle the threads that are done'",
+          "Alex wrote: 'Settle the threads that are done'",
           'He said: "dude are you keeping trakc of all those therads? cuz i dont see them settled?"',
           'Christian asked: "dude are you keeping trakc of all those therads? cuz i dont see them settled?"',
           'Christian asked me, "Are the threads still open? Because I don\'t see them settled."',
@@ -922,7 +920,7 @@ describe("Nuko RSI compiler and nightly self-play", () => {
             )
           `;
 
-        // 1. Julio's real settle-the-threads corrections capture only the offending sentence, not unrelated text.
+        // 1. Alex's real settle-the-threads corrections capture only the offending sentence, not unrelated text.
         const offendingSettleReply =
           "I left the finished worker threads open so you can review them later.";
         yield* insertTurnItem("ti-1", "run-1", 1, "assistant_message", {
@@ -997,8 +995,8 @@ describe("Nuko RSI compiler and nightly self-play", () => {
           "I won't leave the done threads open.",
           "Never skip settling completed threads.",
           "> I left the finished worker threads open.",
-          'Julio said: "Completed worker threads remain open and unsettled."',
-          'Julio wrote:\n"Completed worker threads\nremain open and unsettled."',
+          'Alex said: "Completed worker threads remain open and unsettled."',
+          'Alex wrote:\n"Completed worker threads\nremain open and unsettled."',
           "````\n```\nCompleted worker threads remain open and unsettled.\n````",
           "```\nCompleted worker threads remain open and unsettled.\n```",
           "[Assistant quote](t3-citation://v1/e/t/m?text=Completed+worker+threads+remain+open)",

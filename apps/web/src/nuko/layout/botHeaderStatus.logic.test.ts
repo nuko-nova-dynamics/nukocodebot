@@ -4,7 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { nukoBotHeaderCounts } from "./botHeaderStatus.logic";
 
 const home = EnvironmentId.make("home");
-const buypower = EnvironmentId.make("buypower");
+const laptop = EnvironmentId.make("laptop");
 const open = (
   threadId: string,
   state: NukoOpenWorkItem["state"],
@@ -31,10 +31,10 @@ describe("nukoBotHeaderCounts", () => {
           // A handoff to another Bot on this machine: not this Bot's worker.
           open("other-bot", "running"),
           open("other-bot-explicit", "needsInput", home),
-          open("remote-1", "running", buypower),
-          open("remote-2", "running", buypower),
-          open("remote-3", "needsInput", buypower),
-          open("done-1", "ended", buypower),
+          open("remote-1", "running", laptop),
+          open("remote-2", "running", laptop),
+          open("remote-3", "needsInput", laptop),
+          open("done-1", "ended", laptop),
           open("closed-1", "closed"),
         ],
         botEnvironmentId: home,

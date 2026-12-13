@@ -39,7 +39,6 @@ import { ListRow } from "../../components/ui/ListRow";
 import { ListSection } from "../../components/ui/ListSection";
 import { ListToggleRow } from "../../components/ui/ListToggleRow";
 import { ScreenContent } from "../../components/ui/ScreenContent";
-import { NukoPendingProactiveProposals } from "../nuko/botChat/NukoBotActionRow"; // nuko:
 import { SheetPane } from "../../components/ui/SheetPane";
 import { m } from "../../i18n/messages";
 import { cn } from "../../lib/cn";
@@ -407,10 +406,6 @@ function BotOverview(props: {
             onEdit={() => setPage("edit")}
           />
         }
-        <NukoPendingProactiveProposals
-          environmentId={props.threadRef.environmentId}
-          botThreadId={props.threadRef.threadId}
-        />
         <ListSection>
           <ListRow
             icon="target"

@@ -23,7 +23,7 @@ import { nukoSendGroupMessage } from "./botGroupMessage.ts";
 const home = EnvironmentId.make("env-home");
 const mac = EnvironmentId.make("env-mac");
 const nicoId = ThreadId.make("bot-nico");
-const jwcId = ThreadId.make("bot-jwc");
+const jwcId = ThreadId.make("bot-acme");
 const miamiId = ThreadId.make("bot-miami");
 const projectId = ProjectId.make("project-1");
 
@@ -82,7 +82,11 @@ function makeHarness(options: HarnessOptions) {
     ],
     [
       jwcId,
-      makeBotShell(jwcId, "JWC", options.callerId === jwcId ? (options.callerRunId ?? null) : null),
+      makeBotShell(
+        jwcId,
+        "Acme",
+        options.callerId === jwcId ? (options.callerRunId ?? null) : null,
+      ),
     ],
   ]);
 
@@ -116,7 +120,7 @@ function makeHarness(options: HarnessOptions) {
       Effect.succeed(
         [
           { threadId: nicoId, name: "Nico" },
-          { threadId: jwcId, name: "JWC" },
+          { threadId: jwcId, name: "Acme" },
         ].filter((b) => b.threadId !== excludeId),
       ),
   } as unknown as BotService.BotService["Service"]);
@@ -185,13 +189,11 @@ describe("nukoSendGroupMessage", () => {
       Effect.gen(function* () {
         const { layer, localSends, dispatched, remoteCalls } = makeHarness({
           callerId: nicoId,
-          remoteBots: [
-            { name: "Miami Web AI", threadId: miamiId, environmentId: mac, machine: "Mac" },
-          ],
+          remoteBots: [{ name: "Acme Web", threadId: miamiId, environmentId: mac, machine: "Mac" }],
         });
         const result = yield* nukoSendGroupMessage({
           group: "Life chat",
-          members: [{ bot: "JWC" }, { bot: "Miami Web AI" }],
+          members: [{ bot: "Acme" }, { bot: "Acme Web" }],
           message: "Sunday lunch at 1pm?",
           clientRequestId: "x".repeat(256),
         }).pipe(Effect.provide(layer));
@@ -202,8 +204,8 @@ describe("nukoSendGroupMessage", () => {
         assert.deepStrictEqual(
           result.delivered.map((d) => [d.bot, d.delivery]),
           [
-            ["JWC", "woken"],
-            ["Miami Web AI", "woken"],
+            ["Acme", "woken"],
+            ["Acme Web", "woken"],
           ],
         );
         assert.strictEqual(localSends.length, 1);
@@ -234,8 +236,8 @@ describe("nukoSendGroupMessage", () => {
       Effect.gen(function* () {
         const runId = RunId.make("run-group-reply");
         const nicoMember = { threadId: nicoId, environmentId: home, name: "Nico" };
-        const jwcMember = { threadId: jwcId, environmentId: home, name: "JWC" };
-        const miamiMember = { threadId: miamiId, environmentId: mac, name: "Miami Web AI" };
+        const jwcMember = { threadId: jwcId, environmentId: home, name: "Acme" };
+        const miamiMember = { threadId: miamiId, environmentId: mac, name: "Acme Web" };
         const members = [nicoMember, jwcMember, miamiMember];
         const now = DateTime.makeUnsafe(Date.parse("2026-12-08T18:00:00.000Z"));
 
@@ -272,7 +274,7 @@ describe("nukoSendGroupMessage", () => {
             text: "Patio looks open!",
             createdBy: "agent",
             creationSource: "mcp",
-            linkedSender: { environmentId: mac, threadId: miamiId, title: "Miami Web AI" },
+            linkedSender: { environmentId: mac, threadId: miamiId, title: "Acme Web" },
             nukoBotGroup: {
               groupId: "life-chat",
               groupName: "Life chat",
@@ -304,7 +306,7 @@ describe("nukoSendGroupMessage", () => {
           result.delivered.map((d) => [d.bot, d.delivery]),
           [
             ["Nico", "recorded"],
-            ["Miami Web AI", "recorded"],
+            ["Acme Web", "recorded"],
           ],
         );
         assert.strictEqual(localSends.length, 0);
@@ -325,7 +327,7 @@ describe("nukoSendGroupMessage", () => {
     Effect.gen(function* () {
       const runId = RunId.make("run-deleted-target");
       const nicoMember = { threadId: nicoId, environmentId: home, name: "Nico" };
-      const jwcMember = { threadId: jwcId, environmentId: home, name: "JWC" };
+      const jwcMember = { threadId: jwcId, environmentId: home, name: "Acme" };
       const now = DateTime.makeUnsafe(Date.parse("2026-12-08T18:00:00.000Z"));
       const { layer, dispatched } = makeHarness({
         callerId: jwcId,
@@ -374,7 +376,7 @@ describe("nukoSendGroupMessage", () => {
     Effect.gen(function* () {
       const runId = RunId.make("run-mention");
       const nicoMember = { threadId: nicoId, environmentId: home, name: "Nico" };
-      const jwcMember = { threadId: jwcId, environmentId: home, name: "JWC" };
+      const jwcMember = { threadId: jwcId, environmentId: home, name: "Acme" };
       const now = DateTime.makeUnsafe(Date.parse("2026-12-08T18:00:00.000Z"));
       const { layer, localSends, dispatched } = makeHarness({
         callerId: jwcId,
@@ -427,8 +429,8 @@ describe("nukoSendGroupMessage", () => {
         const originalRunId = RunId.make("run-orig");
         const resumedRunId = RunId.make("run-resumed");
         const nicoMember = { threadId: nicoId, environmentId: home, name: "Nico" };
-        const jwcMember = { threadId: jwcId, environmentId: home, name: "JWC" };
-        const miamiMember = { threadId: miamiId, environmentId: mac, name: "Miami Web AI" };
+        const jwcMember = { threadId: jwcId, environmentId: home, name: "Acme" };
+        const miamiMember = { threadId: miamiId, environmentId: mac, name: "Acme Web" };
         const now = DateTime.makeUnsafe(Date.parse("2026-12-08T18:00:00.000Z"));
 
         const { layer, localSends, dispatched, remoteCalls } = makeHarness({
@@ -461,7 +463,7 @@ describe("nukoSendGroupMessage", () => {
               completedAt: now,
               updatedAt: now,
             },
-            // Later passive record expanded the roster to include Miami Web AI.
+            // Later passive record expanded the roster to include Acme Web.
             {
               id: TurnItemId.make("ti-passive-roster"),
               threadId: jwcId,
@@ -475,7 +477,7 @@ describe("nukoSendGroupMessage", () => {
                 members: [nicoMember, jwcMember, miamiMember],
               },
               outcome: "completed",
-              summary: "Added Miami Web AI.",
+              summary: "Added Acme Web.",
               startedAt: now,
               completedAt: now,
               updatedAt: now,
@@ -488,12 +490,12 @@ describe("nukoSendGroupMessage", () => {
           message: "Sounds good!",
         }).pipe(Effect.provide(layer));
 
-        // Continuation run kept hop=1 -> 2 and kept Nico passive, while waking newly added Miami Web AI.
+        // Continuation run kept hop=1 -> 2 and kept Nico passive, while waking newly added Acme Web.
         assert.strictEqual(result.hop, 2);
         assert.deepStrictEqual(
           result.delivered.map((d) => [d.bot, d.delivery]),
           [
-            ["Miami Web AI", "woken"],
+            ["Acme Web", "woken"],
             ["Nico", "recorded"],
           ],
         );

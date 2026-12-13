@@ -4,35 +4,26 @@ import {
   type AuthEnvironmentScope,
   AuthProvidersManageScope,
   NUKO_BOT_CHAT_WS_METHODS,
-  type NukoProposalsWaiting,
   ThreadId,
   WsRpcGroup,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as Stream from "effect/Stream";
 
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
 import * as RpcAuthorization from "../../auth/RpcAuthorization.ts";
-import * as BotService from "../../bots/BotService.ts";
-import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { NukoBotToolsService } from "../botTools/tag.ts";
-import * as ProposalService from "../proposals/ProposalService.ts";
 import { NukoBotChat } from "./BotChatService.ts";
 import { nukoBotChatRpcHandlers } from "./rpc.ts";
 
 const tested = [
   NUKO_BOT_CHAT_WS_METHODS.addToolSecret,
   NUKO_BOT_CHAT_WS_METHODS.tryToolAgain,
-  NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals,
-  NUKO_BOT_CHAT_WS_METHODS.getProactiveProposal,
-  NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal,
   NUKO_BOT_CHAT_WS_METHODS.proposalsWaiting,
 ] as const;
 const group = WsRpcGroup.omit(
@@ -60,18 +51,6 @@ const makeRpcClient = (
         group.toLayerHandler(
           NUKO_BOT_CHAT_WS_METHODS.tryToolAgain,
           handlers[NUKO_BOT_CHAT_WS_METHODS.tryToolAgain],
-        ),
-        group.toLayerHandler(
-          NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals,
-          handlers[NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals],
-        ),
-        group.toLayerHandler(
-          NUKO_BOT_CHAT_WS_METHODS.getProactiveProposal,
-          handlers[NUKO_BOT_CHAT_WS_METHODS.getProactiveProposal],
-        ),
-        group.toLayerHandler(
-          NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal,
-          handlers[NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal],
         ),
         group.toLayerHandler(
           NUKO_BOT_CHAT_WS_METHODS.proposalsWaiting,
@@ -134,147 +113,41 @@ it.effect("tries a Bot's tool again for a session that operates threads", () =>
   }).pipe(Effect.scoped),
 );
 
-it.effect("lists and decides proactive proposals with read and operate scopes", () =>
+it.effect("lists every Bot's waiting proposals to a reader", () =>
   Effect.gen(function* () {
-    const proposals = yield* ProposalService.ProposalService;
-    const queued = yield* proposals.propose({
-      botThreadId: threadId,
-      dedupKey: "nightly-pr-digest",
-      title: "Nightly PR digest",
-      rationale: "You asked about PRs three evenings in a row.",
-      proposedAction: "Create a 19:00 routine.",
-    });
-
-    const handlers = yield* nukoBotChatRpcHandlers({} as AuthenticatedSession);
-    const reader = yield* makeRpcClient([AuthOrchestrationReadScope], handlers);
-    const initial = yield* Stream.runHead(
-      reader[NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals]({ threadId }),
-    );
-    expect(Option.isSome(initial)).toBe(true);
-    expect(Option.getOrThrow(initial).proposals).toHaveLength(1);
-    expect(Option.getOrThrow(initial).proposals[0]?.dedupKey).toBe("nightly-pr-digest");
-    expect(Option.getOrThrow(initial).truncated).toBe(false);
-
-    // Subscribing receives new proposals live while the chat stays open.
-    const liveFiber = yield* Stream.take(
-      reader[NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals]({
-        threadId,
-        includeDecided: true,
-      }),
-      2,
-    ).pipe(Stream.runCollect, Effect.forkChild);
-    yield* Effect.yieldNow;
-    const second = yield* proposals.propose({
-      botThreadId: threadId,
-      dedupKey: "weekly-deps-check",
-      title: "Weekly dependency check",
-      rationale: "Keep deps fresh.",
-      proposedAction: "Create weekly routine.",
-    });
-    const snapshots = yield* Fiber.join(liveFiber);
-    expect(snapshots).toHaveLength(2);
-    expect(snapshots[1]?.proposals.some((row) => row.proposalId === second.proposalId)).toBe(true);
-
-    // Read-only session cannot decide a proposal.
-    expect(
-      yield* reader[NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal]({
-        threadId,
-        proposalId: queued.proposalId,
-        decision: "dismiss",
-      }).pipe(Effect.flip),
-    ).toMatchObject({ requiredPermission: AuthOrchestrationOperateScope });
-
-    // Operator session can dismiss -> permanently suppresses dedupKey.
-    const operator = yield* makeRpcClient(
-      [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
-      handlers,
-    );
-    const decided = yield* operator[NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal]({
-      threadId,
-      proposalId: queued.proposalId,
-      decision: "dismiss",
-    });
-    expect(decided.proposals.some((row) => row.proposalId === queued.proposalId)).toBe(false);
-    const all = Option.getOrThrow(
-      yield* Stream.runHead(
-        reader[NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals]({
-          threadId,
-          includeDecided: true,
-        }),
-      ),
-    );
-    expect(all.proposals.find((row) => row.proposalId === queued.proposalId)?.state).toBe(
-      "dismissed",
-    );
-    const lookedUp = yield* reader[NUKO_BOT_CHAT_WS_METHODS.getProactiveProposal]({
-      threadId,
-      proposalId: queued.proposalId,
-    });
-    expect(lookedUp.proposal?.state).toBe("dismissed");
-  }).pipe(
-    Effect.scoped,
-    Effect.provide(
-      Layer.mergeAll(
-        ProposalService.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
-        Layer.mock(BotService.BotService)({ isBot: (id) => Effect.succeed(id === threadId) }),
-      ),
-    ),
-  ),
-);
-
-it.effect("lists every Bot's waiting proposals and suggestions to a reader, until decided", () =>
-  Effect.gen(function* () {
-    const proposals = yield* ProposalService.ProposalService;
-    const idle = ThreadId.make("bot:idle");
-    const queued = yield* proposals.propose({
-      botThreadId: idle,
-      dedupKey: "nightly-pr-digest",
-      title: "Nightly PR digest",
-      rationale: "You asked about PRs three evenings in a row.",
-      proposedAction: "Create a 19:00 routine.",
-    });
-    // The other Bot has only a change to its instructions waiting.
+    const other = ThreadId.make("bot:idle");
     const chat = {
       proposalsWaiting: Stream.make([
         { botThreadId: threadId, proposalId: "p1", createdAt: "2026-11-01T08:00:00.000Z" },
+        { botThreadId: other, proposalId: "p2", createdAt: "2026-11-01T09:00:00.000Z" },
+        { botThreadId: threadId, proposalId: "p3", createdAt: "2026-11-01T10:00:00.000Z" },
       ]),
     } as unknown as NukoBotChat["Service"];
     const handlers = yield* nukoBotChatRpcHandlers({} as AuthenticatedSession).pipe(
       Effect.provideService(NukoBotChat, chat),
     );
     const reader = yield* makeRpcClient([AuthOrchestrationReadScope], handlers);
-    const updates = yield* Queue.unbounded<ReadonlyArray<NukoProposalsWaiting>>();
-    yield* reader[NUKO_BOT_CHAT_WS_METHODS.proposalsWaiting]({}).pipe(
-      Stream.runForEach((update) => Queue.offer(updates, update)),
-      Effect.forkScoped,
+    const waiting = Option.getOrThrow(
+      yield* Stream.runHead(reader[NUKO_BOT_CHAT_WS_METHODS.proposalsWaiting]({})),
     );
-    const first = yield* Queue.take(updates);
-    yield* proposals.dismiss(idle, queued.proposalId);
-    const second = yield* Queue.take(updates);
 
-    expect(first).toEqual([
+    // Older apps still read `suggestions`, so it stays on the wire, empty.
+    expect(waiting).toEqual([
       {
-        threadId: idle,
-        proposals: [],
-        suggestions: [{ proposalId: queued.proposalId, createdAt: expect.any(String) }],
+        threadId: other,
+        proposals: [{ proposalId: "p2", createdAt: "2026-11-01T09:00:00.000Z" }],
+        suggestions: [],
       },
       {
         threadId,
-        proposals: [{ proposalId: "p1", createdAt: "2026-11-01T08:00:00.000Z" }],
+        proposals: [
+          { proposalId: "p1", createdAt: "2026-11-01T08:00:00.000Z" },
+          { proposalId: "p3", createdAt: "2026-11-01T10:00:00.000Z" },
+        ],
         suggestions: [],
       },
     ]);
-    // Dismissed, the suggestion leaves, and its Bot with it.
-    expect(second).toEqual([first[1]]);
-  }).pipe(
-    Effect.scoped,
-    Effect.provide(
-      Layer.mergeAll(
-        ProposalService.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
-        Layer.mock(BotService.BotService)({ isBot: () => Effect.succeed(true) }),
-      ),
-    ),
-  ),
+  }).pipe(Effect.scoped),
 );
 
 // Codex round 3 on the rework: the live state lists 50 delivered cards, so an older one lost its

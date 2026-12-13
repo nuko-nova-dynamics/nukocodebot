@@ -253,7 +253,7 @@ afterEach(() => {
 });
 
 describe("NukoDraftCard (mobile)", () => {
-  it("sends exactly the subject and body Julio edited", async () => {
+  it("sends exactly the subject and body Alex edited", async () => {
     const ui = mount(card());
     await ui.press("Edit");
     ui.type("Subject", "Sunday livestream: booth");
@@ -350,15 +350,15 @@ describe("NukoDraftCard (mobile)", () => {
     ui.unmount();
   });
 
-  it("sends the email with the recipients and files Julio left in the editor", async () => {
+  it("sends the email with the recipients and files Alex left in the editor", async () => {
     const mailDraft: NukoBotDraft = {
       kind: "email",
-      to: "management@elev8tionfitness.com",
+      to: "management@acme-fitness.example",
       subject: "Membership hold",
       body: "Please hold my membership for December.",
       mail: {
-        from: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
-        to: ["management@elev8tionfitness.com"],
+        from: { mailboxId: "mb_outlook", address: "alex@acme.test" },
+        to: ["management@acme-fitness.example"],
         cc: ["Ana Ruiz <ana.ruiz@example.com>"],
         attachments: [
           { name: "form.pdf", file: { type: "behest-upload", uploadId: "uploads/a/b/form.pdf" } },
@@ -367,7 +367,7 @@ describe("NukoDraftCard (mobile)", () => {
     };
     const ui = mount(card({ draft: mailDraft }));
     // The card shows where it goes, by address, and its files.
-    expect(ui.container.textContent).toContain("judiazm@outlook.com");
+    expect(ui.container.textContent).toContain("alex@acme.test");
     expect(ui.container.textContent).toContain("Ana Ruiz <ana.ruiz@example.com>");
     expect(ui.container.textContent).toContain("form.pdf");
     await ui.press("Edit");
@@ -389,8 +389,8 @@ describe("NukoDraftCard (mobile)", () => {
       draft: {
         ...mailDraft,
         mail: {
-          from: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
-          to: ["management@elev8tionfitness.com"],
+          from: { mailboxId: "mb_outlook", address: "alex@acme.test" },
+          to: ["management@acme-fitness.example"],
           bcc: ["me@example.com"],
           attachments: [
             {
@@ -416,7 +416,7 @@ describe("NukoDraftCard (mobile)", () => {
       subject: "Receipt",
       body: "Attached.",
       mail: {
-        from: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
+        from: { mailboxId: "mb_outlook", address: "alex@acme.test" },
         to: ["a@b.example"],
       },
     };
@@ -455,7 +455,7 @@ describe("NukoDraftCard (mobile)", () => {
       subject: "Hi",
       body: "Hello.",
       mail: {
-        from: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
+        from: { mailboxId: "mb_outlook", address: "alex@acme.test" },
         to: ["a@b.example"],
       },
     };
@@ -474,14 +474,14 @@ describe("NukoDraftCard (mobile)", () => {
     ui.unmount();
   });
 
-  it("leaves out a pasted image Julio removed before it was in", async () => {
+  it("leaves out a pasted image Alex removed before it was in", async () => {
     const mailDraft: NukoBotDraft = {
       kind: "email",
       to: "a@b.example",
       subject: "Receipt",
       body: "No image after all.",
       mail: {
-        from: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
+        from: { mailboxId: "mb_outlook", address: "alex@acme.test" },
         to: ["a@b.example"],
       },
     };

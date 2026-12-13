@@ -68,7 +68,15 @@ const THREAD_PARENT_INDEX = "nuko_projection_threads_parent_idx";
 const THREAD_GROUP_INDEX = "nuko_projection_threads_group_idx";
 const USER_DELIVERY_OUTBOX_TABLE = "nuko_user_delivery_outbox";
 const USER_DELIVERY_OUTBOX_INDEX = "nuko_user_delivery_outbox_pending_idx";
-const REMOVED_AUDIT_TABLES = ["nuko_push_decision_audit", "nuko_linked_cancel_audit"] as const;
+// Tables of removed Nuko features: two write-only audit tables, standing intents, proactive
+// proposals, and the condition waits that check-backs with `until` replaced.
+const REMOVED_TABLES = [
+  "nuko_push_decision_audit",
+  "nuko_linked_cancel_audit",
+  "nuko_standing_intents",
+  "nuko_bot_proposals",
+  "nuko_bot_waits",
+] as const;
 
 /** Whether Nuko's schema objects are already in place, read without the write lock. */
 export const nukoSchemaIsCurrent = Effect.fn("nukoSchemaIsCurrent")(function* () {
@@ -77,9 +85,8 @@ export const nukoSchemaIsCurrent = Effect.fn("nukoSchemaIsCurrent")(function* ()
     SELECT name FROM sqlite_master
     WHERE name IN (
       ${MANUAL_CONTINUATION_INDEX}, ${THREAD_PARENT_INDEX}, ${THREAD_GROUP_INDEX},
-      ${USER_DELIVERY_OUTBOX_TABLE}, ${USER_DELIVERY_OUTBOX_INDEX},
-      ${REMOVED_AUDIT_TABLES[0]}, ${REMOVED_AUDIT_TABLES[1]}
-    )
+      ${USER_DELIVERY_OUTBOX_TABLE}, ${USER_DELIVERY_OUTBOX_INDEX}
+    ) OR name IN ${sql.in(REMOVED_TABLES)}
   `;
   const names = new Set(present.map((row) => row.name));
   return (
@@ -88,7 +95,7 @@ export const nukoSchemaIsCurrent = Effect.fn("nukoSchemaIsCurrent")(function* ()
     names.has(THREAD_GROUP_INDEX) &&
     names.has(USER_DELIVERY_OUTBOX_TABLE) &&
     names.has(USER_DELIVERY_OUTBOX_INDEX) &&
-    REMOVED_AUDIT_TABLES.every((name) => !names.has(name))
+    REMOVED_TABLES.every((name) => !names.has(name))
   );
 });
 
@@ -139,7 +146,6 @@ export const ensureNukoSchema = Effect.fn("ensureNukoSchema")(function* () {
     ON nuko_user_delivery_outbox(next_retry_at)
     WHERE thread_delivered_at IS NULL OR push_delivered_at IS NULL
   `;
-  // Write-only audit tables left behind by removed Nuko diagnostic flushers.
-  yield* sql`DROP TABLE IF EXISTS nuko_push_decision_audit`;
-  yield* sql`DROP TABLE IF EXISTS nuko_linked_cancel_audit`;
+  // Dropping a table drops its indexes and any rows left in it.
+  for (const table of REMOVED_TABLES) yield* sql`DROP TABLE IF EXISTS ${sql(table)}`;
 });

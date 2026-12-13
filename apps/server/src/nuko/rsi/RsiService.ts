@@ -71,6 +71,7 @@ import {
   incrementDreamReportAppliedCount,
 } from "./dreamIntegration.ts";
 import { evaluateBehaviorPolicyQuality, runRsiSuiteEvaluation } from "./evaluator.ts";
+import { hillclimbEvidenceFromPayload, meanOfPerCaseScores } from "./hillclimb.ts";
 import {
   appendExperimentLedgerEntry,
   buildHypothesisKey,
@@ -2190,8 +2191,19 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       passingTestAfterFix: input.passingTestAfterFix,
       budgetConfig: candidateBudgetConfig,
     };
+    // A climb winner carries its model-scored evidence; its held-out scores are the external score.
+    const hillclimb = hillclimbEvidenceFromPayload(payload);
+    const hillclimbHeldOut =
+      hillclimb === undefined
+        ? undefined
+        : {
+            base: meanOfPerCaseScores(hillclimb.heldOutBase),
+            candidate: meanOfPerCaseScores(hillclimb.heldOutCandidate),
+          };
     const hasExternalScore =
-      input.externalBaselineScore !== undefined || input.externalCandidateScore !== undefined;
+      input.externalBaselineScore !== undefined ||
+      input.externalCandidateScore !== undefined ||
+      hillclimb !== undefined;
     const evaluatesPolicyBundle =
       item.targetArtifact === "policy:memory" ||
       item.targetArtifact === "policy:dream" ||
@@ -2214,6 +2226,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       liveCases: liveHoldoutCases,
       candidateContext,
       requireGain: !hasExternalScore && evaluatesPolicyBundle,
+      hillclimb,
     });
 
     const softwareProofOk =
@@ -2249,8 +2262,10 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
           });
     const scorecardOk = trustedScorecardMetrics["science_verdict_code"] !== -1;
 
-    const baselineScore = input.externalBaselineScore ?? holdoutEval.baselineScore;
-    const candidateScore = input.externalCandidateScore ?? holdoutEval.candidateScore;
+    const baselineScore =
+      input.externalBaselineScore ?? hillclimbHeldOut?.base ?? holdoutEval.baselineScore;
+    const candidateScore =
+      input.externalCandidateScore ?? hillclimbHeldOut?.candidate ?? holdoutEval.candidateScore;
     const deltaScore = Math.round((candidateScore - baselineScore) * 1000) / 1000;
 
     const mergedBaselineMetrics: RsiMetricBag = {

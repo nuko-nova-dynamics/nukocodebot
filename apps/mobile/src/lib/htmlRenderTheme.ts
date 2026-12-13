@@ -1,8 +1,9 @@
 import { HTML_RENDER_DEFAULT_FONTS, htmlRenderTheme } from "@t3tools/shared/htmlRender";
 
+import type { GlassPresetId } from "@t3tools/shared/nukoGlass/glassPresets";
+import { mobilePaletteColors } from "../features/nuko/glass/glassMobileTheme";
 import {
   DEFAULT_MOBILE_THEME_ID,
-  getMobileThemeColors,
   nativeColors,
   type MobileThemeAppearance,
   type MobileThemeId,
@@ -16,11 +17,13 @@ export function mobileHtmlRenderTheme(input: {
   readonly variables: MobileThemeVariables;
   readonly systemColors: boolean;
   readonly platform: string;
+  readonly glassPreset?: GlassPresetId; // nuko:
 }) {
   const { variables: v } = input;
-  const palette = getMobileThemeColors(
+  const palette = mobilePaletteColors(
     input.themeId === "material-you" ? DEFAULT_MOBILE_THEME_ID : input.themeId,
     input.appearance,
+    input.glassPreset,
   );
   const colors = nativeColors(
     input.systemColors

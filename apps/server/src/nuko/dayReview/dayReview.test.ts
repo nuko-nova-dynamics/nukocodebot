@@ -210,7 +210,7 @@ const baseInput = (
   botThreadId: "thread:bot",
   startedAt: UNTIL,
   windowStart: SINCE,
-  machine: "hermes-home",
+  machine: "laptop",
   environmentId: null,
   primary: ember,
   fallback: flash,
@@ -221,7 +221,7 @@ const baseInput = (
 });
 
 const thread = (overrides: Partial<DayReviewThread>): DayReviewThread => ({
-  machine: "hermes-home",
+  machine: "laptop",
   environmentId: null,
   threadId: "t",
   title: "Work",
@@ -250,7 +250,7 @@ const thread = (overrides: Partial<DayReviewThread>): DayReviewThread => ({
 });
 
 const machine = (overrides: Partial<DayReviewMachine>): DayReviewMachine => ({
-  machine: "hermes-home",
+  machine: "laptop",
   environmentId: null,
   reachable: true,
   error: null,
@@ -273,7 +273,7 @@ describe("day review collector", () => {
         WHERE run_id = 'run:worker'
       `;
       const threads = yield* collectLocalThreads(sql, {
-        machine: "hermes-home",
+        machine: "laptop",
         environmentId: null,
         windowStart: SINCE,
         windowEnd: UNTIL,
@@ -381,7 +381,7 @@ describe("day review mechanical findings", () => {
           ],
           leftovers: [{ source: "instabox box", threadId: "left", detail: "box-1" }],
         }),
-        machine({ machine: "buypower", reachable: false, error: "no answer" }),
+        machine({ machine: "laptop", reachable: false, error: "no answer" }),
       ],
     };
     const findings = mechanicalFindings(collection, "never max. Start at high.", nowMs);
@@ -422,7 +422,7 @@ describe("day review mechanical findings", () => {
 
 describe("day review model pass", () => {
   it("plans a busy day's prompts under the limit, with evidence, most relevant threads first", () => {
-    const machines = ["hermes-home", "buypower", "hopper", "oled"].map((name) =>
+    const machines = ["box-1", "laptop", "box-2", "box-3"].map((name) =>
       machine({
         machine: name,
         threads: Array.from({ length: 400 }, (_, index) =>
@@ -555,7 +555,7 @@ describe("day review model pass", () => {
         const finding = {
           kind: "repeated_correction",
           severity: 2,
-          machine: "hermes-home",
+          machine: "laptop",
           threadId: "thread:w0",
           evidence: "z".repeat(20),
           suggestedAction: "Add a rule.",
@@ -666,7 +666,7 @@ describe("day review model pass", () => {
       const finding = {
         kind: "repeated_correction",
         severity: 2,
-        machine: "hermes-home",
+        machine: "laptop",
         threadId: "thread:worker",
         suggestedAction: "Write a standing rule.",
       };
@@ -1193,13 +1193,13 @@ describe("day review stage", () => {
     const findings: Array<DayReviewFinding> = Array.from({ length: 500 }, (_, index) => ({
       kind: "unsettled_thread",
       severity: 1,
-      machine: "hermes-home",
+      machine: "laptop",
       threadId: `t${index}`,
       threadTitle: `A long thread title number ${index} ${"word ".repeat(20)}`,
       evidence: "Finished completed but not settled by Nico. ".repeat(6),
       suggestedAction: "Settle it with t3_thread_organize.",
       source: "mechanical",
-      fingerprint: `unsettled_thread:hermes-home:t${index}`,
+      fingerprint: `unsettled_thread:laptop:t${index}`,
     }));
     const record: DayReviewRecord = {
       occurrenceId: "occ:1",
@@ -1436,7 +1436,7 @@ describe("day review stage", () => {
         ],
       });
       const deferredTriage = triageDayReviewMachines([
-        machine({ machine: "hermes-home", threads: [deferredCodexThread] }),
+        machine({ machine: "laptop", threads: [deferredCodexThread] }),
       ]);
       assert.strictEqual(deferredTriage.priorityThreads, 1, `expected priority for: ${report}`);
       assert.strictEqual(
@@ -1472,7 +1472,7 @@ describe("day review stage", () => {
     });
     assert.isTrue(hasDayReviewThreadSignal(crossNewlineThread));
     assert.strictEqual(
-      triageDayReviewMachines([machine({ machine: "hermes-home", threads: [crossNewlineThread] })])
+      triageDayReviewMachines([machine({ machine: "laptop", threads: [crossNewlineThread] })])
         .priorityThreads,
       1,
     );
@@ -1631,24 +1631,24 @@ describe("day review stage", () => {
     const ruleNight1: DayReviewFinding = {
       kind: "standing_rule_broken",
       severity: 2,
-      machine: "hermes-home",
+      machine: "laptop",
       threadId: "t1",
       threadTitle: "Run tests",
       evidence: "Ran pnpm test locally on MacBook instead of instabox.",
       suggestedAction: "Run heavy test suites on instabox.",
       source: "model",
-      fingerprint: "standing_rule_broken:hermes-home:t1",
+      fingerprint: "standing_rule_broken:laptop:t1",
     };
     const ruleNight2: DayReviewFinding = {
       kind: "standing_rule_broken",
       severity: 2,
-      machine: "hermes-home",
+      machine: "laptop",
       threadId: "t2",
       threadTitle: "All tests",
       evidence: "Ran all 420 tests on my laptop.",
       suggestedAction: "Move test execution to a remote cloud sandbox.",
       source: "model",
-      fingerprint: "standing_rule_broken:hermes-home:t2",
+      fingerprint: "standing_rule_broken:laptop:t2",
     };
     assert.strictEqual(
       dayReviewWeaknessFingerprint(ruleNight1),
@@ -1663,24 +1663,24 @@ describe("day review stage", () => {
     const routineEastParens: DayReviewFinding = {
       kind: "routine_failed",
       severity: 2,
-      machine: "hermes-home",
+      machine: "laptop",
       threadId: "r1",
       threadTitle: "Nightly Backup (East)",
       evidence: 'Routine "Nightly Backup (East)" failed.',
       suggestedAction: "Check logs.",
       source: "mechanical",
-      fingerprint: "routine_failed:hermes-home:r1",
+      fingerprint: "routine_failed:laptop:r1",
     };
     const routineEastPlain: DayReviewFinding = {
       kind: "routine_failed",
       severity: 2,
-      machine: "hermes-home",
+      machine: "laptop",
       threadId: "r2",
       threadTitle: "Nightly Backup East",
       evidence: 'Routine "Nightly Backup East" failed.',
       suggestedAction: "Check logs.",
       source: "mechanical",
-      fingerprint: "routine_failed:hermes-home:r2",
+      fingerprint: "routine_failed:laptop:r2",
     };
     assert.notStrictEqual(
       dayReviewWeaknessFingerprint(routineEastParens),
@@ -1698,28 +1698,28 @@ describe("day review stage", () => {
     const unsettledA: DayReviewFinding = {
       kind: "unsettled_thread",
       severity: 1,
-      machine: "hermes-home",
+      machine: "laptop",
       threadId: "u1",
       threadTitle: "Fix checkout button",
       evidence: "Finished completed but not settled by Nico.",
       suggestedAction: "Settle it.",
       source: "mechanical",
-      fingerprint: "unsettled_thread:hermes-home:u1",
+      fingerprint: "unsettled_thread:laptop:u1",
     };
     const unsettledB: DayReviewFinding = {
       kind: "unsettled_thread",
       severity: 1,
-      machine: "hermes-home",
+      machine: "laptop",
       threadId: "u2",
       threadTitle: "Refactor invoice parser",
       evidence: "Finished completed but not settled by Nico.",
       suggestedAction: "Settle it.",
       source: "mechanical",
-      fingerprint: "unsettled_thread:hermes-home:u2",
+      fingerprint: "unsettled_thread:laptop:u2",
     };
     assert.strictEqual(
       dayReviewWeaknessFingerprint(unsettledA),
-      "day_review:unsettled_thread:hermes-home",
+      "day_review:unsettled_thread:laptop",
     );
     assert.strictEqual(
       dayReviewWeaknessFingerprint(unsettledA),
@@ -1839,24 +1839,24 @@ describe("day review stage", () => {
         const findingA: DayReviewFinding = {
           kind: "standing_rule_broken",
           severity: 2,
-          machine: "hermes-home",
+          machine: "laptop",
           threadId: "t-a",
           threadTitle: "Local test run",
           evidence: "Ran pnpm test locally on MacBook instead of instabox.",
           suggestedAction: "Run heavy test suites on instabox.",
           source: "model",
-          fingerprint: "standing_rule_broken:hermes-home:t-a",
+          fingerprint: "standing_rule_broken:laptop:t-a",
         };
         const findingB: DayReviewFinding = {
           kind: "standing_rule_broken",
           severity: 2,
-          machine: "hermes-home",
+          machine: "laptop",
           threadId: "t-b",
           threadTitle: "Unreviewed merge",
           evidence: "Merged pull request without Codex review.",
           suggestedAction: "Require Codex review before merging.",
           source: "model",
-          fingerprint: "standing_rule_broken:hermes-home:t-b",
+          fingerprint: "standing_rule_broken:laptop:t-b",
         };
         assert.notStrictEqual(
           dayReviewWeaknessFingerprint(findingA),

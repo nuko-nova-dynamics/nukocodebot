@@ -12,6 +12,7 @@ import {
   NukoBotQuestionId,
   NukoBotQuestionOption,
   NukoChatOutputFields,
+  nukoToolText,
   OrchestratorMcpFailure,
   RuntimeRequestId,
   ThreadId,
@@ -109,7 +110,7 @@ const AskDraft = Schema.Struct({
 type AskDraft = typeof AskDraft.Type;
 
 const Parameters = Schema.Struct({
-  question: TrimmedNonEmptyString.check(Schema.isMaxLength(NUKO_BOT_QUESTION_MAX_CHARS)).annotate({
+  question: nukoToolText(NUKO_BOT_QUESTION_MAX_CHARS, {
     description: "One question with the plain context {{owner}} needs to answer it.",
   }),
   options: Schema.Array(AskOption)

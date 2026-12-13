@@ -5,13 +5,14 @@ import {
   NukoBotGoal as NukoBotGoalSchema,
   NukoBotGoalCadence,
   type NukoBotGoalChange,
-  NukoBotGoalCriteria,
+  NUKO_BOT_GOAL_CRITERIA_MAX_CHARS,
+  NUKO_BOT_GOAL_TEXT_MAX_CHARS,
+  NUKO_BOT_GOAL_WAITING_ON_MAX_CHARS,
   NukoBotGoalDue,
   NukoBotGoalId,
   NukoBotGoalPriority,
-  NukoBotGoalText,
   NukoBotGoalVerifyCommand,
-  NukoBotGoalWaitingOn,
+  nukoToolText,
   nukoBotGoalsInOrder,
   nukoIsBot,
   OrchestratorMcpFailure,
@@ -38,8 +39,9 @@ const GoalsUpdateParameters = Schema.Struct({
   goalId: Schema.optional(
     NukoBotGoalId.annotate({ description: "For update, complete and remove: the goal's id." }),
   ),
+  // The tool's own limits, published to the model; the shared goal schemas keep trimming first.
   text: Schema.optional(
-    NukoBotGoalText.annotate({ description: "What the goal is, in one line." }),
+    nukoToolText(NUKO_BOT_GOAL_TEXT_MAX_CHARS, { description: "What the goal is, in one line." }),
   ),
   priority: Schema.optional(NukoBotGoalPriority.annotate({ description: "Default normal." })),
   due: Schema.optional(
@@ -51,7 +53,7 @@ const GoalsUpdateParameters = Schema.Struct({
     }),
   ),
   criteria: Schema.optional(
-    Schema.NullOr(NukoBotGoalCriteria).annotate({
+    Schema.NullOr(nukoToolText(NUKO_BOT_GOAL_CRITERIA_MAX_CHARS)).annotate({
       description: "What done looks like; null clears it.",
     }),
   ),
@@ -67,7 +69,7 @@ const GoalsUpdateParameters = Schema.Struct({
     }),
   ),
   waitingOn: Schema.optional(
-    Schema.NullOr(NukoBotGoalWaitingOn).annotate({
+    Schema.NullOr(nukoToolText(NUKO_BOT_GOAL_WAITING_ON_MAX_CHARS)).annotate({
       description: "External blocker (thread, wait, person) for an open goal; null clears it.",
     }),
   ),

@@ -187,7 +187,7 @@ describe("RSI Recursive Memory Optimizer", () => {
         { text: "Alpha deployment uses canary pods.", engine: "hindsight", memory: "own" },
         { text: "Alpha deployment runs smoke checks.", engine: "hindsight", memory: "own" },
         { text: "Alpha deployment notifies Slack.", engine: "hindsight", memory: "own" },
-        { text: "Julio likes dark roast espresso.", engine: "hindsight", memory: "own" },
+        { text: "Alex likes dark roast espresso.", engine: "hindsight", memory: "own" },
       ];
 
       const result = rankAndReconcileMemories({
@@ -288,7 +288,7 @@ describe("RSI Recursive Memory Optimizer", () => {
           baseRank: 4,
         },
         {
-          text: "[Source: Julio] Coffee grinder dial stays at setting 14.",
+          text: "[Source: Alex] Coffee grinder dial stays at setting 14.",
           engine: "hindsight",
           memory: "own",
           ageHours: 2,
@@ -319,9 +319,9 @@ describe("RSI Recursive Memory Optimizer", () => {
       expect(texts).toContain(
         "Stop using pg-legacy-01 for staging reads, use pg-green-02 instead.",
       );
-      // Unrelated cue and unconditional [Source: Julio] noise are dropped.
+      // Unrelated cue and unconditional [Source: Alex] noise are dropped.
       expect(texts).not.toContain("Stop using ops@ Chrome for billing tasks, use Ardia instead.");
-      expect(texts).not.toContain("[Source: Julio] Coffee grinder dial stays at setting 14.");
+      expect(texts).not.toContain("[Source: Alex] Coffee grinder dial stays at setting 14.");
       expect(texts).not.toContain("Unrelated hiking trail map for weekend trip.");
     });
 
@@ -558,7 +558,7 @@ describe("RSI Recursive Memory Optimizer", () => {
           query: "login portal profile",
           candidates: [
             {
-              text: "[Scope: service=Clerk | Source: Julio] Open dashboard.clerk.com in Ardia instead of ops@ Chrome.",
+              text: "[Scope: service=Clerk | Source: Alex] Open dashboard.clerk.com in Ardia instead of ops@ Chrome.",
               engine: "graphiti",
               memory: "own",
               ageHours: 4,
@@ -817,7 +817,7 @@ describe("RSI Recursive Memory Optimizer", () => {
         {
           engine: "honcho",
           memory: "own",
-          text: "Julio prefers concise bullet summaries.",
+          text: "Alex prefers concise bullet summaries.",
         },
       ];
 
@@ -837,7 +837,7 @@ describe("RSI Recursive Memory Optimizer", () => {
 
       expect(out).toContain("Staging server listens on port 4000");
       expect(out).toContain(TURN_RECALL_FRAME.aboutOwner());
-      expect(out).toContain("Julio prefers concise bullet summaries.");
+      expect(out).toContain("Alex prefers concise bullet summaries.");
       expect(out).not.toContain("Old staging port note");
       expect(out).not.toContain("gardening reminder");
       expect(captured).toBeDefined();

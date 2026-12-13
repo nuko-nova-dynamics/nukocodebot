@@ -79,7 +79,7 @@ it.effect("leaves out a card answer no provider took, and nothing else of its ru
         // Taken by the provider, then failed: the Bot has it.
         { id: "run-taken", status: "failed", activeAttempt: 1 },
         { id: "run-delivered", status: "completed", activeAttempt: 1 },
-        // Julio's own message: the server's usual rules apply.
+        // Alex's own message: the server's usual rules apply.
         { id: "run-message", status: "failed", activeAttempt: 1 },
       ],
       [attempt("run-taken", 1), attempt("run-delivered", 1)],
@@ -109,7 +109,7 @@ it.effect("leaves out a card answer no provider took, and nothing else of its ru
   }),
 );
 
-// Codex round 10 on the rework: Julio promoted the queued answer to steer and pressed Stop before
+// Codex round 10 on the rework: Alex promoted the queued answer to steer and pressed Stop before
 // the provider read it; its run's own prompt was taken, so the answer stayed in history.
 it.effect("leaves out a steered answer the provider never read", () =>
   Effect.gen(function* () {

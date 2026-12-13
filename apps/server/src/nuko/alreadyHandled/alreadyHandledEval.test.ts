@@ -181,13 +181,13 @@ describe("AlreadyHandled 37-case synthetic benchmark eval", () => {
   );
 
   it.effect(
-    "individually rejects OLED Codex login, RepWitness source-thread/unrelated launches, and alias stem double-counting in both modes",
+    "individually rejects laptop Codex login, RepWitness source-thread/unrelated launches, and alias stem double-counting in both modes",
     () =>
       Effect.gen(function* () {
         const shortOled =
-          "Reconnect Expired Codex Login\nReconnect the expired Codex login on OLED";
+          "Reconnect Expired Codex Login\nReconnect the expired Codex login on laptop";
         const inflectedOled =
-          "Reconnecting Expired Codex Login\nReconnecting the expired Codex login on OLED";
+          "Reconnecting Expired Codex Login\nReconnecting the expired Codex login on laptop";
         for (const mode of ["code_only", "full"] as const) {
           for (const topic of [shortOled, inflectedOled]) {
             const oledRes = yield* evaluateAlreadyHandledEntries({

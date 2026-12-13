@@ -6,18 +6,25 @@ import {
   getThemeColorsForAppearance,
   MOBILE_DEFAULT_THEME_ID,
   MOBILE_THEME_IDS as SHARED_MOBILE_THEME_IDS,
+  NUKO_GLASS_THEME_ID,
   type MobileThemeId as SharedMobileThemeId,
   type ThemeAppearance,
   type ThemeColors,
 } from "@t3tools/shared/themePalettes";
+import { GLASS_DARK_COLORS, GLASS_LIGHT_COLORS } from "./nukoGlass/glassPalette.ts";
 import {
   STANDARD_THEME_PREVIEW_COLORS,
   type ThemePreviewColors,
 } from "@t3tools/shared/themePreview";
 
 export const DEFAULT_MOBILE_THEME_ID = MOBILE_DEFAULT_THEME_ID;
-export const MOBILE_THEME_IDS = [...SHARED_MOBILE_THEME_IDS, "material-you"] as const;
-export type MobileThemeId = SharedMobileThemeId | "material-you";
+// nuko: Glass is a stored choice on phones too; apps/mobile resolves its colors.
+export const MOBILE_THEME_IDS = [
+  ...SHARED_MOBILE_THEME_IDS,
+  "material-you",
+  NUKO_GLASS_THEME_ID,
+] as const;
+export type MobileThemeId = SharedMobileThemeId | "material-you" | typeof NUKO_GLASS_THEME_ID;
 export type MobileThemeAppearance = ThemeAppearance;
 export type MobileThemeMode = MobileThemeAppearance | "system";
 export type MobileThemeIds = Readonly<Record<MobileThemeAppearance, MobileThemeId>>;
@@ -448,10 +455,17 @@ export function createMobileThemeVariables(
   };
 }
 
+/** A theme with a palette of its own: every phone theme but Material You. */
+type MobilePaletteThemeId = Exclude<MobileThemeId, "material-you">;
+
 export function getMobileThemeColors(
-  themeId: SharedMobileThemeId,
+  themeId: MobilePaletteThemeId,
   appearance: MobileThemeAppearance,
 ): ThemeColors {
+  // nuko: Glass's solid colors (the Dusk preset), for surfaces that cannot show its sky.
+  if (themeId === NUKO_GLASS_THEME_ID) {
+    return appearance === "dark" ? GLASS_DARK_COLORS : GLASS_LIGHT_COLORS;
+  }
   if (themeId === DEFAULT_MOBILE_THEME_ID) {
     return appearance === "dark" ? T3_CODE_DARK_THEME_COLORS : T3_CODE_LIGHT_THEME_COLORS;
   }
@@ -460,7 +474,7 @@ export function getMobileThemeColors(
 }
 
 export function getMobileThemeVariables(
-  themeId: SharedMobileThemeId,
+  themeId: MobilePaletteThemeId,
   appearance: MobileThemeAppearance,
   overrides: Partial<MobileThemeVariables> | null = null,
 ): MobileThemeVariables {
@@ -508,8 +522,7 @@ export function getMobileThemePreviewColors(
 ): ThemePreviewColors {
   if (themeId === DEFAULT_MOBILE_THEME_ID || themeId === "material-you")
     return STANDARD_THEME_PREVIEW_COLORS[appearance];
-  const theme = BUILT_IN_THEMES.find((candidate) => candidate.id === themeId) ?? T3_CHAT_THEME;
-  const colors = getThemeColorsForAppearance(theme, appearance) ?? theme.colors;
+  const colors = getMobileThemeColors(themeId, appearance);
   return {
     canvas: themeColorToNativeColor(colors.canvas),
     accent: themeColorToNativeColor(colors.accent),

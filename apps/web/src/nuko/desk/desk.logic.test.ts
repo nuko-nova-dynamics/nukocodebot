@@ -229,7 +229,7 @@ describe("buildMovingNow", () => {
     const rows = buildMovingNow({
       groups: groupBots([scout, worker, idle]),
       shellByKey: shellsByKey([scout, worker, idle]),
-      machineById: new Map([[HOME, "hermes-home.tail1.ts.net"]]),
+      machineById: new Map([[HOME, "laptop.tail1.ts.net"]]),
     });
     expect(
       rows.map((row) => [
@@ -239,9 +239,9 @@ describe("buildMovingNow", () => {
         deskMovingDoing(row)?.kind ?? null,
       ]),
     ).toEqual([
-      ["worker", "hermes-home", "2026-11-01T12:00:00.000Z", null],
+      ["worker", "laptop", "2026-11-01T12:00:00.000Z", null],
       ["Work remote", "the Mac", "2026-11-01T11:00:00.000Z", "stalled"],
-      ["scout", "hermes-home", "2026-11-01T10:00:00.000Z", "step"],
+      ["scout", "laptop", "2026-11-01T10:00:00.000Z", "step"],
     ]);
     expect(deskMovingDoing(rows[2]!)).toEqual({ kind: "step", text: "Reading the PR" });
   });
@@ -271,14 +271,14 @@ describe("buildMovingNow with open work that has a shell", () => {
       groups: groupBots([scout, linked, local, idle]),
       shellByKey: shellsByKey([scout, linked, local, idle]),
       machineById: new Map([
-        [HOME, "hermes-home"],
+        [HOME, "laptop"],
         [MAC, "the Mac"],
       ]),
     });
     expect(rows.map((row) => [row.title, row.machine, deskMovingDoing(row)?.kind ?? null])).toEqual(
       [
         ["linked", "the Mac", null],
-        ["local", "hermes-home", "stalled"],
+        ["local", "laptop", "stalled"],
       ],
     );
   });
@@ -504,7 +504,7 @@ describe("mergeBotCards", () => {
           },
   });
 
-  it("lists the named open card, failed answers, proposals and suggestions of a loaded Bot in place of its summary row", () => {
+  it("lists the named open card, failed answers and proposals of a loaded Bot in place of its summary row", () => {
     const merged = mergeBotCards(
       [summary, message],
       [scout],
@@ -527,10 +527,6 @@ describe("mergeBotCards", () => {
                 { proposalId: "p2", status: "applied", createdAt: "2026-11-01T08:00:00.000Z" },
               ] as never,
             },
-            suggestions: [
-              { proposalId: "s1", state: "pending", createdAt: "2026-11-01T07:00:00.000Z" },
-              { proposalId: "s2", state: "dismissed", createdAt: "2026-11-01T07:00:00.000Z" },
-            ] as never,
           },
         ],
       ]),
@@ -539,7 +535,7 @@ describe("mergeBotCards", () => {
     expect(
       merged.map((entry) => [
         entry.kind,
-        entry.questionId ?? entry.proposal?.proposalId ?? entry.suggestion?.proposalId ?? null,
+        entry.questionId ?? entry.proposal?.proposalId ?? null,
         entry.answerFailed ?? false,
       ]),
     ).toEqual([
@@ -547,32 +543,18 @@ describe("mergeBotCards", () => {
       ["question", "q22", false],
       ["question", "q333", true],
       ["proposal", "p1", false],
-      ["suggestion", "s1", false],
     ]);
   });
 
-  it("keeps the summary row for a Bot whose chat has not loaded, and adds its suggestions", () => {
+  it("keeps the summary row for a Bot whose chat has not loaded", () => {
     const remiSummary = { ...item(remi, "question", "2026-11-01T10:00:00.000Z"), questionId: "r1" };
     const merged = mergeBotCards(
       [remiSummary],
       [remi],
-      new Map([
-        [
-          keyOfBot(remi),
-          {
-            chat: null,
-            suggestions: [
-              { proposalId: "s9", state: "pending", createdAt: "2026-11-01T07:00:00.000Z" },
-            ] as never,
-          },
-        ],
-      ]),
+      new Map([[keyOfBot(remi), { chat: null }]]),
       [],
     );
-    expect(merged.map((entry) => [entry.kind, entry.key])).toEqual([
-      ["question", remiSummary.key],
-      ["suggestion", `suggestion:${keyOfBot(remi)}:s9`],
-    ]);
+    expect(merged.map((entry) => [entry.kind, entry.key])).toEqual([["question", remiSummary.key]]);
   });
 });
 
@@ -583,14 +565,13 @@ describe("proposalNeedsYouItems", () => {
     environmentId: idle.environmentId,
     threadId: idle.id,
     proposals: [{ proposalId: "p1", createdAt: "2026-11-01T08:00:00.000Z" }],
-    suggestions: [{ proposalId: "s1", createdAt: "2026-11-01T07:00:00.000Z" }],
+    suggestions: [],
   };
 
-  it("counts an idle Bot's proposal and suggestion, and opens its chat on the Desk", () => {
+  it("counts an idle Bot's proposal, and opens its chat on the Desk", () => {
     const items = proposalNeedsYouItems([scout, idle], [waiting]);
     expect(items.map((entry) => [entry.kind, entry.key, entry.since])).toEqual([
       ["proposal", `proposal:${keyOfBot(idle)}:p1`, "2026-11-01T08:00:00.000Z"],
-      ["suggestion", `suggestion:${keyOfBot(idle)}:s1`, "2026-11-01T07:00:00.000Z"],
     ]);
     expect(deskBotsToLoad([scout, idle], items)).toEqual([idle]);
     // A Bot this client does not list, such as one on another machine with the same id, adds none.
@@ -607,33 +588,19 @@ describe("proposalNeedsYouItems", () => {
           { proposalId: "p1", status: "open", createdAt: "2026-11-01T08:00:00.000Z" },
         ] as never,
       },
-      suggestions: [
-        { proposalId: "s1", state: "pending", createdAt: "2026-11-01T07:00:00.000Z" },
-      ] as never,
     };
     const loaded = mergeBotCards(items, [idle], new Map([[keyOfBot(idle), cards]]), []);
-    expect(loaded.map((entry) => [entry.key, entry.proposal ?? entry.suggestion])).toEqual([
+    expect(loaded.map((entry) => [entry.key, entry.proposal])).toEqual([
       [items[0]!.key, cards.chat.proposals[0]],
-      [items[1]!.key, cards.suggestions[0]],
     ]);
-    // Before the chat loads, the rows stand in; with only the suggestions loaded, the proposal's.
+    // Before the chat loads, the rows stand in.
     const notLoaded = mergeBotCards(items, [idle], new Map(), []);
     expect(notLoaded).toEqual(items);
-    const halfLoaded = mergeBotCards(
-      items,
-      [idle],
-      new Map([[keyOfBot(idle), { chat: null, suggestions: cards.suggestions }]]),
-      [],
-    );
-    expect(halfLoaded.map((entry) => [entry.key, entry.suggestion !== undefined])).toEqual([
-      [items[0]!.key, false],
-      [items[1]!.key, true],
-    ]);
   });
 
   it("keeps an open proposal's row when the loaded chat does not list that card", () => {
     const items = proposalNeedsYouItems([idle], [waiting]);
-    // The chat lists only its newest cards: p1 is open but past them, and s1 not listed yet.
+    // The chat lists only its newest cards: p1 is open but past them.
     const cards = {
       chat: {
         questions: [],
@@ -641,13 +608,9 @@ describe("proposalNeedsYouItems", () => {
           { proposalId: "p9", status: "applied", createdAt: "2026-11-02T08:00:00.000Z" },
         ] as never,
       },
-      suggestions: [] as never,
     };
     const merged = mergeBotCards(items, [idle], new Map([[keyOfBot(idle), cards]]), []);
-    expect(merged.map((entry) => [entry.key, entry.kind])).toEqual([
-      [items[0]!.key, "proposal"],
-      [items[1]!.key, "suggestion"],
-    ]);
+    expect(merged.map((entry) => [entry.key, entry.kind])).toEqual([[items[0]!.key, "proposal"]]);
   });
 });
 
@@ -665,7 +628,7 @@ describe("mergeBotCards with held cards", () => {
     const merged = mergeBotCards(
       [],
       [scout],
-      new Map([[keyOfBot(scout), { chat: { questions: [held], proposals: [] }, suggestions: [] }]]),
+      new Map([[keyOfBot(scout), { chat: { questions: [held], proposals: [] } }]]),
       [],
     );
     expect(merged).toEqual([]);
@@ -711,7 +674,7 @@ describe("deskPreviewMessage", () => {
   });
   const long = `The venue confirmed Saturday at 7 PM for 8 people. ${"More details follow here. ".repeat(12)}`;
 
-  it("finds the full reply to Julio the preview was cut from, past later peer and routine replies", () => {
+  it("finds the full reply to Alex the preview was cut from, past later peer and routine replies", () => {
     const items = [
       user("r1"),
       reply("r1", long),
@@ -748,10 +711,10 @@ describe("deskPreviewMessage", () => {
 describe("deskShortMachine", () => {
   it("cuts a machine label to its short host name", () => {
     expect(
-      ["instabox-nuko-7f3a2", "hermes-home.tail1.ts.net", "buypower", "the Mac", undefined].map(
+      ["instabox-nuko-7f3a2", "laptop.tail1.ts.net", "laptop", "the Mac", undefined].map(
         deskShortMachine,
       ),
-    ).toEqual(["instabox", "hermes-home", "buypower", "the Mac", undefined]);
+    ).toEqual(["instabox", "laptop", "laptop", "the Mac", undefined]);
   });
 });
 

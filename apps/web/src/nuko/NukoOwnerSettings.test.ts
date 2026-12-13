@@ -16,7 +16,7 @@ const environment = (id: string, nukoOwner: NukoOwner) => ({
 describe("owner settings across all environments", () => {
   it("changes only the edited field on each target", () => {
     const targets = [
-      environment("Laptop", { name: "Julio", pronouns: "he" }),
+      environment("Laptop", { name: "Alex", pronouns: "he" }),
       environment("Server", { name: "", pronouns: "they" }),
     ];
     const all = resolveSettingsScope({}, [], targets);
@@ -32,7 +32,7 @@ describe("owner settings across all environments", () => {
       { name: "Alex", pronouns: "they" },
     ]);
     expect(owners({ nukoOwner: { pronouns: "she" } })).toEqual([
-      { name: "Julio", pronouns: "she" },
+      { name: "Alex", pronouns: "she" },
       { name: "", pronouns: "she" },
     ]);
   });

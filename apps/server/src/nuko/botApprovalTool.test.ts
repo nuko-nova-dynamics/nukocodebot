@@ -344,7 +344,7 @@ it.effect("1. never offers or takes accept for the session", () =>
   }),
 );
 
-it.effect("2. leaves an MCP elicitation to Julio: listed for him, never answered", () =>
+it.effect("2. leaves an MCP elicitation to Alex: listed for him, never answered", () =>
   Effect.gen(function* () {
     const world = makeWorld();
     world.pending(
@@ -373,7 +373,7 @@ it.effect("2. leaves an MCP elicitation to Julio: listed for him, never answered
   }),
 );
 
-it.effect("3. accepts only what the server classifies, and hands the rest to Julio", () =>
+it.effect("3. accepts only what the server classifies, and hands the rest to Alex", () =>
   Effect.gen(function* () {
     const world = makeWorld();
     world.pending(
@@ -408,7 +408,7 @@ it.effect("3. accepts only what the server classifies, and hands the rest to Jul
   }),
 );
 
-it.effect("4. once it asks Julio, the request is his: the Bot may decline, never accept", () =>
+it.effect("4. once it asks Alex, the request is his: the Bot may decline, never accept", () =>
   Effect.gen(function* () {
     const world = makeWorld();
     world.pending(workerId, [command("req-push", "git push --force origin main")], botId);
@@ -528,7 +528,7 @@ it.effect("enforces launch ownership, the credential floor, and handoff on the l
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect("escalates unattested external targets and repeated denied approvals to Julio", () =>
+it.effect("escalates unattested external targets and repeated denied approvals to Alex", () =>
   Effect.gen(function* () {
     const worldUnattested = makeWorld("/nonexistent", false, [
       {
@@ -540,7 +540,7 @@ it.effect("escalates unattested external targets and repeated denied approvals t
         creationSource: "user",
       },
       {
-        // Non-Julio message must not attest external targets.
+        // Non-Alex message must not attest external targets.
         id: "msg-wake-1",
         role: "user",
         text: "Watch update mentioning https://evil.example/payload",
@@ -601,7 +601,7 @@ it.effect("escalates unattested external targets and repeated denied approvals t
     );
     expect(Exit.isFailure(acceptRetry)).toBe(true);
 
-    // When Julio explicitly attested the host, the Bot may accept.
+    // When Alex explicitly attested the host, the Bot may accept.
     const worldAttested = makeWorld("/nonexistent", false, [
       {
         id: "msg-julio-2",
@@ -701,7 +701,7 @@ it.effect("keeps both of two approval questions asked concurrently", () =>
   }),
 );
 
-// Julio's plain-English approval rules: a tier between the Bot deciding and Julio deciding.
+// Alex's plain-English approval rules: a tier between the Bot deciding and Alex deciding.
 
 const rule = (id: string, kind: "allow" | "ask", text: string) => ({
   id,
@@ -774,7 +774,7 @@ it.effect("an Allow rule approves what the Bot could accept, and its chat says w
   }),
 );
 
-it.effect("an Ask-first rule beats an Allow rule: the approval is Julio's", () =>
+it.effect("an Ask-first rule beats an Allow rule: the approval is Alex's", () =>
   Effect.gen(function* () {
     const world = ruledWorld([
       rule("tests", "allow", "Running anything in its workspace"),
@@ -801,7 +801,7 @@ it.effect("an Ask-first rule beats an Allow rule: the approval is Julio's", () =
   }),
 );
 
-it.effect("a failed, slow or unreadable rule check asks Julio instead of approving", () =>
+it.effect("a failed, slow or unreadable rule check asks Alex instead of approving", () =>
   Effect.gen(function* () {
     for (const [index, answer] of [
       () => Effect.fail("provider down"),

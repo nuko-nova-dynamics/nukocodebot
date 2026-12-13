@@ -34,6 +34,8 @@ import type { FollowUpBehavior } from "../lib/followUpBehavior";
 import type { ReviewDefaultSection } from "../features/review/reviewModel";
 import { isMicrophoneKind, type MicrophoneEntry } from "../lib/microphonePriority";
 import { MOBILE_THEME_IDS, type MobileThemeId, type MobileThemeMode } from "../lib/mobileTheme";
+import { isGlassPresetId, type GlassPresetId } from "@t3tools/shared/nukoGlass/glassPresets";
+import { NukoLayout } from "@t3tools/contracts/settings";
 import * as MobileDatabase from "./mobile-database";
 import * as MobileSecureStorage from "./mobile-secure-storage";
 import { MobileStorageDecodeError, MobileStorageEncodeError } from "./mobile-storage";
@@ -148,6 +150,12 @@ export interface Preferences {
   readonly lightThemeId?: MobileThemeId;
   readonly darkThemeId?: MobileThemeId;
   readonly themeMode?: MobileThemeMode;
+  // nuko: Glass's preset, the Bots-first layout and its Bots | Threads switch, as on web, and
+  // the server default theme generation each machine last applied here.
+  readonly glassPreset?: GlassPresetId;
+  readonly nukoLayout?: NukoLayout;
+  readonly nukoHomeMode?: "bots" | "threads";
+  readonly appliedDefaultThemes?: Readonly<Record<string, string>>;
   readonly androidNavigationStyle?: AndroidNavigationStyle;
   readonly baseFontSize?: number;
   readonly fontId?: MobileFontId;
@@ -252,6 +260,8 @@ export class MobilePreferencesStore extends Context.Service<
 const isReadAloudSettings = Schema.is(ReadAloudSettings);
 const isToolCallVisibility = Schema.is(ToolCallVisibility);
 const isPullRequestMergeMethod = Schema.is(PullRequestMergeMethod);
+const isNukoLayout = Schema.is(NukoLayout);
+const isAppliedDefaultThemes = Schema.is(Schema.Record(Schema.String, Schema.String));
 
 function sanitizePreferences(parsed: Preferences): Preferences {
   const preferences: {
@@ -269,6 +279,10 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     lightThemeId?: MobileThemeId;
     darkThemeId?: MobileThemeId;
     themeMode?: MobileThemeMode;
+    glassPreset?: GlassPresetId;
+    nukoLayout?: NukoLayout;
+    nukoHomeMode?: "bots" | "threads";
+    appliedDefaultThemes?: Readonly<Record<string, string>>;
     androidNavigationStyle?: AndroidNavigationStyle;
     baseFontSize?: number;
     fontId?: MobileFontId;
@@ -382,6 +396,16 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     parsed.themeMode === "dark"
   ) {
     preferences.themeMode = parsed.themeMode;
+  }
+
+  // nuko:
+  if (isGlassPresetId(parsed.glassPreset)) preferences.glassPreset = parsed.glassPreset;
+  if (isNukoLayout(parsed.nukoLayout)) preferences.nukoLayout = parsed.nukoLayout;
+  if (parsed.nukoHomeMode === "bots" || parsed.nukoHomeMode === "threads") {
+    preferences.nukoHomeMode = parsed.nukoHomeMode;
+  }
+  if (isAppliedDefaultThemes(parsed.appliedDefaultThemes)) {
+    preferences.appliedDefaultThemes = parsed.appliedDefaultThemes;
   }
   if (parsed.androidNavigationStyle === "one-ui" || parsed.androidNavigationStyle === "material") {
     preferences.androidNavigationStyle = parsed.androidNavigationStyle;

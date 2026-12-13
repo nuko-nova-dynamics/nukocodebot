@@ -28,7 +28,7 @@ const withTestDb = <A, E>(run: (sql: SqlClient.SqlClient) => Effect.Effect<A, E>
 describe("Zero-LLM Write-Time Modality Router", () => {
   it("classifies scoped rules, owner corrections, transient status lines, and secrets deterministically", () => {
     const scopedRule = classifyMemoryModality(
-      "[Scope: service=Clerk; account=ops@ | Source: Julio] Use ops@ for Clerk SMS verification codes.",
+      "[Scope: service=Clerk; account=ops@ | Source: Alex] Use ops@ for Clerk SMS verification codes.",
     );
     expect(scopedRule.modality).toBe("structured_fact");
     expect(scopedRule.mirrorToKnowledge).toBe(true);

@@ -34,11 +34,11 @@ import {
 } from "./threadStateSync.ts";
 import { makeTurnMemory } from "./turnMemory.ts";
 
-const homeEnvId = EnvironmentId.make("env-hermes-home");
+const homeEnvId = EnvironmentId.make("env-laptop");
 const oledEnvId = EnvironmentId.make("3cdf30b3-3ffb-4ead-95b6-a759a6713e40");
 const jwcProjectId = ProjectId.make("9b32d812-97ce-44ca-8d3e-8f64feb1ff57");
 const jwcBotId = ThreadId.make("16ea5bc3-f842-4606-8add-83a663b155ef");
-const nicoBotId = ThreadId.make("82051165-3d8d-4a5f-823e-bdd2ade08f4f");
+const nicoBotId = ThreadId.make("bot-82051165");
 const orchestratorThreadId = ThreadId.make("mcp:launch:training-orchestrator-468");
 
 const jwcBotConfig: ThreadBotConfig = {
@@ -59,18 +59,18 @@ describe("stateTransition superseding", () => {
     const oldSpectrumPending =
       "The Training orchestrator owns the setup of Cloudflare Spectrum for live ingest, which is not yet set up and costs $1 per GB with no usage included. (true since 2026-12-07 23:33 UTC)";
     const oldSandboxExcludes =
-      "The approved jwc-media-server-sandbox deployment excludes Cloudflare Spectrum, live ingest and Pro. (true since 2026-12-07 21:38 UTC)";
-    const oldSandboxNoIngest = "Worker jwc-media-server-sandbox will not handle live ingest.";
+      "The approved acme-media-server-sandbox deployment excludes Cloudflare Spectrum, live ingest and Pro. (true since 2026-12-07 21:38 UTC)";
+    const oldSandboxNoIngest = "Worker acme-media-server-sandbox will not handle live ingest.";
     const oldProWaiting =
-      "José needs to convince Adolfo and justify the increase in cost for the Cloudflare Pro plan.";
+      "Sam needs to convince Riley and justify the increase in cost for the Cloudflare Pro plan.";
     const oldProProposed =
-      "The proposed live-class setup requires jwctraining.org to be on Cloudflare Pro or higher.";
+      "The proposed live-class setup requires training.example.org to be on Cloudflare Pro or higher.";
 
     const proPurchased =
-      "On Dec 7, 2026 at 6:32 PM ET, José bought Cloudflare Pro for the jwctraining.org zone on the church's account, billed annually ($240/yr).";
+      "On Dec 7, 2026 at 6:32 PM ET, Sam bought Cloudflare Pro for the training.example.org zone on the church's account, billed annually ($240/yr).";
     const goLiveOutcome =
-      '[Source: Thread "JWC Training orchestrator" on MacBook Pro OLED] Live classes now work from start to finish on jwc-media-server-sandbox; Cloudflare Spectrum live ingest at live.jwctraining.org is live with a valid Let\'s Encrypt certificate.';
-    const mayPurchase = "Cloudflare Pro for jwctraining.org was bought on May 5, 2026.";
+      '[Source: Thread "Acme Training orchestrator" on MacBook Pro laptop] Live classes now work from start to finish on acme-media-server-sandbox; Cloudflare Spectrum live ingest at live.training.example.org is live with a valid Let\'s Encrypt certificate.';
+    const mayPurchase = "Cloudflare Pro for training.example.org was bought on May 5, 2026.";
 
     expect(supersedesPendingState(proPurchased, oldProWaiting)).toBe(true);
     expect(supersedesPendingState(proPurchased, oldProProposed)).toBe(true);
@@ -92,14 +92,14 @@ describe("stateTransition superseding", () => {
     ).toBe(false);
     expect(
       supersedesPendingState(
-        "Production live ingest at live.jwctraining.org is live.",
-        "Sandbox live ingest at live.jwctraining.org is not yet set up.",
+        "Production live ingest at live.training.example.org is live.",
+        "Sandbox live ingest at live.training.example.org is not yet set up.",
       ),
     ).toBe(false);
     expect(
       supersedesPendingState(
-        "Live ingest at live.jwctraining.org is live.",
-        "The live.jwctraining.org certificate is not yet renewed.",
+        "Live ingest at live.training.example.org is live.",
+        "The live.training.example.org certificate is not yet renewed.",
       ),
     ).toBe(false);
 
@@ -196,14 +196,14 @@ describe("stateTransition superseding", () => {
     // Explicit identifiers (PR / issue numbers) must agree when both claims contain them.
     expect(
       supersedesPendingState(
-        "JWC live viewer counts PR #622 was merged.",
-        "JWC live viewer counts PR #621 is not yet merged.",
+        "Acme live viewer counts PR #622 was merged.",
+        "Acme live viewer counts PR #621 is not yet merged.",
       ),
     ).toBe(false);
     expect(
       supersedesPendingState(
-        "JWC live viewer counts PR #622 was merged.",
-        "JWC live viewer counts PR #622 is not yet merged.",
+        "Acme live viewer counts PR #622 was merged.",
+        "Acme live viewer counts PR #622 is not yet merged.",
       ),
     ).toBe(true);
 
@@ -211,9 +211,12 @@ describe("stateTransition superseding", () => {
     // supersedesPendingState stays false (so RSI doesn't contradict the whole note), while
     // recall trims only the resolved pending clause and preserves the unaffected fact.
     const mixedNote =
-      "Cloudflare Pro was purchased yesterday for jwctraining.org. Cloudflare Spectrum for live ingest is not yet set up.";
+      "Cloudflare Pro was purchased yesterday for training.example.org. Cloudflare Spectrum for live ingest is not yet set up.";
     expect(
-      supersedesPendingState("Cloudflare Spectrum live ingest at live.jwctraining.org is live.", mixedNote),
+      supersedesPendingState(
+        "Cloudflare Spectrum live ingest at live.training.example.org is live.",
+        mixedNote,
+      ),
     ).toBe(false);
     const mixedMerged = mergeRecalls(
       [
@@ -232,7 +235,7 @@ describe("stateTransition superseding", () => {
                 engine: "hindsight",
                 memory: "own",
                 bot: jwcBotId,
-                text: "Cloudflare Spectrum live ingest at live.jwctraining.org is live.",
+                text: "Cloudflare Spectrum live ingest at live.training.example.org is live.",
                 observedAt: Date.parse("2026-12-08T01:58:00.000Z"),
                 reportedAt: Date.parse("2026-12-08T01:58:00.000Z"),
               },
@@ -334,32 +337,33 @@ describe("stateTransition superseding", () => {
 describe("extractRunStateChange & thread ownership", () => {
   it("extracts concise state changes, skips waiting chatter and secrets, and routes to specialist Bot", () => {
     const extracted = extractRunStateChange({
-      threadTitle: "JWC Training orchestrator: build the courses module (issue #468)",
-      machineLabel: "Julio's MacBook Pro OLED Touch",
+      threadTitle: "Acme Training orchestrator: build the courses module (issue #468)",
+      machineLabel: "Alex's MacBook Pro laptop Touch",
       completedAt: "2026-12-08T01:58:33.110Z",
       userMessages: ["Approved, deploy sandbox live"],
       finalAssistantMessage:
-        "Live classes now work from start to finish on the test site. The sandbox server jwc-media-server-sandbox is redeployed with the live container and Cloudflare Spectrum live ingest at live.jwctraining.org has a valid Let's Encrypt certificate.",
+        "Live classes now work from start to finish on the test site. The sandbox server acme-media-server-sandbox is redeployed with the live container and Cloudflare Spectrum live ingest at live.training.example.org has a valid Let's Encrypt certificate.",
     });
     expect(extracted).toContain(
-      '[Source: Thread "JWC Training orchestrator: build the courses module (issue #468)" on Julio\'s MacBook Pro OLED Touch]',
+      '[Source: Thread "Acme Training orchestrator: build the courses module (issue #468)" on Alex\'s MacBook Pro laptop Touch]',
     );
-    expect(extracted).toContain("live.jwctraining.org");
+    expect(extracted).toContain("live.training.example.org");
 
     // Pure polling/waiting chatter is skipped.
     expect(
       extractRunStateChange({
-        threadTitle: "JWC Training orchestrator",
+        threadTitle: "Acme Training orchestrator",
         completedAt: "2026-12-08T01:14:00.000Z",
         userMessages: [],
-        finalAssistantMessage: "Still building. I'll check again every 30 seconds for up to 8 minutes.",
+        finalAssistantMessage:
+          "Still building. I'll check again every 30 seconds for up to 8 minutes.",
       }),
     ).toBeNull();
 
     // Non-affirmative replies, speculative checks, and negative answers to questions are skipped.
     expect(
       extractRunStateChange({
-        threadTitle: "JWC Training orchestrator",
+        threadTitle: "Acme Training orchestrator",
         completedAt: "2026-12-08T01:14:00.000Z",
         userMessages: [],
         finalAssistantMessage: "I’ll check whether Cloudflare Pro was purchased.",
@@ -367,7 +371,7 @@ describe("extractRunStateChange & thread ownership", () => {
     ).toBeNull();
     expect(
       extractRunStateChange({
-        threadTitle: "JWC Training orchestrator",
+        threadTitle: "Acme Training orchestrator",
         completedAt: "2026-12-08T01:14:00.000Z",
         userMessages: ["Was Cloudflare Pro purchased?"],
         finalAssistantMessage: "No.",
@@ -375,7 +379,7 @@ describe("extractRunStateChange & thread ownership", () => {
     ).toBeNull();
     expect(
       extractRunStateChange({
-        threadTitle: "JWC Training orchestrator",
+        threadTitle: "Acme Training orchestrator",
         completedAt: "2026-12-08T01:14:00.000Z",
         userMessages: ["Has Spectrum been deployed?"],
         finalAssistantMessage: "Yes, I’ll check whether Spectrum is deployed.",
@@ -383,7 +387,7 @@ describe("extractRunStateChange & thread ownership", () => {
     ).toBeNull();
     expect(
       extractRunStateChange({
-        threadTitle: "JWC Training orchestrator",
+        threadTitle: "Acme Training orchestrator",
         completedAt: "2026-12-08T01:14:00.000Z",
         userMessages: [],
         finalAssistantMessage: "Yes, Cloudflare Spectrum is probably deployed.",
@@ -391,7 +395,7 @@ describe("extractRunStateChange & thread ownership", () => {
     ).toBeNull();
     expect(
       extractRunStateChange({
-        threadTitle: "JWC Training orchestrator",
+        threadTitle: "Acme Training orchestrator",
         completedAt: "2026-12-08T01:14:00.000Z",
         userMessages: [],
         finalAssistantMessage: "No Cloudflare Spectrum updates were deployed.",
@@ -399,19 +403,19 @@ describe("extractRunStateChange & thread ownership", () => {
     ).toBeNull();
     // Preserves issue/PR number markers while stripping Markdown headings.
     const extractedPr = extractRunStateChange({
-      threadTitle: "JWC Training orchestrator",
+      threadTitle: "Acme Training orchestrator",
       completedAt: "2026-12-08T01:14:00.000Z",
       userMessages: [],
-      finalAssistantMessage: "## Update\nMerged #622 for JWC live viewer counts.",
+      finalAssistantMessage: "## Update\nMerged #622 for Acme live viewer counts.",
     });
-    expect(extractedPr).toContain("Merged #622 for JWC live viewer counts.");
+    expect(extractedPr).toContain("Merged #622 for Acme live viewer counts.");
     expect(extractedPr).not.toContain("##");
     expect(
-      supersedesPendingState(extractedPr!, "JWC live viewer counts PR #621 is not yet merged."),
+      supersedesPendingState(extractedPr!, "Acme live viewer counts PR #621 is not yet merged."),
     ).toBe(false);
     expect(
       extractRunStateChange({
-        threadTitle: "JWC Training orchestrator",
+        threadTitle: "Acme Training orchestrator",
         completedAt: "2026-12-08T01:14:00.000Z",
         userMessages: ["Was Cloudflare Pro purchased?"],
         finalAssistantMessage: "Yes, done.",
@@ -419,7 +423,7 @@ describe("extractRunStateChange & thread ownership", () => {
     ).toContain("Was Cloudflare Pro purchased: Yes, done.");
     expect(
       extractRunStateChange({
-        threadTitle: "JWC Training orchestrator",
+        threadTitle: "Acme Training orchestrator",
         completedAt: "2026-12-08T01:14:00.000Z",
         userMessages: ["Was Cloudflare Spectrum deployed?"],
         finalAssistantMessage: "Confirmed.",
@@ -427,7 +431,7 @@ describe("extractRunStateChange & thread ownership", () => {
     ).toContain("Was Cloudflare Spectrum deployed: Confirmed.");
     expect(
       extractRunStateChange({
-        threadTitle: "JWC Training orchestrator",
+        threadTitle: "Acme Training orchestrator",
         completedAt: "2026-12-08T01:14:00.000Z",
         userMessages: ["Was Cloudflare Spectrum deployed?"],
         finalAssistantMessage: "Yes, deployed.",
@@ -435,7 +439,7 @@ describe("extractRunStateChange & thread ownership", () => {
     ).toContain("Was Cloudflare Spectrum deployed: Yes, deployed.");
     // Preserves bullet-item boundaries when Markdown list items omit terminal punctuation.
     const bulletExtracted = extractRunStateChange({
-      threadTitle: "JWC Training orchestrator",
+      threadTitle: "Acme Training orchestrator",
       completedAt: "2026-12-08T01:14:00.000Z",
       userMessages: [],
       finalAssistantMessage:
@@ -447,7 +451,7 @@ describe("extractRunStateChange & thread ownership", () => {
     // Bare subject-free confirmations without a user prompt are skipped.
     expect(
       extractRunStateChange({
-        threadTitle: "JWC Training orchestrator",
+        threadTitle: "Acme Training orchestrator",
         completedAt: "2026-12-08T01:14:00.000Z",
         userMessages: [],
         finalAssistantMessage: "Confirmed.",
@@ -460,7 +464,8 @@ describe("extractRunStateChange & thread ownership", () => {
         threadTitle: "Deploy",
         completedAt: "2026-12-08T01:14:00.000Z",
         userMessages: [],
-        finalAssistantMessage: "Deployed using CLOUDFLARE_API_TOKEN=sk-proj-secret1234567890abcdef.",
+        finalAssistantMessage:
+          "Deployed using CLOUDFLARE_API_TOKEN=sk-proj-secret1234567890abcdef.",
       }),
     ).toBeNull();
 
@@ -475,7 +480,7 @@ describe("extractRunStateChange & thread ownership", () => {
         },
         {
           id: jwcBotId,
-          title: "JWC",
+          title: "Acme",
           providerInstanceId: ProviderInstanceId.make("claude"),
           botConfig: jwcBotConfig,
         },
@@ -512,7 +517,7 @@ describe("extractRunStateChange & thread ownership", () => {
   });
 });
 
-describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 JWC replay)", () => {
+describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 Acme replay)", () => {
   it.effect(
     "syncs a completed linked orchestrator go-live into the owning Bot's memory and ranks it ahead of stale pending lines",
     () =>
@@ -535,7 +540,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
             engine: "graphiti",
             memory: "own",
             bot: jwcBotId,
-            text: "The approved jwc-media-server-sandbox deployment excludes Cloudflare Spectrum, live ingest and Pro. (true since 2026-12-07 21:38 UTC)",
+            text: "The approved acme-media-server-sandbox deployment excludes Cloudflare Spectrum, live ingest and Pro. (true since 2026-12-07 21:38 UTC)",
             reportedAt: Date.parse("2026-12-07T21:39:13.000Z"),
             observedAt: Date.parse("2026-12-07T21:38:40.000Z"),
             validFrom: Date.parse("2026-12-07T21:38:40.000Z"),
@@ -546,7 +551,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
             engine: "hindsight",
             memory: "own",
             bot: jwcBotId,
-            text: "Worker jwc-media-server-sandbox will not handle live ingest.",
+            text: "Worker acme-media-server-sandbox will not handle live ingest.",
             reportedAt: Date.parse("2026-12-07T21:38:29.000Z"),
             observedAt: Date.parse("2026-12-07T21:38:29.000Z"),
           },
@@ -608,7 +613,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
         expect(before.matches.every((m) => m.stale === undefined)).toBe(true);
         expect(before.matches[0]?.text).toContain("will not handle live ingest");
 
-        // Linked orchestrator on OLED Mac (NOT watched by JWC Bot anymore) completed a go-live run.
+        // Linked orchestrator on laptop Mac (NOT watched by Acme Bot anymore) completed a go-live run.
         let readCalls = 0;
         const forwarding = {
           call: () =>
@@ -619,7 +624,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
                 {
                   threadId: orchestratorThreadId,
                   projectId: jwcProjectId,
-                  title: "JWC Training orchestrator: build the courses module (issue #468)",
+                  title: "Acme Training orchestrator: build the courses module (issue #468)",
                   updatedAt: "2026-12-08T01:58:40.000Z",
                   relationshipToParent: null,
                   archived: false,
@@ -634,7 +639,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
               thread: {
                 threadId: orchestratorThreadId,
                 projectId: jwcProjectId,
-                title: "JWC Training orchestrator: build the courses module (issue #468)",
+                title: "Acme Training orchestrator: build the courses module (issue #468)",
                 updatedAt: "2026-12-08T01:58:40.000Z",
                 activeRunId: null,
                 relationshipToParent: null,
@@ -662,7 +667,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
                   position: 2,
                   runId: RunId.make("run:orch:340"),
                   type: "assistant_message",
-                  text: "Live classes now work from start to finish on jwc-media-server-sandbox. Cloudflare Spectrum live ingest at live.jwctraining.org is live with a valid Let's Encrypt certificate.",
+                  text: "Live classes now work from start to finish on acme-media-server-sandbox. Cloudflare Spectrum live ingest at live.training.example.org is live with a valid Let's Encrypt certificate.",
                   textTruncated: false,
                 },
               ],
@@ -675,17 +680,21 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
         const deps = {
           sql,
           projections: {
-            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "JWC" }]),
+            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "Acme" }]),
             findThread: (id: ThreadId) =>
               Effect.succeed(
                 id === jwcBotId
                   ? ({
                       id: jwcBotId,
-                      title: "JWC",
+                      title: "Acme",
                       providerInstanceId: ProviderInstanceId.make("claude_sec"),
                       deletedAt: null,
                       archivedAt: null,
-                      lineage: { parentThreadId: null, rootThreadId: jwcBotId, relationshipToParent: null },
+                      lineage: {
+                        parentThreadId: null,
+                        rootThreadId: jwcBotId,
+                        relationshipToParent: null,
+                      },
                       botConfig: jwcBotConfig,
                     } as never)
                   : null,
@@ -705,7 +714,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
               list: Effect.succeed([
                 {
                   environmentId: oledEnvId,
-                  label: "Julio's MacBook Pro OLED Touch",
+                  label: "Alex's MacBook Pro laptop Touch",
                   expiresAt: DateTime.makeUnsafe(Date.parse("2027-01-07T00:00:00.000Z")),
                 } as never,
               ]),
@@ -733,7 +742,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
           "Cloudflare Pro jwctraining Spectrum purchased live",
         );
         expect(after.matches[0]?.stale).toBeUndefined();
-        expect(after.matches[0]?.text).toContain("live.jwctraining.org is live");
+        expect(after.matches[0]?.text).toContain("live.training.example.org is live");
         const staleLines = after.matches.filter((m) => m.stale === "ended");
         expect(staleLines.length).toBe(3);
         expect(staleLines.some((m) => m.text.includes("not yet set up"))).toBe(true);
@@ -748,14 +757,14 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
           { includeStale: false },
         );
         expect(currentOnly.matches).toHaveLength(1);
-        expect(currentOnly.matches[0]?.text).toContain("live.jwctraining.org is live");
+        expect(currentOnly.matches[0]?.text).toContain("live.training.example.org is live");
 
         // 2. Top-of-turn recall (both default and RSI policy paths) injects ONLY the live fact
         //    and drops the superseded "not yet set up" line.
         const turnMsg = {
           id: MessageId.make("m-dec8-live"),
           role: "user" as const,
-          text: "Didn't we set up Cloudflare Spectrum live ingest on live.jwctraining.org?",
+          text: "Didn't we set up Cloudflare Spectrum live ingest on live.training.example.org?",
           runId: null,
           streaming: false,
           createdBy: "user" as const,
@@ -766,7 +775,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
           { engines: [hindsightEngine, graphitiEngine], background: (w) => w },
         );
         const defaultPrompt = yield* turnDefault(jwcBotId, turnMsg, [turnMsg], "Base prompt");
-        expect(defaultPrompt).toContain("live.jwctraining.org is live");
+        expect(defaultPrompt).toContain("live.training.example.org is live");
         expect(defaultPrompt).not.toContain("not yet set up");
         expect(defaultPrompt).not.toContain("excludes Cloudflare Spectrum");
 
@@ -779,121 +788,127 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
           },
         );
         const rsiPrompt = yield* turnRsi(jwcBotId, turnMsg, [turnMsg], "Base prompt");
-        expect(rsiPrompt).toContain("live.jwctraining.org is live");
+        expect(rsiPrompt).toContain("live.training.example.org is live");
         expect(rsiPrompt).not.toContain("not yet set up");
         expect(rsiPrompt).not.toContain("excludes Cloudflare Spectrum");
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 
-  it.effect("does not advance watermark when memory save fails transiently so next pass retries", () =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      yield* TestClock.setTime(Date.parse("2026-12-08T02:00:00.000Z"));
-      let failSave = true;
-      const saved: string[] = [];
+  it.effect(
+    "does not advance watermark when memory save fails transiently so next pass retries",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* TestClock.setTime(Date.parse("2026-12-08T02:00:00.000Z"));
+        let failSave = true;
+        const saved: string[] = [];
 
-      const forwarding = {
-        call: () =>
-          Effect.succeed({
-            projectId: jwcProjectId,
-            currentThreadId: null,
-            threads: [
-              {
+        const forwarding = {
+          call: () =>
+            Effect.succeed({
+              projectId: jwcProjectId,
+              currentThreadId: null,
+              threads: [
+                {
+                  threadId: orchestratorThreadId,
+                  projectId: jwcProjectId,
+                  title: "Acme Training orchestrator",
+                  updatedAt: "2026-12-08T01:58:40.000Z",
+                  relationshipToParent: null,
+                  archived: false,
+                },
+              ],
+              nextCursor: null,
+              total: 1,
+            }) as never,
+          readThread: () =>
+            Effect.succeed({
+              thread: {
                 threadId: orchestratorThreadId,
                 projectId: jwcProjectId,
-                title: "JWC Training orchestrator",
+                title: "Acme Training orchestrator",
                 updatedAt: "2026-12-08T01:58:40.000Z",
+                activeRunId: null,
                 relationshipToParent: null,
                 archived: false,
               },
-            ],
-            nextCursor: null,
-            total: 1,
-          }) as never,
-        readThread: () =>
-          Effect.succeed({
-            thread: {
-              threadId: orchestratorThreadId,
-              projectId: jwcProjectId,
-              title: "JWC Training orchestrator",
-              updatedAt: "2026-12-08T01:58:40.000Z",
-              activeRunId: null,
-              relationshipToParent: null,
-              archived: false,
-            },
-            recentRuns: [
-              {
-                runId: RunId.make("run:orch:340"),
-                ordinal: 340,
-                status: "completed",
-                completedAt: "2026-12-08T01:58:33.110Z",
-              },
-            ],
-            items: [
-              {
-                itemId: "item-a-340",
-                position: 1,
-                runId: RunId.make("run:orch:340"),
-                type: "assistant_message",
-                text: "Cloudflare Pro for jwctraining.org was purchased and live.jwctraining.org is live.",
-                textTruncated: false,
-              },
-            ],
-            earlierPosition: null,
-          }) as never,
-      };
+              recentRuns: [
+                {
+                  runId: RunId.make("run:orch:340"),
+                  ordinal: 340,
+                  status: "completed",
+                  completedAt: "2026-12-08T01:58:33.110Z",
+                },
+              ],
+              items: [
+                {
+                  itemId: "item-a-340",
+                  position: 1,
+                  runId: RunId.make("run:orch:340"),
+                  type: "assistant_message",
+                  text: "Cloudflare Pro for training.example.org was purchased and live.training.example.org is live.",
+                  textTruncated: false,
+                },
+              ],
+              earlierPosition: null,
+            }) as never,
+        };
 
-      const deps = {
-        sql,
-        projections: {
-          listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "JWC" }]),
-          findThread: (id: ThreadId) =>
-            Effect.succeed(
-              id === jwcBotId
-                ? ({
-                  id: jwcBotId,
-                  title: "JWC",
-                  providerInstanceId: ProviderInstanceId.make("claude_sec"),
-                  deletedAt: null,
-                  archivedAt: null,
-                  lineage: { parentThreadId: null, rootThreadId: jwcBotId, relationshipToParent: null },
-                  botConfig: jwcBotConfig,
-                  } as never)
-                : null,
-            ),
-        },
-        environmentId: Effect.succeed(homeEnvId),
-        remember: ({ text }: SyncRememberInput) =>
-          Effect.sync(() => {
-            if (failSave) return false;
-            saved.push(text);
-            return true;
-          }),
-        linked: {
-          forwarding,
-          links: {
-            list: Effect.succeed([
-              {
-                environmentId: oledEnvId,
-                label: "OLED Mac",
-                expiresAt: DateTime.makeUnsafe(Date.parse("2027-01-07T00:00:00.000Z")),
-              } as never,
-            ]),
+        const deps = {
+          sql,
+          projections: {
+            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "Acme" }]),
+            findThread: (id: ThreadId) =>
+              Effect.succeed(
+                id === jwcBotId
+                  ? ({
+                      id: jwcBotId,
+                      title: "Acme",
+                      providerInstanceId: ProviderInstanceId.make("claude_sec"),
+                      deletedAt: null,
+                      archivedAt: null,
+                      lineage: {
+                        parentThreadId: null,
+                        rootThreadId: jwcBotId,
+                        relationshipToParent: null,
+                      },
+                      botConfig: jwcBotConfig,
+                    } as never)
+                  : null,
+              ),
           },
-        },
-      };
+          environmentId: Effect.succeed(homeEnvId),
+          remember: ({ text }: SyncRememberInput) =>
+            Effect.sync(() => {
+              if (failSave) return false;
+              saved.push(text);
+              return true;
+            }),
+          linked: {
+            forwarding,
+            links: {
+              list: Effect.succeed([
+                {
+                  environmentId: oledEnvId,
+                  label: "laptop Mac",
+                  expiresAt: DateTime.makeUnsafe(Date.parse("2027-01-07T00:00:00.000Z")),
+                } as never,
+              ]),
+            },
+          },
+        };
 
-      const state = makeThreadStateSyncState();
-      const first = yield* syncBotThreadStatesPass(deps, state);
-      expect(first.synced).toBe(0);
-      expect(saved).toHaveLength(0);
+        const state = makeThreadStateSyncState();
+        const first = yield* syncBotThreadStatesPass(deps, state);
+        expect(first.synced).toBe(0);
+        expect(saved).toHaveLength(0);
 
-      failSave = false;
-      const second = yield* syncBotThreadStatesPass(deps, state);
-      expect(second.synced).toBe(1);
-      expect(saved).toHaveLength(1);
-      expect(saved[0]).toContain("live.jwctraining.org is live");
-    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+        failSave = false;
+        const second = yield* syncBotThreadStatesPass(deps, state);
+        expect(second.synced).toBe(1);
+        expect(saved).toHaveLength(1);
+        expect(saved[0]).toContain("live.training.example.org is live");
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 
   it.effect(
@@ -903,7 +918,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
         const sql = yield* SqlClient.SqlClient;
         yield* TestClock.setTime(Date.parse("2026-12-08T02:00:00.000Z"));
 
-        const localProjectId = ProjectId.make("proj-local-jwc");
+        const localProjectId = ProjectId.make("proj-local-acme");
         const otherProjectId = ProjectId.make("proj-unowned");
         const localBotConfig: ThreadBotConfig = {
           enabled: true,
@@ -934,7 +949,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
         yield* sql`
           INSERT INTO orchestration_v2_projection_threads
             (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
-          VALUES (${ownedThread}, ${localProjectId}, 'Local JWC deploy', 'claude', 'full-access', 'default', '2026-12-08T01:20:00.000Z', '2026-12-08T01:40:00.000Z', ${JSON.stringify({ lineage: {} })})
+          VALUES (${ownedThread}, ${localProjectId}, 'Local Acme deploy', 'claude', 'full-access', 'default', '2026-12-08T01:20:00.000Z', '2026-12-08T01:40:00.000Z', ${JSON.stringify({ lineage: {} })})
         `;
         yield* sql`
           INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
@@ -945,7 +960,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
         yield* sql`
           INSERT INTO orchestration_v2_projection_messages (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
           VALUES
-            ('msg-1', ${ownedThread}, 'run-1', 'assistant', 0, '2026-12-08T01:30:00.000Z', '2026-12-08T01:30:00.000Z', ${JSON.stringify({ text: "Cloudflare Spectrum live ingest at live.jwctraining.org is live." })}),
+            ('msg-1', ${ownedThread}, 'run-1', 'assistant', 0, '2026-12-08T01:30:00.000Z', '2026-12-08T01:30:00.000Z', ${JSON.stringify({ text: "Cloudflare Spectrum live ingest at live.training.example.org is live." })}),
             ('msg-2', ${ownedThread}, 'run-2', 'assistant', 0, '2026-12-08T01:40:00.000Z', '2026-12-08T01:40:00.000Z', ${JSON.stringify({ text: "Sure, happy to help anytime!" })})
         `;
 
@@ -953,17 +968,21 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
         const pass = yield* syncBotThreadStatesPass({
           sql,
           projections: {
-            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "JWC" }]),
+            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "Acme" }]),
             findThread: (id) =>
               Effect.succeed(
                 id === jwcBotId
                   ? ({
                       id: jwcBotId,
-                      title: "JWC",
+                      title: "Acme",
                       providerInstanceId: ProviderInstanceId.make("claude_sec"),
                       deletedAt: null,
                       archivedAt: null,
-                      lineage: { parentThreadId: null, rootThreadId: jwcBotId, relationshipToParent: null },
+                      lineage: {
+                        parentThreadId: null,
+                        rootThreadId: jwcBotId,
+                        relationshipToParent: null,
+                      },
                       botConfig: localBotConfig,
                     } as never)
                   : null,
@@ -979,7 +998,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
 
         expect(pass.synced).toBe(1);
         expect(saved).toHaveLength(1);
-        expect(saved[0]?.text).toContain("live.jwctraining.org is live");
+        expect(saved[0]?.text).toContain("live.training.example.org is live");
         expect(saved[0]?.occurredAt).toBe("2026-12-08T01:30:00.000Z");
 
         // Verify a transient SQL error reading local messages preserves the watermark for retry.
@@ -991,17 +1010,21 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
         const failedReadPass = yield* syncBotThreadStatesPass({
           sql,
           projections: {
-            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "JWC" }]),
+            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "Acme" }]),
             findThread: (id) =>
               Effect.succeed(
                 id === jwcBotId
                   ? ({
                       id: jwcBotId,
-                      title: "JWC",
+                      title: "Acme",
                       providerInstanceId: ProviderInstanceId.make("claude_sec"),
                       deletedAt: null,
                       archivedAt: null,
-                      lineage: { parentThreadId: null, rootThreadId: jwcBotId, relationshipToParent: null },
+                      lineage: {
+                        parentThreadId: null,
+                        rootThreadId: jwcBotId,
+                        relationshipToParent: null,
+                      },
                       botConfig: localBotConfig,
                     } as never)
                   : null,
@@ -1036,7 +1059,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
                 {
                   threadId: remoteBotThreadId,
                   projectId: jwcProjectId,
-                  title: "Remote JWC Bot",
+                  title: "Remote Acme Bot",
                   updatedAt: "2026-12-08T01:59:00.000Z",
                   nukoBot: true,
                   relationshipToParent: null,
@@ -1044,7 +1067,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
                 {
                   threadId: orchestratorThreadId,
                   projectId: jwcProjectId,
-                  title: "JWC Training orchestrator",
+                  title: "Acme Training orchestrator",
                   updatedAt: "2026-12-08T01:58:40.000Z",
                   relationshipToParent: null,
                 },
@@ -1059,7 +1082,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
                 thread: {
                   threadId: orchestratorThreadId,
                   projectId: jwcProjectId,
-                  title: "JWC Training orchestrator",
+                  title: "Acme Training orchestrator",
                   updatedAt: "2026-12-08T01:58:40.000Z",
                   activeRunId: null,
                   relationshipToParent: null,
@@ -1072,7 +1095,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
                     position: 2,
                     runId: RunId.make("run:10"),
                     type: "assistant_message",
-                    text: " Cloudflare Spectrum live ingest at live.jwctraining.org is live.",
+                    text: " Cloudflare Spectrum live ingest at live.training.example.org is live.",
                     textTruncated: false,
                     nextTextOffset: null,
                   },
@@ -1086,7 +1109,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
                 thread: {
                   threadId: orchestratorThreadId,
                   projectId: jwcProjectId,
-                  title: "JWC Training orchestrator",
+                  title: "Acme Training orchestrator",
                   updatedAt: "2026-12-08T01:58:40.000Z",
                   activeRunId: null,
                   relationshipToParent: null,
@@ -1111,7 +1134,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
               thread: {
                 threadId: orchestratorThreadId,
                 projectId: jwcProjectId,
-                title: "JWC Training orchestrator",
+                title: "Acme Training orchestrator",
                 updatedAt: "2026-12-08T01:58:40.000Z",
                 activeRunId: null,
                 relationshipToParent: null,
@@ -1150,17 +1173,21 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
         const deps = {
           sql,
           projections: {
-            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "JWC" }]),
+            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "Acme" }]),
             findThread: (id: ThreadId) =>
               Effect.succeed(
                 id === jwcBotId
                   ? ({
                       id: jwcBotId,
-                      title: "JWC",
+                      title: "Acme",
                       providerInstanceId: ProviderInstanceId.make("claude_sec"),
                       deletedAt: null,
                       archivedAt: null,
-                      lineage: { parentThreadId: null, rootThreadId: jwcBotId, relationshipToParent: null },
+                      lineage: {
+                        parentThreadId: null,
+                        rootThreadId: jwcBotId,
+                        relationshipToParent: null,
+                      },
                       botConfig: jwcBotConfig,
                     } as never)
                   : null,
@@ -1178,7 +1205,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
               list: Effect.succeed([
                 {
                   environmentId: oledEnvId,
-                  label: "OLED Mac",
+                  label: "laptop Mac",
                   expiresAt: DateTime.makeUnsafe(Date.parse("2027-01-07T00:00:00.000Z")),
                 } as never,
               ]),
@@ -1198,7 +1225,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
         const second = yield* syncBotThreadStatesPass(deps, state);
         expect(second.synced).toBe(1);
         expect(saved).toHaveLength(1);
-        expect(saved[0]).toContain("live.jwctraining.org is live");
+        expect(saved[0]).toContain("live.training.example.org is live");
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 
@@ -1233,7 +1260,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
                 {
                   threadId: orchestratorThreadId,
                   projectId: jwcProjectId,
-                  title: "JWC Training orchestrator",
+                  title: "Acme Training orchestrator",
                   updatedAt: "2026-12-08T01:58:40.000Z",
                   relationshipToParent: null,
                 },
@@ -1246,7 +1273,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
               thread: {
                 threadId: orchestratorThreadId,
                 projectId: jwcProjectId,
-                title: "JWC Training orchestrator",
+                title: "Acme Training orchestrator",
                 updatedAt: "2026-12-08T01:58:40.000Z",
                 activeRunId: null,
                 relationshipToParent: null,
@@ -1266,7 +1293,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
                   position: 1,
                   runId: RunId.make("run:340"),
                   type: "assistant_message",
-                  text: "Cloudflare Spectrum live ingest at live.jwctraining.org is live.",
+                  text: "Cloudflare Spectrum live ingest at live.training.example.org is live.",
                   textTruncated: false,
                 },
               ],
@@ -1277,17 +1304,21 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
         const deps = {
           sql,
           projections: {
-            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "JWC" }]),
+            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "Acme" }]),
             findThread: (id: ThreadId) =>
               Effect.succeed(
                 id === jwcBotId
                   ? ({
                       id: jwcBotId,
-                      title: "JWC",
+                      title: "Acme",
                       providerInstanceId: ProviderInstanceId.make("claude_sec"),
                       deletedAt: null,
                       archivedAt: null,
-                      lineage: { parentThreadId: null, rootThreadId: jwcBotId, relationshipToParent: null },
+                      lineage: {
+                        parentThreadId: null,
+                        rootThreadId: jwcBotId,
+                        relationshipToParent: null,
+                      },
                       botConfig: jwcBotConfig,
                     } as never)
                   : null,
@@ -1305,17 +1336,19 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
             readonly saveId: string;
             readonly occurredAt: string;
           }) =>
-            memory.remember(botThreadId, text, saveId, undefined, { occurredAt, durable: true }).pipe(
-              Effect.as(true),
-              Effect.catchCause(() => Effect.succeed(false)),
-            ),
+            memory
+              .remember(botThreadId, text, saveId, undefined, { occurredAt, durable: true })
+              .pipe(
+                Effect.as(true),
+                Effect.catchCause(() => Effect.succeed(false)),
+              ),
           linked: {
             forwarding: forwarding as never,
             links: {
               list: Effect.succeed([
                 {
                   environmentId: oledEnvId,
-                  label: "OLED Mac",
+                  label: "laptop Mac",
                   expiresAt: DateTime.makeUnsafe(Date.parse("2027-01-07T00:00:00.000Z")),
                 } as never,
               ]),
@@ -1363,9 +1396,15 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
           ],
         });
         const dualResult = yield* dualMemory
-          .remember(jwcBotId, "Cloudflare Spectrum live ingest is live.", "dual-save-1", undefined, {
-            durable: true,
-          })
+          .remember(
+            jwcBotId,
+            "Cloudflare Spectrum live ingest is live.",
+            "dual-save-1",
+            undefined,
+            {
+              durable: true,
+            },
+          )
           .pipe(Effect.result);
         expect(dualResult._tag).toBe("Failure");
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
@@ -1452,7 +1491,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
                   position: 1,
                   runId: RunId.make(`run-${String(input.threadId)}`),
                   type: "assistant_message",
-                  text: `Deployment ${String(input.threadId)} is live on jwctraining.org.`,
+                  text: `Deployment ${String(input.threadId)} is live on training.example.org.`,
                   textTruncated: false,
                 },
               ],
@@ -1464,17 +1503,21 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
         const deps = {
           sql,
           projections: {
-            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "JWC" }]),
+            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "Acme" }]),
             findThread: (id: ThreadId) =>
               Effect.succeed(
                 id === jwcBotId
                   ? ({
                       id: jwcBotId,
-                      title: "JWC",
+                      title: "Acme",
                       providerInstanceId: ProviderInstanceId.make("claude_sec"),
                       deletedAt: null,
                       archivedAt: null,
-                      lineage: { parentThreadId: null, rootThreadId: jwcBotId, relationshipToParent: null },
+                      lineage: {
+                        parentThreadId: null,
+                        rootThreadId: jwcBotId,
+                        relationshipToParent: null,
+                      },
                       botConfig: multiProjectBot,
                     } as never)
                   : null,
@@ -1498,7 +1541,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
                 } as never,
                 {
                   environmentId: oledEnvId,
-                  label: "OLED Mac",
+                  label: "laptop Mac",
                   expiresAt: DateTime.makeUnsafe(Date.parse("2027-01-07T00:00:00.000Z")),
                 } as never,
               ]),
@@ -1537,7 +1580,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
           "Chunk 2 log. ",
           "Chunk 3 log. ",
           "Chunk 4 log. ",
-          "Cloudflare Spectrum live ingest at live.jwctraining.org is live.",
+          "Cloudflare Spectrum live ingest at live.training.example.org is live.",
         ];
         const forwarding = {
           call: () =>
@@ -1623,17 +1666,21 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
         const deps = {
           sql,
           projections: {
-            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "JWC" }]),
+            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "Acme" }]),
             findThread: (id: ThreadId) =>
               Effect.succeed(
                 id === jwcBotId
                   ? ({
                       id: jwcBotId,
-                      title: "JWC",
+                      title: "Acme",
                       providerInstanceId: ProviderInstanceId.make("claude_sec"),
                       deletedAt: null,
                       archivedAt: null,
-                      lineage: { parentThreadId: null, rootThreadId: jwcBotId, relationshipToParent: null },
+                      lineage: {
+                        parentThreadId: null,
+                        rootThreadId: jwcBotId,
+                        relationshipToParent: null,
+                      },
                       botConfig: jwcBotConfig,
                     } as never)
                   : null,
@@ -1651,7 +1698,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
               list: Effect.succeed([
                 {
                   environmentId: oledEnvId,
-                  label: "OLED Mac",
+                  label: "laptop Mac",
                   expiresAt: DateTime.makeUnsafe(Date.parse("2027-01-07T00:00:00.000Z")),
                 } as never,
               ]),
@@ -1673,7 +1720,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
         const pass2 = yield* syncBotThreadStatesPass(deps, state);
         expect(pass2.synced).toBe(1);
         expect(saved).toHaveLength(1);
-        expect(saved[0]).toContain("live.jwctraining.org is live");
+        expect(saved[0]).toContain("live.training.example.org is live");
         const wm2 = yield* sql<{ readonly last_run_ordinal: number }>`
           SELECT last_run_ordinal FROM nuko_bot_thread_memory_sync
         `;
@@ -1704,9 +1751,9 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
           type: "assistant_message",
           text:
             ordinal === 1
-              ? "Cloudflare Spectrum live ingest at live.jwctraining.org is live."
+              ? "Cloudflare Spectrum live ingest at live.training.example.org is live."
               : ordinal === 7
-                ? "Cloudflare Pro for jwctraining.org was upgraded."
+                ? "Cloudflare Pro for training.example.org was upgraded."
                 : `Routine status follow-up ${ordinal}.`,
           textTruncated: false,
         });
@@ -1720,8 +1767,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
                   threadId: orchestratorThreadId,
                   projectId: jwcProjectId,
                   title: "Six large runs",
-                  updatedAt:
-                    maxRun === 6 ? "2026-12-08T01:56:00.000Z" : "2026-12-08T01:59:00.000Z",
+                  updatedAt: maxRun === 6 ? "2026-12-08T01:56:00.000Z" : "2026-12-08T01:59:00.000Z",
                   relationshipToParent: null,
                 },
               ],
@@ -1737,8 +1783,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
                 threadId: orchestratorThreadId,
                 projectId: jwcProjectId,
                 title: "Six large runs",
-                updatedAt:
-                  maxRun === 6 ? "2026-12-08T01:56:00.000Z" : "2026-12-08T01:59:00.000Z",
+                updatedAt: maxRun === 6 ? "2026-12-08T01:56:00.000Z" : "2026-12-08T01:59:00.000Z",
                 activeRunId: null,
                 relationshipToParent: null,
                 archived: false,
@@ -1754,17 +1799,21 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
         const deps = {
           sql,
           projections: {
-            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "JWC" }]),
+            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "Acme" }]),
             findThread: (id: ThreadId) =>
               Effect.succeed(
                 id === jwcBotId
                   ? ({
                       id: jwcBotId,
-                      title: "JWC",
+                      title: "Acme",
                       providerInstanceId: ProviderInstanceId.make("claude_sec"),
                       deletedAt: null,
                       archivedAt: null,
-                      lineage: { parentThreadId: null, rootThreadId: jwcBotId, relationshipToParent: null },
+                      lineage: {
+                        parentThreadId: null,
+                        rootThreadId: jwcBotId,
+                        relationshipToParent: null,
+                      },
                       botConfig: jwcBotConfig,
                     } as never)
                   : null,
@@ -1782,7 +1831,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
               list: Effect.succeed([
                 {
                   environmentId: oledEnvId,
-                  label: "OLED Mac",
+                  label: "laptop Mac",
                   expiresAt: DateTime.makeUnsafe(Date.parse("2027-01-07T00:00:00.000Z")),
                 } as never,
               ]),
@@ -1805,10 +1854,10 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 J
 
         const pass3 = yield* syncBotThreadStatesPass(deps, state);
         expect(pass3.synced).toBe(2);
-        expect(saved.some((s) => s.includes("live.jwctraining.org is live"))).toBe(true);
-        expect(saved.some((s) => s.includes("Cloudflare Pro for jwctraining.org was upgraded"))).toBe(
-          true,
-        );
+        expect(saved.some((s) => s.includes("live.training.example.org is live"))).toBe(true);
+        expect(
+          saved.some((s) => s.includes("Cloudflare Pro for training.example.org was upgraded")),
+        ).toBe(true);
         const wm = yield* sql<{ readonly last_run_ordinal: number }>`
           SELECT last_run_ordinal FROM nuko_bot_thread_memory_sync
         `;

@@ -172,7 +172,7 @@ it.effect(
 );
 
 it.effect(
-  "keeps JWC's sidebar line on Julio's human lane when Miami Web AI steers and finishes the run",
+  "keeps Acme's sidebar line on Julio's human lane when Acme Web steers and finishes the run",
   () =>
     Effect.gen(function* () {
       const miamiId = ThreadId.make("bot-miami");
@@ -188,7 +188,7 @@ it.effect(
             senderThreadId: miamiId,
           }),
           assistantItem("a-1", 5_000, "So far Q6-Q7...", { ordinal: 5 }),
-          userItem("miami-2", 6_000, "Miami Web AI's answer to your message:\n\nAll good.", {
+          userItem("miami-2", 6_000, "Acme Web's answer to your message:\n\nAll good.", {
             ordinal: 6,
             createdBy: "agent",
             creationSource: "server",
@@ -197,7 +197,7 @@ it.effect(
           assistantItem(
             "a-2",
             7_000,
-            "Nothing needs doing on my side either. Miami Web AI confirmed both items stay with me.",
+            "Nothing needs doing on my side either. Acme Web confirmed both items stay with me.",
             { ordinal: 7 },
           ),
         ],
@@ -344,13 +344,13 @@ it.effect(
         ],
         initialChatLine: {
           at: iso(7_000),
-          text: "Nothing needs doing on my side either. Miami Web AI confirmed both items stay with me.",
+          text: "Nothing needs doing on my side either. Acme Web confirmed both items stay with me.",
         },
         turnItemsByRun: {
           [run978]: [
             userItem("julio", 2_000, "did you get it?", { runId: run978, ordinal: 1 }),
             sendItem("sent-1", 3_000, "Both items are moving."),
-            userItem("miami-2", 6_000, "Miami Web AI's answer", {
+            userItem("miami-2", 6_000, "Acme Web's answer", {
               runId: run978,
               ordinal: 3,
               createdBy: "agent",
@@ -360,7 +360,7 @@ it.effect(
             assistantItem(
               "a-2",
               7_000,
-              "Nothing needs doing on my side either. Miami Web AI confirmed both items stay with me.",
+              "Nothing needs doing on my side either. Acme Web confirmed both items stay with me.",
               { runId: run978, ordinal: 4 },
             ),
           ],

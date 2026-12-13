@@ -15,8 +15,8 @@ import { approvalPathIsUnaliased } from "./approvalPathScope.ts";
 import { setNukoOwner } from "./owner.ts";
 import { nukoWorkerApprovalWake } from "./approvalWake.ts";
 
-const workspace = "/Users/julio/code/app";
-const home = "/Users/julio";
+const workspace = "/Users/alex/code/app";
+const home = "/Users/alex";
 
 const item = (kind: string, prompt?: string) =>
   ({
@@ -32,7 +32,7 @@ const commandFacts = (input: string, prompt?: string): BotApprovalFacts => ({
   action: { type: "command_execution", input } as unknown as ApprovalAction,
   workspace,
   home,
-  secretsPaths: ["/Users/julio/.nuko/userdata/secrets"],
+  secretsPaths: ["/Users/alex/.nuko/userdata/secrets"],
 });
 
 const fileFacts = (...paths: ReadonlyArray<string>): BotApprovalFacts => ({
@@ -55,15 +55,12 @@ describe("a Bot may accept only what the server can classify", () => {
     ["a test command in the workspace", commandFacts("vp test run apps/web/src/login.test.ts")],
     [
       "a command with its cwd inside the workspace",
-      commandFacts("pnpm lint", "pnpm lint\ncwd /Users/julio/code/app/apps/web"),
+      commandFacts("pnpm lint", "pnpm lint\ncwd /Users/alex/code/app/apps/web"),
     ],
     ["a command writing to /dev/null", commandFacts("vp build > /dev/null 2>&1")],
     ["a command with a date format", commandFacts("date +%Y%m%d")],
     ["a file write in the workspace", fileFacts("src/login.ts")],
-    [
-      "a file write by absolute path in the workspace",
-      fileFacts("/Users/julio/code/app/README.md"),
-    ],
+    ["a file write by absolute path in the workspace", fileFacts("/Users/alex/code/app/README.md")],
   ])("accepts %s", (_name, facts) => {
     expect(verdict(facts)).toBe("bot");
   });
@@ -91,22 +88,22 @@ describe("a Bot may accept only what the server can classify", () => {
       "a write grant for a whole folder",
       {
         ...fileFacts("src/a.ts"),
-        item: item("file-change", "update src/a.ts\nwrite /Users/julio"),
+        item: item("file-change", "update src/a.ts\nwrite /Users/alex"),
       },
     ],
     [
       "a file read, which is neither shape",
       { ...commandFacts("cat README.md"), request: { kind: "file-read" as const } },
     ],
-    ["a cwd outside the workspace", commandFacts("make", "make\ncwd /Users/julio/other")],
+    ["a cwd outside the workspace", commandFacts("make", "make\ncwd /Users/alex/other")],
     [
       "a command naming a path outside the workspace",
-      commandFacts("rm -rf /Users/julio/other/build"),
+      commandFacts("rm -rf /Users/alex/other/build"),
     ],
     ["a command that climbs out with ..", commandFacts("cat ../../secrets.txt")],
     ["a quoted home path", commandFacts('ls "~/Documents"')],
     ["a file change outside the workspace", fileFacts("../other/app.ts")],
-    ["a file change in the home folder", fileFacts("/Users/julio/.zshrc")],
+    ["a file change in the home folder", fileFacts("/Users/alex/.zshrc")],
     ["SSH keys", commandFacts("ssh-keygen -y -f id_ed25519")],
     ["cloud credentials", commandFacts("gh auth token")],
     ["a .env file", commandFacts("cat .env")],
@@ -118,9 +115,9 @@ describe("a Bot may accept only what the server can classify", () => {
     ["a multi-suffix .env file", commandFacts("cat .env.production.local")],
     [
       "a quoted path with a space outside",
-      commandFacts('cat "/Users/julio/code/app backups/notes.txt"'),
+      commandFacts('cat "/Users/alex/code/app backups/notes.txt"'),
     ],
-    ["an escaped space outside", commandFacts("cat /Users/julio/code/app\\ backups/notes.txt")],
+    ["an escaped space outside", commandFacts("cat /Users/alex/code/app\\ backups/notes.txt")],
     ["an unclosed quote", commandFacts("cat 'notes.txt")],
     ["a command substitution", commandFacts("cat $(cat paths.txt)")],
     ["a path through another variable", commandFacts("cat $TMPDIR/notes.txt")],
@@ -134,7 +131,7 @@ describe("a Bot may accept only what the server can classify", () => {
     ["a Windows drive path", commandFacts("type C:\\Users\\julio\\notes.txt")],
     ["a Windows variable path", commandFacts("dir %USERPROFILE%\\Documents")],
     ["a Windows file change", fileFacts("src\\app.ts")],
-    ["Nuko's secrets", commandFacts("ls /Users/julio/.nuko/userdata/secrets")],
+    ["Nuko's secrets", commandFacts("ls /Users/alex/.nuko/userdata/secrets")],
     ["a search wrapper", commandFacts("find . -name '*.pem' -exec cat {} +")],
     ["a git config credential read", commandFacts("git config --get credential.helper")],
     [
@@ -180,7 +177,7 @@ describe("a Bot may accept only what the server can classify", () => {
         "Fix footer: waits for an approval. Read it with t3_bot_approval (action list) and answer it (threadId worker-1), or ask Alex first if it is their call.",
       );
     } finally {
-      setNukoOwner({ name: "Julio", pronouns: "he" });
+      setNukoOwner({ name: "Alex", pronouns: "he" });
     }
   });
 
@@ -270,7 +267,7 @@ describe.each([false, true])("command and path limits with Acts for me %s", (act
     "cat data/keepass.kdbx",
     "cat .zsh_history",
     "cat profiles/Cookies",
-  ])("routes %s to Julio", (input) => {
+  ])("routes %s to Alex", (input) => {
     expect(verdict({ ...commandFacts(input), ...scope })).toBe("julio");
   });
 
@@ -278,7 +275,7 @@ describe.each([false, true])("command and path limits with Acts for me %s", (act
     "/Users/j/Projects/app/.git/config",
     "/Users/j/Projects/app/my secrets.json",
     "config/master.key",
-  ])("routes a file change to %s to Julio", (path) => {
+  ])("routes a file change to %s to Alex", (path) => {
     expect(verdict({ ...fileFacts(path), ...scope })).toBe("julio");
   });
 
@@ -291,7 +288,7 @@ describe.each([false, true])("command and path limits with Acts for me %s", (act
     ).toBe(actsForMe ? "bot" : "julio");
   });
 
-  it.each(["/", "/Users"])("routes commands in a workspace rooted at %s to Julio", (root) => {
+  it.each(["/", "/Users"])("routes commands in a workspace rooted at %s to Alex", (root) => {
     expect(
       verdict({ ...commandFacts("cat ~/Documents/notes.md"), ...scope, workspace: root }),
     ).toBe("julio");
@@ -328,7 +325,7 @@ describe.each([false, true])("protected approvals with Acts for me %s", (actsFor
     "ls . && cat ~/.zsh_history",
     "systemctl status fixture",
     "crontab -l",
-  ])("routes %s to Julio", (input) => {
+  ])("routes %s to Alex", (input) => {
     expect(
       verdict({
         ...commandFacts(input),

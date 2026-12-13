@@ -948,8 +948,8 @@ describe("nightly dream snapshot", () => {
     const head = [
       "[Day review: Dec 9, 3:00 AM ET to Dec 10, 3:00 AM ET, read-only]",
       "Day review unavailable: 2 of 2 model calls failed: Ember is down.",
-      "12 findings. Machines: hermes-home 40 threads.",
-      "Not checked (1): not checked: preview tabs on hermes-home: only the running server can see it",
+      "12 findings. Machines: laptop 40 threads.",
+      "Not checked (1): not checked: preview tabs on laptop: only the running server can see it",
     ].join("\n");
     const prompt = dreamRunText(
       {
@@ -977,7 +977,7 @@ describe("nightly dream snapshot", () => {
     // 2,000 tokens less the reply reserve, at 3.5 characters a token.
     assert.isAtMost(prompt.length, 5_250);
     // A head line that is too long is cut on its own; the "Not checked" line stays.
-    const longHead = head.replace("hermes-home 40 threads", "hermes-home 40 threads, ".repeat(80));
+    const longHead = head.replace("laptop 40 threads", "laptop 40 threads, ".repeat(80));
     const cut = dreamRunText(
       {
         at: "2026-12-10T08:00:00.000Z",
@@ -1331,7 +1331,7 @@ describe("nightly dream snapshot", () => {
           id: "m-corr-real",
           threadId: botId,
           role: "user",
-          text: "Stop using ops@ Chrome for Clerk, use Ardia on the OLED.",
+          text: "Stop using ops@ Chrome for Clerk, use Ardia on the laptop.",
           createdAt: "2026-12-04T11:00:00.000Z",
         });
         yield* scheduled.runNow({ id: taskId });
@@ -1342,11 +1342,11 @@ describe("nightly dream snapshot", () => {
         // Micro-dream compacts out bare "ok", re-indexes correction as [1], and applies 14,000-token budget.
         assert.include(
           prompt,
-          "[1] Julio: Stop using ops@ Chrome for Clerk, use Ardia on the OLED.",
+          "[1] Julio: Stop using ops@ Chrome for Clerk, use Ardia on the laptop.",
         );
         assert.include(prompt, "14000-token budget");
         assert.deepStrictEqual((yield* findDreamRun(sql, launch.commandId))?.ownerMessages, [
-          "Stop using ops@ Chrome for Clerk, use Ardia on the OLED.",
+          "Stop using ops@ Chrome for Clerk, use Ardia on the laptop.",
         ]);
 
         // Fact-checker verifies proposals citing [1] cleanly against the compacted ownerMessages.
@@ -1356,9 +1356,9 @@ describe("nightly dream snapshot", () => {
           JSON.stringify({
             learned: [
               {
-                text: "For Clerk, use Ardia on the OLED instead of ops@ Chrome.",
+                text: "For Clerk, use Ardia on the laptop instead of ops@ Chrome.",
                 from: [1],
-                evidence: ["Stop using ops@ Chrome for Clerk, use Ardia on the OLED."],
+                evidence: ["Stop using ops@ Chrome for Clerk, use Ardia on the laptop."],
                 confidence: 0.92,
               },
             ],
@@ -1370,7 +1370,7 @@ describe("nightly dream snapshot", () => {
           outcome: "completed",
         });
         assert.strictEqual(world.sent.length, 1);
-        assert.include(world.sent[0]!.text, "use Ardia on the OLED");
+        assert.include(world.sent[0]!.text, "use Ardia on the laptop");
       }).pipe(Effect.provide(dreamTestLayer(world)));
     },
   );

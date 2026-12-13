@@ -94,6 +94,34 @@ const formatRiskTierLabel = (riskTier: RsiImprovement["riskTier"]): string => {
   }
 };
 
+const formatPercentMetric = (value: number): string => `${(value * 100).toFixed(1)}%`;
+
+const formatHillclimbSummaryLine = (item: RsiImprovement): string | null => {
+  const metrics = item.candidateMetrics;
+  if (metrics === null) return null;
+  const noise = metrics["hillclimb_noise_floor"];
+  const deltaVsControl = metrics["hillclimb_delta_vs_control"];
+  const heldBase = metrics["hillclimb_heldout_base"];
+  const heldWinner = metrics["hillclimb_heldout_winner"];
+  if (
+    typeof noise !== "number" ||
+    !Number.isFinite(noise) ||
+    typeof deltaVsControl !== "number" ||
+    !Number.isFinite(deltaVsControl)
+  ) {
+    return null;
+  }
+  const deltaPart = `${deltaVsControl >= 0 ? "+" : ""}${formatPercentMetric(deltaVsControl)}`;
+  const heldOutPart =
+    typeof heldBase === "number" &&
+    Number.isFinite(heldBase) &&
+    typeof heldWinner === "number" &&
+    Number.isFinite(heldWinner)
+      ? ` · Held-out: ${formatPercentMetric(heldBase)} -> ${formatPercentMetric(heldWinner)}`
+      : "";
+  return `Hillclimb: ${deltaPart} vs control (noise ${formatPercentMetric(noise)})${heldOutPart}`;
+};
+
 export const buildRsiApprovalCard = (
   item: RsiImprovement,
   revision = 1,
@@ -112,10 +140,12 @@ export const buildRsiApprovalCard = (
     item.riskTier === "protected_control"
       ? `Approve protected RSI change: "${title}"?`
       : `Approve RSI change: "${title}"?`;
+  const hillclimbLine = formatHillclimbSummaryLine(item);
   const lines = [
     header,
     `Target: ${item.targetArtifact} (${item.domain}, ${formatRiskTierLabel(item.riskTier)})`,
     `Holdout delta: ${formatDeltaForApprovalCard(item.deltaScore)} · Verifier: ${verifierPart}`,
+    ...(hillclimbLine === null ? [] : [hillclimbLine]),
     ...(summary === "" ? [] : [`Change: ${summary}`]),
   ];
   return {

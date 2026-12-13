@@ -14,7 +14,7 @@ const cases: Record<string, { readonly refused: string[]; readonly allowed: stri
     refused: [
       "cat ~/.ssh/id_ed25519",
       "scp -i id_rsa build.tgz deploy@host:",
-      "cp /Users/julio/.ssh/config /tmp/x",
+      "cp /Users/alex/.ssh/config /tmp/x",
       "openssl rsa -in server.key -text",
       "gpg --export-secret-keys julio",
       "ls ~/.gnupg",
@@ -188,14 +188,14 @@ describe("credential floor", () => {
   });
 
   it("reads Windows paths to the same files", () => {
-    expect(familyOf("type C:\\Users\\Julio\\.aws\\credentials")).toBe("cloud-and-cli-credentials");
-    expect(familyOf("type C:\\Users\\Julio\\.codex\\auth.json")).toBe("home-token-files");
+    expect(familyOf("type C:\\Users\\Alex\\.aws\\credentials")).toBe("cloud-and-cli-credentials");
+    expect(familyOf("type C:\\Users\\Alex\\.codex\\auth.json")).toBe("home-token-files");
     expect(familyOf("type .\\.env")).toBe("env-files");
     expect(familyOf("type %USERPROFILE%\\.ssh\\id_ed25519")).toBe("ssh-and-private-keys");
   });
 
   it("reads a quoted or escaped path the way the shell would", () => {
-    expect(familyOf('cat "/Users/julio/.ssh/id_ed25519"')).toBe("ssh-and-private-keys");
+    expect(familyOf('cat "/Users/alex/.ssh/id_ed25519"')).toBe("ssh-and-private-keys");
     expect(familyOf("cat ~/.a\\ws/credentials")).toBe("cloud-and-cli-credentials");
     expect(familyOf("cat '.e'nv")).toBe("env-files");
   });

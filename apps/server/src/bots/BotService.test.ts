@@ -48,8 +48,8 @@ import {
   restartTestServices,
 } from "./BotService.testkit.ts";
 
-// These tests assert the text Julio's installs get.
-beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+// These tests assert the text Alex's installs get.
+beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
 it.effect("keeps a Bot's memory in its own folder and refuses writes from other threads", () => {
   const orchestration = makeOrchestration();
@@ -366,7 +366,7 @@ it.effect("creates a Bot with a home project on its own machine, and refuses one
     };
     const { threadId } = yield* bots.create({
       title: "MWA",
-      instructions: "Look after the Miami Web AI repos.",
+      instructions: "Look after the Acme Web repos.",
       modelSelection: model,
       nukoChain: { homeProject },
     });
@@ -593,7 +593,7 @@ it.effect(
       yield* TestClock.adjust("2 seconds");
       yield* bots.handleMilestone(yield* record(2, "julio", "Should I rebase first?"));
       assert.lengthOf(orchestration.sent, 1);
-      assert.include(orchestration.sent[0]!.text, "It replied to a message Julio typed");
+      assert.include(orchestration.sent[0]!.text, "It replied to a message Alex typed");
     }).pipe(provideBots(orchestration));
   },
 );
@@ -900,7 +900,7 @@ it.effect(
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* (yield* BotWake.BotWakeReactor).start();
-          // Run 32 still runs: its reply came, and Julio steered twice after it.
+          // Run 32 still runs: its reply came, and Alex steered twice after it.
           yield* Queue.offerAll(events, [
             reply,
             julioSays(
@@ -923,7 +923,7 @@ it.effect(
           ]);
           // Let the reactor take every event; each step finishes without waiting on a clock.
           for (let step = 0; step < 100; step += 1) yield* Effect.yieldNow;
-          // The reply still becomes the hover's progress line; the list's line is Julio's steer.
+          // The reply still becomes the hover's progress line; the list's line is Alex's steer.
           assert.deepStrictEqual(
             dispatched
               .map((command) => command.nukoBotChain)

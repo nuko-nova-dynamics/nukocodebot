@@ -891,7 +891,7 @@ describe("RSI Continuous Knowledge Engine", () => {
     runWithSql((sql) =>
       Effect.gen(function* () {
         const header =
-          "[Scope: service=Clerk; account=ops@example.com; machine=OLED; purpose=login]";
+          "[Scope: service=Clerk; account=ops@example.com; machine=laptop; purpose=login]";
         const record = (body: string, ref: string) =>
           recordKnowledge(sql, {
             botThreadId: botA,

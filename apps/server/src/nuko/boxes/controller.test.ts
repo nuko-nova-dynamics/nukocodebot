@@ -1696,7 +1696,7 @@ const nestedBoxWithFront = (instabox: ReturnType<typeof fakeInstabox>, removeFai
   return { client, front };
 };
 
-it.effect("a nested box Julio chose to keep stays when its parent goes", () =>
+it.effect("a nested box Alex chose to keep stays when its parent goes", () =>
   Effect.gen(function* () {
     const instabox = fakeInstabox();
     const { client, front } = nestedBoxWithFront(instabox, false);

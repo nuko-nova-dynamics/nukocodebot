@@ -121,11 +121,16 @@ describe("nightly dream fallback", () => {
     );
   });
 
-  it("refuses an OpenCode fallback on a shared server or on OpenCode 2.x", () => {
+  it("refuses an OpenCode 1.x fallback on a shared server, not a 2.x one", () => {
     assert.isNull(decide({ openCodeServerUrl: "http://127.0.0.1:4096" }));
     assert.deepStrictEqual(decide({ openCodeServerUrl: " " }), flashLow);
     const [openCode, ...others] = providers;
-    assert.isNull(decide({ providers: [{ ...openCode!, version: "2.2.5" }, ...others] }));
+    const openCode2 = [{ ...openCode!, version: "2.5.1" }, ...others];
+    assert.deepStrictEqual(decide({ providers: openCode2 }), flashLow);
+    assert.deepStrictEqual(
+      decide({ providers: openCode2, openCodeServerUrl: "http://127.0.0.1:4096" }),
+      flashLow,
+    );
   });
 
   it("reads Claude's managed hooks only for a Claude fallback", () => {

@@ -47,7 +47,7 @@ describe("NukoSidebarBotRowBody", () => {
 
     const bot = makeBot({
       id: "bot-miami",
-      title: "Miami Web AI",
+      title: "Acme",
       chatLine: {
         at: "2026-12-08T22:44:07.447Z",
         ...(preview === null ? {} : { text: preview }),
@@ -68,15 +68,15 @@ describe("NukoSidebarBotRowBody", () => {
     );
 
     const text = screen.container.textContent ?? "";
-    expect(text).toContain("Miami Web AI");
+    expect(text).toContain("Acme");
     expect(text).toContain("You: they need bank account odnt them? Domain registered in JJ's name");
     expect(text).not.toContain("Assistant quote");
   });
 
   it("renders the human-lane preview for a Bot row rather than Bot-to-Bot traffic", async () => {
     const bot = makeBot({
-      id: "bot-jwc",
-      title: "JWC",
+      id: "bot-acme",
+      title: "Acme",
       chatLine: {
         at: "2026-12-08T22:42:16.490Z",
         text: "Both items are moving.",
@@ -96,7 +96,7 @@ describe("NukoSidebarBotRowBody", () => {
     );
 
     const text = screen.container.textContent ?? "";
-    expect(text).toContain("JWC");
+    expect(text).toContain("Acme");
     expect(text).toContain("Both items are moving.");
     expect(text).not.toContain("Nothing needs doing on my side either");
   });

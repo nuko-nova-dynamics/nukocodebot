@@ -4428,8 +4428,8 @@
     ]
   ],
   "7ac271fd763812bc": "Message en file d’attente",
-  "d01cbbcbbb3545c6": "Monter",
-  "020d18c320e5dd3f": "Descendre",
+  "d01cbbcbbb3545c6": "Move up",
+  "020d18c320e5dd3f": "Move down",
   "45fefda8ed839d5d": "Impossible de synchroniser le fil.",
   "da591440b6b0d949": "Impossible de charger l’activité antérieure.",
   "716d2957c562c136": "L’historique de travail a changé. Réessayez de le charger.",
@@ -6276,7 +6276,7 @@
   "fa8fc2599c4baea4": [["program"], " refusé"],
   "9381c8db61c7b0d4": [["program"], " arrêté"],
   "2916e741be39d31d": [["program"], " exécuté"],
-  "eaf3beb8101eccd9": "Aucune sélection",
+  "eaf3beb8101eccd9": "None selected",
   "49b406b255637447": "Aperçu limité aux fichiers de moins de 50 Mo.",
   "ad271893f311ae30": "Cette archive contient plus de 2 048 entrées.",
   "81cddad25a0e45f4": "Un chemin de l’archive est trop long pour l’aperçu.",
@@ -6698,7 +6698,6 @@
   "1574ced5749955e4": "Updating settings",
   "db27ef8d561ce058": "Updating goals",
   "c10c818433246f41": "Checking promises",
-  "f0ec62122c402783": "Drafting a proposal",
   "5bce3646cfce23d0": "Checking alerts",
   "0261ce8d71f13f2b": "Loading a skill",
   "5a1424ef72da1940": "Checking routines",
@@ -7471,7 +7470,7 @@
   "518bcedca1107e81": "Épingler le projet",
   "48ac658eee08010e": "Paramètres du projet",
   "7bb1f03cc97c271a": "Échec de l’ajout du projet",
-  "49bebc42afdc9546": "Le nom de ce dossier se termine par un caractère d’espacement, que les chemins de projet ne peuvent pas conserver. Renommez le dossier, puis sélectionnez-le de nouveau.",
+  "49bebc42afdc9546": "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again.",
   "26e917e1e9996511": "Les chemins de style Windows ne sont pris en charge que sous Windows.",
   "2f2d2f8df1924538": "Les chemins relatifs nécessitent un projet actif.",
   "d147f1131d17866e": "Échec du désarchivage du projet",
@@ -9244,7 +9243,7 @@
   "5c6a6009aedbf1d0": "Tout sélectionner",
   "24c98c5086b8e76e": "Tout désélectionner",
   "bbc5a6605d82655d": [["status"], " : ", ["title"]],
-  "d5fee41d56b41893": "Extrait de fichier",
+  "d5fee41d56b41893": "File excerpt",
   "ebabfd5ade14ab44": "Commentaire de revue",
   "46514921584caa25": [
     [
@@ -10786,7 +10785,7 @@
   "3f3fb47cac945d51": "Arrêt",
   "e7bc4bcbd3a22324": "Arrêter la génération",
   "5274e0fdc6fa45c5": "Arrêt…",
-  "00965e5fc25107db": ["Interrompre (", ["shortcut"], ")"],
+  "00965e5fc25107db": ["Interrupt (", ["shortcut"], ")"],
   "54ecd49e45235577": "Interrompre",
   "b81daff902d87761": "Question précédente",
   "786e36352b17e2bf": "Précédente",
@@ -11919,9 +11918,9 @@
   "a082cfba804653ff": ["Contexte : ", ["used"], " % utilisé"],
   "c881c77ced4aa81e": ["Contexte : ", ["usedTokens"], " tokens utilisés"],
   "e284d76bb8a2f715": [["used"], " tokens sur ", ["max"]],
-  "f706aecb14cff5d5": ["Entrée : ", ["tokens"], ", ", ["cached"], " en cache"],
-  "4dfea773d58f15a8": ["Entrée : ", ["tokens"]],
-  "a9de1f058a7e1f55": ["Sortie : ", ["tokens"]],
+  "f706aecb14cff5d5": ["Input: ", ["tokens"], ", ", ["cached"], " cached"],
+  "4dfea773d58f15a8": ["Input: ", ["tokens"]],
+  "a9de1f058a7e1f55": ["Output: ", ["tokens"]],
   "95937b8d260b6a03": [["timeLeft"], " % de la fenêtre restant"],
   "faee49a94a7f52f7": ["Réinitialisation dans ", ["duration"], " · ", ["time"]],
   "97e259062514b692": [["left"], " % restant"],
@@ -12264,8 +12263,8 @@
       "count",
       "plural",
       {
-        "one": [["count"], " agent actif"],
-        "other": [["count"], " agents actifs"]
+        "one": [["count"], " active agent"],
+        "other": [["count"], " active agents"]
       }
     ]
   ],
@@ -13472,7 +13471,7 @@
   "3c36a7c887389a2b": "Échec de la capture d’écran. Réessayez.",
   "d42b8c628ac8a27d": "Réponse de pliage Android inattendue.",
   "c586847a4804bd0e": ["Échec de la commande de pliage (", ["status"], ")."],
-  "1d693f240f41851d": "Citer",
+  "1d693f240f41851d": "Quote",
   "f3722f25e8b86480": "Supprimer le commentaire",
   "af7899e312a4e8a6": "Ajouter un commentaire…",
   "2460963f1dc69e20": ["Commenter les lignes ", ["rangeLabel"]],
@@ -13674,9 +13673,9 @@
     },
     ". Vérifiez le chemin du lien ou retrouvez le fichier dans Fichiers."
   ],
-  "dcb66ca96253d444": "Citer la sélection dans la zone de saisie",
-  "d1e9fedec3944e77": "Commenter la sélection",
-  "742ebcf8df19d4d8": "Commenter",
+  "dcb66ca96253d444": "Quote selection in composer",
+  "d1e9fedec3944e77": "Comment on selection",
+  "742ebcf8df19d4d8": "Comment",
   "a88409ec4e4a99a3": "Impossible de charger la police.",
   "e57f07999371a29c": "Les aperçus de polices sont limités à 10 Mo.",
   "2e6b284aee404f34": "La police est indisponible.",
@@ -15222,7 +15221,7 @@
   "5bfd2fec5d870931": "Approbation...",
   "b581e95321046024": "Confirmer l’approbation ?",
   "4126e9ffcc03ecca": "Autoriser l’exécution des workflows",
-  "f398801cdffd7c63": "Vous avez approuvé",
+  "f398801cdffd7c63": "You approved",
   "1549a5d96bbb3b25": "Approuver",
   "249c643b02ef3ea5": [
     "Extraire cette",
@@ -16691,7 +16690,7 @@
   ],
   "3067f0998a85baff": ["Ouvrir le profil de ", ["login"]],
   "e8f34134e0717d84": "Ouvrir le profil",
-  "7a05b13179a956f4": "Sans accès en écriture, votre approbation est visible mais ne compte pas pour les revues requises.",
+  "7a05b13179a956f4": "Without write access, your approval is visible but doesn't count toward required reviews.",
   "536afa69113b3cdc": "PR qui demandent ma revue",
   "3c0e3770fb13d6a9": "Les données de la pile sont peut-être obsolètes. Nous n’avons pas pu les actualiser.",
   "3b020e1cfbe7b7de": "Actualisation de la pile… Affichage des données enregistrées.",
@@ -20502,7 +20501,7 @@
   "086390aaf8ac8864": "Afficher les skills dans le menu slash",
   "a8b9148b7c375981": "Zone de saisie en texte enrichi",
   "707775b217e0ff0b": "Raccourci d’envoi",
-  "291741e84bb0c0fd": "Redimensionner les images jointes",
+  "291741e84bb0c0fd": "Resize image attachments",
   "606a5e428d8689d7": "Comportement des relances",
   "a31a6194d7041928": "Ouvrir les sous-agents et discussions annexes dans",
   "9ef3a733ac26bb62": "Appels d’outils dans la discussion",
@@ -20554,8 +20553,8 @@
   "38eb041dfa98da64": "Réinitialiser la zone de saisie en texte enrichi à la valeur par défaut",
   "eeaf7e17a6924e98": "Choisissez quand Enter envoie un prompt ou insère une nouvelle ligne",
   "9258c0e31a62c306": "Réinitialiser le raccourci d’envoi à la valeur par défaut",
-  "0385e3e3daecde0e": "Redimensionne les images jointes à 2000px maximum sur le côté le plus long. Désactivez pour conserver les dimensions d’origine jusqu’à 10 Mo ; certains fournisseurs refusent les images trop grandes dans les longs fils. Enregistré sur cet appareil.",
-  "1665f300c7036112": "Réinitialiser le redimensionnement des images jointes par défaut",
+  "0385e3e3daecde0e": "Scale attached images to at most 2000px on the longest edge. Turn off to keep original dimensions up to 10 MB; some providers reject oversized images in long threads. Saved on this device.",
+  "1665f300c7036112": "Reset image attachment resizing to default",
   "67684646fd3d0740": "Inclut aussi les skills dans le menu de commandes /. Les skills apparaissent toujours quand vous tapez $.",
   "5330d83faeb09d76": "Réinitialiser les skills dans le menu slash à la valeur par défaut",
   "35e215c75ee4d42c": "Relances",
@@ -20878,8 +20877,8 @@
       "count",
       "plural",
       {
-        "one": [["count"], " serveur MCP requiert votre attention"],
-        "other": [["count"], " serveurs MCP requièrent votre attention"]
+        "one": [["count"], " MCP server needs attention"],
+        "other": [["count"], " MCP servers need attention"]
       }
     ]
   ],
@@ -22104,8 +22103,8 @@
   "66029954dc3532cb": "Serveurs MCP",
   "c5f83d20a9dc96d6": "Les serveurs MCP s'appliquent à tout l'environnement. Sélectionnez Tous les projets pour les modifier.",
   "969c6dfdfacd5f51": "Requiert votre attention",
-  "7acaee18e3a7470e": ["Connexion requise pour ", ["provider"]],
-  "30a9a76e5bc07697": ["Échec du démarrage dans ", ["provider"]],
+  "7acaee18e3a7470e": [["provider"], " needs a sign-in"],
+  "30a9a76e5bc07697": ["Failed to start in ", ["provider"]],
   "50c4ca8304c74866": ["Impossible de retirer ", ["server"]],
   "e63d54d19bfab6c5": [["server"], " retiré"],
   "0091f5f231c52bd1": ["Remove ", ["server"], " from Nuko"],
@@ -22617,7 +22616,7 @@
   "4a474a930795b92a": "commande menu dollar $ slash /",
   "6f260bda07e34519": "zone de saisie texte enrichi tiptap gras italique markdown stylé wysiwyg",
   "6aa85bf2d9d5f5e1": "entrée retour commande ctrl multiligne prompt nouvelle ligne zone de saisie",
-  "299583213d216715": "redimensionner réduire 2000px original pleine résolution photo capture envoi éditeur",
+  "299583213d216715": "downscale scale 2000px original full resolution photo screenshot upload composer",
   "f4746c09bca05263": "file d’attente réorienter tour en cours envoyer comportement par défaut zone de saisie",
   "638e14382e89a758": "sous-agent discussion annexe fil associé clic panneau droit panneau latéral vue principale commande ctrl clic du milieu",
   "dc537c6650e2c7b3": "installé cli versions plus récentes disponibles codex claude cursor grok fx kiro opencode",
@@ -24400,12 +24399,6 @@
   "41b680486d9a3d52": "Une règle pour chaque Bot : Mettre à jour l’enregistre aussi dans la mémoire partagée.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Mettre à jour",
-  "c063e1b40127540e": "Accepted.",
-  "c3a3d14746c44590": "Ignoré. Cette suggestion ne sera plus proposée.",
-  "a68459ba97a35dbb": "Retiré.",
-  "1c8ead535ab5d4ef": "Cela n’a pas été transmis, ou son résultat est inconnu. Il s’affichera ici dès que Nuko répondra à nouveau.",
-  "0d520df40c9252a9": "Accepter",
-  "68965c391101effe": "Ignorer",
   "870af6b844cabc9f": [
     "Asked ",
     {
@@ -24851,7 +24844,6 @@
   "41557df2d71f4807": "Ce qui s’est passé",
   "ce97bf46c897b503": [["title"], " attend votre réponse"],
   "eb535a7c68d647a0": "Propose une modification de ses instructions",
-  "0aee096b9bc92a22": "A une suggestion pour vous",
   "cb1114b72cd05d06": "Exécuter cette commande ?",
   "c0242ad8f4c5315a": "Modifier ce fichier ?",
   "148b9f849222bc2d": "Lire ce fichier ?",
@@ -24866,16 +24858,8 @@
   "d9802316d50bf810": "Obsolète : les instructions ont changé",
   "8296c1767ef32016": "Mis à jour",
   "c842ad1c82fba522": "Pas maintenant",
-  "aef83e73f199a71a": "Accepté",
   "ef82e97e915dc485": "Ouvrir la discussion",
   "a79ed0a130d1c8ec": "Ouvrir la conversation",
-  "56f4501a0300dfba": [
-    "Action prévue : ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "6b67d75d1ab8e512": [
     "À ",
     {

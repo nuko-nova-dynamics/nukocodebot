@@ -14,6 +14,9 @@ import { installCatchUpRoutine } from "./install-routine.ts";
 import {
   args,
   Skip,
+  buildHosts,
+  missingMaintenanceFiles,
+  stopWaitingForBuildHost,
   assertCatchUpAgentIdle,
   assertRemote,
   build,
@@ -284,6 +287,8 @@ await job(
     // server unit. Every run does it first, so it lands on the next scheduled run.
     const installed = existingBuild(root, "current");
     if (action === "update" && installed && !dryRun && !sandbox) refreshServerUnit(installed, note);
+    // A wait from when build hosts were set must not carry over to when they are set again.
+    if (buildHosts().length === 0 && !dryRun) stopWaitingForBuildHost(root);
     step("Fetch Nuko main");
     assertRemote(repo, "origin", sandbox);
     gitFetch(repo, "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);
@@ -309,9 +314,12 @@ await job(
     if (action === "update" && !active && !dryRun) throw new Error("Install Nuko before updating.");
     if (action === "update" && active && git(active, "rev-parse", "HEAD") === commit) {
       if (!dryRun) {
-        step("Refresh installed maintenance scripts");
-        if (sandbox) refreshMaintenance(root, active, repo);
-        else refreshJobs(active, note);
+        // An earlier commit installed on the way to the tip keeps the updater that continues there.
+        if (commit === tip) {
+          step("Refresh installed maintenance scripts");
+          if (sandbox) refreshMaintenance(root, active, repo);
+          else refreshJobs(active, note);
+        }
       }
       // A --commit run that stopped after the switch left today's failed tip on record.
       if (pinned && commit !== tip && !dryRun)
@@ -371,8 +379,41 @@ await job(
     let keep = false;
     let restoreUnconfirmed = false;
     try {
-      step("Build server and web app");
-      build(candidate);
+      const hosts = buildHosts();
+      // An older updater installed this build's scripts without files it added; install them
+      // before this run needs remote-build.ts.
+      const missing = active && !sandbox && !dryRun ? missingMaintenanceFiles(root, active) : [];
+      if (hosts.length > 0 && missing.length > 0) {
+        note(`Installing maintenance files an older updater left out: ${missing.join(", ")}.`);
+        refreshMaintenance(root, active!, repo);
+      }
+      if (hosts.length === 0) {
+        step("Build server and web app");
+        build(candidate);
+      } else {
+        // This machine runs Bots; another one builds, and this one checks and installs the copy.
+        step("Copy the build from a build host");
+        // Loaded only here: an updater installed without it still runs where no host is set.
+        const { NoBuildHost, remoteBuild, waitForBuildHost } = await import("./remote-build.ts");
+        const asked = new Date();
+        try {
+          remoteBuild({
+            hosts,
+            candidate,
+            commit,
+            origin: git(repo, "remote", "get-url", "origin"),
+            active,
+            note,
+          });
+        } catch (error) {
+          if (!(error instanceof NoBuildHost)) {
+            stopWaitingForBuildHost(root);
+            throw error;
+          }
+          throw waitForBuildHost(root, error, asked);
+        }
+        stopWaitingForBuildHost(root);
+      }
       if (NodeFS.existsSync(databasePath(root))) {
         step("Test migration on a copy of the database");
         // A failed update switches back to the installed build, so it must open the result too.
@@ -479,9 +520,14 @@ await job(
       if (action === "install" && options.values["catch-up"] && !sandbox)
         await installCatchUpRoutine(repo, root);
       if (action === "update" || sandbox) {
-        step("Refresh installed maintenance scripts");
-        if (sandbox) refreshMaintenance(root, candidate, repo);
-        else refreshJobs(candidate, note);
+        // An earlier commit installed on the way to the tip can predate maintenance files this
+        // updater uses; the updater that continues to the tip stays.
+        if (commit !== tip) note("Kept the installed maintenance scripts for the run to the tip.");
+        else {
+          step("Refresh installed maintenance scripts");
+          if (sandbox) refreshMaintenance(root, candidate, repo);
+          else refreshJobs(candidate, note);
+        }
       }
       note(`Active build ${commit}`);
     } finally {

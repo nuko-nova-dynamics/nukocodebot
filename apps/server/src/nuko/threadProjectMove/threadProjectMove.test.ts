@@ -350,7 +350,7 @@ it.effect("moves 516 threads, archives them, and the emptied project deletes wit
     const sql = yield* SqlClient.SqlClient;
     yield* seedProject(SITE);
     yield* seedProject(CHURCH);
-    // The OLED's shape: 12 top-level threads (2 archived) with 42 subagents each.
+    // The laptop's shape: 12 top-level threads (2 archived) with 42 subagents each.
     const threads = Array.from({ length: 12 }, (_, index) => {
       const parent = appThread(`top-${index}`, SITE, { archived: index < 2 });
       const children = Array.from({ length: 42 }, (_, childIndex) =>

@@ -314,18 +314,20 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       settings,
       "Failed to encode Claude CLI settings.",
     );
-    // The user's settings can hold credentials; a file keeps them out of the process list.
-    const settingsFile = investigate || standby; // nuko:
-    const settingsArgument = settingsFile // nuko:
-      ? yield* fileSystem
-          .makeTempFileScoped({ prefix: "t3code-claude-settings-", suffix: ".json" })
-          .pipe(
-            Effect.tap((filePath) => fileSystem.writeFileString(filePath, settingsJson)),
-            Effect.mapError((cause) =>
-              normalizeCliError("claude", operation, cause, "Failed to write Claude CLI settings"),
-            ),
-          )
-      : settingsJson;
+    // The settings can hold credentials (a proxy token in `env`), and every user can read a
+    // process's arguments, so they go in a file in a private temporary directory.
+    const settingsArgument = yield* fileSystem
+      .makeTempFileScoped({ prefix: "t3code-claude-settings-", suffix: ".json" })
+      .pipe(
+        Effect.tap((filePath) =>
+          fileSystem
+            .chmod(filePath, 0o600)
+            .pipe(Effect.andThen(fileSystem.writeFileString(filePath, settingsJson))),
+        ),
+        Effect.mapError((cause) =>
+          normalizeCliError("claude", operation, cause, "Failed to write Claude CLI settings"),
+        ),
+      );
 
     // `claude -p` accepts images only as content blocks of a stream-json user message.
     const apiModelId = resolveClaudeCatalogApiModelId(catalog, resolvedModelSelection);

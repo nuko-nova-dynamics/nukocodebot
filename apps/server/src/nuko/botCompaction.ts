@@ -44,7 +44,7 @@ export const nukoBotCompactionInstructions = (botThreadId?: ThreadId): string =>
 - Every commitment you made to {{owner}}, such as "I'll tell you when it finishes".
 - What {{owner}} last asked for, in {{their}} words.
 - Exact identifiers still needed (PR numbers, commit SHAs, branch names, file paths, URLs).
-- Active rule changes or retired rules (tombstones); never re-introduce a retired rule.
+- Active rule changes.
 - Uncertain claims or working hypotheses under "## Unverified / Working Hypotheses" as "UNVERIFIED: <claim> (basis: <basis>)" (never state them as fact).
 Drop tool output and worker text that is already saved in notes or memory; keep only what you concluded from it.`);
   if (botThreadId === undefined) return base;
@@ -991,7 +991,6 @@ export interface ActiveStateAnchorResult {
   readonly counts: {
     readonly promises: number;
     readonly waits: number;
-    readonly intents: number;
     readonly retiredRules: number;
     readonly forgetTombstones: number;
   };
@@ -1003,7 +1002,7 @@ const sanitizeAnchorLine = (text: string, maxLen = 140): string =>
   maskSecretsIn(text).text.replace(/\s+/gu, " ").trim().slice(0, maxLen);
 
 /**
- * Synthesizes a deterministic `[Active State Anchor]` from SQLite promises, waits, armed intents,
+ * Synthesizes a deterministic `[Active State Anchor]` from SQLite promises, check-backs waiting on a condition,
  * retired rules, and forget tombstones so commitments survive repeated compactions.
  */
 export const buildActiveStateAnchor = Effect.fn("Nuko.buildActiveStateAnchor")(function* (
@@ -1011,12 +1010,10 @@ export const buildActiveStateAnchor = Effect.fn("Nuko.buildActiveStateAnchor")(f
   botThreadId: ThreadId,
   options?: {
     readonly maxChars?: number | undefined;
-    readonly nowIso?: string | undefined;
     readonly nowMs?: number | undefined;
   },
 ): Effect.fn.Return<ActiveStateAnchorResult> {
   const nowMs = options?.nowMs ?? (yield* Clock.currentTimeMillis);
-  const nowIso = options?.nowIso ?? DateTime.formatIso(DateTime.makeUnsafe(nowMs));
   const maxChars = Math.max(
     320,
     Math.min(4_000, options?.maxChars ?? DEFAULT_ACTIVE_STATE_ANCHOR_MAX_CHARS),
@@ -1041,22 +1038,13 @@ export const buildActiveStateAnchor = Effect.fn("Nuko.buildActiveStateAnchor")(f
     sql === undefined
       ? []
       : yield* safeQuery(
-          sql<{ readonly label: string; readonly on_match: string; readonly expires_at: string }>`
-            SELECT label, on_match, expires_at FROM nuko_bot_waits
-            WHERE bot_thread_id = ${botThreadId} AND state = 'armed'
-            ORDER BY created_at DESC
-            LIMIT 8
-          `,
-        );
-
-  const intents =
-    sql === undefined
-      ? []
-      : yield* safeQuery(
-          sql<{ readonly trigger_terms_json: string; readonly action_note: string }>`
-            SELECT trigger_terms_json, action_note FROM nuko_standing_intents
-            WHERE bot_thread_id = ${botThreadId} AND state = 'armed' AND expires_at > ${nowIso}
-            ORDER BY updated_at DESC
+          sql<{ readonly note: string; readonly run_at: string }>`
+            SELECT note, run_at FROM nuko_check_backs
+            WHERE bot_thread_id = ${botThreadId} AND state = 'scheduled' AND until_json IS NOT NULL
+            UNION ALL
+            SELECT note, run_at FROM nuko_thread_reminders
+            WHERE bot_thread_id = ${botThreadId} AND state = 'scheduled' AND until_json IS NOT NULL
+            ORDER BY run_at ASC
             LIMIT 8
           `,
         );
@@ -1081,7 +1069,6 @@ export const buildActiveStateAnchor = Effect.fn("Nuko.buildActiveStateAnchor")(f
   const counts = {
     promises: promises.length,
     waits: waits.length,
-    intents: intents.length,
     retiredRules: retiredRules.length,
     forgetTombstones: forgetRules.length,
   };
@@ -1089,7 +1076,6 @@ export const buildActiveStateAnchor = Effect.fn("Nuko.buildActiveStateAnchor")(f
   if (
     counts.promises === 0 &&
     counts.waits === 0 &&
-    counts.intents === 0 &&
     counts.retiredRules === 0 &&
     counts.forgetTombstones === 0
   ) {
@@ -1111,29 +1097,8 @@ export const buildActiveStateAnchor = Effect.fn("Nuko.buildActiveStateAnchor")(f
   }
   if (waits.length > 0) {
     sections.push(
-      `Armed waits (${waits.length}): ${waits
-        .map((w) => `"${sanitizeAnchorLine(w.label, 80)}" -> ${sanitizeAnchorLine(w.on_match, 60)}`)
-        .join("; ")}`,
-    );
-  }
-  if (intents.length > 0) {
-    sections.push(
-      `Armed standing intents (${intents.length}): ${intents
-        .map((i) => {
-          let triggers = "";
-          try {
-            const parsed = JSON.parse(i.trigger_terms_json) as unknown;
-            if (Array.isArray(parsed)) {
-              triggers = parsed
-                .filter((v): v is string => typeof v === "string")
-                .slice(0, 3)
-                .join("/");
-            }
-          } catch {
-            // ignore malformed JSON
-          }
-          return `[${sanitizeAnchorLine(triggers || "trigger", 40)}] ${sanitizeAnchorLine(i.action_note, 90)}`;
-        })
+      `Check-backs waiting on a condition (${waits.length}): ${waits
+        .map((w) => `"${sanitizeAnchorLine(w.note, 120)}" (deadline ${w.run_at})`)
         .join("; ")}`,
     );
   }
@@ -1175,6 +1140,6 @@ export const buildActiveStateAnchor = Effect.fn("Nuko.buildActiveStateAnchor")(f
 export const nukoBotPostCompactionAnchorText = (
   sql: SqlClient.SqlClient | undefined,
   botThreadId: ThreadId,
-  options?: { readonly maxChars?: number | undefined; readonly nowIso?: string | undefined },
+  options?: { readonly maxChars?: number | undefined },
 ): Effect.Effect<string | null> =>
   buildActiveStateAnchor(sql, botThreadId, options).pipe(Effect.map((res) => res.block));

@@ -9,13 +9,11 @@ import * as NukoBotChat from "../botChat/BotChatService.ts";
 import * as NukoQuestions from "../botChat/questions.ts";
 import * as NukoDraftMail from "../behest/draftMail.ts";
 import * as CheckBacks from "../checkBacks/CheckBackService.ts";
-import * as Intents from "../intents/IntentService.ts";
+import * as CheckBackUntil from "../checkBacks/until.ts";
 import * as HistorySearch from "../memory/HistorySearchService.ts";
 import * as OpenWork from "../openWork/OpenWorkService.ts";
-import * as Proposals from "../proposals/ProposalService.ts";
 import * as Rsi from "../rsi/RsiService.ts";
 import { restartPauseLayer } from "../restartPause.ts";
-import * as Waits from "../waits/WaitService.ts";
 import * as Watchers from "../watchers/WatcherService.ts";
 import * as RoutineService from "./RoutineService.ts";
 
@@ -90,23 +88,12 @@ export const withRoutines = <E, R>(bots: Layer.Layer<BotService.BotService, E, R
           ),
         ),
         Layer.provideMerge(
-          Waits.daemon.pipe(
-            Layer.provideMerge(Waits.layer.pipe(Layer.provide(restartPauseLayer))),
-            Layer.provide(Waits.defaultProbesLayer),
-          ),
-        ),
-        Layer.provideMerge(
           CheckBacks.daemon.pipe(
             Layer.provideMerge(CheckBacks.layer.pipe(Layer.provide(restartPauseLayer))),
+            Layer.provide(CheckBackUntil.defaultProbesLayer),
           ),
         ),
         Layer.provideMerge(HistorySearch.layer),
-        Layer.provideMerge(Intents.layer),
-        Layer.provideMerge(
-          Proposals.daemon.pipe(
-            Layer.provideMerge(Proposals.layer.pipe(Layer.provide(restartPauseLayer))),
-          ),
-        ),
       ),
     ),
   );

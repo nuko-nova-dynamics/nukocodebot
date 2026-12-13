@@ -19,7 +19,7 @@ const layerUnusedTailscaleExternalServices = Layer.mergeAll(
 
 const protonAndTailscaleInterfaces = {
   pvpnksintrf1: [{ address: "100.85.0.1", family: "IPv4", internal: false }],
-  tailscale0: [{ address: "100.74.126.34", family: "IPv4", internal: false }],
+  tailscale0: [{ address: "100.64.0.1", family: "IPv4", internal: false }],
 };
 
 describe("tailscale endpoint provider", () => {
@@ -28,11 +28,11 @@ describe("tailscale endpoint provider", () => {
       const endpoints = yield* resolveTailscaleAdvertisedEndpoints({
         port: 3773,
         networkInterfaces: protonAndTailscaleInterfaces,
-        statusJson: `{"Self":{"TailscaleIPs":["100.74.126.34"]}}`,
+        statusJson: `{"Self":{"TailscaleIPs":["100.64.0.1"]}}`,
       });
       assert.deepEqual(
         endpoints.map((endpoint) => endpoint.httpBaseUrl),
-        ["http://100.74.126.34:3773/"],
+        ["http://100.64.0.1:3773/"],
       );
     }).pipe(Effect.provide(layerUnusedTailscaleExternalServices)),
   );
@@ -46,7 +46,7 @@ describe("tailscale endpoint provider", () => {
           networkInterfaces: {
             utun3: [{ address: "100.85.0.1", family: "IPv4", internal: false }],
             utun4: [
-              { address: "100.74.126.34", family: "IPv4", internal: false },
+              { address: "100.64.0.1", family: "IPv4", internal: false },
               { address: "fd7a:115c:a1e0::1234", family: "IPv6", internal: false },
             ],
           },
@@ -54,7 +54,7 @@ describe("tailscale endpoint provider", () => {
         });
         assert.deepEqual(
           endpoints.map((endpoint) => endpoint.httpBaseUrl),
-          ["http://100.74.126.34:3773/"],
+          ["http://100.64.0.1:3773/"],
         );
       }).pipe(Effect.provide(layerUnusedTailscaleExternalServices)),
   );

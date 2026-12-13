@@ -24,18 +24,15 @@ import { ProjectService } from "../../project/ProjectService.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ScheduledTaskService } from "../../scheduledTasks/ScheduledTaskService.ts";
 import { CheckBackService } from "../checkBacks/CheckBackService.ts";
-import { IntentService } from "../intents/IntentService.ts";
 import { NukoMaintenanceToolkit, nukoMaintenanceHandlers } from "../maintenanceStatus.ts";
 import { BotHistorySearchService } from "../memory/HistorySearchService.ts";
 import { registerBotMemoryTools } from "../memory/register.ts";
 import { BotMemoryToolkit } from "../memory/tools.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { renderOwnerJson, setNukoOwner } from "../owner.ts";
-import { ProposalService } from "../proposals/ProposalService.ts";
 import * as NukoRoutineTools from "../routines/mcp.ts";
 import { RoutineService } from "../routines/RoutineService.ts";
 import * as NukoThreadMove from "../threadProjectMove/mcp.ts";
-import { WaitService } from "../waits/WaitService.ts";
 import { WatcherService } from "../watchers/WatcherService.ts";
 import { nukoCompactOutputSchema, nukoCompactOutputSchemaField } from "./compactSchema.ts";
 import { NUKO_CORE_EAGER_BOT_TOOLS } from "./eagerTools.ts";
@@ -44,7 +41,6 @@ const mockServices = Layer.mergeAll(
   Layer.mock(BotHistorySearchService)({}),
   Layer.mock(BotService)({}),
   Layer.mock(CheckBackService)({}),
-  Layer.mock(IntentService)({}),
   Layer.mock(ManagedProjectFolders)({ namedProjectsRoot: "" }),
   Layer.mock(OpenWork)({}),
   Layer.mock(OrchestratorMcpService)({}),
@@ -52,13 +48,11 @@ const mockServices = Layer.mergeAll(
   Layer.mock(PeerMcpClient)({}),
   Layer.mock(ProjectService)({}),
   Layer.mock(ProjectionStoreV2)({}),
-  Layer.mock(ProposalService)({}),
   Layer.mock(ProviderRegistry)({}),
   Layer.mock(RoutineService)({}),
   Layer.mock(ScheduledTaskService)({}),
   ServerConfig.layerTest(process.cwd(), { prefix: "nuko-compact-schema-test-" }),
   Layer.mock(ThreadManagementService)({}),
-  Layer.mock(WaitService)({}),
   Layer.mock(WatcherService)({}),
   NodeSqliteClient.layer({ filename: ":memory:" }),
 );
@@ -422,13 +416,13 @@ describe("nukoCompactOutputSchema", () => {
   });
 
   it("compacts advertised outputSchema across all registered Nuko tools and eager Bot tools while preserving inputSchema byte-for-byte", async () => {
-    const owner = { name: "Julio", pronouns: "he" } as const;
+    const owner = { name: "Alex", pronouns: "he" } as const;
     setNukoOwner(owner);
     const advertisedTools = await registerWithMcpHttpServer();
     const rawByName = rawNukoToolsByName();
 
     expect(advertisedTools.length).toBe(rawByName.size);
-    expect(advertisedTools.length).toBeGreaterThanOrEqual(72);
+    expect(advertisedTools.length).toBeGreaterThanOrEqual(71);
 
     let allBeforeChars = 0;
     let allAfterChars = 0;

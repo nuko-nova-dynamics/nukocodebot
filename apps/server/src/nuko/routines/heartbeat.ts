@@ -162,6 +162,8 @@ export interface HeartbeatSnapshot {
   readonly peerLinks?: ReadonlyArray<HeartbeatPeerLink> | undefined;
   /** Optional native RSI backlog and budget summary for this Bot. */
   readonly rsiSummary?: string | null | undefined;
+  /** nuko: a read the snapshot needs failed and was left out. */
+  readonly readFailed?: true | undefined;
 }
 
 const PULL_REQUEST_ORDER = { blocked: 0, ready: 1, working: 2 } as const;
@@ -653,9 +655,15 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
   readonly taskId: ScheduledTaskId;
   readonly environmentId?: EnvironmentId | undefined;
 }) {
+  // nuko: a read the snapshot leaves out makes it incomplete for a NukoScript program.
+  let readFailed = false;
+  const failedRead = <A>(fallback: A) => {
+    readFailed = true;
+    return fallback;
+  };
   const bot = yield* input.projections
     .findThread(input.botThreadId)
-    .pipe(Effect.orElseSucceed(() => null));
+    .pipe(Effect.orElseSucceed(() => failedRead(null)));
   const config = bot?.botConfig ?? null;
   const assignedProjects = config?.projects ?? [];
   const localEnvironmentId: EnvironmentId | null =
@@ -740,7 +748,7 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
     FROM nuko_routines AS r JOIN scheduled_tasks AS t ON t.task_id = r.task_id
     WHERE r.bot_thread_id = ${input.botThreadId} AND r.disabled_reason IS NULL
     ORDER BY t.title
-  `.pipe(Effect.orElseSucceed(() => []));
+  `.pipe(Effect.orElseSucceed(() => failedRead([])));
   const result = (row: (typeof rows)[number]) =>
     row.last_result_kind === null || row.last_result_at === null
       ? null
@@ -756,7 +764,7 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
     WHERE task_id = ${input.taskId} AND state = 'settled' AND result_kind = 'attention'
     ORDER BY settled_at DESC
     LIMIT 1
-  `.pipe(Effect.orElseSucceed(() => []));
+  `.pipe(Effect.orElseSucceed(() => failedRead([])));
   const lastReportedRow = lastReportedRows[0];
   const lastReportedHeartbeat =
     lastReportedRow?.result_kind != null && lastReportedRow.settled_at != null
@@ -785,7 +793,7 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
                 )
               : Effect.succeed(null),
           ),
-          Effect.orElseSucceed(() => null),
+          Effect.orElseSucceed(() => failedRead(null)),
         )
       : null;
   // A catch-up failure that is not new is not new as the catch-up routine's result either.
@@ -829,6 +837,7 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
           )
         : null,
     ...(projectPullRequests === null ? {} : { projectPullRequests }),
+    ...(readFailed ? { readFailed: true } : {}),
   };
   return snapshot;
 });
@@ -978,6 +987,44 @@ export const heartbeatSnapshotFingerprint = (
 };
 
 /**
+ * Whether a heartbeat's snapshot holds everything the checklist needs, so a deterministic check
+ * may stand in for the model: every project's pull requests read in full, no standing goal with a
+ * `verifyCommand` (only an agent runs those), the worker list not truncated, linked machines and
+ * pull requests read without error, and a previous heartbeat that neither failed nor left a gap.
+ */
+const heartbeatEvidenceComplete = (input: {
+  readonly hasProjects: boolean;
+  readonly lastHeartbeat: HeartbeatSnapshot["lastHeartbeat"];
+  readonly pullRequests: HeartbeatSnapshot["pullRequests"];
+  readonly projectPullRequests?: HeartbeatSnapshot["projectPullRequests"];
+  readonly workersTruncated?: boolean | undefined;
+  readonly peerLinksError?: boolean | undefined;
+  readonly hasVerifyCommandGoals?: boolean | undefined;
+}): boolean => {
+  if (input.hasVerifyCommandGoals === true) return false;
+  if (input.hasProjects) {
+    const projectPrs = input.projectPullRequests;
+    if (
+      projectPrs === undefined ||
+      projectPrs === null ||
+      "error" in projectPrs ||
+      !projectPrs.complete
+    ) {
+      return false;
+    }
+  }
+  if (input.workersTruncated === true) return false;
+  if (input.peerLinksError === true) return false;
+  if (input.lastHeartbeat === null || input.lastHeartbeat.kind === "failed") return false;
+  if (/^\s*gap:/im.test(input.lastHeartbeat.text)) return false;
+  return !(
+    input.pullRequests !== undefined &&
+    input.pullRequests !== null &&
+    "error" in input.pullRequests
+  );
+};
+
+/**
  * Whether an automatic heartbeat tick can skip launching an LLM worker cleanly with zero loss of
  * coverage: never skips manual `runNow`, custom checklists, project-owning Bots without complete
  * project PR coverage, standing goals with `verifyCommand`, first-ever heartbeats, prior failed
@@ -999,29 +1046,7 @@ export const canSkipUnchangedHeartbeat = (input: {
 }): boolean => {
   if (input.isManual) return false;
   if (input.checklistPrompt.trim() !== NUKO_HEARTBEAT_CHECKLIST.trim()) return false;
-  if (input.hasVerifyCommandGoals === true) return false;
-  if (input.hasProjects) {
-    const projectPrs = input.projectPullRequests;
-    if (
-      projectPrs === undefined ||
-      projectPrs === null ||
-      "error" in projectPrs ||
-      !projectPrs.complete
-    ) {
-      return false;
-    }
-  }
-  if (input.workersTruncated === true) return false;
-  if (input.peerLinksError === true) return false;
-  if (input.lastHeartbeat === null || input.lastHeartbeat.kind === "failed") return false;
-  if (/^\s*gap:/im.test(input.lastHeartbeat.text)) return false;
-  if (
-    input.pullRequests !== undefined &&
-    input.pullRequests !== null &&
-    "error" in input.pullRequests
-  ) {
-    return false;
-  }
+  if (!heartbeatEvidenceComplete(input)) return false;
   return input.previousHash !== null && input.previousHash === input.currentHash;
 };
 
@@ -1342,6 +1367,32 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
     builtIn: heartbeatRunText(enrichedSnapshot),
     modelSelection: adapted.modelSelection,
     snapshotHash,
+    // nuko: what a NukoScript heartbeat program reads, and whether its "nothing" may stand.
+    snapshot: enrichedSnapshot,
+    // A program sees only what the snapshot lists; the model could still read what it hides.
+    evidenceComplete:
+      // The snapshot covers the default checklist; a custom one can ask for checks it lacks
+      // (a shell command, another tool), so a program for it only ever runs in shadow.
+      !isCustomChecklist &&
+      // Without the Bot, its projects are unknown, so their pull request coverage is too.
+      bot !== null &&
+      // Whether a goal's written criteria are met is not in the snapshot.
+      !(enrichedSnapshot.goals ?? []).some((goal) => (goal.criteria ?? "").trim() !== "") &&
+      enrichedSnapshot.readFailed !== true &&
+      enrichedSnapshot.openWorkHidden === 0 &&
+      (enrichedSnapshot.pullRequests === undefined ||
+        enrichedSnapshot.pullRequests === null ||
+        ("open" in enrichedSnapshot.pullRequests &&
+          enrichedSnapshot.pullRequests.open.length >= enrichedSnapshot.pullRequests.total)) &&
+      heartbeatEvidenceComplete({
+        hasProjects,
+        lastHeartbeat: enrichedSnapshot.lastHeartbeat,
+        pullRequests: enrichedSnapshot.pullRequests,
+        projectPullRequests: enrichedSnapshot.projectPullRequests,
+        workersTruncated: workerResult.truncated,
+        peerLinksError: linkResult.error,
+        hasVerifyCommandGoals,
+      }),
   } as const;
 });
 

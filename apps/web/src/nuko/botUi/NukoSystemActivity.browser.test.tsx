@@ -114,7 +114,7 @@ function buildSystemActivityFixture(): FakeThread {
       ...baseItem(rFlush, "item-flush-prompt", 2, 24),
       type: "user_message",
       messageId: MessageId.make(flushId),
-      text: "[Pre-compaction memory flush, from Nuko]\nThis chat is about to compact while the prompt cache is warm. Save any durable facts, decisions, or preferences from recent turns using t3_bot_remember or t3_bot_note_write. Do not call send_to_user or message Julio. When done, reply FLUSHED.",
+      text: "[Pre-compaction memory flush, from Nuko]\nThis chat is about to compact while the prompt cache is warm. Save any durable facts, decisions, or preferences from recent turns using t3_bot_remember or t3_bot_note_write. Do not call send_to_user or message Alex. When done, reply FLUSHED.",
       attachments: [],
       createdBy: "agent",
       creationSource: "server",
@@ -222,7 +222,9 @@ describe("Nuko Bot system activity visibility", () => {
     try {
       await vi.waitFor(
         () => {
-          expect(screen.container.textContent).toContain("Check if the nightly release build is green.");
+          expect(screen.container.textContent).toContain(
+            "Check if the nightly release build is green.",
+          );
           expect(screen.container.textContent).toContain(
             "All checks passed on main. Ready for the evening batch.",
           );

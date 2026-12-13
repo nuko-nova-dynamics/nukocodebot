@@ -174,7 +174,7 @@ describe("BotAutoSettle Tier 1", () => {
                   {
                     kind: "done",
                     severity: 92,
-                    machine: "hermes-home",
+                    machine: "laptop",
                     threadId: candidate.threadId,
                     evidence: "PR #701 was merged after the worker asked for a merge decision.",
                     suggestedAction: "none",
@@ -205,7 +205,7 @@ describe("BotAutoSettle Tier 1", () => {
                 {
                   kind: "not_done",
                   severity: 95,
-                  machine: "hermes-home",
+                  machine: "laptop",
                   threadId: candidate.threadId,
                   evidence: "Worker is still waiting on external confirmation.",
                   suggestedAction: "none",
@@ -385,7 +385,7 @@ describe("BotAutoSettleService sweep", () => {
         const localWorker = ThreadId.make("mcp:launch:local-done");
         const localRoutine = ThreadId.make("routine-run-1");
         const linkedWorker = ThreadId.make("mcp:launch:linked-done");
-        const linkedEnv = EnvironmentId.make("env-buypower");
+        const linkedEnv = EnvironmentId.make("env-laptop");
 
         const insertThread = (id: string, payload: unknown) =>
           sql`INSERT INTO orchestration_v2_projection_threads (thread_id, deleted_at, archived_at, payload_json) VALUES (${id}, NULL, NULL, ${JSON.stringify(payload)})`;
@@ -393,8 +393,8 @@ describe("BotAutoSettleService sweep", () => {
         yield* insertThread(localWorker, { settledOverride: null, settledAt: null });
         yield* insertThread(localRoutine, { settledOverride: null, settledAt: null });
 
-        yield* sql`INSERT INTO nuko_open_work (id, bot_thread_id, environment_id, thread_id, state, outcome, round, machine, ended_at, changed_at) VALUES ('ow-1', ${botA}, '', ${localWorker}, 'reported', 'completed', 1, 'hermes-home', '2026-12-11T01:00:00.000Z', '2026-12-11T01:00:00.000Z')`;
-        yield* sql`INSERT INTO nuko_open_work (id, bot_thread_id, environment_id, thread_id, state, outcome, round, machine, ended_at, changed_at) VALUES ('ow-2', ${botA}, ${linkedEnv}, ${linkedWorker}, 'reported', 'completed', 1, 'buypower', '2026-12-11T01:00:00.000Z', '2026-12-11T01:00:00.000Z')`;
+        yield* sql`INSERT INTO nuko_open_work (id, bot_thread_id, environment_id, thread_id, state, outcome, round, machine, ended_at, changed_at) VALUES ('ow-1', ${botA}, '', ${localWorker}, 'reported', 'completed', 1, 'laptop', '2026-12-11T01:00:00.000Z', '2026-12-11T01:00:00.000Z')`;
+        yield* sql`INSERT INTO nuko_open_work (id, bot_thread_id, environment_id, thread_id, state, outcome, round, machine, ended_at, changed_at) VALUES ('ow-2', ${botA}, ${linkedEnv}, ${linkedWorker}, 'reported', 'completed', 1, 'laptop', '2026-12-11T01:00:00.000Z', '2026-12-11T01:00:00.000Z')`;
         yield* sql`INSERT INTO nuko_routines (task_id, bot_thread_id) VALUES ('task-1', ${botA})`;
         yield* sql`INSERT INTO nuko_routine_runs (occurrence_id, task_id, thread_id, message_id, state, result_kind, settled_at, handled_at) VALUES ('occ-1', 'task-1', ${localRoutine}, 'm-routine-start', 'settled', 'nothing', '2026-12-11T01:25:00.000Z', NULL)`;
 
@@ -450,7 +450,7 @@ describe("BotAutoSettleService sweep", () => {
             threadId: linkedWorker,
             projectId: ProjectId.make("proj-1"),
             title: "Linked done worker",
-            link: "t3-thread://v2/env-buypower/mcp:launch:linked-done",
+            link: "t3-thread://v2/env-laptop/mcp:launch:linked-done",
             createdBy: "agent",
             creationSource: "mcp",
             status: "completed",
@@ -540,7 +540,7 @@ describe("BotAutoSettleService sweep", () => {
             Layer.mergeAll(
               Layer.mock(ServerEnvironment.ServerEnvironment)({
                 getEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
-                getDescriptor: Effect.succeed({ label: "hermes-home" } as never),
+                getDescriptor: Effect.succeed({ label: "laptop" } as never),
               }),
               Layer.mock(ProjectionStore.ProjectionStoreV2)({
                 listBots: () => Effect.succeed([{ threadId: botA } as never]),
@@ -597,7 +597,7 @@ describe("BotAutoSettleService sweep", () => {
                 get: () =>
                   Effect.succeedSome({
                     environmentId: linkedEnv,
-                    label: "buypower",
+                    label: "laptop",
                     expiresAt: DateTime.makeUnsafe("2027-01-01T00:00:00.000Z"),
                   } as never),
               }),
@@ -647,14 +647,14 @@ describe("BotAutoSettleService sweep", () => {
   );
 
   it.effect(
-    "blocks scheduled reminders and armed waits (not cancelled waits), expands truncated linked reports, and retries transient Tier 1 failures",
+    "blocks scheduled reminders (not cancelled condition check-backs), expands truncated linked reports, and retries transient Tier 1 failures",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, archived_at TEXT, payload_json TEXT NOT NULL)`;
         yield* sql`CREATE TABLE nuko_open_work (id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, environment_id TEXT NOT NULL DEFAULT '', thread_id TEXT NOT NULL, state TEXT NOT NULL, outcome TEXT, round INTEGER NOT NULL DEFAULT 1, machine TEXT, ended_at TEXT, changed_at TEXT NOT NULL)`;
-        yield* sql`CREATE TABLE nuko_thread_reminders (check_back_id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, target_thread_id TEXT NOT NULL, state TEXT NOT NULL)`;
-        yield* sql`CREATE TABLE nuko_bot_waits (wait_id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, condition_json TEXT NOT NULL, state TEXT NOT NULL, wake_state TEXT NOT NULL DEFAULT 'none')`;
+        yield* sql`CREATE TABLE nuko_thread_reminders (check_back_id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, target_thread_id TEXT NOT NULL, state TEXT NOT NULL, until_json TEXT)`;
+        yield* sql`CREATE TABLE nuko_check_backs (check_back_id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, state TEXT NOT NULL, until_json TEXT)`;
 
         yield* TestClock.setTime(NOW_MS);
 
@@ -663,15 +663,15 @@ describe("BotAutoSettleService sweep", () => {
         const cancelledWaitWorker = ThreadId.make("mcp:launch:cancelled-wait");
         const grayRetryWorker = ThreadId.make("mcp:launch:gray-retry");
         const truncatedLinked = ThreadId.make("mcp:launch:truncated-linked");
-        const linkedEnv = EnvironmentId.make("env-hopper");
+        const linkedEnv = EnvironmentId.make("env-box-2");
 
         for (const id of [remindedWorker, cancelledWaitWorker, grayRetryWorker]) {
           yield* sql`INSERT INTO orchestration_v2_projection_threads (thread_id, deleted_at, archived_at, payload_json) VALUES (${id}, NULL, NULL, '{"settledOverride":null,"settledAt":null}')`;
-          yield* sql`INSERT INTO nuko_open_work (id, bot_thread_id, environment_id, thread_id, state, outcome, round, machine, ended_at, changed_at) VALUES (${`ow-${id}`}, ${botA}, '', ${id}, 'reported', 'completed', 1, 'hermes-home', '2026-12-11T01:00:00.000Z', '2026-12-11T01:00:00.000Z')`;
+          yield* sql`INSERT INTO nuko_open_work (id, bot_thread_id, environment_id, thread_id, state, outcome, round, machine, ended_at, changed_at) VALUES (${`ow-${id}`}, ${botA}, '', ${id}, 'reported', 'completed', 1, 'laptop', '2026-12-11T01:00:00.000Z', '2026-12-11T01:00:00.000Z')`;
         }
-        yield* sql`INSERT INTO nuko_open_work (id, bot_thread_id, environment_id, thread_id, state, outcome, round, machine, ended_at, changed_at) VALUES ('ow-trunc', ${botA}, ${linkedEnv}, ${truncatedLinked}, 'reported', 'completed', 1, 'hopper', '2026-12-11T01:00:00.000Z', '2026-12-11T01:00:00.000Z')`;
+        yield* sql`INSERT INTO nuko_open_work (id, bot_thread_id, environment_id, thread_id, state, outcome, round, machine, ended_at, changed_at) VALUES ('ow-trunc', ${botA}, ${linkedEnv}, ${truncatedLinked}, 'reported', 'completed', 1, 'box-2', '2026-12-11T01:00:00.000Z', '2026-12-11T01:00:00.000Z')`;
         yield* sql`INSERT INTO nuko_thread_reminders (check_back_id, bot_thread_id, target_thread_id, state) VALUES ('rem-1', ${botA}, ${remindedWorker}, 'scheduled')`;
-        yield* sql`INSERT INTO nuko_bot_waits (wait_id, bot_thread_id, condition_json, state, wake_state) VALUES ('wait-1', ${botA}, ${JSON.stringify({ threadId: cancelledWaitWorker })}, 'cancelled', 'none')`;
+        yield* sql`INSERT INTO nuko_check_backs (check_back_id, bot_thread_id, state, until_json) VALUES ('cb-1', ${botA}, 'cancelled', ${JSON.stringify({ type: "thread_idle", threadId: cancelledWaitWorker })})`;
 
         const settledLocal = new Set<string>();
         let tier1Attempts = 0;
@@ -726,7 +726,7 @@ describe("BotAutoSettleService sweep", () => {
                     {
                       kind: hasMergedPr ? "done" : "not_done",
                       severity: 95,
-                      machine: "hopper",
+                      machine: "box-2",
                       threadId: truncatedLinked,
                       evidence: hasMergedPr
                         ? "Merged PR #777 resolves approval."
@@ -744,7 +744,7 @@ describe("BotAutoSettleService sweep", () => {
                   {
                     kind: "done",
                     severity: 90,
-                    machine: "hermes-home",
+                    machine: "laptop",
                     threadId: grayRetryWorker,
                     evidence: "Decision resolved.",
                     suggestedAction: "none",
@@ -758,7 +758,7 @@ describe("BotAutoSettleService sweep", () => {
             Layer.mergeAll(
               Layer.mock(ServerEnvironment.ServerEnvironment)({
                 getEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
-                getDescriptor: Effect.succeed({ label: "hermes-home" } as never),
+                getDescriptor: Effect.succeed({ label: "laptop" } as never),
               }),
               Layer.mock(ProjectionStore.ProjectionStoreV2)({
                 listBots: () => Effect.succeed([{ threadId: botA } as never]),
@@ -823,7 +823,7 @@ describe("BotAutoSettleService sweep", () => {
                 get: () =>
                   Effect.succeedSome({
                     environmentId: linkedEnv,
-                    label: "hopper",
+                    label: "box-2",
                     expiresAt: DateTime.makeUnsafe("2027-01-01T00:00:00.000Z"),
                   } as never),
               }),
@@ -849,7 +849,7 @@ describe("BotAutoSettleService sweep", () => {
                         threadId: truncatedLinked,
                         projectId: ProjectId.make("proj-1"),
                         title: "Long linked report",
-                        link: "t3-thread://v2/env-hopper/mcp:launch:truncated-linked",
+                        link: "t3-thread://v2/env-box-2/mcp:launch:truncated-linked",
                         createdBy: "agent",
                         creationSource: "mcp",
                         status: "completed",
@@ -982,15 +982,15 @@ describe("BotAutoSettleService sweep", () => {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, archived_at TEXT, payload_json TEXT NOT NULL)`;
         yield* sql`CREATE TABLE nuko_open_work (id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, environment_id TEXT NOT NULL DEFAULT '', thread_id TEXT NOT NULL, state TEXT NOT NULL, outcome TEXT, round INTEGER NOT NULL DEFAULT 1, machine TEXT, ended_at TEXT, changed_at TEXT NOT NULL)`;
-        yield* sql`CREATE TABLE nuko_thread_reminders (check_back_id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, target_thread_id TEXT NOT NULL, state TEXT NOT NULL)`;
-        yield* sql`CREATE TABLE nuko_bot_waits (wait_id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, condition_json TEXT NOT NULL, state TEXT NOT NULL, wake_state TEXT NOT NULL DEFAULT 'none')`;
+        yield* sql`CREATE TABLE nuko_thread_reminders (check_back_id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, target_thread_id TEXT NOT NULL, state TEXT NOT NULL, until_json TEXT)`;
+        yield* sql`CREATE TABLE nuko_check_backs (check_back_id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, state TEXT NOT NULL, until_json TEXT)`;
 
         yield* TestClock.setTime(NOW_MS);
 
         const botA = ThreadId.make(BOT_A);
         const worker = ThreadId.make("mcp:launch:pr-attaches-later");
         yield* sql`INSERT INTO orchestration_v2_projection_threads (thread_id, deleted_at, archived_at, payload_json) VALUES (${worker}, NULL, NULL, '{"settledOverride":null,"settledAt":null}')`;
-        yield* sql`INSERT INTO nuko_open_work (id, bot_thread_id, environment_id, thread_id, state, outcome, round, machine, ended_at, changed_at) VALUES ('ow-pr-later', ${botA}, '', ${worker}, 'reported', 'completed', 1, 'hermes-home', '2026-12-11T01:00:00.000Z', '2026-12-11T01:00:00.000Z')`;
+        yield* sql`INSERT INTO nuko_open_work (id, bot_thread_id, environment_id, thread_id, state, outcome, round, machine, ended_at, changed_at) VALUES ('ow-pr-later', ${botA}, '', ${worker}, 'reported', 'completed', 1, 'laptop', '2026-12-11T01:00:00.000Z', '2026-12-11T01:00:00.000Z')`;
 
         let attached = false;
         let settled = false;
@@ -1013,7 +1013,7 @@ describe("BotAutoSettleService sweep", () => {
                   {
                     kind: merged ? "done" : "not_done",
                     severity: 95,
-                    machine: "hermes-home",
+                    machine: "laptop",
                     threadId: worker,
                     evidence: merged ? "PR #888 merged." : "PR #888 not merged yet.",
                     suggestedAction: "none",
@@ -1027,7 +1027,7 @@ describe("BotAutoSettleService sweep", () => {
             Layer.mergeAll(
               Layer.mock(ServerEnvironment.ServerEnvironment)({
                 getEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
-                getDescriptor: Effect.succeed({ label: "hermes-home" } as never),
+                getDescriptor: Effect.succeed({ label: "laptop" } as never),
               }),
               Layer.mock(ProjectionStore.ProjectionStoreV2)({
                 listBots: () => Effect.succeed([{ threadId: botA } as never]),

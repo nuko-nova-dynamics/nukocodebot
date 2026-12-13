@@ -8,7 +8,7 @@ const hermes = EnvironmentId.make("env-hermes");
 const mac = EnvironmentId.make("env-mac");
 const film = ThreadId.make("thread-film");
 const nico = ThreadId.make("bot-nico");
-const jwc = ThreadId.make("bot-jwc");
+const acme = ThreadId.make("bot-acme");
 const reviewThread = ThreadId.make("thread-review");
 
 const shell = (id: ThreadId, title: string, bot: boolean) => ({
@@ -22,7 +22,7 @@ const shell = (id: ThreadId, title: string, bot: boolean) => ({
 });
 const shells = new Map([
   [`${hermes}/${nico}`, shell(nico, "Nico", true)],
-  [`${mac}/${jwc}`, shell(jwc, "JWC", true)],
+  [`${mac}/${acme}`, shell(acme, "Acme", true)],
   [`${mac}/${reviewThread}`, shell(reviewThread, "Review", false)],
 ]);
 const record = (environmentId: EnvironmentId, threadId: ThreadId, title: string) => ({
@@ -69,19 +69,19 @@ describe("nukoBotMentionSends", () => {
     // Omits the Bot whose own chat the message was written in.
     expect(
       nukoBotMentionSends({
-        records: [record(hermes, nico, "Nico"), record(mac, jwc, "JWC")],
+        records: [record(hermes, nico, "Nico"), record(mac, acme, "Acme")],
         shellOf,
         from: { environmentId: hermes, threadId: nico, title: "Nico" },
         messageId: "message-2",
-        text: "Ask JWC too",
+        text: "Ask Acme too",
       }).map((send) => send.threadId),
-    ).toEqual([jwc]);
+    ).toEqual([acme]);
   });
 
   it("in a Bot's chat, sends only to a Bot the message opens with", () => {
     const send = (text: string) =>
       nukoBotMentionSends({
-        records: [record(mac, jwc, "JWC")],
+        records: [record(mac, acme, "Acme")],
         shellOf,
         from: { environmentId: hermes, threadId: nico, title: "Nico", isBot: true },
         messageId: "message-3",
@@ -89,16 +89,16 @@ describe("nukoBotMentionSends", () => {
       }).map((mention) => mention.threadId);
     const chip = formatComposerContextReference({
       kind: "thread",
-      contextId: ComposerContextId.make(`context-${jwc}`),
-      label: "JWC",
+      contextId: ComposerContextId.make(`context-${acme}`),
+      label: "Acme",
     });
     expect(send(`ask ${chip} to check the deploy`)).toEqual([]);
-    expect(send(`${chip} what's the deploy status?`)).toEqual([jwc]);
+    expect(send(`${chip} what's the deploy status?`)).toEqual([acme]);
     const reply = formatComposerContextReference({
       kind: "response",
       contextId: ComposerContextId.make("context-reply"),
       label: "Earlier answer",
     });
-    expect(send(`${reply} ${chip} and you?`)).toEqual([jwc]);
+    expect(send(`${reply} ${chip} and you?`)).toEqual([acme]);
   });
 });

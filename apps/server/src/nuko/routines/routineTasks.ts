@@ -20,8 +20,11 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Random from "effect/Random";
 import * as SqlClient from "effect/sql/SqlClient";
 import { FetchHttpClient } from "effect/http";
+
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
@@ -84,6 +87,7 @@ import {
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { routineParts, stripWebhookData } from "./checklist.ts";
 import { heartbeatLaunchParts } from "./heartbeat.ts";
+import { runHeartbeatProgram, SCRIPT_SKIP_REASON } from "../script/heartbeatTick.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
 import {
   activeOccurrences,
@@ -821,6 +825,32 @@ export const routineLaunches = Layer.effect(
       if (heartbeatPrepared !== null && "skipReason" in heartbeatPrepared) {
         yield* noteAvoidedWork("heartbeat_skip", 18_000, 0.04, heartbeatPrepared.skipReason);
         return yield* skip(input, owner, startedAt, heartbeatPrepared.skipReason);
+      }
+      // nuko: a heartbeat program may stand in for the model on this tick (off unless switched on).
+      if (heartbeatPrepared !== null && bot !== null) {
+        const decision = yield* runHeartbeatProgram({
+          sql,
+          env: yield* HostProcess.Environment,
+          taskId,
+          botThreadId: owner.botThreadId,
+          occurrenceId: input.commandId,
+          checklistPrompt: message.text,
+          snapshot: heartbeatPrepared.snapshot,
+          evidenceComplete: heartbeatPrepared.evidenceComplete,
+          isManual: isManualFire(input.commandId),
+          at: startedAt,
+          draw: yield* Random.next,
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("A heartbeat program could not run; the model runs.", { cause }).pipe(
+              Effect.as({ skip: false }),
+            ),
+          ),
+        );
+        if (decision.skip) {
+          yield* noteAvoidedWork("heartbeat_skip", 18_000, 0.04, SCRIPT_SKIP_REASON);
+          return yield* skip(input, owner, startedAt, SCRIPT_SKIP_REASON);
+        }
       }
 
       // Deterministic pair-count gate for scheduled voice checks: resolve the final model (with

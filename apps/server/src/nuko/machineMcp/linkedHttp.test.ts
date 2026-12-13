@@ -87,7 +87,7 @@ const linkScope: McpInvocationContext.McpInvocationScope = {
   thread: undefined,
   client: {
     sessionId: "link",
-    label: "hermes-home",
+    label: "laptop",
     access: "full-access",
     linked: true,
     peerEnvironmentId: EnvironmentId.make("env-home"),

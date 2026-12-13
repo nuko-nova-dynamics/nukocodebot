@@ -58,6 +58,7 @@ export * from "./nuko/botTools.ts";
 export * from "./nuko/menuBar.ts";
 export * from "./nuko/notifications.ts";
 export * from "./nuko/openWork.ts";
+export * from "./nuko/toolText.ts";
 
 export const NUKO_BOT_TITLE_MAX_CHARS = 80;
 const NUKO_BOT_MESSAGE_PREVIEW_MAX_CHARS = 140;

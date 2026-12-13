@@ -18,9 +18,9 @@ describe("Contextual Integrity (CI) Audience & Sensitivity Firewall", () => {
   it("formats and parses additive sensitivity and audience scope metadata backward-compatibly", () => {
     const legacy = formatMemoryWithScope("Use ops@ for SMS.", {
       scope: { service: "Clerk", account: "ops@" },
-      source: "Julio",
+      source: "Alex",
     });
-    expect(legacy).toBe("[Scope: service=Clerk; account=ops@ | Source: Julio] Use ops@ for SMS.");
+    expect(legacy).toBe("[Scope: service=Clerk; account=ops@ | Source: Alex] Use ops@ for SMS.");
 
     const sensitive = formatMemoryWithScope("Owner is expecting a baby in August.", {
       scope: { service: "Calendar", sensitivity: "restricted", audience: "owner_only" },

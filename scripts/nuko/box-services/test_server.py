@@ -27,10 +27,10 @@ SPEC.loader.exec_module(server)
 
 BOX = 'nuko-box-1209-1340-327d'
 BOX_NODE = 'nuko-worker-nuko-box-1209-1340-327d'
-BOX_IP = '100.94.91.72'
-LAPTOP_IP = '100.80.1.2'
-SUSPENDED_IP = '100.80.1.3'
-IMPOSTOR_IP = '100.80.1.4'
+BOX_IP = '100.64.0.1'
+LAPTOP_IP = '100.64.0.3'
+SUSPENDED_IP = '100.64.0.4'
+IMPOSTOR_IP = '100.64.0.5'
 
 
 class Clock:
@@ -47,20 +47,20 @@ class FakeCli:
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
         self.nodes = {
-            BOX_IP: {'Name': f'{BOX_NODE}.tail859aa4.ts.net.', 'Tags': ['tag:agentbox']},
-            LAPTOP_IP: {'Name': 'julios-laptop.tail859aa4.ts.net.'},
+            BOX_IP: {'Name': f'{BOX_NODE}.example.ts.net.', 'Tags': ['tag:agentbox']},
+            LAPTOP_IP: {'Name': 'alex-laptop.example.ts.net.'},
             SUSPENDED_IP: {
-                'Name': 'nuko-worker-neon-box.tail859aa4.ts.net.',
+                'Name': 'nuko-worker-neon-box.example.ts.net.',
                 'Tags': ['tag:agentbox'],
             },
             # A tagged node that named itself after the running box.
-            IMPOSTOR_IP: {'Name': f'{BOX_NODE}.tail859aa4.ts.net.', 'Tags': ['tag:agentbox']},
+            IMPOSTOR_IP: {'Name': f'{BOX_NODE}.example.ts.net.', 'Tags': ['tag:agentbox']},
         }
-        self.box_ips = {BOX: [BOX_IP, 'fd7a:115c:a1e0::4428:5b49'], 'neon-box': [SUSPENDED_IP]}
+        self.box_ips = {BOX: [BOX_IP, 'fd7a:115c:a1e0::1'], 'neon-box': [SUSPENDED_IP]}
         self.boxes = [
             {'name': BOX, 'state': 'running', 'metadata': {'role': 'nuko-worker'}},
             {'name': 'neon-box', 'state': 'suspended', 'metadata': {'role': 'nuko-worker'}},
-            {'name': 'jwc-film-gpu', 'state': 'running', 'metadata': {'role': 'jwc-film-gpu'}},
+            {'name': 'acme-film-gpu', 'state': 'running', 'metadata': {'role': 'acme-film-gpu'}},
         ]
         self.fail_instabox = False
 
@@ -186,7 +186,7 @@ class Harness:
         lines += [f'{k}: {v}' for k, v in (headers or {}).items()]
         prefix = b''
         if caller_ip is not None:
-            prefix = f'PROXY TCP4 {caller_ip} 100.105.15.37 51234 8890\r\n'.encode()
+            prefix = f'PROXY TCP4 {caller_ip} 100.64.0.10 51234 8890\r\n'.encode()
         return self.raw(prefix + ('\r\n'.join(lines) + '\r\n\r\n').encode() + data)
 
 
@@ -300,7 +300,7 @@ class CallerCheckTest(unittest.TestCase):
         self.h.request('POST', RECALL, RECALL_BODY)
         self.assertEqual(len([c for c in self.h.cli.calls if c[1] == 'ssh']), 1)
         # The box restarts with a new address.
-        new_ip = '100.94.91.99'
+        new_ip = '100.64.0.2'
         self.h.cli.nodes[new_ip] = self.h.cli.nodes.pop(BOX_IP)
         self.h.cli.box_ips[BOX] = [new_ip]
         self.h.clock.now += 6
@@ -311,7 +311,7 @@ class CallerCheckTest(unittest.TestCase):
         body = json.dumps(RECALL_BODY).encode()
         one = f'POST {RECALL} HTTP/1.1\r\nHost: x\r\nContent-Length: {len(body)}\r\n\r\n'.encode()
         with socket.create_connection(('127.0.0.1', self.h.port), timeout=5) as conn:
-            conn.sendall(f'PROXY TCP4 {BOX_IP} 100.105.15.37 1 8890\r\n'.encode() + one + body)
+            conn.sendall(f'PROXY TCP4 {BOX_IP} 100.64.0.10 1 8890\r\n'.encode() + one + body)
             conn.sendall(one + body)
             data = b''
             while data.count(b'HTTP/1.1 200') < 2:
@@ -492,7 +492,7 @@ class RelayTest(unittest.TestCase):
             f'POST {RECALL} HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n',
         ):
             status, _ = self.h.raw(
-                f'PROXY TCP4 {BOX_IP} 100.105.15.37 1 8890\r\n'.encode() + head.encode()
+                f'PROXY TCP4 {BOX_IP} 100.64.0.10 1 8890\r\n'.encode() + head.encode()
             )
             self.assertEqual(status, 400, head)
         self.assertEqual(self.h.upstream.calls, [])
@@ -812,7 +812,7 @@ def open_connect(
     conn = socket.create_connection(('127.0.0.1', h.port), timeout=5)
     prefix = b''
     if caller_ip is not None:
-        prefix = f'PROXY TCP4 {caller_ip} 100.105.15.37 51234 8890\r\n'.encode()
+        prefix = f'PROXY TCP4 {caller_ip} 100.64.0.10 51234 8890\r\n'.encode()
     lines = [f'CONNECT {target} HTTP/1.1', f'Host: {target}']
     lines += [f'{k}: {v}' for k, v in (headers or {}).items()]
     conn.sendall(prefix + ('\r\n'.join(lines) + '\r\n\r\n').encode() + early)
