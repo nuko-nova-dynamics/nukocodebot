@@ -163,6 +163,8 @@ const EXPLICIT_BUDGET = {
 };
 
 export interface BotMemoryRecallOptions {
+  /** An opted-in routine never inherits the chief's cross-Bot search. */
+  readonly restrictToOwner?: boolean;
   readonly limit?: number | undefined;
   readonly maxChars?: number | undefined;
   readonly includeStale?: boolean | undefined;
@@ -427,7 +429,9 @@ export function make(
         message: "Memory is not searched with text that looks like a credential.",
       });
     }
-    const scope: RecallScope = yield* scopeFor(caller, bot, otherBot);
+    const scope: RecallScope = options?.restrictToOwner
+      ? { caller, own: [caller], shared: true, archives: true }
+      : yield* scopeFor(caller, bot, otherBot);
     const recalls = yield* Effect.forEach(
       engines,
       (engine) => engine.recall(scope, query, EXPLICIT_BUDGET),

@@ -597,6 +597,14 @@ it.live("routes a configured bot's MCP recall to Hindsight and refuses a plain t
         unavailable: ["hindsight: old"],
       });
       const plain = { ...scope, thread: { ...scope.thread, bot: false } };
+      const routine = {
+        ...plain,
+        thread: { ...plain.thread, threadId: ThreadId.make("routine"), routineMemoryOf: threadId },
+      };
+      const read = yield* call.pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, routine),
+      );
+      expect(read.structuredContent).toEqual(recall.structuredContent);
       const denied = yield* Effect.result(
         call.pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, plain)),
       );

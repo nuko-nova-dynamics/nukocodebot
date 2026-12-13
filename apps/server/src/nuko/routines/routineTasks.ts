@@ -1037,6 +1037,7 @@ export const routineLaunches = Layer.effect(
         startedAt,
         checklistParts: defaultChecklistParts,
         heartbeatHash: heartbeatPrepared?.snapshotHash ?? null,
+        memoryTools: owner.memoryTools && !brief && !voice && owner.kind !== "dream",
       });
       yield* PubSub.publish(events.changed, undefined);
       return yield* routine(

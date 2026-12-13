@@ -47,6 +47,8 @@ export interface McpThreadCaller {
    * lists and calls that Bot's read-only tools, which answer for the Bot.
    */
   readonly heartbeatOf?: ThreadId | undefined;
+  /** nuko: only while this run and its routine both allow memory reads. */
+  readonly routineMemoryOf?: ThreadId | undefined;
 }
 
 export interface McpClientCaller {
@@ -277,6 +279,16 @@ export const hiddenFromNonBotsExceptHeartbeats = (): boolean => {
   const thread = (fiber && Context.getOrUndefined(fiber.context, McpInvocationContext))?.thread;
   return isBotCaller(thread) || (thread?.heartbeatOf !== undefined && thread.subagent !== true);
 };
+
+// nuko: ordinary routines opt in. Heartbeats keep their existing two reads by default.
+export const botOrMemoryRoutine = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const thread = (fiber && Context.getOrUndefined(fiber.context, McpInvocationContext))?.thread;
+  return isBotCaller(thread) || (thread?.routineMemoryOf !== undefined && thread.subagent !== true);
+};
+
+export const botOrMemoryReader = (): boolean =>
+  hiddenFromNonBotsExceptHeartbeats() || botOrMemoryRoutine();
 
 /** `McpSchema.EnabledWhen` for tools only a client outside a thread drives, such as the CLI. */
 export const hiddenFromThreads = (): boolean => {

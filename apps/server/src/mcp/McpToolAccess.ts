@@ -471,6 +471,8 @@ const THREAD_ONLY = new Set<unknown>([
   McpInvocationContext.hiddenWithoutBackgroundWait,
   McpInvocationContext.hiddenFromNonBots,
   McpInvocationContext.hiddenFromNonBotsExceptHeartbeats, // nuko:
+  McpInvocationContext.botOrMemoryRoutine, // nuko:
+  McpInvocationContext.botOrMemoryReader, // nuko:
 ]);
 
 /**

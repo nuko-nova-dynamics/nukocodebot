@@ -361,6 +361,7 @@ const withLinkLabel = (
 const FORGE_LOOKUP_WAIT = Duration.seconds(1);
 
 const makeMcpAuthMiddleware = Effect.gen(function* () {
+  const routineMemory = yield* NukoRoutineTools.routineMemoryCheck; // nuko:
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -488,8 +489,12 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             Effect.map(Option.getOrUndefined),
           );
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
+    const routineMemoryOf = yield* routineMemory(limited.thread); // nuko:
     return {
       ...limited,
+      ...(routineMemoryOf && limited.thread
+        ? { thread: { ...limited.thread, routineMemoryOf } }
+        : {}), // nuko:
       linkedEnvironments: linksDisabled === undefined,
       agentFeedback,
       workflows,
@@ -1600,6 +1605,23 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
       provideRegistrationServices<
         Exclude<Tool.Requirements<Tools[keyof Tools]>, McpInvocationContext.McpInvocationContext>
       >().layer,
+    ),
+    // nuko: routine saves check the same discovery rules as tool_search.
+    Layer.provide(
+      Layer.effect(
+        NukoRoutineTools.RoutineToolCatalog,
+        Effect.map(
+          McpServer.McpServer,
+          (server) => () =>
+            server.tools.map(({ tool, annotations }) => ({
+              name: tool.name,
+              needsForge:
+                Context.getOrUndefined(annotations, McpSchema.EnabledWhen) ===
+                McpInvocationContext.hiddenWithoutForge,
+              enabled: () => isToolRegistrationEnabled(annotations),
+            })),
+        ),
+      ),
     ),
     Layer.provide(McpServer.McpServer.layer),
     Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),

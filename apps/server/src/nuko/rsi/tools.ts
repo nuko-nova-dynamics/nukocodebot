@@ -172,7 +172,7 @@ export const NukoBotKnowledge = Tool.make("t3_bot_knowledge", {
     BotService.BotService,
   ],
   description:
-    "Manage persistent domain knowledge with provenance, confidence, freshness, and evidence: record (detects duplicates and contradictions automatically), search (respects private, project, and shared bot boundaries; compact evidence preview), get (authorized read-only full entry with paged evidence by knowledgeId), verify (refresh evidence and freshness), share (promote verified discoveries to project or shared scope without leaking private notes), retract, or gaps (find stale/contradicted topics to research).",
+    "Routine runs can only use search. Manage persistent domain knowledge with provenance, confidence, freshness, and evidence: record (detects duplicates and contradictions automatically), search (respects private, project, and shared bot boundaries; compact evidence preview), get (authorized read-only full entry with paged evidence by knowledgeId), verify (refresh evidence and freshness), share (promote verified discoveries to project or shared scope without leaking private notes), retract, or gaps (find stale/contradicted topics to research).",
   parameters: KnowledgeParameters,
   success: Schema.Struct({
     ok: Schema.Boolean,
@@ -185,7 +185,7 @@ export const NukoBotKnowledge = Tool.make("t3_bot_knowledge", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.botOrMemoryRoutine);
 
 const mapErr = (error: { readonly message: string }) => mcpFailure(error.message);
 
@@ -674,7 +674,19 @@ export const nukoBotKnowledgeAction = Effect.fn("Nuko.botKnowledge")(function* (
   const rsiOpt = yield* Effect.serviceOption(RsiService.RsiService);
   if (Option.isNone(rsiOpt)) return yield* mcpFailure("RSI service is unavailable on this server.");
   const rsi = rsiOpt.value;
-  const { callerId } = yield* requireBotCaller("Only a Bot can use t3_bot_knowledge.");
+  const { thread } = yield* McpInvocationContext.McpInvocationContext;
+  const routineBot = thread?.routineMemoryOf;
+  if (routineBot !== undefined) {
+    const bots = yield* BotService.BotService;
+    if (thread?.subagent || input.action !== "search" || !(yield* bots.isBot(routineBot))) {
+      return yield* mcpFailure(
+        "A routine can only search its Bot's knowledge.",
+        "capability_denied",
+      );
+    }
+  }
+  const callerId =
+    routineBot ?? (yield* requireBotCaller("Only a Bot can use t3_bot_knowledge.")).callerId;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const caller = yield* threads.getThreadShell(callerId).pipe(Effect.orElseSucceed(() => null));
   const allowedProjectIds: ReadonlyArray<ProjectId> = (caller?.botConfig?.projects ?? []).map(

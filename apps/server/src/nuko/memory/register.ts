@@ -75,10 +75,23 @@ const handlers = McpToolAccess.toLayer(BotMemoryToolkit, {
   t3_bot_recall: McpToolAccess.readsAsCaller(
     ({ query, otherBotThreadId, limit, maxChars, includeStale }) =>
       Effect.gen(function* () {
-        const threadId = yield* caller;
+        const { thread } = yield* McpInvocationContext.McpInvocationContext;
+        const routineBot = thread?.subagent ? undefined : thread?.routineMemoryOf;
+        const threadId = routineBot ?? (yield* caller);
+        if (routineBot && otherBotThreadId !== undefined && otherBotThreadId !== routineBot) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "A routine can only recall its own Bot's memory.",
+          });
+        }
         const memory = yield* BotMemory.BotMemory;
         return yield* memory
-          .recall(threadId, query, otherBotThreadId, { limit, maxChars, includeStale })
+          .recall(threadId, query, otherBotThreadId, {
+            limit,
+            maxChars,
+            includeStale,
+            restrictToOwner: routineBot !== undefined,
+          })
           .pipe(Effect.mapError(toolError));
       }),
   ),

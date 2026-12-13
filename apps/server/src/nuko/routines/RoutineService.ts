@@ -31,7 +31,7 @@ import {
   type ScheduledTask,
   type ScheduledTaskError,
   type ScheduledTaskUpsertSchedule,
-  type ThreadId,
+  ThreadId,
 } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -187,6 +187,7 @@ export interface RoutineSaveRequest {
   readonly fallbackModelSelection?: ModelSelection | null | undefined;
   /** A webhook routine's runs may use the Bot's MCP servers and secrets. Omitted: unchanged. */
   readonly botServers?: boolean | undefined;
+  readonly memoryTools?: boolean | undefined;
   /** Override whether this routine pauses automatically while the user is away; null uses the default. */
   readonly pauseWhenAway?: boolean | null | undefined;
 }
@@ -233,6 +234,8 @@ export class RoutineService extends Context.Service<
   RoutineService,
   {
     readonly list: () => Effect.Effect<RoutineListResult, RoutineError>;
+    /** The Bot this worker's current turn can read memory for. */
+    readonly memoryOwner: (threadId: ThreadId) => Effect.Effect<ThreadId | undefined>;
     /** The whole list, again after every change to a routine, its task, a run or a result. */
     readonly subscribe: () => Stream.Stream<RoutineListResult, RoutineError>;
     /** `createdRequestId`: this save left a new request waiting for the user. */
@@ -420,6 +423,7 @@ const make = Effect.gen(function* () {
           ...(owner.kind === null ? {} : { kind: owner.kind }),
           // A heartbeat's model comes from Settings at each run unless the Bot gave it one.
           ownModel: owner.kind === "heartbeat" ? owner.ownModel === true : (owner.ownModel ?? true),
+          memoryTools: owner.memoryTools,
           ...(owner.fallbackModel === null ? {} : { fallbackModel: owner.fallbackModel }),
           // Shown while it is on too, so a routine moved off a webhook can still take it back from
           // its earlier outside-event runs.
@@ -685,6 +689,7 @@ const make = Effect.gen(function* () {
         request.botThreadId,
         heartbeat ? "heartbeat" : dream ? "dream" : null,
         ownModel,
+        request.memoryTools,
       ).pipe(Effect.mapError(() => fail("Could not save the routine.")));
     }
     const saveFailed = () => fail("Could not save the routine.", id);
@@ -693,14 +698,19 @@ const make = Effect.gen(function* () {
     // Set after the task saves so a refused save leaves the routine unchanged.
     // A schedule-type change without an override resets to the new trigger's default;
     // on an existing routine waiting for faster-clock approval, pauseWhenAway waits in pending.
-    const deferredPauseWhenAway = existing !== null && asksUser && clockFaster;
+    const deferredSettings = existing !== null && asksUser && clockFaster;
     const setOwnModel = updateRoutineOwner(sql, id, {
       ...(existing !== null && request.modelSelection !== undefined ? { ownModel } : {}),
       ...(request.fallbackModelSelection === undefined
         ? {}
         : { fallbackModel: request.fallbackModelSelection }),
       ...(request.botServers === undefined ? {} : { botServers: request.botServers }),
-      ...(deferredPauseWhenAway
+      ...(existing !== null &&
+      request.memoryTools !== undefined &&
+      (!deferredSettings || !request.memoryTools)
+        ? { memoryTools: request.memoryTools }
+        : {}),
+      ...(deferredSettings
         ? {}
         : request.pauseWhenAway !== undefined
           ? { pauseWhenAway: request.pauseWhenAway }
@@ -726,6 +736,7 @@ const make = Effect.gen(function* () {
       (request.modelSelection !== undefined ||
         request.fallbackModelSelection !== undefined ||
         request.botServers !== undefined ||
+        request.memoryTools !== undefined ||
         request.pauseWhenAway !== undefined) &&
       [
         request.title,
@@ -739,9 +750,18 @@ const make = Effect.gen(function* () {
       if (request.modelSelection !== undefined)
         yield* upsert({ enabled: existing.enabled, schedule: existing.schedule });
       yield* setOwnModel;
-      if (request.pauseWhenAway !== undefined && owner?.pendingChange != null) {
+      if (
+        (request.pauseWhenAway !== undefined || request.memoryTools !== undefined) &&
+        owner?.pendingChange != null
+      ) {
         yield* updateRoutineOwner(sql, id, {
-          pending: { ...owner.pendingChange, pauseWhenAway: request.pauseWhenAway },
+          pending: {
+            ...owner.pendingChange,
+            ...(request.memoryTools === undefined ? {} : { memoryTools: request.memoryTools }),
+            ...(request.pauseWhenAway === undefined
+              ? {}
+              : { pauseWhenAway: request.pauseWhenAway }),
+          },
         }).pipe(Effect.mapError(saveFailed));
       }
       if (modelChanged || botServersChanged) {
@@ -781,6 +801,7 @@ const make = Effect.gen(function* () {
         enabled,
         requestedAt: now,
         requestId,
+        ...(request.memoryTools === undefined ? {} : { memoryTools: request.memoryTools }),
         ...(request.pauseWhenAway === undefined ? {} : { pauseWhenAway: request.pauseWhenAway }),
       };
       // A new routine exists but stays off at the hourly default; a changed one keeps running
@@ -874,6 +895,7 @@ const make = Effect.gen(function* () {
               ...(request.prompt === undefined ? {} : { prompt }),
               ...(request.projectId === undefined ? {} : { projectId: pendingProject }),
               ...(request.enabled === undefined ? {} : { enabled }),
+              ...(request.memoryTools === undefined ? {} : { memoryTools: request.memoryTools }),
               ...(request.pauseWhenAway === undefined
                 ? {}
                 : { pauseWhenAway: request.pauseWhenAway }),
@@ -952,6 +974,7 @@ const make = Effect.gen(function* () {
           schedule: pending.schedule,
           projectId: pending.projectId,
           enabled: pendingPauseId !== null ? false : pending.enabled,
+          memoryTools: pending.memoryTools,
           ...(pending.pauseWhenAway === undefined ? {} : { pauseWhenAway: pending.pauseWhenAway }),
         },
         { kind: "user", by },
@@ -1057,7 +1080,9 @@ const make = Effect.gen(function* () {
    * its own background work started by reporting back, until a turn someone else started, such as
    * the Bot following up (`handedOff`). A report that never started a turn brings nothing.
    */
-  const ownRuns = Effect.fn("RoutineService.ownRuns")(function* (occurrence: Occurrence) {
+  const ownRuns = Effect.fn("RoutineService.ownRuns")(function* (
+    occurrence: Pick<Occurrence, "threadId" | "messageId" | "occurrenceId">,
+  ) {
     const none = { own: [] as Array<OrchestrationV2Run>, handedOff: false };
     if (occurrence.threadId === null) return none;
     const { runs } = yield* threads.getThreadRecords(occurrence.threadId, ["runs"]);
@@ -1092,6 +1117,35 @@ const make = Effect.gen(function* () {
     }
     return { own, handedOff: false };
   });
+
+  // A run can still be waiting on a background task when someone starts an unrelated turn.
+  const memoryOwner = Effect.fn("RoutineService.memoryOwner")(
+    function* (threadId: ThreadId) {
+      const [row] = yield* sql<{
+        bot_thread_id: string;
+        message_id: string;
+        occurrence_id: string;
+      }>`
+      SELECT r.bot_thread_id, o.message_id, o.occurrence_id FROM nuko_routine_runs o
+      JOIN nuko_routines r ON r.task_id = o.task_id
+      WHERE o.thread_id = ${threadId} AND o.state IN ('launching', 'running')
+        AND o.memory_tools = 1 AND r.memory_tools = 1 AND o.message_id IS NOT NULL
+      LIMIT 1
+    `;
+      if (row === undefined) return;
+      const active = (yield* threads.getThreadShell(threadId))?.activeRunId;
+      if (!active) return;
+      const { own, handedOff } = yield* ownRuns({
+        threadId,
+        messageId: row.message_id,
+        occurrenceId: row.occurrence_id,
+      });
+      return !handedOff && own.some((run) => run.id === active)
+        ? ThreadId.make(row.bot_thread_id)
+        : undefined;
+    },
+    (effect) => effect.pipe(Effect.orElseSucceed(() => undefined)),
+  );
 
   /** A run someone else continued before it had a result ends without one. */
   const abandonHandedOff = (occurrence: Occurrence) =>
@@ -2407,6 +2461,7 @@ const make = Effect.gen(function* () {
 
   return RoutineService.of({
     list,
+    memoryOwner,
     subscribe,
     save,
     decide,

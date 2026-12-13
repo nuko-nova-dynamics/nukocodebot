@@ -15,6 +15,8 @@ import {
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Context from "effect/Context";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as BotService from "../../bots/BotService.ts";
@@ -69,6 +71,7 @@ export const RoutineSummary = Schema.Struct({
   lastResult: Schema.NullOr(RoutineResult),
   /** A change of yours that runs faster than hourly, held until the user approves it. */
   waitingForUser: Schema.Boolean,
+  memoryTools: Schema.Boolean,
   /** Whether this routine pauses automatically while the user is away (the value in effect). */
   pauseWhenAway: Schema.Boolean,
   /** True when pauseWhenAway uses the default for this routine's trigger; false when explicitly overridden. */
@@ -126,10 +129,20 @@ const RoutineList = Tool.make("t3_bot_routine_list", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBotsExceptHeartbeats);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.botOrMemoryReader);
+
+export class RoutineToolCatalog extends Context.Service<
+  RoutineToolCatalog,
+  () => ReadonlyArray<{
+    readonly name: string;
+    readonly needsForge: boolean;
+    readonly enabled: () => boolean;
+  }>
+>()("t3/nuko/routines/tools/RoutineToolCatalog") {}
 
 const RoutineSave = Tool.make("t3_bot_routine_save", {
   ...shared,
+  dependencies: [...shared.dependencies, RoutineToolCatalog, SqlClient.SqlClient],
   description:
     "Create one of your routines, or change one by routineId (omitted fields stay as they are; paused=true pauses it). Use this, not schedule_task, for a standing job of yours. Each run is a fresh worker thread: write the prompt as a complete task. A run that finds nothing ends silently; one that finds something wakes you with its result. You may set modelSelection or fallbackModelSelection in any turn (pass botThreadId for a Bot that reports to you). Runs at most hourly unless the user allows more: a faster clock (schedule.everyMs) or webhook rate (minIntervalMinutes). " +
     RATE_RULE +
@@ -159,6 +172,12 @@ const RoutineSave = Tool.make("t3_bot_routine_save", {
       }),
     ),
     paused: Schema.optional(Schema.Boolean),
+    memoryTools: Schema.optional(
+      Schema.Boolean.annotate({
+        description:
+          "Allow runs to read your memory with t3_bot_recall, t3_bot_knowledge (search only), t3_bot_memory_read and t3_bot_routine_list. Off by default. Tool-free routines stay tool-free.",
+      }),
+    ),
     heartbeat: Schema.optional(
       Schema.Literal(true).annotate({
         description:
@@ -196,7 +215,11 @@ const RoutineSave = Tool.make("t3_bot_routine_save", {
       }),
     ),
   }),
-  success: Schema.Struct({ ...RoutineSummary.fields, ...NukoChatOutputFields }),
+  success: Schema.Struct({
+    ...RoutineSummary.fields,
+    ...NukoChatOutputFields,
+    warning: Schema.optional(Schema.String),
+  }),
 })
   .annotate(Tool.Title, "Save a routine")
   .annotate(Tool.Readonly, false)

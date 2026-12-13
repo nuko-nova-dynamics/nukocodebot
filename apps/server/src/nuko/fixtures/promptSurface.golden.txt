@@ -7372,6 +7372,10 @@ Check the login screen.
       "paused": {
         "type": "boolean"
       },
+      "memoryTools": {
+        "type": "boolean",
+        "description": "Allow runs to read your memory with t3_bot_recall, t3_bot_knowledge (search only), t3_bot_memory_read and t3_bot_routine_list. Off by default. Tool-free routines stay tool-free."
+      },
       "heartbeat": {
         "type": "boolean",
         "description": "Create your heartbeat: an hourly look around your area that reports only what needs doing or telling. Title, checklist prompt and model have defaults; you have at most one."
@@ -7516,6 +7520,9 @@ Check the login screen.
       "waitingForUser": {
         "type": "boolean"
       },
+      "memoryTools": {
+        "type": "boolean"
+      },
       "pauseWhenAway": {
         "type": "boolean"
       },
@@ -7632,6 +7639,16 @@ Check the login screen.
             "type": "null"
           }
         ]
+      },
+      "warning": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "required": [
@@ -7646,6 +7663,7 @@ Check the login screen.
       "lastRunStatus",
       "lastResult",
       "waitingForUser",
+      "memoryTools",
       "pauseWhenAway",
       "pauseWhenAwayIsDefault",
       "pausedWhileAway"
@@ -7882,6 +7900,9 @@ Check the login screen.
       "waitingForUser": {
         "type": "boolean"
       },
+      "memoryTools": {
+        "type": "boolean"
+      },
       "pauseWhenAway": {
         "type": "boolean"
       },
@@ -8012,6 +8033,7 @@ Check the login screen.
       "lastRunStatus",
       "lastResult",
       "waitingForUser",
+      "memoryTools",
       "pauseWhenAway",
       "pauseWhenAwayIsDefault",
       "pausedWhileAway"
@@ -8639,7 +8661,7 @@ Check the login screen.
 {
   "name": "t3_bot_knowledge",
   "title": "Manage persistent bot knowledge",
-  "description": "Manage persistent domain knowledge with provenance, confidence, freshness, and evidence: record (detects duplicates and contradictions automatically), search (respects private, project, and shared bot boundaries; compact evidence preview), get (authorized read-only full entry with paged evidence by knowledgeId), verify (refresh evidence and freshness), share (promote verified discoveries to project or shared scope without leaking private notes), retract, or gaps (find stale/contradicted topics to research).",
+  "description": "Routine runs can only use search. Manage persistent domain knowledge with provenance, confidence, freshness, and evidence: record (detects duplicates and contradictions automatically), search (respects private, project, and shared bot boundaries; compact evidence preview), get (authorized read-only full entry with paged evidence by knowledgeId), verify (refresh evidence and freshness), share (promote verified discoveries to project or shared scope without leaking private notes), retract, or gaps (find stale/contradicted topics to research).",
   "inputSchema": {
     "type": "object",
     "properties": {

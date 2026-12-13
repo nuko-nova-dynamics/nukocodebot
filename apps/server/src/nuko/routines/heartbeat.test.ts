@@ -3,6 +3,7 @@ import { assert, beforeEach, it } from "@effect/vitest";
 import {
   EnvironmentId,
   NUKO_HEARTBEAT_CHECKLIST,
+  RunId,
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -37,7 +38,8 @@ import {
 } from "./heartbeat.ts";
 import { type ProjectOpenPullRequest } from "../pullRequests/github.ts";
 import { heartbeatOwnerCheck } from "./heartbeatCaller.ts";
-import { RoutineToolkit, routineToolHandlers } from "./mcp.ts";
+import * as RsiService from "../rsi/RsiService.ts";
+import { RoutineToolkit, routineToolHandlers, routineMemoryCheck } from "./mcp.ts";
 import { botId, makeRoutineWorld, model } from "./RoutineTestkit.ts";
 import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
 import { run, services, runOnce } from "./heartbeat.testkit.ts";
@@ -573,7 +575,7 @@ it.effect("the chief's heartbeat shows a maintenance failure only until a heartb
 );
 
 it.effect(
-  "only a heartbeat run lists and calls its Bot's routine list, and reads it for that Bot",
+  "limits routine reads to heartbeats and opted-in runs, and warns about unavailable tools",
   () => {
     const world = makeRoutineWorld();
     const otherBot = ThreadId.make("thread:other-bot");
@@ -627,21 +629,27 @@ it.effect(
       assert.isUndefined(yield* ownerOf(plain));
 
       const heartbeatOf = yield* ownerOf(heartbeatRun);
+      const memoryOf = yield* routineMemoryCheck;
+      const caller = (threadId: ThreadId) => ({
+        threadId,
+        providerSessionId: `session:${threadId}`,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        bot: threadId === botId,
+        ...(threadId === heartbeatRun ? { heartbeatOf } : {}),
+      });
       const server = yield* McpServer.McpServer;
       const as = (threadId: ThreadId) =>
-        Effect.provideService(McpInvocationContext.McpInvocationContext, {
-          environmentId: EnvironmentId.make("env:here"),
-          requestNamespace: threadId,
-          capabilities: new Set(["orchestration" as const]),
-          issuedAt: 1,
-          client: undefined,
-          thread: {
-            threadId,
-            providerSessionId: `session:${threadId}`,
-            providerInstanceId: ProviderInstanceId.make("codex"),
-            ...(threadId === heartbeatRun ? { heartbeatOf } : {}),
-          },
-        });
+        Effect.provideServiceEffect(
+          McpInvocationContext.McpInvocationContext,
+          Effect.map(memoryOf(caller(threadId)), (routineMemoryOf) => ({
+            environmentId: EnvironmentId.make("env:here"),
+            requestNamespace: threadId,
+            capabilities: new Set(["orchestration" as const]),
+            issuedAt: 1,
+            client: undefined,
+            thread: { ...caller(threadId), routineMemoryOf },
+          })),
+        );
       const listed = (threadId: ThreadId) =>
         Effect.sync(() =>
           server.tools
@@ -683,8 +691,72 @@ it.effect(
         assert.deepStrictEqual(yield* listed(other), []);
         assert.isTrue(yield* refused(other, "t3_bot_routine_list"));
       }
+      Object.assign(world.bot, {
+        activeRunId: RunId.make("run:bot"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      });
+      const save = (fields: object) =>
+        call(botId, "t3_bot_routine_save", { routineId: job.task.id, ...fields }).pipe(
+          Effect.map((result) => {
+            assert.isNotTrue(result.isError, JSON.stringify(result.content));
+            return result.structuredContent as { memoryTools?: boolean; warning?: string };
+          }),
+        );
+      const before = yield* save({
+        prompt: "Use mcp__t3-code__t3_bot_routine_list and mcp__t3_code__t3_bot_knowledge.",
+      });
+      assert.include(before.warning ?? "", "t3_bot_routine_list");
+      assert.include(before.warning ?? "", "t3_bot_knowledge");
+      const after = yield* save({ memoryTools: true });
+      assert.isTrue(after.memoryTools);
+      assert.isUndefined(after.warning);
+      const edited = yield* save({ prompt: "Use t3_bot_routine_list and t3_bot_routine_save." });
+      assert.isTrue(edited.memoryTools);
+      assert.include(edited.warning ?? "", "t3_bot_routine_save");
+      assert.notInclude(edited.warning ?? "", "t3_bot_routine_list");
+      assert.deepStrictEqual(yield* listed(jobRun), []);
+      const { scheduled } = yield* services;
+      yield* TestClock.adjust("1 second");
+      yield* scheduled.runNow({ id: job.task.id });
+      const workerId = world.launched.at(-1)!.threadId!;
+      Object.assign(world.threads.get(workerId)!, {
+        activeRunId: world.runs.get(workerId)![0]!.id,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      });
+      assert.deepStrictEqual(yield* listed(workerId), ["t3_bot_routine_list", "t3_bot_knowledge"]);
+      assert.isFalse(yield* refused(workerId, "t3_bot_routine_list"));
+      assert.isTrue(yield* refused(workerId, "t3_bot_routine_list", { botThreadId: otherBot }));
+      assert.isUndefined(yield* memoryOf({ ...caller(workerId), subagent: true }));
+      const query = yield* call(workerId, "t3_bot_knowledge", { action: "search", query: "CI" });
+      assert.isNotTrue(query.isError, JSON.stringify(query.content));
+      assert.isTrue(yield* refused(workerId, "t3_bot_knowledge", { action: "gaps" }));
+      assert.isTrue(
+        yield* refused(workerId, "t3_bot_knowledge", {
+          action: "record",
+          topic: "CI",
+          claim: "A claim",
+          evidence: ["logs"],
+        }),
+      );
+      assert.isTrue(
+        yield* refused(workerId, "t3_bot_routine_save", { routineId: job.task.id, paused: true }),
+      );
+      world.finishRun(workerId, "completed", "Checking in the background.");
+      world.startReportRun(workerId, "delegated");
+      assert.strictEqual(yield* memoryOf(caller(workerId)), botId);
+      world.finishRun(workerId, "completed", "Checked.");
+      world.startReportRun(workerId, { kind: "system" });
+      assert.deepStrictEqual(yield* listed(workerId), []);
+      assert.isTrue(yield* refused(workerId, "t3_bot_routine_list"));
+      const disabled = yield* save({
+        memoryTools: false,
+        schedule: { type: "interval", everyMs: 300_000 },
+      });
+      assert.isFalse(disabled.memoryTools);
     }).pipe(
-      Effect.provide(tools.pipe(Layer.provideMerge(world.layer))),
+      Effect.provide(
+        tools.pipe(Layer.provideMerge(world.layer), Layer.provideMerge(RsiService.layer)),
+      ),
       Effect.provideService(ServerActivation, Effect.never),
       Effect.provide(SqlitePersistence.layerMemory),
     );

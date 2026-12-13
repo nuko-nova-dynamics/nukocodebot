@@ -44,6 +44,7 @@ const ROUTINE_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["fallback_model_json", "TEXT"],
   // A webhook routine's runs get the Bot's MCP servers and secrets only when this is on.
   ["bot_servers", "INTEGER NOT NULL DEFAULT 0"],
+  ["memory_tools", "INTEGER NOT NULL DEFAULT 0"],
   ["consecutive_failures", "INTEGER NOT NULL DEFAULT 0"],
   ["last_failure_sig", "TEXT"],
   ["failure_epoch", "INTEGER NOT NULL DEFAULT 0"],
@@ -61,6 +62,7 @@ const ROUTINE_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["launch_wake_sig", "TEXT"],
 ];
 const RUN_COLUMNS: ReadonlyArray<readonly [string, string]> = [
+  ["memory_tools", "INTEGER NOT NULL DEFAULT 0"],
   ["result_run_ordinal", "INTEGER"],
   ["wake_id", "TEXT"],
   ["handled_at", "TEXT"],
@@ -157,6 +159,7 @@ interface RoutineRow {
   readonly own_model: number | null;
   readonly fallback_model_json?: string | null;
   readonly bot_servers: number;
+  readonly memory_tools: number;
   readonly consecutive_failures: number;
   readonly last_failure_sig: string | null;
   readonly failure_epoch: number;
@@ -192,6 +195,7 @@ export interface RoutineOwnerRow {
   readonly fallbackModel: ModelSelection | null;
   /** A webhook routine's runs may use the Bot's MCP servers and secrets. */
   readonly botServers: boolean;
+  readonly memoryTools: boolean;
   /** Count of consecutive identical failures on this routine. */
   readonly consecutiveFailures: number;
   /** Normalized signature of the last failure, used to detect repeating identical failures. */
@@ -251,6 +255,7 @@ const fromRow = (row: RoutineRow): RoutineOwnerRow => ({
       ? null
       : Option.getOrNull(decodeFallbackModel(row.fallback_model_json)),
   botServers: row.bot_servers === 1,
+  memoryTools: row.memory_tools === 1,
   consecutiveFailures: row.consecutive_failures ?? 0,
   lastFailureSig: row.last_failure_sig ?? null,
   failureEpoch: row.failure_epoch ?? 0,
@@ -280,10 +285,11 @@ export const insertRoutineOwner = (
   botThreadId: ThreadId,
   kind: RoutineKind | null = null,
   ownModel = false,
+  memoryTools = false,
 ) =>
   sql`
-    INSERT INTO nuko_routines (task_id, bot_thread_id, kind, own_model)
-    VALUES (${taskId}, ${botThreadId}, ${kind}, ${ownModel ? 1 : 0})
+    INSERT INTO nuko_routines (task_id, bot_thread_id, kind, own_model, memory_tools)
+    VALUES (${taskId}, ${botThreadId}, ${kind}, ${ownModel ? 1 : 0}, ${memoryTools ? 1 : 0})
     ON CONFLICT (task_id) DO NOTHING
   `.pipe(Effect.asVoid);
 
@@ -312,6 +318,7 @@ export const updateRoutineOwner = Effect.fn("RoutineStore.updateOwner")(function
     readonly ownModel?: boolean;
     readonly fallbackModel?: ModelSelection | null;
     readonly botServers?: boolean;
+    readonly memoryTools?: boolean;
     readonly pauseWhenAway?: boolean | null;
     readonly pausedWhileAway?: boolean;
   },
@@ -343,6 +350,9 @@ export const updateRoutineOwner = Effect.fn("RoutineStore.updateOwner")(function
   }
   if (fields.botServers !== undefined) {
     yield* sql`UPDATE nuko_routines SET bot_servers = ${fields.botServers ? 1 : 0} WHERE task_id = ${taskId}`;
+  }
+  if (fields.memoryTools !== undefined) {
+    yield* sql`UPDATE nuko_routines SET memory_tools = ${fields.memoryTools ? 1 : 0} WHERE task_id = ${taskId}`;
   }
   if (fields.pauseWhenAway !== undefined) {
     const value = fields.pauseWhenAway === null ? null : fields.pauseWhenAway ? 1 : 0;
@@ -565,6 +575,7 @@ export const insertOccurrence = (
     readonly skipReason?: string;
     readonly checklistParts?: ReadonlyArray<string>;
     readonly heartbeatHash?: string | null;
+    readonly memoryTools?: boolean;
   },
 ) => {
   const partsJson =
@@ -572,12 +583,12 @@ export const insertOccurrence = (
   return sql`
     INSERT INTO nuko_routine_runs
       (occurrence_id, task_id, thread_id, message_id, state, started_at, skip_reason,
-       checklist_parts_json, failure_epoch, heartbeat_hash)
+       checklist_parts_json, failure_epoch, heartbeat_hash, memory_tools)
     VALUES (${occurrence.occurrenceId}, ${occurrence.taskId}, ${occurrence.threadId},
       ${occurrence.messageId}, ${occurrence.state},
       ${occurrence.startedAt}, ${occurrence.skipReason ?? null}, ${partsJson},
       COALESCE((SELECT failure_epoch FROM nuko_routines WHERE task_id = ${occurrence.taskId}), 0),
-      ${occurrence.heartbeatHash ?? null})
+      ${occurrence.heartbeatHash ?? null}, ${occurrence.memoryTools ? 1 : 0})
     ON CONFLICT (occurrence_id) DO NOTHING
   `.pipe(Effect.andThen(pruneOccurrences(sql, occurrence.taskId)));
 };

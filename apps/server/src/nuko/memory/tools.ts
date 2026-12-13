@@ -70,7 +70,7 @@ const Recall = Tool.make("t3_bot_recall", {
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.botOrMemoryRoutine);
 
 const write = {
   ...shared,

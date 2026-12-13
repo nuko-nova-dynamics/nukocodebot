@@ -41,6 +41,9 @@ export const nukoIsEagerBotTool = (
   if (thread?.bot === true && thread.subagent !== true) {
     return NUKO_CORE_EAGER_BOT_TOOLS.has(target);
   }
+  if (thread?.routineMemoryOf !== undefined && !thread.subagent) {
+    return target === "t3_bot_memory_read" || target === "t3_bot_recall";
+  }
   if (thread?.heartbeatOf !== undefined) {
     return NUKO_HEARTBEAT_EAGER_BOT_TOOLS.has(target);
   }

@@ -180,6 +180,7 @@ export const RoutinePendingChange = Schema.Struct({
   requestId: Schema.optional(Schema.String),
   /** Explicit away-pause override carried into approval; null restores the default. */
   pauseWhenAway: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  memoryTools: Schema.optional(Schema.Boolean),
 });
 export type RoutinePendingChange = typeof RoutinePendingChange.Type;
 
@@ -236,6 +237,8 @@ export const Routine = Schema.Struct({
    * while on. Absent from older servers.
    */
   botServers: Schema.optional(Schema.Boolean),
+  /** Runs may read their Bot's memory. Off unless explicitly enabled. */
+  memoryTools: Schema.optional(Schema.Boolean),
   /**
    * Whether this routine pauses automatically while the user is away. Defaults to true for
    * recurring clock routines (except heartbeat and nightly catch-up) and false for urgent alerts,
@@ -297,6 +300,7 @@ export const RoutineSaveInput = Schema.Struct({
   modelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   /** A webhook routine's runs may use the Bot's MCP servers and secrets. Only from the page. */
   botServers: Schema.optional(Schema.Boolean),
+  memoryTools: Schema.optional(Schema.Boolean),
   /** Override whether this routine pauses automatically while the user is away. */
   pauseWhenAway: Schema.optional(Schema.Boolean),
 });

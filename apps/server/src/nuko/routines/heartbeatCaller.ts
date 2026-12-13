@@ -23,10 +23,9 @@ export const heartbeatOwnerCheck = Effect.gen(function* () {
 });
 
 /**
- * The Bot a read-only Bot tool answers for: the calling thread itself, or for a heartbeat run the
- * Bot that owns it. The handler still checks that this thread is a live Bot now.
+ * The Bot a read answers for. The handler still checks that it is live.
  */
 export const readingBotOf = (thread: McpThreadCaller | undefined): ThreadId | undefined =>
   thread === undefined || thread.subagent === true
     ? undefined
-    : (thread.heartbeatOf ?? thread.threadId);
+    : (thread.heartbeatOf ?? thread.routineMemoryOf ?? thread.threadId);

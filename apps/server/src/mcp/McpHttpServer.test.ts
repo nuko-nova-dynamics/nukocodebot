@@ -80,6 +80,7 @@ import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { nukoBotApprovalTestLayer } from "../nuko/botApprovalTool.testkit.ts"; // nuko:
+import { RoutineService } from "../nuko/routines/RoutineService.ts"; // nuko:
 
 const environmentId = EnvironmentId.make("environment-mcp-test");
 const threadId = ThreadId.make("thread-mcp-test");
@@ -2384,7 +2385,9 @@ it.effect(
           "plainDeferred",
           "plainProxy",
           "heartbeat", // nuko:
+          "routine", // nuko:
         ];
+        let memoryEnabled = true;
         const scopes = new Map(tokens.map((token) => [token, scopeFor(token)]));
         const serverLayer = McpHttpServer.layerMcpTransport(
           Layer.mergeAll(McpHttpServer.layerBotTools, McpHttpServer.layerToolSearch),
@@ -2422,6 +2425,16 @@ it.effect(
           ), // nuko:
           Layer.provide(ServerSettings.layerTest()),
           Layer.provide(nukoBotApprovalTestLayer), // nuko:
+          Layer.provide(
+            Layer.mock(RoutineService)({
+              memoryOwner: (id) =>
+                Effect.succeed(
+                  memoryEnabled && id === "thread-routine"
+                    ? ThreadId.make("thread-bot")
+                    : undefined,
+                ),
+            }),
+          ),
           Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
           Layer.provide(
             Layer.mock(McpSessionRegistry.McpSessionRegistry)({
@@ -2605,6 +2618,17 @@ it.effect(
         );
         const write = yield* heartbeat.call("t3_bot_note_write", { title: "Sneaky", body: "x" });
         expect(write.result?.structuredContent).toBeUndefined();
+
+        // nuko: the same open session loses memory when its routine opts out.
+        const routine = yield* session("routine", "deferred");
+        expect(yield* routine.listed).toEqual(["t3_bot_memory_read", "tool_search"]);
+        expect((yield* routine.call("t3_bot_memory_read", {})).result?.structuredContent).toEqual(
+          (yield* bot.call("t3_bot_memory_read", {})).result?.structuredContent,
+        );
+        memoryEnabled = false;
+        expect(
+          (yield* routine.call("t3_bot_memory_read", {})).result?.structuredContent,
+        ).toBeUndefined();
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
