@@ -64,10 +64,10 @@ Stop conditions for a single experiment:
 
 Do not break or duplicate these live or in-flight systems:
 
-- Nightly dream and day review (`apps/server/src/nuko/memory/dream.ts`, `apps/server/src/nuko/dayReview/`, PR #578, #579, #585): OpenCode tool-free dream with day review stage 1 and fact-check verifier.
-- Nightly memory cleanup (`apps/server/src/nuko/memory/nightlyCleanup/`, PR #593): staged, undoable stale/duplicate line removal.
-- Already-handled check (`apps/server/src/nuko/alreadyHandled/`, PR #599, #600, #601 merged): peer user-activity collection, external Codex/Claude/T3 session scanning, and `t3_bot_already_handled` to avoid duplicating the owner's own work. Coordinate with that scope; do not build a parallel duplicate-work detector.
-- Existing efficiency and RSI baseline (`apps/server/src/nuko/efficiency/`, `apps/server/src/nuko/rsi/`, `apps/server/src/nuko/constitution/`, `apps/server/src/nuko/inferenceRouter.ts`, PR #509, #514, #517, #536, #570): heartbeat unchanged-skip, wake batching, eager/deferred bot tools, turn recall cache, adaptive inference policy, RSI recipes/telemetry/weaknesses, behavior rule curation. Build on top of this verified baseline rather than reinventing it.
+- Nightly dream and day review (`apps/server/src/nuko/memory/dream.ts`, `apps/server/src/nuko/dayReview/`): OpenCode tool-free dream with day review stage 1 and fact-check verifier.
+- Nightly memory cleanup (`apps/server/src/nuko/memory/nightlyCleanup/`): staged, undoable stale/duplicate line removal.
+- Already-handled check (`apps/server/src/nuko/alreadyHandled/`): peer user-activity collection, external Codex/Claude/T3 session scanning, and `t3_bot_already_handled` to avoid duplicating the owner's own work. Coordinate with that scope; do not build a parallel duplicate-work detector.
+- Existing efficiency and RSI baseline (`apps/server/src/nuko/efficiency/`, `apps/server/src/nuko/rsi/`, `apps/server/src/nuko/constitution/`, `apps/server/src/nuko/inferenceRouter.ts`): heartbeat unchanged-skip, wake batching, eager/deferred bot tools, turn recall cache, adaptive inference policy, RSI recipes/telemetry/weaknesses, behavior rule curation. Build on top of this verified baseline rather than reinventing it.
 - Codex review gates, permissions, approvals, and sender attestation (`apps/server/src/nuko/approval*.ts`, `apps/server/src/nuko/constitution/`): strictly preserved.
 
 ## 5. Deliverables index

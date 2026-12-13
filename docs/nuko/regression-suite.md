@@ -77,46 +77,46 @@ Each waivable violation prints the waiver line that would allow it. `vp run chec
 
 ## CI
 
-`.github/workflows/nuko-ci.yml` runs in three tiers. Upstream's `ci.yml` stays untouched so the nightly upstream merge never conflicts.
+`.github/workflows/nuko-ci.yml` runs in three tiers. Upstream's `ci.yml` changes only by a repository guard on each job (one `# nuko:` line or `if:` per job), so the nightly upstream merge rarely conflicts there.
 
-| Tier | When                                                                                                                                                    | Jobs                                                                                                                                                                                                                      |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| PR   | every non-draft PR push; `ready_for_review` starts a draft's run                                                                                        | `lint`: the deletion guard, then `vp run check:changed origin/<base>` (format, knip, lint and type check of the affected packages and their dependents, and the tests beside the changed files). `nuko/regression-suite`. |
-| main | every push to `main`                                                                                                                                    | `nuko/regression-suite`, with the deletion guard against the commit before the push and the waiver from the merged PR                                                                                                     |
-| full | 9:50 AM, 4:00 PM and 9:30 PM ET, about 90 minutes before buypower's batched releases at about 11:20 AM, 5:30 PM and 11:00 PM ET; or `workflow_dispatch` | `t3 test` (`vp run --filter t3 test`) and `t3 build` (`vp run --filter t3 build`), then the commit status `nuko/full-suite`                                                                                               |
+| Tier | When                                                                                                                                                             | Jobs                                                                                                                                                                                                                      |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| PR   | every non-draft PR push; `ready_for_review` starts a draft's run                                                                                                 | `lint`: the deletion guard, then `vp run check:changed origin/<base>` (format, knip, lint and type check of the affected packages and their dependents, and the tests beside the changed files). `nuko/regression-suite`. |
+| main | every push to `main`                                                                                                                                             | `nuko/regression-suite`, with the deletion guard against the commit before the push and the waiver from the merged PR                                                                                                     |
+| full | 9:50 AM, 4:00 PM and 9:30 PM ET, about 90 minutes before the build machine's batched releases at about 11:20 AM, 5:30 PM and 11:00 PM ET; or `workflow_dispatch` | `t3 test` (`vp run --filter t3 test`) and `t3 build` (`vp run --filter t3 build`), then the commit status `nuko/full-suite`                                                                                               |
 
 - `check:changed` picks the affected packages with `.github/scripts/ci-changes.cjs`, the same mapping upstream's CI uses, and runs only the test files beside the changed files. The full `t3` suite stays in the full tier.
 - A new push to a PR cancels that PR's older run. A new push to `main` cancels the older `main` run as well: the main tier checks the tip, and the next run covers every commit the canceled one had, which keeps a burst of merges to one run. The full tier has its own concurrency group with no cancel, so no push stops it midway.
 - A catch-up merge is one push, however many upstream commits it carries, so it starts one run. Upstream commits reach Nuko only through that merge, and upstream's workflows are disabled (step 3 below), so nothing runs per upstream commit.
-- A scheduled full run skips a commit that already has a passing `nuko/full-suite`. The 5 AM ET release follows the nightly catch-up, which runs the full tier itself on the OLED, so it has no schedule here. The schedule is set in `America/New_York`, so the times hold all year. Releases do not read `nuko/full-suite` yet.
+- A scheduled full run skips a commit that already has a passing `nuko/full-suite`. The 5 AM ET release follows the nightly catch-up, which runs the full tier itself on the owner's laptop, so it has no schedule here. The schedule is set in `America/New_York`, so the times hold all year. Releases do not read `nuko/full-suite` yet.
 
 ### Runners
 
-CI runs only on self-hosted runners on machines Nuko owns: buypower and hopper. No instabox, no GitHub-hosted minutes.
+In `nuko-nova-dynamics/nuko`, CI runs only on self-hosted runners on machines the owner runs: `build-box` and `spare-box`. No instabox, no GitHub-hosted minutes. In any other repository (the public copy `nuko-nova-dynamics/nukocodebot` and every fork), each job's `runs-on` expression picks GitHub-hosted `ubuntu-latest` instead, so a fork's workflow can never reach a self-hosted runner. Upstream's workflows that ask for Blacksmith runners carry a repository guard and are skipped there.
 
 - Each machine has one runner registration, labeled `nuko-ci`, so each runs one Nuko CI job at a time. Every job asks for `[self-hosted, nuko-ci]` and takes whichever runner is free. When both are busy, jobs wait in the queue.
-- GitHub cannot prefer one runner over another: it hands a queued job to any idle runner whose labels match, with no priority or weight. The closest is what this does, one shared label and one slot per machine, so buypower and hopper split the work. Pointing jobs at buypower alone would make it first choice, but then hopper never helps.
-- Both are the fleet's isolated runners (user `gh-runner`, rootless Docker, `ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER=true`, `_work` wiped after every job except `_work/.pnpm-store`). That is why every job runs in `node:24-bookworm` (pinned by digest, as other fleet repos do) and installs `jq`, `libsecret-1-dev` and `pkg-config` first. A job never sees `~/.nuko/userdata` or anyone's credentials.
-- hopper has 16 GB and a 12 GB memory cap on CI (`MemoryMax=12G` on `user-1001.slice`). If `t3 test` runs out of memory there, give the full-tier jobs a buypower-only label.
-- buypower already runs six `buypower-fleet-*` slots for the other org repos, so a Nuko job can share the host with up to six others.
+- GitHub cannot prefer one runner over another: it hands a queued job to any idle runner whose labels match, with no priority or weight. The closest is what this does, one shared label and one slot per machine, so `build-box` and `spare-box` split the work. Pointing jobs at `build-box` alone would make it first choice, but then `spare-box` never helps.
+- Both are isolated runners (user `gh-runner`, rootless Docker, `ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER=true`, `_work` wiped after every job except `_work/.pnpm-store`). That is why every job runs in `node:24-bookworm` (pinned by digest) and installs `jq`, `libsecret-1-dev` and `pkg-config` first. A job never sees `~/.nuko/userdata` or anyone's credentials.
+- `spare-box` has 16 GB and a 12 GB memory cap on CI (`MemoryMax=12G` on the runner user's slice). If `t3 test` runs out of memory there, give the full-tier jobs a `build-box`-only label.
+- `build-box` already runs six runner slots for the other org repos, so a Nuko job can share the host with up to six others.
 
 ## Switch on CI
 
-Steps for Julio. Nothing below has been run. Run them in this order so no workflow starts before its runners exist.
+Steps for the owner. Nothing below has been run. Run them in this order so no workflow starts before its runners exist.
 
-### 1. Register one runner on buypower and one on hopper
+### 1. Register one runner on each build machine
 
-Both hosts are already prepared as fleet runner hosts (`scripts/setup-runner-host.sh`, see COMPUTERS.md "Org runner group `fleet-linux`"). From the Mac, in `~/Projects/fleet`, add one repo-level slot per host with fleet's script. It mints a one-hour registration token, checks the runner's SHA-256, writes the slot's `.env` (container jobs only, the cleanup hook) and enables the `gh-runner@<slot>` user service, so the runner starts on boot. A repo-level slot takes only Nuko's jobs, and a runner process runs one job at a time.
+Both hosts are already prepared as runner hosts by the owner's machine-setup repository (`scripts/setup-runner-host.sh`). From the laptop, in that repository, add one repo-level slot per host with its script. It mints a one-hour registration token, checks the runner's SHA-256, writes the slot's `.env` (container jobs only, the cleanup hook) and enables the `gh-runner@<slot>` user service, so the runner starts on boot. A repo-level slot takes only Nuko's jobs, and a runner process runs one job at a time.
 
 ```sh
-cd ~/Projects/fleet
-scripts/add-runner-slot.sh buypower nuko-ci buypower-nuko-ci nuko-ci --repo nuko-nova-dynamics/nuko
-scripts/add-runner-slot.sh hopper   nuko-ci hopper-nuko-ci   nuko-ci --repo nuko-nova-dynamics/nuko
+cd <machine-setup checkout>
+scripts/add-runner-slot.sh build-box nuko-ci build-box-nuko-ci nuko-ci --repo nuko-nova-dynamics/nuko
+scripts/add-runner-slot.sh spare-box nuko-ci spare-box-nuko-ci nuko-ci --repo nuko-nova-dynamics/nuko
 gh api repos/nuko-nova-dynamics/nuko/actions/runners \
   --jq '.runners[] | [.name, .status, ([.labels[].name] | join(","))] | @tsv'
 ```
 
-Expect two rows, `buypower-nuko-ci` and `hopper-nuko-ci`, `online`, with `self-hosted,Linux,X64,nuko-ci`. Do not add more slots: one per machine is the one-job-per-runner limit. To take a machine out, stop its slot (`sudo -u gh-runner -H env XDG_RUNTIME_DIR=/run/user/$(id -u gh-runner) systemctl --user disable --now gh-runner@nuko-ci`) and delete the registration with `gh api -X DELETE repos/nuko-nova-dynamics/nuko/actions/runners/<id>`.
+Expect two rows, `build-box-nuko-ci` and `spare-box-nuko-ci`, `online`, with `self-hosted,Linux,X64,nuko-ci`. Do not add more slots: one per machine is the one-job-per-runner limit. To take a machine out, stop its slot (`sudo -u gh-runner -H env XDG_RUNTIME_DIR=/run/user/$(id -u gh-runner) systemctl --user disable --now gh-runner@nuko-ci`) and delete the registration with `gh api -X DELETE repos/nuko-nova-dynamics/nuko/actions/runners/<id>`.
 
 ### 2. Disable upstream's workflows
 
@@ -178,7 +178,7 @@ EOF
 
 ### 4. Require the PR checks
 
-`main` already restricts pushes to `judiazm` and `jdiaz-mwa`; this keeps that and adds the two PR-tier checks. `t3 test` and `t3 build` run in the full tier, not on PRs, so requiring them would block every PR; they gate releases through `nuko/full-suite` instead. `enforce_admins` stays off so the catch-up's direct push to `main` still goes through.
+`main` already restricts pushes to the owner's accounts; this keeps that and adds the two PR-tier checks. `t3 test` and `t3 build` run in the full tier, not on PRs, so requiring them would block every PR; they gate releases through `nuko/full-suite` instead. `enforce_admins` stays off so the catch-up's direct push to `main` still goes through.
 
 ```sh
 gh api -X PUT repos/nuko-nova-dynamics/nuko/branches/main/protection --input - <<'EOF'
@@ -189,7 +189,7 @@ gh api -X PUT repos/nuko-nova-dynamics/nuko/branches/main/protection --input - <
   },
   "enforce_admins": false,
   "required_pull_request_reviews": null,
-  "restrictions": { "users": ["judiazm", "jdiaz-mwa"], "teams": [], "apps": [] },
+  "restrictions": { "users": ["<owner-login>", "<second-login>"], "teams": [], "apps": [] },
   "allow_force_pushes": false,
   "allow_deletions": false
 }
