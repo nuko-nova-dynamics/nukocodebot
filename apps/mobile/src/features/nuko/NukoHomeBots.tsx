@@ -47,7 +47,7 @@ export function nukoTreeIndent(depth: number | undefined, avatar: ReactNode): Re
   return <View style={{ marginStart: depth * INDENT }}>{avatar}</View>;
 }
 
-/** The title Julio gave a Bot, after its name. */
+/** The title the owner gave a Bot, after its name. */
 export function NukoBotTitle(props: {
   readonly bot: EnvironmentThreadShell;
   readonly className: string;
@@ -272,7 +272,7 @@ function useNow(nextChangeAt: number | null) {
 }
 
 /**
- * Everything that waits on Julio across every Bot on every connected machine, newest first,
+ * Everything that waits on the owner across every Bot on every connected machine, newest first,
  * whatever machine the list below is filtered to. A row opens its Bot.
  */
 export function NukoNeedsYou(props: {

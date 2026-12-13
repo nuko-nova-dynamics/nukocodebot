@@ -331,7 +331,7 @@ export function NukoStandbyComposerNotices(props: { readonly threadRef: ScopedTh
   );
 }
 
-/** A bot row's status while Julio uses its standby. */
+/** A bot row's status while the owner uses its standby. */
 export function NukoStandbyRowLabel(props: {
   readonly threadRef: ScopedThreadRef;
   readonly className: string;

@@ -19,8 +19,8 @@ const postFile = async (url: string, file: File, mimeType: string, signal: Abort
 };
 
 /**
- * Sends a file Julio added on an email draft card to his server, which holds it until the email
- * goes out through Behest. Resolves to the upload's id, or null when it did not go.
+ * Sends a file the owner added on an email draft card to his server, which holds it until the email
+ * goes out through the mail service. Resolves to the upload's id, or null when it did not go.
  */
 export function uploadDraftFile(environmentId: EnvironmentId, file: File): Promise<string | null> {
   const mimeType = (file.type || "application/octet-stream").toLowerCase();

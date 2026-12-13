@@ -81,7 +81,7 @@ function ActionLine(props: {
   );
 }
 
-/** A memory save from a turn Julio did not start: one line that opens to the whole text. */
+/** A memory save from a turn the owner did not start: one line that opens to the whole text. */
 function MemoryLine(props: { text: string; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const line = (
@@ -212,7 +212,7 @@ function memoryOutcome(outcome: NukoMemoryOutcome, gt: ReturnType<typeof useGT>)
   }
 }
 
-/** "Saved to memory" with the text, and Undo when Julio started the turn. */
+/** "Saved to memory" with the text, and Undo when the owner started the turn. */
 function MemoryCard(props: {
   environmentId: EnvironmentId;
   botThreadId: ThreadId;
@@ -436,7 +436,7 @@ function ProposalCard(props: {
   );
 }
 
-/** A proactive suggestion the Bot queued for Julio, with Accept and Dismiss. */
+/** A proactive suggestion the Bot queued for the owner, with Accept and Dismiss. */
 function ProactiveProposalCard(props: {
   environmentId: EnvironmentId;
   botThreadId: ThreadId;

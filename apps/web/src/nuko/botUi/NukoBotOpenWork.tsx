@@ -177,7 +177,7 @@ function OpenWorkRow(props: { item: NukoOpenWorkItem; threadRef: ScopedThreadRef
 }
 
 /**
- * What the Bot owes Julio a result for: each thread it started or handed work to, until it tells
+ * What the Bot owes the owner a result for: each thread it started or handed work to, until it tells
  * him the outcome. Ended items it has not reported are marked; the server keeps the record.
  */
 export function NukoBotOpenWork(props: { threadRef: ScopedThreadRef }) {
@@ -186,7 +186,7 @@ export function NukoBotOpenWork(props: { threadRef: ScopedThreadRef }) {
   const [closedOpen, setClosedOpen] = useState(false);
   const items = bot?.botConfig?.openWork ?? [];
   const hidden = bot?.botConfig?.openWorkHidden ?? 0;
-  // The server orders them: Julio's list, then ended, then waiting for input, then running.
+  // The server orders them: the owner's list, then ended, then waiting for input, then running.
   const open = items.filter((item) => item.state !== "closed");
   const closed = items.filter((item) => item.state === "closed");
   if (open.length === 0 && closed.length === 0) return null;
@@ -245,7 +245,7 @@ export function NukoBotOpenWork(props: { threadRef: ScopedThreadRef }) {
   );
 }
 
-/** Work the Bot (or Julio) closed without a report, with why, so nothing is waived unseen. */
+/** Work the Bot (or the owner) closed without a report, with why, so nothing is waived unseen. */
 function ClosedRow(props: { item: NukoOpenWorkItem; threadRef: ScopedThreadRef }) {
   const gt = useGT();
   const navigate = useNavigate();

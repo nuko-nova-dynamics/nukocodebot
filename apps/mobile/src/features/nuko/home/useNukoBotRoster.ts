@@ -64,7 +64,7 @@ const answeredCopiesAtom = Atom.family((key: string) => {
 // Repairs in flight, so a server is not sent the same layout twice at once.
 const healing = new Set<string>();
 
-/** Whether every server has answered; an edit made before then would replace Julio's layout. */
+/** Whether every server has answered; an edit made before then would replace the owner's layout. */
 const layoutsReadyAtom = Atom.family((key: string) => {
   const environmentIds = JSON.parse(key) as ReadonlyArray<EnvironmentId>;
   return Atom.make(
@@ -107,7 +107,7 @@ export interface NukoRosterSectionChoice {
 
 /** What a Bot's long-press menu can do to where it sits. */
 export interface NukoRosterMenu {
-  /** Julio's sections, offered as places to move a Bot; empty when this phone cannot write. */
+  /** the owner's sections, offered as places to move a Bot; empty when this phone cannot write. */
   readonly sections: ReadonlyArray<NukoRosterSectionChoice>;
   readonly sectionOf: (row: HomeBotRow) => string | null;
   readonly pin: (row: HomeBotRow) => void;
@@ -151,7 +151,7 @@ const sortPinnedRows = (rows: ReadonlyArray<HomeBotRow>) => {
 };
 
 /**
- * The Bot roster as Julio arranged it on any of his machines, and the edits a long press makes.
+ * The Bot roster as the owner arranged it on any of his machines, and the edits a long press makes.
  * Every machine keeps a copy of the layout, so an edit goes to each of them.
  */
 export function useNukoBotRoster(rows: ReadonlyArray<HomeBotRow>): NukoBotRosterView {
@@ -165,7 +165,7 @@ export function useNukoBotRoster(rows: ReadonlyArray<HomeBotRow>): NukoBotRoster
   const local = useAtomValue(localLayoutAtom);
   const answered = useAtomValue(answeredCopiesAtom(environmentsKey));
   // A server that missed an edit while away gets the newest layout when it answers again, so a
-  // client that reaches only that server sees Julio's arrangement too.
+  // client that reaches only that server sees the owner's arrangement too.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- copies the newest layout to servers that missed an edit while away
   useEffect(() => {
     const newest = nukoNewestSidebarLayout(answered.map((copy) => copy ?? null));

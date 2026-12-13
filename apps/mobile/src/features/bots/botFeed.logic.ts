@@ -405,7 +405,7 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
 
 /**
  * Extracts all Bot-to-Bot / peer conversations from a Bot's mobile feed so the Bot-to-Bot sheet
- * shows the exact messages moved out of Julio's main chat.
+ * shows the exact messages moved out of the owner's main chat.
  */
 export function deriveBotPeerConversations(
   feed: ReadonlyArray<ThreadFeedEntry>,

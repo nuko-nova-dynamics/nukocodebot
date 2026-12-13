@@ -158,7 +158,7 @@ function RuleForm(props: {
   );
 }
 
-/** Julio's plain-English approval rules on the Bot's page. */
+/** the owner's plain-English approval rules on the Bot's page. */
 export function NukoApprovalRulesSection(props: { threadRef: ScopedThreadRef }) {
   const gt = useGT();
   const editor = useNukoApprovalRules(props.threadRef);

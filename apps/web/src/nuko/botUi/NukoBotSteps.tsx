@@ -68,7 +68,7 @@ function StepIcon(props: { state: NukoBotStep["state"] }) {
 /**
  * A running Bot's working line, with what its turn has done folded under a "N steps" toggle. It
  * starts closed: the avatar's motion already shows the Bot is busy, and the list is there for
- * when Julio wants to check it is on track.
+ * when the owner wants to check it is on track.
  */
 export function NukoBotWorkingLine(props: {
   avatar: ReactNode;

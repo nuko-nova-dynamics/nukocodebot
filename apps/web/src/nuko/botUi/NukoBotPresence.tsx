@@ -82,7 +82,7 @@ export function NukoBotPresenceRow(props: {
   const [hovered, setHovered] = useState(false);
   // At rest it does something of its own now and then; busy, it shows its work instead.
   const fidgeting = useBotFidget(props.presence.kind === "idle", 12000, 10000);
-  // Waiting on Julio, the avatar gets the amber dot the sidebar uses, as the row has no badge.
+  // Waiting on the owner, the avatar gets the amber dot the sidebar uses, as the row has no badge.
   const needsYou = useBotMarkPresence(props.presence.kind === "waiting");
   const { presence } = props;
   const status =

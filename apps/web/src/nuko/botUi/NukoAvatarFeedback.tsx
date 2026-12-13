@@ -19,14 +19,14 @@ const DOZE_POSE = "translateY(6%) rotate(-8deg) scale(0.94)";
 const DOZING = "data-nuko-dozing";
 
 /**
- * Brief moves on a Bot's chat avatar: it perks up when Julio starts typing to it, shakes when a
+ * Brief moves on a Bot's chat avatar: it perks up when the owner starts typing to it, shakes when a
  * message to it fails to send, and dozes off once it has been idle (not working, nothing waiting
- * on Julio) and left alone for a while. Typing, hovering or the Bot getting busy wakes it. Off
+ * on the owner) and left alone for a while. Typing, hovering or the Bot getting busy wakes it. Off
  * under Reduce Motion.
  */
 export function NukoAvatarFeedback(props: {
   threadId: string;
-  /** Not working and nothing waiting on Julio. */
+  /** Not working and nothing waiting on the owner. */
   idle: boolean;
   children: ReactNode;
 }) {

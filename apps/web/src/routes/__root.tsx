@@ -227,7 +227,7 @@ function RootRouteBranch() {
   const appShell = (
     <CommandPalette>
       {/* Setup starts with an empty workspace, so the Welcome page has no thread list. */}
-      <NukoNeedsYouScope /* nuko: what needs Julio, counted once for Conversations */>
+      <NukoNeedsYouScope /* nuko: what needs the owner, counted once for Conversations */>
         <AppSidebarLayout showSidebar={!isWelcome}>
           <Outlet />
         </AppSidebarLayout>

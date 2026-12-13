@@ -76,7 +76,7 @@ type ChatBot = NukoBotCandidate & { readonly title: string };
 
 /**
  * Fades the chat in on the gentle spring when it mounts, which its key makes happen each time
- * Julio switches Bots. Under Reduce Motion it is a short plain fade.
+ * the owner switches Bots. Under Reduce Motion it is a short plain fade.
  */
 function SwitchFade() {
   const markRef = useRef<HTMLSpanElement>(null);
@@ -96,7 +96,7 @@ function SwitchFade() {
 
 /**
  * A Bot chat's own styles, mounted in its header, which stays put while the message list mounts
- * and unmounts rows. Julio's messages take a tint of the Bot's color as far as their text stays
+ * and unmounts rows. the owner's messages take a tint of the Bot's color as far as their text stays
  * readable (`nukoBotTint`), and the composer's "Message {name}" stays on one line.
  */
 export function NukoBotChatStyles(props: {

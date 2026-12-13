@@ -137,7 +137,7 @@ function OptionRow(props: {
   );
 }
 
-/** Puts the caret in this chat's composer, where typed words answer the card Julio picked. */
+/** Puts the caret in this chat's composer, where typed words answer the card the owner picked. */
 function focusComposer(from: Element | null) {
   const column = from?.closest("[data-chat-column]");
   const editor = column?.querySelector<HTMLElement>(
@@ -148,7 +148,7 @@ function focusComposer(from: Element | null) {
 
 /**
  * A Bot's question in its chat: the question, its lettered options, and "Something else", which
- * moves to the composer. Every card stays answerable until Julio answers it; then it shows his
+ * moves to the composer. Every card stays answerable until the owner answers it; then it shows his
  * choice or his words, and whether the Bot has them yet.
  */
 export function NukoQuestionCard(props: {
@@ -442,7 +442,7 @@ function QuestionCard(props: {
 
 /**
  * Cards the chat cannot draw at the Bot's tool result, because the server stopped before saving
- * it: shown above the composer while they wait on Julio or on the Bot.
+ * it: shown above the composer while they wait on the owner or on the Bot.
  */
 export function NukoComposerQuestionCards(props: {
   environmentId: EnvironmentId;

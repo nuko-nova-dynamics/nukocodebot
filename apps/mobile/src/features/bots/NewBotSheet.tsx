@@ -131,7 +131,7 @@ export function NewBotRouteScreen() {
   const create = useAtomCommand(botFilesEnvironment.create, { reportFailure: false });
   const setAvatar = useAtomCommand(threadEnvironment.setBotAvatar, { reportFailure: false });
   const [avatar, setAvatarChoice] = useState(randomBotAvatarChoice);
-  // The random first look is not Julio's pick; any tap in the chooser is, even on the shown look.
+  // The random first look is not the owner's pick; any tap in the chooser is, even on the shown look.
   const [avatarPicked, setAvatarPicked] = useState(false);
   const [name, setName] = useState("");
   const look = botAvatarFor("new-bot", avatar);
@@ -154,7 +154,7 @@ export function NewBotRouteScreen() {
     };
     const result = await create({
       environmentId,
-      // Unnamed, the Bot asks Julio what to call it once it knows its job.
+      // Unnamed, the Bot asks the owner what to call it once it knows its job.
       input: {
         title: given === "" ? gt`New Bot` : given,
         instructions: "",

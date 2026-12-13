@@ -518,7 +518,7 @@ export interface DeskMovingRow<T> {
 
 /**
  * A machine's short name: the host before its domain, without the "-nuko-…" suffix a provisioned
- * box carries ("instabox-nuko-7f3a" is "instabox", "hermes-home.tail1.ts.net" is "hermes-home").
+ * box carries ("a-box-nuko-7f3a" is "a-box", "my-machine.example.com" is "my-machine").
  */
 export function deskShortMachine(label: string | undefined): string | undefined {
   if (label === undefined) return undefined;

@@ -175,7 +175,7 @@ function AnswerApproval(props: { approval: NonNullable<NukoNeedsYouItem<unknown>
   );
 }
 
-/** Work a Bot never reported: open the Bot to ask it, or dismiss the item from Julio's list. */
+/** Work a Bot never reported: open the Bot to ask it, or dismiss the item from the owner's list. */
 function UnreportedActions(props: {
   bot: EnvironmentThreadShell;
   itemId: string;
@@ -364,7 +364,7 @@ function useNow(nextChangeAt: number | null) {
 const routineListsAtom = environmentAtomList("web-nuko-routines-needs-you", (environmentId) =>
   routineEnvironment.live({ environmentId, input: {} }),
 );
-// nuko: each machine's question cards that wait on Julio, read from the cards themselves.
+// nuko: each machine's question cards that wait on the owner, read from the cards themselves.
 const questionsWaitingAtom = environmentAtomList("web-nuko-questions-needs-you", (environmentId) =>
   botChatEnvironment.questionsWaiting({ environmentId, input: {} }),
 );
@@ -386,7 +386,7 @@ export function useNukoQuestionsWaiting(
 }
 
 /**
- * Everything that waits on Julio across all Bots, newest first: the list behind Needs you, shared
+ * Everything that waits on the owner across all Bots, newest first: the list behind Needs you, shared
  * by the sidebar and the Desk.
  */
 export function useNukoNeedsYouItems(
@@ -431,7 +431,7 @@ export function useNukoNeedsYouItems(
   ].toSorted((left, right) => right.since.localeCompare(left.since));
 }
 
-/** Everything that waits on Julio across all Bots, newest first. Opening a row opens its Bot. */
+/** Everything that waits on the owner across all Bots, newest first. Opening a row opens its Bot. */
 export function NukoNeedsYou(props: {
   botGroups: BotGroups<EnvironmentThreadShell>;
   onNavigate: (threadRef: ScopedThreadRef) => void;

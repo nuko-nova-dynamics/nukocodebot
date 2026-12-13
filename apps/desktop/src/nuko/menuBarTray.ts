@@ -27,7 +27,7 @@ class NukoMenuBarTrayError extends Schema.TaggedError<NukoMenuBarTrayError>()(
 
 const ICON_PX = 16;
 const MENU_ICON_PX = 16;
-// Stable across launches, so macOS keeps the icon where Julio dragged it.
+// Stable across launches, so macOS keeps the icon where the owner dragged it.
 const TRAY_GUID = "6f1e5f4e-9a37-4b8e-8f43-6c0b9d0d4a21";
 
 function glyphImage(state: NukoMenuBarBotState): Electron.NativeImage {
@@ -143,7 +143,7 @@ function toolTip(state: NukoMenuBarBotState): string {
 
 /**
  * Shows a Bot face in the macOS menu bar: idle, working while any Bot works, and with a dot while
- * any Bot needs Julio, who also sees the count beside it. Its menu lists the Bots the renderer
+ * any Bot needs the owner, who also sees the count beside it. Its menu lists the Bots the renderer
  * reports, and a click opens that Bot's chat in the main window.
  */
 export const installNukoMenuBarTray = Effect.fn("nuko.menuBar.install")(function* () {

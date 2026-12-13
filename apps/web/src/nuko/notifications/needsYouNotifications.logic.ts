@@ -18,8 +18,8 @@ const ANNOUNCED_LIMIT = 1_000;
 
 /**
  * The worker approval rows to notify about now. Each request is announced at most once, even if
- * its row goes and comes back; a row that became Julio's before this app started is not news; a
- * routine's run never alerts on its own, since its Bot tells Julio.
+ * its row goes and comes back; a row that became the owner's before this app started is not news; a
+ * routine's run never alerts on its own, since its Bot tells the owner.
  */
 export function nukoApprovalRowsToAnnounce<Row extends ApprovalRow>(
   rows: ReadonlyArray<Row>,
@@ -122,7 +122,7 @@ interface ThreadRef {
 /**
  * Whether one of these threads (a Bot, or the worker its approval waits on) is on screen in a
  * focused window: the main window shows it, not as a pop-out placeholder, or its own pop-out
- * window is focused. A notification for it would only repeat what Julio is looking at.
+ * window is focused. A notification for it would only repeat what the owner is looking at.
  */
 export function nukoShownOnScreen<Ref extends ThreadRef>(
   refs: ReadonlyArray<Ref>,
@@ -156,7 +156,7 @@ const CLAIM_LIMIT = 1_500;
 /**
  * An alert has two parts, and each window delivers whichever it can: something to see (a toast in
  * a focused window, else an OS notification) and the chime. One window delivers each part. `done`
- * means no window should deliver anything more: Julio has the Bot on screen, or handled the item.
+ * means no window should deliver anything more: the owner has the Bot on screen, or handled the item.
  */
 export type NukoAlertPart = "visual" | "sound";
 export type NukoVisual = "toast" | "os";
@@ -252,7 +252,7 @@ function writeClaims(store: NukoClaimStore, claims: Claims) {
 }
 
 export interface NukoAlertDelivery {
-  /** This window marked the alert done, because Julio has the Bot on screen. */
+  /** This window marked the alert done, because the owner has the Bot on screen. */
   readonly done: boolean;
   readonly visual: NukoVisual | null;
   readonly sound: boolean;

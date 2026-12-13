@@ -65,7 +65,7 @@ interface NotifyingBot {
 
 /**
  * Notifies about needs-you rows no thread status announces: a routine change, a Bot's new question
- * card, and a worker's approval once it is Julio's. Each names its Bot, alerts once across windows
+ * card, and a worker's approval once it is the owner's. Each names its Bot, alerts once across windows
  * (`createNukoAlertPresenter`), stays quiet while the Bot is on screen, and closes once handled
  * anywhere. App-lifetime.
  */
@@ -414,7 +414,7 @@ function createPresenter(router: AnyRouter): Presenter {
     wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     now: Date.now,
   });
-  // Whenever what Julio sees may change, this window records it for the others and marks done
+  // Whenever what the owner sees may change, this window records it for the others and marks done
   // the alerts whose Bot it now shows, even while one waits its turn.
   const recheck = () => alerts.recheck();
   const windowEvents = ["focus", "blur"] as const;

@@ -26,7 +26,7 @@ const DOT_COLOR = "#f5a524";
 
 const icons = new Map<string, Promise<string | null>>();
 
-/** A Bot's avatar for its menu row, with an amber dot on the corner while it needs Julio. */
+/** A Bot's avatar for its menu row, with an amber dot on the corner while it needs the owner. */
 function menuBarIcon(
   threadId: string,
   choice: BotAvatarChoice | null | undefined,
@@ -69,7 +69,7 @@ function menuBarIcon(
 
 /**
  * Reports the Bots, in the sidebar's order, to the desktop menu-bar icon, and opens a Bot's chat
- * when Julio picks it there. Does nothing where the desktop shows no menu-bar icon. App-lifetime.
+ * when the owner picks it there. Does nothing where the desktop shows no menu-bar icon. App-lifetime.
  */
 export function startNukoMenuBar(
   registry: AtomRegistry.AtomRegistry,

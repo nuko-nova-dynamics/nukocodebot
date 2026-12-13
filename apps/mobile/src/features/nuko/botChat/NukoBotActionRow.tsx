@@ -342,7 +342,7 @@ function CardTitle(props: { readonly icon: AppSymbolName; readonly children: Rea
   );
 }
 
-/** A memory save from a turn Julio did not start: two lines that open to the whole text. */
+/** A memory save from a turn the owner did not start: two lines that open to the whole text. */
 function MemoryLine(props: { readonly label: string }) {
   const [open, setOpen] = useState(false);
   return (
@@ -365,7 +365,7 @@ function MemoryLine(props: { readonly label: string }) {
   );
 }
 
-/** "Saved to memory" with the text, and Undo when Julio started the turn. */
+/** "Saved to memory" with the text, and Undo when the owner started the turn. */
 function MemoryCard(props: {
   readonly environmentId: EnvironmentId;
   readonly botThreadId: ThreadId;
@@ -610,7 +610,7 @@ function ProposalCard(props: {
   );
 }
 
-/** A proactive suggestion the Bot queued for Julio, with Accept and Dismiss. */
+/** A proactive suggestion the Bot queued for the owner, with Accept and Dismiss. */
 function ProactiveProposalCard(props: {
   readonly environmentId: EnvironmentId;
   readonly botThreadId: ThreadId;

@@ -332,12 +332,12 @@ function BotOverview(props: {
               </>
             ) : null}
             {page === "approvalRules" ? (
-              // nuko: Julio's plain-English approval rules for the Bot's workers.
+              // nuko: the owner's plain-English approval rules for the Bot's workers.
               <NukoApprovalRulesSection threadRef={props.threadRef} />
             ) : null}
             {page === "notifications" ? (
               <>
-                {/* // nuko: what reaches Julio from the Bot. */}
+                {/* // nuko: what reaches the owner from the Bot. */}
                 <BotNotificationsSection threadRef={props.threadRef} />
                 <ListSection>
                   <ListToggleRow

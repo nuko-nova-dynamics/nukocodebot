@@ -404,7 +404,7 @@ export function deriveBotPeerConversationsFromItems(
 
 /**
  * Extracts all Bot-to-Bot / peer conversations from a Bot's timeline entries so the Bot-to-Bot
- * channel drawer shows the exact messages moved out of Julio's main chat.
+ * channel drawer shows the exact messages moved out of the owner's main chat.
  */
 export function deriveBotPeerConversations(
   timelineEntries: ReadonlyArray<TimelineEntry>,
@@ -670,7 +670,7 @@ export function deriveBotTimelineRows(
     }
     // nuko: Conversations lets an answer sent as its own message stand alone.
     if (foldTurns && nukoAnswerHasOwnMessage(entry, answerMessageIds)) continue;
-    // Keep non-interactive memory noise from non-human background turns out of Julio's main chat,
+    // Keep non-interactive memory noise from non-human background turns out of the owner's main chat,
     // even when history paging cuts off the run's starter prompt or wake notification.
     const quietBackground = isQuietBackgroundAction(entry, chatRunIds);
     if (quietBackground && !developerView) continue;
@@ -888,7 +888,7 @@ function chatSender(message: Extract<TimelineEntry, { kind: "message" }>["messag
   return { ...message, createdBy: message.createdBy ?? "user" };
 }
 
-/** Non-interactive memory lines emitted during a non-human background turn stay out of Julio's main chat. */
+/** Non-interactive memory lines emitted during a non-human background turn stay out of the owner's main chat. */
 function isQuietBackgroundAction(entry: TimelineEntry, chatRunIds: ReadonlySet<string>): boolean {
   const item =
     entry.kind === "work"

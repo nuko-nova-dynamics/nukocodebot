@@ -150,7 +150,7 @@ export function NukoAutoApprovedLine(props: {
   );
 }
 
-/** Approvals that lapsed with nobody answering, in the Bot's chat until Julio clears them. */
+/** Approvals that lapsed with nobody answering, in the Bot's chat until the owner clears them. */
 export function NukoApprovalLapses(props: { readonly threadRef: ScopedThreadRef | null }) {
   const gt = useGT();
   const editor = useNukoApprovalRules(props.threadRef);

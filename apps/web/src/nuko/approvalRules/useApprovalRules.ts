@@ -25,7 +25,7 @@ import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 const EMPTY: ReadonlyArray<NukoApprovalRule> = [];
 
 /**
- * A Bot's approval rules and the edits Julio may make to them. Only a device that can change
+ * A Bot's approval rules and the edits the owner may make to them. Only a device that can change
  * settings edits rules, as with Acts for me; the server checks the same grant.
  */
 export function useNukoApprovalRules(botRef: ScopedThreadRef | null) {

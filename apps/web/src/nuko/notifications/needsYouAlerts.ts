@@ -108,7 +108,7 @@ export function nukoTrackOsNotification(
 
 /**
  * A background window waits this long before it delivers, so a focused window of this app goes
- * first: it shows its toast, or marks the alert done because Julio has the Bot on screen.
+ * first: it shows its toast, or marks the alert done because the owner has the Bot on screen.
  */
 export const NUKO_ALERT_BACKGROUND_DELAY_MS = 400;
 /** How long a window stays ready to take a part another window released or left. */

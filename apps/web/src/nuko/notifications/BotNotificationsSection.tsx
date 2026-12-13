@@ -33,7 +33,7 @@ import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
 const deviceTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-/** What reaches Julio from a Bot and how, on its page. */
+/** What reaches the owner from a Bot and how, on its page. */
 export function BotNotificationsSection(props: { threadRef: ScopedThreadRef }) {
   const gt = useGT();
   const bot = useQuietThreadShell(props.threadRef);

@@ -28,7 +28,7 @@ const deviceTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const clockOf = (date: Date) =>
   `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 
-/** What reaches Julio from a Bot and how, on its page. */
+/** What reaches the owner from a Bot and how, on its page. */
 export function BotNotificationsSection(props: { readonly threadRef: ScopedThreadRef }) {
   const gt = useGT();
   const bot = useQuietThreadShell(props.threadRef);

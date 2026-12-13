@@ -355,7 +355,7 @@ export function startAppServices(): AppRouter {
   startLegacyThreadMigrationToast();
   startPermissionUpdateNotices(router);
   startThreadNotifications(appAtomRegistry, router);
-  startNukoNeedsYouNotifications(appAtomRegistry, router); // nuko: what waits for Julio
+  startNukoNeedsYouNotifications(appAtomRegistry, router); // nuko: what waits for the owner
   startNukoMenuBar(appAtomRegistry, router); // nuko: menu-bar icon
   startGuideRunNotifications(appAtomRegistry, router);
   if (isElectron) startDesktopUpdateLaunchNotice();

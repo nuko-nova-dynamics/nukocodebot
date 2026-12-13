@@ -123,7 +123,7 @@ const MENU_MORE = "more";
 const MENU_MOVE_NEW = "move-new";
 const MENU_MOVE_TO = "move-to:";
 
-/** Pin, unpin and move a Bot among Julio's sections. */
+/** Pin, unpin and move a Bot among the owner's sections. */
 function useRosterActions(row: HomeBotRow, menu: NukoRosterMenu): MenuAction[] {
   const gt = useGT();
   const pinned = row.bot.pinnedAt != null;
@@ -714,7 +714,7 @@ function SectionHeaderMenu(props: {
 }
 
 /**
- * One of Julio's sections above its Bots, drawn like the thread list's dividers. A tap folds or
+ * One of the owner's sections above its Bots, drawn like the thread list's dividers. A tap folds or
  * unfolds it on every machine when this client may change the layout.
  */
 export function NukoRosterSectionHeader(props: {

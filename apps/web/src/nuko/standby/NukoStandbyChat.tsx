@@ -308,7 +308,7 @@ export function NukoImportedExchanges(props: { threadRef: ScopedThreadRef }) {
   );
 }
 
-/** A bot row's status while Julio uses its standby. */
+/** A bot row's status while the owner uses its standby. */
 export function NukoStandbyRowLabel(props: { threadRef: ScopedThreadRef }) {
   const key = standbyIdentityKey(botRefOf(props.threadRef));
   const chosen = useAtomValue(standbyComposerAtom(key)).chosen;

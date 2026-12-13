@@ -34,7 +34,7 @@ import { cn } from "~/lib/utils";
 import { useEnvironmentQuery } from "~/state/query";
 import { botChatEnvironment } from "./state";
 
-/** A file on the card: the Bot's, one Julio added that is still uploading, or one that failed. */
+/** A file on the card: the Bot's, one the owner added that is still uploading, or one that failed. */
 export type NukoDraftCardFile =
   | {
       readonly key: string;
@@ -187,7 +187,7 @@ export function DraftFromField(props: {
   );
 }
 
-/** Addresses as chips, with contacts from the sending mailbox offered as Julio types. */
+/** Addresses as chips, with contacts from the sending mailbox offered as the owner types. */
 export function DraftRecipientField(props: {
   environmentId: EnvironmentId;
   botThreadId: ThreadId;
@@ -384,7 +384,7 @@ export function DraftRecipientField(props: {
   );
 }
 
-/** The files on the email: the Bot's and Julio's, with Attach and a remove on each. */
+/** The files on the email: the Bot's and the owner's, with Attach and a remove on each. */
 export function DraftFileTray(props: {
   files: ReadonlyArray<NukoDraftCardFile>;
   editable: boolean;
@@ -466,6 +466,6 @@ export function DraftFileTray(props: {
   );
 }
 
-/** Files over Behest's limit, which the card refuses before uploading them. */
+/** Files over the mail service's limit, which the card refuses before uploading them. */
 export const nukoDraftOversized = (files: ReadonlyArray<File>) =>
   files.filter((file) => file.size > NUKO_BOT_DRAFT_ATTACHMENT_MAX_BYTES).map((file) => file.name);

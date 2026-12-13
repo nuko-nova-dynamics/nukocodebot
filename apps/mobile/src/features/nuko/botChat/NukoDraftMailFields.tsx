@@ -32,7 +32,7 @@ import { useNativePaste } from "../../../lib/useNativePaste";
 import { useEnvironmentQuery } from "../../../state/query";
 import { botChatEnvironment } from "./botChatState";
 
-/** A file on the card: the Bot's, one Julio added that is still uploading, or one that failed. */
+/** A file on the card: the Bot's, one the owner added that is still uploading, or one that failed. */
 export type NukoDraftCardFile =
   | { readonly key: string; readonly status: "ready"; readonly attachment: NukoBotDraftAttachment }
   | {
@@ -52,7 +52,7 @@ export const nukoDraftFileSize = (bytes: number | undefined): string | null => {
 const fileName = (file: NukoDraftCardFile) =>
   file.status === "ready" ? file.attachment.name : file.name;
 
-/** Sends a file Julio added to his server, which holds it until the email goes out. */
+/** Sends a file the owner added to his server, which holds it until the email goes out. */
 export const uploadDraftAttachment = (
   environmentId: EnvironmentId,
   attachment: DraftComposerAttachment,
@@ -225,7 +225,7 @@ export function DraftFileList(props: {
 
 export type NukoDraftRecipientField = "to" | "cc" | "bcc";
 
-/** Addresses as chips, with contacts from the sending mailbox offered as Julio types. */
+/** Addresses as chips, with contacts from the sending mailbox offered as the owner types. */
 function RecipientField(props: {
   readonly environmentId: EnvironmentId;
   readonly botThreadId: ThreadId;
@@ -477,7 +477,7 @@ export function DraftMailEditorFields(props: {
         }
       >
         {props.fromLocked ? (
-          // A reply goes to the sender of the mail it answers, as Behest sends it.
+          // A reply goes to the sender of the mail it answers, as the mail service sends it.
           <Text selectable className="font-sans text-[15px] text-foreground">
             {props.mail.to.join(", ")}
           </Text>
@@ -581,6 +581,6 @@ export function DraftBodyInput(props: {
   );
 }
 
-/** Files over Behest's limit, which the card refuses before uploading them. */
+/** Files over the mail service's limit, which the card refuses before uploading them. */
 export const nukoDraftOversized = (files: ReadonlyArray<DraftComposerAttachment>) =>
   files.filter((file) => (file.sizeBytes ?? 0) > NUKO_BOT_DRAFT_ATTACHMENT_MAX_BYTES);

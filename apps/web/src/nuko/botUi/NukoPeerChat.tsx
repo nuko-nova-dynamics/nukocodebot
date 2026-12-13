@@ -506,7 +506,7 @@ function PeerTabPill(props: {
 
 /**
  * Dedicated Bot-to-Bot conversation view overlaid over the chat column, keeping Bot-to-Bot
- * exchanges visibly separate from Julio's human conversation while staying one click away.
+ * exchanges visibly separate from the owner's human conversation while staying one click away.
  */
 export function NukoPeerChatOverlay(props: {
   readonly threadRef: ScopedThreadRef;

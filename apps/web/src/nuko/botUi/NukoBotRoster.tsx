@@ -256,7 +256,7 @@ function scrollViewportOf(element: HTMLElement | null): HTMLElement | null {
 }
 
 /**
- * The Bot roster as Julio arranged it: pinned Bots as tiles, his sections, the rest, and the Bots
+ * The Bot roster as the owner arranged it: pinned Bots as tiles, his sections, the rest, and the Bots
  * he hid. Bots are dragged between and within them; a right-click on empty space makes a section.
  */
 export function NukoBotRoster(props: {

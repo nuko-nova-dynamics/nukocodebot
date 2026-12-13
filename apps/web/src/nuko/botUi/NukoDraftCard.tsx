@@ -43,7 +43,7 @@ import { botChatEnvironment } from "./state";
 
 const CLIENT = isElectron ? "desktop" : "web";
 
-/** Where an email the server sends stands in Behest, one sentence per state. */
+/** Where an email the server sends stands with the mail service, one sentence per state. */
 function MailLine(props: {
   mail: NonNullable<Extract<NukoDraftCardView, { status: "sent" }>["mail"]>;
   from: string;
@@ -214,8 +214,8 @@ const botFiles = (draft: NukoBotDraft): NukoDraftCardFile[] =>
   }));
 
 /**
- * An email or message a Bot asks to send, for Julio to edit, with Send and Discard. An email Nuko
- * sends through Behest also has its mailbox, recipients and files, editable, and the mail it
+ * An email or message a Bot asks to send, for the owner to edit, with Send and Discard. An email Nuko
+ * sends through the mail service also has its mailbox, recipients and files, editable, and the mail it
  * answers. Send answers the card with the draft as he left it; once answered, it shows that.
  */
 export function NukoDraftCard(props: {
@@ -526,7 +526,7 @@ export function NukoDraftCard(props: {
                     onChange={(to) => setMail({ to })}
                   />
                 ) : (
-                  // A reply goes to the sender of the mail it answers, as Behest sends it.
+                  // A reply goes to the sender of the mail it answers, as the mail service sends it.
                   <span className="block py-1 text-sm text-foreground wrap-anywhere">
                     {edit.mail!.to.join(", ")}
                   </span>

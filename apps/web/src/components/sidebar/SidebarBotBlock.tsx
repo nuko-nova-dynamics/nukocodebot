@@ -33,7 +33,7 @@ import { NukoBotRoster } from "~/nuko/botUi/NukoBotRoster"; // nuko: pinned tile
 import { useNukoSidebarLayout } from "~/nuko/botUi/sidebarLayout"; // nuko:
 import { nukoArrangeRoster, type NukoRosterEntry } from "@t3tools/client-runtime/nuko/bot-roster"; // nuko:
 import { sortPinnedThreadsByOrderKey } from "@t3tools/client-runtime/state/thread-sort"; // nuko:
-// nuko: the Conversations layout's Chats: the chief first, flat rows, counts of what needs Julio.
+// nuko: the Conversations layout's Chats: the chief first, flat rows, counts of what needs the owner.
 import { useNukoConversations } from "~/nuko/layout/nukoLayout";
 import { chatsLeadBot, isPinnedBot, sortChatsPinned } from "~/nuko/layout/navModel.logic";
 import { botKeyOf, useSharedNeedsYou } from "~/nuko/layout/useNeedsYou";
@@ -62,7 +62,7 @@ function BotRow(props: {
   depth?: number; // nuko:
   guide?: NukoTreeGuide | undefined; // nuko: lines to its manager and reports
   tile?: boolean; // nuko: a pinned Bot shows as a tile
-  needsYouCount?: number | undefined; // nuko: Conversations counts what needs Julio
+  needsYouCount?: number | undefined; // nuko: Conversations counts what needs the owner
   isActive: boolean;
   rename: SidebarRename;
   onNavigate: (threadRef: ScopedThreadRef) => void;
@@ -166,7 +166,7 @@ function NewBotRow() {
 }
 
 /**
- * Bots sit above the thread list: pinned ones as tiles, then Julio's sections and the rest. Their
+ * Bots sit above the thread list: pinned ones as tiles, then the owner's sections and the rest. Their
  * workers live on the Bot's page.
  */
 export function SidebarBotBlock(props: {
@@ -177,7 +177,7 @@ export function SidebarBotBlock(props: {
   onContextMenu: ThreadContextMenuHandler;
 }) {
   const bots = props.botGroups.bots;
-  // nuko: the arrangement Julio made, kept on every machine with a Bot.
+  // nuko: the arrangement the owner made, kept on every machine with a Bot.
   const { layout, canEdit } = useNukoSidebarLayout();
   // nuko: in Conversations an unpinned chief still heads Chats, as a still tile; only real pins
   // reorder, and the list no longer steps reports in.

@@ -87,7 +87,7 @@ function RuleRow(props: {
   );
 }
 
-/** Julio's plain-English approval rules, on the Bot's page: a list, and a sheet to add or edit. */
+/** the owner's plain-English approval rules, on the Bot's page: a list, and a sheet to add or edit. */
 export function NukoApprovalRulesSection(props: { readonly threadRef: ScopedThreadRef }) {
   const gt = useGT();
   const editor = useNukoApprovalRules(props.threadRef);

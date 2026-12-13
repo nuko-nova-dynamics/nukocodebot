@@ -21,7 +21,7 @@ import { alertNukoBotFailure } from "../botFailure";
 const EMPTY: ReadonlyArray<NukoApprovalRule> = [];
 
 /**
- * A Bot's approval rules and the edits Julio may make to them, as on the web. Only a device that
+ * A Bot's approval rules and the edits the owner may make to them, as on the web. Only a device that
  * can change settings edits rules; the server checks the same grant.
  */
 export function useNukoApprovalRules(botRef: ScopedThreadRef | null) {

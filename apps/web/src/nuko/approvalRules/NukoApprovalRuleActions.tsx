@@ -187,7 +187,7 @@ export function useNukoApprovalLapseCount(threadRef: ScopedThreadRef | null): nu
   return useNukoApprovalRules(threadRef).lapses.length;
 }
 
-/** Approvals that lapsed with nobody answering, in the Bot's chat until Julio clears them. */
+/** Approvals that lapsed with nobody answering, in the Bot's chat until the owner clears them. */
 export function NukoApprovalLapses(props: { threadRef: ScopedThreadRef | null }) {
   const gt = useGT();
   const editor = useNukoApprovalRules(props.threadRef);

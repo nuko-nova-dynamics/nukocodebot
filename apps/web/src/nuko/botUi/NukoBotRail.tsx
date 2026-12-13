@@ -88,7 +88,7 @@ function RailBotAvatar(props: {
   );
 }
 
-/** The dot on a rail avatar's corner: amber when the Bot needs Julio, else unread. */
+/** The dot on a rail avatar's corner: amber when the Bot needs the owner, else unread. */
 function RailDot(props: { unread: boolean; needsYou: boolean }) {
   const phase = useBotMarkPresence(props.unread);
   // The dot keeps its color while it leaves, so a cleared request does not fade through blue.
@@ -215,7 +215,7 @@ function CollapseHandle(props: { onCollapse: () => void }) {
       aria-label={gt`Collapse sidebar`}
       data-sidebar-collapse-handle
       onClick={props.onCollapse}
-      // Sits on the sidebar's edge, which moves as Julio resizes it.
+      // Sits on the sidebar's edge, which moves as the owner resizes it.
       style={{ left: "calc(var(--sidebar-width) - 0.5rem)" }}
       className="fixed top-1/2 z-30 flex h-8 w-4 -translate-y-1/2 items-center justify-center rounded-full border border-sidebar-border bg-sidebar text-sidebar-muted-foreground opacity-60 outline-none transition-opacity duration-150 hover:text-sidebar-foreground hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset motion-reduce:transition-none"
     >

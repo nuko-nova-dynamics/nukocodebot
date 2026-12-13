@@ -8,7 +8,7 @@ import { environmentShell } from "~/state/shell";
 import { nukoBotMessageWords, nukoPresentsWith } from "./threadNotifications.logic";
 
 /**
- * Whether a thread's notification reaches Julio after its Bot's notification settings
+ * Whether a thread's notification reaches the owner after its Bot's notification settings
  * (`nukoPresentsWith`). A worker's approval never does here: `startNukoNeedsYouNotifications`
  * raises it from its needs-you row.
  */

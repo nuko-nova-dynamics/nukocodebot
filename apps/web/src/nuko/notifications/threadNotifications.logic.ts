@@ -34,10 +34,10 @@ function notifyKind(
 }
 
 /**
- * Whether a thread's notification reaches Julio after its Bot's notification settings.
+ * Whether a thread's notification reaches the owner after its Bot's notification settings.
  * - A standby's stand-in for a Bot is hidden like in the lists, so it raises nothing.
  * - A thread with no live Bot (none, archived, or a stand-in) notifies as before.
- * - A worker's approval never notifies here: its needs-you row does, once it is Julio's.
+ * - A worker's approval never notifies here: its needs-you row does, once it is the owner's.
  */
 export function nukoPresentsWith(
   thread: NotifyThread,

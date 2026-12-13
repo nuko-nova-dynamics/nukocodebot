@@ -73,7 +73,7 @@ function subscribeToLocalDay(onChange: () => void): () => void {
   };
 }
 
-/** The start of the chat's newest line, after "You:" when Julio wrote it. */
+/** The start of the chat's newest line, after "You:" when the owner wrote it. */
 function LatestLineText(props: { line: NukoBotLatestLine | undefined }) {
   const gt = useGT();
   const text = props.line?.text;
@@ -111,13 +111,13 @@ function LastMessageTime(props: { at: string }) {
   );
 }
 
-/** What needs Julio, or that the Bot stopped, at the start of its preview line. */
+/** What needs the owner, or that the Bot stopped, at the start of its preview line. */
 function StatusMark(props: { status: BotStatus }) {
   const gt = useGT();
   const needsYou = useBotMarkPresence(props.status.needsYou > 0);
   if (props.status.needsYou > 0) {
     return (
-      // The wrapper grows the badge in when a Bot starts needing Julio.
+      // The wrapper grows the badge in when a Bot starts needing the owner.
       <span className={cn("flex shrink-0 origin-left", botMarkClass(needsYou))}>
         <Badge variant="warning" size="sm" className="shrink-0">
           {gt`${plural({ count: props.status.needsYou }, { one: part`Needs you`, other: part`${{ count: props.status.needsYou }} need you` })}`}
@@ -171,7 +171,7 @@ function nukoBotIsBusy(status: BotStatus): boolean {
 }
 
 /**
- * What a hover on a Bot's row says: the title Julio gave it, which the row has no room for, and
+ * What a hover on a Bot's row says: the title the owner gave it, which the row has no room for, and
  * what it is doing when its avatar shows it busy or stopped.
  */
 function NukoBotRowHover(props: { bot: EnvironmentThreadShell; status: BotStatus }) {
@@ -192,7 +192,7 @@ function nukoBotRowHasHover(bot: EnvironmentThreadShell, status: BotStatus): boo
 }
 
 /**
- * A Bot's avatar, with a dot on its corner: blue when it told Julio something he has not opened,
+ * A Bot's avatar, with a dot on its corner: blue when it told the owner something he has not opened,
  * amber when it needs him and no "Needs you" badge sits beside it (a pinned tile).
  */
 function AvatarWithDot(props: {
@@ -202,7 +202,7 @@ function AvatarWithDot(props: {
   /** A stopped Bot's "!" says more; its amber dot leaves at once rather than shrink beside it. */
   stopped?: boolean;
   className?: string;
-  /** Conversations: the unread dot takes the layout's calm color; what needs Julio is a count. */
+  /** Conversations: the unread dot takes the layout's calm color; what needs the owner is a count. */
   contact?: boolean;
 }) {
   const needsYou = props.needsYou === true && props.stopped !== true;
@@ -232,7 +232,7 @@ function AvatarWithDot(props: {
   );
 }
 
-/** Whether to mark the Bot unread: a Bot waiting on Julio already says so louder. */
+/** Whether to mark the Bot unread: a Bot waiting on the owner already says so louder. */
 function nukoBotRowUnread(bot: EnvironmentThreadShell, status: BotStatus): boolean {
   return status.needsYou === 0 && botHasUnseenMessage(bot);
 }
@@ -243,20 +243,20 @@ type RowBodyProps = {
   avatar: ReactNode;
   status: BotStatus;
   /**
-   * Conversations: what needs Julio from this Bot, counted as the Desk counts it, shown as a
+   * Conversations: what needs the owner from this Bot, counted as the Desk counts it, shown as a
    * count. Classic leaves it out and shows the "Needs you" badge.
    */
   needsYouCount?: number;
 };
 
-/** How many things need Julio, as a screen reader hears it with the count. */
+/** How many things need the owner, as a screen reader hears it with the count. */
 function useNeedsYouLabel(count: number): string | undefined {
   const gt = useGT();
   if (count <= 0) return undefined;
   return gt`${plural({ count }, { one: part`${{ count }} needs you`, other: part`${{ count }} need you` })}`;
 }
 
-/** That the Bot stopped; in Conversations what needs Julio is the count at the line's end. */
+/** That the Bot stopped; in Conversations what needs the owner is the count at the line's end. */
 function StoppedMark(props: { status: BotStatus }) {
   if (props.status.state !== "blocked") return null;
   return (

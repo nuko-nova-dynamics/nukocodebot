@@ -38,7 +38,7 @@ export const botRefOf = (threadRef: ScopedThreadRef): StandbyBotRef => ({
 
 /**
  * Which chat a bot's route shows. Home answers unless a direct check of home failed, and then the
- * standby is only offered until Julio chooses it.
+ * standby is only offered until the owner chooses it.
  */
 export function useStandbyRoute(threadRef: ScopedThreadRef | null) {
   const copies = useStandbyCopies();

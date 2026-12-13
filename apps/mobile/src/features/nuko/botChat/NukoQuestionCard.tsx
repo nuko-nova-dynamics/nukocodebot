@@ -153,7 +153,7 @@ function OptionRow(props: {
 
 /**
  * A Bot's question in its chat: the question, its lettered options, and "Something else", which
- * moves to the message box. Every card stays answerable until Julio answers it; then it shows his
+ * moves to the message box. Every card stays answerable until the owner answers it; then it shows his
  * choice or his words, and whether the Bot has them yet.
  */
 export function NukoQuestionCard(props: {
@@ -549,7 +549,7 @@ export function useNukoComposerCardsMaxHeight(input: {
 
 /**
  * Cards the chat cannot draw at the Bot's tool result (a rewind past their asking turn, or a
- * result never saved): shown above the message box while they wait on Julio or on the Bot. Several
+ * result never saved): shown above the message box while they wait on the owner or on the Bot. Several
  * scroll within `maxHeight` instead of pushing the older ones off the screen.
  */
 export function NukoComposerQuestionCards(props: {

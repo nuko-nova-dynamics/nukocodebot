@@ -270,7 +270,7 @@ export function ConnectionEnvironmentRow(props: {
               autoCapitalize="none"
               autoCorrect={false}
               keyboardType="url"
-              placeholder="192.168.1.100:8080"
+              placeholder="100.64.0.1:8080"
               value={url}
               onChangeText={setUrl}
             />

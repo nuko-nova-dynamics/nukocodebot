@@ -1535,7 +1535,7 @@ function ThreadDetailBody(
     // Runs only once the send path has validated the draft and is about to deliver it, so an
     // empty submit, a queued-message edit, or `/feedback` leaves approvals alone.
     const approvalsToDecline = props.activePendingApprovals;
-    // nuko: hold a draft whose card was already answered elsewhere until Julio picks a target.
+    // nuko: hold a draft whose card was already answered elsewhere until the owner picks a target.
     if (nukoAnswerTarget?.kind === "answered" || nukoAnswerTarget?.kind === "loading") return null;
     // nuko: typed words answer a waiting question card instead of going out as a message.
     if (

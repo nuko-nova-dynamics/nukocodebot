@@ -260,7 +260,7 @@ function DraftEditorSheet(props: {
               />
             )}
             {props.edit.subject === undefined ? null : props.draft.mail?.context !== undefined ? (
-              // A reply keeps the subject of the mail it answers, as Behest sends it.
+              // A reply keeps the subject of the mail it answers, as the mail service sends it.
               <View className="flex-row items-baseline gap-3 px-1">
                 <Text className="w-14 font-sans text-xs text-foreground-muted">
                   <T context="label on a Bot's email draft card: the email's subject line">
@@ -351,7 +351,7 @@ function DraftBlockLine(props: { readonly block: ReturnType<typeof nukoDraftSend
   return null;
 }
 
-/** Where an email the server sends stands in Behest, one sentence per state. */
+/** Where an email the server sends stands with the mail service, one sentence per state. */
 function MailLine(props: {
   readonly mail: NukoBotDraftMailState;
   readonly from: string;
@@ -537,7 +537,7 @@ function DraftPreview(props: {
 
 /**
  * An email or message a Bot asks to send, in its chat: the recipient, the subject and the body,
- * which Julio can edit in a sheet, with Send and Discard. Send is his approval and answers the
+ * which the owner can edit in a sheet, with Send and Discard. Send is his approval and answers the
  * Bot's card with the text the card shows. Once answered, here or on another device, it shows the
  * final text.
  */
@@ -579,15 +579,15 @@ export function NukoDraftCard(props: {
   const canOperate = useAtomValue(
     botChatEnvironment.answerQuestion.permissionAtom(props.environmentId),
   );
-  // Null until Julio edits: the card shows, and Send sends, the draft as it stands, even when the
+  // Null until the owner edits: the card shows, and Send sends, the draft as it stands, even when the
   // stored draft arrives after the card first drew.
   const [edited, setEdited] = useState<NukoDraftEdit | null>(null);
   const baseEdit = edited ?? nukoDraftEditOf(draft);
-  // Null until Julio adds or removes one: until then the files are the Bot's.
+  // Null until the owner adds or removes one: until then the files are the Bot's.
   const [changedFiles, setFiles] = useState<ReadonlyArray<NukoDraftCardFile> | null>(null);
   const files = changedFiles ?? botFiles(draft);
   const added = useRef(0);
-  /** Pastes Julio removed before their images were in. */
+  /** Pastes the owner removed before their images were in. */
   const removedPastes = useRef(new Set<string>());
   const edit: NukoDraftEdit =
     baseEdit.mail === undefined

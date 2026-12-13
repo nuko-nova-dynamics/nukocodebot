@@ -44,7 +44,7 @@ const editableAtom = environmentAtomList("web-nuko-sidebar-layout-editable", (en
   botChatEnvironment.setSidebarLayout.permissionAtom(environmentId),
 );
 
-// Julio's latest edit shows at once and stays until a server copy at least as new arrives.
+// the owner's latest edit shows at once and stays until a server copy at least as new arrives.
 const pendingAtom = Atom.make<NukoSidebarLayout | null>(null).pipe(Atom.keepAlive);
 
 const layoutAtom = Atom.family((key: string) =>
@@ -57,7 +57,7 @@ const layoutAtom = Atom.family((key: string) =>
 );
 
 // An edit made before every reachable server answered would start from nothing and replace
-// Julio's layout there. A machine still on its first connect attempt is waited for; one that is
+// the owner's layout there. A machine still on its first connect attempt is waited for; one that is
 // offline or failing cannot answer, so it does not hold edits back.
 const readyAtom = Atom.family((key: string) =>
   Atom.make((get) =>
@@ -80,7 +80,7 @@ export function useNukoSidebarLayout(): {
   const ready = useAtomValue(readyAtom(key));
   const copies = useAtomValue(copiesAtom(key));
   const permitted = useAtomValue(editableAtom(key));
-  // A server that was away while Julio rearranged gets the newest layout when it is back. Each
+  // A server that was away while the owner rearranged gets the newest layout when it is back. Each
   // copy a server sends is checked again, so a failed repair is retried on its next copy.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- copies the newest layout to servers that missed an edit while away
   useEffect(() => {
@@ -138,7 +138,7 @@ function nextUpdatedAt(layout: NukoSidebarLayout | null): string {
 
 /**
  * Applies an edit to the current layout and saves it on every machine with a Bot that this client
- * may change. The edit shows at once; if no machine takes it, it is dropped and Julio is told.
+ * may change. The edit shows at once; if no machine takes it, it is dropped and the owner is told.
  * Resolves to whether a machine kept it.
  */
 export function nukoEditSidebarLayout(
@@ -178,7 +178,7 @@ export function nukoEditSidebarLayout(
   });
 }
 
-/** Right-click on blank sidebar space: make a section, named as Julio types it. */
+/** Right-click on blank sidebar space: make a section, named as the owner types it. */
 export async function nukoSidebarBlankContextMenu(event: React.MouseEvent): Promise<void> {
   // A row, heading or control already handled it, or owns the click.
   if (event.defaultPrevented) return;
@@ -200,7 +200,7 @@ export async function nukoSidebarBlankContextMenu(event: React.MouseEvent): Prom
   if (picked === "create-section") void nukoCreateSectionAndRename(m(msg("New section")));
 }
 
-/** Ids only need to differ between Julio's sections; a remote browser may lack crypto.randomUUID. */
+/** Ids only need to differ between the owner's sections; a remote browser may lack crypto.randomUUID. */
 export function nukoNewSectionId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
