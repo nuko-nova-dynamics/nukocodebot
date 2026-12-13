@@ -1,12 +1,18 @@
 import { EnvironmentId, type OrchestratorMcpThreadReadResult } from "@t3tools/contracts";
 import { assert, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { type InstaboxBox, type InstaboxClientShape, InstaboxError } from "./instabox.ts";
-import { type BoxLifetimeDeps, makeBoxLifetime } from "./lifetime.ts";
+import {
+  BOT_DECIDES_MS,
+  type BoxLifetime,
+  type BoxLifetimeDeps,
+  makeBoxLifetime,
+} from "./lifetime.ts";
 import { readLifetime, pullRequestsOf, updateLifetime } from "./lifetimeStore.ts";
 import { boxClosing, isManagedBox, managedBoxes, nukoBoxForward } from "./registry.ts";
 import { boxStore, insertBox, readBox, updateBox } from "./store.ts";
@@ -61,6 +67,8 @@ const world = () => {
   const archives: Array<{ name: string; files: Record<string, string> }> = [];
   const cards: Array<{ key: string; question: string }> = [];
   const wakes: Array<{ key: string; text: string }> = [];
+  /** Cards taken off the owner's list because their box went. */
+  const closedCards: Array<string> = [];
 
   const instabox: InstaboxClientShape = {
     create: () => Effect.die("unused"),
@@ -177,10 +185,11 @@ const world = () => {
         return "card-1";
       }),
     needsJulioAnswer: () => Effect.sync(() => state.answer),
+    closeNeedsJulio: (input) => Effect.sync(() => void closedCards.push(input.questionId)),
     wake: (input) => Effect.sync(() => void wakes.push(input)),
     fork: (effect) => effect,
   });
-  return { state, calls, archives, cards, wakes, deps };
+  return { state, calls, archives, cards, wakes, closedCards, deps };
 };
 
 const setup = Effect.fn(function* (
@@ -219,6 +228,10 @@ const setup = Effect.fn(function* (
 });
 
 const reads = (calls: ReadonlyArray<string>) => calls.filter((call) => call === "read").length;
+
+/** The hour a kept box's Bot has passes with its work still there: the next look asks Julio. */
+const botHourPasses = (lifetime: Pick<BoxLifetime, "watchTick">) =>
+  TestClock.adjust(BOT_DECIDES_MS).pipe(Effect.andThen(lifetime.watchTick()));
 
 it.effect("reads a box thread every minute while its turn runs and never while idle", () =>
   Effect.gen(function* () {
@@ -545,7 +558,7 @@ it.effect("the sweep leaves an expired box that waits on Julio's answer", () =>
 );
 
 it.effect(
-  "keeps a box with uncommitted work, raises a card for Julio, and acts on his answer",
+  "keeps a box with uncommitted work, tells its Bot, asks Julio an hour later, acts on his answer",
   () =>
     Effect.gen(function* () {
       const { lifetime, state, calls, cards, wakes, sql } = yield* setup();
@@ -555,18 +568,21 @@ it.effect(
       yield* lifetime.watchTick();
       yield* lifetime.watchTick();
       expect(calls).not.toContain("rm m_box1");
-      assert.equal(cards.length, 1, "one card, however often it looks");
-      assert.include(cards[0]!.question, "1 uncommitted or untracked file(s)");
+      assert.equal(cards.length, 0, "its Bot decides first");
       assert.equal(wakes[0]?.key, "nuko-box:row-1:held");
-      const life = yield* readLifetime(sql, "row-1");
-      assert.equal(life.held_question_id, "card-1");
+      assert.include(wakes[0]!.text, "1 uncommitted or untracked file(s)");
       const sshBefore = calls.filter((call) => call.startsWith("ssh")).length;
       yield* lifetime.watchTick();
       assert.equal(
         calls.filter((call) => call.startsWith("ssh")).length,
         sshBefore,
-        "a held box is not woken to check again",
+        "a held box is not woken again within ten minutes",
       );
+      yield* botHourPasses(lifetime);
+      yield* lifetime.watchTick();
+      assert.equal(cards.length, 1, "one card, however often it looks");
+      assert.include(cards[0]!.question, "1 uncommitted or untracked file(s)");
+      assert.equal((yield* readLifetime(sql, "row-1")).held_question_id, "card-1");
       state.answer = "delete";
       yield* lifetime.watchTick();
       assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
@@ -582,9 +598,11 @@ it.effect("raises the card again later when it could not be stored at first", ()
     state.git = DIRTY_GIT;
     yield* lifetime.watchTick();
     yield* lifetime.watchTick();
+    yield* botHourPasses(lifetime);
     assert.equal(cards.length, 1);
     // As if the Bot chat had refused that first card.
     yield* updateLifetime(sql, "row-1", { held_question_id: null });
+    yield* TestClock.adjust("10 minutes");
     yield* lifetime.watchTick();
     assert.equal(cards.length, 2);
     assert.equal(wakes.length, 1, "the caller hears once");
@@ -600,6 +618,7 @@ it.effect("a box Julio keeps is never deleted by the rules", () =>
     state.git = DIRTY_GIT;
     yield* lifetime.watchTick();
     yield* lifetime.watchTick();
+    yield* botHourPasses(lifetime);
     state.answer = "keep";
     state.git = CLEAN_GIT;
     yield* lifetime.watchTick();
@@ -678,7 +697,7 @@ it.effect("deletes a nested box two hours after its task ended, through the guar
 
 it.effect("keeps a nested box whose task ended when deleting it would lose work", () =>
   Effect.gen(function* () {
-    const { lifetime, state, calls, archives, cards, sql } = yield* setup({
+    const { lifetime, state, calls, archives, wakes, sql } = yield* setup({
       parent: "t-on-parent-box",
       nested: true,
     });
@@ -690,7 +709,7 @@ it.effect("keeps a nested box whose task ended when deleting it would lose work"
     yield* lifetime.watchTick();
     assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
     assert.isNotNull((yield* readLifetime(sql, "row-1")).held_reason);
-    assert.equal(cards[0]?.key, "nuko-box-kept/row-1");
+    assert.equal(wakes[0]?.key, "nuko-box:row-1:held");
     expect(calls).not.toContain("unlink box-env");
     expect(calls).not.toContain("rm m_box1");
     assert.equal(archives.length, 0);
@@ -886,7 +905,7 @@ it.effect("a checkpointed delete whose link is gone checks the box again before 
 
 it.effect("a file saved after the delete's git check, before the box closed, keeps the box", () =>
   Effect.gen(function* () {
-    const { lifetime, state, calls, cards } = yield* setup();
+    const { lifetime, state, calls, wakes } = yield* setup();
     state.running = false;
     state.settled = true;
     // A terminal already open there saves a file while the delete closes the box.
@@ -897,7 +916,7 @@ it.effect("a file saved after the delete's git check, before the box closed, kee
     yield* lifetime.watchTick();
     expect(calls).not.toContain("rm m_box1");
     expect(calls).toContain("open m_box1");
-    assert.equal(cards.length, 1, "held for Julio at once");
+    assert.equal(wakes[0]?.key, "nuko-box:row-1:held", "held, its Bot told at once");
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
@@ -953,6 +972,7 @@ it.effect("Julio's Delete goes on after a failed removal, whatever the box holds
     state.git = DIRTY_GIT;
     yield* lifetime.watchTick();
     yield* lifetime.watchTick();
+    yield* botHourPasses(lifetime);
     state.answer = "delete";
     // The removal fails after the unlink: the box stays, past its checkpoint.
     yield* lifetime.watchTick();
@@ -969,7 +989,7 @@ it.effect("Julio's Delete goes on after a failed removal, whatever the box holds
 it.effect("an automatic delete checks git again before it tries a failed removal again", () =>
   Effect.gen(function* () {
     const world = yield* setup();
-    const { state, calls, cards, sql } = world;
+    const { state, calls, wakes, sql } = world;
     let attempts = 0;
     // The first removal fails, and meanwhile a file is saved there.
     const lifetime = withFailingRemove(world, sql, () => {
@@ -986,7 +1006,7 @@ it.effect("an automatic delete checks git again before it tries a failed removal
     yield* lifetime.watchTick();
     expect(calls).not.toContain("rm m_box1");
     assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
-    assert.equal(cards.length, 1);
+    assert.equal(wakes.filter((wake) => wake.key === "nuko-box:row-1:held").length, 1);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
@@ -1002,6 +1022,7 @@ it.effect("Julio's Delete on a box an automatic delete had unlinked finishes the
     state.unlinked.add("box-env");
     state.git = DIRTY_GIT;
     yield* lifetime.watchTick();
+    yield* botHourPasses(lifetime);
     assert.equal(cards.length, 1);
     state.answer = "delete";
     yield* lifetime.watchTick();
@@ -1029,6 +1050,9 @@ it.effect("new work on a box past its checkpoint opens it again and holds it, to
     yield* lifetime.watchTick();
     expect(calls).not.toContain("rm m_box1");
     expect(wakes.filter((wake) => wake.key === "nuko-box:row-1:held")).toHaveLength(1);
+    assert.equal(cards.length, 0, "its Bot decides first");
+    yield* botHourPasses(lifetime);
+    expect(calls).not.toContain("rm m_box1");
     assert.equal(cards.length, 1);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
@@ -1322,5 +1346,299 @@ it.effect("a resumed removal waits until the box is closed to clients again", ()
     yield* TestClock.adjust("30 minutes");
     yield* flaky.watchTick();
     assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a kept box whose Bot saves or discards the work goes with no card for Julio", () =>
+  Effect.gen(function* () {
+    const { lifetime, state, cards, wakes, sql } = yield* setup();
+    state.running = false;
+    state.settled = true;
+    state.git = DIRTY_GIT;
+    yield* lifetime.watchTick();
+    yield* lifetime.watchTick();
+    assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
+    assert.equal(wakes.filter((wake) => wake.key === "nuko-box:row-1:held").length, 1);
+    // Its Bot discards the stray edit; the next look ten minutes on finds nothing to lose.
+    state.git = CLEAN_GIT;
+    yield* TestClock.adjust("10 minutes");
+    yield* lifetime.watchTick();
+    assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
+    assert.equal(cards.length, 0);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a settle its Bot forwards looks at a kept box at once", () =>
+  Effect.gen(function* () {
+    const { lifetime, state, cards, sql } = yield* setup();
+    state.running = false;
+    state.settled = true;
+    state.git = DIRTY_GIT;
+    yield* lifetime.watchTick();
+    yield* lifetime.watchTick();
+    state.git = CLEAN_GIT;
+    yield* lifetime.checkNow("box-env", "box-thread");
+    assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
+    assert.equal(cards.length, 0);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each([
+  { answer: "closed", outcome: "dismissed" },
+  { answer: "keep", outcome: "kept" },
+] as const)(
+  "a kept box's card Julio $outcome never comes back, nor its cleanup, after a restart",
+  ({ answer }) =>
+    Effect.gen(function* () {
+      const { lifetime, state, calls, cards, deps, sql } = yield* setup();
+      state.running = false;
+      state.settled = true;
+      state.git = DIRTY_GIT;
+      yield* lifetime.watchTick();
+      yield* lifetime.watchTick();
+      yield* botHourPasses(lifetime);
+      assert.equal(cards.length, 1);
+      state.answer = answer;
+      yield* lifetime.watchTick();
+      assert.equal((yield* readLifetime(sql, "row-1")).kept_by_julio, 1);
+      const callsBefore = calls.length;
+      // A restart, then every way a cleanup starts: the rules, GitHub's pass, the sweep past its
+      // expiry, and its Bot settling the thread again.
+      const restarted = makeBoxLifetime(deps(sql));
+      yield* restarted.init;
+      yield* sql`UPDATE nuko_boxes SET expires_at = '1970-01-01T00:00:00.000Z' WHERE id = 'row-1'`;
+      for (let pass = 0; pass < 3; pass++) {
+        yield* TestClock.adjust(BOT_DECIDES_MS);
+        yield* restarted.watchTick();
+        yield* restarted.prTick();
+        yield* restarted.checkNow("box-env", "box-thread");
+      }
+      assert.equal(cards.length, 1, "no second card");
+      const after = calls.slice(callsBefore);
+      expect(after.filter((call) => call.startsWith("ssh") || call.startsWith("close"))).toEqual(
+        [],
+      );
+      expect(after).not.toContain("rm m_box1");
+      assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("an orphan box's card Julio dismissed never comes back, a restart included", () =>
+  Effect.gen(function* () {
+    const { lifetime, state, calls, cards, deps, sql } = yield* setup();
+    yield* TestClock.setTime(2 * HOUR);
+    state.running = false;
+    state.git = DIRTY_GIT;
+    state.boxes.push(
+      box({
+        id: "m_orphan",
+        name: "orphan",
+        createdAt: "1970-01-01T00:00:00.000Z",
+        metadata: { "managed-by": "nuko", "owner-env": owner },
+      }),
+    );
+    yield* lifetime.prTick();
+    const orphanCards = () => cards.filter((card) => card.key === "nuko-box-orphan/m_orphan");
+    assert.equal(orphanCards().length, 1);
+    state.answer = "closed";
+    const restarted = makeBoxLifetime(deps(sql));
+    yield* restarted.init;
+    for (let pass = 0; pass < 3; pass++) {
+      yield* TestClock.adjust("10 minutes");
+      yield* restarted.prTick();
+    }
+    assert.equal(orphanCards().length, 1, "one card for the box's life");
+    expect(calls).not.toContain("rm m_orphan");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a box that goes while its card is open takes the card off Julio's list", () =>
+  Effect.gen(function* () {
+    const { lifetime, state, cards, closedCards, sql } = yield* setup();
+    state.running = false;
+    state.settled = true;
+    state.git = DIRTY_GIT;
+    yield* lifetime.watchTick();
+    yield* lifetime.watchTick();
+    yield* botHourPasses(lifetime);
+    assert.equal(cards.length, 1);
+    // Its Bot deleted the box by hand.
+    state.boxes = [];
+    yield* lifetime.prTick();
+    assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
+    expect(closedCards).toEqual(["card-1"]);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("an expired box kept for its work reaches Julio after its Bot's hour, once", () =>
+  Effect.gen(function* () {
+    const { lifetime, state, cards, wakes } = yield* setup({
+      expiresAt: "1970-01-01T01:00:00.000Z",
+    });
+    yield* TestClock.setTime(2 * HOUR);
+    state.running = false;
+    state.git = DIRTY_GIT;
+    yield* lifetime.prTick(); // first look at the thread
+    yield* lifetime.prTick(); // the expiry delete finds the work and holds the box
+    assert.equal(wakes.filter((wake) => wake.key === "nuko-box:row-1:held").length, 1);
+    for (let pass = 0; pass < 8; pass++) {
+      yield* TestClock.adjust("10 minutes");
+      yield* lifetime.prTick();
+    }
+    assert.equal(cards.length, 1);
+    assert.equal(wakes.filter((wake) => wake.key === "nuko-box:row-1:held").length, 1);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "a settle its Bot forwards while Julio's card waits deletes the saved box and its card",
+  () =>
+    Effect.gen(function* () {
+      const { lifetime, state, closedCards, sql } = yield* setup();
+      state.running = false;
+      state.settled = true;
+      state.git = DIRTY_GIT;
+      yield* lifetime.watchTick();
+      yield* lifetime.watchTick();
+      yield* botHourPasses(lifetime);
+      state.git = CLEAN_GIT;
+      yield* lifetime.checkNow("box-env", "box-thread");
+      assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
+      expect(closedCards).toEqual(["card-1"]);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("an orphan box deleted by hand takes its card off Julio's list", () =>
+  Effect.gen(function* () {
+    const { lifetime, state, cards, closedCards } = yield* setup();
+    yield* TestClock.setTime(2 * HOUR);
+    state.running = false;
+    state.git = DIRTY_GIT;
+    state.boxes.push(
+      box({
+        id: "m_orphan",
+        name: "orphan",
+        createdAt: "1970-01-01T00:00:00.000Z",
+        metadata: { "managed-by": "nuko", "owner-env": owner },
+      }),
+    );
+    yield* lifetime.prTick();
+    assert.equal(cards.filter((card) => card.key === "nuko-box-orphan/m_orphan").length, 1);
+    state.boxes = state.boxes.filter((entry) => entry.id !== "m_orphan");
+    yield* lifetime.prTick();
+    yield* lifetime.prTick();
+    expect(closedCards).toEqual(["card-1"]);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a delete its Bot's settle started finishes after a failed removal, card closed", () =>
+  Effect.gen(function* () {
+    const world = yield* setup();
+    const { state, closedCards, sql } = world;
+    let fail = false;
+    const lifetime = withFailingRemove(world, sql, () => fail);
+    state.running = false;
+    state.settled = true;
+    state.git = DIRTY_GIT;
+    yield* lifetime.watchTick();
+    yield* lifetime.watchTick();
+    yield* botHourPasses(lifetime);
+    // Its Bot saves the work and settles; the removal fails once, past the unlink.
+    state.git = CLEAN_GIT;
+    fail = true;
+    yield* lifetime.checkNow("box-env", "box-thread");
+    assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
+    // A restart before the next pass: the finishing delete is in the ledger, not in memory.
+    fail = false;
+    const restarted = withFailingRemove(world, sql, () => fail);
+    yield* restarted.init;
+    yield* restarted.watchTick();
+    assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
+    expect(closedCards).toEqual(["card-1"]);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("an orphan box whose only change is a harness edit goes with no card", () =>
+  Effect.gen(function* () {
+    const { lifetime, state, calls, cards, archives } = yield* setup();
+    yield* TestClock.setTime(2 * HOUR);
+    state.running = false;
+    state.git =
+      "@@REPO /data/home/work/row-1/repo\nS /data/home/work/row-1/repo:  M .claude/settings.json\n@@DONE\n";
+    state.boxes.push(
+      box({
+        id: "m_orphan",
+        name: "orphan",
+        createdAt: "1970-01-01T00:00:00.000Z",
+        metadata: { "managed-by": "nuko", "owner-env": owner },
+      }),
+    );
+    yield* lifetime.prTick();
+    expect(calls).toContain("rm m_orphan");
+    assert.equal(cards.length, 0);
+    assert.include(archives[0]!.files["git.txt"]!, ".claude/settings.json");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a kept box whose finishing delete finds new work stays open until Julio answers", () =>
+  Effect.gen(function* () {
+    const world = yield* setup();
+    const { state, calls, sql } = world;
+    let fail = false;
+    const lifetime = withFailingRemove(world, sql, () => fail);
+    state.running = false;
+    state.settled = true;
+    state.git = DIRTY_GIT;
+    yield* lifetime.watchTick();
+    yield* lifetime.watchTick();
+    yield* botHourPasses(lifetime);
+    state.git = CLEAN_GIT;
+    fail = true;
+    yield* lifetime.checkNow("box-env", "box-thread"); // removal fails past the unlink
+    // Someone works on the box again before the next try.
+    state.git = DIRTY_GIT;
+    fail = false;
+    yield* TestClock.adjust("40 minutes");
+    yield* lifetime.watchTick(); // the finishing try finds the work and holds the box
+    const closes = calls.filter((call) => call === "close m_box1").length;
+    for (let pass = 0; pass < 4; pass++) {
+      yield* TestClock.adjust("40 minutes");
+      yield* lifetime.watchTick();
+    }
+    assert.equal(calls.filter((call) => call === "close m_box1").length, closes);
+    assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a server stop during a settle-started removal finishes it after the restart", () =>
+  Effect.gen(function* () {
+    const world = yield* setup();
+    const { state, deps, closedCards, sql } = world;
+    state.running = false;
+    state.settled = true;
+    state.git = DIRTY_GIT;
+    const removing = yield* Deferred.make<void>();
+    // The removal never answers: the server stops while it is on its way.
+    const stopping = makeBoxLifetime({
+      ...deps(sql),
+      instabox: {
+        ...deps(sql).instabox,
+        remove: () => Deferred.succeed(removing, undefined).pipe(Effect.andThen(Effect.never)),
+      },
+    });
+    yield* stopping.init;
+    yield* stopping.watchTick();
+    yield* stopping.watchTick();
+    yield* botHourPasses(stopping);
+    state.git = CLEAN_GIT;
+    const settle = yield* Effect.forkChild(stopping.checkNow("box-env", "box-thread"));
+    yield* Deferred.await(removing);
+    yield* Fiber.interrupt(settle);
+    // After the restart, with the card still open, the next pass finishes the removal.
+    const restarted = makeBoxLifetime(deps(sql));
+    yield* restarted.init;
+    yield* restarted.watchTick();
+    assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
+    expect(closedCards).toEqual(["card-1"]);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

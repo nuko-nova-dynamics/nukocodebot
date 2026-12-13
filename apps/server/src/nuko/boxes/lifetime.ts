@@ -30,6 +30,10 @@ import {
   ensureLifetimeTables,
   pullRequestsOf,
   readLifetime,
+  forgetOrphanCard,
+  orphanCards,
+  readOrphanCard,
+  recordOrphanCard,
   updateLifetime,
   recordLinkedPullRequest,
   upsertPullRequest,
@@ -52,6 +56,13 @@ const BOX_SSH_TIMEOUT_MS = 60_000;
 const DRAIN_MAX_MS = 60_000;
 /** A nested box whose delete had to try again waits this long before the next try. */
 const NESTED_RETRY_MS = 60 * 60_000;
+/**
+ * A box kept for its work is its Bot's to sort out this long (it ran the box and knows whether the
+ * work matters); only a box that still holds work after it reaches the owner, on one card.
+ */
+export const BOT_DECIDES_MS = 60 * 60_000;
+/** While its Bot decides, a kept box is checked again this often (each check wakes it). */
+const HELD_CHECK_EVERY_MS = 10 * 60_000;
 
 interface Failure {
   readonly message: string;
@@ -111,10 +122,19 @@ export interface BoxLifetimeDeps {
     /** Default: Delete the box / Keep it (`NEEDS_JULIO_OPTIONS`), which Nuko acts on. */
     readonly options?: ReadonlyArray<{ readonly label: string; readonly detail?: string }>;
   }) => Effect.Effect<string | null>;
-  /** the owner's answer to that card: option 0 deletes, option 1 keeps. */
+  /**
+   * The answer on that card, the owner's or the chief of staff's for {{them}}: option 0 deletes,
+   * any other keeps; `closed` when it was dismissed or closed unanswered.
+   */
   readonly needsJulioAnswer: (
     questionId: string,
   ) => Effect.Effect<"pending" | "delete" | "keep" | "closed">;
+  /** Takes a card that no longer applies (its box is gone) off the owner's list; no-op once answered. */
+  readonly closeNeedsJulio: (input: {
+    readonly questionId: string;
+    readonly callerThreadId: string | null;
+    readonly reason: string;
+  }) => Effect.Effect<void>;
   readonly wake: (input: {
     readonly threadId: ThreadId;
     readonly key: string;
@@ -172,14 +192,21 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
   const { sql, instabox } = deps;
   // One lifetime step at a time: the watch, the GitHub check, the sweep and the hooks share rows.
   const lock = Semaphore.makeUnsafe(1);
-  /**
-   * Orphan boxes already raised to the owner, so the sweep asks once per server run; it still checks
-   * them at every pass and deletes one once its work is saved.
-   */
-  const heldOrphans = new Set<string>();
+  /** When a kept box was last checked while its Bot decides; a restart checks it once at once. */
+  const heldCheckedAt = new Map<string, number>();
+  /** Kept boxes whose thread a settle just reached: the next pass looks at them at once. */
+  const lookNow = new Set<string>();
 
   const now = Clock.currentTimeMillis;
   const env = (row: BoxRow) => row.environment_id as EnvironmentId;
+
+  /** The box's card, when it has one, leaves the owner's list: there is nothing left to decide. */
+  const closeCard = Effect.fn("Nuko.boxCloseCard")(function* (row: BoxRow, reason: string) {
+    heldCheckedAt.delete(row.id);
+    const questionId = (yield* readLifetime(sql, row.id)).held_question_id;
+    if (questionId === null) return;
+    yield* deps.closeNeedsJulio({ questionId, callerThreadId: row.caller_thread_id, reason });
+  });
 
   // A nested box is linked to its parent box, not here: the deps reach it through that box, and
   // it joins once the reader learned its thread (reader.ts). The reader also retires it with its
@@ -224,6 +251,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       yield* deps.unlink(env(row)).pipe(Effect.ignore);
     }
     yield* updateBox(sql, row.id, { state: "deleted", step: "deleted", ended_at: iso(nowMs) });
+    yield* closeCard(row, "The box is gone.");
     yield* updateLifetime(sql, row.id, {
       watching: 0,
       tail_read: 0,
@@ -340,14 +368,12 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     return yield* deps.localThreadSettled(parent);
   });
 
-  /** Raises the kept box to the owner once, and tells the thread that asked for it. */
-  const raiseKept = (row: BoxRow, question: string) =>
-    deps.raiseNeedsJulio({
-      key: `nuko-box-kept/${row.id}`,
-      callerThreadId: row.caller_thread_id,
-      question,
-    });
-
+  /**
+   * The delete found work it would lose. The first time, the box is kept and its Bot (the thread
+   * that asked for it) is told to sort the work out itself; the rules look again every ten minutes
+   * and delete the box once nothing would be lost. Only a box that still holds work an hour later
+   * reaches the owner, on one card for its life: no later look raises another.
+   */
   const hold = Effect.fn("Nuko.boxHold")(function* (
     row: BoxRow,
     lost: string,
@@ -355,28 +381,40 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     link: string | undefined,
   ) {
     const life = yield* readLifetime(sql, row.id);
-    if (life.held_reason !== null) return;
+    const nowMs = yield* now;
     const question = keptQuestion(row, lost, repositories, link);
-    const questionId = yield* raiseKept(row, question);
-    yield* updateLifetime(sql, row.id, {
-      held_reason: lost,
-      held_question_id: questionId,
+    if (life.held_reason === null) {
+      heldCheckedAt.set(row.id, nowMs);
+      yield* updateLifetime(sql, row.id, { held_reason: lost, held_at: iso(nowMs) });
+      yield* deps.wake({
+        threadId: row.caller_thread_id as ThreadId,
+        key: `nuko-box:${row.id}:held`,
+        outcome: "failed",
+        text: [
+          question.replace(/ Delete it anyway\?$/u, ""),
+          renderOwnerText(
+            "It is yours to sort out, not {{owner's}}: on the box, commit and push what matters and discard the rest (an agent harness's own edit to a config file is not work). Nuko looks at the box again every ten minutes, and at once when you settle its thread, and deletes it once nothing would be lost. If it still holds work in an hour, Nuko asks {{owner}} on one Delete / Keep card.",
+          ),
+        ].join("\n"),
+      });
+      return;
+    }
+    if (life.held_question_id !== null) return;
+    const heldMs = life.held_at === null ? Number.NaN : Date.parse(life.held_at);
+    if (Number.isFinite(heldMs) && nowMs - heldMs < BOT_DECIDES_MS) return;
+    const questionId = yield* deps.raiseNeedsJulio({
+      key: `nuko-box-kept/${row.id}`,
+      callerThreadId: row.caller_thread_id,
+      question,
     });
-    yield* deps.wake({
-      threadId: row.caller_thread_id as ThreadId,
-      key: `nuko-box:${row.id}:held`,
-      outcome: "failed",
-      text: [
-        question,
-        questionId === null
-          ? renderOwnerText(
-              "No Bot here can hold the question: tell {{owner}}, and delete the box by hand once {{they}} {{verb:decides|decide}} (unlink its environment, then instabox rm by id).",
-            )
-          : renderOwnerText(
-              "{{Owner}} has a card for it on {{their}} Needs you list; Nuko acts on {{their}} answer.",
-            ),
-      ].join("\n"),
-    });
+    if (questionId === null) {
+      yield* Effect.logWarning(
+        renderOwnerText("No Bot here can hold the card for a kept box; {{owner}} was not asked."),
+        { box: row.box_name },
+      );
+      return;
+    }
+    yield* updateLifetime(sql, row.id, { held_question_id: questionId });
   });
 
   /** Every item of the box thread, oldest first, for the archive. */
@@ -411,10 +449,17 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     reason: DeleteReason,
     archivePath: string,
   ) {
-    // Saved before the unlink: an unlink that removes the link and then fails, or a restart right
-    // after it, leaves a box nothing here can read, and the resume removes it by id. The resume
-    // asks whether the link is still there, and runs the guarded sequence again when it is.
-    yield* updateLifetime(sql, row.id, { delete_reason: reason, archive_path: archivePath });
+    // Saved before the unlink, so a failed unlink or a restart leaves a resume that removes the box
+    // by id. A kept box whose card waits goes only by its Bot's settle; the same write marks that
+    // delete to be finished, so a stop anywhere past here leaves it in the ledger.
+    const before = yield* readLifetime(sql, row.id);
+    const finishing =
+      reason !== "julio" && before.held_reason !== null && before.held_question_id !== null ? 1 : 0;
+    yield* updateLifetime(sql, row.id, {
+      delete_reason: reason,
+      archive_path: archivePath,
+      finishing,
+    });
     if (row.environment_id !== null) {
       managedBoxes.delete(row.environment_id);
       const unlinked = yield* deps.unlink(env(row)).pipe(Effect.result);
@@ -432,6 +477,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
           yield* updateLifetime(sql, row.id, {
             delete_reason: null,
             archive_path: null,
+            finishing: 0,
             last_error: error,
           });
           return "retry" as const;
@@ -454,9 +500,11 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     yield* updateBox(sql, row.id, { state: "deleted", step: "deleted", ended_at: iso(nowMs) });
     if (row.box_id !== null) yield* recordGone(sql, row.box_id, nowMs, nowMs).pipe(Effect.ignore);
     const cost = yield* finalCostUsd(row, nowMs);
+    yield* closeCard(row, "Nuko deleted the box: nothing in it would be lost.");
     yield* updateLifetime(sql, row.id, {
       watching: 0,
       tail_read: 0,
+      finishing: 0,
       delete_reason: reason,
       archive_path: archivePath,
       final_cost_usd: cost,
@@ -685,7 +733,8 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
         });
         return "retry" as Outcome;
       }
-      const lost = lostWork(git);
+      // This delete archives git.txt, harness churn and its diff included.
+      const lost = lostWork(git, true);
       if (lost !== null && reason !== "julio") {
         yield* hold(row, lost, git.repositories, thread.link);
         return "held" as Outcome;
@@ -739,7 +788,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
           });
           return "retry" as Outcome;
         }
-        const lostNow = lostWork(state);
+        const lostNow = lostWork(state, true);
         if (lostNow === null) return null;
         yield* hold(row, lostNow, state.repositories, thread.link);
         return "held" as Outcome;
@@ -782,26 +831,78 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
   });
 
   /** Applies the rules to one idle box, and the owner's answer to one he was asked about. */
+  /**
+   * Why a kept box would go now: a delete past its checkpoint goes on from there; else the rules
+   * as they are now, its expiry included.
+   */
+  const heldReason = Effect.fn("Nuko.boxHeldReason")(function* (
+    row: BoxRow,
+    life: BoxLifetimeRow,
+    nowMs: number,
+  ) {
+    if (life.delete_reason !== null && life.archive_path !== null)
+      return life.delete_reason as DeleteReason;
+    return (
+      deleteReason({
+        row,
+        life,
+        pullRequests: yield* pullRequestsOf(sql, row.id),
+        parentSettled: yield* parentSettled(row),
+        nowMs,
+      }) ?? (Date.parse(row.expires_at) <= nowMs ? ("expired" as const) : null)
+    );
+  });
+
   const evaluate = Effect.fn("Nuko.boxEvaluate")(function* (stale: BoxRow) {
     const row = yield* stillReady(stale);
     if (row === null) return "skipped" as const;
     const life = yield* readLifetime(sql, row.id);
     if (life.kept_by_julio === 1) return "skipped" as const;
     if (life.held_reason !== null) {
-      // The card could not be stored when the box was kept: try again (no box is touched).
       if (life.held_question_id === null) {
-        const questionId = yield* raiseKept(
-          row,
-          keptQuestion(row, life.held_reason, [], undefined),
-        );
-        if (questionId !== null)
-          yield* updateLifetime(sql, row.id, { held_question_id: questionId });
-        return "skipped" as const;
+        // Its Bot decides: the guarded delete runs again every ten minutes from the rules as they
+        // are now. Nothing lost now deletes the box; past the hour, the look raises the card.
+        const nowMs = yield* now;
+        const checked = heldCheckedAt.get(row.id);
+        if (checked !== undefined && nowMs - checked < HELD_CHECK_EVERY_MS)
+          return "skipped" as const;
+        lookNow.delete(row.id);
+        heldCheckedAt.set(row.id, nowMs);
+        const reason = yield* heldReason(row, life, nowMs);
+        if (reason === null) {
+          // The rules no longer delete it (its thread unsettled, a pull request reopened): there
+          // is nothing to keep it against, and a later delete checks its work again.
+          yield* updateLifetime(sql, row.id, { held_reason: null, held_at: null });
+          heldCheckedAt.delete(row.id);
+          return "skipped" as const;
+        }
+        return yield* deleteNestedAware(row, reason);
       }
       const answer = yield* deps.needsJulioAnswer(life.held_question_id);
       if (answer === "delete") return yield* deleteNestedAware(row, "julio");
-      if (answer === "keep" || answer === "closed")
+      if (answer === "keep" || answer === "closed") {
         yield* updateLifetime(sql, row.id, { kept_by_julio: 1 });
+        return "skipped" as const;
+      }
+      // While the card waits the box is not woken, except when its Bot settles the thread again
+      // (that says the work is sorted out, so the guarded delete runs once more and its card
+      // closes if the box goes), and to finish such a delete that stopped past its checkpoint.
+      if (life.finishing === 1 || lookNow.delete(row.id)) {
+        const reason = yield* heldReason(row, life, yield* now);
+        if (reason === null) {
+          yield* updateLifetime(sql, row.id, { finishing: 0 });
+          return "skipped" as const;
+        }
+        const outcome = yield* deleteNestedAware(row, reason);
+        const after = yield* readLifetime(sql, row.id);
+        // Held again (new work found) or gone: no more tries until the next settle or answer.
+        const finishing =
+          outcome === "retry" && after.delete_reason !== null && after.archive_path !== null
+            ? 1
+            : 0;
+        if (after.finishing !== finishing) yield* updateLifetime(sql, row.id, { finishing });
+        return outcome;
+      }
       return "skipped" as const;
     }
     if (life.delete_reason !== null && life.archive_path !== null)
@@ -927,6 +1028,19 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       if (current?.state === "ready") yield* deleteNestedAware(current, "expired");
     }
 
+    // An orphan's card leaves the list once its box is gone, deleted here or by hand.
+    for (const card of yield* orphanCards(sql)) {
+      if (listedIds.has(card.box_id)) continue;
+      const gone = yield* instabox.get(card.box_id).pipe(Effect.orElseSucceed(() => undefined));
+      if (gone !== null) continue;
+      yield* deps.closeNeedsJulio({
+        questionId: card.question_id,
+        callerThreadId: card.caller_thread_id,
+        reason: "The box is gone.",
+      });
+      yield* forgetOrphanCard(sql, card.box_id);
+    }
+
     for (const box of mine) {
       const request = box.metadata["nuko-request"];
       if (byBox.has(box.id) || (request !== undefined && byRequest.has(request))) continue;
@@ -943,17 +1057,26 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
   /** A box this server made with no ledger row: the same guard as every delete, then delete. */
   const deleteOrphan = Effect.fn("Nuko.boxDeleteOrphan")(function* (box: InstaboxBox) {
     const request = box.metadata["nuko-request"] ?? "none";
-    const settled = yield* settle(request, box.id, false);
+    // Its git state goes in the archive before removal, harness churn and its diff included.
+    const settled = yield* settle(request, box.id, false, true);
     if (settled._tag === "later") return;
     if (settled._tag === "keep") {
-      if (!settled.lost || heldOrphans.has(box.id)) return;
-      heldOrphans.add(box.id);
-      yield* deps.raiseNeedsJulio({
+      // One card for the box's life, kept in the ledger: a restart or a later pass never asks again.
+      if (!settled.lost || (yield* readOrphanCard(sql, box.id)) !== null) return;
+      const callerThreadId = box.metadata.thread ?? null;
+      const questionId = yield* deps.raiseNeedsJulio({
         key: `nuko-box-orphan/${box.id}`,
-        callerThreadId: box.metadata.thread ?? null,
+        callerThreadId,
         question: `Box ${box.name} (${box.id}) has no record in Nuko's ledger and was not deleted: ${settled.reason}. Nuko deletes it once the work is saved; delete it by hand sooner (instabox rm by id).`,
         options: [{ label: "Got it", detail: "Nuko deletes it once its work is saved" }],
       });
+      if (questionId !== null)
+        yield* recordOrphanCard(sql, {
+          box_id: box.id,
+          question_id: questionId,
+          caller_thread_id: callerThreadId,
+          raised_at: iso(yield* now),
+        });
       return;
     }
     const archived = yield* deps
@@ -1037,6 +1160,9 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       return;
     }
     yield* applyRead(row, life, read.success);
+    // A settle forwarded from its Bot is how it says it sorted a kept box out: look now.
+    heldCheckedAt.delete(row.id);
+    lookNow.add(row.id);
     // Not a turn end: the tail read is for a watch that saw one.
     yield* updateLifetime(sql, row.id, { tail_read: 0 });
     yield* recordPullRequests(row);

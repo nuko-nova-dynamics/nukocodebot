@@ -7,6 +7,7 @@ import { assert, it } from "@effect/vitest";
 
 import { formatGitState, gitCheckCommand, lostWork, parseGitCheck } from "./boxGit.ts";
 import {
+  boxCardAnswer,
   upperBoundCostUsd,
   CHILD_GRACE_MS,
   deleteReason,
@@ -118,5 +119,61 @@ it("normalizes pull request URLs and prices a box from creation", () => {
       Date.parse("2026-12-09T19:00:00.000Z"),
     ),
     0.0384,
+  );
+});
+
+it("counts a harness's own edit to .claude/settings.json as nothing to lose, and archives its diff", () =>
+  inWorkFolder((work) => {
+    const repo = NodePath.join(work, "req-1", "app");
+    NodeFS.mkdirSync(NodePath.join(repo, ".claude"), { recursive: true });
+    git("init", "-q", repo);
+    const settings = NodePath.join(repo, ".claude", "settings.json");
+    NodeFS.writeFileSync(settings, '{"plugins":["convex"]}\n');
+    git("-C", repo, "add", ".");
+    git("-C", repo, "commit", "-qm", "init");
+    git("-C", repo, "remote", "add", "origin", repo);
+    git("-C", repo, "fetch", "-q", "origin");
+    NodeFS.writeFileSync(settings, '{"plugins":[]}\n');
+    const churned = runCheck(work);
+    assert.isNotNull(churned);
+    assert.isNull(lostWork(churned!, true), JSON.stringify(churned));
+    // A delete that keeps no archive (a nested box whose parent box is gone) still holds it.
+    assert.equal(lostWork(churned!), "1 uncommitted or untracked file(s)");
+    assert.include(formatGitState(churned!), '-{"plugins":["convex"]}');
+    // Any other change there is work.
+    NodeFS.writeFileSync(NodePath.join(repo, "notes.md"), "unsaved\n");
+    assert.equal(lostWork(runCheck(work)!, true), "1 uncommitted or untracked file(s)");
+  }));
+
+it("an untracked .claude/settings.json is work, not a harness edit", () =>
+  inWorkFolder((work) => {
+    const repo = NodePath.join(work, "req-1", "app");
+    NodeFS.mkdirSync(NodePath.join(repo, ".claude"), { recursive: true });
+    git("init", "-q", repo);
+    NodeFS.writeFileSync(NodePath.join(repo, ".claude", "settings.json"), "{}\n");
+    assert.equal(lostWork(runCheck(work)!), "1 uncommitted or untracked file(s)");
+  }));
+
+it("reads a kept box's card: open waits, option 0 deletes, the chief's pick counts", () => {
+  const card = {
+    status: "answered" as const,
+    answer: { option: 0 },
+    picked: [0],
+  };
+  assert.equal(
+    boxCardAnswer({ ...card, status: "open", answer: null, picked: undefined }),
+    "pending",
+  );
+  assert.equal(boxCardAnswer(card), "delete");
+  assert.equal(boxCardAnswer({ ...card, answer: { option: 1 }, picked: [1] }), "keep");
+  assert.equal(
+    boxCardAnswer({ ...card, answer: null, picked: undefined, closed: { by: "julio" } }),
+    "closed",
+  );
+  assert.equal(boxCardAnswer(null), "closed");
+  // Answered by the chief of staff for the owner: the shape is the same, and so is the outcome.
+  assert.equal(
+    boxCardAnswer({ ...card, answeredBy: { botThreadId: "chief", name: "Nico" } } as never),
+    "delete",
   );
 });

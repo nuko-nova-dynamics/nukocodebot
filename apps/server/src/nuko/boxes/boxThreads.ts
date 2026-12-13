@@ -100,6 +100,7 @@ export const makeBoxSettle = (instabox: InstaboxClientShape) => {
     requestId: string,
     boxId: string,
     checkpointed: boolean,
+    churnArchived: boolean,
   ) {
     const keep = (reason: string, git: BoxGitState | null = null) =>
       ({ _tag: "keep", reason, lost: git !== null, git }) as const;
@@ -118,7 +119,7 @@ export const makeBoxSettle = (instabox: InstaboxClientShape) => {
         return keep(
           `the git check did not finish (${ended(checked)}), so it may hold unsaved work`,
         );
-      const lost = lostWork(git);
+      const lost = lostWork(git, churnArchived);
       return lost === null ? git : keep(`deleting it would lose ${lost}`, git);
     });
     const first = yield* gitState();
@@ -149,15 +150,17 @@ export const makeBoxSettle = (instabox: InstaboxClientShape) => {
     return { _tag: "remove", reopen, git: last } as const;
   });
 
+  /** `churnArchived`: the caller writes the returned git state to an archive before removal. */
   return Effect.fn("Nuko.boxSettle")(function* (
     requestId: string,
     boxId: string,
     checkpointed: boolean,
+    churnArchived = false,
   ) {
     const nowMs = yield* Clock.currentTimeMillis;
     const kept = keptAt.get(boxId);
     if (kept !== undefined && nowMs - kept < KEPT_RECHECK_MS) return { _tag: "later" } as const;
-    const settled = yield* check(requestId, boxId, checkpointed);
+    const settled = yield* check(requestId, boxId, checkpointed, churnArchived);
     if (settled._tag === "keep") keptAt.set(boxId, nowMs);
     else keptAt.delete(boxId);
     return settled;

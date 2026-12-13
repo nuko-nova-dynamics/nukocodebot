@@ -19,7 +19,18 @@ export interface BoxLifetimeRow {
   readonly last_pr_check_at: string | null;
   /** Why the box is kept against the rules (work that would be lost), until the owner decides. */
   readonly held_reason: string | null;
+  /**
+   * When the box was first kept for its work. Its own Bot has until `held_at` plus an hour to save
+   * or discard the work; only then does the owner get a card. Null on rows held before this.
+   */
+  readonly held_at: string | null;
+  /** The one card the owner gets for the box; never a second, whatever happens to this one. */
   readonly held_question_id: string | null;
+  /**
+   * 1 while a delete its Bot's settle started stopped past its checkpoint with the owner's card
+   * open: each pass finishes it, across restarts, until it goes or the box is held again.
+   */
+  readonly finishing: number;
   /** The owner said keep it: no automatic delete, the sweep included. */
   readonly kept_by_julio: number;
   readonly delete_reason: string | null;
@@ -62,6 +73,23 @@ export const ensureLifetimeTables = Effect.fn("Nuko.boxLifetimeTables")(function
         last_error TEXT
       )
     `;
+  const columns = new Set(
+    (yield* sql<{ readonly name: string }>`PRAGMA table_info(nuko_box_lifetime)`).map(
+      (row) => row.name,
+    ),
+  );
+  if (!columns.has("held_at")) yield* sql`ALTER TABLE nuko_box_lifetime ADD COLUMN held_at TEXT`;
+  if (!columns.has("finishing"))
+    yield* sql`ALTER TABLE nuko_box_lifetime ADD COLUMN finishing INTEGER NOT NULL DEFAULT 0`;
+  // A box with no ledger row gets one card for its life, across restarts.
+  yield* sql`
+      CREATE TABLE IF NOT EXISTS nuko_box_orphan_cards (
+        box_id TEXT PRIMARY KEY,
+        question_id TEXT NOT NULL,
+        caller_thread_id TEXT,
+        raised_at TEXT NOT NULL
+      )
+    `;
   yield* sql`
       CREATE TABLE IF NOT EXISTS nuko_box_pull_requests (
         box_row_id TEXT NOT NULL,
@@ -98,7 +126,7 @@ export const updateLifetime = (
           last_read_at = ${next.last_read_at}, thread_updated_at = ${next.thread_updated_at},
           turn_ended_at = ${next.turn_ended_at}, settled_at = ${next.settled_at},
           last_pr_check_at = ${next.last_pr_check_at}, held_reason = ${next.held_reason},
-          held_question_id = ${next.held_question_id}, kept_by_julio = ${next.kept_by_julio},
+          held_at = ${next.held_at}, finishing = ${next.finishing}, held_question_id = ${next.held_question_id}, kept_by_julio = ${next.kept_by_julio},
           delete_reason = ${next.delete_reason}, archive_path = ${next.archive_path},
           final_cost_usd = ${next.final_cost_usd}, last_error = ${next.last_error}
         WHERE box_row_id = ${boxRowId}
@@ -147,3 +175,27 @@ export const upsertPullRequest = (
     state = COALESCE(excluded.state, nuko_box_pull_requests.state),
     checked_at = COALESCE(excluded.checked_at, nuko_box_pull_requests.checked_at)
 `;
+
+export interface BoxOrphanCardRow {
+  readonly box_id: string;
+  readonly question_id: string;
+  readonly caller_thread_id: string | null;
+  readonly raised_at: string;
+}
+
+export const readOrphanCard = (sql: SqlClient.SqlClient, boxId: string) =>
+  sql<BoxOrphanCardRow>`SELECT * FROM nuko_box_orphan_cards WHERE box_id = ${boxId}`.pipe(
+    Effect.map((rows) => rows[0] ?? null),
+  );
+
+export const recordOrphanCard = (sql: SqlClient.SqlClient, row: BoxOrphanCardRow) => sql`
+  INSERT OR IGNORE INTO nuko_box_orphan_cards (box_id, question_id, caller_thread_id, raised_at)
+  VALUES (${row.box_id}, ${row.question_id}, ${row.caller_thread_id}, ${row.raised_at})
+`;
+
+export const orphanCards = (sql: SqlClient.SqlClient) =>
+  sql<BoxOrphanCardRow>`SELECT * FROM nuko_box_orphan_cards ORDER BY raised_at`;
+
+/** Once its box is gone: no box can raise a card under that id again. */
+export const forgetOrphanCard = (sql: SqlClient.SqlClient, boxId: string) =>
+  sql`DELETE FROM nuko_box_orphan_cards WHERE box_id = ${boxId}`;

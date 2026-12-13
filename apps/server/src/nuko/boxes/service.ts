@@ -60,6 +60,7 @@ import {
   PR_CHECK_EVERY_MS,
   WATCH_EVERY_MS,
 } from "./lifetime.ts";
+import { boxCardAnswer } from "./lifetimeRules.ts";
 import { dailySpendStopUsd } from "./limits.ts";
 import { managedBoxes, setBoxForwardedListener } from "./registry.ts";
 import { NukoGh } from "../pullRequests/github.ts";
@@ -743,20 +744,25 @@ export const nukoBoxesLayer = Layer.effectDiscard(
         Option.isNone(botChat)
           ? Effect.succeed("pending" as const)
           : botChat.value.questionState(questionId).pipe(
-              Effect.map((question) => {
-                if (question === null) return "closed" as const;
-                if (question.closed !== undefined) return "closed" as const;
-                if (question.status === "open") return "pending" as const;
-                if (question.answeredBy !== undefined) return "pending" as const;
-                const picked =
-                  question.picked?.[0] ??
-                  (question.answer !== null && "option" in question.answer
-                    ? question.answer.option
-                    : undefined);
-                return picked === 0 ? ("delete" as const) : ("keep" as const);
-              }),
+              Effect.map(boxCardAnswer),
               Effect.orElseSucceed(() => "pending" as const),
             ),
+      closeNeedsJulio: Effect.fn("Nuko.boxCloseNeedsOwner")(function* (input) {
+        if (Option.isNone(botChat)) return;
+        const bot = yield* cardBot(input.callerThreadId);
+        if (bot === null) return;
+        yield* botChat.value
+          .closeQuestion({ botThreadId: bot, questionId: input.questionId, reason: input.reason })
+          .pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("Could not close a box card that no longer applies.", {
+                questionId: input.questionId,
+                error: error.message,
+              }),
+            ),
+            Effect.asVoid,
+          );
+      }),
       wake,
       fork: (effect) => effect.pipe(Effect.forkIn(layerScope), Effect.asVoid),
     });

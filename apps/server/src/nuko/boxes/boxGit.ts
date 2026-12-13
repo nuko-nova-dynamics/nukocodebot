@@ -4,6 +4,19 @@ const BOX_WORK = "/data/home/work";
 const shellWord = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
 /**
+ * Tracked files an agent harness rewrites by itself when a session starts (Claude Code drops a
+ * plugin line from `.claude/settings.json`), so every worker box ends with them changed. A change
+ * there alone is not work: the delete records its diff in the archive and goes on.
+ */
+const HARNESS_CHURN: ReadonlyArray<string> = [".claude/settings.json"];
+
+/** `<worktree>: <XY> <path>` for a tracked file changed in place (not added, deleted or renamed). */
+const isHarnessChurn = (change: string) => {
+  const match = /^.*?: ([ M][ M]) (.+)$/u.exec(change);
+  return match !== null && match[1] !== "  " && HARNESS_CHURN.includes(match[2]!);
+};
+
+/**
  * Lists, for each checkout in the request's work folders (its own and each clone retry's, dot-named
  * folders too) and the thread's worktree, every worktree's `git status --porcelain`, the commits on
  * no remote, and the stash, each line tagged. `@@DONE` comes only when every git probe answered.
@@ -40,6 +53,8 @@ export const gitCheckCommand = (
     '    [ -d "$w" ] || continue',
     '    out=$(git -C "$w" status --porcelain --untracked-files=normal) || { ok=0; continue; }',
     '    [ -z "$out" ] || printf "%s\\n" "$out" | sed "s|^|S $w: |"',
+    // What a harness rewrites on its own (`HARNESS_CHURN`): its diff goes in the archive.
+    `    git -C "$w" diff HEAD -- ${HARNESS_CHURN.map(shellWord).join(" ")} 2>/dev/null | head -200 | sed "s|^|P $w: |"`,
     // An unborn HEAD (a clone of an empty repository) has no commits to lose. A detached
     // worktree's HEAD is on no branch, so the branch log below misses it.
     '    git -C "$w" rev-parse -q --verify HEAD >/dev/null || continue',
@@ -61,6 +76,10 @@ export interface BoxGitState {
   readonly repositories: ReadonlyArray<string>;
   /** Changed or untracked files, as `<worktree>: <porcelain line>`. */
   readonly changes: ReadonlyArray<string>;
+  /** Harness rewrites (`HARNESS_CHURN`), as status lines: archived with their diff, never lost. */
+  readonly churn: ReadonlyArray<string>;
+  /** Their diff, as `<worktree>: <diff line>`. */
+  readonly churnDiff: ReadonlyArray<string>;
   /** Commits on no remote. */
   readonly unpushed: ReadonlyArray<string>;
   readonly stashes: ReadonlyArray<string>;
@@ -74,19 +93,26 @@ export const parseGitCheck = (stdout: string): BoxGitState | null => {
   if (!lines.some((line) => line.trim() === "@@DONE")) return null;
   const pick = (prefix: string) =>
     lines.filter((line) => line.startsWith(prefix)).map((line) => line.slice(prefix.length));
+  const changed = pick("S ");
   return {
     repositories: pick("@@REPO "),
-    changes: pick("S "),
+    changes: changed.filter((change) => !isHarnessChurn(change)),
+    churn: changed.filter(isHarnessChurn),
+    churnDiff: pick("P "),
     unpushed: [...new Set(pick("C "))],
     stashes: pick("T "),
     files: pick("F "),
   };
 };
 
-/** What deleting the box would lose, in a sentence, or null when nothing would be lost. */
-export const lostWork = (state: BoxGitState) => {
+/**
+ * What deleting the box would lose, in a sentence, or null when nothing would be lost. Harness
+ * churn counts only for a delete that does not archive its diff (`churnArchived` false).
+ */
+export const lostWork = (state: BoxGitState, churnArchived = false) => {
+  const changed = state.changes.length + (churnArchived ? 0 : state.churn.length);
   const parts = [
-    state.changes.length > 0 ? `${state.changes.length} uncommitted or untracked file(s)` : null,
+    changed > 0 ? `${changed} uncommitted or untracked file(s)` : null,
     state.unpushed.length > 0 ? `${state.unpushed.length} commit(s) on no remote` : null,
     state.stashes.length > 0 ? `${state.stashes.length} stash entr(ies)` : null,
   ].filter((part) => part !== null);
@@ -106,6 +132,10 @@ export const formatGitState = (state: BoxGitState) =>
     "",
     "Stash:",
     ...(state.stashes.length === 0 ? ["  none"] : state.stashes.map((line) => `  ${line}`)),
+    "",
+    "Rewritten by the agent harness (not kept; diff below):",
+    ...(state.churn.length === 0 ? ["  none"] : state.churn.map((line) => `  ${line}`)),
+    ...state.churnDiff.map((line) => `    ${line}`),
     "",
     "Files in a workspace that is not a checkout (not kept):",
     ...(state.files.length === 0 ? ["  none"] : state.files.map((line) => `  ${line}`)),

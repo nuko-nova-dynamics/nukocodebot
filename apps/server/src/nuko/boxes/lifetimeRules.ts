@@ -1,3 +1,5 @@
+import type { NukoBotQuestion } from "@t3tools/contracts";
+
 import { hourlyCostUsd } from "./limits.ts";
 import type { BoxLifetimeRow, BoxPullRequestRow } from "./lifetimeStore.ts";
 import type { BoxRow } from "./store.ts";
@@ -64,4 +66,20 @@ export const pullRequestUrl = (value: string) => {
 export const pullRequestState = (ghState: string) => {
   const state = ghState.trim().toLowerCase();
   return state === "open" || state === "closed" || state === "merged" ? state : null;
+};
+
+/**
+ * What a kept box's card says to do: option 0 deletes, any other keeps, a card dismissed, closed
+ * or gone keeps it too. The chief of staff answers reporting Bots' cards for the owner, so its pick
+ * counts like the owner's; only an open card waits.
+ */
+export const boxCardAnswer = (
+  question: Pick<NukoBotQuestion, "status" | "closed" | "picked" | "answer"> | null,
+): "pending" | "delete" | "keep" | "closed" => {
+  if (question === null || question.closed !== undefined) return "closed";
+  if (question.status === "open") return "pending";
+  const picked =
+    question.picked?.[0] ??
+    (question.answer !== null && "option" in question.answer ? question.answer.option : undefined);
+  return picked === 0 ? "delete" : "keep";
 };
