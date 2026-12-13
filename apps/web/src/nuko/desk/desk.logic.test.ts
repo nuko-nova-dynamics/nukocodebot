@@ -518,7 +518,7 @@ describe("mergeBotCards", () => {
                 question("q22"),
                 question("q333", { status: "answered", delivery: "failed" } as never),
                 question("q4444", { status: "answered", delivery: "delivered" } as never),
-                question("q55555", { closed: { by: "julio" } } as never),
+                question("q55555", { closed: { by: "owner" } } as never),
                 // Held while linked machines decide which card stands: newer than q22.
                 question("q666666"),
               ],

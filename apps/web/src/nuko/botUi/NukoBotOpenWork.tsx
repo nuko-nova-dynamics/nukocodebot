@@ -255,7 +255,7 @@ function ClosedRow(props: { item: NukoOpenWorkItem; threadRef: ScopedThreadRef }
   const { item } = props;
   const changedAtLabel = formatDateTimeTimestamp(item.changedAt, timestampFormat);
   const who =
-    item.closedBy === "julio"
+    item.closedBy === "owner"
       ? gt({ context: "open work closed by the user" })`Dismissed by you`
       : gt({ context: "open work closed by the Bot" })`Closed by the Bot`;
   const openThread = () => {

@@ -101,7 +101,7 @@ const mocks = vi.hoisted(() => {
           answeredAt: "2026-12-04T02:02:00.000Z",
           delivery: "delivered" as const,
           unanchored: false,
-          closed: { by: "julio" as const },
+          closed: { by: "owner" as const },
         },
       };
     },

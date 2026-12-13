@@ -1173,7 +1173,7 @@ function PolicyParametersSummary(props: { snapshot: RsiBotSnapshot; policyKind: 
     const policy = snapshot.memoryPolicy;
     const rows: ReadonlyArray<{ label: string; value: string }> = [
       { label: gt`Prompt budget`, value: `${policy.promptBudgetChars} chars` },
-      { label: gt`Owner profile budget`, value: `${policy.aboutJulioBudgetChars} chars` },
+      { label: gt`Owner profile budget`, value: `${policy.aboutOwnerBudgetChars} chars` },
       { label: gt`Max recalled lines`, value: String(policy.maxLines) },
       { label: gt`Min relevance`, value: policy.minRelevanceScore.toFixed(2) },
       { label: gt`Recency weight`, value: policy.recencyWeight.toFixed(2) },

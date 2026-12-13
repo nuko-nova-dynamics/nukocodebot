@@ -45,11 +45,12 @@ describe("routineRunStatus", () => {
       { status: "reported", attention: false, summary: "PR #131 checks running." },
     ],
     [
-      "NEEDS JULIO NOW",
+      "NEEDS ALEX NOW, from a server that knows the owner",
       {
         resultKind: "attention" as const,
-        text: "NEEDS JULIO NOW\nWaiting on signing key.",
+        text: "NEEDS ALEX NOW\nWaiting on signing key.",
         handled: false,
+        needsOwnerNow: true,
       },
       undefined,
       {
@@ -96,11 +97,12 @@ describe("routineRunStatus", () => {
       { status: "needsYou", needsYou: "result", summary: "Key needed." },
     ],
     [
-      "handled NEEDS JULIO NOW",
+      "handled NEEDS ALEX NOW",
       {
         resultKind: "attention" as const,
-        text: "NEEDS JULIO NOW\nWaiting on signing key.",
+        text: "NEEDS ALEX NOW\nWaiting on signing key.",
         handled: true,
+        needsOwnerNow: true,
       },
       undefined,
       { status: "reported", attention: false },
@@ -130,7 +132,7 @@ describe("routineRunStatus", () => {
 });
 
 describe("routinePanelRuns", () => {
-  it("leads with a run waiting on an answer and clears failures after a later successful run, keeping NEEDS JULIO NOW", () => {
+  it("leads with a run waiting on an answer and clears failures after a later successful run, keeping a needs-now result", () => {
     const worker = ThreadId.make("thread-worker");
     const skipped = run({ state: "skipped", text: "The last run was still working." });
     const waiting = run({ state: "running", threadId: worker });
@@ -152,7 +154,8 @@ describe("routinePanelRuns", () => {
     const alarm = run({
       startedAt: at(5),
       resultKind: "attention",
-      text: "NEEDS JULIO NOW\nKey needed.",
+      text: "NEEDS ALEX NOW\nKey needed.",
+      needsOwnerNow: true,
     });
     const quiet = run({ startedAt: at(6), resultKind: "nothing" });
     expect(views([quiet, alarm, failed])).toMatchObject([

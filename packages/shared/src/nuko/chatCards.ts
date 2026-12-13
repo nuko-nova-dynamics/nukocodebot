@@ -290,7 +290,7 @@ export function nukoQuestionCardView(question: NukoBotQuestion | undefined):
   | { readonly status: "unknown" | "open" }
   | {
       readonly status: "closed";
-      readonly by: "julio" | "bot";
+      readonly by: "owner" | "bot";
       readonly reason: string | null;
     }
   | {
