@@ -37,7 +37,7 @@ export interface SentMailMessage {
   readonly from: string;
   /** Names and addresses it went to. */
   readonly to: string;
-  readonly sentByJulio: boolean;
+  readonly sentByOwner: boolean;
   readonly at: string;
   readonly text: string;
 }
@@ -118,7 +118,7 @@ export const hashSentMailThread = (thread: SentMailThread): string =>
         messages: thread.messages.map((message) => ({
           from: message.from,
           to: message.to,
-          sentByJulio: message.sentByJulio,
+          sentByOwner: message.sentByOwner,
           at: message.at,
           text: message.text,
         })),
@@ -712,7 +712,7 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
                               .join(", "),
                             RECIPIENTS_MAX_CHARS,
                           ),
-                          sentByJulio: message.isSent === true,
+                          sentByOwner: message.isSent === true,
                           at: iso(message.date),
                           text: clip(
                             text(record(message.body).content) || text(message.snippet),

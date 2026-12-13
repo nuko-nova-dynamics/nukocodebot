@@ -300,7 +300,7 @@ it.effect("previews Julio's steered reply when Julio joins a peer-started run", 
       runId,
       createdAt: DateTime.makeUnsafe("2026-12-08T15:00:00.000Z"),
     };
-    const julioSteer = {
+    const ownerSteer = {
       id: MessageId.make("m:julio"),
       role: "user" as const,
       text: "Also check staging for me",
@@ -316,7 +316,7 @@ it.effect("previews Julio's steered reply when Julio joins a peer-started run", 
       runId,
       createdAt: DateTime.makeUnsafe("2026-12-08T15:01:00.000Z"),
     };
-    const julioReply = {
+    const ownerReply = {
       id: MessageId.make("a:julio"),
       role: "assistant" as const,
       text: "Staging is green too.",
@@ -351,9 +351,9 @@ it.effect("previews Julio's steered reply when Julio joins a peer-started run", 
         if (fields.includes("runs")) return Effect.succeed({ runs: [] });
         if (fields.includes("turnItems")) return Effect.succeed({ turnItems: [] });
         if (filter?.messageRoles?.includes("user")) {
-          return Effect.succeed({ messages: [peerStarter, julioSteer, latePeerSteer] });
+          return Effect.succeed({ messages: [peerStarter, ownerSteer, latePeerSteer] });
         }
-        return Effect.succeed({ messages: [peerReply, julioReply, latePeerReply] });
+        return Effect.succeed({ messages: [peerReply, ownerReply, latePeerReply] });
       },
     } as never;
 

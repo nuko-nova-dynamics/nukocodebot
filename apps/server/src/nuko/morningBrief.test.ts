@@ -476,7 +476,7 @@ it("formats brief sections: routine age, last night, guest waits, promises, and 
             {
               from: "alex@example.com",
               to: "Ana Ruiz <ana@ruiz.test>",
-              sentByJulio: true,
+              sentByOwner: true,
               at: "2026-11-30T10:00:00.000Z",
               text: "I'll send the deck by Friday.",
             },
@@ -774,7 +774,7 @@ it.effect(
           {
             from: "alex@example.com",
             to: "recipient@example.com",
-            sentByJulio: true,
+            sentByOwner: true,
             at: "2026-12-01T10:00:00.000Z",
             text: body,
           },
@@ -885,7 +885,7 @@ it.effect(
                 {
                   from: "partner@example.com",
                   to: "alex@example.com",
-                  sentByJulio: false,
+                  sentByOwner: false,
                   at: "2026-12-09T14:00:00.000Z",
                   text: "Can you sign the addendum today?",
                 },
@@ -938,7 +938,7 @@ it.effect(
           {
             from: "alex@example.com",
             to: "dana@example.com",
-            sentByJulio: true,
+            sentByOwner: true,
             at: "2026-12-07T10:00:00.000Z",
             text: "I will schedule our Thursday call with Dana.",
           },
@@ -951,7 +951,7 @@ it.effect(
           {
             from: "alex@example.com",
             to: "ana@example.com",
-            sentByJulio: true,
+            sentByOwner: true,
             at: "2026-12-07T11:00:00.000Z",
             text: "I will send Ana the signed contract tomorrow.",
           },
@@ -964,7 +964,7 @@ it.effect(
           {
             from: "alex@example.com",
             to: "bob@example.com",
-            sentByJulio: true,
+            sentByOwner: true,
             at: "2026-12-07T12:00:00.000Z",
             text: "Thanks Bob, got it!",
           },

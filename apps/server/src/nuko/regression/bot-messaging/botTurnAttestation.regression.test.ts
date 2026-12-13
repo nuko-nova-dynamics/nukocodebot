@@ -87,13 +87,13 @@ it.effect(
       for (const notice of [delegatedNotice, systemNotification]) {
         const service = threads(typed, notice);
         const turn = yield* nukoAttestedTurn(service, caller.id, scope.nukoCallerRun);
-        expect(turn?.byJulio).toBe(true);
-        expect(turn?.julioMessageId).toBe(typed.id);
+        expect(turn?.byOwner).toBe(true);
+        expect(turn?.ownerMessageId).toBe(typed.id);
         const meta = yield* capture(nukoBotTurn(service, caller));
         expect(meta.nukoBotTurn).toEqual(personTurn);
       }
 
-      // A peer Bot reply body (even server-delivered) or a peer MCP steer drops byJulio / personOnly.
+      // A peer Bot reply body (even server-delivered) or a peer MCP steer drops byOwner / personOnly.
       const botReplyBody: OrchestrationV2ConversationMessage = {
         ...typed,
         id: MessageId.make("nuko-bot-reply:run-other:nico"),
@@ -128,7 +128,7 @@ it.effect(
           caller.id,
           scope.nukoCallerRun,
         );
-        expect(peerTurn?.byJulio).toBe(false);
+        expect(peerTurn?.byOwner).toBe(false);
       }
     }),
 );
@@ -227,7 +227,7 @@ it.effect(
         },
       } as ThreadManagement.ThreadManagementService["Service"];
       const turn = yield* nukoAttestedTurn(service, caller.id, scope.nukoCallerRun);
-      expect(turn?.byJulio).toBe(false);
+      expect(turn?.byOwner).toBe(false);
       expect(turn?.starter).toBeUndefined();
     }),
 );
@@ -404,7 +404,7 @@ it.effect(
 
 // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
 it.effect(
-  "#563 keeps chronological effectiveUserMessages order across multi-hop continuations for julioMessageId",
+  "#563 keeps chronological effectiveUserMessages order across multi-hop continuations for ownerMessageId",
   () =>
     Effect.gen(function* () {
       const rootRunId = RunId.make("run:hop-1");
@@ -491,8 +491,8 @@ it.effect(
         id: curRunId,
         enteredAt: DateTime.toEpochMillis(at) + 10_000,
       });
-      expect(turn?.byJulio).toBe(true);
-      expect(turn?.julioMessageId).toBe(MessageId.make("msg:plan-b"));
+      expect(turn?.byOwner).toBe(true);
+      expect(turn?.ownerMessageId).toBe(MessageId.make("msg:plan-b"));
     }),
 );
 

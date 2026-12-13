@@ -286,7 +286,7 @@ describe("Nuko prompt surface golden", () => {
     // The two sender markers quote the line T3 writes (nukoBotTurnLine) and name the same owner.
     expect(rendered).toContain(`"acting for ${words.name}"`);
     expect(rendered).toContain(`"in a turn ${words.name} started"`);
-    expect(rendered).not.toMatch(/\bJulio\b/u);
+    expect(rendered).not.toMatch(/\bOwner\b/u);
     expect(hasOwnerTokens(rendered)).toBe(false);
     // The surface has no other "he" in it, so any left over would be the owner's.
     expect(rendered.match(/\b(?:[Hh]e|[Hh]is|[Hh]im|[Hh]imself)\b/gu) ?? []).toEqual([]);

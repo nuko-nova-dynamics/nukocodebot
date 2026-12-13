@@ -351,7 +351,7 @@ it.effect(
           {
             from: "alex@acme.test",
             to: "ana@acme.test",
-            sentByJulio: true,
+            sentByOwner: true,
             at: "2026-12-08T10:00:00.000Z",
             text: "I will send the signed contract tomorrow.",
           },
@@ -364,7 +364,7 @@ it.effect(
           {
             from: "ana@acme.test",
             to: "alex@acme.test",
-            sentByJulio: false,
+            sentByOwner: false,
             at: "2026-12-09T07:00:00.000Z",
             text: "Received, thanks!",
           },

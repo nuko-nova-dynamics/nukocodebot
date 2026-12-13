@@ -130,7 +130,7 @@ export const draft = {
   kind: "email" as const,
   to: "dana@acme.example",
   subject: "Sunday livestream",
-  body: "Hi Dana,\n\nYes, the new booth works.\n\nJulio",
+  body: "Hi Dana,\n\nYes, the new booth works.\n\nOwner",
 };
 
 export const LegacyOption = Schema.Struct({

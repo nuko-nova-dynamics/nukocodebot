@@ -13,7 +13,7 @@ import { renderOwnerText } from "./owner.ts";
  * The owner typed it: not a wake, a scheduled task, a message from another thread or machine, or one
  * the server wrote in his name, such as a new Bot's first message (`creationSource: "server"`).
  */
-export const nukoIsJulioMessage = (
+export const nukoIsOwnerMessage = (
   message: Pick<
     OrchestrationV2ConversationMessage,
     | "createdBy"
@@ -60,7 +60,7 @@ export const nukoKeepOwnerWords = Effect.fn("Nuko.keepOwnerWords")(function* (
   const message = (yield* threads
     .getMessagesById(threadId, [messageId])
     .pipe(Effect.mapError(unreadable))).get(messageId);
-  if (message !== undefined && nukoIsJulioMessage(message)) {
+  if (message !== undefined && nukoIsOwnerMessage(message)) {
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
       message: renderOwnerText(

@@ -13,7 +13,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { nukoIsJulioMessage } from "../../src/nuko/botCreateTool.ts";
+import { nukoIsOwnerMessage } from "../../src/nuko/botCreateTool.ts";
 import { hindsightEngine } from "../../src/nuko/memory/hindsight.ts";
 import type { MemoryConfig } from "../../src/nuko/memory/config.ts";
 import { readDreamReplies } from "../../src/nuko/memory/dream.ts";
@@ -86,7 +86,7 @@ export async function dreamInput(stateDb: string, bot: string, days: number): Pr
     if (text === "" || holdsSecret(text)) return;
     if (
       row.role === "user" &&
-      nukoIsJulioMessage(payload as Parameters<typeof nukoIsJulioMessage>[0]) &&
+      nukoIsOwnerMessage(payload as Parameters<typeof nukoIsOwnerMessage>[0]) &&
       !isProviderCommand({ text, attachments: payload.attachments })
     ) {
       lines.push({ id: row.id, at: row.at, author: "Julio", text });

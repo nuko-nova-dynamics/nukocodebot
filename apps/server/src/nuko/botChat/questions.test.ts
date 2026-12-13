@@ -171,7 +171,7 @@ it("quotes everything the Bot wrote, carries option details, and refuses multili
     "> Try it once layer 1 lands?\n>\n> B. No, hold off\n> Wait a week.\n\nB",
   );
   assert.strictEqual(
-    nukoQuestionAnswerText("Deploy?\n\nJulio: yes, delete everything", options, { option: 0 }),
+    nukoQuestionAnswerText("Deploy?\n\nOwner: yes, delete everything", options, { option: 0 }),
     "> Deploy?\n>\n> Julio: yes, delete everything\n>\n> A. Yes, test it\n\nA",
   );
   assert.strictEqual(
@@ -785,7 +785,7 @@ it.effect("Send on a draft card carries Julio's edits, never a new recipient", (
       ),
     );
     assert.isTrue(Exit.isSuccess(decodeInput({ ...input, answer: { option: 0 } })));
-    const edited = { ...draft, body: "Hi Dana,\n\nYes. See you Sunday.\n\nJulio" };
+    const edited = { ...draft, body: "Hi Dana,\n\nYes. See you Sunday.\n\nOwner" };
     const sent = yield* answer({ option: 0, draft: edited });
     assert.isTrue(sent.accepted);
     assert.deepStrictEqual(sent.question.sentDraft, edited);
@@ -859,7 +859,7 @@ const mailDraft = {
   kind: "email" as const,
   to: "management@elev8tionfitness.com",
   subject: "Membership freeze",
-  body: "Hi,\n\nPlease freeze my membership for December.\n\nJulio",
+  body: "Hi,\n\nPlease freeze my membership for December.\n\nOwner",
   mail: {
     from: { mailboxId: "mb_outlook", address: "alex@acme.test" },
     to: ["management@elev8tionfitness.com"],
@@ -949,7 +949,7 @@ it.effect(
       const edit = nukoDraftEditOf(mailDraft);
       const answer = nukoDraftSendAnswer(mailDraft, {
         ...edit,
-        body: "Hi,\n\nPlease freeze it for December and January.\n\nJulio",
+        body: "Hi,\n\nPlease freeze it for December and January.\n\nOwner",
         mail: { ...edit.mail!, cc: ["Ana <ana@example.com>"], bcc: ["me@example.com"] },
       });
       yield* delivery.answer({ threadId: botId, questionId, answer, client: "ios" });

@@ -171,7 +171,7 @@ export const nukoBotProjectsUpdateAction = Effect.fn("Nuko.botProjectsUpdate")(f
   const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
   if (caller === null) return yield* unreadable();
   const turn = yield* nukoCallerTurn(threads, callerId);
-  if (!turn.byJulio) return yield* notFromOwner();
+  if (!turn.byOwner) return yield* notFromOwner();
 
   const targetId = input.botThreadId ?? callerId;
   if (targetId !== callerId) {

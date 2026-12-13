@@ -141,7 +141,7 @@ export const world = () => {
   const wakes: Array<BotService.BotWake> = [];
   const messaged: Array<{ threadId: ThreadId; kind: unknown }> = [];
   const refuseWakes = { now: false };
-  const julioRuns = new Set<string>();
+  const ownerRuns = new Set<string>();
   const wakeRuns = new Set<string>();
   /** Delegated tasks on each Bot thread, and the completion notices that carried their results. */
   const tasks = new Map<
@@ -168,7 +168,7 @@ export const world = () => {
       at: number;
     }>
   >();
-  const steeredJulioRuns = new Set<RunId>();
+  const steeredOwnerRuns = new Set<RunId>();
 
   const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
     getThreadShell: (threadId) => Effect.succeed((shells.get(threadId) ?? null) as never),
@@ -179,8 +179,8 @@ export const world = () => {
     ) => {
       const run = filter.messageRunIds?.[0];
       const woken = run !== undefined && wakeRuns.has(run);
-      const steered = run !== undefined && steeredJulioRuns.has(run);
-      if (run === undefined || (!julioRuns.has(run) && !woken && !steered))
+      const steered = run !== undefined && steeredOwnerRuns.has(run);
+      if (run === undefined || (!ownerRuns.has(run) && !woken && !steered))
         return Effect.succeed({ runs: [], turnItems: [], messages: [] } as never);
       return Effect.succeed({
         runs: [
@@ -346,7 +346,7 @@ export const world = () => {
                             attachments: [],
                           }));
                         }
-                        if (julioRuns.has(runId)) {
+                        if (ownerRuns.has(runId)) {
                           return [
                             {
                               id: MessageId.make(`m-${runId}`),
@@ -420,9 +420,9 @@ export const world = () => {
     wakes,
     messaged,
     refuseWakes,
-    julioRuns,
+    ownerRuns,
     wakeRuns,
-    steeredJulioRuns,
+    steeredOwnerRuns,
     runUserMessages,
     tasks,
     notices,
@@ -542,7 +542,7 @@ export const startDelegates = (
   seen = true,
 ) =>
   Effect.gen(function* () {
-    w.julioRuns.add(botRun);
+    w.ownerRuns.add(botRun);
     for (const [thread, run, title] of [
       [delegateA, delegateRunA, "Research on Opus"],
       [delegateB, delegateRunB, "Research on Neon"],

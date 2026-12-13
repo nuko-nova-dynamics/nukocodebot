@@ -90,7 +90,7 @@ const draft: NukoBotDraft = {
   kind: "email",
   to: "management@acme-fitness.example",
   subject: "Re: Membership freeze",
-  body: "Hi,\n\nPlease freeze my membership for December.\n\nJulio",
+  body: "Hi,\n\nPlease freeze my membership for December.\n\nOwner",
   mail: {
     from: { mailboxId: "mb_outlook", address: "alex@acme.test" },
     to: ["management@acme-fitness.example"],
@@ -150,7 +150,7 @@ it.effect(
           quote: true,
           cc: ["Ana <ana@example.com>"],
           bcc: [],
-          text: "Hi,\n\nPlease freeze my membership for December.\n\nJulio",
+          text: "Hi,\n\nPlease freeze my membership for December.\n\nOwner",
           attachments: [
             {
               filename: "note.txt",
@@ -190,7 +190,7 @@ it.effect(
         cc: [],
         bcc: [],
         subject: "Re: Membership freeze",
-        text: "Hi,\n\nPlease freeze my membership for December.\n\nJulio",
+        text: "Hi,\n\nPlease freeze my membership for December.\n\nOwner",
         attachments: [],
         signature: false,
       });

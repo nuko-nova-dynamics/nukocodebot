@@ -305,7 +305,7 @@ it.effect("settles a mark in Julio's turn only on a finished reply of a complete
         ] as const) {
           const run = RunId.make(name);
           w.shells.get(bot)!.activeRunId = run;
-          w.julioRuns.add(run);
+          w.ownerRuns.add(run);
           assert.deepStrictEqual(
             yield* service.markReported({
               botThreadId: bot,
@@ -820,7 +820,7 @@ it.effect("reminds as Julio's request unless the work was attested as someone el
   Effect.gen(function* () {
     const reminder = Effect.fnUntraced(function* (origin: "julio" | "wake" | "unknown") {
       const w = world();
-      if (origin === "julio") w.julioRuns.add(botRun);
+      if (origin === "julio") w.ownerRuns.add(botRun);
       if (origin === "wake") w.wakeRuns.add(botRun);
       yield* TestClock.setTime(START);
       yield* w.start((service) =>
@@ -1088,7 +1088,7 @@ it.effect("lets a Bot mark work Julio already heard about in an earlier turn", (
         w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
         yield* service.onMilestone(settled(worker, workerRun));
         // Julio's turn completes with a reply after the worker ended.
-        w.julioRuns.add(botRun);
+        w.ownerRuns.add(botRun);
         w.replies.set(`${bot}:${botRun}`, [{ text: "The login test is fixed.", at: START + 1 }]);
         w.runs.set(`${bot}:${botRun}`, {
           ordinal: 1,
@@ -1306,7 +1306,7 @@ it.effect("allows markReported in a wake turn that Julio's own message joined as
         const id = openWorkOf(w.shells.get(bot))[0]!.id;
         const joinedRun = RunId.make("run-bot-joined-by-julio");
         w.shells.get(bot)!.activeRunId = joinedRun;
-        w.steeredJulioRuns.add(joinedRun);
+        w.steeredOwnerRuns.add(joinedRun);
         const marked = yield* service.markReported({
           botThreadId: bot,
           id,
@@ -1330,7 +1330,7 @@ it.effect("does not close open work when a peer took reply ownership before the 
         const id = openWorkOf(w.shells.get(bot))[0]!.id;
         const mixedRun = RunId.make("run-bot-peer-owned");
         w.shells.get(bot)!.activeRunId = mixedRun;
-        w.steeredJulioRuns.add(mixedRun);
+        w.steeredOwnerRuns.add(mixedRun);
         // Julio steered in, then a peer Bot took reply ownership before the assistant answered.
         w.starts.set(`${bot}:${mixedRun}`, {
           text: "Wake",
@@ -1499,7 +1499,7 @@ it.effect(
 
           // 3. Another Bot's Julio grant (PR-bound or unbound) does not lend Julio-only
           //    exemptions to the chief; it resolves as unrequested.
-          const julioGrant = JSON.stringify({
+          const ownerGrant = JSON.stringify({
             grantedBy: "julio",
             originBotThreadId: bot,
             originRunId: "run-julio",
@@ -1509,7 +1509,7 @@ it.effect(
           });
           yield* sql`INSERT INTO nuko_open_work
             (id, bot_thread_id, environment_id, thread_id, run_id, title, by_julio, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
-            VALUES ('ow-julio-other', ${bot}, '', 'worker-julio-other', 'run-julio', 'Other bot Julio work', 1, ${julioGrant}, 1, 'running', 1, ${at}, ${at}, ${at})`;
+            VALUES ('ow-julio-other', ${bot}, '', 'worker-julio-other', 'run-julio', 'Other bot Julio work', 1, ${ownerGrant}, 1, 'running', 1, ${at}, ${at}, ${at})`;
 
           const crossBotWorker = yield* service.resolveMergeGrant!({
             botThreadId: chief,

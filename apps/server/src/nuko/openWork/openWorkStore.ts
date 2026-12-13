@@ -469,7 +469,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly runId: string | null;
       readonly machine: string | null;
       /** Null keeps the item's origin, as a follow-up does. */
-      readonly byJulio: OpenWorkOrigin | null;
+      readonly byOwner: OpenWorkOrigin | null;
       /** Undefined keeps existing grant; null clears; string replaces. */
       readonly mergeGrantJson?: string | null | undefined;
       /** True on fresh assignments; increments assignment_generation so prior PR bindings detach. */
@@ -483,7 +483,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     const rows = yield* sql<{ id: string }>`
       UPDATE nuko_open_work SET
         run_id = ${input.runId}, machine = COALESCE(${input.machine}, machine),
-        by_julio = COALESCE(${input.byJulio}, by_julio),
+        by_julio = COALESCE(${input.byOwner}, by_julio),
         merge_grant_json = CASE WHEN ${updateGrant} = 1 THEN ${grantValue} ELSE merge_grant_json END,
         assignment_generation = assignment_generation + ${bumpGeneration},
         state = 'running', outcome = NULL,
@@ -501,12 +501,12 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
   const updateSameRunGrant = Effect.fn("OpenWorkStore.updateSameRunGrant")(function* (
     existing: Pick<OpenWorkRow, "id" | "round" | "merge_grant_json">,
     nextGrantJson: string | null,
-    byJulio: OpenWorkOrigin | null,
+    byOwner: OpenWorkOrigin | null,
   ) {
     const rows = yield* sql<{ id: string }>`
       UPDATE nuko_open_work SET
         merge_grant_json = ${nextGrantJson},
-        by_julio = COALESCE(${byJulio}, by_julio)
+        by_julio = COALESCE(${byOwner}, by_julio)
       WHERE id = ${existing.id} AND round = ${existing.round}
         AND merge_grant_json IS ${existing.merge_grant_json}
       RETURNING id
@@ -527,7 +527,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly runId: string | null;
       readonly title: string;
       readonly machine: string | null;
-      readonly byJulio: OpenWorkOrigin;
+      readonly byOwner: OpenWorkOrigin;
       readonly mergeGrantJson?: string | null | undefined;
       /** Reconciles the existing stored grant inside the CAS retry loop on follow-ups. */
       readonly reconcileGrant?:
@@ -548,7 +548,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
             merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at
           ) VALUES (
             ${input.id}, ${input.botThreadId}, ${input.environmentId}, ${input.threadId},
-            ${input.runId}, ${input.title}, ${input.machine}, ${input.byJulio},
+            ${input.runId}, ${input.title}, ${input.machine}, ${input.byOwner},
             ${input.mergeGrantJson ?? null}, 1, 'running', 1, ${input.at}, ${input.at}, ${input.at}
           )
           ON CONFLICT (bot_thread_id, environment_id, thread_id) DO NOTHING
@@ -563,8 +563,8 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         if (input.reconcileGrant !== undefined) {
           const nextGrant = input.reconcileGrant(existing.merge_grant_json);
           if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
-            const byJulio = input.byJulio === OPEN_WORK_BY_JULIO ? input.byJulio : null;
-            if (yield* updateSameRunGrant(existing, nextGrant, byJulio)) return false;
+            const byOwner = input.byOwner === OPEN_WORK_BY_JULIO ? input.byOwner : null;
+            if (yield* updateSameRunGrant(existing, nextGrant, byOwner)) return false;
             continue;
           }
         }
@@ -576,16 +576,16 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         if (input.reconcileGrant !== undefined) {
           const nextGrant = input.reconcileGrant(existing.merge_grant_json);
           if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
-            const byJulio = input.byJulio === OPEN_WORK_BY_JULIO ? input.byJulio : null;
-            if (yield* updateSameRunGrant(existing, nextGrant, byJulio)) return false;
+            const byOwner = input.byOwner === OPEN_WORK_BY_JULIO ? input.byOwner : null;
+            if (yield* updateSameRunGrant(existing, nextGrant, byOwner)) return false;
             continue;
           }
         }
         return false;
       }
       // A follow-up keeps who asked for the work; the owner's own follow-up makes it his.
-      const byJulio =
-        kind === "assignment" || input.byJulio === OPEN_WORK_BY_JULIO ? input.byJulio : null;
+      const byOwner =
+        kind === "assignment" || input.byOwner === OPEN_WORK_BY_JULIO ? input.byOwner : null;
       const mergeGrantJson =
         kind === "assignment"
           ? (input.mergeGrantJson ?? null)
@@ -597,7 +597,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       if (
         yield* reopen(existing, {
           ...input,
-          byJulio,
+          byOwner,
           mergeGrantJson,
           nextGeneration: kind === "assignment",
         })
@@ -842,7 +842,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     createTasks: Effect.fn("OpenWorkStore.createTasks")(function* (input: {
       readonly botThreadId: string;
       readonly owner: string;
-      readonly byJulio: OpenWorkOrigin;
+      readonly byOwner: OpenWorkOrigin;
       readonly tasks: ReadonlyArray<OpenWorkTaskCreateSpec>;
       readonly claim?:
         | {
@@ -1023,7 +1023,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
                 claim_epoch, claim_token, lease_until, claimed_by, claimed_machine
               ) VALUES (
                 ${spec.id}, ${input.botThreadId}, ${""}, ${syntheticThreadId}, ${null},
-                ${title}, ${claimedMachine}, ${input.byJulio},
+                ${title}, ${claimedMachine}, ${input.byOwner},
                 ${initialState}, 1, ${atIso}, ${atIso}, ${atIso},
                 ${spec.text}, ${labelsJson}, ${needsJson}, ${taskFor}, ${input.owner},
                 ${claimEpoch}, ${claimTokenHash}, ${leaseUntil}, ${claimedBy}, ${claimedMachine}

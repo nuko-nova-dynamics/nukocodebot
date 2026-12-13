@@ -18,7 +18,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
-import { nukoIsJulioMessage } from "../julioMessage.ts";
+import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { holdsSecretValue, quotesHoldSecretValue } from "../memory/secrets.ts";
 
 /** How much of a message's start is checked for a secret before its preview is kept. */
@@ -41,7 +41,7 @@ export const nukoMessagedKind = (
   messagePreview: string | null = null,
   urgent = false,
   /** the owner's own message joined the run after something else started it. */
-  julioJoined = false,
+  ownerJoined = false,
 ) => {
   const isDreamWake = startedBy?.id.startsWith(DREAM_WAKE_PREFIX) === true;
   return {
@@ -55,9 +55,9 @@ export const nukoMessagedKind = (
       messagedPriority:
         urgent && !isDreamWake
           ? ("urgent" as const)
-          : julioJoined ||
+          : ownerJoined ||
               (startedBy !== undefined &&
-                (nukoIsJulioMessage(startedBy) ||
+                (nukoIsOwnerMessage(startedBy) ||
                   (startedBy.createdBy === "agent" && isBotChatReplyInput(startedBy))))
             ? ("reply" as const)
             : null,
@@ -854,17 +854,17 @@ export const nukoMessaged = Effect.fnUntraced(function* (
       messageRoles: ["user"],
     },
   );
-  const julioJoined =
+  const ownerJoined =
     inheritedOwner === "human" ||
     chainUserMessages.some(
       (message) =>
-        nukoIsJulioMessage(message) &&
+        nukoIsOwnerMessage(message) &&
         (message.runId !== runId || DateTime.toEpochMillis(message.createdAt) <= shown.lastAt),
     );
   return nukoMessagedKind(
     effectiveStartedBy,
     nukoStoredPreview(shown.text),
     shown.urgent,
-    julioJoined,
+    ownerJoined,
   );
 });

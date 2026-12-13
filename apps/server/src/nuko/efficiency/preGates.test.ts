@@ -680,7 +680,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
             runId: "run-1",
             title: "Long job",
             machine: null,
-            byJulio: 1,
+            byOwner: 1,
             at: "2026-12-08T10:00:00.000Z",
           },
           "assignment",
@@ -1073,7 +1073,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
               {
                 from: "alex@acme.test",
                 to: `person${idx}@acme.test`,
-                sentByJulio: true,
+                sentByOwner: true,
                 at: "2026-12-01T10:00:00.000Z",
                 text: `Body for thread ${idx}: ${"content ".repeat(60)}`,
               },

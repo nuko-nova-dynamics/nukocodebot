@@ -179,13 +179,13 @@ const world = () => {
         return `/base/boxes/archive/${name}`;
       }),
     localThreadSettled: (threadId) => Effect.succeed(threadId === "settled-parent"),
-    raiseNeedsJulio: (input) =>
+    raiseNeedsOwner: (input) =>
       Effect.sync(() => {
         cards.push({ key: input.key, question: input.question });
         return "card-1";
       }),
-    needsJulioAnswer: () => Effect.sync(() => state.answer),
-    closeNeedsJulio: (input) => Effect.sync(() => void closedCards.push(input.questionId)),
+    needsOwnerAnswer: () => Effect.sync(() => state.answer),
+    closeNeedsOwner: (input) => Effect.sync(() => void closedCards.push(input.questionId)),
     wake: (input) => Effect.sync(() => void wakes.push(input)),
     fork: (effect) => effect,
   });

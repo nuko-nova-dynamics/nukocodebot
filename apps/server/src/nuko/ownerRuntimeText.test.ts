@@ -49,8 +49,8 @@ it("runs a built-in routine still on its default with the default for today's ow
     routineRunPrompt("Compare this week's drafts with what the user sent.", "voice"),
     "Compare this week's drafts with what Alex sent.",
   );
-  const julioDream = renderOwnerText(NUKO_DREAM_CHECKLIST, JULIO_OWNER);
-  assert.strictEqual(routineRunPrompt(julioDream, "dream"), renderOwnerText(NUKO_DREAM_CHECKLIST));
+  const ownerDream = renderOwnerText(NUKO_DREAM_CHECKLIST, JULIO_OWNER);
+  assert.strictEqual(routineRunPrompt(ownerDream, "dream"), renderOwnerText(NUKO_DREAM_CHECKLIST));
   assert.strictEqual(
     routineRunPrompt(NUKO_DREAM_CHECKLIST, "dream"),
     renderOwnerText(NUKO_DREAM_CHECKLIST),
@@ -64,8 +64,8 @@ it("runs a built-in routine still on its default with the default for today's ow
     "Write next Tuesday's morning brief.",
   );
   assert.strictEqual(
-    routineRunPrompt(`${julioDream}\nAlso check notes.`, "dream"),
-    `${julioDream}\nAlso check notes.`,
+    routineRunPrompt(`${ownerDream}\nAlso check notes.`, "dream"),
+    `${ownerDream}\nAlso check notes.`,
   );
   assert.strictEqual(
     routineRunPrompt("Write Julio's morning brief.", null),
@@ -78,7 +78,7 @@ it("runs a built-in routine still on its default with the default for today's ow
     routineRunPrompt("Write Julio's morning brief.", "brief"),
     "Write Julio's morning brief.",
   );
-  assert.strictEqual(routineRunPrompt(julioDream, "dream"), julioDream);
+  assert.strictEqual(routineRunPrompt(ownerDream, "dream"), ownerDream);
 });
 
 it("marks a heartbeat that needs the owner now with the owner's name", () => {

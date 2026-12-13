@@ -185,12 +185,12 @@ const serverCompaction = {
 describe("Nuko Bot compaction", () => {
   it("still recognizes a flush written for another owner", () => {
     const restore = swapNukoOwner(JULIO_OWNER);
-    const writtenForJulio = nukoPreCompactionFlushText();
+    const writtenForOwner = nukoPreCompactionFlushText();
     try {
       swapNukoOwner({ name: "Alex", pronouns: "they" });
       const flush = {
         id: "pre-compact-flush:thread-1:run-1",
-        text: writtenForJulio,
+        text: writtenForOwner,
         createdBy: "agent",
         creationSource: "server",
       };

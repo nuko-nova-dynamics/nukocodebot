@@ -70,7 +70,7 @@ import {
 } from "./approvalTaint.ts";
 import { nukoBotApprovalCommandId } from "./botChain.ts";
 import { nukoIsLinkedWorker } from "./botTurnNote.ts";
-import { nukoIsJulioMessage } from "./julioMessage.ts";
+import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import { linkedApprovalLock, linkedApprovalQuestion } from "./linkedApprovalQuestions.ts";
 import { ownerWords, renderOwnerText } from "./owner.ts";
 import {
@@ -106,9 +106,9 @@ const Approval = Schema.Struct({
   reason: Schema.optional(Schema.String),
   decisions: Schema.Array(BotDecision),
   feedback: Schema.Boolean,
-  onlyJulio: Schema.optional(Schema.String),
-  forJulio: Schema.optional(Schema.String),
-  askedJulio: Schema.optional(Schema.String),
+  onlyOwner: Schema.optional(Schema.String),
+  forOwner: Schema.optional(Schema.String),
+  askedOwner: Schema.optional(Schema.String),
   outsideOnlyTargets: Schema.optional(Schema.Array(Schema.String)),
 });
 type Approval = typeof Approval.Type;
@@ -574,7 +574,7 @@ const pendingApprovals = Effect.fn("Nuko.pendingApprovals")(function* (
         .getThreadRecords(threadId, ["messages"], { messageRoles: ["user"] })
         .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
       for (const message of messages) {
-        if (nukoIsJulioMessage(message)) texts.push(message.text);
+        if (nukoIsOwnerMessage(message)) texts.push(message.text);
       }
     }
     cachedOwnerTexts = texts;
@@ -936,7 +936,7 @@ const linkedCall = Effect.fn("Nuko.callLinkedWorkerApproval")(function* (
     .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
   // Iterate newest-first so forwarding preserves the 64 most recently attested targets.
   const botOwnerTexts = botMessages.messages
-    .filter((message) => nukoIsJulioMessage(message))
+    .filter((message) => nukoIsOwnerMessage(message))
     .map((message) => message.text)
     .toReversed();
   const attestedTargets = [...collectAttestedTargets(botOwnerTexts)]
@@ -1049,8 +1049,8 @@ const linkedCall = Effect.fn("Nuko.callLinkedWorkerApproval")(function* (
             : undefined;
         if (
           matched !== undefined &&
-          matched.onlyJulio === undefined &&
-          matched.forJulio === undefined
+          matched.onlyOwner === undefined &&
+          matched.forOwner === undefined
         ) {
           const rule = yield* evaluateLinkedRule(rules, matched);
           if (rule.kind === "ask") {
@@ -1118,9 +1118,9 @@ const linkedCall = Effect.fn("Nuko.callLinkedWorkerApproval")(function* (
         if (
           rules !== undefined &&
           rules.rules.length > 0 &&
-          approval.onlyJulio === undefined &&
-          approval.forJulio === undefined &&
-          approval.askedJulio === undefined &&
+          approval.onlyOwner === undefined &&
+          approval.forOwner === undefined &&
+          approval.askedOwner === undefined &&
           approval.decisions.includes("accept")
         ) {
           const rule = yield* evaluateLinkedRule(rules, approval);
@@ -1128,7 +1128,7 @@ const linkedCall = Effect.fn("Nuko.callLinkedWorkerApproval")(function* (
             approval = {
               ...approval,
               decisions: approval.decisions.filter((decision) => decision !== "accept"),
-              onlyJulio: rule.reason,
+              onlyOwner: rule.reason,
             };
           }
         }
@@ -1316,9 +1316,9 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
         decisions: botDecisions(verdict, item, asked !== undefined),
         feedback:
           pluginSecrets === undefined && verdict.kind !== "person" && supportsFeedback(request),
-        ...(verdict.kind === "julio" ? { onlyJulio: verdict.reason } : {}),
-        ...(verdict.kind === "person" ? { forJulio: verdict.reason } : {}),
-        ...(asked === undefined ? {} : { askedJulio: asked.question }),
+        ...(verdict.kind === "julio" ? { onlyOwner: verdict.reason } : {}),
+        ...(verdict.kind === "person" ? { forOwner: verdict.reason } : {}),
+        ...(asked === undefined ? {} : { askedOwner: asked.question }),
         ...(outsideOnlyTargets.length === 0 ? {} : { outsideOnlyTargets: [...outsideOnlyTargets] }),
       });
     }
@@ -1610,11 +1610,11 @@ export const nukoPeerApprovalAction = Effect.fn("Nuko.handlePeerWorkerApproval")
             ...(cwd === undefined ? {} : { cwd }),
             ...(reason === undefined ? {} : { reason }),
             decisions: botDecisions(verdict, item, asked !== undefined),
-            ...(asked === undefined ? {} : { askedJulio: asked }),
+            ...(asked === undefined ? {} : { askedOwner: asked }),
             feedback:
               pluginSecrets === undefined && verdict.kind !== "person" && supportsFeedback(request),
-            ...(verdict.kind === "julio" ? { onlyJulio: verdict.reason } : {}),
-            ...(verdict.kind === "person" ? { forJulio: verdict.reason } : {}),
+            ...(verdict.kind === "julio" ? { onlyOwner: verdict.reason } : {}),
+            ...(verdict.kind === "person" ? { forOwner: verdict.reason } : {}),
             ...(outsideOnlyTargets.length === 0
               ? {}
               : { outsideOnlyTargets: [...outsideOnlyTargets] }),

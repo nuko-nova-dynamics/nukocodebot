@@ -28,7 +28,7 @@ const launch = (runId: string, minute: number) => ({
   runId,
   title: "Build",
   machine: null,
-  byJulio: OPEN_WORK_NOT_JULIO as OpenWorkOrigin,
+  byOwner: OPEN_WORK_NOT_JULIO as OpenWorkOrigin,
   at: at(minute),
 });
 
@@ -75,7 +75,7 @@ it.effect(
         yield* store.reopen(old, {
           runId: "run-3",
           machine: null,
-          byJulio: OPEN_WORK_NOT_JULIO,
+          byOwner: OPEN_WORK_NOT_JULIO,
           at: at(6),
         }),
       );
@@ -97,12 +97,12 @@ it.effect("a follow-up keeps who asked for the work; only a new assignment reset
         outcome: "completed",
       });
     });
-    yield* store.open({ ...launch("run-1", 0), byJulio: OPEN_WORK_BY_JULIO }, "assignment");
+    yield* store.open({ ...launch("run-1", 0), byOwner: OPEN_WORK_BY_JULIO }, "assignment");
     yield* end;
     yield* store.open(launch("run-2", 11), "followUp");
     assert.strictEqual(yield* origin, OPEN_WORK_BY_JULIO);
     yield* end;
-    yield* store.open({ ...launch("run-3", 21), byJulio: OPEN_WORK_ORIGIN_UNKNOWN }, "followUp");
+    yield* store.open({ ...launch("run-3", 21), byOwner: OPEN_WORK_ORIGIN_UNKNOWN }, "followUp");
     assert.strictEqual(yield* origin, OPEN_WORK_BY_JULIO);
     const row = (yield* store.byKey("bot", "", "worker"))!;
     yield* store.transition(row.id, expectRead(row), "closed", at(30), {
@@ -112,7 +112,7 @@ it.effect("a follow-up keeps who asked for the work; only a new assignment reset
     yield* store.open(launch("run-4", 31), "assignment");
     assert.strictEqual(yield* origin, OPEN_WORK_NOT_JULIO);
     yield* end;
-    yield* store.open({ ...launch("run-5", 41), byJulio: OPEN_WORK_BY_JULIO }, "followUp");
+    yield* store.open({ ...launch("run-5", 41), byOwner: OPEN_WORK_BY_JULIO }, "followUp");
     assert.strictEqual(yield* origin, OPEN_WORK_BY_JULIO);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
@@ -130,7 +130,7 @@ it.effect(
       const workerId = ThreadId.make("worker");
       const projectId = ProjectId.make("proj-1");
       const approval = deriveTaskGrantFromOwnerTurn({
-        byJulio: true,
+        byOwner: true,
         originBotThreadId: botId,
         originRunId: "bot-run-1",
         grantedAtMs: 1_000,
@@ -139,7 +139,7 @@ it.effect(
       yield* store.open(
         {
           ...launch("run-1", 0),
-          byJulio: OPEN_WORK_BY_JULIO,
+          byOwner: OPEN_WORK_BY_JULIO,
           mergeGrantJson: serializeGrant(approval),
         },
         "assignment",
@@ -191,7 +191,7 @@ it.effect(
       yield* store.transition(endedRow.id, expectRead(endedRow), "reported", at(4));
 
       const hold = deriveTaskGrantFromOwnerTurn({
-        byJulio: true,
+        byOwner: true,
         originBotThreadId: botId,
         originRunId: "bot-run-2",
         grantedAtMs: 5_000,
@@ -201,7 +201,7 @@ it.effect(
       yield* store.open(
         {
           ...launch("run-2", 5),
-          byJulio: OPEN_WORK_BY_JULIO,
+          byOwner: OPEN_WORK_BY_JULIO,
           mergeGrantJson: holdJson,
           reconcileGrant: () => holdJson,
         },
@@ -265,7 +265,7 @@ it.effect("additively migrates a legacy nuko_open_work table and preserves exist
     const created = yield* store.createTasks({
       botThreadId: "bot",
       owner: "bot",
-      byJulio: OPEN_WORK_NOT_JULIO,
+      byOwner: OPEN_WORK_NOT_JULIO,
       tasks: [{ id: "task-1", text: "Fix issue", labels: { step: "fix" } }],
       atMs: T0,
     });
@@ -293,7 +293,7 @@ it.effect(
       const cyclic = yield* store.createTasks({
         botThreadId: "bot",
         owner: "bot",
-        byJulio: OPEN_WORK_NOT_JULIO,
+        byOwner: OPEN_WORK_NOT_JULIO,
         tasks: [
           { id: "c1", key: "a", text: "A", needs: ["b"] },
           { id: "c2", key: "b", text: "B", needs: ["a"] },
@@ -308,7 +308,7 @@ it.effect(
       const created = yield* store.createTasks({
         botThreadId: "bot",
         owner: "bot",
-        byJulio: OPEN_WORK_NOT_JULIO,
+        byOwner: OPEN_WORK_NOT_JULIO,
         tasks: [
           { id: "t-fix", key: "fix", text: "Fix bug", labels: { step: "fix" } },
           { id: "t-lint", key: "lint", text: "Run lint", labels: { step: "lint" } },
@@ -422,7 +422,7 @@ it.effect("fences stale writers with claim_lost on lease expiry, wrong token, or
     yield* store.createTasks({
       botThreadId: "bot",
       owner: "bot",
-      byJulio: OPEN_WORK_NOT_JULIO,
+      byOwner: OPEN_WORK_NOT_JULIO,
       tasks: [{ id: "t-1", text: "Run build" }],
       atMs: T0,
     });
@@ -526,7 +526,7 @@ it.effect("blocks/unblocks tasks and auto-blocks on non-owner root text edit", (
     yield* store.createTasks({
       botThreadId: "bot",
       owner: "bot",
-      byJulio: OPEN_WORK_NOT_JULIO,
+      byOwner: OPEN_WORK_NOT_JULIO,
       tasks: [
         { id: "step-1", key: "s1", text: "Prepare release" },
         { id: "step-2", key: "s2", text: "Deploy to prod", needs: ["s1"] },
@@ -636,14 +636,14 @@ it.effect(
       yield* store.createTasks({
         botThreadId: "bot",
         owner: "bot",
-        byJulio: OPEN_WORK_NOT_JULIO,
+        byOwner: OPEN_WORK_NOT_JULIO,
         tasks: [{ id: "dep-a", title: "Custom title A", text: "First prereq" }],
         atMs: T0,
       });
       yield* store.createTasks({
         botThreadId: "other-bot",
         owner: "other-bot",
-        byJulio: OPEN_WORK_NOT_JULIO,
+        byOwner: OPEN_WORK_NOT_JULIO,
         tasks: [
           { id: "dep-b", key: "b", text: "Second prereq" },
           { id: "waiter", key: "w", text: "Needs both", needs: ["dep-a", "b"] },
@@ -691,7 +691,7 @@ it.effect(
       yield* store.createTasks({
         botThreadId: "bot",
         owner: "bot",
-        byJulio: OPEN_WORK_NOT_JULIO,
+        byOwner: OPEN_WORK_NOT_JULIO,
         tasks: [{ id: "dep-title", title: "Deploy prod", text: "Deploy prod\nCheck metrics" }],
         atMs: T0 + 3_100,
       });

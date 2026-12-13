@@ -192,7 +192,7 @@ export const fromBot = (sender: ThreadId, fields: Fake = {}) => ({
   senderThreadId: sender,
   ...fields,
 });
-export const fromJulio = {
+export const fromOwner = {
   id: "message-julio",
   runId,
   role: "user",
