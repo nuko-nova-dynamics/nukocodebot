@@ -151,7 +151,10 @@ it.effect("the owner's promises move to the renamed table", () =>
       VALUES ('p1', 'bot', 'Send the budget', 'Maria', 'chat', 'msg-1', '2026-11-20T10:00:00.000Z')
     `;
 
-    yield* ensurePromisesTable(sql);
+    // Several Bot turns can open the promises table at once on the first run after the upgrade.
+    yield* Effect.all([ensurePromisesTable(sql), ensurePromisesTable(sql)], {
+      concurrency: "unbounded",
+    });
     yield* ensurePromisesTable(sql);
 
     const open = yield* listOpenPromises(sql);

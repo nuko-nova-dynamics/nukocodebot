@@ -654,14 +654,18 @@ const peerGrantBody = (taskGrant: LineageTaskGrant, binding: PeerLineageBinding)
     },
   });
 
-/** Signs a companion `x-nuko-task-grant` peer header bound to the same sender and request. */
+/**
+ * Signs a companion `x-nuko-task-grant` peer header bound to the same sender and request. Like the
+ * rule-bundle header, it carries the label older peers check for, so a hold still reaches a peer
+ * that has not upgraded yet; this version reads either.
+ */
 export const signPeerTaskGrantHeader = (
   taskGrant: LineageTaskGrant,
   binding: PeerLineageBinding,
   bearerToken: string,
 ): string | undefined => {
   if (bearerToken.trim() === "" || !isValidTaskGrant(taskGrant)) return undefined;
-  const normalized = normalizeTaskGrant(taskGrant);
+  const normalized = normalizeTaskGrant(taskGrant, NUKO_LEGACY_OWNER_VALUE);
   const signature = hmacHex(peerKey(bearerToken), peerGrantBody(normalized, binding));
   const encoded = Buffer.from(
     JSON.stringify({ taskGrant: normalized, binding, signature }),

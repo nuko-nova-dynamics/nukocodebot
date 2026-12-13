@@ -10,12 +10,17 @@ export const ensurePromisesTable = Effect.fn("Nuko.ensurePromisesTable")(functio
   sql: SqlClient.SqlClient,
 ) {
   // Before the owner setting the table was named after the first owner; its rows move over once.
-  const legacy = yield* sql<{ readonly name: string }>`
-    SELECT name FROM sqlite_master WHERE type = 'table'
-      AND name IN ('nuko_julio_promises', 'nuko_owner_promises')
-  `;
-  if (legacy.length === 1 && legacy[0]!.name === "nuko_julio_promises")
-    yield* sql`ALTER TABLE nuko_julio_promises RENAME TO nuko_owner_promises`;
+  // One transaction, so two first uses at once cannot both try the rename.
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const legacy = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master WHERE type = 'table'
+          AND name IN ('nuko_julio_promises', 'nuko_owner_promises')
+      `;
+      if (legacy.length === 1 && legacy[0]!.name === "nuko_julio_promises")
+        yield* sql`ALTER TABLE nuko_julio_promises RENAME TO nuko_owner_promises`;
+    }),
+  );
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_owner_promises (
       id TEXT PRIMARY KEY,

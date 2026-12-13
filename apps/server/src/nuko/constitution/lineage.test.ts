@@ -36,8 +36,10 @@ import {
   renderBotAuthorityBlock,
   signLineageBundle,
   signPeerLineageBundleHeader,
+  signPeerTaskGrantHeader,
   verifyLineageBundle,
   verifyPeerLineageBundleHeader,
+  verifyPeerTaskGrantHeader,
   WORKER_LINEAGE_HEADER_PREFIX,
 } from "./lineage.ts";
 import {
@@ -674,6 +676,22 @@ describe("Nuko constitution authority and lineage", () => {
         nowMs: 1_000,
       });
       expect(read?.payload.rules.map((rule) => rule.origin)).toEqual(["owner"]);
+    });
+
+    it("sends a merge grant in the form older peers verify, and reads it back as the owner's", () => {
+      const binding = {
+        senderEnvironmentId: EnvironmentId.make("env-a"),
+        senderThreadId: botId,
+        tool: "t3_thread_send" as const,
+        clientRequestId: "req",
+        issuedAtMs: 1_000,
+      };
+      const encoded = signPeerTaskGrantHeader(payload.taskGrant!, binding, "token")!;
+      const sent = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+      // A worker on the previous version accepts only this label, so a hold still reaches it.
+      expect(sent.taskGrant.grantedBy).toBe("julio");
+      const read = verifyPeerTaskGrantHeader(encoded, { bearerToken: "token", binding });
+      expect(read?.grantedBy).toBe("owner");
     });
   });
 
