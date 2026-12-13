@@ -1762,6 +1762,62 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
     return result.item;
   });
 
+  const queueDayReviewCandidate = Effect.fn("NukoRsi.queueDayReviewCandidate")(function* (
+    botThreadId: ThreadId,
+  ) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const targetArtifact = "hypothesis:behavior:day-review:unsettled_thread";
+        const nowIso = DateTime.formatIso(yield* DateTime.now);
+        const [weakness] = yield* sql<{ readonly id: string }>`
+          SELECT id FROM nuko_rsi_weaknesses
+          WHERE bot_thread_id = ${botThreadId}
+            AND domain = 'behavior' AND source = 'telemetry'
+            AND status = 'open' AND frequency > 1
+            AND fingerprint GLOB 'day_review:unsettled_thread:*'
+            AND (cooldown_until IS NULL OR cooldown_until <= ${nowIso})
+            AND NOT EXISTS (
+              SELECT 1 FROM nuko_rsi_improvements
+              WHERE bot_thread_id = ${botThreadId} AND target_artifact = ${targetArtifact}
+                AND stage NOT IN ('rejected', 'rolled_back')
+            )
+          ORDER BY priority_score DESC, updated_at DESC, id ASC
+          LIMIT 1
+        `;
+        if (weakness === undefined) return;
+
+        const budget = yield* getRsiBudget(sql, botThreadId);
+        if (
+          !budget.autonomousEnabled ||
+          (yield* findNextQueuedEvaluatableImprovement(sql, botThreadId)) !== null
+        ) {
+          return;
+        }
+
+        // Keep the payload stable across machines so the experiment ledger can recognize it.
+        const rule =
+          "After reading the result of a finished worker or routine run you are responsible for, check its settlement status and settle the thread if it is still open.";
+        yield* proposeImprovement({
+          botThreadId,
+          weaknessId: weakness.id,
+          domain: "behavior",
+          title: "Check thread settlement before handing back results",
+          hypothesis: `${rule}\nTest plan: Replay completed-run handoffs and count how many eligible threads are left unsettled.`,
+          targetArtifact,
+          changeSummary: rule,
+          changePayload: { text: rule },
+        }).pipe(
+          Effect.catchTags({
+            NukoRsiError: (error) =>
+              error.message.startsWith("Blocked by experiment ledger:")
+                ? Effect.void
+                : Effect.fail(error),
+          }),
+        );
+      }),
+    );
+  });
+
   const reflect = Effect.fn("NukoRsi.reflect")(function* (botThreadId: ThreadId) {
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
@@ -3971,7 +4027,13 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
         const queued = yield* findNextQueuedEvaluatableImprovement(sql, botId).pipe(
           Effect.orElseSucceed(() => null),
         );
-        if (queued !== null) {
+        if (queued === null) {
+          yield* queueDayReviewCandidate(botId).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("RSI could not queue a candidate from Day Review.", { error }),
+            ),
+          );
+        } else {
           const started = yield* startExperiment({
             botThreadId: botId,
             improvementId: queued.id,

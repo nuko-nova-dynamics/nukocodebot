@@ -58,6 +58,64 @@ const VERIFIER_THREAD = ThreadId.make("verifier-thread-1");
 const PROJ_1 = ProjectId.make("proj-core");
 
 describe("RsiService persistent lifecycle", () => {
+  it.effect("queues one guarded candidate for a recurring Day Review weakness", () =>
+    Effect.gen(function* () {
+      const rsi = yield* RsiService.RsiService;
+      const sql = yield* SqlClient.SqlClient;
+      const observation = {
+        id: "wk-unsettled-routine",
+        botThreadId: BOT_A,
+        domain: "behavior",
+        source: "telemetry",
+        title: "Day review: Unsettled thread",
+        evidence: "A finished routine run was left unsettled.",
+        fingerprint: "day_review:unsettled_thread:local",
+        severity: 2,
+        nowIso: DateTime.formatIso(yield* DateTime.now),
+      } as const;
+      yield* upsertWeakness(sql, observation);
+      yield* upsertWeakness(sql, observation);
+      const unwatchedPr = {
+        ...observation,
+        id: "wk-pr-unwatched",
+        title: "Day review: Unwatched pull request",
+        evidence: "A pull request remained open with no watcher.",
+        fingerprint: "day_review:pr_open_unwatched:local",
+      };
+      yield* upsertWeakness(sql, unwatchedPr);
+      yield* upsertWeakness(sql, unwatchedPr);
+
+      yield* rsi.updateBudget(BOT_A, { autonomousEnabled: false });
+      yield* rsi.reconcile();
+      const paused = yield* rsi.getBotSnapshot(BOT_A);
+      assert.lengthOf(paused.improvements, 0);
+
+      yield* rsi.updateBudget(BOT_A, { autonomousEnabled: true });
+      yield* rsi.reconcile();
+      const queued = yield* rsi.getBotSnapshot(BOT_A);
+      assert.lengthOf(queued.improvements, 1);
+      assert.match(queued.improvements[0]!.targetArtifact, /^hypothesis:behavior:/u);
+      assert.strictEqual(queued.improvements[0]!.weaknessId, observation.id);
+      assert.strictEqual(queued.improvements[0]!.stage, "hypothesized");
+      assert.isTrue(queued.improvements[0]!.requiresOwnerApproval);
+      assert.strictEqual(
+        queued.weaknesses.find((row) => row.id === observation.id)?.status,
+        "targeted",
+      );
+      assert.lengthOf(queued.evaluations, 0);
+
+      yield* rsi.reconcile();
+      yield* rsi.reconcile();
+      const evaluated = yield* rsi.getBotSnapshot(BOT_A);
+      assert.lengthOf(evaluated.improvements, 1);
+      assert.isAtLeast(evaluated.evaluations.length, 1);
+      assert.strictEqual(
+        evaluated.weaknesses.find((row) => row.id === unwatchedPr.id)?.status,
+        "open",
+      );
+    }).pipe(Effect.provide(makeTestLayer())),
+  );
+
   it.effect(
     "runs observe -> propose -> experiment -> evaluate -> independent verify -> auto-adopt -> rollback cleanly",
     () =>
