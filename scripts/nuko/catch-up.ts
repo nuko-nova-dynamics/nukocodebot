@@ -22,10 +22,12 @@ import {
   assertIdle,
   assertRemote,
   atomicJson,
+  buildHosts,
   catchUpCycle,
   checked,
   commandError,
   commandLog,
+  existingBuild,
   git,
   gitFetch,
   job,
@@ -41,6 +43,7 @@ import {
   worktree,
 } from "./maintenance.ts";
 import { startCatchUpAgent } from "./install-routine.ts";
+import { NoBuildHost, remoteRegenerate } from "./remote-build.ts";
 import { ancestor, preserveOwnedBots, resolveMerge, unstaged, verifyMigrations } from "./merge.ts";
 import { verifyOnMac } from "./mac-verify.ts";
 import {
@@ -103,6 +106,32 @@ const testFile = /\.test\.[cm]?[jt]sx?$/;
 /** The t3 package's tests, matching the root Vitest include (`test`, `spec` and `story` files). */
 const t3TestFile = /^apps\/server\/.+\.(?:test|spec|story)\.[cm]?[jt]sx?$/;
 const splitFiles = (output: string) => output.split("\0").filter(Boolean);
+/**
+ * A host with build hosts runs Bots: it never installs, builds or runs checks itself. The build
+ * hosts regenerate its merges, and the Mac or instabox boxes run its checks.
+ */
+const hosts = buildHosts();
+/** Vite+ commands that regenerate a merge's lockfile, branding and translation catalogs. */
+const regenerateCommands = [
+  ["i", "--no-frozen-lockfile"],
+  ["run", "nuko:rebrand"],
+  [
+    "run",
+    "--filter",
+    "@t3tools/web",
+    "--filter",
+    "@t3tools/mobile",
+    "--filter",
+    "@t3tools/desktop",
+    "i18n:generate",
+  ],
+  [
+    "fmt",
+    "apps/web/src/i18n/translations",
+    "apps/mobile/src/i18n/translations",
+    "apps/desktop/src/i18n/translations",
+  ],
+];
 
 type Prepared = HandState & {
   cycle: string;
@@ -200,8 +229,8 @@ await job(
         ),
       ]);
       // Every heavy check runs on the Mac (NUKO_MAC_HOST) when it is idle and passes them, else
-      // on instabox boxes; this host runs them only when neither can, and for a sandbox, whose
-      // remotes neither can reach.
+      // on instabox boxes. A host without build hosts runs them only when neither can, and for a
+      // sandbox, whose remotes neither can reach; a host with them never does.
       const remoteOptions = {
         repo,
         cwd,
@@ -223,6 +252,11 @@ await job(
         mac !== undefined &&
         (mac.passed || (await verifyOnBoxes({ ...remoteOptions, hostProbed: mac.hostProbed })));
       if (remote) return;
+      // A full run here took a Bot host down; the timer tries again.
+      if (hosts.length > 0)
+        throw new Skip(
+          "No Mac or instabox box could run the checks, and this host runs Bots (NUKO_BUILD_HOSTS is set), so it does not run them itself.",
+        );
       if (options.install) {
         step("Install dependencies");
         vp(["i", "--frozen-lockfile"]);
@@ -421,7 +455,9 @@ await job(
               console.log(message);
             }
           }
-          await resolveMerge(cwd, tip, note);
+          // A host that runs Bots rebrands with its installed build instead of installing.
+          const tools = hosts.length > 0 ? (existingBuild(root, "current") ?? null) : undefined;
+          await resolveMerge(cwd, tip, note, tools);
         }
         const conflicts = unstaged(cwd);
         if (conflicts.length > 0) {
@@ -522,25 +558,25 @@ await job(
         throw new Error(`Unresolved paths in ${cwd}: ${JSON.stringify(conflicts)}`);
 
       function regenerate() {
-        const { vp } = toolchain(cwd);
-        vp(["i", "--no-frozen-lockfile"]);
-        vp(["run", "nuko:rebrand"]);
-        vp([
-          "run",
-          "--filter",
-          "@t3tools/web",
-          "--filter",
-          "@t3tools/mobile",
-          "--filter",
-          "@t3tools/desktop",
-          "i18n:generate",
-        ]);
-        vp([
-          "fmt",
-          "apps/web/src/i18n/translations",
-          "apps/mobile/src/i18n/translations",
-          "apps/desktop/src/i18n/translations",
-        ]);
+        if (hosts.length === 0) {
+          const { vp } = toolchain(cwd);
+          for (const command of regenerateCommands) vp(command);
+        } else {
+          try {
+            remoteRegenerate({
+              hosts,
+              cwd,
+              base,
+              origin: git(repo, "remote", "get-url", "origin"),
+              commands: regenerateCommands,
+              note,
+            });
+          } catch (error) {
+            if (error instanceof NoBuildHost)
+              throw new Skip(`${error.message} This host does not regenerate merges itself.`);
+            throw error;
+          }
+        }
         git(cwd, "add", "-A");
       }
 

@@ -8,7 +8,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { databasePath, maskSecrets } from "./maintenance.ts";
+import { maskSecrets } from "./maintenance.ts";
 import {
   validateConfig,
   type CheckStep,
@@ -24,6 +24,7 @@ import {
   hostScriptFiles,
   keepLogs,
   probeHostDatabase,
+  probesHostDatabase,
   regressionScript,
   type RemoteVerifyOptions,
 } from "./remote-verify.ts";
@@ -345,7 +346,7 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult>
     `run ${runId} on ${host}: load ${probe.load[1].toFixed(1)} on ${probe.cores} cores, idle ${probe.idleSeconds === null ? "unknown" : `${Math.floor(probe.idleSeconds / 60)} min`}, ${probe.freeGB} GB free`,
   );
   // This host's database never leaves it; its copy upgrades here while the Mac works.
-  const liveProbe = NodeFS.existsSync(databasePath(home))
+  const liveProbe = probesHostDatabase(home, env)
     ? probeHostDatabase({
         repo,
         cwd,

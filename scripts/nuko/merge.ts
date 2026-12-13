@@ -152,7 +152,17 @@ export function preserveOwnedBots(cwd: string, main: string) {
   return collisions;
 }
 
-export async function resolveMerge(cwd: string, main: string, note: (text: string) => void) {
+/**
+ * Resolves what a merge of `main` can settle by rule. `tools` is an installed Nuko build whose
+ * rebrand script and dependencies to use. Undefined installs this checkout's own; null, on a host
+ * that never installs, leaves paths that only differ by branding to whoever resolves the merge.
+ */
+export async function resolveMerge(
+  cwd: string,
+  main: string,
+  note: (text: string) => void,
+  tools?: string | null,
+) {
   const conflicts = unstaged(cwd);
   for (const file of conflicts) {
     const catalog = /^apps\/(?:web|mobile|desktop)\/src\/i18n\/translations\/[^/]+\.json$/.test(
@@ -198,14 +208,16 @@ export async function resolveMerge(cwd: string, main: string, note: (text: strin
     }
   }
 
-  const branding = NodePath.join(cwd, "scripts/lib/nuko/rebrand.ts");
+  const branding =
+    tools === null ? undefined : NodePath.join(tools ?? cwd, "scripts/lib/nuko/rebrand.ts");
   const remaining = unstaged(cwd);
   if (
+    branding !== undefined &&
     NodeFS.existsSync(branding) &&
     remaining.length > 0 &&
     !remaining.some((file) => /(?:^|\/)(?:package\.json|pnpm-(?:lock|workspace)\.yaml)$/.test(file))
   ) {
-    toolchain(cwd).vp(["i", "--no-frozen-lockfile"]);
+    if (tools === undefined) toolchain(cwd).vp(["i", "--no-frozen-lockfile"]);
     const { rebrandSource } = (await import(NodeURL.pathToFileURL(branding).href)) as {
       rebrandSource: (path: string, source: string) => string;
     };

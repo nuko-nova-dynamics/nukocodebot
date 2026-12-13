@@ -29,6 +29,7 @@ A host that runs Bots should not build Nuko: the build takes 4 to 9 GB of memory
 - A build host must run the same OS and CPU architecture and have the commit's exact Node (`NUKO_NODE` in its own `~/.nuko/service.env`, or fnm/mise) and Vite+, and must be able to fetch `origin`. A host that cannot answer, cannot build for this machine, or drops the copy gives way to the next one; a host that fails the build fails the update.
 - When no build host answers, the run skips and the next 10-minute run asks again. After 2 hours without an answer the run fails, which sends the chief Bot the maintenance failure notice; the commit then waits for a newer main, the next day, or a tap on Update. The host never builds by itself while `NUKO_BUILD_HOSTS` is set.
 - Unset `NUKO_BUILD_HOSTS` to build on the host itself again.
+- The setting also keeps the catch-up's heavy work off the host. `verify` sends the merge to the first build host as a diff from Nuko main, which regenerates the lockfile, branding and catalogs there (`remote-build.sh regenerate`) and sends back the change. The checks run only on the Mac or instabox boxes; when none of them can, the run skips and the timer tries again, as `accept` does. The live-database upgrade check is left to the update, which runs it on the copied build before it switches, so the database never leaves the host. `prepare` rebrands with the installed build instead of installing.
 
 Read outcomes from `~/.nuko/{catch-up,update}/last.json` or via `t3_bot_nuko_status`. Dry-run/sandbox rehearsals: `nightly.sh --dry-run`, `nightly.sh accept --dry-run`, `update.sh --dry-run`, or `--sandbox <dir> --repo <checkout>`. See [Catching Nuko up to upstream](../../docs/nuko/CATCHING-UP.md).
 
@@ -89,7 +90,7 @@ The regression suite (`node scripts/nuko/regression-suite.ts`, every `*.regressi
 - The snapshot holds the repo, Node, Vite+, the installed dependencies and Chromium, and no credentials: boxes are created with `--no-vault --secrets none`, and a credential scan runs before each save. When the lockfile or a toolchain pin changes, the seed is saved as the new snapshot and older `nuko-test-base-*` snapshots are deleted. Without a snapshot for the toolchain, the seed is built from the template first, which adds about two minutes.
 - Each run's box logs, secrets masked, stay in `~/.nuko/test-shards/runs` (the last 5 runs).
 - Every box has `--delete-after` as a backstop and is deleted when its work ends, on failure, and on SIGINT, SIGTERM or SIGHUP. A later run deletes boxes left by a run from this host that died.
-- Without the `instabox` CLI, a sign-in or quota, or with a dirty checkout, the checks run on this host as before and the log says why. `NUKO_TEST_SHARDS_ORG` names the instabox org.
+- Without the `instabox` CLI, a sign-in or quota, or with a dirty checkout, the checks run on this host as before and the log says why; a host with `NUKO_BUILD_HOSTS` skips the run instead. `NUKO_TEST_SHARDS_ORG` names the instabox org.
 
 ## Checks on a Mac
 

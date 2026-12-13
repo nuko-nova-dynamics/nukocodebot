@@ -1,7 +1,9 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/extends-native-error, effecttsgo/global-date -- Standalone maintenance entry points run before dependencies are installed.
 // Builds Nuko on another machine (NUKO_BUILD_HOSTS) and installs the copy here after checking it,
-// so a machine that runs Bots never runs a build. The build host side is remote-build.sh.
+// and regenerates catch-up merges there, so a machine that runs Bots never runs a build or an
+// install. The build host side is remote-build.sh.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -174,6 +176,79 @@ export function remoteBuild(options: {
   }
   if (failed.length > 0) throw new Error(failed.concat(unavailable).join(" "));
   throw new NoBuildHost(`No build host could build Nuko: ${unavailable.join(", ")}.`);
+}
+
+/**
+ * Regenerates a catch-up merge in `cwd` on the first of `hosts` that can: the build host applies
+ * the change from `base` (a commit `origin` has) to HEAD, runs `commands` (Vite+ arguments) and
+ * sends back what they changed, which goes into `cwd`'s index. This machine never installs or runs
+ * them: when no host answers it throws NoBuildHost. Returns the host.
+ */
+export function remoteRegenerate(options: {
+  hosts: readonly string[];
+  cwd: string;
+  base: string;
+  origin: string;
+  commands: ReadonlyArray<readonly string[]>;
+  note: (message: string) => void;
+  transport?: BuildTransport;
+}) {
+  const { hosts, cwd, base, origin, commands, note } = options;
+  const transport = options.transport ?? sshTransport;
+  const { engines } = json<{ engines: { node: string } }>(NodePath.join(cwd, "package.json"));
+  if (!/^\d+\.\d+\.\d+$/.test(engines.node))
+    throw new Error("The checkout must pin an exact Node version.");
+  const git = (args: string[], input?: string) =>
+    NodeChildProcess.spawnSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      maxBuffer: 256 * 1024 * 1024,
+      ...(input === undefined ? {} : { input }),
+    });
+  const diff = git(["diff", "--binary", base, "HEAD", "--"]);
+  if (diff.status !== 0) throw new Error(`git diff ${base}: ${diff.stderr.trim()}`);
+  const end = `NUKO_PATCH_END_${NodeCrypto.randomBytes(8).toString("hex")}`;
+  const script = [
+    NodeFS.readFileSync(NodePath.join(import.meta.dirname, "runtime.sh"), "utf8"),
+    `regenerate_commands() {\n${commands.map((args) => `  nice -n 10 vp ${args.map(shellQuote).join(" ")}`).join("\n")}\n}`,
+    `patch_file=$(mktemp) || exit 3\ncat > "$patch_file" <<'${end}'\n${diff.stdout}${end}`,
+    NodeFS.readFileSync(NodePath.join(import.meta.dirname, "remote-build.sh"), "utf8"),
+  ].join("\n");
+  const platform = `${NodeOS.type()} ${NodeOS.machine()}`;
+  const failed: string[] = [];
+  const unavailable: string[] = [];
+  for (const host of hosts) {
+    note(`Asking ${host} to regenerate the merge.`);
+    const result = transport.build(host, script, [
+      "regenerate",
+      base,
+      origin,
+      platform,
+      engines.node,
+    ]);
+    if (result.stderr?.trim()) note(lastLines(result.stderr));
+    const reason = (result.stderr ?? "").trim().split("\n").at(-1)?.trim() || "no output";
+    if (result.error || result.status === 255 || result.status === 3) {
+      unavailable.push(`${host} (${result.error ? result.error.message : maskSecrets(reason)})`);
+      continue;
+    }
+    const marker = "nuko-regenerated\n";
+    const at = (result.stdout ?? "").indexOf(marker);
+    if (result.status !== 0 || at === -1) {
+      failed.push(`${host} could not regenerate it (${result.status ?? result.signal}).`);
+      continue;
+    }
+    const regenerated = result.stdout.slice(at + marker.length);
+    if (regenerated.length > 0) {
+      const applied = git(["apply", "--index", "--binary", "-"], regenerated);
+      if (applied.status !== 0)
+        throw new Error(`The change ${host} regenerated does not apply: ${applied.stderr.trim()}`);
+    }
+    note(`Applied what ${host} regenerated.`);
+    return host;
+  }
+  if (failed.length > 0) throw new Error(failed.concat(unavailable).join(" "));
+  throw new NoBuildHost(`No build host could regenerate the merge: ${unavailable.join(", ")}.`);
 }
 
 /** How long an update waits for a build host before it reports a failure. */

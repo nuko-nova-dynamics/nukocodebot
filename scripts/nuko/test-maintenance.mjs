@@ -1663,6 +1663,96 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a host with build hosts regenerates there and never installs, checks or tests itself",
+  { skip: NodePath.sep === "\\" },
+  () => {
+    withTempDir("nuko-bot-host-catch-up-", (dir) => {
+      const { sandbox, work, baseUpstream, binDir, vpLog } = verifiableCatchUpSandbox(dir);
+      const acceptedMain = commitFile(work, "nuko-1.txt", "nuko 1\n");
+      git(work, "reset", "--hard", baseUpstream);
+      const u1 = commitFile(work, "up.txt", "u1\n");
+      const u2 = commitFile(work, "up.txt", "u2\n");
+      git(work, "reset", "--hard", acceptedMain);
+      git(work, "merge", "--no-ff", "--no-edit", u1);
+      const main = git(work, "rev-parse", "HEAD");
+      const origin = initGitRepo(NodePath.join(sandbox, "origin.git"), true);
+      const upstream = initGitRepo(NodePath.join(sandbox, "upstream.git"), true);
+      git(work, "push", origin, `${main}:refs/heads/main`);
+      git(work, "push", upstream, `${u2}:refs/heads/main`);
+      const repo = cloneOrigin(sandbox, origin, upstream, {
+        commit: acceptedMain,
+        upstream: { main: baseUpstream },
+      });
+
+      // The build host: ssh runs its command here, with its own Vite+ and cache.
+      const remoteBin = NodePath.join(sandbox, "remote-bin");
+      const remoteLog = NodePath.join(sandbox, "remote-vp.log");
+      NodeFS.mkdirSync(remoteBin);
+      NodeFS.writeFileSync(
+        NodePath.join(remoteBin, "vp"),
+        `#!/bin/bash\necho "$*" >> ${JSON.stringify(remoteLog)}\nif [[ "$1" == i ]]; then echo regenerated >> pnpm-lock.yaml; fi\n`,
+        { mode: 0o755 },
+      );
+      const sshBin = NodePath.join(sandbox, "ssh-bin");
+      NodeFS.mkdirSync(sshBin);
+      NodeFS.writeFileSync(
+        NodePath.join(sshBin, "ssh"),
+        `#!/bin/bash
+while [[ "$1" == -o ]]; do shift 2; done
+if [[ "$1" != builder ]]; then echo "ssh: Could not resolve hostname $1" >&2; exit 255; fi
+HOME=${JSON.stringify(NodePath.join(sandbox, "builder-home"))} VITE_PLUS_BIN_DIR=${JSON.stringify(remoteBin)} \\
+  NUKO_BUILD_CACHE=${JSON.stringify(NodePath.join(sandbox, "builder-cache"))} exec bash -c "$2"\n`,
+        { mode: 0o755 },
+      );
+      const runTool = (phaseName, hosts) =>
+        spawnCatchUp(sandbox, repo, phaseName, [], {
+          VITE_PLUS_BIN_DIR: binDir,
+          NUKO_NODE: process.execPath,
+          NUKO_BUILD_HOSTS: hosts,
+          PATH: `${sshBin}:${process.env.PATH}`,
+        });
+      const logOf = (ran) => NodeFS.readFileSync(ran.stdout.trim().split("\n").at(-1), "utf8");
+      const hostRan = () => (NodeFS.existsSync(vpLog) ? NodeFS.readFileSync(vpLog, "utf8") : "");
+
+      // Accepting reports a skip: no Mac or box can take the checks, and this host does not.
+      const accepted = runTool("accept", "builder");
+      NodeAssert.strict.equal(accepted.status, 1, accepted.stderr);
+      NodeAssert.match(logOf(accepted), /does not run them itself/);
+      NodeAssert.strict.equal(hostRan(), "");
+
+      // Without a build host that answers, verify skips before regenerating anything.
+      NodeAssert.strict.equal(runTool("prepare", "away").status, 0);
+      const waiting = runTool("verify", "away");
+      NodeAssert.strict.equal(waiting.status, 0, waiting.stderr);
+      NodeAssert.match(logOf(waiting), /No build host could regenerate the merge/);
+      NodeAssert.ok(!NodeFS.existsSync(remoteLog));
+
+      // The build host regenerates, the change lands in the merge, and the checks still skip.
+      const verified = runTool("verify", "away builder");
+      NodeAssert.strict.equal(verified.status, 0, verified.stderr);
+      NodeAssert.match(logOf(verified), /does not run them itself/);
+      NodeAssert.deepStrictEqual(NodeFS.readFileSync(remoteLog, "utf8").trim().split("\n"), [
+        "i --no-frozen-lockfile",
+        "run nuko:rebrand",
+        "run --filter @t3tools/web --filter @t3tools/mobile --filter @t3tools/desktop i18n:generate",
+        "fmt apps/web/src/i18n/translations apps/mobile/src/i18n/translations apps/desktop/src/i18n/translations",
+      ]);
+      const { cwd } = json(NodePath.join(sandbox, "catch-up", "prepared.json"));
+      NodeAssert.match(git(cwd, "show", "HEAD:pnpm-lock.yaml"), /regenerated$/);
+      NodeAssert.strict.equal(git(cwd, "status", "--porcelain"), "");
+      NodeAssert.strict.equal(hostRan(), "");
+      // The build host keeps no checkout or change from the run.
+      NodeAssert.deepStrictEqual(
+        NodeFS.readdirSync(NodePath.join(sandbox, "builder-cache")).filter((name) =>
+          name.startsWith("regenerate-"),
+        ),
+        [],
+      );
+    });
+  },
+);
+
 /** A stub regression runner: fails when FAIL_REGRESSION is set, and logs each run. */
 const stubRegressionRunner = `import * as FS from "node:fs";
 const report = process.argv[process.argv.indexOf("--report") + 1];

@@ -11,7 +11,7 @@ import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { databasePath, maskSecrets } from "./maintenance.ts";
+import { buildHosts, databasePath, maskSecrets } from "./maintenance.ts";
 import { isRegressionTest } from "./regression-check.ts";
 
 import {
@@ -300,6 +300,15 @@ async function sendHostScripts(box: Box) {
 }
 
 /**
+ * Whether the checks also upgrade a copy of this host's database. That needs the candidate's
+ * dependencies installed here, so a host that runs Bots (it has build hosts) skips it: its update
+ * runs the same check with the copied build before it switches builds.
+ */
+export function probesHostDatabase(home: string, env: NodeJS.ProcessEnv) {
+  return NodeFS.existsSync(databasePath(home)) && buildHosts(env).length === 0;
+}
+
+/**
  * Migrates a copy of this host's database with the candidate, and has the builds a failed update
  * would roll back to reopen it. That needs their dependencies, not a build. The database never
  * leaves this host, whichever machine runs the other checks.
@@ -467,7 +476,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
     // This host's database never leaves it: the candidate migrates a copy here, and the builds a
     // failed update would roll back to reopen it. That needs their dependencies, not a build.
     const liveProbe = (async () => {
-      if (!NodeFS.existsSync(databasePath(home)) || options.hostProbed) return;
+      if (!probesHostDatabase(home, env) || options.hostProbed) return;
       await probeHostDatabase({ repo, cwd, hostScratch, rollback, home, env, scratch, runId });
       log(
         `the candidate upgraded a copy of this host's database, and the earlier builds reopened it (${secondsSince(started)})`,
