@@ -31,11 +31,11 @@ const GRAY_SIGNAL_PATTERNS: ReadonlyArray<{ readonly label: string; readonly re:
   },
   {
     label: "needs_decision",
-    re: /\b(?:you\s+need\s+to\s+decide|need(?:s)?\s+(?:your|julio'?s?|owner'?s?|a)\s+(?:decision|approval|confirmation|input|go-ahead)|pending\s+(?:approval|decision|confirmation|reply|answer|response))\b/iu,
+    re: /\b(?:you\s+need\s+to\s+decide|need(?:s)?\s+(?:your|\w+'s|owner'?s?|a)\s+(?:decision|approval|confirmation|input|go-ahead)|pending\s+(?:approval|decision|confirmation|reply|answer|response))\b/iu,
   },
   {
     label: "blocked_on_reply",
-    re: /\b(?:until\s+(?:you|julio|the\s+bot|\w+)\s+(?:replies?|responds?|answers?|confirms?|approves?|sends?\s+the\s+next))\b/iu,
+    re: /\b(?:until\s+(?:you|the\s+bot|\w+)\s+(?:replies?|responds?|answers?|confirms?|approves?|sends?\s+the\s+next))\b/iu,
   },
 ];
 

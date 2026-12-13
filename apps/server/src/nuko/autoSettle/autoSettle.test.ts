@@ -67,6 +67,18 @@ describe("BotAutoSettle Tier 0", () => {
     }
   });
 
+  it("reads a report that waits on the owner by name as needing a decision", () => {
+    const decision = evaluateTier0(
+      baseCandidate({ finalReportText: "PR #702 is green. It needs Alex's approval to merge." }),
+      NOW_MS,
+      { sweepBotThreadId: BOT_A },
+    );
+    assert.strictEqual(decision.action, "gray");
+    if (decision.action === "gray") {
+      assert.strictEqual(decision.matchedSignal, "needs_decision");
+    }
+  });
+
   it("extracts last substantive report past server /compact and auto-reply ack runs", () => {
     const extracted = extractLastSubstantiveReport(
       [
@@ -248,7 +260,7 @@ describe("BotAutoSettleService sweep", () => {
         relay: {},
         promise: {},
         repeatPromise: {},
-        linked: { linkOrigin: { nukoOriginEnvironmentId: "hopper" } },
+        linked: { linkOrigin: { nukoOriginEnvironmentId: "spare-box" } },
         bot: { botConfig: { enabled: true, muteChildren: false } },
         manual: { createdBy: "user" },
         watched: {
@@ -287,8 +299,8 @@ describe("BotAutoSettleService sweep", () => {
         Effect.provide(
           Layer.mergeAll(
             Layer.mock(ServerEnvironment.ServerEnvironment)({
-              getEnvironmentId: Effect.succeed(EnvironmentId.make("buypower")),
-              getDescriptor: Effect.succeed({ label: "buypower" } as never),
+              getEnvironmentId: Effect.succeed(EnvironmentId.make("build-box")),
+              getDescriptor: Effect.succeed({ label: "build-box" } as never),
             }),
             Layer.mock(ProjectionStore.ProjectionStoreV2)({ listBots: () => Effect.succeed([]) }),
             Layer.mock(ThreadManagement.ThreadManagementService)({
@@ -836,7 +848,7 @@ describe("BotAutoSettleService sweep", () => {
                       items: [
                         {
                           itemId: "item-trunc",
-                          text: " Still waiting on Julio's approval before deploying.",
+                          text: " Still waiting on Alex's approval before deploying.",
                           textTruncated: false,
                           nextTextOffset: null,
                         },
