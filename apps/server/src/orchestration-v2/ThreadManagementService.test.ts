@@ -545,6 +545,7 @@ it.effect("waitForThread can wait past an ended run for the thread's delegated w
         Layer.mock(Orchestrator.OrchestratorV2)({
           getThreadEventSequence: () => Effect.succeed(0),
           restartContinuationPending: () => Effect.succeed(false),
+          hasOutstandingLaunch: () => Effect.succeed(false),
           delegatedTaskResultPending: () => Effect.succeed(false),
           streamStoredEventsFrom: (input) =>
             input?.eventType === "subagent.updated"
@@ -635,6 +636,7 @@ it.effect("a run's delegated work does not include a message queued behind it", 
         Layer.mock(Orchestrator.OrchestratorV2)({
           getThreadEventSequence: () => Effect.succeed(0),
           restartContinuationPending: () => Effect.succeed(false),
+          hasOutstandingLaunch: () => Effect.succeed(false),
           delegatedTaskResultPending: () => Effect.succeed(false),
           streamStoredEventsFrom: (input) =>
             input?.eventType === "subagent.updated"
@@ -707,12 +709,15 @@ it.effect("a run's delegated work excludes an earlier run's tasks, not a later r
         completedAt: at(ordinal),
       }) as unknown as OrchestrationV2Run;
     const monitorNotice = {
+      id: "monitor-notice",
       runId: monitorRunId,
       role: "user",
       notification: { source: { kind: "monitor" }, outcome: "updated" },
     };
     // The earlier run's task is still running; a monitor update after the run lost its process.
-    let monitorContinuationPending = true;
+    let monitorContinuationPending = false;
+    let workerPending = true;
+    let promised = false;
     const layerTest = ThreadManagementService.layer.pipe(
       Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
       Layer.provide(
@@ -720,12 +725,37 @@ it.effect("a run's delegated work excludes an earlier run's tasks, not a later r
           getThreadEventSequence: () => Effect.succeed(0),
           restartContinuationPending: (pendingRun) =>
             Effect.sync(() => pendingRun.id === monitorRunId && monitorContinuationPending),
+          hasOutstandingLaunch: (_, ids) =>
+            Effect.sync(() => {
+              expect(ids).not.toContain(earlierRunId);
+              expect(ids).toContain(runId);
+              return workerPending;
+            }),
           streamStoredEventsFrom: () => Stream.never,
           getThreadRecords: () =>
             Effect.succeed({
-              thread: { id: threadId, projectId, deletedAt: null },
-              runs: [run(earlierRunId, 1), run(runId, 2), run(monitorRunId, 3)],
-              messages: [monitorNotice],
+              thread: {
+                id: threadId,
+                projectId,
+                deletedAt: null,
+                createdBy: "agent",
+                creationSource: "mcp",
+                lineage: { parentThreadId: null },
+              },
+              runs: [
+                run(earlierRunId, 1),
+                run(runId, 2),
+                ...(promised ? [] : [run(monitorRunId, 3)]),
+              ],
+              messages: [
+                ...(promised ? [] : [monitorNotice]),
+                {
+                  id: "report",
+                  role: "assistant",
+                  runId,
+                  text: promised ? "I’ll report when tests finish." : "Tests passed.",
+                },
+              ],
               subagents: [{ runId: earlierRunId, status: "running" }],
               providerThreads: [],
             } as unknown as OrchestrationV2ThreadProjection),
@@ -749,6 +779,18 @@ it.effect("a run's delegated work excludes an earlier run's tasks, not a later r
     yield* TestClock.adjust("1 second");
     expect((yield* Fiber.join(held)).timedOut).toBe(true);
 
+    promised = true;
+    workerPending = false;
+    // Recovery can run long after the original check-back was due.
+    yield* TestClock.adjust("1 hour");
+    const checkBack = yield* service.waitForThread(wait).pipe(Effect.forkChild);
+    yield* TestClock.adjust("1 second");
+    expect((yield* Fiber.join(checkBack)).timedOut).toBe(true);
+    promised = false;
+    monitorContinuationPending = true;
+    const restarting = yield* service.waitForThread(wait).pipe(Effect.forkChild);
+    yield* TestClock.adjust("1 second");
+    expect((yield* Fiber.join(restarting)).timedOut).toBe(true);
     monitorContinuationPending = false;
     const settled = yield* service.waitForThread(wait).pipe(Effect.forkChild);
     yield* TestClock.adjust("1 second");
@@ -796,6 +838,7 @@ it.effect("a run's delegated work follows its task results into later runs, not 
         Layer.mock(Orchestrator.OrchestratorV2)({
           getThreadEventSequence: () => Effect.succeed(0),
           restartContinuationPending: () => Effect.succeed(false),
+          hasOutstandingLaunch: () => Effect.succeed(false),
           delegatedTaskResultPending: () => Effect.succeed(false),
           streamStoredEventsFrom: (input) =>
             input?.eventType === "subagent.updated"

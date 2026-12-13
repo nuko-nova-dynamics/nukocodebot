@@ -1,3 +1,4 @@
+import { finishedLaunch as launchMarker } from "../nuko/autoSettle/dbGuards.ts"; // nuko:
 import { nukoPlanThreadProjectMove } from "../nuko/threadProjectMove/plan.ts"; // nuko:
 import { nukoIsBot, type NukoBotGroupMeta, type NukoBotTurn } from "@t3tools/contracts"; // nuko:
 import {
@@ -541,6 +542,10 @@ export interface OrchestratorV2Shape {
       dispatch: OrchestratorV2Shape["dispatch"],
     ) => Effect.Effect<void, E, R>;
   }) => Effect.Effect<void, E | OrchestratorV2Error, R>;
+  readonly hasOutstandingLaunch?: (
+    threadId: ThreadId,
+    ownerRuns: readonly RunId[],
+  ) => Effect.Effect<boolean>;
   readonly delegatedTaskResultPending: (
     childThreadId: ThreadId,
     taskId?: NodeId,
@@ -18657,6 +18662,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
         if (
           thread.settledOverride !== null ||
+          thread.botConfig != null ||
+          (projectionStore.hasOutstandingLaunch !== undefined &&
+            (yield* projectionStore.hasOutstandingLaunch(thread.id))) ||
           DateTime.toEpochMillis(thread.updatedAt) > DateTime.toEpochMillis(command.snapshotAt)
         ) {
           return yield* new OrchestratorDispatchError({
@@ -18669,11 +18677,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
           const snoozed =
             thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs;
+          // A completed MCP check can refer to an open PR without owning a watch.
+          const fromLaunchSweep = launchMarker in command && command[launchMarker] === true;
+          const finishedLaunch =
+            fromLaunchSweep &&
+            thread.createdBy === "agent" &&
+            thread.creationSource === "mcp" &&
+            thread.lineage.parentThreadId == null &&
+            thread.delegatedFrom == null &&
+            thread.linkOrigin?.adopted !== true &&
+            thread.linkOrigin?.nukoBotThreadId == null;
           const hasBlockingPr = visibleThreadPullRequests(thread.pullRequests ?? []).some(
             (link) =>
-              link.snapshot === null || link.snapshot.state === "open" || link.watch !== undefined,
+              link.snapshot === null ||
+              (!finishedLaunch && link.snapshot.state === "open") ||
+              link.watch !== undefined,
           );
           if (
+            (fromLaunchSweep && !finishedLaunch) ||
             thread.archivedAt != null ||
             thread.settledAt != null ||
             thread.pinnedAt != null ||
@@ -20217,6 +20238,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const delegatedTaskResultPending = Effect.fn("Orchestrator.delegatedTaskResultPending")(
     function* (childThreadId: ThreadId, taskId?: NodeId) {
+      if (
+        projectionStore.hasOutstandingLaunch !== undefined &&
+        (yield* projectionStore.hasOutstandingLaunch(childThreadId))
+      )
+        return true;
       const child = yield* projectionStore.getThreadRecords(
         childThreadId,
         ["runs", "messages", "subagents", "providerThreads", "providerTurns", "attempts"],
@@ -20409,6 +20435,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     recoverDelegatedTasks,
     recoverDelegatedTask,
     cancelDelegatedTask,
+    hasOutstandingLaunch: Effect.fn("OrchestratorV2.hasOutstandingLaunch")(
+      function (threadId, ownerRuns) {
+        return projectionStore.hasOutstandingLaunch?.(threadId, ownerRuns) ?? Effect.succeed(false);
+      },
+    ),
     delegatedTaskResultPending,
     interruptRunFollowingRestart,
     restartContinuationPending: Effect.fn("OrchestratorV2.restartContinuationPending")(

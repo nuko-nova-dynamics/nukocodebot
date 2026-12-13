@@ -46,6 +46,7 @@ import { ProjectToolkit } from "./tools.ts";
 const clientLaunchHarness = (input: {
   readonly runtimeModeCeiling: RuntimeMode;
   readonly linked?: boolean;
+  readonly completeDuringLaunch?: boolean;
   readonly defaultRuntimeMode?: RuntimeMode;
   readonly newWorktreesStartFromOrigin?: boolean;
   readonly defaultThreadEnvMode?: "local" | "worktree";
@@ -148,6 +149,10 @@ const clientLaunchHarness = (input: {
       ),
     ),
     Layer.mock(ThreadManagement.ThreadManagementService)({
+      waitForThread: (wait) => {
+        expect(wait).toMatchObject({ untilDelegatedWorkSettled: true, runId: "probe-run" });
+        return Effect.succeed({ timedOut: false, run: { status: "completed" } } as never);
+      },
       // A thread exists once a launch started it.
       getThreadShell: (threadId) => {
         if (threadId === input.callerThread?.id) return Effect.succeed(input.callerThread);
@@ -194,7 +199,15 @@ const clientLaunchHarness = (input: {
               title: launch.title,
               modelSelection: launch.modelSelection,
             },
-            runs: [],
+            runs: input.completeDuringLaunch
+              ? [
+                  {
+                    id: "probe-run",
+                    userMessageId: launch.initialMessage?.messageId,
+                    status: "running",
+                  },
+                ]
+              : [],
           },
           resumed: false,
         } as unknown as ThreadLaunch.ThreadLaunchResult);
@@ -246,6 +259,7 @@ it.effect(
           readonly outputSchema?: { readonly type: "object" };
           readonly runtimeMode?: RuntimeMode;
           readonly targeted?: false;
+          readonly notifyOnCompletion?: true;
           readonly overrideModel?: ModelSelection;
           readonly hostedAppUrl?: string;
           readonly refusedByCeiling?: true;
@@ -256,6 +270,7 @@ it.effect(
         const { projectId, modelSelection, dependencies } = clientLaunchHarness({
           runtimeModeCeiling,
           defaultRuntimeMode,
+          completeDuringLaunch: input.notifyOnCompletion === true,
           launched,
           ...(overrideModel === undefined ? {} : { overrideModel }),
           ...(hostedAppUrl === undefined ? {} : { hostedAppUrl }),
@@ -273,6 +288,13 @@ it.effect(
           .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
         return { result: result.at(-1)?.result, launched, projectId, modelSelection };
       });
+
+      const direct = yield* launchWith("full-access", "full-access", {
+        title: "Run a quick check",
+        message: "Test",
+        notifyOnCompletion: true,
+      });
+      expect(direct.result).toMatchObject({ status: "completed", runId: "probe-run" });
 
       const belowCeiling = yield* launchWith("full-access", "approval-required", {
         title: "Fix",

@@ -15,7 +15,11 @@ import {
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { recordStandbyReceipt } from "../nuko/standby/handBack.ts"; // nuko:
 import { readNukoChatRunIds } from "../nuko/nukoChatRunIds.ts"; // nuko:
-import { hasHeldWorkerEnd, hasPendingThreadReminder } from "../nuko/autoSettle/dbGuards.ts"; // nuko:
+import {
+  hasHeldWorkerEnd,
+  hasLaunchClaim,
+  hasPendingThreadReminder,
+} from "../nuko/autoSettle/dbGuards.ts"; // nuko:
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as Stream from "effect/Stream";
@@ -748,6 +752,10 @@ export interface ProjectionStoreV2Shape {
     ProjectionStoreV2Error
   >;
   /** True when a thread has a held worker end or scheduled/starting reminder blocking strict auto-settlement. */
+  readonly hasOutstandingLaunch?: (
+    threadId: ThreadId,
+    ownerRuns?: readonly RunId[],
+  ) => Effect.Effect<boolean>;
   readonly hasStrictAutoSettleBlocker?: (threadId: ThreadId) => Effect.Effect<boolean>;
   readonly getRunCount: (threadId: ThreadId) => Effect.Effect<number, ProjectionStoreV2Error>;
   /** Child threads of the thread's app-owned tasks, in task order, without decoding the tasks. */
@@ -12680,6 +12688,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       listGroupedWorkerIds: readOnReader(listGroupedWorkerIds),
       listBots: readOnReader(listBots),
       // Read on the writer connection so a reminder inserted right before the lock is always visible.
+      hasOutstandingLaunch: (threadId, ownerRuns) => hasLaunchClaim(sql, threadId, ownerRuns),
       hasStrictAutoSettleBlocker,
       getRunCount: readOnReader(getRunCount),
       listAppOwnedChildThreadIds: readOnReader(listAppOwnedChildThreadIds),

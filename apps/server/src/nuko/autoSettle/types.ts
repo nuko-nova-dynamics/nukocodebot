@@ -6,7 +6,7 @@ export interface SettlementPullRequestInfo {
   readonly watched: boolean;
 }
 
-export type SettlementDeliveryKind = "open_work" | "routine" | "none";
+export type SettlementDeliveryKind = "open_work" | "routine" | "launch" | "none";
 
 export interface BotWorkerSettlementCandidate {
   readonly machine: string;

@@ -86,3 +86,17 @@ export const hasOpenBotQuestion = (
       LIMIT 1
     `,
   );
+
+/** An ordinary launcher's child can still wake it after this turn ends. */
+export const hasLaunchClaim = (
+  sql: SqlClient.SqlClient,
+  threadId: string,
+  ownerRuns?: readonly string[],
+) =>
+  failClosedHasRow(
+    sql`SELECT 1 FROM nuko_open_work WHERE bot_thread_id = ${threadId} AND state = 'claimed' AND id LIKE 'launch:%'
+    AND ${ownerRuns === undefined ? sql`1` : sql`(launch_owner_run IS NULL OR ${sql.in("launch_owner_run", ownerRuns)})`} LIMIT 1`,
+  );
+
+/** Only server code can tag a command. RPC decoding cannot construct a Symbol. */
+export const finishedLaunch = Symbol("finished worker launch");

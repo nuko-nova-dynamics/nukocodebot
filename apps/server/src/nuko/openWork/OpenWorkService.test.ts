@@ -20,7 +20,7 @@ import { nukoCaptureWithThreads } from "../botTurnNote.ts";
 import { followLinkedWorker, LINKED_WORKER_WATCH_INTERVAL } from "../linkedWorkerWatches.ts";
 import { restartContinuations } from "../restartContinuation.testkit.ts";
 import { ensureRoutineTables } from "../routines/routineStore.ts";
-import { ensureOpenWorkTable, makeOpenWorkStore } from "./openWorkStore.ts";
+import { ensureOpenWorkTable, makeOpenWorkStore, workerLaunchClaims } from "./openWorkStore.ts";
 import { bindingKey, claimReportedPullRequests } from "./reportedPullRequests.ts";
 import { OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
 import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
@@ -334,6 +334,40 @@ it.effect("keeps a read or end of an earlier linked round from moving the curren
         assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "running");
         yield* service.linkedEnded({ ...at, runId: second, outcome: "completed" });
         assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.outcome, "completed");
+      }),
+    );
+  }).pipe(provideSql),
+);
+
+it.effect("keeps a worker's local launch out of the task queue and fences a late finish", () =>
+  Effect.gen(function* () {
+    const w = world();
+    Object.assign(w.shells.get(worker)!, { createdBy: "agent" });
+    const sql = yield* SqlClient.SqlClient;
+    const claims = workerLaunchClaims(sql);
+    const child = ThreadId.make("mcp:launch:local");
+    const sent = (run: string, id: string) => {
+      const event = sendMessage(worker, child, RunId.make(run), id);
+      Object.assign(event.payload, { createdBy: "agent", creationSource: "mcp" });
+      return event;
+    };
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.onDomainEvent(sent("run:thread:local:ordinal:1", child));
+        const original = (yield* claims.pending)[0]!;
+        assert.strictEqual(original.bot_thread_id, worker);
+        assert.deepStrictEqual(
+          yield* makeOpenWorkStore(sql).expireLapsedTaskClaims(START + 86_400_000),
+          [],
+        );
+        yield* service.onDomainEvent(sent("run:thread:local:ordinal:3", "follow-up"));
+        yield* claims.follow(worker, "", child, "run:thread:local:ordinal:2");
+        yield* claims.finish(original, true);
+        const current = (yield* claims.pending)[0]!;
+        assert.strictEqual(current.run_id, "run:thread:local:ordinal:3");
+        assert.isFalse(yield* claims.current(original));
+        yield* claims.finish(current, true);
+        assert.lengthOf(yield* claims.pending, 0);
       }),
     );
   }).pipe(provideSql),

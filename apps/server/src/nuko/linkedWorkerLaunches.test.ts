@@ -1,3 +1,7 @@
+import * as SqlClient from "effect/sql/SqlClient";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import { deliverLaunchClaims, launchNoticeClaimed } from "./autoSettle/launchClaims.ts";
+import { hasLaunchClaim } from "./autoSettle/dbGuards.ts";
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -204,3 +208,79 @@ it.effect("evaluates link health warnings, renewal thresholds, and idle renewal 
     expect(calls).toEqual(["env-builder"]);
   }),
 );
+
+it.effect("a worker's linked launch survives a lost reply and wakes its launcher once", () => {
+  const orchestration = makeOrchestration();
+  const owner = orchestration.addThread("lead");
+  const origin = RunId.make("launching-run");
+  Object.assign(owner, { createdBy: "agent", activeRunId: origin });
+  const scope = linkedWorkerScope(home, owner.id, ProviderInstanceId.make("provider"));
+  return Effect.gen(function* () {
+    const bots = yield* BotService;
+    const links = yield* testLink;
+    const sql = yield* SqlClient.SqlClient;
+    const threads = yield* ThreadManagementService;
+    const attempts: string[] = [];
+    const call: PeerForwarding["Service"]["call"] = (received, _tool, _env, input) =>
+      Effect.gen(function* () {
+        attempts.push(
+          `${received.requestNamespace}:${(input as { clientRequestId: string }).clientRequestId}`,
+        );
+        if (attempts.length === 1) return yield* lost;
+        return { threadId: worker, runId } as never;
+      });
+    const first = yield* linkedWorkerLaunches({ call }, bots, links);
+    const request = {
+      ...params,
+      message: "Run tests",
+      clientRequestId: "worker-retry",
+      notifyOnCompletion: true,
+    };
+    yield* first.call(scope, launch, remote, request).pipe(Effect.flip);
+    expect(yield* hasLaunchClaim(sql, owner.id)).toBe(true);
+    Object.assign(owner, { activeRunId: RunId.make("later-run") });
+    const restarted = yield* linkedWorkerLaunches({ call }, bots, links);
+    yield* TestClock.adjust("5 seconds");
+    yield* restarted.refresh(home);
+    expect(attempts).toEqual([attempts[0], attempts[0]]);
+    const replay = yield* restarted.call(scope, launch, remote, request);
+    expect(launchNoticeClaimed in replay).toBe(true);
+    expect(yield* hasLaunchClaim(sql, owner.id)).toBe(true);
+    expect(yield* hasLaunchClaim(sql, owner.id, ["later-run"])).toBe(false);
+    expect(yield* hasLaunchClaim(sql, owner.id, [origin])).toBe(true);
+    let done = false;
+    const deliver = deliverLaunchClaims(
+      sql,
+      threads,
+      {
+        waitForThread: (_scope, environmentId, input) => {
+          expect(environmentId).toBe(remote);
+          expect(input).toMatchObject({ threadId: worker, runId, untilDelegatedWorkSettled: true });
+          return Effect.succeed({
+            threadId: worker,
+            runId,
+            status: done ? "completed" : "running",
+            timedOut: !done,
+          });
+        },
+      },
+      links,
+      () => scope,
+    );
+    yield* deliver;
+    expect(orchestration.dispatched).toHaveLength(0);
+    done = true;
+    yield* deliver;
+    yield* deliver;
+    expect(orchestration.dispatched).toMatchObject([
+      {
+        type: "message.dispatch",
+        threadId: owner.id,
+        commandId: "server:launch-notice:remote:worker:run",
+        notification: { sourceRunId: origin },
+        dispatchMode: { type: "queue_after_active" },
+      },
+    ]);
+    expect(yield* hasLaunchClaim(sql, owner.id)).toBe(false);
+  }).pipe(provideBots(orchestration));
+});

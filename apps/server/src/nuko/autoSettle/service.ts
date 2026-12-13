@@ -1,5 +1,6 @@
 import {
   CommandId,
+  MessageId,
   EnvironmentId,
   nukoIsBot,
   type OrchestrationV2ThreadShell,
@@ -36,12 +37,21 @@ import { nukoBotRoster } from "../botRoster.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
 import { linkedWorkerScope } from "../linkedWorkerLaunches.ts";
 import {
+  finishedLaunch,
   hasActiveBotWait,
   hasHeldWorkerEnd,
+  hasLaunchClaim,
   hasOpenBotQuestion,
   hasPendingThreadReminder,
 } from "./dbGuards.ts";
-import { evaluateTier0, extractLastSubstantiveReport } from "./tier0.ts";
+import { workerLaunchClaims } from "../openWork/openWorkStore.ts";
+import { deliverLaunchClaims, ownerGone } from "./launchClaims.ts";
+import {
+  evaluateTier0,
+  extractLastSubstantiveReport,
+  promisesCheckBack,
+  receivedLaunchCheck,
+} from "./tier0.ts";
 import {
   classifyGrayCase,
   makeAutoSettleTextGenerationCaller,
@@ -356,9 +366,9 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
   });
 
   const sweepLocalCandidate = Effect.fn("BotAutoSettle.sweepLocalCandidate")(function* (input: {
-    readonly botThreadId: ThreadId;
+    readonly botThreadId: ThreadId | null;
     readonly threadId: ThreadId;
-    readonly deliveryKind: "open_work" | "routine";
+    readonly deliveryKind: "open_work" | "routine" | "launch";
     readonly reportDeliveredToBot: boolean;
     readonly deliveredAt: string | null;
     readonly routineResultKind: string | null;
@@ -377,6 +387,22 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
     ) {
       return null;
     }
+
+    if (
+      input.deliveryKind === "launch" &&
+      (shell.createdBy !== "agent" ||
+        shell.creationSource !== "mcp" ||
+        shell.botConfig != null ||
+        shell.lineage.parentThreadId != null ||
+        shell.linkOrigin?.adopted ||
+        shell.delegatedFrom != null ||
+        shell.workflowRun != null ||
+        shell.settledOverride != null ||
+        shell.activeRunId != null ||
+        shell.status !== "completed" ||
+        (shell.pendingBackgroundTasks?.length ?? 0) > 0)
+    )
+      return null;
 
     const records = yield* threads
       .getThreadRecords(input.threadId, ["runs", "messages", "runtimeRequests"])
@@ -406,7 +432,10 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
     const userMessages = records.messages.filter((message) => message.role === "user");
     const hasHumanFollowUp = userMessages.some((message, index) => {
       if (index === 0 && input.deliveryKind === "open_work") return false;
-      return nukoIsJulioMessage(message);
+      return (
+        nukoIsJulioMessage(message) ||
+        (input.deliveryKind === "launch" && message.context?.guest !== undefined)
+      );
     });
 
     // Check if a routine thread was handed off to someone else after its routine prompt.
@@ -431,7 +460,56 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
       }
     }
 
-    const aux = yield* checkAuxLocks(input.botThreadId, input.threadId);
+    const aux = yield* checkAuxLocks(
+      input.botThreadId ??
+        shell.groupedUnderThreadId ??
+        shell.linkOrigin?.nukoBotThreadId ??
+        shell.id,
+      input.threadId,
+    );
+    let botOwnedLaunch = false;
+    if (input.deliveryKind === "launch") {
+      const first = userMessages[0];
+      if (
+        first?.createdBy !== "agent" ||
+        first.creationSource !== "mcp" ||
+        hasHumanFollowUp ||
+        latestRun?.status !== "completed"
+      )
+        return null;
+      botOwnedLaunch =
+        shell.linkOrigin?.nukoBotThreadId != null ||
+        first.nukoBotTurn !== undefined ||
+        first.linkedSender?.nukoBot !== undefined;
+      const launcher = first.senderThreadId ?? shell.groupedUnderThreadId;
+      if (launcher != null) {
+        const owner = yield* threads.getThreadShell(launcher).pipe(Effect.option);
+        if (Option.isNone(owner)) return null;
+        botOwnedLaunch ||= owner.value?.botConfig != null;
+        // A restart can interrupt the local launch event listener. Reconcile from the
+        // immutable initial sender, never from the current display group alone.
+        if (
+          !botOwnedLaunch &&
+          first.senderThreadId != null &&
+          first.runId != null &&
+          latestRun.completedAt !== null &&
+          input.nowMs - Date.parse(latestRun.completedAt) < 24 * 60 * 60_000 &&
+          owner.value?.createdBy === "agent" &&
+          !ownerGone(owner.value)
+        ) {
+          const claims = workerLaunchClaims(sql);
+          const pending = yield* Effect.gen(function* () {
+            yield* claims.open(launcher, "", null, shell.id, first.runId!, shell.title);
+            return yield* sql`SELECT 1 FROM nuko_open_work WHERE thread_id = ${shell.id}
+              AND environment_id = '' AND id LIKE 'launch:%' AND state = 'claimed' LIMIT 1`;
+          }).pipe(Effect.option);
+          if (Option.isNone(pending)) return null;
+          if (pending.value.length > 0 && !promisesCheckBack(extracted.finalReportText))
+            return null;
+        }
+      }
+    }
+
     const ownerBotThreadId =
       shell.groupedUnderThreadId ?? shell.linkOrigin?.nukoBotThreadId ?? input.botThreadId;
 
@@ -440,7 +518,7 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
       environmentId: homeEnvId,
       threadId: shell.id,
       title: shell.title,
-      isBot: nukoIsBot(shell),
+      isBot: nukoIsBot(shell, true),
       createdBy: shell.createdBy,
       creationSource: shell.creationSource,
       relationshipToParent: shell.lineage.relationshipToParent,
@@ -459,7 +537,8 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
       pendingRequestCount: records.runtimeRequests.filter((req) => req.status === "pending").length,
       pendingGuestMessageCount: shell.pendingGuestMessageCount ?? 0,
       hasOpenBotQuestion: aux.hasOpenBotQuestion,
-      hasPendingBackgroundTasks: pendingBackgroundForShell(shell),
+      hasPendingBackgroundTasks:
+        pendingBackgroundForShell(shell) || (yield* hasLaunchClaim(sql, shell.id)),
       blockedOnThreadWait: shell.blockedOnThreadWait === true,
       hasHeldEnd: aux.hasHeldEnd,
       hasPendingBotWait: aux.hasPendingBotWait,
@@ -474,7 +553,54 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
       finalReportText: extracted.finalReportText,
     };
 
-    const decision = yield* decideCandidate(candidate, input.nowMs, input.botThreadId);
+    if (botOwnedLaunch) return null;
+    // One check-back per assignment. A repeated promise in the check-back itself
+    // must not keep waking the worker or turn its promise into a completion.
+    const latestMessage = records.messages.at(-1);
+    if (
+      input.deliveryKind === "launch" &&
+      latestRun !== undefined &&
+      latestMessage?.role === "assistant" &&
+      latestMessage.runId === latestRun.id &&
+      promisesCheckBack(candidate.finalReportText) &&
+      !receivedLaunchCheck(userMessages, latestRun.id)
+    ) {
+      const check = evaluateTier0(candidate, input.nowMs, {
+        sweepBotThreadId: null,
+        botQuietMs: options.botQuietMs,
+      });
+      if (check.action === "gray") {
+        yield* threads
+          .dispatch({
+            type: "message.dispatch",
+            threadId: shell.id,
+            commandId: CommandId.make(`server:launch-check:${shell.id}:${latestRun.id}`),
+            messageId: MessageId.make(`message:launch-check:${shell.id}:${latestRun.id}`),
+            ifLatestMessageId: latestMessage.id,
+            nukoAutoBotReply: true,
+            text: "You promised a follow-up, but no wake is scheduled. Check the result now. If work remains, arrange a wake or report the blocker to the launcher.",
+            notification: {
+              source: { kind: "system" },
+              outcome: "updated",
+              sourceRunId: RunId.make(latestRun.id),
+              summary: "Follow-up due",
+            },
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "agent",
+            creationSource: "server",
+          })
+          .pipe(Effect.ignoreCause({ log: true }));
+        return check;
+      }
+    }
+    const decision =
+      input.deliveryKind === "launch"
+        ? evaluateTier0(candidate, input.nowMs, {
+            sweepBotThreadId: null,
+            botQuietMs: options.botQuietMs,
+          })
+        : yield* decideCandidate(candidate, input.nowMs, input.botThreadId!);
     if (decision.action !== "settle" || latestRun === undefined) return decision;
 
     const settled = yield* threads
@@ -485,6 +611,7 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
         snapshotAt: shell.updatedAt,
         expectedLatestRunId: RunId.make(latestRun.id),
         strictAutoSettle: true,
+        ...(input.deliveryKind === "launch" ? { [finishedLaunch]: true } : {}),
       })
       .pipe(
         Effect.as(true),
@@ -520,6 +647,45 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
         leftOpen += 1;
       }
     };
+
+    if (forwarding !== undefined && links !== undefined) {
+      yield* deliverLaunchClaims(sql, threads, forwarding, links, (owner) =>
+        linkedWorkerScope(homeEnvId, owner.id, owner.providerInstanceId),
+      ).pipe(
+        Effect.catchCause((cause) => Effect.logWarning("Could not read worker claims", { cause })),
+      );
+    }
+
+    // Direct MCP clients have no sender thread. Discover their completed work on the
+    // destination too, including on machines that have never hosted a Bot.
+    const launches = yield* sql<{ readonly thread_id: string }>`
+      SELECT t.thread_id FROM orchestration_v2_projection_threads t
+      WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+        AND t.thread_id LIKE 'mcp:%'
+        AND json_extract(t.payload_json, '$.createdBy') = 'agent'
+        AND json_extract(t.payload_json, '$.creationSource') = 'mcp'
+        AND json_extract(t.payload_json, '$.settledOverride') IS NULL
+        AND json_extract(t.payload_json, '$.settledAt') IS NULL
+        AND json_extract(t.payload_json, '$.botConfig') IS NULL
+        AND json_extract(t.payload_json, '$.delegatedFrom') IS NULL
+        AND json_extract(t.payload_json, '$.workflowRun') IS NULL
+        AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
+    `.pipe(Effect.orElseSucceed(() => []));
+    for (const row of launches) {
+      const threadId = ThreadId.make(row.thread_id);
+      recordDecision(
+        yield* sweepLocalCandidate({
+          threadId,
+          deliveryKind: "launch",
+          botThreadId: null,
+          reportDeliveredToBot: false,
+          deliveredAt: null,
+          routineResultKind: null,
+          routineStartMessageId: null,
+          nowMs,
+        }),
+      );
+    }
 
     for (const bot of liveBots) {
       const seenLocal = new Set<string>();

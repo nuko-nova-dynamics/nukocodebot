@@ -1,3 +1,4 @@
+import { promisesCheckBack, receivedLaunchCheck } from "../nuko/autoSettle/tier0.ts"; // nuko:
 import type { NukoBotGroupMeta, NukoBotTurn } from "@t3tools/contracts"; // nuko:
 import { nukoCopyBotTurn, nukoWithoutBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoWithoutServerOnlyFields } from "../nuko/promises/toolFree.ts"; // nuko:
@@ -1326,6 +1327,51 @@ const make = Effect.gen(function* () {
       // The thread-wide check would count the runs left out above, so check the kept runs from
       // the result on, as that check does.
       const resultRun = progress.resultRun;
+      // nuko: An ordinary follow-up can itself launch a worker. Exclude only
+      // claims belonging to the runs dropped from this particular wait.
+      if (
+        dropped.size > 0 &&
+        "hasOutstandingLaunch" in orchestrator &&
+        orchestrator.hasOutstandingLaunch !== undefined &&
+        (yield* orchestrator.hasOutstandingLaunch(
+          input.threadId,
+          records.runs.map((run) => run.id),
+        ))
+      )
+        return undefined;
+      // The destination sweep gives an unarmed promise one check-back. Keep
+      // run-scoped waits on the original assignment until its answer arrives.
+      // Downtime is not evidence of an answer. Only hold a promise while the
+      // destination can still check back on this assignment.
+      if (
+        all.thread.createdBy === "agent" &&
+        all.thread.creationSource === "mcp" &&
+        all.thread.botConfig == null &&
+        all.thread.delegatedFrom == null &&
+        all.thread.workflowRun == null &&
+        all.thread.linkOrigin?.nukoBotThreadId == null &&
+        all.thread.lineage.parentThreadId == null &&
+        resultRun.status === "completed" &&
+        resultRun.completedAt !== null &&
+        all.thread.pinnedAt == null &&
+        all.thread.archivedAt == null &&
+        all.thread.settledAt == null &&
+        all.thread.settledOverride == null &&
+        all.thread.autoSettleDisabledAt == null &&
+        !all.runs.some((run) => run.ordinal > resultRun.ordinal && run.startedAt != null)
+      ) {
+        const { messages } = yield* getProjectThreadRecords(input, ["messages"], {
+          messageRunIds: [resultRun.id],
+        });
+        const last = messages.at(-1);
+        if (
+          last?.role === "assistant" &&
+          promisesCheckBack(last.text) &&
+          !receivedLaunchCheck(messages, resultRun.id) &&
+          !messages.some((m) => m.nukoBotTurn !== undefined)
+        )
+          return undefined;
+      }
       const pending =
         dropped.size === 0
           ? yield* orchestrator

@@ -35,6 +35,8 @@ const OPEN_WORK_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["block_kind", "TEXT"],
   ["block_reason", "TEXT"],
   ["task_result", "TEXT"],
+  ["launch_linked_at", "TEXT"],
+  ["launch_owner_run", "TEXT"],
 ];
 
 export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(function* (
@@ -1829,3 +1831,79 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
 };
 
 export type OpenWorkStore = ReturnType<typeof makeOpenWorkStore>;
+
+/**
+ * Server-held launch claims use the real run as their fence. A launch is already executing,
+ * so task_body stays NULL. Expiry calls for reconciliation, never a second execution.
+ */
+export const workerLaunchClaims = (sql: SqlClient.SqlClient) => {
+  const deadline = (now: number) => isoAt(now + OPEN_WORK_TASK_LEASE_DEFAULT_SECONDS * 1000);
+  return {
+    clearReservation: (key: string) =>
+      sql`DELETE FROM nuko_open_work WHERE id LIKE 'launch:%' AND run_id IS NULL AND thread_id = ${key}`.pipe(
+        Effect.asVoid,
+      ),
+    open: Effect.fn("OpenWork.claimLaunch")(function* (
+      ownerId: string,
+      environmentId: string,
+      linkedAt: string | null,
+      threadId: string,
+      runId: string | null,
+      title: string,
+      ownerRun: string | null = null,
+    ) {
+      const now = yield* Clock.currentTimeMillis;
+      const at = isoAt(now);
+      const id = `launch:${environmentId.length}:${environmentId}:${threadId}`;
+      yield* sql`
+        INSERT INTO nuko_open_work (
+          id, bot_thread_id, environment_id, thread_id, run_id, title, state,
+          started_at, changed_at, last_activity_at, task_owner, claim_epoch,
+          claimed_by, claimed_machine, lease_until, launch_linked_at, launch_owner_run
+        ) VALUES (
+          ${id}, ${ownerId}, ${environmentId}, ${threadId}, ${runId}, ${title}, 'claimed',
+          ${at}, ${at}, ${at}, ${ownerId}, 1, ${ownerId}, ${environmentId}, ${deadline(now)}, ${linkedAt}, ${ownerRun}
+        ) ON CONFLICT DO NOTHING
+      `;
+    }),
+    follow: Effect.fn("OpenWork.followLaunch")(function* (
+      ownerId: string,
+      environmentId: string,
+      threadId: string,
+      runId: string,
+      ownerRun: string | null = null,
+    ) {
+      const now = yield* Clock.currentTimeMillis;
+      // The server allocates run:thread:<encoded id>:ordinal:<n>. Retrying a send
+      // returns the original run, even if a later request has already succeeded.
+      const ordinal = /:ordinal:(\d+)$/u.exec(runId)?.[1];
+      const prefix = ordinal === undefined ? null : runId.slice(0, -ordinal.length);
+      yield* sql`UPDATE nuko_open_work SET launch_owner_run = ${ownerRun}, run_id = ${runId}, claim_epoch = claim_epoch + 1,
+        state = 'claimed', ended_at = NULL, claimed_by = ${ownerId}, lease_until = ${deadline(now)}, changed_at = ${isoAt(now)}
+        WHERE bot_thread_id = ${ownerId} AND environment_id = ${environmentId}
+          AND thread_id = ${threadId} AND id LIKE 'launch:%' AND run_id IS NOT ${runId}
+          AND (${prefix} IS NULL OR run_id IS NULL OR substr(run_id, 1, length(${prefix})) <> ${prefix}
+            OR CAST(substr(run_id, length(${prefix}) + 1) AS INTEGER) < ${Number(ordinal ?? 0)})`;
+    }),
+    current: (claim: OpenWorkRow) =>
+      sql`SELECT 1 FROM nuko_open_work
+      WHERE id = ${claim.id} AND state = 'claimed' AND claim_epoch = ${claim.claim_epoch}
+        AND run_id = ${claim.run_id}`.pipe(Effect.map((rows) => rows.length > 0)),
+    pending: sql<
+      OpenWorkRow & { launch_linked_at: string | null; launch_owner_run: string | null }
+    >`
+      SELECT * FROM nuko_open_work WHERE state = 'claimed' AND id LIKE 'launch:%'
+    `,
+    finish: Effect.fn("OpenWork.finishLaunch")(function* (claim: OpenWorkRow, done: boolean) {
+      const now = yield* Clock.currentTimeMillis;
+      const at = isoAt(now);
+      yield* sql`UPDATE nuko_open_work SET
+        state = ${done ? "completed" : "claimed"}, changed_at = ${at},
+        ended_at = ${done ? at : null}, last_read_at = ${at},
+        claimed_by = ${done ? null : claim.claimed_by}, lease_until = ${done ? null : deadline(now)}
+        WHERE id = ${claim.id} AND state = 'claimed' AND claim_epoch = ${claim.claim_epoch}
+          AND run_id = ${claim.run_id}`;
+    }),
+    expired: isLeaseLapsed,
+  };
+};

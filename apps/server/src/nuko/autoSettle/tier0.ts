@@ -15,7 +15,7 @@ const GRAY_SIGNAL_PATTERNS: ReadonlyArray<{ readonly label: string; readonly re:
   { label: "awaiting", re: /\bawaiting\b/iu },
   {
     label: "will_continue",
-    re: /\b(?:will|i'?ll)\s+(?:continue|resume|follow\s+up|report|check\s+back)\s+(?:once|when|after)\b/iu,
+    re: /\b(?:will|i['’]?ll)\s+(?:continue|resume|follow\s+up|report|check\s+back)\s+(?:once|when|after)\b/iu,
   },
   {
     label: "report_when_done",
@@ -162,7 +162,7 @@ export const extractLastSubstantiveReport = (
 
 export interface Tier0Options {
   /** Only settle threads owned by this Bot threadId. */
-  readonly sweepBotThreadId: string;
+  readonly sweepBotThreadId: string | null;
   readonly botQuietMs?: number | undefined;
   readonly routineQuietMs?: number | undefined;
 }
@@ -188,9 +188,18 @@ export const evaluateTier0 = (
   if (candidate.relationshipToParent === "fork" && candidate.createdBy === "user") {
     return leave("user_fork");
   }
+  const launch = candidate.deliveryKind === "launch";
   if (
-    candidate.ownerBotThreadId === null ||
-    candidate.ownerBotThreadId !== options.sweepBotThreadId
+    launch &&
+    (candidate.createdBy !== "agent" ||
+      candidate.creationSource !== "mcp" ||
+      candidate.relationshipToParent !== null ||
+      options.sweepBotThreadId !== null)
+  )
+    return leave("not_worker_launch");
+  if (
+    !launch &&
+    (candidate.ownerBotThreadId === null || candidate.ownerBotThreadId !== options.sweepBotThreadId)
   ) {
     return leave("not_owned_by_sweeping_bot");
   }
@@ -232,7 +241,9 @@ export const evaluateTier0 = (
   if (candidate.pullRequests.some((pr) => pr.watched)) {
     return leave("watched_pr");
   }
-  if (candidate.pullRequests.some((pr) => pr.state !== "merged" && pr.state !== "closed")) {
+  if (
+    candidate.pullRequests.some((pr) => pr.state === "unknown" || (!launch && pr.state === "open"))
+  ) {
     return leave("open_or_unknown_pr");
   }
   if (candidate.deliveryKind === "none") {
@@ -241,7 +252,7 @@ export const evaluateTier0 = (
   if (candidate.deliveryKind === "routine" && candidate.routineHandedOff) {
     return leave("routine_handed_off");
   }
-  if (!candidate.reportDeliveredToBot) {
+  if (!launch && !candidate.reportDeliveredToBot) {
     return leave("report_not_delivered_to_bot");
   }
 
@@ -301,6 +312,20 @@ export const evaluateTier0 = (
     reason:
       candidate.deliveryKind === "routine"
         ? "routine_handled_and_quiet"
-        : "worker_reported_and_quiet",
+        : launch
+          ? "launch_completed_and_quiet"
+          : "worker_reported_and_quiet",
   };
 };
+
+// Both the wait and the sweep must check the same assignment. A check-back
+// on an earlier run cannot satisfy a promise on a later follow-up.
+export const receivedLaunchCheck = (
+  messages: ReadonlyArray<{ readonly id: string; readonly runId?: string | null | undefined }>,
+  runId: string,
+) => messages.some((m) => m.runId === runId && m.id.startsWith("message:launch-check:"));
+
+export const promisesCheckBack = (text: string) =>
+  /\bI(?:['’]ll| will)\s+(?:report|check back|follow up|resume|continue)\s+(?:once|when|after)\b/iu.test(
+    text,
+  );

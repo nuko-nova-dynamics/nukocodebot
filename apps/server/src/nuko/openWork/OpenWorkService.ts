@@ -58,6 +58,7 @@ import {
   ensureOpenWorkTable,
   expectRead,
   makeOpenWorkStore,
+  workerLaunchClaims,
   OPEN_WORK_BY_JULIO,
   OPEN_WORK_NOT_JULIO,
   OPEN_WORK_ORIGIN_UNKNOWN,
@@ -416,6 +417,7 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const newId = random.uuidV4().pipe(Effect.orDie);
   const store = makeOpenWorkStore(sql);
+  const claims = workerLaunchClaims(sql);
   yield* ensureOpenWorkTable(sql);
   const continuationEnd = yield* makeRestartContinuationEnd;
 
@@ -660,13 +662,20 @@ const make = Effect.gen(function* () {
     );
   });
 
+  // Startup and a caller can reconcile the same row concurrently. The loser
+  // of the transition must wait for the winner to publish the new Bot config.
+  const reconciling = yield* Semaphore.make(1);
   const reconcile: OpenWork["Service"]["reconcile"] = Effect.gen(function* () {
     const touched = new Set<string>();
     for (const row of yield* store.allOpen) {
       if (yield* reconcileLocal(row)) touched.add(row.bot_thread_id);
     }
     if (touched.size > 0) yield* changed(touched);
-  }).pipe(Effect.withSpan("OpenWork.reconcile"), Effect.ignoreCause({ log: true }));
+  }).pipe(
+    Effect.withSpan("OpenWork.reconcile"),
+    reconciling.withPermits(1),
+    Effect.ignoreCause({ log: true }),
+  );
 
   const serializeStoredGrant = (grant: LineageTaskGrant): string => JSON.stringify(grant);
 
@@ -856,7 +865,32 @@ const make = Effect.gen(function* () {
       if (seen.has(key)) return;
       if (seen.size >= SEEN_LIMIT) seen.clear();
       seen.add(key);
-      if (!(yield* bots.isBot(sender))) return;
+      if (!(yield* bots.isBot(sender))) {
+        if (
+          message.createdBy !== "agent" ||
+          message.creationSource !== "mcp" ||
+          !message.threadId.startsWith("mcp:")
+        )
+          return;
+        const owner = yield* threads.getThreadShell(sender);
+        // The initial launch message and the child thread share a command ID.
+        if (String(message.id) === String(message.threadId)) {
+          if (owner?.createdBy === "agent" && owner.botConfig == null) {
+            yield* claims.open(
+              sender,
+              HOME,
+              null,
+              message.threadId,
+              message.runId,
+              "Worker",
+              owner.activeRunId,
+            );
+          }
+        } else {
+          yield* claims.follow(sender, HOME, message.threadId, message.runId, owner?.activeRunId);
+        }
+        return;
+      }
       if (yield* isReplyBetweenBots(sender, message.threadId)) return;
       // A routine's run reports through the routine, not as its Bot's open work.
       const routineRun = yield* isRoutineRunThread(sql, message.threadId).pipe(

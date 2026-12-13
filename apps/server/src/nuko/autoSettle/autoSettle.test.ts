@@ -235,6 +235,140 @@ describe("BotAutoSettle Tier 1", () => {
 });
 
 describe("BotAutoSettleService sweep", () => {
+  it.effect("recovers an ungrouped cross-machine MCP launch without a Bot roster", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, archived_at TEXT, payload_json TEXT NOT NULL)`;
+      yield* TestClock.setTime(NOW_MS);
+      const completedAt = DateTime.makeUnsafe(NOW_MS - 60 * 60_000);
+      const settled: string[] = [];
+      const wakes: string[] = [];
+      const shells = new Map<ThreadId, OrchestrationV2ThreadShell>();
+      for (const [name, overrides] of Object.entries({
+        relay: {},
+        promise: {},
+        repeatPromise: {},
+        linked: { linkOrigin: { nukoOriginEnvironmentId: "hopper" } },
+        bot: { botConfig: { enabled: true, muteChildren: false } },
+        manual: { createdBy: "user" },
+        watched: {
+          pendingBackgroundTasks: [{ taskId: "pull-request-watch:one", kind: "monitor" }],
+        },
+        active: { activeRunId: "active" },
+        pinned: { pinnedAt: completedAt },
+        humanReply: {},
+        guest: {},
+        linkedBot: { linkOrigin: { nukoBotThreadId: "bot" } },
+        moved: { linkOrigin: { adopted: true } },
+        delegated: { delegatedFrom: { threadId: "other" } },
+      })) {
+        const id = ThreadId.make(`mcp:${name}`);
+        const shell = {
+          id,
+          title: name,
+          createdBy: "agent",
+          creationSource: "mcp",
+          lineage: { parentThreadId: null, relationshipToParent: null },
+          status: "completed",
+          activeRunId: null,
+          latestRunId: RunId.make("done"),
+          updatedAt: completedAt,
+          latestRunCompletedAt: completedAt,
+          settledAt: null,
+          settledOverride: null,
+          deletedAt: null,
+          archivedAt: null,
+          ...overrides,
+        } as unknown as OrchestrationV2ThreadShell;
+        shells.set(id, shell);
+        yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES (${id}, NULL, NULL, ${JSON.stringify(shell)})`;
+      }
+      const service = yield* makeBotAutoSettleService({ startLoop: false }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(ServerEnvironment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed(EnvironmentId.make("buypower")),
+              getDescriptor: Effect.succeed({ label: "buypower" } as never),
+            }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({ listBots: () => Effect.succeed([]) }),
+            Layer.mock(ThreadManagement.ThreadManagementService)({
+              getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
+              getThreadRecords: (id) =>
+                Effect.succeed({
+                  runs: [
+                    {
+                      id: "done",
+                      ordinal: 1,
+                      status: "completed",
+                      completedAt,
+                      userMessageId: "start",
+                    },
+                  ],
+                  messages: [
+                    {
+                      id: "start",
+                      role: "user",
+                      text: "Run tests",
+                      createdBy: "agent",
+                      creationSource: "mcp",
+                    },
+                    ...(id === "mcp:promise" || id === "mcp:repeatPromise"
+                      ? [
+                          {
+                            id: "message:launch-check:worker:prior",
+                            role: "user",
+                            createdBy: "agent",
+                            creationSource: "server",
+                            runId: id === "mcp:promise" ? "earlier" : "done",
+                            text: "Check again",
+                          },
+                        ]
+                      : []),
+                    ...(id === "mcp:guest" || id === "mcp:humanReply"
+                      ? [
+                          {
+                            id: "reply",
+                            role: "user",
+                            text: "Wait",
+                            ...(id === "mcp:guest" ? { context: { guest: {} } } : {}),
+                            createdBy: "user",
+                            creationSource: "web",
+                          },
+                        ]
+                      : []),
+                    {
+                      id: "end",
+                      role: "assistant",
+                      runId: "done",
+                      text:
+                        id === "mcp:promise" || id === "mcp:repeatPromise" || id === "mcp:linkedBot"
+                          ? "I’ll report when tests finish."
+                          : "Tests passed.",
+                    },
+                  ],
+                  runtimeRequests: [],
+                } as never),
+              dispatch: (command) =>
+                Effect.sync(() => {
+                  if (command.type === "message.dispatch") wakes.push(command.threadId);
+                  if (
+                    command.type === "thread.auto-settle" &&
+                    command.strictAutoSettle &&
+                    command.expectedLatestRunId === "done"
+                  )
+                    settled.push(command.threadId);
+                  return { sequence: 1, storedEvents: [] } as never;
+                }),
+            }),
+          ),
+        ),
+      );
+      yield* service.sweep;
+      assert.deepStrictEqual(settled.toSorted(), ["mcp:linked", "mcp:relay"]);
+      assert.deepStrictEqual(wakes, ["mcp:promise"]);
+    }).pipe(Effect.scoped, Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect(
     "settles local reported worker, local routine, and linked reported worker while skipping non-done/other-bot threads",
     () =>
