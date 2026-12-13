@@ -1,6 +1,8 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Migrator from "effect/sql/Migrator";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
@@ -155,6 +157,7 @@ import Migration0132 from "./Migrations/132_DropCommandReceiptSequenceIndex.ts";
 import Migration0133 from "./Migrations/133_StripStoredToolOutputImageBytes.ts";
 import Migration0134 from "./Migrations/134_RefreshLinkLabelSearchText.ts";
 import Migration0135 from "./Migrations/135_ScheduledTaskGateScript.ts";
+import Migration0136 from "./Migrations/136_DropUnusedNodeAndTurnItemIndexes.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -293,6 +296,7 @@ const migrationEntries = [
   [133, "StripStoredToolOutputImageBytes", Migration0133],
   [134, "RefreshLinkLabelSearchText", Migration0134],
   [135, "ScheduledTaskGateScript", Migration0135],
+  [136, "DropUnusedNodeAndTurnItemIndexes", Migration0136],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -307,121 +311,103 @@ const makeMigrationLoader = (throughId?: number) =>
   );
 
 const FIRST_V2_MIGRATION_ID = 55;
-
-function skippedV2Migrations(
-  recorded: ReadonlyArray<{ readonly id: number; readonly name: string }>,
-  throughId?: number,
-): string[] {
-  const latestRecordedId = Math.max(0, ...recorded.map((row) => row.id));
-  const recordedNames = new Map(recorded.map((row) => [row.id, row.name]));
-  return migrationManifest.flatMap(([id, name]) => {
-    if (
-      id < FIRST_V2_MIGRATION_ID ||
-      id > latestRecordedId ||
-      (throughId !== undefined && id > throughId)
-    )
-      return [];
-    const recordedName = recordedNames.get(id);
-    return recordedName === name ? [] : [`${id}_${name} (recorded: ${recordedName ?? "nothing"})`];
-  });
-}
-
-// Migrators skip ids up to the highest recorded; reject collisions that would skip V2 schema.
-const assertV2MigrationsCanRun = Effect.fn("assertV2MigrationsCanRun")(function* (
-  throughId?: number,
-) {
-  const sql = yield* SqlClient.SqlClient;
-  const tables = yield* sql`
-    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
-  `;
-  if (tables.length === 0) return;
-  const recorded = yield* sql<{
-    readonly migration_id: number;
-    readonly name: string;
-  }>`SELECT migration_id, name FROM effect_sql_migrations`;
-  const skipped = skippedV2Migrations(
-    recorded.map((row) => ({ id: row.migration_id, name: row.name })),
-    throughId,
-  );
-  const latestRecordedId = Math.max(0, ...recorded.map((row) => row.migration_id));
-  if (skipped.length === 0) return;
-  return yield* new Migrator.MigrationError({
-    kind: "BadState",
-    message: `This database's migration history would skip required schema migrations: ${skipped.join(", ")}. The migrator skips every id up to the highest recorded id (${latestRecordedId}), regardless of name. It was probably written by a different build. Start the build that wrote it, or report this migration history so an upgrade path can be added.`,
-  });
-});
-
-const latestMigrationId = Math.max(...migrationEntries.map(([id]) => id));
-
-// Mirrors the Migrator, which runs only ids above the highest recorded, plus the V2-preview reconciliation.
-export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  const tables = yield* sql`
-    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
-  `;
-  if (tables.length === 0) return true;
-  const rows = yield* sql<{ readonly latestId: number | null; readonly previewRows: number }>`
-    SELECT
-      MAX(migration_id) AS latestId,
-      SUM(name = 'OrchestrationV2' AND migration_id IN (53, 54)) AS previewRows
-    FROM effect_sql_migrations
-  `;
-  const row = rows[0];
-  return (
-    (row?.latestId ?? 0) < latestMigrationId ||
-    (row?.previewRows ?? 0) > 0 ||
-    // nuko: building Nuko's indexes is migration work the desktop must see started and finished.
-    !(yield* nukoSchemaIsCurrent())
-  );
-});
+const manifestNames = new Map<number, string>(migrationManifest);
+export const BUILD_MIGRATION_HEAD = Math.max(...migrationManifest.map(([id]) => id));
+type MigrationRow = { readonly id: number; readonly name: string };
 
 // nuko: upstream's migrations after the history shared with Nuko main, by name.
 const upstreamSuffixNames = new Set<string>(
   migrationEntries.filter(([id]) => id > 126).map(([, name]) => name),
 );
 
-/**
- * nuko: what startup refuses before writing anything, judged on the ledger as its V2 preview
- * reconcile and the release of Nuko's legacy rows would leave it. Undefined for a preview history
- * the reconcile itself rejects. Site-local names below the V2 ids stay allowed; an upstream name
- * inside the shared history never is. Service preflight uses the same check.
- */
-export function startupHistoryProblems(
-  recorded: ReadonlyArray<{ readonly id: number; readonly name: string }>,
-  throughId?: number,
-): ReadonlyArray<string> | undefined {
-  const reconciled = reconciledV2PreviewHistory(recorded);
-  if (reconciled === null) return undefined;
-  const released = withoutLegacyNukoMigrations(reconciled);
-  return [
-    ...skippedV2Migrations(released, throughId),
-    ...released
-      .filter((row) => row.id <= 126 && upstreamSuffixNames.has(row.name))
-      .map(
-        (row) => `${row.id}_${row.name} (upstream's migration, recorded inside the shared history)`,
-      ),
-  ];
+// Site-local migrations before V2 remain warnings. nuko: a newer build's later migrations stay
+// allowed so the installed build reopens a database the next build migrated (CATCHING-UP.md).
+// Judged after the preview reconcile and the release of Nuko's legacy rows; service preflight
+// uses this check too.
+export function checkMigrationHistory(
+  recorded: ReadonlyArray<MigrationRow>,
+  throughId = BUILD_MIGRATION_HEAD,
+) {
+  // Preview ids move before the migrator skips everything up to the highest recorded id.
+  const reconciled =
+    throughId < FIRST_V2_MIGRATION_ID ? recorded : reconciledV2PreviewHistory(recorded);
+  if (reconciled === null) {
+    return {
+      reason:
+        "Cannot upgrade V2 preview with unexpected later migrations. Start the build that wrote this database.",
+    };
+  }
+  const history =
+    throughId < FIRST_V2_MIGRATION_ID ? reconciled : withoutLegacyNukoMigrations(reconciled); // nuko:
+  const latest = Math.max(0, ...history.map(({ id }) => id));
+  const names = new Map(history.map(({ id, name }) => [id, name]));
+  const wrong: Array<string> = [];
+  for (const [id, name] of migrationManifest) {
+    if (id < FIRST_V2_MIGRATION_ID || id > latest || id > throughId) continue;
+    const actual = names.get(id);
+    if (actual !== name) wrong.push(`${id}_${name} (recorded: ${actual ?? "nothing"})`);
+  }
+  // nuko:
+  for (const row of history) {
+    if (row.id <= 126 && upstreamSuffixNames.has(row.name)) {
+      wrong.push(
+        `${row.id}_${row.name} (upstream's migration, recorded inside the shared history)`,
+      );
+    }
+  }
+  if (wrong.length > 0) {
+    return {
+      reason: `This database's migration history does not match this build's: ${wrong.join(", ")}. It was probably written by a different build. Start the build that wrote it, or report this migration history so an upgrade path can be added. Nothing was changed.`,
+    };
+  }
+  return {
+    history,
+    latest,
+    preview: reconciled !== recorded,
+    releasesLegacyNukoRows: history !== reconciled, // nuko:
+  };
 }
 
-// nuko: refuses a history before the preview reconcile, the release of Nuko's legacy rows, or any
-// migration writes. A preview history the reconcile rejects is refused there, in its transaction.
-const assertHistoryBeforeWrites = Effect.fn("assertHistoryBeforeWrites")(function* (
-  throughId?: number,
-) {
+export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId?: number) {
   const sql = yield* SqlClient.SqlClient;
   const tables = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
   `;
-  if (tables.length === 0) return;
-  const recorded = (yield* sql<{ readonly migration_id: number; readonly name: string }>`
-    SELECT migration_id, name FROM effect_sql_migrations
-  `).map((row) => ({ id: row.migration_id, name: row.name }));
-  const wrong = startupHistoryProblems(recorded, throughId) ?? [];
-  if (wrong.length === 0) return;
-  return yield* new Migrator.MigrationError({
-    kind: "BadState",
-    message: `This database's migration history does not match this build's: ${wrong.join(", ")}. It was probably written by a different build. Start the build that wrote it, or report this migration history so an upgrade path can be added. Nothing was changed.`,
+  if (tables.length === 0) return { latest: 0, preview: false, releasesLegacyNukoRows: false };
+  const recorded = yield* sql<MigrationRow>`
+    SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id
+  `;
+  const result = checkMigrationHistory(recorded, throughId);
+  if (result.reason !== undefined) {
+    return yield* new Migrator.MigrationError({ kind: "BadState", message: result.reason });
+  }
+  const divergent = result.history.flatMap(({ id, name }) => {
+    const expected = manifestNames.get(id);
+    return expected === name ? [] : [`${id}:${name} (this build: ${expected ?? "unknown"})`];
   });
+  if (divergent.length > 0) {
+    yield* Effect.logWarning(
+      "Database migration history diverges from this build; recorded migration ids are skipped, not reconciled by name.",
+    ).pipe(Effect.annotateLogs({ divergent }));
+  }
+  return {
+    latest: result.latest,
+    preview: result.preview,
+    releasesLegacyNukoRows: result.releasesLegacyNukoRows, // nuko:
+  };
+});
+
+export const isDatabaseBusy = (cause: unknown) =>
+  SqlError.isSqlError(cause) && cause.reason._tag === "LockTimeoutError";
+
+// Closing a writer can checkpoint a WAL left by a crashed server, even without a single write.
+export const checkDatabaseFile = Effect.fn("checkDatabaseFile")(function* (
+  filename: string,
+  options?: { readonly writerWorker: boolean },
+) {
+  yield* checkMigrations().pipe(
+    Effect.provide(NodeSqliteClient.layer({ ...options, filename, readonly: true })),
+  );
 });
 
 const run = Migrator.make({});
@@ -448,41 +434,25 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   readOnly = false,
 }: RunMigrationsOptions = {}) {
   const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
-  // The desktop waits past its readiness budget until the finished line follows this one.
-  const hasPending = yield* hasPendingMigrations();
-  // nuko: another build's server may change the ledger between a read and a write, so a process
-  // without ownership must never write; it hands pending work to the path that takes the lock.
-  if (readOnly && hasPending) return yield* migrationsNeedOwner();
-  if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
-  const includesV2 =
-    toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
-  if (includesV2) yield* assertHistoryBeforeWrites(toMigrationInclusive); // nuko:
-  // The reconcile takes the write lock; CLI startup must not contend with the server for a no-op.
-  const previewMigrations = includesV2 && hasPending ? yield* reconcileV2PreviewMigration() : [];
-  if (includesV2 && hasPending) yield* releaseLegacyNukoMigrationIds(); // nuko:
-  if (includesV2) {
-    yield* assertV2MigrationsCanRun(toMigrationInclusive);
-  }
-  const sql = yield* SqlClient.SqlClient;
-  const ledger = yield* sql`
-    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
-  `;
-  const [latest] =
-    ledger.length === 0
-      ? []
-      : yield* sql<{
-          readonly id: number | null;
-        }>`SELECT MAX(migration_id) AS id FROM effect_sql_migrations`;
-  const latestRecordedId = latest?.id ?? 0;
+  const {
+    latest: latestRecordedId,
+    preview,
+    releasesLegacyNukoRows,
+  } = yield* checkMigrations(toMigrationInclusive);
   const pending = migrationEntries.filter(
     ([id]) =>
       id > latestRecordedId && (toMigrationInclusive === undefined || id <= toMigrationInclusive),
   );
-  if (
-    readOnly &&
-    (pending.length > 0 || (toMigrationInclusive === undefined && !(yield* nukoSchemaIsCurrent())))
-  )
-    return yield* migrationsNeedOwner();
+  // nuko: building Nuko's indexes is migration work the desktop must see started and finished.
+  const nukoSchemaPending = toMigrationInclusive === undefined && !(yield* nukoSchemaIsCurrent());
+  const hasPending = preview || releasesLegacyNukoRows || pending.length > 0 || nukoSchemaPending;
+  // nuko: another build's server may change the ledger between a read and a write, so a process
+  // without ownership must never write; it hands pending work to the path that takes the lock.
+  if (readOnly && hasPending) return yield* migrationsNeedOwner();
+  // The desktop waits past its readiness budget until the finished line follows this one.
+  if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
+  const previewMigrations = preview ? yield* reconcileV2PreviewMigration() : [];
+  if (releasesLegacyNukoRows) yield* releaseLegacyNukoMigrationIds(); // nuko:
   // One transaction per migration: an index build on a large database can take minutes, and a
   // restart then resumes after the last finished migration instead of rolling all of them back.
   const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];
@@ -514,24 +484,5 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     ? Effect.logDebug("Database schema is current")
     : Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(Effect.annotateLogs({ migrations }));
 
-  const recorded = yield* sql<{
-    readonly migration_id: number;
-    readonly name: string;
-  }>`SELECT migration_id, name FROM effect_sql_migrations`;
-  const manifestNames = new Map<number, string>(migrationEntries.map(([id, name]) => [id, name]));
-  const divergent = recorded.flatMap((row) => {
-    const expected = manifestNames.get(row.migration_id);
-    if (expected === undefined) {
-      return [`${row.migration_id}:${row.name} (unknown to this build)`];
-    }
-    return expected === row.name
-      ? []
-      : [`${row.migration_id}:${row.name} (this build: ${expected})`];
-  });
-  if (divergent.length > 0) {
-    yield* Effect.logWarning(
-      "Database migration history diverges from this build; recorded migration ids are skipped, not reconciled by name.",
-    ).pipe(Effect.annotateLogs({ divergent }));
-  }
   return executedMigrations;
 });

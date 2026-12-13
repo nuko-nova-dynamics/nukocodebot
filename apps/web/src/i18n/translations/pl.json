@@ -7314,6 +7314,7 @@
   "518bcedca1107e81": "Przypnij projekt",
   "48ac658eee08010e": "Ustawienia projektu",
   "7bb1f03cc97c271a": "Nie udało się dodać projektu",
+  "49bebc42afdc9546": "Nazwa tego folderu kończy się białym znakiem, którego nie można zachować w ścieżce projektu. Zmień nazwę folderu i wybierz go ponownie.",
   "26e917e1e9996511": "Ścieżki w stylu Windows są obsługiwane tylko w Windows.",
   "2f2d2f8df1924538": "Ścieżki względne wymagają aktywnego projektu.",
   "d147f1131d17866e": "Nie udało się przywrócić projektu z archiwum",
@@ -9211,6 +9212,7 @@
   "5c6a6009aedbf1d0": "Zaznacz wszystko",
   "24c98c5086b8e76e": "Odznacz wszystko",
   "bbc5a6605d82655d": [["status"], ": ", ["title"]],
+  "d5fee41d56b41893": "Fragment pliku",
   "ebabfd5ade14ab44": "Komentarz przeglądu",
   "46514921584caa25": [
     [
@@ -11862,6 +11864,18 @@
   "3a02a2fef4bc8115": "Aktywność",
   "2e3883e61e916493": "obraz",
   "ba2e438fdf4bed98": "Wywołania narzędzi",
+  "63765670d612e2c0": [
+    [
+      "count",
+      "plural",
+      {
+        "few": [["count"], " aktywne agenty"],
+        "many": [["count"], " aktywnych agentów"],
+        "one": [["count"], " aktywny agent"],
+        "other": [["count"], " aktywnych agentów"]
+      }
+    ]
+  ],
   "f4863adc6ba72b82": "Skrypt konfiguracji",
   "573cc24c455d486e": [
     "Konfiguracja w tle nadal działa: ",
@@ -12993,6 +13007,7 @@
   "3c36a7c887389a2b": "Nie udało się przechwycić zrzutu ekranu. Spróbuj ponownie.",
   "d42b8c628ac8a27d": "Nieoczekiwana odpowiedź Androida na polecenie złożenia.",
   "c586847a4804bd0e": ["Polecenie złożenia nie powiodło się (", ["status"], ")."],
+  "1d693f240f41851d": "Cytuj",
   "f3722f25e8b86480": "Usuń komentarz",
   "af7899e312a4e8a6": "Dodaj komentarz…",
   "2460963f1dc69e20": ["Skomentuj wiersze ", ["rangeLabel"]],
@@ -13220,6 +13235,9 @@
     },
     ". Sprawdź ścieżkę linku lub znajdź plik w Plikach."
   ],
+  "dcb66ca96253d444": "Zacytuj zaznaczenie w kompozytorze",
+  "d1e9fedec3944e77": "Skomentuj zaznaczenie",
+  "742ebcf8df19d4d8": "Skomentuj",
   "a88409ec4e4a99a3": "Nie udało się wczytać czcionki.",
   "e57f07999371a29c": "Podglądy czcionek są ograniczone do 10 MB.",
   "2e6b284aee404f34": "Czcionka jest niedostępna.",
@@ -15425,18 +15443,8 @@
   "0bfeccb3889fefd7": "Skomentuj",
   "c92c71007261fb79": "Przesłano przegląd",
   "1549a5d96bbb3b25": "Zatwierdź",
-  "30f9faf608c0b074": [
-    [
-      "term",
-      "select",
-      {
-        "cr": "Change request",
-        "mr": "Merge request",
-        "other": "Pull request"
-      }
-    ],
-    " zatwierdzony"
-  ],
+  "f398801cdffd7c63": "Zatwierdzono przez Ciebie",
+  "7a05b13179a956f4": "Bez uprawnień do zapisu Twoje zatwierdzenie jest widoczne, ale nie liczy się do wymaganych przeglądów.",
   "0521b5748d7f17ca": "Zażądaj zmian",
   "3b15f9504d621ef8": "Nie udało się przesłać przeglądu",
   "796008d45d7ae861": "Host odrzucił przegląd. Twoja wersja robocza jest nadal tutaj, aby spróbować ponownie.",
@@ -21602,8 +21610,23 @@
   "e63d54d19bfab6c5": ["Usunięto ", ["server"]],
   "3945df5ce3096fc9": ["Wyloguj z ", ["server"]],
   "ca1bdac0c5379462": ["Sprawdź ponownie ", ["server"]],
-  "4f9386d0bebc066a": ["Więcej dla ", ["server"]],
   "68175de4e6df4d1d": ["Usunąć ", ["server"], "?"],
+  "88159ef0732ea254": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " serwer MCP wymaga uwagi"],
+        "other": ["Serwery MCP wymagające uwagi (", ["count"], ")"],
+        "few": [["count"], " serwery MCP wymagają uwagi"],
+        "many": [["count"], " serwerów MCP wymaga uwagi"]
+      }
+    ]
+  ],
+  "7acaee18e3a7470e": ["Wymagane logowanie w ", ["provider"]],
+  "30a9a76e5bc07697": ["Nie udało się uruchomić w ", ["provider"]],
+  "961326a902d7b9df": ["Usuń ", ["server"], " z T3 Code"],
+  "84f36e855a325b37": "Agenci w T3 Code przestaną wczytywać ten serwer. Oryginalna konfiguracja pozostanie bez zmian. Możesz go ponownie włączyć w sekcji „Znalezione u Twoich agentów”.",
   "ed16b7112186fcee": "Znalezione u Twoich agentów",
   "ac0e43322ffe0fa7": "Pokaż serwery z",
   "62f675cebd956a18": "Wyłączony",
@@ -21632,6 +21655,7 @@
   "09699211838572a5": "Wymagają logowania",
   "4cfc9c05b5b568d7": "Inne serwery",
   "ce3e67b64d87bb9c": "Wylogowywanie…",
+  "1982fcdabf3508e7": "T3 Code wyloguje Cię, chyba że inna konfiguracja korzysta z tego logowania.",
   "7d15dc75ec276b91": "Odczytywanie konfiguracji agentów…",
   "14f96c8b70800339": "Nie udało się odczytać konfiguracji agentów",
   "afa0931235ed3081": "Nie znaleziono serwerów MCP",
@@ -22069,8 +22093,6 @@
   "72710f5a2462e0da": "kolory obramowania interfejs",
   "b6ed2aab885b4c44": "przezroczystość przezroczyste pełne menu dialogi composer",
   "621bd3cfb98d4ac9": "czerwony zielony niebieski pomarańczowy dodania usunięcia zmiany liczby paleta daltonizm",
-  "df4296e2c092757b": "Układ",
-  "69373c6d4c4147e3": "najpierw boty rozmowy klasyczny start wątki przełącznik kontakty wiadomości workers nawigacja pasek kart",
   "a85e5014889a9732": "szeroki pełna szerokość kolumnowy układ wiadomości composer monitor",
   "43641551d79f7e37": "szeroko pełna szerokość w linii strona renderowanie wykres kokpit artefakt wyśrodkowany",
   "817c75fd131771b6": "dostosuj pokaż ukryj panel karta środowisko edytor skrypty gałąź pull request zmiany gita serwery automatyzacje pochodzenie limity użycia 5 godzin tygodniowy limit tokeny okno kontekstowe",
@@ -24342,6 +24364,10 @@
   "39b83a62239554fc": "Zresetuj kierunek pasków limitów użycia do domyślnego",
   "1d28859f957f9a4b": "Wykorzystano",
   "4817dcff4ca87b3a": ["Do tej pory wykorzystano ", ["elapsed"], "%"],
+  "291741e84bb0c0fd": "Zmieniaj rozmiar załączonych obrazów",
+  "0385e3e3daecde0e": "Skaluj załączone obrazy do maksymalnie 2000px na dłuższym boku. Wyłącz, aby zachować oryginalne wymiary do 10 MB; niektórzy dostawcy odrzucają zbyt duże obrazy w długich wątkach. Zapisane na tym urządzeniu.",
+  "1665f300c7036112": "Przywróć domyślne skalowanie załączonych obrazów",
+  "299583213d216715": "skalowanie zmniejszanie 2000px oryginał pełna rozdzielczość zdjęcie zrzut ekranu przesyłanie edytor",
   "ade31d8f3cd4a6ba": [
     "Kopiuj link ",
     [
@@ -24450,6 +24476,15 @@
     ],
     ")"
   ],
+  "00965e5fc25107db": ["Przerwij (", ["shortcut"], ")"],
+  "d01cbbcbbb3545c6": "Przenieś wyżej",
+  "020d18c320e5dd3f": "Przenieś niżej",
+  "f706aecb14cff5d5": ["Wejście: ", ["tokens"], ", ", ["cached"], " z pamięci podręcznej"],
+  "4dfea773d58f15a8": ["Wejście: ", ["tokens"]],
+  "a9de1f058a7e1f55": ["Wyjście: ", ["tokens"]],
+  "eaf3beb8101eccd9": "Nic nie wybrano",
+  "df4296e2c092757b": "Układ",
+  "69373c6d4c4147e3": "najpierw boty rozmowy klasyczny start wątki przełącznik kontakty wiadomości workers nawigacja pasek kart",
   "2e02617bdccc0442": [["organization"], " zarządza aktualizacjami Nuko."],
   "e7888d932bf9926f": [
     ["organization"],

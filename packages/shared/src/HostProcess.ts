@@ -23,21 +23,31 @@ export const KernelRelease = Context.Reference<string>(
   },
 );
 
+// Without excludeNetwork, getReport() does a synchronous reverse DNS lookup per open socket.
+function readGlibcVersionRuntime(): string | undefined {
+  // nuko: on Windows, getReport() walks native stacks with dbghelp, which intermittently crashes
+  // the process during server startup (0xC0000409). The libc only matters on Linux.
+  if (process.platform !== "linux") return undefined;
+  const report = process.report as (NodeJS.ProcessReport & { excludeNetwork: boolean }) | undefined;
+  if (!report) return undefined;
+  const excludeNetwork = report.excludeNetwork;
+  try {
+    report.excludeNetwork = true;
+    const header = (report.getReport() as { header?: { glibcVersionRuntime?: unknown } }).header;
+    return typeof header?.glibcVersionRuntime === "string" ? header.glibcVersionRuntime : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    report.excludeNetwork = excludeNetwork;
+  }
+}
+
 export const LinuxLibc = Context.Reference<"gnu" | "musl">(
   "@t3tools/shared/HostProcess/LinuxLibc",
   {
     defaultValue: () => {
-      // On Windows, getReport() walks native stacks with dbghelp, which intermittently crashes
-      // the process during server startup (0xC0000409). The libc only matters on Linux.
-      if (process.platform !== "linux") return "gnu";
-      try {
-        const report = process.report?.getReport() as
-          | { header?: { glibcVersionRuntime?: unknown } }
-          | undefined;
-        return typeof report?.header?.glibcVersionRuntime === "string" ? "gnu" : "musl";
-      } catch {
-        return "musl";
-      }
+      if (process.platform !== "linux") return "gnu"; // nuko: see readGlibcVersionRuntime.
+      return readGlibcVersionRuntime() === undefined ? "musl" : "gnu";
     },
   },
 );
@@ -46,17 +56,7 @@ export const LinuxLibc = Context.Reference<"gnu" | "musl">(
 export const GlibcVersion = Context.Reference<string | undefined>(
   "@t3tools/shared/HostProcess/GlibcVersion",
   {
-    defaultValue: () => {
-      try {
-        const report = process.report?.getReport() as
-          | { header?: { glibcVersionRuntime?: unknown } }
-          | undefined;
-        const version = report?.header?.glibcVersionRuntime;
-        return typeof version === "string" ? version : undefined;
-      } catch {
-        return undefined;
-      }
-    },
+    defaultValue: readGlibcVersionRuntime,
   },
 );
 
