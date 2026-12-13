@@ -3860,6 +3860,8 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
   const openWith = (
     cli: ReturnType<typeof makeFakeClaudeCli>,
     native?: ProviderEventLoggers.EventNdjsonLogger,
+    settings?: ClaudeSdk.Options["settings"],
+    hostEnvironment?: NodeJS.ProcessEnv,
   ) =>
     Effect.gen(function* () {
       const runner = yield* ClaudeAdapterV2.ClaudeAgentSdkQueryRunner;
@@ -3878,10 +3880,14 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
           }),
           pathToClaudeCodeExecutable: "/opt/claude/cli.js",
           spawnClaudeCodeProcess: cli.spawn,
+          ...(settings === undefined ? {} : { settings }),
         },
       });
     }).pipe(
       Effect.provide(ClaudeAdapterV2.layerQueryRunner.pipe(Layer.provide(PortScanner.layerTest))),
+      hostEnvironment === undefined
+        ? (effect) => effect
+        : Effect.provideService(HostProcess.Environment, hostEnvironment),
       Effect.provideService(ProviderEventLoggers.ProviderEventLoggers, {
         ...ProviderEventLoggers.NoOpProviderEventLoggers,
         native,
@@ -3908,6 +3914,29 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
       assert.notInclude(spawned, "--mcp-config");
       assert.notInclude(spawned, "dummy-mcp-credential");
     }),
+  );
+
+  it.effect("passes settings env through a private file, not argv", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const runtime = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-settings-" });
+      const cli = makeFakeClaudeCli();
+      const session = yield* openWith(
+        cli,
+        undefined,
+        { env: { ANTHROPIC_AUTH_TOKEN: "dummy-proxy-token" } },
+        { XDG_RUNTIME_DIR: runtime },
+      );
+      yield* session.close;
+
+      const args = cli.spawns[0]!.args;
+      assert.notInclude(JSON.stringify(cli.spawns), "dummy-proxy-token");
+      const file = args[args.indexOf("--settings") + 1]!;
+      assert.strictEqual(NodePath.dirname(file), NodePath.join(runtime, "nuko-claude-settings"));
+      assert.deepInclude(JSON.parse(NodeFS.readFileSync(file, "utf8")), {
+        env: { ANTHROPIC_AUTH_TOKEN: "dummy-proxy-token" },
+      });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
 

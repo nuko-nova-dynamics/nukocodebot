@@ -70,6 +70,10 @@ import {
 } from "../../provider/ClaudeTurnTokenUsage.ts";
 import { toMcpElicitationResponse } from "../../provider/CodexMcpElicitation.ts";
 import {
+  privateClaudeSettingsArgs,
+  writePrivateClaudeSettingsFile,
+} from "../../provider/claudeSettingsArgs.ts";
+import {
   type CanUseTool,
   type ElicitationRequest,
   type ElicitationResult,
@@ -1889,6 +1893,12 @@ export const layerQueryRunner: Layer.Layer<
     const agentScope = yield* AgentScope;
     const providerProcesses = yield* ProviderProcesses.ProviderProcesses;
     const platform = yield* HostProcess.Platform;
+    const settingsHost = {
+      platform,
+      uid: yield* HostProcess.UserId,
+      env: yield* HostProcess.Environment,
+      cwd: yield* HostProcess.WorkingDirectory,
+    };
     const runFork = Effect.runForkWith(yield* Effect.context<never>());
     // On Linux the server's spawner is the process launcher, so the CLI never forks the server.
     const launchChild = platform === "linux" ? LaunchedChild.makeLaunch(spawner) : undefined;
@@ -2191,7 +2201,16 @@ export const layerQueryRunner: Layer.Layer<
       let processExited = false;
       let processExit: Promise<void> | undefined;
       const spawnClaudeCodeProcess = (spawnOptions: ClaudeSpawnOptions) => {
-        const child = spawnProcess(spawnOptions);
+        // The SDK puts settings on argv as inline JSON; their env can hold a proxy token.
+        const child = spawnProcess({
+          ...spawnOptions,
+          args: privateClaudeSettingsArgs(
+            spawnOptions.args,
+            (json) => writePrivateClaudeSettingsFile(json, settingsHost),
+            spawnOptions.cwd ?? settingsHost.cwd,
+            settingsHost.platform,
+          ),
+        });
         spawnedProcess = child;
         // A spawn that fails emits only "error".
         const releaseAgent = portDiscovery.trackAgent();
