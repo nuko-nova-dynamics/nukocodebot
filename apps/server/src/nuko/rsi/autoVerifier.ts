@@ -125,7 +125,7 @@ export const makeRsiAutoVerifier =
       if (selection === null) {
         return yield* new NukoRsiError({
           message:
-            "No non-Claude model can verify for this Bot here (checked its model, its dream's fallback model and its dream's model).",
+            "No non-Claude model can verify for this Bot here (the Bot must be live; checked its model and its enabled dream's models, skipping any that is unavailable).",
         });
       }
       let usage: TextGenerationUsage = {};

@@ -7,6 +7,7 @@ import {
   type NukoBotQuestionAnswer,
   NukoRsiError,
   nukoIsBot,
+  nukoProviderTrouble,
   type ProjectId,
   type RsiAvoidedWorkKind,
   RsiBehaviorPolicy,
@@ -416,6 +417,8 @@ export interface RsiVerifyImprovementInput {
   readonly verdict: "approved" | "rejected";
   readonly notes?: string | null;
   readonly verifierRunRequestedAtIso?: string | undefined;
+  /** Set by the automatic verifier: the verdict lands only on this evaluation, while unbound. */
+  readonly expectUnboundAtRevision?: number | undefined;
 }
 
 export interface RsiRunVerificationInput {
@@ -426,6 +429,8 @@ export interface RsiRunVerificationInput {
   readonly timeoutMs?: number | undefined;
   readonly verifierThreadId?: string | null | undefined;
   readonly verifierModel?: string | null | undefined;
+  /** Reconcile's own verifier: it runs only while RSI autonomy is on and no reviewer is bound. */
+  readonly automatic?: boolean | undefined;
 }
 
 export interface RsiRecordVerifierFailureInput {
@@ -439,6 +444,7 @@ export interface RsiRecordVerifierFailureInput {
   readonly expectedApprovalRevision?: number | undefined;
   readonly expectedVerifierThreadId?: string | undefined;
   readonly expectedVerifierRunId?: string | undefined;
+  readonly expectUnboundAtRevision?: number | undefined;
 }
 
 export interface RsiExpectedCardGuard {
@@ -890,45 +896,53 @@ const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* 
   }
   const generate = generation.value.generateDayReview;
   const projections = projectionsOpt.value;
+  // Null unless the Bot is live now: a deleted Bot's candidates go to no model.
   const botModel = (botThreadId: string) =>
     projections.findThread(ThreadId.make(botThreadId)).pipe(
       Effect.map((thread) =>
-        thread === null || thread.deletedAt !== null ? null : thread.modelSelection,
+        thread === null || thread.deletedAt !== null || !nukoIsBot(thread)
+          ? null
+          : thread.modelSelection,
       ),
       Effect.orElseSucceed(() => null),
     );
+  // The models the Bot's enabled dream runs on now: its own model and fallback, or only its
+  // fallback when the dream follows the Bot's model. A disabled dream lends none.
   const dreamModels = (botThreadId: string) =>
     sql<{
+      readonly own_model: number | null;
       readonly fallback_model_json: string | null;
       readonly model_selection_json: string | null;
     }>`
-      SELECT r.fallback_model_json, s.model_selection_json
-      FROM nuko_routines r LEFT JOIN scheduled_tasks s ON s.task_id = r.task_id
-      WHERE r.bot_thread_id = ${botThreadId} AND r.kind = 'dream'
+      SELECT r.own_model, r.fallback_model_json, s.model_selection_json
+      FROM nuko_routines r JOIN scheduled_tasks s ON s.task_id = r.task_id
+      WHERE r.bot_thread_id = ${botThreadId} AND r.kind = 'dream' AND s.enabled = 1
       LIMIT 1
     `.pipe(
-      Effect.map((rows) =>
-        [rows[0]?.fallback_model_json, rows[0]?.model_selection_json].flatMap((json) =>
+      Effect.map((rows) => {
+        const row = rows[0];
+        if (row === undefined) return [] as ReadonlyArray<ModelSelection>;
+        const own = row.own_model === 0 ? null : row.model_selection_json;
+        return [own, row.fallback_model_json].flatMap((json) =>
           json == null ? [] : Option.toArray(decodeModelSelectionJson(json)),
-        ),
-      ),
+        );
+      }),
       Effect.orElseSucceed(() => [] as ReadonlyArray<ModelSelection>),
     );
   return makeRsiAutoVerifier({
     modelFor: Effect.fn("RsiAutoVerifier.modelFor")(function* (item: RsiImprovement) {
-      const list = yield* providers.value.getProviders;
-      const offered = (selection: ModelSelection) => {
-        const driver = list.find(
-          (provider) => provider.instanceId === selection.instanceId,
-        )?.driver;
-        return driver !== undefined && driver !== "claudeAgent";
-      };
       const own = yield* botModel(item.botThreadId);
-      const candidates = [
-        ...(own === null ? [] : [own]),
-        ...(yield* dreamModels(item.botThreadId)),
-      ];
-      return candidates.find(offered) ?? null;
+      if (own === null) return null;
+      const list = yield* providers.value.getProviders;
+      const usable = (selection: ModelSelection) => {
+        const provider = list.find((entry) => entry.instanceId === selection.instanceId);
+        return (
+          provider !== undefined &&
+          provider.driver !== "claudeAgent" &&
+          nukoProviderTrouble(provider, selection.model) === null
+        );
+      };
+      return [own, ...(yield* dreamModels(item.botThreadId))].find(usable) ?? null;
     }),
     generate: (input) =>
       fs.value.makeTempDirectoryScoped({ prefix: "nuko-rsi-verifier-" }).pipe(
@@ -2421,6 +2435,31 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
     return { improvement: updated, trainRun, holdoutRun };
   });
 
+  // An automatic outcome is written only on the evaluation it reviewed and while no reviewer is
+  // bound; checked inside the write's transaction, so a binding that lands first wins.
+  const assertUnboundAtRevision = Effect.fn("NukoRsi.assertUnboundAtRevision")(function* (
+    item: RsiImprovement,
+    revision: number,
+    ownVerifierThreadId: string | null | undefined,
+  ) {
+    const meta = yield* getImprovementApprovalMeta(sql, item.botThreadId, item.id);
+    // A verifier thread may bind itself; any other binding is a reviewer's.
+    const boundElsewhere =
+      item.verifierThreadId !== null
+        ? item.verifierThreadId !== ownVerifierThreadId
+        : meta !== null && meta.verifierRunId !== null;
+    if (boundElsewhere) {
+      return yield* new NukoRsiError({
+        message: `Improvement "${item.id}" was bound to a verifier during automatic verification; its outcome was not recorded.`,
+      });
+    }
+    if (meta === null || meta.approvalRevision !== revision) {
+      return yield* new NukoRsiError({
+        message: `Improvement "${item.id}" moved to a newer evaluation during automatic verification; its outcome was not recorded.`,
+      });
+    }
+  });
+
   const verifyImprovement = Effect.fn("NukoRsi.verifyImprovement")(function* (
     input: RsiVerifyImprovementInput,
   ) {
@@ -2441,6 +2480,13 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
             return yield* new NukoRsiError({
               message: `Improvement "${item.id}" must be evaluated before verification (current stage: "${item.stage}").`,
             });
+          }
+          if (input.expectUnboundAtRevision !== undefined) {
+            yield* assertUnboundAtRevision(
+              item,
+              input.expectUnboundAtRevision,
+              input.verifierThreadId,
+            );
           }
           if (input.verifierRunRequestedAtIso !== undefined) {
             const evalRows = yield* sql<{ readonly latest_eval_at: string | null }>`
@@ -2564,6 +2610,13 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
               message: `Improvement "${item.id}" is not awaiting verification (current stage: "${item.stage}").`,
             });
           }
+          if (input.expectUnboundAtRevision !== undefined) {
+            yield* assertUnboundAtRevision(
+              item,
+              input.expectUnboundAtRevision,
+              input.verifierThreadId,
+            );
+          }
           if (
             input.expectedApprovalRevision !== undefined ||
             input.expectedVerifierThreadId !== undefined ||
@@ -2681,11 +2734,30 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
     }
 
     // A failure that lands after a re-evaluation must not reject the newer evaluation.
-    const evaluatedRevision = (yield* getImprovementApprovalMeta(
-      sql,
-      input.botThreadId,
-      item.id,
-    ).pipe(Effect.orElseSucceed(() => null)))?.approvalRevision;
+    const startMeta = yield* getImprovementApprovalMeta(sql, input.botThreadId, item.id).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    const evaluatedRevision = startMeta?.approvalRevision;
+    if (input.automatic === true) {
+      if (item.verifierThreadId !== null || startMeta === null || startMeta.verifierRunId !== null) {
+        return yield* new NukoRsiError({
+          message: `Improvement "${item.id}" is bound to a verifier or unreadable; the automatic verifier does not run.`,
+        });
+      }
+      const autonomous = yield* getRsiBudget(sql, input.botThreadId).pipe(
+        Effect.map((budget) => budget.autonomousEnabled),
+        Effect.mapError(sqlErr),
+      );
+      if (!autonomous) {
+        return yield* new NukoRsiError({
+          message: `RSI autonomy is paused for this Bot; the automatic verifier does not run on "${item.id}".`,
+        });
+      }
+    }
+    const automaticGuard =
+      input.automatic === true && startMeta !== null
+        ? { expectUnboundAtRevision: startMeta.approvalRevision }
+        : {};
 
     const outcome = yield* runRsiVerifierStep({
       improvement: item,
@@ -2722,6 +2794,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
         verifierThreadId: outcome.verifierThreadId,
         verifierModel: outcome.verifierModel,
         ...(evaluatedRevision === undefined ? {} : { expectedApprovalRevision: evaluatedRevision }),
+        ...automaticGuard,
       });
       return { improvement: failedItem, outcome };
     }
@@ -2734,6 +2807,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       authorModel: outcome.authorModel,
       verdict: outcome.status,
       notes: outcome.notes,
+      ...automaticGuard,
       ...(outcome.verifierRunRequestedAtIso === undefined
         ? {}
         : { verifierRunRequestedAtIso: outcome.verifierRunRequestedAtIso }),
@@ -3797,6 +3871,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
             botThreadId: item.botThreadId,
             improvementId: item.id,
             run: strandedVerifier,
+            automatic: true,
           }).pipe(Effect.ignore);
           continue;
         }
@@ -4226,6 +4301,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
                 botThreadId: botId,
                 improvementId: queued.id,
                 run: verifierFn,
+                automatic: true,
               }).pipe(Effect.ignore);
             }
           }

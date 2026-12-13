@@ -17,9 +17,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
+import ScheduledTasksMigration from "../../../persistence/Migrations/OrchestrationV2/ScheduledTasks.ts";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
 import { ProviderRegistry } from "../../../provider/ProviderRegistry.ts";
 import { TextGeneration } from "../../../textGeneration/TextGeneration.ts";
+import { ensureRoutineTables } from "../../routines/routineStore.ts";
 import * as RsiService from "../../rsi/RsiService.ts";
 import { encodeRsiJson, savePolicyCheckpoint } from "../../rsi/store.ts";
 
@@ -34,6 +36,54 @@ const CLAUDE_MODEL: ModelSelection = {
   model: "claude-model",
 };
 
+const DISABLED_MODEL: ModelSelection = {
+  instanceId: ProviderInstanceId.make("opencode_off"),
+  model: "px/disabled-model",
+};
+
+const provider = (instanceId: string, driver: string, enabled = true) => ({
+  instanceId,
+  driver,
+  enabled,
+  installed: true,
+  status: enabled ? "ready" : "disabled",
+  auth: { status: "authenticated" },
+  models: [],
+});
+
+/** Saves the Bot's dream routine as the routine tools would. */
+const saveDream = (input: {
+  readonly ownModel: boolean;
+  readonly model: ModelSelection;
+  readonly fallback?: ModelSelection;
+}) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* ScheduledTasksMigration;
+    yield* ensureRoutineTables(sql);
+    const now = "2026-12-12T00:00:00.000Z";
+    yield* sql`
+      INSERT INTO scheduled_tasks (
+        task_id, title, prompt, enabled, schedule_json, project_id, workspace_strategy_json,
+        model_selection_json, runtime_mode, interaction_mode, created_by, creation_source,
+        created_at, updated_at, last_run_status, run_count
+      ) VALUES (
+        'task-dream', 'Dream', 'dream', 1, '{}', 'project', '{}', ${JSON.stringify(input.model)},
+        'full-access', 'default', 'agent', 'mcp', ${now}, ${now}, 'never', 0
+      )
+    `;
+    yield* sql`
+      INSERT INTO nuko_routines (task_id, bot_thread_id, kind, own_model, fallback_model_json)
+      VALUES (
+        'task-dream', ${BOT}, 'dream', ${input.ownModel ? 1 : 0},
+        ${input.fallback === undefined ? null : JSON.stringify(input.fallback)}
+      )
+    `;
+  });
+
+/** Runs while the verifier's model call is in flight, as a reviewer acting meanwhile would. */
+let duringCall: Effect.Effect<void> = Effect.void;
+
 const productionLayer = (
   verdict: "approve" | "reject",
   calls: Array<DayReviewGenerationInput>,
@@ -46,7 +96,13 @@ const productionLayer = (
         findThread: (threadId: ThreadId) =>
           Effect.succeed(
             threadId === BOT
-              ? ({ id: BOT, deletedAt: null, modelSelection: botModel } as never)
+              ? ({
+                  id: BOT,
+                  deletedAt: null,
+                  modelSelection: botModel,
+                  botConfig: {},
+                  lineage: { parentThreadId: null },
+                } as never)
               : null,
           ),
         listAppOwnedChildThreadIds: () => Effect.succeed([]),
@@ -59,7 +115,7 @@ const productionLayer = (
         generateDayReview: (input: DayReviewGenerationInput) => {
           calls.push(input);
           input.onUsage?.({ inputTokens: 900, outputTokens: 40, costUsd: 0 });
-          return Effect.succeed({
+          return duringCall.pipe(Effect.as({
             findings: [
               {
                 kind: verdict,
@@ -73,15 +129,16 @@ const productionLayer = (
                 suggestedAction: "none",
               },
             ],
-          });
+          }));
         },
       } as never),
     ),
     Layer.provide(
       Layer.succeed(ProviderRegistry, {
         getProviders: Effect.succeed([
-          { instanceId: "opencode", driver: "opencode" },
-          { instanceId: "claude_sec", driver: "claudeAgent" },
+          provider("opencode", "opencode"),
+          provider("opencode_off", "opencode", false),
+          provider("claude_sec", "claudeAgent"),
         ] as never),
       } as never),
     ),
@@ -227,4 +284,59 @@ it.effect("#683 production reconcile never sends a candidate to a Claude model",
     assert.strictEqual(item?.stage, "rejected");
     assert.include(item?.decisionReason ?? "", "No non-Claude model");
   }).pipe(Effect.provide(productionLayer("approve", calls, CLAUDE_MODEL)));
+});
+
+// Regression for #683: https://github.com/nuko-nova-dynamics/nuko/pull/683
+it.effect("#683 production reconcile ignores a dream model the Bot no longer follows", () => {
+  const calls: Array<DayReviewGenerationInput> = [];
+  return Effect.gen(function* () {
+    const rsi = yield* RsiService.RsiService;
+    // The dream follows the Bot's model, now Claude; its saved OpenCode model is stale.
+    yield* saveDream({ ownModel: false, model: BOT_MODEL });
+    const proposal = yield* proposeSafeDreamHypothesis;
+
+    yield* rsi.reconcile();
+
+    const item = (yield* rsi.getBotSnapshot(BOT)).improvements.find((i) => i.id === proposal.id);
+    assert.lengthOf(calls, 0);
+    assert.strictEqual(item?.stage, "rejected");
+    assert.include(item?.decisionReason ?? "", "No non-Claude model");
+  }).pipe(Effect.provide(productionLayer("approve", calls, CLAUDE_MODEL)));
+});
+
+// Regression for #683: https://github.com/nuko-nova-dynamics/nuko/pull/683
+it.effect("#683 production reconcile skips a disabled dream fallback for the dream's model", () => {
+  const calls: Array<DayReviewGenerationInput> = [];
+  return Effect.gen(function* () {
+    const rsi = yield* RsiService.RsiService;
+    yield* saveDream({ ownModel: true, model: BOT_MODEL, fallback: DISABLED_MODEL });
+    const proposal = yield* proposeSafeDreamHypothesis;
+
+    yield* rsi.reconcile();
+
+    const item = (yield* rsi.getBotSnapshot(BOT)).improvements.find((i) => i.id === proposal.id);
+    assert.strictEqual(item?.stage, "verified");
+    assert.lengthOf(calls, 1);
+    assert.deepStrictEqual(calls[0]?.modelSelection, BOT_MODEL);
+  }).pipe(Effect.provide(productionLayer("approve", calls, CLAUDE_MODEL)));
+});
+
+// Regression for #683: https://github.com/nuko-nova-dynamics/nuko/pull/683
+it.effect("#683 an automatic verdict yields to a reviewer bound during the call", () => {
+  const calls: Array<DayReviewGenerationInput> = [];
+  return Effect.gen(function* () {
+    const rsi = yield* RsiService.RsiService;
+    const sql = yield* SqlClient.SqlClient;
+    const proposal = yield* proposeSafeDreamHypothesis;
+    duringCall = sql`
+      UPDATE nuko_rsi_improvements SET verifier_run_id = 'run-reviewer' WHERE id = ${proposal.id}
+    `.pipe(Effect.asVoid, Effect.orDie);
+
+    yield* rsi.reconcile().pipe(Effect.ensuring(Effect.sync(() => (duringCall = Effect.void))));
+
+    const item = (yield* rsi.getBotSnapshot(BOT)).improvements.find((i) => i.id === proposal.id);
+    assert.lengthOf(calls, 1);
+    assert.strictEqual(item?.stage, "evaluated");
+    assert.strictEqual(item?.verifierVerdict, "pending");
+  }).pipe(Effect.provide(productionLayer("approve", calls)));
 });
