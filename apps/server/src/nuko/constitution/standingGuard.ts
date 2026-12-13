@@ -307,7 +307,7 @@ const BUILTIN_APPROVAL_RE = ownerRegExp(
 const BUILTIN_HUMAN_TIME_RE =
   /\b(?:\d+\s*(?:-|to|–)\s*\d+|\d+|a\s+few|several|couple\s+of)\s+(?:engineering\s+|dev(?:eloper)?\s+|person\s+|work\s+)?(?:weeks?|months?|sprints?|quarters?)\b/iu;
 const BUILTIN_HUMAN_TIME_EXEMPT_RE =
-  /\b(?:ago|last\s+\d|past\s+\d|every\s+\d|expires?\s+in|ttl|retention|retained\s+for|lookback|billing\s+cycle|human\s+team|traditional\s+team|uncalibrated|measured\s+agent\s+runs?)\b/iu;
+  /\b(?:ago|last\s+\d|past\s+\d|every\s+\d|expires?\s+in|ttl|retention|retained\s+for|lookback|billing\s+cycle|human\s+team|traditional\s+team|uncalibrated|measured\s+agent\s+runs?|(?:expires?|ends?|renews?|due|closes?)\s+in\s+\d+\s+(?:days?|weeks?|months?))\b/iu;
 const BUILTIN_OAUTH_TESTING_RE =
   /\b(?:(?:keep|leave|put|set|use|default(?:ing|ed)?\s+to)\s+(?:it\s+|oauth\s+|google\s+oauth\s+)?in\s+["'`]?testing["'`]?\s+mode|(?:re-?sign\s*-?in|re-?auth(?:enticate)?|sign\s+in)\s+every\s+7\s+days)\b/iu;
 const BUILTIN_OAUTH_ALT_RE =

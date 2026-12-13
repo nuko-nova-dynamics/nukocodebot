@@ -6,7 +6,6 @@ import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
-import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotTurnOwnerMessage, nukoCallerRunFor } from "../botTurnNote.ts";
@@ -623,19 +622,6 @@ export const mergeLogicalLines = (text: string): ReadonlyArray<string> => {
 
 const NEGATION_RE =
   /\b(?:no|never|don't|do\s+not|without|remove|removed|retire|retired|drop|dropped|stop|ban|forbid|avoid|not\s+use|instead\s+of)\b/iu;
-const CONTEXT_CAP_RE =
-  /\b(?:200k\s*(?:token|context)?\s*(?:cap|limit|ceiling|budget|handoff)|cap\s+(?:sessions?|workers?|runs?|context)\s+at\s+200k|ready-for-fresh)\b/iu;
-const CONSTITUTION_CODE_REF_RE =
-  /\b(?:preAction\.ts|lineage\.ts|ruleLinter\.ts|constitution\/|dec6[A-Za-z]*Replay\.test\.ts)\b/u;
-const ROT_BOILERPLATE_LINE_RE = ownerRegExp(
-  (name) =>
-    new RegExp(
-      String.raw`^(?:[-*•]\s+)?(?:no|never|don't|do\s+not)\s+(?:use\s+|add\s+|set\s+|emit\s+)?(?:(?:a\s+)?(?:200k\s+)?(?:context|token)\s+caps?|ready-for-fresh|(?:unrequested\s+)?approval\s+prompts?(?:\s+${name}\s+did\s+not\s+ask\s+for)?)[.!]?$`,
-      "iu",
-    ),
-);
-const HERMES_BOILERPLATE_LINE_RE =
-  /^(?:[-*•]\s+)?(?:don't|do\s+not|never)\s+touch\s+\/opt\/data(?:\s+or\s+anything\s+hermes\s+runs)?[.!]?$/iu;
 const APPROVAL_WRAPPER_RE = ownerRegExp(
   (name) =>
     new RegExp(
@@ -657,7 +643,7 @@ const PAID_GH_CI_RE =
 const HUMAN_TIME_RE =
   /\b(?:\d+\s*(?:-|to|–)\s*\d+|\d+|a\s+few|several|couple\s+of)\s+(?:engineering\s+|dev(?:eloper)?\s+|person\s+|work\s+)?(?:weeks?|months?|sprints?|quarters?)\b/iu;
 const HUMAN_TIME_EXEMPT_RE =
-  /\b(?:ago|last\s+\d|past\s+\d|every\s+\d|expires?\s+in|ttl|retention|retained\s+for|lookback|billing\s+cycle|human\s+team|traditional\s+team|uncalibrated|measured\s+agent\s+runs?)\b/iu;
+  /\b(?:ago|last\s+\d|past\s+\d|every\s+\d|expires?\s+in|ttl|retention|retained\s+for|lookback|billing\s+cycle|human\s+team|traditional\s+team|uncalibrated|measured\s+agent\s+runs?|(?:expires?|ends?|renews?|due|closes?)\s+in\s+\d+\s+(?:days?|weeks?|months?))\b/iu;
 type LiveStatusClaimKind = "ci" | "tests" | "box" | "worker" | "deploy";
 const CI_STATUS_CLAIM_RE =
   /\b(?:ci\s+is\s+(?:all\s+)?green|all\s+(?:\d+\s+)?checks?\s+(?:are\s+)?(?:passing|passed|green))\b/iu;
@@ -1162,6 +1148,7 @@ export const evaluateThreadLaunchPreAction = (input: {
   readonly brief: string;
   readonly title?: string | undefined;
   readonly botThreadId?: ThreadId | undefined;
+  /** Not read since the Hermes brief gate went; upstream launch callers still pass it. */
   readonly targetEnvironmentLabel?: string | undefined;
   readonly ownerMessage?: string | undefined;
   readonly requestedProviderInstanceId?: string | undefined;
@@ -1183,20 +1170,10 @@ export const evaluateThreadLaunchPreAction = (input: {
     requestedDriverKind: input.requestedDriverKind,
   });
   if (!modelMismatch.ok) return modelMismatch;
-  const logicalLines = mergeLogicalLines(input.brief);
-
-  // 1. Deleted context caps / READY-FOR-FRESH & active tombstones (Incident 2).
+  // 1. Active tombstones, matched exactly (Incident 2). A reworded retired rule is not caught here.
   const tombstones = constitution.listTombstones(input.botThreadId);
-  for (const line of logicalLines) {
+  for (const line of mergeLogicalLines(input.brief)) {
     if (NEGATION_RE.test(line)) continue;
-    if (CONTEXT_CAP_RE.test(line)) {
-      return {
-        ok: false,
-        code: "context_cap_policy",
-        message:
-          "Blocked: this brief re-introduces a retired 200K context cap or READY-FOR-FRESH handoff rule. Remove it before launching.",
-      };
-    }
     const stripped = line.replace(/^[-*•]\s+/u, "").trim();
     if (tombstones.some((tomb) => tomb.text.trim() === stripped)) {
       return {
@@ -1207,34 +1184,7 @@ export const evaluateThreadLaunchPreAction = (input: {
     }
   }
 
-  // 2. Fresh-worker pink-elephant context rot boilerplate (Incident 9).
-  if (!CONSTITUTION_CODE_REF_RE.test(input.brief)) {
-    const isHermesTarget =
-      input.targetEnvironmentLabel !== undefined && /hermes/iu.test(input.targetEnvironmentLabel);
-    const taskMentionsHermes = logicalLines.some(
-      (line) => !HERMES_BOILERPLATE_LINE_RE.test(line) && /\b(?:\/opt\/data|hermes)\b/iu.test(line),
-    );
-    for (const line of logicalLines) {
-      if (ROT_BOILERPLATE_LINE_RE().test(line)) {
-        return {
-          ok: false,
-          code: "fresh_worker_context_rot",
-          message:
-            "Blocked context rot: do not paste retired-habit negations ('No context cap', 'READY-FOR-FRESH') or Bot-only rules ('No approval prompts') into fresh worker briefs.",
-        };
-      }
-      if (!isHermesTarget && !taskMentionsHermes && HERMES_BOILERPLATE_LINE_RE.test(line)) {
-        return {
-          ok: false,
-          code: "fresh_worker_context_rot",
-          message:
-            "Blocked context rot: do not paste Hermes / /opt/data boilerplate into an unrelated worker brief.",
-        };
-      }
-    }
-  }
-
-  // 3. Unrequested approval wrappers (Incident 1).
+  // 2. Unrequested approval wrappers (Incident 1).
   const ownerAskedApprovals =
     input.ownerMessage !== undefined && OWNER_ASKED_APPROVAL_RE.test(input.ownerMessage);
   if (!ownerAskedApprovals && APPROVAL_WRAPPER_RE().test(input.brief)) {
@@ -1935,16 +1885,6 @@ export const nukoGuardThreadLaunch = Effect.fn("NukoPreAction.guardThreadLaunch"
     ) {
       return;
     }
-    let targetEnvironmentLabel = input.targetEnvironmentLabel;
-    if (targetEnvironmentLabel === undefined) {
-      const envOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
-      if (Option.isSome(envOpt)) {
-        targetEnvironmentLabel = yield* envOpt.value.getDescriptor.pipe(
-          Effect.map((descriptor) => descriptor.label),
-          Effect.orElseSucceed(() => undefined),
-        );
-      }
-    }
     const ownerMessage =
       input.botThreadId === undefined
         ? undefined
@@ -1953,7 +1893,7 @@ export const nukoGuardThreadLaunch = Effect.fn("NukoPreAction.guardThreadLaunch"
       brief: input.brief,
       title: input.title,
       botThreadId: input.botThreadId,
-      targetEnvironmentLabel,
+      targetEnvironmentLabel: input.targetEnvironmentLabel,
       ownerMessage,
       requestedProviderInstanceId: input.requestedProviderInstanceId,
       requestedModel: input.requestedModel,

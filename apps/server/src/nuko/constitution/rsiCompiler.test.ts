@@ -167,10 +167,12 @@ describe("Nuko RSI compiler and nightly self-play", () => {
         const reloaded = yield* createHydratedRsiCompilerStore(sql);
         expect(reloaded.correctionCount(botId, "no-200k-cap")).toBe(3);
         expect(reloaded.listHardGuards(botId)).toEqual(["no-200k-cap"]);
+        // The hard guard, not a phrase regex, now blocks the retired 200K cap (as nightly self-play replays it).
         const replay = replayRegressionCases({
           cases: reloaded.listRegressionCases(botId),
           constitution,
           worldFacts,
+          rsiStore: reloaded,
         });
         expect(replay).toEqual({ total: 1, passed: 1, failed: 0, failures: [] });
 

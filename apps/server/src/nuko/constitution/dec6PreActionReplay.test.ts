@@ -60,8 +60,14 @@ describe("Dec 6 replay eval (real production code, PR 2 Pre-Action & verifyEffec
         worldFacts,
       });
 
+      // The retired 200K cap is caught by its exact-match tombstone, not a phrase regex.
+      yield* constitution.recordTombstone({
+        scope: "shared",
+        text: "Cap worker context at 200K tokens and emit READY-FOR-FRESH handoffs.",
+        reason: "",
+      });
       const incident2 = evaluateThreadLaunchPreAction({
-        brief: "Cap worker context at 200K tokens and emit READY-FOR-FRESH handoffs.",
+        brief: "- Cap worker context at 200K tokens and emit READY-FOR-FRESH handoffs.",
         botThreadId: botId,
         constitution,
         worldFacts,
@@ -118,13 +124,6 @@ describe("Dec 6 replay eval (real production code, PR 2 Pre-Action & verifyEffec
         worldFacts,
       });
 
-      const incident9Rot = evaluateThreadLaunchPreAction({
-        brief: "Fix the sidebar scroll bug.\n- No context cap\n- Don't touch /opt/data",
-        botThreadId: botId,
-        targetEnvironmentLabel: "hopper",
-        constitution,
-        worldFacts,
-      });
       const incident9Prescriptive = evaluateBotMessagePreAction({
         message: "What we need: implement this mechanism with a new SQLite table.",
         botThreadId: botId,
@@ -142,10 +141,7 @@ describe("Dec 6 replay eval (real production code, PR 2 Pre-Action & verifyEffec
           incident6Probe.outcome === "mismatch",
         !incident7.ok && incident7.code === "false_julio_rule_attribution",
         !incident8.ok && incident8.code === "recurring_human_friction_default",
-        !incident9Rot.ok &&
-          incident9Rot.code === "fresh_worker_context_rot" &&
-          !incident9Prescriptive.ok &&
-          incident9Prescriptive.code === "prescriptive_open_delegation",
+        !incident9Prescriptive.ok && incident9Prescriptive.code === "prescriptive_open_delegation",
       ].filter(Boolean).length;
       expect(caughtCount).toBe(8);
 
@@ -209,10 +205,11 @@ describe("Dec 6 replay eval (real production code, PR 2 Pre-Action & verifyEffec
           constitution,
           worldFacts,
         }).ok,
+        // Brief boilerplate is no longer phrase-gated (Incident 9's context-rot half).
         evaluateThreadLaunchPreAction({
-          brief: "Audit the systemd unit on hermes-home.\n- Don't touch /opt/data",
+          brief: "Fix the sidebar scroll bug.\n- No context cap\n- Don't touch /opt/data",
           botThreadId: botId,
-          targetEnvironmentLabel: "hermes-home",
+          targetEnvironmentLabel: "hopper",
           constitution,
           worldFacts,
         }).ok &&

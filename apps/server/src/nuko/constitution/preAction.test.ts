@@ -390,7 +390,7 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     clearTurnObservationsForTest();
   });
 
-  it("matches the current owner's name in approval, boilerplate and merge-hold patterns", () => {
+  it("matches the current owner's name in approval and merge-hold patterns", () => {
     const launch = (brief: string) =>
       evaluateThreadLaunchPreAction({
         brief,
@@ -399,7 +399,6 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       }).ok;
     const cases = (name: string) => ({
       wrapper: launch(`Fix the parser.\nAsk ${name} for approval before running the tests.`),
-      boilerplate: launch(`Fix the parser.\n- No approval prompts ${name} did not ask for.`),
       liveCorrection:
         findMatchingLiveCorrectionSnippet(
           "no-unrequested-approvals",
@@ -408,8 +407,8 @@ describe("Nuko pre-action checks & verifyEffect", () => {
         ) !== null,
       mergeHold: ownerMessageWithholdsMerge(`Open the PR, then wait until ${name} review it.`),
     });
-    const blocked = { wrapper: false, boilerplate: false, liveCorrection: true, mergeHold: true };
-    const missed = { wrapper: true, boilerplate: true, liveCorrection: false, mergeHold: false };
+    const blocked = { wrapper: false, liveCorrection: true, mergeHold: true };
+    const missed = { wrapper: true, liveCorrection: false, mergeHold: false };
     expect(cases("julio")).toEqual(blocked);
     expect(cases("alex")).toEqual(missed);
     setNukoOwner({ name: "Alex", pronouns: "they" });
@@ -490,6 +489,29 @@ describe("Nuko pre-action checks & verifyEffect", () => {
         "I will ask the user for approval before running the tests.",
       ),
     ).toBeNull();
+  });
+
+  it("lets expiry and deadline dates through the human-time gate and still blocks estimates", () => {
+    const send = (message: string) =>
+      evaluateSendToUserPreAction({
+        message,
+        constitution: createConstitutionStore(),
+        worldFacts: createWorldFactStore(),
+      });
+    expect(send("Your trial ends in 2 weeks.").ok).toBe(true);
+    expect(send("The domain renews in 3 months; the invoice is due in 10 days.").ok).toBe(true);
+    const estimate = send("I'll finish the build in 2 weeks.");
+    expect(estimate.ok).toBe(false);
+    expect(!estimate.ok && estimate.code).toBe("human_time_estimate");
+    // A date in its own sentence never shields an estimate in the next one.
+    expect(send("Your trial ends in 2 weeks.\nI'll finish the build in 2 weeks.").ok).toBe(false);
+    // An owner correction never captures a date as the offending example for an RSI guard.
+    const captured = (text: string) =>
+      findMatchingLiveCorrectionSnippet("no-human-time-estimates", "", text);
+    expect(captured("Your trial ends in 2 weeks.")).toBeNull();
+    expect(captured("Your trial ends in 2 weeks. I'll finish the build in 2 weeks.")).toContain(
+      "finish the build",
+    );
   });
 
   it("merges indented Markdown bullet continuations and skips secret owner verbatim quotes", () => {
