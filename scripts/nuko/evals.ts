@@ -121,6 +121,11 @@ for (const model of models) {
     values.concurrency,
     "--out",
     out,
+    // The Nuko cases are written for the fixture owner Alex (he).
+    "--owner-name",
+    "Alex",
+    "--owner-pronouns",
+    "he",
     ...(cases ? ["--case", cases.join(",")] : []),
     ...(values["dry-run"] ? ["--dry-run"] : []),
   ];
