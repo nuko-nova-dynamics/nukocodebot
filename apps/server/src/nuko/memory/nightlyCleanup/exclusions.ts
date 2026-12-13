@@ -203,10 +203,11 @@ export const configuredSkipTerms = (
     .map(
       (term) =>
         new RegExp(
-          String.raw`\b${term
+          // Not inside a longer word, in any script (`\b` knows only ASCII letters).
+          String.raw`(?<![\p{L}\p{N}_])${term
             .split(/\s+/u)
             .map(escapeRegExp)
-            .join(String.raw`\s+`)}\b`,
+            .join(String.raw`\s+`)}(?![\p{L}\p{N}_])`,
           "iu",
         ),
     );

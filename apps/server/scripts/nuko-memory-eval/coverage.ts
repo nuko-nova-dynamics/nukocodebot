@@ -31,9 +31,9 @@ type Kind = "started its own turn" | "recorded as steer" | "route unknown" | "pl
 
 export async function coverageReport(
   stateDb: string,
-  since = "2026-11-29T14:00:00Z",
-  /** The owner's Honcho peer: NUKO_HONCHO_USER_PEER from the env file, else "owner". */
-  ownerPeer = "owner",
+  since: string | undefined = "2026-11-29T14:00:00Z",
+  /** The owner's Honcho peer, as the engine writes it. */
+  ownerPeer: string,
 ) {
   const database = new NodeSqlite.DatabaseSync(stateDb, { readOnly: true });
   // A write takes Graphiti minutes; the last half hour may still be on its way.

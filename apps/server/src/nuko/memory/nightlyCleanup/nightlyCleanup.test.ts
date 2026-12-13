@@ -262,6 +262,18 @@ describe("nightly memory cleanup", () => {
   beforeEach(() => vi.stubEnv("NUKO_MEMORY_CLEANUP_SKIP_TERMS", "Example Health"));
   afterEach(() => vi.unstubAllEnvs());
 
+  it("matches a skip term in any script, or ending in punctuation, only as a whole word", () => {
+    const terms = configuredSkipTerms({
+      NUKO_MEMORY_CLEANUP_SKIP_TERMS: "Équipe Santé, 健康基金会, Acme Inc.",
+    });
+    const skipped = (text: string) => terms.some((pattern) => pattern.test(text));
+    assert.isTrue(skipped("Call équipe santé about the grant"));
+    assert.isTrue(skipped("健康基金会 的报告"));
+    assert.isTrue(skipped("Invoice Acme Inc. today"));
+    assert.isFalse(skipped("Équipe Santéville is unrelated"));
+    assert.isFalse(skipped("Acme Incorporated"));
+  });
+
   it("compares stored text whole: a `| Where: …` in the stored fact is part of it", () => {
     const staging = "Vercel deploy freeze | Where: staging";
     const production = "Vercel deploy freeze | Where: production";

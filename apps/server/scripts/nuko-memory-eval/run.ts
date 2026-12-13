@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 
 import { memoryEngines } from "../../src/nuko/memory/BotMemory.ts";
 import {
+  honchoOwnerPeer,
   type MemorySettings,
   readGraphitiConfig,
   readHonchoConfig,
@@ -36,6 +37,8 @@ const { values: args } = NodeUtil.parseArgs({
     case: { type: "string" },
     out: { type: "string" },
     "state-db": { type: "string" },
+    /** The owner's name as Settings has it; gives the Honcho peer when NUKO_HONCHO_USER_PEER is unset. */
+    "owner-name": { type: "string" },
     since: { type: "string" },
     limit: { type: "string", default: "80" },
     bot: { type: "string", default: "nico" },
@@ -279,11 +282,15 @@ if (suites.has("dreaming")) {
 
 if (suites.has("coverage")) {
   if (args["state-db"] === undefined) throw new Error("--suite coverage needs --state-db <copy>.");
-  const coverage = await coverageReport(
-    args["state-db"],
-    args.since,
-    env.NUKO_HONCHO_USER_PEER?.trim() || undefined,
-  );
+  // The engine writes as NUKO_HONCHO_USER_PEER, else as a peer named after the owner.
+  const ownerPeer =
+    env.NUKO_HONCHO_USER_PEER?.trim() ||
+    (args["owner-name"] === undefined ? undefined : honchoOwnerPeer(args["owner-name"]));
+  if (ownerPeer === undefined)
+    throw new Error(
+      "--suite coverage needs the owner's Honcho peer: set NUKO_HONCHO_USER_PEER in the env file or pass --owner-name.",
+    );
+  const coverage = await coverageReport(args["state-db"], args.since, ownerPeer);
   say();
   say("## Write coverage (the owner's messages that reached the learning engines)");
   say();
