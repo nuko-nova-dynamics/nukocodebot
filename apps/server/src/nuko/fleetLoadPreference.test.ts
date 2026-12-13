@@ -99,7 +99,9 @@ describe("fleetLoadPreference", () => {
     assert.isTrue(isLightWorkOnlyMachine("model-box", ORDER));
     assert.isFalse(isLightWorkOnlyMachine("build-box", ORDER));
     assert.deepEqual(
-      rankWorkerMachines(hosts, { workWeight: "heavy", hostOrder: ORDER }).map((host) => host.label),
+      rankWorkerMachines(hosts, { workWeight: "heavy", hostOrder: ORDER }).map(
+        (host) => host.label,
+      ),
       ["build-box", "spare-box", "home-server"],
     );
     assert.equal(pickWorkerMachine(hosts, { hostOrder: ORDER })?.label, "build-box");
@@ -115,7 +117,9 @@ describe("fleetLoadPreference", () => {
 
     // Explicit light work includes model-box ahead of home-server.
     assert.deepEqual(
-      rankWorkerMachines(hosts, { workWeight: "light", hostOrder: ORDER }).map((host) => host.label),
+      rankWorkerMachines(hosts, { workWeight: "light", hostOrder: ORDER }).map(
+        (host) => host.label,
+      ),
       ["build-box", "spare-box", "model-box", "home-server"],
     );
     assert.equal(fleetPreferenceTier("model-box", ORDER), 2);
@@ -165,7 +169,10 @@ describe("fleetLoadPreference", () => {
         ["build-box", true],
       ],
     );
-    assert.equal(pickWorkerMachine(hosts, { hostOrder: ORDER })?.environmentId, EnvironmentId.make("env-spare-box"));
+    assert.equal(
+      pickWorkerMachine(hosts, { hostOrder: ORDER })?.environmentId,
+      EnvironmentId.make("env-spare-box"),
+    );
   });
 
   it("falls back to the least-loaded host when all reachable writable hosts are overloaded", () => {
