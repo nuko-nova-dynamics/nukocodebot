@@ -13,7 +13,7 @@ export type DeleteReason =
   | "parent-settled"
   | "child-finished"
   | "expired"
-  | "julio";
+  | "owner";
 
 /**
  * Why the box should go now, or null to keep it (design doc, "Lifetime and delete"). A delegated

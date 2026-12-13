@@ -3692,7 +3692,7 @@ const Flags = Schema.Struct({
   "regression-budget": Schema.optional(PositiveIntOrZero),
   context: Schema.Boolean,
   "owner-name": Contracts.NukoOwnerName, // nuko:
-  "owner-pronouns": Contracts.NukoOwnerPronouns, // nuko:
+  "owner-pronouns": Schema.optional(Contracts.NukoOwnerPronouns), // nuko:
 });
 const decodeFlags = Schema.decodeUnknownEffect(Flags);
 const decodeCapture = Schema.decodeUnknownEffect(Schema.fromJsonString(Capture));
@@ -3736,10 +3736,10 @@ const main = Effect.gen(function* () {
       "regression-budget": string,
       // Prints the size of T3's text and tool schemas, then exits. Needs no template or key.
       context: { type: "boolean", default: false },
-      // nuko: who the Bots work for, as Settings sets it. The defaults send main's text from before
-      // the owner setting. An empty name is unset: the text says "the user", with they pronouns.
-      "owner-name": { ...string, default: "Alex" },
-      "owner-pronouns": { ...string, default: "he" },
+      // nuko: who the Bots work for, as Settings sets it. The default names no one ("the owner").
+      // Unset pronouns are they, as in Settings. An empty name is unset: the text says "the user".
+      "owner-name": { ...string, default: "the owner" },
+      "owner-pronouns": string,
       // nuko: Prints the agent and proxy shell models this harness runs, as JSON, then exits.
       models: { type: "boolean", default: false },
     },
@@ -3750,7 +3750,10 @@ const main = Effect.gen(function* () {
     return;
   }
   const flags = yield* decodeFlags({ template: "", ...values });
-  setNukoOwner({ name: flags["owner-name"], pronouns: flags["owner-pronouns"] }); // nuko:
+  setNukoOwner({
+    name: flags["owner-name"],
+    pronouns: flags["owner-pronouns"] ?? Contracts.DEFAULT_NUKO_OWNER.pronouns,
+  }); // nuko:
   if (flags.context) {
     process.stdout.write(`${t3ContextReport(flags.model)}\n`);
     return;
@@ -4088,7 +4091,7 @@ const main = Effect.gen(function* () {
     ),
   );
   const samples = flags.samples === undefined ? "2-3 (adaptive)" : flags.samples;
-  const header = `Commit \`${commit}\`, ${flags.model} at ${effort} effort, user instructions ${flags["user-instructions"]}, arm ${flags.arm}, ${samples} samples per case, template \`${path.basename(templatePath)}\`, owner ${flags["owner-name"] === "" ? "unset" : `${flags["owner-name"]} (${flags["owner-pronouns"]})`}`; // nuko: owner
+  const header = `Commit \`${commit}\`, ${flags.model} at ${effort} effort, user instructions ${flags["user-instructions"]}, arm ${flags.arm}, ${samples} samples per case, template \`${path.basename(templatePath)}\`, owner ${flags["owner-name"] === "" ? "unset" : `${flags["owner-name"]} (${flags["owner-pronouns"] ?? Contracts.DEFAULT_NUKO_OWNER.pronouns})`}`; // nuko: owner
   const finished = new Set(rows.map((row) => row.id)).size;
   const stopped =
     regressions.length === 0

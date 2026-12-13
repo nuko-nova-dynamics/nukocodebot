@@ -113,6 +113,24 @@ const canonicalJsonStringify = (value: unknown): string => {
   return `{${pairs.join(",")}}`;
 };
 
+/**
+ * Ledger rows store hashes of policy keys. The owner's profile budget was hashed under its name
+ * from before the owner setting, so it keeps that spelling here and old rejections still match.
+ */
+const FINGERPRINT_KEYS: Readonly<Record<string, string>> = {
+  aboutOwnerBudgetChars: "aboutJulioBudgetChars",
+};
+const fingerprintKey = (key: string) => FINGERPRINT_KEYS[key] ?? key;
+const withFingerprintKeys = (value: unknown): unknown =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(
+        Object.entries(value as Record<string, unknown>).map(([key, entry]) => [
+          fingerprintKey(key),
+          entry,
+        ]),
+      )
+    : value;
+
 const parsePlainObject = (value: unknown): Record<string, unknown> | null => {
   if (typeof value === "string") {
     try {
@@ -156,12 +174,24 @@ export const extractEffectivePolicyPatch = (
   return diff;
 };
 
+/** The effective patch with both sides keyed as ledger rows were hashed. */
+const fingerprintPatch = (
+  payload: unknown,
+  baselinePolicy?: Readonly<Record<string, unknown>> | null | undefined,
+) =>
+  extractEffectivePolicyPatch(
+    withFingerprintKeys(parsePlainObject(payload) ?? payload),
+    baselinePolicy === undefined || baselinePolicy === null
+      ? baselinePolicy
+      : (withFingerprintKeys(baselinePolicy) as Readonly<Record<string, unknown>>),
+  );
+
 export const hashChangePayload = (
   payload: unknown,
   baselinePolicy?: Readonly<Record<string, unknown>> | null | undefined,
 ): string => {
   if (baselinePolicy !== undefined && baselinePolicy !== null) {
-    const effective = extractEffectivePolicyPatch(payload, baselinePolicy);
+    const effective = fingerprintPatch(payload, baselinePolicy);
     if (effective !== null) {
       return NodeCrypto.createHash("sha256")
         .update(canonicalJsonStringify(effective))
@@ -172,12 +202,12 @@ export const hashChangePayload = (
     typeof payload === "string"
       ? (() => {
           try {
-            return canonicalJsonStringify(JSON.parse(payload));
+            return canonicalJsonStringify(withFingerprintKeys(JSON.parse(payload)));
           } catch {
             return payload.trim();
           }
         })()
-      : canonicalJsonStringify(payload ?? {});
+      : canonicalJsonStringify(withFingerprintKeys(payload ?? {}));
   return NodeCrypto.createHash("sha256").update(normalized).digest("hex");
 };
 
@@ -206,7 +236,7 @@ export const buildHypothesisKey = (input: {
     return input.explicitKey.trim().slice(0, 240);
   }
   const artifact = input.targetArtifact.trim().toLowerCase();
-  const effectivePatch = extractEffectivePolicyPatch(input.changePayload, input.baselinePolicy);
+  const effectivePatch = fingerprintPatch(input.changePayload, input.baselinePolicy);
   const payloadKeys =
     effectivePatch === null
       ? []

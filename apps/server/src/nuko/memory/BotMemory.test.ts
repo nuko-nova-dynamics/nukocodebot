@@ -994,9 +994,9 @@ const inline = (write: Effect.Effect<void>) => write;
 
 it.live("teaches Honcho Alex's message, previous reply, and steers, never wakes or non-Bots", () =>
   Effect.gen(function* () {
-    // Alex's install: the owner migration names him, so his Honcho peer is "alex".
+    // The owner's Honcho peer is their name, lowercased.
     yield* Effect.acquireRelease(
-      Effect.sync(() => setNukoOwner({ name: "Alex", pronouns: "he" })),
+      Effect.sync(() => setNukoOwner(TEST_OWNER)),
       () => Effect.sync(() => setNukoOwner(DEFAULT_NUKO_OWNER)),
     );
     const honcho = yield* honchoFixture;

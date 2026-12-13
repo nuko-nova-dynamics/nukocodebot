@@ -113,15 +113,15 @@ describe("parsePluginSecretsPrompt", () => {
     const writePrompt = parsePluginSecretsPrompt(
       makeRequest(),
       makeItem(
-        "Let Claude use RESI_CLIENT_ID for this? They will be written into /code/jwc/.env.local.",
+        "Let Claude use RESI_CLIENT_ID for this? They will be written into /code/church/.env.local.",
       ),
     );
     expect(writePrompt).toEqual({
       operation: "write_secrets_file",
       questionId:
-        "Let Claude use RESI_CLIENT_ID for this? They will be written into /code/jwc/.env.local.",
+        "Let Claude use RESI_CLIENT_ID for this? They will be written into /code/church/.env.local.",
       secretNames: ["RESI_CLIENT_ID"],
-      file: "/code/jwc/.env.local",
+      file: "/code/church/.env.local",
     });
   });
 
@@ -238,7 +238,7 @@ describe("bindPluginSecretsToolCall", () => {
             secrets: ["RESI_CLIENT_ID"],
           }),
         ],
-        { runId: null, providerTurnId: null, workspace: "/code/jwc", home: "/home/user" },
+        { runId: null, providerTurnId: null, workspace: "/code/church", home: "/home/user" },
       ),
     ).toBeUndefined();
     // Completed tool call rejected for pending prompts
@@ -252,7 +252,7 @@ describe("bindPluginSecretsToolCall", () => {
             "completed",
           ),
         ],
-        { runId: null, providerTurnId: null, workspace: "/code/jwc", home: "/home/user" },
+        { runId: null, providerTurnId: null, workspace: "/code/church", home: "/home/user" },
       ),
     ).toBeUndefined();
     // Ambiguous duplicate active tool calls with differing secrets/cwd are rejected (fail closed).
@@ -269,14 +269,14 @@ describe("bindPluginSecretsToolCall", () => {
             secrets: ["RESI_CLIENT_ID", "GLOBAL_SECRET"],
           }),
         ],
-        { runId: null, providerTurnId: null, workspace: "/code/jwc", home: "/home/user" },
+        { runId: null, providerTurnId: null, workspace: "/code/church", home: "/home/user" },
       ),
     ).toBeUndefined();
     // Relative vs absolute file match for write_secrets_file
     const writeParsed = parsePluginSecretsPrompt(
       makeRequest(),
       makeItem(
-        "Let Claude use RESI_CLIENT_ID for this? They will be written into /code/jwc/.env.local.",
+        "Let Claude use RESI_CLIENT_ID for this? They will be written into /code/church/.env.local.",
       ),
     )!;
     expect(
@@ -288,13 +288,13 @@ describe("bindPluginSecretsToolCall", () => {
             secrets: ["RESI_CLIENT_ID"],
           }),
         ],
-        { runId: null, providerTurnId: null, workspace: "/code/jwc", home: "/home/user" },
+        { runId: null, providerTurnId: null, workspace: "/code/church", home: "/home/user" },
       ),
     ).toEqual({
       operation: "write_secrets_file",
       questionId: writeParsed.questionId,
       secretNames: ["RESI_CLIENT_ID"],
-      file: "/code/jwc/.env.local",
+      file: "/code/church/.env.local",
     });
   });
 });
@@ -338,7 +338,7 @@ describe("projectSecretNamesFromVaultItems and listOnePasswordProjectSecrets", (
         stdout: JSON.stringify([
           {
             title: "RESI_CLIENT_ID",
-            tags: ["Claude Code/projects/jwc"],
+            tags: ["Claude Code/projects/church"],
             vault: { id: "vaultabc123" },
           },
         ]),
@@ -350,7 +350,7 @@ describe("projectSecretNamesFromVaultItems and listOnePasswordProjectSecrets", (
       // Even when NUKO_SECRETS_VAULT is overridden, secrets-env lookups always query Agent Secrets.
       NUKO_SECRETS_VAULT: "Custom Vault",
     };
-    const first = await listOnePasswordProjectSecrets("jwc", ["RESI_CLIENT_ID"], {
+    const first = await listOnePasswordProjectSecrets("church", ["RESI_CLIENT_ID"], {
       environment: env,
       run,
       now: () => clock,
@@ -361,7 +361,7 @@ describe("projectSecretNamesFromVaultItems and listOnePasswordProjectSecrets", (
 
     // Within TTL and all requested secrets present -> served from cache.
     clock += 10_000;
-    const second = await listOnePasswordProjectSecrets("jwc", ["RESI_CLIENT_ID"], {
+    const second = await listOnePasswordProjectSecrets("church", ["RESI_CLIENT_ID"], {
       environment: env,
       run,
       now: () => clock,
@@ -371,7 +371,7 @@ describe("projectSecretNamesFromVaultItems and listOnePasswordProjectSecrets", (
 
     // fresh: true (used on accept) always queries live even 1ms later.
     clock += 1;
-    await listOnePasswordProjectSecrets("jwc", ["RESI_CLIENT_ID"], {
+    await listOnePasswordProjectSecrets("church", ["RESI_CLIENT_ID"], {
       environment: env,
       run,
       now: () => clock,
@@ -381,7 +381,7 @@ describe("projectSecretNamesFromVaultItems and listOnePasswordProjectSecrets", (
 
     // Cache miss after refresh cooldown -> refreshes using cached vault ID.
     clock += 35_000;
-    await listOnePasswordProjectSecrets("jwc", ["NEW_SECRET"], {
+    await listOnePasswordProjectSecrets("church", ["NEW_SECRET"], {
       environment: env,
       run,
       now: () => clock,
@@ -390,7 +390,7 @@ describe("projectSecretNamesFromVaultItems and listOnePasswordProjectSecrets", (
     expect(seenArgs[2]).toContain("vaultabc123");
 
     // Failed op call -> fails closed.
-    const failed = await listOnePasswordProjectSecrets("jwc", ["RESI_CLIENT_ID"], {
+    const failed = await listOnePasswordProjectSecrets("church", ["RESI_CLIENT_ID"], {
       environment: env,
       run: async () => ({ ok: false as const, code: 1, killed: false }),
       bypassCache: true,
@@ -458,7 +458,7 @@ describe("classifyPluginSecretsApproval", () => {
         ...baseFacts,
         parsed: writeParsed(["RESI_CLIENT_ID"], ".env.local"),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
   });
 
   it("allows managed worktrees under baseDir/worktrees while keeping app state and secrets protected", () => {
@@ -489,7 +489,7 @@ describe("classifyPluginSecretsApproval", () => {
         worktreesDir: "/home/user/.nuko/worktrees",
         parsed: runParsed(["RESI_CLIENT_ID"], "echo ok"),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
 
     // Writing to app state from a managed worktree stays protected.
     expect(
@@ -502,7 +502,7 @@ describe("classifyPluginSecretsApproval", () => {
         worktreesDir: "/home/user/.nuko/worktrees",
         parsed: writeParsed(["RESI_CLIENT_ID"], "/home/user/.nuko/userdata/secrets/.env"),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
   });
 
   it("keeps unlaunched threads, outside-project secrets, unowned projects, and unverified lookups owner-only", () => {
@@ -512,14 +512,14 @@ describe("classifyPluginSecretsApproval", () => {
         launchedByBot: false,
         parsed: runParsed(["RESI_CLIENT_ID"], "echo ok"),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
         ...baseFacts,
         parsed: runParsed(["RESI_CLIENT_ID", "EXPO_TOKEN_NUKO_NOVA"], "echo ok"),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
@@ -527,7 +527,7 @@ describe("classifyPluginSecretsApproval", () => {
         workerInBotProjects: false,
         parsed: runParsed(["RESI_CLIENT_ID"], "echo ok"),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
@@ -537,7 +537,7 @@ describe("classifyPluginSecretsApproval", () => {
         parsed: runParsed(["RESI_CLIENT_ID"], "echo ok"),
       }),
     ).toEqual({
-      kind: "julio",
+      kind: "owner",
       reason: "The worker's git checkout does not match this project's repository.",
     });
 
@@ -547,7 +547,7 @@ describe("classifyPluginSecretsApproval", () => {
         parsed: runParsed(["RESI_CLIENT_ID"], `echo ${"a".repeat(4_100)}`),
       }),
     ).toEqual({
-      kind: "julio",
+      kind: "owner",
       reason: "The command is too long for the Bot to inspect in full.",
     });
 
@@ -557,7 +557,7 @@ describe("classifyPluginSecretsApproval", () => {
         projectSecrets: { ok: false },
         parsed: runParsed(["RESI_CLIENT_ID"], "echo ok"),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
   });
 
   it("keeps commands that touch other credentials, indirect vars, or outside-workspace env writes owner-only", () => {
@@ -566,35 +566,35 @@ describe("classifyPluginSecretsApproval", () => {
         ...baseFacts,
         parsed: runParsed(["RESI_CLIENT_ID"], 'echo "$OTHER_API_KEY"'),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
         ...baseFacts,
         parsed: runParsed(["RESI_CLIENT_ID"], 'T=RESI_CLIENT_ID; echo "${!T}"'),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
         ...baseFacts,
         parsed: runParsed(["RESI_CLIENT_ID"], "cat ~/.ssh/id_rsa"),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
         ...baseFacts,
         parsed: writeParsed(["RESI_CLIENT_ID"], "../other/.env.local"),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
         ...baseFacts,
         parsed: writeParsed(["RESI_CLIENT_ID"], ".git/config"),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
@@ -607,7 +607,7 @@ describe("classifyPluginSecretsApproval", () => {
           cwd: "/tmp/outside",
         },
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
   });
 
   it("keeps account, auth, billing, production, deploy, opaque shell, and destructive HTTP commands owner-only", () => {
@@ -649,7 +649,7 @@ describe("classifyPluginSecretsApproval", () => {
           parsed: runParsed(["RESI_CLIENT_SECRET"], risky),
         }).kind,
         risky,
-      ).toBe("julio");
+      ).toBe("owner");
     }
   });
 });

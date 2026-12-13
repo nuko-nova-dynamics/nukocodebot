@@ -172,7 +172,7 @@ describe("Nuko sidebar Needs you question dismissal", () => {
           answer: null,
           answeredAt: "2026-12-06T21:30:00.000Z",
           delivery: "delivered",
-          closed: { by: "julio" },
+          closed: { by: "owner" },
         };
         push(current.map((q) => (q.questionId === input.questionId ? closed : q)));
         return Effect.succeed(closed);

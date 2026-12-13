@@ -826,7 +826,7 @@ describe("RSI Recursive Memory Optimizer", () => {
         policy: {
           ...DEFAULT_RSI_MEMORY_POLICY,
           promptBudgetChars: 600,
-          aboutJulioBudgetChars: 300,
+          aboutOwnerBudgetChars: 300,
           minRelevanceScore: 0.25,
         },
         query: "staging server port",

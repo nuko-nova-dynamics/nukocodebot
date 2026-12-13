@@ -19,7 +19,7 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ServerActivation } from "../../serverActivation.ts";
-import { nukoIsJulioMessage } from "../botCreateTool.ts";
+import { nukoIsOwnerMessage } from "../botCreateTool.ts";
 import { nukoDreamFallbackMessageId } from "./dreamFallback.ts";
 import { routineChatEvent } from "./handlers.ts";
 import { routineRunCheck } from "./routineQuiet.ts";
@@ -479,7 +479,7 @@ it.effect(
           [world.sent[0]!.commandId, world.sent[0]!.commandId],
         );
         assert.include(world.sent[0]!.text, "CI on main is red.");
-        assert.isFalse(nukoIsJulioMessage(world.messages.get(botId)!.at(-1)!));
+        assert.isFalse(nukoIsOwnerMessage(world.messages.get(botId)!.at(-1)!));
 
         // (d) Transient Bot projection read failure leaves wake pending and retries on reconcile.
         const retry = yield* routines.save(
@@ -758,7 +758,7 @@ it.effect("counts a run handled once the Bot finishes the turn its wake started"
       assert.isTrue(yield* handled);
 
       const report = world.startReportRun(runThread, "delegated");
-      world.finishRun(runThread, "completed", "NEEDS JULIO NOW\nCI is still red after the retry.");
+      world.finishRun(runThread, "completed", "NEEDS ALEX NOW\nCI is still red after the retry.");
       yield* routines.handleRunSettled({
         threadId: runThread,
         runId: report.id,

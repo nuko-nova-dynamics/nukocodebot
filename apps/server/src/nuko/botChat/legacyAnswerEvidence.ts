@@ -9,7 +9,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
-import { nukoIsJulioMessage } from "../julioMessage.ts";
+import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
 import { nukoCompletedRunTookPrompt } from "./answerTaken.ts";
 
@@ -103,7 +103,7 @@ export const readLegacyTypedAnswers = Effect.fn("Nuko.readLegacyTypedAnswers")(f
       message.runId !== row.run_id ||
       message.role !== "user" ||
       message.streaming ||
-      !nukoIsJulioMessage(message) ||
+      !nukoIsOwnerMessage(message) ||
       (message.creationSource !== "web" && message.creationSource !== "mobile") ||
       message.notification !== undefined ||
       message.delegatedCompletion !== undefined ||

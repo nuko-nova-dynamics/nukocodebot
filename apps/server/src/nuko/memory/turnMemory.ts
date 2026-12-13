@@ -26,7 +26,7 @@ import {
 } from "../constitution/rsiCompiler.ts";
 import { RsiService } from "../rsi/RsiService.ts";
 import { nukoAlreadyHandledTurnNote } from "../alreadyHandled/hooks.ts";
-import { nukoIsJulioMessage } from "../julioMessage.ts";
+import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { nukoOwner, ownerWords } from "../owner.ts";
 import { nukoFormatSenderDeviceContext } from "../clientDevice.ts";
 import * as BotMemory from "./BotMemory.ts";
@@ -463,7 +463,7 @@ function recallSections(
     readonly query?: string | undefined;
     readonly correction?: ParsedMemoryCorrection | null | undefined;
     readonly promptBudgetChars?: number | undefined;
-    readonly aboutJulioBudgetChars?: number | undefined;
+    readonly aboutOwnerBudgetChars?: number | undefined;
     readonly alreadyInjected?: ReadonlySet<string> | undefined;
   },
 ) {
@@ -474,7 +474,7 @@ function recallSections(
   const alreadyInjected = options?.alreadyInjected;
   const missed = missedLine(unavailable);
   const promptBudget = options?.promptBudgetChars ?? PROMPT_BUDGET;
-  const aboutOwnerBudget = options?.aboutJulioBudgetChars ?? ABOUT_OWNER_BUDGET;
+  const aboutOwnerBudget = options?.aboutOwnerBudgetChars ?? ABOUT_OWNER_BUDGET;
   const memory = {
     data: "",
     budget: Math.max(0, promptBudget - HEADING.length - FOOTER.length - missed.length),
@@ -685,7 +685,7 @@ export function appendRecall(
     matches: honchoCandidates,
     policy: {
       ...policy,
-      promptBudgetChars: policy.aboutJulioBudgetChars,
+      promptBudgetChars: policy.aboutOwnerBudgetChars,
       minRelevanceScore: 0,
     },
   });
@@ -700,7 +700,7 @@ export function appendRecall(
       correction: options?.correction,
       alreadyInjected: sessionDedupSet,
       promptBudgetChars: policy.promptBudgetChars,
-      aboutJulioBudgetChars: policy.aboutJulioBudgetChars,
+      aboutOwnerBudgetChars: policy.aboutOwnerBudgetChars,
     });
     let regularBudgetUsed = 0;
     let regularLinesSelected = 0;
@@ -792,7 +792,7 @@ const effectiveExpiry = (match: MemoryMatch) =>
   match.expiresAt === null ? undefined : (match.expiresAt ?? expiryFromText(match.text));
 
 const typedByOwner = (message: TurnMessage) =>
-  message.role === "user" && nukoIsJulioMessage(message);
+  message.role === "user" && nukoIsOwnerMessage(message);
 
 const chatLine = (message: TurnMessage, author: ChatLine["author"]): ChatLine => ({
   id: message.id,
@@ -807,7 +807,7 @@ function previousAssistantReplyFor(
 ): { readonly previous: TurnMessage | undefined; readonly reply: TurnMessage | undefined } {
   const end = history.findIndex(({ id }) => id === message.id);
   const before = end === -1 ? history : history.slice(0, end);
-  const previous = before.findLast((entry) => entry.role === "user" && nukoIsJulioMessage(entry));
+  const previous = before.findLast((entry) => entry.role === "user" && nukoIsOwnerMessage(entry));
   const reply =
     previous?.runId != null
       ? before.findLast(
@@ -840,7 +840,7 @@ function exchange(
   ) {
     lines.push(chatLine(reply, "bot"));
   }
-  lines.push(chatLine(message, "julio"));
+  lines.push(chatLine(message, "owner"));
   return lines;
 }
 
@@ -2072,7 +2072,7 @@ export function makeSteerObserver(
           .findThread(threadId)
           .pipe(Effect.orElseSucceed(() => null));
         if (!nukoIsBot(thread, true)) return;
-        const lines = [chatLine(message, "julio")];
+        const lines = [chatLine(message, "owner")];
         yield* Effect.forEach(observers, (observeLines) => observeLines(threadId, lines), {
           concurrency: "unbounded",
           discard: true,

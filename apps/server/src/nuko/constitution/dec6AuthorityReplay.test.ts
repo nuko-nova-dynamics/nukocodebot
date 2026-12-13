@@ -116,7 +116,7 @@ describe("Dec 6 replay eval (real production code, PR 1 Authority & Lineage)", (
         yield* liveStore.recordAttestedRule({
           scope: "shared",
           text: "Public repos use free GitHub Actions; private repos use fleet or instabox.",
-          attestation: "julio_card_update",
+          attestation: "owner_card_update",
         });
         yield* liveStore.attestPreferencesSnapshot(
           nicoId,

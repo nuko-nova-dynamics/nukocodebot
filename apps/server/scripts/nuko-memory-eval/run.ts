@@ -282,7 +282,7 @@ if (suites.has("coverage")) {
   const coverage = await coverageReport(
     args["state-db"],
     args.since,
-    settings.honcho?.userPeer ?? "owner",
+    env.NUKO_HONCHO_USER_PEER?.trim() || undefined,
   );
   say();
   say("## Write coverage (the owner's messages that reached the learning engines)");

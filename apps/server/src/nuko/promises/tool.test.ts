@@ -16,16 +16,17 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { nukoTestBotRun } from "../testing/botRun.ts";
 import { nukoBotPromisesAction } from "./tool.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
 
-beforeEach(() => swapNukoOwner(JULIO_OWNER));
+beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 const botId = ThreadId.make("bot-nico");
 type Starter = Pick<
   OrchestrationV2ConversationMessage,
   "createdBy" | "creationSource" | "senderThreadId" | "id" | "text"
 >;
-const julio = { id: "msg-1", createdBy: "user", creationSource: "web" } as Starter;
+const owner = { id: "msg-1", createdBy: "user", creationSource: "web" } as Starter;
 const worker = {
   id: "msg-2",
   createdBy: "user",
@@ -83,8 +84,8 @@ const world = (starter: Starter | null, steer?: Partial<Starter>) => {
   };
 };
 
-it.effect("records promises once per person and settles them when Julio says done", () => {
-  const { asBot, provide } = world(julio);
+it.effect("records promises once per person and settles them when Alex says done", () => {
+  const { asBot, provide } = world(owner);
   return Effect.gen(function* () {
     const add = {
       action: "add",
@@ -123,14 +124,14 @@ it.effect.each([
     starter: worker,
     steer: undefined,
     mutation: { action: "add", text: "Wire $5,000 to Acme", who: "Acme" } as const,
-    expected: "Julio's own message",
+    expected: "Alex's own message",
   },
   {
     label: "steered-only run",
     starter: null,
     steer: { text: "Promise Ana." },
     mutation: { action: "add", text: "Send Ana the deck", who: "Ana" } as const,
-    expected: "Julio's own message",
+    expected: "Alex's own message",
   },
   {
     label: "morning brief turn",
@@ -153,7 +154,7 @@ it.effect.each([
 );
 
 it.effect("caps list at 30 and finds promises past the page via Unicode-folded query", () => {
-  const { asBot, provide } = world(julio);
+  const { asBot, provide } = world(owner);
   return Effect.gen(function* () {
     for (let index = 0; index < 31; index++) {
       yield* asBot(

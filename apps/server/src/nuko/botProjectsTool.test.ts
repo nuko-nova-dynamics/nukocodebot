@@ -26,22 +26,22 @@ it.effect("finds the Bot whose home project it is, and says how each Bot looks a
     title: "Nico",
     botConfig: bot({ chief: true }),
   });
-  orchestration.addThread("bot-jwc", {
-    title: "JWC",
+  orchestration.addThread("bot-church", {
+    title: "Example Church",
     botConfig: bot({ homeProject: { environmentId: here, projectId: church } }),
   });
-  orchestration.addThread("bot-mwa", {
-    title: "MWA",
+  orchestration.addThread("bot-studio", {
+    title: "Example Studio",
     botConfig: bot({ projects: [{ environmentId: here, projectId: web }] }),
   });
   return Effect.gen(function* () {
     const home = yield* nukoBotProjectLookupAction({ projectId: church });
     assert.deepStrictEqual(home.bots, [
-      { threadId: ThreadId.make("bot-jwc"), name: "JWC", as: "home" },
+      { threadId: ThreadId.make("bot-church"), name: "Example Church", as: "home" },
     ]);
     const listed = yield* nukoBotProjectLookupAction({ projectId: web });
     assert.deepStrictEqual(listed.bots, [
-      { threadId: ThreadId.make("bot-mwa"), name: "MWA", as: "listed" },
+      { threadId: ThreadId.make("bot-studio"), name: "Example Studio", as: "listed" },
     ]);
     const elsewhere = yield* nukoBotProjectLookupAction({
       projectId: church,

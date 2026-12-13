@@ -145,7 +145,7 @@ it.layer(Sqlite.layerMemory)("Bot file changes", (it) => {
     "~/Library/lAuNcHaGeNtS/test",
     "~/.config/SYSTEMD/user/task",
     "/EtC/hosts",
-    "/var/spool/cron/crontabs/julio",
+    "/var/spool/cron/crontabs/user",
     "~/custom-data/log.txt",
   ])("refuses %s", (path) =>
     Effect.gen(function* () {
@@ -188,10 +188,10 @@ it.layer(Sqlite.layerMemory)("Bot file changes", (it) => {
         muteChildren: false,
         homeProject: {
           environmentId: EnvironmentId.make("env-home"),
-          projectId: ProjectId.make("project:mwa"),
+          projectId: ProjectId.make("project:studio"),
         },
       } as ThreadBotConfig;
-      const projectRoot = write("mwa/README.md", "old");
+      const projectRoot = write("studio/README.md", "old");
       const tracked = write("client/app.ts", "old");
       const projects = Layer.mock(Project.ProjectService)({
         getById: () =>

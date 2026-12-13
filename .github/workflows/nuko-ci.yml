@@ -1,5 +1,6 @@
-# Nuko's own CI. Upstream's ci.yml stays untouched so the nightly upstream merge never conflicts;
-# docs/nuko/regression-suite.md ("Switch on CI") lists the upstream workflows to disable.
+# Nuko's own CI. Upstream's ci.yml changes only by a repository guard on each job, so the nightly
+# upstream merge rarely conflicts; docs/nuko/regression-suite.md ("Switch on CI") lists the
+# upstream workflows to disable.
 #
 # Tiers:
 # - PR (every non-draft push): `lint` (deletion guard, then check:changed: format, knip, lint and
@@ -12,9 +13,11 @@
 #   commit that already passed. The 5 AM ET release follows the nightly catch-up, which runs the
 #   full tier itself, so it has no schedule here.
 #
-# Runners: only the self-hosted runners on buypower and hopper, one registration per machine,
-# both labeled nuko-ci. A job takes whichever is free; when both are busy it waits. They are the
-# fleet's isolated runners, which take container jobs only, hence `container:` on every job.
+# Runners: in nuko-nova-dynamics/nuko, only the self-hosted runners labeled nuko-ci, one
+# registration per build machine. A job takes whichever is free; when all are busy it waits. They
+# take container jobs only, hence `container:` on every job. In any other repository (the public
+# copy and every fork) each job runs on GitHub-hosted ubuntu-latest instead, so a fork's workflow
+# can never reach a self-hosted runner.
 name: Nuko CI
 
 on:
@@ -26,8 +29,8 @@ on:
     branches:
       - main
   schedule:
-    # Before buypower's batched releases (about 11:20 AM, 5:30 PM and 11:00 PM ET). `t3 test` took
-    # 73 minutes on buypower, so these start about 90 minutes ahead, in Miami time all year.
+    # Before the build machine's batched releases (about 11:20 AM, 5:30 PM and 11:00 PM ET). `t3 test`
+    # took 73 minutes there, so these start about 90 minutes ahead, in New York time all year.
     - cron: "50 9 * * *"
       timezone: "America/New_York"
     - cron: "0 16 * * *"
@@ -53,10 +56,10 @@ concurrency:
   group: nuko-ci-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, github.event.action == 'edited' && 'body' || 'code') || (github.event_name == 'push' && 'main' || 'full') }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
-# Every job runs in the fleet runners' image, node:24-bookworm pinned by digest (`container:`
+# Every job runs in the self-hosted runners' image, node:24-bookworm pinned by digest (`container:`
 # cannot read `env`, so each job repeats it). Vite+ installs package.json's Node on top of it.
 env:
-  # The fleet runners' cleanup hook keeps _work/.pnpm-store between jobs, so installs reuse it.
+  # The self-hosted runners' cleanup hook keeps _work/.pnpm-store between jobs, so installs reuse it.
   # pnpm 12 reads pnpm_config_*; setup-ci-deps' `vp pm cache dir` then reports this path too.
   pnpm_config_store_dir: /__w/.pnpm-store
 
@@ -65,7 +68,7 @@ jobs:
     name: lint
     # A draft cannot merge; ready_for_review starts its run.
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
-    runs-on: [self-hosted, nuko-ci]
+    runs-on: ${{ github.repository == 'nuko-nova-dynamics/nuko' && fromJSON('["self-hosted","nuko-ci"]') || 'ubuntu-latest' }}
     container: node:24-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a
     timeout-minutes: 20
     steps:
@@ -113,7 +116,7 @@ jobs:
   regression-suite:
     name: nuko/regression-suite
     if: ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft) || github.event_name == 'push' }}
-    runs-on: [self-hosted, nuko-ci]
+    runs-on: ${{ github.repository == 'nuko-nova-dynamics/nuko' && fromJSON('["self-hosted","nuko-ci"]') || 'ubuntu-latest' }}
     container: node:24-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a
     timeout-minutes: 20
     permissions:
@@ -175,7 +178,7 @@ jobs:
   full-gate:
     name: full tier commit
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
-    runs-on: [self-hosted, nuko-ci]
+    runs-on: ${{ github.repository == 'nuko-nova-dynamics/nuko' && fromJSON('["self-hosted","nuko-ci"]') || 'ubuntu-latest' }}
     container: node:24-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a
     timeout-minutes: 3
     permissions:
@@ -213,7 +216,7 @@ jobs:
     name: t3 test
     needs: full-gate
     if: ${{ needs.full-gate.outputs.run == 'true' }}
-    runs-on: [self-hosted, nuko-ci]
+    runs-on: ${{ github.repository == 'nuko-nova-dynamics/nuko' && fromJSON('["self-hosted","nuko-ci"]') || 'ubuntu-latest' }}
     container: node:24-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a
     timeout-minutes: 90
     steps:
@@ -247,7 +250,7 @@ jobs:
     name: t3 build
     needs: full-gate
     if: ${{ needs.full-gate.outputs.run == 'true' }}
-    runs-on: [self-hosted, nuko-ci]
+    runs-on: ${{ github.repository == 'nuko-nova-dynamics/nuko' && fromJSON('["self-hosted","nuko-ci"]') || 'ubuntu-latest' }}
     container: node:24-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a
     timeout-minutes: 30
     steps:
@@ -280,7 +283,7 @@ jobs:
     name: nuko/full-suite status
     needs: [full-gate, t3-test, t3-build]
     if: ${{ !cancelled() && needs.full-gate.outputs.run == 'true' }}
-    runs-on: [self-hosted, nuko-ci]
+    runs-on: ${{ github.repository == 'nuko-nova-dynamics/nuko' && fromJSON('["self-hosted","nuko-ci"]') || 'ubuntu-latest' }}
     container: node:24-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a
     timeout-minutes: 3
     permissions:

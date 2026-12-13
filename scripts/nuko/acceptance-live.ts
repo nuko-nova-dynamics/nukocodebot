@@ -47,7 +47,7 @@ const { values } = NodeUtil.parseArgs({
     "max-turns": { type: "string", default: "60" },
     "max-model-calls": { type: "string", default: "400" },
     keep: { type: "boolean", default: false },
-    // Runs real agents with Julio's access on workers they start on the other server.
+    // Runs real agents with the owner's access on workers they start on the other server.
     "full-access-workers": { type: "boolean", default: false },
     // Test only: divides every open-work timer on both servers (60 makes 10 minutes 10 seconds).
     "open-work-time-scale": { type: "string" },
@@ -354,7 +354,7 @@ try {
           creationSource: "web",
         });
         return waitFor(
-          "the Bot's turn for Julio's message",
+          "the Bot's turn for the owner's message",
           () => {
             ctx.checkLimits();
             const run = home.query(

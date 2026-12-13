@@ -138,7 +138,7 @@ it.effect(
           priority: "high",
           due: "2026-11-01",
           state: "open",
-          setBy: "julio",
+          setBy: "owner",
           createdAt: "2026-10-01T00:00:00.000Z",
           changedAt: "2026-10-01T00:00:00.000Z",
         },
@@ -191,7 +191,7 @@ it("formats heartbeat snapshot: local due dates, goal ranking, secret masking, v
   const baseGoal = {
     state: "open" as const,
     priority: "normal" as const,
-    setBy: "julio" as const,
+    setBy: "owner" as const,
     createdAt: "2026-12-03T10:00:00.000Z",
     changedAt: "2026-12-03T10:00:00.000Z",
   };
@@ -337,18 +337,18 @@ it.effect("a heartbeat's finding waits on Alex's list unless it says he is neede
       yield* runOnce(
         world,
         heartbeat.task.id,
-        "NEEDS JULIO NOW\nLine 1: the deploy Alex asked for failed.",
+        "NEEDS ALEX NOW\nLine 1: the deploy Alex asked for failed.",
       );
       const urgent = world.sent.at(-1)!;
       assert.isTrue(urgent.commandId.startsWith("routine-wake:"));
       assert.include(urgent.text, "Alex needs to hear this now");
 
       // Another owner: the same wakes name them, with their pronouns.
-      const restore = swapNukoOwner({ name: "Riley", pronouns: "they" });
+      const restore = swapNukoOwner({ name: "Sam", pronouns: "they" });
       yield* runOnce(world, heartbeat.task.id, "Line 5: PR #4 waits for a review.");
       assert.include(
         world.sent.at(-1)!.text,
-        "What you send Riley from this turn goes on their list without a notification. Act on what is yours to do; tell them only what they would want to know.",
+        "What you send Sam from this turn goes on their list without a notification. Act on what is yours to do; tell them only what they would want to know.",
       );
       // A result saved with the legacy marker or the owner's own one wakes them now.
       const latestRun = routines
@@ -359,7 +359,7 @@ it.effect("a heartbeat's finding waits on Alex's list unless it says he is neede
               listed.find((routine) => routine.task.id === heartbeat.task.id)!.recentRuns?.[0],
           ),
         );
-      yield* runOnce(world, heartbeat.task.id, "NEEDS RILEY NOW\nLine 1: the deploy failed.");
+      yield* runOnce(world, heartbeat.task.id, "NEEDS SAM NOW\nLine 1: the deploy failed.");
       assert.isTrue(world.sent.at(-1)!.commandId.startsWith("routine-wake:"));
       assert.isTrue((yield* latestRun)?.needsOwnerNow);
       yield* runOnce(world, heartbeat.task.id, "NEEDS OWNER NOW\nLine 1: the deploy failed.");
@@ -368,10 +368,10 @@ it.effect("a heartbeat's finding waits on Alex's list unless it says he is neede
       yield* runOnce(world, heartbeat.task.id, "NEEDS REVIEW NOW\nLine 5: PR #5 waits.");
       assert.isTrue(world.sent.at(-1)!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
       assert.isFalse((yield* latestRun)?.needsOwnerNow);
-      yield* runOnce(world, heartbeat.task.id, "NEEDS JULIO NOW\nLine 1: the deploy failed.");
+      yield* runOnce(world, heartbeat.task.id, "NEEDS SAM NOW\nLine 1: the deploy failed.");
       assert.include(
         world.sent.at(-1)!.text,
-        "Riley needs to hear this now if it is a failure, a decision that is theirs, or a result they asked for. Check that before you tell them.",
+        "Sam needs to hear this now if it is a failure, a decision that is theirs, or a result they asked for. Check that before you tell them.",
       );
       const snapshot = heartbeatRunText({
         at: "2026-12-04T01:00:00.000Z",
@@ -387,9 +387,9 @@ it.effect("a heartbeat's finding waits on Alex's list unless it says he is neede
       restore();
       assert.include(
         snapshot,
-        "What you report goes on Riley's list without a notification. Only when a finding is a failure, a decision that is Riley's, or a result they asked for",
+        "What you report goes on Sam's list without a notification. Only when a finding is a failure, a decision that is Sam's, or a result they asked for",
       );
-      assert.include(snapshot, "make the first line of your reply exactly NEEDS RILEY NOW, alone.");
+      assert.include(snapshot, "make the first line of your reply exactly NEEDS SAM NOW, alone.");
       assert.notInclude(snapshot, "Alex");
       assert.notInclude(snapshot, "ALEX");
 
@@ -476,7 +476,7 @@ it.effect("a failing heartbeat interrupts Alex once, then waits on his list", ()
       yield* runOnce(
         world,
         heartbeat.task.id,
-        "NEEDS JULIO NOW\nLine 4: last night's update failed.",
+        "NEEDS ALEX NOW\nLine 4: last night's update failed.",
         "failed",
       );
       assert.isTrue(world.sent.at(-1)!.commandId.startsWith("routine-wake:"));

@@ -6,12 +6,12 @@ Nuko is T3 Code plus Bots: always-on agents you talk to in one chat each. This p
 
 You need:
 
-- Git, signed in to GitHub with an account that can read this repository (the repo is private; for example `gh auth login`, which also gives Nuko's pull request features a GitHub credential).
+- Git. For Nuko's pull request features, sign in to GitHub too (for example `gh auth login`).
 - Node `26.14.0`, the `engines.node` in `package.json`. Install it with your Node manager, such as fnm or mise.
 - [Vite+](https://viteplus.dev) (`vp`).
 
 ```sh
-git clone https://github.com/OWNER/REPOSITORY.git nuko
+git clone https://github.com/nuko-nova-dynamics/nukocodebot.git nuko
 cd nuko
 vp i
 ```
@@ -96,7 +96,7 @@ Without it, Bots can't read or save secrets by name and say so. To turn it on, p
 
 ### instabox worker boxes
 
-Without it, box tools say "instabox is not set up on this machine" and nothing polls instabox. Worker boxes need the `instabox` CLI signed in and a `nuko-worker` snapshot in your instabox org. There is no member-ready recipe for that snapshot yet (#580), so treat boxes as not available for now. Workers on your own machine work without them.
+Without it, box tools say "instabox is not set up on this machine" and nothing polls instabox. Worker boxes need the `instabox` CLI signed in and a `nuko-worker` snapshot in your instabox org. There is no member-ready recipe for that snapshot yet, so treat boxes as not available for now. Workers on your own machine work without them.
 
 ### Machine names in memory scope
 

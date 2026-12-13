@@ -75,8 +75,8 @@ it.effect("#687 a worker inherits shared owner rules but not its Bot's role and 
         parentThreadId: ThreadId.make("remote-chief"),
         hop: 1,
         rules: [
-          { id: "r-role", scope: "bot", origin: "julio", text: "Role: You are the chief." },
-          { id: "r-shared", scope: "shared", origin: "julio", text: "Keep PR diffs minimal." },
+          { id: "r-role", scope: "bot", origin: "owner", text: "Role: You are the chief." },
+          { id: "r-shared", scope: "shared", origin: "owner", text: "Keep PR diffs minimal." },
         ],
         tombstones: [],
       },
@@ -102,7 +102,7 @@ it.effect("#687 a merge hold still reaches a worker whose bundle has no rules", 
     expect(yield* workerRules(store)).toBeUndefined();
 
     const held = yield* store.reconcileLocalTaskGrant(workerId, botId, {
-      grantedBy: "julio",
+      grantedBy: "owner",
       originBotThreadId: botId,
       originRunId: "run-hold",
       grantedAtMs: 1_000,

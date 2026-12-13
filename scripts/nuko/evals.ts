@@ -60,7 +60,7 @@ const hidden = new Set(
     .filter(([, instance]) => instance.driver === "codex")
     .flatMap(([id]) => settings.hiddenModels[id] ?? []),
 );
-// Default: the first Codex model the harness runs that the proxy serves and Julio has not hidden.
+// Default: the first Codex model the harness runs that the proxy serves and the owner has not hidden.
 const models =
   values.model ??
   harnessModels
@@ -121,6 +121,11 @@ for (const model of models) {
     values.concurrency,
     "--out",
     out,
+    // The Nuko cases are written for the fixture owner Alex (he).
+    "--owner-name",
+    "Alex",
+    "--owner-pronouns",
+    "he",
     ...(cases ? ["--case", cases.join(",")] : []),
     ...(values["dry-run"] ? ["--dry-run"] : []),
   ];

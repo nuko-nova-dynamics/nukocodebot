@@ -7,7 +7,7 @@ import * as NodeSqlite from "node:sqlite";
 import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
-import { nukoIsJulioMessage } from "../../src/nuko/julioMessage.ts";
+import { nukoIsOwnerMessage } from "../../src/nuko/ownerMessage.ts";
 import type { MemorySettings } from "../../src/nuko/memory/config.ts";
 import type { MemoryEngine } from "../../src/nuko/memory/engines.ts";
 import { isProviderCommand } from "../../src/orchestration-v2/runOutput.ts";
@@ -18,7 +18,7 @@ import { percentile } from "./score.ts";
 type Payload = Partial<OrchestrationV2ConversationMessage>;
 
 const typedByOwner = (payload: Payload) =>
-  nukoIsJulioMessage(payload as OrchestrationV2ConversationMessage);
+  nukoIsOwnerMessage(payload as OrchestrationV2ConversationMessage);
 
 export interface TrafficSample {
   readonly bot: string;

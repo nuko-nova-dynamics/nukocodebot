@@ -233,7 +233,7 @@ it.effect("fires at most once when due and never fires before runAt", () => {
         note: "Verify staging deploy finished.",
       });
       assert.isDefined(scheduled.checkBackId);
-      assert.strictEqual(scheduled.checkBacks[0]?.setBy, "julio");
+      assert.strictEqual(scheduled.checkBacks[0]?.setBy, "owner");
 
       // Too early -> nothing sent.
       yield* TestClock.adjust("4 minutes");

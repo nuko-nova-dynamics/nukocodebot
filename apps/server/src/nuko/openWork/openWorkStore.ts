@@ -51,7 +51,7 @@ export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(functi
       run_id TEXT,
       title TEXT NOT NULL,
       machine TEXT,
-      by_julio INTEGER NOT NULL DEFAULT 0,
+      by_owner INTEGER NOT NULL DEFAULT 0,
       state TEXT NOT NULL,
       outcome TEXT,
       close_reason TEXT,
@@ -70,10 +70,19 @@ export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(functi
   const present = new Set(
     (yield* sql<{ name: string }>`PRAGMA table_info(nuko_open_work)`).map((column) => column.name),
   );
+  // Tables from before the owner setting name the owner's column and value after the first owner.
+  if (present.has("by_julio"))
+    yield* sql`ALTER TABLE nuko_open_work RENAME COLUMN by_julio TO by_owner`;
+  if (present.has("closed_by"))
+    yield* sql`UPDATE nuko_open_work SET closed_by = 'owner' WHERE closed_by = 'julio'`;
   for (const [name, type] of OPEN_WORK_COLUMNS) {
     if (!present.has(name))
       yield* sql.unsafe(`ALTER TABLE nuko_open_work ADD COLUMN ${name} ${type}`);
   }
+  yield* sql`
+    UPDATE nuko_open_work SET merge_grant_json = json_set(merge_grant_json, '$.grantedBy', 'owner')
+    WHERE json_valid(merge_grant_json) AND json_extract(merge_grant_json, '$.grantedBy') = 'julio'
+  `;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_open_work_thread ON nuko_open_work (thread_id)`;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_open_work_state ON nuko_open_work (state, changed_at)`;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_open_work_task_queue ON nuko_open_work (state, started_at)`;
@@ -92,14 +101,14 @@ export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(functi
  * `reported` and `closed` are settled: the Bot owes nothing. The others are open; `ended` is
  * open until the Bot tells the owner the outcome and marks it, or closes it.
  */
-/** `by_julio`: who asked for the work. Rows from before 2 existed hold only 0 and 1. */
-export const OPEN_WORK_NOT_JULIO = 0;
-export const OPEN_WORK_BY_JULIO = 1;
+/** `by_owner`: who asked for the work. Rows from before 2 existed hold only 0 and 1. */
+export const OPEN_WORK_NOT_OWNER = 0;
+export const OPEN_WORK_BY_OWNER = 1;
 /** The attestation could not tell, so it may be the owner's request. */
 export const OPEN_WORK_ORIGIN_UNKNOWN = 2;
 export type OpenWorkOrigin =
-  | typeof OPEN_WORK_NOT_JULIO
-  | typeof OPEN_WORK_BY_JULIO
+  | typeof OPEN_WORK_NOT_OWNER
+  | typeof OPEN_WORK_BY_OWNER
   | typeof OPEN_WORK_ORIGIN_UNKNOWN;
 
 export type OpenWorkLegacyRowState = "running" | "needsInput" | "ended" | "reported" | "closed";
@@ -190,11 +199,11 @@ export interface OpenWorkRow {
   readonly run_id: string | null;
   readonly title: string;
   readonly machine: string | null;
-  readonly by_julio: OpenWorkOrigin;
+  readonly by_owner: OpenWorkOrigin;
   readonly state: OpenWorkRowState;
   readonly outcome: NukoOpenWorkOutcome | null;
   readonly close_reason: string | null;
-  readonly closed_by: "bot" | "julio" | null;
+  readonly closed_by: "bot" | "owner" | null;
   readonly round: number;
   readonly started_at: string;
   readonly changed_at: string;
@@ -469,7 +478,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly runId: string | null;
       readonly machine: string | null;
       /** Null keeps the item's origin, as a follow-up does. */
-      readonly byJulio: OpenWorkOrigin | null;
+      readonly byOwner: OpenWorkOrigin | null;
       /** Undefined keeps existing grant; null clears; string replaces. */
       readonly mergeGrantJson?: string | null | undefined;
       /** True on fresh assignments; increments assignment_generation so prior PR bindings detach. */
@@ -483,7 +492,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     const rows = yield* sql<{ id: string }>`
       UPDATE nuko_open_work SET
         run_id = ${input.runId}, machine = COALESCE(${input.machine}, machine),
-        by_julio = COALESCE(${input.byJulio}, by_julio),
+        by_owner = COALESCE(${input.byOwner}, by_owner),
         merge_grant_json = CASE WHEN ${updateGrant} = 1 THEN ${grantValue} ELSE merge_grant_json END,
         assignment_generation = assignment_generation + ${bumpGeneration},
         state = 'running', outcome = NULL,
@@ -501,12 +510,12 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
   const updateSameRunGrant = Effect.fn("OpenWorkStore.updateSameRunGrant")(function* (
     existing: Pick<OpenWorkRow, "id" | "round" | "merge_grant_json">,
     nextGrantJson: string | null,
-    byJulio: OpenWorkOrigin | null,
+    byOwner: OpenWorkOrigin | null,
   ) {
     const rows = yield* sql<{ id: string }>`
       UPDATE nuko_open_work SET
         merge_grant_json = ${nextGrantJson},
-        by_julio = COALESCE(${byJulio}, by_julio)
+        by_owner = COALESCE(${byOwner}, by_owner)
       WHERE id = ${existing.id} AND round = ${existing.round}
         AND merge_grant_json IS ${existing.merge_grant_json}
       RETURNING id
@@ -527,7 +536,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly runId: string | null;
       readonly title: string;
       readonly machine: string | null;
-      readonly byJulio: OpenWorkOrigin;
+      readonly byOwner: OpenWorkOrigin;
       readonly mergeGrantJson?: string | null | undefined;
       /** Reconciles the existing stored grant inside the CAS retry loop on follow-ups. */
       readonly reconcileGrant?:
@@ -544,11 +553,11 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         if (kind === "followUp") return false;
         const rows = yield* sql<{ id: string }>`
           INSERT INTO nuko_open_work (
-            id, bot_thread_id, environment_id, thread_id, run_id, title, machine, by_julio,
+            id, bot_thread_id, environment_id, thread_id, run_id, title, machine, by_owner,
             merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at
           ) VALUES (
             ${input.id}, ${input.botThreadId}, ${input.environmentId}, ${input.threadId},
-            ${input.runId}, ${input.title}, ${input.machine}, ${input.byJulio},
+            ${input.runId}, ${input.title}, ${input.machine}, ${input.byOwner},
             ${input.mergeGrantJson ?? null}, 1, 'running', 1, ${input.at}, ${input.at}, ${input.at}
           )
           ON CONFLICT (bot_thread_id, environment_id, thread_id) DO NOTHING
@@ -563,8 +572,8 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         if (input.reconcileGrant !== undefined) {
           const nextGrant = input.reconcileGrant(existing.merge_grant_json);
           if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
-            const byJulio = input.byJulio === OPEN_WORK_BY_JULIO ? input.byJulio : null;
-            if (yield* updateSameRunGrant(existing, nextGrant, byJulio)) return false;
+            const byOwner = input.byOwner === OPEN_WORK_BY_OWNER ? input.byOwner : null;
+            if (yield* updateSameRunGrant(existing, nextGrant, byOwner)) return false;
             continue;
           }
         }
@@ -576,16 +585,16 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         if (input.reconcileGrant !== undefined) {
           const nextGrant = input.reconcileGrant(existing.merge_grant_json);
           if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
-            const byJulio = input.byJulio === OPEN_WORK_BY_JULIO ? input.byJulio : null;
-            if (yield* updateSameRunGrant(existing, nextGrant, byJulio)) return false;
+            const byOwner = input.byOwner === OPEN_WORK_BY_OWNER ? input.byOwner : null;
+            if (yield* updateSameRunGrant(existing, nextGrant, byOwner)) return false;
             continue;
           }
         }
         return false;
       }
       // A follow-up keeps who asked for the work; the owner's own follow-up makes it his.
-      const byJulio =
-        kind === "assignment" || input.byJulio === OPEN_WORK_BY_JULIO ? input.byJulio : null;
+      const byOwner =
+        kind === "assignment" || input.byOwner === OPEN_WORK_BY_OWNER ? input.byOwner : null;
       const mergeGrantJson =
         kind === "assignment"
           ? (input.mergeGrantJson ?? null)
@@ -597,7 +606,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       if (
         yield* reopen(existing, {
           ...input,
-          byJulio,
+          byOwner,
           mergeGrantJson,
           nextGeneration: kind === "assignment",
         })
@@ -616,7 +625,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     extra: {
       readonly outcome?: NukoOpenWorkOutcome;
       readonly reason?: string;
-      readonly closedBy?: "bot" | "julio";
+      readonly closedBy?: "bot" | "owner";
       /** For a move to `ended`: the run it ended at, when not the item's own run. */
       readonly endedRunId?: string;
       /** Refresh `last_activity_at` atomically with the transition (e.g. resuming from `needsInput`). */
@@ -842,7 +851,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     createTasks: Effect.fn("OpenWorkStore.createTasks")(function* (input: {
       readonly botThreadId: string;
       readonly owner: string;
-      readonly byJulio: OpenWorkOrigin;
+      readonly byOwner: OpenWorkOrigin;
       readonly tasks: ReadonlyArray<OpenWorkTaskCreateSpec>;
       readonly claim?:
         | {
@@ -1017,13 +1026,13 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
             const syntheticThreadId = `task:${spec.id}`;
             const inserted = yield* sql<OpenWorkRow>`
               INSERT INTO nuko_open_work (
-                id, bot_thread_id, environment_id, thread_id, run_id, title, machine, by_julio,
+                id, bot_thread_id, environment_id, thread_id, run_id, title, machine, by_owner,
                 state, round, started_at, changed_at, last_activity_at,
                 task_body, task_labels_json, task_needs_json, task_for, task_owner,
                 claim_epoch, claim_token, lease_until, claimed_by, claimed_machine
               ) VALUES (
                 ${spec.id}, ${input.botThreadId}, ${""}, ${syntheticThreadId}, ${null},
-                ${title}, ${claimedMachine}, ${input.byJulio},
+                ${title}, ${claimedMachine}, ${input.byOwner},
                 ${initialState}, 1, ${atIso}, ${atIso}, ${atIso},
                 ${spec.text}, ${labelsJson}, ${needsJson}, ${taskFor}, ${input.owner},
                 ${claimEpoch}, ${claimTokenHash}, ${leaseUntil}, ${claimedBy}, ${claimedMachine}

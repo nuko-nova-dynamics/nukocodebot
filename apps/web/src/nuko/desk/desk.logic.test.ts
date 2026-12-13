@@ -229,7 +229,7 @@ describe("buildMovingNow", () => {
     const rows = buildMovingNow({
       groups: groupBots([scout, worker, idle]),
       shellByKey: shellsByKey([scout, worker, idle]),
-      machineById: new Map([[HOME, "laptop.tail1.ts.net"]]),
+      machineById: new Map([[HOME, "laptop.example.ts.net"]]),
     });
     expect(
       rows.map((row) => [
@@ -518,7 +518,7 @@ describe("mergeBotCards", () => {
                 question("q22"),
                 question("q333", { status: "answered", delivery: "failed" } as never),
                 question("q4444", { status: "answered", delivery: "delivered" } as never),
-                question("q55555", { closed: { by: "julio" } } as never),
+                question("q55555", { closed: { by: "owner" } } as never),
                 // Held while linked machines decide which card stands: newer than q22.
                 question("q666666"),
               ],
@@ -711,7 +711,7 @@ describe("deskPreviewMessage", () => {
 describe("deskShortMachine", () => {
   it("cuts a machine label to its short host name", () => {
     expect(
-      ["instabox-nuko-7f3a2", "laptop.tail1.ts.net", "laptop", "the Mac", undefined].map(
+      ["instabox-nuko-7f3a2", "laptop.example.ts.net", "laptop", "the Mac", undefined].map(
         deskShortMachine,
       ),
     ).toEqual(["instabox", "laptop", "laptop", "the Mac", undefined]);

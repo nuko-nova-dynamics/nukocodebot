@@ -33,7 +33,7 @@ export type RsiViolationCode =
   | "ci_runner_visibility"
   | "human_time_estimate"
   | "unverified_live_status"
-  | "false_julio_rule_attribution"
+  | "false_owner_rule_attribution"
   | "recurring_human_friction_default"
   | "prescriptive_open_delegation";
 
@@ -128,6 +128,15 @@ const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (sql: SqlCli
       owner_message TEXT,
       created_at_ms INTEGER NOT NULL
     )
+  `;
+  // Codes from before the owner setting name the owner after the first owner.
+  yield* sql`
+    UPDATE nuko_correction_events SET category = 'false_owner_rule_attribution'
+    WHERE category = 'false_julio_rule_attribution'
+  `;
+  yield* sql`
+    UPDATE nuko_regression_cases SET expected_code = 'false_owner_rule_attribution'
+    WHERE expected_code = 'false_julio_rule_attribution'
   `;
 });
 

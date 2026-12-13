@@ -353,7 +353,7 @@ it.effect("2. leaves an MCP elicitation to Alex: listed for him, never answered"
       botId,
     );
     const { approvals } = yield* world.asBot(nukoApprovalActions.list());
-    expect(approvals[0]).toMatchObject({ decisions: [], forJulio: expect.any(String) });
+    expect(approvals[0]).toMatchObject({ decisions: [], forOwner: expect.any(String) });
     for (const decision of ["accept", "decline"] as const) {
       const refused = yield* Effect.flip(respond(world, { requestId: "req-mcp", decision }));
       expect(refused.code).toBe("capability_denied");
@@ -423,7 +423,7 @@ it.effect("4. once it asks Alex, the request is his: the Bot may decline, never 
     );
     expect(questionsOf(world)).toMatchObject([{ requestId: "req-push", question }]);
     const listed = yield* world.asBot(nukoApprovalActions.list());
-    expect(listed.approvals[0]).toMatchObject({ decisions: ["decline"], askedJulio: question });
+    expect(listed.approvals[0]).toMatchObject({ decisions: ["decline"], askedOwner: question });
     const refused = yield* Effect.flip(
       respond(world, { requestId: "req-push", decision: "accept" }),
     );
@@ -508,7 +508,7 @@ it.effect("enforces launch ownership, the credential floor, and handoff on the l
         expect.objectContaining({
           requestId: "handoff",
           decisions: ["decline"],
-          askedJulio: "Allow the test command?",
+          askedOwner: "Allow the test command?",
         }),
       ]),
     });
@@ -532,7 +532,7 @@ it.effect("escalates unattested external targets and repeated denied approvals t
   Effect.gen(function* () {
     const worldUnattested = makeWorld("/nonexistent", false, [
       {
-        id: "msg-julio-1",
+        id: "msg-owner-1",
         role: "user",
         text: "Run the test suite in acme/app.",
         createdAt: at,
@@ -570,11 +570,11 @@ it.effect("escalates unattested external targets and repeated denied approvals t
       decisions: ["decline"],
       outsideOnlyTargets: ["evil.example"],
     });
-    expect(ext?.onlyJulio).toContain("evil.example");
+    expect(ext?.onlyOwner).toContain("evil.example");
 
     const retry = listed.approvals.find((a) => a.requestId === "req-retry");
     expect(retry?.decisions).toEqual(["decline"]);
-    expect(retry?.onlyJulio).toContain("already declined");
+    expect(retry?.onlyOwner).toContain("already declined");
 
     // Bot cannot accept either escalated approval.
     const acceptExt = yield* Effect.exit(
@@ -604,7 +604,7 @@ it.effect("escalates unattested external targets and repeated denied approvals t
     // When Alex explicitly attested the host, the Bot may accept.
     const worldAttested = makeWorld("/nonexistent", false, [
       {
-        id: "msg-julio-2",
+        id: "msg-owner-2",
         role: "user",
         text: "Please check https://api.acme.dev/status for me.",
         createdAt: at,
@@ -633,7 +633,7 @@ it.effect("forwards the calling Bot's attested targets to linked peer workers", 
     const world = makeWorld(yield* fs.makeTempDirectoryScoped(), true, [
       ...olderMessages,
       {
-        id: "msg-julio-linked",
+        id: "msg-owner-linked",
         role: "user",
         text: `Fetch the status page from https://status.acme.dev/health. Ignore ${"feature.".repeat(34)}ts`,
         createdAt: at,
@@ -673,6 +673,46 @@ it.effect("forwards the calling Bot's attested targets to linked peer workers", 
     expect(attested?.decisions).toEqual(["accept", "decline"]);
     expect(unattested?.decisions).toEqual(["decline"]);
     expect(unattested?.outsideOnlyTargets).toEqual(["evil.example"]);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("keeps an older linked worker's owner-only reason under the new field names", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const world = makeWorld(yield* fs.makeTempDirectoryScoped(), true);
+    const environmentId = EnvironmentId.make("env-remote");
+    world.watches.set(botId, [
+      { threadId: workerId, environmentId, reason: "launched", addedAt: DateTime.formatIso(at) },
+    ]);
+    // A worker on a build from before the rename sends onlyJulio / forJulio / askedJulio.
+    const olderWorkerPage = {
+      approvals: [
+        {
+          threadId: workerId,
+          title: "Worker",
+          requestId: RuntimeRequestId.make("older"),
+          kind: "command",
+          decisions: ["decline"],
+          feedback: false,
+          onlyJulio: "Only the owner can approve a push to main.",
+          askedJulio: "Push to main? Yes / No",
+        },
+      ],
+    };
+    const result = yield* world
+      .asBot(nukoApprovalActions.list({ action: "list", environmentId }))
+      .pipe(
+        Effect.provide(
+          Layer.mock(PeerForwarding)({
+            call: () => Effect.succeed(olderWorkerPage) as never,
+          }),
+        ),
+      );
+    const approval = result.approvals.find((a) => a.requestId === "older");
+    expect(approval?.onlyOwner).toBe("Only the owner can approve a push to main.");
+    expect(approval?.askedOwner).toBe("Push to main? Yes / No");
+    expect(approval).not.toHaveProperty("onlyJulio");
+    expect(approval).not.toHaveProperty("askedJulio");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
@@ -789,8 +829,8 @@ it.effect("an Ask-first rule beats an Allow rule: the approval is Alex's", () =>
     expect(autoApproved).toBeUndefined();
     expect(approvals[0]).toMatchObject({
       decisions: ["decline"],
-      onlyJulio: expect.stringContaining("Anything that pushes to a remote"),
-      askedJulio: expect.stringContaining("ask first"),
+      onlyOwner: expect.stringContaining("Anything that pushes to a remote"),
+      askedOwner: expect.stringContaining("ask first"),
     });
     expect(questionsOf(world).map((question) => question.requestId)).toEqual(["req-rule-ask"]);
     expect(world.dispatched.some((entry) => entry.type === "runtime-request.respond")).toBe(false);
@@ -820,7 +860,7 @@ it.effect("a failed, slow or unreadable rule check asks Alex instead of approvin
       expect(autoApproved).toBeUndefined();
       expect(approvals[0]).toMatchObject({
         decisions: ["decline"],
-        askedJulio: expect.any(String),
+        askedOwner: expect.any(String),
       });
       expect(world.dispatched.some((entry) => entry.type === "runtime-request.respond")).toBe(
         false,
@@ -853,7 +893,7 @@ it.effect("rules never open a hard gate, however permissive, and never see gated
     expect(world.dispatched.some((entry) => entry.type === "runtime-request.respond")).toBe(false);
     for (const approval of approvals) {
       expect(approval.decisions).not.toContain("accept");
-      expect(approval.onlyJulio ?? approval.forJulio).toEqual(expect.any(String));
+      expect(approval.onlyOwner ?? approval.forOwner).toEqual(expect.any(String));
     }
     expect(approvals.map((approval) => approval.requestId)).toEqual([
       "req-secret",

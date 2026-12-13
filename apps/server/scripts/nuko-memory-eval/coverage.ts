@@ -8,7 +8,7 @@ import * as NodeSqlite from "node:sqlite";
 import { MessageId } from "@t3tools/contracts";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 
-import { nukoIsJulioMessage } from "../../src/nuko/botCreateTool.ts";
+import { nukoIsOwnerMessage } from "../../src/nuko/botCreateTool.ts";
 import { isProviderCommand } from "../../src/orchestration-v2/runOutput.ts";
 
 import { BOTS } from "./cases.ts";
@@ -32,7 +32,7 @@ type Kind = "started its own turn" | "recorded as steer" | "route unknown" | "pl
 export async function coverageReport(
   stateDb: string,
   since = "2026-11-29T14:00:00Z",
-  /** The owner's Honcho peer (NUKO_HONCHO_USER_PEER, else the owner's lowercased name). */
+  /** The owner's Honcho peer: NUKO_HONCHO_USER_PEER from the env file, else "owner". */
   ownerPeer = "owner",
 ) {
   const database = new NodeSqlite.DatabaseSync(stateDb, { readOnly: true });
@@ -75,13 +75,13 @@ export async function coverageReport(
     const honcho = new Set(
       sql(
         "honcho",
-        `select metadata->>'nuko_message_id' from messages where session_name = 'chat-${bot}' and peer_name = '${ownerPeer.replace(/'/gu, "''")}'`,
+        `select metadata->>'nuko_message_id' from messages where session_name = 'chat-${bot}' and peer_name = '${ownerPeer.replaceAll("'", "''")}'`,
       ).map(([id]) => id),
     );
     for (const row of rows) {
       const payload = JSON.parse(row.payload) as Payload;
       if (
-        !nukoIsJulioMessage(payload as Parameters<typeof nukoIsJulioMessage>[0]) ||
+        !nukoIsOwnerMessage(payload as Parameters<typeof nukoIsOwnerMessage>[0]) ||
         (payload.text ?? "").trim() === ""
       )
         continue;

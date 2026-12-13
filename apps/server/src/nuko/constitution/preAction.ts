@@ -42,7 +42,7 @@ export type PreActionViolationCode =
   | "ci_runner_visibility"
   | "human_time_estimate"
   | "unverified_live_status"
-  | "false_julio_rule_attribution"
+  | "false_owner_rule_attribution"
   | "recurring_human_friction_default"
   | "prescriptive_open_delegation"
   | "redundant_merge_ask"
@@ -993,7 +993,7 @@ const checkRuleAttribution = (
     if (!supported) {
       return {
         ok: false,
-        code: "false_julio_rule_attribution",
+        code: "false_owner_rule_attribution",
         message: renderOwnerText(
           "Do not attribute an unattested restriction to {{owner}} ('your standing rule'). Only rules in [{{Owner's}} Attested Rules] are {{owner-modifier}}-set; state Bot-chosen precautions as your own recommendation.",
         ),
@@ -1289,7 +1289,7 @@ const checkRedundantMergeAsk = (
       readonly host: string | null;
       readonly repo: string | null;
       readonly number: number;
-      readonly outcome: "auto_merge" | "waits_for_julio" | "recheck_unsafe";
+      readonly outcome: "auto_merge" | "waits_for_owner" | "recheck_unsafe";
     }
   >();
   for (const obs of observations) {

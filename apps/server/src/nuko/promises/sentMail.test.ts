@@ -24,9 +24,10 @@ import {
   type SentMailThread,
   upsertBriefMailExtractions,
 } from "./sentMail.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
 
-beforeEach(() => swapNukoOwner(JULIO_OWNER));
+beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 const access = { apiBase: "https://behest.test/api", authorization: "Bearer agent-token" };
 
@@ -78,7 +79,7 @@ const behest = (request: HttpClientRequest.HttpClientRequest): Response => {
       : executed({
           messages: [
             {
-              from: { address: "alex@acme.test" },
+              from: { address: "sam@acme.test" },
               to: [{ name: "Lena Park", address: "lena@park.test" }],
               cc: [{ address: "ops@acme.test" }],
               isSent: true,
@@ -120,7 +121,7 @@ const busy =
     if (action.type === "read-thread") {
       return executed({
         messages: Array.from({ length: messages }, (_, index) => ({
-          from: { address: "alex@acme.test" },
+          from: { address: "sam@acme.test" },
           isSent: true,
           date: index,
           body: { content: `${index} ${"word ".repeat(110)}` },
@@ -146,9 +147,9 @@ it.effect(
         { title: "Call with Dana", start: "2026-12-01T15:00:00Z" },
       ]);
       assert.deepStrictEqual(mail.notes, [
-        "Sent mail in 2 mailbox(es) was skipped: reading it needs Julio's approval.",
+        "Sent mail in 2 mailbox(es) was skipped: reading it needs Alex's approval.",
         "1 sent thread(s) could not be read.",
-        "1 calendar(s) were skipped: reading them needs Julio's approval.",
+        "1 calendar(s) were skipped: reading them needs Alex's approval.",
       ]);
       assert.isNull(mail.gap);
     }).pipe(withBehest(behest)),
@@ -259,7 +260,7 @@ it.effect("reads only the last 14 days of a thread an old one's reply woke up", 
   }),
 );
 
-it.effect("pairs each draft with what Julio sent after it, once, and strips quoted replies", () =>
+it.effect("pairs each draft with what Alex sent after it, once, and strips quoted replies", () =>
   Effect.gen(function* () {
     const at = (iso: string) => Date.parse(iso);
     const sent = (date: string, content: string) => ({
@@ -349,9 +350,9 @@ it.effect(
         subject: "Contract",
         messages: [
           {
-            from: "alex@acme.test",
+            from: "sam@acme.test",
             to: "ana@acme.test",
-            sentByJulio: true,
+            sentByOwner: true,
             at: "2026-12-08T10:00:00.000Z",
             text: "I will send the signed contract tomorrow.",
           },
@@ -363,8 +364,8 @@ it.effect(
           ...threadA.messages,
           {
             from: "ana@acme.test",
-            to: "alex@acme.test",
-            sentByJulio: false,
+            to: "sam@acme.test",
+            sentByOwner: false,
             at: "2026-12-09T07:00:00.000Z",
             text: "Received, thanks!",
           },

@@ -81,12 +81,12 @@ export const nukoDeriveBotTurnTaskGrant = Effect.fn("NukoConstitution.deriveBotT
     if (callerRun === null) return undefined;
     const turn = yield* nukoAttestedTurn(threads, botThreadId, callerRun);
     if (turn === undefined) return undefined;
-    if (turn.byJulio && turn.starter !== undefined) {
+    if (turn.byOwner && turn.starter !== undefined) {
       const ownerMsgs = [turn.starter, ...turn.steers];
       const latestOwner = ownerMsgs.at(-1)!;
       const grantedAtMs = DateTime.toEpochMillis(latestOwner.createdAt);
       const grant = deriveTaskGrantFromOwnerTurn({
-        byJulio: true,
+        byOwner: true,
         originBotThreadId: botThreadId,
         originRunId: turn.runId,
         grantedAtMs,
@@ -101,7 +101,7 @@ export const nukoDeriveBotTurnTaskGrant = Effect.fn("NukoConstitution.deriveBotT
     if (turn.steers.length > 0) {
       const latestSteer = turn.steers.at(-1)!;
       const vetoGrant = deriveTaskGrantFromOwnerTurn({
-        byJulio: true,
+        byOwner: true,
         originBotThreadId: botThreadId,
         originRunId: turn.runId,
         grantedAtMs: DateTime.toEpochMillis(latestSteer.createdAt),

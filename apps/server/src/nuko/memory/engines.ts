@@ -109,7 +109,7 @@ export interface RecallBudget {
 
 export interface ChatLine {
   readonly id: string;
-  readonly author: "julio" | "bot";
+  readonly author: "owner" | "bot";
   readonly text: string;
   /** When it was written, as an ISO timestamp. */
   readonly at?: string | undefined;

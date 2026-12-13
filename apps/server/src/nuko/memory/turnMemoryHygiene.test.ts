@@ -1989,11 +1989,11 @@ describe("turnMemory hygiene", () => {
         expect(recalls).toBe(0);
         expect(observedGraphiti).toEqual([
           { author: "bot", text: "We deploy production services to Railway." },
-          { author: "julio", text: "Thanks" },
+          { author: "owner", text: "Thanks" },
         ]);
         expect(observedHoncho).toEqual([
           { author: "bot", text: "We deploy production services to Railway." },
-          { author: "julio", text: "Thanks" },
+          { author: "owner", text: "Thanks" },
         ]);
 
         // Trivial ack with no prior assistant reply, or after a trivial assistant ack, is skipped.

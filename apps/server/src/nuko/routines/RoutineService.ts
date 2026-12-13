@@ -68,7 +68,7 @@ import { forkParked } from "../../serverActivation.ts";
 import { nukoRoutineModelFallback } from "../backupModel.ts";
 import { nukoBotRoster } from "../botRoster.ts";
 import { catchUpRoutinePrompt } from "../catchUpRoutinePrompt.ts";
-import { nukoIsJulioMessage } from "../julioMessage.ts";
+import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { recordCatchUpRoutineFailure } from "../maintenanceStatus.ts";
 import {
   DREAM_FAILED_TEXT,
@@ -202,7 +202,7 @@ const sameFallback = (left: ModelSelection | null, right: ModelSelection | null)
 /**
  * Who asks. The user saves anything from the Bot's page (`by` says where they approved a Bot's
  * change). A Bot's save that would run faster than hourly waits for the user's approval instead
- * of taking effect, unless the user's own message (`ownerMessageId`) started the Bot's turn.
+ * of taking effect, unless the user's own message (`ownerMessageId`, the owner's message) started the Bot's turn.
  */
 export type RoutineActor =
   | { readonly kind: "user"; readonly by?: "page" | "card" | undefined }
@@ -1555,7 +1555,7 @@ const make = Effect.gen(function* () {
       shell.autoSettleDisabledAt == null &&
       shell.pendingRuntimeRequest == null &&
       (shell.pendingGuestMessageCount ?? 0) === 0 &&
-      !prompts.some((message) => nukoIsJulioMessage(message)) &&
+      !prompts.some((message) => nukoIsOwnerMessage(message)) &&
       !visibleThreadPullRequests(shell.pullRequests ?? []).some(
         (link) =>
           link.snapshot === null || link.snapshot.state === "open" || link.watch !== undefined,
@@ -2406,7 +2406,7 @@ const make = Effect.gen(function* () {
         event.payload.role === "user" &&
         event.payload.notification === undefined &&
         event.payload.delegatedCompletion === undefined &&
-        nukoIsJulioMessage(event.payload)
+        nukoIsOwnerMessage(event.payload)
       ) {
         return recordUserActivity(DateTime.formatIso(event.payload.createdAt));
       }

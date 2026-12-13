@@ -301,7 +301,7 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
         )`
       : sql`messages.thread_id = ${input.botThreadId}`;
 
-  // Apply the owner's-message check to the stored provenance before either search spends its candidate
+  // Apply nukoIsOwnerMessage (the owner's-message check) to the stored provenance before either search spends its candidate
   // budget. The projection codec omits absent optional fields; an explicit JSON null is invalid.
   // A missing source alone is allowed for legacy rows that explicitly record the owner.
   const ownerMessage = sql`(

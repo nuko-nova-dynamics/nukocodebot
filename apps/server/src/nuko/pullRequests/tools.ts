@@ -100,7 +100,7 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
     }),
     autoMerge: Schema.Boolean,
     grantStatus: Schema.optional(
-      Schema.Literals(["julio_task", "chief_of_staff", "standing_only", "unrequested", "withheld"]),
+      Schema.Literals(["owner_task", "chief_of_staff", "standing_only", "unrequested", "withheld"]),
     ),
     reasons: Schema.Array(Schema.String),
     proof: Proof,
@@ -307,12 +307,12 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
     }
     if (
       liveHoldMs !== undefined &&
-      (openWorkLookup.grant.kind !== "julio" ||
+      (openWorkLookup.grant.kind !== "owner" ||
         liveHoldMs >= (openWorkLookup.grant.grantedAtMs ?? 0))
     ) {
       return { kind: "withheld", grantedAtMs: liveHoldMs };
     }
-    if (openWorkLookup.grant.kind === "julio" && activeDerived !== undefined) {
+    if (openWorkLookup.grant.kind === "owner" && activeDerived !== undefined) {
       const turnMatchesPr = ownerTurnMatchesPullRequest(
         activeDerived.ownerText,
         input.pullRequestUrl,
@@ -347,7 +347,7 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
           bundleGrant = tg.mergeWithheld
             ? { kind: "withheld", grantedAtMs: tg.grantedAtMs }
             : {
-                kind: "julio",
+                kind: "owner",
                 allowedBaseBranches: tg.allowedBaseBranches,
                 grantedAtMs: tg.grantedAtMs,
               };
@@ -380,26 +380,26 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
       openWorkGrant?.kind === "withheld" ? grantTs(openWorkGrant) : -1,
     );
     const newerOwner = [bundleGrant, openWorkGrant].find(
-      (grant): grant is Extract<MergeTaskGrant, { readonly kind: "julio" }> =>
+      (grant): grant is Extract<MergeTaskGrant, { readonly kind: "owner" }> =>
         grant !== undefined &&
         grant !== null &&
-        grant.kind === "julio" &&
+        grant.kind === "owner" &&
         grantTs(grant) > withheldTs,
     );
     return newerOwner ?? { kind: "withheld", grantedAtMs: withheldTs };
   }
-  if (bundleGrant?.kind === "julio" || openWorkGrant?.kind === "julio") {
+  if (bundleGrant?.kind === "owner" || openWorkGrant?.kind === "owner") {
     const turnMatchesPr =
       activeDerived !== undefined &&
       ownerTurnMatchesPullRequest(activeDerived.ownerText, input.pullRequestUrl);
     const branches = [
       ...new Set([
-        ...(bundleGrant?.kind === "julio" ? (bundleGrant.allowedBaseBranches ?? []) : []),
-        ...(openWorkGrant?.kind === "julio" ? (openWorkGrant.allowedBaseBranches ?? []) : []),
+        ...(bundleGrant?.kind === "owner" ? (bundleGrant.allowedBaseBranches ?? []) : []),
+        ...(openWorkGrant?.kind === "owner" ? (openWorkGrant.allowedBaseBranches ?? []) : []),
         ...(turnMatchesPr ? activeDerived.grant.allowedBaseBranches : []),
       ]),
     ].toSorted();
-    return { kind: "julio", allowedBaseBranches: branches };
+    return { kind: "owner", allowedBaseBranches: branches };
   }
   if (openWorkGrant?.kind === "unrequested") {
     return input.callerIsChief ? { kind: "chief" } : { kind: "unrequested" };
@@ -409,7 +409,7 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
     ownerTurnMatchesPullRequest(activeDerived.ownerText, input.pullRequestUrl)
   ) {
     return {
-      kind: "julio",
+      kind: "owner",
       allowedBaseBranches: activeDerived.grant.allowedBaseBranches,
       grantedAtMs: activeDerived.grant.grantedAtMs,
     };
@@ -419,11 +419,11 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
 
 const grantStatusOf = (
   grant: MergeTaskGrant | undefined,
-): "julio_task" | "chief_of_staff" | "standing_only" | "unrequested" | "withheld" =>
+): "owner_task" | "chief_of_staff" | "standing_only" | "unrequested" | "withheld" =>
   grant === undefined
     ? "standing_only"
-    : grant.kind === "julio"
-      ? "julio_task"
+    : grant.kind === "owner"
+      ? "owner_task"
       : grant.kind === "chief"
         ? "chief_of_staff"
         : grant.kind;

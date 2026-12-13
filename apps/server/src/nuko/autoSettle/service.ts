@@ -34,7 +34,7 @@ import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
 import { nukoBotRoster } from "../botRoster.ts";
-import { nukoIsJulioMessage } from "../julioMessage.ts";
+import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { linkedWorkerScope } from "../linkedWorkerLaunches.ts";
 import {
   finishedLaunch,
@@ -433,7 +433,7 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
     const hasHumanFollowUp = userMessages.some((message, index) => {
       if (index === 0 && input.deliveryKind === "open_work") return false;
       return (
-        nukoIsJulioMessage(message) ||
+        nukoIsOwnerMessage(message) ||
         (input.deliveryKind === "launch" && message.context?.guest !== undefined)
       );
     });

@@ -59,7 +59,7 @@ import {
   isNotDelivered,
   world,
   fromBot,
-  fromJulio,
+  fromOwner,
   answer,
   reply,
   continued,
@@ -78,7 +78,7 @@ describe("nukoDeliverBotReply", () => {
       const pdf = fromBot(peer, { nukoBotTurn, text: "Restore the PDF?" });
       const restore = answer("Restore the exact emailed copy.", "pdf-answer");
       const behest = fromBot(peer, { id: "approval", nukoBotTurn, text: "Why was mail held?" });
-      const owner = { ...fromJulio, text: "Send this screenshot too." };
+      const owner = { ...fromOwner, text: "Send this screenshot too." };
       const explanation =
         "Here's what happened, Example Studio. The task was shared.\n\nUse a fresh task.";
       const final = answer("Sent the screenshot.\n\n---\n\n" + explanation, "mail-answer");
@@ -139,7 +139,7 @@ describe("nukoDeliverBotReply", () => {
     const { threads, sent } = world({
       messages: [
         bot,
-        fromJulio,
+        fromOwner,
         answer(
           "Example Studio, Example Church and Behest are idle.\n\n**Example Studio:** Use the PDF.\n\n**Example Church:** Private update.\nMore details.",
         ),
@@ -224,7 +224,7 @@ describe("nukoDeliverBotReply", () => {
     "d5d4be75a7 tells a Bot only that the turn ended when its message joined someone else's",
     () => {
       const alex = world({
-        messages: [fromJulio, fromBot(chief, { id: "message-steer" }), answer("Filed, Alex.")],
+        messages: [fromOwner, fromBot(chief, { id: "message-steer" }), answer("Filed, Alex.")],
       });
       const byWorker = world({
         messages: [fromBot(worker), fromBot(chief, { id: "message-steer" }), answer("Built it.")],
@@ -247,9 +247,9 @@ describe("nukoDeliverBotReply", () => {
   it.effect(
     "01fc817127 tells the Bot that started a turn Alex joined that its message started it",
     () => {
-      const answered = world({ messages: [fromBot(chief), fromJulio, answer("Done, both.")] });
+      const answered = world({ messages: [fromBot(chief), fromOwner, answer("Done, both.")] });
       const toolsOnly = world({
-        messages: [fromBot(chief), fromJulio],
+        messages: [fromBot(chief), fromOwner],
         toolCalls: [{ toolName: "t3_bot_tools_update", input: { action: "check" } }],
       });
       return Effect.gen(function* () {
@@ -397,7 +397,7 @@ describe("nukoDeliverBotReply", () => {
       const toolCalls = [{ toolName: "t3_bot_tools_update", input: { action: "check" } }];
       const own = world({ messages: [fromBot(chief), answer(" ")], toolCalls });
       const joined = world({
-        messages: [fromJulio, fromBot(chief, { id: "message-steer" })],
+        messages: [fromOwner, fromBot(chief, { id: "message-steer" })],
         toolCalls,
       });
       return Effect.gen(function* () {
@@ -1112,7 +1112,7 @@ it.effect(
   "c8d5d2f587 tells a Bot that joined the turn the work goes on when it ends with work running",
   () => {
     const { threads, sent } = world({
-      messages: [fromJulio, fromBot(chief, { id: "message-steer" })],
+      messages: [fromOwner, fromBot(chief, { id: "message-steer" })],
       background: [{ taskId: "task-build", kind: "command", awaited: true }],
     });
     return Effect.gen(function* () {
@@ -1141,8 +1141,8 @@ it.effect.each([
     background,
   });
   const joined = world({
-    messages: [fromJulio, fromBot(chief), answer(text)],
-    runs: [olderRun, { id: runId, status: "completed", userMessageId: fromJulio.id }],
+    messages: [fromOwner, fromBot(chief), answer(text)],
+    runs: [olderRun, { id: runId, status: "completed", userMessageId: fromOwner.id }],
     background,
   });
   return Effect.gen(function* () {
@@ -1553,7 +1553,7 @@ describe("a Bot's owed answer across a restart", () => {
   it.effect(
     "4d7a2716b2 owes nothing for a turn no Bot's message started, or on a thread that is no Bot",
     () => {
-      const { threads, sent } = world({ messages: [fromJulio, answer("Filed.")] });
+      const { threads, sent } = world({ messages: [fromOwner, answer("Filed.")] });
       return Effect.gen(function* () {
         const exit = yield* Effect.exit(
           inProcess(
@@ -1561,7 +1561,7 @@ describe("a Bot's owed answer across a restart", () => {
             Effect.gen(function* () {
               yield* project({
                 runs: [{ id: runId, status: "running" }],
-                messages: [fromJulio, answer("Filed.")],
+                messages: [fromOwner, answer("Filed.")],
               });
               yield* settle(runId);
               yield* project({

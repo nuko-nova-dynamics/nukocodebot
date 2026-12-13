@@ -1282,7 +1282,7 @@ export interface ApprovalTaintResult {
 
 /**
  * Fail-closed taint check applied only after `classifyBotApproval` returns `bot`. It can only
- * downgrade `bot` to `julio` (the owner), never widen `julio`/`person` or bypass `credentialFloor.ts`.
+ * downgrade `bot` to `owner`, never widen `owner`/`person` or bypass `credentialFloor.ts`.
  */
 export function evaluateApprovalTaint(input: {
   readonly kind: string;

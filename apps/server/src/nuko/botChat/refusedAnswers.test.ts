@@ -105,15 +105,15 @@ it.effect("leaves out a card answer no provider took, and nothing else of its ru
       message("answer:dropped", "run-dropped", answer("q3")),
       message("answer:taken", "run-taken", answer("q4")),
       message("answer:delivered", "run-delivered", answer("q5")),
-      message("message:julio", "run-message", MessageId.make("message:julio")),
+      message("message:owner", "run-message", MessageId.make("message:owner")),
     ];
     const kept = yield* nukoWithoutRefusedAnswers(records, threadId, items);
     assert.deepStrictEqual(
       kept.map((item) => item.id),
-      ["error:run-refused", "answer:taken", "answer:delivered", "message:julio"],
+      ["error:run-refused", "answer:taken", "answer:delivered", "message:owner"],
     );
     // No card answer: nothing read.
-    const ordinary = [message("message:julio", "run-message", MessageId.make("message:julio"))];
+    const ordinary = [message("message:owner", "run-message", MessageId.make("message:owner"))];
     const unread: Pick<ProjectionStoreV2Shape, "getThreadRecords" | "findFirstManualContinuation"> =
       {
         getThreadRecords: () => Effect.die("read for history without a card answer"),
@@ -156,7 +156,7 @@ it.effect("keeps an answer the first attempt took when the restart's attempt was
     const items = [
       message("answer:restarted", "run-restarted", answer("q1")),
       { id: "output:restarted", type: "assistant_message", runId: "run-restarted" } as never,
-      message("restart:julio", "run-restarted", MessageId.make("message:restart"), {
+      message("restart:owner", "run-restarted", MessageId.make("message:restart"), {
         inputIntent: "steer",
         status: "failed",
       }),
@@ -164,7 +164,7 @@ it.effect("keeps an answer the first attempt took when the restart's attempt was
     const kept = yield* nukoWithoutRefusedAnswers(records, threadId, items);
     assert.deepStrictEqual(
       kept.map((item) => item.id),
-      ["answer:restarted", "output:restarted", "restart:julio"],
+      ["answer:restarted", "output:restarted", "restart:owner"],
     );
   }),
 );

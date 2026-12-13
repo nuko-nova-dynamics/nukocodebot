@@ -86,7 +86,7 @@ export const capture = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 
 export const render = (
   metadata: { readonly nukoBotTurn?: NukoBotTurn },
-  text = "Use the JWC colors.",
+  text = "Use the Example Church colors.",
 ) =>
   withMessageSenderNote(
     {

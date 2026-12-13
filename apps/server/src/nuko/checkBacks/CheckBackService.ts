@@ -165,7 +165,7 @@ export interface ScheduleCheckBackInput {
   readonly noSync?: boolean | undefined;
   /** Wake as soon as this is true; the time above becomes the deadline. */
   readonly until?: CheckBackUntil | undefined;
-  readonly setBy: "julio" | "bot";
+  readonly setBy: "owner" | "bot";
 }
 
 export class CheckBackService extends Context.Service<

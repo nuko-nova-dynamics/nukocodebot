@@ -128,7 +128,7 @@ describe("a Bot may accept only what the server can classify", () => {
         action: { type: "file_change", fileName: "File change" } as unknown as ApprovalAction,
       },
     ],
-    ["a Windows drive path", commandFacts("type C:\\Users\\julio\\notes.txt")],
+    ["a Windows drive path", commandFacts("type C:\\Users\\user\\notes.txt")],
     ["a Windows variable path", commandFacts("dir %USERPROFILE%\\Documents")],
     ["a Windows file change", fileFacts("src\\app.ts")],
     ["Nuko's secrets", commandFacts("ls /Users/alex/.nuko/userdata/secrets")],
@@ -139,7 +139,7 @@ describe("a Bot may accept only what the server can classify", () => {
       commandFacts('curl -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com'),
     ],
   ])("refuses %s", (_name, facts) => {
-    expect(verdict(facts as BotApprovalFacts)).toBe("julio");
+    expect(verdict(facts as BotApprovalFacts)).toBe("owner");
   });
 
   it.each([
@@ -268,7 +268,7 @@ describe.each([false, true])("command and path limits with Acts for me %s", (act
     "cat .zsh_history",
     "cat profiles/Cookies",
   ])("routes %s to Alex", (input) => {
-    expect(verdict({ ...commandFacts(input), ...scope })).toBe("julio");
+    expect(verdict({ ...commandFacts(input), ...scope })).toBe("owner");
   });
 
   it.each([
@@ -276,7 +276,7 @@ describe.each([false, true])("command and path limits with Acts for me %s", (act
     "/Users/j/Projects/app/my secrets.json",
     "config/master.key",
   ])("routes a file change to %s to Alex", (path) => {
-    expect(verdict({ ...fileFacts(path), ...scope })).toBe("julio");
+    expect(verdict({ ...fileFacts(path), ...scope })).toBe("owner");
   });
 
   it("keeps redirect destinations in scope even when the content is literal text", () => {
@@ -285,13 +285,13 @@ describe.each([false, true])("command and path limits with Acts for me %s", (act
         ...commandFacts("echo 'a b' >> ~/Projects/app/note"),
         ...scope,
       }),
-    ).toBe(actsForMe ? "bot" : "julio");
+    ).toBe(actsForMe ? "bot" : "owner");
   });
 
   it.each(["/", "/Users"])("routes commands in a workspace rooted at %s to Alex", (root) => {
     expect(
       verdict({ ...commandFacts("cat ~/Documents/notes.md"), ...scope, workspace: root }),
-    ).toBe("julio");
+    ).toBe("owner");
   });
 
   it.each(["pnpm test", "git push origin feature/auth", "rm -rf ./build", "cp -t./build x"])(
@@ -334,7 +334,7 @@ describe.each([false, true])("protected approvals with Acts for me %s", (actsFor
         statePaths: ["/state/custom"],
         privateRoots: ["/tmp/owned-worker"],
       }),
-    ).toBe("julio");
+    ).toBe("owner");
   });
 });
 
@@ -350,8 +350,8 @@ it("checks every part against the workspace, assigned projects and private folde
     kind: "bot",
     needsAuthority: true,
   });
-  expect(verdict({ ...facts, actsForMe: false })).toBe("julio");
-  expect(verdict({ ...facts, actsForMe: true, privateRoots: [] })).toBe("julio");
+  expect(verdict({ ...facts, actsForMe: false })).toBe("owner");
+  expect(verdict({ ...facts, actsForMe: true, privateRoots: [] })).toBe("owner");
   expect(
     verdict({ ...fileFacts(`${target}/notes.md`), projectRoots: [target], actsForMe: true }),
   ).toBe("bot");
@@ -361,7 +361,7 @@ it("checks every part against the workspace, assigned projects and private folde
       projectRoots: [`${home}/Library`],
       actsForMe: true,
     }),
-  ).toBe("julio");
+  ).toBe("owner");
 });
 
 it("allows standard HTTP metadata headers on curl while rejecting custom or expanding headers", () => {
@@ -385,7 +385,7 @@ it("allows standard HTTP metadata headers on curl while rejecting custom or expa
     `wget --hea=X-Trace:demo ${url}`,
     `wget --he X-Trace:demo ${url}`,
   ]) {
-    expect(verdict(commandFacts(cmd)), cmd).toBe("julio");
+    expect(verdict(commandFacts(cmd)), cmd).toBe("owner");
   }
 });
 

@@ -23,10 +23,10 @@ import {
   nukoSharedMemoryNotice,
 } from "./setupNudge.ts";
 
-const ownerTurn = vi.hoisted(() => ({ byJulio: true, startedByJulio: true }));
+const ownerTurn = vi.hoisted(() => ({ byOwner: true, startedByOwner: true }));
 vi.mock("../callerTurn.ts", () => ({
   nukoCallerTurn: () =>
-    Effect.succeed({ ...ownerTurn, runId: null, someByJulio: false, julioMessageId: null }),
+    Effect.succeed({ ...ownerTurn, runId: null, someByOwner: false, ownerMessageId: null }),
 }));
 
 /** A database file opened with the server's worker connections, where statements interleave. */
@@ -113,7 +113,7 @@ describe("memory-off notice", () => {
 describe("memory setup nudge cadence", () => {
   it.effect("nudges on a Bot's first read, then at most once a week per install", () =>
     Effect.gen(function* () {
-      Object.assign(ownerTurn, { byJulio: true, startedByJulio: true });
+      Object.assign(ownerTurn, { byOwner: true, startedByOwner: true });
       assert.isDefined((yield* read(botA)).tellOwner, "first read on the install");
       const again = yield* read(botA);
       assert.isUndefined(again.tellOwner, "second read the same week");
@@ -136,9 +136,9 @@ describe("memory setup nudge cadence", () => {
 
   it.effect("holds the nudge for a turn the owner did not start, and for a heartbeat run", () =>
     Effect.gen(function* () {
-      Object.assign(ownerTurn, { byJulio: false, startedByJulio: false });
+      Object.assign(ownerTurn, { byOwner: false, startedByOwner: false });
       assert.isUndefined((yield* read(botA)).tellOwner, "a wake or Bot-message turn");
-      Object.assign(ownerTurn, { byJulio: true, startedByJulio: true });
+      Object.assign(ownerTurn, { byOwner: true, startedByOwner: true });
       const heartbeat = caller(ThreadId.make("thread:heartbeat"), { heartbeatOf: botA });
       assert.isUndefined((yield* read(botA, {}, heartbeat)).tellOwner, "a heartbeat run");
       // Neither counted as delivered.
@@ -148,15 +148,15 @@ describe("memory setup nudge cadence", () => {
 
   it.effect("nudges in a turn the owner started even after a Bot's steer", () =>
     Effect.gen(function* () {
-      Object.assign(ownerTurn, { byJulio: false, startedByJulio: true });
+      Object.assign(ownerTurn, { byOwner: false, startedByOwner: true });
       assert.isDefined((yield* read(botA)).tellOwner);
-      Object.assign(ownerTurn, { byJulio: true, startedByJulio: true });
+      Object.assign(ownerTurn, { byOwner: true, startedByOwner: true });
     }).pipe(Effect.provide(Sqlite.layerMemory)),
   );
 
   it.effect("gives out one nudge when reads arrive at the same moment", () =>
     Effect.gen(function* () {
-      Object.assign(ownerTurn, { byJulio: true, startedByJulio: true });
+      Object.assign(ownerTurn, { byOwner: true, startedByOwner: true });
       const nudged = (reads: ReadonlyArray<{ readonly tellOwner?: string | undefined }>) =>
         reads.filter((notice) => notice.tellOwner !== undefined).length;
       const first = yield* Effect.all(

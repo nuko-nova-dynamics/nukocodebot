@@ -13,7 +13,7 @@ import * as BotService from "../../../bots/BotService.ts";
 import * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
 import type { ProjectionStoreV2Shape } from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
-import { nukoIsJulioMessage } from "../../julioMessage.ts";
+import { nukoIsOwnerMessage } from "../../ownerMessage.ts";
 import { nukoQuestionAnswerMessageId } from "../../botChat/answerMessage.ts";
 import {
   nukoBotAskAction,
@@ -113,14 +113,14 @@ it.effect("#470 Alex can dismiss an open or failed card without messaging the Bo
     assert.strictEqual(dismissed.status, "answered");
     assert.strictEqual(dismissed.delivery, "delivered");
     assert.isNull(dismissed.answer);
-    assert.deepStrictEqual(dismissed.closed, { by: "julio" });
+    assert.deepStrictEqual(dismissed.closed, { by: "owner" });
     // Older apps still decode the closed card cleanly.
     const legacy = decodeLegacyQuestion(dismissed);
     assert.isNull(legacy.answer);
 
     // Idempotent if dismissed a second time; refuses another Bot's thread id.
     const again = yield* chat.dismissQuestion({ threadId: botId, questionId: openId });
-    assert.deepStrictEqual(again.closed, { by: "julio" });
+    assert.deepStrictEqual(again.closed, { by: "owner" });
     const wrongBot = yield* chat
       .dismissQuestion({ threadId: ThreadId.make("bot-other"), questionId: openId })
       .pipe(Effect.flip);
@@ -153,7 +153,7 @@ it.effect("#470 Alex can dismiss an open or failed card without messaging the Bo
       threadId: botId,
       questionId: failedId,
     });
-    assert.deepStrictEqual(dismissedFailed.closed, { by: "julio" });
+    assert.deepStrictEqual(dismissedFailed.closed, { by: "owner" });
     const waitingAfter = yield* chat.questionsWaiting.pipe(Stream.runHead);
     if (waitingAfter._tag !== "Some") throw new Error("Expected waiting snapshot");
     assert.deepStrictEqual(waitingAfter.value, []);
@@ -294,7 +294,7 @@ it.effect(
           Effect.provideService(NukoQuestionDelivery, delivery),
         );
 
-      // 1. Reporter opens a forJulio card, a draft (onlyJulio) card, and an RSI (onlyJulio) card.
+      // 1. Reporter opens a forOwner card, a draft (onlyOwner) card, and an RSI (onlyOwner) card.
       const { questionId: mergeCardId } = yield* chat.ask({
         botThreadId: reporterId,
         question: "Merge PR #1559?",
@@ -393,7 +393,7 @@ it.effect(
       assert.include(chiefSubjectAsk.next, "t3_bot_question_answer");
       assert.include(chiefSubjectAsk.next, mergeCardId);
 
-      // 5. Non-chief Bot, own card, non-reporting Bot, onlyJulio cards, and secret text are denied.
+      // 5. Non-chief Bot, own card, non-reporting Bot, onlyOwner cards, and secret text are denied.
       const nonChiefErr = yield* runWith(
         reporterId,
         nukoBotQuestionAnswerAction({ questionId: mergeCardId, option: 0 }),
@@ -451,7 +451,7 @@ it.effect(
       ).pipe(Effect.flip);
       assert.strictEqual(secretErr.code, "capability_denied");
 
-      // Direct service-layer guard also blocks chief answers on onlyJulio cards.
+      // Direct service-layer guard also blocks chief answers on onlyOwner cards.
       const directRsiErr = yield* chat
         .recordAnswer({
           threadId: reporterId,
@@ -463,7 +463,7 @@ it.effect(
         .pipe(Effect.flip);
       assert.include(directRsiErr.message, "Only Alex");
 
-      // 6. Chief answers the reporting Bot's forJulio card -> closes with answeredBy and delivers with chief provenance.
+      // 6. Chief answers the reporting Bot's forOwner card -> closes with answeredBy and delivers with chief provenance.
       const answered = yield* runWith(
         chiefId,
         nukoBotQuestionAnswerAction({ questionId: mergeCardId, option: 0 }),
@@ -483,7 +483,7 @@ it.effect(
       assert.strictEqual(reporterMsg?.senderThreadId, chiefId);
       assert.deepStrictEqual(reporterMsg?.nukoBotTurn, { bot: "Nico", actsForMe: true });
       assert.isFalse(
-        nukoIsJulioMessage(reporterMsg as unknown as Parameters<typeof nukoIsJulioMessage>[0]),
+        nukoIsOwnerMessage(reporterMsg as unknown as Parameters<typeof nukoIsOwnerMessage>[0]),
       );
       assert.include(
         String(reporterMsg?.text),
@@ -500,7 +500,7 @@ it.effect(
       assert.strictEqual(followerMsg?.senderThreadId, chiefId);
       assert.deepStrictEqual(followerMsg?.nukoBotTurn, { bot: "Nico", actsForMe: true });
       assert.isFalse(
-        nukoIsJulioMessage(followerMsg as unknown as Parameters<typeof nukoIsJulioMessage>[0]),
+        nukoIsOwnerMessage(followerMsg as unknown as Parameters<typeof nukoIsOwnerMessage>[0]),
       );
       assert.include(String(followerMsg?.text), "Nico (chief of staff) answered this");
 

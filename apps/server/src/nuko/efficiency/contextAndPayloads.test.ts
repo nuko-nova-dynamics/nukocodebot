@@ -48,7 +48,7 @@ import { graphitiEngine, graphitiSaveEpisodeId } from "../memory/graphiti.ts";
 import { makeTurnMemory, nukoPrepareTurnPrompt } from "../memory/turnMemory.ts";
 import { nukoCodexRuleEntries, nukoWithSessionRules } from "../sessionRules.ts";
 import { standbyReplyPrompt } from "../standby/replyPrompt.ts";
-import { nukoWorkerReplyPreviewLine } from "../workerJulioNote.ts";
+import { nukoWorkerReplyPreviewLine } from "../workerOwnerNote.ts";
 
 const botId = ThreadId.make("bot-eff-pr2");
 const botConfig: ThreadBotConfig = { enabled: true, muteChildren: false };
@@ -58,7 +58,7 @@ const topLevel = {
   relationshipToParent: null,
 } as const;
 
-const julioMsg = (id: string, text: string) => ({
+const ownerMsg = (id: string, text: string) => ({
   id: MessageId.make(id),
   role: "user" as const,
   text,
@@ -226,7 +226,7 @@ describe("PR 2 context, caching, memory, and payload efficiency", () => {
         let commit1: (key?: string) => Effect.Effect<void> = () => Effect.void;
         const firstPrompt = yield* turnMemory(
           botId,
-          julioMsg("m1", "Where does staging deploy?"),
+          ownerMsg("m1", "Where does staging deploy?"),
           [],
           "Where does staging deploy?",
           true,
@@ -242,7 +242,7 @@ describe("PR 2 context, caching, memory, and payload efficiency", () => {
         // If turn 1 was NOT accepted (dropped), retry still injects the fact.
         const retryPrompt = yield* turnMemory(
           botId,
-          julioMsg("m1b", "Where does staging deploy?"),
+          ownerMsg("m1b", "Where does staging deploy?"),
           [],
           "Where does staging deploy?",
           true,
@@ -262,7 +262,7 @@ describe("PR 2 context, caching, memory, and payload efficiency", () => {
         phase = 2;
         const secondPrompt = yield* turnMemory(
           botId,
-          julioMsg("m2", "How does canary rollout work on staging?"),
+          ownerMsg("m2", "How does canary rollout work on staging?"),
           [],
           "How does canary rollout work on staging?",
           true,
@@ -274,7 +274,7 @@ describe("PR 2 context, caching, memory, and payload efficiency", () => {
         // Turn 3 with no new facts omits the entire [Bot memory] frame!
         const thirdPrompt = yield* turnMemory(
           botId,
-          julioMsg("m3", "Any other staging notes?"),
+          ownerMsg("m3", "Any other staging notes?"),
           [],
           "Any other staging notes?",
           true,
@@ -286,7 +286,7 @@ describe("PR 2 context, caching, memory, and payload efficiency", () => {
         invalidateTurnRecallCache(botId, "own");
         const afterInvalidate = yield* turnMemory(
           botId,
-          julioMsg("m4", "Check staging again"),
+          ownerMsg("m4", "Check staging again"),
           [],
           "Check staging again",
           true,

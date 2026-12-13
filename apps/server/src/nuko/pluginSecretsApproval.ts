@@ -569,7 +569,7 @@ export const lookupProjectSecrets = Effect.fn("Nuko.lookupProjectSecrets")(funct
   }).pipe(Effect.orElseSucceed(() => ({ ok: false as const })));
 });
 
-const julio = (reason: string): BotApprovalVerdict => ({ kind: "julio", reason });
+const ownerOnly = (reason: string): BotApprovalVerdict => ({ kind: "owner", reason });
 
 function resolvePath(filePath: string, from: string, home: string): string | undefined {
   let absolute = filePath;
@@ -891,7 +891,7 @@ function extractProgramAndArgs(
 
 /**
  * Hard server-side guard: commands that change accounts, auth, billing, or production, or write
- * secret-bearing output to files on disk, stay Julio-only even when using project secrets.
+ * secret-bearing output to files on disk, stay owner-only even when using project secrets.
  */
 export function pluginSecretsRiskReason(command: string): string | undefined {
   const stripped = stripUnquotedShellComments(command);
@@ -962,35 +962,35 @@ export interface PluginSecretsApprovalFacts {
 /**
  * Classifies a `secrets-env` prompt for a Bot's worker: requires launch provenance, owned project
  * membership, and every tool-call secret tagged for that project in 1Password. Outside secrets,
- * unlaunched/unowned threads, and account/auth/billing/production commands stay `julio`.
+ * unlaunched/unowned threads, and account/auth/billing/production commands stay `owner`.
  */
 export function classifyPluginSecretsApproval(
   facts: PluginSecretsApprovalFacts,
 ): BotApprovalVerdict {
   const { parsed } = facts;
   if (!facts.launchedByBot) {
-    return julio("This thread was not launched by this Bot.");
+    return ownerOnly("This thread was not launched by this Bot.");
   }
   if (!facts.workerInBotProjects) {
-    return julio("This worker's project is not on this Bot's project list.");
+    return ownerOnly("This worker's project is not on this Bot's project list.");
   }
   if (facts.projectCheckoutMismatch === true) {
-    return julio("The worker's git checkout does not match this project's repository.");
+    return ownerOnly("The worker's git checkout does not match this project's repository.");
   }
   const projectSecrets = facts.projectSecrets;
   if (!projectSecrets.ok) {
-    return julio(
+    return ownerOnly(
       "The server could not verify these project secrets in 1Password (a 1Password service-account token is required via OP_SERVICE_ACCOUNT_TOKEN, Keychain 1password-service-account, or ~/.config/secrets-env/op.env).",
     );
   }
   const outside = parsed.secretNames.filter((name) => !projectSecrets.names.has(name));
   if (outside.length > 0) {
-    return julio(`It uses secrets outside this project: ${outside.join(", ")}.`);
+    return ownerOnly(`It uses secrets outside this project: ${outside.join(", ")}.`);
   }
 
   const workspace = facts.workspace?.replace(/\/+$/u, "");
   if (workspace === undefined || workspace === "") {
-    return julio("The worker has no workspace.");
+    return ownerOnly("The worker has no workspace.");
   }
   const managedWorkspace = isManagedWorktreeWorkspace(workspace, facts.home, facts.worktreesDir)
     ? workspace
@@ -1001,49 +1001,49 @@ export function classifyPluginSecretsApproval(
     inside(facts.home, workspace) ||
     isProtectedPath(workspace, pathFacts)
   ) {
-    return julio("The worker's workspace cannot be used as an approval scope.");
+    return ownerOnly("The worker's workspace cannot be used as an approval scope.");
   }
 
   if (parsed.operation === "write_secrets_file") {
-    return julio(
+    return ownerOnly(
       "Writing secrets into a file on disk stays owner-only because later commands can reuse those values without another approval.",
     );
   }
 
   // run_with_secrets
   if (parsed.command.length > 4_000) {
-    return julio("The command is too long for the Bot to inspect in full.");
+    return ownerOnly("The command is too long for the Bot to inspect in full.");
   }
   if (parsed.cwd !== undefined) {
     if (WINDOWS_PATH.test(parsed.cwd) || parsed.cwd.includes("\\")) {
-      return julio("It uses Windows paths, which a Bot cannot check.");
+      return ownerOnly("It uses Windows paths, which a Bot cannot check.");
     }
     if (parsed.cwd.split("/").includes("..")) {
-      return julio(
+      return ownerOnly(
         "The server cannot verify a working directory that traverses a parent directory.",
       );
     }
     const resolvedCwd = resolvePath(parsed.cwd, workspace, facts.home);
-    if (resolvedCwd === undefined) return julio("Its working directory cannot be placed.");
+    if (resolvedCwd === undefined) return ownerOnly("Its working directory cannot be placed.");
     if (isProtectedPath(resolvedCwd, pathFacts)) {
-      return julio("Its working directory is a protected path.");
+      return ownerOnly("Its working directory is a protected path.");
     }
     if (!inside(resolvedCwd, workspace)) {
-      return julio(`Its working directory is outside the workspace: ${parsed.cwd}`);
+      return ownerOnly(`Its working directory is outside the workspace: ${parsed.cwd}`);
     }
     facts.inspectPath?.(resolvedCwd);
   }
   if (WINDOWS_PATH.test(parsed.command)) {
-    return julio("It uses Windows paths, which a Bot cannot check.");
+    return ownerOnly("It uses Windows paths, which a Bot cannot check.");
   }
   const allowedNames = new Set(parsed.secretNames);
   const credentialReason = otherCredentialReason(parsed.command, allowedNames, facts.secretsPaths);
-  if (credentialReason !== undefined) return julio(credentialReason);
+  if (credentialReason !== undefined) return ownerOnly(credentialReason);
   if (PROTECTED_PATH.test(parsed.command)) {
-    return julio("It names a protected path.");
+    return ownerOnly("It names a protected path.");
   }
   const risk = pluginSecretsRiskReason(parsed.command);
-  if (risk !== undefined) return julio(risk);
+  if (risk !== undefined) return ownerOnly(risk);
 
   return { kind: "bot" };
 }

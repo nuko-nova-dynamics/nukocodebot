@@ -181,7 +181,7 @@ it.effect(
       // Alex-started reply addressed to the owning Bot wakes only the named Bot, keeping an
       // unrelated manual observer quiet (S5 + S9).
       yield* TestClock.adjust("10 seconds");
-      yield* bots.handleMilestone(yield* record(4, "julio", "Nico, the report is ready."));
+      yield* bots.handleMilestone(yield* record(4, "owner", "Nico, the report is ready."));
       assert.lengthOf(orchestration.sent, 3);
       assert.strictEqual(orchestration.sent[2]!.threadId, leader.id);
       assert.include(orchestration.sent[2]!.text, "Read run 4");
@@ -208,7 +208,7 @@ it.effect.each([
       yield* bots.forgetWorkerEnd(worker.id, routine.runId);
       yield* bots.addWatch(leader.id, { threadId: worker.id, reason: "manual" });
       yield* TestClock.adjust("1 minute");
-      const compact = yield* record(2, "julio", "", false, outcome);
+      const compact = yield* record(2, "owner", "", false, outcome);
       const run = orchestration.workerRuns.get(compact.runId)!.run;
       yield* sql`
         INSERT INTO orchestration_v2_projection_messages

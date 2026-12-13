@@ -91,7 +91,7 @@ const botActor = Effect.fn("RoutineTools.botActor")(function* (botThreadId: Thre
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const run = yield* nukoCallerRunFor(threads, botThreadId);
   const turn = run === null ? undefined : yield* nukoAttestedTurn(threads, botThreadId, run);
-  const ownerMessageId = turn?.julioMessageId ?? null;
+  const ownerMessageId = turn?.ownerMessageId ?? null;
   return ownerMessageId === null
     ? { kind: "bot" as const }
     : { kind: "bot" as const, ownerMessageId };

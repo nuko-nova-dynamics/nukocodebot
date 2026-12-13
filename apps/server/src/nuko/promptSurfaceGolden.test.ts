@@ -47,17 +47,18 @@ import { BotHistorySearchService } from "./memory/HistorySearchService.ts";
 import { registerBotMemoryTools } from "./memory/register.ts";
 import { OpenWork } from "./openWork/OpenWorkService.ts";
 import { hasOwnerTokens, ownerWords, setNukoOwner } from "./owner.ts";
+import { TEST_OWNER } from "./testOwner.ts";
 import * as NukoRoutineTools from "./routines/mcp.ts";
 import { RoutineService } from "./routines/RoutineService.ts";
 import { renderActiveBehaviorRulesText } from "./rsi/behaviorCurator.ts";
 import { RsiService } from "./rsi/RsiService.ts";
 import { nukoCodexRuleEntries, nukoWithSessionRules } from "./sessionRules.ts";
-import { TEST_OWNER } from "./testOwner.ts";
 import * as NukoThreadMove from "./threadProjectMove/mcp.ts";
 import { WatcherService } from "./watchers/WatcherService.ts";
 
 // What a Bot's provider receives from Nuko: assembled session rules per thread kind and every Nuko
-// tool as McpHttpServer registers it, rendered for the test owner. Regenerate only on purpose:
+// tool as McpHttpServer registers it. The test owner's render must match byte for byte.
+// Regenerate only on purpose:
 // NUKO_UPDATE_PROMPT_GOLDEN=1 vp test run <this file>.
 const GOLDEN_URL = new URL("./fixtures/promptSurface.golden.txt", import.meta.url);
 
@@ -83,7 +84,7 @@ const workerThread = {
 const findThread = (threadId: ThreadId) => Effect.succeed(threadId === BOT_ID ? botThread : null);
 
 const sharedRules: ReadonlyArray<LineageRuleEntry> = [
-  { id: "rule-1", scope: "shared", origin: "julio", text: "Give every time in Eastern time." },
+  { id: "rule-1", scope: "shared", origin: "owner", text: "Give every time in Eastern time." },
 ];
 const tombstones: ReadonlyArray<LineageTombstoneEntry> = [
   { id: "tomb-1", text: "Enforce a 200K token cap.", reason: "Retired by the owner." },
@@ -269,7 +270,7 @@ describe("Nuko prompt surface golden", () => {
   });
 
   it.each([
-    { name: "Riley", pronouns: "they" },
+    { name: "Sam", pronouns: "they" },
     { name: "Maria", pronouns: "she" },
     { name: "", pronouns: "he" },
   ] satisfies ReadonlyArray<NukoOwner>)(
@@ -286,7 +287,7 @@ describe("Nuko prompt surface golden", () => {
       // The two sender markers quote the line T3 writes (nukoBotTurnLine) and name the same owner.
       expect(rendered).toContain(`"acting for ${words.name}"`);
       expect(rendered).toContain(`"in a turn ${words.name} started"`);
-      expect(rendered).not.toMatch(new RegExp(String.raw`\b${TEST_OWNER.name}\b`, "u"));
+      expect(rendered).not.toMatch(new RegExp(`\\b${TEST_OWNER.name}\\b`, "u"));
       expect(hasOwnerTokens(rendered)).toBe(false);
       // The surface has no other "he" in it, so any left over would be the owner's.
       expect(rendered.match(/\b(?:[Hh]e|[Hh]is|[Hh]im|[Hh]imself)\b/gu) ?? []).toEqual([]);
@@ -294,7 +295,7 @@ describe("Nuko prompt surface golden", () => {
   );
 
   it("agrees each verb whose subject is they", async () => {
-    const rendered = await renderSurface({ name: "Riley", pronouns: "they" });
+    const rendered = await renderSurface({ name: "Sam", pronouns: "they" });
     expect(rendered).toContain("when they state or change one");
     expect(rendered).not.toMatch(
       /\bthey (?:needs|writes|says|gets|confirms|asks|sends|hears|corrects|states|changes|works|edits)\b/u,

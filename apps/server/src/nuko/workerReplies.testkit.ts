@@ -31,7 +31,7 @@ export const makeLinkedScope = (input: {
   thread: undefined,
   client: {
     sessionId: "session-1",
-    label: "hermes-home",
+    label: "home-server",
     access: "full-access",
     linked: true,
     peerEnvironmentId: EnvironmentId.make(input.environmentId),

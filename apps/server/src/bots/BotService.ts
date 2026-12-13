@@ -101,7 +101,7 @@ import { nukoStorePreferences } from "../nuko/botInstructionsVersions.ts"; // nu
 import { activeConstitutionStore } from "../nuko/constitution/store.ts"; // nuko:
 import { nukoLoadRunHumanReplies, nukoMessaged } from "../nuko/notifications/messagedKind.ts"; // nuko:
 import { hasAllOutboxSendDeliveries } from "../nuko/notifications/userDeliveryOutbox.ts"; // nuko:
-import { nukoWorkerOwnerNote } from "../nuko/workerJulioNote.ts"; // nuko:
+import { nukoWorkerOwnerNote } from "../nuko/workerOwnerNote.ts"; // nuko:
 import { nukoCommentsForRunningWorker } from "../nuko/pullRequestCommentWakes.ts"; // nuko:
 import {
   BATCH_WATCH_HOLD_MS,
@@ -1490,7 +1490,7 @@ const make = Effect.gen(function* () {
           // nuko: apply name-based urgency per recipient on the owner-started replies so a message
           // addressed to the owning Bot does not wake unrelated manual observers.
           const recipientAsks =
-            baseReply.origin === "julio" ? asksFor(watcherNames.get(botThreadId)) : baseReply.asks;
+            baseReply.origin === "owner" ? asksFor(watcherNames.get(botThreadId)) : baseReply.asks;
           yield* wake({
             botThreadId,
             key: "",

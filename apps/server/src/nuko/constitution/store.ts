@@ -160,6 +160,11 @@ const ensureTables = Effect.fn("NukoConstitution.ensureTables")(function* (
       updated_at_ms INTEGER NOT NULL
     )
   `;
+  // Rules from before the owner setting name the owner after the first owner.
+  yield* sql`
+    UPDATE nuko_attested_rules SET attestation = 'owner_' || substr(attestation, 7)
+    WHERE attestation IN ('julio_card_update', 'julio_preferences', 'julio_tombstone')
+  `;
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_attested_preferences (
       bot_thread_id TEXT PRIMARY KEY,
@@ -193,6 +198,9 @@ const ensureTables = Effect.fn("NukoConstitution.ensureTables")(function* (
     )
   `;
 });
+
+/** A signed bundle as it is stored. Normalized bundles are plain JSON, so this never throws. */
+const bundleJson = (bundle: SignedLineageBundle): string => JSON.stringify(bundle);
 
 const loadOrCreateSigningKey = Effect.fn("NukoConstitution.loadOrCreateSigningKey")(function* (
   sql: SqlClient.SqlClient,
@@ -362,7 +370,7 @@ function makeInternalConstitutionStore(
       .map((record) => ({
         id: record.ruleId,
         scope: "shared" as const,
-        origin: "julio" as const,
+        origin: "owner" as const,
         text: record.text,
       }))
       .toSorted((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
@@ -428,7 +436,7 @@ function makeInternalConstitutionStore(
       botThreadId,
       text,
       status: "tombstoned",
-      attestation: "julio_tombstone",
+      attestation: "owner_tombstone",
       tombstoneReason: input.reason.trim() || retiredByOwner(),
       createdAtMs: rules.get(ruleId)?.createdAtMs ?? nowMs,
       updatedAtMs: nowMs,
@@ -465,7 +473,7 @@ function makeInternalConstitutionStore(
         botThreadId,
         text,
         status,
-        attestation: status === "active" ? "julio_card_update" : "julio_tombstone",
+        attestation: status === "active" ? "owner_card_update" : "owner_tombstone",
         tombstoneReason: reason,
         createdAtMs: rules.get(ruleId)?.createdAtMs ?? nowMs,
         updatedAtMs: nowMs,
@@ -865,10 +873,18 @@ function makeInternalConstitutionStore(
     bundles.clear();
     for (const row of bundleRows) {
       const parsed = parseJson(row.bundle_json);
-      if (!verifyLineageBundle(parsed, key).valid) continue;
+      const verified = verifyLineageBundle(parsed, key);
+      if (!verified.valid) continue;
+      // A bundle signed before the owner setting names the owner after the first owner: re-sign it.
+      const bundle = signLineageBundle(verified.payload, key);
+      if (bundle.signature !== (parsed as SignedLineageBundle).signature)
+        yield* sql`
+          UPDATE nuko_thread_rule_bundles SET bundle_json = ${bundleJson(bundle)}
+          WHERE thread_id = ${row.thread_id}
+        `;
       bundles.set(ThreadId.make(row.thread_id), {
         parentThreadId: row.parent_thread_id === null ? null : ThreadId.make(row.parent_thread_id),
-        bundle: parsed as SignedLineageBundle,
+        bundle,
         peerIssuedAtMs: row.peer_issued_at_ms,
       });
     }

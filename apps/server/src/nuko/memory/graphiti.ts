@@ -413,7 +413,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
               {
                 id,
                 body:
-                  author === "julio"
+                  author === "owner"
                     ? `${ownerWords().Name}: ${clipMemoryText(text, LINE_LIMIT)}`
                     : `Bot: ${clipMemoryText(text, BOT_LINE_LIMIT)}`,
                 source: "message" as const,
