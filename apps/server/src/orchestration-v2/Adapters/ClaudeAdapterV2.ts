@@ -4041,9 +4041,9 @@ const withClaudeAppContext = (
   };
 };
 
-// nuko: a process kept for its background work has the rules it opened with in its system
-// prompt, so the first prompt after a change carries the current rules. A slash command keeps
-// its prompt as is (Claude runs it only when it opens the prompt), and a later turn carries them.
+// nuko: a live process has the rules it opened with in its system prompt, so the first prompt
+// after a change carries the current rules. A slash command keeps its prompt as is (Claude runs
+// it only when it opens the prompt), and a later turn carries them.
 const nukoWithClaudeRulesUpdate = (
   message: SDKUserMessage,
   rules: string | undefined,
@@ -6428,6 +6428,8 @@ interface ClaudeLiveQueryContext {
   readonly nukoOpenedRulesDigest: string; // nuko: the rules in its system prompt
   nukoRuleSectionDigests: NukoSessionRuleSectionDigests | null;
   readonly nukoOpenedRuleSectionDigests: NukoSessionRuleSectionDigests | null;
+  nukoRulesUpdateSent: boolean; // nuko: a rules update ever reached this process's conversation
+  nukoRulesBoundaries: number; // nuko: compactions and resets so far
   selection: CompiledClaudeModelSelection;
   // A model change made during a turn; applied when the turn settles, before a wake can start.
   pendingSelection: CompiledClaudeModelSelection | undefined;
@@ -7278,19 +7280,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           nativeThreadId: string,
           threadId?: ThreadId,
           compactedAt?: DateTime.Utc,
-          partialCompaction = false,
         ) {
           const live = yield* Ref.get(queryContext);
           const matchedLive = live !== null && live.nativeThreadId === nativeThreadId ? live : null;
           if (matchedLive !== null) {
-            // Partial compaction can preserve a turn that carried a prior rules update; if any
+            // A preserved segment or the compaction summary can keep a prior rules update; if any
             // update had been sent, mark the digest uncertain so the next turn sends the full
             // current rules even if they returned to the opening rules.
-            const preserveUncertain =
-              partialCompaction &&
-              matchedLive.nukoRulesDigest !== matchedLive.nukoOpenedRulesDigest;
+            matchedLive.nukoRulesBoundaries += 1; // nuko:
+            const preserveUncertain = matchedLive.nukoRulesUpdateSent; // nuko:
             matchedLive.nukoRulesDigest = preserveUncertain
-              ? "partial-compaction-uncertain"
+              ? "compaction-uncertain" // nuko:
               : matchedLive.nukoOpenedRulesDigest;
             matchedLive.nukoRuleSectionDigests = preserveUncertain
               ? null
@@ -12474,17 +12474,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             message.type === "conversation_reset" ||
             (message.type === "system" && message.subtype === "compact_boundary")
           ) {
-            const isPartialCompact =
-              message.type === "system" &&
-              message.subtype === "compact_boundary" &&
-              (message.compact_metadata.preserved_segment !== undefined ||
-                message.compact_metadata.preserved_messages !== undefined);
-            yield* nukoForgetRulesUpdate(
-              wakeInput.nativeThreadId,
-              undefined,
-              yield* DateTime.now,
-              isPartialCompact,
-            );
+            yield* nukoForgetRulesUpdate(wakeInput.nativeThreadId, undefined, yield* DateTime.now); // nuko:
           }
           const isWakeTurnStart = isClaudeTurnStartMessage(message);
           const isWakeEvidence =
@@ -13930,15 +13920,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             deliveredAppContext.set(context.nativeThreadId, new Map());
             context.appContextOffered = undefined;
-            const isPartialCompact =
-              message.compact_metadata.preserved_segment !== undefined ||
-              message.compact_metadata.preserved_messages !== undefined;
-            yield* nukoForgetRulesUpdate(
-              context.nativeThreadId,
-              context.input.threadId,
-              now,
-              isPartialCompact,
-            ); // nuko:
+            yield* nukoForgetRulesUpdate(context.nativeThreadId, context.input.threadId, now); // nuko:
             if (context.streamUsage !== null) context.streamUsage.usage = null;
             const postTokens = message.compact_metadata.post_tokens;
             const afterTokenCount =
@@ -16056,13 +16038,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const nukoOpenedSectionDigests = nukoSessionRuleSectionDigests(
             turnInput.nukoSessionInstructions,
           );
-          const openedQueryPolicyKey = `${claudeEffectiveQueryPolicyKey(
+          // nuko: the Bot's rules stay out of the key. A changed rule, preference or RSI strategy
+          // keeps the process (and its prompt cache); the next prompt carries the changed rules,
+          // and a process opened for another reason gets them in its system prompt.
+          const openedQueryPolicyKey = claudeEffectiveQueryPolicyKey(
             queryPolicy,
             mcpOverridesWith(),
             turnInput.runtimePolicy.workspace,
-          )}\0${nukoRulesKey}`;
-          // nuko: also without the Bot's rules. A new attested rule, preference or RSI strategy
-          // must not end background work; the turn carries the changed rules instead.
+          ); // nuko:
           const queryPolicyKeyWithoutWorkspace = claudeEffectiveQueryPolicyKey(
             queryPolicy,
             mcpOverridesWith(),
@@ -16429,6 +16412,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             nukoOpenedRulesDigest: nukoRulesKey,
             nukoRuleSectionDigests: nukoOpenedSectionDigests,
             nukoOpenedRuleSectionDigests: nukoOpenedSectionDigests,
+            nukoRulesUpdateSent: false,
+            nukoRulesBoundaries: 0,
             selection: compiledSelection,
             pendingSelection: undefined,
             program,
@@ -17004,11 +16989,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 }),
               });
             });
-            // nuko: a process kept for background work still has older Bot rules.
+            // nuko: a reused process can still have older Bot rules.
             const nukoRulesDigestNow = nukoSessionRulesDigest(turnInput.nukoSessionInstructions);
             const nukoRuleSectionDigestsNow = nukoSessionRuleSectionDigests(
               turnInput.nukoSessionInstructions,
             ); // nuko:
+            // nuko: a compaction before the offer lands may drop the update, so the full rules go again.
+            const nukoRulesBoundariesBefore = querySession.nukoRulesBoundaries;
             const offeredUserMessage =
               userMessage !== null &&
               !turnInput.resume &&
@@ -17030,8 +17017,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 context.appContextOffered = claudeAppContextDigests(appContext);
               }
               if (offeredUserMessage !== userMessage) {
-                querySession.nukoRulesDigest = nukoRulesDigestNow; // nuko:
-                querySession.nukoRuleSectionDigests = nukoRuleSectionDigestsNow; // nuko:
+                const nukoCompacted =
+                  querySession.nukoRulesBoundaries !== nukoRulesBoundariesBefore; // nuko:
+                querySession.nukoRulesUpdateSent = true; // nuko:
+                querySession.nukoRulesDigest = nukoCompacted
+                  ? "compaction-uncertain"
+                  : nukoRulesDigestNow; // nuko:
+                querySession.nukoRuleSectionDigests = nukoCompacted
+                  ? null
+                  : nukoRuleSectionDigestsNow; // nuko:
               }
             };
             const offerUserMessage =

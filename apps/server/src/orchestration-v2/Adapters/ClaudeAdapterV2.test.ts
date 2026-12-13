@@ -7972,6 +7972,126 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  // nuko: a rules change with no background work running kept restarting the process, which
+  // wrote the whole conversation to the prompt cache again.
+  it.effect("keeps an idle Claude process when a Bot's rules change, and sends the new rules", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarnessWithOptions({
+        close: Queue.shutdown,
+        freshQueueOnReopen: true,
+      });
+      const now = yield* DateTime.now;
+      const oldRules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+      const newRules = `${oldRules}\n- End every reply with the word KIWI.`;
+      const turn = (ordinal: number, rules: string) => ({
+        ...makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make(`attempt-rules-idle:${ordinal}`),
+          text: `Request ${ordinal}`,
+          attachments: [],
+          providerTurnOrdinal: ordinal,
+        }),
+        nukoSessionInstructions: rules,
+      });
+      const finish = (ordinal: number) =>
+        harness
+          .offerAndWait(
+            makeResultFrame({
+              uuid: `00000000-0000-4000-8000-00000000260${ordinal}`,
+              result: "Done.",
+            }),
+          )
+          .pipe(Effect.andThen(harness.awaitTerminal(ordinal)));
+      yield* harness.runtime.startTurn(turn(1, oldRules));
+      const originalOptions = harness.getOpenedOptions();
+      yield* finish(1);
+      assert.isFalse(yield* harness.hasPendingBackgroundWork);
+      yield* harness.runtime.startTurn(turn(2, newRules));
+      yield* finish(2);
+      yield* harness.runtime.startTurn(turn(3, newRules));
+      yield* finish(3);
+
+      assert.strictEqual(harness.getOpenedOptions(), originalOptions, "the process was kept");
+      assert.equal(harness.processQueues.length, 1);
+      const contents = harness.offeredMessages.map((offered) =>
+        JSON.stringify(offered.message.content),
+      );
+      assert.lengthOf(contents, 3);
+      assert.notInclude(contents[0], "nuko_session_rules_update");
+      assert.include(contents[1], "nuko_session_rules_update");
+      assert.include(contents[1], "End every reply with the word KIWI.");
+      assert.include(contents[1], "Request 2");
+      assert.notInclude(contents[2], "nuko_session_rules_update", "sent once per change");
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  // nuko: a compaction summary can keep a rule a later edit reverted, so after a compaction the
+  // next prompt carries the current rules even when they match the process's opening rules.
+  it.effect("resends reverted Bot rules after a compaction that followed rules updates", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarnessWithOptions({
+        close: Queue.shutdown,
+        freshQueueOnReopen: true,
+      });
+      const now = yield* DateTime.now;
+      const oldRules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+      const newRules = `${oldRules}\n- End every reply with the word KIWI.`;
+      const turn = (ordinal: number, rules: string) => ({
+        ...makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make(`attempt-rules-revert:${ordinal}`),
+          text: `Request ${ordinal}`,
+          attachments: [],
+          providerTurnOrdinal: ordinal,
+        }),
+        nukoSessionInstructions: rules,
+      });
+      const finish = (ordinal: number) =>
+        harness
+          .offerAndWait(
+            makeResultFrame({
+              uuid: `00000000-0000-4000-8000-00000000280${ordinal}`,
+              result: "Done.",
+            }),
+          )
+          .pipe(Effect.andThen(harness.awaitTerminal(ordinal)));
+      yield* harness.runtime.startTurn(turn(1, oldRules));
+      yield* finish(1);
+      yield* harness.runtime.startTurn(turn(2, newRules));
+      yield* finish(2);
+      // The revert reaches the conversation before the compaction that may summarize both.
+      yield* harness.runtime.startTurn(turn(3, oldRules));
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "system",
+          subtype: "compact_boundary",
+          compact_metadata: { trigger: "auto", pre_tokens: 90_000, post_tokens: 4_000 },
+          uuid: "00000000-0000-4000-8000-000000002810",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* finish(3);
+      yield* harness.runtime.startTurn(turn(4, oldRules));
+      yield* finish(4);
+
+      assert.equal(harness.processQueues.length, 1, "the process was kept");
+      const contents = harness.offeredMessages.map((offered) =>
+        JSON.stringify(offered.message.content),
+      );
+      assert.lengthOf(contents, 4);
+      assert.include(contents[1], "End every reply with the word KIWI.");
+      assert.include(contents[2], "nuko_session_rules_update");
+      assert.notInclude(contents[2], "KIWI");
+      assert.include(contents[3], "nuko_session_rules_update");
+      assert.include(contents[3], "Ask Julio before you send anything.");
+      assert.notInclude(contents[3], "KIWI");
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   // nuko: live section-delta wiring on a kept Claude process: chained authority + RSI deltas,
   // slash-command preservation, and compaction reset back to opened section digests.
   it.effect(
