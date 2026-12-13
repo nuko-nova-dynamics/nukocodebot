@@ -56,7 +56,7 @@ import { InstaboxClient } from "./instabox.ts";
 import {
   type BoxLifetime,
   makeBoxLifetime,
-  NEEDS_JULIO_OPTIONS,
+  NEEDS_OWNER_OPTIONS,
   PR_CHECK_EVERY_MS,
   WATCH_EVERY_MS,
 } from "./lifetime.ts";
@@ -719,7 +719,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
           ),
           Effect.orElseSucceed(() => false),
         ),
-      raiseNeedsJulio: Effect.fn("Nuko.boxRaiseNeedsOwner")(function* (input) {
+      raiseNeedsOwner: Effect.fn("Nuko.boxRaiseNeedsOwner")(function* (input) {
         if (Option.isNone(botChat)) return null;
         const bot = yield* cardBot(input.callerThreadId);
         if (bot === null) return null;
@@ -727,7 +727,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
           .ask({
             botThreadId: bot,
             question: input.question,
-            options: (input.options ?? NEEDS_JULIO_OPTIONS).map((option) => ({ ...option })),
+            options: (input.options ?? NEEDS_OWNER_OPTIONS).map((option) => ({ ...option })),
             runId: null,
             subject: nukoSubjectKey(input.key) ?? input.key,
           })
@@ -740,14 +740,14 @@ export const nukoBoxesLayer = Layer.effectDiscard(
         }
         return asked.success.questionId;
       }),
-      needsJulioAnswer: (questionId) =>
+      needsOwnerAnswer: (questionId) =>
         Option.isNone(botChat)
           ? Effect.succeed("pending" as const)
           : botChat.value.questionState(questionId).pipe(
               Effect.map(boxCardAnswer),
               Effect.orElseSucceed(() => "pending" as const),
             ),
-      closeNeedsJulio: Effect.fn("Nuko.boxCloseNeedsOwner")(function* (input) {
+      closeNeedsOwner: Effect.fn("Nuko.boxCloseNeedsOwner")(function* (input) {
         if (Option.isNone(botChat)) return;
         const bot = yield* cardBot(input.callerThreadId);
         if (bot === null) return;

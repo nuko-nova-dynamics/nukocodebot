@@ -286,7 +286,7 @@ export const nukoBotToolsUpdateAction = Effect.fn("Nuko.botToolsUpdate")(functio
   if (input.action !== "check") {
     const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
     if (caller === null || !nukoIsBot(caller)) return yield* unreadable();
-    if (!(yield* nukoCallerTurn(threads, callerId)).byJulio) return yield* notFromOwner();
+    if (!(yield* nukoCallerTurn(threads, callerId)).byOwner) return yield* notFromOwner();
     const target =
       targetId === callerId
         ? caller

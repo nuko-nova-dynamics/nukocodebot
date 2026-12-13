@@ -22,6 +22,7 @@ jobs:
   # open: if the diff cannot be resolved, everything runs.
   changes:
     name: Changes
+    if: (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') # nuko: skipped outside upstream and the private repo
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
     outputs:
@@ -64,6 +65,7 @@ jobs:
       contents: read
       id-token: write
     name: Lint
+    if: (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') # nuko: skipped outside upstream and the private repo
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 10
     steps:
@@ -126,7 +128,7 @@ jobs:
       id-token: write
     name: Build
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
+    if: ${{ (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (!cancelled() && needs.changes.outputs.build != 'false') }} # nuko: skipped outside upstream and the private repo
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 10
     steps:
@@ -275,7 +277,7 @@ jobs:
       id-token: write
     name: Test
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
+    if: ${{ (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (!cancelled() && needs.changes.outputs.test != 'false') }} # nuko: skipped outside upstream and the private repo
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 10
     steps:
@@ -402,7 +404,7 @@ jobs:
       id-token: write
     name: Test Web ${{ matrix.shard }}
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
+    if: ${{ (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (!cancelled() && needs.changes.outputs.test_web != 'false') }} # nuko: skipped outside upstream and the private repo
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 10
     strategy:
@@ -465,6 +467,7 @@ jobs:
       contents: read
       id-token: write
     name: Test Server ${{ matrix.shard }}
+    if: (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') # nuko: skipped outside upstream and the private repo
     runs-on: blacksmith-4vcpu-ubuntu-2404
     # Shards take 2-5 minutes. When the shared task cache throttles reads, each
     # failed fetch stalls vp for 15-90s, which pushed shards past 10 minutes.
@@ -625,7 +628,7 @@ jobs:
   rust:
     name: Rust
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
+    if: ${{ (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (!cancelled() && needs.changes.outputs.rust != 'false') }} # nuko: skipped outside upstream and the private repo
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     steps:
@@ -659,7 +662,7 @@ jobs:
   mobile_native_static_analysis:
     name: Mobile Native Static Analysis
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.mobile_native != 'false' }}
+    if: ${{ (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (!cancelled() && needs.changes.outputs.mobile_native != 'false') }} # nuko: skipped outside upstream and the private repo
     runs-on: blacksmith-6vcpu-macos-27
     timeout-minutes: 10
     steps:
@@ -692,7 +695,7 @@ jobs:
       id-token: write
     name: Release Smoke
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.release_smoke != 'false' }}
+    if: ${{ (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (!cancelled() && needs.changes.outputs.release_smoke != 'false') }} # nuko: skipped outside upstream and the private repo
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 15
     steps:
@@ -720,7 +723,7 @@ jobs:
   # branch protection, so a cancelled run must still produce a failing check.
   check:
     name: Check
-    if: ${{ always() }}
+    if: ${{ (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (always()) }} # nuko: skipped outside upstream and the private repo
     needs:
       [
         changes,

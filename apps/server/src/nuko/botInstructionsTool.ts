@@ -200,7 +200,7 @@ export const nukoBotInstructionsAction = Effect.fn("Nuko.botInstructions")(funct
   const saved = (before: string, next: string) =>
     callerTurn(threads, callerId).pipe(
       Effect.map((now): typeof Success.Type =>
-        turn.byJulio && now.runId === turn.runId
+        turn.byOwner && now.runId === turn.runId
           ? {
               instructions: next,
               next: renderOwnerText("Tell {{owner}} in one line what you changed."),

@@ -219,7 +219,7 @@ it("queues Bot requests and automatic owner follow-ups separately while preservi
       botConfig: { enabled: true, muteChildren: false },
       lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
     },
-    messages: [{ ...base.messages[0]!, nukoBotTurn: { bot: "Miami Web AI" } }],
+    messages: [{ ...base.messages[0]!, nukoBotTurn: { bot: "Example Studio" } }],
   } as OrchestrationV2ThreadProjection;
   const input = {
     dispatchMode: { type: "start_immediately" },
@@ -232,7 +232,7 @@ it("queues Bot requests and automatic owner follow-ups separately while preservi
     CommandPolicy.resolveMessageDispatch(projection, {
       ...input,
       createdBy: "agent",
-      nukoBotTurn: { bot: "JWC" },
+      nukoBotTurn: { bot: "Example Church" },
     }),
     { type: "queue_after_active" },
   );

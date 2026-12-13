@@ -10,9 +10,9 @@ sees only the result. NukoScript does the same with Nuko's own world. A Bot writ
 repeats or waits. Nuko runs it on every tick in a separate, capped process, with no model. The Bot's model runs only on
 the ticks the program cannot settle. The model writes the program, and the host runs it.
 
-## Why this is not PR #496 again
+## Why this is not `t3_bot_execute` again
 
-PR #496 (`t3_bot_execute`, dropped Dec 8) put a code tool in the model's hot path. The model still ran on every turn and
+The earlier `t3_bot_execute` tool (dropped Dec 8) put a code tool in the model's hot path. The model still ran on every turn and
 spent extra calls deciding whether to write a program, so real turns used 5 to 20% more model calls. NukoScript takes the
 model out of the hot path: the model runs once to write a program, and after that only on ticks that need it. The metric
 is ticks that reach a model, not calls per turn.
@@ -24,7 +24,7 @@ cannot extend any of them. NukoScript is one open, confined language that can si
 ## Measured baseline (Nico, Dec 8 21:46Z to Dec 13 01:02Z, 99 h)
 
 The database keeps 100 occurrences per routine, so 99 hours is all the history there is. Source: a read-only copy of the
-server database on hermes-home.
+server database on home-server.
 
 |                                               | Heartbeat                         | Hourly mail check |
 | --------------------------------------------- | --------------------------------- | ----------------- |
@@ -116,7 +116,7 @@ return "anything else"; // run the model as today
 
 It cannot report, send, wake, approve, merge or launch anything. Its only effect is whether the model runs this tick,
 and its state. That makes the gate question simple: a program can hide a finding (the risk the rules below manage), but
-it cannot create an action or put text in front of a Bot or Julio.
+it cannot create an action or put text in front of a Bot or the owner.
 
 ### When its "nothing" stands
 

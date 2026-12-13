@@ -24,20 +24,20 @@ const acme: NukoBotGroupMember = {
   environmentId: envHome,
   name: "Acme",
 };
-const miami: NukoBotGroupMember = {
-  threadId: ThreadId.make("bot-miami"),
+const studio: NukoBotGroupMember = {
+  threadId: ThreadId.make("bot-studio"),
   environmentId: envRemote,
   name: "Acme Web",
 };
-const miamiShort: NukoBotGroupMember = {
-  threadId: ThreadId.make("bot-miami-short"),
+const studioShort: NukoBotGroupMember = {
+  threadId: ThreadId.make("bot-studio-short"),
   environmentId: envHome,
-  name: "Miami",
+  name: "Studio",
 };
 
 const nicoKey = nukoBotGroupMemberKey(nico.threadId, nico.environmentId);
-const jwcKey = nukoBotGroupMemberKey(acme.threadId, acme.environmentId);
-const miamiKey = nukoBotGroupMemberKey(miami.threadId, miami.environmentId);
+const acmeKey = nukoBotGroupMemberKey(acme.threadId, acme.environmentId);
+const studioKey = nukoBotGroupMemberKey(studio.threadId, studio.environmentId);
 
 describe("botGroupChat", () => {
   it("normalizes group names and produces Unicode-safe distinct group IDs", () => {
@@ -55,22 +55,22 @@ describe("botGroupChat", () => {
   });
 
   it("resolves @mentions to the longest matching roster name without prefix collisions", () => {
-    const members = [nico, miami, miamiShort];
+    const members = [nico, studio, studioShort];
     const addressed = nukoFindAddressedMemberKeys(
       "Hey @Acme Web, please verify the staging toggle.",
       members,
     );
-    expect([...addressed]).toEqual([miamiKey]);
+    expect([...addressed]).toEqual([studioKey]);
 
-    const shortAddressed = nukoFindAddressedMemberKeys("Hey @Miami, check this.", members);
+    const shortAddressed = nukoFindAddressedMemberKeys("Hey @Studio, check this.", members);
     expect([...shortAddressed]).toEqual([
-      nukoBotGroupMemberKey(miamiShort.threadId, miamiShort.environmentId),
+      nukoBotGroupMemberKey(studioShort.threadId, studioShort.environmentId),
     ]);
-    expect(nukoFindAddressedMemberKeys("email@Miami.com should not match", members).size).toBe(0);
+    expect(nukoFindAddressedMemberKeys("email@Studio.com should not match", members).size).toBe(0);
 
-    // When Acme Web quotes "@Acme Web", it must not fall through and wake "Miami".
+    // When Acme Web quotes "@Acme Web", it must not fall through and wake "Studio".
     const selfQuote = nukoSelectGroupRecipients({
-      callerKey: miamiKey,
+      callerKey: studioKey,
       members,
       message: "Replying as @Acme Web: staging is green.",
       incoming: {
@@ -78,16 +78,16 @@ describe("botGroupChat", () => {
         hop: 0,
         recentSpeakers: [
           nicoKey,
-          nukoBotGroupMemberKey(miamiShort.threadId, miamiShort.environmentId),
+          nukoBotGroupMemberKey(studioShort.threadId, studioShort.environmentId),
         ],
       },
     });
     expect(selfQuote.wake).toEqual([]);
-    expect(selfQuote.recordOnly.map((m) => m.name)).toEqual(["Nico", "Miami"]);
+    expect(selfQuote.recordOnly.map((m) => m.name)).toEqual(["Nico", "Studio"]);
   });
 
   it("wakes all other members on a fresh post and guards against 2-Bot and 3-Bot reply loops", () => {
-    const members = [nico, acme, miami];
+    const members = [nico, acme, studio];
 
     // Fresh post from Nico wakes both Acme and Acme Web at hop 0.
     const fresh = nukoSelectGroupRecipients({
@@ -103,7 +103,7 @@ describe("botGroupChat", () => {
 
     // Acme replies without @-mentioning Nico: Nico gets a passive record only, Acme Web wakes.
     const hop1 = nukoSelectGroupRecipients({
-      callerKey: jwcKey,
+      callerKey: acmeKey,
       members,
       message: "Sunday at 10am works on my side.",
       incoming: { lastSpeakerKey: nicoKey, hop: 0, recentSpeakers: fresh.recentSpeakers },
@@ -114,10 +114,10 @@ describe("botGroupChat", () => {
 
     // Acme Web replies without @-mentioning anyone: both Nico and Acme already spoke -> no wakes!
     const hop2 = nukoSelectGroupRecipients({
-      callerKey: miamiKey,
+      callerKey: studioKey,
       members,
       message: "Stream key is ready too.",
-      incoming: { lastSpeakerKey: jwcKey, hop: 1, recentSpeakers: hop1.recentSpeakers },
+      incoming: { lastSpeakerKey: acmeKey, hop: 1, recentSpeakers: hop1.recentSpeakers },
     });
     expect(hop2.hop).toBe(2);
     expect(hop2.wake).toEqual([]);
@@ -125,17 +125,17 @@ describe("botGroupChat", () => {
 
     // Explicit @Nico follow-up wakes Nico (and records passively on Acme).
     const addressed = nukoSelectGroupRecipients({
-      callerKey: miamiKey,
+      callerKey: studioKey,
       members,
       message: "@Nico can you confirm the title?",
-      incoming: { lastSpeakerKey: jwcKey, hop: 1, recentSpeakers: hop1.recentSpeakers },
+      incoming: { lastSpeakerKey: acmeKey, hop: 1, recentSpeakers: hop1.recentSpeakers },
     });
     expect(addressed.wake.map((m) => m.name)).toEqual(["Nico"]);
     expect(addressed.recordOnly.map((m) => m.name)).toEqual(["Acme"]);
 
     // Past the hard hop ceiling, even @Nico wakes nobody (record-only safety stop).
     const capped = nukoSelectGroupRecipients({
-      callerKey: jwcKey,
+      callerKey: acmeKey,
       members,
       message: "@Nico one more thing!",
       incoming: {

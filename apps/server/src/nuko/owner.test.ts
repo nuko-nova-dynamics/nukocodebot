@@ -14,16 +14,16 @@ const TEXT =
 describe("owner text", () => {
   it.each([
     [
-      { name: "Julio", pronouns: "he" },
-      "Julio decides. Ask Julio; he picks it himself in his chat, and His brief is his. Tell him about Julio's future Julio turns. Keep {{body.id}} and {{body}}.",
+      { name: "Alex", pronouns: "he" },
+      "Alex decides. Ask Alex; he picks it himself in his chat, and His brief is his. Tell him about Alex's future Alex turns. Keep {{body.id}} and {{body}}.",
     ],
     [
       { name: "Maria", pronouns: "she" },
       "Maria decides. Ask Maria; she picks it herself in her chat, and Her brief is hers. Tell her about Maria's future Maria turns. Keep {{body.id}} and {{body}}.",
     ],
     [
-      { name: "Alex", pronouns: "they" },
-      "Alex decides. Ask Alex; they pick it themselves in their chat, and Their brief is theirs. Tell them about Alex's future Alex turns. Keep {{body.id}} and {{body}}.",
+      { name: "Sam", pronouns: "they" },
+      "Sam decides. Ask Sam; they pick it themselves in their chat, and Their brief is theirs. Tell them about Sam's future Sam turns. Keep {{body.id}} and {{body}}.",
     ],
     [
       { name: "", pronouns: "he" },
@@ -39,14 +39,14 @@ describe("owner text", () => {
   });
 
   it("uses the configured time zone, else this machine's", () => {
-    expect(nukoOwnerTimeZone({ name: "Alex", pronouns: "they", timeZone: "Europe/Madrid" })).toBe(
+    expect(nukoOwnerTimeZone({ name: "Sam", pronouns: "they", timeZone: "Europe/Madrid" })).toBe(
       "Europe/Madrid",
     );
-    expect(nukoOwnerTimeZone({ name: "Alex", pronouns: "they" })).toBe(SERVER_TIME_ZONE);
-    expect(nukoOwnerTimeZone({ name: "Alex", pronouns: "they", timeZone: "" })).toBe(
+    expect(nukoOwnerTimeZone({ name: "Sam", pronouns: "they" })).toBe(SERVER_TIME_ZONE);
+    expect(nukoOwnerTimeZone({ name: "Sam", pronouns: "they", timeZone: "" })).toBe(
       SERVER_TIME_ZONE,
     );
-    expect(nukoOwnerTimeZone({ name: "Alex", pronouns: "they", timeZone: "Not/AZone" })).toBe(
+    expect(nukoOwnerTimeZone({ name: "Sam", pronouns: "they", timeZone: "Not/AZone" })).toBe(
       SERVER_TIME_ZONE,
     );
     expect(nukoOwnerTimeZone({ name: "", pronouns: "they" })).toBe(SERVER_TIME_ZONE);

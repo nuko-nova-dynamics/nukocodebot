@@ -26,9 +26,11 @@ permissions:
 jobs:
   request:
     name: Preview request
-    if: >-
+    if: >- # nuko: skipped outside upstream and the private repo
+      (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (
       github.event.pull_request.head.repo.full_name != github.repository &&
       github.event.label.name == '🚀 Mobile Continuous Deployment'
+      )
     runs-on: blacksmith-2vcpu-ubuntu-2404
     permissions:
       contents: read

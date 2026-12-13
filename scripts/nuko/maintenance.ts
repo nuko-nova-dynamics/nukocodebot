@@ -743,7 +743,7 @@ const delegation = (item: string) => `(${item}.type = 'subagent'
 
 // Work a restart would cut short: active or queued runs (a delegated worker is a thread with its
 // own run), and background commands, monitors and subagents still open after their turn ended.
-// A queue Stop held waits for Julio, and a restart keeps it. The background predicates match the
+// A queue Stop held waits for the owner, and a restart keeps it. The background predicates match the
 // server's restart recovery in ProjectionStore. `delegated` marks a delegation, which cuts nothing.
 const busyWork = `WITH busy(thread_id, delegated) AS (
       SELECT thread_id, 0 FROM orchestration_v2_projection_runs

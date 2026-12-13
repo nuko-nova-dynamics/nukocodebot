@@ -263,14 +263,14 @@ export const ownerMessageWithholdsMerge = (text: string): boolean =>
  * turn unless the owner explicitly lifts it.
  */
 export const deriveTaskGrantFromOwnerTurn = (input: {
-  readonly byJulio: boolean;
+  readonly byOwner: boolean;
   readonly originBotThreadId: ThreadId;
   readonly originRunId: string;
   readonly grantedAtMs: number;
   readonly ownerMessage?: string | undefined;
   readonly ownerMessages?: ReadonlyArray<string> | undefined;
 }): LineageTaskGrant | undefined => {
-  if (!input.byJulio) return undefined;
+  if (!input.byOwner) return undefined;
   const originRunId = input.originRunId.trim();
   if (originRunId === "" || !Number.isFinite(input.grantedAtMs)) return undefined;
   const sequence =

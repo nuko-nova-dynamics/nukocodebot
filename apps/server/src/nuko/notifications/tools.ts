@@ -144,7 +144,7 @@ export const nukoBotNotificationsAction = Effect.fn("Nuko.botNotifications")(fun
   const changes = Object.entries(change).filter(([, value]) => value !== undefined);
   if (changes.length === 0) return settingsOf(targetId, target.title, chief, current, now);
 
-  if (!(yield* nukoCallerTurn(threads, callerId)).byJulio) return yield* notFromOwner();
+  if (!(yield* nukoCallerTurn(threads, callerId)).byOwner) return yield* notFromOwner();
   if (change.failedNight !== undefined && !chief)
     return yield* failure("Only the chief reports failed nights.");
 

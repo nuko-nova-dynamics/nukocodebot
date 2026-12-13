@@ -19,13 +19,13 @@ import { setNukoOwner } from "../owner.ts";
 
 describe("nukoMergeGate", () => {
   it("names another owner when merging waits for them", () => {
-    setNukoOwner({ name: "Alex", pronouns: "they" });
+    setNukoOwner({ name: "Sam", pronouns: "they" });
     try {
       expect(nukoMergeGate({ ...lowRisk, taskGrant: { kind: "unrequested" } }).reasons).toContain(
-        "Alex did not ask for this work, so merging waits for their Yes / No.",
+        "Sam did not ask for this work, so merging waits for their Yes / No.",
       );
     } finally {
-      setNukoOwner({ name: "Julio", pronouns: "he" });
+      setNukoOwner({ name: "Alex", pronouns: "he" });
     }
   });
 
@@ -44,7 +44,7 @@ describe("nukoMergeGate", () => {
     ["production config", ".github/nuko-merge.json"],
     ["production config", ".env.production"],
     ["production config", "apps/mobile/app.config.ts"],
-  ])("sends a change to %s to Julio (%s)", (area, path) => {
+  ])("sends a change to %s to Alex (%s)", (area, path) => {
     const result = nukoMergeGate({
       ...lowRisk,
       files: [...lowRisk.files, { path, additions: 1, deletions: 1 }],
@@ -54,7 +54,7 @@ describe("nukoMergeGate", () => {
     expect(result.sensitive).toEqual([{ path, area }]);
   });
 
-  it("waits for Julio on an open blocker, a missing approval, red checks or a conflict", () => {
+  it("waits for Alex on an open blocker, a missing approval, red checks or a conflict", () => {
     expect(nukoMergeGate({ ...lowRisk, openBlockers: 1 }).reasons).toEqual([
       "1 blocker finding(s) are still open.",
     ]);

@@ -26,7 +26,7 @@ import { isServerPreCompactionFlushMessage } from "../botCompaction.ts";
 import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
 import { readLegacyTypedAnswers } from "../botChat/legacyAnswerEvidence.ts";
 import { deliveredAnswerMessageIds } from "../botChat/store.ts";
-import { nukoIsJulioMessage } from "../julioMessage.ts";
+import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { ownerWords } from "../owner.ts";
 import {
   NUKO_LIST_ONLY_MESSAGE_PREFIX,
@@ -381,7 +381,7 @@ const cleanReply = (text: string): string => {
 
 const isAttestedDreamOwnerMessage = (message: OrchestrationV2ConversationMessageJson): boolean => {
   if (message.role !== "user") return false;
-  if (!nukoIsJulioMessage(message)) return false;
+  if (!nukoIsOwnerMessage(message)) return false;
   if (
     message.creationSource === "mcp" ||
     message.notification !== undefined ||

@@ -23,12 +23,14 @@ permissions:
 jobs:
   cleanup_pr:
     name: Tear down relay preview
-    if: >-
+    if: >- # nuko: skipped outside upstream and the private repo
+      (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (
       github.ref == 'refs/heads/main' &&
       github.event_name == 'pull_request_target' &&
       (
         (github.event.action == 'unlabeled' && github.event.label.name == 'relay:preview') ||
         (github.event.action == 'closed' && contains(github.event.pull_request.labels.*.name, 'relay:preview'))
+      )
       )
     # Job-level so that events which skip this job, such as a closed PR without
     # the label, never take the group's pending slot. GitHub replaces a pending
@@ -99,7 +101,7 @@ jobs:
 
   list_closed_previews:
     name: List closed relay previews
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request_target'
+    if: ${{ (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (github.ref == 'refs/heads/main' && github.event_name != 'pull_request_target') }} # nuko: skipped outside upstream and the private repo
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 10
     outputs:

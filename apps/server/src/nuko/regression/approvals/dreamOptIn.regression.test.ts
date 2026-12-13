@@ -174,7 +174,7 @@ it.effect(
       // 2. Creating with { dream: true } (no paused flag) still starts paused even in Julio's turn.
       const created = yield* routines.save(
         { botThreadId: botId, kind: "dream" },
-        { kind: "bot", julioMessageId: "msg:julio-create" },
+        { kind: "bot", ownerMessageId: "msg:julio-create" },
       );
       assert.strictEqual(created.task.enabled, false);
       assert.isNull(created.task.nextRunAt);
@@ -340,7 +340,7 @@ it.effect(
       yield* scheduled.delete({ id: created.task.id });
       const createdEnabled = yield* routines.save(
         { botThreadId: botId, kind: "dream", enabled: true },
-        { kind: "bot", julioMessageId: "msg:julio-direct" },
+        { kind: "bot", ownerMessageId: "msg:julio-direct" },
       );
       assert.strictEqual(createdEnabled.task.enabled, true);
       assert.isNotNull(createdEnabled.task.nextRunAt);

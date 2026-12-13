@@ -517,7 +517,7 @@ it.effect("drops a Bot's pending /compact when Alex writes during the flush capt
         yield* TestClock.adjust(1);
         yield* orchestrator.dispatch({
           type: "message.dispatch",
-          commandId: CommandId.make("julio-writes"),
+          commandId: CommandId.make("owner-writes"),
           messageId: MessageId.make("alex-message"),
           threadId,
           text: "One more thing",

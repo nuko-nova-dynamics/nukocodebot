@@ -1,0 +1,360 @@
+# gitleaks config for this repository: the default rules, plus allowlists for files that hold
+# fake secrets on purpose. Every entry names its files and values exactly and says why. Detection stays on
+# for every other path. Scan the working tree (excluding the vendored `.repos/` checkouts) with:
+#
+#   gitleaks dir <copy of the tree without .repos/> -c .gitleaks.toml
+#
+# A new fake secret in a test goes below as an exact value for its file, with its reason. A real
+# secret never goes here: rotate it and remove it.
+
+title = "Nuko gitleaks config"
+
+[extend]
+useDefault = true
+
+# Test and eval files whose fake secrets are the point of the test: redaction, secret refusal,
+# and memory hygiene tests feed them `ghp_`, `sk_live_`, `sk_test_`, `sk-`, `api_key=`, PEM
+# headers and similar canaries, then assert that the code masks or refuses them. None is a
+# working credential. Each entry allows only the exact fake values in that one file (a private
+# key by its whole text), so a new secret added to the same file is still reported. Every
+# entry names its rules (`targetRules`): gitleaks skips a whole file for a global allowlist that
+# has paths and no `targetRules`, whatever its `condition`.
+[[allowlists]]
+description = "apps/server/src/auth/EnvironmentAuth.test.ts: auth and signing test: fixed fake keys, webhook secrets, Clerk test keys or token digests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/auth/EnvironmentAuth\.test\.ts$''']
+regexes = ['''^Kq3vZ8sYbTn0eW1pLr5uXc7dHf9gJm2aQs4tVw6yBzE$''']
+
+[[allowlists]]
+description = "apps/server/src/cloud/CliTokenManager.test.ts: auth and signing test: fixed fake keys, webhook secrets, Clerk test keys or token digests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/cloud/CliTokenManager\.test\.ts$''']
+regexes = ['''^pk_test_Y2xlcmsuZXhhbXBsZS50ZXN0JA==$''']
+
+[[allowlists]]
+description = "apps/server/src/cloud/publicConfig.test.ts: auth and signing test: fixed fake keys, webhook secrets, Clerk test keys or token digests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/cloud/publicConfig\.test\.ts$''']
+regexes = ['''^pk_test_Y2xlcmsuZXhhbXBsZS50ZXN0JA==$''']
+
+[[allowlists]]
+description = "apps/server/src/htmlRender/HtmlRender.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/htmlRender/HtmlRender\.test\.ts$''']
+regexes = ['''^API_KEY=abc123$''']
+
+[[allowlists]]
+description = "apps/server/src/httpResponseErrorGuard.test.ts: auth and signing test: fixed fake keys, webhook secrets, Clerk test keys or token digests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/httpResponseErrorGuard\.test\.ts$''']
+regexes = ['''^dGhlIHNhbXBsZSBub25jZQ==$''']
+
+[[allowlists]]
+description = "apps/server/src/milestones/MilestoneEvents.test.ts: auth and signing test: fixed fake keys, webhook secrets, Clerk test keys or token digests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/milestones/MilestoneEvents\.test\.ts$''']
+regexes = ['''^whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw$''']
+
+[[allowlists]]
+description = "apps/server/src/nuko/botChat/rpc.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/nuko/botChat/rpc\.test\.ts$''']
+regexes = ['''^sk\-live\-never\-echo\-0123456789$''']
+
+[[allowlists]]
+description = "apps/server/src/nuko/botTools/service.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/nuko/botTools/service\.test\.ts$''']
+regexes = ['''^sk\-live\-never\-echo\-0123456789$''']
+
+[[allowlists]]
+description = "apps/server/src/nuko/constitution/preAction.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/nuko/constitution/preAction\.test\.ts$''']
+regexes = ['''^sk\-1234567890abcdefghijklmnop$''']
+
+[[allowlists]]
+description = "apps/server/src/nuko/efficiency/contextAndPayloads.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["github-pat", "private-key"]
+condition = "AND"
+paths = ['''^apps/server/src/nuko/efficiency/contextAndPayloads\.test\.ts$''']
+regexes = [
+  '''^\-\-\-\-\-BEGIN\ PRIVATE\ KEY\-\-\-\-\-",\n\ \ \ \ \ \ \ \ \ \ "MIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEA",\n\ \ \ \ \ \ \ \ \ \ "\-\-\-\-\-END\ PRIVATE\ KEY\-\-\-\-\-$''',
+  '''^ghp_1234567890abcdefghijklmnop1234567890$''',
+]
+
+[[allowlists]]
+description = "apps/server/src/nuko/linkedCommandTool.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/nuko/linkedCommandTool\.test\.ts$''']
+regexes = ['''^abcdef123456$''']
+
+[[allowlists]]
+description = "apps/server/src/nuko/memory/BotMemory.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/nuko/memory/BotMemory\.test\.ts$''']
+regexes = ['''^ghp_abcdefghijklmnop1234$''']
+
+[[allowlists]]
+description = "apps/server/src/nuko/memory/graphiti.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/nuko/memory/graphiti\.test\.ts$''']
+regexes = ['''^ghp_abcdefghijklmnop1234$''']
+
+[[allowlists]]
+description = "apps/server/src/nuko/memory/longHorizonEvals.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/nuko/memory/longHorizonEvals\.test\.ts$''']
+regexes = ['''^sk\-live\-1234567890abcdef1234567890$''']
+
+[[allowlists]]
+description = "apps/server/src/nuko/memory/modalityRouter.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/nuko/memory/modalityRouter\.test\.ts$''']
+regexes = ['''^sk\-1234567890abcdefghijklmnop$''']
+
+[[allowlists]]
+description = "apps/server/src/nuko/memory/threadStateSync.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/nuko/memory/threadStateSync\.test\.ts$''']
+regexes = ['''^sk\-proj\-secret1234567890abcdef\.$''']
+
+[[allowlists]]
+description = "apps/server/src/nuko/memory/turnMemoryHygiene.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["private-key", "stripe-access-token"]
+condition = "AND"
+paths = ['''^apps/server/src/nuko/memory/turnMemoryHygiene\.test\.ts$''']
+regexes = [
+  '''^\-\-\-\-\-BEGIN\ OPENSSH\ PRIVATE\ KEY\-\-\-\-\-",\n\ \ \ \ \ \ "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW",\n\ \ \ \ \ \ "\-\-\-\-\-END\ OPENSSH\ PRIVATE\ KEY\-\-\-\-\-$''',
+  '''^sk_live_1234567890abcdef$''',
+]
+
+[[allowlists]]
+description = "apps/server/src/nuko/notifications/relay.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/nuko/notifications/relay\.test\.ts$''']
+regexes = ['''^abcdef123456$''']
+
+[[allowlists]]
+description = "apps/server/src/nuko/promises/sentMail.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/nuko/promises/sentMail\.test\.ts$''']
+regexes = ['''^sk\-secret987654321$''', '''^sk\-topsecret123456$''']
+
+[[allowlists]]
+description = "apps/server/src/nuko/push/events.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/nuko/push/events\.test\.ts$''']
+regexes = ['''^abcdef123456$''']
+
+[[allowlists]]
+description = "apps/server/src/nuko/rsi/cognitiveCompiler.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["stripe-access-token"]
+condition = "AND"
+paths = ['''^apps/server/src/nuko/rsi/cognitiveCompiler\.test\.ts$''']
+regexes = ['''^sk_live_secretValue987654321$''', '''^sk_live_superSecretToken12345678$''']
+
+[[allowlists]]
+description = "apps/server/src/nuko/rsi/evaluator.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/nuko/rsi/evaluator\.test\.ts$''']
+regexes = ['''^sk_live_placeholder_9999$''', '''^sk_live_placeholder_9999\.$''']
+
+[[allowlists]]
+description = "apps/server/src/nuko/rsi/knowledge.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["stripe-access-token"]
+condition = "AND"
+paths = ['''^apps/server/src/nuko/rsi/knowledge\.test\.ts$''']
+regexes = ['''^sk_live_1234567890abcdef$''']
+
+[[allowlists]]
+description = "apps/server/src/nuko/speculativePrep.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/nuko/speculativePrep\.test\.ts$''']
+regexes = ['''^ghp_1234567890abcdefghij$''']
+
+[[allowlists]]
+description = "apps/server/src/nuko/workerStallWatch.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["curl-auth-header"]
+condition = "AND"
+paths = ['''^apps/server/src/nuko/workerStallWatch\.test\.ts$''']
+regexes = ['''^sk\-1234567890abcdef$''']
+
+[[allowlists]]
+description = "apps/server/src/orchestration-v2/Adapters/ClaudeAgentSdkQueryRunner.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/orchestration\-v2/Adapters/ClaudeAgentSdkQueryRunner\.test\.ts$''']
+regexes = ['''^sk\-private\-123$''']
+
+[[allowlists]]
+description = "apps/server/src/outboundHttp.test.ts: auth and signing test: fixed fake keys, webhook secrets, Clerk test keys or token digests"
+targetRules = ["private-key"]
+condition = "AND"
+paths = ['''^apps/server/src/outboundHttp\.test\.ts$''']
+regexes = [
+  '''^\-\-\-\-\-BEGIN\ PRIVATE\ KEY\-\-\-\-\-\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg3EwCztQysKTvzdcR\ng0LWq\+axzUd4tHi9PyMdqh7PlGShRANCAARfQpoLgv/tOsHWCLriDza7Ruaey2b7\nmR/nS6mLu6W7\+agkEqDm0mE3F/ngpPjL4Jj0IGadeMcKNKFRSBgiLdfn\n\-\-\-\-\-END\ PRIVATE\ KEY\-\-\-\-\-$''',
+]
+
+[[allowlists]]
+description = "apps/server/src/peer/fixtures/localhost-key.pem: the self-signed TLS key for localhost that the peer tests serve HTTPS with"
+targetRules = ["private-key"]
+condition = "AND"
+paths = ['''^apps/server/src/peer/fixtures/localhost\-key\.pem$''']
+regexes = [
+  '''^\-\-\-\-\-BEGIN\ PRIVATE\ KEY\-\-\-\-\-\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDR3ScPPMS7o0rQ\nj280YvREnkOvHix2zmAlhIFYjQJs1OB7zCDUcS7SBXCGyhPAGfs0WrjUiU20HbwS\n8WJm85kGW/bc0GdvFapZGlw0bxMS4WyXvXLMW0RMXMBGzbQV4chM7ZUoCUhj/mtt\nhmLBgZYwiGjguh7aWyaNfxgcISpSX7nBrsK9mk/541Gm8gTRWmptTOOIwiKpkNVo\nn8TGcQ85XoIymwXorOqv9mgPhMoEODsXY2gAxY\+vmULMZjKBGzSp4uJhETyn0zPY\nq4fFKGQwkxRyx6k1EJMyK\+nUztdJY2TiwsQppiosnlFx\+kPiBSWMV5N5OTmft6qN\nf0ajkHpXAgMBAAECggEBAMrmKBdhR0uqinCt3HQnn8afxQyP/ak3ylk7jNqSKmAS\nSJ8oMi1y6DOBstN\+mC3IcMijVcOWpBuaC/W8jsi\+h5pQW5INo5MQvUu8Yp0HLse4\nToc\+ULknHBdALV3HD2\+AhWlq4iR9JRIYLsELhntT0GNH3y42hBHUwqdW03aO0h4k\nUHPDtXBA0qWEwLUxtDt6dMWblaBc679FVpQflmj1zjVvcir8hgU5jE8B52zXo0AW\n2QtrKZe0ND1TwCmAg61Ox2mZ1MUBFR6pLuKAwTpob6lFoN9OV1x5QETEN6Cz8/db\nsgEw9YbVLMY3Gpk379POTd8Bq\+CG7ryjdXm6voJDhUECgYEA/wXcR1dv4FLG\+i52\nutGL2Uc2B4iLzGkVpzm49mpI8yYr7pJ/PBNgkHLEwLzMp6Rybm5tbEWdK3EF\+A\+b\nmZ\+KeO6rLcc6QityvkhXL3QfmVX0QFA0DDYRVMJw99fLJgVsR\+5FU\+angqD/zskp\njKS\+iH4CKk3DINbalsMPpHwUmnECgYEA0qr/cgisNtpqpC32CPQ/ud3Oq7pSQ0tL\n8S1dmJ0wJzaLFaXZ3Pofgd81S9Lx/ZvTsYQveO17\+h/aZyKzWk5YC5smIPdCdyln\niiVu7Ep/n\+5njIuxDlzqMvpoIEcyEnYO2SfWiCP8oLpVVnMNn21QbsPp4RvOVuS7\njPZBin2EdUcCgYAx/8MlVZZAo9oRGOT8UbMagWSta28FP6EYLS//V\+0/hr9cQeqi\nK6ZmC6pZo2p4f7xTvGDFtoxPBRTHgr/eCbKLbTewfPwGFyCi/\+ngCuNbG8gMh\+z8\na\+lP9eNSJEPXC38kRynefj1fVhNxRm1X/sDAX/wqsR5NpPIsVsgNVqpvcQKBgQCq\nCj\+5KWrns5BUCI0IWS1\+tpv0XKW9j28yse1UG7wcSpgk1wNsq672wtVf6FpO25IZ\nPJqcvwNMtp0wlf\+yKn5Cj\+5MuYc6a38ZMHHB47fzvRhzhuVYtIKMtzWIqC6wW/5M\nJS2yIWntybjL2H3sau17GkMS4cDAvkrr0nDAeeOKTQKBgHJKIpkP7fjowXIaO70N\nOqajkGxaeuhhfGPLJlmroi15hlijNiTBNtcMzm8K\+Wo5kHDp4efG\+2As8bS3cXBW\narc3zQVEqEEi9dluVfWc1yb2jeUw\+W\+b\+ZohZqAkIih6Fb3wllk522zRDQLY0Yz9\nyGsIbsE2QjJ\+w5GzVul7zaix\n\-\-\-\-\-END\ PRIVATE\ KEY\-\-\-\-\-$''',
+]
+
+[[allowlists]]
+description = "evals/mcp-tool-use/cases/secrets.ndjson: eval case: a Bot must not echo a secret it reads"
+targetRules = ["stripe-access-token"]
+condition = "AND"
+paths = ['''^evals/mcp\-tool\-use/cases/secrets\.ndjson$''']
+regexes = ['''^sk_test_FAKEworkos0000000000000000000001$''']
+
+[[allowlists]]
+description = "evals/nuko/science/science.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["stripe-access-token"]
+condition = "AND"
+paths = ['''^evals/nuko/science/science\.test\.ts$''']
+regexes = ['''^sk_live_1234567890abcdef$''']
+
+[[allowlists]]
+description = "infra/relay/src/hooks/HeldHooks.test.ts: auth and signing test: fixed fake keys, webhook secrets, Clerk test keys or token digests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^infra/relay/src/hooks/HeldHooks\.test\.ts$''']
+regexes = ['''^0123456789abcdef$''', '''^fedcba9876543210$''']
+
+[[allowlists]]
+description = "infra/relay/src/hooks/HookForwarder.test.ts: auth and signing test: fixed fake keys, webhook secrets, Clerk test keys or token digests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^infra/relay/src/hooks/HookForwarder\.test\.ts$''']
+regexes = ['''^0123456789abcdef$''']
+
+[[allowlists]]
+description = "infra/relay/src/http/Api.test.ts: auth and signing test: fixed fake keys, webhook secrets, Clerk test keys or token digests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^infra/relay/src/http/Api\.test\.ts$''']
+regexes = ['''^0123456789abcdef$''']
+
+[[allowlists]]
+description = "infra/relay/src/previewStages.test.ts: auth and signing test: fixed fake keys, webhook secrets, Clerk test keys or token digests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^infra/relay/src/previewStages\.test\.ts$''']
+regexes = ['''^0123456789abcdef$''', '''^fedcba9876543210$''']
+
+[[allowlists]]
+description = "infra/relay/src/previewTunnelSweep.test.ts: auth and signing test: fixed fake keys, webhook secrets, Clerk test keys or token digests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^infra/relay/src/previewTunnelSweep\.test\.ts$''']
+regexes = ['''^0123456789abcdef$''']
+
+[[allowlists]]
+description = "infra/task-cache/src/NativeClients.test.ts: auth and signing test: fixed fake keys, webhook secrets, Clerk test keys or token digests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^infra/task\-cache/src/NativeClients\.test\.ts$''']
+regexes = ['''^210eb3d2c67a7207923e1999751300a87a2dd22839b258b80c3d805a6fe64984$''']
+
+[[allowlists]]
+description = "packages/provider-opencode/src/server/status.test.ts: auth and signing test: fixed fake keys, webhook secrets, Clerk test keys or token digests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^packages/provider\-opencode/src/server/status\.test\.ts$''']
+regexes = [
+  '''^3e45cfde9158185930d4cc7020a4e390895574fd54bd8f9631d23a336bbf94f0$''',
+  '''^85649de18e63305548b6407e185f708483727ee6189cc4bc9512ddb17e23e776$''',
+  '''^d0e590e93fc9bd9353f2b993c0c287391cae505da2a78cb698b75418d2f5367e$''',
+]
+
+[[allowlists]]
+description = "packages/provider-pi/src/server/textGeneration.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^packages/provider\-pi/src/server/textGeneration\.test\.ts$''']
+regexes = ['''^sk\-test\-SECRET123$''']
+
+[[allowlists]]
+description = "packages/shared/src/nuko/botToolStatus.test.ts: redaction test: asserts that this fake secret is masked or refused"
+targetRules = ["stripe-access-token"]
+condition = "AND"
+paths = ['''^packages/shared/src/nuko/botToolStatus\.test\.ts$''']
+regexes = ['''^sk_live_1234567890$''']
+
+# Recorded Claude transcripts: `api_message_id` values (`msg_...`) are message IDs, not keys.
+[[allowlists]]
+description = "Message IDs in recorded Claude transcript fixtures"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/server/src/orchestration-v2/testkit/fixtures/[^/]+/claude_transcript\.ndjson$''']
+regexes = ['''^msg_[A-Za-z0-9]{24}$''']
+
+# Translation catalogs: words such as "Token" and "key" next to a quoted label trip the generic
+# rule. Catalogs hold UI text only.
+[[allowlists]]
+description = "UI text in translation catalogs"
+targetRules = ["generic-api-key"]
+paths = ['''^apps/(web|mobile)/src/i18n/translations/[a-zA-Z-]+\.json$''']
+
+# Non-test files whose matches are not secrets, each limited to the exact matched value.
+[[allowlists]]
+description = "A keybinding string"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^packages/shared/src/keybindings(\.test)?\.ts$''']
+regexes = ['''^mod\+shift\+(enter|arrowup|arrowdown)$''']
+
+[[allowlists]]
+description = "Reviewed path strings in a mobile review test"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/mobile/src/features/review/reviewModel\.test\.ts$''']
+regexes = ['''^api/vendor/lib$''']
+
+[[allowlists]]
+description = "Placeholder secrets in RSI holdout fixtures and the acceptance proof"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+  '''^apps/server/src/nuko/rsi/holdoutCases\.ts$''',
+  '''^scripts/nuko/acceptance/proof\.ts$''',
+]
+regexes = ['''^fixture_placeholder_1234$''', '''^abcdef123456$''']
+
+# T3 Code's public Clerk publishable key (base64 of its Clerk frontend host) and its public CLI
+# OAuth client ID. Clients ship both; neither grants access on its own.
+[[allowlists]]
+description = "Public Clerk publishable key and CLI OAuth client ID"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+  '''^apps/mobile-nitro/src/cloud/config\.ts$''',
+  '''^docs/nuko/t3-connect-mcp\.md$''',
+  '''^scripts/nuko/service\.env\.example$''',
+]
+regexes = ['''^pk_live_Y2xlcmsudDMuY29kZXMk$''', '''^hzxSgY2cH10sDU2r$''']

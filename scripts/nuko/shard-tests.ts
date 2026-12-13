@@ -10,7 +10,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 /** Bump when the box setup below changes, so the next run builds a new snapshot. */
-const recipe = "1";
+const recipe = "2";
 const snapshotPrefix = "nuko-test-base-";
 const upstreamUrl = "https://github.com/pingdotgg/t3code.git";
 const boxRepo = "/data/home/nuko";
@@ -281,7 +281,7 @@ rm -f /tmp/nuko-base-pins
 [[ "$NODE_VERSION" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]] || { echo "Unexpected Node version" >&2; exit 1; }
 [[ "$VP_VERSION" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]] || { echo "Unexpected Vite+ version" >&2; exit 1; }
 sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libsecret-1-dev pkg-config >/dev/null
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libsecret-1-dev pkg-config rsync >/dev/null
 curl -fsSL https://vite.plus | VP_VERSION="$VP_VERSION" bash >/tmp/vite-plus-install.log 2>&1
 ${vpBin}/vp env install "$NODE_VERSION" >/dev/null
 test -x "${nodeRuntimes}/$NODE_VERSION/bin/node"

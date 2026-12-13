@@ -34,7 +34,7 @@ import { extractVitePlusPin, makeBundle, snapshotKey } from "./shard-tests.ts";
 const sent = ["mac-worker.ts", ...hostScriptFiles];
 const runnerHome = ".nuko/catch-up-runner";
 /** Bump when the container image's setup in mac-worker.ts changes. */
-const imageRecipe = "r5";
+const imageRecipe = "r6";
 /**
  * The container's platform. x86-64 by default, as the instabox boxes and the Linux hosts run;
  * Docker Desktop runs it under Rosetta. NUKO_MAC_PLATFORM=linux/arm64 runs natively and several

@@ -421,7 +421,7 @@ export function DraftFileTray(props: {
             <span className="min-w-0 truncate">{name}</span>
             {file.status === "failed" ? (
               <span className="shrink-0 text-xs">
-                <T context="a Bot's email draft card: a file Julio added did not upload">
+                <T context="a Bot's email draft card: a file the owner added did not upload">
                   Not uploaded
                 </T>
               </span>
