@@ -4,8 +4,11 @@ import {
   type GlassModeLook,
   type GlassPresetId,
 } from "@t3tools/shared/nukoGlass/glassPresets";
+import { NUKO_GLASS_THEME_ID, type ThemeColors } from "@t3tools/shared/themePalettes";
 import {
   createMobileThemeVariables,
+  getMobileThemeColors,
+  type MobileThemeId,
   type MobileThemeAppearance,
   type MobileThemeVariables,
 } from "@t3tools/shared/mobileTheme";
@@ -95,6 +98,17 @@ export function glassSkyBackgroundImage(
     `radial-gradient(ellipse 70% 30% at 20% 4%, ${deep} 0%, ${deep}00 72%)`,
     `linear-gradient(178deg, ${top} 0%, ${middle} 56%, ${bottom} 100%)`,
   ].join(", ");
+}
+
+/** A theme's solid colors, with Glass's from its preset, for renderers that cannot show the sky. */
+export function mobilePaletteColors(
+  themeId: Exclude<MobileThemeId, "material-you">,
+  appearance: MobileThemeAppearance,
+  glassPreset: GlassPresetId = DEFAULT_GLASS_PRESET,
+): ThemeColors {
+  return themeId === NUKO_GLASS_THEME_ID
+    ? glassModeLook(glassPreset, appearance).colors
+    : getMobileThemeColors(themeId, appearance);
 }
 
 /** The colors a theme card's preview orb shows for Glass. */

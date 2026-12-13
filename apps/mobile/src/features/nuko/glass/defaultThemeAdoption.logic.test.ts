@@ -52,6 +52,34 @@ describe("defaultThemeToAdopt", () => {
     expect(Object.keys(adoption!.applied).sort()).toEqual(["hermes", "mac"]);
   });
 
+  it("keeps a newer set when a machine with an older one connects later", () => {
+    const glass = defaultThemeToAdopt(
+      [
+        {
+          environmentId: "mac",
+          defaultTheme: "nuko_glass",
+          defaultThemeSetAt: "2026-12-12T00:00:00.000Z",
+        },
+      ],
+      undefined,
+    );
+    const later = defaultThemeToAdopt(
+      [
+        {
+          environmentId: "mac",
+          defaultTheme: "nuko_glass",
+          defaultThemeSetAt: "2026-12-12T00:00:00.000Z",
+        },
+        hermes("grove", "2026-12-11T00:00:00.000Z"),
+      ],
+      glass!.applied,
+    );
+    expect(later).toEqual({
+      themeId: null,
+      applied: { ...glass!.applied, hermes: "grove@2026-12-11T00:00:00.000Z" },
+    });
+  });
+
   it("does nothing while no machine has set a theme", () => {
     expect(defaultThemeToAdopt([hermes("", "")], undefined)).toBeNull();
   });

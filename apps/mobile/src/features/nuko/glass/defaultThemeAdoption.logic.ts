@@ -44,12 +44,19 @@ export function defaultThemeToAdopt(
       applied?.[machine.environmentId] !== generationOf(machine),
   );
   if (pending.length === 0) return null;
+  // ISO timestamps from the servers compare as strings. A set older than one already seen, from a
+  // machine that connected later, never replaces it.
+  const seenThrough = Object.values(applied ?? {}).reduce((latest, generation) => {
+    const setAt = generation.slice(generation.lastIndexOf("@") + 1);
+    return setAt > latest ? setAt : latest;
+  }, "");
   const next = { ...applied };
   for (const machine of pending) next[machine.environmentId] = generationOf(machine);
   const choices = pending.filter(
-    (machine) => machine.defaultTheme !== "" || applied?.[machine.environmentId] !== undefined,
+    (machine) =>
+      machine.defaultThemeSetAt > seenThrough &&
+      (machine.defaultTheme !== "" || applied?.[machine.environmentId] !== undefined),
   );
-  // ISO timestamps from the servers compare as strings.
   const newest = [...choices].sort((a, b) =>
     b.defaultThemeSetAt.localeCompare(a.defaultThemeSetAt),
   )[0];

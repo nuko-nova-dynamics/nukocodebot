@@ -116,6 +116,10 @@ export function nukoHome(
     items<Item>(items: ReadonlyArray<Item>): ReadonlyArray<Item> {
       return mode === "bots" ? (NO_ITEMS as ReadonlyArray<Item>) : items;
     },
+    /** The thread list's footer, which the Bots side does not show. */
+    footer(footer: ReactElement | null): ReactElement | null {
+      return mode === "bots" ? null : footer;
+    },
     header(header: ReactElement): ReactElement {
       if (mode !== null && homeMode !== null && isValidElement<{ children?: ReactNode }>(header)) {
         const parts = Children.toArray(header.props.children);
@@ -133,7 +137,8 @@ export function nukoHome(
           <Fragment>
             {rest}
             <NukoHomeModeSwitch state={homeMode} needsYou={needsYou} pane={pane} />
-            {mode === "bots" ? hasBots ? bots : <NukoNoBots /> : threadFilters}
+            {mode === "bots" ? bots : threadFilters}
+            {mode === "bots" && !hasBots ? <NukoNoBots /> : null}
           </Fragment>
         );
       }

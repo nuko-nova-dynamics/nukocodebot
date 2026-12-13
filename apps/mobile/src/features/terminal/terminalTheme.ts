@@ -1,5 +1,6 @@
+import type { GlassPresetId } from "@t3tools/shared/nukoGlass/glassPresets";
+import { mobilePaletteColors } from "../nuko/glass/glassMobileTheme";
 import {
-  getMobileThemeColors,
   getMobileThemeVariables,
   themeColorToNativeColor,
   type MobileThemeId,
@@ -97,10 +98,11 @@ function getPierreTerminalTheme(scheme: TerminalAppearanceScheme): TerminalTheme
 export function getMobileTerminalTheme(
   themeId: MobileThemeId,
   scheme: TerminalAppearanceScheme,
+  glassPreset?: GlassPresetId, // nuko: Glass's colors follow its preset
 ): TerminalTheme {
   const base = getPierreTerminalTheme(scheme);
   const paletteId = themeId === "material-you" ? "t3-code" : themeId;
-  const palette = getMobileThemeColors(paletteId, scheme);
+  const palette = mobilePaletteColors(paletteId, scheme, glassPreset);
   const colors = getMobileThemeVariables(paletteId, scheme);
   const background = themeColorToNativeColor(palette.terminalBackground);
   return {

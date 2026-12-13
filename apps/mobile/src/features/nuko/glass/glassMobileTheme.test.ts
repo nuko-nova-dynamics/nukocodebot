@@ -14,13 +14,6 @@ function skyColors(preset: (typeof GLASS_PRESETS)[number]["id"], appearance: "li
   return [...look.sky, look.deep, look.glow];
 }
 
-function rgbaOf(hex8: string): string {
-  const [r, g, b, a] = [1, 3, 5, 7].map((index) =>
-    Number.parseInt(hex8.slice(index, index + 2), 16),
-  );
-  return `rgba(${r}, ${g}, ${b}, ${a! / 255})`;
-}
-
 const cases = GLASS_PRESETS.flatMap((preset) =>
   APPEARANCES.map((appearance) => ({ name: preset.name, preset: preset.id, appearance })),
 );
@@ -32,7 +25,7 @@ describe("Glass on the phone", () => {
       const variables = glassMobileThemeVariables(preset, appearance);
       for (const pane of PANES) {
         for (const sky of skyColors(preset, appearance)) {
-          const surface = flattenThemeColor(rgbaOf(variables[pane]), sky);
+          const surface = flattenThemeColor(variables[pane], sky);
           expect(
             themeColorContrastRatio(variables["--color-foreground"], surface),
             `${pane} body over ${sky}`,
