@@ -569,7 +569,7 @@ function makeInternalConstitutionStore(
     payload: LineageBundlePayload,
     fromPeer = false,
     includeLocalTombstones = true,
-  ): LineageBundlePayload | null => {
+  ): LineageBundlePayload => {
     const activeShared = listActiveSharedRules();
     const reapproved = new Set<string>();
     if (!fromPeer) {
@@ -606,20 +606,19 @@ function makeInternalConstitutionStore(
         return [key, clipRuleEntry(key)];
       }),
     );
-    const active = firstById([...activeShared, ...payload.rules])
+    // Workers inherit shared owner rules only; a Bot's own preference lines (its role and jobs)
+    // stay with the Bot. Dropping "bot" entries also cleans bundles stored or sent before this.
+    const active = firstById([
+      ...activeShared,
+      ...payload.rules.filter((rule) => rule.scope === "shared"),
+    ])
       .filter((rule) => !retired.has(ruleKey(rule.text)))
       .slice(0, MAX_BUNDLE_RULES);
     const keptTombstones = (
       fromPeer && !includeLocalTombstones ? peerTombstones : tombstones
     ).slice(0, MAX_BUNDLE_TOMBSTONES);
-    if (
-      !fromPeer &&
-      active.length === 0 &&
-      keptTombstones.length === 0 &&
-      payload.taskGrant === undefined
-    ) {
-      return null;
-    }
+    // An empty bundle is still kept: it binds the worker to its origin Bot, so a later merge hold
+    // or task grant from that Bot can attach to it (see reconcileLocalTaskGrant).
     return { ...payload, rules: active, tombstones: keptTombstones };
   };
 
@@ -633,8 +632,9 @@ function makeInternalConstitutionStore(
   const getVerifiedThreadBundle = (threadId: ThreadId): SignedLineageBundle | null => {
     const stored = bundles.get(threadId);
     const payload = verifiedPayload(threadId);
-    const current = payload === null ? null : reconcile(payload, stored?.peerIssuedAtMs != null);
-    return current === null ? null : signLineageBundle(current, key);
+    return payload === null
+      ? null
+      : signLineageBundle(reconcile(payload, stored?.peerIssuedAtMs != null), key);
   };
 
   const botPayload = (
@@ -648,7 +648,7 @@ function makeInternalConstitutionStore(
       rootBotName: botName,
       parentThreadId: botThreadId,
       hop: 1,
-      rules: extractPreferenceRules(botThreadId, readAttestedPreferences(botThreadId)),
+      rules: [],
       tombstones: [],
       ...(taskGrant === undefined ? {} : { taskGrant }),
     });
@@ -737,7 +737,6 @@ function makeInternalConstitutionStore(
         true,
         false,
       );
-      if (next === null) continue;
       updates.push([
         id,
         {
@@ -774,7 +773,6 @@ function makeInternalConstitutionStore(
         stored.peerIssuedAtMs != null,
         false,
       );
-      if (next === null) continue;
       updates.push([
         id,
         {

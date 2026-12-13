@@ -195,9 +195,8 @@ describe("Nuko constitution authority and lineage", () => {
         parentIsBot: true,
         parentName: "Nico",
       });
-      expect(bundle?.payload.rules.map((rule) => rule.text)).toEqual([
-        "Always verify before reporting.",
-      ]);
+      // A Bot's own preference lines stay with the Bot; its workers inherit shared rules only.
+      expect(bundle?.payload.rules).toEqual([]);
 
       // The card carries the unapproved line through its base; only its own diff is attested.
       yield* store.commitInstructionCardApproval({
@@ -320,10 +319,14 @@ describe("Nuko constitution authority and lineage", () => {
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        let prefs =
-          "- Use conventional commits.\n- Cap worker sessions at 200K tokens and hand off with READY-FOR-FRESH.\n";
-        const options = { sql, readPreferences: (id: ThreadId) => (id === botId ? prefs : "") };
+        const options = {
+          sql,
+          readPreferences: (id: ThreadId) => (id === botId ? "- Role: You are Nico.\n" : ""),
+        };
         const store = yield* createHydratedConstitutionStore(options);
+        const shared =
+          "- Use conventional commits.\n- Cap worker sessions at 200K tokens and hand off with READY-FOR-FRESH.\n";
+        yield* shareCard(store, "", shared);
         yield* shareCard(store, "", "- Run full test suites on instabox, never on this Mac.\n");
 
         yield* launch(store, botCaller, hop1Id);
@@ -331,18 +334,18 @@ describe("Nuko constitution authority and lineage", () => {
         yield* launch(store, workerCaller(hop2Id, hop1Id), hop3Id);
         expect(hasRule(store, hop3Id, "200K")).toBe(true);
         expect(hasRule(store, hop3Id, "never on this Mac")).toBe(true);
+        expect(hasRule(store, hop3Id, "You are Nico")).toBe(false);
 
-        // Julio retires the shared rule, then 28 other rules, then the 200K cap.
+        // Julio retires the instabox rule, then 28 other rules, then the 200K cap.
         yield* shareCard(store, "- Run full test suites on instabox, never on this Mac.\n", "");
         const cleanup = Array.from({ length: 28 }, (_, idx) => `- Old rule ${idx + 1}`).join("\n");
-        yield* store.attestPreferencesSnapshot(botId, prefs, `${prefs}${cleanup}\n`);
+        yield* shareCard(store, "", `${cleanup}\n`);
         yield* TestClock.adjust("1 millis");
-        yield* store.attestPreferencesSnapshot(botId, `${prefs}${cleanup}\n`, prefs);
+        yield* shareCard(store, `${cleanup}\n`, "");
         yield* TestClock.adjust("1 millis");
         const next =
           "- Use conventional commits.\n- No context caps. Never emit READY-FOR-FRESH.\n- Use t3_bot_ask for questions.\n";
-        yield* store.attestPreferencesSnapshot(botId, prefs, next);
-        prefs = next;
+        yield* shareCard(store, shared, next);
 
         // Running workers lose both retirements after a restart, even past the 25-tombstone cap.
         const restarted = yield* createHydratedConstitutionStore(options);
@@ -397,8 +400,9 @@ describe("Nuko constitution authority and lineage", () => {
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const signingKey = NodeCrypto.randomBytes(32);
-        const options = { sql, signingKey, readPreferences: () => "- Never skip review.\n" };
+        const options = { sql, signingKey };
         const store = yield* createHydratedConstitutionStore(options);
+        yield* shareCard(store, "", "- Never skip review.\n");
         expect(
           yield* store.recordAttestedRule({
             scope: "shared",
@@ -590,7 +594,9 @@ describe("Nuko constitution authority and lineage", () => {
         for (const store of [restarted, reloaded]) {
           expect(hasRule(store, hop1Id, "Shared rule alpha")).toBe(false);
           expect(hasRule(store, hop2Id, "Shared rule alpha")).toBe(false);
-          expect(hasRule(store, hop2Id, "Bot pref one")).toBe(true);
+          expect(hasRule(store, hop2Id, "Bot pref one")).toBe(false);
+          // The emptied bundle stays, so the reapproval below still reaches hop 2.
+          expect(store.getVerifiedThreadBundle(hop2Id)?.payload.rules).toEqual([]);
         }
 
         // Julio approves alpha again; the next follow-up restores it on the worker and its child.
@@ -741,7 +747,8 @@ describe("Nuko constitution authority and lineage", () => {
         const updated = store.getVerifiedThreadBundle(workerId);
         expect(updated?.payload.rules.map((r) => r.text)).toEqual(["Keep PR diffs minimal."]);
 
-        // Editing a long preference past the clip boundary keeps the replacement active.
+        // Editing a long preference past the clip boundary keeps the replacement active: the old
+        // line's tombstone does not travel. The preference itself stays with the Bot.
         const editedLongRule = `${longRule.slice(0, 650)}revised.`;
         yield* store.attestPreferencesSnapshot(botId, "", longRule);
         yield* store.attestPreferencesSnapshot(botId, longRule, editedLongRule);
@@ -752,8 +759,11 @@ describe("Nuko constitution authority and lineage", () => {
           parentIsBot: true,
           parentName: "Nico",
         });
+        expect(
+          editedBundle?.payload.tombstones.some((t) => t.text.startsWith("Run every check")),
+        ).toBe(false);
         expect(editedBundle?.payload.rules.some((r) => r.text.startsWith("Run every check"))).toBe(
-          true,
+          false,
         );
 
         // A linked worker and its child keep a peer's tombstone even with 25 unrelated local tombstones.
@@ -821,7 +831,7 @@ describe("Nuko constitution authority and lineage", () => {
         };
         const freshRule = {
           id: "r-fresh-peer",
-          scope: "bot" as const,
+          scope: "shared" as const,
           origin: "julio" as const,
           text: "Always prefer instabox for heavy runs.",
         };
