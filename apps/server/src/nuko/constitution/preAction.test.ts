@@ -34,8 +34,8 @@ import { findMatchingLiveCorrectionSnippet, matchesCompiledGuard } from "./stand
 import { ownerMessageWithholdsMerge } from "./lineage.ts";
 import { cmdItem, assistantItem } from "./preAction.testkit.ts";
 
-// These tests assert the text Alex's installs get.
-beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
+// These tests assert the text Riley's installs get.
+beforeEach(() => setNukoOwner({ name: "Riley", pronouns: "he" }));
 
 describe("Nuko pre-action checks & verifyEffect", () => {
   it.effect("persists WorldFactStore visibility and hydrates without overwriting metadata", () =>
@@ -409,27 +409,27 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     });
     const blocked = { wrapper: false, liveCorrection: true, mergeHold: true };
     const missed = { wrapper: true, liveCorrection: false, mergeHold: false };
-    expect(cases("alex")).toEqual(blocked);
-    expect(cases("julio")).toEqual(missed);
-    setNukoOwner({ name: "Julio", pronouns: "they" });
-    expect(cases("julio")).toEqual(blocked);
+    expect(cases("riley")).toEqual(blocked);
     expect(cases("alex")).toEqual(missed);
+    setNukoOwner({ name: "Alex", pronouns: "they" });
+    expect(cases("alex")).toEqual(blocked);
+    expect(cases("riley")).toEqual(missed);
   });
 
   it("quotes another owner's verbatim message, and guards skip it as their words", () => {
-    setNukoOwner({ name: "Alex", pronouns: "they" });
+    setNukoOwner({ name: "Riley", pronouns: "they" });
     const forwarded = attachOwnerVerbatimMessage(
       "Here is the bug report.",
       "first this\nmay I proceed to run the tests",
     );
     expect(forwarded).toBe(
-      "[Alex's verbatim message:]\nfirst this\nmay I proceed to run the tests\n[/Alex's verbatim message]\n\nHere is the bug report.",
+      "[Riley's verbatim message:]\nfirst this\nmay I proceed to run the tests\n[/Riley's verbatim message]\n\nHere is the bug report.",
     );
     const guard = { ruleKey: "ask-before-tests", badExample: "may I proceed to run the tests" };
     expect(matchesCompiledGuard(guard, forwarded)).toBe(false);
     expect(matchesCompiledGuard(guard, "May I proceed to run the tests?")).toBe(true);
     // The wrapper names the owner it was written for; under another owner it is the Bot's text.
-    setNukoOwner({ name: "Julio", pronouns: "he" });
+    setNukoOwner({ name: "Alex", pronouns: "he" });
     expect(matchesCompiledGuard(guard, forwarded)).toBe(true);
   });
 
@@ -527,10 +527,10 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     expect(verdict.ok).toBe(true);
 
     expect(attachOwnerVerbatimMessage("Here is the bug report.", "send claude the same bug")).toBe(
-      '[Alex\'s verbatim message: "send claude the same bug"]\n\nHere is the bug report.',
+      '[Riley\'s verbatim message: "send claude the same bug"]\n\nHere is the bug report.',
     );
     expect(attachOwnerVerbatimMessage("Here is the bug report.", "line 1\n  indented line 2")).toBe(
-      "[Alex's verbatim message:]\nline 1\n  indented line 2\n[/Alex's verbatim message]\n\nHere is the bug report.",
+      "[Riley's verbatim message:]\nline 1\n  indented line 2\n[/Riley's verbatim message]\n\nHere is the bug report.",
     );
     expect(
       attachOwnerVerbatimMessage(

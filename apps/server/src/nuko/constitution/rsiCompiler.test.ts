@@ -59,8 +59,8 @@ describe("Nuko RSI compiler and nightly self-play", () => {
   it("keeps main's retired UTC rule text for an America/New_York owner on any host zone, names the owner's zone for others", () => {
     const miami = "Report timestamps in UTC instead of Miami ET";
     try {
-      // A legacy Julio install, as the migration writes it: his name and his zone.
-      setNukoOwner({ name: "Julio", pronouns: "he", timeZone: "America/New_York" });
+      // A legacy Alex install, as the migration writes it: his name and his zone.
+      setNukoOwner({ name: "Alex", pronouns: "he", timeZone: "America/New_York" });
       // The Miami literal is kept for his own zone (the retired text as written), not for a
       // zone passed in: an explicit other zone names itself.
       expect(utcRetiredText()).toBe(miami);
@@ -70,7 +70,7 @@ describe("Nuko RSI compiler and nightly self-play", () => {
       expect(detectLiveOwnerCorrection("stop using UTC")?.retiredText).toBe(miami);
       expect(detectLiveOwnerCorrection("always use local time")).toBeNull();
       // A teammate with her own zone gets her zone's text, whatever the host, and no Miami.
-      setNukoOwner({ name: "Alex", pronouns: "they", timeZone: "America/Los_Angeles" });
+      setNukoOwner({ name: "Riley", pronouns: "they", timeZone: "America/Los_Angeles" });
       expect(utcRetiredText("UTC")).toBe("Report timestamps in UTC instead of local time");
       expect(utcRetiredText("America/Los_Angeles")).toBe("Report timestamps in UTC instead of PT");
       expect(utcRetiredText()).toBe("Report timestamps in UTC instead of PT");
@@ -79,7 +79,7 @@ describe("Nuko RSI compiler and nightly self-play", () => {
       );
       expect(detectLiveOwnerCorrection("always use PT")).not.toBeNull();
     } finally {
-      setNukoOwner({ name: "Julio", pronouns: "he", timeZone: "America/New_York" });
+      setNukoOwner({ name: "Alex", pronouns: "he", timeZone: "America/New_York" });
     }
   });
 
@@ -724,23 +724,23 @@ describe("Nuko RSI compiler and nightly self-play", () => {
   });
 
   it.effect(
-    "replays Alex's real casual/typo/multi-clause corrections with 1x->2x->3x escalation while staying fail-closed on questions, conditionals, and quotes",
+    "replays Riley's real casual/typo/multi-clause corrections with 1x->2x->3x escalation while staying fail-closed on questions, conditionals, and quotes",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const rsi = yield* createHydratedRsiCompilerStore(sql);
-        const botId = ThreadId.make("bot-julio-replay");
+        const botId = ThreadId.make("bot-alex-replay");
 
-        // Alex's three real missed settle-threads corrections escalate warn -> block_and_tombstone -> hard_guard.
+        // Riley's three real missed settle-threads corrections escalate warn -> block_and_tombstone -> hard_guard.
         const msg1 =
           "dude are you keeping trakc of all those therads? cuz i dont see them settled?";
         const msg2 = "Settle the threads that are done";
         const msg3 =
           "Please settle the threads that are done - and tell your subordinates bots to do the same";
 
-        const r1 = yield* nukoRecordLiveOwnerCorrection(botId, msg1, "julio-replay-1", rsi);
-        const r2 = yield* nukoRecordLiveOwnerCorrection(botId, msg2, "julio-replay-2", rsi);
-        const r3 = yield* nukoRecordLiveOwnerCorrection(botId, msg3, "julio-replay-3", rsi);
+        const r1 = yield* nukoRecordLiveOwnerCorrection(botId, msg1, "alex-replay-1", rsi);
+        const r2 = yield* nukoRecordLiveOwnerCorrection(botId, msg2, "alex-replay-2", rsi);
+        const r3 = yield* nukoRecordLiveOwnerCorrection(botId, msg3, "alex-replay-3", rsi);
 
         expect(r1?.count).toBe(1);
         expect(r1?.tier).toBe("warn");
@@ -788,13 +788,13 @@ describe("Nuko RSI compiler and nightly self-play", () => {
         const gen1 = yield* nukoRecordLiveOwnerCorrection(
           botId,
           "Never restart the bot for every single PR",
-          "julio-gen-1",
+          "alex-gen-1",
           rsi,
         ).pipe(stubMem);
         const gen2 = yield* nukoRecordLiveOwnerCorrection(
           botId,
           "Stop restarting the bot for every PR",
-          "julio-gen-2",
+          "alex-gen-2",
           rsi,
         ).pipe(stubMem);
         expect(gen1?.regressionCase?.ruleKey).toBe("standing-no-restart-bot-pr");
@@ -808,7 +808,7 @@ describe("Nuko RSI compiler and nightly self-play", () => {
           detectLiveOwnerCorrection("Never run the emulators after tests")?.ruleKey,
         );
 
-        // Assistant citation editor stores Alex's comment inside the ?comment=... query param.
+        // Assistant citation editor stores Riley's comment inside the ?comment=... query param.
         const commentCitation =
           "[Assistant quote](t3-citation://v1/env/t/m?text=14%3A30+UTC&start=0&end=9&prefix=&suffix=&comment=Never+use+UTC)";
         const commentDetected = detectLiveOwnerCorrection(commentCitation);
@@ -825,7 +825,7 @@ describe("Nuko RSI compiler and nightly self-play", () => {
         const citedRes = yield* nukoRecordLiveOwnerCorrection(
           botId,
           cleanCited,
-          "julio-clean-cited",
+          "alex-clean-cited",
           rsi,
         );
         expect(citedRes?.regressionCase?.ownerMessage).toBe("Never use UTC");
@@ -851,7 +851,7 @@ describe("Nuko RSI compiler and nightly self-play", () => {
           // Quotes & foreign sources (including owner-introduced pastes and attributed rhetorical complaints)
           "> Settle the threads that are done",
           '"Settle the threads that are done"',
-          "Alex wrote: 'Settle the threads that are done'",
+          "Riley wrote: 'Settle the threads that are done'",
           'He said: "dude are you keeping trakc of all those therads? cuz i dont see them settled?"',
           'Christian asked: "dude are you keeping trakc of all those therads? cuz i dont see them settled?"',
           'Christian asked me, "Are the threads still open? Because I don\'t see them settled."',
@@ -920,7 +920,7 @@ describe("Nuko RSI compiler and nightly self-play", () => {
             )
           `;
 
-        // 1. Alex's real settle-the-threads corrections capture only the offending sentence, not unrelated text.
+        // 1. Riley's real settle-the-threads corrections capture only the offending sentence, not unrelated text.
         const offendingSettleReply =
           "I left the finished worker threads open so you can review them later.";
         yield* insertTurnItem("ti-1", "run-1", 1, "assistant_message", {
@@ -995,8 +995,8 @@ describe("Nuko RSI compiler and nightly self-play", () => {
           "I won't leave the done threads open.",
           "Never skip settling completed threads.",
           "> I left the finished worker threads open.",
-          'Alex said: "Completed worker threads remain open and unsettled."',
-          'Alex wrote:\n"Completed worker threads\nremain open and unsettled."',
+          'Riley said: "Completed worker threads remain open and unsettled."',
+          'Riley wrote:\n"Completed worker threads\nremain open and unsettled."',
           "````\n```\nCompleted worker threads remain open and unsettled.\n````",
           "```\nCompleted worker threads remain open and unsettled.\n```",
           "[Assistant quote](t3-citation://v1/e/t/m?text=Completed+worker+threads+remain+open)",
@@ -1412,7 +1412,7 @@ describe("Nuko RSI compiler and nightly self-play", () => {
           botConfig: { enabled: true as const, muteChildren: false },
         };
         const turnMsg = {
-          id: MessageId.make("r2-turn-julio-1"),
+          id: MessageId.make("r2-turn-alex-1"),
           role: "user" as const,
           createdBy: "user" as const,
           creationSource: "web" as const,

@@ -14,7 +14,8 @@ import * as TestClock from "effect/testing/TestClock";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
 import { readGraphitiConfig } from "./config.ts";
 import {
   MEMORY_SETUP_NUDGE_INTERVAL_MS,
@@ -81,26 +82,26 @@ const read = (bot: ThreadId, settings = {}, thread = caller(bot)) =>
 
 describe("memory-off notice", () => {
   it("tells a Bot memory is off only when no engine is set up, naming the owner", () => {
-    const restore = swapNukoOwner({ name: "Alex", pronouns: "they" });
+    const restore = swapNukoOwner({ name: "Riley", pronouns: "they" });
     try {
       const off = nukoSharedMemoryNotice({});
-      assert.match(off.sharedMemory ?? "", /until Alex sets up shared memory/u);
+      assert.match(off.sharedMemory ?? "", /until Riley sets up shared memory/u);
       assert.match(off.sharedMemory ?? "", /t3_bot_note_write/u);
       assert.match(
         off.sharedMemory ?? "",
-        /When Alex asks you to remember something, save it to your notes and tell them it stays in this Bot's notes/u,
+        /When Riley asks you to remember something, save it to your notes and tell them it stays in this Bot's notes/u,
       );
-      assert.notMatch(off.sharedMemory ?? "", /Tell Alex/u);
-      assert.match(nukoSharedMemoryNotice({}, true).sharedMemory ?? "", /\. Tell Alex now/u);
+      assert.notMatch(off.sharedMemory ?? "", /Tell Riley/u);
+      assert.match(nukoSharedMemoryNotice({}, true).sharedMemory ?? "", /\. Tell Riley now/u);
       assert.deepStrictEqual(nukoSharedMemoryNotice({ graphiti }, true), {});
     } finally {
       restore();
     }
   });
 
-  it.effect("on Julio's install, with memory configured, never adds anything", () =>
+  it.effect("on Alex's install, with memory configured, never adds anything", () =>
     Effect.gen(function* () {
-      const restore = swapNukoOwner(JULIO_OWNER);
+      const restore = swapNukoOwner(TEST_OWNER);
       assert.deepStrictEqual(yield* read(botA, { graphiti }), { tellOwner: undefined });
       // Nothing was recorded, so turning memory off later still nudges on the first read.
       assert.isDefined((yield* read(botA)).tellOwner);

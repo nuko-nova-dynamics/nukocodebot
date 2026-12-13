@@ -9,18 +9,19 @@ const acme =
   parseServiceAccountMappings(`| Service | Account | Machine | Browser / Profile | Notes |
 | --- | --- | --- | --- | --- |
 | Clerk | Acme Labs (AL) | laptop | Work | |`);
-const julio = parseServiceAccountMappings(NUKO_LEGACY_SERVICE_ACCOUNTS_BODY);
+// S1 owns the legacy body; these names change together with it.
+const legacy = parseServiceAccountMappings(NUKO_LEGACY_SERVICE_ACCOUNTS_BODY);
 
 describe("account aliases come from the service-accounts map", () => {
-  it("a fresh install knows no named accounts, so MWA leaves an Acme-scoped memory alone", () => {
+  it("a fresh install knows no named accounts, so ES leaves an Acme-scoped memory alone", () => {
     const acmeRule = "[Scope: service=Clerk; account=Acme] Open Clerk in the Work profile.";
-    expect(evaluateMemoryScope(acmeRule, "Check Clerk for MWA", fresh).status).not.toBe(
+    expect(evaluateMemoryScope(acmeRule, "Check Clerk for ES", fresh).status).not.toBe(
       "out_of_scope",
     );
-    expect(evaluateMemoryScope(acmeRule, "Check Clerk in Miami Web AI", fresh).status).not.toBe(
+    expect(evaluateMemoryScope(acmeRule, "Check Clerk in Example Studio", fresh).status).not.toBe(
       "out_of_scope",
     );
-    expect(accountsMatch("Miami Web AI", "MWA", fresh)).toBe(false);
+    expect(accountsMatch("Example Studio", "ES", fresh)).toBe(false);
   });
 
   it("an account cell like 'Acme Labs (AL)' yields both names", () => {
@@ -30,17 +31,17 @@ describe("account aliases come from the service-accounts map", () => {
     expect(canonicalAccountName("acme labs", acme)).toBe("Acme Labs (AL)");
   });
 
-  it("Julio's legacy note keeps his MWA and JWC aliases", () => {
+  it("the legacy note keeps its account aliases", () => {
     const mwaRule = "[Scope: service=Clerk; account=Miami Web AI (MWA)] Open Clerk in Ardia.";
-    expect(evaluateMemoryScope(mwaRule, "Check Clerk for MWA", julio).status).toBe("in_scope");
-    expect(evaluateMemoryScope(mwaRule, "Check Clerk in Miami Web AI", julio).status).toBe(
+    expect(evaluateMemoryScope(mwaRule, "Check Clerk for MWA", legacy).status).toBe("in_scope");
+    expect(evaluateMemoryScope(mwaRule, "Check Clerk in Miami Web AI", legacy).status).toBe(
       "in_scope",
     );
-    expect(evaluateMemoryScope(mwaRule, "Check Clerk in the JWC account", julio).status).toBe(
+    expect(evaluateMemoryScope(mwaRule, "Check Clerk in the JWC account", legacy).status).toBe(
       "out_of_scope",
     );
-    expect(accountsMatch("Jesus Worship Center", "JWC", julio)).toBe(true);
-    expect(canonicalAccountName("miami web ai", julio)).toBe("Miami Web AI (MWA)");
-    expect(canonicalAccountName("mwa", julio)).toBe("MWA");
+    expect(accountsMatch("Jesus Worship Center", "JWC", legacy)).toBe(true);
+    expect(canonicalAccountName("miami web ai", legacy)).toBe("Miami Web AI (MWA)");
+    expect(canonicalAccountName("mwa", legacy)).toBe("MWA");
   });
 });

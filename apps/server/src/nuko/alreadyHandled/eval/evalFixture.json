@@ -942,11 +942,11 @@
       "request": "RepWitness Backend Webhook Retry Queue: add exponential backoff and dead-letter alerting for missed event deliveries."
     },
     {
-      "id": "N19_oled_codex_login_vs_box_and_whatsapp",
+      "id": "N19_laptop_codex_login_vs_box_and_whatsapp",
       "label": "related_but_different",
       "positive": false,
       "expectedIds": [],
-      "request": "Reconnect Expired Codex Login on OLED: refresh the Codex CLI OAuth token on the OLED machine and verify codex exec works."
+      "request": "Reconnect Expired Codex Login on laptop: refresh the Codex CLI OAuth token on the laptop machine and verify codex exec works."
     }
   ]
 }

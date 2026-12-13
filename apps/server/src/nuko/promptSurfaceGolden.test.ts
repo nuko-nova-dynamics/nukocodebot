@@ -52,12 +52,12 @@ import { RoutineService } from "./routines/RoutineService.ts";
 import { renderActiveBehaviorRulesText } from "./rsi/behaviorCurator.ts";
 import { RsiService } from "./rsi/RsiService.ts";
 import { nukoCodexRuleEntries, nukoWithSessionRules } from "./sessionRules.ts";
+import { TEST_OWNER } from "./testOwner.ts";
 import * as NukoThreadMove from "./threadProjectMove/mcp.ts";
 import { WatcherService } from "./watchers/WatcherService.ts";
 
 // What a Bot's provider receives from Nuko: assembled session rules per thread kind and every Nuko
-// tool as McpHttpServer registers it. Generated from main before owner settings existed, so
-// Julio's render must match byte for byte. Regenerate only on purpose:
+// tool as McpHttpServer registers it, rendered for the test owner. Regenerate only on purpose:
 // NUKO_UPDATE_PROMPT_GOLDEN=1 vp test run <this file>.
 const GOLDEN_URL = new URL("./fixtures/promptSurface.golden.txt", import.meta.url);
 
@@ -222,8 +222,6 @@ const registeredTools = () =>
     return mcp.tools.map(({ tool }) => tool);
   }).pipe(Effect.provide(layerNukoTools), Effect.scoped, Effect.runPromise);
 
-const JULIO: NukoOwner = { name: "Julio", pronouns: "he" };
-
 const renderSurface = async (who: NukoOwner): Promise<string> => {
   setNukoOwner(who);
   const sections: Array<string> = [];
@@ -259,11 +257,11 @@ const renderSurface = async (who: NukoOwner): Promise<string> => {
 describe("Nuko prompt surface golden", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
-    setNukoOwner(JULIO);
+    setNukoOwner(TEST_OWNER);
   });
 
-  it("renders what a Bot's provider receives byte for byte for Julio", async () => {
-    const rendered = await renderSurface(JULIO);
+  it("renders what a Bot's provider receives byte for byte for the test owner", async () => {
+    const rendered = await renderSurface(TEST_OWNER);
     if (process.env.NUKO_UPDATE_PROMPT_GOLDEN === "1") {
       NodeFS.writeFileSync(GOLDEN_URL, rendered);
     }
@@ -271,29 +269,32 @@ describe("Nuko prompt surface golden", () => {
   });
 
   it.each([
-    { name: "Alex", pronouns: "they" },
+    { name: "Riley", pronouns: "they" },
     { name: "Maria", pronouns: "she" },
     { name: "", pronouns: "he" },
-  ] satisfies ReadonlyArray<NukoOwner>)("names $name ($pronouns) instead of Julio", async (who) => {
-    const rendered = await renderSurface(who);
-    const words = ownerWords(who);
-    expect(rendered).toContain(who.name === "" ? "the user" : who.name);
-    expect(rendered).toContain(`count as ${words.possessive}.`);
-    expect(rendered).toContain(
-      `${words.possessive} own decisions still need ${words.their} approval`,
-    );
-    expect(rendered).toContain(`never carries ${words.their} authority`);
-    // The two sender markers quote the line T3 writes (nukoBotTurnLine) and name the same owner.
-    expect(rendered).toContain(`"acting for ${words.name}"`);
-    expect(rendered).toContain(`"in a turn ${words.name} started"`);
-    expect(rendered).not.toMatch(/\bJulio\b/u);
-    expect(hasOwnerTokens(rendered)).toBe(false);
-    // The surface has no other "he" in it, so any left over would be the owner's.
-    expect(rendered.match(/\b(?:[Hh]e|[Hh]is|[Hh]im|[Hh]imself)\b/gu) ?? []).toEqual([]);
-  });
+  ] satisfies ReadonlyArray<NukoOwner>)(
+    "names $name ($pronouns) instead of the test owner",
+    async (who) => {
+      const rendered = await renderSurface(who);
+      const words = ownerWords(who);
+      expect(rendered).toContain(who.name === "" ? "the user" : who.name);
+      expect(rendered).toContain(`count as ${words.possessive}.`);
+      expect(rendered).toContain(
+        `${words.possessive} own decisions still need ${words.their} approval`,
+      );
+      expect(rendered).toContain(`never carries ${words.their} authority`);
+      // The two sender markers quote the line T3 writes (nukoBotTurnLine) and name the same owner.
+      expect(rendered).toContain(`"acting for ${words.name}"`);
+      expect(rendered).toContain(`"in a turn ${words.name} started"`);
+      expect(rendered).not.toMatch(new RegExp(String.raw`\b${TEST_OWNER.name}\b`, "u"));
+      expect(hasOwnerTokens(rendered)).toBe(false);
+      // The surface has no other "he" in it, so any left over would be the owner's.
+      expect(rendered.match(/\b(?:[Hh]e|[Hh]is|[Hh]im|[Hh]imself)\b/gu) ?? []).toEqual([]);
+    },
+  );
 
   it("agrees each verb whose subject is they", async () => {
-    const rendered = await renderSurface({ name: "Alex", pronouns: "they" });
+    const rendered = await renderSurface({ name: "Riley", pronouns: "they" });
     expect(rendered).toContain("when they state or change one");
     expect(rendered).not.toMatch(
       /\bthey (?:needs|writes|says|gets|confirms|asks|sends|hears|corrects|states|changes|works|edits)\b/u,

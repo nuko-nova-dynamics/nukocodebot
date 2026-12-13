@@ -7,8 +7,8 @@ import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "../../owner.ts";
 import { run, worker, following } from "../../linkedWorkerWatches.testkit.ts";
 
-// These tests assert the text Julio's installs get.
-beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+// These tests assert the text Alex's installs get.
+beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
 // Regression for #40: https://github.com/nuko-nova-dynamics/nuko/pull/40
 it.effect("#40 keeps following a worker whose turn ended with background work open", () =>

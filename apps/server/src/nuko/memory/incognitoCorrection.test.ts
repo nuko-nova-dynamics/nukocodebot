@@ -4,7 +4,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import { setSettingsMachineNames } from "../machineNames.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
 import {
   NUKO_LEGACY_KNOWN_MACHINES,
   NUKO_LEGACY_SERVICE_ACCOUNTS_BODY,
@@ -20,7 +21,7 @@ const botId = ThreadId.make("bot-incognito-correction");
 const botConfig: ThreadBotConfig = { enabled: true, muteChildren: false };
 
 beforeEach(() => {
-  swapNukoOwner(JULIO_OWNER);
+  swapNukoOwner(TEST_OWNER);
   setSettingsMachineNames(NUKO_LEGACY_KNOWN_MACHINES);
   resetServiceAccountMappingsCacheForTest(NUKO_LEGACY_SERVICE_ACCOUNTS_BODY);
 });

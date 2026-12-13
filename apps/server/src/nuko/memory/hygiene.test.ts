@@ -18,8 +18,8 @@ const now = Date.parse("2026-11-30T12:00:00Z");
 it("nearDuplicate and sameFact match paraphrases while preserving meaning-changing tokens", () => {
   const equivalent: ReadonlyArray<readonly [string, string]> = [
     [
-      "Julio put a hold on Acme invoices until Monday.",
-      "julio put a hold on the Acme invoices until Monday (true since 2026-11-28)",
+      "Alex put a hold on Acme invoices until Monday.",
+      "alex put a hold on the Acme invoices until Monday (true since 2026-11-28)",
     ],
     ["“-500 USD was reserved for Acme.”", "-500 USD was reserved for Acme."],
     ["“Don’t deploy on Fridays.”", "Don't deploy on Fridays."],
@@ -39,8 +39,8 @@ it("nearDuplicate and sameFact match paraphrases while preserving meaning-changi
 
   const distinct: ReadonlyArray<readonly [string, string]> = [
     [
-      "Julio put a hold on Acme invoices until Monday.",
-      "Julio put a hold on Acme invoices until Tuesday.",
+      "Alex put a hold on Acme invoices until Monday.",
+      "Alex put a hold on Acme invoices until Tuesday.",
     ],
     ["Acme balance is -500 USD.", "Acme balance is 500 USD."],
     ["Acme balance is −500 USD.", "Acme balance is 500 USD."],
@@ -147,7 +147,7 @@ it("marks ended facts, temporary expiries, and 24h WIP statuses while keeping du
     "The staging deletion is waiting on approval.",
     "The Training orchestrator owns the setup of Cloudflare Spectrum for live ingest, which is not yet set up and costs $1 per GB with no usage included.",
     "Spectrum for live ingest isn't set up yet.",
-    "live.jwctraining.org is not live yet.",
+    "live.church.example.com is not live yet.",
     "Cloudflare Pro has not yet been purchased.",
     "[Scope: service=Cloudflare; account=Acme] The migration is running.",
     "The migration is running. | When: 2026-10-01",
@@ -165,7 +165,7 @@ it("marks ended facts, temporary expiries, and 24h WIP statuses while keeping du
     "The deploy worker is running on Linux.",
     "Build jobs are queued on Redis.",
     "The Acme invoice hold isn't active.",
-    "Worker jwc-media-server-sandbox will not handle live ingest.",
+    "Worker church-media-server-sandbox will not handle live ingest.",
     "If Cloudflare Spectrum is not yet set up, use the fallback.",
     "Use the fallback if Cloudflare Spectrum is not yet set up.",
     "Always check whether the staging migration is still running.",

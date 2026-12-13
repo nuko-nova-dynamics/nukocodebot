@@ -16,8 +16,8 @@ import { evaluateWorkerEffectItems, extractLaunchEffectExpectation } from "./ver
 import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "../owner.ts";
 
-// These tests assert the text Julio's installs get.
-beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+// These tests assert the text Alex's installs get.
+beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
 const cmd = (id: string, input: string): OrchestrationV2TurnItem =>
   ({
@@ -209,14 +209,14 @@ describe("Dec 6 replay eval (real production code, PR 2 Pre-Action & verifyEffec
         evaluateThreadLaunchPreAction({
           brief: "Fix the sidebar scroll bug.\n- No context cap\n- Don't touch /opt/data",
           botThreadId: botId,
-          targetEnvironmentLabel: "hopper",
+          targetEnvironmentLabel: "spare-box",
           constitution,
           worldFacts,
         }).ok &&
           attachOwnerVerbatimMessage(
             "Raw failure log attached.",
             "send claude the same bug",
-          ).startsWith('[Julio\'s verbatim message: "send claude the same bug"]'),
+          ).startsWith('[Alex\'s verbatim message: "send claude the same bug"]'),
       ];
       expect(controls.filter((passed) => !passed)).toHaveLength(0);
     }),

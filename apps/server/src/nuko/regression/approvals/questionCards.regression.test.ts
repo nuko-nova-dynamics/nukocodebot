@@ -1,6 +1,6 @@
 /**
  * Protected regression tests: a Bot's question cards: a refused answer is sent again once background work ends,
- * Julio can dismiss a card, the chief of staff answers reporting Bots' cards, and a
+ * Alex can dismiss a card, the chief of staff answers reporting Bots' cards, and a
  * typed answer goes only to the card he picked.
  * See docs/nuko/regression-suite/approvals-behest-merge-gate.md.
  */
@@ -39,11 +39,11 @@ import {
 
 const botId = ThreadId.make("bot-nico");
 
-// These tests assert the text Julio's installs get.
-beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+// These tests assert the text Alex's installs get.
+beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
 // Regression for #537: https://github.com/nuko-nova-dynamics/nuko/pull/537
-// Julio's card answer reached a Claude Bot while its background command ran, was refused as a
+// Alex's card answer reached a Claude Bot while its background command ran, was refused as a
 // setting change, and the card never sent it again.
 it.effect(
   "#537 an answer Claude refused for background work waits for the work, then goes again",
@@ -77,7 +77,7 @@ it.effect(
         nukoQuestionAnswerMessageId(questionId, 0),
         nukoQuestionAnswerMessageId(questionId, 1),
       ]);
-      // Refused again with no work left: one automatic try, then Send again is Julio's.
+      // Refused again with no work left: one automatic try, then Send again is Alex's.
       yield* delivery.reconcile;
       assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
       assert.lengthOf(sent(), 2);
@@ -85,7 +85,7 @@ it.effect(
 );
 
 // Regression for #470: https://github.com/nuko-nova-dynamics/nuko/pull/470
-it.effect("#470 Julio can dismiss an open or failed card without messaging the Bot", () =>
+it.effect("#470 Alex can dismiss an open or failed card without messaging the Bot", () =>
   Effect.gen(function* () {
     const chat = yield* NukoBotChat.NukoBotChat;
     const openId = yield* ask(chat, "Accept the channel invite?");
@@ -163,7 +163,7 @@ it.effect("#470 Julio can dismiss an open or failed card without messaging the B
       [answeredId],
     );
 
-    // Dismissing an already-answered (pending) card leaves Julio's answer intact.
+    // Dismissing an already-answered (pending) card leaves Alex's answer intact.
     const untouched = yield* chat.dismissQuestion({ threadId: botId, questionId: answeredId });
     assert.isUndefined(untouched.closed);
     assert.deepStrictEqual(untouched.answer, { option: 1 });
@@ -173,12 +173,12 @@ it.effect("#470 Julio can dismiss an open or failed card without messaging the B
 
 // Regression for #676: https://github.com/nuko-nova-dynamics/nuko/pull/676
 it.effect(
-  "#676 the chief of staff answers reporting Bots' cards for Julio, never cards only Julio may answer",
+  "#676 the chief of staff answers reporting Bots' cards for Alex, never cards only Alex may answer",
   () =>
     Effect.gen(function* () {
       const chat = yield* NukoBotChat.NukoBotChat;
       const chiefId = ThreadId.make("bot-chief-nico");
-      const reporterId = ThreadId.make("bot-miami-web-ai");
+      const reporterId = ThreadId.make("bot-example-studio");
       const peerId = ThreadId.make("bot-unassigned-peer");
       const followerId = ThreadId.make("bot-follower");
 
@@ -202,7 +202,7 @@ it.effect(
         },
         [reporterId]: {
           id: reporterId,
-          title: "Miami Web AI",
+          title: "Example Studio",
           archivedAt: null,
           deletedAt: null,
           botConfig: { enabled: true, muteChildren: false, reportsTo: chiefId },
@@ -363,10 +363,10 @@ it.effect(
       assert.deepStrictEqual(
         listed.map((c) => ({ id: c.questionId, bot: c.botName, ownerOnly: c.ownerOnly ?? false })),
         [
-          { id: mergeCardId, bot: "Miami Web AI", ownerOnly: false },
-          { id: draftCardId, bot: "Miami Web AI", ownerOnly: true },
-          { id: rsiCardId, bot: "Miami Web AI", ownerOnly: true },
-          { id: boxCardId, bot: "Miami Web AI", ownerOnly: true },
+          { id: mergeCardId, bot: "Example Studio", ownerOnly: false },
+          { id: draftCardId, bot: "Example Studio", ownerOnly: true },
+          { id: rsiCardId, bot: "Example Studio", ownerOnly: true },
+          { id: boxCardId, bot: "Example Studio", ownerOnly: true },
         ],
       );
 
@@ -461,7 +461,7 @@ it.effect(
           answeredBy: { botThreadId: chiefId, name: "Nico" },
         })
         .pipe(Effect.flip);
-      assert.include(directRsiErr.message, "Only Julio");
+      assert.include(directRsiErr.message, "Only Alex");
 
       // 6. Chief answers the reporting Bot's forJulio card -> closes with answeredBy and delivers with chief provenance.
       const answered = yield* runWith(
@@ -487,10 +487,10 @@ it.effect(
       );
       assert.include(
         String(reporterMsg?.text),
-        "Nuko: Nico (chief of staff) answered this decision card for Julio.",
+        "Nuko: Nico (chief of staff) answered this decision card for Alex.",
       );
 
-      // Shared follower also receives the chief's answer with chief provenance, never as Julio's own message.
+      // Shared follower also receives the chief's answer with chief provenance, never as Alex's own message.
       const followerMsg = dispatched.find(
         (cmd) => cmd.type === "message.dispatch" && cmd.threadId === followerId,
       );
@@ -504,7 +504,7 @@ it.effect(
       );
       assert.include(String(followerMsg?.text), "Nico (chief of staff) answered this");
 
-      // 7. Repeat ask and close attempts credit Nico (chief of staff), never Julio.
+      // 7. Repeat ask and close attempts credit Nico (chief of staff), never Alex.
       const repeatAsk = yield* runWith(
         reporterId,
         nukoBotAskAction({
@@ -514,7 +514,7 @@ it.effect(
         }),
       );
       assert.include(repeatAsk.next, "Nico (chief of staff) already answered");
-      assert.notInclude(repeatAsk.next, "Julio already answered");
+      assert.notInclude(repeatAsk.next, "Alex already answered");
 
       const closeAttempt = yield* runWith(
         reporterId,
@@ -526,7 +526,7 @@ it.effect(
 );
 
 // Regression for #460: https://github.com/nuko-nova-dynamics/nuko/pull/460
-it("#460 a typed answer goes only to the card Julio picked, never to another open card", () => {
+it("#460 a typed answer goes only to the card Alex picked, never to another open card", () => {
   const card = (questionId: string, createdAt: string) =>
     ({
       questionId,

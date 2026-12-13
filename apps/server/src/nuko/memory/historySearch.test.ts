@@ -231,7 +231,7 @@ it.effect("both scopes find a message the index leaves out in an archived Bot th
       messageId: "m-archived-bot",
       threadId: botA,
       role: "user",
-      text: "Alex asked about the Plover migration window.",
+      text: "Riley asked about the Plover migration window.",
       createdAt: "2026-12-02T10:00:00.000Z",
     });
     yield* runMigrations();
@@ -345,7 +345,7 @@ it.effect("keeps ranking, limit and filters when indexed and scanned hits mix", 
     yield* message("archived-3", archivedWorker, 3);
     yield* message("live-4", liveWorker, 4);
     yield* message("archived-5", archivedWorker, 5);
-    // Not Alex's words: the role filter drops it from the scan as it would from FTS.
+    // Not Riley's words: the role filter drops it from the scan as it would from FTS.
     yield* seedMessage(sql, {
       messageId: "archived-agent-prompt",
       threadId: archivedWorker,
@@ -394,7 +394,7 @@ it.effect(
       yield* seedThread(sql, { threadId: workerA, parentThreadId: botA, isBot: false });
 
       yield* seedMessage(sql, {
-        messageId: "m-julio-1",
+        messageId: "m-alex-1",
         threadId: botA,
         runId: "run-interactive",
         role: "user",
@@ -450,7 +450,7 @@ it.effect(
       assert.isTrue(mainOnly.hits[2]!.automated);
       assert.strictEqual(mainOnly.hits[2]!.messageId, "m-wake-reply");
       assert.notInclude(
-        mainOnly.hits.find((h) => h.messageId === "m-julio-1")!.snippet,
+        mainOnly.hits.find((h) => h.messageId === "m-alex-1")!.snippet,
         "sk_live_abcdefghijklmnopqrstuvwxyz123456",
       );
       assert.isUndefined(mainOnly.hits.find((h) => h.threadId === botB));
@@ -534,7 +534,7 @@ it.effect("enforces the 2,000-character total snippet budget across many hits", 
 );
 
 it.effect.each(["provenanceguard", "pq"])(
-  "only names owner-authored history as Alex's (%s)",
+  "only names owner-authored history as Riley's (%s)",
   (query) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -585,16 +585,16 @@ it.effect.each(["provenanceguard", "pq"])(
         WHERE message_id = 'malformed-source'
       `;
 
-      const hits = (role: "all" | "julio" | "assistant", limit = 20) =>
+      const hits = (role: "all" | "owner" | "assistant", limit = 20) =>
         searchBotHistory(sql, { botThreadId: botA, query, role, limit }).pipe(
           Effect.map(({ hits }) => hits.map((hit) => `${hit.role}:${hit.messageId}`).sort()),
         );
       assert.deepStrictEqual(yield* hits("all"), [
         "assistant:assistant",
-        "julio:owner",
-        "julio:owner-legacy",
+        "owner:owner",
+        "owner:owner-legacy",
       ]);
-      assert.deepStrictEqual(yield* hits("julio", 1), ["julio:owner"]);
+      assert.deepStrictEqual(yield* hits("owner", 1), ["owner:owner"]);
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
@@ -643,13 +643,13 @@ it.effect(
       assert.deepStrictEqual(
         (yield* searchBotHistory(sql, {
           botThreadId: botA,
-          role: "julio",
+          role: "owner",
           query: "Cobalt instrument",
         })).hits,
         [],
       );
       for (const query of ["Violet", "Vi"]) {
-        const legacy = yield* searchBotHistory(sql, { botThreadId: botA, role: "julio", query });
+        const legacy = yield* searchBotHistory(sql, { botThreadId: botA, role: "owner", query });
         assert.deepStrictEqual(
           legacy.hits.map(({ messageId, snippet }) => [messageId, snippet]).sort(),
           legacyRecoveries.map((kind) => [legacyMessageId(kind), legacyTypedText(kind)]).sort(),

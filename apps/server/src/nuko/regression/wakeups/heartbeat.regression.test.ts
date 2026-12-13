@@ -20,9 +20,10 @@ import {
   serializeAssistantCitation,
 } from "@t3tools/shared/assistantCitations";
 import { routineRunText } from "../../routines/routineRunText.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../../owner.ts";
+import { swapNukoOwner } from "../../owner.ts";
+import { TEST_OWNER } from "../../testOwner.ts";
 
-beforeEach(() => swapNukoOwner(JULIO_OWNER));
+beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 // Regression for #664: https://github.com/nuko-nova-dynamics/nuko/pull/664
 it("#664 caps an oversized heartbeat snapshot under the message limit and keeps the useful items first", () => {

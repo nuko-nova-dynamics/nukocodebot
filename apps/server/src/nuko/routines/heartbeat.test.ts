@@ -38,10 +38,11 @@ import { heartbeatOwnerCheck } from "./heartbeatCaller.ts";
 import * as RsiService from "../rsi/RsiService.ts";
 import { RoutineToolkit, routineToolHandlers, routineMemoryCheck } from "./mcp.ts";
 import { botId, makeRoutineWorld, model } from "./RoutineTestkit.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
 import { run, services, runOnce } from "./heartbeat.testkit.ts";
 
-beforeEach(() => swapNukoOwner(JULIO_OWNER));
+beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 it.effect("a heartbeat runs from its checklist and a snapshot of the Bot's area", () => {
   const world = makeRoutineWorld();
@@ -74,7 +75,7 @@ it.effect("a heartbeat runs from its checklist and a snapshot of the Bot's area"
         threadId: ThreadId.make("thread:watched"),
         state: "closed",
         outcome: "completed",
-        reason: "Julio already has the outcome.",
+        reason: "Alex already has the outcome.",
         closedBy: "bot",
         startedAt: "2026-11-30T10:00:00.000Z",
         changedAt: "2026-11-30T11:00:00.000Z",
@@ -318,7 +319,7 @@ it.effect(
   },
 );
 
-it.effect("a heartbeat's finding waits on Julio's list unless it says he is needed now", () => {
+it.effect("a heartbeat's finding waits on Alex's list unless it says he is needed now", () => {
   const world = makeRoutineWorld();
   return run(
     world,
@@ -336,18 +337,18 @@ it.effect("a heartbeat's finding waits on Julio's list unless it says he is need
       yield* runOnce(
         world,
         heartbeat.task.id,
-        "NEEDS JULIO NOW\nLine 1: the deploy Julio asked for failed.",
+        "NEEDS JULIO NOW\nLine 1: the deploy Alex asked for failed.",
       );
       const urgent = world.sent.at(-1)!;
       assert.isTrue(urgent.commandId.startsWith("routine-wake:"));
-      assert.include(urgent.text, "Julio needs to hear this now");
+      assert.include(urgent.text, "Alex needs to hear this now");
 
       // Another owner: the same wakes name them, with their pronouns.
-      const restore = swapNukoOwner({ name: "Alex", pronouns: "they" });
+      const restore = swapNukoOwner({ name: "Riley", pronouns: "they" });
       yield* runOnce(world, heartbeat.task.id, "Line 5: PR #4 waits for a review.");
       assert.include(
         world.sent.at(-1)!.text,
-        "What you send Alex from this turn goes on their list without a notification. Act on what is yours to do; tell them only what they would want to know.",
+        "What you send Riley from this turn goes on their list without a notification. Act on what is yours to do; tell them only what they would want to know.",
       );
       // A result saved with the legacy marker or the owner's own one wakes them now.
       const latestRun = routines
@@ -358,7 +359,7 @@ it.effect("a heartbeat's finding waits on Julio's list unless it says he is need
               listed.find((routine) => routine.task.id === heartbeat.task.id)!.recentRuns?.[0],
           ),
         );
-      yield* runOnce(world, heartbeat.task.id, "NEEDS ALEX NOW\nLine 1: the deploy failed.");
+      yield* runOnce(world, heartbeat.task.id, "NEEDS RILEY NOW\nLine 1: the deploy failed.");
       assert.isTrue(world.sent.at(-1)!.commandId.startsWith("routine-wake:"));
       assert.isTrue((yield* latestRun)?.needsOwnerNow);
       yield* runOnce(world, heartbeat.task.id, "NEEDS OWNER NOW\nLine 1: the deploy failed.");
@@ -370,7 +371,7 @@ it.effect("a heartbeat's finding waits on Julio's list unless it says he is need
       yield* runOnce(world, heartbeat.task.id, "NEEDS JULIO NOW\nLine 1: the deploy failed.");
       assert.include(
         world.sent.at(-1)!.text,
-        "Alex needs to hear this now if it is a failure, a decision that is theirs, or a result they asked for. Check that before you tell them.",
+        "Riley needs to hear this now if it is a failure, a decision that is theirs, or a result they asked for. Check that before you tell them.",
       );
       const snapshot = heartbeatRunText({
         at: "2026-12-04T01:00:00.000Z",
@@ -386,11 +387,11 @@ it.effect("a heartbeat's finding waits on Julio's list unless it says he is need
       restore();
       assert.include(
         snapshot,
-        "What you report goes on Alex's list without a notification. Only when a finding is a failure, a decision that is Alex's, or a result they asked for",
+        "What you report goes on Riley's list without a notification. Only when a finding is a failure, a decision that is Riley's, or a result they asked for",
       );
-      assert.include(snapshot, "make the first line of your reply exactly NEEDS ALEX NOW, alone.");
-      assert.notInclude(snapshot, "Julio");
-      assert.notInclude(snapshot, "JULIO");
+      assert.include(snapshot, "make the first line of your reply exactly NEEDS RILEY NOW, alone.");
+      assert.notInclude(snapshot, "Alex");
+      assert.notInclude(snapshot, "ALEX");
 
       const other = yield* routines.save(
         { botThreadId: botId, title: "PR queue", prompt: "Check the open PRs." },
@@ -403,7 +404,7 @@ it.effect("a heartbeat's finding waits on Julio's list unless it says he is need
   );
 });
 
-it.effect("the chief gets a heartbeat once, and one Julio deleted stays deleted", () => {
+it.effect("the chief gets a heartbeat once, and one Alex deleted stays deleted", () => {
   const world = makeRoutineWorld();
   world.bot.botConfig = { enabled: true, muteChildren: false, chief: true };
   return run(
@@ -458,7 +459,7 @@ it.effect("a new heartbeat runs on the text generation model when it is an enabl
   });
 });
 
-it.effect("a failing heartbeat interrupts Julio once, then waits on his list", () => {
+it.effect("a failing heartbeat interrupts Alex once, then waits on his list", () => {
   const world = makeRoutineWorld();
   return run(
     world,

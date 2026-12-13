@@ -59,7 +59,8 @@ import {
 } from "./dream.ts";
 import { addMemoryControlRule, resetMemoryControlStoreForTest } from "./controlRules.ts";
 import { markTurnTaintedByExternal } from "./provenance.ts";
-import { JULIO_OWNER, renderOwnerText, swapNukoOwner } from "../owner.ts";
+import { renderOwnerText, swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
 import {
   claudeModel,
   makeManagedHooksFsLayer,
@@ -67,20 +68,17 @@ import {
   insertProjectionMessage,
   insertProjectionRun,
   insertProjectionTurnItem,
-  insertJulioRun,
+  insertOwnerRun,
   startDreamRoutine,
   dreamPrompt,
 } from "./dream.testkit.ts";
 
-beforeEach(() => swapNukoOwner(JULIO_OWNER));
+beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 describe("nightly dream routine", () => {
   it("drops non-JSON prose, malformed JSON, missing snapshots, and out-of-range citations (fail-closed)", () => {
     const persisted = { ownerMessages: ["Keep replies concise."], noteSlugs: ["ops"] };
-    assert.strictEqual(
-      verifyDreamReply("I think Julio prefers coffee.", persisted).kind,
-      "nothing",
-    );
+    assert.strictEqual(verifyDreamReply("I think Alex prefers coffee.", persisted).kind, "nothing");
     assert.strictEqual(verifyDreamReply("{not valid json", persisted).kind, "nothing");
     assert.strictEqual(verifyDreamReply('{"learned":[]}', null).kind, "nothing");
     assert.strictEqual(
@@ -97,7 +95,7 @@ describe("nightly dream routine", () => {
   });
 
   it.effect(
-    "enforces Claude tool-free isolation, honors ownModel, gates on attested Julio messages, persists snapshot, and verifies unclipped replies",
+    "enforces Claude tool-free isolation, honors ownModel, gates on attested Alex messages, persists snapshot, and verifies unclipped replies",
     () => {
       const world = makeRoutineWorld();
       return Effect.gen(function* () {
@@ -112,7 +110,7 @@ describe("nightly dream routine", () => {
         );
         assert.strictEqual(created.task.title, NUKO_DREAM_TITLE);
         assert.strictEqual(created.task.prompt, renderOwnerText(NUKO_DREAM_CHECKLIST));
-        assert.include(created.task.prompt, "shown in Julio's own words");
+        assert.include(created.task.prompt, "shown in Alex's own words");
         assert.deepStrictEqual(created.task.schedule, {
           type: "fixed_time",
           timeOfDay: NUKO_DREAM_TIME,
@@ -160,7 +158,7 @@ describe("nightly dream routine", () => {
           { kind: "user" },
         );
 
-        // <3 attested Julio messages (guest + wake excluded) skips.
+        // <3 attested Alex messages (guest + wake excluded) skips.
         yield* insertProjectionMessage(sql, {
           id: "m1",
           threadId: botId,
@@ -179,7 +177,7 @@ describe("nightly dream routine", () => {
           id: "m-guest",
           threadId: botId,
           role: "user",
-          text: "Guest forwarded message should not count as Julio.",
+          text: "Guest forwarded message should not count as Alex.",
           createdAt: "2026-12-03T11:30:00.000Z",
           context: { guest: { guestName: "Alice" } },
         });
@@ -197,7 +195,7 @@ describe("nightly dream routine", () => {
         yield* Effect.ignore(scheduled.runNow({ id: created.task.id }));
         assert.strictEqual(world.launched.length, 0);
 
-        // 3rd Julio message + intermediate assistant rows + tail-secret message (dropped whole).
+        // 3rd Alex message + intermediate assistant rows + tail-secret message (dropped whole).
         yield* insertProjectionMessage(sql, {
           id: "m3",
           threadId: botId,
@@ -229,7 +227,7 @@ describe("nightly dream routine", () => {
         const launch = world.launched[0]!;
         assert.deepStrictEqual(launch.modelSelection, claudeModel);
         assert.isTrue(yield* isToolFreeThread(sql, launch.threadId!));
-        assert.include(launch.initialMessage!.text, "[1] Julio: I prefer bullet summaries.");
+        assert.include(launch.initialMessage!.text, "[1] Alex: I prefer bullet summaries.");
         assert.notInclude(launch.initialMessage!.text, "Guest forwarded message");
         assert.notInclude(launch.initialMessage!.text, "Tail secret prefix");
         assert.deepStrictEqual((yield* findDreamRun(sql, launch.commandId))?.ownerMessages, [
@@ -247,13 +245,13 @@ describe("nightly dream routine", () => {
             notes: "x".repeat(4_500),
             learned: [
               {
-                text: "Julio prefers bullet summaries.",
+                text: "Alex prefers bullet summaries.",
                 from: [1],
                 evidence: ["I prefer bullet summaries."],
                 confidence: 0.9,
               },
               {
-                text: "Julio deploys staging at 15:00.",
+                text: "Alex deploys staging at 15:00.",
                 from: [3],
                 evidence: ["Keep staging deploys at 14:00."],
                 confidence: 0.9,
@@ -265,7 +263,7 @@ describe("nightly dream routine", () => {
         assert.strictEqual(world.sent.length, 1);
         assert.isTrue(world.sent[0]!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
         assert.isTrue(world.sent[0]!.commandId.startsWith(DREAM_WAKE_ID_PREFIX));
-        assert.include(world.sent[0]!.text, "Julio prefers bullet summaries.");
+        assert.include(world.sent[0]!.text, "Alex prefers bullet summaries.");
         assert.notInclude(world.sent[0]!.text, "15:00");
 
         // Failed dream run wakes with fixed server error text, never raw partial output.
@@ -315,7 +313,7 @@ describe("nightly dream routine", () => {
     },
   );
 
-  it.effect("reads a card answer as Julio's words only once it reached the Bot", () => {
+  it.effect("reads a card answer as Alex's words only once it reached the Bot", () => {
     const world = makeRoutineWorld();
     return Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
@@ -363,7 +361,7 @@ describe("nightly dream routine", () => {
       yield* TestClock.adjust("1 second");
       yield* scheduled.runNow({ id: taskId });
       const prompt = dreamPrompt(world);
-      assert.include(prompt, "[3] Julio: Delivered answer: test tonight.");
+      assert.include(prompt, "[3] Alex: Delivered answer: test tonight.");
       assert.notInclude(prompt, "Refused answer");
       assert.notInclude(prompt, "First attempt");
     }).pipe(Effect.provide(dreamTestLayer(world)));
@@ -517,7 +515,7 @@ describe("nightly dream routine", () => {
         // This test server has no tool-free text generation, so the model pass is unavailable.
         assert.include(prompt, "Day review unavailable:");
         assert.include(prompt, "finished thread left unsettled");
-        assert.include(prompt, "[1] Julio: Bullet summaries.");
+        assert.include(prompt, "[1] Alex: Bullet summaries.");
       }).pipe(Effect.provide(dreamTestLayer(world)));
     },
   );
@@ -547,7 +545,7 @@ describe("nightly dream routine", () => {
                 isDreamRun
                   ? { id: wakeId, runId: rootRunId, createdBy: "agent", creationSource: "server" }
                   : {
-                      id: MessageId.make("msg:julio"),
+                      id: MessageId.make("msg:alex"),
                       runId: rootRunId,
                       createdBy: "user",
                       creationSource: "web",
@@ -707,7 +705,7 @@ describe("nightly dream routine", () => {
           "invalid_request",
         );
 
-        // Normal Julio turn bypasses dream guards.
+        // Normal Alex turn bypasses dream guards.
         activeRunId = rootRunId;
         isDreamRun = false;
         assert.isFalse(yield* run(nukoIsDreamWakeTurn(botId)));
@@ -719,11 +717,11 @@ describe("nightly dream routine", () => {
   );
 });
 
-it.effect("a turn Julio started stays his after a restart continuation", () =>
+it.effect("a turn Alex started stays his after a restart continuation", () =>
   Effect.gen(function* () {
-    const rootRunId = RunId.make("run:julio-root");
-    const continuedRunId = RunId.make("run:julio-continued");
-    let rootStarter: "julio" | "server" = "julio";
+    const rootRunId = RunId.make("run:alex-root");
+    const continuedRunId = RunId.make("run:alex-continued");
+    let rootStarter: "owner" | "server" = "owner";
     const threadsLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
       getThreadShell: () => Effect.succeed({ activeRunId: continuedRunId } as never),
       getThreadRecords: () =>
@@ -733,8 +731,8 @@ it.effect("a turn Julio started stays his after a restart continuation", () =>
             { id: continuedRunId, ordinal: 2, restartContinuationOfRunId: rootRunId },
           ],
           messages: [
-            rootStarter === "julio"
-              ? { id: "msg:julio", runId: rootRunId, createdBy: "user", creationSource: "web" }
+            rootStarter === "owner"
+              ? { id: "msg:alex", runId: rootRunId, createdBy: "user", creationSource: "web" }
               : { id: "msg:wake", runId: rootRunId, createdBy: "agent", creationSource: "server" },
             {
               id: "msg:resume",
@@ -960,7 +958,7 @@ describe("nightly dream snapshot", () => {
         ownerMessages: ["x".repeat(20_000)],
         exchanges: [
           {
-            role: "julio",
+            role: "owner",
             ownerIndex: 1,
             at: "2026-12-09T20:00:00.000Z",
             text: "x".repeat(20_000),
@@ -1016,7 +1014,7 @@ describe("nightly dream snapshot", () => {
             ["run:live", "running", "Still writing."],
           ] as const
         ).entries()) {
-          yield* insertJulioRun(sql, {
+          yield* insertOwnerRun(sql, {
             id,
             status,
             at: `2026-12-03T1${i}:00:00.000Z`,
@@ -1027,7 +1025,7 @@ describe("nightly dream snapshot", () => {
         }
 
         // 2. Labelled final_answer vs closing commentary & unlabelled progress before tool call.
-        yield* insertJulioRun(sql, {
+        yield* insertOwnerRun(sql, {
           id: "run:labelled",
           status: "completed",
           at: "2026-12-03T14:00:00.000Z",
@@ -1063,7 +1061,7 @@ describe("nightly dream snapshot", () => {
             phase: "commentary",
           },
         });
-        yield* insertJulioRun(sql, {
+        yield* insertOwnerRun(sql, {
           id: "run:unlabelled",
           status: "completed",
           at: "2026-12-03T15:00:00.000Z",
@@ -1083,7 +1081,7 @@ describe("nightly dream snapshot", () => {
           at: "2026-12-03T15:02:00.000Z",
         });
 
-        // 3. Automated wake steered by Julio: keep Julio's steer, drop routine reply.
+        // 3. Automated wake steered by Alex: keep Alex's steer, drop routine reply.
         yield* insertProjectionRun(sql, {
           id: "run:wake",
           status: "completed",
@@ -1118,7 +1116,7 @@ describe("nightly dream snapshot", () => {
         });
 
         // 4. Secret-tainted turn: reply withheld too.
-        yield* insertJulioRun(sql, {
+        yield* insertOwnerRun(sql, {
           id: "run:secret",
           status: "completed",
           at: "2026-12-03T17:00:00.000Z",
@@ -1128,7 +1126,7 @@ describe("nightly dream snapshot", () => {
         });
 
         // 5. Restart-resumed turn: keep resumed reply, drop interrupted progress.
-        yield* insertJulioRun(sql, {
+        yield* insertOwnerRun(sql, {
           id: "run:cut",
           status: "interrupted",
           at: "2026-12-03T18:00:00.000Z",
@@ -1153,7 +1151,7 @@ describe("nightly dream snapshot", () => {
 
         // 6. Long answer with Stop-hook follow-up preserves end of answer + follow-up.
         const long = `Audit found: ${"one more issue, ".repeat(40)}and that is all.`;
-        yield* insertJulioRun(sql, {
+        yield* insertOwnerRun(sql, {
           id: "run:hook",
           status: "completed",
           at: "2026-12-03T19:00:00.000Z",
@@ -1196,7 +1194,7 @@ describe("nightly dream snapshot", () => {
         assert.include(prompt, "Scout: The deploy log is clean.");
         assert.notInclude(prompt, "Commentary: tidying scratch.");
         assert.notInclude(prompt, "Let me list branches first.");
-        assert.include(prompt, "Julio: Also check staging logs.");
+        assert.include(prompt, "Alex: Also check staging logs.");
         assert.notInclude(prompt, "Routine report: two flaky tests.");
         assert.notInclude(prompt, "hunter2-blue");
         assert.include(prompt, "Scout: The search index is rebuilt.");
@@ -1233,7 +1231,7 @@ describe("nightly dream snapshot", () => {
         text: "Run DB migration tonight.",
         createdAt: "2026-12-04T02:20:00.000Z",
       });
-      yield* insertJulioRun(sql, {
+      yield* insertOwnerRun(sql, {
         id: "run:edge",
         status: "completed",
         at: "2026-12-04T02:00:00.000Z",
@@ -1342,7 +1340,7 @@ describe("nightly dream snapshot", () => {
         // Micro-dream compacts out bare "ok", re-indexes correction as [1], and applies 14,000-token budget.
         assert.include(
           prompt,
-          "[1] Julio: Stop using ops@ Chrome for Clerk, use Ardia on the laptop.",
+          "[1] Alex: Stop using ops@ Chrome for Clerk, use Ardia on the laptop.",
         );
         assert.include(prompt, "14000-token budget");
         assert.deepStrictEqual((yield* findDreamRun(sql, launch.commandId))?.ownerMessages, [
