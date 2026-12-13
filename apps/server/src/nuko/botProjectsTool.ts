@@ -72,6 +72,8 @@ const LookupBot = Schema.Struct({
   name: Schema.String,
   title: Schema.optional(Schema.String),
   you: Schema.optional(Schema.Literal(true)),
+  /** home: the Bot's home project. listed: on its list of projects. */
+  as: Schema.Literals(["home", "listed"]),
 });
 
 export const NukoBotProjectLookup = Tool.make("t3_bot_project_lookup", {
@@ -79,7 +81,7 @@ export const NukoBotProjectLookup = Tool.make("t3_bot_project_lookup", {
   failureMode: "return",
   dependencies,
   description:
-    "Which of {{owner's}} Bots here look after a project. An empty list means nobody does.",
+    "Which of {{owner's}} Bots here look after a project, as their home project or one they list. An empty list means nobody does.",
   parameters: Schema.Struct(ProjectLocation),
   success: Schema.Struct({ bots: Schema.Array(LookupBot) }),
 })
@@ -205,37 +207,44 @@ export const nukoBotProjectsUpdateAction = Effect.fn("Nuko.botProjectsUpdate")(f
 
 export const nukoBotProjectsUpdateHandler = McpToolAccess.actsAsCaller(nukoBotProjectsUpdateAction);
 
-export const nukoBotProjectLookupHandler = McpToolAccess.readsAsCaller(
-  (input: typeof NukoBotProjectLookup.parametersSchema.Type) =>
-    Effect.gen(function* () {
-      const { scope, bots, callerId } = yield* callerBot;
-      const threads = yield* ThreadManagementService.ThreadManagementService;
-      const project = {
-        environmentId: input.environmentId ?? scope.environmentId,
-        projectId: input.projectId,
-      };
-      const roster = [{ threadId: callerId, name: "" }, ...(yield* bots.otherBots(callerId))];
-      const found = yield* Effect.forEach(
-        roster,
-        ({ threadId, name }) =>
-          threads.getThreadShell(threadId).pipe(
-            Effect.map((shell) => {
-              const config = nukoIsBot(shell) ? shell.botConfig : undefined;
-              if (!(config?.projects ?? []).some((listed) => nukoSameProject(listed, project)))
-                return [];
-              return [
-                {
-                  threadId,
-                  name: threadId === callerId ? (shell?.title ?? name) : name,
-                  ...(config?.title === undefined ? {} : { title: config.title }),
-                  ...(threadId === callerId ? { you: true as const } : {}),
-                },
-              ];
-            }),
-            Effect.orElseSucceed(() => []),
-          ),
-        { concurrency: 8 },
-      );
-      return { bots: found.flat() };
-    }),
-);
+export const nukoBotProjectLookupAction = Effect.fn("Nuko.botProjectLookup")(function* (
+  input: typeof NukoBotProjectLookup.parametersSchema.Type,
+) {
+  const { scope, bots, callerId } = yield* callerBot;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const project = {
+    environmentId: input.environmentId ?? scope.environmentId,
+    projectId: input.projectId,
+  };
+  const roster = [{ threadId: callerId, name: "" }, ...(yield* bots.otherBots(callerId))];
+  const found = yield* Effect.forEach(
+    roster,
+    ({ threadId, name }) =>
+      threads.getThreadShell(threadId).pipe(
+        Effect.map((shell) => {
+          const config = nukoIsBot(shell) ? shell.botConfig : undefined;
+          const as =
+            config?.homeProject !== undefined && nukoSameProject(config.homeProject, project)
+              ? ("home" as const)
+              : (config?.projects ?? []).some((listed) => nukoSameProject(listed, project))
+                ? ("listed" as const)
+                : undefined;
+          if (as === undefined) return [];
+          return [
+            {
+              threadId,
+              name: threadId === callerId ? (shell?.title ?? name) : name,
+              ...(config?.title === undefined ? {} : { title: config.title }),
+              ...(threadId === callerId ? { you: true as const } : {}),
+              as,
+            },
+          ];
+        }),
+        Effect.orElseSucceed(() => []),
+      ),
+    { concurrency: 8 },
+  );
+  return { bots: found.flat() };
+});
+
+export const nukoBotProjectLookupHandler = McpToolAccess.readsAsCaller(nukoBotProjectLookupAction);

@@ -2048,7 +2048,7 @@ Check the login screen.
 {
   "name": "t3_bot_project_lookup",
   "title": "Who looks after a project",
-  "description": "Which of Julio's Bots here look after a project. An empty list means nobody does.",
+  "description": "Which of Julio's Bots here look after a project, as their home project or one they list. An empty list means nobody does.",
   "inputSchema": {
     "type": "object",
     "properties": {
