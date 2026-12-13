@@ -1,9 +1,4 @@
-import {
-  IsoDateTime,
-  OrchestratorMcpFailure,
-  ThreadId,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+import { IsoDateTime, nukoToolText, OrchestratorMcpFailure, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool } from "effect/ai";
@@ -28,7 +23,7 @@ const Parameters = Schema.Struct({
     }),
   ),
   in: Schema.optional(
-    TrimmedNonEmptyString.check(Schema.isMaxLength(32)).annotate({
+    nukoToolText(32, {
       description:
         'schedule: relative delay such as "5m", "30m", "2h", "1h30m", or "1d" (1 minute to 90 days). Provide one of in, delayMinutes, at, or runAt.',
     }),
@@ -51,7 +46,7 @@ const Parameters = Schema.Struct({
     }),
   ),
   note: Schema.optional(
-    TrimmedNonEmptyString.check(Schema.isMaxLength(500)).annotate({
+    nukoToolText(500, {
       description: "schedule: brief note reminding yourself what to check when you wake.",
     }),
   ),

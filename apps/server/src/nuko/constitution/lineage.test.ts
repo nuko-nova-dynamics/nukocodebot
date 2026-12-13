@@ -704,7 +704,6 @@ describe("Nuko constitution authority and lineage", () => {
       renderBotAuthorityBlock({
         preferences: "- Keep replies short.",
         sharedRules: [],
-        tombstones: [],
       });
     const prior = nukoOwner();
     try {

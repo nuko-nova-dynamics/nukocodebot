@@ -2299,7 +2299,9 @@ Check the login screen.
         "type": "string"
       },
       "text": {
-        "type": "string"
+        "type": "string",
+        "maxLength": 200,
+        "description": "What the goal is, in one line."
       },
       "priority": {
         "type": "string",
@@ -2333,7 +2335,8 @@ Check the login screen.
         "description": "What done looks like; null clears it.",
         "anyOf": [
           {
-            "type": "string"
+            "type": "string",
+            "maxLength": 400
           },
           {
             "type": "null"
@@ -2372,7 +2375,8 @@ Check the login screen.
         "description": "External blocker (thread, wait, person) for an open goal; null clears it.",
         "anyOf": [
           {
-            "type": "string"
+            "type": "string",
+            "maxLength": 200
           },
           {
             "type": "null"
@@ -5193,7 +5197,9 @@ Check the login screen.
     "type": "object",
     "properties": {
       "question": {
-        "type": "string"
+        "type": "string",
+        "maxLength": 500,
+        "description": "One question with the plain context Julio needs to answer it."
       },
       "options": {
         "type": "array",
@@ -6492,7 +6498,7 @@ Check the login screen.
 {
   "name": "t3_bot_group_message",
   "title": "Post to a Bot group chat",
-  "description": "Start or post to a named group chat between Bots (local or across linked machines). Every member sees the transcript in a single compact pill in their chat. On a fresh post, every other member is woken. When replying inside a group-woken turn, the Bot that just spoke (and prior speakers in the chain) are not re-woken unless addressed with @BotName; they still receive the message in their transcript. Omit `members` when replying to keep the group's existing members. Compare-and-swap via `ifLatestMessageId` (which defaults to the waking group message's ID during a group-woken turn) prevents double replies: if another Bot answered first, nothing is posted and the call fails with code `newer_message` showing what arrived so you can decide whether to reply.",
+  "description": "Start or post to a named group chat between Bots (local or across linked machines). Every member sees the transcript in a single compact pill in their chat. On a fresh post, every other member is woken. When replying inside a group-woken turn, the Bot that just spoke (and prior speakers in the chain) are not re-woken unless addressed with @BotName; they still receive the message in their transcript. Omit `members` when replying to keep the group's existing members. A reply goes out even if other Bots posted while you wrote it; `newer` in the result lists what they said, so follow up only if it changes your answer. Pass `ifLatestMessageId` only when your post must not follow anyone else's, such as claiming work one Bot should take: if a newer message arrived, nothing is posted and the call fails with code `newer_message` showing it.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -6529,7 +6535,7 @@ Check the login screen.
       },
       "ifLatestMessageId": {
         "type": "string",
-        "description": "Compare-and-swap precondition: post only if this messageId is still the latest message in the group chat. Defaults to the waking group message's ID inside a group-woken turn; on a race, nothing is posted and the call fails with code 'newer_message' showing the newer message(s)."
+        "description": "Post only if this messageId is still the latest message in the group chat; otherwise nothing is posted and the call fails with code 'newer_message' showing the newer message(s). Leave it out of ordinary replies."
       },
       "includeOwnerMessage": {
         "type": "boolean",
@@ -6581,6 +6587,16 @@ Check the login screen.
         "anyOf": [
           {
             "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "newer": {
+        "anyOf": [
+          {
+            "type": "string"
           },
           {
             "type": "null"
@@ -6876,6 +6892,9 @@ Check the login screen.
       },
       "idempotencyKey": {
         "type": "string"
+      },
+      "sinceMessageId": {
+        "type": "string"
       }
     },
     "required": [
@@ -6895,6 +6914,16 @@ Check the login screen.
       },
       "alreadyCommitted": {
         "type": "boolean"
+      },
+      "newer": {
+        "anyOf": [
+          {
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "required": [
@@ -8176,7 +8205,9 @@ Check the login screen.
         "type": "string"
       },
       "in": {
-        "type": "string"
+        "type": "string",
+        "maxLength": 32,
+        "description": "schedule: relative delay such as \"5m\", \"30m\", \"2h\", \"1h30m\", or \"1d\" (1 minute to 90 days). Provide one of in, delayMinutes, at, or runAt."
       },
       "delayMinutes": {
         "type": "integer",
@@ -8193,7 +8224,9 @@ Check the login screen.
         "description": "schedule: ISO-8601 timestamp with explicit offset (1 minute to 90 days from now). Provide one of in, delayMinutes, at, or runAt."
       },
       "note": {
-        "type": "string"
+        "type": "string",
+        "maxLength": 500,
+        "description": "schedule: brief note reminding yourself what to check when you wake."
       },
       "noSync": {
         "type": "boolean",

@@ -36,7 +36,12 @@ import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { nukoClip } from "./botChat/clip.ts";
-import { type BotChatCasEntry, BotChatCasService, formatNewerMessageDetail } from "./botChatCas.ts";
+import {
+  type BotChatCasEntry,
+  BotChatCasService,
+  formatNewerEntries,
+  formatNewerMessageDetail,
+} from "./botChatCas.ts";
 import { findBot, sendHere } from "./botMessage.ts";
 import { nukoPrepareBotMessage } from "./constitution/preAction.ts";
 import { mcpFailure } from "./mcpHelpers.ts";
@@ -79,7 +84,7 @@ export const NukoBotGroupMessage = Tool.make("t3_bot_group_message", {
     OrchestratorMcpService.OrchestratorMcpService,
   ],
   description:
-    "Start or post to a named group chat between Bots (local or across linked machines). Every member sees the transcript in a single compact pill in their chat. On a fresh post, every other member is woken. When replying inside a group-woken turn, the Bot that just spoke (and prior speakers in the chain) are not re-woken unless addressed with @BotName; they still receive the message in their transcript. Omit `members` when replying to keep the group's existing members. Compare-and-swap via `ifLatestMessageId` (which defaults to the waking group message's ID during a group-woken turn) prevents double replies: if another Bot answered first, nothing is posted and the call fails with code `newer_message` showing what arrived so you can decide whether to reply.",
+    "Start or post to a named group chat between Bots (local or across linked machines). Every member sees the transcript in a single compact pill in their chat. On a fresh post, every other member is woken. When replying inside a group-woken turn, the Bot that just spoke (and prior speakers in the chain) are not re-woken unless addressed with @BotName; they still receive the message in their transcript. Omit `members` when replying to keep the group's existing members. A reply goes out even if other Bots posted while you wrote it; `newer` in the result lists what they said, so follow up only if it changes your answer. Pass `ifLatestMessageId` only when your post must not follow anyone else's, such as claiming work one Bot should take: if a newer message arrived, nothing is posted and the call fails with code `newer_message` showing it.",
   parameters: Schema.Struct({
     group: TrimmedNonEmptyString.annotate({
       description: 'The group chat name, e.g. "Life chat" (single line, at most 120 characters).',
@@ -92,7 +97,7 @@ export const NukoBotGroupMessage = Tool.make("t3_bot_group_message", {
     mode: Schema.optional(Schema.Literals(["auto", "queue"])),
     ifLatestMessageId: Schema.optional(TrimmedNonEmptyString).annotate({
       description:
-        "Compare-and-swap precondition: post only if this messageId is still the latest message in the group chat. Defaults to the waking group message's ID inside a group-woken turn; on a race, nothing is posted and the call fails with code 'newer_message' showing the newer message(s).",
+        "Post only if this messageId is still the latest message in the group chat; otherwise nothing is posted and the call fails with code 'newer_message' showing the newer message(s). Leave it out of ordinary replies.",
     }),
     includeOwnerMessage: Schema.optional(Schema.Boolean).annotate({
       description:
@@ -108,6 +113,7 @@ export const NukoBotGroupMessage = Tool.make("t3_bot_group_message", {
     capReached: Schema.Boolean,
     delivered: Schema.Array(DeliveredMember),
     failed: Schema.optional(Schema.Array(FailedMember)),
+    newer: Schema.optional(Schema.String),
     ...NukoChatOutputFields,
   }),
 })
@@ -183,10 +189,21 @@ export const NukoPeerGroupCasCommit = Tool.make("t3_peer_group_cas_commit", {
     messageId: TrimmedNonEmptyString,
     text: Schema.String,
     idempotencyKey: Schema.optional(TrimmedNonEmptyString),
+    sinceMessageId: Schema.optional(TrimmedNonEmptyString),
   }),
   success: Schema.Struct({
     committed: Schema.Literal(true),
     alreadyCommitted: Schema.Boolean,
+    newer: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          messageId: Schema.String,
+          senderName: Schema.String,
+          text: Schema.String,
+          createdAt: Schema.String,
+        }),
+      ),
+    ),
   }),
 })
   .annotate(Tool.Title, "Commit Bot group CAS")
@@ -677,6 +694,7 @@ export const commitGroupCasFromLinkedPeer = Effect.fn("Nuko.commitGroupCasFromLi
       text: input.text,
       createdAt: nowIso,
       idempotencyKey: scopedIdempotencyKey,
+      sinceMessageId: input.sinceMessageId,
     });
   },
 );
@@ -838,7 +856,11 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
   const randInt = yield* Random.nextInt;
   const nonce = input.clientRequestId ?? `${nowMs.toString(36)}-${Math.abs(randInt).toString(36)}`;
   const groupMessageId = `grpmsg_${yield* deliveryHash([callerKey, groupId, nonce])}`;
-  const expectedLatestMessageId = input.ifLatestMessageId ?? prior.latestMessage?.messageId;
+  // Only an explicit `ifLatestMessageId` holds the post back. A reply in a group-woken turn goes
+  // out even if other Bots posted after the waking message, and its result lists what they said.
+  const expectedLatestMessageId = input.ifLatestMessageId;
+  const sinceMessageId =
+    input.ifLatestMessageId === undefined ? prior.latestMessage?.messageId : undefined;
   const idempotencyKey =
     input.clientRequestId === undefined ? undefined : `${callerKey}:${input.clientRequestId}`;
   const priorMemberKeys = new Set(
@@ -870,6 +892,7 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
   const remoteAuthority = PeerForwarding.remoteTarget(scope, authorityEnvironmentId);
   const nowIso = DateTime.formatIso(yield* DateTime.now);
   let alreadyCommitted = false;
+  let newer: ReadonlyArray<BotChatCasEntry> = [];
 
   // Commit on the single conversation authority BEFORE any peer delivery so concurrent replies
   // across local and linked machines serialize without holding any lock across network I/O.
@@ -891,8 +914,10 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
         text: preparedMessage,
         createdAt: nowIso,
         idempotencyKey,
+        sinceMessageId,
       });
       alreadyCommitted = committed.alreadyCommitted;
+      newer = committed.newer ?? [];
     } else if (expectedLatestMessageId !== undefined) {
       const fallbackEntries = prior.latestMessage === null ? [] : [prior.latestMessage];
       const latest = fallbackEntries.at(-1);
@@ -915,21 +940,31 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
     if (Option.isNone(forwarding)) {
       return yield* failure("orchestration_error", "This machine cannot reach linked machines.");
     }
-    const committed = yield* forwarding.value
+    const commitInput = {
+      action: "commit" as const,
+      conversationId,
+      groupId,
+      groupName,
+      memberKeys,
+      members: allMembers,
+      ...(expectedLatestMessageId === undefined ? {} : { expectedLatestMessageId }),
+      requireMatchOnEmpty: input.ifLatestMessageId !== undefined,
+      messageId: groupMessageId,
+      text: preparedMessage,
+      ...(input.clientRequestId === undefined ? {} : { idempotencyKey: input.clientRequestId }),
+    };
+    const peers = forwarding.value;
+    const committed = yield* peers
       .call(scope, NukoPeerGroupCasCommit, remoteAuthority, {
-        action: "commit",
-        conversationId,
-        groupId,
-        groupName,
-        memberKeys,
-        members: allMembers,
-        ...(expectedLatestMessageId === undefined ? {} : { expectedLatestMessageId }),
-        requireMatchOnEmpty: input.ifLatestMessageId !== undefined,
-        messageId: groupMessageId,
-        text: preparedMessage,
-        ...(input.clientRequestId === undefined ? {} : { idempotencyKey: input.clientRequestId }),
+        ...commitInput,
+        ...(sinceMessageId === undefined ? {} : { sinceMessageId }),
       })
       .pipe(
+        // An authority older than `sinceMessageId` commits the post without listing what arrived.
+        Effect.catchIf(
+          (err) => sinceMessageId !== undefined && err.message.includes("Unknown argument"),
+          () => peers.call(scope, NukoPeerGroupCasCommit, remoteAuthority, commitInput),
+        ),
         Effect.mapError((err) =>
           isUnknownPeerCasToolError(err)
             ? failure(
@@ -940,6 +975,7 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
         ),
       );
     alreadyCommitted = committed.alreadyCommitted;
+    newer = committed.newer ?? [];
   }
 
   const groupMeta: NukoBotGroupMeta = {
@@ -1151,6 +1187,7 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
     capReached: decision.capReached,
     delivered,
     ...(failed.length === 0 ? {} : { failed }),
+    ...(newer.length === 0 ? {} : { newer: formatNewerEntries(newer, newer.length) }),
     ...(nukoChat === undefined ? {} : { nukoChat }),
   };
 });

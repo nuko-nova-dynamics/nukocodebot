@@ -7,9 +7,9 @@ export const NUKO_BOT_GOALS_OPEN_MAX = 20;
 /** Done and dropped goals kept for the owner and the Bot to see; older ones fall off. */
 export const NUKO_BOT_GOALS_SETTLED_KEPT = 5;
 export const NUKO_BOT_GOAL_TEXT_MAX_CHARS = 200;
-const NUKO_BOT_GOAL_CRITERIA_MAX_CHARS = 400;
+export const NUKO_BOT_GOAL_CRITERIA_MAX_CHARS = 400;
 const NUKO_BOT_GOAL_VERIFY_COMMAND_MAX_CHARS = 240;
-const NUKO_BOT_GOAL_WAITING_ON_MAX_CHARS = 200;
+export const NUKO_BOT_GOAL_WAITING_ON_MAX_CHARS = 200;
 
 export const NukoBotGoalId = TrimmedNonEmptyString.check(Schema.isMaxLength(64));
 export const NukoBotGoalText = TrimmedNonEmptyString.check(

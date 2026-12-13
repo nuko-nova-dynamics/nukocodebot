@@ -299,7 +299,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
         localDeliveries.length = 0;
         peerDeliveries.length = 0;
 
-        // 2. Local Acme (env-home) and remote Acme (env-mac) race to answer the same opener.
+        // 2. Local Acme (env-home) and remote Acme (env-mac) race to claim the same opener.
         // Include a webhook URL token + API key in Acme's reply to prove conflict redaction (S5).
         const jwcText =
           "Checking hook https://example.com/v1/hooks/0123456789abcdef/task-1/secretTok123 with sk-ant-api03-1234567890abcdef1234567890abcdef";
@@ -310,6 +310,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
             nukoSendGroupMessage({
               group: "Ops chat",
               message: jwcText,
+              ifLatestMessageId: opener.messageId,
             }).pipe(
               Effect.provide(homeLayer),
               Effect.provideService(
@@ -321,6 +322,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
             nukoSendGroupMessage({
               group: "Ops chat",
               message: miamiText,
+              ifLatestMessageId: opener.messageId,
             }).pipe(
               Effect.provide(macLayer),
               Effect.provideService(
@@ -392,7 +394,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
         assert.notStrictEqual(followUp.messageId, winner.messageId);
 
         // 4. S1: Pre-B2 legacy wakes (no messageId, conversationId, or authorityEnvironmentId)
-        // derive one shared authority/head so two Bots on linked machines still serialize cleanly.
+        // derive one shared authority so two Bots on linked machines both post without deadlock.
         const legacyMeta: NukoBotGroupMeta = {
           groupId: "legacy-ops",
           groupName: "Legacy Ops",
@@ -451,12 +453,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
           ],
           { concurrency: "unbounded" },
         );
-        assert.strictEqual([legacyJwc, legacyMiami].filter(Exit.isSuccess).length, 1);
-        const legacyFail = [legacyJwc, legacyMiami].find(Exit.isFailure)!;
-        assert.strictEqual(
-          (Cause.squash(legacyFail.cause) as { code?: string }).code,
-          "newer_message",
-        );
+        assert.strictEqual([legacyJwc, legacyMiami].filter(Exit.isSuccess).length, 2);
       }).pipe(Effect.provide(BotChatCas.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)))),
   );
 
@@ -559,7 +556,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
   );
 
   it.effect(
-    "handles opener guarded follow-ups (S9), steer-immune default preconditions (S8), passive-update isolation (S4), and pre-B2 peer fallback (S6)",
+    "handles opener guarded follow-ups (S9), unguarded replies that cross a newer post (S8), passive-update isolation (S4), and pre-B2 peer fallback (S6)",
     () =>
       Effect.gen(function* () {
         const now = DateTime.makeUnsafe(Date.parse("2026-12-09T19:00:00.000Z"));
@@ -689,8 +686,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
 
         // 3. S8 + S4: Acme woke on opener, then BOTH a steered follow-up AND a passive update from
         // an unrelated "Ops" conversation landed on Acme's thread. Acme's unguarded reply still binds
-        // to the waking opener (so it conflicts with openerFollowUp instead of blindly posting) and
-        // never adopts the unrelated conversation's roster!
+        // to the waking opener (so it posts and lists openerFollowUp as newer) and never adopts the
+        // unrelated conversation's roster!
         const openerMeta = localDeliveries[0]!.meta!;
         const followUpMeta = localDeliveries[1]!.meta!;
         turnItemsByThread.set(jwcId, [
@@ -749,37 +746,51 @@ describe("Bot chat compare-and-swap (B2)", () => {
           },
         ]);
 
-        const staleConflict = yield* Effect.flip(
-          nukoSendGroupMessage({
+        // Five more posts land before Acme replies, as when every Bot answers a broadcast at once.
+        const crossed = [openerFollowUp.messageId];
+        for (const n of [2, 3, 4, 5, 6]) {
+          const post = yield* nukoSendGroupMessage({
             group: "Ops",
-            message: "Replying blindly to opener",
+            message: `Opener follow-up ${n}`,
+            ifLatestMessageId: crossed.at(-1)!,
           }).pipe(
             Effect.provide(envLayer),
             Effect.provideService(
               McpInvocationContext.McpInvocationContext,
-              localScopeFor(home, jwcId, jwcRunId),
+              localScopeFor(home, nicoId),
             ),
+          );
+          crossed.push(post.messageId);
+        }
+
+        const jwcScope = localScopeFor(home, jwcId, jwcRunId);
+        // An explicit precondition on the opener still refuses to cross the newer follow-up.
+        const staleConflict = yield* Effect.flip(
+          nukoSendGroupMessage({
+            group: "Ops",
+            message: "Claiming the opener",
+            ifLatestMessageId: opener.messageId,
+          }).pipe(
+            Effect.provide(envLayer),
+            Effect.provideService(McpInvocationContext.McpInvocationContext, jwcScope),
           ),
         );
         assert.strictEqual(staleConflict.code, "newer_message");
-        assert.include(staleConflict.message, openerFollowUp.messageId);
+        assert.include(staleConflict.message, crossed.at(-1)!);
 
-        // When Acme intentionally replies against openerFollowUp.messageId, it goes to the ORIGINAL
-        // conversation's members (Nico + Miami), NOT Helper from the unrelated passive update (S4).
+        // Without one, the reply goes to the ORIGINAL conversation's members (Nico + Miami), NOT
+        // Helper from the unrelated passive update (S4), and lists every follow-up it crossed.
         localDeliveries.length = 0;
-        const intentional = yield* nukoSendGroupMessage({
+        const unguarded = yield* nukoSendGroupMessage({
           group: "Ops",
-          message: "Saw follow-up, on it.",
-          ifLatestMessageId: openerFollowUp.messageId,
+          message: "Replying to opener",
         }).pipe(
           Effect.provide(envLayer),
-          Effect.provideService(
-            McpInvocationContext.McpInvocationContext,
-            localScopeFor(home, jwcId, jwcRunId),
-          ),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, jwcScope),
         );
-        assert.isFalse(intentional.delivered.some((d) => d.bot === "Helper"));
-        assert.isTrue(intentional.delivered.some((d) => d.bot === "Nico"));
+        for (const messageId of crossed) assert.include(unguarded.newer ?? "", messageId);
+        assert.isFalse(unguarded.delivered.some((d) => d.bot === "Helper"));
+        assert.isTrue(unguarded.delivered.some((d) => d.bot === "Nico"));
       }).pipe(Effect.provide(BotChatCas.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)))),
   );
 
@@ -859,7 +870,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
     }),
   );
 
-  it("renders group messageId and ifLatestMessageId guidance in the verified Bot group turn note", () => {
+  it("renders the group messageId and reply hint in the verified Bot group turn note", () => {
     const rendered = withMessageSenderNote(
       {
         createdBy: "agent",
@@ -880,8 +891,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
       },
       "Who can check staging?",
     );
-    assert.include(rendered, 'messageId: "grpmsg_abc123"');
-    assert.include(rendered, 'passing ifLatestMessageId: "grpmsg_abc123"');
+    assert.include(rendered, 'messageId: "grpmsg_abc123"; reply with t3_bot_group_message,');
   });
 
   it.effect(
