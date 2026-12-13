@@ -147,6 +147,12 @@ vi.mock("../../../lib/composerImages", () => ({
     }),
   removePersistedComposerAttachmentFile: async () => undefined,
 }));
+vi.mock("../../threads/ComposerCamera", () => ({
+  useComposerCamera: () => ({ camera: null, takePhoto: async () => null }),
+}));
+vi.mock("../../../state/preferences", () => ({
+  loadResizeImageAttachments: async () => true,
+}));
 vi.mock("../../../lib/useNativePaste", () => ({
   useNativePaste: (handler: (uris: ReadonlyArray<string>) => void) => {
     mocks.paste.handler = handler;

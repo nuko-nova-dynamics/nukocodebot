@@ -3124,13 +3124,19 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         ) {
           const pending = pendingMcpStatuses.get(nativeThreadId) ?? [];
           pendingMcpStatuses.delete(nativeThreadId);
-          for (const status of pending)
+          for (const status of pending) {
+            // A server T3 relays fails its handshake when T3 must sign it in again.
+            const { failedStart: _, ...rest } = status;
+            const signIn =
+              status.status === "failed" &&
+              (yield* gatewaySignInRequired(appThreadId, status.server));
             yield* emitProviderEvent({
               type: "mcp_server.status",
               driver: CODEX_PROVIDER,
               threadId: appThreadId,
-              ...status,
+              ...(signIn ? { ...rest, status: "needsSignIn" as const } : status),
             });
+          }
         });
 
         const reportMcpStartup = Effect.fn("CodexAdapterV2.reportMcpStartup")(function* (

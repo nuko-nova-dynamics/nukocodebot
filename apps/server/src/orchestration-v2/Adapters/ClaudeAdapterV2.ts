@@ -10841,10 +10841,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               const reported =
                 status.status === "connected"
                   ? ("connected" as const)
-                  : status.status === "failed"
-                    ? ("failed" as const)
-                    : status.status === "needs-auth"
-                      ? ("needsSignIn" as const)
+                  : status.status === "needs-auth" ||
+                      // A server T3 relays fails its handshake when T3 must sign it in again.
+                      (status.status === "failed" &&
+                        (yield* gatewaySignInRequired(context.input.threadId, status.name)))
+                    ? ("needsSignIn" as const)
+                    : status.status === "failed"
+                      ? ("failed" as const)
                       : undefined;
               const error = status.error?.trim() || undefined;
               const key = `${reported}\n${error ?? ""}`;

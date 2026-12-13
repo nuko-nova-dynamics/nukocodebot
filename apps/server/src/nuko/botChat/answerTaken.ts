@@ -29,25 +29,27 @@ type UserMessage = Extract<OrchestrationV2TurnItem, { readonly type: "user_messa
 export const nukoIsSteer = (item: UserMessage) =>
   item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer";
 
-/** Every attempt of the run up to its active one: a restart adds an attempt to the same run. */
+/**
+ * Every attempt of the run up to its active one: a restart adds an attempt to the same run. Read
+ * from the stored attempts, since a database from before upstream's ID change holds the old IDs.
+ */
 const attemptIdsOf = Effect.fn("Nuko.answerTaken.attemptIds")(function* (
   records: Records,
   threadId: ThreadId,
   run: OrchestrationV2Run,
   active: RunAttemptId,
 ) {
-  const first = derive.runAttempt({ runId: run.id, attemptOrdinal: 1 });
-  if (active === first) return [active];
+  if (active === derive.runAttempt({ runId: run.id, attemptOrdinal: 1 })) return [active];
   const { attempts } = yield* records.getThreadRecords(threadId, ["attempts"], {
-    attemptIds: [active],
+    attemptRunIds: [run.id],
   });
   const ordinal = attempts.find((attempt) => attempt.id === active)?.attemptOrdinal ?? 1;
   return [
     ...new Set([
       active,
-      ...Array.from({ length: ordinal }, (_, index) =>
-        derive.runAttempt({ runId: run.id, attemptOrdinal: index + 1 }),
-      ),
+      ...attempts
+        .filter((attempt) => attempt.runId === run.id && attempt.attemptOrdinal <= ordinal)
+        .map((attempt) => attempt.id),
     ]),
   ];
 });
