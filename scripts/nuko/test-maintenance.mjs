@@ -47,14 +47,11 @@ import {
   upgradeProbe,
   waitForIdle,
   worktree,
-} from "./maintenance.ts";
-import {
-  NoBuildHost,
   buildHosts,
-  remoteBuild,
+  missingMaintenanceFiles,
   stopWaitingForBuildHost,
-  waitForBuildHost,
-} from "./remote-build.ts";
+} from "./maintenance.ts";
+import { NoBuildHost, remoteBuild, waitForBuildHost } from "./remote-build.ts";
 import { mergeCatalog, unstaged, verifyMigrations } from "./merge.ts";
 import {
   collectHandEdits,
@@ -2527,5 +2524,75 @@ NodeTest.test("a build host drops only registrations whose checkout is gone", ()
     );
     NodeAssert.strict.equal(result.status, 0, result.stderr);
     NodeAssert.deepStrictEqual(NodeFS.readdirSync(registrations).sort(), ["absolute", "relative"]);
+  }),
+);
+
+NodeTest.test("the installed maintenance set holds every file its scripts import", () => {
+  const listed = json(NodePath.join(import.meta.dirname, "maintenance-files.json"));
+  for (const file of listed) {
+    NodeAssert.ok(
+      NodeFS.existsSync(NodePath.join(import.meta.dirname, file)),
+      `${file} is missing`,
+    );
+    if (!/\.(ts|mjs)$/.test(file)) continue;
+    // Block comments can sit between `import(` and its specifier.
+    const text = NodeFS.readFileSync(NodePath.join(import.meta.dirname, file), "utf8").replace(
+      /\/\*[\s\S]*?\*\//g,
+      "",
+    );
+    // Top-level static imports and dynamic imports of sibling files, which an installed updater
+    // loads from its folder. Indented `from "./…"` lines are code the scripts write for a checkout.
+    for (const match of text.matchAll(
+      /^(?:import|export)\b[^\n]*?"\.\/([^"]+)"|^\} from "\.\/([^"]+)"|import\(\s*(?:"\.\/([^"]+)"|`\.\/([^`$]+)`)/gm,
+    )) {
+      const imported = match[1] ?? match[2] ?? match[3] ?? match[4];
+      NodeAssert.ok(
+        listed.includes(imported),
+        `${file} imports ${imported}, which is not installed`,
+      );
+    }
+  }
+});
+
+NodeTest.test("an updater installs the files the new build lists, not the ones it knows", () =>
+  withTempDir("nuko-listed-", (root) => {
+    const build = NodePath.join(root, "build");
+    const source = NodePath.join(build, "scripts", "nuko");
+    NodeFS.mkdirSync(source, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(build, "package.json"), "{}");
+    for (const file of ["serve.sh", "added-later.ts"])
+      NodeFS.writeFileSync(NodePath.join(source, file), file);
+    NodeFS.writeFileSync(
+      NodePath.join(source, "maintenance-files.json"),
+      JSON.stringify(["serve.sh", "added-later.ts", "maintenance-files.json"]),
+    );
+    refreshMaintenance(root, build, build);
+    NodeAssert.deepStrictEqual(NodeFS.readdirSync(NodePath.join(root, "maintenance")).sort(), [
+      "added-later.ts",
+      "config.json",
+      "maintenance-files.json",
+      "package.json",
+      "serve.sh",
+    ]);
+    // A file an older updater left out is found, so the next run can install it.
+    NodeFS.rmSync(NodePath.join(root, "maintenance", "added-later.ts"));
+    NodeAssert.deepStrictEqual(missingMaintenanceFiles(root, build), ["added-later.ts"]);
+
+    // A build from before the list, like an old migration bridge: the entry points and some,
+    // not all, of the files added since.
+    const legacy = NodePath.join(root, "legacy");
+    NodeFS.mkdirSync(NodePath.join(legacy, "scripts", "nuko"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(legacy, "package.json"), "{}");
+    for (const file of [
+      "serve.sh",
+      "runtime.sh",
+      "update.sh",
+      "service.ts",
+      "maintenance.ts",
+      "merge.ts",
+    ])
+      NodeFS.writeFileSync(NodePath.join(legacy, "scripts", "nuko", file), file);
+    refreshMaintenance(root, legacy, legacy);
+    NodeAssert.ok(NodeFS.existsSync(NodePath.join(root, "maintenance", "merge.ts")));
   }),
 );

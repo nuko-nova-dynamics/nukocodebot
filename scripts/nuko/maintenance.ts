@@ -71,39 +71,67 @@ export function refreshUserUnit(folder: string, build: string, unit: string, rel
   return true;
 }
 
+/** What every build has; the refresh fails without them. */
+const legacyEntryPoints = ["serve.sh", "runtime.sh", "update.sh", "service.ts", "maintenance.ts"];
+
+/** The maintenance files `build` lists that the installed folder lacks. */
+export function missingMaintenanceFiles(root: string, build: string) {
+  const listed = NodePath.join(build, "scripts", "nuko", "maintenance-files.json");
+  if (!NodeFS.existsSync(listed)) return [];
+  return json<string[]>(listed).filter(
+    (file) => !NodeFS.existsSync(NodePath.join(root, "maintenance", file)),
+  );
+}
+
+/** The maintenance files of a build from before maintenance-files.json. */
+const legacyMaintenanceFiles = [
+  "serve.sh",
+  "runtime.sh",
+  "nightly.sh",
+  "update.sh",
+  "service.ts",
+  "maintenance.ts",
+  "build-manifest.ts",
+  "remote-build.ts",
+  "remote-build.sh",
+  "catch-up.ts",
+  "catch-up-prompt.md",
+  "merge.ts",
+  "resolution-review.ts",
+  "acceptance.ts",
+  "install-routine.ts",
+  "test-baseline.ts",
+  "regression-check.ts",
+  "shard-tests.ts",
+  "remote-verify.ts",
+  "mac-verify.ts",
+  "mac-worker.ts",
+  "upstream-test-failures.json",
+  "windows-task.ps1",
+  "windows-launch.ps1",
+  "windows-serve.ts",
+  "windows-shutdown.mjs",
+];
+
 export function refreshMaintenance(root: string, build: string, repo: string) {
   const target = NodePath.join(root, "maintenance");
   const source = NodePath.join(build, "scripts", "nuko");
+  // The build being installed names its own files: the running updater's list can predate
+  // files that the new scripts import.
+  const listed = NodePath.join(source, "maintenance-files.json");
   const files = [
-    "serve.sh",
-    "runtime.sh",
-    "nightly.sh",
-    "update.sh",
-    "service.ts",
-    "maintenance.ts",
-    "build-manifest.ts",
-    "remote-build.ts",
-    "remote-build.sh",
-    "catch-up.ts",
-    "catch-up-prompt.md",
-    "merge.ts",
-    "resolution-review.ts",
-    "acceptance.ts",
-    "install-routine.ts",
-    "test-baseline.ts",
-    "regression-check.ts",
-    "shard-tests.ts",
-    "remote-verify.ts",
-    "mac-verify.ts",
-    "mac-worker.ts",
-    "upstream-test-failures.json",
-    "windows-task.ps1",
-    "windows-launch.ps1",
-    "windows-serve.ts",
-    "windows-shutdown.mjs",
+    ...(NodeFS.existsSync(listed)
+      ? json<string[]>(listed)
+      : // An older build has the entry points and whichever later files existed then.
+        legacyMaintenanceFiles.filter(
+          (file) =>
+            legacyEntryPoints.includes(file) || NodeFS.existsSync(NodePath.join(source, file)),
+        )),
     "package.json",
     "config.json",
   ];
+  if (files.some((file) => !/^[\w.-]+$/.test(file)))
+    throw new Error("maintenance-files.json must list file names only.");
   NodeFS.mkdirSync(target, { recursive: true, mode: 0o700 });
   const stage = NodeFS.mkdtempSync(NodePath.join(target, ".refresh-"));
   const backups = NodePath.join(stage, "previous");
@@ -1157,6 +1185,26 @@ export function returnRequest(root: string, launcher: number) {
 }
 
 export const builtFiles = [serverEntry, "apps/server/dist/client/index.html"];
+
+/**
+ * The SSH destinations that build Nuko for this machine, in order, from NUKO_BUILD_HOSTS. Empty
+ * means this machine builds Nuko itself.
+ */
+export function buildHosts(env = process.env) {
+  const hosts = (env.NUKO_BUILD_HOSTS ?? "").split(/[\s,]+/).filter(Boolean);
+  for (const host of hosts) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._@-]*$/.test(host))
+      throw new Error(`NUKO_BUILD_HOSTS names an invalid SSH destination: ${host}`);
+  }
+  return hosts;
+}
+
+export const buildHostWaitFile = (root: string) => NodePath.join(root, "update", "build-host-wait");
+
+/** A build host answered, or none is set, so a later outage starts a new wait. */
+export function stopWaitingForBuildHost(root: string) {
+  NodeFS.rmSync(buildHostWaitFile(root), { force: true });
+}
 
 export function build(cwd: string) {
   const tools = toolchain(cwd);

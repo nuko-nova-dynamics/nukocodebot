@@ -12,15 +12,11 @@ import {
 } from "./acceptance.ts";
 import { installCatchUpRoutine } from "./install-routine.ts";
 import {
-  NoBuildHost,
-  buildHosts,
-  remoteBuild,
-  stopWaitingForBuildHost,
-  waitForBuildHost,
-} from "./remote-build.ts";
-import {
   args,
   Skip,
+  buildHosts,
+  missingMaintenanceFiles,
+  stopWaitingForBuildHost,
   assertCatchUpAgentIdle,
   assertRemote,
   build,
@@ -384,12 +380,21 @@ await job(
     let restoreUnconfirmed = false;
     try {
       const hosts = buildHosts();
+      // An older updater installed this build's scripts without files it added; install them
+      // before this run needs remote-build.ts.
+      const missing = active && !sandbox && !dryRun ? missingMaintenanceFiles(root, active) : [];
+      if (hosts.length > 0 && missing.length > 0) {
+        note(`Installing maintenance files an older updater left out: ${missing.join(", ")}.`);
+        refreshMaintenance(root, active!, repo);
+      }
       if (hosts.length === 0) {
         step("Build server and web app");
         build(candidate);
       } else {
         // This machine runs Bots; another one builds, and this one checks and installs the copy.
         step("Copy the build from a build host");
+        // Loaded only here: an updater installed without it still runs where no host is set.
+        const { NoBuildHost, remoteBuild, waitForBuildHost } = await import("./remote-build.ts");
         const asked = new Date();
         try {
           remoteBuild({

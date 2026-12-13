@@ -7,20 +7,14 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { manifestHash } from "./build-manifest.ts";
-import { Skip, builtFiles, easternTime, json, maskSecrets } from "./maintenance.ts";
-
-/**
- * The SSH destinations that build Nuko for this machine, in order, from NUKO_BUILD_HOSTS. Empty
- * means this machine builds Nuko itself.
- */
-export function buildHosts(env = process.env) {
-  const hosts = (env.NUKO_BUILD_HOSTS ?? "").split(/[\s,]+/).filter(Boolean);
-  for (const host of hosts) {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._@-]*$/.test(host))
-      throw new Error(`NUKO_BUILD_HOSTS names an invalid SSH destination: ${host}`);
-  }
-  return hosts;
-}
+import {
+  Skip,
+  buildHostWaitFile,
+  builtFiles,
+  easternTime,
+  json,
+  maskSecrets,
+} from "./maintenance.ts";
 
 /** No build host could build for this machine, so it waits instead of building itself. */
 export class NoBuildHost extends Error {}
@@ -184,7 +178,6 @@ export function remoteBuild(options: {
 
 /** How long an update waits for a build host before it reports a failure. */
 export const BUILD_HOST_PATIENCE_MS = 2 * 60 * 60_000;
-const buildHostWaitFile = (root: string) => NodePath.join(root, "update", "build-host-wait");
 
 /**
  * What a run does when no build host answered: skip, so the next 10-minute run asks again, until
@@ -210,9 +203,4 @@ export function waitForBuildHost(root: string, error: NoBuildHost, asked: Date, 
   return new Error(
     `${error.message} No build host has answered since ${easternTime(new Date(since))}. This machine does not build Nuko; it asks again when main changes, the next day, or on Update.`,
   );
-}
-
-/** A build host answered, so a later outage starts a new wait. */
-export function stopWaitingForBuildHost(root: string) {
-  NodeFS.rmSync(buildHostWaitFile(root), { force: true });
 }
