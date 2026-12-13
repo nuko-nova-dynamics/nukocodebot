@@ -40,11 +40,16 @@ const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/
 
 const needsDecisionPatterns = new Map<string, RegExp>();
 
-/** "needs your / the owner's / <owner name>'s / a decision", or a pending approval or answer. */
+/**
+ * "needs your / the owner's / <owner's full or first name>'s / a decision", or a pending approval
+ * or answer.
+ */
 const needsDecisionPattern = (ownerName: string): RegExp => {
   const cached = needsDecisionPatterns.get(ownerName);
   if (cached !== undefined) return cached;
-  const name = ownerName === "" ? "" : `|${escapeRegExp(ownerName)}'?s?`;
+  // The full name, and the first name alone ("needs Alex's approval" for "Alex Chen").
+  const names = [...new Set([ownerName, ownerName.split(/\s+/u)[0] ?? ""])].filter((n) => n !== "");
+  const name = names.map((n) => `|${escapeRegExp(n)}(?:['’]s)?`).join("");
   const pattern = new RegExp(
     String.raw`\b(?:you\s+need\s+to\s+decide|need(?:s)?\s+(?:your|owner'?s?|the\s+owner'?s?|a${name})\s+(?:decision|approval|confirmation|input|go-ahead)|pending\s+(?:approval|decision|confirmation|reply|answer|response))\b`,
     "iu",

@@ -129,19 +129,15 @@ const hostList = (value: string | undefined): ReadonlyArray<string> =>
     .map((name) => name.trim())
     .filter((name) => name !== "");
 
-export const FLEET_HOST_ORDER: FleetHostOrder = {
+const FLEET_HOST_ORDER: FleetHostOrder = {
   preferred: hostList(process.env.NUKO_WORKER_HOSTS_PREFERRED),
   last: hostList(process.env.NUKO_WORKER_HOSTS_LAST),
   lightOnly: hostList(process.env.NUKO_WORKER_HOSTS_LIGHT_ONLY),
 };
 
-const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-
+/** Whether a host label is the configured name, compared the way labels are shown. */
 const labelNames = (label: string, name: string): boolean =>
-  new RegExp(
-    String.raw`(?:^|[^a-z0-9])${escapeRegExp(normalizeMachineLabel(name))}(?:$|[^a-z0-9])`,
-    "u",
-  ).test(normalizeMachineLabel(label));
+  normalizeMachineLabel(label) === normalizeMachineLabel(name);
 
 /** Hosts reserved for light work only (excluded from automatic heavy worker recommendations). */
 export const isLightWorkOnlyMachine = (

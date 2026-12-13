@@ -122,12 +122,7 @@ const Approval = Schema.Struct({
 type Approval = typeof Approval.Type;
 
 /** An approval from a linked worker, with fields under their old names moved to the new ones. */
-export const withOwnerKeys = ({
-  onlyJulio,
-  forJulio,
-  askedJulio,
-  ...approval
-}: Approval): Approval => {
+const withOwnerKeys = ({ onlyJulio, forJulio, askedJulio, ...approval }: Approval): Approval => {
   const onlyOwner = approval.onlyOwner ?? onlyJulio;
   const forOwner = approval.forOwner ?? forJulio;
   const askedOwner = approval.askedOwner ?? askedJulio;

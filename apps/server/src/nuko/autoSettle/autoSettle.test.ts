@@ -86,6 +86,23 @@ describe("BotAutoSettle Tier 0", () => {
     }
   });
 
+  it("reads the owner's first name alone as the owner", () => {
+    const restore = swapNukoOwner({ ...TEST_OWNER, name: "Alex Chen" });
+    try {
+      const decision = evaluateTier0(
+        baseCandidate({ finalReportText: "The cutover needs Alex's approval." }),
+        NOW_MS,
+        { sweepBotThreadId: BOT_A },
+      );
+      assert.strictEqual(
+        decision.action === "gray" ? decision.matchedSignal : undefined,
+        "needs_decision",
+      );
+    } finally {
+      restore();
+    }
+  });
+
   it("does not read another name's approval in a finished report as waiting on the owner", () => {
     const restore = swapNukoOwner(TEST_OWNER);
     try {

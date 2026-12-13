@@ -218,5 +218,6 @@ describe("fleetLoadPreference", () => {
     };
 
     assert.isTrue(isLightWorkOnlyMachine("T3 Code · model-box", order));
+    assert.isFalse(isLightWorkOnlyMachine("T3 Code · model-box-2", order));
   });
 });
