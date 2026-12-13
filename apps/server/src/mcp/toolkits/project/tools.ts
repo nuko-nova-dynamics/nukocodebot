@@ -31,6 +31,7 @@ import {
   nukoWithBoxDescription, // nuko:
 } from "@t3tools/contracts";
 import * as FileSystem from "effect/FileSystem";
+import { nukoThreadLaunchDescription } from "../../../nuko/threadWaitText.ts"; // nuko:
 import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
@@ -144,7 +145,10 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   // nuko: names `box`, so a search for instabox finds this tool.
   description: nukoWithBoxDescription(
-    "Create a top-level thread in its workspace before starting. Task in `message`. Omit `projectId`, model and modes to inherit yours (outside a thread, pass `projectId` or `scratch`); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Follow it with `t3_thread_read` or `t3_thread_wait`. Mention it with its `link`.",
+    // nuko: a wake on completion instead of a wait
+    nukoThreadLaunchDescription(
+      "Create a top-level thread in its workspace before starting. Task in `message`. Omit `projectId`, model and modes to inherit yours (outside a thread, pass `projectId` or `scratch`); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Follow it with `t3_thread_read` or `t3_thread_wait`. Mention it with its `link`.",
+    ),
   ),
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,

@@ -1,4 +1,5 @@
 import { nukoFitThreadReadToolDescription } from "../../../nuko/botThreadRead.ts"; // nuko:
+import { NUKO_THREAD_WAIT_DESCRIPTION } from "../../../nuko/threadWaitText.ts"; // nuko:
 import { nukoBoxLaunchSuccess } from "@t3tools/contracts"; // nuko:
 import {
   OrchestratorMcpCapabilitiesInput,
@@ -306,8 +307,7 @@ const ThreadSendTool = Tool.make("t3_thread_send", {
   .annotate(Tool.OpenWorld, true);
 
 const ThreadWaitTool = Tool.make("t3_thread_wait", {
-  description:
-    "Wait for a thread's run. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.",
+  description: NUKO_THREAD_WAIT_DESCRIPTION, // nuko: end the turn on timeout instead of polling
   parameters: OrchestratorMcpThreadWaitInput,
   success: OrchestratorMcpThreadWaitResult,
   failure: OrchestratorMcpFailure,
