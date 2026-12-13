@@ -68,13 +68,14 @@ export const makeManagedHooksFsLayer = () =>
 export const dreamTestLayer = (
   world: ReturnType<typeof makeRoutineWorld>,
   fsLayer: Layer.Layer<FileSystem.FileSystem | Path.Path> = makeNoHooksFsLayer(),
+  activation: Effect.Effect<void> = Effect.never,
 ) =>
   world.layer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         makeProvidersLayer(),
         fsLayer,
-        Layer.succeed(ServerActivation, Effect.never),
+        Layer.succeed(ServerActivation, activation),
         SqlitePersistence.layerMemory,
       ),
     ),
