@@ -318,6 +318,9 @@ const make = Effect.gen(function* () {
       function* (threadId, instanceId, name, status) {
         if (status === null && (yield* SubscriptionRef.get(failures)).length === 0) return;
         const session = (yield* Ref.get(store)).sessions.get(threadId);
+        // nuko: a Bot's own server reports on its tools page; Settings would offer to remove the
+        // same-named server it replaced.
+        if (session?.tools?.nukoBotServers?.includes(name)) return;
         const supplied = session?.tools?.servers.some((server) => server.name === name);
         const definedBy = !supplied
           ? "agent"

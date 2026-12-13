@@ -30,6 +30,7 @@ import {
 } from "../../../lib/composerImages";
 import { cn } from "../../../lib/cn";
 import { useNativePaste } from "../../../lib/useNativePaste";
+import { loadResizeImageAttachments } from "../../../state/preferences";
 import { useEnvironmentQuery } from "../../../state/query";
 import { botChatEnvironment } from "./botChatState";
 
@@ -403,15 +404,18 @@ export function DraftMailEditorFields(props: {
   };
   const pick = async (source: "photos" | "camera" | "files") => {
     // Part of a selection can fail (a file over the limit): the rest joins, and the error shows.
+    const resizeImages = await loadResizeImageAttachments();
     const picked =
       source === "files"
         ? await pickComposerFiles({
             existingCount: 0,
             maxBytes: NUKO_BOT_DRAFT_ATTACHMENT_MAX_BYTES,
+            resizeImages,
           }).then((result) => ({ attachments: result.files, error: result.error }))
         : await pickComposerMedia({
             existingCount: 0,
             source: source === "camera" ? { takePhoto } : "library",
+            resizeImages,
           });
     if (picked.attachments.length > 0 || picked.error !== null) {
       props.onAddFiles(picked.attachments, picked.error);
@@ -567,7 +571,11 @@ export function DraftBodyInput(props: {
   ) => void;
 }) {
   const onPaste = useNativePaste((uris) => {
-    props.onPasteImages?.(convertPastedImagesToAttachments({ uris }));
+    props.onPasteImages?.(
+      loadResizeImageAttachments().then((resizeImages) =>
+        convertPastedImagesToAttachments({ uris, resizeImages }),
+      ),
+    );
   });
   return (
     <TextInputWrapper onPaste={onPaste} style={{ flex: 1, minHeight: 160 }}>
