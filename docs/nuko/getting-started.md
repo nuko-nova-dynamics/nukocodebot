@@ -6,12 +6,12 @@ Nuko is T3 Code plus Bots: always-on agents you talk to in one chat each. This p
 
 You need:
 
-- Git, signed in to GitHub with an account that can read `nuko-nova-dynamics/nuko` (the repo is private; for example `gh auth login`, which also gives Nuko's pull request features a GitHub credential).
+- Git, signed in to GitHub with an account that can read this repository (the repo is private; for example `gh auth login`, which also gives Nuko's pull request features a GitHub credential).
 - Node `26.14.0`, the `engines.node` in `package.json`. Install it with your Node manager, such as fnm or mise.
 - [Vite+](https://viteplus.dev) (`vp`).
 
 ```sh
-git clone https://github.com/nuko-nova-dynamics/nuko.git
+git clone https://github.com/OWNER/REPOSITORY.git nuko
 cd nuko
 vp i
 ```
@@ -43,7 +43,7 @@ node "$HOME/.nuko/current/apps/server/dist/bin.mjs" pair --base-dir "$HOME/.nuko
 
 Open **Settings → Threads → Bots** and set **Your name** and **Your pronouns**. Your Bots use them in their instructions, tool descriptions, approval questions, cards and notifications. With no name set, they say "the user". The setting is per machine: set it on every machine you run Nuko on (in **All environments**, one edit sets it on each linked machine).
 
-A fresh install starts with no name. An install whose owner name is blank and that has threads created before December 10, 2026 (Julio's installs) was set to Julio once, automatically.
+A fresh install starts with no name. An install whose owner name is blank and that has threads created before December 10, 2026 (the owner's installs) was set once, automatically, to a fixed legacy name (the name those installs already used).
 
 ## 4. Create a Bot
 
@@ -84,7 +84,7 @@ To run the engines elsewhere, run the ones you want on hosts you control (each i
 - Honcho: `NUKO_HONCHO_URL`, `NUKO_HONCHO_API_KEY`, and optionally `NUKO_HONCHO_WORKSPACE`. Your messages are stored under the peer `NUKO_HONCHO_USER_PEER`. Left unset, the peer is your owner name in lowercase, with spaces as hyphens and other unsupported characters removed (`owner` when nothing is left).
 - Graphiti: `NUKO_GRAPHITI_URL`, `NUKO_GRAPHITI_API_KEY`.
 
-"Bot memory servers" in [host operations](../../scripts/nuko/README.md) shows one working setup; its host names, users and restart windows are Julio's, so substitute your own.
+"Bot memory servers" in [host operations](../../scripts/nuko/README.md) shows one working setup; its host names, users and restart windows are the owner's, so substitute your own.
 
 ### Model proxy (CLIProxyAPI)
 
@@ -96,7 +96,7 @@ Without it, Bots can't read or save secrets by name and say so. To turn it on, p
 
 ### instabox worker boxes
 
-Without it, box tools say "instabox is not set up on this machine" and nothing polls instabox. Worker boxes need the `instabox` CLI signed in and a `nuko-worker` snapshot in your instabox org. There is no member-ready recipe for that snapshot yet ([#580](https://github.com/nuko-nova-dynamics/nuko/issues/580)), so treat boxes as not available for now. Workers on your own machine work without them.
+Without it, box tools say "instabox is not set up on this machine" and nothing polls instabox. Worker boxes need the `instabox` CLI signed in and a `nuko-worker` snapshot in your instabox org. There is no member-ready recipe for that snapshot yet (#580), so treat boxes as not available for now. Workers on your own machine work without them.
 
 ### Machine names in memory scope
 
@@ -114,7 +114,7 @@ Open the link it prints, or scan its QR code, on the phone.
 
 ### iPhone push notifications
 
-Without them, there are no push notifications. To turn them on, pair a push-enabled build of the iOS app and set `NUKO_APNS_KEY_PATH`, `NUKO_APNS_KEY_ID`, `NUKO_APNS_TEAM_ID`, `NUKO_APNS_BUNDLE_ID` and `NUKO_APNS_ENVIRONMENT` to an APNs key, bundle ID, team and environment that match that build (TestFlight builds use `production`). [iPhone and push](iphone-and-push.md) describes Julio's build.
+Without them, there are no push notifications. To turn them on, pair a push-enabled build of the iOS app and set `NUKO_APNS_KEY_PATH`, `NUKO_APNS_KEY_ID`, `NUKO_APNS_TEAM_ID`, `NUKO_APNS_BUNDLE_ID` and `NUKO_APNS_ENVIRONMENT` to an APNs key, bundle ID, team and environment that match that build (TestFlight builds use `production`). [iPhone and push](iphone-and-push.md) describes the owner's build.
 
 ## What works with nothing configured
 

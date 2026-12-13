@@ -8,7 +8,7 @@ The nightly run starts the catch-up routine's agent when the merge has unresolve
 
 1. Run `node scripts/nuko/catch-up.ts prepare` with the Node version in `package.json` to fetch `origin/main` and `upstream/main` and get the worktree path and unresolved paths.
 2. In overlapping shared code, inspect both sides from the merge base and preserve both sides' behavior while keeping Nuko's identity and service defaults.
-3. `preserveOwnedBots` in `scripts/nuko/merge.ts` keeps Nuko's files at owned Bot paths and drops upstream additions inside owned Bot folders. Always report colliding owned Bot paths to Julio even when verification passes.
+3. `preserveOwnedBots` in `scripts/nuko/merge.ts` keeps Nuko's files at owned Bot paths and drops upstream additions inside owned Bot folders. Always report colliding owned Bot paths to the owner even when verification passes.
 4. Do not hand-edit translation catalogs (`apps/{web,mobile,desktop}/src/i18n/translations/*.json`); `verify` regenerates them. If a catalog conflict blocks staging, take `--theirs` and let `verify` regenerate.
 5. For manifest conflicts, keep dependencies from both sides, start from upstream's lockfile, and preserve every SQLite migration ID and name from both parents. Stage all resolutions.
 6. Run `node scripts/nuko/catch-up.ts verify` from the original checkout (`CHECK_CHANGED_TIMEOUT` in `service.env` overrides the 2-hour per-step ceiling). Retry up to 3 times if checks fail.

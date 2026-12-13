@@ -1,12 +1,12 @@
 # nuko-box-services
 
-A small service on hermes-home that gives Nuko's instabox worker boxes three things without giving them any of hermes-home's keys:
+A small service on the memory host that gives Nuko's instabox worker boxes three things without giving them any of the memory host's keys:
 
 - **Neon (Antigravity) tokens.** It holds one Google grant made for boxes, refreshes it, and hands each box a fresh access token (reusing a cached token for at most 5 minutes so boxes receive close to the full hour). It never returns the refresh token or the client secret. A box's split proxy also calls `/neon/token` when agy refreshes in the middle of a turn (the box answers agy's refresh itself; fleet `scripts/nuko-worker/neon-split-proxy.py`), so a box asks about once an hour more, well under the 6-a-minute limit.
-- **Egress for Antigravity.** An HTTP CONNECT proxy on the same port that lets a box reach only Antigravity's Google hosts, from hermes-home's address. Google sees hermes-home, never a box.
-- **Shared memory.** A relay that speaks the part of Hindsight's and Graphiti's APIs a box's Nuko uses, limited to the shared bank (`nuko-shared`), append-only and rate-limited. hermes-home's memory keys stay on hermes-home.
+- **Egress for Antigravity.** An HTTP CONNECT proxy on the same port that lets a box reach only Antigravity's Google hosts, from the memory host's address. Google sees the memory host, never a box.
+- **Shared memory.** A relay that speaks the part of Hindsight's and Graphiti's APIs a box's Nuko uses, limited to the shared bank (`nuko-shared`), append-only and rate-limited. the memory host's memory keys stay on the memory host.
 
-Design: [docs/nuko/instabox-workers.md](../../../docs/nuko/instabox-workers.md) ("Neon (Antigravity) on boxes", "Memory on boxes"). The box side (socket, boot step, token timer) is in the fleet repo, `scripts/nuko-worker/` (`box-services.sh`, `neon-token.py`, `units.sh`).
+Design: [docs/nuko/instabox-workers.md](../../../docs/nuko/instabox-workers.md) ("Neon (Antigravity) on boxes", "Memory on boxes"). The box side (socket, boot step, token timer) is in the fleet checkout, `scripts/nuko-worker/` (`box-services.sh`, `neon-token.py`, `units.sh`).
 
 Standard library only (Python 3.12). Files: `server.py` (the service), `make_grant.py` (turns a sign-in into the grant), `nuko-box-services.service` (user unit), `install.sh`, `test_server.py`.
 
@@ -14,10 +14,10 @@ Standard library only (Python 3.12). Files: `server.py` (the service), `make_gra
 
 ```
 box Nuko ──http──> 127.0.0.1:8890 (box) ── nuko-box-services.socket: tailscale nc ──>
-  nico-native:8890 ── tailscale serve --tcp --proxy-protocol=1 ──> 127.0.0.1:8890 (hermes-home)
+  the memory host:8890 ── tailscale serve --tcp --proxy-protocol=1 ──> 127.0.0.1:8890 (the memory host)
 ```
 
-`tailscale serve` adds a PROXY protocol v1 line with the caller's tailnet address to each connection. The service needs that line: a connection without it (any local process on hermes-home) gets 403, unless test mode is on.
+`tailscale serve` adds a PROXY protocol v1 line with the caller's tailnet address to each connection. The service needs that line: a connection without it (any local process on the memory host) gets 403, unless test mode is on.
 
 A box's Nuko gets (from `/run/nuko-worker/memory.env`, written at boot only when the relay accepts the box):
 
@@ -27,7 +27,7 @@ NUKO_HINDSIGHT_SHARED_BANK=nuko-shared
 NUKO_GRAPHITI_URL=http://127.0.0.1:8890/graphiti
 ```
 
-No API keys, no bank prefix, no bot banks, no Honcho (Honcho is the model of Julio built from his own messages to bots; boxes have no reason to read or write it). So a box Bot recalls and saves the shared bank only, and Nuko needs no code change.
+No API keys, no bank prefix, no bot banks, no Honcho (Honcho is the model of the owner built from their own messages to bots; boxes have no reason to read or write it). So a box Bot recalls and saves the shared bank only, and Nuko needs no code change.
 
 ## Routes
 
@@ -52,10 +52,10 @@ Everything else answers 403: other hosts or ports through CONNECT, other banks, 
 
 ## Egress for Antigravity
 
-A box's agy runs through the fleet wrapper `scripts/nuko-worker/neon-agy` (Antigravity's `binaryPath` on boxes): agy and everything it starts sit in a systemd scope that the kernel lets reach only loopback, with `HTTPS_PROXY=http://127.0.0.1:8890`, the box's socket to this service. Here, `CONNECT` opens the connection to Google from hermes-home. So Google sees hermes-home's public address (`97.221.4.196`, or `2600:1006:a024:2c5:1e3d:bde8:288:b01c` over IPv6, measured 2026-12-09) and one sign-in, whichever box made the request.
+A box's agy runs through the fleet wrapper `scripts/nuko-worker/neon-agy` (Antigravity's `binaryPath` on boxes): agy and everything it starts sit in a systemd scope that the kernel lets reach only loopback, with `HTTPS_PROXY=http://127.0.0.1:8890`, the box's socket to this service. Here, `CONNECT` opens the connection to Google from the memory host. So Google sees the memory host's public address (`<public IPv4>`, or `<public IPv6>` over IPv6, measured 2026-12-09) and one sign-in, whichever box made the request.
 
-- **Allowed hosts** (`EGRESS_HOSTS` in `server.py`, exact names, port 443): `daily-cloudcode-pa.googleapis.com` (turns, model list, usage), `aicode.googleapis.com` (agent configuration), `www.googleapis.com` (account info), `play.googleapis.com` (agy's telemetry), `lh3.googleusercontent.com` (profile picture). These are every host agy 1.5.25 and Nuko's Antigravity code contacted in a full Neon turn with a tool call, plus provider status, model list and usage, captured on hopper on 2026-12-09 through a logging proxy while the kernel blocked every other address (no direct attempt was seen). The updater's host is not on the list. Nuko's server itself makes no Google call for an instance with a `binaryPath`: its runtime manifest check and download apply only to the managed runtime.
-- **Go's module hosts** (also in `EGRESS_HOSTS`, added 2026-12-09 with Julio's approval): `proxy.golang.org` (Go's default module proxy) and `sum.golang.org` (its checksum database). With them, `go mod download` and `go get` in a Neon thread's shell commands use Go's defaults, including `golang.org/x/*`, `google.golang.org/*` and `cloud.google.com/go`, which have no source outside Google. Limit: proxy.golang.org answers some large module zips (`github.com/aws/aws-sdk-go@v1.55.5` and `google.golang.org/api@v0.247.0`, checked 2026-12-09) with a 302 to `storage.googleapis.com`, which is not on the list, since it would reach every public Cloud Storage bucket. The fleet wrapper therefore sets `GOPROXY=https://proxy.golang.org|direct`, so Go fetches such a module from its git source instead; a redirected module whose source is also a Google host (large `google.golang.org/api` versions) still fails.
+- **Allowed hosts** (`EGRESS_HOSTS` in `server.py`, exact names, port 443): `daily-cloudcode-pa.googleapis.com` (turns, model list, usage), `aicode.googleapis.com` (agent configuration), `www.googleapis.com` (account info), `play.googleapis.com` (agy's telemetry), `lh3.googleusercontent.com` (profile picture). These are every host agy 1.5.25 and Nuko's Antigravity code contacted in a full Neon turn with a tool call, plus provider status, model list and usage, captured on another fleet host on 2026-12-09 through a logging proxy while the kernel blocked every other address (no direct attempt was seen). The updater's host is not on the list. Nuko's server itself makes no Google call for an instance with a `binaryPath`: its runtime manifest check and download apply only to the managed runtime.
+- **Go's module hosts** (also in `EGRESS_HOSTS`, added 2026-12-09 with the owner's approval): `proxy.golang.org` (Go's default module proxy) and `sum.golang.org` (its checksum database). With them, `go mod download` and `go get` in a Neon thread's shell commands use Go's defaults, including `golang.org/x/*`, `google.golang.org/*` and `cloud.google.com/go`, which have no source outside Google. Limit: proxy.golang.org answers some large module zips (`github.com/aws/aws-sdk-go@v1.55.5` and `google.golang.org/api@v0.247.0`, checked 2026-12-09) with a 302 to `storage.googleapis.com`, which is not on the list, since it would reach every public Cloud Storage bucket. The fleet wrapper therefore sets `GOPROXY=https://proxy.golang.org|direct`, so Go fetches such a module from its git source instead; a redirected module whose source is also a Google host (large `google.golang.org/api` versions) still fails.
 - **Same caller check** as every other route. IP literals, other hosts and other ports get 403; DNS answers that are not public addresses are refused.
 - **Log:** one line per tunnel, `CONNECT <host>:443 200 from <box> (<tailnet address>): up N, down M bytes in S s`, and one per refusal. Never what goes through. A host agy starts needing after an update shows up as `CONNECT <host> 403`; add it to `EGRESS_HOSTS`.
 - **Limits:** tunnels close after 15 minutes without a byte either way (the box's socket unit also ends connections after an hour). New tunnels have their own shared quota (1,200 a minute for all boxes), apart from the memory relay's.
@@ -70,7 +70,7 @@ A request is accepted when all of these hold:
 1. The connection starts with a PROXY line from `tailscale serve` (so it came over the tailnet to the published port).
 2. `tailscale whois` on that address shows a node tagged `tag:agentbox` (cached 60 s).
 3. The node's name matches a box in `instabox ls --meta role=nuko-worker --json` whose state is `running`, using the box's own naming rule (`nuko-worker-<box name, first 50 chars>`, from fleet `boot.sh`). The listing is cached 30 s; a miss lists again after 5 s, so a box that just resumed gets in. If instabox cannot be reached, a listing up to 10 minutes old is used, then requests fail with 503.
-4. The caller's address is one of the box's own: the service asks the box through instabox (`instabox ssh <box> -- tailscale ip`, cached 10 minutes, asked again on a miss after 5 s). A node can name itself after a running box, but it cannot have that box's addresses, and instabox's channel is authenticated by hermes-home's own instabox sign-in. If the box cannot be asked, the request gets 503.
+4. The caller's address is one of the box's own: the service asks the box through instabox (`instabox ssh <box> -- tailscale ip`, cached 10 minutes, asked again on a miss after 5 s). A node can name itself after a running box, but it cannot have that box's addresses, and instabox's channel is authenticated by the memory host's own instabox sign-in. If the box cannot be asked, the request gets 503.
 
 Why this is enough for what the service gives out: a caller must be a running worker box that instabox itself vouches for, the shared bank is already readable by every Bot, writes are append-only and tagged, and a Neon access token lasts an hour and can be revoked with the grant. The Tailscale policy lets `tag:agentbox` reach only this one port and the model pool.
 
@@ -78,12 +78,12 @@ What it misses:
 
 - **Anything running on a worker box is that box.** Every agent and process on a box can call the service as the box; the check tells boxes apart, not programs on one box. That is the intent (the box's Nuko, its agents and its timer all use it).
 - **The first request from a box takes longer** (one `instabox ssh`, a few seconds; later ones use the cache). The caller check runs one request at a time, so a slow instabox answer delays other boxes' requests too.
-- **Proxy-protocol trust is local.** Any process on hermes-home can open a loopback connection and send its own PROXY line. Processes on hermes-home already hold the real memory keys, so this adds nothing.
-- **Executor and GPU boxes.** Boxes made by the Executor app have no Tailscale and never reach it. `jwc-film-gpu` has metadata `role=jwc-film-gpu`, so it is refused.
+- **Proxy-protocol trust is local.** Any process on the memory host can open a loopback connection and send its own PROXY line. Processes on the memory host already hold the real memory keys, so this adds nothing.
+- **Executor and GPU boxes.** Boxes made by the Executor app have no Tailscale and never reach it. a GPU box without metadata `role=nuko-worker` is refused (the caller check requires that role).
 
 ## Neon grant
 
-`NUKO_BOX_NEON_GRANT_FILE` (default `~/.nuko/box-services/neon-grant.json`, mode 600, owned by hermes) holds:
+`NUKO_BOX_NEON_GRANT_FILE` (default `~/.nuko/box-services/neon-grant.json`, mode 600, owned by the service user) holds:
 
 ```json
 {
@@ -114,12 +114,12 @@ The service refreshes the grant every 30 minutes in the background and whenever 
 
 Without the file, `/neon/token` answers `503 {"error": "no grant configured", "retry": false}`. A refresh Google refuses answers 502 without Google's reason (it is in the service log).
 
-The client id and secret are agy's own installed-app client, read from the agy binary by `make_grant.py`: it asks Google's tokeninfo which client minted the sign-in, and keeps the secret Google accepts in a refresh. Nothing about the client is stored in this repo. Fleet rule: the grant lives on hermes-home only; never copy it to another machine or to 1Password.
+The client id and secret are agy's own installed-app client, read from the agy binary by `make_grant.py`: it asks Google's tokeninfo which client minted the sign-in, and keeps the secret Google accepts in a refresh. Nothing about the client is stored in this repo. House rule: the grant lives on the memory host only; never copy it to another machine or to 1Password.
 
-## Install (hermes-home, as hermes)
+## Install (the memory host, as its service user)
 
 ```sh
-cd ~/Projects/nuko && git pull --ff-only
+cd "$CHECKOUT" && git pull --ff-only
 bash scripts/nuko/box-services/install.sh
 ```
 
@@ -142,19 +142,19 @@ NUKO_BOX_SERVICES_TEST_MODE=1 NUKO_BOX_SERVICES_BANK=nuko-test-shared NUKO_BOX_S
   /usr/bin/python3.12 ~/.nuko/box-services/server.py
 ```
 
-## Julio's steps (pending)
+## the owner's steps (pending)
 
 Run in one sitting, in this order. Steps 1 and 2 turn on memory for boxes; step 3 turns on Neon. Boxes pick both up at their next boot.
 
 **1. Tailscale policy grant** (admin console, Access controls). Add next to the existing `tag:agentbox` grant for the model pool:
 
 ```json
-{ "src": ["tag:agentbox"], "dst": ["100.105.15.37"], "ip": ["tcp:8890"] }
+{ "src": ["tag:agentbox"], "dst": ["<memory host tailnet IP>"], "ip": ["tcp:8890"] }
 ```
 
-`100.105.15.37` is hermes-home (`nico-native`).
+`<memory host tailnet IP>` is the memory host (`the memory host`).
 
-**2. Publish the port** on hermes-home (user `hermes` cannot run `tailscale serve`, so as root):
+**2. Publish the port** on the memory host (the service user cannot run `tailscale serve`, so as root):
 
 ```sh
 sudo tailscale serve --bg --tcp=8890 --proxy-protocol=1 tcp://127.0.0.1:8890
@@ -163,7 +163,7 @@ sudo tailscale serve status
 
 To undo: `sudo tailscale serve --tcp=8890 off`.
 
-**3. Google sign-in for the box grant**, on hermes-home as `hermes`, in a new empty home so it touches no other sign-in. Use a Google account meant for boxes (it is the account every box's Neon runs as).
+**3. Google sign-in for the box grant**, on the memory host as its service user, in a new empty home so it touches no other sign-in. Use a Google account meant for boxes (it is the account every box's Neon runs as).
 
 ```sh
 agy=$(ls -d ~/.nuko/tools/antigravity-acp/linux-x64/versions/*/antigravity | tail -1)
@@ -177,18 +177,18 @@ python3 ~/.nuko/box-services/make_grant.py \
 curl -s http://127.0.0.1:8890/healthz          # "neon": true
 ```
 
-agy has no sign-in subcommand; a first interactive run asks for it. Whether it offers a link you can open on another machine (as Nuko's own sign-in does) was not tried here. If it only tries to open a local browser, do the same in an empty home on the OLED Mac, copy the token file to hermes-home over SSH stdin and delete the Mac folder at once:
+agy has no sign-in subcommand; a first interactive run asks for it. Whether it offers a link you can open on another machine (as Nuko's own sign-in does) was not tried here. If it only tries to open a local browser, do the same in an empty home on the owner's Mac, copy the token file to the memory host over SSH stdin and delete the Mac folder at once:
 
 ```sh
 # On the Mac, after signing agy in with HOME="$signin":
-ssh hermes@hermes-home 'umask 077; cat > ~/.nuko/box-services/signin.tmp' \
+ssh "$SERVICE_USER@$MEMORY_HOST" 'umask 077; cat > ~/.nuko/box-services/signin.tmp' \
   < "$signin/.gemini/antigravity-cli/antigravity-oauth-token" && rm -rf "$signin"
-# On hermes-home (make_grant.py removes signin.tmp once the grant is written):
+# On the memory host (make_grant.py removes signin.tmp once the grant is written):
 agy=$(ls -d ~/.nuko/tools/antigravity-acp/linux-x64/versions/*/antigravity | tail -1)
 python3 ~/.nuko/box-services/make_grant.py --token-file ~/.nuko/box-services/signin.tmp \
   --agy "$agy" --out ~/.nuko/box-services/neon-grant.json
 ```
 
-**4. Secrets.** None new beyond the grant file from step 3, which stays on hermes-home only (not in 1Password, not an instabox Secret). The service reads the memory keys hermes-home already has.
+**4. Secrets.** None new beyond the grant file from step 3, which stays on the memory host only (not in 1Password, not an instabox Secret). The service reads the memory keys the memory host already has.
 
-**Check** after steps 1 to 3, from a new box (`bash ~/Projects/fleet/scripts/nuko-worker.sh start`): `instabox ssh <box> cat ~/.nuko/worker-box-services.json` shows `"memory": "on (nuko-shared)"` and `"neon": "on"`; on hermes-home, `journalctl --user -u nuko-box-services -n 20` shows the box's requests with 200.
+**Check** after steps 1 to 3, from a new box (`bash "$FLEET_CHECKOUT/scripts/nuko-worker.sh" start`): `instabox ssh <box> cat ~/.nuko/worker-box-services.json` shows `"memory": "on (nuko-shared)"` and `"neon": "on"`; on the memory host, `journalctl --user -u nuko-box-services -n 20` shows the box's requests with 200.

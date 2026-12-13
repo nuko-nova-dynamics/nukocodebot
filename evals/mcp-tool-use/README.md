@@ -14,7 +14,7 @@ pnpm mcp-tool-use --model claude-opus-5-5 --out runs/opus
 - **Codex auth:** `gpt-*` models route through CLIProxyAPI configured in `$CODEX_HOME/config.toml` (`model_provider`, or `openai_base_url` + `auth.json`, or `[model_providers.vibeproxy]`; override with `T3CODE_EVAL_MODEL_PROVIDER`). Keep proxy concurrency under ~12 in-flight samples across all runs.
 - **Shell simulator:** `--shell-model` defaults to `claude-haiku-5-5`; for Codex-only runs use `gpt-6.1-terra` (avoid `gpt-6-luna`, which frequently contradicts world state). Compare runs only with the same shell model.
 - **Key flags:** `--case <ids>`, `--cases <file.ndjson>`, `--samples <n>` (default 2, plus tiebreaker 3rd), `--concurrency <n>`, `--max-steps <n>`, `--effort <level>`, `--dry-run`, `--context`, `--baseline <results.jsonl> --stop-on-regression`.
-- **Owner:** Bot text names the owner with tokens such as `{{owner}}`, rendered as the server renders them for `--owner-name` (default `Julio`) and `--owner-pronouns` (`he`, `she` or `they`; default `he`). The defaults send main's text from before the owner setting. `--owner-name ""` is unset: the text says "the user", with they pronouns. Compare runs only with the same owner.
+- **Owner:** Bot text names the owner with tokens such as `{{owner}}`, rendered as the server renders them for `--owner-name` (default set in `evals/mcp-tool-use/run.ts`; set it explicitly for the owner you are testing) and `--owner-pronouns` (`he`, `she` or `they`; default `he`). The defaults send main's text from before the owner setting. `--owner-name ""` is unset: the text says "the user", with they pronouns. Compare runs only with the same owner.
 
 ## Adding a case
 

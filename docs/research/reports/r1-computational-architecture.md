@@ -59,7 +59,7 @@ flowchart TD
 - **Code path:** `apps/server/src/nuko/routines/routineTasks.ts:657-684` -> `apps/server/src/nuko/routines/heartbeat.ts:334-792` -> `apps/server/src/nuko/routines/RoutineService.ts:1157-1458`.
 - **LLM Node A1 (Heartbeat worker):**
   - **Why it fires:** `routineLaunches.prepare` calls `heartbeatLaunchParts`. It skips only when `canSkipUnchangedHeartbeat` (`heartbeat.ts:549-574`) returns `true`. Line 562 returns `false` unconditionally whenever `input.hasProjects` is `true` (any Bot with 1 or more entries in `botConfig.projects`).
-  - **Inputs received:** `NUKO_HEARTBEAT_CHECKLIST` (`packages/contracts/src/nuko/routines.ts:68-74`) plus `heartbeatRunText(snapshot)` (`heartbeat.ts:256-313`), which serializes `openWork` (up to 15), `projects`, `goals` (up to 10), `routines` last results, `nuko` maintenance lines (chief only), `rsiSummary`, `pullRequests` (chief only, Julio-authored via `OPEN_PRS_QUERY` in `apps/server/src/nuko/pullRequests/github.ts:592`), `lastHeartbeat`, and `lastReportedHeartbeat`.
+  - **Inputs received:** `NUKO_HEARTBEAT_CHECKLIST` (`packages/contracts/src/nuko/routines.ts:68-74`) plus `heartbeatRunText(snapshot)` (`heartbeat.ts:256-313`), which serializes `openWork` (up to 15), `projects`, `goals` (up to 10), `routines` last results, `nuko` maintenance lines (chief only), `rsiSummary`, `pullRequests` (chief only, the owner-authored via `OPEN_PRS_QUERY` in `apps/server/src/nuko/pullRequests/github.ts:592`), `lastHeartbeat`, and `lastReportedHeartbeat`.
   - **Already-known or calculable state re-derived by the LLM:**
     1. `readLocalWorkerStates` (`heartbeat.ts:584-632`) and `readPeerLinkStates` (`heartbeat.ts:641-688`) already query SQLite (`orchestration_v2_projection_threads`, `orchestration_v2_projection_runs`, `orchestration_v2_projection_runtime_requests`, `peer_environment_links`, `nuko_link_health`) to compute `snapshotHash`. Those results are **discarded** after hashing and never injected into `heartbeatRunText`. Checklist Lines 2 and 4 then instruct the LLM worker to call `t3_thread_list`, `t3_thread_read`, and `t3_environment_links` to re-discover the exact same states.
     2. Checklist Line 1 (open work ended/needsInput/stalled), Line 3 (routine failed), Line 4 (maintenance failed / link unreachable or expiring within 3 days), and Line 6 (overdue/stale goals, active/heartbeat goals with no open work) are mostly deterministic predicates over `snapshot`.
@@ -68,7 +68,7 @@ flowchart TD
 - **LLM Node A2 (Parent Bot wake on heartbeat attention):**
   - **Why it fires:** `RoutineService.finish` (`RoutineService.ts:1376-1457`) delivers `wakeText` whenever `classifyRoutineRun` returns `attention` or `failed` and `settleOccurrence` (`apps/server/src/nuko/routines/routineStore.ts:727-738`) does not suppress it via `attentionSignature` (6h window) or `failureSignature`.
   - **Inputs received:** Full Bot conversation history, system prompt, `turnMemory` recall, plus `wakeText`.
-  - **Marginal value:** High when action is required (re-prompting a worker, escalating to Julio). Zero when the heartbeat worker only reports a state change that matches an already-scheduled check or a deterministic escalation rule (e.g., list-only notification).
+  - **Marginal value:** High when action is required (re-prompting a worker, escalating to the owner). Zero when the heartbeat worker only reports a state change that matches an already-scheduled check or a deterministic escalation rule (e.g., list-only notification).
 
 #### Flow B: Custom Routine Trigger (Interval, Fixed-Time, Webhook)
 
@@ -106,7 +106,7 @@ flowchart TD
   - **Already-known state re-derived:** The Bot wakes up, calls `t3_thread_read` on the worker, discovers the worker already received the `pr.watch_wake` and is actively addressing it, and ends its turn doing nothing.
   - **Marginal value:** Near zero for comments-only wakes on a live watched worker whose run has already been enqueued by `pullRequestWatch`.
 - **LLM Node D4 (`OpenWorkService` unreported-work reminder wake):**
-  - **Why it fires:** `OpenWorkService.sweep` (`OpenWorkService.ts:1428-1435`) wakes the Bot after `unreportedWakeMs` (10 min). Even when `heardSince` is `true` (the Bot already messaged Julio after the worker ended), `OpenWorkService.wake` (`OpenWorkService.ts:1346-1366`) fires a full LLM turn asking the Bot to check whether its earlier message already covered the outcome and call `t3_bot_open_work_reported`.
+  - **Why it fires:** `OpenWorkService.sweep` (`OpenWorkService.ts:1428-1435`) wakes the Bot after `unreportedWakeMs` (10 min). Even when `heardSince` is `true` (the Bot already messaged the owner after the worker ended), `OpenWorkService.wake` (`OpenWorkService.ts:1346-1366`) fires a full LLM turn asking the Bot to check whether its earlier message already covered the outcome and call `t3_bot_open_work_reported`.
   - **Marginal value:** Low whenever the Bot's sent message already links the worker thread URL, thread ID, or linked PR URL (which server code can deterministically match, as `reported.ts` / `reportedPullRequests.ts` already track thread and PR bindings).
 
 #### Flow E: Morning Brief
@@ -116,11 +116,11 @@ flowchart TD
   - **Why it fires:** Daily at `08:00` (`MORNING_BRIEF_TIME`). No skip gate exists even when zero facts changed and zero open promises or new mail exist.
   - **Inputs received:** Full serialized `MorningBriefFacts` (`morningBriefRunText`, `morningBrief.ts:613-752`) plus up to `MAIL_MAX_CHARS = 40_000` characters of 14-day `sentMail` (`sentMail.ts:16,24`) and up to 50 calendar events.
   - **Already-known or calculable state re-derived:**
-    1. Deterministic filtering/joining: excluding `openWork` items whose `workPullRequests` are `merged` or `closed`, excluding unchanged `routines`, checking `lastNight.catchUp`/`update` failure or `newBuild === true`, and rendering structured sections (`Waits on Julio`, `Overdue standing goals`, `Done`, `Pending`, `Memory cleanup`).
+    1. Deterministic filtering/joining: excluding `openWork` items whose `workPullRequests` are `merged` or `closed`, excluding unchanged `routines`, checking `lastNight.catchUp`/`update` failure or `newBuild === true`, and rendering structured sections (`Waits on <owner name>:`, `Overdue standing goals`, `Done`, `Pending`, `Memory cleanup`; the header interpolates the configured owner name).
     2. Re-scanning unchanged email threads: every morning, `readSentMail` fetches the full 14-day window and feeds every thread back to the LLM to extract promises and detect unanswered asks, re-reading the same unmodified email threads up to 14 times.
   - **Marginal value:** High for semantic promise/follow-up extraction on _new or updated_ email threads and concise synthesis; zero for unchanged email threads and mechanical status-table filtering.
 - **LLM Node E2 (Chief Bot relay turn):**
-  - **Why it fires:** `RoutineService.finish` (`RoutineService.ts:1374-1375`) queues `morningBriefWakeText` (`morningBrief.ts:914-924`) onto the Chief Bot: _"Send it to Julio with send_to_user, as written, in one message. Then end your turn."_
+  - **Why it fires:** `RoutineService.finish` (`RoutineService.ts:1374-1375`) queues `morningBriefWakeText` (`morningBrief.ts:914-924`) onto the Chief Bot: _"Send it to the owner with send_to_user, as written, in one message. Then end your turn."_
   - **Inputs received:** Full Chief Bot thread history, system prompt, constitution, `turnMemory` recall, eager MCP schemas, and the finished brief string.
   - **Already-known state re-derived:** The entire brief text is already finalized and bounded to `SEND_TO_USER_MAX_LENGTH` by `morningBriefText` (`morningBrief.ts:838-878`).
   - **Marginal value:** **Strictly zero.** The LLM performs no reasoning, filtering, or formatting; it is a verbatim transport hop.
@@ -133,7 +133,7 @@ flowchart TD
   - **Re-derived work:** Even when a recipe returns `unchanged: true`, the LLM turn that invoked it already paid the full session prompt, history, and tool-search round-trip cost.
   - **Marginal value:** Positive for collapsing up to 8 tool calls into 1 when the turn was already needed; zero for preventing unnecessary scheduled turns.
 - **Deterministic Node F2 (`nukoRecordLiveOwnerCorrection`):**
-  - Runs with zero LLM calls on accepted Julio messages (`rsiCompiler.ts:1190`). Compiles repeated corrections into `nuko_correction_events`, `nuko_regression_cases`, `ConstitutionStore` tombstones, and `standingGuard.ts` hard guards checked in `preAction.ts`.
+  - Runs with zero LLM calls on accepted owner messages (`rsiCompiler.ts:1190`). Compiles repeated corrections into `nuko_correction_events`, `nuko_regression_cases`, `ConstitutionStore` tombstones, and `standingGuard.ts` hard guards checked in `preAction.ts`.
 
 ### 1.2 Summary Matrix of Recurring LLM Call Sites
 
@@ -165,7 +165,7 @@ flowchart TD
 | **5. Semantic interpretation**  | Extracting meaning from unstructured prose or external messages                | (a) Extracting promises, deadlines, and unanswered asks from _new_ `sentMail` threads (`morningBrief.ts:62-70`); (b) Classifying whether a PR reviewer comment requests a real code change vs acknowledgement; (c) Detecting whether a free-form owner message implies a nuanced standing rule beyond `LIVE_CORRECTION_PATTERNS` (`rsiCompiler.ts:535`)                                                             | LLM (full window/context)                                                       | Residual LLM on **only new/changed** prose spans with full thread provenance        |
 | **6. Probabilistic judgment**   | Weighing ambiguity, priority, or escalation urgency under incomplete evidence  | (a) Heartbeat `NEEDS JULIO NOW` vs list-only triage (`heartbeat.ts:267`); (b) Deciding whether a stalled worker is genuinely wedged vs compiling; (c) Evaluating whether a standing goal's free-text `criteria` are satisfied by recent work (`heartbeat.ts:264`)                                                                                                                                                   | LLM (mixed with retrieval and deterministic checks)                             | Residual LLM receiving pre-computed deterministic signals + full read-tool fallback |
 | **7. Novel reasoning**          | Multi-step planning, debugging, code architecture, unfamiliar failure recovery | (a) Complex worker coding/debugging turns; (b) Resolving merge conflicts or novel CI failures; (c) `RsiService` root-cause experiment design (`rsi/RsiService.ts`)                                                                                                                                                                                                                                                  | Full-effort LLM (`interactive` / `complex_worker`)                              | **Untouched** (always full configured model and effort; never degraded)             |
-| **8. Creative generation**      | Writing tailored prose, human-facing copy, synthesis in Julio's voice          | (a) Final concise Morning Brief executive prose synthesis (`morningBrief.ts:685-692`); (b) Drafting external emails in Julio's voice (`voice/check.ts`); (c) Nightly dream durable preference synthesis (`memory/dream.ts`)                                                                                                                                                                                         | LLM                                                                             | Residual LLM operating on pre-filtered, high-signal structured inputs               |
+| **8. Creative generation**      | Writing tailored prose, human-facing copy, synthesis in the owner's voice      | (a) Final concise Morning Brief executive prose synthesis (`morningBrief.ts:685-692`); (b) Drafting external emails in the owner's voice (`voice/check.ts`); (c) Nightly dream durable preference synthesis (`memory/dream.ts`)                                                                                                                                                                                     | LLM                                                                             | Residual LLM operating on pre-filtered, high-signal structured inputs               |
 
 ### 2.2 Concrete Residual-Inference Splits
 
@@ -195,7 +195,7 @@ In every split below, conventional server code resolves deterministic predicates
 
 - **Deterministic layer (server):**
   1. Extend `nukoCommentsForRunningWorker` (`pullRequestCommentWakes.ts:14`) into `nukoSuppressRedundantPrCommentBotWake`: when `event.type === "pr.watch_wake"`, `!event.watchEnded`, and `isCommentsOnlyPullRequestWake(event.summary)`, suppress the **parent Bot wake** not only when a prior worker run is already active, but also when the worker thread itself is live, unarchived, and has an active or queued run created by `pullRequestWatch` for `pullRequestWakeMessageId(event)` (the worker is about to handle the comment and its settlement will notify the Bot if needed).
-  2. Preserve immediate Bot wake whenever `event.watchEnded` is true, CI checks failed, merge conflicts appeared, the worker thread is deleted/archived/errored, or the comment author is the owner (`Julio`).
+  2. Preserve immediate Bot wake whenever `event.watchEnded` is true, CI checks failed, merge conflicts appeared, the worker thread is deleted/archived/errored, or the comment author is the owner (`the owner`).
 - **Residual LLM:** Only the worker thread wakes to evaluate and respond to the PR comment; the owning Bot wakes only if the worker needs input, fails, or settles with an outcome requiring Bot escalation.
 
 #### Split 4: Custom Routine Recipe Pre-Gate + Adaptive Effort Routing
@@ -391,8 +391,8 @@ All hypotheses follow `docs/nuko/SPEC.md` Rule 1 (edit Nuko-owned paths under `a
   - **Baseline:** 2 LLM turns per morning brief (1 tool-free Claude worker with full 14-day mail up to 40,000 chars + 1 full-context Chief Bot turn just to call `send_to_user`).
   - **Target:** 0 Chief Bot relay LLM turns (100% Hop-2 elimination); `>= 60%` reduction in Hop-1 input tokens on days with <= 3 new/updated email threads; 0 total LLM turns on genuinely quiet days (`NOTHING_NEW`).
 - **Exact Behavioral Equivalence / Capability Preservation Test:**
-  1. Verify Julio receives the exact same brief text, push/notification semantics, `Gap:` restoration, `boxSpendLine` attachment, and Chief Bot chat history entry (so follow-up replies from Julio in the Chief Bot thread have full context of the brief).
-  2. Verify that when an existing mail thread receives a new message (e.g., someone replies to Julio's ask or Julio delivers a promise), its `content_sha256` changes, invalidates the cache row, and re-runs extraction on that thread.
+  1. Verify the owner receives the exact same brief text, push/notification semantics, `Gap:` restoration, `boxSpendLine` attachment, and Chief Bot chat history entry (so follow-up replies from the owner in the Chief Bot thread have full context of the brief).
+  2. Verify that when an existing mail thread receives a new message (e.g., someone replies to the owner's ask or the owner delivers a promise), its `content_sha256` changes, invalidates the cache row, and re-runs extraction on that thread.
   3. Verify `prompt_version` bump forces full re-extraction and cache corruption falls back transparently to uncached 14-day extraction.
 - **Estimated Implementation Scope:** `medium`
 
