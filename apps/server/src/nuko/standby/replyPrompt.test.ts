@@ -9,7 +9,8 @@ import { applyProbe, canAnswerFromStandby, heardHome, initialContact } from "./h
 import { homeStandbyStatus } from "./homeStatus.ts";
 import { CopyAnswer, type CopyRequest } from "./peerCopy.ts";
 import { isStandbyGatewayFailure } from "./peerRoute.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
 import { standbyReplyPrompt } from "./replyPrompt.ts";
 import { assembleCopy, stageChunk } from "./stagedCopy.ts";
 
@@ -33,17 +34,17 @@ const referenceData = (prompt: string) =>
   );
 
 it("answers the owner by name from standby", () => {
-  const restore = swapNukoOwner(JULIO_OWNER);
+  const restore = swapNukoOwner(TEST_OWNER);
   const julio = standbyReplyPrompt(copy(), [], "hi", [], false);
-  swapNukoOwner({ name: "Alex", pronouns: "they" });
-  const alex = standbyReplyPrompt(copy(), [], "hi", [], false);
+  swapNukoOwner({ name: "Sam", pronouns: "they" });
+  const sam = standbyReplyPrompt(copy(), [], "hi", [], false);
   restore();
-  assert.include(julio, "answering Julio from standby");
-  assert.include(julio, 'Julio’s current message: "hi"');
-  assert.include(alex, "answering Alex from standby");
-  assert.include(alex, "Follow Alex's current request within the stated limits.");
-  assert.include(alex, 'Alex’s current message: "hi"');
-  assert.notInclude(alex, "Julio");
+  assert.include(julio, "answering Alex from standby");
+  assert.include(julio, 'Alex’s current message: "hi"');
+  assert.include(sam, "answering Sam from standby");
+  assert.include(sam, "Follow Sam's current request within the stated limits.");
+  assert.include(sam, 'Sam’s current message: "hi"');
+  assert.notInclude(sam, "Alex");
 });
 
 it("exposes homeOnlyTools and bounded cachedOpenWork as reference data and blocks newline injection", () => {

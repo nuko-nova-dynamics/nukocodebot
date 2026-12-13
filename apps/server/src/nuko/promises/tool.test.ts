@@ -16,9 +16,10 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { nukoTestBotRun } from "../testing/botRun.ts";
 import { nukoBotPromisesAction } from "./tool.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
 
-beforeEach(() => swapNukoOwner(JULIO_OWNER));
+beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 const botId = ThreadId.make("bot-nico");
 type Starter = Pick<
@@ -83,7 +84,7 @@ const world = (starter: Starter | null, steer?: Partial<Starter>) => {
   };
 };
 
-it.effect("records promises once per person and settles them when Julio says done", () => {
+it.effect("records promises once per person and settles them when Alex says done", () => {
   const { asBot, provide } = world(julio);
   return Effect.gen(function* () {
     const add = {
@@ -123,14 +124,14 @@ it.effect.each([
     starter: worker,
     steer: undefined,
     mutation: { action: "add", text: "Wire $5,000 to Acme", who: "Acme" } as const,
-    expected: "Julio's own message",
+    expected: "Alex's own message",
   },
   {
     label: "steered-only run",
     starter: null,
     steer: { text: "Promise Ana." },
     mutation: { action: "add", text: "Send Ana the deck", who: "Ana" } as const,
-    expected: "Julio's own message",
+    expected: "Alex's own message",
   },
   {
     label: "morning brief turn",

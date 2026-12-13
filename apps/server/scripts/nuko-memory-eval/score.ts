@@ -37,9 +37,9 @@ export function parseInjected(prompt: string, base: string): Injected {
   const memory: string[] = [];
   const julio: string[] = [];
   let missed: string[] = [];
-  let section: "memory" | "julio" = "memory";
+  let section: "memory" | "owner" = "memory";
   for (const [index, line] of lines.entries()) {
-    if (line === aboutOwner().trimEnd() && section === "memory") section = "julio";
+    if (line === aboutOwner().trimEnd() && section === "memory") section = "owner";
     else if (line.startsWith(MISSED) && index === lines.length - 1) {
       missed = line
         .slice(MISSED.length)

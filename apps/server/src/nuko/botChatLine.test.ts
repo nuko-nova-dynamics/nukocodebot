@@ -179,7 +179,7 @@ it.effect(
       const { reactor, config } = world({
         turnItems: [
           notificationItem("wake", 1_000, "Command finished", { ordinal: 1 }),
-          userItem("julio", 2_000, "did you get it?", { ordinal: 2 }),
+          userItem("owner", 2_000, "did you get it?", { ordinal: 2 }),
           sendItem("sent-1", 3_000, "Both items are moving."),
           userItem("miami-1", 4_000, "For you, from my mail watch.", {
             ordinal: 4,
@@ -218,7 +218,7 @@ it.effect(
         turnItems: [
           notificationItem("wake", 1_000, "Background wake", { ordinal: 1 }),
           assistantItem("private-pre-steer", 1_500, "Checking private wake logs.", { ordinal: 2 }),
-          userItem("julio", 2_000, "how is prod?", { ordinal: 3 }),
+          userItem("owner", 2_000, "how is prod?", { ordinal: 3 }),
           assistantItem("commentary", 2_200, "Checking pods now.", {
             ordinal: 4,
             phase: "commentary",
@@ -348,7 +348,7 @@ it.effect(
         },
         turnItemsByRun: {
           [run978]: [
-            userItem("julio", 2_000, "did you get it?", { runId: run978, ordinal: 1 }),
+            userItem("owner", 2_000, "did you get it?", { runId: run978, ordinal: 1 }),
             sendItem("sent-1", 3_000, "Both items are moving."),
             userItem("miami-2", 6_000, "Acme Web's answer", {
               runId: run978,
@@ -410,7 +410,7 @@ it.effect(
         initialMessagePreview: "Peer reply from a long turn.",
         turnItemsByRun: {
           [runId]: [
-            userItem("julio", 1_000, "status?", { ordinal: 1 }),
+            userItem("owner", 1_000, "status?", { ordinal: 1 }),
             assistantItem("human-1", 2_000, "All good on staging.", { ordinal: 2 }),
             userItem("peer-1", 9_000, "Ping from Miami", {
               ordinal: 3,

@@ -32,10 +32,11 @@ import {
 } from "./approvalWake.ts";
 import { nukoClientAuthorityEditor } from "./actsForMe.ts";
 import { nukoBotApprovalCommandId } from "./botChain.ts";
-import { JULIO_OWNER, swapNukoOwner } from "./owner.ts";
+import { swapNukoOwner } from "./owner.ts";
+import { TEST_OWNER } from "./testOwner.ts";
 
 // These cases pin Julio's wording; the refusals name whoever owns the install.
-beforeEach(() => swapNukoOwner(JULIO_OWNER));
+beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };

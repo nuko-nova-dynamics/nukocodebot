@@ -11,9 +11,10 @@ import { readMemoryConfig } from "./config.ts";
 import { resetMemoryContentHashesForTest } from "./contentHashes.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
 import { makeTurnMemory } from "./turnMemory.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
 
-beforeEach(() => swapNukoOwner(JULIO_OWNER));
+beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 afterEach(() => {
   resetMemoryContentHashesForTest();
@@ -215,12 +216,12 @@ const chat = (id: string, body: string, at: string) => ({
   body,
   source: "message",
   description:
-    "Julio's chat with a Nuko bot (preserve service, account, machine, purpose scope and speaker)",
+    "Alex's chat with a Nuko bot (preserve service, account, machine, purpose scope and speaker)",
   author: threadId,
   at,
 });
 
-it.live("sends Julio's message and the Bot's reply as dated episodes, never a secret", () =>
+it.live("sends Alex's message and the Bot's reply as dated episodes, never a secret", () =>
   Effect.gen(function* () {
     const graphiti = yield* graphitiFixture;
     const turnMemory = makeTurnMemory({ graphiti: graphiti.config }, { background: inline });
@@ -247,8 +248,8 @@ it.live("sends Julio's message and the Bot's reply as dated episodes, never a se
 
     expect(graphiti.episodes).toEqual([
       chat(reply.id, "Bot: We deploy to Fly.io.", DateTime.formatIso(reply.createdAt)),
-      chat(now.id, "Julio: We moved to Railway today.", DateTime.formatIso(now.createdAt)),
-      chat(next.id, "Julio: Thanks.", DateTime.formatIso(next.createdAt)),
+      chat(now.id, "Alex: We moved to Railway today.", DateTime.formatIso(now.createdAt)),
+      chat(next.id, "Alex: Thanks.", DateTime.formatIso(next.createdAt)),
     ]);
   }),
 );
@@ -272,7 +273,7 @@ it.effect("keeps a write through an outage and retries it on a timer, once and i
     yield* Effect.promise(() => graphiti.nextEpisode());
 
     expect(graphiti.episodes.map(({ body }) => body)).toEqual([
-      "Julio: First, while Graphiti is down.",
+      "Alex: First, while Graphiti is down.",
       "A one-off note.",
     ]);
   }),

@@ -89,7 +89,7 @@ it("#530 a test-only file named for access is not held on a Julio task with test
       screenshots: [],
     },
   };
-  expect(nukoMergeGate({ ...accessTest, taskGrant: { kind: "julio" } })).toEqual({
+  expect(nukoMergeGate({ ...accessTest, taskGrant: { kind: "owner" } })).toEqual({
     autoMerge: true,
     reasons: [],
     sensitive: [],
@@ -99,7 +99,7 @@ it("#530 a test-only file named for access is not held on a Julio task with test
   expect(
     nukoMergeGate({
       ...accessTest,
-      taskGrant: { kind: "julio" },
+      taskGrant: { kind: "owner" },
       files: [{ path: "apps/server/src/auth/vinculosAccess.test.ts", additions: 30, deletions: 5 }],
     }).autoMerge,
   ).toBe(false);
@@ -209,7 +209,7 @@ it.effect(
           Effect.provideService(McpInvocationContext.McpInvocationContext, botScope),
         );
         assert.isTrue(allowed.autoMerge);
-        assert.strictEqual(allowed.grantStatus, "julio_task");
+        assert.strictEqual(allowed.grantStatus, "owner_task");
 
         // Unrequested routine worker from OpenWork -> refused fail-closed!
         const routineRefused = yield* nukoBotMergeCheckAction({

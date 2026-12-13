@@ -83,7 +83,7 @@ const workerThread = {
 const findThread = (threadId: ThreadId) => Effect.succeed(threadId === BOT_ID ? botThread : null);
 
 const sharedRules: ReadonlyArray<LineageRuleEntry> = [
-  { id: "rule-1", scope: "shared", origin: "julio", text: "Give every time in Eastern time." },
+  { id: "rule-1", scope: "shared", origin: "owner", text: "Give every time in Eastern time." },
 ];
 const tombstones: ReadonlyArray<LineageTombstoneEntry> = [
   { id: "tomb-1", text: "Enforce a 200K token cap.", reason: "Retired by the owner." },

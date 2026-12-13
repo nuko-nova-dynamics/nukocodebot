@@ -1,6 +1,7 @@
 import { assert, describe, expect, it } from "vite-plus/test";
 
-import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
 import { nukoDraftOfToolItem, voiceCheckRunText, voiceCheckSkippedText } from "./check.ts";
 import { nukoBotVoiceAction, nukoVoiceEditProblem } from "./tool.ts";
 
@@ -19,24 +20,24 @@ describe("voice check and privacy guards", () => {
       skipped: { unsent: 0, unchanged: 0, ambiguous: 0 },
       gap: null,
     };
-    const restore = swapNukoOwner(JULIO_OWNER);
-    const julio = voiceCheckRunText({ voice: "# Voice", replies });
-    swapNukoOwner({ name: "Alex", pronouns: "they" });
-    const alex = voiceCheckRunText({ voice: "# Voice", replies });
+    const restore = swapNukoOwner(TEST_OWNER);
+    const he = voiceCheckRunText({ voice: "# Voice", replies });
+    swapNukoOwner({ name: "Sam", pronouns: "they" });
+    const they = voiceCheckRunText({ voice: "# Voice", replies });
     const skipped = voiceCheckSkippedText("no pairs");
     restore();
-    expect(julio).toContain(
-      "Learn how Julio edits what his Bots draft before he sends it, and propose changes to his voice profile only when they are clear.",
+    expect(he).toContain(
+      "Learn how Alex edits what his Bots draft before he sends it, and propose changes to his voice profile only when they are clear.",
     );
-    expect(alex).toContain(
-      "Learn how Alex edits what their Bots draft before they send it, and propose changes to their voice profile only when they are clear.",
+    expect(they).toContain(
+      "Learn how Sam edits what their Bots draft before they send it, and propose changes to their voice profile only when they are clear.",
     );
-    expect(alex).toContain("- Note how they changed each draft:");
-    expect(alex).toContain("at most one short example per rule in their words");
-    expect(alex).toContain("Alex's voice profile now:");
-    expect(alex).toContain("  Alex sent:");
-    expect(alex).not.toContain("Julio");
-    expect(skipped).toContain("so Alex learns it was skipped:");
+    expect(they).toContain("- Note how they changed each draft:");
+    expect(they).toContain("at most one short example per rule in their words");
+    expect(they).toContain("Sam's voice profile now:");
+    expect(they).toContain("  Sam sent:");
+    expect(they).not.toContain("Alex");
+    expect(skipped).toContain("so Sam learns it was skipped:");
   });
 
   it("extracts saved Behest drafts across args, command, stdin, JSON, and Claude output shapes, and ignores non-drafts/held", () => {

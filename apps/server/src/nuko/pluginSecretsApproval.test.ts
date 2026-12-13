@@ -458,7 +458,7 @@ describe("classifyPluginSecretsApproval", () => {
         ...baseFacts,
         parsed: writeParsed(["RESI_CLIENT_ID"], ".env.local"),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
   });
 
   it("allows managed worktrees under baseDir/worktrees while keeping app state and secrets protected", () => {
@@ -489,7 +489,7 @@ describe("classifyPluginSecretsApproval", () => {
         worktreesDir: "/home/user/.nuko/worktrees",
         parsed: runParsed(["RESI_CLIENT_ID"], "echo ok"),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
 
     // Writing to app state from a managed worktree stays protected.
     expect(
@@ -502,7 +502,7 @@ describe("classifyPluginSecretsApproval", () => {
         worktreesDir: "/home/user/.nuko/worktrees",
         parsed: writeParsed(["RESI_CLIENT_ID"], "/home/user/.nuko/userdata/secrets/.env"),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
   });
 
   it("keeps unlaunched threads, outside-project secrets, unowned projects, and unverified lookups owner-only", () => {
@@ -512,14 +512,14 @@ describe("classifyPluginSecretsApproval", () => {
         launchedByBot: false,
         parsed: runParsed(["RESI_CLIENT_ID"], "echo ok"),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
         ...baseFacts,
         parsed: runParsed(["RESI_CLIENT_ID", "EXPO_TOKEN_NUKO_NOVA"], "echo ok"),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
@@ -527,7 +527,7 @@ describe("classifyPluginSecretsApproval", () => {
         workerInBotProjects: false,
         parsed: runParsed(["RESI_CLIENT_ID"], "echo ok"),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
@@ -537,7 +537,7 @@ describe("classifyPluginSecretsApproval", () => {
         parsed: runParsed(["RESI_CLIENT_ID"], "echo ok"),
       }),
     ).toEqual({
-      kind: "julio",
+      kind: "owner",
       reason: "The worker's git checkout does not match this project's repository.",
     });
 
@@ -547,7 +547,7 @@ describe("classifyPluginSecretsApproval", () => {
         parsed: runParsed(["RESI_CLIENT_ID"], `echo ${"a".repeat(4_100)}`),
       }),
     ).toEqual({
-      kind: "julio",
+      kind: "owner",
       reason: "The command is too long for the Bot to inspect in full.",
     });
 
@@ -557,7 +557,7 @@ describe("classifyPluginSecretsApproval", () => {
         projectSecrets: { ok: false },
         parsed: runParsed(["RESI_CLIENT_ID"], "echo ok"),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
   });
 
   it("keeps commands that touch other credentials, indirect vars, or outside-workspace env writes owner-only", () => {
@@ -566,35 +566,35 @@ describe("classifyPluginSecretsApproval", () => {
         ...baseFacts,
         parsed: runParsed(["RESI_CLIENT_ID"], 'echo "$OTHER_API_KEY"'),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
         ...baseFacts,
         parsed: runParsed(["RESI_CLIENT_ID"], 'T=RESI_CLIENT_ID; echo "${!T}"'),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
         ...baseFacts,
         parsed: runParsed(["RESI_CLIENT_ID"], "cat ~/.ssh/id_rsa"),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
         ...baseFacts,
         parsed: writeParsed(["RESI_CLIENT_ID"], "../other/.env.local"),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
         ...baseFacts,
         parsed: writeParsed(["RESI_CLIENT_ID"], ".git/config"),
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
@@ -607,7 +607,7 @@ describe("classifyPluginSecretsApproval", () => {
           cwd: "/tmp/outside",
         },
       }).kind,
-    ).toBe("julio");
+    ).toBe("owner");
   });
 
   it("keeps account, auth, billing, production, deploy, opaque shell, and destructive HTTP commands owner-only", () => {
@@ -649,7 +649,7 @@ describe("classifyPluginSecretsApproval", () => {
           parsed: runParsed(["RESI_CLIENT_SECRET"], risky),
         }).kind,
         risky,
-      ).toBe("julio");
+      ).toBe("owner");
     }
   });
 });

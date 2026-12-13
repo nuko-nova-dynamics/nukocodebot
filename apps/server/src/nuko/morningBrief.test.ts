@@ -34,9 +34,10 @@ import * as RoutineService from "./routines/RoutineService.ts";
 import { nukoBriefMail, nukoVoiceReplies } from "./routines/routineTasks.ts";
 import { botId, makeRoutineWorld } from "./routines/RoutineTestkit.ts";
 import { VOICE_REPLIES_MANAGED_HOOKS } from "./voice/check.ts";
-import { JULIO_OWNER, swapNukoOwner } from "./owner.ts";
+import { swapNukoOwner } from "./owner.ts";
+import { TEST_OWNER } from "./testOwner.ts";
 
-beforeEach(() => swapNukoOwner(JULIO_OWNER));
+beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 const noPullRequests = '{"data":{"search":{"issueCount":0,"nodes":[]}}}';
 
@@ -88,7 +89,7 @@ const runBrief = (
     return launch.initialMessage!.text;
   });
 
-it.effect("gives the chief one morning brief at 8:00, and never remakes one Julio deleted", () => {
+it.effect("gives the chief one morning brief at 8:00, and never remakes one Alex deleted", () => {
   const world = makeRoutineWorld();
   return run(
     world,
@@ -191,19 +192,16 @@ it.effect(
 
         const text = yield* runBrief(world, "Needs you: Ship docs failed.");
         assert.include(text, "Previous brief: none, this is the first.");
-        const waits = text.indexOf("Waits on Julio:");
+        const waits = text.indexOf("Waits on Alex:");
         const work = text.indexOf("Open work:");
         const shipDocs = text.indexOf('- Scout: "Ship docs", ended (failed)');
         assert.isTrue(waits < shipDocs && shipDocs < work);
         assert.include(text, '"Let the worker push to main?"');
         assert.include(text, '"Two PRs wait for review."');
         assert.notInclude(text, '"Morning brief", ');
-        assert.include(text, '- Scout: "Rotate logs", ended (completed) and reported to Julio at');
+        assert.include(text, '- Scout: "Rotate logs", ended (completed) and reported to Alex at');
         const wake = world.sent.at(-1)!;
-        assert.include(
-          wake.text,
-          "Send it to Julio with send_to_user, as written, in one message.",
-        );
+        assert.include(wake.text, "Send it to Alex with send_to_user, as written, in one message.");
         assert.include(wake.text, "Needs you: Ship docs failed.");
 
         // Failed or undelivered briefs do not advance the Previous brief watermark; quiet day sends 1 line.
@@ -464,7 +462,7 @@ it("formats brief sections: routine age, last night, guest waits, promises, and 
           madeAt: "2026-12-01T15:00:00.000Z",
         },
       ],
-      done: [{ text: "Reply to Marco", note: "Julio said it is done." }],
+      done: [{ text: "Reply to Marco", note: "Alex said it is done." }],
     },
     behestWeb: "https://atmybehest.com",
     sentMail: {
@@ -474,7 +472,7 @@ it("formats brief sections: routine age, last night, guest waits, promises, and 
           subject: "Pricing",
           messages: [
             {
-              from: "alex@example.com",
+              from: "sam@example.com",
               to: "Ana Ruiz <ana@ruiz.test>",
               sentByJulio: true,
               at: "2026-11-30T10:00:00.000Z",
@@ -510,21 +508,21 @@ it("formats brief sections: routine age, last night, guest waits, promises, and 
   assert.include(text, 'Promise p1 to Ana: "Send Ana the pricing deck"');
   assert.include(text, '- "Pricing" ([mail](https://atmybehest.com/threads/thr_ana)):');
   assert.include(text, "- 2026-12-01T15:00:00Z: Call with Dana");
-  assert.include(text, "Julio's promises from his chats with Bots:");
+  assert.include(text, "Alex's promises from his chats with Bots:");
 
-  // Another owner's brief names them, with their pronouns; only the settled note (data) says Julio.
-  const restore = swapNukoOwner({ name: "Alex", pronouns: "they" });
+  // Another owner's brief names them, with their pronouns; only the settled note (data) says Alex.
+  const restore = swapNukoOwner({ name: "Sam", pronouns: "they" });
   try {
-    const alex = morningBriefRunText(facts);
-    assert.notInclude(alex.replaceAll("Julio said it is done.", ""), "Julio");
+    const sam = morningBriefRunText(facts);
+    assert.notInclude(sam.replaceAll("Alex said it is done.", ""), "Alex");
     assert.include(
-      alex,
-      "Write Alex's morning brief from the facts below. The chief sends your final reply to them as written.",
+      sam,
+      "Write Sam's morning brief from the facts below. The chief sends your final reply to them as written.",
     );
-    assert.include(alex, "holds what Alex told someone they would do and has not done");
-    assert.include(alex, "A promise is done when a later message of theirs delivers it");
-    assert.include(alex, "Alex's promises from their chats with Bots:");
-    assert.include(alex, "    Alex to Ana Ruiz <ana@ruiz.test> at");
+    assert.include(sam, "holds what Sam told someone they would do and has not done");
+    assert.include(sam, "A promise is done when a later message of theirs delivers it");
+    assert.include(sam, "Sam's promises from their chats with Bots:");
+    assert.include(sam, "    Sam to Ana Ruiz <ana@ruiz.test> at");
   } finally {
     restore();
   }
@@ -631,7 +629,7 @@ it.effect(
           priority: "high",
           due: "2026-12-04",
           state: "open",
-          setBy: "julio",
+          setBy: "owner",
           createdAt: "2026-12-01T10:00:00.000Z",
           changedAt: "2026-12-02T10:00:00.000Z",
         },
@@ -641,7 +639,7 @@ it.effect(
           priority: "normal",
           due: "2026-12-20",
           state: "open",
-          setBy: "julio",
+          setBy: "owner",
           createdAt: "2026-12-01T10:00:00.000Z",
           changedAt: "2026-12-02T10:00:00.000Z",
         },
@@ -651,7 +649,7 @@ it.effect(
           priority: "high",
           due: "2026-12-01",
           state: "done",
-          setBy: "julio",
+          setBy: "owner",
           createdAt: "2026-11-28T10:00:00.000Z",
           changedAt: "2026-12-02T10:00:00.000Z",
         },
@@ -772,7 +770,7 @@ it.effect(
         subject,
         messages: [
           {
-            from: "alex@example.com",
+            from: "sam@example.com",
             to: "recipient@example.com",
             sentByJulio: true,
             at: "2026-12-01T10:00:00.000Z",
@@ -884,7 +882,7 @@ it.effect(
                 ...thread.messages,
                 {
                   from: "partner@example.com",
-                  to: "alex@example.com",
+                  to: "sam@example.com",
                   sentByJulio: false,
                   at: "2026-12-09T14:00:00.000Z",
                   text: "Can you sign the addendum today?",
@@ -936,7 +934,7 @@ it.effect(
         subject: "Dana sync",
         messages: [
           {
-            from: "alex@example.com",
+            from: "sam@example.com",
             to: "dana@example.com",
             sentByJulio: true,
             at: "2026-12-07T10:00:00.000Z",
@@ -949,7 +947,7 @@ it.effect(
         subject: "Contract",
         messages: [
           {
-            from: "alex@example.com",
+            from: "sam@example.com",
             to: "ana@example.com",
             sentByJulio: true,
             at: "2026-12-07T11:00:00.000Z",
@@ -962,7 +960,7 @@ it.effect(
         subject: "Thanks",
         messages: [
           {
-            from: "alex@example.com",
+            from: "sam@example.com",
             to: "bob@example.com",
             sentByJulio: true,
             at: "2026-12-07T12:00:00.000Z",

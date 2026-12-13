@@ -13,12 +13,13 @@ import {
   insertProjectionMessage,
   startDreamRoutine,
 } from "../../memory/dream.testkit.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../../owner.ts";
+import { swapNukoOwner } from "../../owner.ts";
+import { TEST_OWNER } from "../../testOwner.ts";
 import { listDreamReports } from "../../rsi/store.ts";
 import * as RoutineService from "../../routines/RoutineService.ts";
 import { botId, makeRoutineWorld } from "../../routines/RoutineTestkit.ts";
 
-beforeEach(() => swapNukoOwner(JULIO_OWNER));
+beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 // Regression for #663: https://github.com/nuko-nova-dynamics/nuko/pull/663
 it.effect.each([

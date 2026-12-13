@@ -314,7 +314,7 @@ describe("t3_bot_instructions", () => {
         yield* store.recordAttestedRule({
           scope: "shared",
           text: "Shared rule to retire",
-          attestation: "julio_card_update",
+          attestation: "owner_card_update",
         });
         const bots = yield* BotService.BotService;
         yield* bots.writePreferences({

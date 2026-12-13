@@ -585,16 +585,16 @@ it.effect.each(["provenanceguard", "pq"])(
         WHERE message_id = 'malformed-source'
       `;
 
-      const hits = (role: "all" | "julio" | "assistant", limit = 20) =>
+      const hits = (role: "all" | "owner" | "assistant", limit = 20) =>
         searchBotHistory(sql, { botThreadId: botA, query, role, limit }).pipe(
           Effect.map(({ hits }) => hits.map((hit) => `${hit.role}:${hit.messageId}`).sort()),
         );
       assert.deepStrictEqual(yield* hits("all"), [
         "assistant:assistant",
-        "julio:owner",
-        "julio:owner-legacy",
+        "owner:owner",
+        "owner:owner-legacy",
       ]);
-      assert.deepStrictEqual(yield* hits("julio", 1), ["julio:owner"]);
+      assert.deepStrictEqual(yield* hits("owner", 1), ["owner:owner"]);
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
@@ -643,13 +643,13 @@ it.effect(
       assert.deepStrictEqual(
         (yield* searchBotHistory(sql, {
           botThreadId: botA,
-          role: "julio",
+          role: "owner",
           query: "Cobalt instrument",
         })).hits,
         [],
       );
       for (const query of ["Violet", "Vi"]) {
-        const legacy = yield* searchBotHistory(sql, { botThreadId: botA, role: "julio", query });
+        const legacy = yield* searchBotHistory(sql, { botThreadId: botA, role: "owner", query });
         assert.deepStrictEqual(
           legacy.hits.map(({ messageId, snippet }) => [messageId, snippet]).sort(),
           legacyRecoveries.map((kind) => [legacyMessageId(kind), legacyTypedText(kind)]).sort(),

@@ -839,7 +839,7 @@ export const nukoBotTurnOrigin = (
 ) =>
   nukoAttestedTurn(threads, threadId, { id: runId, enteredAt }).pipe(
     Effect.map((turn) =>
-      turn === undefined ? "unknown" : turn.starter === undefined ? "other" : "julio",
+      turn === undefined ? "unknown" : turn.starter === undefined ? "other" : "owner",
     ),
   );
 

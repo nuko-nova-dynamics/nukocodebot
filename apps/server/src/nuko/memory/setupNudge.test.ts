@@ -14,7 +14,8 @@ import * as TestClock from "effect/testing/TestClock";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
 import { readGraphitiConfig } from "./config.ts";
 import {
   MEMORY_SETUP_NUDGE_INTERVAL_MS,
@@ -100,7 +101,7 @@ describe("memory-off notice", () => {
 
   it.effect("on Julio's install, with memory configured, never adds anything", () =>
     Effect.gen(function* () {
-      const restore = swapNukoOwner(JULIO_OWNER);
+      const restore = swapNukoOwner(TEST_OWNER);
       assert.deepStrictEqual(yield* read(botA, { graphiti }), { tellOwner: undefined });
       // Nothing was recorded, so turning memory off later still nudges on the first read.
       assert.isDefined((yield* read(botA)).tellOwner);

@@ -111,7 +111,7 @@ const encodeModelSelection = Schema.encodeUnknownSync(ModelSelectionJson);
 const decodeModelSelection = Schema.decodeUnknownOption(ModelSelectionJson);
 
 export interface DreamExchange {
-  readonly role: "julio" | "bot";
+  readonly role: "owner" | "bot";
   /** 1-based index among the owner's retained messages (undefined for Bot replies). */
   readonly ownerIndex?: number;
   readonly at: string;
@@ -635,13 +635,13 @@ const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
   );
 
   const rawExchanges: Array<{
-    readonly role: "julio" | "bot";
+    readonly role: "owner" | "bot";
     readonly at: string;
     readonly messageId: string;
     readonly text: string;
   }> = [
     ...attestedUsers.map((entry) => ({
-      role: "julio" as const,
+      role: "owner" as const,
       at: entry.at,
       messageId: entry.messageId,
       text: entry.text,
@@ -655,13 +655,13 @@ const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
   ].toSorted((left, right) => {
     const byTime = left.at.localeCompare(right.at);
     if (byTime !== 0) return byTime;
-    if (left.role !== right.role) return left.role === "julio" ? -1 : 1;
+    if (left.role !== right.role) return left.role === "owner" ? -1 : 1;
     return left.messageId.localeCompare(right.messageId);
   });
 
   // Trim to the retained window FIRST, then count and number retained owner messages.
   const kept: Array<{
-    readonly role: "julio" | "bot";
+    readonly role: "owner" | "bot";
     readonly at: string;
     readonly text: string;
   }> = [];
@@ -679,9 +679,9 @@ const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
   let ownerIndex = 0;
   const ownerMessages: Array<string> = [];
   const exchanges: Array<DreamExchange> = kept.map((entry) => {
-    if (entry.role === "julio") {
+    if (entry.role === "owner") {
       ownerMessages.push(entry.text);
-      return { role: "julio", ownerIndex: ++ownerIndex, at: entry.at, text: entry.text };
+      return { role: "owner", ownerIndex: ++ownerIndex, at: entry.at, text: entry.text };
     }
     return { role: "bot", at: entry.at, text: entry.text };
   });
@@ -1032,7 +1032,7 @@ export const dreamRunText = (
       ? "(no messages)"
       : snapshot.exchanges
           .map((entry) =>
-            entry.role === "julio"
+            entry.role === "owner"
               ? `[${entry.ownerIndex}] ${owner.Name}: ${entry.text}`
               : `${snapshot.botName}: ${entry.text}`,
           )

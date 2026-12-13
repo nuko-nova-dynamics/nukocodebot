@@ -317,7 +317,7 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
         entry.ordinal > checked.ordinal &&
         entry.completedAt != null &&
         entry.status === "completed" &&
-        (entry.nukoReplyOrigin === "watcher" || entry.nukoReplyOrigin === "julio") &&
+        (entry.nukoReplyOrigin === "watcher" || entry.nukoReplyOrigin === "owner") &&
         (watchedRun !== undefined
           ? entry.ordinal >= watchedRun.ordinal
           : target.runId !== undefined ||

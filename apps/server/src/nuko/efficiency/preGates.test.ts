@@ -11,7 +11,7 @@ import {
   NUKO_HEARTBEAT_CHECKLIST,
   ProjectId,
   ProviderInstanceId,
-  ROUTINE_NEEDS_JULIO_NOW,
+  ROUTINE_NEEDS_OWNER_NOW,
   RunId,
   ScheduledTaskId,
   ThreadId,
@@ -498,7 +498,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
           assert.strictEqual(world.sent.length, 1);
 
           // Urgent NEEDS JULIO NOW always wakes immediately even if text repeats.
-          yield* runReply(`${ROUTINE_NEEDS_JULIO_NOW}\nProduction DB disk at 96%.`);
+          yield* runReply(`${ROUTINE_NEEDS_OWNER_NOW}\nProduction DB disk at 96%.`);
           assert.strictEqual(world.sent.length, 2);
 
           // A clean NOTHING TO REPORT clears attention dedup so a later recurrence wakes again.
@@ -680,7 +680,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
             runId: "run-1",
             title: "Long job",
             machine: null,
-            byJulio: 1,
+            byOwner: 1,
             at: "2026-12-08T10:00:00.000Z",
           },
           "assignment",

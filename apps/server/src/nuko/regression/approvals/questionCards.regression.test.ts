@@ -113,14 +113,14 @@ it.effect("#470 Julio can dismiss an open or failed card without messaging the B
     assert.strictEqual(dismissed.status, "answered");
     assert.strictEqual(dismissed.delivery, "delivered");
     assert.isNull(dismissed.answer);
-    assert.deepStrictEqual(dismissed.closed, { by: "julio" });
+    assert.deepStrictEqual(dismissed.closed, { by: "owner" });
     // Older apps still decode the closed card cleanly.
     const legacy = decodeLegacyQuestion(dismissed);
     assert.isNull(legacy.answer);
 
     // Idempotent if dismissed a second time; refuses another Bot's thread id.
     const again = yield* chat.dismissQuestion({ threadId: botId, questionId: openId });
-    assert.deepStrictEqual(again.closed, { by: "julio" });
+    assert.deepStrictEqual(again.closed, { by: "owner" });
     const wrongBot = yield* chat
       .dismissQuestion({ threadId: ThreadId.make("bot-other"), questionId: openId })
       .pipe(Effect.flip);
@@ -153,7 +153,7 @@ it.effect("#470 Julio can dismiss an open or failed card without messaging the B
       threadId: botId,
       questionId: failedId,
     });
-    assert.deepStrictEqual(dismissedFailed.closed, { by: "julio" });
+    assert.deepStrictEqual(dismissedFailed.closed, { by: "owner" });
     const waitingAfter = yield* chat.questionsWaiting.pipe(Stream.runHead);
     if (waitingAfter._tag !== "Some") throw new Error("Expected waiting snapshot");
     assert.deepStrictEqual(waitingAfter.value, []);

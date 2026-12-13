@@ -31,7 +31,7 @@ const MAX_TERMS = 6;
 export const HistoryHit = Schema.Struct({
   messageId: Schema.String,
   threadId: ThreadId,
-  role: Schema.Literals(["julio", "assistant"]),
+  role: Schema.Literals(["owner", "assistant"]),
   createdAt: Schema.String,
   automated: Schema.Boolean,
   snippet: Schema.String,
@@ -50,7 +50,7 @@ export interface HistorySearchInput {
   readonly botThreadId: ThreadId;
   readonly query: string;
   readonly scope?: "this_bot" | "own_threads" | undefined;
-  readonly role?: "all" | "julio" | "assistant" | undefined;
+  readonly role?: "all" | "owner" | "assistant" | undefined;
   readonly limit?: number | undefined;
 }
 
@@ -245,7 +245,7 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
     readonly botThreadId: ThreadId;
     readonly query: string;
     readonly scope?: "this_bot" | "own_threads" | undefined;
-    readonly role?: "all" | "julio" | "assistant" | undefined;
+    readonly role?: "all" | "owner" | "assistant" | undefined;
     readonly limit?: number | undefined;
   },
 ) {
@@ -326,7 +326,7 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
     )
   )`;
   const roleClause =
-    roleFilter === "julio"
+    roleFilter === "owner"
       ? julioMessage
       : roleFilter === "assistant"
         ? sql`messages.role = 'assistant'`
@@ -473,7 +473,7 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
         hit: {
           messageId: row.messageId,
           threadId: ThreadId.make(row.threadId),
-          role: row.role === "user" ? "julio" : "assistant",
+          role: row.role === "user" ? "owner" : "assistant",
           createdAt: row.createdAt,
           automated: row.automated === 1,
           snippet: buildHistorySnippet(redacted, terms, MAX_SNIPPET_CHARS),

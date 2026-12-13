@@ -136,7 +136,7 @@ export function nukoBotGoalToolEdit(input: {
         ...(params.cadence == null ? {} : { cadence: params.cadence }),
         ...(params.waitingOn == null ? {} : { waitingOn: params.waitingOn }),
         state: "open",
-        setBy: input.byJulio ? "julio" : "bot",
+        setBy: input.byJulio ? "owner" : "bot",
         createdAt: at,
         changedAt: at,
       },
@@ -148,7 +148,7 @@ export function nukoBotGoalToolEdit(input: {
   if (params.action === "remove") {
     if (goal.state === "open")
       return "This goal is still open. Complete or drop it first, then remove it.";
-    if (goal.setBy === "julio" && !input.byJulio)
+    if (goal.setBy === "owner" && !input.byJulio)
       return renderOwnerText(
         "{{Owner}} set this goal, so only a turn {{their}} own message started can remove it.",
       );
@@ -180,7 +180,7 @@ export function nukoBotGoalToolEdit(input: {
       return "Only an open goal can have a blocker (waitingOn).";
     }
   }
-  if (goal.setBy === "julio" && !input.byJulio && params.action !== "complete") {
+  if (goal.setBy === "owner" && !input.byJulio && params.action !== "complete") {
     return renderOwnerText(
       "{{Owner}} set this goal, so only a turn {{their}} own message started can change, drop or reopen it. You may complete it once it is met.",
     );

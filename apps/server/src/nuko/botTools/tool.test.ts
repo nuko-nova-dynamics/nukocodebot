@@ -29,9 +29,10 @@ import { nukoPlaceBotTools, type NukoToolInventory } from "./resolve.ts";
 import { NukoBotToolsService } from "./tag.ts";
 import { nukoTestBotRun } from "../testing/botRun.ts";
 import { nukoBotToolsUpdateAction } from "./tool.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
 
-beforeEach(() => swapNukoOwner(JULIO_OWNER));
+beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 const here = EnvironmentId.make("env:here");
 const chiefId = ThreadId.make("bot-chief");
@@ -54,7 +55,7 @@ const sentChanges = (orchestration: ReturnType<typeof makeOrchestration>) =>
 const WAIT = "Stop the Bot's current turn, then change its skills and tools.";
 
 /**
- * A chief in Julio's turn and Bots under it. Dispatch saves tools as the orchestrator does: one
+ * A chief in Alex's turn and Bots under it. Dispatch saves tools as the orchestrator does: one
  * command at a time, names added to and removed from the set saved at that moment, and refused
  * while the Bot is in a turn. `hooks` run at the points where another save can land.
  */
@@ -65,7 +66,7 @@ const chain = (
   } = {},
 ) => {
   const orchestration = makeOrchestration();
-  /** Bots whose active run Julio only steered: nothing of his started it. */
+  /** Bots whose active run Alex only steered: nothing of his started it. */
   const onlySteered = new Set<ThreadId>();
   orchestration.addThread(chiefId, {
     botConfig: bot({ chief: true }),
@@ -118,7 +119,7 @@ const chain = (
         const thread = orchestration.threads.get(threadId);
         return (thread === undefined ? null : { ...thread }) as never;
       }),
-    // Julio's message started the thread's active run, unless a notification did and he steered it.
+    // Alex's message started the thread's active run, unless a notification did and he steered it.
     getThreadRecords: (threadId) =>
       Effect.sync(() => {
         const runId = orchestration.threads.get(threadId)?.activeRunId ?? null;
@@ -215,7 +216,7 @@ const chain = (
 };
 
 describe("t3_bot_tools_update with botThreadId", () => {
-  it.effect("changes a report's tools in Julio's turn and refuses a Bot that is not one", () => {
+  it.effect("changes a report's tools in Alex's turn and refuses a Bot that is not one", () => {
     const { orchestration, update, provide } = chain();
     const toolsOf = (id: ThreadId) => orchestration.threads.get(id)?.botConfig?.tools;
     return provide(
@@ -241,15 +242,15 @@ describe("t3_bot_tools_update with botThreadId", () => {
     );
   });
 
-  // nuko: regression: every message in the run was Julio's, so a run he only steered passed as his
+  // nuko: regression: every message in the run was Alex's, so a run he only steered passed as his
   // turn though his message did not start it.
-  it.effect("refuses a tools change in a run Julio only steered", () => {
+  it.effect("refuses a tools change in a run Alex only steered", () => {
     const { orchestration, update, provide, onlySteered } = chain();
     onlySteered.add(chiefId);
     return provide(
       Effect.gen(function* () {
         const refused = yield* Effect.flip(update(chiefId, reportId));
-        assert.include(refused.message, "Only a turn Julio's own message started");
+        assert.include(refused.message, "Only a turn Alex's own message started");
         assert.isUndefined(orchestration.threads.get(reportId)?.botConfig?.tools);
       }),
     );

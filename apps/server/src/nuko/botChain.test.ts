@@ -307,7 +307,7 @@ it.effect("keeps a Bot's goals one change at a time and refuses a change to a mi
       text: "Keep the release notes current",
       priority: "normal",
       state: "open",
-      setBy: "julio",
+      setBy: "owner",
       createdAt: "2026-11-30T10:00:00.000Z",
       changedAt: "2026-11-30T10:00:00.000Z",
     } as const;

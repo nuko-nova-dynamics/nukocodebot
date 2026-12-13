@@ -4,25 +4,23 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import { setSettingsMachineNames } from "../machineNames.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
-import {
-  NUKO_LEGACY_KNOWN_MACHINES,
-  NUKO_LEGACY_SERVICE_ACCOUNTS_BODY,
-} from "../ownerMigration.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
 import { resetServiceAccountMappingsCacheForTest } from "../serviceAccounts.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { addMemoryControlRule, resetMemoryControlStoreForTest } from "./controlRules.ts";
 import { clearRecentRecallsForTest } from "./corrections.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
+import { TEST_KNOWN_MACHINES, TEST_SERVICE_ACCOUNTS_BODY } from "./serviceAccounts.testkit.ts";
 import { nukoPrepareTurnPrompt } from "./turnMemory.ts";
 
 const botId = ThreadId.make("bot-incognito-correction");
 const botConfig: ThreadBotConfig = { enabled: true, muteChildren: false };
 
 beforeEach(() => {
-  swapNukoOwner(JULIO_OWNER);
-  setSettingsMachineNames(NUKO_LEGACY_KNOWN_MACHINES);
-  resetServiceAccountMappingsCacheForTest(NUKO_LEGACY_SERVICE_ACCOUNTS_BODY);
+  swapNukoOwner(TEST_OWNER);
+  setSettingsMachineNames(TEST_KNOWN_MACHINES);
+  resetServiceAccountMappingsCacheForTest(TEST_SERVICE_ACCOUNTS_BODY);
 });
 
 afterEach(() => {

@@ -130,7 +130,7 @@ const {
   missed: MISSED,
 } = TURN_RECALL_FRAME;
 const PROMPT_BUDGET = 1_600;
-const ABOUT_JULIO_BUDGET = 800;
+const ABOUT_OWNER_BUDGET = 800;
 /** Each engine gets its own time; the turn waits for the slower one at most. */
 const TURN_BUDGETS: Record<EngineName, RecallBudget> = {
   hindsight: {
@@ -462,7 +462,7 @@ function recallSections(
     readonly query?: string | undefined;
     readonly correction?: ParsedMemoryCorrection | null | undefined;
     readonly promptBudgetChars?: number | undefined;
-    readonly aboutJulioBudgetChars?: number | undefined;
+    readonly aboutOwnerBudgetChars?: number | undefined;
     readonly alreadyInjected?: ReadonlySet<string> | undefined;
   },
 ) {
@@ -473,13 +473,13 @@ function recallSections(
   const alreadyInjected = options?.alreadyInjected;
   const missed = missedLine(unavailable);
   const promptBudget = options?.promptBudgetChars ?? PROMPT_BUDGET;
-  const aboutJulioBudget = options?.aboutJulioBudgetChars ?? ABOUT_JULIO_BUDGET;
+  const aboutOwnerBudget = options?.aboutOwnerBudgetChars ?? ABOUT_OWNER_BUDGET;
   const memory = {
     data: "",
     budget: Math.max(0, promptBudget - HEADING.length - FOOTER.length - missed.length),
   };
   const aboutOwner = TURN_RECALL_FRAME.aboutOwner();
-  const julio = { data: "", budget: Math.max(0, aboutJulioBudget - aboutOwner.length) };
+  const julio = { data: "", budget: Math.max(0, aboutOwnerBudget - aboutOwner.length) };
   const accepted: TurnRecallMatch[] = [];
   let selectedCount = 0;
   let sessionDuplicatesFiltered = 0;
@@ -684,7 +684,7 @@ export function appendRecall(
     matches: honchoCandidates,
     policy: {
       ...policy,
-      promptBudgetChars: policy.aboutJulioBudgetChars,
+      promptBudgetChars: policy.aboutOwnerBudgetChars,
       minRelevanceScore: 0,
     },
   });
@@ -699,7 +699,7 @@ export function appendRecall(
       correction: options?.correction,
       alreadyInjected: sessionDedupSet,
       promptBudgetChars: policy.promptBudgetChars,
-      aboutJulioBudgetChars: policy.aboutJulioBudgetChars,
+      aboutOwnerBudgetChars: policy.aboutOwnerBudgetChars,
     });
     let regularBudgetUsed = 0;
     let regularLinesSelected = 0;
@@ -839,7 +839,7 @@ function exchange(
   ) {
     lines.push(chatLine(reply, "bot"));
   }
-  lines.push(chatLine(message, "julio"));
+  lines.push(chatLine(message, "owner"));
   return lines;
 }
 
@@ -2071,7 +2071,7 @@ export function makeSteerObserver(
           .findThread(threadId)
           .pipe(Effect.orElseSucceed(() => null));
         if (!nukoIsBot(thread, true)) return;
-        const lines = [chatLine(message, "julio")];
+        const lines = [chatLine(message, "owner")];
         yield* Effect.forEach(observers, (observeLines) => observeLines(threadId, lines), {
           concurrency: "unbounded",
           discard: true,
