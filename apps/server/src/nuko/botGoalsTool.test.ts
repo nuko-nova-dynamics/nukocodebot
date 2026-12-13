@@ -3,9 +3,10 @@ import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { nukoMemoryReadGoals } from "./botGoals.ts";
 import { nukoBotGoalToolEdit } from "./botGoalsTool.ts";
-import { JULIO_OWNER, swapNukoOwner } from "./owner.ts";
+import { swapNukoOwner } from "./owner.ts";
+import { TEST_OWNER } from "./testOwner.ts";
 
-beforeEach(() => swapNukoOwner(JULIO_OWNER));
+beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 const at = "2026-11-30T12:00:00.000Z";
 const ownerGoal: NukoBotGoal = {
@@ -48,12 +49,12 @@ describe("nukoBotGoalToolEdit", () => {
     expect(mixed).toContain("cannot tell who set the goal");
   });
 
-  it("lets a turn Julio did not start complete his goal but not change or drop it", () => {
+  it("lets a turn Alex did not start complete his goal but not change or drop it", () => {
     expect(edit({ action: "complete", goalId: "g1" }, false)).toEqual({
       changeGoal: { id: "g1", state: "done", changedAt: at },
     });
     expect(edit({ action: "update", goalId: "g1", state: "dropped" }, false)).toContain(
-      "Julio set this goal",
+      "Alex set this goal",
     );
     expect(edit({ action: "update", goalId: "g1", priority: "high" }, true)).toEqual({
       changeGoal: { id: "g1", priority: "high", changedAt: at },
@@ -76,7 +77,7 @@ describe("nukoBotGoalToolEdit", () => {
     expect(remove("nope")).toContain("No goal nope");
   });
 
-  it("removes a goal Julio set only in a turn his own message started", () => {
+  it("removes a goal Alex set only in a turn his own message started", () => {
     const dropped: NukoBotGoal = { ...ownerGoal, state: "dropped" };
     const remove = (byOwner: boolean) =>
       nukoBotGoalToolEdit({
@@ -86,14 +87,14 @@ describe("nukoBotGoalToolEdit", () => {
         at,
         newId: "new1",
       });
-    expect(remove(false)).toContain("Julio set this goal");
+    expect(remove(false)).toContain("Alex set this goal");
     expect(remove(true)).toEqual({ removeGoal: "g1" });
   });
 
   it("names the owner who set a goal in its refusals", () => {
-    swapNukoOwner({ name: "Alex", pronouns: "they" });
+    swapNukoOwner({ name: "Sam", pronouns: "they" });
     expect(edit({ action: "update", goalId: "g1", state: "dropped" }, false)).toBe(
-      "Alex set this goal, so only a turn their own message started can change, drop or reopen it. You may complete it once it is met.",
+      "Sam set this goal, so only a turn their own message started can change, drop or reopen it. You may complete it once it is met.",
     );
     const mixed = nukoBotGoalToolEdit({
       params: { action: "add", text: "Tidy notes" },
@@ -104,7 +105,7 @@ describe("nukoBotGoalToolEdit", () => {
       newId: "new2",
     });
     expect(mixed).toBe(
-      "This turn holds Alex's message and another thread's, so it cannot tell who set the goal. Ask Alex to add it on your page or in a message of their own.",
+      "This turn holds Sam's message and another thread's, so it cannot tell who set the goal. Ask Sam to add it on your page or in a message of their own.",
     );
   });
 

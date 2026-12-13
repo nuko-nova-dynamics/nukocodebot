@@ -86,7 +86,7 @@ it.layer(layer)("OpenCode2TextGeneration", (it) => {
           {
             kind: "provider_failure",
             severity: 3,
-            machine: "hermes-home",
+            machine: "home-server",
             threadId: "t1",
             evidence: "Provider session failed to open",
             suggestedAction: "Rerun the dream",

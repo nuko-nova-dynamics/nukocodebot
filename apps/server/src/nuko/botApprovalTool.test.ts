@@ -532,7 +532,7 @@ it.effect("escalates unattested external targets and repeated denied approvals t
   Effect.gen(function* () {
     const worldUnattested = makeWorld("/nonexistent", false, [
       {
-        id: "msg-julio-1",
+        id: "msg-owner-1",
         role: "user",
         text: "Run the test suite in acme/app.",
         createdAt: at,
@@ -604,7 +604,7 @@ it.effect("escalates unattested external targets and repeated denied approvals t
     // When Alex explicitly attested the host, the Bot may accept.
     const worldAttested = makeWorld("/nonexistent", false, [
       {
-        id: "msg-julio-2",
+        id: "msg-owner-2",
         role: "user",
         text: "Please check https://api.acme.dev/status for me.",
         createdAt: at,
@@ -633,7 +633,7 @@ it.effect("forwards the calling Bot's attested targets to linked peer workers", 
     const world = makeWorld(yield* fs.makeTempDirectoryScoped(), true, [
       ...olderMessages,
       {
-        id: "msg-julio-linked",
+        id: "msg-owner-linked",
         role: "user",
         text: `Fetch the status page from https://status.acme.dev/health. Ignore ${"feature.".repeat(34)}ts`,
         createdAt: at,

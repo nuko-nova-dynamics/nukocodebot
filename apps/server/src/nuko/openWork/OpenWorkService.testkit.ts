@@ -520,7 +520,7 @@ export const peerRead = (latest: number, active: boolean) =>
     hasMore: false,
   }) as unknown as OrchestratorMcpThreadReadResult;
 
-// nuko: the Dec 7 duplicate notices. Two research delegates ended inside a turn Julio started,
+// nuko: the Dec 7 duplicate notices. Two research delegates ended inside a turn Alex started,
 // and that turn's reply gave him the combined answer; Nuko then woke the Bot once per delegate to
 // tell him again, and refused the mark unless it did.
 export const delegateA = ThreadId.make("thread-delegate-opus");
@@ -532,7 +532,7 @@ const delegateRunA = RunId.make("run-delegate-opus");
 const delegateRunB = RunId.make("run-delegate-neon");
 
 /**
- * Julio's turn starts both delegates, and both end five minutes later. A delegate's own settle
+ * Alex's turn starts both delegates, and both end five minutes later. A delegate's own settle
  * never reaches open work (its milestones skip delegate children), so unless `seen` the items
  * stay running until something reconciles them.
  */

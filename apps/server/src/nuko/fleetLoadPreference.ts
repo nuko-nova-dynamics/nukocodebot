@@ -113,14 +113,14 @@ const normalizeMachineLabel = (label: string): string =>
 
 /** Hosts reserved for light work only (excluded from automatic heavy worker recommendations). */
 export const isLightWorkOnlyMachine = (label: string): boolean =>
-  /\bvostro\b/u.test(normalizeMachineLabel(label));
+  /\bmodel-box\b/u.test(normalizeMachineLabel(label));
 
 /** Lower tier wins: preferred host (0) -> second host (1) -> other/light host (2) -> last host (3). */
 export const fleetPreferenceTier = (label: string): number => {
   const normalized = normalizeMachineLabel(label);
-  if (/\bbuypower\b/u.test(normalized)) return 0;
-  if (/\bhopper\b/u.test(normalized)) return 1;
-  if (/\bhermes(?:[-_\s]?home)?\b/u.test(normalized)) return 3;
+  if (/\bbuild-box\b/u.test(normalized)) return 0;
+  if (/\bspare-box\b/u.test(normalized)) return 1;
+  if (/\bhome[-_\s]?server\b/u.test(normalized)) return 3;
   return 2;
 };
 

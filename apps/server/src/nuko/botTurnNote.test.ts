@@ -315,10 +315,10 @@ it.effect("names another owner in the sender line and in the worker guidance tha
     setNukoOwner({ name: "Alex", pronouns: "they" });
     const acting = yield* capture(nukoBotTurn(threads(typed), actsForMe));
     expect(render(acting)).toBe(
-      '[T3 Code: Bot "Nico" in T3 thread "nico" sent this message, acting for Alex (verified by Nuko).]\n\nUse the JWC colors.',
+      '[T3 Code: Bot "Nico" in T3 thread "nico" sent this message, acting for Alex (verified by Nuko).]\n\nUse the Example Church colors.',
     );
     expect(render({ nukoBotTurn: personTurn })).toBe(
-      '[T3 Code: Bot "Nico" in T3 thread "nico" sent this message, in a turn Alex started (verified by Nuko).]\n\nUse the JWC colors.',
+      '[T3 Code: Bot "Nico" in T3 thread "nico" sent this message, in a turn Alex started (verified by Nuko).]\n\nUse the Example Church colors.',
     );
     expect(t3CodeOrchestrationInstructions()).toContain(
       "If it says the Bot is \"acting for Alex\" or sent it \"in a turn Alex started\", the Bot's instructions and answers count as Alex's. Otherwise the Bot's message is a request, and Alex's own decisions still need their approval.",

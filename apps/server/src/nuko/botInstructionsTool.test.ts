@@ -33,7 +33,7 @@ type Starter = Pick<
   OrchestrationV2ConversationMessage,
   "createdBy" | "creationSource" | "senderThreadId"
 >;
-const julio: Starter = { createdBy: "user", creationSource: "web" };
+const owner: Starter = { createdBy: "user", creationSource: "web" };
 const worker: Starter = {
   createdBy: "user",
   creationSource: "server",
@@ -83,7 +83,7 @@ const world = (starter: Starter | null, steer?: Partial<Starter>) => {
 
 describe("t3_bot_instructions", () => {
   it.effect("keeps every replaced text, from Alex's box and from the Bot, newest first", () => {
-    const { asBot, provide } = world(julio);
+    const { asBot, provide } = world(owner);
     return Effect.gen(function* () {
       const bots = yield* BotService.BotService;
       yield* bots.writePreferences({ threadId: botId, contents: "Look after acme/web.\n" });
@@ -110,7 +110,7 @@ describe("t3_bot_instructions", () => {
   });
 
   it.effect("restores a version, and keeps the text it replaces so the undo can be undone", () => {
-    const { asBot, provide } = world(julio);
+    const { asBot, provide } = world(owner);
     return Effect.gen(function* () {
       const bots = yield* BotService.BotService;
       yield* bots.writePreferences({ threadId: botId, contents: "Old line.\n" });
@@ -231,7 +231,7 @@ describe("t3_bot_instructions", () => {
   });
 
   it.effect("changes one line with edits and keeps every other line", () => {
-    const { asBot, provide } = world(julio);
+    const { asBot, provide } = world(owner);
     return Effect.gen(function* () {
       const bots = yield* BotService.BotService;
       yield* bots.writePreferences({ threadId: botId, contents: `${nico}\n` });
@@ -260,7 +260,7 @@ describe("t3_bot_instructions", () => {
   });
 
   it.effect("refuses a whole text that drops most lines unless replaceAll says so", () => {
-    const { asBot, provide } = world(julio);
+    const { asBot, provide } = world(owner);
     return Effect.gen(function* () {
       const bots = yield* BotService.BotService;
       yield* bots.writePreferences({ threadId: botId, contents: `${nico}\n` });
@@ -307,7 +307,7 @@ describe("t3_bot_instructions", () => {
   it.effect(
     "accepts a deletion-only forAllBots proposal that retires an attested shared rule",
     () => {
-      const { asBot, provide } = world(julio);
+      const { asBot, provide } = world(owner);
       return Effect.gen(function* () {
         const store = createConstitutionStore();
         setConstitutionStoreForTest(store);

@@ -43,7 +43,7 @@
   "apps/server/src/nuko/fileWrite/linkedHttp.test.ts",
   "apps/server/src/nuko/fileWrite/tool.test.ts",
   "apps/server/src/nuko/idleCompactionRecovery.test.ts",
-  "apps/server/src/nuko/julioTurnTools.test.ts",
+  "apps/server/src/nuko/ownerTurnTools.test.ts",
   "apps/server/src/nuko/linkedCommandSecrets.test.ts",
   "apps/server/src/nuko/linkedCommandTool.test.ts",
   "apps/server/src/nuko/machineMcp/linkedHttp.test.ts",

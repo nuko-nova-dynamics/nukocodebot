@@ -10,29 +10,29 @@ import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { nukoPeerBotRelayAction } from "./botRelay.ts";
 
-export const home = EnvironmentId.make("env-hermes-home");
+export const home = EnvironmentId.make("env-home-server");
 
-export const buypower = EnvironmentId.make("env-buypower");
+export const buildBox = EnvironmentId.make("env-build-box");
 
 export const otherPeer = EnvironmentId.make("env-other-peer");
 
 export const nicoId = ThreadId.make("bot-nico");
 
-export const jwcId = ThreadId.make("bot-jwc");
+export const churchId = ThreadId.make("bot-church");
 
 export const plainHomeThread = ThreadId.make("thread-plain-home");
 
-export const workerId = ThreadId.make("thread-buypower-worker");
+export const workerId = ThreadId.make("thread-build-box-worker");
 
-export const unwatchedWorkerId = ThreadId.make("thread-buypower-unwatched");
+export const unwatchedWorkerId = ThreadId.make("thread-build-box-unwatched");
 
 export const homeSession1 = "session-home-1";
 
 export const homeSession2 = "session-home-2";
 
 export const workerScope: McpInvocationContext.McpInvocationScope = {
-  environmentId: buypower,
-  requestNamespace: "test-buypower-worker",
+  environmentId: buildBox,
+  requestNamespace: "test-build-box-worker",
   thread: {
     threadId: workerId,
     providerSessionId: "session-worker",
@@ -50,12 +50,12 @@ export const peerScope = (input: {
   readonly label?: string;
   readonly access?: "auto" | "full-access" | "read-only";
 }): McpInvocationContext.McpInvocationScope => ({
-  environmentId: input.environmentId ?? buypower,
+  environmentId: input.environmentId ?? buildBox,
   requestNamespace: "test-peer-sync",
   thread: undefined,
   client: {
     sessionId: input.sessionId ?? homeSession1,
-    label: input.label ?? "T3 Code · hermes-home",
+    label: input.label ?? "T3 Code · home-server",
     access: input.access ?? "full-access",
     linked: true,
     peerEnvironmentId: input.peerEnvironmentId ?? home,
@@ -73,7 +73,7 @@ export const activeShell = (
   providerInstanceId: ProviderInstanceId.make("claudeAgent"),
   linkOrigin: {
     sessionId: homeSession1,
-    label: "hermes-home",
+    label: "home-server",
     access: "full-access" as const,
     nukoBotThreadId: nicoId,
   },
@@ -96,7 +96,7 @@ export const runPeerRelay = (
     Effect.provideService(Threads.ThreadManagementService, peerThreads as never),
   );
 
-export const provideBuypower = <A, E, R>(
+export const provideBuildBox = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
   options: {
     readonly scope?: McpInvocationContext.McpInvocationScope;
@@ -119,7 +119,7 @@ export const provideBuypower = <A, E, R>(
       otherBots: () => Effect.succeed([]),
     } as never),
     Effect.provideService(ServerEnvironment.ServerEnvironment, {
-      getDescriptor: Effect.succeed({ environmentId: buypower, label: "buypower" }),
+      getDescriptor: Effect.succeed({ environmentId: buildBox, label: "build-box" }),
     } as never),
     Effect.provideService(Threads.ThreadManagementService, {
       getThreadShell: (threadId: ThreadId) =>
@@ -127,12 +127,12 @@ export const provideBuypower = <A, E, R>(
       getThreadRecords: () => Effect.succeed({ runs: [], messages: [], turnItems: [] }),
     } as never),
     Effect.provideService(OrchestratorMcpService.OrchestratorMcpService, {
-      sendToThread: () => Effect.die("unexpected local send on buypower"),
+      sendToThread: () => Effect.die("unexpected local send on build-box"),
     } as never),
     Effect.provideService(PeerForwarding.PeerForwarding, {
       links: () =>
         Effect.succeed({
-          environmentId: buypower,
+          environmentId: buildBox,
           links: outbound.map((link) => ({
             environmentId: link.environmentId,
             label: link.label,

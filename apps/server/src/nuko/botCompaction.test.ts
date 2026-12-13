@@ -46,7 +46,8 @@ import {
 import { recordForgetTombstone, resetMemoryControlStoreForTest } from "./memory/controlRules.ts";
 import { ensurePromisesTable } from "./promises/store.ts";
 import { ensureCheckBacksTable } from "./checkBacks/store.ts";
-import { JULIO_OWNER, swapNukoOwner } from "./owner.ts";
+import { swapNukoOwner } from "./owner.ts";
+import { TEST_OWNER } from "./testOwner.ts";
 
 const NOW_MS = Date.parse("2026-11-29T12:00:00.000Z");
 const MINUTE_MS = 60_000;
@@ -184,10 +185,10 @@ const serverCompaction = {
 
 describe("Nuko Bot compaction", () => {
   it("still recognizes a flush written for another owner", () => {
-    const restore = swapNukoOwner(JULIO_OWNER);
+    const restore = swapNukoOwner(TEST_OWNER);
     const writtenForOwner = nukoPreCompactionFlushText();
     try {
-      swapNukoOwner({ name: "Alex", pronouns: "they" });
+      swapNukoOwner({ name: "Sam", pronouns: "they" });
       const flush = {
         id: "pre-compact-flush:thread-1:run-1",
         text: writtenForOwner,
@@ -237,32 +238,30 @@ describe("Nuko Bot compaction", () => {
   });
 
   it("names the owner in the compaction instructions and the pre-compaction flush", () => {
-    const restore = swapNukoOwner(JULIO_OWNER);
+    const restore = swapNukoOwner(TEST_OWNER);
     expect(nukoBotCompactionInstructions()).toContain(
-      "- Every question you asked Julio that he has not answered yet, with its Yes / No wording.",
+      "- Every question you asked Alex that he has not answered yet, with its Yes / No wording.",
     );
-    expect(nukoBotCompactionInstructions()).toContain("- What Julio last asked for, in his words.");
+    expect(nukoBotCompactionInstructions()).toContain("- What Alex last asked for, in his words.");
     expect(nukoBotCompactionInstructions()).toContain("- Active rule changes.");
     expect(nukoBotCompactionInstructions()).not.toMatch(/retired|tombstone/iu);
     expect(nukoBotCompactionInstructions()).toContain(
-      "- Every open item of work: its thread id, machine, state, and who started it (Julio or routine).",
-    );
-    expect(nukoPreCompactionFlushText()).toContain("Do not call send_to_user or message Julio.");
-    swapNukoOwner({ name: "Alex", pronouns: "they" });
-    const alex = nukoBotCompactionInstructions();
-    restore();
-    expect(alex).toContain(
-      "- Every question you asked Alex that they have not answered yet, with its Yes / No wording.",
-    );
-    expect(alex).toContain(
       "- Every open item of work: its thread id, machine, state, and who started it (Alex or routine).",
     );
-    expect(alex).toContain("- Approvals waiting on Alex, and what each one is for.");
-    expect(alex).toContain("- What Alex last asked for, in their words.");
-    expect(alex).not.toContain("Julio");
-    expect(new TextEncoder().encode(alex).length).toBeLessThanOrEqual(
-      NUKO_BOT_COMPACTION_MAX_BYTES,
+    expect(nukoPreCompactionFlushText()).toContain("Do not call send_to_user or message Alex.");
+    swapNukoOwner({ name: "Sam", pronouns: "they" });
+    const sam = nukoBotCompactionInstructions();
+    restore();
+    expect(sam).toContain(
+      "- Every question you asked Sam that they have not answered yet, with its Yes / No wording.",
     );
+    expect(sam).toContain(
+      "- Every open item of work: its thread id, machine, state, and who started it (Sam or routine).",
+    );
+    expect(sam).toContain("- Approvals waiting on Sam, and what each one is for.");
+    expect(sam).toContain("- What Sam last asked for, in their words.");
+    expect(sam).not.toContain("Alex");
+    expect(new TextEncoder().encode(sam).length).toBeLessThanOrEqual(NUKO_BOT_COMPACTION_MAX_BYTES);
   });
 
   it("compacts a Bot's chat from 100,000 tokens, skips right after idle compaction, and compacts other threads from 200,000", () => {
@@ -517,7 +516,7 @@ describe("Nuko Bot compaction", () => {
         const sql = yield* SqlClient.SqlClient;
         yield* ensureCompactionStateTable(sql);
 
-        // Seed 21 expired deadline-only rows (matching observed buypower shape) + 1 active future row.
+        // Seed 21 expired deadline-only rows (matching observed build-box shape) + 1 active future row.
         for (let i = 1; i <= 21; i += 1) {
           const expiredDeadline = NOW_MS - NUKO_COMPACTION_EXPIRED_DEADLINE_GRACE_MS - i * 60_000;
           yield* sql`

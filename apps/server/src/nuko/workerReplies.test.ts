@@ -13,25 +13,25 @@ import { setNukoOwner } from "./owner.ts";
 import { TS, makeRun, makeLinkedScope } from "./workerReplies.testkit.ts";
 
 describe("replyNeedsBot replay on Dec 9 lead thread", () => {
-  // Real replies from lead thread "Lead (Opus): launch worker threads on instabox" on hopper,
+  // Real replies from lead thread "Lead (Opus): launch worker threads on instabox" on spare-box,
   // with OAuth tokens/IPs replaced by synthetic placeholders.
   const mustWake: ReadonlyArray<readonly [string, string]> = [
     [
-      "Run 10: Needs Julio questions",
+      "Run 10: Needs Alex questions",
       [
         "I'm not done yet. Three of the six pieces are merged, and the other three workers are still building as of 3:32 PM ET.",
         "",
-        "**Needs Julio** (already found, yes/no):",
-        "1. Allow boxes to reach hermes-home on one port in the Tailscale policy, and publish that port?",
-        "2. Sign in once to a Google account for boxes on hermes-home, for Neon on boxes?",
+        "**Needs Alex** (already found, yes/no):",
+        "1. Allow boxes to reach home-server on one port in the Tailscale policy, and publish that port?",
+        "2. Sign in once to a Google account for boxes on home-server, for Neon on boxes?",
       ].join("\n"),
     ],
     [
       "Run 11: Tailscale policy blocker with question",
       [
-        "Nico, on Julio's answers:",
+        "Nico, on Alex's answers:",
         "",
-        "**One thing blocks me: the Tailscale policy edit.** Julio said I may make it, but I can't reach the tailnet policy from here. Can you apply it the way the `tag:agentbox` grant was added on Dec 3?",
+        "**One thing blocks me: the Tailscale policy edit.** Alex said I may make it, but I can't reach the tailnet policy from here. Can you apply it the way the `tag:agentbox` grant was added on Dec 3?",
         "",
         "Or send me a Tailscale API access token through a secret request and I'll apply it. Either works; just tell me which.",
       ].join("\n"),
@@ -39,7 +39,7 @@ describe("replyNeedsBot replay on Dec 9 lead thread", () => {
     [
       "Run 11 variant: Tailscale blocker without question mark",
       [
-        "Nico, on Julio's answers:",
+        "Nico, on Alex's answers:",
         "",
         "**One thing blocks me: the Tailscale policy edit.** I need a Tailscale change before boxes can connect. Add this next to the existing grant, or send me a Tailscale API access token.",
       ].join("\n"),
@@ -47,9 +47,9 @@ describe("replyNeedsBot replay on Dec 9 lead thread", () => {
     [
       "Run 24 (5:11 PM ET): security answer addressed to Nico without question mark",
       [
-        "Nico, here is the answer to Julio's security question. I'll send the sign-in link as soon as it's ready on hermes-home.",
+        "Nico, here is the answer to Alex's security question. I'll send the sign-in link as soon as it's ready on home-server.",
         "",
-        "**What Google sees: only hermes-home's public address, `203.0.113.10`, for all box Neon traffic.** Boxes never connect to Google themselves.",
+        "**What Google sees: only home-server's public address, `203.0.113.10`, for all box Neon traffic.** Boxes never connect to Google themselves.",
         "",
         "After those, I'll rebuild the snapshot with agy and send the final report.",
       ].join("\n"),
@@ -57,9 +57,9 @@ describe("replyNeedsBot replay on Dec 9 lead thread", () => {
     [
       "Run 25 (5:14 PM ET): time-limited sign-in link relay addressed to Nico",
       [
-        "Nico, the Neon sign-in for boxes is ready on hermes-home. Please pass this to Julio:",
+        "Nico, the Neon sign-in for boxes is ready on home-server. Please pass this to Alex:",
         "",
-        "> Julio, this is the one Google sign-in for Neon on the worker boxes. Open this link on your phone or Mac, sign in with the Google account you want the boxes to use, and approve:",
+        "> Alex, this is the one Google sign-in for Neon on the worker boxes. Open this link on your phone or Mac, sign in with the Google account you want the boxes to use, and approve:",
         ">",
         "> https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=example&code_challenge=test&redirect_uri=https%3A%2F%2Fexample.test%2Fcallback&response_type=code&state=example",
         ">",
@@ -72,15 +72,15 @@ describe("replyNeedsBot replay on Dec 9 lead thread", () => {
     ],
     [
       "Structural NEEDS BOT: prefix",
-      "NEEDS BOT: Please pass this device code to Julio so the build can continue.\nThis isn't the final report.",
+      "NEEDS BOT: Please pass this device code to Alex so the build can continue.\nThis isn't the final report.",
     ],
     [
       "Structural NEEDS <BotName>: prefix",
-      "**NEEDS Nico:** Ready for the DNS cutover whenever Julio approves.",
+      "**NEEDS Nico:** Ready for the DNS cutover whenever Alex approves.",
     ],
     [
       "Imperative relay without Bot name or question mark",
-      "Please pass this sign-in link to Julio so he can approve it.",
+      "Please pass this sign-in link to Alex so he can approve it.",
     ],
     [
       "Imperative need without Bot name or question mark",
@@ -124,7 +124,7 @@ describe("replyNeedsBot replay on Dec 9 lead thread", () => {
     ],
     [
       "Run 6: checked Executor app PR, still waiting",
-      "I checked the Executor app work myself. judiazm/fleet#120 is merged as `dc8e6f3`, and no Executor-made boxes are left. Still waiting on PR 1 and the Neon spike.",
+      "I checked the Executor app work myself. the fleet change is merged as `dc8e6f3`, and no Executor-made boxes are left. Still waiting on PR 1 and the Neon spike.",
     ],
     [
       "Run 8: PRs 2, 3 and 4 running in parallel",
@@ -132,19 +132,19 @@ describe("replyNeedsBot replay on Dec 9 lead thread", () => {
     ],
     [
       "Run 11 intermediate: worker researching Tailscale policy itself",
-      "Julio's answers are in. Before anything goes to him, I need to find out how the Tailscale policy is managed and which Google hosts agy contacts.",
+      "Alex's answers are in. Before anything goes to him, I need to find out how the Tailscale policy is managed and which Google hosts agy contacts.",
     ],
     [
       "Run 12: reminder of already-asked grant plus progress disclaimer",
-      "Port 8890 is published on hermes-home. A request from hermes-home itself got 403 from the service, as expected for a caller that isn't a box.\n\nBoxes still can't connect until the Tailscale policy grant is applied. Waiting on your answer about that, and on PRs 2, 3, 4 and 7. This isn't the final report.",
+      "Port 8890 is published on home-server. A request from home-server itself got 403 from the service, as expected for a caller that isn't a box.\n\nBoxes still can't connect until the Tailscale policy grant is applied. Waiting on your answer about that, and on PRs 2, 3, 4 and 7. This isn't the final report.",
     ],
     [
       "Run 13: acknowledgment addressed to Nico while self-diagnosing",
-      "Thanks, Nico. The grant works. From a fresh worker box, hermes-home port 8890 connects and port 4773 is refused, so the grant opens only that one port.\n\nOne problem was found right away: the service on hermes-home can't confirm the box is a real worker. I'm diagnosing that on hermes-home now. PRs 2, 3, 4 and 7 are still building. This isn't the final report.",
+      "Thanks, Nico. The grant works. From a fresh worker box, home-server port 8890 connects and port 4773 is refused, so the grant opens only that one port.\n\nOne problem was found right away: the service on home-server can't confirm the box is a real worker. I'm diagnosing that on home-server now. PRs 2, 3, 4 and 7 are still building. This isn't the final report.",
     ],
     [
       "Run 17: holding sign-in link until PR 7 finishes",
-      "Shared memory on boxes works end to end, and the test box is deleted.\n\nNeon is still off until Julio's sign-in. I'm holding the sign-in link until PR 7 proves that Google traffic from boxes goes only through hermes-home. PRs 2, 3, 4 and 7 are still building. This isn't the final report.",
+      "Shared memory on boxes works end to end, and the test box is deleted.\n\nNeon is still off until Alex's sign-in. I'm holding the sign-in link until PR 7 proves that Google traffic from boxes goes only through home-server. PRs 2, 3, 4 and 7 are still building. This isn't the final report.",
     ],
     [
       "Run 20: Sol review blockers handled by a fix worker",
@@ -291,7 +291,7 @@ describe("nukoWorkerReplyFields", () => {
               },
               answers: [
                 "PR 7 is merged and live.",
-                "Nico, here is the answer to Julio's security question. What Google sees: only hermes-home's IP.",
+                "Nico, here is the answer to Alex's security question. What Google sees: only home-server's IP.",
               ],
             },
             {
@@ -302,7 +302,7 @@ describe("nukoWorkerReplyFields", () => {
                 notification: { source: { kind: "subagent" }, outcome: "completed" },
               },
               answers: [
-                "Nico, the Neon sign-in for boxes is ready on hermes-home. Please pass this to Julio:\nhttps://accounts.google.com/o/oauth2/auth?response_type=code&redirect_uri=https%3A%2F%2Fexample.test",
+                "Nico, the Neon sign-in for boxes is ready on home-server. Please pass this to Alex:\nhttps://accounts.google.com/o/oauth2/auth?response_type=code&redirect_uri=https%3A%2F%2Fexample.test",
               ],
             },
             {
@@ -482,16 +482,16 @@ describe("nukoWorkerReplyFields", () => {
 
 describe("replyNeedsBot matches the owner's name", () => {
   it("wakes the Bot for a Needs section naming the current owner", () => {
-    const reply = "Needs Alex: pick the staging region.";
+    const reply = "Needs Sam: pick the staging region.";
     try {
-      setNukoOwner({ name: "Julio", pronouns: "he" });
+      setNukoOwner({ name: "Alex", pronouns: "he" });
       expect(replyNeedsBot(reply)).toBe(false);
-      expect(replyNeedsBot("Needs Julio: pick the staging region.")).toBe(true);
-      setNukoOwner({ name: "Alex", pronouns: "they" });
+      expect(replyNeedsBot("Needs Alex: pick the staging region.")).toBe(true);
+      setNukoOwner({ name: "Sam", pronouns: "they" });
       expect(replyNeedsBot(reply)).toBe(true);
-      expect(replyNeedsBot("I'm still blocked on alex.")).toBe(true);
+      expect(replyNeedsBot("I'm still blocked on sam.")).toBe(true);
     } finally {
-      setNukoOwner({ name: "Julio", pronouns: "he" });
+      setNukoOwner({ name: "Alex", pronouns: "he" });
     }
   });
 });
@@ -506,7 +506,7 @@ it("wakes the Bot for a Needs header naming an owner whose name does not end in 
       expect(replyNeedsBot(`Please relay the link to ${name}.`)).toBe(true);
     }
   } finally {
-    setNukoOwner({ name: "Julio", pronouns: "he" });
+    setNukoOwner({ name: "Alex", pronouns: "he" });
   }
 });
 
@@ -518,14 +518,14 @@ it("ends the owner's name at full-width punctuation but not at a longer name", (
     expect(replyNeedsBot("Blocked on 林子.")).toBe(false);
     setNukoOwner({ name: "Avery (QA)", pronouns: "they" });
     expect(replyNeedsBot("Blocked on Avery (QA)。")).toBe(true);
-    setNukoOwner({ name: "Julio", pronouns: "he" });
-    expect(replyNeedsBot("Blocked on Julio。")).toBe(true);
-    expect(replyNeedsBot("Blocked on Julio_ops.")).toBe(false);
-    expect(replyNeedsBot("Blocked on Julioé.")).toBe(false);
-    expect(replyNeedsBot("Blocked on Julio\u02BCs review.")).toBe(true);
-    expect(replyNeedsBot("Blocked on Julio's review.")).toBe(true);
+    setNukoOwner({ name: "Alex", pronouns: "he" });
+    expect(replyNeedsBot("Blocked on Alex。")).toBe(true);
+    expect(replyNeedsBot("Blocked on Alex_ops.")).toBe(false);
+    expect(replyNeedsBot("Blocked on Alexé.")).toBe(false);
+    expect(replyNeedsBot("Blocked on Alex\u02BCs review.")).toBe(true);
+    expect(replyNeedsBot("Blocked on Alex's review.")).toBe(true);
   } finally {
-    setNukoOwner({ name: "Julio", pronouns: "he" });
+    setNukoOwner({ name: "Alex", pronouns: "he" });
   }
 });
 
@@ -535,7 +535,7 @@ it("wakes the Bot for an owner whose name lowercases to more letters, spelled as
     expect(replyNeedsBot("Blocked on İpek.")).toBe(true);
     expect(replyNeedsBot("Needs İpek: pick the staging region.")).toBe(true);
   } finally {
-    setNukoOwner({ name: "Julio", pronouns: "he" });
+    setNukoOwner({ name: "Alex", pronouns: "he" });
   }
 });
 

@@ -81,91 +81,93 @@ describe("fleetLoadPreference", () => {
     );
   });
 
-  it("prefers calm machines in fleet order and excludes vostro from heavy work", () => {
+  it("prefers calm machines in fleet order and excludes model-box from heavy work", () => {
     const hosts = [
-      candidate("env-hermes", "hermes-home", calmMachine({ loadPerCpu15m: 0.1 })),
-      candidate("env-vostro", "vostro", calmMachine({ loadPerCpu15m: 0.15 })),
-      candidate("env-hopper", "hopper", calmMachine({ loadPerCpu15m: 0.3 })),
-      candidate("env-buypower", "buypower", calmMachine({ loadPerCpu15m: 0.4 })),
+      candidate("env-home-server", "home-server", calmMachine({ loadPerCpu15m: 0.1 })),
+      candidate("env-model-box", "model-box", calmMachine({ loadPerCpu15m: 0.15 })),
+      candidate("env-spare-box", "spare-box", calmMachine({ loadPerCpu15m: 0.3 })),
+      candidate("env-build-box", "build-box", calmMachine({ loadPerCpu15m: 0.4 })),
     ];
 
-    assert.isTrue(isLightWorkOnlyMachine("vostro"));
-    assert.isFalse(isLightWorkOnlyMachine("buypower"));
+    assert.isTrue(isLightWorkOnlyMachine("model-box"));
+    assert.isFalse(isLightWorkOnlyMachine("build-box"));
     assert.deepEqual(
       rankWorkerMachines(hosts, { workWeight: "heavy" }).map((host) => host.label),
-      ["buypower", "hopper", "hermes-home"],
+      ["build-box", "spare-box", "home-server"],
     );
-    assert.equal(pickWorkerMachine(hosts)?.label, "buypower");
+    assert.equal(pickWorkerMachine(hosts)?.label, "build-box");
 
-    // Heavy work never falls back to vostro even when buypower and hopper are unavailable.
+    // Heavy work never falls back to model-box even when build-box and spare-box are unavailable.
     assert.equal(
-      pickWorkerMachine([candidate("env-vostro", "vostro", calmMachine({ loadPerCpu15m: 0.05 }))]),
+      pickWorkerMachine([
+        candidate("env-model-box", "model-box", calmMachine({ loadPerCpu15m: 0.05 })),
+      ]),
       null,
     );
 
-    // Explicit light work includes vostro ahead of hermes-home.
+    // Explicit light work includes model-box ahead of home-server.
     assert.deepEqual(
       rankWorkerMachines(hosts, { workWeight: "light" }).map((host) => host.label),
-      ["buypower", "hopper", "vostro", "hermes-home"],
+      ["build-box", "spare-box", "model-box", "home-server"],
     );
-    assert.equal(fleetPreferenceTier("vostro"), 2);
-    assert.equal(fleetPreferenceTier("hermes-home"), 3);
+    assert.equal(fleetPreferenceTier("model-box"), 2);
+    assert.equal(fleetPreferenceTier("home-server"), 3);
   });
 
   it("prefers confirmed calm hosts over timed-out/unmeasured hosts, and unmeasured over overloaded", () => {
     const hosts = [
-      candidate("env-buypower", "buypower", undefined),
-      candidate("env-hopper", "hopper", calmMachine({ loadPerCpu15m: 0.35 })),
-      candidate("env-hermes", "hermes-home", calmMachine({ loadPerCpu15m: 1.4 })),
+      candidate("env-build-box", "build-box", undefined),
+      candidate("env-spare-box", "spare-box", calmMachine({ loadPerCpu15m: 0.35 })),
+      candidate("env-home-server", "home-server", calmMachine({ loadPerCpu15m: 1.4 })),
     ];
 
     const ranked = rankWorkerMachines(hosts);
     assert.deepEqual(
       ranked.map((host) => [host.label, host.loadState]),
       [
-        ["hopper", "calm"],
-        ["buypower", "unknown"],
-        ["hermes-home", "overloaded"],
+        ["spare-box", "calm"],
+        ["build-box", "unknown"],
+        ["home-server", "overloaded"],
       ],
     );
-    assert.equal(pickWorkerMachine(hosts)?.label, "hopper");
+    assert.equal(pickWorkerMachine(hosts)?.label, "spare-box");
   });
 
   it("skips overloaded preferred hosts in favor of calmer machines under the load threshold", () => {
     const hosts = [
       candidate(
-        "env-buypower",
-        "buypower",
+        "env-build-box",
+        "build-box",
         calmMachine({ loadAverage15m: 12.0, loadPerCpu15m: 1.5, cpuUsedPercent: 85 }),
       ),
       candidate(
-        "env-hopper",
-        "hopper",
+        "env-spare-box",
+        "spare-box",
         calmMachine({ loadAverage15m: 2.4, loadPerCpu15m: 0.3, cpuUsedPercent: 25 }),
       ),
-      candidate("env-hermes", "hermes-home", calmMachine({ loadPerCpu15m: 0.2 })),
+      candidate("env-home-server", "home-server", calmMachine({ loadPerCpu15m: 0.2 })),
     ];
 
     const ranked = rankWorkerMachines(hosts);
     assert.deepEqual(
       ranked.map((host) => [host.label, host.overloaded]),
       [
-        ["hopper", false],
-        ["hermes-home", false],
-        ["buypower", true],
+        ["spare-box", false],
+        ["home-server", false],
+        ["build-box", true],
       ],
     );
-    assert.equal(pickWorkerMachine(hosts)?.environmentId, EnvironmentId.make("env-hopper"));
+    assert.equal(pickWorkerMachine(hosts)?.environmentId, EnvironmentId.make("env-spare-box"));
   });
 
   it("falls back to the least-loaded host when all reachable writable hosts are overloaded", () => {
     const hosts = [
-      candidate("env-buypower", "buypower", calmMachine({ loadPerCpu15m: 2.2 })),
-      candidate("env-hopper", "hopper", calmMachine({ loadPerCpu15m: 1.15 })),
+      candidate("env-build-box", "build-box", calmMachine({ loadPerCpu15m: 2.2 })),
+      candidate("env-spare-box", "spare-box", calmMachine({ loadPerCpu15m: 1.15 })),
       candidate("env-unreachable", "mac", calmMachine({ loadPerCpu15m: 0.1 }), {
         reachable: false,
       }),
-      candidate("env-readonly", "oled", calmMachine({ loadPerCpu15m: 0.1 }), {
+      candidate("env-readonly", "laptop", calmMachine({ loadPerCpu15m: 0.1 }), {
         writable: false,
       }),
     ];
@@ -173,8 +175,8 @@ describe("fleetLoadPreference", () => {
     const ranked = rankWorkerMachines(hosts);
     assert.deepEqual(
       ranked.map((host) => host.label),
-      ["hopper", "buypower"],
+      ["spare-box", "build-box"],
     );
-    assert.equal(pickWorkerMachine(hosts)?.label, "hopper");
+    assert.equal(pickWorkerMachine(hosts)?.label, "spare-box");
   });
 });

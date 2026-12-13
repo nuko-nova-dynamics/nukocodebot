@@ -79,7 +79,7 @@ import {
 
 const homeEnv = EnvironmentId.make("env-laptop");
 const laptopEnv = EnvironmentId.make("env-box-1");
-const hopperEnv = EnvironmentId.make("env-box-2");
+const spareBoxEnv = EnvironmentId.make("env-box-2");
 const instaboxEnv = EnvironmentId.make("env-instabox");
 
 const leadBot = ThreadId.make("thread-bot-nico");
@@ -253,8 +253,8 @@ it.effect(
         Effect.gen(function* () {
           const leadScope = localScope(leadBot, true);
           const laptopFixer = linkedWorkerScope(laptopEnv, "laptop", ThreadId.make("worker-fix-1"));
-          const hopperReviewer = linkedWorkerScope(
-            hopperEnv,
+          const spareBoxReviewer = linkedWorkerScope(
+            spareBoxEnv,
             "box-2",
             ThreadId.make("worker-review-1"),
           );
@@ -349,7 +349,7 @@ it.effect(
           assert.deepStrictEqual(fixCompleteVal.unlockedIds, [reviewTask!.id]);
 
           // 4. box-2 worker claims `review` with a 60s lease, then stalls past expiry.
-          const reviewClaim1 = yield* callTool(hopperReviewer, "t3_bot_open_work_task_claim", {
+          const reviewClaim1 = yield* callTool(spareBoxReviewer, "t3_bot_open_work_task_claim", {
             from: [leadBot],
             labels: { step: "review" },
             leaseSeconds: 60,
@@ -382,13 +382,17 @@ it.effect(
           assert.isAbove(reviewClaim2Val.claim.epoch, reviewClaim1Val.claim.epoch);
 
           // Stalled box-2 worker tries to complete -> receives structured claim_lost!
-          const staleWrite = yield* callTool(hopperReviewer, "t3_bot_open_work_task_claim_update", {
-            id: reviewTask!.id,
-            action: "complete",
-            epoch: reviewClaim1Val.claim.epoch,
-            token: reviewClaim1Val.claim.token,
-            result: "stale review",
-          });
+          const staleWrite = yield* callTool(
+            spareBoxReviewer,
+            "t3_bot_open_work_task_claim_update",
+            {
+              id: reviewTask!.id,
+              action: "complete",
+              epoch: reviewClaim1Val.claim.epoch,
+              token: reviewClaim1Val.claim.token,
+              result: "stale review",
+            },
+          );
           assert.isFalse(staleWrite.isFailure);
           const staleVal = staleWrite.result as { ok: false; error: string; message: string };
           assert.strictEqual(staleVal.ok, false);
@@ -707,7 +711,7 @@ it.effect(
             disabled: undefined,
             get: (envId) =>
               Effect.succeed(
-                envId === homeEnv || envId === hopperEnv
+                envId === homeEnv || envId === spareBoxEnv
                   ? Option.some({
                       environmentId: envId,
                       label: envId === homeEnv ? "laptop" : "box-2",
@@ -761,7 +765,7 @@ it.effect(
 
           // Fenced worker is REFUSED when targeting a third-party environment (box-2).
           const thirdParty = yield* callTool(fencedScope, "t3_bot_open_work_task_claim", {
-            environmentId: hopperEnv,
+            environmentId: spareBoxEnv,
             from: [leadBot],
             labels: { step: "fix" },
           }).pipe(Effect.provide(remoteHandlers));

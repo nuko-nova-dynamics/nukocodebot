@@ -771,7 +771,7 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
       steers.push(message);
     }
   }
-  const julio = effectiveUserMessages.filter(nukoIsOwnerMessage);
+  const ownerMessages = effectiveUserMessages.filter(nukoIsOwnerMessage);
   // the owner's turn: his own message started the run, and every other message in it (if any) is only
   // a server-generated status notice (such as a Bot reply notice, delegated completion, or system
   // notification) rather than another person, guest, group, or MCP thread steer. A steer of his
@@ -806,9 +806,9 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
     steers,
     /** the owner's own message started the run, before the call, and he typed every message in it. */
     byOwner,
-    someByOwner: julio.length > 0,
+    someByOwner: ownerMessages.length > 0,
     /** When he typed them all: his latest. */
-    ownerMessageId: byOwner ? (julio.at(-1)?.id ?? null) : null,
+    ownerMessageId: byOwner ? (ownerMessages.at(-1)?.id ?? null) : null,
     /** Sender of an attested the owner-turn Bot message that started and solely drove this run. */
     attestedBotSender,
   };

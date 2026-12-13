@@ -23,9 +23,10 @@ import {
   nukoToolFreeThreadStays,
   nukoWithoutServerOnlyFields,
 } from "./toolFree.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
 
-beforeEach(() => swapNukoOwner(JULIO_OWNER));
+beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 class Refused extends Schema.TaggedError<Refused>()("Refused", {
   commandId: Schema.String,
@@ -66,13 +67,13 @@ it.effect("closes a tool-free mail thread to follow-ups, provider switches, and 
     );
     const codex = { instanceId: "codex", model: "gpt-6.1-sol" };
     const refusedCommands: ReadonlyArray<readonly [unknown, string]> = [
-      [message(brief), "read Julio's mail"],
+      [message(brief), "read Alex's mail"],
       [fork(brief), "forked"],
-      [message(brief, "task-other"), "read Julio's mail"],
-      [{ ...message(brief, "task-brief"), modelSelection: codex }, "read Julio's mail"],
+      [message(brief, "task-other"), "read Alex's mail"],
+      [{ ...message(brief, "task-brief"), modelSelection: codex }, "read Alex's mail"],
       [
         { ...message(brief), restartContinuationOfRunId: "run-brief-1", modelSelection: codex },
-        "read Julio's mail",
+        "read Alex's mail",
       ],
       [
         {
@@ -81,11 +82,11 @@ it.effect("closes a tool-free mail thread to follow-ups, provider switches, and 
           threadId: brief,
           modelSelection: codex,
         },
-        "read Julio's mail",
+        "read Alex's mail",
       ],
       [
         { type: "provider.switch", commandId: "provider", threadId: brief, modelSelection: codex },
-        "read Julio's mail",
+        "read Alex's mail",
       ],
       [
         {
@@ -94,7 +95,7 @@ it.effect("closes a tool-free mail thread to follow-ups, provider switches, and 
           threadId: brief,
           continuation: { messageId: "m-update", text: "Continue with your tools." },
         },
-        "read Julio's mail",
+        "read Alex's mail",
       ],
     ];
     for (const [command, expected] of refusedCommands) {

@@ -34,7 +34,7 @@ const setup = Effect.gen(function* () {
     `;
   }
   for (const [id, label] of [
-    [mac, "julios-mac-nuko"],
+    [mac, "owners-mac-nuko"],
     [phone, "iPhone"],
   ] as const) {
     yield* sql`
@@ -74,7 +74,7 @@ it.effect("keeps each app's first sighting of a sent message, with the session's
     assert.deepStrictEqual(
       seen.map(({ client, session, seenAt }) => ({ client, session, seenAt })),
       [
-        { client: "desktop", session: "julios-mac-nuko", seenAt: "2026-11-30T15:44:00.000Z" },
+        { client: "desktop", session: "owners-mac-nuko", seenAt: "2026-11-30T15:44:00.000Z" },
         { client: "ios", session: "iPhone", seenAt: "2026-11-30T15:50:00.000Z" },
       ],
     );
@@ -106,7 +106,7 @@ it.effect("tells a Bot's thread read where each sent message was seen, and when 
     const items = yield* read({ enabled: true, muteChildren: false });
     assert.deepStrictEqual(
       items.map((item) => item.seen?.map((entry) => entry.session)),
-      [["julios-mac-nuko"], [], undefined],
+      [["owners-mac-nuko"], [], undefined],
     );
     // A coding thread's sent messages are not tracked, so its read says nothing about them.
     const coding = yield* read(null);

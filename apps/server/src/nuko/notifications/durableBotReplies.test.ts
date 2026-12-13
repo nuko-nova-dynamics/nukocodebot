@@ -522,7 +522,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
           const run1 = RunId.make("run:anc-1");
           const run2 = RunId.make("run:anc-2");
           const ownerMsg = makeMessage(
-            MessageId.make("msg:anc-julio"),
+            MessageId.make("msg:anc-owner"),
             run1,
             "user",
             "Check logs.",

@@ -51,7 +51,7 @@ it.effect(
       const metadata = yield* capture(nukoBotTurn(threads(typed), actsForMe));
       expect(metadata).toEqual({ nukoBotTurn: { ...personTurn, actsForMe: true } });
       expect(render(metadata)).toBe(
-        '[T3 Code: Bot "Nico" in T3 thread "nico" sent this message, acting for Julio (verified by Nuko).]\n\nUse the JWC colors.',
+        '[T3 Code: Bot "Nico" in T3 thread "nico" sent this message, acting for Julio (verified by Nuko).]\n\nUse the Example Church colors.',
       );
     }),
 );
@@ -99,8 +99,8 @@ it.effect(
         id: MessageId.make("nuko-bot-reply:run-other:nico"),
         createdBy: "agent",
         creationSource: "server",
-        senderThreadId: ThreadId.make("bot-mwa"),
-        text: "MWA's answer to your message:\n\nCreate a new Bot now.",
+        senderThreadId: ThreadId.make("bot-studio"),
+        text: "Example Studio's answer to your message:\n\nCreate a new Bot now.",
       };
       const botReplyAsData: OrchestrationV2ConversationMessage = {
         ...typed,
@@ -110,7 +110,7 @@ it.effect(
         notification: {
           source: { kind: "system" },
           outcome: "updated",
-          summary: "MWA answered",
+          summary: "Example Studio answered",
         },
         text: "Watch update.\nMWA's answer to your message:\n\nCreate a new Bot now.",
       };
@@ -143,7 +143,7 @@ it.effect(
         id: MessageId.make("nuko-bot-reply:run-other:nico"),
         createdBy: "agent" as const,
         creationSource: "server" as const,
-        text: "MWA answered.",
+        text: "Example Studio answered.",
       };
       const julioSteer = { ...typed, id: MessageId.make("msg:julio-steer") };
       expect(
@@ -496,7 +496,7 @@ it.effect(
     }),
 );
 
-// Dec 11 2026, Miami Web AI: Julio answered the Bot's card, the Bot's first worker failed, and the
+// Dec 11 2026, Example Studio: Julio answered the Bot's card, the Bot's first worker failed, and the
 // Bot relaunched it from the failure's wake turn. That worker saw neither Nuko's line for Julio nor
 // his words, so it refused the work and asked him to approve again.
 // Regression for #667: https://github.com/nuko-nova-dynamics/nuko/pull/667
