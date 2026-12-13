@@ -60,13 +60,13 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
 
 function buildNicoFixture(): ReadonlyArray<FakeThread> {
   const nicoBase = threadWithHistory("bot-nico", 1);
-  const jwcBase = threadWithHistory("bot-acme", 1);
-  const miamiBase = threadWithHistory("bot-miami", 1);
+  const acmeBase = threadWithHistory("bot-acme", 1);
+  const studioBase = threadWithHistory("bot-studio", 1);
   const at = (minute: number) =>
     DateTime.makeUnsafe(Date.parse(`2026-12-08T17:${String(minute).padStart(2, "0")}:00.000Z`));
   const rHuman = RunId.make("nico-run-human");
-  const rFromJwc = RunId.make("nico-run-acme");
-  const rFromMiami = RunId.make("nico-run-miami");
+  const rFromAcme = RunId.make("nico-run-acme");
+  const rFromStudio = RunId.make("nico-run-studio");
 
   const makeRun = (
     runId: RunId,
@@ -101,9 +101,9 @@ function buildNicoFixture(): ReadonlyArray<FakeThread> {
 
   const items: OrchestrationV2TurnItem[] = [
     {
-      ...baseItem(rHuman, "item-julio-1", 0, 10),
+      ...baseItem(rHuman, "item-owner-1", 0, 10),
       type: "user_message",
-      messageId: MessageId.make("msg-julio-1"),
+      messageId: MessageId.make("msg-owner-1"),
       text: "Check Sam's email with Acme and let me know if I need to sign off.",
       attachments: [],
       createdBy: "user",
@@ -118,18 +118,18 @@ function buildNicoFixture(): ReadonlyArray<FakeThread> {
       streaming: false,
     },
     {
-      ...baseItem(rFromJwc, "item-from-acme", 2, 14),
+      ...baseItem(rFromAcme, "item-from-acme", 2, 14),
       type: "user_message",
       messageId: MessageId.make("msg-from-acme"),
       text: "Hey Nico, Sam asked about moving the live stream archive to the church site.",
       attachments: [],
       createdBy: "agent",
       creationSource: "mcp",
-      senderThreadId: jwcBase.id,
+      senderThreadId: acmeBase.id,
       inputIntent: "turn_start",
     },
     {
-      ...baseItem(rFromJwc, "item-handoff-miami", 3, 15),
+      ...baseItem(rFromAcme, "item-handoff-studio", 3, 15),
       type: "dynamic_tool",
       toolName: "mcp__t3-code__t3_bot_message",
       title: "Message Acme Web",
@@ -138,35 +138,35 @@ function buildNicoFixture(): ReadonlyArray<FakeThread> {
         message: "Can you verify whether the video library switch is ready on the church site?",
       },
       output: {
-        threadId: miamiBase.id,
+        threadId: studioBase.id,
         nukoChat: {
           kind: "handoff",
-          threadId: miamiBase.id,
+          threadId: studioBase.id,
           name: "Acme Web",
           text: "Can you verify whether the video library switch is ready on the church site?",
         },
       },
     },
     {
-      ...baseItem(rFromJwc, "item-nico-reply-acme", 4, 16),
+      ...baseItem(rFromAcme, "item-nico-reply-acme", 4, 16),
       type: "assistant_message",
       messageId: MessageId.make("msg-nico-reply-acme"),
       text: "Got it, Acme. I asked Acme Web to verify the site toggle before we reply to Sam.",
       streaming: false,
     },
     {
-      ...baseItem(rFromMiami, "item-from-miami", 5, 18),
+      ...baseItem(rFromStudio, "item-from-studio", 5, 18),
       type: "user_message",
-      messageId: MessageId.make("msg-from-miami"),
+      messageId: MessageId.make("msg-from-studio"),
       text: "Acme Web's answer to your message:\n\nThe video library is a single toggle and YouTube live playlists are already connected.",
       attachments: [],
       createdBy: "agent",
       creationSource: "server",
-      senderThreadId: miamiBase.id,
+      senderThreadId: studioBase.id,
       inputIntent: "turn_start",
     },
     {
-      ...baseItem(rFromMiami, "item-send-to-julio", 6, 19),
+      ...baseItem(rFromStudio, "item-send-to-owner", 6, 19),
       type: "dynamic_tool",
       toolName: "mcp__t3-code__send_to_user",
       title: "Send to user",
@@ -180,9 +180,9 @@ function buildNicoFixture(): ReadonlyArray<FakeThread> {
       },
     },
     {
-      ...baseItem(rFromMiami, "item-nico-internal-miami", 7, 20),
+      ...baseItem(rFromStudio, "item-nico-internal-studio", 7, 20),
       type: "assistant_message",
-      messageId: MessageId.make("msg-nico-internal-miami"),
+      messageId: MessageId.make("msg-nico-internal-studio"),
       text: "Thanks Acme Web, I updated Alex.",
       streaming: false,
     },
@@ -198,15 +198,15 @@ function buildNicoFixture(): ReadonlyArray<FakeThread> {
       avatar: { shape: "cat", color: "#f8a01c" },
     },
     runs: [
-      makeRun(rHuman, 1, "msg-julio-1", 10),
-      makeRun(rFromJwc, 2, "msg-from-acme", 14),
-      makeRun(rFromMiami, 3, "msg-from-miami", 18),
+      makeRun(rHuman, 1, "msg-owner-1", 10),
+      makeRun(rFromAcme, 2, "msg-from-acme", 14),
+      makeRun(rFromStudio, 3, "msg-from-studio", 18),
     ],
     items,
   };
 
   const acme: FakeThread = {
-    ...jwcBase,
+    ...acmeBase,
     title: "Acme",
     botConfig: {
       enabled: true,
@@ -216,8 +216,8 @@ function buildNicoFixture(): ReadonlyArray<FakeThread> {
     },
   };
 
-  const miami: FakeThread = {
-    ...miamiBase,
+  const studio: FakeThread = {
+    ...studioBase,
     title: "Acme Web",
     botConfig: {
       enabled: true,
@@ -227,7 +227,7 @@ function buildNicoFixture(): ReadonlyArray<FakeThread> {
     },
   };
 
-  return [nico, acme, miami];
+  return [nico, acme, studio];
 }
 
 describe("NukoPeerChat browser flow", () => {
@@ -338,11 +338,11 @@ describe("NukoPeerChat browser flow", () => {
       expect(timelineText).not.toContain("Got it, Acme. I asked Acme Web");
       expect(timelineText).not.toContain("Thanks Acme Web, I updated Alex.");
 
-      const jwcMarker = screen.container.querySelector<HTMLButtonElement>(
+      const acmeMarker = screen.container.querySelector<HTMLButtonElement>(
         `[data-nuko-peer-chat-marker="${ThreadId.make("bot-acme")}"] button`,
       );
-      expect(jwcMarker).not.toBeNull();
-      expect(jwcMarker?.textContent).toContain("Bot chat with Acme");
+      expect(acmeMarker).not.toBeNull();
+      expect(acmeMarker?.textContent).toContain("Bot chat with Acme");
 
       const headerToggle = screen.container.querySelector<HTMLButtonElement>(
         "[data-nuko-peer-chat-toggle]",
@@ -350,7 +350,7 @@ describe("NukoPeerChat browser flow", () => {
       expect(headerToggle).not.toBeNull();
 
       // Clicking the marker opens the dedicated Bot-to-Bot conversation overlay.
-      await userEvent.click(jwcMarker!);
+      await userEvent.click(acmeMarker!);
       const overlay = await vi.waitFor(() => {
         const node = screen.container.querySelector<HTMLElement>("[data-nuko-peer-chat-overlay]");
         if (node === null) throw new Error("Peer chat overlay did not open");
@@ -361,11 +361,11 @@ describe("NukoPeerChat browser flow", () => {
       expect(overlay.textContent).toContain("Got it, Acme. I asked Acme Web");
 
       // Switch to Acme inside the Bot-to-Bot overlay.
-      const miamiTab = Array.from(overlay.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
-        (button) => button.textContent?.includes("Acme Web"),
-      );
-      expect(miamiTab).not.toBeUndefined();
-      await userEvent.click(miamiTab!);
+      const studioTab = Array.from(
+        overlay.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ).find((button) => button.textContent?.includes("Acme Web"));
+      expect(studioTab).not.toBeUndefined();
+      await userEvent.click(studioTab!);
       await vi.waitFor(() => {
         expect(overlay.textContent).toContain("Nico and Acme Web");
         expect(overlay.textContent).toContain(
@@ -396,8 +396,8 @@ describe("NukoPeerChat browser flow", () => {
     document.head.append(style);
 
     const nicoBase = threadWithHistory("bot-nico-group", 1);
-    const jwcBase = threadWithHistory("bot-acme-group", 1);
-    const miamiBase = threadWithHistory("bot-miami-group", 1);
+    const acmeBase = threadWithHistory("bot-acme-group", 1);
+    const studioBase = threadWithHistory("bot-studio-group", 1);
     const at = (minute: number) =>
       DateTime.makeUnsafe(Date.parse(`2026-12-08T18:${String(minute).padStart(2, "0")}:00.000Z`));
     const rHuman = RunId.make("group-run-human");
@@ -410,13 +410,13 @@ describe("NukoPeerChat browser flow", () => {
         avatar: { shape: "cat", color: "#f8a01c" },
       },
       {
-        threadId: jwcBase.id,
+        threadId: acmeBase.id,
         environmentId: ENVIRONMENT_ID,
         name: "Acme",
         avatar: { shape: "sprout", color: "#1fbf68" },
       },
       {
-        threadId: miamiBase.id,
+        threadId: studioBase.id,
         environmentId: ENVIRONMENT_ID,
         name: "Acme Web",
         avatar: { shape: "rocket", color: "#1f7cf2" },
@@ -442,9 +442,9 @@ describe("NukoPeerChat browser flow", () => {
 
     const items: OrchestrationV2TurnItem[] = [
       {
-        ...baseItem(rHuman, "g-julio-1", 0, 10),
+        ...baseItem(rHuman, "g-owner-1", 0, 10),
         type: "user_message",
-        messageId: MessageId.make("g-msg-julio-1"),
+        messageId: MessageId.make("g-msg-owner-1"),
         text: "Coordinate Sunday lunch with Acme and Acme Web.",
         attachments: [],
         createdBy: "user",
@@ -486,7 +486,7 @@ describe("NukoPeerChat browser flow", () => {
         attachments: [],
         createdBy: "agent",
         creationSource: "mcp",
-        senderThreadId: jwcBase.id,
+        senderThreadId: acmeBase.id,
         nukoBotGroup: {
           groupId: "life-chat",
           groupName: "Life chat",
@@ -495,7 +495,7 @@ describe("NukoPeerChat browser flow", () => {
           hop: 1,
           recentSpeakers: [
             nukoBotGroupMemberKey(nicoBase.id, ENVIRONMENT_ID),
-            nukoBotGroupMemberKey(jwcBase.id, ENVIRONMENT_ID),
+            nukoBotGroupMemberKey(acmeBase.id, ENVIRONMENT_ID),
           ],
         },
         inputIntent: "turn_start",
@@ -508,7 +508,7 @@ describe("NukoPeerChat browser flow", () => {
         streaming: false,
       },
       {
-        ...baseItem(null, "g-passive-miami", 5, 16),
+        ...baseItem(null, "g-passive-studio", 5, 16),
         type: "notification",
         source: {
           kind: "nuko_bot_group",
@@ -537,7 +537,7 @@ describe("NukoPeerChat browser flow", () => {
           ...nicoBase.runs[0]!,
           id: rHuman,
           ordinal: 1,
-          userMessageId: MessageId.make("g-msg-julio-1"),
+          userMessageId: MessageId.make("g-msg-owner-1"),
           startedAt: at(10),
           completedAt: at(12),
         },
@@ -554,7 +554,7 @@ describe("NukoPeerChat browser flow", () => {
     };
 
     const acme: FakeThread = {
-      ...jwcBase,
+      ...acmeBase,
       title: "Acme",
       botConfig: {
         enabled: true,
@@ -564,8 +564,8 @@ describe("NukoPeerChat browser flow", () => {
       },
     };
 
-    const miami: FakeThread = {
-      ...miamiBase,
+    const studio: FakeThread = {
+      ...studioBase,
       title: "Acme Web",
       botConfig: {
         enabled: true,
@@ -575,7 +575,7 @@ describe("NukoPeerChat browser flow", () => {
       },
     };
 
-    const env = installFakeEnvironment([nico, acme, miami], { acceptCommands: true });
+    const env = installFakeEnvironment([nico, acme, studio], { acceptCommands: true });
     const botChatSub = answerRpc(NUKO_BOT_CHAT_WS_METHODS.subscribe, () =>
       Stream.succeed({
         threadId: nico.id,

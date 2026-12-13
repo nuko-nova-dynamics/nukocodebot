@@ -380,7 +380,7 @@ function QuestionCard(props: {
       {open && props.multiSelect ? (
         <View className="flex-row items-center justify-end gap-3 px-1 pt-1">
           <Text className="min-w-0 flex-1 font-sans text-xs text-foreground-muted">
-            <T context="a Bot's multiple-choice question card: Julio may tick several options">
+            <T context="a Bot's multiple-choice question card: the owner may tick several options">
               Pick any that apply
             </T>
           </Text>
@@ -409,7 +409,7 @@ function QuestionCard(props: {
               context: "a Bot's question card that the chief-of-staff Bot answered",
             })`Answered by ${{ name: view.answeredBy.name }}`
           ) : (
-            <T context="a Bot's question card that Julio answered">Answered</T>
+            <T context="a Bot's question card that the owner answered">Answered</T>
           )}
         </Text>
       ) : null}
@@ -421,7 +421,7 @@ function QuestionCard(props: {
                 "a Bot's question card: the chief-of-staff Bot answered, and the answer waits for the asking Bot",
             })`Answered by ${{ name: view.answeredBy.name }}. Waiting for the Bot.`
           ) : (
-            <T context="a Bot's question card: Julio answered, and his answer waits for the Bot or the Bot is reading it">
+            <T context="a Bot's question card: the owner answered, and their answer waits for the Bot or the Bot is reading it">
               Answered. Waiting for the Bot.
             </T>
           )}
@@ -436,7 +436,7 @@ function QuestionCard(props: {
                   "a Bot's question card: the chief-of-staff Bot's answer did not reach the asking Bot",
               })`${{ name: view.answeredBy.name }}'s answer did not reach the Bot.`
             ) : (
-              <T context="a Bot's question card: Julio's answer did not reach the Bot">
+              <T context="a Bot's question card: the owner's answer did not reach the Bot">
                 Your answer did not reach the Bot.
               </T>
             )}
@@ -449,7 +449,7 @@ function QuestionCard(props: {
             className="min-h-11 justify-center rounded-xl px-3 active:bg-subtle"
           >
             <Text className="font-t3-bold text-[13px] text-foreground">
-              <T context="button on a Bot's question card: send Julio's same answer to the Bot again">
+              <T context="button on a Bot's question card: send the owner's same answer to the Bot again">
                 Send again
               </T>
             </Text>
@@ -467,7 +467,7 @@ function QuestionCard(props: {
               <T context="a Bot's question card that the Bot closed">Resolved</T>
             )
           ) : (
-            <T context="a Bot's question card that Julio dismissed">Dismissed</T>
+            <T context="a Bot's question card that the owner dismissed">Dismissed</T>
           )}
         </Text>
       ) : null}
