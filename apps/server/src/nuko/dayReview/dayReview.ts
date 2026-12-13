@@ -3,6 +3,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { isManagedBox } from "../boxes/registry.ts";
@@ -55,7 +56,10 @@ const DAY_REVIEW_TIME_CAP_MS = 270_000;
 /** Earlier reviews of the same routine whose RSI delivery a run finishes first. */
 const EARLIER_DELIVERY_LIMIT = 7;
 const FIRST_LOOKBACK_MS = 24 * 60 * 60_000;
-const LINKED_MACHINE_TIMEOUT_MS = 2 * 60_000;
+/** One budget for the linked fleet so slow peers leave time for the model pass. */
+const LINKED_COLLECTION_CAP_MS = 60_000;
+/** Four simultaneous detail reads on each of the three peers the review used to read at once. */
+const LINKED_DETAIL_CONCURRENCY = 12;
 /** The section the dream reads stays well inside its prompt budget. */
 export const DAY_REVIEW_SECTION_MAX_CHARS = 4_000;
 
@@ -84,6 +88,8 @@ export interface DayReviewInput {
    */
   readonly runningBoxes?: Effect.Effect<ReadonlySet<string> | null> | undefined;
   readonly timeCapMs?: number | undefined;
+  /** The stage's deadline for compute, before time reserved for saving and delivery. */
+  readonly computeDeadlineMs?: number | undefined;
   readonly chunkChars?: number | undefined;
   readonly maxChunks?: number | undefined;
   /** Overrides the window's start (the dry run's --since). */
@@ -136,14 +142,20 @@ interface Progress {
 }
 
 const notCheckedLines = (machines: ReadonlyArray<DayReviewMachine>) =>
-  machines.flatMap((machine) =>
-    machine.leftoverChecks
-      .filter((check) => !check.checked)
-      .map(
-        (check) =>
-          `not checked: ${check.source} on ${machine.machine}: ${check.reason ?? "unknown"}`,
-      ),
-  );
+  machines
+    .flatMap(({ machine, leftoverChecks }) =>
+      leftoverChecks.filter((check) => !check.checked).map((check) => ({ machine, check })),
+    )
+    // The dream's summary can only show the first few gaps.
+    .toSorted(
+      (a, b) => Number(b.check.deadlineReached === true) - Number(a.check.deadlineReached === true),
+    )
+    .map(({ machine, check }) => {
+      const reason = check.reason ?? "unknown";
+      return check.deadlineReached === true
+        ? `not checked: ${check.source}: ${reason} on ${machine}`
+        : `not checked: ${check.source} on ${machine}: ${reason}`;
+    });
 
 /** A machine's label as findings and the record show it: masked, or a stand-in if it held a secret. */
 const machineLabel = (raw: string) => reviewField(raw, 80) ?? "a machine";
@@ -273,7 +285,28 @@ const collect = Effect.fn("DayReview.collect")(function* (
   });
   if (input.linked === null) return [local];
   const linked = input.linked;
-  const links = (yield* linked.links.pipe(Effect.orElseSucceed(() => []))).map((link) => ({
+  const deadlineMs = (yield* Clock.currentTimeMillis) + LINKED_COLLECTION_CAP_MS;
+  const listed = yield* linked.links.pipe(
+    Effect.orElseSucceed(() => []),
+    Effect.timeoutOption(LINKED_COLLECTION_CAP_MS),
+  );
+  if (Option.isNone(listed)) {
+    return [
+      {
+        ...local,
+        leftoverChecks: [
+          ...local.leftoverChecks,
+          {
+            source: "linked machines",
+            checked: false,
+            reason: "the linked collection cap was reached",
+            deadlineReached: true as const,
+          },
+        ],
+      },
+    ];
+  }
+  const links = listed.value.map((link) => ({
     ...link,
     label: machineLabel(link.label),
   }));
@@ -290,6 +323,7 @@ const collect = Effect.fn("DayReview.collect")(function* (
     if (runningBoxes === null || boxId === null) return "whether the box is running is unknown";
     return runningBoxes.has(boxId) ? null : "paused box";
   };
+  const detailSlots = yield* Semaphore.make(LINKED_DETAIL_CONCURRENCY);
   const remote = yield* Effect.forEach(
     links.filter((link) => link.status !== "expired" && link.environmentId !== input.environmentId),
     (link) => {
@@ -317,20 +351,7 @@ const collect = Effect.fn("DayReview.collect")(function* (
             leftovers: [],
             leftoverChecks: [],
           })
-        : collectLinkedMachine(linked, link, window).pipe(
-            Effect.timeoutOption(LINKED_MACHINE_TIMEOUT_MS),
-            Effect.map(
-              Option.getOrElse((): DayReviewMachine => ({
-                machine: link.label,
-                environmentId: link.environmentId,
-                reachable: false,
-                error: "it did not answer within 2 minutes",
-                threads: [],
-                routineRuns: [],
-                leftovers: [],
-                leftoverChecks: [],
-              })),
-            ),
+        : collectLinkedMachine(linked, link, window, deadlineMs, detailSlots).pipe(
             Effect.catchCause((cause) =>
               Effect.succeed<DayReviewMachine>({
                 machine: link.label,
@@ -345,7 +366,7 @@ const collect = Effect.fn("DayReview.collect")(function* (
             ),
           );
     },
-    { concurrency: 3 },
+    { concurrency: "unbounded" },
   );
   return [local, ...remote];
 });
@@ -447,8 +468,14 @@ export const computeDayReview = Effect.fn("DayReview.compute")(function* (
   });
 
   const finishedAt = () => Clock.currentTimeMillis.pipe(Effect.map(isoAt));
-  const capMs = input.timeCapMs ?? DAY_REVIEW_TIME_CAP_MS;
-  const outcome = yield* run.pipe(Effect.timeoutOption(capMs), Effect.exit);
+  const computeCapMs = input.timeCapMs ?? DAY_REVIEW_TIME_CAP_MS;
+  const capMs =
+    input.computeDeadlineMs === undefined
+      ? computeCapMs
+      : Math.min(computeCapMs, input.computeDeadlineMs - (yield* Clock.currentTimeMillis));
+  const outcome = yield* (
+    capMs <= 0 ? Effect.succeedNone : run.pipe(Effect.timeoutOption(capMs))
+  ).pipe(Effect.exit);
   if (outcome._tag === "Failure") {
     return buildRecord(input, progress, yield* finishedAt(), "failed", errorText(outcome.cause));
   }
@@ -457,7 +484,10 @@ export const computeDayReview = Effect.fn("DayReview.compute")(function* (
     progress.calls.filter((call) => call.error === null).map((call) => call.chunk),
   );
   if (Option.isNone(outcome.value)) {
-    const stopped = `stopped at the ${capLabel(capMs)} cap`;
+    const stopped =
+      capMs < computeCapMs
+        ? "stopped at the stage's review deadline"
+        : `stopped at the ${capLabel(capMs)} cap`;
     // Chunks that finished keep their findings: the review is partial, not lost.
     return reviewed.size === 0
       ? buildRecord(input, progress, yield* finishedAt(), "timed_out", stopped)
@@ -890,12 +920,13 @@ export const runDayReviewStage = (input: DayReviewInput): Effect.Effect<string> 
  * timed-out record when the stage runs out, so the next review reports the night it lost.
  */
 export const capDayReviewStage = <E, R>(
-  stage: Effect.Effect<string, E, R>,
+  stage: (startedMs: number) => Effect.Effect<string, E, R>,
   target: DayReviewStageTarget,
   stageMs: number,
   saveMs: number,
 ): Effect.Effect<string, E, R> =>
-  stage.pipe(
+  Clock.currentTimeMillis.pipe(
+    Effect.flatMap((startedMs) => stage(startedMs)),
     Effect.timeoutOption(stageMs - saveMs),
     Effect.flatMap(
       Option.match({

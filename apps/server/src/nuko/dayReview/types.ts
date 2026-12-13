@@ -61,6 +61,7 @@ export interface DayReviewLeftoverCheck {
   readonly source: string;
   readonly checked: boolean;
   readonly reason?: string | undefined;
+  readonly deadlineReached?: true | undefined;
 }
 
 export interface DayReviewLeftover {

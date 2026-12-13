@@ -40,6 +40,8 @@ const MODEL_RESPONSE_TIMEOUT = "2 minutes";
 const STAGE_TIMEOUT_MS = 5 * 60_000;
 /** The end of the stage's time kept for saving a timed-out record. */
 const STAGE_SAVE_RESERVE_MS = 5_000;
+/** Time for cancelling provider work, saving the review and delivering findings to RSI. */
+const REVIEW_FINALIZE_RESERVE_MS = 25_000;
 const BOX_LIST_TIMEOUT = "30 seconds";
 
 /**
@@ -169,7 +171,7 @@ export const makeDayReviewRunner = Effect.gen(function* () {
     readonly managedHooks: Effect.Effect<boolean>;
   }): Effect.Effect<string> =>
     capDayReviewStage(
-      Effect.gen(function* () {
+      Effect.fnUntraced(function* (stageStartedMs: number) {
         const descriptor = Option.isSome(environment)
           ? yield* environment.value.getDescriptor.pipe(
               Effect.asSome,
@@ -194,6 +196,8 @@ export const makeDayReviewRunner = Effect.gen(function* () {
           sql: input.sql,
           occurrenceId: input.occurrenceId,
           taskId: input.taskId,
+          computeDeadlineMs:
+            stageStartedMs + STAGE_TIMEOUT_MS - STAGE_SAVE_RESERVE_MS - REVIEW_FINALIZE_RESERVE_MS,
           botThreadId: input.botThreadId,
           startedAt: input.startedAt,
           machine: Option.match(descriptor, {
@@ -226,8 +230,8 @@ export const makeDayReviewRunner = Effect.gen(function* () {
           // `instabox ls` wakes nothing; it runs only when this server owns boxes.
           runningBoxes: Option.isSome(homeEnvironmentId)
             ? input.sql<{ readonly n: number }>`
-              SELECT COUNT(*) AS n FROM nuko_boxes WHERE state NOT IN ('deleted', 'failed')
-            `.pipe(
+            SELECT COUNT(*) AS n FROM nuko_boxes WHERE state NOT IN ('deleted', 'failed')
+          `.pipe(
                 // No box table: this server has never made a box.
                 Effect.orElseSucceed(() => [{ n: 0 }]),
                 Effect.flatMap((rows) =>
@@ -249,7 +253,7 @@ export const makeDayReviewRunner = Effect.gen(function* () {
               )
             : undefined,
         });
-      }).pipe(Effect.scoped),
+      }, Effect.scoped),
       input,
       STAGE_TIMEOUT_MS,
       STAGE_SAVE_RESERVE_MS,

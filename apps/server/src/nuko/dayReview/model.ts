@@ -5,6 +5,7 @@ import type {
 } from "@t3tools/provider-core/server/textGeneration";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
 
 import { holdsSecret, maskSecretsIn, secretSpans } from "../memory/secrets.ts";
 import { formatMiamiTime } from "./time.ts";
@@ -775,6 +776,7 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
   }
   const primary = clampDayReviewModel(input.primary);
   const fallback = input.fallback === null ? null : clampDayReviewModel(input.fallback);
+  const calls = yield* Semaphore.make(input.concurrency ?? DAY_REVIEW_MODEL_CONCURRENCY);
 
   const attempt = Effect.fn("DayReview.modelCall")(function* (
     chunk: DayReviewChunk,
@@ -849,14 +851,17 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
   yield* Effect.forEach(
     input.plan.chunks,
     (chunk) =>
-      attempt(chunk, primary, false).pipe(
-        Effect.flatMap((ok) =>
-          ok || fallback === null || sameSelection(fallback, primary)
-            ? Effect.void
-            : attempt(chunk, fallback, true).pipe(Effect.asVoid),
+      calls
+        .withPermit(attempt(chunk, primary, false))
+        .pipe(
+          Effect.flatMap((ok) =>
+            ok || fallback === null || sameSelection(fallback, primary)
+              ? Effect.void
+              : calls.withPermit(attempt(chunk, fallback, true)).pipe(Effect.asVoid),
+          ),
         ),
-      ),
-    { concurrency: input.concurrency ?? DAY_REVIEW_MODEL_CONCURRENCY, discard: true },
+    // Each retry queues behind primary calls that are still waiting for a permit.
+    { concurrency: "unbounded", discard: true },
   );
 });
 

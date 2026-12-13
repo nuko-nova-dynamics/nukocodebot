@@ -6,13 +6,23 @@ import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderInstanceId, TextGenerationError, type ModelSelection } from "@t3tools/contracts";
+import {
+  ProjectId,
+  ProviderInstanceId,
+  TextGenerationError,
+  ThreadId,
+  TurnItemId,
+  type ModelSelection,
+  type OrchestratorMcpThreadListItem,
+} from "@t3tools/contracts";
 import { DayReviewOutput } from "@t3tools/provider-core/server/textGenerationOperations";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { collectLocalThreads } from "./collector.ts";
@@ -34,6 +44,7 @@ import {
   type DayReviewGenerate,
   hasDayReviewThreadSignal,
   planDayReviewChunks,
+  runDayReviewModelPass,
   triageDayReviewMachines,
 } from "./model.ts";
 import { withoutClaudeUnderManagedHooks } from "./routine.ts";
@@ -590,6 +601,48 @@ describe("day review model pass", () => {
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 
+  it.effect("starts a queued primary call before retrying a failed chunk", () =>
+    Effect.gen(function* () {
+      const local = machine({ threads: [thread({ threadId: "primary-first" })] });
+      const remote = machine({
+        machine: "remote",
+        threads: [thread({ threadId: "primary-queued", machine: "remote" })],
+      });
+      const machines = [local, remote];
+      const attempts: Array<[number, boolean]> = [];
+      const error = new TextGenerationError({
+        operation: "generateDayReview",
+        detail: "Model timeout.",
+      });
+      yield* runDayReviewModelPass({
+        plan: planDayReviewChunks(machines, {
+          maxChunks: 2,
+          chunkChars: 8_000,
+          standingRules: "",
+          windowStart: SINCE,
+          windowEnd: UNTIL,
+        }),
+        machines,
+        standingRules: "",
+        windowStart: SINCE,
+        windowEnd: UNTIL,
+        primary: ember,
+        fallback: flash,
+        concurrency: 1,
+        generate: ({ modelSelection, prompt }) =>
+          modelSelection === flash || prompt.includes("primary-queued")
+            ? Effect.succeed({ findings: [] })
+            : Effect.yieldNow.pipe(Effect.andThen(Effect.fail(error))),
+        onCall: (call) => void attempts.push([call.chunk, call.fallback]),
+      });
+      assert.deepStrictEqual(attempts, [
+        [0, false],
+        [1, false],
+        [0, true],
+      ]);
+    }),
+  );
+
   it("runs every review call at low reasoning, whatever the dream's level", () => {
     const max = { ...flash, options: [{ id: "variant", value: "max" }] };
     assert.deepStrictEqual(clampDayReviewModel(max).options, [{ id: "variant", value: "low" }]);
@@ -736,7 +789,7 @@ describe("day review stage", () => {
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* seedDay(sql);
-      const section = yield* capDayReviewStage(Effect.never, baseInput(sql), 300, 100);
+      const section = yield* capDayReviewStage(() => Effect.never, baseInput(sql), 300, 100);
       assert.include(section, "Day review unavailable: stopped at");
       const saved = yield* findDayReview(sql, "occ:1");
       assert.strictEqual(saved?.status, "timed_out");
@@ -750,6 +803,125 @@ describe("day review stage", () => {
         saved,
       );
       assert.strictEqual(next.windowStart, SINCE);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect("saves completed work when setup consumes the compute budget", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedDay(sql);
+      const input = baseInput(sql, { generate: () => Effect.never });
+      const fiber = yield* capDayReviewStage(
+        (startedMs) =>
+          Effect.sleep("40 seconds").pipe(
+            Effect.andThen(runDayReviewStage({ ...input, computeDeadlineMs: startedMs + 270_000 })),
+          ),
+        input,
+        300_000,
+        5_000,
+      ).pipe(Effect.forkChild);
+      yield* TestClock.adjust("5 minutes");
+      yield* Fiber.join(fiber);
+      const saved = yield* findDayReview(sql, "occ:1");
+      assert.strictEqual(saved?.status, "timed_out");
+      assert.strictEqual(saved?.machines[0]?.threads, 1);
+      assert.isTrue(saved!.findings.some((finding) => finding.kind === "pr_open_unwatched"));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect("keeps completed peer reads and shows the gap when a detail read stalls", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedDay(sql);
+      const peerThread: OrchestratorMcpThreadListItem = {
+        threadId: ThreadId.make("thread:remote"),
+        projectId: ProjectId.make("project:remote"),
+        title: "Remote work",
+        createdBy: "user",
+        creationSource: "web",
+        status: "idle",
+        latestRunId: null,
+        providerInstanceId: ember.instanceId,
+        model: ember.model,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        linkedPullRequest: null,
+        settled: false,
+        settledAt: null,
+        snoozed: false,
+        snoozedUntil: null,
+        parentThreadId: null,
+        relationshipToParent: null,
+        itemCount: 1,
+        createdAt: IN_WINDOW,
+        updatedAt: IN_WINDOW,
+      };
+      const report = "The peer report arrived before the deadline.";
+      const peerLabel = `Peer ${"x".repeat(74)}`;
+      const prompts: string[] = [];
+      const input = baseInput(sql, {
+        generate: ({ prompt }) =>
+          Effect.sync(() => {
+            prompts.push(prompt);
+            return { findings: [] };
+          }),
+        linked: {
+          links: Effect.succeed([{ environmentId: "peer", label: peerLabel, status: "reachable" }]),
+          listThreads: () =>
+            Effect.succeed({
+              currentThreadId: null,
+              projectId: null,
+              threads: [peerThread],
+              nextCursor: null,
+              total: 1,
+            }),
+          readThread: (_environmentId, _threadId, from) =>
+            from === "start"
+              ? Effect.never
+              : Effect.succeed({
+                  thread: {
+                    ...peerThread,
+                    activeRunId: null,
+                    titleRegeneration: null,
+                    branch: null,
+                    worktreePath: null,
+                    runCount: 0,
+                    pendingRequestCount: 0,
+                    archived: false,
+                  },
+                  recentRuns: [],
+                  items: [
+                    {
+                      position: 0,
+                      visibility: "local",
+                      sourceThreadId: peerThread.threadId,
+                      itemId: TurnItemId.make("item:peer-report"),
+                      runId: null,
+                      messageId: null,
+                      createdBy: "agent",
+                      creationSource: "server",
+                      type: "assistant_message",
+                      status: "completed",
+                      title: null,
+                      text: report,
+                      textTruncated: false,
+                      updatedAt: IN_WINDOW,
+                    },
+                  ],
+                  nextPosition: null,
+                  hasMore: false,
+                }),
+        },
+      });
+      const fiber = yield* computeDayReview(input, null).pipe(Effect.forkChild);
+      yield* TestClock.adjust("2 minutes");
+      const record = yield* Fiber.join(fiber);
+      assert.strictEqual(record.machines.find((entry) => entry.machine === peerLabel)?.threads, 1);
+      assert.isTrue(prompts.some((prompt) => prompt.includes(report)));
+      assert.include(
+        dayReviewSection(record),
+        "1 of the thread reads hit the linked collection cap",
+      );
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 
@@ -786,7 +958,12 @@ describe("day review stage", () => {
       const lastReview = "2026-12-07T08:00:00.000Z";
       const earlier = yield* computeDayReview(baseInput(sql, { occurrenceId: "occ:0" }), null);
       yield* saveDayReview(sql, { ...earlier, startedAt: lastReview, status: "completed" });
-      yield* capDayReviewStage(Effect.never, baseInput(sql, { windowStart: undefined }), 300, 100);
+      yield* capDayReviewStage(
+        () => Effect.never,
+        baseInput(sql, { windowStart: undefined }),
+        300,
+        100,
+      );
       const saved = yield* findDayReview(sql, "occ:1");
       assert.strictEqual(saved?.status, "timed_out");
       assert.strictEqual(saved?.windowStart, lastReview);

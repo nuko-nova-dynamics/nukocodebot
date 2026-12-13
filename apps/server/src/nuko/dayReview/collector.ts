@@ -6,10 +6,12 @@ import {
   type OrchestratorMcpThreadListResult,
   type OrchestratorMcpThreadReadResult,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Result from "effect/Result";
+import type * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import type * as Semaphore from "effect/Semaphore";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
@@ -608,6 +610,8 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
   reader: LinkedReader,
   link: { readonly environmentId: string; readonly label: string },
   window: { readonly windowStart: string; readonly windowEnd: string },
+  deadlineMs: number,
+  detailSlots: Semaphore.Semaphore,
 ) {
   const sinceMs = Date.parse(window.windowStart);
   const untilMs = Date.parse(window.windowEnd);
@@ -623,13 +627,37 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
   });
   const listed: Array<OrchestratorMcpThreadListResult["threads"][number]> = [];
   const gaps: Array<DayReviewLeftoverCheck> = [];
-  const gap = (source: string, reason: string) =>
-    void gaps.push({ source, checked: false, reason });
+  const gap = (source: string, reason: string, deadlineReached?: true) =>
+    void gaps.push({ source, checked: false, reason, deadlineReached });
+  const capReached = "the linked collection cap was reached";
+  const withinBudget = <A, E>(read: Effect.Effect<A, E>) =>
+    Clock.currentTimeMillis.pipe(
+      Effect.flatMap((now) =>
+        deadlineMs <= now ? Effect.succeedNone : read.pipe(Effect.timeoutOption(deadlineMs - now)),
+      ),
+    );
   let cursor: number | null = 0;
   for (let page = 0; page < LINKED_LIST_PAGES && cursor !== null; page += 1) {
-    const result: Result.Result<OrchestratorMcpThreadListResult, LinkedReadError> = yield* reader
-      .listThreads(link.environmentId, cursor)
-      .pipe(Effect.result);
+    const pageResult: Option.Option<
+      Result.Result<OrchestratorMcpThreadListResult, LinkedReadError>
+    > = yield* withinBudget(reader.listThreads(link.environmentId, cursor).pipe(Effect.result));
+    if (Option.isNone(pageResult)) {
+      if (page === 0) {
+        return {
+          ...unreachable(capReached),
+          reachable: true,
+          error: null,
+          leftoverChecks: [
+            { source: "threads", checked: false, reason: capReached, deadlineReached: true },
+          ],
+        } satisfies DayReviewMachine;
+      }
+      gap("older threads", capReached, true);
+      cursor = null;
+      break;
+    }
+    const result: Result.Result<OrchestratorMcpThreadListResult, LinkedReadError> =
+      pageResult.value;
     if (result._tag === "Failure") {
       if (page === 0) return unreachable(failureText(result.failure));
       gap("older threads", `a thread list page failed: ${failureText(result.failure)}`);
@@ -651,25 +679,29 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
       "thread briefs and reports",
       `only the newest ${LINKED_DETAIL_READS} of ${inWindow.length} threads were read in full`,
     );
+  let cappedReads = 0;
   let failedReads = 0;
   let unknownPrs = 0;
+  const readDetail = (threadId: string, from: "start" | "end") =>
+    withinBudget(reader.readThread(link.environmentId, threadId, from).pipe(Effect.option)).pipe(
+      Effect.map((result) => {
+        if (Option.isNone(result)) cappedReads += 1;
+        else if (Option.isNone(result.value)) failedReads += 1;
+        return Option.flatten(result);
+      }),
+    );
   const threads = yield* Effect.forEach(
     inWindow.slice(0, DAY_REVIEW_MAX_THREADS_PER_MACHINE),
     (item, index) =>
       Effect.gen(function* () {
-        const detail =
+        const [start, end] =
           index < LINKED_DETAIL_READS
-            ? yield* Effect.all(
-                [
-                  reader.readThread(link.environmentId, item.threadId, "start").pipe(Effect.option),
-                  reader.readThread(link.environmentId, item.threadId, "end").pipe(Effect.option),
-                ],
-                { concurrency: 2 },
+            ? yield* detailSlots.withPermit(
+                Effect.all([readDetail(item.threadId, "start"), readDetail(item.threadId, "end")], {
+                  concurrency: 2,
+                }),
               )
             : [Option.none(), Option.none()];
-        const [start, end] = detail;
-        if (index < LINKED_DETAIL_READS && (Option.isNone(start) || Option.isNone(end)))
-          failedReads += 1;
         const firstUser = Option.getOrUndefined(start)?.items.find(
           (entry) => entry.type === "user_message" || entry.createdBy === "user",
         );
@@ -747,6 +779,8 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
       }),
     { concurrency: 4 },
   );
+  if (cappedReads > 0)
+    gap("thread details", `${cappedReads} of the thread reads hit the linked collection cap`, true);
   if (failedReads > 0) gap("thread details", `${failedReads} thread reads failed`);
   if (unknownPrs > 0)
     gap(
