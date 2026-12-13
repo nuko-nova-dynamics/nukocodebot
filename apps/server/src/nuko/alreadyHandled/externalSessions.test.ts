@@ -235,13 +235,13 @@ describe("AlreadyHandled external session scanner", () => {
 
         // 2. Claude: one standalone session with secret, one duplicate of a Nuko thread, one scratch dir to skip
         writeFileWithMtime(
-          NodePath.join(claudeDir, "-Users-owner-Projects-droppace", "claude-standalone.jsonl"),
+          NodePath.join(claudeDir, "-Users-owner-Projects-reelapp", "claude-standalone.jsonl"),
           [
             JSON.stringify({
               type: "user",
               isCompactSummary: true,
               sessionId: "claude-standalone",
-              cwd: "/Users/owner/Projects/droppace",
+              cwd: "/Users/owner/Projects/reelapp",
               gitBranch: "feat/video-compress",
               timestamp: recentIso,
               message: {
@@ -252,7 +252,7 @@ describe("AlreadyHandled external session scanner", () => {
             JSON.stringify({
               type: "user",
               sessionId: "claude-standalone",
-              cwd: "/Users/owner/Projects/droppace",
+              cwd: "/Users/owner/Projects/reelapp",
               gitBranch: "feat/video-compress",
               timestamp: recentIso,
               message: {
@@ -263,13 +263,13 @@ describe("AlreadyHandled external session scanner", () => {
             JSON.stringify({
               type: "user",
               sessionId: "claude-standalone",
-              cwd: "/Users/owner/Projects/droppace",
+              cwd: "/Users/owner/Projects/reelapp",
               gitBranch: "feat/video-compress",
               timestamp: recentIso,
               message: {
                 role: "user",
                 content:
-                  "<system-reminder>internal</system-reminder>Compress /Users/owner/Videos/DropPace reel MP4 size below 25MB",
+                  "<system-reminder>internal</system-reminder>Compress /Users/owner/Videos/ReelApp reel MP4 size below 25MB",
               },
             }),
             JSON.stringify({
@@ -531,7 +531,7 @@ describe("AlreadyHandled external session scanner", () => {
         expect(claude).toBeDefined();
         expect(claude?.source).toBe("claude_session");
         expect(claude?.branch).toBe("feat/video-compress");
-        expect(claude?.firstUser).toBe("Compress ~/Videos/DropPace reel MP4 size below 25MB");
+        expect(claude?.firstUser).toBe("Compress ~/Videos/ReelApp reel MP4 size below 25MB");
         expect(claude?.firstUser).not.toContain("/Users/owner");
         expect(claude?.lastMsg).toBe("Shrunk reel to 14.2MB with ffmpeg CRF 26.");
 

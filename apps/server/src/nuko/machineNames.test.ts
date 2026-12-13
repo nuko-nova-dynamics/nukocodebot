@@ -60,7 +60,7 @@ it("keeps a worker box's label for memory scope but never calls a run on it a fa
 
 it("recognises worker boxes by label, including boxes another machine made", () => {
   expect(isWorkerBoxLabel("nuko-box-1210-0412-ab12")).toBe(true);
-  expect(isWorkerBoxLabel("nuko-worker-neon-box")).toBe(true);
+  expect(isWorkerBoxLabel("nuko-worker-teal-box")).toBe(true);
   expect(isWorkerBoxLabel("home-server")).toBe(false);
   expect(isWorkerBoxLabel("Build Studio")).toBe(false);
 });

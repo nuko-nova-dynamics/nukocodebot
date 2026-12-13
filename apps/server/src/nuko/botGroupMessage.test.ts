@@ -23,7 +23,7 @@ import { nukoSendGroupMessage } from "./botGroupMessage.ts";
 const home = EnvironmentId.make("env-home");
 const mac = EnvironmentId.make("env-mac");
 const nicoId = ThreadId.make("bot-nico");
-const jwcId = ThreadId.make("bot-acme");
+const churchId = ThreadId.make("bot-acme");
 const acmeWebId = ThreadId.make("bot-acme-web");
 const projectId = ProjectId.make("project-1");
 
@@ -81,11 +81,11 @@ function makeHarness(options: HarnessOptions) {
       ),
     ],
     [
-      jwcId,
+      churchId,
       makeBotShell(
-        jwcId,
+        churchId,
         "Acme",
-        options.callerId === jwcId ? (options.callerRunId ?? null) : null,
+        options.callerId === churchId ? (options.callerRunId ?? null) : null,
       ),
     ],
   ]);
@@ -120,7 +120,7 @@ function makeHarness(options: HarnessOptions) {
       Effect.succeed(
         [
           { threadId: nicoId, name: "Nico" },
-          { threadId: jwcId, name: "Acme" },
+          { threadId: churchId, name: "Acme" },
         ].filter((b) => b.threadId !== excludeId),
       ),
   } as unknown as BotService.BotService["Service"]);
@@ -211,7 +211,7 @@ describe("nukoSendGroupMessage", () => {
           ],
         );
         assert.strictEqual(localSends.length, 1);
-        assert.strictEqual(localSends[0]?.threadId, jwcId);
+        assert.strictEqual(localSends[0]?.threadId, churchId);
         assert.strictEqual(localSends[0]?.message, "Sunday lunch at 1pm?");
         assert.strictEqual(localSends[0]?.nukoBotGroup?.groupId, "life-chat");
         assert.strictEqual(localSends[0]?.nukoBotGroup?.hop, 0);
@@ -238,16 +238,16 @@ describe("nukoSendGroupMessage", () => {
       Effect.gen(function* () {
         const runId = RunId.make("run-group-reply");
         const nicoMember = { threadId: nicoId, environmentId: home, name: "Nico" };
-        const jwcMember = { threadId: jwcId, environmentId: home, name: "Acme" };
+        const churchMember = { threadId: churchId, environmentId: home, name: "Acme" };
         const acmeWebMember = { threadId: acmeWebId, environmentId: mac, name: "Acme Web" };
-        const members = [nicoMember, jwcMember, acmeWebMember];
+        const members = [nicoMember, churchMember, acmeWebMember];
         const now = DateTime.makeUnsafe(Date.parse("2026-12-08T18:00:00.000Z"));
 
         // First group post (Nico, hop 1) + a steered second group post (Acme Web, hop 0) in the same run.
         const callerTurnItems = [
           {
             id: TurnItemId.make("ti-1"),
-            threadId: jwcId,
+            threadId: churchId,
             runId,
             type: "user_message",
             messageId: MessageId.make("m-in-1"),
@@ -269,7 +269,7 @@ describe("nukoSendGroupMessage", () => {
           },
           {
             id: TurnItemId.make("ti-2"),
-            threadId: jwcId,
+            threadId: churchId,
             runId,
             type: "user_message",
             messageId: MessageId.make("m-in-2"),
@@ -292,7 +292,7 @@ describe("nukoSendGroupMessage", () => {
         ];
 
         const { layer, localSends, dispatched, remoteCalls } = makeHarness({
-          callerId: jwcId,
+          callerId: churchId,
           callerRunId: runId,
           callerTurnItems,
         });
@@ -329,16 +329,16 @@ describe("nukoSendGroupMessage", () => {
     Effect.gen(function* () {
       const runId = RunId.make("run-deleted-target");
       const nicoMember = { threadId: nicoId, environmentId: home, name: "Nico" };
-      const jwcMember = { threadId: jwcId, environmentId: home, name: "Acme" };
+      const churchMember = { threadId: churchId, environmentId: home, name: "Acme" };
       const now = DateTime.makeUnsafe(Date.parse("2026-12-08T18:00:00.000Z"));
       const { layer, dispatched } = makeHarness({
-        callerId: jwcId,
+        callerId: churchId,
         callerRunId: runId,
         deletedLocalIds: new Set([nicoId]),
         callerTurnItems: [
           {
             id: TurnItemId.make("ti-del"),
-            threadId: jwcId,
+            threadId: churchId,
             runId,
             type: "user_message",
             messageId: MessageId.make("m-del"),
@@ -352,7 +352,7 @@ describe("nukoSendGroupMessage", () => {
               hop: 0,
               recentSpeakers: [nukoBotGroupMemberKey(nicoId, home)],
               sender: nicoMember,
-              members: [nicoMember, jwcMember],
+              members: [nicoMember, churchMember],
             } satisfies NukoBotGroupMeta,
             startedAt: now,
             completedAt: now,
@@ -378,15 +378,15 @@ describe("nukoSendGroupMessage", () => {
     Effect.gen(function* () {
       const runId = RunId.make("run-mention");
       const nicoMember = { threadId: nicoId, environmentId: home, name: "Nico" };
-      const jwcMember = { threadId: jwcId, environmentId: home, name: "Acme" };
+      const churchMember = { threadId: churchId, environmentId: home, name: "Acme" };
       const now = DateTime.makeUnsafe(Date.parse("2026-12-08T18:00:00.000Z"));
       const { layer, localSends, dispatched } = makeHarness({
-        callerId: jwcId,
+        callerId: churchId,
         callerRunId: runId,
         callerTurnItems: [
           {
             id: TurnItemId.make("ti-mention"),
-            threadId: jwcId,
+            threadId: churchId,
             runId,
             type: "user_message",
             messageId: MessageId.make("m-mention"),
@@ -400,7 +400,7 @@ describe("nukoSendGroupMessage", () => {
               hop: 0,
               recentSpeakers: [nukoBotGroupMemberKey(nicoId, home)],
               sender: nicoMember,
-              members: [nicoMember, jwcMember],
+              members: [nicoMember, churchMember],
             } satisfies NukoBotGroupMeta,
             startedAt: now,
             completedAt: now,
@@ -431,12 +431,12 @@ describe("nukoSendGroupMessage", () => {
         const originalRunId = RunId.make("run-orig");
         const resumedRunId = RunId.make("run-resumed");
         const nicoMember = { threadId: nicoId, environmentId: home, name: "Nico" };
-        const jwcMember = { threadId: jwcId, environmentId: home, name: "Acme" };
+        const churchMember = { threadId: churchId, environmentId: home, name: "Acme" };
         const acmeWebMember = { threadId: acmeWebId, environmentId: mac, name: "Acme Web" };
         const now = DateTime.makeUnsafe(Date.parse("2026-12-08T18:00:00.000Z"));
 
         const { layer, localSends, dispatched, remoteCalls } = makeHarness({
-          callerId: jwcId,
+          callerId: churchId,
           callerRunId: resumedRunId,
           callerRuns: [
             { id: originalRunId },
@@ -445,7 +445,7 @@ describe("nukoSendGroupMessage", () => {
           callerTurnItems: [
             {
               id: TurnItemId.make("ti-orig"),
-              threadId: jwcId,
+              threadId: churchId,
               runId: originalRunId,
               type: "user_message",
               messageId: MessageId.make("m-orig"),
@@ -459,7 +459,7 @@ describe("nukoSendGroupMessage", () => {
                 hop: 1,
                 recentSpeakers: [nukoBotGroupMemberKey(nicoId, home)],
                 sender: nicoMember,
-                members: [nicoMember, jwcMember],
+                members: [nicoMember, churchMember],
               } satisfies NukoBotGroupMeta,
               startedAt: now,
               completedAt: now,
@@ -468,7 +468,7 @@ describe("nukoSendGroupMessage", () => {
             // Later passive record expanded the roster to include Acme Web.
             {
               id: TurnItemId.make("ti-passive-roster"),
-              threadId: jwcId,
+              threadId: churchId,
               runId: null,
               type: "notification",
               source: {
@@ -476,7 +476,7 @@ describe("nukoSendGroupMessage", () => {
                 groupId: "life-chat",
                 groupName: "Life chat",
                 sender: nicoMember,
-                members: [nicoMember, jwcMember, acmeWebMember],
+                members: [nicoMember, churchMember, acmeWebMember],
               },
               outcome: "completed",
               summary: "Added Acme Web.",

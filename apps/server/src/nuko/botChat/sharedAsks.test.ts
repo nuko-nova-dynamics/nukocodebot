@@ -264,7 +264,7 @@ it.effect(
     Effect.gen(function* () {
       const worker = makeWorker();
       // The Acme Bot on laptop and a Bot on another server both relayed the question.
-      const hermes = yield* chatOnServer;
+      const homeServer = yield* chatOnServer;
       const other = yield* chatOnServer;
       const relay = (chat: NukoBotChat.NukoBotChat["Service"], botId: ThreadId) =>
         asBot(
@@ -274,24 +274,24 @@ it.effect(
           Effect.provideService(NukoBotChat.NukoBotChat, chat),
           Effect.map(cardOf),
         );
-      const jwcCard = yield* relay(hermes, acme);
+      const churchCard = yield* relay(homeServer, acme);
       const nicoCard = yield* relay(other, nico);
-      const onHermes = deliveryOn(hermes, worker.port);
-      const hermesDelivery = yield* onHermes.make;
+      const onHomeServer = deliveryOn(homeServer, worker.port);
+      const homeServerDelivery = yield* onHomeServer.make;
       const otherDelivery = yield* deliveryOn(other, worker.port).make;
 
-      const recorded = yield* hermesDelivery.answer({
+      const recorded = yield* homeServerDelivery.answer({
         threadId: acme,
-        questionId: jwcCard,
+        questionId: churchCard,
         answer: { option: 0 },
         client: "web",
       });
       assert.isTrue(recorded.accepted);
-      yield* hermesDelivery.reconcile;
+      yield* homeServerDelivery.reconcile;
       // The worker got the option it offered, in its own value.
       assert.deepStrictEqual(worker.answers, [{ stream: "yes" }]);
-      assert.strictEqual((yield* hermes.delivery.find(jwcCard))?.sourceState, "sent");
-      const toBot = onHermes.dispatched.find((command) => command.type === "message.dispatch");
+      assert.strictEqual((yield* homeServer.delivery.find(churchCard))?.sourceState, "sent");
+      const toBot = onHomeServer.dispatched.find((command) => command.type === "message.dispatch");
       assert.include(toBot?.text, "> A. Yes, turn it on");
       assert.include(
         toBot?.text,

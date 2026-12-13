@@ -21,7 +21,7 @@ Shared, append-friendly record of baseline telemetry, hypotheses, experiments, c
 | `the owner's Mac`      | `gpt-sol`      | 36,668 |         3,915 |               0 |                181 |       13.3 |     106.8K |
 | `the owner's Mac`      | `claude-fable` |  7,018 |         3,661 |              88 |                  0 |        6.3 |     521.7K |
 | `the memory host`      | `gpt-sol`      | 36,945 |         1,568 |               0 |                152 |       10.9 |      42.4K |
-| `desktop-289n73b`      | `claude-opus`  |  7,549 |         1,444 |              54 |                  3 |        9.7 |     191.3K |
+| `a Windows fleet host` | `claude-opus`  |  7,549 |         1,444 |              54 |                  3 |        9.7 |     191.3K |
 | `the local build host` | `gpt-sol`      |  8,811 |           817 |               0 |                 50 |        3.6 |      92.7K |
 | `another fleet host`   | `gpt-sol`      | 11,900 |           789 |               0 |                 56 |        4.1 |      66.3K |
 | `an older Mac`         | `gpt-sol`      |  4,961 |           441 |               - |                  - |          - |      88.9K |

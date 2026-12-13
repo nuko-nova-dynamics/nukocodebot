@@ -6453,14 +6453,14 @@ describe("ClaudeAdapterV2 background wake turns", () => {
               type: "message",
               role: "assistant",
               model: "claude-opus-4-6",
-              content: [{ type: "text", text: "Checking RepWitness." }],
+              content: [{ type: "text", text: "Checking FitLog." }],
             },
           }),
         );
         yield* harness.until(() =>
           harness.events.some(
             (event) =>
-              event.type === "message.updated" && event.message.text === "Checking RepWitness.",
+              event.type === "message.updated" && event.message.text === "Checking FitLog.",
           ),
         );
 

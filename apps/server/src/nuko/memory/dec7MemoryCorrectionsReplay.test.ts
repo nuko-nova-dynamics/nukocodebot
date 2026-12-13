@@ -353,7 +353,7 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
         const hindsightSummary =
           "On the laptop, select the ops@ Chrome profile by matching both its extensionInstanceId and its ops@ Gmail tab to avoid controlling the wrong profile.";
         const hindsightVerboseSource =
-          "Before any browser action on the laptop, run cua.getState() and select the ops@ Chrome profile by matching both its extensionInstanceId (d7eddc38-2c32-4087-a176-b80745b082cf as of December 6, 2026) and its ops@ Gmail tab. Never select it by browser ID or put a bare browser ID in a worker brief.";
+          "Before any browser action on the laptop, run cua.getState() and select the ops@ Chrome profile by matching both its extensionInstanceId (bfd8a8a9-6cc5-437c-816f-815593efad77 as of December 6, 2026) and its ops@ Gmail tab. Never select it by browser ID or put a bare browser ID in a worker brief.";
         const unrelatedSource = "The laptop runs macOS 15 with Chrome and Ardia installed.";
 
         graphiti.facts.set("nuko-shared", []);
@@ -940,7 +940,7 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
                     metadata: { nuko_scope_service: "Gmail", nuko_scope_machine: "laptop" },
                   },
                   {
-                    id: "g-oldmac",
+                    id: "g-oldlaptop",
                     text: "Use the ops@ Chrome profile on old laptop.",
                     metadata: { nuko_scope_service: "Gmail", nuko_scope_machine: "old laptop" },
                   },

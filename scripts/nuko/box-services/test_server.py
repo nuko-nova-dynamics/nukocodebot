@@ -50,16 +50,16 @@ class FakeCli:
             BOX_IP: {'Name': f'{BOX_NODE}.example.ts.net.', 'Tags': ['tag:agentbox']},
             LAPTOP_IP: {'Name': 'alex-laptop.example.ts.net.'},
             SUSPENDED_IP: {
-                'Name': 'nuko-worker-neon-box.example.ts.net.',
+                'Name': 'nuko-worker-teal-box.example.ts.net.',
                 'Tags': ['tag:agentbox'],
             },
             # A tagged node that named itself after the running box.
             IMPOSTOR_IP: {'Name': f'{BOX_NODE}.example.ts.net.', 'Tags': ['tag:agentbox']},
         }
-        self.box_ips = {BOX: [BOX_IP, 'fd7a:115c:a1e0::1'], 'neon-box': [SUSPENDED_IP]}
+        self.box_ips = {BOX: [BOX_IP, 'fd7a:115c:a1e0::1'], 'teal-box': [SUSPENDED_IP]}
         self.boxes = [
             {'name': BOX, 'state': 'running', 'metadata': {'role': 'nuko-worker'}},
-            {'name': 'neon-box', 'state': 'suspended', 'metadata': {'role': 'nuko-worker'}},
+            {'name': 'teal-box', 'state': 'suspended', 'metadata': {'role': 'nuko-worker'}},
             {'name': 'acme-film-gpu', 'state': 'running', 'metadata': {'role': 'acme-film-gpu'}},
         ]
         self.fail_instabox = False
@@ -268,7 +268,7 @@ class CallerCheckTest(unittest.TestCase):
         self.h.request('POST', RECALL, RECALL_BODY)
         listings = [c for c in self.h.cli.calls if c[1] == 'ls']
         self.assertEqual(len(listings), 1)
-        # neon-box resumes: after the 5 s floor a miss lists again.
+        # teal-box resumes: after the 5 s floor a miss lists again.
         self.h.cli.boxes[1]['state'] = 'running'
         self.h.clock.now += 6
         status, _ = self.h.request('POST', RECALL, RECALL_BODY, caller_ip=SUSPENDED_IP)

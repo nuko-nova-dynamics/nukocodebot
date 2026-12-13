@@ -55,11 +55,11 @@ The line needs a reason. A commit tag matches by prefix, so `Regression-waiver: 
 
 - every banned registration above;
 - a title that does not start with `#<number>` or a 7 to 40 character commit SHA;
-- a missing `// Regression for <tag>: <url>` comment above the test or its `describe`, or one that names a different tag;
-- a title with "known failure" that does not use `it.fails`, an `it.fails` without "known failure" in its title, and an `it.fails` without its `// Known failure: … originally fixed by <tag> <url>` comment;
+- a missing `// Regression for <tag>` comment above the test or its `describe`, one that names a different tag, or one followed by anything but `: <url>` (the link is optional);
+- a title with "known failure" that does not use `it.fails`, an `it.fails` without "known failure" in its title, and an `it.fails` without its `// Known failure: … originally fixed by <tag>` comment (a trailing `<url>` is optional);
 - an empty body and a body without `expect` or `assert`.
 
-`t3code/no-low-value-comments` bans PR numbers in comments everywhere else. In regression files it lets exactly the two lines above keep theirs (`Regression for <tag>: <url>` and `Known failure: … originally fixed by <tag> <url>`) and still reports any other PR number, so regression files need no disable for it.
+`t3code/no-low-value-comments` bans PR numbers in comments everywhere else. In regression files it lets exactly the two lines above keep theirs (`Regression for <tag>` and `Known failure: … originally fixed by <tag>`, each with an optional link) and still reports any other PR number, so regression files need no disable for it.
 
 The rule has no waiver of its own. To get past it, a PR adds `// oxlint-disable-next-line t3code/regression-test-conventions -- #563 <reason>` and waives `#563` in its body; the deletion guard fails on a new suppression without a waiver.
 

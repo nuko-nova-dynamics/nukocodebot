@@ -328,7 +328,7 @@ it.effect(
             },
           } as unknown as OrchestrationV2DomainEvent);
 
-          const remoteEnv = EnvironmentId.make("env:neon-box");
+          const remoteEnv = EnvironmentId.make("env:teal-box");
           const remoteWorker = ThreadId.make("thread:remote-neon");
           const remoteRun = RunId.make("run:remote-1");
           yield* openWork.linkedOpened({
@@ -337,7 +337,7 @@ it.effect(
             threadId: remoteWorker,
             runId: remoteRun,
             title: "Remote Neon",
-            machine: "neon-box",
+            machine: "teal-box",
             kind: "assignment",
             callerRun: null,
           });

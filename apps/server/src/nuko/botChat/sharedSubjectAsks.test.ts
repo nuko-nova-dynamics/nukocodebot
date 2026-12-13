@@ -427,8 +427,8 @@ it.effect("a Bot on a linked machine is refused for the card there and gets its 
     assert.lengthOf(yield* onHome.openQuestions(acmeWeb), 0);
 
     // Alex answers on box-1; the laptop finds it at its next look over the link.
-    const oledDelivery = deliveryOn(onLaptop);
-    yield* (yield* oledDelivery.make).answer({
+    const laptopDelivery = deliveryOn(onLaptop);
+    yield* (yield* laptopDelivery.make).answer({
       threadId: acme,
       questionId,
       answer: { text: "Yes, but only after 10am" },
@@ -569,10 +569,10 @@ it.effect("a Bot on a machine with no link back follows the card offered to it",
       machine: "laptop",
     });
     // Alex answers on the laptop, which offers the answered card at its next look.
-    const oled_ = deliveryOn(onLaptop, toHome);
-    const oledLooks = yield* oled_.make;
-    yield* oledLooks.answer({ threadId: acme, questionId, answer: { option: 1 }, client: "web" });
-    yield* oledLooks.followLinkedShared;
+    const laptop_ = deliveryOn(onLaptop, toHome);
+    const laptopLooks = yield* laptop_.make;
+    yield* laptopLooks.answer({ threadId: acme, questionId, answer: { option: 1 }, client: "web" });
+    yield* laptopLooks.followLinkedShared;
     const home_ = deliveryOn(onHome);
     const homeLooks = yield* home_.make;
     yield* homeLooks.followLinkedShared;

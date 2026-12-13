@@ -36,7 +36,7 @@ export const typed: OrchestrationV2ConversationMessage = {
   createdBy: "user",
   creationSource: "web",
   createdAt: at,
-  text: "/auto-gone-fishing Ship the missing RepWitness features.",
+  text: "/auto-gone-fishing Ship the missing FitLog features.",
   attachments: [],
 };
 

@@ -637,9 +637,9 @@
       "source": "nuko",
       "machine": "build-node",
       "environmentId": "env-build-node",
-      "link": "[RepWitness App UI Polish](t3-thread://v2/env-build-node/syn-36-nuko)",
-      "title": "RepWitness App UI Polish",
-      "project": "repwitness",
+      "link": "[FitLog App UI Polish](t3-thread://v2/env-build-node/syn-36-nuko)",
+      "title": "FitLog App UI Polish",
+      "project": "fitlog",
       "branch": "feat/ui-polish",
       "pullRequests": [],
       "model": "claude-opus-5-5",
@@ -647,8 +647,8 @@
       "settled": false,
       "createdAt": "2026-06-15T16:40:00.000Z",
       "updatedAt": "2026-06-15T17:24:00.000Z",
-      "firstUser": "Polish the RepWitness App UI screens, spacing, and card hierarchy, then prepare follow-up briefs for Nico to launch.",
-      "lastMsg": "Finished the RepWitness App UI polish pass and sent Nico the two follow-up launch briefs for notification sounds and camera capture."
+      "firstUser": "Polish the FitLog App UI screens, spacing, and card hierarchy, then prepare follow-up briefs for Nico to launch.",
+      "lastMsg": "Finished the FitLog App UI polish pass and sent Nico the two follow-up launch briefs for notification sounds and camera capture."
     },
     {
       "id": "syn-37-nuko",
@@ -927,19 +927,19 @@
       "request": "Investigate why nightly analytics exports timed out on the reporting cluster and raise the batch concurrency cap."
     },
     {
-      "id": "N17_repwitness_source_thread_requested_launch",
+      "id": "N17_fitlog_source_thread_requested_launch",
       "label": "new",
       "positive": false,
       "expectedIds": [],
       "excludeThreadIds": ["syn-36-nuko"],
-      "request": "RepWitness App UI Polish follow-up: wire notification sounds and camera capture settings per the brief sent to Nico."
+      "request": "FitLog App UI Polish follow-up: wire notification sounds and camera capture settings per the brief sent to Nico."
     },
     {
-      "id": "N18_repwitness_unrelated_launch",
+      "id": "N18_fitlog_unrelated_launch",
       "label": "related_but_different",
       "positive": false,
       "expectedIds": [],
-      "request": "RepWitness Backend Webhook Retry Queue: add exponential backoff and dead-letter alerting for missed event deliveries."
+      "request": "FitLog Backend Webhook Retry Queue: add exponential backoff and dead-letter alerting for missed event deliveries."
     },
     {
       "id": "N19_laptop_codex_login_vs_box_and_whatsapp",
