@@ -1,12 +1,20 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses HMAC-SHA256 and timingSafeEqual.
 import * as NodeCrypto from "node:crypto";
 
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { type EnvironmentId, NUKO_LEGACY_OWNER_VALUE, type ThreadId } from "@t3tools/contracts";
 
 import { ownerRegExp, renderOwnerText } from "../owner.ts";
 
 export type AttestedRuleScope = "shared" | "bot";
-export type AttestationSource = "julio_card_update" | "julio_preferences" | "julio_tombstone";
+/**
+ * Who set a rule or granted a task. Bundles and grants signed before the owner setting say
+ * {@link NUKO_LEGACY_OWNER_VALUE}; they still verify, and are read back as `"owner"`.
+ */
+type OwnerLabel = "owner" | typeof NUKO_LEGACY_OWNER_VALUE;
+const OWNER_LABELS: ReadonlyArray<OwnerLabel> = ["owner", NUKO_LEGACY_OWNER_VALUE];
+const isOwnerLabel = (value: unknown): value is OwnerLabel =>
+  value === "owner" || value === NUKO_LEGACY_OWNER_VALUE;
+export type AttestationSource = "owner_card_update" | "owner_preferences" | "owner_tombstone";
 
 export interface AttestedRuleRecord {
   readonly ruleId: string;
@@ -24,7 +32,7 @@ export interface LineageRuleEntry {
   readonly id: string;
   readonly scope: AttestedRuleScope;
   /** Only the owner sets rules in a bundle; a Bot-invented restriction never carries this origin. */
-  readonly origin: "julio";
+  readonly origin: "owner";
   readonly text: string;
 }
 
@@ -35,7 +43,7 @@ export interface LineageTombstoneEntry {
 }
 
 export interface LineageTaskGrant {
-  readonly grantedBy: "julio";
+  readonly grantedBy: "owner";
   readonly originBotThreadId: ThreadId;
   readonly originRunId: string;
   readonly grantedAtMs: number;
@@ -301,7 +309,7 @@ export const deriveTaskGrantFromOwnerTurn = (input: {
   }
 
   return {
-    grantedBy: "julio",
+    grantedBy: "owner",
     originBotThreadId: input.originBotThreadId,
     originRunId: originRunId.slice(0, 200),
     grantedAtMs: Math.trunc(input.grantedAtMs),
@@ -363,7 +371,7 @@ export const extractPreferenceRules = (
     if (!isRuleLine(line)) continue;
     const text = clipRuleEntry(ruleKey(line));
     const id = ruleIdFor("bot", botThreadId, text);
-    if (!byId.has(id)) byId.set(id, { id, scope: "bot", origin: "julio", text });
+    if (!byId.has(id)) byId.set(id, { id, scope: "bot", origin: "owner", text });
   }
   return [...byId.values()].slice(0, MAX_BUNDLE_RULES);
 };
@@ -371,8 +379,11 @@ export const extractPreferenceRules = (
 const byId = <T extends { readonly id: string }>(entries: ReadonlyArray<T>): ReadonlyArray<T> =>
   entries.toSorted((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
 
-const normalizeTaskGrant = (grant: LineageTaskGrant): LineageTaskGrant => ({
-  grantedBy: "julio",
+const normalizeTaskGrant = (
+  grant: LineageTaskGrant,
+  by: OwnerLabel = "owner",
+): LineageTaskGrant => ({
+  grantedBy: by as "owner",
   originBotThreadId: grant.originBotThreadId,
   originRunId: grant.originRunId.trim().slice(0, 200),
   grantedAtMs: Math.trunc(grant.grantedAtMs),
@@ -393,7 +404,7 @@ const normalizeTaskGrant = (grant: LineageTaskGrant): LineageTaskGrant => ({
 
 export const isValidTaskGrant = (value: unknown): value is LineageTaskGrant =>
   isObject(value) &&
-  value.grantedBy === "julio" &&
+  isOwnerLabel(value.grantedBy) &&
   isNonEmpty(value.originBotThreadId) &&
   isNonEmpty(value.originRunId) &&
   typeof value.grantedAtMs === "number" &&
@@ -431,7 +442,10 @@ export const mergeTaskGrants = (
   });
 };
 
-const normalizePayload = (payload: LineageBundlePayload): LineageBundlePayload => ({
+const normalizePayload = (
+  payload: LineageBundlePayload,
+  by: OwnerLabel = "owner",
+): LineageBundlePayload => ({
   version: 1,
   rootBotThreadId: payload.rootBotThreadId,
   rootBotName: payload.rootBotName.trim().slice(0, 200),
@@ -440,13 +454,15 @@ const normalizePayload = (payload: LineageBundlePayload): LineageBundlePayload =
   rules: byId(payload.rules.slice(0, MAX_BUNDLE_RULES)).map(({ id, scope, text }) => ({
     id,
     scope,
-    origin: "julio" as const,
+    origin: by as "owner",
     text,
   })),
   tombstones: byId(payload.tombstones.slice(0, MAX_BUNDLE_TOMBSTONES)).map(
     ({ id, text, reason }) => ({ id, text, reason }),
   ),
-  ...(payload.taskGrant === undefined ? {} : { taskGrant: normalizeTaskGrant(payload.taskGrant) }),
+  ...(payload.taskGrant === undefined
+    ? {}
+    : { taskGrant: normalizeTaskGrant(payload.taskGrant, by) }),
 });
 
 const hmacHex = (key: Buffer | string, body: string): string =>
@@ -487,7 +503,7 @@ const isValidPayload = (value: unknown): value is LineageBundlePayload =>
       isObject(rule) &&
       isNonEmpty(rule.id) &&
       (rule.scope === "bot" || rule.scope === "shared") &&
-      rule.origin === "julio" &&
+      isOwnerLabel(rule.origin) &&
       isNonEmpty(rule.text),
   ) &&
   Array.isArray(value.tombstones) &&
@@ -507,10 +523,13 @@ export const verifyLineageBundle = (
   signingKey: Buffer | string,
 ): { readonly valid: true; readonly payload: LineageBundlePayload } | { readonly valid: false } => {
   if (!isObject(bundle) || typeof bundle.signature !== "string") return { valid: false };
-  if (!isValidPayload(bundle.payload)) return { valid: false };
-  const payload = normalizePayload(bundle.payload);
-  return hexEqual(hmacHex(signingKey, JSON.stringify(payload)), bundle.signature)
-    ? { valid: true, payload }
+  const stored = bundle.payload;
+  if (!isValidPayload(stored)) return { valid: false };
+  const signature = bundle.signature;
+  return OWNER_LABELS.some((by) =>
+    hexEqual(hmacHex(signingKey, JSON.stringify(normalizePayload(stored, by))), signature),
+  )
+    ? { valid: true, payload: normalizePayload(stored) }
     : { valid: false };
 };
 
@@ -594,6 +613,7 @@ const peerBody = (payload: LineageBundlePayload, binding: PeerLineageBinding): s
  * Signs a peer bundle with a key derived from the link's bearer token, bound to the sender, tool,
  * and request id. Strips `taskGrant` from the legacy `x-nuko-rule-bundle` envelope so older peers
  * still verify rules and tombstones during staggered upgrades; task grants travel in `x-nuko-task-grant`.
+ * For the same reason its rules keep the origin older peers check for; this version reads either.
  */
 export const signPeerLineageBundleHeader = (
   payload: LineageBundlePayload,
@@ -606,7 +626,10 @@ export const signPeerLineageBundleHeader = (
   let rules = legacyBase.rules.slice(0, MAX_BUNDLE_RULES);
   let tombstones = legacyBase.tombstones.slice(0, MAX_BUNDLE_TOMBSTONES);
   for (;;) {
-    const normalized = normalizePayload({ ...legacyBase, rules, tombstones });
+    const normalized = normalizePayload(
+      { ...legacyBase, rules, tombstones },
+      NUKO_LEGACY_OWNER_VALUE,
+    );
     const signature = hmacHex(key, peerBody(normalized, binding));
     const encoded = Buffer.from(
       JSON.stringify({ payload: normalized, binding, signature }),
@@ -682,12 +705,14 @@ export const verifyPeerTaskGrantHeader = (
   ) {
     return undefined;
   }
-  const normalized = normalizeTaskGrant(taskGrant);
-  return hexEqual(
-    hmacHex(peerKey(expected.bearerToken), peerGrantBody(normalized, expected.binding)),
-    signature,
+  const key = peerKey(expected.bearerToken);
+  return OWNER_LABELS.some((by) =>
+    hexEqual(
+      hmacHex(key, peerGrantBody(normalizeTaskGrant(taskGrant, by), expected.binding)),
+      signature,
+    ),
   )
-    ? normalized
+    ? normalizeTaskGrant(taskGrant)
     : undefined;
 };
 
@@ -731,11 +756,10 @@ export const verifyPeerLineageBundleHeader = (
     return undefined;
   }
   const verifiedBinding = binding as unknown as PeerLineageBinding;
-  const normalized = normalizePayload(payload);
-  return hexEqual(
-    hmacHex(peerKey(expected.bearerToken), peerBody(normalized, verifiedBinding)),
-    signature,
+  const key = peerKey(expected.bearerToken);
+  return OWNER_LABELS.some((by) =>
+    hexEqual(hmacHex(key, peerBody(normalizePayload(payload, by), verifiedBinding)), signature),
   )
-    ? { payload: normalized, binding: verifiedBinding, signature }
+    ? { payload: normalizePayload(payload), binding: verifiedBinding, signature }
     : undefined;
 };

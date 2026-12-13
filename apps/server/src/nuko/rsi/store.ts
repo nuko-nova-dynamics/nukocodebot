@@ -963,6 +963,16 @@ export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
     CREATE UNIQUE INDEX IF NOT EXISTS nuko_rsi_policy_versions_unique_idx
     ON nuko_rsi_policy_versions (bot_thread_id, policy_kind, version)
   `;
+  // Memory policies from before the owner setting name the owner's budget after the first owner.
+  yield* sql`
+    UPDATE nuko_rsi_policy_versions
+    SET policy_json = json_set(
+      json_remove(policy_json, '$.aboutJulioBudgetChars'),
+      '$.aboutOwnerBudgetChars',
+      json_extract(policy_json, '$.aboutJulioBudgetChars')
+    )
+    WHERE json_valid(policy_json) AND json_type(policy_json, '$.aboutJulioBudgetChars') IS NOT NULL
+  `;
 
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_rsi_dream_reports (

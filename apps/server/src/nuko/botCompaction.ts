@@ -31,6 +31,7 @@ import {
 } from "./memory/controlRules.ts";
 import { maskSecretsIn } from "./memory/secrets.ts";
 import { renderOwnerText } from "./owner.ts";
+import { ensurePromisesTable } from "./promises/store.ts";
 
 // Claude Code reads text after `/compact` as instructions for its summary. The stored message
 // stays `/compact`, so every client and query that matches it exactly keeps seeing a compaction;
@@ -1026,12 +1027,17 @@ export const buildActiveStateAnchor = Effect.fn("Nuko.buildActiveStateAnchor")(f
     sql === undefined
       ? []
       : yield* safeQuery(
-          sql<{ readonly text: string; readonly who: string; readonly due: string | null }>`
-            SELECT text, who, due FROM nuko_julio_promises
-            WHERE state = 'open' AND bot_thread_id = ${botThreadId}
-            ORDER BY COALESCE(due, made_at) ASC
-            LIMIT 8
-          `,
+          // Ensured first: on a first start after an upgrade it renames the table from before.
+          ensurePromisesTable(sql).pipe(
+            Effect.andThen(
+              sql<{ readonly text: string; readonly who: string; readonly due: string | null }>`
+                SELECT text, who, due FROM nuko_owner_promises
+                WHERE state = 'open' AND bot_thread_id = ${botThreadId}
+                ORDER BY COALESCE(due, made_at) ASC
+                LIMIT 8
+              `,
+            ),
+          ),
         );
 
   const waits =

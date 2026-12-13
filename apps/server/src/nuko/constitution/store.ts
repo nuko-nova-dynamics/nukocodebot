@@ -160,6 +160,11 @@ const ensureTables = Effect.fn("NukoConstitution.ensureTables")(function* (
       updated_at_ms INTEGER NOT NULL
     )
   `;
+  // Rules from before the owner setting name the owner after the first owner.
+  yield* sql`
+    UPDATE nuko_attested_rules SET attestation = 'owner_' || substr(attestation, 7)
+    WHERE attestation IN ('julio_card_update', 'julio_preferences', 'julio_tombstone')
+  `;
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_attested_preferences (
       bot_thread_id TEXT PRIMARY KEY,
@@ -362,7 +367,7 @@ function makeInternalConstitutionStore(
       .map((record) => ({
         id: record.ruleId,
         scope: "shared" as const,
-        origin: "julio" as const,
+        origin: "owner" as const,
         text: record.text,
       }))
       .toSorted((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
@@ -428,7 +433,7 @@ function makeInternalConstitutionStore(
       botThreadId,
       text,
       status: "tombstoned",
-      attestation: "julio_tombstone",
+      attestation: "owner_tombstone",
       tombstoneReason: input.reason.trim() || retiredByOwner(),
       createdAtMs: rules.get(ruleId)?.createdAtMs ?? nowMs,
       updatedAtMs: nowMs,
@@ -465,7 +470,7 @@ function makeInternalConstitutionStore(
         botThreadId,
         text,
         status,
-        attestation: status === "active" ? "julio_card_update" : "julio_tombstone",
+        attestation: status === "active" ? "owner_card_update" : "owner_tombstone",
         tombstoneReason: reason,
         createdAtMs: rules.get(ruleId)?.createdAtMs ?? nowMs,
         updatedAtMs: nowMs,

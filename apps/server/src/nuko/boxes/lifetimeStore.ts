@@ -32,7 +32,7 @@ export interface BoxLifetimeRow {
    */
   readonly finishing: number;
   /** The owner said keep it: no automatic delete, the sweep included. */
-  readonly kept_by_julio: number;
+  readonly kept_by_owner: number;
   readonly delete_reason: string | null;
   readonly archive_path: string | null;
   readonly final_cost_usd: number | null;
@@ -66,7 +66,7 @@ export const ensureLifetimeTables = Effect.fn("Nuko.boxLifetimeTables")(function
         last_pr_check_at TEXT,
         held_reason TEXT,
         held_question_id TEXT,
-        kept_by_julio INTEGER NOT NULL DEFAULT 0,
+        kept_by_owner INTEGER NOT NULL DEFAULT 0,
         delete_reason TEXT,
         archive_path TEXT,
         final_cost_usd REAL,
@@ -78,6 +78,10 @@ export const ensureLifetimeTables = Effect.fn("Nuko.boxLifetimeTables")(function
       (row) => row.name,
     ),
   );
+  // Tables from before the owner setting name the owner's column and value after the first owner.
+  if (columns.has("kept_by_julio"))
+    yield* sql`ALTER TABLE nuko_box_lifetime RENAME COLUMN kept_by_julio TO kept_by_owner`;
+  yield* sql`UPDATE nuko_box_lifetime SET delete_reason = 'owner' WHERE delete_reason = 'julio'`;
   if (!columns.has("held_at")) yield* sql`ALTER TABLE nuko_box_lifetime ADD COLUMN held_at TEXT`;
   if (!columns.has("finishing"))
     yield* sql`ALTER TABLE nuko_box_lifetime ADD COLUMN finishing INTEGER NOT NULL DEFAULT 0`;
@@ -126,7 +130,7 @@ export const updateLifetime = (
           last_read_at = ${next.last_read_at}, thread_updated_at = ${next.thread_updated_at},
           turn_ended_at = ${next.turn_ended_at}, settled_at = ${next.settled_at},
           last_pr_check_at = ${next.last_pr_check_at}, held_reason = ${next.held_reason},
-          held_at = ${next.held_at}, finishing = ${next.finishing}, held_question_id = ${next.held_question_id}, kept_by_julio = ${next.kept_by_julio},
+          held_at = ${next.held_at}, finishing = ${next.finishing}, held_question_id = ${next.held_question_id}, kept_by_owner = ${next.kept_by_owner},
           delete_reason = ${next.delete_reason}, archive_path = ${next.archive_path},
           final_cost_usd = ${next.final_cost_usd}, last_error = ${next.last_error}
         WHERE box_row_id = ${boxRowId}

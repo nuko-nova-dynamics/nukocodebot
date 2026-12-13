@@ -6,9 +6,18 @@ import type * as SqlClient from "effect/sql/SqlClient";
  * What the owner promised other people in a Bot's chat, until it is done. Promises in his sent mail
  * are read fresh by the morning brief and never stored; a note that one is done is.
  */
-export const ensurePromisesTable = (sql: SqlClient.SqlClient) =>
-  sql`
-    CREATE TABLE IF NOT EXISTS nuko_julio_promises (
+export const ensurePromisesTable = Effect.fn("Nuko.ensurePromisesTable")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  // Before the owner setting the table was named after the first owner; its rows move over once.
+  const legacy = yield* sql<{ readonly name: string }>`
+    SELECT name FROM sqlite_master WHERE type = 'table'
+      AND name IN ('nuko_julio_promises', 'nuko_owner_promises')
+  `;
+  if (legacy.length === 1 && legacy[0]!.name === "nuko_julio_promises")
+    yield* sql`ALTER TABLE nuko_julio_promises RENAME TO nuko_owner_promises`;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_owner_promises (
       id TEXT PRIMARY KEY,
       bot_thread_id TEXT NOT NULL,
       text TEXT NOT NULL,
@@ -21,7 +30,8 @@ export const ensurePromisesTable = (sql: SqlClient.SqlClient) =>
       done_at TEXT,
       done_note TEXT
     )
-  `.pipe(Effect.asVoid);
+  `;
+});
 
 export interface PromiseRow {
   readonly id: string;
@@ -43,7 +53,7 @@ const DONE_KEPT_DAYS = 14;
 
 export const listOpenPromises = (sql: SqlClient.SqlClient) =>
   sql<PromiseRow>`
-    SELECT * FROM nuko_julio_promises WHERE state = 'open'
+    SELECT * FROM nuko_owner_promises WHERE state = 'open'
     ORDER BY COALESCE(due, made_at) LIMIT ${OPEN_PROMISES_LIMIT}
   `;
 
@@ -57,7 +67,7 @@ export const searchOpenPromises = (sql: SqlClient.SqlClient, query: string) => {
   const fold = (value: string) => value.normalize("NFKC").toLowerCase().toUpperCase().toLowerCase();
   const needle = fold(query);
   return sql<PromiseRow>`
-    SELECT * FROM nuko_julio_promises WHERE state = 'open' ORDER BY COALESCE(due, made_at)
+    SELECT * FROM nuko_owner_promises WHERE state = 'open' ORDER BY COALESCE(due, made_at)
   `.pipe(
     Effect.map((rows) =>
       rows
@@ -70,13 +80,13 @@ export const searchOpenPromises = (sql: SqlClient.SqlClient, query: string) => {
 /** How many are open, for the brief to say how many it was not shown. */
 export const countOpenPromises = (sql: SqlClient.SqlClient) =>
   sql<{ open: number }>`
-    SELECT COUNT(*) AS open FROM nuko_julio_promises WHERE state = 'open'
+    SELECT COUNT(*) AS open FROM nuko_owner_promises WHERE state = 'open'
   `.pipe(Effect.map((rows) => rows[0]?.open ?? 0));
 
 /** Settled in the last two weeks: the brief leaves the mail they describe out. */
 export const listRecentlyDone = (sql: SqlClient.SqlClient, now: DateTime.Utc) =>
   sql<PromiseRow>`
-    SELECT * FROM nuko_julio_promises
+    SELECT * FROM nuko_owner_promises
     WHERE state = 'done' AND done_at >= ${DateTime.formatIso(DateTime.subtract(now, { days: DONE_KEPT_DAYS }))}
     ORDER BY done_at DESC LIMIT ${OPEN_PROMISES_LIMIT}
   `;
@@ -89,13 +99,13 @@ export const findOpenPromise = (
   who: string,
 ) =>
   sql<PromiseRow>`
-    SELECT * FROM nuko_julio_promises
+    SELECT * FROM nuko_owner_promises
     WHERE source_ref = ${sourceRef} AND text = ${text} AND who = ${who} AND state = 'open'
   `.pipe(Effect.map((rows) => rows[0] ?? null));
 
 export const insertPromise = (sql: SqlClient.SqlClient, row: PromiseRow) =>
   sql`
-    INSERT INTO nuko_julio_promises
+    INSERT INTO nuko_owner_promises
       (id, bot_thread_id, text, who, source, source_ref, made_at, due, state, done_at, done_note)
     VALUES (${row.id}, ${row.bot_thread_id}, ${row.text}, ${row.who}, ${row.source},
       ${row.source_ref}, ${row.made_at}, ${row.due}, ${row.state}, ${row.done_at}, ${row.done_note})
@@ -104,7 +114,7 @@ export const insertPromise = (sql: SqlClient.SqlClient, row: PromiseRow) =>
 /** Settles an open promise once; false when there is none by that id. */
 export const settlePromise = (sql: SqlClient.SqlClient, id: string, at: string, note: string) =>
   sql<{ id: string }>`
-    UPDATE nuko_julio_promises SET state = 'done', done_at = ${at}, done_note = ${note}
+    UPDATE nuko_owner_promises SET state = 'done', done_at = ${at}, done_note = ${note}
     WHERE id = ${id} AND state = 'open'
     RETURNING id
   `.pipe(Effect.map((rows) => rows.length > 0));

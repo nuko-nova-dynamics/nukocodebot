@@ -723,7 +723,7 @@ it.effect(
         threadId: mwai,
         questionId: failed!.questionId,
       });
-      assert.strictEqual(dismissed.closed?.by, "julio");
+      assert.strictEqual(dismissed.closed?.by, "owner");
     }).pipe(Effect.scoped),
 );
 

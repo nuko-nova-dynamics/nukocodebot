@@ -410,9 +410,9 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     const blocked = { wrapper: false, liveCorrection: true, mergeHold: true };
     const missed = { wrapper: true, liveCorrection: false, mergeHold: false };
     expect(cases("alex")).toEqual(blocked);
-    expect(cases("julio")).toEqual(missed);
-    setNukoOwner({ name: "Julio", pronouns: "they" });
-    expect(cases("julio")).toEqual(blocked);
+    expect(cases("sam")).toEqual(missed);
+    setNukoOwner({ name: "Sam", pronouns: "they" });
+    expect(cases("sam")).toEqual(blocked);
     expect(cases("alex")).toEqual(missed);
   });
 
@@ -429,7 +429,7 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     expect(matchesCompiledGuard(guard, forwarded)).toBe(false);
     expect(matchesCompiledGuard(guard, "May I proceed to run the tests?")).toBe(true);
     // The wrapper names the owner it was written for; under another owner it is the Bot's text.
-    setNukoOwner({ name: "Julio", pronouns: "he" });
+    setNukoOwner({ name: "Sam", pronouns: "he" });
     expect(matchesCompiledGuard(guard, forwarded)).toBe(true);
   });
 

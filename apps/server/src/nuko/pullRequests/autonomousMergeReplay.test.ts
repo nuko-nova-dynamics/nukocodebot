@@ -28,7 +28,7 @@ const BOT_ID = ThreadId.make("bot-acme");
 const WORKER_ID = ThreadId.make("worker-acme-1");
 const SHOT_UUID = "https://github.com/user-attachments/assets/12345678-1234-1234-1234-123456789abc";
 
-const JULIO_GRANT = { kind: "julio" as const, allowedBaseBranches: [] as ReadonlyArray<string> };
+const JULIO_GRANT = { kind: "owner" as const, allowedBaseBranches: [] as ReadonlyArray<string> };
 
 const baseGate = (overrides: Partial<MergeGateInput> = {}): MergeGateInput => ({
   state: "OPEN",
@@ -843,7 +843,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
       reviewedBase: "release/16.0.0-ota-2",
       files: [{ path: "mobile/src/PrayerForm.tsx", additions: 4, deletions: 2 }],
       bodyVisualProofs: [],
-      taskGrant: { kind: "julio", allowedBaseBranches: ["release/16.0.0-ota-2"] },
+      taskGrant: { kind: "owner", allowedBaseBranches: ["release/16.0.0-ota-2"] },
     }),
     expectAutoMerge: false,
   },
@@ -878,7 +878,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
       baseRef: "release/16.0.0-ota-2",
       reviewedBase: "release/16.0.0-ota-2",
       files: [{ path: "mobile/src/buildNumber.ts", additions: 1, deletions: 1 }],
-      taskGrant: { kind: "julio", allowedBaseBranches: ["release/16.0.0-ota-2"] },
+      taskGrant: { kind: "owner", allowedBaseBranches: ["release/16.0.0-ota-2"] },
     }),
     expectAutoMerge: true,
   },
@@ -891,7 +891,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
       baseRef: "release/16.0.0-ota-2",
       reviewedBase: "release/16.0.0-ota-2",
       files: [{ path: "mobile/src/prayerPlayer.ts", additions: 8, deletions: 2 }],
-      taskGrant: { kind: "julio", allowedBaseBranches: ["release/16.0.0-ota-2"] },
+      taskGrant: { kind: "owner", allowedBaseBranches: ["release/16.0.0-ota-2"] },
     }),
     expectAutoMerge: true,
   },
@@ -1507,7 +1507,7 @@ it.effect(
           }),
         );
         expect(result.autoMerge).toBe(true);
-        expect(result.grantStatus).toBe("julio_task");
+        expect(result.grantStatus).toBe("owner_task");
         expect(result.reasons).toEqual([]);
       } finally {
         resetConstitutionStoreForTest();

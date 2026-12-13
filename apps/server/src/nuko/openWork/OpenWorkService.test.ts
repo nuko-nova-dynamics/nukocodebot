@@ -23,7 +23,8 @@ import { ensureRoutineTables } from "../routines/routineStore.ts";
 import { ensureOpenWorkTable, makeOpenWorkStore, workerLaunchClaims } from "./openWorkStore.ts";
 import { bindingKey, claimReportedPullRequests } from "./reportedPullRequests.ts";
 import { OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
 import {
   bot,
   other,
@@ -51,9 +52,9 @@ import {
   startDelegates,
 } from "./OpenWorkService.testkit.ts";
 
-beforeEach(() => swapNukoOwner(JULIO_OWNER));
+beforeEach(() => swapNukoOwner(TEST_OWNER));
 
-it.effect("reminds with the id, refuses a mark Julio never heard, and settles a real report", () =>
+it.effect("reminds with the id, refuses a mark Alex never heard, and settles a real report", () =>
   Effect.gen(function* () {
     const w = world();
     yield* TestClock.setTime(START);
@@ -234,7 +235,7 @@ it.effect(
     }).pipe(provideSql),
 );
 
-it.effect("checks a mark made in a watch-woken turn against what reached Julio", () =>
+it.effect("checks a mark made in a watch-woken turn against what reached Alex", () =>
   Effect.gen(function* () {
     const w = world();
     yield* TestClock.setTime(START);
@@ -264,7 +265,7 @@ it.effect("checks a mark made in a watch-woken turn against what reached Julio",
         yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
         const id = openWorkOf(w.shells.get(bot))[0]!.id;
         assert.include((yield* mark(bot, id)) as { refused: string }, {
-          refused: "It has not ended yet. Mark it once it ends and Julio has the outcome.",
+          refused: "It has not ended yet. Mark it once it ends and Alex has the outcome.",
         });
         w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
         yield* service.onMilestone(settled(worker, workerRun));
@@ -276,7 +277,7 @@ it.effect("checks a mark made in a watch-woken turn against what reached Julio",
         yield* TestClock.adjust(1000);
         assert.include((yield* mark(bot, id)) as { refused: string }, {
           refused:
-            "Julio has not heard from you since it ended. Tell him the outcome with send_to_user first, then mark it.",
+            "Alex has not heard from you since it ended. Tell him the outcome with send_to_user first, then mark it.",
         });
         assert.include((yield* mark(other, id)) as { refused: string }, {
           refused: `You have no open item "${id}".`,
@@ -289,7 +290,7 @@ it.effect("checks a mark made in a watch-woken turn against what reached Julio",
   }).pipe(provideSql),
 );
 
-it.effect("settles a mark in Julio's turn only on a finished reply of a completed turn", () =>
+it.effect("settles a mark in Alex's turn only on a finished reply of a completed turn", () =>
   Effect.gen(function* () {
     const w = world();
     yield* TestClock.setTime(START);
@@ -592,7 +593,7 @@ it.effect(
             "dismissed",
           ]);
           const closed = (yield* store.byId(request.itemId))!;
-          assert.deepStrictEqual([closed.state, closed.closed_by], ["closed", "julio"]);
+          assert.deepStrictEqual([closed.state, closed.closed_by], ["closed", "owner"]);
         }).pipe(Effect.scoped),
       );
     }).pipe(provideSql),
@@ -630,7 +631,7 @@ it.effect("shows what a Bot closed with its reason, and prunes settled items aft
   }).pipe(provideSql),
 );
 
-it.effect("puts every escalated item on Julio's list, past the cap for others", () =>
+it.effect("puts every escalated item on Alex's list, past the cap for others", () =>
   Effect.gen(function* () {
     const w = world();
     yield* TestClock.setTime(START);
@@ -816,11 +817,11 @@ it.effect("keeps a local worker waiting while another of its requests is still o
   }).pipe(provideSql),
 );
 
-it.effect("reminds as Julio's request unless the work was attested as someone else's", () =>
+it.effect("reminds as Alex's request unless the work was attested as someone else's", () =>
   Effect.gen(function* () {
-    const reminder = Effect.fnUntraced(function* (origin: "julio" | "wake" | "unknown") {
+    const reminder = Effect.fnUntraced(function* (origin: "owner" | "wake" | "unknown") {
       const w = world();
-      if (origin === "julio") w.julioRuns.add(botRun);
+      if (origin === "owner") w.julioRuns.add(botRun);
       if (origin === "wake") w.wakeRuns.add(botRun);
       yield* TestClock.setTime(START);
       yield* w.start((service) =>
@@ -843,23 +844,23 @@ it.effect("reminds as Julio's request unless the work was attested as someone el
       assert.lengthOf(w.wakes, 1);
       return w.wakes[0]!.text;
     });
-    const julio = yield* reminder("julio");
-    assert.include(julio, "Julio asked for it");
+    const julio = yield* reminder("owner");
+    assert.include(julio, "Alex asked for it");
     assert.notInclude(julio, "t3_bot_open_work_close");
     const unknown = yield* reminder("unknown");
-    assert.notInclude(unknown, "Julio asked for it");
+    assert.notInclude(unknown, "Alex asked for it");
     assert.include(unknown, "Tell him the outcome with send_to_user");
     assert.include(yield* reminder("wake"), "A routine result nobody asked for");
 
     // Another owner's reminders name them, with their pronouns.
-    swapNukoOwner({ name: "Alex", pronouns: "they" });
-    const alex = yield* reminder("julio");
-    assert.include(alex, "Alex asked for it, and they have not heard from you since.");
-    assert.include(alex, "Tell them the outcome with send_to_user");
+    swapNukoOwner({ name: "Sam", pronouns: "they" });
+    const sam = yield* reminder("owner");
+    assert.include(sam, "Sam asked for it, and they have not heard from you since.");
+    assert.include(sam, "Tell them the outcome with send_to_user");
     const alexWake = yield* reminder("wake");
     assert.include(alexWake, "If they asked for it or it needs them, tell them with send_to_user");
     assert.include(alexWake, "and send them nothing.");
-    assert.notInclude(alex + alexWake, "Julio");
+    assert.notInclude(sam + alexWake, "Alex");
   }).pipe(provideSql),
 );
 
@@ -1015,7 +1016,7 @@ it.effect(
     }).pipe(provideSql),
 );
 
-it.effect("reports delegates whose results Julio's own turn already gave him", () =>
+it.effect("reports delegates whose results Alex's own turn already gave him", () =>
   Effect.gen(function* () {
     const w = world();
     yield* TestClock.setTime(START);
@@ -1024,7 +1025,7 @@ it.effect("reports delegates whose results Julio's own turn already gave him", (
     yield* w.start((service) =>
       Effect.gen(function* () {
         ids = yield* startDelegates(w, service, false);
-        // One result reached the Bot by task_status in Julio's turn, the other by its completion
+        // One result reached the Bot by task_status in Alex's turn, the other by its completion
         // notice steered into the same turn.
         w.tasks.set(bot, [
           {
@@ -1039,7 +1040,7 @@ it.effect("reports delegates whose results Julio's own turn already gave him", (
           },
         ]);
         w.notices.set(bot, [{ runId: botRun, delegatedCompletion: { taskIds: ["task-neon"] } }]);
-        // The reply reaches Julio 30 seconds after the delegates ended, before any sweep.
+        // The reply reaches Alex 30 seconds after the delegates ended, before any sweep.
         w.replies.set(`${bot}:${botRun}`, [
           { text: "Both research runs are done. Combined answer: ...", at: START + 5.5 * MINUTE },
         ]);
@@ -1056,7 +1057,7 @@ it.effect("reports delegates whose results Julio's own turn already gave him", (
         yield* service.sweep;
       }),
     );
-    // No "Open work update" turn starts, and nothing reaches Julio's list.
+    // No "Open work update" turn starts, and nothing reaches Alex's list.
     assert.deepStrictEqual(w.wakes, []);
     assert.deepStrictEqual(openWorkOf(w.shells.get(bot)), []);
     const rows = yield* sql<{ state: string }>`SELECT state FROM nuko_open_work ORDER BY id`;
@@ -1077,7 +1078,7 @@ it.effect("reports delegates whose results Julio's own turn already gave him", (
   }).pipe(provideSql),
 );
 
-it.effect("lets a Bot mark work Julio already heard about in an earlier turn", () =>
+it.effect("lets a Bot mark work Alex already heard about in an earlier turn", () =>
   Effect.gen(function* () {
     const w = world();
     yield* TestClock.setTime(START);
@@ -1087,7 +1088,7 @@ it.effect("lets a Bot mark work Julio already heard about in an earlier turn", (
         yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
         w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
         yield* service.onMilestone(settled(worker, workerRun));
-        // Julio's turn completes with a reply after the worker ended.
+        // Alex's turn completes with a reply after the worker ended.
         w.julioRuns.add(botRun);
         w.replies.set(`${bot}:${botRun}`, [{ text: "The login test is fixed.", at: START + 1 }]);
         w.runs.set(`${bot}:${botRun}`, {
@@ -1135,8 +1136,8 @@ it.effect("still reminds and refuses when a delegate's result reached only a pri
           status: "completed",
           completedAt: DateTime.makeUnsafe(START + MINUTE),
         });
-        // Julio's turn ended before the delegates did. Their completion notice starts a turn of
-        // its own, where the Bot reads both results and replies, which Julio never sees.
+        // Alex's turn ended before the delegates did. Their completion notice starts a turn of
+        // its own, where the Bot reads both results and replies, which Alex never sees.
         const noticeRun = RunId.make("run-bot-notice");
         w.starts.set(`${bot}:${noticeRun}`, {
           text: "Delegated tasks finished.",
@@ -1173,7 +1174,7 @@ it.effect("still reminds and refuses when a delegate's result reached only a pri
         yield* service.sweep;
         assert.lengthOf(w.wakes, 2);
         for (const wake of w.wakes) {
-          assert.include(wake.text, "Julio asked for it, and he has not heard from you since.");
+          assert.include(wake.text, "Alex asked for it, and he has not heard from you since.");
           assert.include(wake.text, "Tell him the outcome with send_to_user");
         }
         const wakeRun = RunId.make("run-bot-wake");
@@ -1192,7 +1193,7 @@ it.effect("still reminds and refuses when a delegate's result reached only a pri
           }),
           {
             refused:
-              "Julio has not heard from you since it ended. Tell him the outcome with send_to_user first, then mark it.",
+              "Alex has not heard from you since it ended. Tell him the outcome with send_to_user first, then mark it.",
           },
         );
         assert.lengthOf(openWorkOf(w.shells.get(bot)), 2);
@@ -1201,14 +1202,14 @@ it.effect("still reminds and refuses when a delegate's result reached only a pri
   }).pipe(provideSql),
 );
 
-it.effect("holds the reminder while Julio's turn that has the result still runs", () =>
+it.effect("holds the reminder while Alex's turn that has the result still runs", () =>
   Effect.gen(function* () {
     const w = world();
     yield* TestClock.setTime(START);
     yield* w.start((service) =>
       Effect.gen(function* () {
         yield* startDelegates(w, service, false);
-        // Julio's turn read one result by task_status and still waits on the slower delegate.
+        // Alex's turn read one result by task_status and still waits on the slower delegate.
         w.tasks.set(bot, [
           {
             id: "task-opus",
@@ -1227,7 +1228,7 @@ it.effect("holds the reminder while Julio's turn that has the result still runs"
         yield* service.sweep;
         assert.deepStrictEqual(w.wakes, []);
         // Held past the escalation time (say the turn waits on an approval), the items still
-        // reach Julio's list.
+        // reach Alex's list.
         yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
         yield* service.sweep;
         assert.deepStrictEqual(w.wakes, []);
@@ -1252,14 +1253,14 @@ it.effect("holds the reminder while Julio's turn that has the result still runs"
   }).pipe(provideSql),
 );
 
-it.effect("queues no reminder behind Julio's running turn that has not read the result yet", () =>
+it.effect("queues no reminder behind Alex's running turn that has not read the result yet", () =>
   Effect.gen(function* () {
     const w = world();
     yield* TestClock.setTime(START);
     yield* w.start((service) =>
       Effect.gen(function* () {
         yield* startDelegates(w, service);
-        // Julio's turn keeps working; it has not read either result at the 10-minute sweep.
+        // Alex's turn keeps working; it has not read either result at the 10-minute sweep.
         w.runs.set(`${bot}:${botRun}`, { ordinal: 1, status: "running" });
         yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs + MINUTE);
         yield* service.sweep;
@@ -1294,7 +1295,7 @@ it.effect("queues no reminder behind Julio's running turn that has not read the 
   }).pipe(provideSql),
 );
 
-it.effect("allows markReported in a wake turn that Julio's own message joined as a steer", () =>
+it.effect("allows markReported in a wake turn that Alex's own message joined as a steer", () =>
   Effect.gen(function* () {
     const w = world();
     yield* TestClock.setTime(START);
@@ -1331,7 +1332,7 @@ it.effect("does not close open work when a peer took reply ownership before the 
         const mixedRun = RunId.make("run-bot-peer-owned");
         w.shells.get(bot)!.activeRunId = mixedRun;
         w.steeredJulioRuns.add(mixedRun);
-        // Julio steered in, then a peer Bot took reply ownership before the assistant answered.
+        // Alex steered in, then a peer Bot took reply ownership before the assistant answered.
         w.starts.set(`${bot}:${mixedRun}`, {
           text: "Wake",
           createdBy: "agent",
@@ -1367,7 +1368,7 @@ it.effect("does not close open work when a peer took reply ownership before the 
           id,
           callerRun: { id: mixedRun, enteredAt: START + 10 },
         });
-        // Peer-owned reply was not shown to Julio, so it stays pending rather than already reported.
+        // Peer-owned reply was not shown to Alex, so it stays pending rather than already reported.
         assert.deepStrictEqual(marked, { status: "pending" });
         // Completing the run with only a peer-owned reply must NOT mark the item reported.
         w.shells.get(bot)!.activeRunId = null;
@@ -1378,7 +1379,7 @@ it.effect("does not close open work when a peer took reply ownership before the 
   }).pipe(provideSql),
 );
 
-it.effect("recognizes a Julio steer across a restart continuation when checking heardSince", () =>
+it.effect("recognizes a Alex steer across a restart continuation when checking heardSince", () =>
   Effect.gen(function* () {
     const w = world();
     yield* TestClock.setTime(START);
@@ -1450,7 +1451,7 @@ it.effect(
         Effect.gen(function* () {
           // 1. Reporting Bot holds an explicit withheld PR binding -> chief sees it even with different URL casing.
           const withheldGrant = JSON.stringify({
-            grantedBy: "julio",
+            grantedBy: "owner",
             originBotThreadId: bot,
             originRunId: "run-hold",
             grantedAtMs: START,
@@ -1458,7 +1459,7 @@ it.effect(
             allowedBaseBranches: [],
           });
           yield* sql`INSERT INTO nuko_open_work
-            (id, bot_thread_id, environment_id, thread_id, run_id, title, by_julio, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
+            (id, bot_thread_id, environment_id, thread_id, run_id, title, by_owner, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
             VALUES ('ow-hold', ${bot}, '', 'worker-hold', 'run-hold', 'Held PR', 1, ${withheldGrant}, 1, 'running', 1, ${at}, ${at}, ${at})`;
           yield* sql`INSERT INTO nuko_open_work_pull_requests
             (thread_id, pr_key, linked_at, item_id, round, run_id, host_open, project_id, link_identity, origin_event_id, assignment_generation)
@@ -1497,10 +1498,10 @@ it.effect(
             grant: { kind: "unrequested" },
           });
 
-          // 3. Another Bot's Julio grant (PR-bound or unbound) does not lend Julio-only
+          // 3. Another Bot's Alex grant (PR-bound or unbound) does not lend Alex-only
           //    exemptions to the chief; it resolves as unrequested.
           const julioGrant = JSON.stringify({
-            grantedBy: "julio",
+            grantedBy: "owner",
             originBotThreadId: bot,
             originRunId: "run-julio",
             grantedAtMs: START,
@@ -1508,8 +1509,8 @@ it.effect(
             allowedBaseBranches: ["release/1.0"],
           });
           yield* sql`INSERT INTO nuko_open_work
-            (id, bot_thread_id, environment_id, thread_id, run_id, title, by_julio, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
-            VALUES ('ow-julio-other', ${bot}, '', 'worker-julio-other', 'run-julio', 'Other bot Julio work', 1, ${julioGrant}, 1, 'running', 1, ${at}, ${at}, ${at})`;
+            (id, bot_thread_id, environment_id, thread_id, run_id, title, by_owner, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
+            VALUES ('ow-julio-other', ${bot}, '', 'worker-julio-other', 'run-julio', 'Other bot Alex work', 1, ${julioGrant}, 1, 'running', 1, ${at}, ${at}, ${at})`;
 
           const crossBotWorker = yield* service.resolveMergeGrant!({
             botThreadId: chief,
@@ -1537,7 +1538,7 @@ it.effect(
 
           // 4. Another Bot's unbound worker with unknown provenance fails closed as not_found.
           yield* sql`INSERT INTO nuko_open_work
-            (id, bot_thread_id, environment_id, thread_id, run_id, title, by_julio, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
+            (id, bot_thread_id, environment_id, thread_id, run_id, title, by_owner, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
             VALUES ('ow-unknown-other', ${bot}, '', 'worker-unknown-other', 'run-unknown', 'Unknown provenance', 2, NULL, 1, 'running', 1, ${at}, ${at}, ${at})`;
           const crossBotUnknown = yield* service.resolveMergeGrant!({
             botThreadId: chief,

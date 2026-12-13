@@ -110,6 +110,8 @@ export const ensureBotChatTables = Effect.fn("BotChatStore.ensureTables")(functi
     if (!questionColumns.has(name))
       yield* sql.unsafe(`ALTER TABLE nuko_bot_questions ADD COLUMN ${name} ${type}`);
   }
+  // Cards from before the owner setting name the owner after the first owner.
+  yield* sql`UPDATE nuko_bot_questions SET closed_by = 'owner' WHERE closed_by = 'julio'`;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_bot_questions_bot ON nuko_bot_questions (bot_thread_id, status, created_at)`;
   yield* ensureMessageSeenTable(sql);
 });
@@ -373,7 +375,7 @@ export interface QuestionRow {
   /** The owner may pick several options. */
   readonly multi_select: number;
   /** Who closed the card without an answer, when `status` is `'closed'`. */
-  readonly closed_by: "julio" | "bot" | null;
+  readonly closed_by: "owner" | "bot" | null;
   /** Short reason recorded when the Bot closed the card; null when dismissed by the owner. */
   readonly closed_reason: string | null;
   /**
@@ -802,16 +804,16 @@ export const closeQuestionRow = (
   sql: SqlClient.SqlClient,
   input: {
     readonly questionId: string;
-    readonly by: "julio" | "bot";
+    readonly by: "owner" | "bot";
     readonly reason: string | null;
     readonly at: string;
   },
 ) =>
-  input.by === "julio"
+  input.by === "owner"
     ? sql<{ question_id: string }>`
         UPDATE nuko_bot_questions
         SET status = 'closed', answer_json = NULL, answered_at = ${input.at},
-          delivery = NULL, closed_by = 'julio', closed_reason = ${input.reason}
+          delivery = NULL, closed_by = 'owner', closed_reason = ${input.reason}
         WHERE question_id = ${input.questionId}
           AND (status = 'open' OR (status IN ('answered', 'shared') AND delivery = 'failed'))
         RETURNING question_id

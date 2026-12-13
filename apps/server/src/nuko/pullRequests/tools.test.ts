@@ -407,7 +407,7 @@ it.effect(
             ? policy
             : withStatus(state)
           : answers("apps/web/src/components/Footer.tsx")(args);
-      const binding = (grant: { readonly kind: "julio" | "unrequested" }) =>
+      const binding = (grant: { readonly kind: "owner" | "unrequested" }) =>
         ({
           resolveMergeGrant: () => Effect.succeed({ source: "pr_binding" as const, grant }),
         }) as unknown as OpenWork["Service"];
@@ -434,7 +434,7 @@ it.effect(
       };
 
       const paths = [
-        { grant: "julio_task", caller: botId, openWork: binding({ kind: "julio" }) },
+        { grant: "owner_task", caller: botId, openWork: binding({ kind: "owner" }) },
         { grant: "chief_of_staff", caller: chiefId, openWork: binding({ kind: "unrequested" }) },
         { grant: "standing_only", caller: botId },
         { grant: "unrequested", caller: botId, openWork: binding({ kind: "unrequested" }) },
