@@ -606,6 +606,8 @@ export function ThreadSwipeable(props: ThreadSwipeableProps) {
   );
 }
 
+const ACTION_LAYER_STYLE = { position: "absolute", top: 0, bottom: 0, right: 0 } as const;
+
 function SwipeActionSlot({
   actionOpacity,
   activeTranslationRef,
@@ -617,7 +619,17 @@ function SwipeActionSlot({
   readonly children: ReactNode;
   readonly translation: SharedValue<number>;
 }) {
-  const style = useAnimatedStyle(() => ({ opacity: actionOpacity.value, height: "100%" }));
+  // Only the width the row has slid away shows the actions, so a clear (Glass) row never shows
+  // them through itself; the stretch of a full swipe still grows past the slot to the left.
+  const style = useAnimatedStyle(() => ({
+    opacity: actionOpacity.value,
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    right: 0,
+    width: Math.max(0, -translation.value),
+    overflow: "hidden",
+  }));
   const attach = useCallback(() => {
     activeTranslationRef.current = translation;
     return () => {
@@ -627,7 +639,7 @@ function SwipeActionSlot({
 
   return (
     <Animated.View ref={attach} style={style}>
-      {children}
+      <View style={ACTION_LAYER_STYLE}>{children}</View>
     </Animated.View>
   );
 }
