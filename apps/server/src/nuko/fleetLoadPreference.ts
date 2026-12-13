@@ -111,39 +111,79 @@ const normalizeMachineLabel = (label: string): string =>
     .replace(/^t3\s+code\s*[·:-]\s*/u, "")
     .trim();
 
-/** Hosts reserved for light work only (excluded from automatic heavy worker recommendations). */
-export const isLightWorkOnlyMachine = (label: string): boolean =>
-  /\bmodel-box\b/u.test(normalizeMachineLabel(label));
+/**
+ * Which hosts launches prefer, which they try last, and which take light work only. Each is a
+ * comma-separated list of machine labels, set per install in the server's environment
+ * (`NUKO_WORKER_HOSTS_PREFERRED`, in order of preference; `NUKO_WORKER_HOSTS_LAST`;
+ * `NUKO_WORKER_HOSTS_LIGHT_ONLY`). Unset, every host ranks the same.
+ */
+export interface FleetHostOrder {
+  readonly preferred: ReadonlyArray<string>;
+  readonly last: ReadonlyArray<string>;
+  readonly lightOnly: ReadonlyArray<string>;
+}
 
-/** Lower tier wins: preferred host (0) -> second host (1) -> other/light host (2) -> last host (3). */
-export const fleetPreferenceTier = (label: string): number => {
-  const normalized = normalizeMachineLabel(label);
-  if (/\bbuild-box\b/u.test(normalized)) return 0;
-  if (/\bspare-box\b/u.test(normalized)) return 1;
-  if (/\bhome[-_\s]?server\b/u.test(normalized)) return 3;
-  return 2;
+const hostList = (value: string | undefined): ReadonlyArray<string> =>
+  (value ?? "")
+    .split(",")
+    .map((name) => name.trim().toLowerCase())
+    .filter((name) => name !== "");
+
+export const FLEET_HOST_ORDER: FleetHostOrder = {
+  preferred: hostList(process.env.NUKO_WORKER_HOSTS_PREFERRED),
+  last: hostList(process.env.NUKO_WORKER_HOSTS_LAST),
+  lightOnly: hostList(process.env.NUKO_WORKER_HOSTS_LIGHT_ONLY),
+};
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
+const labelNames = (label: string, name: string): boolean =>
+  new RegExp(String.raw`(?:^|[^a-z0-9])${escapeRegExp(name)}(?:$|[^a-z0-9])`, "u").test(
+    normalizeMachineLabel(label),
+  );
+
+/** Hosts reserved for light work only (excluded from automatic heavy worker recommendations). */
+export const isLightWorkOnlyMachine = (
+  label: string,
+  order: FleetHostOrder = FLEET_HOST_ORDER,
+): boolean => order.lightOnly.some((name) => labelNames(label, name));
+
+/**
+ * Lower tier wins: each preferred host in order (0, 1, ...), then every other host, then the
+ * hosts listed last.
+ */
+export const fleetPreferenceTier = (
+  label: string,
+  order: FleetHostOrder = FLEET_HOST_ORDER,
+): number => {
+  const preferred = order.preferred.findIndex((name) => labelNames(label, name));
+  if (preferred !== -1) return preferred;
+  if (order.last.some((name) => labelNames(label, name))) return order.preferred.length + 1;
+  return order.preferred.length;
 };
 
 /**
  * Ranks reachable, writable worker hosts so launches prefer confirmed calm machines under the
- * load threshold in fleet order (preferred host first, then the second host, the light-work-only host, then the last host),
- * ahead of unmeasured hosts and overloaded hosts. Heavy work excludes the light-work-only host.
+ * load threshold in fleet order (`FleetHostOrder`), ahead of unmeasured hosts and overloaded hosts.
+ * Heavy work excludes light-work-only hosts.
  */
 export const rankWorkerMachines = (
   candidates: ReadonlyArray<WorkerMachineCandidate>,
   options?: {
     readonly workWeight?: WorkerWorkWeight | undefined;
     readonly loadPerCpuThreshold?: number | undefined;
+    readonly hostOrder?: FleetHostOrder | undefined;
   },
 ): ReadonlyArray<RankedWorkerMachine> => {
   const workWeight = options?.workWeight ?? "heavy";
+  const hostOrder = options?.hostOrder ?? FLEET_HOST_ORDER;
   const threshold = options?.loadPerCpuThreshold ?? WORKER_LOAD_PER_CPU_THRESHOLD;
   return candidates
     .filter(
       (candidate) =>
         candidate.reachable &&
         candidate.writable &&
-        (workWeight === "light" || !isLightWorkOnlyMachine(candidate.label)),
+        (workWeight === "light" || !isLightWorkOnlyMachine(candidate.label, hostOrder)),
     )
     .map((candidate): RankedWorkerMachine => {
       const loadPerCpu15m =
@@ -160,7 +200,7 @@ export const rankWorkerMachines = (
         label: candidate.label,
         loadState,
         overloaded,
-        tier: fleetPreferenceTier(candidate.label),
+        tier: fleetPreferenceTier(candidate.label, hostOrder),
         loadPerCpu15m,
         cpuUsedPercent: candidate.machine?.cpuUsedPercent ?? null,
         memoryAvailableGb: candidate.machine?.memoryAvailableGb ?? null,
@@ -192,5 +232,6 @@ export const pickWorkerMachine = (
   options?: {
     readonly workWeight?: WorkerWorkWeight | undefined;
     readonly loadPerCpuThreshold?: number | undefined;
+    readonly hostOrder?: FleetHostOrder | undefined;
   },
 ): RankedWorkerMachine | null => rankWorkerMachines(candidates, options)[0] ?? null;

@@ -9,9 +9,16 @@ import {
   pickWorkerMachine,
   rankWorkerMachines,
   WORKER_LOAD_PER_CPU_THRESHOLD,
+  type FleetHostOrder,
   type MachineLoadSummary,
   type WorkerMachineCandidate,
 } from "./fleetLoadPreference.ts";
+
+const ORDER: FleetHostOrder = {
+  preferred: ["build-box", "spare-box"],
+  last: ["home-server"],
+  lightOnly: ["model-box"],
+};
 
 const calmMachine = (overrides?: Partial<MachineLoadSummary>): MachineLoadSummary => ({
   pressure: { memory: "none", cpu: "none", io: "none", disk: "none" },
@@ -89,29 +96,30 @@ describe("fleetLoadPreference", () => {
       candidate("env-build-box", "build-box", calmMachine({ loadPerCpu15m: 0.4 })),
     ];
 
-    assert.isTrue(isLightWorkOnlyMachine("model-box"));
-    assert.isFalse(isLightWorkOnlyMachine("build-box"));
+    assert.isTrue(isLightWorkOnlyMachine("model-box", ORDER));
+    assert.isFalse(isLightWorkOnlyMachine("build-box", ORDER));
     assert.deepEqual(
-      rankWorkerMachines(hosts, { workWeight: "heavy" }).map((host) => host.label),
+      rankWorkerMachines(hosts, { workWeight: "heavy", hostOrder: ORDER }).map((host) => host.label),
       ["build-box", "spare-box", "home-server"],
     );
-    assert.equal(pickWorkerMachine(hosts)?.label, "build-box");
+    assert.equal(pickWorkerMachine(hosts, { hostOrder: ORDER })?.label, "build-box");
 
     // Heavy work never falls back to model-box even when build-box and spare-box are unavailable.
     assert.equal(
-      pickWorkerMachine([
-        candidate("env-model-box", "model-box", calmMachine({ loadPerCpu15m: 0.05 })),
-      ]),
+      pickWorkerMachine(
+        [candidate("env-model-box", "model-box", calmMachine({ loadPerCpu15m: 0.05 }))],
+        { hostOrder: ORDER },
+      ),
       null,
     );
 
     // Explicit light work includes model-box ahead of home-server.
     assert.deepEqual(
-      rankWorkerMachines(hosts, { workWeight: "light" }).map((host) => host.label),
+      rankWorkerMachines(hosts, { workWeight: "light", hostOrder: ORDER }).map((host) => host.label),
       ["build-box", "spare-box", "model-box", "home-server"],
     );
-    assert.equal(fleetPreferenceTier("model-box"), 2);
-    assert.equal(fleetPreferenceTier("home-server"), 3);
+    assert.equal(fleetPreferenceTier("model-box", ORDER), 2);
+    assert.equal(fleetPreferenceTier("home-server", ORDER), 3);
   });
 
   it("prefers confirmed calm hosts over timed-out/unmeasured hosts, and unmeasured over overloaded", () => {
@@ -121,7 +129,7 @@ describe("fleetLoadPreference", () => {
       candidate("env-home-server", "home-server", calmMachine({ loadPerCpu15m: 1.4 })),
     ];
 
-    const ranked = rankWorkerMachines(hosts);
+    const ranked = rankWorkerMachines(hosts, { hostOrder: ORDER });
     assert.deepEqual(
       ranked.map((host) => [host.label, host.loadState]),
       [
@@ -130,7 +138,7 @@ describe("fleetLoadPreference", () => {
         ["home-server", "overloaded"],
       ],
     );
-    assert.equal(pickWorkerMachine(hosts)?.label, "spare-box");
+    assert.equal(pickWorkerMachine(hosts, { hostOrder: ORDER })?.label, "spare-box");
   });
 
   it("skips overloaded preferred hosts in favor of calmer machines under the load threshold", () => {
@@ -148,7 +156,7 @@ describe("fleetLoadPreference", () => {
       candidate("env-home-server", "home-server", calmMachine({ loadPerCpu15m: 0.2 })),
     ];
 
-    const ranked = rankWorkerMachines(hosts);
+    const ranked = rankWorkerMachines(hosts, { hostOrder: ORDER });
     assert.deepEqual(
       ranked.map((host) => [host.label, host.overloaded]),
       [
@@ -157,7 +165,7 @@ describe("fleetLoadPreference", () => {
         ["build-box", true],
       ],
     );
-    assert.equal(pickWorkerMachine(hosts)?.environmentId, EnvironmentId.make("env-spare-box"));
+    assert.equal(pickWorkerMachine(hosts, { hostOrder: ORDER })?.environmentId, EnvironmentId.make("env-spare-box"));
   });
 
   it("falls back to the least-loaded host when all reachable writable hosts are overloaded", () => {
@@ -172,11 +180,26 @@ describe("fleetLoadPreference", () => {
       }),
     ];
 
-    const ranked = rankWorkerMachines(hosts);
+    const ranked = rankWorkerMachines(hosts, { hostOrder: ORDER });
     assert.deepEqual(
       ranked.map((host) => host.label),
       ["spare-box", "build-box"],
     );
-    assert.equal(pickWorkerMachine(hosts)?.label, "spare-box");
+    assert.equal(pickWorkerMachine(hosts, { hostOrder: ORDER })?.label, "spare-box");
+  });
+
+  it("ranks every host the same when no host order is configured", () => {
+    const none: FleetHostOrder = { preferred: [], last: [], lightOnly: [] };
+    const hosts = [
+      candidate("env-a", "home-server", calmMachine({ loadPerCpu15m: 0.3 })),
+      candidate("env-b", "model-box", calmMachine({ loadPerCpu15m: 0.2 })),
+    ];
+
+    assert.isFalse(isLightWorkOnlyMachine("model-box", none));
+    assert.equal(fleetPreferenceTier("home-server", none), 0);
+    assert.deepEqual(
+      rankWorkerMachines(hosts, { hostOrder: none }).map((host) => host.label),
+      ["model-box", "home-server"],
+    );
   });
 });
