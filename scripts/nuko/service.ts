@@ -304,7 +304,7 @@ await job(
     result.commit = commit;
     if (request && commit !== target) throw new Skip("Nuko main changed. Check for updates again.");
     const active = existingBuild(root, "current");
-    const older = existingBuild(root, "previous");
+    const older = existingBuild(root, "previous", undefined, true);
     if (action === "install" && active && !dryRun && !sandbox) {
       step("Install service and timers");
       placeJobs(repo);
