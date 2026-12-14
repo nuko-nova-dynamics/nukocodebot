@@ -27,7 +27,12 @@ export const normalizeFailure = (message: string, repo: string) =>
   [...new Set([NodeFS.realpathSync(NodeOS.tmpdir()), NodeOS.tmpdir()])]
     .reduce(
       (text, folder) =>
-        text.replace(new RegExp(`${RegExp.escape(folder)}(?:/[^/\\s'"]+)?`, "g"), "<temp>"),
+        text
+          .replace(
+            new RegExp(`${RegExp.escape(folder)}/([^/\\s'"]*)[A-Za-z0-9]{6}(?=[/\\s'"]|$)`, "g"),
+            "<temp>/$1XXXXXX",
+          )
+          .replaceAll(folder, "<temp>"),
       message.replaceAll(repo, "<checkout>"),
     )
     .replace(/^\s+at .+$/gm, "")

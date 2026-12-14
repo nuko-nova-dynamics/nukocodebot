@@ -6,13 +6,20 @@ import { expect, it } from "vite-plus/test";
 
 import { normalizeFailure } from "./test-baseline.ts";
 
-it("matches failures that differ only in a test's own temporary folder", () => {
-  const failure = (root: string, folder: string) =>
-    normalizeFailure(
-      `ENAMETOOLONG: name too long, mkdir '${root}/t3-asset-deep-${folder}/d'\n    at make (/checkout/a.ts:1:1)`,
-      "/checkout",
-    );
-  const upstream = failure(NodeOS.tmpdir(), "iqZtvM");
-  expect(upstream).toBe("ENAMETOOLONG: name too long, mkdir '<temp>/d'");
-  expect(failure(NodeFS.realpathSync(NodeOS.tmpdir()), "Ab12Cd")).toBe(upstream);
+const failure = (root: string, folder: string) =>
+  normalizeFailure(
+    `ENOENT: open '${root}/${folder}/data.csv'\n    at open (/checkout/a.ts:1:1)`,
+    "/checkout",
+  );
+
+it("matches failures that differ only in a temporary folder's random suffix", () => {
+  const upstream = failure(NodeOS.tmpdir(), "t3-download-root-iqZtvM");
+  expect(upstream).toBe("ENOENT: open '<temp>/t3-download-root-XXXXXX/data.csv'");
+  expect(failure(NodeFS.realpathSync(NodeOS.tmpdir()), "t3-download-root-Ab12Cd")).toBe(upstream);
+});
+
+it("keeps failures in different temporary folders apart", () => {
+  expect(failure(NodeOS.tmpdir(), "t3-download-outside-iqZtvM")).not.toBe(
+    failure(NodeOS.tmpdir(), "t3-download-root-iqZtvM"),
+  );
 });
