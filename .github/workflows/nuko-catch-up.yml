@@ -228,9 +228,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    # macOS reports without gating until Nuko's own tests pass there; when it passes, the push
-    # requires its tree to match Linux's.
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     timeout-minutes: 350
     cache-mode: read
     permissions:
@@ -379,12 +376,12 @@ jobs:
           RESOLVED: ${{ needs.merge.outputs.status == 'conflicts' }}
         run: |
           a=$RUNNER_TEMP/artifacts
-          mac_tree=$(sed -n 's/^tree=//p' "$a/catch-up-verified-macOS/verified.txt" 2>/dev/null || true)
+          mac_tree=$(sed -n 's/^tree=//p' "$a/catch-up-verified-macOS/verified.txt")
           resolution=$a/catch-up-resolution/resolution.json
           node scripts/nuko/catch-up-ci.ts push --checkout . \
             --main "$MAIN" --upstream "$UPSTREAM" ${ACCEPTED:+--accepted "$ACCEPTED"} \
             --merge "$a/catch-up-merge/merge.bundle" \
             --candidate "$a/catch-up-verified-Linux/verified.bundle" \
-            ${mac_tree:+--mac-tree "$mac_tree"} \
+            --mac-tree "$mac_tree" \
             $([[ $RESOLVED == true ]] && echo --resolution "$resolution") \
             $([[ $DRY_RUN == true ]] && echo --dry-run)

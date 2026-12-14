@@ -513,7 +513,7 @@ export async function checkCandidate(options: {
   upstream: string;
   merge: string;
   verified: string;
-  macTree: string | undefined;
+  macTree: string;
   resolution?: Resolution | undefined;
 }) {
   const { cwd, base, upstream, merge, verified, macTree, resolution } = options;
@@ -533,8 +533,7 @@ export async function checkCandidate(options: {
   if (inner !== verified) await checkRegeneration(cwd, inner, verified);
   if (![base, upstream].every((parent) => ancestor(cwd, parent, verified)))
     throw new Error("The verified commit does not contain Nuko main and upstream main.");
-  if (macTree === undefined) console.log("macOS did not verify this merge; Linux did.");
-  else if (treeOf(cwd, verified) !== macTree)
+  if (treeOf(cwd, verified) !== macTree)
     throw new Error(`macOS verified tree ${macTree}, not the Linux tree ${treeOf(cwd, verified)}.`);
   const hand = resolution?.hand ?? undefined;
   if (hand) {
@@ -591,7 +590,7 @@ async function push() {
     upstream,
     merge,
     verified,
-    macTree: values["mac-tree"] || undefined,
+    macTree: need("mac-tree"),
     resolution,
   });
 
