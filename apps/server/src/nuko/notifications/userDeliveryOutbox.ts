@@ -772,7 +772,12 @@ export const makeNukoPushOutboxDeliverer = (deps: {
     if (row.kind === "question") {
       if (chat === undefined) return null;
       const question = yield* chat.findQuestion(row.sourceId);
-      if (question?.botThreadId !== thread.id || question.status !== "open") return null;
+      if (
+        question?.botThreadId !== thread.id ||
+        question.status !== "open" ||
+        question.chiefReviewPending === true
+      )
+        return null;
       const questionItem: NukoPushCurrentItem = {
         bot: thread,
         threadId: thread.id,

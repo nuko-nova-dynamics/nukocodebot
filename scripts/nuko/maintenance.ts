@@ -1573,17 +1573,29 @@ function appliedMigrations(db: NodeSqlite.DatabaseSync) {
   );
 }
 
-export function existingBuild(root: string, name: string, filePointer = windows) {
+export function existingBuild(
+  root: string,
+  name: string,
+  filePointer = windows,
+  goneTargetIsAbsent = false,
+) {
   const file = NodePath.join(root, name);
+  const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
   try {
     const stat = NodeFS.lstatSync(file);
     if (filePointer ? !stat.isFile() : !stat.isSymbolicLink())
       throw new Error(`${name} has an invalid Nuko build pointer.`);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    if (missing(error)) return undefined;
     throw error;
   }
-  const target = NodeFS.realpathSync(filePointer ? json<string>(file) : file);
+  let target: string;
+  try {
+    target = NodeFS.realpathSync(filePointer ? json<string>(file) : file);
+  } catch (error) {
+    if (goneTargetIsAbsent && missing(error)) return undefined;
+    throw error;
+  }
   if (NodePath.dirname(target) !== NodePath.join(root, "builds"))
     throw new Error(`${name} must point to a build under the Nuko home.`);
   return target;
