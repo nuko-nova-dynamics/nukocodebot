@@ -468,13 +468,17 @@ await job(
         if (sandbox === undefined) {
           if (action === "install") placeJobs(candidate);
           activate(true);
-          await ready(root, (state) => {
-            if (state.port !== nukoPort) return false;
-            const identity = runtimeIdentity(state);
-            // Record candidates observed before the endpoint check, even if it is not ready.
-            beforeRollback.add(identity);
-            return identity !== undefined && identity !== originalRuntime;
-          });
+          await ready(
+            root,
+            (state) => {
+              if (state.port !== nukoPort) return false;
+              const identity = runtimeIdentity(state);
+              // Record candidates observed before the endpoint check, even if it is not ready.
+              beforeRollback.add(identity);
+              return identity !== undefined && identity !== originalRuntime;
+            },
+            { port: nukoPort },
+          );
         }
       } catch (error) {
         if (active) {
@@ -489,12 +493,16 @@ await job(
               // A missing or unreadable file must not prevent a rollback restart.
             }
             activate(true);
-            await ready(root, (state) => {
-              const identity = runtimeIdentity(state);
-              return (
-                state.port === nukoPort && identity !== undefined && !beforeRollback.has(identity)
-              );
-            });
+            await ready(
+              root,
+              (state) => {
+                const identity = runtimeIdentity(state);
+                return (
+                  state.port === nukoPort && identity !== undefined && !beforeRollback.has(identity)
+                );
+              },
+              { port: nukoPort },
+            );
           } catch {
             restoreUnconfirmed = true;
             // This reason is copied into the maintenance notice. Do not attach command output.

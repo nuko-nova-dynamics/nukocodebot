@@ -87,11 +87,12 @@ try {
     spawned.once("error", () => done());
   });
   await Promise.race([
-    ready(home, (runtime) => runtime.pid === spawned.pid, polling.signal, DEADLINE_MS).catch(
-      (error: unknown) => {
-        throw polling.signal.aborted ? new Error("The check was stopped.") : error;
-      },
-    ),
+    ready(home, (runtime) => runtime.pid === spawned.pid, {
+      signal: polling.signal,
+      idleMs: DEADLINE_MS,
+    }).catch((error: unknown) => {
+      throw polling.signal.aborted ? new Error("The check was stopped.") : error;
+    }),
     closed.then(() => {
       throw new Error("The built server exited before reporting ready.");
     }),
