@@ -23,3 +23,7 @@ it("keeps failures in different temporary folders apart", () => {
     failure(NodeOS.tmpdir(), "t3-download-root-iqZtvM"),
   );
 });
+
+it("keeps short folder names directly under the temporary folder apart", () => {
+  expect(failure(NodeOS.tmpdir(), "export")).not.toBe(failure(NodeOS.tmpdir(), "import"));
+});
