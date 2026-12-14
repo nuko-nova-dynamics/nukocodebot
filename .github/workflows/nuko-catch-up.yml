@@ -76,13 +76,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-          sparse-checkout: |
-            /.github/
-            /docs/nuko/
-            /scripts/
-            /package.json
-            /pnpm-workspace.yaml
-          sparse-checkout-cone-mode: false
 
       - name: Setup Node
         uses: ./.github/actions/setup-ci-deps
@@ -172,13 +165,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-          sparse-checkout: |
-            /.github/
-            /docs/nuko/
-            /scripts/
-            /package.json
-            /pnpm-workspace.yaml
-          sparse-checkout-cone-mode: false
 
       - name: Setup Node
         uses: ./.github/actions/setup-ci-deps
@@ -264,13 +250,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-          sparse-checkout: |
-            /.github/
-            /docs/nuko/
-            /scripts/
-            /package.json
-            /pnpm-workspace.yaml
-          sparse-checkout-cone-mode: false
 
       - name: Setup Vite+
         uses: ./.github/actions/setup-ci-deps
@@ -371,12 +350,6 @@ jobs:
         with:
           fetch-depth: 0
           token: ${{ steps.app.outputs.token || github.token }}
-          sparse-checkout: |
-            /.github/
-            /scripts/
-            /package.json
-            /pnpm-workspace.yaml
-          sparse-checkout-cone-mode: false
 
       - name: Setup Node
         uses: ./.github/actions/setup-ci-deps
