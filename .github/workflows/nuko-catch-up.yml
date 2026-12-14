@@ -360,6 +360,15 @@ jobs:
         with:
           install: "false"
 
+      # The push compares the regeneration with the rebrand script's own output, which parses
+      # TypeScript. Installed without running package scripts.
+      - name: Install the rebrand parser
+        run: |
+          version=$(sed -n '/^      typescript-legacy:$/{n;n;s/^ *version: typescript@//p;q;}' pnpm-lock.yaml)
+          npm install --prefix "$RUNNER_TEMP/ts" --no-fund --no-audit --ignore-scripts "typescript@$version"
+          mkdir -p scripts/node_modules
+          ln -sfn "$RUNNER_TEMP/ts/node_modules/typescript" scripts/node_modules/typescript-legacy
+
       - name: Download the merge and the verified commits
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

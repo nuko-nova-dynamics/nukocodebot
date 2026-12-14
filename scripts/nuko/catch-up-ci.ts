@@ -5,7 +5,6 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import { acceptanceRef, publishCatchUp, upstreamUrl } from "./acceptance.ts";
-import { rebrandRules } from "../lib/nuko/rebrand.rules.ts";
 import { git, gitFetch, json, migrationFile, run } from "./maintenance.ts";
 import { ancestor, unstaged, verifyMigrations } from "./merge.ts";
 import {
@@ -218,8 +217,7 @@ function agent(cwd: string, model: string, prompt: string, paths: readonly strin
       "json",
       "--model",
       model,
-      "--setting-sources",
-      "user",
+      "--restricted",
       "--strict-mcp-config",
       "--no-session-persistence",
       "--permission-mode",
@@ -270,6 +268,7 @@ async function review(model: string, prompt: string) {
   if (!response.ok || !response.body)
     throw new Error(`The model proxy refused the review (${response.status}).`);
   let text = "";
+  let completed = false;
   let buffer = "";
   const decoder = new TextDecoder();
   for await (const chunk of response.body) {
@@ -282,10 +281,16 @@ async function review(model: string, prompt: string) {
       if (data === "" || data === "[DONE]") continue;
       const event = JSON.parse(data) as { type?: string; delta?: string; message?: string };
       if (event.type === "response.output_text.delta") text += event.delta ?? "";
-      if (event.type === "response.failed" || event.type === "error")
+      if (event.type === "response.completed") completed = true;
+      if (
+        event.type === "response.failed" ||
+        event.type === "response.incomplete" ||
+        event.type === "error"
+      )
         throw new Error(`The review failed: ${event.message ?? data.slice(0, 500)}`);
     }
   }
+  if (!completed) throw new Error("The review ended before it completed.");
   return text;
 }
 
@@ -468,29 +473,29 @@ ${noShell}`,
   console.log(JSON.stringify(resolution, null, 2));
 }
 
-const branding = (text: string) =>
-  rebrandRules.replacements.reduce<string>(
-    (result, [pattern, name]) => result.replace(pattern, name),
-    text,
-  );
-
-function checkRegeneration(cwd: string, merge: string, regenerated: string) {
+async function checkRegeneration(cwd: string, merge: string, regenerated: string) {
+  const { rebrandSource } = await import("../lib/nuko/rebrand.ts");
   const entries = git(cwd, "diff", "--raw", "--no-renames", "-z", merge, regenerated)
     .split("\0")
     .filter(Boolean);
   for (let index = 0; index < entries.length; index += 2) {
     const [oldMode, newMode, oldId, newId, status] = entries[index]!.slice(1).split(" ");
     const path = entries[index + 1]!;
-    if (path === "pnpm-lock.yaml" || catalog.test(path)) continue;
     const blob = (id: string) => git(cwd, "cat-file", "blob", id);
-    if (status !== "M" || oldMode !== newMode || branding(blob(oldId!)) !== branding(blob(newId!)))
+    const regular = newMode === "100644" && (status === "A" || oldMode === newMode);
+    const generated =
+      (path === "pnpm-lock.yaml" && status === "M") ||
+      (catalog.test(path) && (status === "M" || status === "A"));
+    const rebranded =
+      status === "M" && oldMode === newMode && rebrandSource(path, blob(oldId!)) === blob(newId!);
+    if (!(generated ? regular : rebranded))
       throw new Error(
-        `The regeneration changed ${path} beyond the lockfile, translation catalogs and branding.`,
+        `The regeneration changed ${path} beyond the lockfile, translation catalogs and rebrand.`,
       );
   }
 }
 
-export function checkCandidate(options: {
+export async function checkCandidate(options: {
   cwd: string;
   base: string;
   upstream: string;
@@ -513,7 +518,7 @@ export function checkCandidate(options: {
     throw new Error(
       `The verified commit ${verified} is not the merge, or one commit on top of a merge with the same tree.`,
     );
-  if (inner !== verified) checkRegeneration(cwd, inner, verified);
+  if (inner !== verified) await checkRegeneration(cwd, inner, verified);
   if (![base, upstream].every((parent) => ancestor(cwd, parent, verified)))
     throw new Error("The verified commit does not contain Nuko main and upstream main.");
   if (treeOf(cwd, verified) !== macTree)
@@ -567,7 +572,15 @@ async function push() {
   const merge = fetchBundle(need("merge"), "refs/catch-up/merge");
   const verified = fetchBundle(need("candidate"), "refs/catch-up/verified");
   const resolution = values.resolution ? json<Resolution>(values.resolution) : undefined;
-  checkCandidate({ cwd, base, upstream, merge, verified, macTree: need("mac-tree"), resolution });
+  await checkCandidate({
+    cwd,
+    base,
+    upstream,
+    merge,
+    verified,
+    macTree: need("mac-tree"),
+    resolution,
+  });
 
   gitFetch(cwd, "--no-tags", upstreamUrl, "+refs/heads/main:refs/remotes/upstream/main");
   if (!ancestor(cwd, upstream, "refs/remotes/upstream/main"))

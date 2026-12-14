@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 
 import { expect, it } from "vite-plus/test";
 
+import { rebrandSource } from "../lib/nuko/rebrand.ts";
 import { checkAcceptance, checkCandidate, pickModel } from "./catch-up-ci.ts";
 import { handResolvedAt } from "./resolution-review.ts";
 
@@ -32,54 +33,61 @@ function fixture() {
   write("pnpm-lock.yaml", "lock: 1\n");
   commit("root");
   git(cwd, "checkout", "-q", "-b", "upstream");
-  write("upstream.ts", "export const u = 1; // T3 Code\n");
+  write("apps/web/src/upstream.ts", 'export const title = "T3 Code";\n');
   const upstream = commit("upstream");
   git(cwd, "checkout", "-q", "main");
-  write("resolved.ts", 'export const r = "T3 Code";\n');
+  write("apps/web/src/resolved.ts", 'export const title = "T3 Code";\n');
   const base = commit("nuko");
   git(cwd, "merge", "-q", "--no-ff", "--no-edit", upstream);
   const merge = git(cwd, "rev-parse", "HEAD");
   const tree = (commit: string) => git(cwd, "rev-parse", `${commit}^{tree}`);
-  return { cwd, write, commit, base, upstream, merge, tree };
+  const rebranded = (file: string) => {
+    const before = NodeFS.readFileSync(NodePath.join(cwd, file), "utf8");
+    const after = rebrandSource(file, before);
+    expect(after).not.toBe(before);
+    return after;
+  };
+  return { cwd, write, commit, base, upstream, merge, tree, rebranded };
 }
 
-it("accepts the trusted merge and one regeneration commit on top of it", () => {
-  const { cwd, write, commit, base, upstream, merge, tree } = fixture();
-  checkCandidate({ cwd, base, upstream, merge, verified: merge, macTree: tree(merge) });
+it("accepts the trusted merge and one regeneration commit on top of it", async () => {
+  const { cwd, write, commit, base, upstream, merge, tree, rebranded } = fixture();
+  await checkCandidate({ cwd, base, upstream, merge, verified: merge, macTree: tree(merge) });
   write("pnpm-lock.yaml", "lock: 2\n");
-  write("upstream.ts", "export const u = 1; // Nuko\n");
+  write("apps/web/src/upstream.ts", rebranded("apps/web/src/upstream.ts"));
   const verified = commit("Regenerate and resolve the Nuko catch-up");
-  checkCandidate({ cwd, base, upstream, merge, verified, macTree: tree(verified) });
-  expect(() =>
+  await checkCandidate({ cwd, base, upstream, merge, verified, macTree: tree(verified) });
+  await expect(
     checkCandidate({ cwd, base, upstream, merge, verified, macTree: tree(merge) }),
-  ).toThrow(/macOS verified tree/);
+  ).rejects.toThrow(/macOS verified tree/);
 });
 
-it("refuses a regeneration commit that changes code", () => {
+it("refuses a regeneration commit that changes code", async () => {
   const { cwd, write, commit, base, upstream, merge, tree } = fixture();
-  write("upstream.ts", "export const u = 2;\n");
+  write("apps/web/src/upstream.ts", 'export const title = "T3 Code!";\n');
   const verified = commit("Regenerate and resolve the Nuko catch-up");
-  expect(() =>
+  await expect(
     checkCandidate({ cwd, base, upstream, merge, verified, macTree: tree(verified) }),
-  ).toThrow(/changed upstream.ts beyond/);
+  ).rejects.toThrow(/changed apps\/web\/src\/upstream.ts beyond/);
 });
 
-it("refuses a verified merge whose tree is not the trusted merge's", () => {
+it("refuses a verified merge whose tree is not the trusted merge's", async () => {
   const { cwd, write, base, upstream, merge, tree } = fixture();
   write("backdoor.ts", "export {};\n");
   git(cwd, "add", "-A");
   git(cwd, "commit", "-q", "--amend", "--no-edit");
   const verified = git(cwd, "rev-parse", "HEAD");
-  expect(() =>
+  await expect(
     checkCandidate({ cwd, base, upstream, merge, verified, macTree: tree(verified) }),
-  ).toThrow(/is not the merge/);
+  ).rejects.toThrow(/is not the merge/);
 });
 
-it("refuses a regeneration that changes a path Codex reviewed", () => {
-  const { cwd, write, commit, base, upstream, merge, tree } = fixture();
+it("refuses a regeneration that changes a path Codex reviewed", async () => {
+  const { cwd, write, commit, base, upstream, merge, tree, rebranded } = fixture();
   const fingerprint = (at: string) =>
-    handResolvedAt({ cwd, handResolved: [{ path: "resolved.ts", against: [] }] }, at)!.fingerprint;
-  const hand = { paths: ["resolved.ts"], fingerprint: fingerprint(merge) };
+    handResolvedAt({ cwd, handResolved: [{ path: "apps/web/src/resolved.ts", against: [] }] }, at)!
+      .fingerprint;
+  const hand = { paths: ["apps/web/src/resolved.ts"], fingerprint: fingerprint(merge) };
   const review = {
     commit: merge,
     fingerprint: hand.fingerprint,
@@ -93,12 +101,20 @@ it("refuses a regeneration that changes a path Codex reviewed", () => {
     at: "2026-12-14T00:00:00.000Z",
   };
   const resolution = { commit: merge, hand, review, models: { agent: "a", review: "m" } };
-  checkCandidate({ cwd, base, upstream, merge, verified: merge, macTree: tree(merge), resolution });
-  write("resolved.ts", 'export const r = "Nuko";\n');
+  await checkCandidate({
+    cwd,
+    base,
+    upstream,
+    merge,
+    verified: merge,
+    macTree: tree(merge),
+    resolution,
+  });
+  write("apps/web/src/resolved.ts", rebranded("apps/web/src/resolved.ts"));
   const verified = commit("Regenerate and resolve the Nuko catch-up");
-  expect(() =>
+  await expect(
     checkCandidate({ cwd, base, upstream, merge, verified, macTree: tree(verified), resolution }),
-  ).toThrow(/no Codex review covers/);
+  ).rejects.toThrow(/no Codex review covers/);
 });
 
 it("checks the acceptance record's format, parents and tree", () => {
