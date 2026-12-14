@@ -1228,27 +1228,44 @@ type Runtime = { pid: number; port: number; startedAt: string };
 export async function ready(
   root: string,
   matches: (runtime: Runtime) => boolean,
-  signal?: AbortSignal,
-  timeoutMs = 45_000,
+  {
+    signal,
+    port,
+    idleMs = 45_000,
+    limitMs = 30 * 60_000,
+    now = Date.now,
+    sleep = (ms: number) => NodeTimersPromises.setTimeout(ms),
+  }: {
+    signal?: AbortSignal;
+    port?: number;
+    idleMs?: number;
+    limitMs?: number;
+    now?: () => number;
+    sleep?: (ms: number) => Promise<unknown>;
+  } = {},
 ) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  const started = now();
+  let active = started;
+  while (now() - active < idleMs && now() - started < limitMs) {
     if (signal?.aborted) break;
+    let target = port;
+    let accepted = false;
     try {
       const runtime = json<Runtime>(NodePath.join(root, "userdata", "server-runtime.json"));
-      if (runtime.port > 0 && runtime.port !== 3773 && matches(runtime)) {
-        const response = await fetch(
-          `http://127.0.0.1:${runtime.port}/.well-known/t3/environment`,
-          {
-            signal: AbortSignal.timeout(1_000),
-          },
-        );
-        if (response.ok) return;
-      }
+      accepted = runtime.port > 0 && runtime.port !== 3773 && matches(runtime);
+      if (accepted) target = runtime.port;
     } catch {
       // The runtime file and listener become available independently.
     }
-    await NodeTimersPromises.setTimeout(250);
+    if (target !== undefined) {
+      const response = await fetch(`http://127.0.0.1:${target}/.well-known/t3/environment`, {
+        signal: AbortSignal.timeout(1_000),
+      }).catch(() => undefined);
+      if (accepted && response?.ok) return;
+      const status = response?.status === 503 ? await response.json().catch(() => null) : null;
+      if (status?.status === "starting") active = now();
+    }
+    await sleep(250);
   }
   throw new Error("The Nuko server did not become ready.");
 }
@@ -1298,7 +1315,7 @@ export async function withServer(cwd: string, home: string, check: () => Promise
   const probing = new AbortController();
   try {
     await Promise.race([
-      ready(home, (runtime) => runtime.pid === child.pid, probing.signal),
+      ready(home, (runtime) => runtime.pid === child.pid, { signal: probing.signal, port }),
       closed.then(() => {
         throw new Error("The smoke-test server exited before becoming ready.");
       }),
