@@ -45,7 +45,7 @@ jobs:
   ios:
     name: iPhone, iPhone Duo, and iPad 13
     if: inputs.platform == 'all' || inputs.platform == 'ios'
-    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-12vcpu-macos-27' || 'macos-latest' }} # nuko: GitHub-hosted outside upstream
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-12vcpu-macos-27' || 'xcode-27' }} # nuko: GitHub-hosted outside upstream; the iPhone Duo simulator needs Xcode 27.1
     # Capturing every palette multiplies the device matrix by six, and only the
     # one native build is shared between them.
     timeout-minutes: ${{ inputs.theme == 'all' && 300 || 60 }}
