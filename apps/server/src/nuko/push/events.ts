@@ -439,7 +439,12 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
       const question = yield* chat.value
         .findQuestion(candidate.questionId)
         .pipe(Effect.orElseSucceed(() => null));
-      if (question?.botThreadId !== thread.id || question.status !== "open") return null;
+      if (
+        question?.botThreadId !== thread.id ||
+        question.status !== "open" ||
+        question.chiefReviewPending === true
+      )
+        return null;
       // The Bot's Questions setting decides, and opening it opens the Bot's chat.
       return {
         bot: thread,

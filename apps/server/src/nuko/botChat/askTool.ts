@@ -14,6 +14,7 @@ import {
   NukoChatOutputFields,
   nukoToolText,
   OrchestratorMcpFailure,
+  type OrchestrationV2ThreadShell,
   RuntimeRequestId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -35,6 +36,7 @@ import { holdsSecret } from "../memory/secrets.ts";
 import { mcpFailure, requireBotCaller } from "../mcpHelpers.ts";
 import {
   NukoAskSourceHolder,
+  nukoAskSourceKey,
   nukoSharedSeenFrom,
   nukoSubjectCardFirst,
   nukoDraftSubjectKey,
@@ -43,9 +45,9 @@ import {
   type NukoStoredAskSource,
   type NukoSubjectCardThere,
 } from "./askSource.ts";
-import { NukoBotChat, nukoSubjectCardOf } from "./BotChatService.ts";
+import { NukoBotChat, nukoQuestionHoldsSecret, nukoSubjectCardOf } from "./BotChatService.ts";
 import { NukoQuestionDelivery, nukoQuestionAnswerText } from "./questions.ts";
-import { findOpenQuestionLike } from "./store.ts";
+import { findOpenQuestionLike, isOwnerOnlyCardRow } from "./store.ts";
 import { ownerWords, renderOwnerText } from "../owner.ts";
 import { NukoDraftMail } from "../behest/draftMail.ts";
 import {
@@ -184,6 +186,24 @@ export const NukoBotAsk = Tool.make("t3_bot_ask", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
 
 const failure = mcpFailure;
+
+const loadLiveBotRoster = Effect.fn("Nuko.botAsk.liveBotRoster")(function* (
+  callerId: ThreadId,
+  callerShell: OrchestrationV2ThreadShell,
+  bots: Pick<BotService.BotService["Service"], "otherBots">,
+  threads: Pick<ThreadManagementService.ThreadManagementService["Service"], "getThreadShell">,
+) {
+  const others = yield* bots.otherBots(callerId).pipe(Effect.orElseSucceed(() => []));
+  const shells = yield* Effect.forEach(
+    others,
+    ({ threadId: id }) => threads.getThreadShell(id).pipe(Effect.orElseSucceed(() => null)),
+    { concurrency: 8 },
+  );
+  const liveOthers = shells
+    .filter((candidate) => nukoIsBot(candidate))
+    .filter((candidate) => candidate.archivedAt === null && candidate.deletedAt === null);
+  return { liveOthers, roster: [callerShell, ...liveOthers] };
+});
 
 const decodeDraft = Schema.decodeUnknownEffect(NukoBotDraft);
 // One line each on the card: the summary of the mail it answers.
@@ -527,6 +547,37 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
   }
   // The card draws at this turn's tool result; the turn is stored so a lost result is noticed.
   const shell = yield* threads.getThreadShell(callerId).pipe(Effect.orElseSucceed(() => null));
+  const askSourceKey = source !== undefined ? nukoAskSourceKey(source) : (subject ?? null);
+  const ownerOnlyCard = isOwnerOnlyCardRow({
+    draft_json: draft === undefined ? null : "draft",
+    source_key: askSourceKey,
+  });
+  let chiefReview: { readonly id: ThreadId; readonly name: string } | undefined;
+  if (
+    !ownerOnlyCard &&
+    !nukoQuestionHoldsSecret(input.question, options) &&
+    nukoIsBot(shell) &&
+    shell.archivedAt === null &&
+    shell.deletedAt === null &&
+    shell.botConfig.chief !== true
+  ) {
+    const botsOpt = yield* Effect.serviceOption(BotService.BotService);
+    if (Option.isSome(botsOpt)) {
+      const { liveOthers, roster } = yield* loadLiveBotRoster(
+        callerId,
+        shell,
+        botsOpt.value,
+        threads,
+      );
+      const chief = liveOthers.find(
+        (candidate) =>
+          candidate.botConfig.chief === true && nukoReportsUpTo(callerId, candidate.id, roster),
+      );
+      if (chief !== undefined) {
+        chiefReview = { id: chief.id, name: chief.title.trim() || "Chief of staff" };
+      }
+    }
+  }
   const askOnce = chat.value
     .ask({
       botThreadId: callerId,
@@ -540,6 +591,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       ...(subject === undefined ? {} : { subject }),
       // The owner hears of a card about a subject once linked machines did not make it give way.
       ...(subject === undefined ? {} : { holdAnnounce: true }),
+      ...(chiefReview === undefined ? {} : { chiefReviewBotId: chiefReview.id }),
     })
     .pipe(Effect.mapError((error) => failure(error.message)));
   let asked = yield* askOnce;
@@ -570,23 +622,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
         ) {
           const botsOpt = yield* Effect.serviceOption(BotService.BotService);
           if (Option.isSome(botsOpt)) {
-            const others = yield* botsOpt.value
-              .otherBots(callerId)
-              .pipe(Effect.orElseSucceed(() => []));
-            const shells = yield* Effect.forEach(
-              others,
-              ({ threadId: id }) =>
-                threads.getThreadShell(id).pipe(Effect.orElseSucceed(() => null)),
-              { concurrency: 8 },
-            );
-            const roster = [
-              shell,
-              ...shells
-                .filter((candidate) => nukoIsBot(candidate))
-                .filter(
-                  (candidate) => candidate.archivedAt === null && candidate.deletedAt === null,
-                ),
-            ];
+            const { roster } = yield* loadLiveBotRoster(callerId, shell, botsOpt.value, threads);
             canChiefAnswer = nukoReportsUpTo(relayedBy.botThreadId, callerId, roster);
           }
         }
@@ -672,9 +708,12 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       ...(shown.multiSelect === true ? { multiSelect: true } : {}),
       ...(shown.draft === undefined ? {} : { draft: shown.draft }),
     },
-    next: renderOwnerText(
-      "{{Owner}} sees the card in your chat; {{their}} answer arrives as {{their}} message. Do not repeat the question.",
-    ),
+    next:
+      card === undefined && chiefReview !== undefined
+        ? `${chiefReview.name} (chief of staff) sees this card first and will handle it or pass it to ${ownerWords().name}; the answer arrives as a message. Do not repeat the question.`
+        : renderOwnerText(
+            "{{Owner}} sees the card in your chat; {{their}} answer arrives as {{their}} message. Do not repeat the question.",
+          ),
   };
 });
 
@@ -766,6 +805,10 @@ const AnswerParameters = Schema.Struct({
     description:
       "Plain-text answer (alone, or alongside options on a multiSelect card). Never include secrets.",
   }),
+  escalate: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Set true to pass this card to {{owner}} instead of answering it yourself, when the decision is outside {{their}} standing rules.",
+  }),
 });
 
 /** Chief-of-staff Bot answers an open decision card from a Bot that reports to it. */
@@ -778,7 +821,7 @@ export const NukoBotQuestionAnswer = Tool.make("t3_bot_question_answer", {
     BotService.BotService,
   ],
   description:
-    "Chief of staff only: answer an open decision card from a Bot that reports to you (reportsOpenQuestions in t3_bot_memory_read), except owner-only cards (draft sends and safety cards). The card closes showing your name, and the answer goes to the asking Bot as your chief-of-staff decision.",
+    "Chief of staff only: answer an open decision card from a Bot that reports to you (reportsOpenQuestions in t3_bot_memory_read), except owner-only cards (draft sends and safety cards). The card closes showing your name, and the answer goes to the asking Bot as your chief-of-staff decision. Pass escalate: true instead of an answer to send a decision outside {{owner's}} standing rules to {{owner}} immediately.",
   parameters: AnswerParameters,
   success: Schema.Struct({ answered: Schema.Boolean, next: Schema.String }),
 })
@@ -821,7 +864,12 @@ export const nukoBotQuestionAnswerAction = Effect.fn("Nuko.botQuestionAnswer")(f
   const { callerId } = yield* requireBotCaller(
     "Only the chief-of-staff Bot can answer another Bot's question card.",
   );
-  const answer = yield* parseChiefAnswer(input);
+  const parsed =
+    input.escalate === true
+      ? input.option !== undefined || input.options !== undefined || input.text !== undefined
+        ? yield* failure("Pass escalate alone, without option, options, or text.")
+        : ({ kind: "escalate" } as const)
+      : ({ kind: "answer", answer: yield* parseChiefAnswer(input) } as const);
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const bots = yield* BotService.BotService;
   const caller = yield* threads.getThreadShell(callerId).pipe(Effect.orElseSucceed(() => null));
@@ -838,7 +886,7 @@ export const nukoBotQuestionAnswerAction = Effect.fn("Nuko.botQuestionAnswer")(f
   }
   const chat = yield* Effect.serviceOption(NukoBotChat);
   const delivery = yield* Effect.serviceOption(NukoQuestionDelivery);
-  if (Option.isNone(chat) || Option.isNone(delivery)) {
+  if (Option.isNone(chat)) {
     return yield* failure("This server cannot answer question cards.");
   }
   const card = yield* chat.value.delivery
@@ -854,23 +902,14 @@ export const nukoBotQuestionAnswerAction = Effect.fn("Nuko.botQuestionAnswer")(f
       "capability_denied",
     );
   }
-  const others = yield* bots.otherBots(callerId).pipe(Effect.orElseSucceed(() => []));
-  const shells = yield* Effect.forEach(
-    others,
-    ({ threadId: id }) => threads.getThreadShell(id).pipe(Effect.orElseSucceed(() => null)),
-    { concurrency: 8 },
-  );
-  const liveOthers = shells
-    .filter((candidate) => nukoIsBot(candidate))
-    .filter((candidate) => candidate.archivedAt === null && candidate.deletedAt === null);
-  const roster = [caller, ...liveOthers];
+  const { liveOthers, roster } = yield* loadLiveBotRoster(callerId, caller, bots, threads);
   if (!nukoReportsUpTo(card.botThreadId, callerId, roster)) {
     return yield* failure(
       "You can only answer question cards for live Bots that report to you.",
       "capability_denied",
     );
   }
-  if (card.ownerOnly) {
+  if (card.ownerOnly || nukoQuestionHoldsSecret(card.question, card.options)) {
     return yield* failure(`Only ${owner.name} can answer this card.`, "capability_denied");
   }
   if (card.announcePending) {
@@ -890,20 +929,40 @@ export const nukoBotQuestionAnswerAction = Effect.fn("Nuko.botQuestionAnswer")(f
           : `${owner.Name} already answered that question card.`,
     };
   }
-  if (holdsSecret(nukoQuestionAnswerText(card.question, card.options, answer))) {
+  const askingBot = liveOthers.find((candidate) => candidate.id === card.botThreadId);
+  const askingName = askingBot?.title.trim() || "the Bot";
+  if (parsed.kind === "escalate") {
+    const escalated = yield* chat.value
+      .escalateToOwner(input.questionId)
+      .pipe(Effect.mapError((error) => failure(error.message)));
+    return {
+      answered: false,
+      next: escalated
+        ? `Passed ${askingName}'s card (questionId ${input.questionId}) to ${owner.name}.`
+        : `${askingName}'s card (questionId ${input.questionId}) is already with ${owner.name}.`,
+    };
+  }
+  if (card.escalatedAt !== null) {
+    return yield* failure(
+      `That card was already passed to ${owner.name}; only ${owner.name} can answer it now.`,
+      "capability_denied",
+    );
+  }
+  if (Option.isNone(delivery)) {
+    return yield* failure("This server cannot answer question cards.");
+  }
+  if (holdsSecret(nukoQuestionAnswerText(card.question, card.options, parsed.answer))) {
     return yield* failure(
       "Do not put secrets or credentials in a question card answer.",
       "capability_denied",
     );
   }
   const chiefName = caller.title.trim() || "Chief of staff";
-  const askingBot = liveOthers.find((candidate) => candidate.id === card.botThreadId);
-  const askingName = askingBot?.title.trim() || "the Bot";
   const { accepted, question } = yield* delivery.value
     .answerAsBot({
       threadId: card.botThreadId,
       questionId: input.questionId,
-      answer,
+      answer: parsed.answer,
       answeredBy: { botThreadId: callerId, name: chiefName },
     })
     .pipe(Effect.mapError((error) => failure(error.message)));
