@@ -854,25 +854,24 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       existing.runId === null ? undefined : yield* projections.getRun(chiefId, existing.runId);
     if (initialRun === undefined) return;
     let run: OrchestrationV2Run = initialRun;
-    if (run.status !== "queued" && !NUKO_ACTIVE_RUN_STATUSES.includes(run.status)) {
-      const seen = new Set<RunId>([run.id]);
+    const seen = new Set<RunId>([run.id]);
+    while (run.status !== "queued" && !NUKO_ACTIVE_RUN_STATUSES.includes(run.status)) {
+      if (yield* deps.continuationPending(run.id)) return;
+      const currentId = run.id;
       const { runs: threadRuns } = yield* projections.getThreadRecords(chiefId, ["runs"]);
-      while (true) {
-        const currentId = run.id;
-        const direct = threadRuns
-          .filter(
-            (candidate) =>
-              candidate.restartContinuationOfRunId === currentId ||
-              candidate.manualContinuationOfRunId === currentId,
-          )
-          .toSorted((left, right) => (left.ordinal ?? 0) - (right.ordinal ?? 0))
-          .at(-1);
-        const next: OrchestrationV2Run | undefined =
-          direct ?? (yield* projections.findFirstManualContinuation(chiefId, currentId));
-        if (next === undefined || seen.has(next.id)) break;
-        seen.add(next.id);
-        run = next;
-      }
+      const direct = threadRuns
+        .filter(
+          (candidate) =>
+            candidate.restartContinuationOfRunId === currentId ||
+            candidate.manualContinuationOfRunId === currentId,
+        )
+        .toSorted((left, right) => (left.ordinal ?? 0) - (right.ordinal ?? 0))
+        .at(-1);
+      const next: OrchestrationV2Run | undefined =
+        direct ?? (yield* projections.findFirstManualContinuation(chiefId, currentId));
+      if (next === undefined || seen.has(next.id)) break;
+      seen.add(next.id);
+      run = next;
     }
     if (run.status === "queued") {
       const bot = yield* turns(chiefId);
@@ -897,7 +896,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       return;
     }
     if (NUKO_ACTIVE_RUN_STATUSES.includes(run.status)) return;
-    if (yield* deps.continuationPending(run.id)) return;
     if (run.status === "failed") {
       const refused = yield* refusedForBackgroundWork(chiefId, run);
       if (refused?.working === true) return;

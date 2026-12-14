@@ -660,6 +660,7 @@ it.effect(
         findFirstManualContinuation: () => Effect.undefined,
       } as unknown as ProjectionStoreV2Shape;
 
+      let onContinuationPending: ((runId: RunId) => void) | undefined;
       const delivery = yield* makeNukoQuestionDelivery({
         chat,
         projections,
@@ -680,7 +681,11 @@ it.effect(
           }
           return Effect.succeed({ sequence: dispatched.length } as never);
         },
-        continuationPending: () => Effect.succeed(false),
+        continuationPending: (runId) =>
+          Effect.sync(() => {
+            onContinuationPending?.(runId);
+            return false;
+          }),
         stopRequestedSince: () => Effect.succeed(false),
         titleOf: (id) => Effect.succeed(bots[id]?.title ?? "a Bot"),
       });
@@ -985,15 +990,20 @@ it.effect(
       const wake3RunId = wake3Msg!.runId!;
       runs.get(`${chiefId}:${wake3RunId}`)!.status = "interrupted";
       const contRunId = RunId.make(`run-${++runSeq}`);
-      runs.set(`${chiefId}:${contRunId}`, {
-        id: contRunId,
-        ordinal: runSeq,
-        status: "running",
-        providerThreadId: null,
-        restartContinuationOfRunId: wake3RunId,
-      });
+      onContinuationPending = (runId) => {
+        if (runId !== wake3RunId || runs.has(`${chiefId}:${contRunId}`)) return;
+        runs.set(`${chiefId}:${contRunId}`, {
+          id: contRunId,
+          ordinal: runSeq,
+          status: "running",
+          providerThreadId: null,
+          restartContinuationOfRunId: wake3RunId,
+        });
+      };
       yield* delivery.reconcile;
+      onContinuationPending = undefined;
       yield* Effect.yieldNow;
+      assert.isTrue(runs.has(`${chiefId}:${contRunId}`));
       assert.notInclude(yield* outboxIds(), q3Id);
       runs.get(`${chiefId}:${contRunId}`)!.status = "completed";
       yield* delivery.reconcile;
