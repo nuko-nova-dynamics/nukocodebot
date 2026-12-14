@@ -17,6 +17,7 @@ import type { CSSProperties } from "react";
 import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
+import { RelativeTime } from "../RelativeTime";
 import { providerClients } from "../settings/providerDriverMeta";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { ResetCredits, barColor } from "./UsageLimits";
@@ -171,6 +172,10 @@ function AccountName({
           {ledgerSourceLabel(account.environments[0]?.label ?? account.sourceLabel ?? "")}
         </span>
       ) : null}
+      {/* nuko: a kept or hub-recorded reading can be old, so its age shows. */}
+      <span>
+        {gt`Updated`} <RelativeTime timestamp={account.limits.checkedAt} />
+      </span>
     </div>
   );
 }

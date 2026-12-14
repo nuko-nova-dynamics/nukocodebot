@@ -227,6 +227,8 @@ function isMissingInstallation(
 interface AntigravityProviderState {
   readonly draft: ServerProviderDraft;
   readonly authRevision: number;
+  /** nuko: advanced only by sign-in changes, so a quota read cannot void a sign-in rejection. */
+  readonly signInRevision: number;
   readonly supportsAudioInput: boolean;
 }
 
@@ -325,10 +327,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   const metadata = yield* SubscriptionRef.make<AntigravityProviderState>({
     draft: initialDraft,
     authRevision: 0,
+    signInRevision: 0,
     supportsAudioInput: false,
   });
-  const authRevision = SubscriptionRef.get(metadata).pipe(
-    Effect.map((state) => state.authRevision),
+  const signInRevision = SubscriptionRef.get(metadata).pipe(
+    Effect.map((state) => state.signInRevision),
   );
   // Serialize publication against clearing account-owned caches, not the runtime's I/O.
   const authPublication = yield* Semaphore.make(1);
@@ -632,6 +635,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       const skills = cwd ? discoveredSkills.get(cwd) : undefined;
       const next = {
         authRevision: state.authRevision + 1,
+        signInRevision: state.signInRevision + 1,
         supportsAudioInput,
         draft: {
           ...draft,
@@ -766,7 +770,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   ) {
     // A failed start still fails its caller. Only a current rejection can change shared
     // account status, catalog, modes or usage cache after another attempt authenticated.
-    if (expectedRevision !== undefined && (yield* authRevision) !== expectedRevision) return;
+    if (expectedRevision !== undefined && (yield* signInRevision) !== expectedRevision) return;
     yield* resetUsage;
     if (!settings.enabled) return;
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
@@ -774,6 +778,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       state.draft.supportedRuntimeModes,
       {
         authRevision: state.authRevision + 1,
+        signInRevision: state.signInRevision + 1,
         supportsAudioInput: false,
         draft: {
           ...state.draft,
@@ -874,7 +879,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       ),
       Effect.asVoid,
     ),
-    authRevision,
+    authRevision: signInRevision,
     onSignedOut: authPublication.withPermit(clearAccountMetadata()),
     onAuthRequired: (revision: number) =>
       authPublication.withPermit(clearAccountMetadata(revision)),
