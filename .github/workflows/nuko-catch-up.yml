@@ -43,6 +43,9 @@ on:
 permissions:
   contents: read
 
+# No job saves a cache, and only verify, which holds nothing, restores one.
+cache-mode: none
+
 concurrency:
   group: nuko-catch-up
   cancel-in-progress: false
@@ -185,10 +188,9 @@ jobs:
           node scripts/nuko/catch-up.ts prepare --sandbox "$SANDBOX" --repo "$SANDBOX/repo" --no-install
 
       # Pinned CLI versions; the models come from the proxy's live list or the inputs.
-      - name: Install Claude Code and Codex
+      - name: Install Claude Code
         run: |
-          npm install --prefix "$RUNNER_TEMP/cli" --no-fund --no-audit \
-            @anthropic-ai/claude-code@2.1.346 @openai/codex@0.177.4
+          npm install --prefix "$RUNNER_TEMP/cli" --no-fund --no-audit @anthropic-ai/claude-code@2.1.346
           echo "$RUNNER_TEMP/cli/node_modules/.bin" >> "$GITHUB_PATH"
 
       - name: Join the tailnet
@@ -234,6 +236,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 350
+    cache-mode: read
     permissions:
       contents: read
     steps:
@@ -290,7 +293,6 @@ jobs:
           export VITE_PLUS_BIN_DIR=$HOME/.vite-plus/bin
           mkdir -p "$RUNNER_TEMP/verified"
           NUKO_INSTALL_BROWSERS=1 node scripts/nuko/catch-up.ts verify --sandbox "$SANDBOX" --repo "$SANDBOX/repo"
-          node scripts/nuko/catch-up.ts review --sandbox "$SANDBOX" --repo "$SANDBOX/repo"
           node scripts/nuko/catch-up-ci.ts bundle --sandbox "$SANDBOX" --verified \
             --ref refs/catch-up/verified --out "$RUNNER_TEMP/verified/verified.bundle" \
             | tee "$RUNNER_TEMP/verified/verified.txt"
@@ -316,7 +318,7 @@ jobs:
     if: ${{ !cancelled() && needs.verify.result == 'success' }}
     runs-on: ubuntu-latest
     # A dry run gets no environment, so no App token can push. TEMPORARY: development runs (push).
-    environment: ${{ (inputs.dry-run || github.event_name == 'push') && '' || 'catch-up' }}
+    environment: ${{ (!inputs.dry-run && github.event_name != 'push') && 'catch-up' || '' }}
     timeout-minutes: 15
     permissions:
       contents: read

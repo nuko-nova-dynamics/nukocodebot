@@ -32,10 +32,10 @@ function fixture() {
   write("pnpm-lock.yaml", "lock: 1\n");
   commit("root");
   git(cwd, "checkout", "-q", "-b", "upstream");
-  write("upstream.ts", "export const u = 1;\n");
+  write("upstream.ts", "export const u = 1; // T3 Code\n");
   const upstream = commit("upstream");
   git(cwd, "checkout", "-q", "main");
-  write("resolved.ts", "export const r = 1;\n");
+  write("resolved.ts", 'export const r = "T3 Code";\n');
   const base = commit("nuko");
   git(cwd, "merge", "-q", "--no-ff", "--no-edit", upstream);
   const merge = git(cwd, "rev-parse", "HEAD");
@@ -47,11 +47,21 @@ it("accepts the trusted merge and one regeneration commit on top of it", () => {
   const { cwd, write, commit, base, upstream, merge, tree } = fixture();
   checkCandidate({ cwd, base, upstream, merge, verified: merge, macTree: tree(merge) });
   write("pnpm-lock.yaml", "lock: 2\n");
+  write("upstream.ts", "export const u = 1; // Nuko\n");
   const verified = commit("Regenerate and resolve the Nuko catch-up");
   checkCandidate({ cwd, base, upstream, merge, verified, macTree: tree(verified) });
   expect(() =>
     checkCandidate({ cwd, base, upstream, merge, verified, macTree: tree(merge) }),
   ).toThrow(/macOS verified tree/);
+});
+
+it("refuses a regeneration commit that changes code", () => {
+  const { cwd, write, commit, base, upstream, merge, tree } = fixture();
+  write("upstream.ts", "export const u = 2;\n");
+  const verified = commit("Regenerate and resolve the Nuko catch-up");
+  expect(() =>
+    checkCandidate({ cwd, base, upstream, merge, verified, macTree: tree(verified) }),
+  ).toThrow(/changed upstream.ts beyond/);
 });
 
 it("refuses a verified merge whose tree is not the trusted merge's", () => {
@@ -84,7 +94,7 @@ it("refuses a regeneration that changes a path Codex reviewed", () => {
   };
   const resolution = { commit: merge, hand, review, models: { agent: "a", review: "m" } };
   checkCandidate({ cwd, base, upstream, merge, verified: merge, macTree: tree(merge), resolution });
-  write("resolved.ts", "export const r = 2;\n");
+  write("resolved.ts", 'export const r = "Nuko";\n');
   const verified = commit("Regenerate and resolve the Nuko catch-up");
   expect(() =>
     checkCandidate({ cwd, base, upstream, merge, verified, macTree: tree(verified), resolution }),

@@ -109,6 +109,8 @@ const workerAttempt = (worker: string) => {
   );
 };
 const threadId = process.env.T3CODE_THREAD_ID;
+const installBrowsers = process.env.NUKO_INSTALL_BROWSERS === "1";
+delete process.env.NUKO_INSTALL_BROWSERS;
 const rebrandTest = "scripts/lib/nuko/rebrand.test.ts";
 const testFile = /\.test\.[cm]?[jt]sx?$/;
 /** The t3 package's tests, matching the root Vitest include (`test`, `spec` and `story` files). */
@@ -275,7 +277,7 @@ await job(
         step("Install dependencies");
         vp(["i", "--frozen-lockfile"]);
       }
-      if (process.env.NUKO_INSTALL_BROWSERS === "1") {
+      if (installBrowsers) {
         step("Install Chromium for browser tests");
         checked(
           cwd,

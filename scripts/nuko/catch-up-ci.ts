@@ -1,10 +1,12 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date, effecttsgo/global-fetch -- Standalone CI entry point that runs with Node built-ins only.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import { acceptanceRef, publishCatchUp, upstreamUrl } from "./acceptance.ts";
-import { git, gitFetch, json, run } from "./maintenance.ts";
+import { rebrandRules } from "../lib/nuko/rebrand.rules.ts";
+import { git, gitFetch, json, migrationFile, run } from "./maintenance.ts";
 import { ancestor, unstaged, verifyMigrations } from "./merge.ts";
 import {
   classifyResolutions,
@@ -196,10 +198,18 @@ function spawn(
   return result.stdout;
 }
 
-function agent(cwd: string, model: string, prompt: string) {
+function agent(cwd: string, model: string, prompt: string, paths: readonly string[]) {
   const { url, key } = proxy();
+  const dir = NodeFS.mkdtempSync(
+    NodePath.join(process.env.RUNNER_TEMP ?? NodeOS.tmpdir(), "agent-"),
+  );
+  NodeFS.cpSync(cwd, dir, {
+    recursive: true,
+    filter: (source) =>
+      source !== NodePath.join(cwd, ".git") && !NodeFS.lstatSync(source).isSymbolicLink(),
+  });
   const output = spawn(
-    cwd,
+    dir,
     "claude",
     [
       "--bare",
@@ -214,16 +224,8 @@ function agent(cwd: string, model: string, prompt: string) {
       "--no-session-persistence",
       "--permission-mode",
       "acceptEdits",
-      "--allowedTools",
-      "Read",
-      "Edit",
-      "Write",
-      "Glob",
-      "Grep",
-      "--disallowedTools",
-      "Bash",
-      "WebFetch",
-      "WebSearch",
+      "--tools",
+      "Read,Edit,Write,Glob,Grep",
     ],
     prompt,
     {
@@ -233,51 +235,58 @@ function agent(cwd: string, model: string, prompt: string) {
       ANTHROPIC_API_KEY: key,
     },
   );
+  for (const path of paths) {
+    const source = NodePath.join(dir, path);
+    const target = NodePath.join(cwd, path);
+    const stat = NodeFS.lstatSync(source, { throwIfNoEntry: false });
+    if (!stat?.isFile()) continue;
+    const mode = NodeFS.lstatSync(target, { throwIfNoEntry: false })?.mode ?? stat.mode;
+    NodeFS.rmSync(target, { force: true });
+    NodeFS.mkdirSync(NodePath.dirname(target), { recursive: true });
+    NodeFS.writeFileSync(target, NodeFS.readFileSync(source), { mode });
+  }
+  NodeFS.rmSync(dir, { recursive: true, force: true });
   const reply = JSON.parse(output) as { result?: string; is_error?: boolean };
   if (reply.is_error) throw new Error(`The conflict agent failed: ${reply.result ?? "no reply"}`);
   return reply.result ?? "";
 }
 
-function codex(cwd: string, model: string, prompt: string) {
-  const { url } = proxy();
-  const home = NodeFS.mkdtempSync(NodePath.join(process.env.RUNNER_TEMP ?? "/tmp", "codex-"));
-  NodeFS.writeFileSync(
-    NodePath.join(home, "config.toml"),
-    [
-      'model_provider = "catchup"',
-      'model_reasoning_effort = "high"',
-      "[model_providers.catchup]",
-      'name = "Nuko model proxy"',
-      `base_url = ${JSON.stringify(`${url}/v1`)}`,
-      'env_key = "CATCHUP_PROXY_KEY"',
-      'wire_api = "responses"',
-      "",
-    ].join("\n"),
-  );
-  const last = NodePath.join(home, "last.txt");
-  spawn(
-    cwd,
-    "codex",
-    [
-      "exec",
-      "--ephemeral",
-      "--sandbox",
-      "read-only",
-      "--skip-git-repo-check",
-      "-m",
+async function review(model: string, prompt: string) {
+  const { url, key } = proxy();
+  const response = await fetch(`${url}/v1/responses`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+    body: JSON.stringify({
       model,
-      "-o",
-      last,
-    ],
-    prompt,
-    {
-      PATH: process.env.PATH,
-      HOME: process.env.HOME,
-      CODEX_HOME: home,
-      CATCHUP_PROXY_KEY: process.env.CATCHUP_PROXY_KEY,
-    },
-  );
-  return NodeFS.readFileSync(last, "utf8");
+      instructions:
+        "You review a merge resolution. You have no tools: answer from the diffs given.",
+      input: prompt,
+      reasoning: { effort: "high" },
+      store: false,
+      stream: true,
+    }),
+    signal: AbortSignal.timeout(60 * 60_000),
+  });
+  if (!response.ok || !response.body)
+    throw new Error(`The model proxy refused the review (${response.status}).`);
+  let text = "";
+  let buffer = "";
+  const decoder = new TextDecoder();
+  for await (const chunk of response.body) {
+    buffer += decoder.decode(chunk, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.startsWith("data:")) continue;
+      const data = line.slice(5).trim();
+      if (data === "" || data === "[DONE]") continue;
+      const event = JSON.parse(data) as { type?: string; delta?: string; message?: string };
+      if (event.type === "response.output_text.delta") text += event.delta ?? "";
+      if (event.type === "response.failed" || event.type === "error")
+        throw new Error(`The review failed: ${event.message ?? data.slice(0, 500)}`);
+    }
+  }
+  return text;
 }
 
 function mergeRules() {
@@ -327,13 +336,13 @@ function reviewPrompt(cwd: string, state: Prepared, merged: ReturnType<typeof co
       `### ${path}`,
       ...against.map(
         (parent) =>
-          `$ git diff ${parent} ${merged.commit} -- ${path}\n${run(cwd, "git", ["diff", parent, merged.commit, "--", path]).stdout}`,
+          `$ git diff -U20 ${parent} ${merged.commit} -- ${path}\n${run(cwd, "git", ["diff", "-U20", parent, merged.commit, "--", path]).stdout}`,
       ),
     ].join("\n"),
   );
   return `Review only: do not edit, commit or push, and start no subagents.
 
-This checkout holds a merge of upstream T3 Code main (${state.tips.main}) into Nuko main (${state.base}), merge commit ${merged.commit}. An agent resolved the paths below by hand. Check that each resolution keeps both sides' behavior, Nuko's identity and Nuko-owned Bot files, and every SQLite migration ID and name. You may read the checkout for context.
+This checkout holds a merge of upstream T3 Code main (${state.tips.main}) into Nuko main (${state.base}), merge commit ${merged.commit}. An agent resolved the paths below by hand. Check that each resolution keeps both sides' behavior, Nuko's identity and Nuko-owned Bot files, and every SQLite migration ID and name.
 
 Reply with \`VERDICT: APPROVE\` or \`VERDICT: CHANGES\`, then each finding as \`S1 [blocker|should|nit] <file>:<line> <claim>. Fix: <suggestion>\`: blocker = the resolution breaks behavior or the build; should = a real bug, or behavior one side intended that the resolution dropped; nit = the rest.
 
@@ -367,6 +376,11 @@ async function resolve() {
     git(cwd, "add", "--", file);
   }
   const conflicted = unstaged(cwd);
+  try {
+    verifyMigrations(cwd, [base, "HEAD", tips.main]);
+  } catch {
+    if (!conflicted.includes(migrationFile)) conflicted.push(migrationFile);
+  }
   const statuses = new Map(
     git(cwd, "status", "--porcelain=v1", "-z")
       .split("\0")
@@ -386,17 +400,18 @@ Edit each so no conflict marker remains. Rules from Nuko's catch-up guide:
 ${mergeRules()}
 
 ${noShell}`,
+      conflicted,
     );
     applyDeletions(cwd, reply, new Set(conflicted));
   }
 
   let merged = commitMerge(state, false);
-  let review: ResolutionReview | null = null;
+  let reviewed: ResolutionReview | null = null;
   for (let round = 1; merged.hand && round <= 3; round += 1) {
-    const reply = codex(cwd, models.review, reviewPrompt(cwd, state, merged));
+    const reply = await review(models.review, reviewPrompt(cwd, state, merged));
     console.log(`Review round ${round}:\n${reply}`);
     const { verdict, blockers, shoulds } = parseVerdict(reply);
-    review = parseReview(
+    reviewed = parseReview(
       {
         commit: merged.commit,
         verdict,
@@ -411,6 +426,7 @@ ${noShell}`,
       new Date().toISOString(),
     );
     if (blockers + shoulds === 0 || round === 3) break;
+    const allowed = [...new Set([...conflicted, ...merged.paths.map(({ path }) => path)])];
     const fix = agent(
       cwd,
       models.agent,
@@ -419,12 +435,15 @@ ${noShell}`,
 ${reply}
 
 ${noShell}`,
+      allowed,
     );
-    applyDeletions(cwd, fix, new Set(merged.paths.map(({ path }) => path)));
+    applyDeletions(cwd, fix, new Set(allowed));
     merged = commitMerge(state, true);
   }
-  const refusal = reviewRefusal(merged.hand, review ?? undefined);
+  const refusal = reviewRefusal(merged.hand, reviewed ?? undefined);
   if (refusal) throw new Error(refusal);
+  if (run(cwd, "git", ["diff", base, merged.commit]).stdout.includes(proxy().key))
+    throw new Error("The resolved merge contains the proxy key.");
 
   git(cwd, "update-ref", "refs/catch-up/merge", merged.commit);
   git(
@@ -439,7 +458,7 @@ ${noShell}`,
   const resolution: Resolution = {
     commit: merged.commit,
     hand: merged.hand ?? null,
-    review,
+    review: reviewed,
     models,
   };
   NodeFS.writeFileSync(
@@ -447,6 +466,28 @@ ${noShell}`,
     `${JSON.stringify(resolution, null, 2)}\n`,
   );
   console.log(JSON.stringify(resolution, null, 2));
+}
+
+const branding = (text: string) =>
+  rebrandRules.replacements.reduce<string>(
+    (result, [pattern, name]) => result.replace(pattern, name),
+    text,
+  );
+
+function checkRegeneration(cwd: string, merge: string, regenerated: string) {
+  const entries = git(cwd, "diff", "--raw", "--no-renames", "-z", merge, regenerated)
+    .split("\0")
+    .filter(Boolean);
+  for (let index = 0; index < entries.length; index += 2) {
+    const [oldMode, newMode, oldId, newId, status] = entries[index]!.slice(1).split(" ");
+    const path = entries[index + 1]!;
+    if (path === "pnpm-lock.yaml" || catalog.test(path)) continue;
+    const blob = (id: string) => git(cwd, "cat-file", "blob", id);
+    if (status !== "M" || oldMode !== newMode || branding(blob(oldId!)) !== branding(blob(newId!)))
+      throw new Error(
+        `The regeneration changed ${path} beyond the lockfile, translation catalogs and branding.`,
+      );
+  }
 }
 
 export function checkCandidate(options: {
@@ -472,6 +513,7 @@ export function checkCandidate(options: {
     throw new Error(
       `The verified commit ${verified} is not the merge, or one commit on top of a merge with the same tree.`,
     );
+  if (inner !== verified) checkRegeneration(cwd, inner, verified);
   if (![base, upstream].every((parent) => ancestor(cwd, parent, verified)))
     throw new Error("The verified commit does not contain Nuko main and upstream main.");
   if (treeOf(cwd, verified) !== macTree)
