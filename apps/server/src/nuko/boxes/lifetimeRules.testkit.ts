@@ -13,7 +13,9 @@ export const top = { parent_thread_id: null };
 
 /** Runs `body` with a fresh work folder, removed after. */
 export const inWorkFolder = (body: (work: string) => void) => {
-  const work = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-box-work-"));
+  const work = NodeFS.realpathSync(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-box-work-")),
+  );
   try {
     body(work);
   } finally {

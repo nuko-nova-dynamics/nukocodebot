@@ -87,6 +87,8 @@ jobs:
         env:
           # TEMPORARY: development runs merge an upstream commit that merges without conflicts.
           UPSTREAM_REF: ${{ inputs.upstream-ref || (github.event_name == 'push' && '512367af8de5009d2a991c9b9af59f45a44c5de0') || 'main' }}
+          # TEMPORARY: development runs merge this branch's head as Nuko main.
+          DEV_MAIN: ${{ github.event_name == 'push' && github.sha || '' }}
         run: |
           git fetch -q --no-tags https://github.com/pingdotgg/t3code.git +refs/heads/main:refs/remotes/upstream/main
           if [[ $UPSTREAM_REF == main ]]; then
@@ -100,7 +102,7 @@ jobs:
             echo "::error::upstream-ref must be main or a full commit ID."; exit 1
           fi
           {
-            echo "main=$(git rev-parse refs/remotes/origin/main)"
+            echo "main=${DEV_MAIN:-$(git rev-parse refs/remotes/origin/main)}"
             echo "upstream=$upstream"
             echo "accepted=$(git rev-parse --verify -q refs/remotes/origin/nuko-catch-up-accepted || true)"
           } | tee -a "$GITHUB_OUTPUT"
@@ -361,6 +363,20 @@ jobs:
         with:
           pattern: catch-up-*
           path: ${{ runner.temp }}/artifacts
+
+      # TEMPORARY: development runs push (dry) to a copy of origin whose main is this branch's head.
+      - name: Development origin
+        if: ${{ github.event_name == 'push' }}
+        env:
+          MAIN: ${{ needs.merge.outputs.main }}
+          ACCEPTED: ${{ needs.merge.outputs.accepted }}
+        run: |
+          origin=$RUNNER_TEMP/origin.git
+          git init -q --bare "$origin"
+          echo "$PWD/.git/objects" > "$origin/objects/info/alternates"
+          git -C "$origin" update-ref refs/heads/main "$MAIN"
+          git -C "$origin" update-ref refs/heads/nuko-catch-up-accepted "$ACCEPTED"
+          git remote set-url origin "$origin"
 
       - name: Check and push
         env:
