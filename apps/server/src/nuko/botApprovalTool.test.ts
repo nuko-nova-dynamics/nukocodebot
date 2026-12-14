@@ -210,7 +210,7 @@ const makeWorld = (
     Layer.mock(Project.ProjectService)({
       getById: (id) =>
         Effect.succeedSome({
-          workspaceRoot: id === "assigned-project" ? "/home/user/assigned" : workspace,
+          workspaceRoot: id === "assigned-project" ? "/code/assigned" : workspace,
         } as never),
     }),
     Layer.mock(ServerConfig.ServerConfig)({
@@ -465,9 +465,9 @@ it.effect("enforces launch ownership, the credential floor, and handoff on the l
       [
         command("safe", "vp test run"),
         command("handoff", "vp test run"),
-        command("secret", "cat /home/user/other/.env"),
-        command("outside", "ls /home/user/other"),
-        command("assigned", "ls /home/user/assigned"),
+        command("secret", "cat /code/other/.env"),
+        command("outside", "ls /code/other"),
+        command("assigned", "ls /code/assigned"),
         command("person", "app", { kind: "mcp-elicitation" }),
       ],
       botId,

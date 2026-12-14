@@ -271,6 +271,8 @@ try {
 '
 `;
 
+const umaskThatLetsPnpmHardLinkTheStore = 0o022;
+
 export const buildScript = (
   umask: number,
   base: string,
@@ -657,7 +659,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       const job = await boxJob(
         box,
         "build",
-        buildScript(umask, base, rollback),
+        buildScript(umaskThatLetsPnpmHardLinkTheStore, base, rollback),
         scratch,
         timeoutSeconds,
         node,
