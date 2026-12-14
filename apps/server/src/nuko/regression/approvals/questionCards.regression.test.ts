@@ -626,7 +626,14 @@ it.effect(
       >();
       const runs = new Map<
         string,
-        { readonly id: RunId; status: string; queueHeld?: boolean; providerThreadId: null }
+        {
+          readonly id: RunId;
+          readonly ordinal?: number;
+          status: string;
+          queueHeld?: boolean;
+          providerThreadId: null;
+          restartContinuationOfRunId?: RunId;
+        }
       >();
       let runSeq = 0;
 
@@ -666,6 +673,7 @@ it.effect(
             storedMessages.set(`${threadId}:${messageId}`, { id: messageId, runId, threadId });
             runs.set(`${threadId}:${runId}`, {
               id: runId,
+              ordinal: runSeq,
               status: "running",
               providerThreadId: null,
             });
@@ -992,7 +1000,22 @@ it.effect(
       yield* delivery.reconcile;
       const wake3Msg = storedMessages.get(`${chiefId}:${nukoChiefQuestionWakeMessageId(q3Id)}`);
       assert.isDefined(wake3Msg);
-      runs.get(`${chiefId}:${wake3Msg!.runId!}`)!.status = "completed";
+      // If a server restart interrupts the wake and dispatches a continuation run, stay with the chief while it runs.
+      const wake3RunId = wake3Msg!.runId!;
+      runs.get(`${chiefId}:${wake3RunId}`)!.status = "interrupted";
+      const contRunId = RunId.make(`run-${++runSeq}`);
+      runs.set(`${chiefId}:${contRunId}`, {
+        id: contRunId,
+        ordinal: runSeq,
+        status: "running",
+        providerThreadId: null,
+        restartContinuationOfRunId: wake3RunId,
+      });
+      yield* delivery.reconcile;
+      yield* Effect.yieldNow;
+      assert.notInclude(yield* outboxIds(), q3Id);
+      // Once the recovered continuation completes without settling the card, escalate immediately.
+      runs.get(`${chiefId}:${contRunId}`)!.status = "completed";
       yield* delivery.reconcile;
       yield* Effect.yieldNow;
       assert.include(yield* outboxIds(), q3Id);
