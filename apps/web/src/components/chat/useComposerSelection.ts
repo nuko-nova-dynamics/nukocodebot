@@ -2,6 +2,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { nukoProviderName } from "@t3tools/client-runtime/nuko/backup-model";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { nukoBotToolsEmpty, nukoIsBot, type UnifiedSettings } from "@t3tools/contracts";
+import { createModelSelection, normalizeSelectionOptions } from "@t3tools/shared/model";
 import { useMessages } from "gt-react";
 import type { Dispatch } from "react";
 import type { ComposerThreadTarget, DraftSessionState } from "../../composerDraftStore";
@@ -228,10 +229,11 @@ export function useComposerSelection(input: ComposerSelectionInput) {
             )
           ? threadSelection.options
           : undefined;
-    const nextModelSelection: ModelSelection =
-      pickOptions !== undefined && pickOptions.length > 0
-        ? { instanceId, model: resolvedModel, options: [...pickOptions] }
-        : { instanceId, model: resolvedModel };
+    const nextModelSelection = normalizeSelectionOptions(
+      createModelSelection(instanceId, resolvedModel, pickOptions),
+      entry?.driver,
+      entry?.models.find((candidate) => candidate.slug === resolvedModel)?.capabilities,
+    );
     const modelChangeBlockReason = getStartedThreadModelChangeBlockReason({
       hasStartedSession: activeRuntime !== null,
       supportsProviderSwitchingViaHandoff,

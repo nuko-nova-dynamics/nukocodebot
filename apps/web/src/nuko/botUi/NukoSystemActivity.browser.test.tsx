@@ -42,11 +42,6 @@ vi.mock(
   },
 );
 
-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
-  ...(await original()),
-  trackRpcRequestSent: () => {},
-}));
-
 function buildSystemActivityFixture(): FakeThread {
   const base = threadWithHistory("bot-nico-sys", 1);
   const at = (minute: number) =>
