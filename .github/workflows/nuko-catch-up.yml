@@ -90,8 +90,10 @@ jobs:
         env:
           # TEMPORARY: development runs merge an upstream commit that merges without conflicts.
           UPSTREAM_REF: ${{ inputs.upstream-ref || (github.event_name == 'push' && '512367af8de5009d2a991c9b9af59f45a44c5de0') || 'main' }}
-          # TEMPORARY: development runs merge this branch's head as Nuko main.
-          DEV_MAIN: ${{ github.event_name == 'push' && github.sha || '' }}
+          # TEMPORARY: development runs replay run 49364903360's merge: this branch before it took
+          # origin/main's newer catch-up, with the acceptance record that branch descends from.
+          DEV_MAIN: ${{ github.event_name == 'push' && 'ea2eedc1b1459963e901c667202c9792c5f083a5' || '' }}
+          DEV_ACCEPTED: ${{ github.event_name == 'push' && '45c83b481ad3d6945db4a42bb96ed425849da44e' || '' }}
         run: |
           git fetch -q --no-tags https://github.com/pingdotgg/t3code.git +refs/heads/main:refs/remotes/upstream/main
           if [[ $UPSTREAM_REF == main ]]; then
@@ -107,7 +109,7 @@ jobs:
           {
             echo "main=${DEV_MAIN:-$(git rev-parse refs/remotes/origin/main)}"
             echo "upstream=$upstream"
-            echo "accepted=$(git rev-parse --verify -q refs/remotes/origin/nuko-catch-up-accepted || true)"
+            echo "accepted=${DEV_ACCEPTED:-$(git rev-parse --verify -q refs/remotes/origin/nuko-catch-up-accepted || true)}"
           } | tee -a "$GITHUB_OUTPUT"
 
       - name: Merge upstream main
