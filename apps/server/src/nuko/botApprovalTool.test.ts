@@ -34,7 +34,6 @@ const botId = ThreadId.make("bot-ada");
 const workerId = ThreadId.make("worker-tests");
 const otherBotId = ThreadId.make("bot-bea");
 const otherWorkerId = ThreadId.make("worker-of-bea");
-// Fake paths under a root no OS aliases: macOS links /home elsewhere, which the path check refuses.
 const workspace = "/code/app";
 const at = DateTime.makeUnsafe("2026-11-28T10:00:00Z");
 

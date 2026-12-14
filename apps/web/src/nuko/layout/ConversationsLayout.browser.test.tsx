@@ -254,7 +254,6 @@ const modeSwitch = () => document.querySelector("[data-nuko-mode-switch]");
 const segment = (name: RegExp) =>
   page.getByRole("radiogroup", { name: "Show" }).getByRole("radio", { name });
 
-/** ⌘N on a Mac, Ctrl+N elsewhere: the switch's own shortcut for this platform. */
 const isMac = isMacPlatform(navigator.platform);
 const navKey = (digit: 1 | 2) =>
   isMac ? `{Meta>}${digit}{/Meta}` : `{Control>}${digit}{/Control}`;

@@ -388,8 +388,6 @@ const runScriptNow = Effect.fn("NukoScript.run")(function* <R = never>(input: Sc
     child.stderr?.setEncoding("utf8");
     child.stderr?.on("data", (chunk: string) => {
       const joined = stderrTail + chunk;
-      // V8 reports the heap limit before its native stack trace, which can outrun the tail
-      // (about 7 KB on macOS), so the report is caught as it arrives.
       if (/heap out of memory/u.test(joined)) heapOutOfMemory = true;
       stderrTail = joined.slice(-STDERR_TAIL_BYTES);
     });
