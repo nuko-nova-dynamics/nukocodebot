@@ -395,6 +395,8 @@ export function args() {
       commit: { type: "string" },
       repo: { type: "string" },
       "catch-up": { type: "boolean" },
+      // catch-up.ts prepare: merge without installing, as a host with build hosts does.
+      "no-install": { type: "boolean" },
       // catch-up.ts review: the last round of the Codex review of hand-resolved paths.
       verdict: { type: "string" },
       round: { type: "string" },

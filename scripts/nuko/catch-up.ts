@@ -275,6 +275,21 @@ await job(
         step("Install dependencies");
         vp(["i", "--frozen-lockfile"]);
       }
+      // The browser tests need the candidate's Chromium, as the Mac and boxes install it. A host
+      // that already has it downloads nothing.
+      step("Install Chromium for browser tests");
+      checked(
+        cwd,
+        node,
+        ["apps/web/node_modules/playwright/cli.js", "install", "--only-shell", "chromium"],
+        env,
+      );
+      checked(
+        cwd,
+        node,
+        ["apps/server/node_modules/playwright-core/cli.js", "install", "--only-shell", "chromium"],
+        env,
+      );
       vp(["run", "i18n:check"]);
       vp(["test", "run", rebrandTest]);
 
@@ -472,8 +487,12 @@ await job(
             if (droppedDocs.length > 0)
               note(`Kept deleted upstream docs deleted: ${JSON.stringify(droppedDocs)}`);
           }
-          // A host that runs Bots rebrands with its installed build instead of installing.
-          const tools = hosts.length > 0 ? (existingBuild(root, "current") ?? null) : undefined;
+          // A host that runs Bots rebrands with its installed build instead of installing, and so
+          // does a CI job that holds secrets (`--no-install`).
+          const tools =
+            hosts.length > 0 || values["no-install"]
+              ? (existingBuild(root, "current") ?? null)
+              : undefined;
           await resolveMerge(cwd, tip, note, tools);
         }
         const conflicts = unstaged(cwd);

@@ -1,0 +1,408 @@
+# Nuko's nightly upstream catch-up on GitHub-hosted runners: merge upstream T3 Code main into
+# Nuko main, resolve conflicts with an agent, verify on Linux and macOS, push main and the
+# acceptance record together. It runs `scripts/nuko/catch-up.ts` in a sandbox on each runner
+# (scripts/nuko/catch-up-ci.ts wraps it); docs/nuko/CATCHING-UP.md describes the steps.
+#
+# Trust: each job holds only what it needs.
+# - merge: git and Nuko main's scripts only, no install; no secrets.
+# - resolve (only on conflicts): the `catch-up` environment's proxy key and the tailnet, to reach
+#   the model proxy. It installs and runs no upstream code: the agent has file tools only.
+# - verify (Linux and macOS): installs, builds and tests the merge; no secrets, no tailnet.
+# - push: the `catch-up` environment's GitHub App token. It runs no upstream code and pushes only
+#   the merge the merge or resolve job made, plus verify's regeneration commit when the trees
+#   match across both platforms.
+name: Nuko catch-up
+
+on:
+  schedule:
+    # Ahead of the local catch-up timer (1 AM to 7 AM on the catch-up host).
+    - cron: "15 0 * * *"
+      timezone: "America/New_York"
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Verify, then print the push instead of making it
+        type: boolean
+        default: false
+      upstream-ref:
+        description: Upstream commit to merge (full ID), or main
+        type: string
+        default: main
+      agent-model:
+        description: Conflict agent model; empty takes the newest claude-opus-* the proxy lists
+        type: string
+        default: ""
+      review-model:
+        description: Review model; empty takes the newest gpt-*-sol the proxy lists
+        type: string
+        default: ""
+  # TEMPORARY: development runs on this branch, always dry-run. Removed before merge.
+  push:
+    branches: [ci/catch-up-actions]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nuko-catch-up
+  cancel-in-progress: false
+
+env:
+  # Commits the catch-up makes on runners (merge, regeneration, acceptance record).
+  GIT_AUTHOR_NAME: github-actions[bot]
+  GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+  GIT_COMMITTER_NAME: github-actions[bot]
+  GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+  # Outside the checkout, as `catch-up.ts --sandbox` requires.
+  SANDBOX: ${{ github.workspace }}-catch-up
+
+jobs:
+  merge:
+    name: merge
+    # TEMPORARY: `|| github.event_name == 'push'` for development runs.
+    if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      status: ${{ steps.prepare.outputs.status }}
+      main: ${{ steps.refs.outputs.main }}
+      upstream: ${{ steps.refs.outputs.upstream }}
+      accepted: ${{ steps.refs.outputs.accepted }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: |
+            /.github/
+            /docs/nuko/
+            /scripts/
+            /package.json
+            /pnpm-workspace.yaml
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
+
+      - name: Resolve Nuko main, upstream and the acceptance record
+        id: refs
+        env:
+          # TEMPORARY: development runs merge an upstream commit that merges without conflicts.
+          UPSTREAM_REF: ${{ inputs.upstream-ref || (github.event_name == 'push' && '512367af8de5009d2a991c9b9af59f45a44c5de0') || 'main' }}
+        run: |
+          git fetch -q --no-tags https://github.com/pingdotgg/t3code.git +refs/heads/main:refs/remotes/upstream/main
+          if [[ $UPSTREAM_REF == main ]]; then
+            upstream=$(git rev-parse refs/remotes/upstream/main)
+          elif [[ $UPSTREAM_REF =~ ^[0-9a-f]{40}$ ]]; then
+            git fetch -q --no-tags https://github.com/pingdotgg/t3code.git "$UPSTREAM_REF"
+            git merge-base --is-ancestor "$UPSTREAM_REF" refs/remotes/upstream/main || {
+              echo "::error::$UPSTREAM_REF is not on upstream main."; exit 1; }
+            upstream=$UPSTREAM_REF
+          else
+            echo "::error::upstream-ref must be main or a full commit ID."; exit 1
+          fi
+          {
+            echo "main=$(git rev-parse refs/remotes/origin/main)"
+            echo "upstream=$upstream"
+            echo "accepted=$(git rev-parse --verify -q refs/remotes/origin/nuko-catch-up-accepted || true)"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Merge upstream main
+        id: prepare
+        env:
+          MAIN: ${{ steps.refs.outputs.main }}
+          UPSTREAM: ${{ steps.refs.outputs.upstream }}
+          ACCEPTED: ${{ steps.refs.outputs.accepted }}
+        run: |
+          node scripts/nuko/catch-up-ci.ts sandbox --source . --sandbox "$SANDBOX" \
+            --main "$MAIN" --upstream "$UPSTREAM" ${ACCEPTED:+--accepted "$ACCEPTED"}
+          node scripts/nuko/catch-up.ts prepare --sandbox "$SANDBOX" --repo "$SANDBOX/repo" --no-install
+          node scripts/nuko/catch-up-ci.ts status --sandbox "$SANDBOX" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Bundle the merge
+        if: ${{ steps.prepare.outputs.status == 'clean' }}
+        run: |
+          node scripts/nuko/catch-up-ci.ts bundle --sandbox "$SANDBOX" --ref refs/catch-up/merge \
+            --out "$RUNNER_TEMP/merge.bundle"
+
+      - name: Upload the merge
+        if: ${{ steps.prepare.outputs.status == 'clean' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: catch-up-merge
+          path: ${{ runner.temp }}/merge.bundle
+          if-no-files-found: error
+
+  resolve:
+    name: resolve conflicts
+    needs: merge
+    if: ${{ needs.merge.outputs.status == 'conflicts' }}
+    runs-on: ubuntu-latest
+    environment: catch-up
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      # Tailscale's federated identity signs in with this job's GitHub OIDC token.
+      id-token: write
+    steps:
+      - name: Check the environment's secrets and variables
+        env:
+          TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          TS_AUDIENCE: ${{ secrets.TS_AUDIENCE }}
+          CATCHUP_PROXY_KEY: ${{ secrets.CATCHUP_PROXY_KEY }}
+          CATCHUP_PROXY_URL: ${{ vars.CATCHUP_PROXY_URL }}
+        run: |
+          missing=()
+          for name in TS_OAUTH_CLIENT_ID TS_AUDIENCE CATCHUP_PROXY_KEY CATCHUP_PROXY_URL; do
+            [[ -n ${!name} ]] || missing+=("$name")
+          done
+          if ((${#missing[@]})); then
+            echo "::error::The catch-up environment lacks: ${missing[*]}"; exit 1
+          fi
+          host=${CATCHUP_PROXY_URL#*://}; host=${host%%[:/]*}
+          echo "PROXY_HOST=$host" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: |
+            /.github/
+            /docs/nuko/
+            /scripts/
+            /package.json
+            /pnpm-workspace.yaml
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
+
+      - name: Merge upstream main
+        env:
+          MAIN: ${{ needs.merge.outputs.main }}
+          UPSTREAM: ${{ needs.merge.outputs.upstream }}
+          ACCEPTED: ${{ needs.merge.outputs.accepted }}
+        run: |
+          git fetch -q --no-tags https://github.com/pingdotgg/t3code.git "$UPSTREAM"
+          node scripts/nuko/catch-up-ci.ts sandbox --source . --sandbox "$SANDBOX" \
+            --main "$MAIN" --upstream "$UPSTREAM" ${ACCEPTED:+--accepted "$ACCEPTED"}
+          node scripts/nuko/catch-up.ts prepare --sandbox "$SANDBOX" --repo "$SANDBOX/repo" --no-install
+
+      # Pinned CLI versions; the models come from the proxy's live list or the inputs.
+      - name: Install Claude Code and Codex
+        run: |
+          npm install --prefix "$RUNNER_TEMP/cli" --no-fund --no-audit \
+            @anthropic-ai/claude-code@2.1.346 @openai/codex@0.177.4
+          echo "$RUNNER_TEMP/cli/node_modules/.bin" >> "$GITHUB_PATH"
+
+      - name: Join the tailnet
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          tags: tag:ci-catchup
+          ping: ${{ env.PROXY_HOST }}
+
+      - name: Resolve and review
+        env:
+          CATCHUP_PROXY_URL: ${{ vars.CATCHUP_PROXY_URL }}
+          CATCHUP_PROXY_KEY: ${{ secrets.CATCHUP_PROXY_KEY }}
+          CATCHUP_AGENT_MODEL: ${{ inputs.agent-model || vars.CATCHUP_AGENT_MODEL }}
+          CATCHUP_REVIEW_MODEL: ${{ inputs.review-model || vars.CATCHUP_REVIEW_MODEL }}
+        run: node scripts/nuko/catch-up-ci.ts resolve --sandbox "$SANDBOX" --out "$RUNNER_TEMP/resolved"
+
+      - name: Upload the merge
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: catch-up-merge
+          path: ${{ runner.temp }}/resolved/merge.bundle
+          if-no-files-found: error
+
+      - name: Upload the resolution record
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: catch-up-resolution
+          path: ${{ runner.temp }}/resolved/resolution.json
+          if-no-files-found: error
+
+  verify:
+    name: verify (${{ matrix.os }})
+    needs: [merge, resolve]
+    if: >-
+      ${{ !cancelled() && needs.merge.result == 'success' &&
+      (needs.merge.outputs.status == 'clean' ||
+      (needs.merge.outputs.status == 'conflicts' && needs.resolve.result == 'success')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    steps:
+      - name: Free disk space
+        if: ${{ runner.os == 'Linux' }}
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Install system packages
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends jq libsecret-1-dev pkg-config >/dev/null
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: |
+            /.github/
+            /docs/nuko/
+            /scripts/
+            /package.json
+            /pnpm-workspace.yaml
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
+
+      - name: Download the merge
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: catch-up-merge
+          path: ${{ runner.temp }}/merge
+
+      - name: Merge upstream main
+        id: prepare
+        env:
+          MAIN: ${{ needs.merge.outputs.main }}
+          UPSTREAM: ${{ needs.merge.outputs.upstream }}
+          ACCEPTED: ${{ needs.merge.outputs.accepted }}
+        run: |
+          git fetch -q --no-tags https://github.com/pingdotgg/t3code.git "$UPSTREAM"
+          git fetch -q --no-tags "$RUNNER_TEMP/merge/merge.bundle" +refs/catch-up/merge:refs/catch-up/merge
+          node scripts/nuko/catch-up-ci.ts sandbox --source . --sandbox "$SANDBOX" \
+            --main "$MAIN" --upstream "$UPSTREAM" ${ACCEPTED:+--accepted "$ACCEPTED"}
+          node scripts/nuko/catch-up.ts prepare --sandbox "$SANDBOX" --repo "$SANDBOX/repo" --no-install
+          node scripts/nuko/catch-up-ci.ts status --sandbox "$SANDBOX" | tee -a "$GITHUB_OUTPUT"
+
+      # The agent's resolution, whole: verify commits it as the merge and checks it.
+      - name: Take the resolved merge
+        if: ${{ steps.prepare.outputs.status == 'conflicts' }}
+        run: |
+          worktree=$(jq -r .cwd "$SANDBOX/catch-up/prepared.json")
+          git -C "$worktree" read-tree --reset -u "$(git rev-parse refs/catch-up/merge)"
+
+      - name: Verify
+        run: |
+          export VITE_PLUS_BIN_DIR=$HOME/.vite-plus/bin
+          mkdir -p "$RUNNER_TEMP/verified"
+          node scripts/nuko/catch-up.ts verify --sandbox "$SANDBOX" --repo "$SANDBOX/repo"
+          node scripts/nuko/catch-up.ts review --sandbox "$SANDBOX" --repo "$SANDBOX/repo"
+          node scripts/nuko/catch-up-ci.ts bundle --sandbox "$SANDBOX" --verified \
+            --ref refs/catch-up/verified --out "$RUNNER_TEMP/verified/verified.bundle" \
+            | tee "$RUNNER_TEMP/verified/verified.txt"
+
+      - name: Upload the verified commit
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: catch-up-verified-${{ runner.os }}
+          path: ${{ runner.temp }}/verified/
+          if-no-files-found: error
+
+      - name: Upload the catch-up log
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: catch-up-log-${{ runner.os }}
+          path: ${{ env.SANDBOX }}/catch-up/*.log
+          if-no-files-found: ignore
+
+  push:
+    name: push
+    needs: [merge, resolve, verify]
+    if: ${{ !cancelled() && needs.verify.result == 'success' }}
+    runs-on: ubuntu-latest
+    # A dry run gets no environment, so no App token can push. TEMPORARY: development runs (push).
+    environment: ${{ (inputs.dry-run || github.event_name == 'push') && '' || 'catch-up' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      DRY_RUN: ${{ (inputs.dry-run || github.event_name == 'push') && 'true' || 'false' }}
+    steps:
+      - name: Check the environment's secrets
+        if: ${{ env.DRY_RUN != 'true' }}
+        env:
+          CATCHUP_APP_ID: ${{ secrets.CATCHUP_APP_ID }}
+          CATCHUP_APP_PRIVATE_KEY: ${{ secrets.CATCHUP_APP_PRIVATE_KEY }}
+        run: |
+          missing=()
+          for name in CATCHUP_APP_ID CATCHUP_APP_PRIVATE_KEY; do [[ -n ${!name} ]] || missing+=("$name"); done
+          if ((${#missing[@]})); then
+            echo "::error::The catch-up environment lacks: ${missing[*]}"; exit 1
+          fi
+
+      - name: Mint the push token
+        id: app
+        if: ${{ env.DRY_RUN != 'true' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          # The App's client ID or its numeric App ID; GitHub accepts either as the issuer.
+          client-id: ${{ secrets.CATCHUP_APP_ID }}
+          private-key: ${{ secrets.CATCHUP_APP_PRIVATE_KEY }}
+          permission-contents: write
+          # Upstream changes workflow files, and a push that touches them needs this.
+          permission-workflows: write
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token || github.token }}
+          sparse-checkout: |
+            /.github/
+            /scripts/
+            /package.json
+            /pnpm-workspace.yaml
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
+
+      - name: Download the merge and the verified commits
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: catch-up-*
+          path: ${{ runner.temp }}/artifacts
+
+      - name: Check and push
+        env:
+          MAIN: ${{ needs.merge.outputs.main }}
+          UPSTREAM: ${{ needs.merge.outputs.upstream }}
+          ACCEPTED: ${{ needs.merge.outputs.accepted }}
+          RESOLVED: ${{ needs.merge.outputs.status == 'conflicts' }}
+        run: |
+          a=$RUNNER_TEMP/artifacts
+          mac_tree=$(sed -n 's/^tree=//p' "$a/catch-up-verified-macOS/verified.txt")
+          resolution=$a/catch-up-resolution/resolution.json
+          node scripts/nuko/catch-up-ci.ts push --checkout . \
+            --main "$MAIN" --upstream "$UPSTREAM" ${ACCEPTED:+--accepted "$ACCEPTED"} \
+            --merge "$a/catch-up-merge/merge.bundle" \
+            --candidate "$a/catch-up-verified-Linux/verified.bundle" \
+            --mac-tree "$mac_tree" \
+            $([[ $RESOLVED == true ]] && echo --resolution "$resolution") \
+            $([[ $DRY_RUN == true ]] && echo --dry-run)
