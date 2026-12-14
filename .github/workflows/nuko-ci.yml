@@ -1,6 +1,6 @@
-# Nuko's own CI. Upstream's ci.yml changes only by a repository guard on each job, so the nightly
-# upstream merge rarely conflicts; docs/nuko/regression-suite.md ("Switch on CI") lists the
-# upstream workflows to disable.
+# Nuko's own CI, next to upstream's workflows. Upstream's jobs change only by the runner each one
+# asks for outside pingdotgg/t3code (one `# nuko:` line per job), so the nightly upstream merge
+# rarely conflicts; docs/nuko/regression-suite.md ("Upstream's workflows") lists which run here.
 #
 # Tiers:
 # - PR (every non-draft push): `lint` (deletion guard, then check:changed: format, knip, lint and
@@ -13,12 +13,8 @@
 #   commit that already passed. The 5 AM ET release follows the nightly catch-up, which runs the
 #   full tier itself, so it has no schedule here.
 #
-# Runners: in nuko-nova-dynamics/nuko, only the self-hosted runners labeled nuko-ci, one
-# registration per build machine. A job takes whichever is free; when all are busy it waits. They
-# take container jobs only, hence `container:` on every job there. In any other repository (the
-# public copy and every fork) each job runs directly on GitHub-hosted ubuntu-latest instead, as its
-# non-root user with the runner image's git, so a fork's workflow can never reach a self-hosted
-# runner. Run as root in that container, the suite's ownership and git checks fail.
+# Runners: GitHub-hosted ubuntu-latest, as the runner's non-root user with the image's git. Run as
+# root in a container, the suite's ownership and git checks fail.
 name: Nuko CI
 
 on:
@@ -57,28 +53,22 @@ concurrency:
   group: nuko-ci-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, github.event.action == 'edited' && 'body' || 'code') || (github.event_name == 'push' && 'main' || 'full') }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
-# On the self-hosted runners every job runs in their image, node:24-bookworm pinned by digest
-# (`container:` cannot read `env`, so each job repeats it). Vite+ installs package.json's Node on top.
 env:
-  # The self-hosted runners' cleanup hook keeps _work/.pnpm-store between jobs, so installs reuse it.
   # pnpm 12 reads pnpm_config_*; setup-ci-deps' `vp pm cache dir` then reports this path too.
-  # GitHub-hosted jobs have no /__w, so they keep the store in the runner's home.
-  pnpm_config_store_dir: ${{ github.repository == 'nuko-nova-dynamics/nuko' && '/__w/.pnpm-store' || '/home/runner/.pnpm-store' }}
+  pnpm_config_store_dir: /home/runner/.pnpm-store
 
 jobs:
   lint:
     name: lint
     # A draft cannot merge; ready_for_review starts its run.
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
-    runs-on: ${{ github.repository == 'nuko-nova-dynamics/nuko' && fromJSON('["self-hosted","nuko-ci"]') || 'ubuntu-latest' }}
-    container: ${{ github.repository == 'nuko-nova-dynamics/nuko' && 'node:24-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a' || '' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Install system packages
         run: |
-          sudo=$([ "$(id -u)" = 0 ] || echo sudo)
-          $sudo apt-get update -qq
-          $sudo apt-get install -y -qq --no-install-recommends jq libsecret-1-dev pkg-config >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends jq libsecret-1-dev pkg-config >/dev/null
 
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -119,8 +109,7 @@ jobs:
   regression-suite:
     name: nuko/regression-suite
     if: ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft) || github.event_name == 'push' }}
-    runs-on: ${{ github.repository == 'nuko-nova-dynamics/nuko' && fromJSON('["self-hosted","nuko-ci"]') || 'ubuntu-latest' }}
-    container: ${{ github.repository == 'nuko-nova-dynamics/nuko' && 'node:24-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a' || '' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
@@ -128,9 +117,8 @@ jobs:
     steps:
       - name: Install system packages
         run: |
-          sudo=$([ "$(id -u)" = 0 ] || echo sudo)
-          $sudo apt-get update -qq
-          $sudo apt-get install -y -qq --no-install-recommends jq libsecret-1-dev pkg-config >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends jq libsecret-1-dev pkg-config >/dev/null
 
       # The PR head itself, not GitHub's merge commit: the merge gate asks for this check on the head.
       - name: Checkout
@@ -183,8 +171,7 @@ jobs:
   full-gate:
     name: full tier commit
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
-    runs-on: ${{ github.repository == 'nuko-nova-dynamics/nuko' && fromJSON('["self-hosted","nuko-ci"]') || 'ubuntu-latest' }}
-    container: ${{ github.repository == 'nuko-nova-dynamics/nuko' && 'node:24-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a' || '' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
       contents: read
@@ -221,15 +208,13 @@ jobs:
     name: t3 test
     needs: full-gate
     if: ${{ needs.full-gate.outputs.run == 'true' }}
-    runs-on: ${{ github.repository == 'nuko-nova-dynamics/nuko' && fromJSON('["self-hosted","nuko-ci"]') || 'ubuntu-latest' }}
-    container: ${{ github.repository == 'nuko-nova-dynamics/nuko' && 'node:24-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a' || '' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - name: Install system packages
         run: |
-          sudo=$([ "$(id -u)" = 0 ] || echo sudo)
-          $sudo apt-get update -qq
-          $sudo apt-get install -y -qq --no-install-recommends jq libsecret-1-dev pkg-config >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends jq libsecret-1-dev pkg-config >/dev/null
 
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -256,15 +241,13 @@ jobs:
     name: t3 build
     needs: full-gate
     if: ${{ needs.full-gate.outputs.run == 'true' }}
-    runs-on: ${{ github.repository == 'nuko-nova-dynamics/nuko' && fromJSON('["self-hosted","nuko-ci"]') || 'ubuntu-latest' }}
-    container: ${{ github.repository == 'nuko-nova-dynamics/nuko' && 'node:24-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a' || '' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Install system packages
         run: |
-          sudo=$([ "$(id -u)" = 0 ] || echo sudo)
-          $sudo apt-get update -qq
-          $sudo apt-get install -y -qq --no-install-recommends jq libsecret-1-dev pkg-config >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends jq libsecret-1-dev pkg-config >/dev/null
 
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -290,8 +273,7 @@ jobs:
     name: nuko/full-suite status
     needs: [full-gate, t3-test, t3-build]
     if: ${{ !cancelled() && needs.full-gate.outputs.run == 'true' }}
-    runs-on: ${{ github.repository == 'nuko-nova-dynamics/nuko' && fromJSON('["self-hosted","nuko-ci"]') || 'ubuntu-latest' }}
-    container: ${{ github.repository == 'nuko-nova-dynamics/nuko' && 'node:24-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a' || '' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
       statuses: write

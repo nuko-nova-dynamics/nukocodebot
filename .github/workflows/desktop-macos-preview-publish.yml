@@ -30,8 +30,8 @@ permissions:
 jobs:
   resolve:
     name: Verify preview eligibility
-    if: >- # nuko: skipped outside upstream and the private repo
-      (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (
+    if: >- # nuko: upstream only, needs upstream's accounts and secrets
+      github.repository == 'pingdotgg/t3code' && (
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.conclusion == 'success'

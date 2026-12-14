@@ -23,8 +23,8 @@ permissions:
 jobs:
   cleanup_pr:
     name: Tear down relay preview
-    if: >- # nuko: skipped outside upstream and the private repo
-      (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (
+    if: >- # nuko: upstream only, needs upstream's accounts and secrets
+      github.repository == 'pingdotgg/t3code' && (
       github.ref == 'refs/heads/main' &&
       github.event_name == 'pull_request_target' &&
       (
@@ -101,7 +101,7 @@ jobs:
 
   list_closed_previews:
     name: List closed relay previews
-    if: ${{ (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (github.ref == 'refs/heads/main' && github.event_name != 'pull_request_target') }} # nuko: skipped outside upstream and the private repo
+    if: ${{ github.repository == 'pingdotgg/t3code' && (github.ref == 'refs/heads/main' && github.event_name != 'pull_request_target') }} # nuko: upstream only, needs upstream's accounts and secrets
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 10
     outputs:

@@ -42,6 +42,13 @@ const packBootstrap = packMode === "1";
 const packExecutable = packBootstrap || packMode === "bundle";
 const cliAssetDir = process.env.T3CODE_CLI_ASSET_DIR ?? "";
 if (packExecutable && !cliAssetDir) throw new Error("Build the executable with build:exe.");
+// nuko: zod stays external for Cursor's SDK, but the MCP client imports zod/v4 from inside the
+// bundle, where a single executable cannot resolve it, so the executable bundles the MCP client's
+// zod. Other builds keep it external: the desktop packager rejects inlined runtime externals.
+const isZodForMcpClient = (id: string, importer: string | undefined) =>
+  packExecutable &&
+  /^zod(?:\/|$)/u.test(id) &&
+  importer?.includes("@modelcontextprotocol") === true;
 const SEA_TARGETS = {
   "darwin-arm64": { platform: "darwin", arch: "arm64" },
   "darwin-x64": { platform: "darwin", arch: "x64" },
@@ -140,9 +147,11 @@ export default mergeConfig(
       alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
       deps: {
         // alwaysBundle=false has no opinion; neverBundle must retain transitive native acceleration.
-        alwaysBundle: shouldBundleCliDependency,
-        neverBundle: (id: string) =>
-          (packBootstrap && id === "./binMain.ts") || isExternalCliDependency(id),
+        alwaysBundle: (id: string, importer: string | undefined) =>
+          shouldBundleCliDependency(id) || isZodForMcpClient(id, importer),
+        neverBundle: (id: string, importer: string | undefined) =>
+          (packBootstrap && id === "./binMain.ts") ||
+          (isExternalCliDependency(id) && !isZodForMcpClient(id, importer)),
         onlyBundle: false,
       },
       banner: {

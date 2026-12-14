@@ -22,8 +22,7 @@ jobs:
   # open: if the diff cannot be resolved, everything runs.
   changes:
     name: Changes
-    if: (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') # nuko: skipped outside upstream and the private repo
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-latest' }} # nuko: GitHub-hosted outside upstream
     timeout-minutes: 5
     outputs:
       build: ${{ steps.detect.outputs.build }}
@@ -65,8 +64,7 @@ jobs:
       contents: read
       id-token: write
     name: Lint
-    if: (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') # nuko: skipped outside upstream and the private repo
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-latest' }} # nuko: GitHub-hosted outside upstream
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -128,8 +126,8 @@ jobs:
       id-token: write
     name: Build
     needs: changes
-    if: ${{ (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (!cancelled() && needs.changes.outputs.build != 'false') }} # nuko: skipped outside upstream and the private repo
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-latest' }} # nuko: GitHub-hosted outside upstream
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -277,9 +275,9 @@ jobs:
       id-token: write
     name: Test
     needs: changes
-    if: ${{ (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (!cancelled() && needs.changes.outputs.test != 'false') }} # nuko: skipped outside upstream and the private repo
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 10
+    if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-latest' }} # nuko: GitHub-hosted outside upstream
+    timeout-minutes: ${{ github.repository == 'pingdotgg/t3code' && 10 || 30 }} # nuko: hosted runners have half the vCPUs
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -404,8 +402,8 @@ jobs:
       id-token: write
     name: Test Web ${{ matrix.shard }}
     needs: changes
-    if: ${{ (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (!cancelled() && needs.changes.outputs.test_web != 'false') }} # nuko: skipped outside upstream and the private repo
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-latest' }} # nuko: GitHub-hosted outside upstream
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -467,8 +465,7 @@ jobs:
       contents: read
       id-token: write
     name: Test Server ${{ matrix.shard }}
-    if: (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') # nuko: skipped outside upstream and the private repo
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-latest' }} # nuko: GitHub-hosted outside upstream
     # Shards take 2-5 minutes. When the shared task cache throttles reads, each
     # failed fetch stalls vp for 15-90s, which pushed shards past 10 minutes.
     timeout-minutes: 20
@@ -548,10 +545,15 @@ jobs:
           T3CODE_WIRE_BENCHMARK_REPORT_PATH: ${{ runner.temp }}/t3code-wire-benchmark.md
           T3CODE_WIRE_BENCHMARK_RESULT_PATH: ${{ runner.temp }}/wire-transfer-benchmark.json
         # One process per file spends ~2s starting before its tests run; one file per vCPU overlaps that.
+        # nuko: NukoScript's worker runs under an address-space cap that Vite+'s file-tracing preload
+        # cannot allocate in, so the tests that start one run uncached, without the preload.
         run: >-
           vp run test:cached -- --shard ${{ matrix.shard }}/${{ strategy.job-total }} --concurrency 4
           --uncached apps/server/integration/transferBudgetV2.integration.test.ts
           --uncached apps/server/integration/wireTransferBenchmark.integration.test.ts
+          --uncached apps/server/src/nuko/script/sandbox.test.ts
+          --uncached apps/server/src/nuko/script/heartbeatTick.test.ts
+          --uncached apps/server/src/nuko/script/tool.test.ts
           --verify-hits 1 apps/server
 
       - name: Save Vitest module cache
@@ -628,8 +630,8 @@ jobs:
   rust:
     name: Rust
     needs: changes
-    if: ${{ (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (!cancelled() && needs.changes.outputs.rust != 'false') }} # nuko: skipped outside upstream and the private repo
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-latest' }} # nuko: GitHub-hosted outside upstream
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -662,8 +664,8 @@ jobs:
   mobile_native_static_analysis:
     name: Mobile Native Static Analysis
     needs: changes
-    if: ${{ (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (!cancelled() && needs.changes.outputs.mobile_native != 'false') }} # nuko: skipped outside upstream and the private repo
-    runs-on: blacksmith-6vcpu-macos-27
+    if: ${{ !cancelled() && needs.changes.outputs.mobile_native != 'false' }}
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-6vcpu-macos-27' || 'macos-latest' }} # nuko: GitHub-hosted outside upstream
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -695,8 +697,8 @@ jobs:
       id-token: write
     name: Release Smoke
     needs: changes
-    if: ${{ (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (!cancelled() && needs.changes.outputs.release_smoke != 'false') }} # nuko: skipped outside upstream and the private repo
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    if: ${{ !cancelled() && needs.changes.outputs.release_smoke != 'false' }}
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-latest' }} # nuko: GitHub-hosted outside upstream
     timeout-minutes: 15
     steps:
       - name: Checkout
@@ -723,7 +725,7 @@ jobs:
   # branch protection, so a cancelled run must still produce a failing check.
   check:
     name: Check
-    if: ${{ (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (always()) }} # nuko: skipped outside upstream and the private repo
+    if: ${{ always() }}
     needs:
       [
         changes,
@@ -736,7 +738,7 @@ jobs:
         mobile_native_static_analysis,
         release_smoke,
       ]
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-latest' }} # nuko: GitHub-hosted outside upstream
     timeout-minutes: 5
     steps:
       - name: Require every job to pass

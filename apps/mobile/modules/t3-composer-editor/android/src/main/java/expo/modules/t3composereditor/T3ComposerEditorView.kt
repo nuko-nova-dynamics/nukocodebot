@@ -947,29 +947,37 @@ internal class SelectionAwareEditText(
     }
   }
 
-  override fun onTextContextMenuItem(id: Int): Boolean {
-    val historyAction = when (id) {
+  private fun historyActionFor(id: Int): String? =
+    when (id) {
       android.R.id.undo -> "undo"
       android.R.id.redo -> "redo"
       else -> null
     }
-    val pasting = id == android.R.id.paste || id == android.R.id.pasteAsPlainText
-    return when {
-      readOnly && (historyAction != null || id == android.R.id.cut || pasting) -> false
-      historyAction != null -> runHistoryAction(id, historyAction)
-      else -> {
-        val handled = when {
-          id == android.R.id.copy || id == android.R.id.cut -> copyContext(id == android.R.id.cut)
-          id == android.R.id.pasteAsPlainText -> {
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            pasteInterceptedText(clipboard?.primaryClip, foldLargeText = false)
-          }
-          pasting -> pasteContextOrImages()
-          else -> false
-        }
-        handled || super.onTextContextMenuItem(id)
-      }
+
+  override fun onTextContextMenuItem(id: Int): Boolean {
+    val historyAction = historyActionFor(id)
+    return if (historyAction != null) {
+      !readOnly && runHistoryAction(id, historyAction)
+    } else {
+      handleContextMenuItem(id)
     }
+  }
+
+  private fun handleContextMenuItem(id: Int): Boolean {
+    val pasting = id == android.R.id.paste || id == android.R.id.pasteAsPlainText
+    if (readOnly && (id == android.R.id.cut || pasting)) {
+      return false
+    }
+    val handled = when {
+      id == android.R.id.copy || id == android.R.id.cut -> copyContext(id == android.R.id.cut)
+      id == android.R.id.pasteAsPlainText -> {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        pasteInterceptedText(clipboard?.primaryClip, foldLargeText = false)
+      }
+      pasting -> pasteContextOrImages()
+      else -> false
+    }
+    return handled || super.onTextContextMenuItem(id)
   }
 
   private fun copyContext(cut: Boolean): Boolean {

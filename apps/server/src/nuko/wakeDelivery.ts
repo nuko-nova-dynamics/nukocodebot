@@ -161,12 +161,15 @@ export const deliverNukoThreadReminder = Effect.fn("Nuko.deliverThreadReminder")
   }).pipe(
     Effect.map((res) => ({ ok: true as const, ...res })),
     Effect.catchCause((cause) =>
-      Effect.logWarning("Transient thread read failure while delivering thread reminder; will retry", {
-        botThreadId: input.botThreadId,
-        targetThreadId: input.targetThreadId,
-        wakeId: input.wakeId,
-        cause,
-      }).pipe(Effect.as({ ok: false as const, owner: null, target: null })),
+      Effect.logWarning(
+        "Transient thread read failure while delivering thread reminder; will retry",
+        {
+          botThreadId: input.botThreadId,
+          targetThreadId: input.targetThreadId,
+          wakeId: input.wakeId,
+          cause,
+        },
+      ).pipe(Effect.as({ ok: false as const, owner: null, target: null })),
     ),
   );
   if (!lookup.ok) return "retry";

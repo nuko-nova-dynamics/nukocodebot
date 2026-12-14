@@ -30,8 +30,8 @@ concurrency:
 jobs:
   fingerprint:
     name: Native fingerprint diff
-    if: ${{ (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (github.event.action != 'edited' || github.event.changes.base) }} # nuko: skipped outside upstream and the private repo
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    if: github.event.action != 'edited' || github.event.changes.base
+    runs-on: ${{ github.repository == 'pingdotgg/t3code' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-latest' }} # nuko: GitHub-hosted outside upstream
     permissions:
       contents: read
     env:

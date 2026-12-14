@@ -77,7 +77,7 @@ Each waivable violation prints the waiver line that would allow it. `vp run chec
 
 ## CI
 
-`.github/workflows/nuko-ci.yml` runs in three tiers. Upstream's `ci.yml` changes only by a repository guard on each job (one `# nuko:` line or `if:` per job), so the nightly upstream merge rarely conflicts there.
+`.github/workflows/nuko-ci.yml` runs in three tiers. Upstream's `ci.yml` changes only by the runner each job asks for outside `pingdotgg/t3code` (one `# nuko:` line per job), so the nightly upstream merge rarely conflicts there.
 
 | Tier | When                                                                                                                                                             | Jobs                                                                                                                                                                                                                      |
 | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -87,120 +87,28 @@ Each waivable violation prints the waiver line that would allow it. `vp run chec
 
 - `check:changed` picks the affected packages with `.github/scripts/ci-changes.cjs`, the same mapping upstream's CI uses, and runs only the test files beside the changed files. The full `t3` suite stays in the full tier.
 - A new push to a PR cancels that PR's older run. A new push to `main` cancels the older `main` run as well: the main tier checks the tip, and the next run covers every commit the canceled one had, which keeps a burst of merges to one run. The full tier has its own concurrency group with no cancel, so no push stops it midway.
-- A catch-up merge is one push, however many upstream commits it carries, so it starts one run. Upstream commits reach Nuko only through that merge, and upstream's workflows are disabled (step 3 below), so nothing runs per upstream commit.
+- A catch-up merge is one push, however many upstream commits it carries, so it starts one run. Upstream commits reach Nuko only through that merge, so nothing runs per upstream commit.
 - A scheduled full run skips a commit that already has a passing `nuko/full-suite`. The 5 AM ET release follows the nightly catch-up, which runs the full tier itself on the owner's laptop, so it has no schedule here. The schedule is set in `America/New_York`, so the times hold all year. Releases do not read `nuko/full-suite` yet.
 
 ### Runners
 
-In `nuko-nova-dynamics/nuko`, CI runs only on self-hosted runners on machines the owner runs: `build-box` and `spare-box`. No instabox, no GitHub-hosted minutes. In any other repository (the public copy `nuko-nova-dynamics/nukocodebot` and every fork), each job's `runs-on` expression picks GitHub-hosted `ubuntu-latest` instead, so a fork's workflow can never reach a self-hosted runner. Upstream's workflows that ask for Blacksmith runners carry a repository guard and are skipped there.
+Every job runs on GitHub's hosted runners, which cost nothing for a public repository: `ubuntu-latest` for Nuko CI, and `ubuntu-latest`, `macos-latest` or `windows-latest` for upstream's jobs. Upstream's workflows keep their Blacksmith runner labels for `pingdotgg/t3code` and pick the hosted runner anywhere else, one `runs-on` expression per job. No workflow asks for a self-hosted runner, and the organization's runner groups do not serve public repositories.
 
-- Each machine has one runner registration, labeled `nuko-ci`, so each runs one Nuko CI job at a time. Every job asks for `[self-hosted, nuko-ci]` and takes whichever runner is free. When both are busy, jobs wait in the queue.
-- GitHub cannot prefer one runner over another: it hands a queued job to any idle runner whose labels match, with no priority or weight. The closest is what this does, one shared label and one slot per machine, so `build-box` and `spare-box` split the work. Pointing jobs at `build-box` alone would make it first choice, but then `spare-box` never helps.
-- Both are isolated runners (user `gh-runner`, rootless Docker, `ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER=true`, `_work` wiped after every job except `_work/.pnpm-store`). That is why every job runs in `node:24-bookworm` (pinned by digest) and installs `jq`, `libsecret-1-dev` and `pkg-config` first. A job never sees `~/.nuko/userdata` or anyone's credentials.
-- `spare-box` has 16 GB and a 12 GB memory cap on CI (`MemoryMax=12G` on the runner user's slice). If `t3 test` runs out of memory there, give the full-tier jobs a `build-box`-only label.
-- `build-box` already runs six runner slots for the other org repos, so a Nuko job can share the host with up to six others.
+## Upstream's workflows
 
-## Switch on CI
+Every workflow in `.github/workflows/` except `nuko-ci.yml` comes from upstream T3 Code.
 
-Steps for the owner. Nothing below has been run. Run them in this order so no workflow starts before its runners exist.
+- **Run here:** `CI`, `Mobile Fingerprint Check` and its trusted half `Mobile Fingerprint Label`, `Thread Transfer Report` (comments on PRs after `CI`), `Agent Context Budget`, `Issue Labels`, `Issue Vouch`, `PR Vouch`, `PR Size`, `PR Limits` and `Close stale "needs more info" issues`. `Windows Tests` and `Mobile Showcase Screenshots` run on `workflow_dispatch`. The label, vouch and limit workflows read the repository they run in; collaborators with write access count as trusted, and `.github/VOUCHED.td` and `.github/TRIAGE_EXEMPTIONS.td` stay upstream's lists. `PR Limits` only logs what it would do until the repository variable `PR_LIMITS_ENFORCE` is `true`.
+- **Upstream only:** they publish to upstream's accounts or need its secrets, so their jobs check for `pingdotgg/t3code` and are skipped here: `Release`, `Release desktop build`, `Publish AUR package`, `Deploy T3 Connect relay`, `Deploy relay preview`, `Clean up relay preview`, `Web Preview`, `Desktop macOS Preview` and its publish half, `Mobile Android APK`, `Mobile Dev Client`, `Mobile Nitro CD`, and the `Mobile EAS` preview and production workflows. Nuko builds and releases from the owner's machines instead.
 
-### 1. Register one runner on each build machine
+A catch-up that brings in a new upstream workflow adds it enabled. If it asks for a Blacksmith runner, give it the same `runs-on` expression, or a `pingdotgg/t3code` check when it needs upstream's accounts.
 
-Both hosts are already prepared as runner hosts by the owner's machine-setup repository (`scripts/setup-runner-host.sh`). From the laptop, in that repository, add one repo-level slot per host with its script. It mints a one-hour registration token, checks the runner's SHA-256, writes the slot's `.env` (container jobs only, the cleanup hook) and enables the `gh-runner@<slot>` user service, so the runner starts on boot. A repo-level slot takes only Nuko's jobs, and a runner process runs one job at a time.
+## Repository settings
 
-```sh
-cd <machine-setup checkout>
-scripts/add-runner-slot.sh build-box nuko-ci build-box-nuko-ci nuko-ci --repo nuko-nova-dynamics/nuko
-scripts/add-runner-slot.sh spare-box nuko-ci spare-box-nuko-ci nuko-ci --repo nuko-nova-dynamics/nuko
-gh api repos/nuko-nova-dynamics/nuko/actions/runners \
-  --jq '.runners[] | [.name, .status, ([.labels[].name] | join(","))] | @tsv'
-```
-
-Expect two rows, `build-box-nuko-ci` and `spare-box-nuko-ci`, `online`, with `self-hosted,Linux,X64,nuko-ci`. Do not add more slots: one per machine is the one-job-per-runner limit. To take a machine out, stop its slot (`sudo -u gh-runner -H env XDG_RUNTIME_DIR=/run/user/$(id -u gh-runner) systemctl --user disable --now gh-runner@nuko-ci`) and delete the registration with `gh api -X DELETE repos/nuko-nova-dynamics/nuko/actions/runners/<id>`.
-
-### 2. Disable upstream's workflows
-
-Every workflow in `.github/workflows/` except `nuko-ci.yml` comes from upstream T3 Code. Once Actions is on, these would start: on `pull_request` or `push` (`Agent Context Budget`, `CI`, `Deploy T3 Connect relay`, `Desktop macOS Preview`, `Issue Labels`, `Issue Vouch`, `Mobile Dev Client`, `Mobile EAS Preview`, `Mobile EAS Production`, `Mobile Fingerprint Check`, `Mobile Nitro CD`, `PR Vouch`, `Deploy relay preview`, `Web Preview`, and `Release` on tag pushes), on `pull_request_target` (`Desktop macOS Preview Publish`, `Mobile EAS Preview (Fork)`, `PR Limits`, `PR Size`, `Clean up relay preview`), on `workflow_run` (`Mobile Fingerprint Label`, `Thread Transfer Report`), and on `schedule` (`Mobile Android APK`, `Release`, `Close stale "needs more info" issues`). Several ask for GitHub-hosted `ubuntu-24.04`/`ubuntu-latest`; the rest ask for Blacksmith runners this repository does not have and would sit queued. Disable all of them, the reusable ones included:
+Required checks on `main` (ruleset "main: owner approves every PR"): `lint` and `nuko/regression-suite`, both from Nuko CI. Upstream's `CI` has a job named `Lint` too; it must pass, but it is not the required one. `t3 test` and `t3 build` run in the full tier, not on PRs; they gate releases through `nuko/full-suite`.
 
 ```sh
-R=nuko-nova-dynamics/nuko
-gh workflow disable "Agent Context Budget" -R $R
-gh workflow disable "CI" -R $R
-gh workflow disable "Deploy T3 Connect relay" -R $R
-gh workflow disable "Desktop macOS Preview Publish" -R $R
-gh workflow disable "Desktop macOS Preview" -R $R
-gh workflow disable "Issue Labels" -R $R
-gh workflow disable "Issue Vouch" -R $R
-gh workflow disable "Mobile Android APK" -R $R
-gh workflow disable "Mobile Dev Client" -R $R
-gh workflow disable "Mobile EAS Preview Build" -R $R
-gh workflow disable "Mobile EAS Preview (Fork)" -R $R
-gh workflow disable "Mobile EAS Preview" -R $R
-gh workflow disable "Mobile EAS Production Build" -R $R
-gh workflow disable "Mobile EAS Production" -R $R
-gh workflow disable "Mobile Fingerprint Check" -R $R
-gh workflow disable "Mobile Fingerprint Label" -R $R
-gh workflow disable "Mobile Nitro CD" -R $R
-gh workflow disable "Mobile Showcase Screenshots" -R $R
-gh workflow disable "PR Limits" -R $R
-gh workflow disable "PR Size" -R $R
-gh workflow disable "PR Vouch" -R $R
-gh workflow disable "Publish AUR package" -R $R
-gh workflow disable "Clean up relay preview" -R $R
-gh workflow disable "Deploy relay preview" -R $R
-gh workflow disable "Release desktop build" -R $R
-gh workflow disable "Release" -R $R
-gh workflow disable 'Close stale "needs more info" issues' -R $R
-gh workflow disable "Thread Transfer Report" -R $R
-gh workflow disable "Web Preview" -R $R
-gh workflow disable "Windows Tests" -R $R
-gh workflow list --all -R $R    # every row but "Nuko CI" should read disabled_manually
+R=nuko-nova-dynamics/nukocodebot
+gh workflow run "Nuko CI" -R $R -f ref=main   # the full tier, once
+gh run list --workflow "Nuko CI" -R $R --limit 5
 ```
-
-If GitHub refuses these while Actions is off, run step 3 first and these lines right after it, before anything is pushed. A catch-up that brings in a new upstream workflow file adds it enabled; rerun `gh workflow list --all -R $R` after catch-ups until the catch-up disables new upstream workflows itself.
-
-### 3. Turn on Actions
-
-Only GitHub's own actions and Vite+'s setup action (used by `.github/actions/setup-ci-deps`), and a read-only default token:
-
-```sh
-R=nuko-nova-dynamics/nuko
-gh api -X PUT repos/$R/actions/permissions --input - <<'EOF'
-{ "enabled": true, "allowed_actions": "selected" }
-EOF
-gh api -X PUT repos/$R/actions/permissions/selected-actions --input - <<'EOF'
-{ "github_owned_allowed": true, "verified_allowed": false, "patterns_allowed": ["voidzero-dev/setup-vp@*"] }
-EOF
-gh api -X PUT repos/$R/actions/permissions/workflow --input - <<'EOF'
-{ "default_workflow_permissions": "read", "can_approve_pull_request_reviews": false }
-EOF
-```
-
-### 4. Require the PR checks
-
-`main` already restricts pushes to the owner's accounts; this keeps that and adds the two PR-tier checks. `t3 test` and `t3 build` run in the full tier, not on PRs, so requiring them would block every PR; they gate releases through `nuko/full-suite` instead. `enforce_admins` stays off so the catch-up's direct push to `main` still goes through.
-
-```sh
-gh api -X PUT repos/nuko-nova-dynamics/nuko/branches/main/protection --input - <<'EOF'
-{
-  "required_status_checks": {
-    "strict": false,
-    "checks": [{ "context": "nuko/regression-suite" }, { "context": "lint" }]
-  },
-  "enforce_admins": false,
-  "required_pull_request_reviews": null,
-  "restrictions": { "users": ["<owner-login>", "<second-login>"], "teams": [], "apps": [] },
-  "allow_force_pushes": false,
-  "allow_deletions": false
-}
-EOF
-```
-
-### 5. First runs
-
-```sh
-gh workflow run "Nuko CI" -R nuko-nova-dynamics/nuko -f ref=main   # the full tier, once
-gh run list --workflow "Nuko CI" -R nuko-nova-dynamics/nuko --limit 5
-```
-
-Open a small PR to see the PR tier. Each job's log names the runner that took it.

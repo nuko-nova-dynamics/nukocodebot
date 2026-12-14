@@ -369,13 +369,10 @@ export const stageReportedPullRequest = Effect.fnUntraced(function* (
   )
     return;
 
-  if (
-    !(
-      previous.snapshot?.state === "open" ||
-      (item.pending_terminal !== null &&
-        terminalDetail(previous.snapshot) === item.pending_terminal)
-    )
-  )
+  if (!(
+    previous.snapshot?.state === "open" ||
+    (item.pending_terminal !== null && terminalDetail(previous.snapshot) === item.pending_terminal)
+  ))
     return;
 
   const owner = yield* threads.findThread(item.bot_thread_id);
