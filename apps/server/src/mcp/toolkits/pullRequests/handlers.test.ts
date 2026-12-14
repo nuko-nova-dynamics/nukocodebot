@@ -1003,22 +1003,22 @@ describe("source control tools", () => {
         },
       });
       const result = yield* harness.call("pull_request_merge", {
-        repository: "nuko-nova-dynamics/nuko",
+        repository: "nuko-nova-dynamics/nukocodebot",
         number: 615,
         expectedHeadSha: "deadbeef",
       });
       expect(result).toMatchObject({
         host: "github.com",
-        repository: "nuko-nova-dynamics/nuko",
+        repository: "nuko-nova-dynamics/nukocodebot",
         number: 615,
-        url: "https://github.com/nuko-nova-dynamics/nuko/pull/615",
+        url: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/615",
         state: "merged",
       });
       expect(actions).toMatchObject([
         {
           projectId: PROJECT_ID,
           host: "github.com",
-          repository: "nuko-nova-dynamics/nuko",
+          repository: "nuko-nova-dynamics/nukocodebot",
           number: 615,
           action: "merge",
           expectedHeadSha: "deadbeef",

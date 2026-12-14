@@ -27,7 +27,7 @@ import {
 import { ProviderRegistry } from "../../../provider/ProviderRegistry.ts";
 import { ScheduledTaskService } from "../../../scheduledTasks/ScheduledTaskService.ts";
 
-// Regression for #449: https://github.com/nuko-nova-dynamics/nuko/pull/449
+// Regression for #449
 it.effect("#449 a Claude plugin approval card stays Alex's: an agent's MCP answer is refused", () =>
   Effect.gen(function* () {
     const home = descriptorOf("p50-home-plugin", "Home");

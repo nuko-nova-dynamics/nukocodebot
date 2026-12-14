@@ -37,7 +37,7 @@ const baseGate = (overrides: Partial<MergeGateInput> = {}): MergeGateInput => ({
   headSha: HEAD,
   baseRef: "main",
   baseSha: BASE,
-  files: [{ path: "app/panel/mensajes/page.tsx", additions: 20, deletions: 4 }],
+  files: [{ path: "app/panel/messages/page.tsx", additions: 20, deletions: 4 }],
   changedFiles: 1,
   checks: [{ name: "CI", outcome: "SUCCESS" }],
   repositoryHasCi: true,
@@ -78,7 +78,7 @@ describe("classifyConvexSchemaDiff (fail-closed)", () => {
   it("classifies ASI-safe comment-only, pure optional-field, new-table, and new-index diffs", () => {
     const commentOnly = BASE_CONVEX_SCHEMA.replace(
       "publishedAt: v.number(),",
-      "// Keep historical videos after Resi migration\n    publishedAt: v.number(),",
+      "// Keep historical videos after stream migration\n    publishedAt: v.number(),",
     );
     expect(classifyConvexSchemaDiff(BASE_CONVEX_SCHEMA, commentOnly)).toBe("comment_only");
 
@@ -236,7 +236,7 @@ describe("extractBodyVisualProofs & paginated file list parsing", () => {
 \`\`\`
 ![Before](${SHOT_UUID})
 <img width="600" src="https://cdn.example.com/after.png" />
-Link to PR: https://github.com/acme/web/pull/690
+Link to PR: https://github.com/acme/web/pull/390
 Insecure: http://cdn.example.com/nope.png
 `;
     expect(extractBodyVisualProofs(body)).toEqual([SHOT_UUID, "https://cdn.example.com/after.png"]);
@@ -625,7 +625,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     id: 46,
     bot: "Acme",
     disposition: "kept_gated_risky",
-    gateCase: baseGate({ files: [{ path: "convex/pco/oauth.ts", additions: 18, deletions: 6 }] }),
+    gateCase: baseGate({ files: [{ path: "convex/crm/oauth.ts", additions: 18, deletions: 6 }] }),
     expectAutoMerge: false,
   },
   {
@@ -633,7 +633,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     bot: "Acme",
     disposition: "kept_gated_risky",
     gateCase: baseGate({
-      files: [{ path: "convex/giving/text/signup.ts", additions: 25, deletions: 5 }],
+      files: [{ path: "convex/orders/text/signup.ts", additions: 25, deletions: 5 }],
       baseRef: "staff/any-verified-email",
       reviewedBase: "staff/any-verified-email",
     }),
@@ -709,7 +709,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     bot: "Acme",
     disposition: "removed_by_pr1_pr2",
     gateCase: baseGate({
-      files: [{ path: "app/mensajes/page.tsx", additions: 60, deletions: 10 }],
+      files: [{ path: "app/messages/page.tsx", additions: 60, deletions: 10 }],
       bodyVisualProofs: [SHOT_UUID],
     }),
     expectAutoMerge: true,
@@ -766,8 +766,8 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     disposition: "removed_by_pr1_pr2",
     gateCase: baseGate({
       files: [
-        { path: "app/panel/vinculos/page.tsx", additions: 90, deletions: 20 },
-        { path: "convex/pco/vinculosAccess.test.ts", additions: 30, deletions: 5 },
+        { path: "app/panel/links/page.tsx", additions: 90, deletions: 20 },
+        { path: "convex/crm/linksAccess.test.ts", additions: 30, deletions: 5 },
       ],
       changedFiles: 2,
       bodyVisualProofs: [SHOT_UUID],
@@ -779,10 +779,9 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     bot: "Acme",
     disposition: "kept_gated_risky",
     askAllowedCase: {
-      question: "PR #676 merged onto a moved base touching generated api.d.ts. Keep it?",
-      options: [{ label: "Keep it" }, { label: "Revert #676" }],
-      recheckUnsafePrUrl:
-        "https://github.com/nuko-nova-dynamics/jesus-worship-center-website/pull/676",
+      question: "PR #376 merged onto a moved base touching generated api.d.ts. Keep it?",
+      options: [{ label: "Keep it" }, { label: "Revert #376" }],
+      recheckUnsafePrUrl: "https://github.com/nuko-nova-dynamics/example-church-website/pull/376",
     },
   },
   {
@@ -800,8 +799,8 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     disposition: "removed_by_pr1_pr2",
     gateCase: baseGate({
       files: [
-        { path: "app/panel/personas/page.tsx", additions: 120, deletions: 30 },
-        { path: "convex/pco/vinculosAccess.test.ts", additions: 15, deletions: 2 },
+        { path: "app/panel/people/page.tsx", additions: 120, deletions: 30 },
+        { path: "convex/crm/linksAccess.test.ts", additions: 15, deletions: 2 },
         { path: "convex/schema.ts", additions: 10, deletions: 0 },
       ],
       changedFiles: 3,
@@ -867,7 +866,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     askAllowedCase: {
       question: "PR #513 merged onto a moved base with package.json. Keep #513 merged?",
       options: [{ label: "Keep it" }, { label: "Revert it" }],
-      recheckUnsafePrUrl: "https://github.com/nuko-nova-dynamics/nuko/pull/513",
+      recheckUnsafePrUrl: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/513",
     },
   },
   {
@@ -902,7 +901,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     gateCase: baseGate({
       files: [
         { path: "convex/schema.ts", additions: 14, deletions: 0 },
-        { path: "app/panel/preferencias/page.tsx", additions: 180, deletions: 10 },
+        { path: "app/panel/preferences/page.tsx", additions: 180, deletions: 10 },
       ],
       changedFiles: 2,
       convexSchemaSafety: "additive",
@@ -1178,7 +1177,7 @@ describe("preAction redundant_merge_ask guard", () => {
       "t3_bot_merge_check",
       {
         pullRequest: {
-          url: "https://github.com/nuko-nova-dynamics/jesus-worship-center-website/pull/664",
+          url: "https://github.com/nuko-nova-dynamics/example-church-website/pull/364",
         },
         autoMerge: true,
         reasons: [],
@@ -1191,7 +1190,7 @@ describe("preAction redundant_merge_ask guard", () => {
       "t3_bot_merge_check",
       {
         pullRequest: {
-          url: "https://github.com/nuko-nova-dynamics/jesus-worship-center-website/pull/665",
+          url: "https://github.com/nuko-nova-dynamics/example-church-website/pull/365",
         },
         autoMerge: true,
         reasons: [],
@@ -1202,7 +1201,7 @@ describe("preAction redundant_merge_ask guard", () => {
 
     // Pure merge-only card for an already-approved PR is blocked.
     const blocked = evaluateBotAskPreAction({
-      question: "Merge PR #664 (Mensajes from Resi)?",
+      question: "Merge PR #364 (Messages from the stream)?",
       options: [{ label: "Yes, merge it" }, { label: "Not yet" }],
       botThreadId: BOT_ID,
       observations,
@@ -1213,7 +1212,7 @@ describe("preAction redundant_merge_ask guard", () => {
     // Same-turn "No auto-merge" owner steer or attested withheld grant prevents suppression.
     expect(
       evaluateBotAskPreAction({
-        question: "Merge PR #664?",
+        question: "Merge PR #364?",
         options: [{ label: "Yes, merge it" }, { label: "Not yet" }],
         botThreadId: BOT_ID,
         ownerMessage: "No auto-merge on this one.",
@@ -1222,7 +1221,7 @@ describe("preAction redundant_merge_ask guard", () => {
     ).toBe(true);
     expect(
       evaluateBotAskPreAction({
-        question: "Merge PR #664?",
+        question: "Merge PR #364?",
         options: [{ label: "Yes, merge it" }, { label: "Not yet" }],
         botThreadId: BOT_ID,
         taskGrantWithheld: true,
@@ -1233,7 +1232,7 @@ describe("preAction redundant_merge_ask guard", () => {
     // Cards that bundle an extra action or an extra PR target are NOT suppressed.
     expect(
       evaluateBotAskPreAction({
-        question: "Merge PR #664 and enable the webhook?",
+        question: "Merge PR #364 and enable the webhook?",
         options: [{ label: "Yes, merge it" }, { label: "Not yet" }],
         botThreadId: BOT_ID,
         observations,
@@ -1241,7 +1240,7 @@ describe("preAction redundant_merge_ask guard", () => {
     ).toBe(true);
     expect(
       evaluateBotAskPreAction({
-        question: "Merge PR #664 (and enable the webhook)?",
+        question: "Merge PR #364 (and enable the webhook)?",
         options: [{ label: "Yes, merge it" }, { label: "Not yet" }],
         botThreadId: BOT_ID,
         observations,
@@ -1249,7 +1248,7 @@ describe("preAction redundant_merge_ask guard", () => {
     ).toBe(true);
     expect(
       evaluateBotAskPreAction({
-        question: "Merge PR #664 plus 569?",
+        question: "Merge PR #364 plus 269?",
         options: [{ label: "Yes, merge it" }, { label: "Not yet" }],
         botThreadId: BOT_ID,
         observations,
@@ -1259,10 +1258,10 @@ describe("preAction redundant_merge_ask guard", () => {
     // Card whose option offers to merge a second unapproved PR (explicit or plural/grouped) is NOT suppressed.
     expect(
       evaluateBotAskPreAction({
-        question: "Merge PR #664?",
+        question: "Merge PR #364?",
         options: [
-          { label: "Yes, merge #664 and #569" },
-          { label: "Only #664" },
+          { label: "Yes, merge #364 and #269" },
+          { label: "Only #364" },
           { label: "Not yet" },
         ],
         botThreadId: BOT_ID,
@@ -1271,8 +1270,8 @@ describe("preAction redundant_merge_ask guard", () => {
     ).toBe(true);
     expect(
       evaluateBotAskPreAction({
-        question: "Merge PR #664?",
-        options: [{ label: "Merge PRs 664 and 569" }, { label: "Not yet" }],
+        question: "Merge PR #364?",
+        options: [{ label: "Merge PRs 364 and 269" }, { label: "Not yet" }],
         botThreadId: BOT_ID,
         observations,
       }).ok,
@@ -1281,7 +1280,7 @@ describe("preAction redundant_merge_ask guard", () => {
     // Card whose option label or detail adds a production deploy is NOT suppressed.
     expect(
       evaluateBotAskPreAction({
-        question: "Merge PR #664?",
+        question: "Merge PR #364?",
         options: [
           {
             label: "Yes, merge it",
@@ -1297,7 +1296,7 @@ describe("preAction redundant_merge_ask guard", () => {
     // Post-merge cleanup is NOT blocked.
     expect(
       evaluateBotAskPreAction({
-        question: "#664 is merged. Remove the six worktrees and their local branches?",
+        question: "#364 is merged. Remove the six worktrees and their local branches?",
         options: [{ label: "Yes, remove them" }, { label: "No, keep them" }],
         botThreadId: BOT_ID,
         observations,
@@ -1310,8 +1309,7 @@ describe("preAction redundant_merge_ask guard", () => {
       runId,
       "t3_bot_merge_recheck",
       {
-        pullRequestUrl:
-          "https://github.com/nuko-nova-dynamics/jesus-worship-center-website/pull/664",
+        pullRequestUrl: "https://github.com/nuko-nova-dynamics/example-church-website/pull/364",
         merged: true,
         baseMoved: true,
         baseMoveDisjoint: false,
@@ -1322,14 +1320,14 @@ describe("preAction redundant_merge_ask guard", () => {
     const afterRecheck = getTurnObservations(BOT_ID, runId);
     expect(
       evaluateBotAskPreAction({
-        question: "Merge PR #664?",
+        question: "Merge PR #364?",
         options: [{ label: "Yes, merge it" }, { label: "No" }],
         botThreadId: BOT_ID,
         observations: afterRecheck,
       }).ok,
     ).toBe(true);
     const stillBlocked = evaluateBotAskPreAction({
-      question: "Merge PR #665?",
+      question: "Merge PR #365?",
       options: [{ label: "Yes, merge it" }, { label: "No" }],
       botThreadId: BOT_ID,
       observations: afterRecheck,
@@ -1350,7 +1348,7 @@ it.effect(
         const grant = deriveTaskGrantFromOwnerTurn({
           byOwner: true,
           originBotThreadId: BOT_ID,
-          originRunId: "bot-run-690",
+          originRunId: "bot-run-390",
           grantedAtMs: 1_000,
           ownerMessage: "Yes, build the panel preferences feature and get it done.",
         })!;
@@ -1367,8 +1365,7 @@ it.effect(
           `  panelPrefs: defineTable({ userId: v.string() }).index("by_user", ["userId"]),\n});`,
         );
         const result = yield* nukoBotMergeCheckAction({
-          pullRequestUrl:
-            "https://github.com/nuko-nova-dynamics/jesus-worship-center-website/pull/690",
+          pullRequestUrl: "https://github.com/nuko-nova-dynamics/example-church-website/pull/390",
           codexApproved: true,
           reviewedSha: HEAD,
           reviewedBase: "main",
@@ -1434,7 +1431,7 @@ it.effect(
                         repository: {
                           defaultBranchRef: { name: "main" },
                           pullRequest: {
-                            url: "https://github.com/nuko-nova-dynamics/jesus-worship-center-website/pull/690",
+                            url: "https://github.com/nuko-nova-dynamics/example-church-website/pull/390",
                             title: "Panel preferences",
                             body: `## Proof\n![Panel prefs](${SHOT_UUID})`,
                             state: "OPEN",
@@ -1488,12 +1485,12 @@ it.effect(
                       ]),
                       JSON.stringify([
                         {
-                          filename: "app/panel/preferencias/page.tsx",
+                          filename: "app/panel/preferences/page.tsx",
                           previous_filename: null,
                           additions: 120,
                           deletions: 5,
                           status: "added",
-                          contents_url: `https://api.github.com/repos/x/y/contents/app/panel/preferencias/page.tsx?ref=${HEAD}`,
+                          contents_url: `https://api.github.com/repos/x/y/contents/app/panel/preferences/page.tsx?ref=${HEAD}`,
                         },
                       ]),
                     ].join("\n");

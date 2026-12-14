@@ -181,7 +181,7 @@ describe("AlreadyHandled 37-case synthetic benchmark eval", () => {
   );
 
   it.effect(
-    "individually rejects laptop Codex login, RepWitness source-thread/unrelated launches, and alias stem double-counting in both modes",
+    "individually rejects laptop Codex login, FitLog source-thread/unrelated launches, and alias stem double-counting in both modes",
     () =>
       Effect.gen(function* () {
         const shortLaptop =
@@ -201,8 +201,8 @@ describe("AlreadyHandled 37-case synthetic benchmark eval", () => {
           }
 
           for (const caseId of [
-            "N17_repwitness_source_thread_requested_launch",
-            "N18_repwitness_unrelated_launch",
+            "N17_fitlog_source_thread_requested_launch",
+            "N18_fitlog_unrelated_launch",
             "N19_laptop_codex_login_vs_box_and_whatsapp",
           ]) {
             const testCase = cases.find((c) => c.id === caseId)!;

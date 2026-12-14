@@ -73,7 +73,7 @@ describe("nukoBotToolStatus", () => {
     expect(
       nukoBotToolStatus({
         toolName: "mcp__nuko-mac__ci_logs",
-        input: { url: "https://github.com/nuko-nova-dynamics/nuko/pull/488?token=secret" },
+        input: { url: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/488?token=secret" },
       }),
     ).toEqual({
       phrase: "Checking CI on PR #488",
@@ -142,7 +142,7 @@ describe("nukoBotToolStatus", () => {
     expect(
       nukoBotToolStatus({
         toolName: "mcp__t3-code__preview_open",
-        input: { url: "https://www.github.com/nuko-nova-dynamics/nuko?token=ghp_abc123" },
+        input: { url: "https://www.github.com/nuko-nova-dynamics/nukocodebot?token=ghp_abc123" },
       }),
     ).toEqual({
       phrase: "Opening github.com",

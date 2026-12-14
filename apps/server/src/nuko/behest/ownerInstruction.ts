@@ -3,7 +3,6 @@
  * Behest's owner instruction: proof, signed by this server, that the owner's own message started a
  * Bot's run, so Behest runs what he asked without holding it for a second approval.
  * The key never leaves the server; only the public key is shown, to register on the Behest agent.
- * Contract: nuko-nova-dynamics/nuko#170.
  */
 import * as NodeCrypto from "node:crypto";
 

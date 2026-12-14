@@ -220,7 +220,7 @@ it.effect.each([
     name: "explicitly configured GitHub feed",
     recoverySource: "github-feed" as const,
     unverified: false,
-    external: "https://github.com/nuko-nova-dynamics/nuko/releases/tag/v0.1.2",
+    external: "https://github.com/nuko-nova-dynamics/nukocodebot/releases/tag/v0.1.2",
   },
 ])("uses an appropriate recovery action for $name", (scenario) =>
   Effect.scoped(

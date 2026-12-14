@@ -19,7 +19,7 @@ import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { nukoMarkHandoff, nukoStampForwardedHandoffEnvironment } from "./botChat/handoff.ts";
 import { nukoSendToBot } from "./botMessage.ts";
 
-const home = EnvironmentId.make("env-hermes");
+const home = EnvironmentId.make("env-home-server");
 const mac = EnvironmentId.make("env-mac");
 const nico = ThreadId.make("bot-nico");
 const acme = ThreadId.make("bot-acme");
@@ -174,7 +174,7 @@ describe("t3_bot_message", () => {
           thread: undefined,
           client: {
             sessionId: "peer-session",
-            label: "hermes",
+            label: "home-server",
             access: "full-access",
             linked: true,
             senderThread: {

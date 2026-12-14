@@ -99,28 +99,28 @@ describe("parsePluginSecretsPrompt", () => {
     const runPrompt = parsePluginSecretsPrompt(
       makeRequest(),
       makeItem(
-        "Let Claude use RESI_CLIENT_ID, RESI_CLIENT_SECRET for this? \n\ncurl -s https://api.resi.io/v1/playlists",
+        "Let Claude use STREAM_CLIENT_ID, STREAM_CLIENT_SECRET for this? \n\ncurl -s https://api.streamco.example/v1/playlists",
       ),
     );
     expect(runPrompt).toEqual({
       operation: "run_with_secrets",
       questionId:
-        "Let Claude use RESI_CLIENT_ID, RESI_CLIENT_SECRET for this? \n\ncurl -s https://api.resi.io/v1/playlists",
-      secretNames: ["RESI_CLIENT_ID", "RESI_CLIENT_SECRET"],
-      command: "curl -s https://api.resi.io/v1/playlists",
+        "Let Claude use STREAM_CLIENT_ID, STREAM_CLIENT_SECRET for this? \n\ncurl -s https://api.streamco.example/v1/playlists",
+      secretNames: ["STREAM_CLIENT_ID", "STREAM_CLIENT_SECRET"],
+      command: "curl -s https://api.streamco.example/v1/playlists",
     });
 
     const writePrompt = parsePluginSecretsPrompt(
       makeRequest(),
       makeItem(
-        "Let Claude use RESI_CLIENT_ID for this? They will be written into /code/church/.env.local.",
+        "Let Claude use STREAM_CLIENT_ID for this? They will be written into /code/church/.env.local.",
       ),
     );
     expect(writePrompt).toEqual({
       operation: "write_secrets_file",
       questionId:
-        "Let Claude use RESI_CLIENT_ID for this? They will be written into /code/church/.env.local.",
-      secretNames: ["RESI_CLIENT_ID"],
+        "Let Claude use STREAM_CLIENT_ID for this? They will be written into /code/church/.env.local.",
+      secretNames: ["STREAM_CLIENT_ID"],
       file: "/code/church/.env.local",
     });
   });
@@ -135,19 +135,19 @@ describe("parsePluginSecretsPrompt", () => {
             strength: "strong",
           },
         }),
-        makeItem("Let Claude use RESI_CLIENT_ID for this? \n\necho ok"),
+        makeItem("Let Claude use STREAM_CLIENT_ID for this? \n\necho ok"),
       ),
     ).toBeUndefined();
     expect(
       parsePluginSecretsPrompt(
         makeRequest(),
-        makeItem("Let Claude use RESI_CLIENT_ID for this? \n\necho ok", undefined, "Confirm"),
+        makeItem("Let Claude use STREAM_CLIENT_ID for this? \n\necho ok", undefined, "Confirm"),
       ),
     ).toBeUndefined();
     expect(
       parsePluginSecretsPrompt(
         makeRequest(),
-        makeItem("Let Claude use RESI_CLIENT_ID for this? \n\necho ok", ["Yes", "No"]),
+        makeItem("Let Claude use STREAM_CLIENT_ID for this? \n\necho ok", ["Yes", "No"]),
       ),
     ).toBeUndefined();
     expect(
@@ -159,7 +159,7 @@ describe("parsePluginSecretsPrompt", () => {
     expect(
       parsePluginSecretsPrompt(
         makeRequest(),
-        makeItem("Let Claude use RESI_CLIENT_ID for this? \n\n   "),
+        makeItem("Let Claude use STREAM_CLIENT_ID for this? \n\n   "),
       ),
     ).toBeUndefined();
   });
@@ -194,31 +194,31 @@ describe("bindPluginSecretsToolCall", () => {
     const parsed = parsePluginSecretsPrompt(
       makeRequest(),
       makeItem(
-        "Let Claude use RESI_CLIENT_ID for this? \n\ncurl -s https://api.resi.io/v1/playlists",
+        "Let Claude use STREAM_CLIENT_ID for this? \n\ncurl -s https://api.streamco.example/v1/playlists",
       ),
     )!;
     const bound = bindPluginSecretsToolCall(
       parsed,
       [
         makeDynamicTool(SECRETS_ENV_RUN_TOOL, {
-          command: "curl -s https://api.resi.io/v1/playlists",
-          secrets: ["RESI_CLIENT_ID", "EXPO_TOKEN_NUKO_NOVA"],
-          stdin: "RESI_CLIENT_SECRET",
+          command: "curl -s https://api.streamco.example/v1/playlists",
+          secrets: ["STREAM_CLIENT_ID", "EXPO_TOKEN_NUKO_NOVA"],
+          stdin: "STREAM_CLIENT_SECRET",
           cwd: "apps/web",
         }),
       ],
       {
         runId: null,
         providerTurnId: null,
-        workspace: "/code/jesus-worship-center",
+        workspace: "/code/example-church",
         home: "/home/user",
       },
     );
     expect(bound).toEqual({
       operation: "run_with_secrets",
       questionId: parsed.questionId,
-      secretNames: ["RESI_CLIENT_ID", "EXPO_TOKEN_NUKO_NOVA", "RESI_CLIENT_SECRET"],
-      command: "curl -s https://api.resi.io/v1/playlists",
+      secretNames: ["STREAM_CLIENT_ID", "EXPO_TOKEN_NUKO_NOVA", "STREAM_CLIENT_SECRET"],
+      command: "curl -s https://api.streamco.example/v1/playlists",
       cwd: "apps/web",
     });
   });
@@ -226,7 +226,7 @@ describe("bindPluginSecretsToolCall", () => {
   it("rejects prompts without a matching active secrets-env tool call", () => {
     const parsed = parsePluginSecretsPrompt(
       makeRequest(),
-      makeItem("Let Claude use RESI_CLIENT_ID for this? \n\necho ok"),
+      makeItem("Let Claude use STREAM_CLIENT_ID for this? \n\necho ok"),
     )!;
     // Different plugin tool name
     expect(
@@ -235,7 +235,7 @@ describe("bindPluginSecretsToolCall", () => {
         [
           makeDynamicTool("mcp__other-plugin__run_with_secrets", {
             command: "echo ok",
-            secrets: ["RESI_CLIENT_ID"],
+            secrets: ["STREAM_CLIENT_ID"],
           }),
         ],
         { runId: null, providerTurnId: null, workspace: "/code/church", home: "/home/user" },
@@ -248,7 +248,7 @@ describe("bindPluginSecretsToolCall", () => {
         [
           makeDynamicTool(
             SECRETS_ENV_RUN_TOOL,
-            { command: "echo ok", secrets: ["RESI_CLIENT_ID"] },
+            { command: "echo ok", secrets: ["STREAM_CLIENT_ID"] },
             "completed",
           ),
         ],
@@ -262,11 +262,11 @@ describe("bindPluginSecretsToolCall", () => {
         [
           makeDynamicTool(SECRETS_ENV_RUN_TOOL, {
             command: "echo ok",
-            secrets: ["RESI_CLIENT_ID"],
+            secrets: ["STREAM_CLIENT_ID"],
           }),
           makeDynamicTool(SECRETS_ENV_RUN_TOOL, {
             command: "echo ok",
-            secrets: ["RESI_CLIENT_ID", "GLOBAL_SECRET"],
+            secrets: ["STREAM_CLIENT_ID", "GLOBAL_SECRET"],
           }),
         ],
         { runId: null, providerTurnId: null, workspace: "/code/church", home: "/home/user" },
@@ -276,7 +276,7 @@ describe("bindPluginSecretsToolCall", () => {
     const writeParsed = parsePluginSecretsPrompt(
       makeRequest(),
       makeItem(
-        "Let Claude use RESI_CLIENT_ID for this? They will be written into /code/church/.env.local.",
+        "Let Claude use STREAM_CLIENT_ID for this? They will be written into /code/church/.env.local.",
       ),
     )!;
     expect(
@@ -285,7 +285,7 @@ describe("bindPluginSecretsToolCall", () => {
         [
           makeDynamicTool(SECRETS_ENV_WRITE_TOOL, {
             file: ".env.local",
-            secrets: ["RESI_CLIENT_ID"],
+            secrets: ["STREAM_CLIENT_ID"],
           }),
         ],
         { runId: null, providerTurnId: null, workspace: "/code/church", home: "/home/user" },
@@ -293,7 +293,7 @@ describe("bindPluginSecretsToolCall", () => {
     ).toEqual({
       operation: "write_secrets_file",
       questionId: writeParsed.questionId,
-      secretNames: ["RESI_CLIENT_ID"],
+      secretNames: ["STREAM_CLIENT_ID"],
       file: "/code/church/.env.local",
     });
   });
@@ -301,9 +301,9 @@ describe("bindPluginSecretsToolCall", () => {
 
 describe("projectSecretNamesFromVaultItems and listOnePasswordProjectSecrets", () => {
   it("matches exact project tags and excludes global, other-project, and case-clashing titles", () => {
-    expect(secretsEnvProjectTagName("/code/jesus-worship-center/")).toBe("jesus-worship-center");
-    expect(gitRepoNameFromRemoteUrl("git@github.com:nuko/jesus-worship-center.git")).toBe(
-      "jesus-worship-center",
+    expect(secretsEnvProjectTagName("/code/example-church/")).toBe("example-church");
+    expect(gitRepoNameFromRemoteUrl("git@github.com:nuko/example-church.git")).toBe(
+      "example-church",
     );
     expect(gitRepoNameFromRemoteUrl("https://github.com/nuko/my-app/")).toBe("my-app");
     expect(normalizeGitRemoteIdentity("git@github.com:OrgA/website.git")).toBe(
@@ -314,17 +314,17 @@ describe("projectSecretNamesFromVaultItems and listOnePasswordProjectSecrets", (
     );
     const names = projectSecretNamesFromVaultItems(
       [
-        { title: "RESI_CLIENT_ID", tags: ["Claude Code/projects/jesus-worship-center"] },
-        { title: "RESI_CLIENT_SECRET", tags: ["Claude Code/projects/jesus-worship-center"] },
+        { title: "STREAM_CLIENT_ID", tags: ["Claude Code/projects/example-church"] },
+        { title: "STREAM_CLIENT_SECRET", tags: ["Claude Code/projects/example-church"] },
         { title: "GLOBAL_KEY", tags: ["Claude Code/global"] },
         { title: "UNTAGGED_KEY", tags: [] },
         { title: "OTHER_KEY", tags: ["Claude Code/projects/cctv-viewer"] },
-        { title: "CLASH_KEY", tags: ["Claude Code/projects/jesus-worship-center"] },
-        { title: "clash_key", tags: ["Claude Code/projects/jesus-worship-center"] },
+        { title: "CLASH_KEY", tags: ["Claude Code/projects/example-church"] },
+        { title: "clash_key", tags: ["Claude Code/projects/example-church"] },
       ],
-      "jesus-worship-center",
+      "example-church",
     );
-    expect([...names].toSorted()).toEqual(["RESI_CLIENT_ID", "RESI_CLIENT_SECRET"]);
+    expect([...names].toSorted()).toEqual(["STREAM_CLIENT_ID", "STREAM_CLIENT_SECRET"]);
   });
 
   it("caches vault listings, reuses vault id, and fails closed on errors or missing token", async () => {
@@ -337,7 +337,7 @@ describe("projectSecretNamesFromVaultItems and listOnePasswordProjectSecrets", (
         ok: true as const,
         stdout: JSON.stringify([
           {
-            title: "RESI_CLIENT_ID",
+            title: "STREAM_CLIENT_ID",
             tags: ["Claude Code/projects/church"],
             vault: { id: "vaultabc123" },
           },
@@ -350,28 +350,28 @@ describe("projectSecretNamesFromVaultItems and listOnePasswordProjectSecrets", (
       // Even when NUKO_SECRETS_VAULT is overridden, secrets-env lookups always query Agent Secrets.
       NUKO_SECRETS_VAULT: "Custom Vault",
     };
-    const first = await listOnePasswordProjectSecrets("church", ["RESI_CLIENT_ID"], {
+    const first = await listOnePasswordProjectSecrets("church", ["STREAM_CLIENT_ID"], {
       environment: env,
       run,
       now: () => clock,
     });
-    expect(first).toEqual({ ok: true, names: new Set(["RESI_CLIENT_ID"]) });
+    expect(first).toEqual({ ok: true, names: new Set(["STREAM_CLIENT_ID"]) });
     expect(calls).toBe(1);
     expect(seenArgs[0]).toContain("Agent Secrets");
 
     // Within TTL and all requested secrets present -> served from cache.
     clock += 10_000;
-    const second = await listOnePasswordProjectSecrets("church", ["RESI_CLIENT_ID"], {
+    const second = await listOnePasswordProjectSecrets("church", ["STREAM_CLIENT_ID"], {
       environment: env,
       run,
       now: () => clock,
     });
-    expect(second).toEqual({ ok: true, names: new Set(["RESI_CLIENT_ID"]) });
+    expect(second).toEqual({ ok: true, names: new Set(["STREAM_CLIENT_ID"]) });
     expect(calls).toBe(1);
 
     // fresh: true (used on accept) always queries live even 1ms later.
     clock += 1;
-    await listOnePasswordProjectSecrets("church", ["RESI_CLIENT_ID"], {
+    await listOnePasswordProjectSecrets("church", ["STREAM_CLIENT_ID"], {
       environment: env,
       run,
       now: () => clock,
@@ -390,7 +390,7 @@ describe("projectSecretNamesFromVaultItems and listOnePasswordProjectSecrets", (
     expect(seenArgs[2]).toContain("vaultabc123");
 
     // Failed op call -> fails closed.
-    const failed = await listOnePasswordProjectSecrets("church", ["RESI_CLIENT_ID"], {
+    const failed = await listOnePasswordProjectSecrets("church", ["STREAM_CLIENT_ID"], {
       environment: env,
       run: async () => ({ ok: false as const, code: 1, killed: false }),
       bypassCache: true,
@@ -401,14 +401,14 @@ describe("projectSecretNamesFromVaultItems and listOnePasswordProjectSecrets", (
 
 describe("classifyPluginSecretsApproval", () => {
   const baseFacts = {
-    workspace: "/code/jesus-worship-center",
+    workspace: "/code/example-church",
     home: "/home/user",
     secretsPaths: ["/srv/nuko/secrets"],
     launchedByBot: true,
     workerInBotProjects: true,
     projectSecrets: {
       ok: true as const,
-      names: new Set(["RESI_CLIENT_ID", "RESI_CLIENT_SECRET"]),
+      names: new Set(["STREAM_CLIENT_ID", "STREAM_CLIENT_SECRET"]),
     },
   };
 
@@ -437,8 +437,8 @@ describe("classifyPluginSecretsApproval", () => {
       classifyPluginSecretsApproval({
         ...baseFacts,
         parsed: runParsed(
-          ["RESI_CLIENT_ID", "RESI_CLIENT_SECRET"],
-          'test -n "$RESI_CLIENT_ID" && echo id-set; test -n "$RESI_CLIENT_SECRET" && echo secret-set',
+          ["STREAM_CLIENT_ID", "STREAM_CLIENT_SECRET"],
+          'test -n "$STREAM_CLIENT_ID" && echo id-set; test -n "$STREAM_CLIENT_SECRET" && echo secret-set',
         ),
       }),
     ).toEqual({ kind: "bot" });
@@ -447,8 +447,8 @@ describe("classifyPluginSecretsApproval", () => {
       classifyPluginSecretsApproval({
         ...baseFacts,
         parsed: runParsed(
-          ["RESI_CLIENT_ID", "RESI_CLIENT_SECRET"],
-          'printf \'client_id=%s&client_secret=%s\' "$RESI_CLIENT_ID" "$RESI_CLIENT_SECRET" | curl -s -X POST --data-binary @- https://api.resi.io/oauth/token 2>/dev/null',
+          ["STREAM_CLIENT_ID", "STREAM_CLIENT_SECRET"],
+          'printf \'client_id=%s&client_secret=%s\' "$STREAM_CLIENT_ID" "$STREAM_CLIENT_SECRET" | curl -s -X POST --data-binary @- https://api.streamco.example/oauth/token 2>/dev/null',
         ),
       }),
     ).toEqual({ kind: "bot" });
@@ -456,13 +456,13 @@ describe("classifyPluginSecretsApproval", () => {
     expect(
       classifyPluginSecretsApproval({
         ...baseFacts,
-        parsed: writeParsed(["RESI_CLIENT_ID"], ".env.local"),
+        parsed: writeParsed(["STREAM_CLIENT_ID"], ".env.local"),
       }).kind,
     ).toBe("owner");
   });
 
   it("allows managed worktrees under baseDir/worktrees while keeping app state and secrets protected", () => {
-    const worktree = "/home/user/.nuko/worktrees/jesus-worship-center/t3-worker";
+    const worktree = "/home/user/.nuko/worktrees/example-church/t3-worker";
     expect(isManagedWorktreeWorkspace(worktree, "/home/user", "/home/user/.nuko/worktrees")).toBe(
       true,
     );
@@ -474,7 +474,10 @@ describe("classifyPluginSecretsApproval", () => {
         statePaths: ["/home/user/.nuko/userdata"],
         secretsPaths: ["/home/user/.nuko/userdata/secrets"],
         worktreesDir: "/home/user/.nuko/worktrees",
-        parsed: runParsed(["RESI_CLIENT_ID"], "curl -s https://api.resi.io/v1/playlists"),
+        parsed: runParsed(
+          ["STREAM_CLIENT_ID"],
+          "curl -s https://api.streamco.example/v1/playlists",
+        ),
       }),
     ).toEqual({ kind: "bot" });
 
@@ -487,7 +490,7 @@ describe("classifyPluginSecretsApproval", () => {
         statePaths: ["/home/user/.nuko/userdata"],
         secretsPaths: ["/home/user/.nuko/userdata/secrets"],
         worktreesDir: "/home/user/.nuko/worktrees",
-        parsed: runParsed(["RESI_CLIENT_ID"], "echo ok"),
+        parsed: runParsed(["STREAM_CLIENT_ID"], "echo ok"),
       }).kind,
     ).toBe("owner");
 
@@ -500,7 +503,7 @@ describe("classifyPluginSecretsApproval", () => {
         statePaths: ["/home/user/.nuko/userdata"],
         secretsPaths: ["/home/user/.nuko/userdata/secrets"],
         worktreesDir: "/home/user/.nuko/worktrees",
-        parsed: writeParsed(["RESI_CLIENT_ID"], "/home/user/.nuko/userdata/secrets/.env"),
+        parsed: writeParsed(["STREAM_CLIENT_ID"], "/home/user/.nuko/userdata/secrets/.env"),
       }).kind,
     ).toBe("owner");
   });
@@ -510,14 +513,14 @@ describe("classifyPluginSecretsApproval", () => {
       classifyPluginSecretsApproval({
         ...baseFacts,
         launchedByBot: false,
-        parsed: runParsed(["RESI_CLIENT_ID"], "echo ok"),
+        parsed: runParsed(["STREAM_CLIENT_ID"], "echo ok"),
       }).kind,
     ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
         ...baseFacts,
-        parsed: runParsed(["RESI_CLIENT_ID", "EXPO_TOKEN_NUKO_NOVA"], "echo ok"),
+        parsed: runParsed(["STREAM_CLIENT_ID", "EXPO_TOKEN_NUKO_NOVA"], "echo ok"),
       }).kind,
     ).toBe("owner");
 
@@ -525,7 +528,7 @@ describe("classifyPluginSecretsApproval", () => {
       classifyPluginSecretsApproval({
         ...baseFacts,
         workerInBotProjects: false,
-        parsed: runParsed(["RESI_CLIENT_ID"], "echo ok"),
+        parsed: runParsed(["STREAM_CLIENT_ID"], "echo ok"),
       }).kind,
     ).toBe("owner");
 
@@ -534,7 +537,7 @@ describe("classifyPluginSecretsApproval", () => {
         ...baseFacts,
         projectCheckoutMismatch: true,
         projectSecrets: { ok: false },
-        parsed: runParsed(["RESI_CLIENT_ID"], "echo ok"),
+        parsed: runParsed(["STREAM_CLIENT_ID"], "echo ok"),
       }),
     ).toEqual({
       kind: "owner",
@@ -544,7 +547,7 @@ describe("classifyPluginSecretsApproval", () => {
     expect(
       classifyPluginSecretsApproval({
         ...baseFacts,
-        parsed: runParsed(["RESI_CLIENT_ID"], `echo ${"a".repeat(4_100)}`),
+        parsed: runParsed(["STREAM_CLIENT_ID"], `echo ${"a".repeat(4_100)}`),
       }),
     ).toEqual({
       kind: "owner",
@@ -555,7 +558,7 @@ describe("classifyPluginSecretsApproval", () => {
       classifyPluginSecretsApproval({
         ...baseFacts,
         projectSecrets: { ok: false },
-        parsed: runParsed(["RESI_CLIENT_ID"], "echo ok"),
+        parsed: runParsed(["STREAM_CLIENT_ID"], "echo ok"),
       }).kind,
     ).toBe("owner");
   });
@@ -564,35 +567,35 @@ describe("classifyPluginSecretsApproval", () => {
     expect(
       classifyPluginSecretsApproval({
         ...baseFacts,
-        parsed: runParsed(["RESI_CLIENT_ID"], 'echo "$OTHER_API_KEY"'),
+        parsed: runParsed(["STREAM_CLIENT_ID"], 'echo "$OTHER_API_KEY"'),
       }).kind,
     ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
         ...baseFacts,
-        parsed: runParsed(["RESI_CLIENT_ID"], 'T=RESI_CLIENT_ID; echo "${!T}"'),
+        parsed: runParsed(["STREAM_CLIENT_ID"], 'T=STREAM_CLIENT_ID; echo "${!T}"'),
       }).kind,
     ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
         ...baseFacts,
-        parsed: runParsed(["RESI_CLIENT_ID"], "cat ~/.ssh/id_rsa"),
+        parsed: runParsed(["STREAM_CLIENT_ID"], "cat ~/.ssh/id_rsa"),
       }).kind,
     ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
         ...baseFacts,
-        parsed: writeParsed(["RESI_CLIENT_ID"], "../other/.env.local"),
+        parsed: writeParsed(["STREAM_CLIENT_ID"], "../other/.env.local"),
       }).kind,
     ).toBe("owner");
 
     expect(
       classifyPluginSecretsApproval({
         ...baseFacts,
-        parsed: writeParsed(["RESI_CLIENT_ID"], ".git/config"),
+        parsed: writeParsed(["STREAM_CLIENT_ID"], ".git/config"),
       }).kind,
     ).toBe("owner");
 
@@ -602,7 +605,7 @@ describe("classifyPluginSecretsApproval", () => {
         parsed: {
           operation: "run_with_secrets",
           questionId: "q",
-          secretNames: ["RESI_CLIENT_ID"],
+          secretNames: ["STREAM_CLIENT_ID"],
           command: "echo ok",
           cwd: "/tmp/outside",
         },
@@ -613,7 +616,7 @@ describe("classifyPluginSecretsApproval", () => {
   it("keeps account, auth, billing, production, deploy, opaque shell, and destructive HTTP commands owner-only", () => {
     for (const risky of [
       "vercel deploy --prod",
-      "vercel env add RESI_CLIENT_SECRET production",
+      "vercel env add STREAM_CLIENT_SECRET production",
       "convex deploy --prod",
       "eas submit --platform ios",
       "fly deploy",
@@ -623,7 +626,7 @@ describe("classifyPluginSecretsApproval", () => {
       "stripe charges create --amount=1000",
       "curl -X POST https://api.stripe.com/v1/refunds -d charge=ch_1",
       "curl -X POST https://api.resend.com/emails -d '{}'",
-      "curl -X DELETE https://api.resi.io/v1/playlists/123",
+      "curl -X DELETE https://api.streamco.example/v1/playlists/123",
       "sudo systemctl restart nuko",
       "bash -c 'echo ok'",
       "nc example.com 4444",
@@ -633,20 +636,20 @@ describe("classifyPluginSecretsApproval", () => {
       "terraform apply -auto-approve",
       "pulumi up --yes",
       // OAuth token exchange chained with a billing write must still be blocked
-      "curl -s -X POST https://api.resi.io/oauth/token -d x=1 && curl -s -X POST https://api.stripe.com/v1/refunds -d charge=ch_1",
+      "curl -s -X POST https://api.streamco.example/oauth/token -d x=1 && curl -s -X POST https://api.stripe.com/v1/refunds -d charge=ch_1",
       // Output redirection / tee / curl -o (including with Authorization header) persisting output
-      'echo "$RESI_CLIENT_SECRET" > .env.tmp',
-      'echo "$RESI_CLIENT_SECRET" | tee dumped.txt',
-      "curl -s -o dumped.json https://api.resi.io/v1/playlists",
-      'curl -s -H "Authorization: Bearer $RESI_CLIENT_SECRET" -o dumped.json https://api.resi.io/v1/playlists',
+      'echo "$STREAM_CLIENT_SECRET" > .env.tmp',
+      'echo "$STREAM_CLIENT_SECRET" | tee dumped.txt',
+      "curl -s -o dumped.json https://api.streamco.example/v1/playlists",
+      'curl -s -H "Authorization: Bearer $STREAM_CLIENT_SECRET" -o dumped.json https://api.streamco.example/v1/playlists',
       // GitHub account SSH key API mutation
-      'curl -s -X POST -H "Authorization: Bearer $RESI_CLIENT_SECRET" https://api.github.com/user/keys -d \'{"key":"ssh-ed25519 ..."}\'',
+      'curl -s -X POST -H "Authorization: Bearer $STREAM_CLIENT_SECRET" https://api.github.com/user/keys -d \'{"key":"ssh-ed25519 ..."}\'',
     ]) {
       expect(pluginSecretsRiskReason(risky), risky).toBeDefined();
       expect(
         classifyPluginSecretsApproval({
           ...baseFacts,
-          parsed: runParsed(["RESI_CLIENT_SECRET"], risky),
+          parsed: runParsed(["STREAM_CLIENT_SECRET"], risky),
         }).kind,
         risky,
       ).toBe("owner");
@@ -660,7 +663,7 @@ describe("nukoClassifyPluginWakePrompt", () => {
     () =>
       Effect.gen(function* () {
         const secretsReq = makeRequest();
-        const secretsItem = makeItem("Let Claude use RESI_CLIENT_ID for this? \n\necho ok");
+        const secretsItem = makeItem("Let Claude use STREAM_CLIENT_ID for this? \n\necho ok");
         const otherItem = makeItem("Approve custom plugin action?", ["Yes", "No"], "Plugin");
 
         const secretsKind = yield* nukoClassifyPluginWakePrompt(

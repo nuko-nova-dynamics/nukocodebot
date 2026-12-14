@@ -23,7 +23,7 @@ import {
   provideBuildBox,
 } from "../../botRelay.testkit.ts";
 
-// Regression for #546: https://github.com/nuko-nova-dynamics/nuko/pull/546
+// Regression for #546
 it.effect(
   "#546 lets a Bot-launched worker on a one-way linked machine list and message Nico by name, preserving sender identity and escaping spoofed headers",
   () =>

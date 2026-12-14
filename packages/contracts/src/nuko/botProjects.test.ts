@@ -56,7 +56,7 @@ describe("Bot projects & pickers", () => {
   it("filters add/home project pickers by machine, query, listed state, and picker limit", () => {
     const machines = [
       { environmentId: "laptop", label: "Laptop" },
-      { environmentId: "server", label: "Hermes" },
+      { environmentId: "server", label: "Home-Server" },
     ];
     const projects = [
       { environmentId: "laptop", id: "app", title: "acme/app" },
@@ -76,7 +76,7 @@ describe("Bot projects & pickers", () => {
         (c) => c.project.title,
       );
     expect(titles("")).toEqual(["acme/infra", "acme/web"]);
-    expect(titles("hermes")).toEqual(["acme/infra"]);
+    expect(titles("home-server")).toEqual(["acme/infra"]);
     expect(titles("acme web")).toEqual(["acme/web"]);
 
     expect(

@@ -39,7 +39,7 @@ export const baseCandidate = (
   hasHumanFollowUp: false,
   pullRequests: [
     {
-      url: "https://github.com/nuko-nova-dynamics/nuko/pull/701",
+      url: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/701",
       state: "merged",
       mergedAt: "2026-12-11T00:55:00.000Z",
       closedAt: "2026-12-11T00:55:00.000Z",

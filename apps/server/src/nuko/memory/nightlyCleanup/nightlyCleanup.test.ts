@@ -252,8 +252,8 @@ const merged578: DayReviewResolved = {
   threadId: "thread:578",
   title: "Nightly day review",
   number: 578,
-  repo: "nuko-nova-dynamics/nuko",
-  url: "https://github.com/nuko-nova-dynamics/nuko/pull/578",
+  repo: "nuko-nova-dynamics/nukocodebot",
+  url: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/578",
   resolvedAt: MERGED_AT,
 };
 
@@ -335,19 +335,22 @@ describe("nightly memory cleanup", () => {
     const pr = (text: string, id: string, ingestedAt: number | null = before) =>
       line(text, before, { id, ...(ingestedAt === null ? {} : { ingestedAt }) });
     const lines = [
-      pr("nuko-nova-dynamics/nuko#578 is open", "open"),
-      pr("PR nuko-nova-dynamics/nuko#578 is waiting for review.", "pr"),
-      pr("https://github.com/nuko-nova-dynamics/nuko/pull/578 is still awaiting merge", "url"),
-      pr("PR #578 is open", "bare"),
-      pr("nuko-nova-dynamics/nuko#578 is open", "ingested-after", after),
-      pr("nuko-nova-dynamics/nuko#578 is open", "no-ingest-time", null),
+      pr("nuko-nova-dynamics/nukocodebot#578 is open", "open"),
+      pr("PR nuko-nova-dynamics/nukocodebot#578 is waiting for review.", "pr"),
       pr(
-        "The production rollout for nuko-nova-dynamics/nuko#578 is waiting on approval.",
+        "https://github.com/nuko-nova-dynamics/nukocodebot/pull/578 is still awaiting merge",
+        "url",
+      ),
+      pr("PR #578 is open", "bare"),
+      pr("nuko-nova-dynamics/nukocodebot#578 is open", "ingested-after", after),
+      pr("nuko-nova-dynamics/nukocodebot#578 is open", "no-ingest-time", null),
+      pr(
+        "The production rollout for nuko-nova-dynamics/nukocodebot#578 is waiting on approval.",
         "rollout",
       ),
-      pr("nuko-nova-dynamics/nuko#578 is waiting on the Codex review.", "more"),
+      pr("nuko-nova-dynamics/nukocodebot#578 is waiting on the Codex review.", "more"),
       // No `created_at`, but the engine's ingest-time filter proved it came in before the merge.
-      line("nuko-nova-dynamics/nuko#578 is open", before, {
+      line("nuko-nova-dynamics/nukocodebot#578 is open", before, {
         id: "proved",
         ingestedBeforeMs: Date.parse(MERGED_AT),
       }),

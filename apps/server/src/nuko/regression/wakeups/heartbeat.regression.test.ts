@@ -25,7 +25,7 @@ import { TEST_OWNER } from "../../testOwner.ts";
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 
-// Regression for #664: https://github.com/nuko-nova-dynamics/nuko/pull/664
+// Regression for #664
 it("#664 caps an oversized heartbeat snapshot under the message limit and keeps the useful items first", () => {
   // Shaped like the chief's area on Dec 11: about a thousand finished workers with long thread ids.
   const longId = (n: number) => `mcp:launch:${String(n).padStart(64, "0")}`;

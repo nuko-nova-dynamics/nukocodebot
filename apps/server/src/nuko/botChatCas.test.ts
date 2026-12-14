@@ -34,8 +34,8 @@ const home = EnvironmentId.make("env-home");
 const mac = EnvironmentId.make("env-mac");
 const projectId = ProjectId.make("proj-cas");
 const nicoId = ThreadId.make("bot-nico");
-const jwcId = ThreadId.make("bot-acme");
-const miamiId = ThreadId.make("bot-miami");
+const churchId = ThreadId.make("bot-acme");
+const acmeWebId = ThreadId.make("bot-acme-web");
 const helperId = ThreadId.make("bot-helper");
 
 const makeBotShell = (id: ThreadId, title: string, activeRunId: RunId | null = null) => ({
@@ -109,8 +109,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
     () =>
       Effect.gen(function* () {
         const now = DateTime.makeUnsafe(Date.parse("2026-12-09T19:00:00.000Z"));
-        const jwcRunId = RunId.make("run-acme-wake");
-        const miamiRunId = RunId.make("run-miami-wake");
+        const churchRunId = RunId.make("run-acme-wake");
+        const acmeWebRunId = RunId.make("run-acme-web-wake");
         const turnItemsByThread = new Map<ThreadId, Array<unknown>>();
         const localDeliveries: Array<{
           readonly env: EnvironmentId;
@@ -128,8 +128,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
 
         const shells = new Map<ThreadId, ReturnType<typeof makeBotShell>>([
           [nicoId, makeBotShell(nicoId, "Nico", null)],
-          [jwcId, makeBotShell(jwcId, "Acme", jwcRunId)],
-          [miamiId, makeBotShell(miamiId, "Acme Web", miamiRunId)],
+          [churchId, makeBotShell(churchId, "Acme", churchRunId)],
+          [acmeWebId, makeBotShell(acmeWebId, "Acme Web", acmeWebRunId)],
         ]);
 
         const makeEnvLayer = (env: EnvironmentId) =>
@@ -150,9 +150,9 @@ describe("Bot chat compare-and-swap (B2)", () => {
                   (env === home
                     ? [
                         { threadId: nicoId, name: "Nico" },
-                        { threadId: jwcId, name: "Acme" },
+                        { threadId: churchId, name: "Acme" },
                       ]
-                    : [{ threadId: miamiId, name: "Acme Web" }]
+                    : [{ threadId: acmeWebId, name: "Acme Web" }]
                   ).filter((b) => b.threadId !== excludeId),
                 ),
             } as never),
@@ -162,7 +162,11 @@ describe("Bot chat compare-and-swap (B2)", () => {
                 Effect.succeed({
                   turnItems: turnItemsByThread.get(id) ?? [],
                   runs:
-                    id === jwcId ? [{ id: jwcRunId }] : id === miamiId ? [{ id: miamiRunId }] : [],
+                    id === churchId
+                      ? [{ id: churchRunId }]
+                      : id === acmeWebId
+                        ? [{ id: acmeWebRunId }]
+                        : [],
                   messages: [],
                 }),
               dispatch: () => Effect.succeed({ sequence: 1 }),
@@ -199,7 +203,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
                   links: [
                     env === home
                       ? { environmentId: mac, label: "Mac" }
-                      : { environmentId: home, label: "Hermes" },
+                      : { environmentId: home, label: "Home-Server" },
                   ],
                 }),
               call: (
@@ -215,7 +219,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
                         ? [
                             {
                               name: "Acme Web",
-                              threadId: miamiId,
+                              threadId: acmeWebId,
                               environmentId: mac,
                               machine: "Mac",
                             },
@@ -225,13 +229,13 @@ describe("Bot chat compare-and-swap (B2)", () => {
                               name: "Nico",
                               threadId: nicoId,
                               environmentId: home,
-                              machine: "Hermes",
+                              machine: "Home-Server",
                             },
                             {
                               name: "Acme",
-                              threadId: jwcId,
+                              threadId: churchId,
                               environmentId: home,
-                              machine: "Hermes",
+                              machine: "Home-Server",
                             },
                           ],
                   });
@@ -275,8 +279,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
         assert.strictEqual(openerMeta.authorityEnvironmentId, home);
 
         for (const [botId, runId] of [
-          [jwcId, jwcRunId],
-          [miamiId, miamiRunId],
+          [churchId, churchRunId],
+          [acmeWebId, acmeWebRunId],
         ] as const) {
           turnItemsByThread.set(botId, [
             {
@@ -301,33 +305,33 @@ describe("Bot chat compare-and-swap (B2)", () => {
 
         // 2. Local Acme (env-home) and remote Acme (env-mac) race to claim the same opener.
         // Include a webhook URL token + API key in Acme's reply to prove conflict redaction (S5).
-        const jwcText =
+        const churchText =
           "Checking hook https://example.com/v1/hooks/0123456789abcdef/task-1/secretTok123 with sk-ant-api03-1234567890abcdef1234567890abcdef";
-        const miamiText = "Acme is checking too.";
+        const acmeWebText = "Acme is checking too.";
 
-        const [jwcExit, miamiExit] = yield* Effect.all(
+        const [churchExit, acmeWebExit] = yield* Effect.all(
           [
             nukoSendGroupMessage({
               group: "Ops chat",
-              message: jwcText,
+              message: churchText,
               ifLatestMessageId: opener.messageId,
             }).pipe(
               Effect.provide(homeLayer),
               Effect.provideService(
                 McpInvocationContext.McpInvocationContext,
-                localScopeFor(home, jwcId, jwcRunId),
+                localScopeFor(home, churchId, churchRunId),
               ),
               Effect.exit,
             ),
             nukoSendGroupMessage({
               group: "Ops chat",
-              message: miamiText,
+              message: acmeWebText,
               ifLatestMessageId: opener.messageId,
             }).pipe(
               Effect.provide(macLayer),
               Effect.provideService(
                 McpInvocationContext.McpInvocationContext,
-                localScopeFor(mac, miamiId, miamiRunId),
+                localScopeFor(mac, acmeWebId, acmeWebRunId),
               ),
               Effect.exit,
             ),
@@ -336,8 +340,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
         );
 
         // Exactly one succeeds and one fails with newer_message; no deadlock and no double delivery.
-        const successes = [jwcExit, miamiExit].filter(Exit.isSuccess);
-        const failures = [jwcExit, miamiExit].filter(Exit.isFailure);
+        const successes = [churchExit, acmeWebExit].filter(Exit.isSuccess);
+        const failures = [churchExit, acmeWebExit].filter(Exit.isFailure);
         assert.strictEqual(successes.length, 1);
         assert.strictEqual(failures.length, 1);
 
@@ -351,7 +355,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
         // Never leak raw webhook URL tokens or API keys in conflict snippets.
         assert.notInclude(conflict.message ?? "", "secretTok123");
         assert.notInclude(conflict.message ?? "", "sk-ant-api03-1234567890abcdef1234567890abcdef");
-        if (Exit.isSuccess(jwcExit)) {
+        if (Exit.isSuccess(churchExit)) {
           assert.include(conflict.message ?? "", "[withheld]");
         }
 
@@ -361,13 +365,13 @@ describe("Bot chat compare-and-swap (B2)", () => {
           ...peerDeliveries.map((d) => (d.params as { text?: string }).text),
         ];
         assert.isAbove(deliveredTexts.length, 0);
-        const winnerText = Exit.isSuccess(jwcExit) ? jwcText : miamiText;
+        const winnerText = Exit.isSuccess(churchExit) ? churchText : acmeWebText;
         for (const text of deliveredTexts) {
           assert.strictEqual(text, winnerText);
         }
 
         // 3. After seeing the winner's reply, the loser can intentionally reply with the new ifLatestMessageId.
-        const loserReply = Exit.isFailure(miamiExit)
+        const loserReply = Exit.isFailure(acmeWebExit)
           ? nukoSendGroupMessage({
               group: "Ops chat",
               message: "Got it, standing by.",
@@ -376,7 +380,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
               Effect.provide(macLayer),
               Effect.provideService(
                 McpInvocationContext.McpInvocationContext,
-                localScopeFor(mac, miamiId, miamiRunId),
+                localScopeFor(mac, acmeWebId, acmeWebRunId),
               ),
             )
           : nukoSendGroupMessage({
@@ -387,7 +391,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
               Effect.provide(homeLayer),
               Effect.provideService(
                 McpInvocationContext.McpInvocationContext,
-                localScopeFor(home, jwcId, jwcRunId),
+                localScopeFor(home, churchId, churchRunId),
               ),
             );
         const followUp = yield* loserReply;
@@ -403,13 +407,13 @@ describe("Bot chat compare-and-swap (B2)", () => {
           sender: { threadId: nicoId, environmentId: home, name: "Nico" },
           members: [
             { threadId: nicoId, environmentId: home, name: "Nico" },
-            { threadId: jwcId, environmentId: home, name: "Acme" },
-            { threadId: miamiId, environmentId: mac, name: "Acme Web" },
+            { threadId: churchId, environmentId: home, name: "Acme" },
+            { threadId: acmeWebId, environmentId: mac, name: "Acme Web" },
           ],
         };
         for (const [botId, runId] of [
-          [jwcId, jwcRunId],
-          [miamiId, miamiRunId],
+          [churchId, churchRunId],
+          [acmeWebId, acmeWebRunId],
         ] as const) {
           turnItemsByThread.set(botId, [
             {
@@ -421,8 +425,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
               text: "Pre-B2 opener",
               createdBy: "agent",
               creationSource: "mcp",
-              senderThreadId: botId === jwcId ? nicoId : undefined,
-              ...(botId === miamiId
+              senderThreadId: botId === churchId ? nicoId : undefined,
+              ...(botId === acmeWebId
                 ? { linkedSender: { environmentId: home, threadId: nicoId, title: "Nico" } }
                 : {}),
               nukoBotGroup: legacyMeta,
@@ -432,28 +436,28 @@ describe("Bot chat compare-and-swap (B2)", () => {
             },
           ]);
         }
-        const [legacyJwc, legacyMiami] = yield* Effect.all(
+        const [legacyChurch, legacyAcmeWeb] = yield* Effect.all(
           [
             nukoSendGroupMessage({ group: "Legacy Ops", message: "Acme legacy reply" }).pipe(
               Effect.provide(homeLayer),
               Effect.provideService(
                 McpInvocationContext.McpInvocationContext,
-                localScopeFor(home, jwcId, jwcRunId),
+                localScopeFor(home, churchId, churchRunId),
               ),
               Effect.exit,
             ),
-            nukoSendGroupMessage({ group: "Legacy Ops", message: "Miami legacy reply" }).pipe(
+            nukoSendGroupMessage({ group: "Legacy Ops", message: "Acme Web legacy reply" }).pipe(
               Effect.provide(macLayer),
               Effect.provideService(
                 McpInvocationContext.McpInvocationContext,
-                localScopeFor(mac, miamiId, miamiRunId),
+                localScopeFor(mac, acmeWebId, acmeWebRunId),
               ),
               Effect.exit,
             ),
           ],
           { concurrency: "unbounded" },
         );
-        assert.strictEqual([legacyJwc, legacyMiami].filter(Exit.isSuccess).length, 2);
+        assert.strictEqual([legacyChurch, legacyAcmeWeb].filter(Exit.isSuccess).length, 2);
       }).pipe(Effect.provide(BotChatCas.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)))),
   );
 
@@ -464,8 +468,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
         const cas = yield* BotChatCas.BotChatCasService;
         const now = "2026-12-09T19:00:00.000Z";
         const nicoKey = nukoBotGroupMemberKey(nicoId, home);
-        const jwcKey = nukoBotGroupMemberKey(jwcId, home);
-        const miamiKey = nukoBotGroupMemberKey(miamiId, home);
+        const churchKey = nukoBotGroupMemberKey(churchId, home);
+        const acmeWebKey = nukoBotGroupMemberKey(acmeWebId, home);
         const helperKey = nukoBotGroupMemberKey(helperId, home);
 
         // Two independent groups both named "Ops" use distinct conversationIds.
@@ -475,7 +479,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
           groupName: "Ops",
           authorityEnvironmentId: home,
           callerKey: nicoKey,
-          memberKeys: [nicoKey, jwcKey],
+          memberKeys: [nicoKey, churchKey],
           requireMatchOnEmpty: false,
           messageId: "m-ops1-1",
           senderName: "Nico",
@@ -487,8 +491,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
           groupId: "ops",
           groupName: "Ops",
           authorityEnvironmentId: home,
-          callerKey: miamiKey,
-          memberKeys: [miamiKey, helperKey],
+          callerKey: acmeWebKey,
+          memberKeys: [acmeWebKey, helperKey],
           requireMatchOnEmpty: false,
           messageId: "m-ops2-1",
           senderName: "Acme",
@@ -502,8 +506,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
           groupId: "ops",
           groupName: "Ops",
           authorityEnvironmentId: home,
-          callerKey: jwcKey,
-          memberKeys: [nicoKey, jwcKey],
+          callerKey: churchKey,
+          memberKeys: [nicoKey, churchKey],
           expectedLatestMessageId: "m-ops1-1",
           requireMatchOnEmpty: true,
           messageId: "m-ops1-2",
@@ -520,8 +524,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
             groupId: "ops",
             groupName: "Ops",
             authorityEnvironmentId: home,
-            callerKey: miamiKey,
-            memberKeys: [miamiKey, helperKey],
+            callerKey: acmeWebKey,
+            memberKeys: [acmeWebKey, helperKey],
             expectedLatestMessageId: "m-wrong",
             requireMatchOnEmpty: true,
             messageId: "m-spoof",
@@ -542,7 +546,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
             groupName: "Empty",
             authorityEnvironmentId: home,
             callerKey: nicoKey,
-            memberKeys: [nicoKey, jwcKey],
+            memberKeys: [nicoKey, churchKey],
             expectedLatestMessageId: "m-ghost",
             requireMatchOnEmpty: true,
             messageId: "m-1",
@@ -560,7 +564,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
     () =>
       Effect.gen(function* () {
         const now = DateTime.makeUnsafe(Date.parse("2026-12-09T19:00:00.000Z"));
-        const jwcRunId = RunId.make("run-acme-steer");
+        const churchRunId = RunId.make("run-acme-steer");
         const turnItemsByThread = new Map<ThreadId, Array<unknown>>();
         const localDeliveries: Array<{
           readonly threadId: ThreadId;
@@ -575,7 +579,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
 
         const shells = new Map<ThreadId, ReturnType<typeof makeBotShell>>([
           [nicoId, makeBotShell(nicoId, "Nico")],
-          [jwcId, makeBotShell(jwcId, "Acme", jwcRunId)],
+          [churchId, makeBotShell(churchId, "Acme", churchRunId)],
           [helperId, makeBotShell(helperId, "Helper")],
         ]);
 
@@ -589,7 +593,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
               Effect.succeed(
                 [
                   { threadId: nicoId, name: "Nico" },
-                  { threadId: jwcId, name: "Acme" },
+                  { threadId: churchId, name: "Acme" },
                   { threadId: helperId, name: "Helper" },
                 ].filter((b) => b.threadId !== excludeId),
               ),
@@ -599,7 +603,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
             getThreadRecords: (id: ThreadId) =>
               Effect.succeed({
                 turnItems: turnItemsByThread.get(id) ?? [],
-                runs: id === jwcId ? [{ id: jwcRunId }] : [],
+                runs: id === churchId ? [{ id: churchRunId }] : [],
                 messages: [],
               }),
             dispatch: () => Effect.succeed({ sequence: 1 }),
@@ -636,7 +640,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
               if (tool.name === "t3_bot_list") {
                 return Effect.succeed({
                   bots: [
-                    { name: "Acme Web", threadId: miamiId, environmentId: mac, machine: "Mac" },
+                    { name: "Acme Web", threadId: acmeWebId, environmentId: mac, machine: "Mac" },
                   ],
                 });
               }
@@ -690,11 +694,11 @@ describe("Bot chat compare-and-swap (B2)", () => {
         // unrelated conversation's roster!
         const openerMeta = localDeliveries[0]!.meta!;
         const followUpMeta = localDeliveries[1]!.meta!;
-        turnItemsByThread.set(jwcId, [
+        turnItemsByThread.set(churchId, [
           {
             id: TurnItemId.make("ti-wake"),
-            threadId: jwcId,
-            runId: jwcRunId,
+            threadId: churchId,
+            runId: churchRunId,
             type: "user_message",
             messageId: MessageId.make("m-wake"),
             text: "Initial opener",
@@ -708,8 +712,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
           },
           {
             id: TurnItemId.make("ti-steer"),
-            threadId: jwcId,
-            runId: jwcRunId,
+            threadId: churchId,
+            runId: churchRunId,
             type: "user_message",
             messageId: MessageId.make("m-steer"),
             text: "Opener follow-up",
@@ -723,7 +727,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
           },
           {
             id: TurnItemId.make("ti-other-ops"),
-            threadId: jwcId,
+            threadId: churchId,
             runId: null,
             type: "notification",
             source: {
@@ -735,7 +739,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
               sender: { threadId: helperId, environmentId: home, name: "Helper" },
               members: [
                 { threadId: helperId, environmentId: home, name: "Helper" },
-                { threadId: jwcId, environmentId: home, name: "Acme" },
+                { threadId: churchId, environmentId: home, name: "Acme" },
               ],
             },
             outcome: "completed",
@@ -763,7 +767,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
           crossed.push(post.messageId);
         }
 
-        const jwcScope = localScopeFor(home, jwcId, jwcRunId);
+        const churchScope = localScopeFor(home, churchId, churchRunId);
         // An explicit precondition on the opener still refuses to cross the newer follow-up.
         const staleConflict = yield* Effect.flip(
           nukoSendGroupMessage({
@@ -772,13 +776,13 @@ describe("Bot chat compare-and-swap (B2)", () => {
             ifLatestMessageId: opener.messageId,
           }).pipe(
             Effect.provide(envLayer),
-            Effect.provideService(McpInvocationContext.McpInvocationContext, jwcScope),
+            Effect.provideService(McpInvocationContext.McpInvocationContext, churchScope),
           ),
         );
         assert.strictEqual(staleConflict.code, "newer_message");
         assert.include(staleConflict.message, crossed.at(-1)!);
 
-        // Without one, the reply goes to the ORIGINAL conversation's members (Nico + Miami), NOT
+        // Without one, the reply goes to the ORIGINAL conversation's members (Nico + Acme Web), NOT
         // Helper from the unrelated passive update (S4), and lists every follow-up it crossed.
         localDeliveries.length = 0;
         const unguarded = yield* nukoSendGroupMessage({
@@ -786,7 +790,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
           message: "Replying to opener",
         }).pipe(
           Effect.provide(envLayer),
-          Effect.provideService(McpInvocationContext.McpInvocationContext, jwcScope),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, churchScope),
         );
         for (const messageId of crossed) assert.include(unguarded.newer ?? "", messageId);
         assert.isFalse(unguarded.delivered.some((d) => d.bot === "Helper"));
@@ -807,7 +811,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
         }).pipe(
           Effect.provideService(
             McpInvocationContext.McpInvocationContext,
-            localScopeFor(home, jwcId),
+            localScopeFor(home, churchId),
           ),
           Effect.provideService(BotService.BotService, {
             otherBots: () => Effect.succeed(remote ? [] : [{ threadId: nicoId, name: "Nico" }]),
@@ -846,13 +850,13 @@ describe("Bot chat compare-and-swap (B2)", () => {
                 if (tool.name === "t3_bot_list") {
                   return {
                     bots: [
-                      { name: "Acme Web", threadId: miamiId, environmentId: mac, machine: "Mac" },
+                      { name: "Acme Web", threadId: acmeWebId, environmentId: mac, machine: "Mac" },
                     ],
                   };
                 }
                 remoteInputs.push(params as { readonly ifLatestMessageId?: string });
                 return {
-                  threadId: miamiId,
+                  threadId: acmeWebId,
                   messageId: MessageId.make("m-43"),
                   runId: RunId.make("r-43"),
                   status: "running",
@@ -884,7 +888,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
           sender: { threadId: nicoId, environmentId: home, name: "Nico" },
           members: [
             { threadId: nicoId, environmentId: home, name: "Nico" },
-            { threadId: jwcId, environmentId: home, name: "Acme" },
+            { threadId: churchId, environmentId: home, name: "Acme" },
           ],
           messageId: "grpmsg_abc123",
         },
@@ -898,18 +902,18 @@ describe("Bot chat compare-and-swap (B2)", () => {
     "preserves the CAS head on a lost delivery acknowledgment and reuses the same deliveryId on retry",
     () =>
       Effect.gen(function* () {
-        const jwcRunId = RunId.make("run-acme-ack");
-        const miamiRunId = RunId.make("run-miami-ack");
+        const churchRunId = RunId.make("run-acme-ack");
+        const acmeWebRunId = RunId.make("run-acme-web-ack");
         const convId = "grp_ack_loss_conv";
         const cas = yield* BotChatCas.BotChatCasService;
         const nicoKey = nukoBotGroupMemberKey(nicoId, home);
-        const jwcKey = nukoBotGroupMemberKey(jwcId, home);
-        const miamiKey = nukoBotGroupMemberKey(miamiId, home);
+        const churchKey = nukoBotGroupMemberKey(churchId, home);
+        const acmeWebKey = nukoBotGroupMemberKey(acmeWebId, home);
 
         const members = [
           { threadId: nicoId, environmentId: home, name: "Nico" },
-          { threadId: jwcId, environmentId: home, name: "Acme" },
-          { threadId: miamiId, environmentId: home, name: "Acme Web" },
+          { threadId: churchId, environmentId: home, name: "Acme" },
+          { threadId: acmeWebId, environmentId: home, name: "Acme Web" },
         ];
         const openerId = "grpmsg_ack_open";
         yield* cas.commitGroupMessage({
@@ -918,7 +922,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
           groupName: "Ops",
           authorityEnvironmentId: home,
           callerKey: nicoKey,
-          memberKeys: [nicoKey, jwcKey, miamiKey],
+          memberKeys: [nicoKey, churchKey, acmeWebKey],
           members,
           requireMatchOnEmpty: false,
           messageId: openerId,
@@ -942,7 +946,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
             members: [
               members[0]!,
               members[1]!,
-              { threadId: miamiId, environmentId: mac, name: "Acme" },
+              { threadId: acmeWebId, environmentId: mac, name: "Acme" },
             ],
             messageId: openerId,
             conversationId: convId,
@@ -965,17 +969,17 @@ describe("Bot chat compare-and-swap (B2)", () => {
               Effect.succeed(
                 makeBotShell(
                   id,
-                  id === jwcId ? "Acme" : id === nicoId ? "Nico" : "Acme",
-                  id === jwcId ? jwcRunId : id === miamiId ? miamiRunId : null,
+                  id === churchId ? "Acme" : id === nicoId ? "Nico" : "Acme",
+                  id === churchId ? churchRunId : id === acmeWebId ? acmeWebRunId : null,
                 ),
               ),
             getThreadRecords: (id: ThreadId) =>
               Effect.succeed({
                 turnItems:
-                  id === jwcId
-                    ? [wakeItem(jwcRunId)]
-                    : id === miamiId
-                      ? [wakeItem(miamiRunId)]
+                  id === churchId
+                    ? [wakeItem(churchRunId)]
+                    : id === acmeWebId
+                      ? [wakeItem(acmeWebRunId)]
                       : [],
                 runs: [],
                 messages: [],
@@ -1017,7 +1021,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
           Effect.provide(envLayer),
           Effect.provideService(
             McpInvocationContext.McpInvocationContext,
-            localScopeFor(home, jwcId, jwcRunId),
+            localScopeFor(home, churchId, churchRunId),
           ),
         );
         assert.strictEqual(firstAttempt.delivered.length, 0);
@@ -1031,8 +1035,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
             groupId: "ops",
             groupName: "Ops",
             authorityEnvironmentId: home,
-            callerKey: miamiKey,
-            memberKeys: [nicoKey, jwcKey, miamiKey],
+            callerKey: acmeWebKey,
+            memberKeys: [nicoKey, churchKey, acmeWebKey],
             expectedLatestMessageId: openerId,
             requireMatchOnEmpty: false,
             messageId: "grpmsg_racer",
@@ -1054,7 +1058,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
           Effect.provide(envLayer),
           Effect.provideService(
             McpInvocationContext.McpInvocationContext,
-            localScopeFor(home, jwcId, jwcRunId),
+            localScopeFor(home, churchId, churchRunId),
           ),
         );
         assert.strictEqual(retryAttempt.messageId, firstAttempt.messageId);
@@ -1069,7 +1073,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
     () =>
       Effect.gen(function* () {
         const nicoKey = nukoBotGroupMemberKey(nicoId, home);
-        const jwcKey = nukoBotGroupMemberKey(jwcId, home);
+        const churchKey = nukoBotGroupMemberKey(churchId, home);
         const runCheck = (cas: BotChatCas.BotChatCasServiceShape) =>
           Effect.gen(function* () {
             yield* cas.commitGroupMessage({
@@ -1078,10 +1082,10 @@ describe("Bot chat compare-and-swap (B2)", () => {
               groupName: "Dead Group",
               authorityEnvironmentId: home,
               callerKey: nicoKey,
-              memberKeys: [nicoKey, jwcKey],
+              memberKeys: [nicoKey, churchKey],
               members: [
                 { threadId: nicoId, environmentId: home, name: "Nico" },
-                { threadId: jwcId, environmentId: home, name: "Acme" },
+                { threadId: churchId, environmentId: home, name: "Acme" },
               ],
               requireMatchOnEmpty: false,
               messageId: "grpmsg_dead_1",
@@ -1110,7 +1114,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
     () =>
       Effect.gen(function* () {
         const cas = yield* BotChatCas.BotChatCasService;
-        const jwcKey = nukoBotGroupMemberKey(jwcId, home);
+        const churchKey = nukoBotGroupMemberKey(churchId, home);
         const helperKey = nukoBotGroupMemberKey(helperId, home);
         const nicoMacKey = nukoBotGroupMemberKey(nicoId, mac);
 
@@ -1120,10 +1124,10 @@ describe("Bot chat compare-and-swap (B2)", () => {
           groupId: "ops",
           groupName: "Ops",
           authorityEnvironmentId: home,
-          callerKey: jwcKey,
-          memberKeys: [jwcKey, helperKey],
+          callerKey: churchKey,
+          memberKeys: [churchKey, helperKey],
           members: [
-            { threadId: jwcId, environmentId: home, name: "Acme" },
+            { threadId: churchId, environmentId: home, name: "Acme" },
             { threadId: helperId, environmentId: home, name: "Helper" },
           ],
           requireMatchOnEmpty: false,
@@ -1149,11 +1153,11 @@ describe("Bot chat compare-and-swap (B2)", () => {
           } as never),
           Layer.succeed(Threads.ThreadManagementService, {
             getThreadShell: (id: ThreadId) =>
-              Effect.succeed(makeBotShell(id, id === jwcId ? "Acme" : "Helper")),
+              Effect.succeed(makeBotShell(id, id === churchId ? "Acme" : "Helper")),
             getThreadRecords: (id: ThreadId) =>
               Effect.succeed({
                 turnItems:
-                  id === jwcId
+                  id === churchId
                     ? [
                         {
                           id: TurnItemId.make("ti-remote-ops"),
@@ -1169,7 +1173,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
                             sender: { threadId: nicoId, environmentId: mac, name: "Nico" },
                             members: [
                               { threadId: nicoId, environmentId: mac, name: "Nico" },
-                              { threadId: jwcId, environmentId: home, name: "Acme" },
+                              { threadId: churchId, environmentId: home, name: "Acme" },
                             ],
                           },
                         },
@@ -1186,7 +1190,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
                             authorityEnvironmentId: home,
                             sender: { threadId: helperId, environmentId: home, name: "Helper" },
                             members: [
-                              { threadId: jwcId, environmentId: home, name: "Acme" },
+                              { threadId: churchId, environmentId: home, name: "Acme" },
                               { threadId: helperId, environmentId: home, name: "Helper" },
                             ],
                           },
@@ -1246,7 +1250,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
           Effect.provide(envLayer),
           Effect.provideService(
             McpInvocationContext.McpInvocationContext,
-            localScopeFor(home, jwcId, null),
+            localScopeFor(home, churchId, null),
           ),
         );
         assert.strictEqual(remoteCasCalls.length, 1);
@@ -1265,7 +1269,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
             Effect.provide(envLayer),
             Effect.provideService(
               McpInvocationContext.McpInvocationContext,
-              localScopeFor(home, jwcId, null),
+              localScopeFor(home, churchId, null),
             ),
           ),
         );
@@ -1284,7 +1288,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
             Effect.provide(envLayer),
             Effect.provideService(
               McpInvocationContext.McpInvocationContext,
-              localScopeFor(home, jwcId, null),
+              localScopeFor(home, churchId, null),
             ),
           ),
         );
@@ -1299,13 +1303,13 @@ describe("Bot chat compare-and-swap (B2)", () => {
     () =>
       Effect.gen(function* () {
         const nicoKey = nukoBotGroupMemberKey(nicoId, home);
-        const jwcKey = nukoBotGroupMemberKey(jwcId, home);
+        const churchKey = nukoBotGroupMemberKey(churchId, home);
         const helperKey = nukoBotGroupMemberKey(helperId, home);
         const runChecks = (cas: BotChatCas.BotChatCasServiceShape) =>
           Effect.gen(function* () {
             const baseMembers = [
               { threadId: nicoId, environmentId: home, name: "Nico" },
-              { threadId: jwcId, environmentId: home, name: "Acme" },
+              { threadId: churchId, environmentId: home, name: "Acme" },
             ];
             yield* cas.commitGroupMessage({
               conversationId: "conv-r4",
@@ -1313,7 +1317,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
               groupName: "Ops",
               authorityEnvironmentId: home,
               callerKey: nicoKey,
-              memberKeys: [nicoKey, jwcKey],
+              memberKeys: [nicoKey, churchKey],
               members: baseMembers,
               requireMatchOnEmpty: false,
               messageId: "grpmsg_r4_1",
@@ -1329,8 +1333,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
               groupId: "ops",
               groupName: "Ops",
               authorityEnvironmentId: home,
-              callerKey: jwcKey,
-              memberKeys: [nicoKey, jwcKey, helperKey],
+              callerKey: churchKey,
+              memberKeys: [nicoKey, churchKey, helperKey],
               members: [
                 ...baseMembers,
                 { threadId: helperId, environmentId: home, name: "Helper" },
@@ -1342,7 +1346,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
               text: "Adding Helper",
               createdAt: "2026-12-09T14:01:00.000Z",
             });
-            yield* cas.rollbackIfLatest("conv-r4", "grpmsg_r4_add_helper", jwcKey);
+            yield* cas.rollbackIfLatest("conv-r4", "grpmsg_r4_add_helper", churchKey);
 
             const restored = yield* cas.findLatestConversationForMember(nicoKey, "ops");
             assert.isNotNull(restored);
@@ -1373,8 +1377,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
               groupId: "ops",
               groupName: "Ops",
               authorityEnvironmentId: home,
-              callerKey: jwcKey,
-              memberKeys: [nicoKey, jwcKey],
+              callerKey: churchKey,
+              memberKeys: [nicoKey, churchKey],
               members: baseMembers,
               expectedLatestMessageId: "grpmsg_r4_1",
               requireMatchOnEmpty: false,
@@ -1382,7 +1386,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
               senderName: "Acme",
               text: "Taking it",
               createdAt: "2026-12-09T14:02:00.000Z",
-              idempotencyKey: `${jwcKey}:overlap-1`,
+              idempotencyKey: `${churchKey}:overlap-1`,
             });
             assert.isFalse(first.alreadyCommitted);
 
@@ -1391,8 +1395,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
               groupId: "ops",
               groupName: "Ops",
               authorityEnvironmentId: home,
-              callerKey: jwcKey,
-              memberKeys: [nicoKey, jwcKey],
+              callerKey: churchKey,
+              memberKeys: [nicoKey, churchKey],
               members: baseMembers,
               expectedLatestMessageId: "grpmsg_r4_1",
               requireMatchOnEmpty: false,
@@ -1400,12 +1404,12 @@ describe("Bot chat compare-and-swap (B2)", () => {
               senderName: "Acme",
               text: "Taking it",
               createdAt: "2026-12-09T14:02:01.000Z",
-              idempotencyKey: `${jwcKey}:overlap-1`,
+              idempotencyKey: `${churchKey}:overlap-1`,
             });
             assert.isTrue(replay.alreadyCommitted);
 
             // Original attempt tries to roll back while replay is still active: MUST NOT roll back yet!
-            yield* cas.rollbackIfLatest("conv-r4", "grpmsg_r4_overlap", jwcKey);
+            yield* cas.rollbackIfLatest("conv-r4", "grpmsg_r4_overlap", churchKey);
 
             // Another Bot trying to reply against grpmsg_r4_1 MUST still hit newer_message.
             const racer = yield* Effect.flip(
@@ -1415,7 +1419,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
                 groupName: "Ops",
                 authorityEnvironmentId: home,
                 callerKey: nicoKey,
-                memberKeys: [nicoKey, jwcKey],
+                memberKeys: [nicoKey, churchKey],
                 expectedLatestMessageId: "grpmsg_r4_1",
                 requireMatchOnEmpty: false,
                 messageId: "grpmsg_r4_racer",
@@ -1429,14 +1433,14 @@ describe("Bot chat compare-and-swap (B2)", () => {
 
             // When the second overlapping attempt ALSO fails definitively (active_attempts -> 0,
             // delivered = 0), the undelivered head rolls back cleanly!
-            yield* cas.rollbackIfLatest("conv-r4", "grpmsg_r4_overlap", jwcKey);
+            yield* cas.rollbackIfLatest("conv-r4", "grpmsg_r4_overlap", churchKey);
             const afterBothFailed = yield* cas.commitGroupMessage({
               conversationId: "conv-r4",
               groupId: "ops",
               groupName: "Ops",
               authorityEnvironmentId: home,
               callerKey: nicoKey,
-              memberKeys: [nicoKey, jwcKey],
+              memberKeys: [nicoKey, churchKey],
               expectedLatestMessageId: "grpmsg_r4_1",
               requireMatchOnEmpty: false,
               messageId: "grpmsg_r4_after_both_failed",
@@ -1454,7 +1458,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
               groupName: "Ops",
               authorityEnvironmentId: home,
               callerKey: nicoKey,
-              memberKeys: [nicoKey, jwcKey],
+              memberKeys: [nicoKey, churchKey],
               expectedLatestMessageId: "grpmsg_r4_1",
               requireMatchOnEmpty: false,
               messageId: "grpmsg_r4_after_both_failed",
@@ -1471,8 +1475,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
                 groupId: "ops",
                 groupName: "Ops",
                 authorityEnvironmentId: home,
-                callerKey: jwcKey,
-                memberKeys: [nicoKey, jwcKey],
+                callerKey: churchKey,
+                memberKeys: [nicoKey, churchKey],
                 expectedLatestMessageId: "grpmsg_r4_1",
                 requireMatchOnEmpty: false,
                 messageId: "grpmsg_r4_blocked",
@@ -1495,10 +1499,10 @@ describe("Bot chat compare-and-swap (B2)", () => {
     "does not treat a same-name group message steered into an ordinary turn as the turn's wake, and preserves newer_message quoting 'Unknown tool'",
     () =>
       Effect.gen(function* () {
-        const jwcRunId = RunId.make("run-ordinary-steer");
+        const churchRunId = RunId.make("run-ordinary-steer");
         const cas = yield* BotChatCas.BotChatCasService;
         const nicoKey = nukoBotGroupMemberKey(nicoId, home);
-        const jwcKey = nukoBotGroupMemberKey(jwcId, home);
+        const churchKey = nukoBotGroupMemberKey(churchId, home);
         const helperKey = nukoBotGroupMemberKey(helperId, home);
 
         // Intended group "Ops" (conv-intended): Nico + Acme, head = grpmsg_intended_1
@@ -1508,10 +1512,10 @@ describe("Bot chat compare-and-swap (B2)", () => {
           groupName: "Ops",
           authorityEnvironmentId: home,
           callerKey: nicoKey,
-          memberKeys: [nicoKey, jwcKey],
+          memberKeys: [nicoKey, churchKey],
           members: [
             { threadId: nicoId, environmentId: home, name: "Nico" },
-            { threadId: jwcId, environmentId: home, name: "Acme" },
+            { threadId: churchId, environmentId: home, name: "Acme" },
           ],
           requireMatchOnEmpty: false,
           messageId: "grpmsg_intended_1",
@@ -1532,14 +1536,14 @@ describe("Bot chat compare-and-swap (B2)", () => {
               Effect.succeed(
                 makeBotShell(
                   id,
-                  id === jwcId ? "Acme" : id === nicoId ? "Nico" : "Helper",
-                  id === jwcId ? jwcRunId : null,
+                  id === churchId ? "Acme" : id === nicoId ? "Nico" : "Helper",
+                  id === churchId ? churchRunId : null,
                 ),
               ),
             getThreadRecords: (id: ThreadId) =>
               Effect.succeed({
                 turnItems:
-                  id === jwcId
+                  id === churchId
                     ? [
                         // Prior passive transcript entry for conv-intended (messageId: grpmsg_intended_1)
                         {
@@ -1556,7 +1560,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
                             sender: { threadId: nicoId, environmentId: home, name: "Nico" },
                             members: [
                               { threadId: nicoId, environmentId: home, name: "Nico" },
-                              { threadId: jwcId, environmentId: home, name: "Acme" },
+                              { threadId: churchId, environmentId: home, name: "Acme" },
                             ],
                           },
                         },
@@ -1564,7 +1568,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
                         {
                           id: TurnItemId.make("ti-human-start"),
                           type: "user_message" as const,
-                          runId: jwcRunId,
+                          runId: churchRunId,
                           text: "Reply to Nico in Ops about the deploy",
                           startedAt: DateTime.makeUnsafe("2026-12-09T14:05:00.000Z"),
                         },
@@ -1572,7 +1576,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
                         {
                           id: TurnItemId.make("ti-other-steered"),
                           type: "user_message" as const,
-                          runId: jwcRunId,
+                          runId: churchRunId,
                           text: "Unrelated Ops chatter",
                           startedAt: DateTime.makeUnsafe("2026-12-09T14:05:01.000Z"),
                           nukoBotGroup: {
@@ -1583,7 +1587,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
                             sender: { threadId: helperId, environmentId: home, name: "Helper" },
                             members: [
                               { threadId: helperId, environmentId: home, name: "Helper" },
-                              { threadId: jwcId, environmentId: home, name: "Acme" },
+                              { threadId: churchId, environmentId: home, name: "Acme" },
                             ],
                             messageId: "grpmsg_other_steered",
                             conversationId: "conv-other-ops",
@@ -1605,7 +1609,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
                             sender: { threadId: nicoId, environmentId: mac, name: "Nico" },
                             members: [
                               { threadId: nicoId, environmentId: mac, name: "Nico" },
-                              { threadId: jwcId, environmentId: home, name: "Acme" },
+                              { threadId: churchId, environmentId: home, name: "Acme" },
                             ],
                           },
                         },
@@ -1645,7 +1649,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
           Effect.provide(envLayer),
           Effect.provideService(
             McpInvocationContext.McpInvocationContext,
-            localScopeFor(home, jwcId, jwcRunId),
+            localScopeFor(home, churchId, churchRunId),
           ),
         );
         assert.isTrue(sent.delivered.some((d) => d.bot === "Nico"));
@@ -1661,7 +1665,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
             Effect.provide(envLayer),
             Effect.provideService(
               McpInvocationContext.McpInvocationContext,
-              localScopeFor(home, jwcId, jwcRunId),
+              localScopeFor(home, churchId, churchRunId),
             ),
           ),
         );
@@ -1676,10 +1680,10 @@ describe("Bot chat compare-and-swap (B2)", () => {
           groupName: "Ops",
           authorityEnvironmentId: home,
           callerKey: helperKey,
-          memberKeys: [helperKey, jwcKey],
+          memberKeys: [helperKey, churchKey],
           members: [
             { threadId: helperId, environmentId: home, name: "Helper" },
-            { threadId: jwcId, environmentId: home, name: "Acme" },
+            { threadId: churchId, environmentId: home, name: "Acme" },
           ],
           requireMatchOnEmpty: false,
           messageId: "grpmsg_other_steered",
@@ -1702,26 +1706,26 @@ describe("Bot chat compare-and-swap (B2)", () => {
               Effect.succeed(
                 makeBotShell(
                   id,
-                  id === jwcId ? "Acme" : id === nicoId ? "Nico" : "Helper",
-                  id === jwcId ? jwcRunId : null,
+                  id === churchId ? "Acme" : id === nicoId ? "Nico" : "Helper",
+                  id === churchId ? churchRunId : null,
                 ),
               ),
             getThreadRecords: (id: ThreadId) =>
               Effect.succeed({
                 turnItems:
-                  id === jwcId
+                  id === churchId
                     ? [
                         {
                           id: TurnItemId.make("ti-human-start-2"),
                           type: "user_message" as const,
-                          runId: jwcRunId,
+                          runId: churchRunId,
                           text: "Reply to Helper in Ops",
                           startedAt: DateTime.makeUnsafe("2026-12-09T14:05:00.000Z"),
                         },
                         {
                           id: TurnItemId.make("ti-other-steered-2"),
                           type: "user_message" as const,
-                          runId: jwcRunId,
+                          runId: churchRunId,
                           text: "Unrelated Ops chatter",
                           startedAt: DateTime.makeUnsafe("2026-12-09T14:05:01.000Z"),
                           nukoBotGroup: {
@@ -1732,7 +1736,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
                             sender: { threadId: helperId, environmentId: home, name: "Helper" },
                             members: [
                               { threadId: helperId, environmentId: home, name: "Helper" },
-                              { threadId: jwcId, environmentId: home, name: "Acme" },
+                              { threadId: churchId, environmentId: home, name: "Acme" },
                             ],
                             messageId: "grpmsg_other_steered",
                             conversationId: "conv-other-ops",
@@ -1785,7 +1789,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
           Effect.provide(dedupEnvLayer),
           Effect.provideService(
             McpInvocationContext.McpInvocationContext,
-            localScopeFor(home, jwcId, jwcRunId),
+            localScopeFor(home, churchId, churchRunId),
           ),
         );
         assert.strictEqual(steerReply.hop, 2);
@@ -1803,7 +1807,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
           Effect.provide(dedupEnvLayer),
           Effect.provideService(
             McpInvocationContext.McpInvocationContext,
-            localScopeFor(home, jwcId, null),
+            localScopeFor(home, churchId, null),
           ),
         );
         assert.strictEqual(retryInOrdinaryTurn.messageId, steerReply.messageId);

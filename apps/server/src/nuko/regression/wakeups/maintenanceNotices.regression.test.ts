@@ -17,7 +17,7 @@ import {
   layerReplay,
 } from "../../maintenanceStatus.testkit.ts";
 
-// Regression for #52: https://github.com/nuko-nova-dynamics/nuko/pull/52
+// Regression for #52
 it.effect("#52 marks a newly accepted notice when its send reports a projection error", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

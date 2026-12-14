@@ -21,7 +21,7 @@ import { botId, makeRoutineWorld } from "../../routines/RoutineTestkit.ts";
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 
-// Regression for #663: https://github.com/nuko-nova-dynamics/nuko/pull/663
+// Regression for #663
 it.effect.each([
   { tier: "skip", messages: ["ok", "Thanks!", "LGTM."], launches: 0, status: "skipped" },
   {

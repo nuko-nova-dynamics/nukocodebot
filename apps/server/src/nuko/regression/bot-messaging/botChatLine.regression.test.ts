@@ -23,7 +23,7 @@ import {
   world,
 } from "../../botChatLine.testkit.ts";
 
-// Regression for #630: https://github.com/nuko-nova-dynamics/nuko/pull/630
+// Regression for #630
 it.effect(
   "#630 keeps the Bot's sidebar line on its reply to Alex when a worker steers into an unanswered human run",
   () =>

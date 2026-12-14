@@ -44,12 +44,12 @@ import { answers, BASE, facts, HEAD, input, withGh } from "../../pullRequests/to
 // These tests assert the text Alex's installs get.
 beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
-// Regression for #451: https://github.com/nuko-nova-dynamics/nuko/pull/451
+// Regression for #451
 it("#451 a large, approved, fully checked pull request is not held on size", () => {
   expect(nukoMergeGate(large)).toEqual({ autoMerge: true, reasons: [], sensitive: [] });
 });
 
-// Regression for #253: https://github.com/nuko-nova-dynamics/nuko/pull/253
+// Regression for #253
 it("#253 the merge gate leaves ordinary code, UI and docs paths alone", () => {
   for (const path of [
     "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
@@ -64,7 +64,7 @@ it("#253 the merge gate leaves ordinary code, UI and docs paths alone", () => {
   }
 });
 
-// Regression for #321: https://github.com/nuko-nova-dynamics/nuko/pull/321
+// Regression for #321
 it.effect("#321 a base merge policy GitHub cannot read requires review", () =>
   Effect.gen(function* () {
     const footer = answers("apps/web/src/components/Footer.tsx");
@@ -78,14 +78,14 @@ it.effect("#321 a base merge policy GitHub cannot read requires review", () =>
   }),
 );
 
-// Regression for #530: https://github.com/nuko-nova-dynamics/nuko/pull/530
+// Regression for #530
 it("#530 a test-only file named for access is not held on a Alex task with test proof", () => {
   const accessTest = {
     ...lowRisk,
-    files: [{ path: "convex/pco/vinculosAccess.test.ts", additions: 30, deletions: 5 }],
+    files: [{ path: "convex/crm/linksAccess.test.ts", additions: 30, deletions: 5 }],
     changedFiles: 1,
     proof: {
-      checks: [{ name: "vp test run vinculosAccess", result: "passed" as const }],
+      checks: [{ name: "vp test run linksAccess", result: "passed" as const }],
       screenshots: [],
     },
   };
@@ -100,12 +100,12 @@ it("#530 a test-only file named for access is not held on a Alex task with test 
     nukoMergeGate({
       ...accessTest,
       taskGrant: { kind: "owner" },
-      files: [{ path: "apps/server/src/auth/vinculosAccess.test.ts", additions: 30, deletions: 5 }],
+      files: [{ path: "apps/server/src/auth/linksAccess.test.ts", additions: 30, deletions: 5 }],
     }).autoMerge,
   ).toBe(false);
 });
 
-// Regression for #525: https://github.com/nuko-nova-dynamics/nuko/pull/525
+// Regression for #525
 it.effect(
   "#525 a Alex task merge grant reaches its worker's subagent, and unrequested or held work waits",
   () =>
@@ -328,7 +328,7 @@ it.effect(
     }),
 );
 
-// Regression for #675: https://github.com/nuko-nova-dynamics/nuko/pull/675
+// Regression for #675
 it.effect(
   "#675 the chief of staff clears only the unrequested gate and keeps every other gate",
   () =>
@@ -568,7 +568,7 @@ it.effect(
     }),
 );
 
-// Regression for #614: https://github.com/nuko-nova-dynamics/nuko/pull/614
+// Regression for #614
 it("#614 auto-settle never settles a thread that breaks a hard safety guard", () => {
   const cases: ReadonlyArray<readonly [string, Partial<BotWorkerSettlementCandidate>, string]> = [
     ["already settled", { settled: true }, "already_settled_or_archived"],
@@ -603,7 +603,7 @@ it("#614 auto-settle never settles a thread that breaks a hard safety guard", ()
       {
         pullRequests: [
           {
-            url: "https://github.com/nuko-nova-dynamics/nuko/pull/604",
+            url: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/604",
             state: "open",
             mergedAt: null,
             closedAt: null,
@@ -618,7 +618,7 @@ it("#614 auto-settle never settles a thread that breaks a hard safety guard", ()
       {
         pullRequests: [
           {
-            url: "https://github.com/nuko-nova-dynamics/nuko/pull/604",
+            url: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/604",
             state: "merged",
             mergedAt: "2026-12-11T00:55:00.000Z",
             closedAt: "2026-12-11T00:55:00.000Z",
@@ -651,7 +651,7 @@ it("#614 auto-settle never settles a thread that breaks a hard safety guard", ()
   }
 });
 
-// Regression for #542: https://github.com/nuko-nova-dynamics/nuko/pull/542
+// Regression for #542
 it("#542 a finished top-level box is deleted only once it settles or every pull request merged", () => {
   const rule = (
     life: { watching: number; turn_ended_at: string | null; settled_at: string | null },
@@ -676,7 +676,7 @@ it("#542 a finished top-level box is deleted only once it settles or every pull 
   );
 });
 
-// Regression for #656: https://github.com/nuko-nova-dynamics/nuko/pull/656
+// Regression for #656
 it("#656 the git check finds unsaved work in retry and dot-named clone folders", () =>
   inWorkFolder((work) => {
     const repos = ["req-1/.github", "req-1/..app", "req-1-try-2/app"].map((folder) =>

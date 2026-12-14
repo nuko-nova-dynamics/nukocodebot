@@ -350,7 +350,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         {
           provider: "github",
           owner: "nuko-nova-dynamics",
-          repo: "nuko",
+          repo: "nukocodebot",
           releaseType: "release",
         },
       ]);
@@ -358,7 +358,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       Effect.provide(
         ConfigProvider.layer(
           ConfigProvider.fromEnv({
-            env: { T3CODE_DESKTOP_UPDATE_REPOSITORY: "nuko-nova-dynamics/nuko" },
+            env: { T3CODE_DESKTOP_UPDATE_REPOSITORY: "nuko-nova-dynamics/nukocodebot" },
           }),
         ),
       ),
@@ -410,7 +410,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       Effect.provide(
         ConfigProvider.layer(
           ConfigProvider.fromEnv({
-            env: { T3CODE_DESKTOP_UPDATE_REPOSITORY: "nuko-nova-dynamics/nuko" },
+            env: { T3CODE_DESKTOP_UPDATE_REPOSITORY: "nuko-nova-dynamics/nukocodebot" },
           }),
         ),
       ),

@@ -19,7 +19,7 @@ const starter = [
   "Can you confirm whether the staging deploy finished?",
 ].join("\n");
 
-// Regression for #645: https://github.com/nuko-nova-dynamics/nuko/pull/645
+// Regression for #645
 it("#645 ignores replies that only echo or quote the Bot's own starter message", () => {
   expect(isReplyEchoOfStarter(starter, starter)).toBe(true);
   expect(replyNeedsBot(starter, "Nico", starter)).toBe(false);
@@ -121,7 +121,7 @@ it("#645 ignores replies that only echo or quote the Bot's own starter message",
   expect(replyNeedsBot(reviewStarter, "Nico", reviewStarter)).toBe(false);
 });
 
-// Regression for #645: https://github.com/nuko-nova-dynamics/nuko/pull/645
+// Regression for #645
 it.effect(
   "#645 drops pure echo runs in nukoWorkerReplyFields so they never wake the watching Bot",
   () =>
@@ -129,7 +129,7 @@ it.effect(
       const sql = yield* SqlClient;
       const threadId = ThreadId.make("thread:echo-worker");
       const botId = ThreadId.make("bot:nico");
-      const botEnv = EnvironmentId.make("env:hermes");
+      const botEnv = EnvironmentId.make("env:home-server");
       const scope = makeLinkedScope({
         environmentId: botEnv,
         threadId: botId,

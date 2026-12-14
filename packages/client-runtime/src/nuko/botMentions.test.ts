@@ -4,7 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { nukoBotMentionSends } from "./botMentions.ts";
 
-const hermes = EnvironmentId.make("env-hermes");
+const homeServer = EnvironmentId.make("env-home-server");
 const mac = EnvironmentId.make("env-mac");
 const film = ThreadId.make("thread-film");
 const nico = ThreadId.make("bot-nico");
@@ -21,7 +21,7 @@ const shell = (id: ThreadId, title: string, bot: boolean) => ({
   lineage: { parentThreadId: null },
 });
 const shells = new Map([
-  [`${hermes}/${nico}`, shell(nico, "Nico", true)],
+  [`${homeServer}/${nico}`, shell(nico, "Nico", true)],
   [`${mac}/${acme}`, shell(acme, "Acme", true)],
   [`${mac}/${reviewThread}`, shell(reviewThread, "Review", false)],
 ]);
@@ -41,8 +41,8 @@ describe("nukoBotMentionSends", () => {
   it("sends the person's words to each mentioned Bot, on its machine, with a link back", () => {
     const sends = nukoBotMentionSends({
       records: [
-        record(hermes, nico, "Nico"),
-        record(hermes, nico, "Nico"),
+        record(homeServer, nico, "Nico"),
+        record(homeServer, nico, "Nico"),
         record(mac, reviewThread, "Review"),
         { kind: "file", id: "file-1", path: "README.md" },
       ],
@@ -53,7 +53,7 @@ describe("nukoBotMentionSends", () => {
     });
     expect(sends).toEqual([
       {
-        environmentId: hermes,
+        environmentId: homeServer,
         threadId: nico,
         messageId: "message-1:mention:bot-nico",
         text: "Mentioned you in [Launch film](t3-thread://v2/env-mac/thread-film):\n\n[Nico](t3-context://v1/thread/bot-nico) can the GPU box render tonight?",
@@ -61,7 +61,7 @@ describe("nukoBotMentionSends", () => {
         interactionMode: "default",
         context: {
           version: 1,
-          records: [record(hermes, nico, "Nico"), record(mac, reviewThread, "Review")],
+          records: [record(homeServer, nico, "Nico"), record(mac, reviewThread, "Review")],
         },
       },
     ]);
@@ -69,9 +69,9 @@ describe("nukoBotMentionSends", () => {
     // Omits the Bot whose own chat the message was written in.
     expect(
       nukoBotMentionSends({
-        records: [record(hermes, nico, "Nico"), record(mac, acme, "Acme")],
+        records: [record(homeServer, nico, "Nico"), record(mac, acme, "Acme")],
         shellOf,
-        from: { environmentId: hermes, threadId: nico, title: "Nico" },
+        from: { environmentId: homeServer, threadId: nico, title: "Nico" },
         messageId: "message-2",
         text: "Ask Acme too",
       }).map((send) => send.threadId),
@@ -83,7 +83,7 @@ describe("nukoBotMentionSends", () => {
       nukoBotMentionSends({
         records: [record(mac, acme, "Acme")],
         shellOf,
-        from: { environmentId: hermes, threadId: nico, title: "Nico", isBot: true },
+        from: { environmentId: homeServer, threadId: nico, title: "Nico", isBot: true },
         messageId: "message-3",
         text,
       }).map((mention) => mention.threadId);

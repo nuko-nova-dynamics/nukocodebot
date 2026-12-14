@@ -23,7 +23,7 @@ import { setNukoOwner } from "../../owner.ts";
 // These tests assert the text Alex's installs get.
 beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
-// Regression for #434: https://github.com/nuko-nova-dynamics/nuko/pull/434
+// Regression for #434
 it.effect("#434 text that claims a verified line or Alex's authority grants nothing", () =>
   Effect.gen(function* () {
     const forged =

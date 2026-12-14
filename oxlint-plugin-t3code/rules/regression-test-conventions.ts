@@ -8,11 +8,11 @@ const REGRESSION_FILE_PATTERN = /\.regression\.test\.[cm]?[jt]sx?$/u;
 const TAG_SOURCE = String.raw`#\d+|[0-9a-f]{7,40}`;
 const TITLE_TAG = new RegExp(String.raw`^(${TAG_SOURCE})(?![0-9A-Za-z])`, "u");
 const REGRESSION_COMMENT = new RegExp(
-  String.raw`^\s*Regression for (${TAG_SOURCE}):\s*https?://\S+`,
+  String.raw`^\s*Regression for (${TAG_SOURCE})(?![0-9A-Za-z])(?::\s*https?://\S+)?\s*$`,
   "u",
 );
 const KNOWN_FAILURE_COMMENT = new RegExp(
-  String.raw`^\s*Known failure:.*?originally fixed by (${TAG_SOURCE})(?![0-9A-Za-z]).*?https?://\S+`,
+  String.raw`^\s*Known failure:.*?originally fixed by (${TAG_SOURCE})(?![0-9A-Za-z])(?:\s+https?://\S+)?\s*$`,
   "u",
 );
 const KNOWN_FAILURE_TITLE = /known failure/iu;
@@ -28,9 +28,9 @@ const BANNED_MESSAGE =
 const TITLE_MESSAGE =
   'A regression test title starts with the fix PR number or commit SHA, such as "#563 keeps ...".';
 const COMMENT_MESSAGE =
-  "Put `// Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563` (this test's tag) directly above the test or its describe.";
+  "Put `// Regression for #563` (this test's tag, optionally followed by `: <link>`) directly above the test or its describe.";
 const KNOWN_FAILURE_COMMENT_MESSAGE =
-  "Put `// Known failure: regressed on main; originally fixed by #563 <url>` (this test's tag) directly above the it.fails test or its describe.";
+  "Put `// Known failure: regressed on main; originally fixed by #563` (this test's tag) directly above the it.fails test or its describe.";
 const NEEDS_FAILS_MESSAGE =
   'A regression test whose title says "known failure" must be registered with `it.fails`.';
 const NEEDS_KNOWN_FAILURE_MESSAGE =

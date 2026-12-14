@@ -71,7 +71,7 @@ const botConfig = (extra: Partial<ThreadBotConfig> = {}): ThreadBotConfig => ({
   ...extra,
 });
 
-// Regression for #556: https://github.com/nuko-nova-dynamics/nuko/pull/556
+// Regression for #556
 it.effect(
   "#556 a routine's model changes in any turn for its own Bot and reporting Bots, and stays refused for unrelated Bots",
   () => {

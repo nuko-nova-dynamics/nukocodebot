@@ -273,8 +273,8 @@ describe("localSwitchBlockReason", () => {
 describe("resolveUpdateRunMachineStatus", () => {
   it("shows a handed-off Nuko server as installing until it really restarts", () => {
     const handedOff: UpdateRunMachine = {
-      environmentId: EnvironmentId.make("hermes"),
-      label: "hermes",
+      environmentId: EnvironmentId.make("home-server"),
+      label: "home-server",
       updatesProviders: false,
       server: null,
       handedOffVersion: "a".repeat(40),

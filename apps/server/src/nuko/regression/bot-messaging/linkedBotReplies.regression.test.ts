@@ -12,7 +12,7 @@ import { nukoOwnsLinkedWorker, type NukoLinkedBotReply } from "../../botChat/lin
 import { LINKED_REPLY_GIVE_UP_MS, makeLinkedReplyOutbox } from "../../botChat/linkedReplyOutbox.ts";
 import { mac, film, reply, offline, refused } from "../../botChat/linkedReplyOutbox.testkit.ts";
 
-// Regression for c842f0898e: https://github.com/nuko-nova-dynamics/nuko/commit/c842f0898e
+// Regression for c842f0898e
 it.effect("c842f0898e keeps an answer through a restart while its machine is offline", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -35,7 +35,7 @@ it.effect("c842f0898e keeps an answer through a restart while its machine is off
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-// Regression for ef7daf0c94: https://github.com/nuko-nova-dynamics/nuko/commit/ef7daf0c94
+// Regression for ef7daf0c94
 it.effect("ef7daf0c94 keeps every answer when saves and failed tries overlap", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -54,7 +54,7 @@ it.effect("ef7daf0c94 keeps every answer when saves and failed tries overlap", (
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-// Regression for c842f0898e: https://github.com/nuko-nova-dynamics/nuko/commit/c842f0898e
+// Regression for c842f0898e
 it.effect("c842f0898e drops an answer its machine refuses, and one that waited a day", () =>
   Effect.gen(function* () {
     const refusing = yield* makeLinkedReplyOutbox(undefined, () => Effect.fail(refused));
@@ -77,7 +77,7 @@ const watch = (reason: "launched" | "manual"): BotWatch => ({
   addedAt: "2026-12-04T20:00:00.000Z",
 });
 
-// Regression for c842f0898e: https://github.com/nuko-nova-dynamics/nuko/commit/c842f0898e
+// Regression for c842f0898e
 it("c842f0898e counts a thread the Bot launched there, not one it only watches", () => {
   assert.isTrue(nukoOwnsLinkedWorker([watch("launched")], mac, film));
   assert.isFalse(nukoOwnsLinkedWorker([watch("manual")], mac, film));

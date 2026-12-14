@@ -549,7 +549,7 @@ class FalkorDriverIntegrationTests(unittest.IsolatedAsyncioTestCase):
         query_vec = [0.0, 1.0] + [0.0] * 1022
         await gr.query(
             """
-            CREATE (a:Entity {uuid: 'n1', group_id: $g, name: 'Hermes'})
+            CREATE (a:Entity {uuid: 'n1', group_id: $g, name: 'Home-Server'})
             CREATE (b:Entity {uuid: 'n2', group_id: $g, name: 'Embed'})
             CREATE (a)-[:RELATES_TO {
                 uuid: 'edge-bm25',

@@ -442,9 +442,9 @@ it.effect.each([
     thread.pendingBackgroundTasks = [];
     const watchedPr = (number: number) => ({
       host: "github.com",
-      repository: "nuko-nova-dynamics/nuko",
+      repository: "nuko-nova-dynamics/nukocodebot",
       number,
-      url: `https://github.com/nuko-nova-dynamics/nuko/pull/${number}`,
+      url: `https://github.com/nuko-nova-dynamics/nukocodebot/pull/${number}`,
       source: "created" as const,
       linkedAt: "2026-11-19T23:00:00.000Z",
       watch: {
@@ -530,10 +530,10 @@ it.effect.each([
         pullRequests:
           worker === "running-two-prs"
             ? [
-                { host: "github.com", repository: "nuko-nova-dynamics/nuko", number: 506 },
-                { host: "github.com", repository: "nuko-nova-dynamics/nuko", number: 508 },
+                { host: "github.com", repository: "nuko-nova-dynamics/nukocodebot", number: 506 },
+                { host: "github.com", repository: "nuko-nova-dynamics/nukocodebot", number: 508 },
               ]
-            : [{ host: "github.com", repository: "nuko-nova-dynamics/nuko", number: 506 }],
+            : [{ host: "github.com", repository: "nuko-nova-dynamics/nukocodebot", number: 506 }],
         outcome: "updated",
         summary,
         watchEnded: false,

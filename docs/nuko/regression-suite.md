@@ -12,14 +12,14 @@ A file named `*.regression.test.ts` (or `.tsx`). Server ones live in `apps/serve
 - Directly above each test, or above its `describe`, one comment line links the fix:
 
   ```ts
-  // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
+  // Regression for #563
   it("#563 keeps the approval card after a restart", () => { ... });
   ```
 
 - A test for a bug that is back on `main` is a known failure. It uses `it.fails`, says "known failure" in its title, and has this comment instead:
 
   ```ts
-  // Known failure: regressed on main; originally fixed by #580 https://github.com/nuko-nova-dynamics/nuko/pull/580
+  // Known failure: regressed on main; originally fixed by #580
   it.fails("#580 known failure: drops the queued message", () => { ... });
   ```
 
@@ -55,11 +55,11 @@ The line needs a reason. A commit tag matches by prefix, so `Regression-waiver: 
 
 - every banned registration above;
 - a title that does not start with `#<number>` or a 7 to 40 character commit SHA;
-- a missing `// Regression for <tag>: <url>` comment above the test or its `describe`, or one that names a different tag;
-- a title with "known failure" that does not use `it.fails`, an `it.fails` without "known failure" in its title, and an `it.fails` without its `// Known failure: … originally fixed by <tag> <url>` comment;
+- a missing `// Regression for <tag>` comment above the test or its `describe`, one that names a different tag, or one followed by anything but `: <url>` (the link is optional);
+- a title with "known failure" that does not use `it.fails`, an `it.fails` without "known failure" in its title, and an `it.fails` without its `// Known failure: … originally fixed by <tag>` comment (a trailing `<url>` is optional);
 - an empty body and a body without `expect` or `assert`.
 
-`t3code/no-low-value-comments` bans PR numbers in comments everywhere else. In regression files it lets exactly the two lines above keep theirs (`Regression for <tag>: <url>` and `Known failure: … originally fixed by <tag> <url>`) and still reports any other PR number, so regression files need no disable for it.
+`t3code/no-low-value-comments` bans PR numbers in comments everywhere else. In regression files it lets exactly the two lines above keep theirs (`Regression for <tag>` and `Known failure: … originally fixed by <tag>`, each with an optional link) and still reports any other PR number, so regression files need no disable for it.
 
 The rule has no waiver of its own. To get past it, a PR adds `// oxlint-disable-next-line t3code/regression-test-conventions -- #563 <reason>` and waives `#563` in its body; the deletion guard fails on a new suppression without a waiver.
 

@@ -34,7 +34,7 @@ import {
 // These tests assert the text Alex's installs get.
 beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
-// Regression for #103: https://github.com/nuko-nova-dynamics/nuko/pull/103
+// Regression for #103
 it.effect.each(["finished", "archived", "deleted"] as const)(
   "#103 recovers a %s worker's held end and pending reply after the Bot service restarts",
   (ending) => {
@@ -94,7 +94,7 @@ it.effect.each(["finished", "archived", "deleted"] as const)(
 
 // Dec 8 2026: the Example Church Bot was woken 10 times in two hours by "replied and is still working"
 // updates and acted on 2.
-// Regression for #505: https://github.com/nuko-nova-dynamics/nuko/pull/505
+// Regression for #505
 it.effect(
   "#505 a still-working worker's later replies start no Bot turn; its end wakes once with the newest",
   () => {
@@ -132,7 +132,7 @@ it.effect(
   },
 );
 
-// Regression for #549: https://github.com/nuko-nova-dynamics/nuko/pull/549
+// Regression for #549
 it.effect(
   "#549 a still-working lead's delegated-completion turn wakes only its owning Bot when it needs action and holds pure progress",
   () => {
@@ -189,7 +189,7 @@ it.effect(
   },
 );
 
-// Regression for #514: https://github.com/nuko-nova-dynamics/nuko/pull/514
+// Regression for #514
 it.effect.each([
   ["a successful idle compaction", "agent", "server", "beforeCacheExpires", "completed", false, 0],
   ["a failed idle compaction run", "agent", "server", "beforeCacheExpires", "failed", false, 1],
@@ -233,7 +233,7 @@ it.effect.each([
   },
 );
 
-// Regression for #122: https://github.com/nuko-nova-dynamics/nuko/pull/122
+// Regression for #122
 it.effect(
   "#122 a delivery held in the queue after its provider is disabled releases the worker end with one wake",
   () => {
@@ -315,7 +315,7 @@ it.effect(
   },
 );
 
-// Regression for dc7e7070fa: https://github.com/nuko-nova-dynamics/nuko/commit/dc7e7070fa
+// Regression for dc7e7070fa
 it.effect(
   "dc7e7070fa a rolled-back run's reserved delivery does not hold a later worker end",
   () => {

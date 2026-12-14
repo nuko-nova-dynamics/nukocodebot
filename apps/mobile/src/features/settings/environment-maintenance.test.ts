@@ -57,7 +57,7 @@ describe("environment release checks", () => {
   const signal = new AbortController().signal;
   const feed = (...tags: ReadonlyArray<string>) =>
     new Response(
-      `<feed><id>tag:github.com,2008:https://github.com/nuko-nova-dynamics/nuko/releases</id>${tags
+      `<feed><id>tag:github.com,2008:https://github.com/nuko-nova-dynamics/nukocodebot/releases</id>${tags
         .map((tag) => `<entry><id>tag:github.com,2008:Repository/1/${tag}</id></entry>`)
         .join("")}</feed>`,
     );
@@ -66,7 +66,7 @@ describe("environment release checks", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) =>
-        url === "https://github.com/nuko-nova-dynamics/nuko/releases.atom"
+        url === "https://github.com/nuko-nova-dynamics/nukocodebot/releases.atom"
           ? feed(
               "desktop-preview",
               "v1.0.0-preview.20260924.3",

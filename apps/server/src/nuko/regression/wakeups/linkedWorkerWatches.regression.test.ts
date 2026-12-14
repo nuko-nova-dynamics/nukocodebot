@@ -10,7 +10,7 @@ import { run, worker, following } from "../../linkedWorkerWatches.testkit.ts";
 // These tests assert the text Alex's installs get.
 beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
-// Regression for #40: https://github.com/nuko-nova-dynamics/nuko/pull/40
+// Regression for #40
 it.effect("#40 keeps following a worker whose turn ended with background work open", () =>
   Effect.gen(function* () {
     const { wakes, ended, follow } = following();

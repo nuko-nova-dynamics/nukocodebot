@@ -61,7 +61,7 @@ const withRecheckGh = (input: {
       Effect.try({
         try: () => {
           const endpoint = args[1] ?? "";
-          if (endpoint === "repos/nuko-nova-dynamics/nuko/pulls/501") {
+          if (endpoint === "repos/nuko-nova-dynamics/nukocodebot/pulls/501") {
             return JSON.stringify({
               merged: true,
               merge_commit_sha: MERGE,
@@ -71,12 +71,12 @@ const withRecheckGh = (input: {
               head: { sha: HEAD },
             });
           }
-          if (endpoint === `repos/nuko-nova-dynamics/nuko/commits/${MERGE}`) {
+          if (endpoint === `repos/nuko-nova-dynamics/nukocodebot/commits/${MERGE}`) {
             return JSON.stringify({
               parents: input.commits === 2 ? [{ sha: LANDED }] : [{ sha: LANDED }, { sha: HEAD }],
             });
           }
-          if (endpoint === `repos/nuko-nova-dynamics/nuko/commits/${LANDED}`) {
+          if (endpoint === `repos/nuko-nova-dynamics/nukocodebot/commits/${LANDED}`) {
             return JSON.stringify({
               sha: LANDED,
               files: input.commitFiles ?? input.landedFiles,
@@ -177,7 +177,7 @@ describe("Dec 6 replay eval (real production code, PR 3 RSI & Merge Gate v2)", (
         );
 
         const card5DisjointMergeRecheck = yield* nukoBotMergeRecheckAction({
-          pullRequestUrl: "https://github.com/nuko-nova-dynamics/nuko/pull/501",
+          pullRequestUrl: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/501",
           headSha: HEAD,
           baseSha: BASE,
           baseRef: "main",
@@ -189,7 +189,7 @@ describe("Dec 6 replay eval (real production code, PR 3 RSI & Merge Gate v2)", (
         );
 
         const card6DisjointSquashRecheck = yield* nukoBotMergeRecheckAction({
-          pullRequestUrl: "https://github.com/nuko-nova-dynamics/nuko/pull/501",
+          pullRequestUrl: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/501",
           headSha: HEAD,
           baseSha: BASE,
           baseRef: "main",
@@ -441,7 +441,7 @@ describe("Dec 6 replay eval (real production code, PR 3 RSI & Merge Gate v2)", (
 
         // Intervening commit touching a PR file (even if net compare diff omits it) MUST ask Alex.
         const touchAndRevert = yield* nukoBotMergeRecheckAction({
-          pullRequestUrl: "https://github.com/nuko-nova-dynamics/nuko/pull/501",
+          pullRequestUrl: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/501",
           headSha: HEAD,
           baseSha: BASE,
           baseRef: "main",
@@ -460,7 +460,7 @@ describe("Dec 6 replay eval (real production code, PR 3 RSI & Merge Gate v2)", (
 
         // Overlapping or sensitive landed commit on base move MUST ask Alex.
         const overlapping = yield* nukoBotMergeRecheckAction({
-          pullRequestUrl: "https://github.com/nuko-nova-dynamics/nuko/pull/501",
+          pullRequestUrl: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/501",
           headSha: HEAD,
           baseSha: BASE,
           baseRef: "main",
@@ -478,7 +478,7 @@ describe("Dec 6 replay eval (real production code, PR 3 RSI & Merge Gate v2)", (
           filename: `apps/server/src/nuko/file_${idx}.ts`,
         }));
         const hundredDisjoint = yield* nukoBotMergeRecheckAction({
-          pullRequestUrl: "https://github.com/nuko-nova-dynamics/nuko/pull/501",
+          pullRequestUrl: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/501",
           headSha: HEAD,
           baseSha: BASE,
           baseRef: "main",
@@ -492,7 +492,7 @@ describe("Dec 6 replay eval (real production code, PR 3 RSI & Merge Gate v2)", (
         expect(hundredDisjoint.next).toContain("Report it merged.");
 
         const sensitiveLanded = yield* nukoBotMergeRecheckAction({
-          pullRequestUrl: "https://github.com/nuko-nova-dynamics/nuko/pull/501",
+          pullRequestUrl: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/501",
           headSha: HEAD,
           baseSha: BASE,
           baseRef: "main",

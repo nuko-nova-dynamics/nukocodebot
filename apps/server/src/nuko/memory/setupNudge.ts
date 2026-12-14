@@ -11,7 +11,7 @@ import { configuredSettings, type MemorySettings, sharedMemoryOff } from "./conf
 
 /** The guide's shared memory section, linked from Settings and from the Bot's nudge. */
 const SHARED_MEMORY_GUIDE_URL =
-  "https://github.com/nuko-nova-dynamics/nuko/blob/main/docs/nuko/getting-started.md#shared-bot-memory";
+  "https://github.com/nuko-nova-dynamics/nukocodebot/blob/main/docs/nuko/getting-started.md#shared-bot-memory";
 
 /** At most one nudge per install in this window, after each Bot's first. */
 export const MEMORY_SETUP_NUDGE_INTERVAL_MS = 7 * 86_400_000;

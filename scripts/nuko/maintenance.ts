@@ -462,13 +462,20 @@ export function assertRemote(repo: string, name: "origin" | "upstream", sandbox?
         throw new Error(`Sandbox ${name} must be a bare clone inside the disposable home.`);
       }
     } else {
-      const expected = name === "origin" ? "nuko-nova-dynamics/nuko" : "pingdotgg/t3code";
+      // origin: the public repository, or the private one it was published from (until the
+      // fleet switches over).
+      const expected =
+        name === "origin"
+          ? ["nuko-nova-dynamics/nukocodebot", "nuko-nova-dynamics/nuko"]
+          : ["pingdotgg/t3code"];
       if (
-        !["https://github.com/", "git@github.com:", "ssh://git@github.com/"].some(
-          (prefix) => url === prefix + expected || url === prefix + expected + ".git",
+        !["https://github.com/", "git@github.com:", "ssh://git@github.com/"].some((prefix) =>
+          expected.some(
+            (repoName) => url === prefix + repoName || url === prefix + repoName + ".git",
+          ),
         )
       )
-        throw new Error(`Expected ${name} to be ${expected}.`);
+        throw new Error(`Expected ${name} to be ${expected.join(" or ")}.`);
     }
   }
 }

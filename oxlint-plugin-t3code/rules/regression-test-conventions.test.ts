@@ -21,24 +21,24 @@ describe(RULE, () => {
       import { assert, describe, expect, it } from "@effect/vitest";
       import * as Effect from "effect/Effect";
 
-      // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
+      // Regression for #563
       it("#563 keeps the approval card", () => {
         expect(1).toBe(1);
       });
 
-      // Regression for #570: https://github.com/nuko-nova-dynamics/nuko/pull/570
+      // Regression for #570
       describe("bot relay", () => {
         it.effect("#570 relays the answer", () =>
           Effect.sync(() => assert.equal(1, 1)),
         );
       });
 
-      // Regression for a1b2c3d: https://github.com/nuko-nova-dynamics/nuko/commit/a1b2c3d
+      // Regression for a1b2c3d: https://github.com/nuko-nova-dynamics/nukocodebot/commit/a1b2c3d
       it.each([1, 2])("a1b2c3d handles %s", (value) => {
         expect(value).toBeGreaterThan(0);
       });
 
-      // Known failure: regressed on main; originally fixed by #580 https://github.com/nuko-nova-dynamics/nuko/pull/580
+      // Known failure: regressed on main; originally fixed by #580
       it.fails("#580 known failure: drops the queued message", () => {
         expect(0).toBe(1);
       });
@@ -50,12 +50,12 @@ describe(RULE, () => {
     `
       import { expect, it } from "@effect/vitest";
 
-      // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
+      // Regression for #563
       it("#563 keeps the approval card", () => {
         expect(1).toBe(1);
       });
 
-      // Known failure: regressed on main; originally fixed by #580 https://github.com/nuko-nova-dynamics/nuko/pull/580
+      // Known failure: regressed on main; originally fixed by #580
       it.fails("#580 known failure: drops the queued message", () => {
         expect(0).toBe(1);
       });
@@ -67,7 +67,7 @@ describe(RULE, () => {
     `
       import { expect, it } from "@effect/vitest";
 
-      // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
+      // Regression for #563
       // The card broke again in #612 when the queue moved.
       it("#563 keeps the approval card", () => {
         expect(1).toBe(1);
@@ -79,7 +79,7 @@ describe(RULE, () => {
   lowValueCommentsElsewhere.invalid(
     "still reports a Regression for line outside regression files",
     `
-      // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
+      // Regression for #563
       export const value = 1;
     `,
     expectMessage(/Drop the PR or issue number/),
@@ -98,16 +98,16 @@ describe(RULE, () => {
     `
       import { describe, expect, it } from "@effect/vitest";
 
-      // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
+      // Regression for #563
       it.skip("#563 skipped", () => { expect(1).toBe(1); });
-      // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
+      // Regression for #563
       it.only("#563 focused", () => { expect(1).toBe(1); });
       it.todo("#563 later");
-      // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
+      // Regression for #563
       it.skipIf(true)("#563 gated", () => { expect(1).toBe(1); });
-      // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
+      // Regression for #563
       it.runIf(false)("#563 gated", () => { expect(1).toBe(1); });
-      // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
+      // Regression for #563
       xit("#563 x", () => { expect(1).toBe(1); });
       xdescribe("group", () => {});
       describe.skip("group", () => {});
@@ -123,14 +123,24 @@ describe(RULE, () => {
       import { expect, it } from "@effect/vitest";
       it("#563 keeps the approval card", () => { expect(1).toBe(1); });
     `,
-    expectMessage(/Regression for #563: https/),
+    expectMessage(/Regression for #563` \(this test's tag/),
+  );
+
+  rule.invalid(
+    "reports a tag followed by something other than a link",
+    `
+      import { expect, it } from "@effect/vitest";
+      // Regression for #7: htp://example.com/pull/7
+      it("#7 keeps the approval card", () => { expect(1).toBe(1); });
+    `,
+    expectMessage(/Regression for #563` \(this test's tag/),
   );
 
   rule.invalid(
     "reports a comment that names another tag",
     `
       import { expect, it } from "@effect/vitest";
-      // Regression for #999: https://github.com/nuko-nova-dynamics/nuko/pull/999
+      // Regression for #999
       it("#563 keeps the approval card", () => { expect(1).toBe(1); });
     `,
     expectMessage(/this test's tag/),
@@ -140,7 +150,7 @@ describe(RULE, () => {
     "reports a title without a PR or commit tag",
     `
       import { expect, it } from "@effect/vitest";
-      // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
+      // Regression for #563
       it("keeps the approval card", () => { expect(1).toBe(1); });
     `,
     expectMessage(/title starts with the fix PR number/),
@@ -150,7 +160,7 @@ describe(RULE, () => {
     "reports a known failure title without it.fails",
     `
       import { expect, it } from "@effect/vitest";
-      // Regression for #580: https://github.com/nuko-nova-dynamics/nuko/pull/580
+      // Regression for #580
       it("#580 known failure: drops the message", () => { expect(0).toBe(1); });
     `,
     expectMessage(/must be registered with `it.fails`/),
@@ -160,7 +170,7 @@ describe(RULE, () => {
     "reports it.fails without known failure in the title, and without its comment",
     `
       import { expect, it } from "@effect/vitest";
-      // Regression for #580: https://github.com/nuko-nova-dynamics/nuko/pull/580
+      // Regression for #580
       it.fails("#580 drops the message", () => { expect(0).toBe(1); });
     `,
     (output) => {
@@ -174,11 +184,11 @@ describe(RULE, () => {
     `
       import { it } from "@effect/vitest";
       import * as Effect from "effect/Effect";
-      // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
+      // Regression for #563
       it("#563 nothing", () => {});
-      // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
+      // Regression for #563
       it.effect("#563 nothing either", () => Effect.void);
-      // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
+      // Regression for #563
       it.effect("#563 empty gen", () => Effect.gen(function* () {}));
     `,
     (output) => assert.lengthOf(output.match(/has an empty body/g) ?? [], 3),
@@ -188,9 +198,9 @@ describe(RULE, () => {
     "reports a test that never asserts",
     `
       import { it } from "@effect/vitest";
-      // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
+      // Regression for #563
       it("#563 runs code", () => { const value = 1 + 1; void value; });
-      // Regression for #564: https://github.com/nuko-nova-dynamics/nuko/pull/564
+      // Regression for #564
       it("#564 only mentions expect in a comment", () => {
         const value = 1 + 1;
         // expect(value).toBe(2);

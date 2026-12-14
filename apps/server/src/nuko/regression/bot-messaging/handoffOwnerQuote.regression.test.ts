@@ -9,7 +9,7 @@ import { setNukoOwner } from "../../owner.ts";
 // These tests assert the text Alex's installs get.
 beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
-// Regression for #624: https://github.com/nuko-nova-dynamics/nuko/pull/624
+// Regression for #624
 it("#624 attaches owner verbatim quotes only when the Bot handoff is about that message", () => {
   // Exact incident: Alex's unrelated Bot-setup steer must not attach to a message for Example Studio Ecuador.
   expect(

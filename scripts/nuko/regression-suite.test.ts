@@ -81,11 +81,11 @@ describe("regression suite runner", () => {
     const args = statusArgs(
       "68732591b7",
       emptySummary("No tracked *.regression.test.ts files"),
-      "nuko-nova-dynamics/nuko",
+      "nuko-nova-dynamics/nukocodebot",
     );
     expect(args).toContain("state=failure");
     expect(args).toContain("context=nuko/regression-suite");
-    expect(args).toContain("repos/nuko-nova-dynamics/nuko/statuses/68732591b7");
+    expect(args).toContain("repos/nuko-nova-dynamics/nukocodebot/statuses/68732591b7");
     expect(() => statusArgs("main; rm -rf /", emptySummary("x"), "a/b")).toThrow(/commit SHA/);
   });
 
@@ -107,9 +107,9 @@ describe("regression suite runner", () => {
       headRefOid: head,
       body: "Regression-waiver: #1 x",
     });
-    const ours = "https://github.com/nuko-nova-dynamics/nuko/pull/7";
+    const ours = "https://github.com/nuko-nova-dynamics/nukocodebot/pull/7";
     const fork = "https://github.com/someone/nuko/pull/7";
-    const repository = "nuko-nova-dynamics/nuko";
+    const repository = "nuko-nova-dynamics/nukocodebot";
     const check = (view: ReturnType<typeof pr> | undefined, explicit: boolean) =>
       waiverBody({ view, repository, sha, explicit });
     expect(check(pr(ours), true)).toEqual({ body: "Regression-waiver: #1 x" });
@@ -124,18 +124,18 @@ describe("regression suite runner", () => {
   });
 
   it("posts to the named repository on github.com, takes only PR numbers or URLs, and needs every field", () => {
-    const args = statusArgs("a".repeat(40), emptySummary("x"), "nuko-nova-dynamics/nuko");
+    const args = statusArgs("a".repeat(40), emptySummary("x"), "nuko-nova-dynamics/nukocodebot");
     expect(args.slice(0, 6)).toEqual([
       "api",
       "--hostname",
       "github.com",
       "--method",
       "POST",
-      `repos/nuko-nova-dynamics/nuko/statuses/${"a".repeat(40)}`,
+      `repos/nuko-nova-dynamics/nukocodebot/statuses/${"a".repeat(40)}`,
     ]);
     expect(() => parseArgs(["--pr", "--jq=keys"])).toThrow(/PR number or a github.com PR URL/);
-    expect(parseArgs(["--pr", "https://github.com/nuko-nova-dynamics/nuko/pull/7"]).pr).toBe(
-      "https://github.com/nuko-nova-dynamics/nuko/pull/7",
+    expect(parseArgs(["--pr", "https://github.com/nuko-nova-dynamics/nukocodebot/pull/7"]).pr).toBe(
+      "https://github.com/nuko-nova-dynamics/nukocodebot/pull/7",
     );
     expect(parsePrView("{}")).toBeUndefined();
     expect(parsePrView("not json")).toBeUndefined();

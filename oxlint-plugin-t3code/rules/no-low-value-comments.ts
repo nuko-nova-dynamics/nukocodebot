@@ -9,10 +9,11 @@ const TASK_MARKER_PATTERN = /\b(?:TODO|FIXME|XXX|HACK)\b/u;
 // `regression: #123` and `quarantine: #123` test markers exist to carry the number.
 const TEST_MARKER_PATTERN = /^\s*(?:regression|quarantine):/u;
 // nuko: in *.regression.test.ts only, the two comments t3code/regression-test-conventions
-// requires: `Regression for #563: <url>` and `Known failure: ... originally fixed by #563 <url>`.
+// requires: `Regression for #563` and `Known failure: ... originally fixed by #563`, each
+// optionally followed by a link.
 const REGRESSION_FILE_PATTERN = /\.regression\.test\.[cm]?[jt]sx?$/u;
 const REGRESSION_LINK_PATTERN =
-  /^\s*(?:Regression for (?:#\d+|[0-9a-f]{7,40}):\s*https?:\/\/\S+|Known failure:.*?originally fixed by (?:#\d+|[0-9a-f]{7,40})\s+https?:\/\/\S+)\s*$/u;
+  /^\s*(?:Regression for (?:#\d+|[0-9a-f]{7,40})(?::\s*https?:\/\/\S+)?|Known failure:.*?originally fixed by (?:#\d+|[0-9a-f]{7,40})(?:\s+https?:\/\/\S+)?)\s*$/u;
 const TASK_LINK_PATTERN = /#\d+|https?:\/\//u;
 // `owner/repo#123` names an external tracker; a bare `#123` is our own history.
 const BARE_ISSUE_REF_PATTERN = /(?<![\w/&#-])#[1-9]\d{2,4}(?![\w-])/u;

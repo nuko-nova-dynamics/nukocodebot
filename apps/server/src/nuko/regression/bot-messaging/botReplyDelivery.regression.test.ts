@@ -70,7 +70,7 @@ import {
 } from "../../botChat/replyToSender.testkit.ts";
 
 describe("nukoDeliverBotReply", () => {
-  // Regression for #678: https://github.com/nuko-nova-dynamics/nuko/pull/678
+  // Regression for #678
   it.effect(
     "#678 replays 12:53–12:55 PM ET: both replies reach the requester without the owner's screenshot update",
     () => {
@@ -111,7 +111,7 @@ describe("nukoDeliverBotReply", () => {
     },
   );
 
-  // Regression for #678: https://github.com/nuko-nova-dynamics/nuko/pull/678
+  // Regression for #678
   it.effect("#678 routes separate answers and named sections only to their own requesters", () => {
     const nico = fromBot(chief, { nukoBotTurn: { bot: "Nico" } });
     const other = fromBot(peer, { id: "peer", nukoBotTurn: { bot: "Peer" } });
@@ -133,7 +133,7 @@ describe("nukoDeliverBotReply", () => {
     });
   });
 
-  // Regression for #678: https://github.com/nuko-nova-dynamics/nuko/pull/678
+  // Regression for #678
   it.effect("#678 stops a mixed answer at a label for someone outside the turn", () => {
     const bot = fromBot(peer, { nukoBotTurn: { bot: "Example Studio" } });
     const { threads, sent } = world({
@@ -154,7 +154,7 @@ describe("nukoDeliverBotReply", () => {
     });
   });
 
-  // Regression for #678: https://github.com/nuko-nova-dynamics/nuko/pull/678
+  // Regression for #678
   it.effect("#678 preserves the owner route when the same Bot adds a pending question", () => {
     const owner = fromBot(peer, { nukoBotTurn: { bot: "Peer", personRunId: "original" } });
     const other = fromBot(peer, { id: "follow-up", nukoBotTurn: { bot: "Peer" } });
@@ -172,7 +172,7 @@ describe("nukoDeliverBotReply", () => {
     });
   });
 
-  // Regression for c22e84fb29: https://github.com/nuko-nova-dynamics/nuko/commit/c22e84fb29
+  // Regression for c22e84fb29
   it.effect(
     "c22e84fb29 sends a Bot's answer back to the Bot whose message started its turn, once",
     () => {
@@ -195,7 +195,7 @@ describe("nukoDeliverBotReply", () => {
     },
   );
 
-  // Regression for #623: https://github.com/nuko-nova-dynamics/nuko/pull/623
+  // Regression for #623
   it.effect(
     "#623 queues Bot-to-Bot answers unconditionally while non-Bot recipients still use auto",
     () => {
@@ -219,7 +219,7 @@ describe("nukoDeliverBotReply", () => {
     },
   );
 
-  // Regression for d5d4be75a7: https://github.com/nuko-nova-dynamics/nuko/commit/d5d4be75a7
+  // Regression for d5d4be75a7
   it.effect(
     "d5d4be75a7 tells a Bot only that the turn ended when its message joined someone else's",
     () => {
@@ -243,7 +243,7 @@ describe("nukoDeliverBotReply", () => {
     },
   );
 
-  // Regression for 01fc817127: https://github.com/nuko-nova-dynamics/nuko/commit/01fc817127
+  // Regression for 01fc817127
   it.effect(
     "01fc817127 tells the Bot that started a turn Alex joined that its message started it",
     () => {
@@ -268,7 +268,7 @@ describe("nukoDeliverBotReply", () => {
   );
 
   // Unread, the next turn answers it; cancelled by Stop, the provider never received it.
-  // Regression for 2de84d3f2a: https://github.com/nuko-nova-dynamics/nuko/commit/2de84d3f2a
+  // Regression for 2de84d3f2a
   it.effect.each(["pending", "cancelled"])(
     "2de84d3f2a leaves out a steer the turn did not read (%s)",
     (status) => {
@@ -294,7 +294,7 @@ describe("nukoDeliverBotReply", () => {
     },
   );
 
-  // Regression for 01fc817127: https://github.com/nuko-nova-dynamics/nuko/commit/01fc817127
+  // Regression for 01fc817127
   it.effect(
     "01fc817127 sends the answer as data when the asker's live turn started in broader modes",
     () => {
@@ -316,7 +316,7 @@ describe("nukoDeliverBotReply", () => {
     },
   );
 
-  // Regression for 4d7a2716b2: https://github.com/nuko-nova-dynamics/nuko/commit/4d7a2716b2
+  // Regression for 4d7a2716b2
   it.effect(
     "4d7a2716b2 still tells the next Bot when a send fails, then fails so the outbox retries",
     () => {
@@ -335,7 +335,7 @@ describe("nukoDeliverBotReply", () => {
     },
   );
 
-  // Regression for e14fee4cf8: https://github.com/nuko-nova-dynamics/nuko/commit/e14fee4cf8
+  // Regression for e14fee4cf8
   it.effect(
     "e14fee4cf8 sends the answer as data when the answering Bot runs in narrower modes",
     () => {
@@ -358,7 +358,7 @@ describe("nukoDeliverBotReply", () => {
   );
 
   // Sending files is still one Bot messaging another, the handoff an answer goes back for.
-  // Regression for dd19bbdc71: https://github.com/nuko-nova-dynamics/nuko/commit/dd19bbdc71
+  // Regression for dd19bbdc71
   it.effect(
     "dd19bbdc71 answers a message sent with t3_thread_send_attachments like any other",
     () => {
@@ -390,7 +390,7 @@ describe("nukoDeliverBotReply", () => {
     },
   );
 
-  // Regression for dd19bbdc71: https://github.com/nuko-nova-dynamics/nuko/commit/dd19bbdc71
+  // Regression for dd19bbdc71
   it.effect(
     "dd19bbdc71 tells each Bot the turn ended when it ended in tool calls with no text",
     () => {
@@ -420,7 +420,7 @@ describe("nukoDeliverBotReply", () => {
     },
   );
 
-  // Regression for dd575af1a2: https://github.com/nuko-nova-dynamics/nuko/commit/dd575af1a2
+  // Regression for dd575af1a2
   it.effect("dd575af1a2 sends the answer when the Bot only told the asker it was on it", () => {
     const { threads, sent } = world({
       messages: [fromBot(chief), answer("Found it: the watch had the wrong mailbox.")],
@@ -435,7 +435,7 @@ describe("nukoDeliverBotReply", () => {
     });
   });
 
-  // Regression for 4d7a2716b2: https://github.com/nuko-nova-dynamics/nuko/commit/4d7a2716b2
+  // Regression for 4d7a2716b2
   it.effect(
     "4d7a2716b2 sends the answer when an earlier send only quoted it among other text",
     () => {
@@ -477,7 +477,7 @@ describe("nukoDeliverBotReply", () => {
   );
 
   // As an ACP agent records them: text with no phase, each closed by the tool call after it.
-  // Regression for 034793035c: https://github.com/nuko-nova-dynamics/nuko/commit/034793035c
+  // Regression for 034793035c
   it.effect.each([
     { name: "no reply after its last tool call", final: undefined },
     { name: "a reply after its last tool call", final: "The watch was refused." },
@@ -511,7 +511,7 @@ describe("nukoDeliverBotReply", () => {
   });
 
   // The provider labels a progress update itself, so an answer it left unlabelled stays one.
-  // Regression for 6067faaaca: https://github.com/nuko-nova-dynamics/nuko/commit/6067faaaca
+  // Regression for 6067faaaca
   it.effect("6067faaaca trusts the labels of a turn its provider labelled", () => {
     const { threads, sent } = world({
       messages: [
@@ -534,7 +534,7 @@ describe("nukoDeliverBotReply", () => {
     });
   });
 
-  // Regression for 9fe2c47642: https://github.com/nuko-nova-dynamics/nuko/commit/9fe2c47642
+  // Regression for 9fe2c47642
   it.effect("9fe2c47642 does not send an update a subagent launch followed as the answer", () => {
     const { threads, sent } = world({
       messages: [fromBot(chief), answer("I'll ask a subagent.", "message-update")],
@@ -550,7 +550,7 @@ describe("nukoDeliverBotReply", () => {
   });
 
   // ACP keeps a message open across a tool call that arrives mid-sentence or inside code.
-  // Regression for 9fe2c47642: https://github.com/nuko-nova-dynamics/nuko/commit/9fe2c47642
+  // Regression for 9fe2c47642
   it.effect("9fe2c47642 sends an answer it was still writing after the tool call started", () => {
     const at = (ms: number) => DateTime.makeUnsafe(1_000_000 + ms);
     const text = "Checked `umask 027`; the watch was refused.";
@@ -577,7 +577,7 @@ describe("nukoDeliverBotReply", () => {
   });
 
   // As Claude records a Stop hook: the answer is marked final, the hook's work and its reply follow.
-  // Regression for 915592cf4c: https://github.com/nuko-nova-dynamics/nuko/commit/915592cf4c
+  // Regression for 915592cf4c
   it.effect("915592cf4c keeps the answer a Stop hook continued past", () => {
     const { threads, sent } = world({
       messages: [
@@ -607,7 +607,7 @@ describe("nukoDeliverBotReply", () => {
     });
   });
 
-  // Regression for 915592cf4c: https://github.com/nuko-nova-dynamics/nuko/commit/915592cf4c
+  // Regression for 915592cf4c
   it.effect("915592cf4c cuts a long answer without splitting a character in two", () => {
     const long = `${"a".repeat(19_999)}🚀 and the rest.`;
     const { threads, sent } = world({ messages: [fromBot(chief), answer(long)] });
@@ -620,7 +620,7 @@ describe("nukoDeliverBotReply", () => {
     });
   });
 
-  // Regression for 034793035c: https://github.com/nuko-nova-dynamics/nuko/commit/034793035c
+  // Regression for 034793035c
   it.effect(
     "034793035c sends text the provider marked final even when a tool call follows it",
     () => {
@@ -646,7 +646,7 @@ describe("nukoDeliverBotReply", () => {
     },
   );
 
-  // Regression for 0a96ff9331: https://github.com/nuko-nova-dynamics/nuko/commit/0a96ff9331
+  // Regression for 0a96ff9331
   it.effect("0a96ff9331 does not send text a steer cut off as the answer", () => {
     const { threads, sent } = world({
       messages: [fromBot(chief), answer("Checking the wat", "message-cut")],
@@ -664,7 +664,7 @@ describe("nukoDeliverBotReply", () => {
     });
   });
 
-  // Regression for 0a96ff9331: https://github.com/nuko-nova-dynamics/nuko/commit/0a96ff9331
+  // Regression for 0a96ff9331
   it.effect("0a96ff9331 tells the asker the turn ended when it only said it was on it", () => {
     const { threads, sent } = world({
       messages: [fromBot(chief)],
@@ -681,7 +681,7 @@ describe("nukoDeliverBotReply", () => {
     });
   });
 
-  // Regression for 0a96ff9331: https://github.com/nuko-nova-dynamics/nuko/commit/0a96ff9331
+  // Regression for 0a96ff9331
   it.effect("0a96ff9331 fails, so the outbox retries, when a Bot cannot be read", () => {
     const bot = world({ messages: [fromBot(chief), answer("Done.")], unreadable: report });
     const asker = world({ messages: [fromBot(chief), answer("Done.")], unreadable: chief });
@@ -693,7 +693,7 @@ describe("nukoDeliverBotReply", () => {
     });
   });
 
-  // Regression for dd575af1a2: https://github.com/nuko-nova-dynamics/nuko/commit/dd575af1a2
+  // Regression for dd575af1a2
   it.effect(
     "dd575af1a2 does not send commentary as the answer when the turn wrote no final one",
     () => {
@@ -718,7 +718,7 @@ describe("nukoDeliverBotReply", () => {
     },
   );
 
-  // Regression for e14fee4cf8: https://github.com/nuko-nova-dynamics/nuko/commit/e14fee4cf8
+  // Regression for e14fee4cf8
   it.effect(
     "e14fee4cf8 sends nothing for an answer to a delivered reply, so two Bots never loop",
     () => {
@@ -731,7 +731,7 @@ describe("nukoDeliverBotReply", () => {
     },
   );
 
-  // Regression for e14fee4cf8: https://github.com/nuko-nova-dynamics/nuko/commit/e14fee4cf8
+  // Regression for e14fee4cf8
   it.effect(
     "e14fee4cf8 skips a Bot it wrote to, a worker sender and a failed turn, not a refused send",
     () => {
@@ -807,7 +807,7 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
       );
     });
 
-  // Regression for c84d4bcb26: https://github.com/nuko-nova-dynamics/nuko/commit/c84d4bcb26
+  // Regression for c84d4bcb26
   it.effect("c84d4bcb26 answers another Bot's worker that messaged it by name, as the Bot", () => {
     const { threads, sent } = world({
       messages: [fromBot(filmThread), answer("Yes: the L4 box renders it.")],
@@ -826,7 +826,7 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
     });
   });
 
-  // Regression for c84d4bcb26: https://github.com/nuko-nova-dynamics/nuko/commit/c84d4bcb26
+  // Regression for c84d4bcb26
   it.effect("c84d4bcb26 pushes the answer to a thread on a linked machine, once per run", () => {
     const { threads, sent } = world({ messages: [fromLinked(), answer("Yes, after 6 pm.")] });
     const pushed: Array<NukoLinkedBotReply> = [];
@@ -847,7 +847,7 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
     );
   });
 
-  // Regression for a87c89fef1: https://github.com/nuko-nova-dynamics/nuko/commit/a87c89fef1
+  // Regression for a87c89fef1
   it.effect(
     "a87c89fef1 leaves a linked Bot to its watch and the Bot's own linked worker to the Bot",
     () => {
@@ -878,7 +878,7 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
     },
   );
 
-  // Regression for #614: https://github.com/nuko-nova-dynamics/nuko/pull/614
+  // Regression for #614
   it.effect(
     "#614 sends nothing to an already-settled thread so it is never unsettled by a Bot reply",
     () => {
@@ -893,7 +893,7 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
     },
   );
 
-  // Regression for a87c89fef1: https://github.com/nuko-nova-dynamics/nuko/commit/a87c89fef1
+  // Regression for a87c89fef1
   it.effect(
     "a87c89fef1 sends nothing to a thread above the Bot's modes, where it would start a turn",
     () => {
@@ -908,7 +908,7 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
     },
   );
 
-  // Regression for a87c89fef1: https://github.com/nuko-nova-dynamics/nuko/commit/a87c89fef1
+  // Regression for a87c89fef1
   it.effect(
     "a87c89fef1 skips a thread the Bot already answered by name or naming this machine",
     () => {
@@ -942,7 +942,7 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
     },
   );
 
-  // Regression for c842f0898e: https://github.com/nuko-nova-dynamics/nuko/commit/c842f0898e
+  // Regression for c842f0898e
   it.effect(
     "c842f0898e still answers a linked thread after a send to a thread here with its id",
     () => {
@@ -963,7 +963,7 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
     },
   );
 
-  // Regression for c84d4bcb26: https://github.com/nuko-nova-dynamics/nuko/commit/c84d4bcb26
+  // Regression for c84d4bcb26
   it.effect("c84d4bcb26 fails so the outbox retries while linked sends are not ready yet", () => {
     const { threads } = world({ messages: [fromLinked(), answer("Done.")] });
     return Effect.gen(function* () {
@@ -975,7 +975,7 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
 
 // The main model failed after Peer joined Nico's turn; the backup continued it with a copy of
 // Nico's message, or the usage limit reset and the server resumed it with its own prompt.
-// Regression for 0a96ff9331: https://github.com/nuko-nova-dynamics/nuko/commit/0a96ff9331
+// Regression for 0a96ff9331
 it.effect.each([
   {
     name: "on the backup model",
@@ -1021,7 +1021,7 @@ it.effect.each([
   },
 );
 
-// Regression for 2de84d3f2a: https://github.com/nuko-nova-dynamics/nuko/commit/2de84d3f2a
+// Regression for 2de84d3f2a
 it.effect(
   "2de84d3f2a answers the Bot that asked after the turn was stopped and resumed many times",
   () => {
@@ -1053,7 +1053,7 @@ it.effect(
 
 // The turn ended while a subagent it awaits still ran; a restart cut the subagent, and recovery
 // continued the completed turn. The asker hears the work goes on, then the answer once.
-// Regression for c8d5d2f587: https://github.com/nuko-nova-dynamics/nuko/commit/c8d5d2f587
+// Regression for c8d5d2f587
 it.effect(
   "c8d5d2f587 answers through a continuation of a completed turn whose awaited work a restart cut",
   () => {
@@ -1107,7 +1107,7 @@ it.effect(
   },
 );
 
-// Regression for c8d5d2f587: https://github.com/nuko-nova-dynamics/nuko/commit/c8d5d2f587
+// Regression for c8d5d2f587
 it.effect(
   "c8d5d2f587 tells a Bot that joined the turn the work goes on when it ends with work running",
   () => {
@@ -1127,7 +1127,7 @@ it.effect(
   },
 );
 
-// Regression for #345: https://github.com/nuko-nova-dynamics/nuko/pull/345
+// Regression for #345
 it.effect.each([
   { name: "an older unrelated run", owner: { runId: olderRun.id }, holds: false },
   { name: "the completing run", owner: { runId }, holds: true },
@@ -1169,7 +1169,7 @@ it.effect.each([
   });
 });
 
-// Regression for #345: https://github.com/nuko-nova-dynamics/nuko/pull/345
+// Regression for #345
 it.effect(
   "#345 holds a continued reply for its source run's work but never quotes old commentary",
   () => {
@@ -1204,7 +1204,7 @@ it.effect(
 
 // As restart recovery continues a turn: a continuation that failed before its prompt is itself
 // continued, keyed by its own run, so the chain runs through a failed, unstarted run.
-// Regression for eb00c3ca74: https://github.com/nuko-nova-dynamics/nuko/commit/eb00c3ca74
+// Regression for eb00c3ca74
 it.effect("eb00c3ca74 answers once through a continuation whose first start failed", () => {
   const failedStart = RunId.make("run-health-continue-failed");
   const retried = RunId.make("run-health-continue-retried");
@@ -1256,7 +1256,7 @@ it.effect("eb00c3ca74 answers once through a continuation whose first start fail
   });
 });
 
-// Regression for 4d7a2716b2: https://github.com/nuko-nova-dynamics/nuko/commit/4d7a2716b2
+// Regression for 4d7a2716b2
 it.effect(
   "4d7a2716b2 answers the Bot whose message started a turn a restart cut off and resumed",
   () => {
@@ -1393,7 +1393,7 @@ describe("a Bot's owed answer across a restart", () => {
 
   const asked = [fromBot(chief), answer("The watch was refused.")];
 
-  // Regression for #345: https://github.com/nuko-nova-dynamics/nuko/pull/345
+  // Regression for #345
   it.effect(
     "#345 delivers the finished answer through the outbox while an older task still runs",
     () => {
@@ -1430,7 +1430,7 @@ describe("a Bot's owed answer across a restart", () => {
     },
   );
 
-  // Regression for 4d7a2716b2: https://github.com/nuko-nova-dynamics/nuko/commit/4d7a2716b2
+  // Regression for 4d7a2716b2
   it.effect(
     "4d7a2716b2 before the turn settles: nothing is owed until its continuation completes",
     () => {
@@ -1466,7 +1466,7 @@ describe("a Bot's owed answer across a restart", () => {
     },
   );
 
-  // Regression for 4d7a2716b2: https://github.com/nuko-nova-dynamics/nuko/commit/4d7a2716b2
+  // Regression for 4d7a2716b2
   it.effect.each([
     { name: "before the worker claimed it", claimed: false },
     { name: "while the old process ran it", claimed: true },
@@ -1498,7 +1498,7 @@ describe("a Bot's owed answer across a restart", () => {
     },
   );
 
-  // Regression for 4d7a2716b2: https://github.com/nuko-nova-dynamics/nuko/commit/4d7a2716b2
+  // Regression for 4d7a2716b2
   it.effect(
     "4d7a2716b2 after the send, before the effect was marked done: runs again, sends nothing",
     () => {
@@ -1526,7 +1526,7 @@ describe("a Bot's owed answer across a restart", () => {
     },
   );
 
-  // Regression for 0a96ff9331: https://github.com/nuko-nova-dynamics/nuko/commit/0a96ff9331
+  // Regression for 0a96ff9331
   it.effect(
     "0a96ff9331 owes the answer when a turn the usage limit stopped resumes and completes",
     () => {
@@ -1549,7 +1549,7 @@ describe("a Bot's owed answer across a restart", () => {
     },
   );
 
-  // Regression for 4d7a2716b2: https://github.com/nuko-nova-dynamics/nuko/commit/4d7a2716b2
+  // Regression for 4d7a2716b2
   it.effect(
     "4d7a2716b2 owes nothing for a turn no Bot's message started, or on a thread that is no Bot",
     () => {
@@ -1658,7 +1658,7 @@ describe("the event sink", () => {
     return { thread, run, askFromNico, providerInstanceId };
   };
 
-  // Regression for 0a96ff9331: https://github.com/nuko-nova-dynamics/nuko/commit/0a96ff9331
+  // Regression for 0a96ff9331
   it.effect(
     "0a96ff9331 records a Bot's owed answer in the commit that completes its turn, once",
     () =>
@@ -1709,7 +1709,7 @@ describe("the event sink", () => {
       }).pipe(Effect.provide(layer)),
   );
 
-  // Regression for #345: https://github.com/nuko-nova-dynamics/nuko/pull/345
+  // Regression for #345
   it.effect(
     "#345 keeps the original run on a re-sent provider roster and delivers the new answer",
     () =>
@@ -1822,7 +1822,7 @@ describe("a Bot's answer from the projection store", () => {
   const providerInstanceId = ProviderInstanceId.make("claudeAgent");
   const modelSelection = { instanceId: providerInstanceId, model: "claude-opus-5-5" };
 
-  // Regression for c22e84fb29: https://github.com/nuko-nova-dynamics/nuko/commit/c22e84fb29
+  // Regression for c22e84fb29
   it.effect(
     "c22e84fb29 a Bot's answer reaches the Bot that asked, read from the real projection store",
     () =>

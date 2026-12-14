@@ -10,7 +10,7 @@ import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
 import { ensureBotWakeBatch, makeBotWakeBatch } from "../../botWakeBatch.ts";
 import { bot, wake } from "../../botWakeBatch.testkit.ts";
 
-// Regression for 6405946bbd: https://github.com/nuko-nova-dynamics/nuko/commit/6405946bbd
+// Regression for 6405946bbd
 it.effect("6405946bbd a batch cut short by a crash is sent again under its first id", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient;
@@ -31,7 +31,7 @@ it.effect("6405946bbd a batch cut short by a crash is sent again under its first
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-// Regression for c776b9d217: https://github.com/nuko-nova-dynamics/nuko/commit/c776b9d217
+// Regression for c776b9d217
 it.effect(
   "c776b9d217 ends held for a batch watch that no longer exists go out on the next sweep",
   () =>
@@ -46,7 +46,7 @@ it.effect(
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-// Regression for c776b9d217: https://github.com/nuko-nova-dynamics/nuko/commit/c776b9d217
+// Regression for c776b9d217
 it.effect("c776b9d217 a wake table from an earlier build gets the columns it lacks", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient;
@@ -63,7 +63,7 @@ it.effect("c776b9d217 a wake table from an earlier build gets the columns it lac
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-// Regression for #645: https://github.com/nuko-nova-dynamics/nuko/pull/645
+// Regression for #645
 it.effect(
   "#645 collapses duplicate notifications for the same run while preserving distinct runs and folded replies",
   () =>
