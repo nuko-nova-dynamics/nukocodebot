@@ -34,6 +34,7 @@ const botId = ThreadId.make("bot-ada");
 const workerId = ThreadId.make("worker-tests");
 const otherBotId = ThreadId.make("bot-bea");
 const otherWorkerId = ThreadId.make("worker-of-bea");
+// Fake paths under a root no OS aliases: macOS links /home elsewhere, which the path check refuses.
 const workspace = "/code/app";
 const at = DateTime.makeUnsafe("2026-11-28T10:00:00Z");
 
@@ -210,7 +211,7 @@ const makeWorld = (
     Layer.mock(Project.ProjectService)({
       getById: (id) =>
         Effect.succeedSome({
-          workspaceRoot: id === "assigned-project" ? "/home/user/assigned" : workspace,
+          workspaceRoot: id === "assigned-project" ? "/code/assigned" : workspace,
         } as never),
     }),
     Layer.mock(ServerConfig.ServerConfig)({
@@ -465,9 +466,9 @@ it.effect("enforces launch ownership, the credential floor, and handoff on the l
       [
         command("safe", "vp test run"),
         command("handoff", "vp test run"),
-        command("secret", "cat /home/user/other/.env"),
-        command("outside", "ls /home/user/other"),
-        command("assigned", "ls /home/user/assigned"),
+        command("secret", "cat /code/other/.env"),
+        command("outside", "ls /code/other"),
+        command("assigned", "ls /code/assigned"),
         command("person", "app", { kind: "mcp-elicitation" }),
       ],
       botId,
