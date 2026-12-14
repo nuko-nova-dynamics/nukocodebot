@@ -11,9 +11,14 @@ export const idle = { watching: 0, turn_ended_at: "2026-12-09T18:00:00.000Z", se
 export const now = Date.parse("2026-12-09T18:30:00.000Z");
 export const top = { parent_thread_id: null };
 
-/** Runs `body` with a fresh work folder, removed after. */
+/**
+ * Runs `body` with a fresh work folder, removed after. Its real path: git reports checkouts by
+ * theirs, and macOS's temporary folder sits behind a link (/var is /private/var).
+ */
 export const inWorkFolder = (body: (work: string) => void) => {
-  const work = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-box-work-"));
+  const work = NodeFS.realpathSync(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-box-work-")),
+  );
   try {
     body(work);
   } finally {
