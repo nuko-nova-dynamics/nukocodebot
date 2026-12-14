@@ -54,7 +54,6 @@ const NUKO_BOT_QUESTION_OPTION_DETAIL_MAX_CHARS = 200;
 export const NUKO_BOT_QUESTION_ANSWER_MAX_CHARS = 4_000;
 export const NUKO_BOT_QUESTION_OPTIONS_MAX = 6;
 
-// One line each: the answer quotes the label, and a line break could pass for the owner's own words.
 const OneLine = Schema.isPattern(/^[^\r\n\u0085\u2028\u2029]*$/u, {
   message: "Keep it on one line.",
 });
@@ -74,7 +73,6 @@ export type NukoBotQuestionOption = typeof NukoBotQuestionOption.Type;
 const NUKO_BOT_DRAFT_TO_MAX_CHARS = 500;
 export const NUKO_BOT_DRAFT_SUBJECT_MAX_CHARS = 300;
 export const NUKO_BOT_DRAFT_BODY_MAX_CHARS = 4_000;
-/** The answer options of a card that carries a draft: Send, then Discard. */
 export const NUKO_DRAFT_SEND_OPTION = 0;
 export const NUKO_DRAFT_DISCARD_OPTION = 1;
 
@@ -84,14 +82,12 @@ export const NUKO_BOT_DRAFT_ATTACHMENTS_MAX = 10;
 export const NUKO_BOT_DRAFT_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
 const NUKO_BOT_DRAFT_EXCERPT_MAX_CHARS = 1_000;
 
-/** One email address, bare or as `Name <address>`. */
 const DraftAddress = Schema.String.check(Schema.isMinLength(3), Schema.isMaxLength(320), OneLine);
 const DraftRef = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500), OneLine);
 const DraftRecipients = Schema.Array(DraftAddress).check(
   Schema.isMaxLength(NUKO_BOT_DRAFT_RECIPIENTS_MAX),
 );
 
-/** A file on an email draft, and where its bytes are. */
 export const NukoBotDraftAttachment = Schema.Struct({
   name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255), OneLine),
   mimeType: Schema.optional(Schema.String.check(Schema.isMaxLength(255), OneLine)),
@@ -809,10 +805,8 @@ export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.dismissListedOpenWork]: AuthOrchestrationOperateScope,
-  // Anyone who can read the chat can say they saw it.
   [NUKO_BOT_CHAT_WS_METHODS.recordSeen]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.setSidebarLayout]: AuthOrchestrationOperateScope,
-  // The same grant that naming a secret on the Bot needs.
   [NUKO_BOT_CHAT_WS_METHODS.addToolSecret]: AuthProvidersManageScope,
   [NUKO_BOT_CHAT_WS_METHODS.tryToolAgain]: AuthOrchestrationOperateScope,
 } as const;
@@ -828,8 +822,6 @@ export const NUKO_BOT_CHAT_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.inspectToolsOn]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.projectTools]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.questionState]: AuthOrchestrationReadScope,
-  // Lookups through the Bot's Behest agent, for whoever can answer its cards. Queries, so the
-  // client does not guard them; the server still asks for the operate scope.
   [NUKO_BOT_CHAT_WS_METHODS.draftMailboxes]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.draftContacts]: AuthOrchestrationOperateScope,
   ...NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES,

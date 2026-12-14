@@ -192,7 +192,6 @@ export interface RoutineSaveRequest {
   readonly pauseWhenAway?: boolean | null | undefined;
 }
 
-/** Whether a routine's stored model is its Bot's: the same provider instance and model. */
 const sameRoutineModel = (left: ModelSelection, right: ModelSelection) =>
   left.instanceId === right.instanceId && left.model === right.model;
 
@@ -216,10 +215,8 @@ const DEFAULT_ROUTINE_SCHEDULE: ScheduledTaskUpsertSchedule = {
   everyMs: ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
 };
 
-// Clients keep runs this recent quiet; a run's thread finishes long before.
 const QUIET_RUN_WINDOW_MS = 7 * 24 * 60 * 60_000;
 const ROUTINE_AUTO_PAUSE_FAILURES = 5;
-/** Suppress consecutive identical non-urgent attention wakes within this cooldown window. */
 const ROUTINE_ATTENTION_DEDUP_WINDOW_MS = 6 * 60 * 60_000;
 
 const BACKGROUND_REPORT_SOURCES = new Set<OrchestrationV2Notification["source"]["kind"]>([
@@ -290,9 +287,7 @@ const wakeText = (input: {
   readonly title: string;
   readonly taskId: string;
   readonly outcome: RoutineRunOutcome;
-  /** A heartbeat's: whether what the Bot sends from this turn raises a notification. */
   readonly heartbeat?: "listOnly" | "now" | undefined;
-  /** Set when Nuko auto-paused the routine after repeated identical failures. */
   readonly autoPaused?: boolean | undefined;
 }) =>
   [
@@ -421,12 +416,9 @@ const make = Effect.gen(function* () {
           activeRunThreadId: (activeThread ?? null) as ThreadId | null,
           recentRuns: runsByTask.get(task.id) ?? [],
           ...(owner.kind === null ? {} : { kind: owner.kind }),
-          // A heartbeat's model comes from Settings at each run unless the Bot gave it one.
           ownModel: owner.kind === "heartbeat" ? owner.ownModel === true : (owner.ownModel ?? true),
           memoryTools: owner.memoryTools,
           ...(owner.fallbackModel === null ? {} : { fallbackModel: owner.fallbackModel }),
-          // Shown while it is on too, so a routine moved off a webhook can still take it back from
-          // its earlier outside-event runs.
           ...(task.schedule.type === "webhook" || owner.botServers
             ? { botServers: owner.botServers }
             : {}),
@@ -459,7 +451,6 @@ const make = Effect.gen(function* () {
   const subscribe: RoutineService["Service"]["subscribe"] = () =>
     Stream.unwrap(
       Effect.gen(function* () {
-        // Subscribe before the first read so a change in between is not lost.
         const subscription = yield* PubSub.subscribe(events.changed);
         return Stream.merge(
           scheduledTasks.subscribeList().pipe(
@@ -479,8 +470,6 @@ const make = Effect.gen(function* () {
     return bot;
   });
 
-  // Saves, decisions and page toggles run one at a time, so a decision checks and answers the
-  // same request and a Bot has at most one heartbeat.
   const saveLock = events.lock;
   const save: RoutineService["Service"]["save"] = (request, actor) =>
     saveLock.withPermit(saveRoutine(request, actor));
@@ -535,7 +524,6 @@ const make = Effect.gen(function* () {
         : dream
           ? renderOwnerText(NUKO_DREAM_CHECKLIST)
           : undefined);
-    // A Bot never grants its own outside-event runs its servers and secrets.
     if (request.botServers !== undefined && actor.kind === "bot")
       return yield* fail(
         "Only the user can let a webhook routine's runs use your MCP servers and secrets, on your page.",
@@ -559,8 +547,6 @@ const make = Effect.gen(function* () {
       return yield* fail("A new routine needs a title and a prompt.");
     }
     const approved = owner?.approvedTrigger ?? null;
-    // A task can hold a fast clock nobody approved, such as one saved off while it waited
-    // before requests kept it apart; an edit that omits the schedule runs it hourly instead.
     const live = existing?.schedule;
     const schedule: ScheduledTaskUpsertSchedule =
       request.schedule ??
@@ -572,8 +558,6 @@ const make = Effect.gen(function* () {
     const byUser =
       actor.kind === "user" ||
       (actor.ownerMessageId !== undefined && actor.ownerMessageId.trim() !== "");
-    // Turning on a nightly dream routine (on create or resume) requires the user: either on the
-    // Routines tab or in a turn the user's own message started (including a question-card answer).
     if (
       !byUser &&
       (dream || owner?.kind === "dream") &&
@@ -585,8 +569,6 @@ const make = Effect.gen(function* () {
         request.id,
       );
     }
-    // The task's own on/off changes only when the save says so. A new dream routine starts off by
-    // default so it is opt-in per Bot, and a Bot cannot turn its own dream on without the user.
     const liveEnabled = dream
       ? byUser
         ? (request.enabled ?? false)
@@ -629,8 +611,6 @@ const make = Effect.gen(function* () {
     ) {
       return yield* fail("A routine runs at most once a minute.", request.id);
     }
-    // Checked on the trigger the routine would run with, paused or not, so a later resume from
-    // the page never starts a rate nobody approved.
     const clockFaster = isFasterThanHourly(schedule) && !intervalApproved(approved, schedule);
     const rateFaster =
       requestedWebhookMs !== undefined && requestedWebhookMs < webhookEveryMs(approved);
@@ -682,7 +662,6 @@ const make = Effect.gen(function* () {
         );
 
     if (existing === null) {
-      // Owner first, so a run that fires right after the save already runs under the Bot.
       yield* insertRoutineOwner(
         sql,
         id,
@@ -695,9 +674,6 @@ const make = Effect.gen(function* () {
     const saveFailed = () => fail("Could not save the routine.", id);
     const scheduleTypeChanged =
       existing !== null && !(asksUser && clockFaster) && existing.schedule.type !== schedule.type;
-    // Set after the task saves so a refused save leaves the routine unchanged.
-    // A schedule-type change without an override resets to the new trigger's default;
-    // on an existing routine waiting for faster-clock approval, pauseWhenAway waits in pending.
     const deferredSettings = existing !== null && asksUser && clockFaster;
     const setOwnModel = updateRoutineOwner(sql, id, {
       ...(existing !== null && request.modelSelection !== undefined ? { ownModel } : {}),
@@ -729,8 +705,6 @@ const make = Effect.gen(function* () {
       existing !== null &&
       request.botServers !== undefined &&
       request.botServers !== (owner?.botServers ?? false);
-    // A model, servers, or away-pause change alone keeps the routine's trigger, its approval and
-    // any waiting request.
     if (
       existing !== null &&
       (request.modelSelection !== undefined ||
@@ -804,12 +778,9 @@ const make = Effect.gen(function* () {
         ...(request.memoryTools === undefined ? {} : { memoryTools: request.memoryTools }),
         ...(request.pauseWhenAway === undefined ? {} : { pauseWhenAway: request.pauseWhenAway }),
       };
-      // A new routine exists but stays off at the hourly default; a changed one keeps running
-      // as it was.
       if (existing === null) {
         yield* upsert({ enabled: false, schedule: DEFAULT_ROUTINE_SCHEDULE });
       } else if (request.modelSelection !== undefined) {
-        // A model change (and any pause) applies now; only the faster clock waits.
         yield* scheduledTasks
           .upsert({
             id,
@@ -829,7 +800,6 @@ const make = Effect.gen(function* () {
           })
           .pipe(asRoutineSave, Effect.mapError(fromTaskError));
       } else if (!liveEnabled && existing.enabled) {
-        // A pause in the same request takes effect now; only the faster clock waits.
         yield* scheduledTasks
           .setEnabled({ id, enabled: false })
           .pipe(asRoutineSave, Effect.mapError(fromTaskError));
@@ -840,8 +810,6 @@ const make = Effect.gen(function* () {
       }
       createdRequestId = requestId;
     } else if (asksUser && rateFaster && requestedWebhookMs !== undefined) {
-      // Everything but the rate applies now; the pending change holds only the rate, so it
-      // never carries the webhook's signing settings.
       yield* upsert({ enabled: liveEnabled });
       const pending: RoutinePendingChange = {
         title,
@@ -870,8 +838,6 @@ const make = Effect.gen(function* () {
           Effect.ignoreCause({ log: true }),
         );
       }
-      // The user's own save is their approval of how often it runs; so is a Bot's change in a
-      // turn the user's message started. A Bot may always slow its webhook down.
       const trigger =
         approval !== null || requestedWebhookMs !== undefined
           ? {
@@ -879,8 +845,6 @@ const make = Effect.gen(function* () {
               ...(key === null ? { approval: null } : approval === null ? {} : { approval }),
             }
           : {};
-      // A Bot's save that leaves the rate alone keeps a request still waiting, updated with
-      // only the fields this save names, so an approval later applies them and nothing reverts.
       const waiting = owner?.pendingChange ?? null;
       const keeps =
         actor.kind === "bot" &&
@@ -928,8 +892,6 @@ const make = Effect.gen(function* () {
       if (owner === null) return yield* fail("No routine with that id.", id);
       const pending = owner.pendingChange;
       if (pending === null) return yield* fail("Nothing waits for approval on this routine.", id);
-      // A decision answers the request the user saw, never a newer one that replaced it, so a
-      // request with an id needs that id; a client too old to send it is told to update.
       if (
         (requestId !== undefined || pending.requestId !== undefined) &&
         requestId !== pending.requestId
@@ -962,8 +924,6 @@ const make = Effect.gen(function* () {
         yield* notify;
         return yield* routineById(id);
       }
-      // Honor any pending auto-pause so approving a faster clock cannot re-enable a paused routine
-      // or discard its pending pause notice if the disable retry fails.
       const pendingPauseId = owner.autoPauseOccurrenceId;
       const saved = yield* saveRoutine(
         {
@@ -991,7 +951,6 @@ const make = Effect.gen(function* () {
     },
   );
 
-  /** Sends a recorded wake until the Bot's thread has it, under one id per occurrence. */
   const deliverWake = Effect.fn("RoutineService.deliverWake")(function* (occurrenceId: string) {
     const occurrence = yield* findOccurrence(sql, occurrenceId);
     if (occurrence === null || occurrence.wakeState !== "pending") return;
@@ -1014,34 +973,30 @@ const make = Effect.gen(function* () {
       bot.deletedAt !== null ||
       bot.archivedAt !== null
     ) {
-      // Upstream does not wake an archived Bot either.
       yield* markWake(sql, occurrence, "dropped");
       return;
     }
     const wakeId = occurrence.wakeId;
-    yield* (
-      threads
-        .sendToThread({
-          projectId: bot.projectId,
-          commandId: CommandId.make(wakeId),
-          threadId: owner.botThreadId,
-          messageId: MessageId.make(wakeId),
-          text: occurrence.wakeText ?? "",
-          notification: {
-            source: { kind: "system" },
-            outcome: occurrence.resultKind === "failed" ? "failed" : "completed",
-            summary: occurrence.wakeSummary ?? "A routine needs attention",
-            detail: occurrence.wakeText ?? "",
-          },
-          attachments: [],
-          mode: "queue",
-          // The orchestrator shows only agent-created queued messages as notifications.
-          createdBy: "agent",
-          creationSource: "server",
-        })
-        // A send can be delivered and still fail its read-back, so the Bot's thread decides.
-        .pipe(Effect.ignoreCause({ log: true }))
-    );
+    yield* threads
+      .sendToThread({
+        projectId: bot.projectId,
+        commandId: CommandId.make(wakeId),
+        threadId: owner.botThreadId,
+        messageId: MessageId.make(wakeId),
+        text: occurrence.wakeText ?? "",
+        notification: {
+          source: { kind: "system" },
+          outcome: occurrence.resultKind === "failed" ? "failed" : "completed",
+          summary: occurrence.wakeSummary ?? "A routine needs attention",
+          detail: occurrence.wakeText ?? "",
+        },
+        attachments: [],
+        mode: "queue",
+        // The orchestrator shows only agent-created queued messages as notifications.
+        createdBy: "agent",
+        creationSource: "server",
+      })
+      .pipe(Effect.ignoreCause({ log: true }));
     const { messages } = yield* threads
       .getThreadRecords(owner.botThreadId, ["messages"], {
         messageIds: [MessageId.make(wakeId)],
@@ -1050,10 +1005,6 @@ const make = Effect.gen(function* () {
     if (messages.length > 0) yield* markWake(sql, occurrence, "sent");
   });
 
-  /**
-   * Marks a Bot's delivered wakes handled once the turn each one started ends: completed, or
-   * interrupted because the owner stepped in. A failed turn leaves its wake waiting on him.
-   */
   const settleHandledWakes = Effect.fn("RoutineService.settleHandledWakes")(function* (
     botThreadId: ThreadId,
   ) {
@@ -1075,11 +1026,6 @@ const make = Effect.gen(function* () {
     if (marked) yield* notify;
   });
 
-  /**
-   * The turns that make up a routine run, oldest first: the one its prompt started, then each one
-   * its own background work started by reporting back, until a turn someone else started, such as
-   * the Bot following up (`handedOff`). A report that never started a turn brings nothing.
-   */
   const ownRuns = Effect.fn("RoutineService.ownRuns")(function* (
     occurrence: Pick<Occurrence, "threadId" | "messageId" | "occurrenceId">,
   ) {
@@ -1101,7 +1047,6 @@ const make = Effect.gen(function* () {
         continue;
       }
       if (run.startedAt === null) continue;
-      // The server resuming one of the run's own turns after a restart is still the run.
       if (own.some((mine) => mine.id === run.restartContinuationOfRunId)) {
         own.push(run);
         continue;
@@ -1118,7 +1063,6 @@ const make = Effect.gen(function* () {
     return { own, handedOff: false };
   });
 
-  // A run can still be waiting on a background task when someone starts an unrelated turn.
   const memoryOwner = Effect.fn("RoutineService.memoryOwner")(
     function* (threadId: ThreadId) {
       const [row] = yield* sql<{
@@ -1147,16 +1091,11 @@ const make = Effect.gen(function* () {
     (effect) => effect.pipe(Effect.orElseSucceed(() => undefined)),
   );
 
-  /** A run someone else continued before it had a result ends without one. */
   const abandonHandedOff = (occurrence: Occurrence) =>
     markOccurrence(sql, occurrence.occurrenceId, "abandoned", HANDED_OFF_REASON).pipe(
       Effect.andThen(notify),
     );
 
-  /**
-   * A nightly dream whose first run fails or is cancelled retries on its fallback model in the
-   * same occurrence and worker thread. The retry's end then settles the occurrence.
-   */
   const retryDreamOnFallback = Effect.fn("RoutineService.retryDreamOnFallback")(
     function* (occurrence: Occurrence, run: OrchestrationV2Run, shell: OrchestrationV2ThreadShell) {
       const threadId = shell.id;
@@ -1230,15 +1169,11 @@ const make = Effect.gen(function* () {
     occurrence: Occurrence,
     run: OrchestrationV2Run,
     outcome: "completed" | "failed" | "interrupted" | "cancelled",
-    /** False once someone else continued the run: no later turn of the run is coming. */
     awaitLaterTurns = true,
-    /** True when a restart cut the run and the server did not continue it. */
     cutByRestart = false,
   ) {
     const threadId = occurrence.threadId;
     if (threadId === null) return;
-    // A restart's continuation of this run may still be coming: settle once it starts (its own
-    // end then settles the run) or is declined, so a restart never sends two results.
     if (awaitLaterTurns && (yield* engine.restartContinuationPending(run))) {
       yield* engine
         .awaitRestartContinuation(run)
@@ -1263,14 +1198,12 @@ const make = Effect.gen(function* () {
     );
     if (awaitLaterTurns && shellOutcome._tag === "unreadable") return;
     const shell = shellOutcome._tag === "present" ? shellOutcome.value : null;
-    // Work the run left running reports back in a later turn, and that turn brings the result.
     if (
       awaitLaterTurns &&
       shell !== null &&
       shell.deletedAt === null &&
       shell.archivedAt === null &&
       ((shell.activeRunId != null && shell.activeRunId !== run.id) ||
-        // A pull request watch stays listed after its checks finish; it holds only while awaited.
         (shell.pendingBackgroundTasks ?? []).some(
           (task) => task.awaited === true || !isPullRequestWatchTask(task),
         ))
@@ -1323,8 +1256,6 @@ const make = Effect.gen(function* () {
         phases.set(item.messageId, item.phase);
       }
       const finals = replyRows.filter(({ id }) => phases.get(id) === "final_answer");
-      // Only unambiguous provider labels displace the legacy timestamp fallback. Keep the
-      // raw final text: trimming its indentation could turn a code block into a quiet marker.
       if (
         phases.size === replyRows.length &&
         finals.length === 1 &&
@@ -1362,8 +1293,6 @@ const make = Effect.gen(function* () {
           ? stripWebhookData(routinePromptFromRunText(runPromptText))
           : undefined,
     });
-    // Hash the unclipped provider error / full reply (without any echoed fallback notice) so
-    // distinct long failures or empty-reply provider errors never collide.
     const countableFailure =
       rawClassified.kind === "failed" && outcome !== "interrupted" && outcome !== "cancelled";
     let failureSig: string | null = null;
@@ -1383,8 +1312,6 @@ const make = Effect.gen(function* () {
       failureSig = failureSignature(rawDiagnostic);
     }
     const classified = withModelFallback(rawClassified, runPromptText);
-    // The owner gets a brief every day, even a run that found nothing; a failed one keeps the gaps.
-    // A dream run verifies the full unclipped reply against persisted launch evidence and never leaks raw failures.
     let result: RoutineRunOutcome = classified;
     if (brief) {
       result = {
@@ -1419,8 +1346,6 @@ const make = Effect.gen(function* () {
       }
     }
     const title = shell?.title ?? "A routine";
-    // What a Bot raises on its own waits on the owner's list unless the run says he is needed now. A
-    // heartbeat that fails is a failure too, but only its first failure in a row interrupts him.
     const needsOwnerNow = routineNeedsOwnerNow(result.text, nukoOwner().name);
     const heartbeat =
       owner?.kind !== "heartbeat"
@@ -1431,7 +1356,6 @@ const make = Effect.gen(function* () {
           ? ("now" as const)
           : ("listOnly" as const);
     const environmentId = yield* environment.getEnvironmentId;
-    // A replaced result wakes the Bot itself: the night's failure notice is already written.
     const reported =
       result.kind !== "nothing" &&
       occurrence.state !== "settled" &&
@@ -1441,9 +1365,6 @@ const make = Effect.gen(function* () {
         threadId,
         occurrence.startedAt,
         result.text || "The routine ended without a catch-up result.",
-        // A restart or stop cut the agent short. A turn that completed counts too when it is a
-        // restart's continuation, which can end before the work it restarted is listed on the
-        // thread, or when a restart cancelled the background work it waited on.
         cutByRestart ||
           outcome === "interrupted" ||
           outcome === "cancelled" ||
@@ -1472,8 +1393,6 @@ const make = Effect.gen(function* () {
               outcome: result,
               heartbeat,
             });
-    // Hash the full unclipped final reply together with classified result text so distinct findings
-    // past the 4,000-character clip boundary (or classification warnings) never collide.
     const unclippedAttention = (finalReply ?? "").trim();
     const dedupAttentionSig =
       result.kind === "attention" && !brief && owner?.kind !== "dream" && !needsOwnerNow
@@ -1530,7 +1449,6 @@ const make = Effect.gen(function* () {
       }),
     );
     if (!settlement.settled) return;
-    // Read on arrival: a routine's worker never shows as unread on any client.
     yield* threads
       .dispatch({
         type: "thread.visit",
@@ -1539,8 +1457,6 @@ const make = Effect.gen(function* () {
         visitedAt: DateTime.formatIso(yield* DateTime.now),
       })
       .pipe(Effect.ignoreCause({ log: true }));
-    // Auto-settle quiet NOTHING TO REPORT routine threads at completion so they never pile up
-    // unsettled (the owner Bot is never woken for them).
     if (
       awaitLaterTurns &&
       outcome === "completed" &&
@@ -1594,7 +1510,6 @@ const make = Effect.gen(function* () {
 
   const retryingAutoPauses = new Set<ScheduledTaskId>();
 
-  /** Retries a failed auto-pause disable in the background so a live server recovers without restart. */
   const scheduleAutoPauseRetry = Effect.fn("RoutineService.scheduleAutoPauseRetry")(function* (
     taskId: ScheduledTaskId,
   ) {
@@ -1630,10 +1545,6 @@ const make = Effect.gen(function* () {
     );
   });
 
-  /**
-   * Disables a custom routine whose failure streak reached the auto-pause threshold, then queues
-   * the pause wake only after the disable write succeeds. Caller holds `saveLock`.
-   */
   const completeAutoPauseLocked = Effect.fn("RoutineService.completeAutoPause")(function* (
     taskId: ScheduledTaskId,
     occurrenceId: string,
@@ -1690,7 +1601,6 @@ const make = Effect.gen(function* () {
     );
   });
 
-  /** After a restart's continuation was declined, or started: settle unless a later run took over. */
   settleAfterRestart = Effect.fn("RoutineService.settleAfterRestart")(
     function* (
       occurrence: Occurrence,
@@ -1712,24 +1622,19 @@ const make = Effect.gen(function* () {
     function* ({ threadId, runId, outcome }) {
       const occurrence = yield* findOccurrenceByThread(sql, threadId);
       if (occurrence === null) {
-        // Not a routine's run; it may be a Bot's turn on a routine's wake.
         yield* settleHandledWakes(threadId);
         return false;
       }
-      // A later turn someone else started, such as the Bot following up, is upstream's to report.
       const { own, handedOff } = yield* ownRuns(occurrence);
       if (handedOff) yield* abandonHandedOff(occurrence);
       const run = own.find((candidate) => candidate.id === runId);
       if (run === undefined) return false;
-      // A replay of the primary's settlement must leave the fallback's result intact.
       const fallbackMessageId = nukoDreamFallbackMessageId(occurrence.occurrenceId);
       if (
         run.userMessageId === occurrence.messageId &&
         own.some((candidate) => candidate.userMessageId === fallbackMessageId)
       )
         return true;
-      // Replays and the reconcile pass record nothing twice; the run is still handled. Once
-      // someone else continued the run, only a run that already has a result takes a newer one.
       if (!handedOff || occurrence.state === "settled")
         yield* finish(occurrence, run, outcome, !handedOff);
       return true;
@@ -1744,7 +1649,6 @@ const make = Effect.gen(function* () {
       ),
   );
 
-  /** Pauses a Bot's routines while it is archived, and turns them off once it or the project is gone. */
   const isExpiredOneTimeTask = (task: Pick<ScheduledTask, "schedule">, nowMs: number): boolean => {
     if (task.schedule.type !== "once") return false;
     const runAtMs = Date.parse(task.schedule.runAt);
@@ -1763,8 +1667,6 @@ const make = Effect.gen(function* () {
       if (task === undefined) continue;
       const botOutcome = yield* ReadOutcome.fromNullable(projections.findThread(owner.botThreadId));
       const bot = botOutcome._tag === "present" ? botOutcome.value : null;
-      // Decided once for routines made before they followed their Bot: one on the Bot's current
-      // model follows it from now on, any other keeps its model, so nothing changes at upgrade.
       if (owner.ownModel === null && bot !== null && nukoIsBot(bot)) {
         yield* updateRoutineOwner(sql, owner.taskId, {
           ownModel:
@@ -1806,7 +1708,6 @@ const make = Effect.gen(function* () {
         continue;
       }
       if (owner.pausedWhileAway && task.enabled) {
-        // Recover from a crash between marking paused_while_away and disabling the scheduled task.
         yield* updateRoutineOwner(sql, owner.taskId, { pausedWhileAway: false });
       }
       if (botOutcome._tag === "unreadable") continue;
@@ -1845,7 +1746,6 @@ const make = Effect.gen(function* () {
   let retryingOccurrences = false;
   const deferredOccurrenceIds = new Set<string>();
 
-  /** Launches, results and wakes a restart left unfinished. Returns occurrence IDs deferred by unreadable reads. */
   const reconcileOccurrencesOnce = Effect.fn("RoutineService.reconcileOccurrencesOnce")(function* (
     onlyOccurrenceIds?: ReadonlySet<string>,
   ) {
@@ -1873,8 +1773,6 @@ const make = Effect.gen(function* () {
           occurrence.threadId !== null &&
           occurrence.messageId !== null
         ) {
-          // A one-time routine has no next occurrence, so its lost launch runs now, rebuilt
-          // from its task the way the scheduler built it, under the same ids.
           const owner = yield* findRoutineOwner(sql, task.id);
           const botOutcome =
             owner === null
@@ -1906,7 +1804,6 @@ const make = Effect.gen(function* () {
                   ),
                 )
               : null;
-          // One-time dream recovery reuses the persisted launch decision and enforces tool-free isolation fail-closed.
           let dreamRecovery:
             | { readonly builtIn: string; readonly modelSelection: ModelSelection }
             | { readonly abandonReason: string }
@@ -1964,7 +1861,6 @@ const make = Effect.gen(function* () {
               ? []
               : routineParts(task.prompt);
           if (owner !== null && bot !== null) {
-            // Persist the exact checklist snapshot launched so settlement checks the same steps.
             yield* updateOccurrenceChecklistParts(sql, occurrence.occurrenceId, relaunchParts).pipe(
               Effect.ignoreCause({ log: true }),
             );
@@ -2033,7 +1929,6 @@ const make = Effect.gen(function* () {
                             reason: launchFailureReason(Cause.squash(cause)),
                             at: DateTime.formatIso(yield* DateTime.now),
                           });
-                          // Delivered below with this occurrence's other pending wake.
                           if (recorded.wake) yield* notify;
                           return false;
                         }),
@@ -2058,7 +1953,6 @@ const make = Effect.gen(function* () {
         );
         const run = own.at(-1);
         if (handedOff) yield* abandonHandedOff(occurrence);
-        // Settled while the server was down, or just before its end was recorded.
         else if (run !== undefined && ThreadManagementService.isTerminalRunStatus(run.status)) {
           yield* finish(occurrence, run, terminalOutcome(run.status));
         }
@@ -2066,7 +1960,6 @@ const make = Effect.gen(function* () {
       if (occurrence.wakeState === "pending") yield* deliverWake(occurrence.occurrenceId);
     }
     if (onlyOccurrenceIds === undefined) {
-      // Retry any auto-pause whose disable write failed before announcing the pause.
       for (const pending of yield* pendingAutoPauses(sql)) {
         const done = yield* saveLock.withPermit(
           completeAutoPauseLocked(pending.taskId, pending.occurrenceId),
@@ -2077,7 +1970,6 @@ const make = Effect.gen(function* () {
           yield* scheduleAutoPauseRetry(pending.taskId);
         }
       }
-      // A Bot turn on a wake that ended while the server was down.
       const bots = new Set((yield* unhandledWakes(sql)).map((wake) => wake.botThreadId));
       for (const botThreadId of bots) {
         yield* settleHandledWakes(botThreadId).pipe(Effect.ignoreCause({ log: true }));
@@ -2127,16 +2019,11 @@ const make = Effect.gen(function* () {
     if (deferred.size > 0) yield* scheduleOccurrenceRetry(deferred);
   });
 
-  /**
-   * The chief gets a heartbeat once, the first time this server sees it as chief. A heartbeat the
-   * user paused stays paused, and one they deleted is not made again.
-   */
   const ensureChiefHeartbeat = Effect.fn("RoutineService.ensureChiefHeartbeat")(function* () {
     const chief = nukoChief(yield* nukoBotRoster(projections));
     if (chief === undefined || chief.archivedAt !== null || chief.deletedAt !== null) return;
     const name = `heartbeat:${chief.id}`;
     if (yield* routineDefaultDone(sql, name)) return;
-    // Under the creation lock, so a heartbeat another save is still making counts only once made.
     yield* saveLock.withPermit(
       Effect.gen(function* () {
         const owners = yield* listRoutineOwners(sql);
@@ -2249,8 +2136,6 @@ const make = Effect.gen(function* () {
               isCatchUp: task.prompt === catchUpRoutinePrompt,
             });
           if (!shouldPause) continue;
-          // Persist the resume marker BEFORE disabling the task so a crash after disable never
-          // strands a routine off without appearing in the welcome-back prompt.
           yield* updateRoutineOwner(sql, owner.taskId, { pausedWhileAway: true });
           const disableOutcome = yield* scheduledTasks
             .setEnabled({ id: task.id, enabled: false })
@@ -2335,8 +2220,6 @@ const make = Effect.gen(function* () {
                 continue;
               }
               if (isExpiredOneTimeTask(task, nowMs)) {
-                // An opted-in one-time routine whose runAt passed while away cannot re-enable;
-                // clear its away marker so it never blocks subsequent routines in the batch.
                 yield* updateRoutineOwner(sql, owner.taskId, { pausedWhileAway: false }).pipe(
                   Effect.mapError(saveFailed),
                 );
@@ -2375,9 +2258,7 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  // After the server is up: settle what a restart left, then follow Bots being archived and user activity.
   yield* forkParked(reconcile());
-  // A routine that keeps failing to start wakes its Bot as soon as the failure is recorded.
   const launchFailureWakes = yield* PubSub.subscribe(events.launchFailureWakes);
   yield* forkParked(
     Stream.fromSubscription(launchFailureWakes).pipe(
@@ -2410,14 +2291,12 @@ const make = Effect.gen(function* () {
       ) {
         return recordUserActivity(DateTime.formatIso(event.payload.createdAt));
       }
-      // A run that fails or is cancelled before it starts has no settlement milestone.
       if (
         event.type === "run.updated" &&
         isDreamFallbackStatus(event.payload.status) &&
         event.payload.startedAt === null &&
         event.payload.completedAt !== null
       ) {
-        // Only a dream retries on its fallback; other routines keep their milestone settlement.
         const outcome = event.payload.status;
         return isDreamRunThread(sql, event.threadId).pipe(
           Effect.orElseSucceed(() => false),
@@ -2432,8 +2311,6 @@ const make = Effect.gen(function* () {
           ),
         );
       }
-      // Only count explicit thread opens (payload.opens present), never passive read receipts
-      // emitted by an unattended open tab when wakes or run updates arrive.
       if (event.type === "thread.visit-recorded" && event.payload.opens !== undefined) {
         return isRoutineRunThread(sql, event.threadId).pipe(
           Effect.orElseSucceed(() => true),

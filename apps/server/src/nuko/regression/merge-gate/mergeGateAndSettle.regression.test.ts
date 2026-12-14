@@ -1,7 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- The box-cleanup test runs the box's git check on real repositories.
 /**
  * Protected regression tests for the merge gate and settling: each guards a fix that shipped.
- * See docs/nuko/regression-suite/approvals-behest-merge-gate.md.
  */
 import * as NodePath from "node:path";
 

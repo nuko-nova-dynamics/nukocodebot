@@ -3,7 +3,6 @@
 /**
  * Protected regression tests: a Bot acts on Alex's own requests in Behest without Behest holding
  * them for a second approval, and no other call borrows his run.
- * See docs/nuko/regression-suite/approvals-behest-merge-gate.md.
  */
 import * as NodeCrypto from "node:crypto";
 

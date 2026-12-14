@@ -6,6 +6,8 @@ import { cachedTestInclude, cachedTestTasks } from "./scripts/lib/cached-tests.t
 import { cliTestFiles } from "./scripts/lib/cli-test-files.ts";
 import legacyMockSoupAllowlist from "./oxlint-plugin-t3code/legacy-mock-soup-allowlist.json" with { type: "json" };
 import nukoLegacyMockSoupAllowlist from "./oxlint-plugin-t3code/legacy-mock-soup-allowlist.nuko.json" with { type: "json" }; // nuko: Nuko tests that predate the mock ban
+import nukoCommentBudget from "./oxlint-plugin-t3code/nuko-comment-budget.json" with { type: "json" }; // nuko: comment ratchet
+import { NUKO_OWNED_CODE } from "./scripts/nuko/owned-code.ts"; // nuko: comment ratchet
 
 const TEST_EXCLUDE = [
   "**/.repos/**",
@@ -700,9 +702,13 @@ export default defineConfig({
         rules: { "t3code/no-raw-box-commands": "error" },
       },
       {
-        // nuko: regression tests always run and name their fix; see docs/nuko/regression-suite.md.
+        // nuko: regression tests always run and name their fix.
         files: ["**/*.regression.test.{ts,tsx}"],
         rules: { "t3code/regression-test-conventions": "error" },
+      },
+      {
+        files: NUKO_OWNED_CODE, // nuko: comment ratchet for Nuko code
+        rules: { "t3code/nuko-comment-budget": ["error", { budget: nukoCommentBudget }] },
       },
       {
         // The client RPC, the layer that builds it, and the tests that stand in for a person.

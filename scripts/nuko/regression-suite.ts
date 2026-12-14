@@ -1,6 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- Standalone maintenance tooling that runs with Node built-ins only.
 // Runs every tracked regression test file (`*.regression.test.ts`) and prints passed, failed and
-// known-failure counts. See docs/nuko/regression-suite.md.
+// known-failure counts.
 //
 //   vp run nuko:regression [-- --report <file.json>] [--post-status <sha>]
 //

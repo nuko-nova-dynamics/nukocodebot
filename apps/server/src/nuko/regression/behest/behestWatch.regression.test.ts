@@ -1,6 +1,6 @@
 /**
  * Protected regression tests: Bots watch Behest mail with the agent token saved for Behest's MCP
- * server, without the behest CLI, and several Bots can watch it at once. See docs/nuko/regression-suite/approvals-behest-merge-gate.md.
+ * server, without the behest CLI, and several Bots can watch it at once.
  */
 import { assert, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts";

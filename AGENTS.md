@@ -12,10 +12,4 @@ Monorepo: `apps/server` (package `t3`), `apps/web`, `apps/desktop`, `apps/mobile
 
 - Test specific files: `vp test run <files>`
 - Format, lint and typecheck: `vp run check <paths>` (one pass with the Effect rules; plain `vp lint` and `vp check` fail on the unknown `effecttsgo` plugin)
-- Pre-push check: `vp run check:changed` (avoid repo-wide suites unless asked; CI runs them)
-
-## Pull requests
-
-- Open a PR only when explicitly asked. For Nuko, a package brief from the lead thread is that request (see Rule 7 in [docs/nuko/SPEC.md](docs/nuko/SPEC.md)). <!-- nuko: -->
-- Check `git remote get-url origin` before forge commands. Never commit PR screenshots/assets.
-- Model-facing text edits (prompts, MCP tool schemas, title generation) must run relevant evals in [evals/README.md](evals/README.md).
+- Pre-push check: `vp run check:changed`

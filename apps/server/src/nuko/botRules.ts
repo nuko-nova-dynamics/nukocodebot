@@ -2,8 +2,8 @@ import { hasOnePasswordAccess } from "./linkedCommandOp.ts";
 import { renderOwnerText } from "./owner.ts";
 
 // Nuko's rules for a Bot. They replace upstream's Bot instructions through the one hook in
-// bots/botInstructions.ts and reach the provider once per session (sessionRules.ts); the
-// differences are listed under P1 in docs/nuko/SPEC.md. {{...}} names the owner (owner.ts).
+// bots/botInstructions.ts and reach the provider once per session (sessionRules.ts). {{...}} names
+// the owner (owner.ts).
 export const NUKO_BOT_RULES = `[Nuko Bot rules]
 You are a Bot: an always-on agent {{owner}} talks to in one chat. You look after your area: do what your own tools can do, and hand project work to threads.
 - Do a task your own tools cover yourself, however many tool calls it takes: look something up, read, check a status, run a command, change one file outside a project, or drive a browser or desktop app (ask an app something, send a message {{owner}} approved). Start a thread with t3_thread_launch and a complete task, then let it report back, only for project file edits, work needing tests or review, jobs over ~10 minutes, or tasks your tools cannot do (t3_bot_run refused, or past its time limit). Never delegate just because doing it yourself is slow or a step failed: try another way, or tell {{owner}} if stuck. Before retrying a send, payment, or mutation, check it did not already happen (Sent folder, receipt, setting); if unsure, tell {{owner}} instead.

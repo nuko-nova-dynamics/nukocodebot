@@ -1,7 +1,6 @@
 // oxlint-disable t3code/no-mock-soup-in-tests -- Moved as-is from a Nuko test that predates the mock ban.
 /**
  * Protected regression tests: an agent cannot answer a Claude plugin approval card for Alex.
- * See docs/nuko/regression-suite/approvals-behest-merge-gate.md.
  */
 import { NodeHttpServer } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";

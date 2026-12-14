@@ -156,7 +156,6 @@ export class BotService extends Context.Service<
   {
     /** Whether the thread is a live Bot right now: not archived or deleted. */
     readonly isBot: (threadId: ThreadId) => Effect.Effect<boolean>;
-    /** The user's instructions (preferences.md) and the index of the Bot's notes. */
     readonly readFiles: (input: {
       readonly threadId: ThreadId;
     }) => Effect.Effect<BotFilesReadResult, BotError>;
@@ -253,9 +252,7 @@ export class BotService extends Context.Service<
       from: WatchTarget,
       to: WatchTarget,
     ) => Effect.Effect<void, BotError>;
-    /** Regroups a leader's workers under another Bot. */
     readonly moveWorkers: (from: ThreadId, to: ThreadId) => Effect.Effect<void, BotError>;
-    /** Wakes the Bots that `event` is news for: the leader of its worker thread, and its watchers. */
     readonly forgetWorkerEnd: (threadId: ThreadId, runId: RunId) => Effect.Effect<void>;
     readonly handleMilestone: (event: MilestoneEvent, recovered?: boolean) => Effect.Effect<void>;
     readonly settledAfterBackgroundWork: (
@@ -268,12 +265,10 @@ export class BotService extends Context.Service<
     readonly start: (input: {
       readonly threadId: ThreadId;
     }) => Effect.Effect<BotStartResult, BotError>;
-    /** Starts a new Bot with no source thread, from the user's instructions. */
     readonly create: (input: BotCreateInput) => Effect.Effect<BotStartResult, BotError>;
   }
 >()("t3/bots/BotService") {}
 
-// Escapes everything but [A-Za-z0-9_-], so no id can name `..`, a separator, or a reserved character.
 const escapeId = (threadId: ThreadId) =>
   threadId.replace(
     /[^A-Za-z0-9_-]/gu,
@@ -291,7 +286,6 @@ const encodeWatchesFile = Schema.encodeEffect(WatchesFile);
 
 const SETTLED_OUTCOMES = ["completed", "failed", "interrupted", "cancelled"] as const;
 
-/** A held end this old missed its live delivery, for example a wake that failed; scans retry it. */
 export const WORKER_END_RETRY_AFTER_MS = 30_000;
 
 export const BOT_WAKING_MILESTONES = [
@@ -304,14 +298,9 @@ export const BOT_WAKING_MILESTONES = [
 ] as const satisfies ReadonlyArray<MilestoneEvent["type"]>;
 const WAKING = new Set<MilestoneEvent["type"]>(BOT_WAKING_MILESTONES);
 
-/** Whether the watched target is done with this milestone. */
 const endsWatch = (watch: BotWatch, event: MilestoneEvent) =>
   "threadId" in watch ? event.type === "thread.run_settled" : event.type === "workflow.run_ended";
 
-/**
- * A thread watch follows that thread. A workflow run watch follows the run and the threads that
- * are its agent steps, except their turns ending: `workflow.run_ended` reports the outcome.
- */
 const watchMatches = (watch: BotWatch, event: MilestoneEvent, environmentId: EnvironmentId) =>
   (watch.environmentId === undefined || watch.environmentId === environmentId) &&
   ("threadId" in watch
@@ -348,7 +337,6 @@ const describeMilestone = (
       }
       if (!isWorker)
         return `${thread}: waits for ${event.kind === "approval" ? "an approval" : "an answer"}.`;
-      // A worker's approval is a card the user answers in the Bot's chat; its questions are the Bot's.
       return event.kind === "approval"
         ? nukoWorkerApprovalWake(thread, event.threadId) // nuko:
         : `${thread}: asks a question. Read it with t3_pending_request (action read, threadId ${event.threadId}) and answer it, or ask the user first if the decision is theirs.`;
@@ -367,7 +355,6 @@ const describeMilestone = (
   }
 };
 
-/** The one line the Bot's timeline shows for a wake; the agent gets `describeMilestone`. */
 const wakeNotification = (
   event: MilestoneEvent,
   title: string | undefined,
@@ -437,7 +424,6 @@ const wakeNotification = (
   }
 };
 
-// A summary the user reads as the Bot's first message, so smaller than a provider handoff.
 const START_HANDOFF_TOKEN_BUDGET = 8_000;
 
 const make = Effect.gen(function* () {
@@ -469,9 +455,7 @@ const make = Effect.gen(function* () {
   const locked = lock.withPermits(1);
   const newId = random.uuidV4().pipe(Effect.orDie);
 
-  // Watches live in one file, read once: every milestone is matched against them in memory.
   const initialWatches = yield* fileSystem.readFileString(watchesPath).pipe(
-    // No file yet is the usual first run, not a failure.
     Effect.catchTags({
       PlatformError: (error) =>
         error.reason._tag === "NotFound" ? Effect.succeed("{}") : Effect.fail(error),
@@ -508,7 +492,6 @@ const make = Effect.gen(function* () {
   const notesDirectory = (threadId: ThreadId) => path.join(botDirectory(threadId), "notes");
   const preferencesPath = (threadId: ThreadId) =>
     path.join(botDirectory(threadId), "preferences.md");
-  // Slugs are validated by the contracts; this keeps a bad one from naming another folder.
   const notePath = (threadId: ThreadId, slug: string) =>
     NOTE_SLUG.test(slug)
       ? Effect.succeed(path.join(notesDirectory(threadId), `${slug}.md`))
@@ -543,7 +526,6 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => DateTime.formatIso(DateTime.makeUnsafe(0))),
     );
 
-  /** The single notes.md of earlier Bots becomes a note named "notes", once. */
   const migrateLegacyNotes = Effect.fn("BotService.migrateLegacyNotes")(function* (
     threadId: ThreadId,
   ) {
@@ -711,7 +693,6 @@ const make = Effect.gen(function* () {
     function* ({ threadId, slug, title, summary, body, until }) {
       yield* requireBot(threadId);
       const target = yield* notePath(threadId, slug);
-      // Read the stored file unfiltered so editing an expired note without `until` cannot resurrect it.
       const current = yield* loadNote(threadId, slug);
       const existing = yield* loadNotes(threadId);
       if (existing.length >= BOT_NOTE_MAX_COUNT && !existing.some((note) => note.slug === slug)) {
@@ -902,7 +883,6 @@ const make = Effect.gen(function* () {
     },
   );
 
-  /** An archived Bot has let its workers go, so it is not woken. */
   const wakeable = Effect.fn("BotService.wakeable")(function* (threadId: ThreadId) {
     if (!(yield* isBot(threadId))) return false;
     const thread = yield* projectionStore
@@ -926,7 +906,6 @@ const make = Effect.gen(function* () {
         notification: batch.notification,
         attachments: [],
         mode: "queue",
-        // The orchestrator shows only agent-created queued messages as notifications.
         createdBy: "agent",
         creationSource: "server",
       });
@@ -979,7 +958,6 @@ const make = Effect.gen(function* () {
       if (batch === undefined) return;
       const delivered = yield* deliverWake(botThreadId, batch).pipe(
         Effect.catchTags({
-          // A queued notification can be visible before its run enters the timeline.
           ThreadManagementDurableRunProjectionError: (error) =>
             projectionStore
               .getMessagesById(botThreadId, [error.messageId])
@@ -1038,8 +1016,6 @@ const make = Effect.gen(function* () {
         return { hold: undefined, urgent: (yield* wakeBatch.release(group.groupId)) > 0 };
       }
     }
-    // A stop or failure of a worker already counted done, such as a later turn of it, still lets
-    // its batch's held ends out.
     const subject = input.subject ?? ended;
     if (subject === undefined || completed || input.notification.outcome === "updated")
       return { hold: undefined, urgent: false };
@@ -1155,7 +1131,6 @@ const make = Effect.gen(function* () {
     );
   });
 
-  // Local and linked workers share one durable pending reply and cooldown per watching Bot.
   const deliverWorkerWake = Effect.fn("BotService.deliverWorkerWake")(function* (input: BotWake) {
     const worker = input.worker;
     if (worker === undefined) {
@@ -1255,7 +1230,6 @@ const make = Effect.gen(function* () {
           (watch.environmentId ?? home) === entry.environmentId,
       );
       const watched = watch !== undefined;
-      // For reachable peers the poll decides whether to send progress or fold it into the end.
       if (
         entry.environmentId !== home &&
         watch !== undefined &&
@@ -1273,7 +1247,6 @@ const make = Effect.gen(function* () {
         yield* saveReply(key, undefined, entry.botThreadId).pipe(Effect.ignoreCause({ log: true }));
         continue;
       }
-      // A local end is folded by the settlement path, including after restart.
       if (entry.environmentId === home) {
         const shell = yield* threads
           .getThreadShell(entry.threadId)
@@ -1296,7 +1269,6 @@ const make = Effect.gen(function* () {
   }, locked);
   const wake = (input: BotWake) => wakeChecked(input).pipe(Effect.ignoreCause({ log: true }));
 
-  /** Stamps `messagedAt` when the user got something from this run of the Bot's own thread. */
   const noteMessaged = Effect.fn("BotService.noteMessaged")(function* (
     threadId: ThreadId,
     runId: RunId,
@@ -1569,7 +1541,6 @@ const make = Effect.gen(function* () {
         if (message?.runId != null) {
           const deliveryRun = yield* projectionStore.getRun(threadId, message.runId);
           if (deliveryRun !== undefined) {
-            // A held queue waits for the user, for example after its provider instance was disabled.
             if (deliveryRun.status === "queued" && deliveryRun.queueHeld === true) continue;
             if (
               ["queued", "preparing", "starting", "running", "waiting"].includes(deliveryRun.status)
@@ -1596,7 +1567,6 @@ const make = Effect.gen(function* () {
       }
       waitingOwners.add(owner.id);
     }
-    // A live offer is asynchronous. Only a claim already present at startup can age out.
     const now = yield* Clock.currentTimeMillis;
     let recheckAt = now;
     for (const task of subagents) {
@@ -1631,7 +1601,6 @@ const make = Effect.gen(function* () {
   ) {
     const end = yield* continuationEnd(threadId, staged.runId, outcome);
     if (end.state === "waiting") {
-      // Held: a watch added while the work goes on hears its end.
       if (staged.held !== 1) yield* heldEnds.hold(threadId, staged.runId);
       return undefined;
     }
@@ -1667,13 +1636,10 @@ const make = Effect.gen(function* () {
         if (end === undefined) return undefined;
         let endedRun = run;
         if (end.runId !== staged.runId) {
-          // The work ended at a continuation whose own end was not staged, for example by a
-          // build from before ends that did not complete were staged.
           const last = yield* projectionStore.getRun(threadId, end.runId);
           if (
             last === undefined ||
             last.completedAt === null ||
-            // A delegated task's completed turn reports to the task's parent, not to Bots.
             (last.status === "completed" && last.delegatedTaskId !== undefined)
           ) {
             yield* heldEnds.remove(threadId, staged.runId);
@@ -1690,7 +1656,6 @@ const make = Effect.gen(function* () {
           endedRun = last;
         }
         outcome = end.outcome;
-        // A completed turn whose worker still works waits, whatever a Stop on it will make it.
         if (
           live &&
           endedRun?.status === "completed" &&
@@ -1730,7 +1695,6 @@ const make = Effect.gen(function* () {
         mode === "retry"
           ? [...delegatedEndChecks].flatMap(([id, at]) => (at <= now ? [id] : []))
           : (yield* heldEnds.all).flatMap(({ threadId, completedAt }) =>
-              // A stale scan leaves fresh ends to the live path and timed rechecks to "retry".
               mode === "stale" &&
               (delegatedEndChecks.has(threadId) ||
                 !(Date.parse(completedAt) <= now - WORKER_END_RETRY_AFTER_MS))
@@ -1738,7 +1702,6 @@ const make = Effect.gen(function* () {
                 : [threadId],
             );
       for (const threadId of ids) {
-        // Startup and the stale scan can overlap; one of them takes each end.
         if (recovering.has(threadId)) continue;
         recovering.add(threadId);
         yield* Effect.gen(function* () {
@@ -1775,8 +1738,7 @@ const make = Effect.gen(function* () {
     const items =
       lastRun === undefined
         ? []
-        : // No fork exists: side-chat lineage reads every run of the source, not a fork's subset.
-          yield* readForkHistoryItems(projectionStore, source, lastRun, {
+        : yield* readForkHistoryItems(projectionStore, source, lastRun, {
             ...thread,
             lineage: { ...thread.lineage, sideChat: true },
           }).pipe(Effect.mapError(ioError(threadId)));
@@ -1808,7 +1770,6 @@ const make = Effect.gen(function* () {
         title: thread.title,
         generateTitle: false,
         modelSelection: thread.modelSelection,
-        // Bots run in auto or full-access; a stricter thread hands over at full-access.
         runtimeMode:
           thread.runtimeMode === "auto" || thread.runtimeMode === "full-access"
             ? thread.runtimeMode
@@ -1821,7 +1782,6 @@ const make = Effect.gen(function* () {
         botConfig: { enabled: true, muteChildren: false },
       })
       .pipe(Effect.mapError(launchFailed));
-    // Its workers first: a thread that still leads workers cannot join a group.
     yield* moveWorkers(threadId, botThreadId);
     yield* regroup(threadId, botThreadId);
     return { threadId: botThreadId };
@@ -1862,10 +1822,7 @@ const make = Effect.gen(function* () {
       });
     if (instructions !== "")
       yield* store(botThreadId, preferencesPath(botThreadId), `${instructions}\n`);
-    // A Bot belongs to no project: it launches in scratch and sends workers anywhere. A home
-    // project only changes the folder its turns run in (nuko/botHome.ts).
     const { projectId } = yield* managedFolders.ensureScratchProject.pipe(Effect.mapError(failed));
-    // Without instructions the chat opens on the Bot's greeting, and the user's reply is the first turn.
     // nuko: the first message names what needs the user, from the turn's note on missing tools.
     const toolsLine =
       input.nukoChain?.tools === undefined
@@ -1988,8 +1945,6 @@ const make = Effect.gen(function* () {
       (threadId, runId) =>
         Effect.gen(function* () {
           yield* heldEnds.remove(threadId, runId);
-          // Mark the worker done in any open batch watch so sibling completions are not held
-          // waiting for a silent reminder or quiet routine run that skips waking the Bot.
           const home = yield* environment.getEnvironmentId;
           const member: BatchMember = { environmentId: home, threadId };
           const thread = yield* projectionStore
@@ -2046,7 +2001,6 @@ const make = Effect.gen(function* () {
           return { batchId: null };
         }
         const batchId = `watch:${yield* newId}`;
-        // A local worker that runs again is not done, whatever ended before.
         const home = yield* environment.getEnvironmentId;
         const running: Array<BatchMember> = [];
         for (const worker of workers) {

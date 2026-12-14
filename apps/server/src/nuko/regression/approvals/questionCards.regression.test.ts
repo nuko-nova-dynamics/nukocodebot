@@ -2,7 +2,6 @@
  * Protected regression tests: a Bot's question cards: a refused answer is sent again once background work ends,
  * Alex can dismiss a card, the chief of staff answers reporting Bots' cards, and a
  * typed answer goes only to the card he picked.
- * See docs/nuko/regression-suite/approvals-behest-merge-gate.md.
  */
 import { assert, it } from "@effect/vitest";
 import { EnvironmentId, type ThreadBotConfig, ThreadId } from "@t3tools/contracts";

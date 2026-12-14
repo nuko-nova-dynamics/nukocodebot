@@ -1,10 +1,10 @@
 # Nuko's own CI, next to upstream's workflows. Upstream's jobs change only by the runner each one
 # asks for outside pingdotgg/t3code (one `# nuko:` line per job), so the nightly upstream merge
-# rarely conflicts; docs/nuko/regression-suite.md ("Upstream's workflows") lists which run here.
+# rarely conflicts.
 #
 # Tiers:
-# - PR (every non-draft push): `lint` (deletion guard, then check:changed: format, knip, lint and
-#   type check of the affected packages, and the tests beside the changed files) and
+# - PR (every non-draft push): `lint` (deletion guard, upstream guard, then check:changed: format,
+#   knip, lint and type check of the affected packages, and the tests beside the changed files) and
 #   `nuko/regression-suite`. These two are the required checks.
 # - main (every push, one run per push however many upstream commits a catch-up merge carries):
 #   the deletion guard and `nuko/regression-suite` only; the PR already ran the rest.
@@ -99,6 +99,15 @@ jobs:
           NUKO_PR_BODY: ${{ github.event.pull_request.body }}
           BASE_REF: origin/${{ github.base_ref }}
         run: node scripts/nuko/regression-guard.ts --base "$BASE_REF"
+
+      # Upstream's file list, without file contents, tells upstream code from Nuko's.
+      - name: Upstream guard
+        env:
+          NUKO_PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_REF: origin/${{ github.base_ref }}
+        run: |
+          git fetch -q --depth=1 --filter=blob:none https://github.com/pingdotgg/t3code.git main:refs/upstream/main
+          node scripts/nuko/upstream-guard.ts --base "$BASE_REF" --upstream refs/upstream/main
 
       - name: Format, lint, type check and tests of the changed packages
         env:

@@ -6,7 +6,7 @@ A small service on the memory host that gives Nuko's instabox worker boxes three
 - **Egress for Antigravity.** An HTTP CONNECT proxy on the same port that lets a box reach only Antigravity's Google hosts, from the memory host's address. Google sees the memory host, never a box.
 - **Shared memory.** A relay that speaks the part of Hindsight's and Graphiti's APIs a box's Nuko uses, limited to the shared bank (`nuko-shared`), append-only and rate-limited. the memory host's memory keys stay on the memory host.
 
-Design: [docs/nuko/instabox-workers.md](../../../docs/nuko/instabox-workers.md) ("Neon (Antigravity) on boxes", "Memory on boxes"). The box side (socket, boot step, token timer) is in the fleet checkout, `scripts/nuko-worker/` (`box-services.sh`, `neon-token.py`, `units.sh`).
+The box side (socket, boot step, token timer) is in the fleet checkout, `scripts/nuko-worker/` (`box-services.sh`, `neon-token.py`, `units.sh`).
 
 Standard library only (Python 3.12). Files: `server.py` (the service), `make_grant.py` (turns a sign-in into the grant), `nuko-box-services.service` (user unit), `install.sh`, `test_server.py`.
 

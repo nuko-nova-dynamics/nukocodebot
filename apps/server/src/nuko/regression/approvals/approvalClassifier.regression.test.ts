@@ -1,7 +1,6 @@
 /**
  * Protected regression tests: a Bot can approve its worker's ordinary commits, source file reads
  * and env-prefixed commands again. An earlier trim deleted several of these inputs; they are back here.
- * See docs/nuko/regression-suite/approvals-behest-merge-gate.md.
  */
 import { describe, expect, it } from "vite-plus/test";
 

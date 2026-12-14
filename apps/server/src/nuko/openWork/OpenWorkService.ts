@@ -73,21 +73,13 @@ import { reachedOwnerAfter, type SentToOwner } from "./reported.ts";
 import { workerStillWorking } from "./stillWorking.ts";
 import { OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
 
-/** The Bot run a call came from, as the MCP scope attests it. */
 type CallerRun = { readonly id: RunId; readonly enteredAt: number } | null;
 
-/**
- * The work each Bot owes the owner a result for: every thread it starts or hands work to, here or on
- * a linked machine. The record lives on the Bot's home server, so a missed wake, a restart or a
- * compacted Bot context loses nothing: an item that ended unreported wakes the Bot again and then
- * reaches the owner's list, and one that stalls wakes the Bot.
- */
 export class OpenWork extends Context.Service<
   OpenWork,
   {
     readonly onDomainEvent: (event: OrchestrationV2DomainEvent) => Effect.Effect<void>;
     readonly onMilestone: (event: MilestoneEvent) => Effect.Effect<void>;
-    /** A linked launch (an assignment) or a follow-up sent to a linked thread. */
     readonly linkedOpened: (input: {
       readonly botThreadId: ThreadId;
       readonly environmentId: EnvironmentId;
@@ -100,7 +92,6 @@ export class OpenWork extends Context.Service<
       readonly callerRun: CallerRun;
     }) => Effect.Effect<void>;
     readonly refreshWorkerMove: (botThreadId: ThreadId) => Effect.Effect<void>;
-    /** What a successful read of a linked thread showed, for the round on `runId`. */
     readonly linkedRead: (input: {
       readonly botThreadId: ThreadId;
       readonly environmentId: EnvironmentId;
@@ -109,7 +100,6 @@ export class OpenWork extends Context.Service<
       readonly title: string;
       /** The newest new item on the thread, in epoch ms, when the read found any. */
       readonly activityAtMs: number | undefined;
-      /** The thread has a question or approval open now. */
       readonly waitingForInput: boolean;
     }) => Effect.Effect<void>;
     readonly linkedEnded: (input: {
@@ -130,12 +120,10 @@ export class OpenWork extends Context.Service<
         readonly environmentId: EnvironmentId;
         readonly threadId: ThreadId;
         readonly runId: RunId | null;
-        /** The run the worker was last seen to end at. */
         readonly endedRunId: RunId | null;
         readonly endedAtMs: number;
       }>
     >;
-    /** Linked items still running or waiting for input, whose worker must be watched. */
     readonly linkedLiveItems: Effect.Effect<
       ReadonlyArray<{
         readonly botThreadId: ThreadId;
@@ -175,7 +163,6 @@ export class OpenWork extends Context.Service<
       readonly id: string;
       readonly round: number;
     }) => Effect.Effect<NukoListedOpenWorkDismissStatus>;
-    /** Marks a running item already stall-alerted so the 45-minute open-work sweep does not repeat it. */
     readonly noteStallAlerted: (input: {
       readonly botThreadId: ThreadId;
       readonly environmentId: string;
@@ -185,13 +172,11 @@ export class OpenWork extends Context.Service<
       readonly expectedRound?: number | undefined;
       readonly maxActivityAt?: string | undefined;
     }) => Effect.Effect<void>;
-    /** Captures a running item's current round and `last_activity_at` before delivering a stall wake. */
     readonly snapshotStallGuard?: (input: {
       readonly botThreadId: ThreadId;
       readonly environmentId: string;
       readonly threadId: ThreadId;
     }) => Effect.Effect<{ readonly round: number; readonly lastActivityAt: string } | undefined>;
-    /** True when OpenWork already sent its own 45-minute stall wake for this quiet stretch. */
     readonly hasStallAlerted: (input: {
       readonly botThreadId: ThreadId;
       readonly environmentId: string;
@@ -208,12 +193,10 @@ export class OpenWork extends Context.Service<
       readonly workerThreadId?: ThreadId | undefined;
       readonly environmentId?: EnvironmentId | undefined;
       readonly pullRequestUrl?: string | undefined;
-      /** Chief-of-staff checks inspect PR bindings and holds across all Bots. */
       readonly includeAllBots?: boolean | undefined;
     }) => Effect.Effect<{
       readonly source: "pr_binding" | "stale_binding" | "worker" | "mismatch" | "not_found";
       readonly grant: MergeTaskGrant | null;
-      /** Local worker threads bound to this PR so callers can inspect live signed holds. */
       readonly localThreadIds?: ReadonlyArray<ThreadId> | undefined;
     }>;
     /** Ends local items whose run settled or whose thread is gone while no event reached us. */
@@ -313,7 +296,6 @@ export class OpenWork extends Context.Service<
   }
 >()("t3/nuko/openWork/OpenWorkService/OpenWork") {}
 
-/** The environment id stored for the Bot's own machine. */
 const HOME = "";
 const SEEN_LIMIT = 5_000;
 /** nuko: how many of the Bot's newest runs a "has the owner heard since" check reads. */
@@ -395,7 +377,6 @@ const sameItem = (left: NukoOpenWorkItem, right: NukoOpenWorkItem) => {
   return a.every((value, i) => value === b[i]);
 };
 
-// the owner's list first, then what waits on the Bot, then what still runs.
 const rank = (row: OpenWorkRow) =>
   row.state === "ended" && row.escalated_at !== null
     ? 0
@@ -421,17 +402,11 @@ const make = Effect.gen(function* () {
   yield* ensureOpenWorkTable(sql);
   const continuationEnd = yield* makeRestartContinuationEnd;
 
-  /**
-   * The outcome a settled run ends its item with, or null while Nuko still continues it or its
-   * work ended at another run. A run Nuko cut to continue and then did not continue was
-   * interrupted, not stopped by anyone.
-   */
   const finalOutcome = Effect.fn("OpenWork.finalOutcome")(function* (
     threadId: ThreadId,
     runId: RunId,
     outcome: NukoOpenWorkOutcome,
   ) {
-    // An unreadable thread has no run to continue.
     if (outcome === "unreadable") return outcome;
     const end = yield* continuationEnd(threadId, runId, outcome);
     return end.state === "ended" && end.runId === runId ? end.outcome : null;
@@ -439,9 +414,7 @@ const make = Effect.gen(function* () {
 
   const nowIso = Clock.currentTimeMillis.pipe(Effect.map(iso));
   const seen = new Set<string>();
-  /** Local threads with an open item, so a turn item on any other thread costs one lookup. */
   let localOpen = new Map<string, ReadonlyArray<string>>();
-  /** The newest turn item seen on each open local item since the last sweep saved it. */
   const pendingActivity = new Map<string, number>();
 
   const refreshLocalOpen = store.allOpen.pipe(
@@ -456,7 +429,6 @@ const make = Effect.gen(function* () {
   );
   yield* refreshLocalOpen.pipe(Effect.ignoreCause({ log: true }));
 
-  /** Puts the Bot's open items on its config, for its panel, the owner's list and the standby. */
   const syncConfig = Effect.fn("OpenWork.syncConfig")(function* (botThreadId: ThreadId) {
     const shell = yield* threads.getThreadShell(botThreadId).pipe(Effect.orElseSucceed(() => null));
     if (!nukoIsBot(shell) || shell.deletedAt !== null) return;
@@ -464,7 +436,6 @@ const make = Effect.gen(function* () {
     const rows = (yield* store.openForBot(botThreadId)).toSorted(
       (left, right) => rank(left) - rank(right) || right.changed_at.localeCompare(left.changed_at),
     );
-    // the owner's list is never cut for room: it is what he must not lose.
     const listed = rows.filter((row) => rank(row) === 0);
     const others = rows.filter((row) => rank(row) > 0).slice(0, NUKO_OPEN_WORK_SHOWN_MAX);
     const hidden = rows.length - listed.length - others.length;
@@ -500,10 +471,6 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  /**
-   * Whether a local worker still works: background work holds it, or a run other than the one
-   * the caller saw end is active and has not settled.
-   */
   const localStillWorking = Effect.fn("OpenWork.localStillWorking")(function* (
     threadId: ThreadId,
     shell: { readonly activeRunId: RunId | null } & Parameters<typeof workerStillWorking>[0],
@@ -522,7 +489,6 @@ const make = Effect.gen(function* () {
     return run === undefined || runOutcome(run.status) === null;
   });
 
-  /** A turn that started after `runId`. Read once per settle, not per Bot tracking the worker. */
   const overtaken = (threadId: ThreadId, runId: RunId) =>
     projections.getThreadRecords(threadId, ["runs"]).pipe(
       Effect.map(({ runs }) => {
@@ -538,16 +504,9 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => false),
     );
 
-  /**
-   * Ends a local item whose run settled or whose thread is gone. A run cut short by a server
-   * restart and continued afterwards is followed to its continuation. A worker that kept working
-   * after its turn ended is followed to its last run, and an item that ended early runs again.
-   * True when the row moved.
-   */
   const reconcileLocal = Effect.fn("OpenWork.reconcileLocal")(function* (row: OpenWorkRow) {
     if (row.environment_id !== HOME || row.run_id === null) return false;
     const live = row.state === "running" || row.state === "needsInput";
-    // Restart recovery cancels the runs it cuts, and a continuation that fails to start fails.
     const cutShort =
       row.state === "ended" &&
       (row.outcome === "interrupted" || row.outcome === "cancelled" || row.outcome === "failed");
@@ -563,8 +522,6 @@ const make = Effect.gen(function* () {
           })
         : false;
     if (endedEarly) {
-      // Only work after the run the item was seen to end at puts it back to running, so a
-      // worker that is done never reopens it and its reminder still fires.
       if (!(yield* localStillWorking(threadId, shell, row.ended_run_id ?? row.run_id)))
         return false;
       return yield* store.followRun(row, row.run_id, at);
@@ -573,10 +530,7 @@ const make = Effect.gen(function* () {
     const { runs } = yield* projections
       .getThreadRecords(threadId, ["runs"])
       .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-    // An ended item moves only into a continuation of the run it ended at.
     const start = live ? row.run_id : (row.ended_run_id ?? row.run_id);
-    // The item follows a continuation once it started. One that has not is still to come, and
-    // the run it continues says how long that may take.
     let current = runs.find((run) => run.id === start);
     for (let hops = 0, cursor = current; cursor !== undefined && hops < runs.length; hops += 1) {
       const id: RunId = cursor.id;
@@ -584,9 +538,6 @@ const make = Effect.gen(function* () {
       if (cursor !== undefined && cursor.startedAt !== null) current = cursor;
     }
     if (current === undefined || (!live && current.id === start)) return false;
-    // The newest turn that ran or is still to run. A prompt held in the queue waits for a
-    // person, and one cancelled before it started never ran: neither says how the work ended,
-    // even when it is the follow-up the item was opened for.
     const counts = (run: (typeof runs)[number]) =>
       run.queueHeld !== true &&
       (run.startedAt !== null ||
@@ -602,14 +553,12 @@ const make = Effect.gen(function* () {
           ) ?? current)
         : current,
     );
-    // The outcome the item ends with now, or null while its worker still works.
     const settled = runOutcome(latest.status);
     const endOutcome =
       settled === null || (settled === "completed" && working)
         ? null
         : yield* finalOutcome(threadId, latest.id, settled);
     if (current.id !== row.run_id) {
-      // The work goes on in the continuation: the item follows it as a new round.
       if (!(yield* store.followRun(row, current.id, at))) return false;
       if (endOutcome !== null) {
         const followed = { states: LIVE, round: row.round + 1, runId: current.id };
@@ -627,7 +576,6 @@ const make = Effect.gen(function* () {
     });
   });
 
-  /** A turn of a local worker settled: its item ends unless the worker keeps working. */
   const settleLocal = Effect.fn("OpenWork.settleLocal")(function* (
     row: OpenWorkRow,
     event: Extract<MilestoneEvent, { readonly type: "thread.run_settled" }>,
@@ -647,7 +595,6 @@ const make = Effect.gen(function* () {
         { outcome },
       );
     if (row.run_id === null) return false;
-    // A later run the worker started by itself after the item's turn: the item ends with it.
     const [own, settled] = yield* Effect.all([
       projections.getRun(ThreadId.make(row.thread_id), RunId.make(row.run_id)),
       projections.getRun(ThreadId.make(row.thread_id), event.runId),
@@ -662,8 +609,6 @@ const make = Effect.gen(function* () {
     );
   });
 
-  // Startup and a caller can reconcile the same row concurrently. The loser
-  // of the transition must wait for the winner to publish the new Bot config.
   const reconciling = yield* Semaphore.make(1);
   const reconcile: OpenWork["Service"]["reconcile"] = Effect.gen(function* () {
     const touched = new Set<string>();
@@ -713,12 +658,7 @@ const make = Effect.gen(function* () {
       readonly runId: RunId | null;
       readonly title: string;
       readonly machine: string | undefined;
-      /** Absent: the Bot's active run now. Null: unknown, so it may be the owner's. */
       readonly callerRun?: CallerRun;
-      /**
-       * Dispatch-time Bot turn provenance stamped synchronously on a local worker message, so
-       * async domain-event handling never attributes the task to a later Bot run.
-       */
       readonly dispatchedBotTurn?:
         | {
             readonly personRunId?: RunId | undefined;
@@ -748,9 +688,6 @@ const make = Effect.gen(function* () {
         : callerRun === null
           ? "unknown"
           : yield* nukoBotTurnOrigin(threads, input.botThreadId, callerRun.id, callerRun.enteredAt);
-    // For local messages stamped at dispatch time: if the Bot is still on that exact run, derive
-    // fresh so steers (like a new hold) are captured; otherwise read the synchronously signed
-    // bundle grant pinned to that personRunId (never racing a later Bot run).
     let derivedGrant: LineageTaskGrant | undefined;
     if (input.dispatchedBotTurn !== undefined) {
       if (
@@ -813,16 +750,11 @@ const make = Effect.gen(function* () {
       kind,
     );
     if (!opened) return;
-    // A fast worker can settle before its row exists.
     const row = yield* store.byKey(input.botThreadId, input.environmentId, input.threadId);
     if (row !== undefined) yield* reconcileLocal(row);
     yield* changed([input.botThreadId]);
   });
 
-  /**
-   * A message one Bot sends another is new work unless it answers or reports up: the receiver
-   * is the Bot it reports to, or the receiver handed the sender work that is still open.
-   */
   const isReplyBetweenBots = Effect.fn("OpenWork.isReplyBetweenBots")(function* (
     sender: ThreadId,
     receiver: ThreadId,
@@ -839,7 +771,6 @@ const make = Effect.gen(function* () {
     return owed !== undefined && isOpen(owed);
   });
 
-  // Untraced: runs for every domain event, and nearly all return at the type check.
   const onDomainEvent: OpenWork["Service"]["onDomainEvent"] = Effect.fnUntraced(
     function* (event) {
       if (event.type === "turn-item.updated") {
@@ -873,7 +804,6 @@ const make = Effect.gen(function* () {
         )
           return;
         const owner = yield* threads.getThreadShell(sender);
-        // The initial launch message and the child thread share a command ID.
         if (String(message.id) === String(message.threadId)) {
           if (owner?.createdBy === "agent" && owner.botConfig == null) {
             yield* claims.open(
@@ -892,7 +822,6 @@ const make = Effect.gen(function* () {
         return;
       }
       if (yield* isReplyBetweenBots(sender, message.threadId)) return;
-      // A routine's run reports through the routine, not as its Bot's open work.
       const routineRun = yield* isRoutineRunThread(sql, message.threadId).pipe(
         Effect.orElseSucceed(() => false),
       );
@@ -900,8 +829,6 @@ const make = Effect.gen(function* () {
       const target = yield* threads
         .getThreadShell(message.threadId)
         .pipe(Effect.orElseSucceed(() => null));
-      // New work is a thread the message started (a launch or a delegated task) or a hand-off
-      // to another Bot. Anything else, such as an answer to a worker, only moves open work on.
       const run = yield* projections
         .getRun(message.threadId, message.runId)
         .pipe(Effect.orElseSucceed(() => undefined));
@@ -922,10 +849,6 @@ const make = Effect.gen(function* () {
     Effect.ignoreCause({ log: true }),
   );
 
-  /**
-   * What reached the owner in the Bot's run: completed send_to_user calls, and, once the run has
-   * completed, the finished replies of a run his own message started.
-   */
   const sentInRun = Effect.fn("OpenWork.sentInRun")(function* (
     botThreadId: ThreadId,
     runId: RunId,
@@ -1030,7 +953,6 @@ const make = Effect.gen(function* () {
       if (delivery?.state === "acknowledged" && delivery.observedByRunId !== null)
         seenIn.add(delivery.observedByRunId);
       if (delivery?.state !== "delivered") continue;
-      // The notice joins the run that read it, as a steer into a running turn or a turn of its own.
       notices ??= (yield* projections.getThreadRecords(botThreadId, ["messages"], {
         messageRoles: ["user"],
         delegatedTaskMessagesOnly: true,
@@ -1044,8 +966,6 @@ const make = Effect.gen(function* () {
     const { runs } = yield* projections.getThreadRecords(botThreadId, ["runs"], {
       runIds: [...seenIn].map((id) => RunId.make(id)),
     });
-    // Nuko sees a delegate end only at the next sweep, after a reply that may already have
-    // reached the owner; the delivered result proves the work ended when its run completed.
     const endedRun = yield* projections
       .getRun(ThreadId.make(row.thread_id), RunId.make(row.ended_run_id ?? row.run_id ?? ""))
       .pipe(Effect.orElseSucceed(() => undefined));
@@ -1058,7 +978,6 @@ const make = Effect.gen(function* () {
       if (!seenIn.has(run.id) || !(yield* reachesOwner(botThreadId, run.id))) continue;
       if (runOutcome(run.status) === null) pending = true;
       if (run.status !== "completed") continue;
-      // The turn's reply, not an unrelated send_to_user in it, carries the result to him.
       if (reachedOwnerAfter(endedAtMs, yield* sentInRun(botThreadId, run.id, true, false)))
         return "heard";
     }
@@ -1099,10 +1018,6 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => "no" as const),
     );
 
-  /**
-   * Items the Bot marked in the owner's turn that just settled: reported only if the turn completed
-   * and a finished reply or a send_to_user reached him after the item ended.
-   */
   const settlePendingReports = Effect.fn("OpenWork.settlePendingReports")(function* (
     botThreadId: ThreadId,
     runId: RunId,
@@ -1127,14 +1042,12 @@ const make = Effect.gen(function* () {
     return true;
   });
 
-  /** One answered request leaves the thread waiting while another is still open. */
   const stillWaiting = (threadId: ThreadId) =>
     threads.getThreadShell(threadId).pipe(
       Effect.map((shell) => shell?.pendingRuntimeRequest != null),
       Effect.orElseSucceed(() => false),
     );
 
-  // Untraced: runs for every milestone a Bot could be woken by.
   const onMilestone: OpenWork["Service"]["onMilestone"] = Effect.fnUntraced(
     function* (event) {
       if (event.threadId === null) return;
@@ -1145,7 +1058,6 @@ const make = Effect.gen(function* () {
           touched.add(threadId);
         // nuko: a delegate's result the owner's turn just gave him needs no "tell him" reminder.
         if (event.outcome === "completed") {
-          // A delegate's own settle never reaches here, so catch up on its end first.
           for (const row of yield* store.openForBot(threadId)) {
             if (row.state !== "ended" && (yield* reconcileLocal(row))) touched.add(threadId);
           }
@@ -1157,10 +1069,6 @@ const make = Effect.gen(function* () {
       }
       if (localOpen.has(threadId)) {
         const at = yield* nowIso;
-        // A completed turn's worker may still work in the background. A turn that did not
-        // complete is followed by a later one already running, whose end the item ends with. The
-        // newest turn that ran ends the item, as it ends the Bot's wake: a settle a later turn
-        // overtook, for example one handled late, says nothing about the end.
         const working =
           event.type === "thread.run_settled" &&
           ((yield* overtaken(threadId, event.runId)) ||
@@ -1210,7 +1118,6 @@ const make = Effect.gen(function* () {
   const linkedRead: OpenWork["Service"]["linkedRead"] = Effect.fn("OpenWork.linkedRead")(
     function* (input) {
       const row = yield* store.byKey(input.botThreadId, input.environmentId, input.threadId);
-      // A read of an earlier round says nothing about the current one.
       if (row === undefined || row.run_id !== input.runId) return;
       if (row.state !== "running" && row.state !== "needsInput") return;
       const at = yield* nowIso;
@@ -1308,7 +1215,6 @@ const make = Effect.gen(function* () {
       // call no run is attested for (a turn Claude opens by itself to report a finished background
       // command) still counts every completed send_to_user, its own turn's included.
       const run = input.callerRun;
-      // While the turn runs, only a completed send_to_user has surely reached the owner.
       const sent = run === null ? [] : yield* sentInRun(input.botThreadId, run.id, false);
       // nuko: or something reached him from the Bot in an earlier turn since the work ended.
       const endedAtMs = ms(row.ended_at);
@@ -1320,7 +1226,6 @@ const make = Effect.gen(function* () {
         if (moved) yield* changed([input.botThreadId]);
         return moved ? { status: "reported" as const } : { refused: "It changed meanwhile." };
       }
-      // In a turn the owner's own message started or joined, the reply reaches him if the turn completes.
       if (
         run !== null &&
         (yield* nukoBotTurnReachesPerson(threads, input.botThreadId, run.id, run.enteredAt)) &&
@@ -1401,7 +1306,6 @@ const make = Effect.gen(function* () {
       : `has shown no activity for ${quiet} minutes, though its machine answers.`;
   };
 
-  /** Wakes the Bot once per item, round and kind. Marked only when the wake was delivered. */
   const wake = Effect.fn("OpenWork.wake")(function* (
     row: OpenWorkRow,
     kind: "unreported" | "stalled",
@@ -1415,7 +1319,6 @@ const make = Effect.gen(function* () {
       ));
     const mark = `mark it with t3_bot_open_work_reported (id ${row.id})`;
     const { name, Name, they, them, verb } = ownerWords();
-    // Work the attestation could not place may be his request, so it is reported like one.
     const routine =
       row.by_owner === OPEN_WORK_NOT_OWNER
         ? ` A routine result nobody asked for that needs no action: close it with t3_bot_open_work_close (id ${row.id}) and the reason, and send ${them} nothing.`
@@ -1460,10 +1363,8 @@ const make = Effect.gen(function* () {
     return delivered;
   });
 
-  // The loop and a caller never sweep at once, so a due wake is sent once.
   const sweeping = yield* Semaphore.make(1);
   const sweep: OpenWork["Service"]["sweep"] = Effect.gen(function* () {
-    // Activity first, so the stall check reads it.
     for (const [id, at] of pendingActivity) yield* store.touch(id, iso(at));
     pendingActivity.clear();
     yield* reconcile;
@@ -1486,7 +1387,6 @@ const make = Effect.gen(function* () {
         liveness.set(row.bot_thread_id, bot);
         if (bot === "gone") yield* store.forgetBot(row.bot_thread_id);
       }
-      // An archived Bot is never woken; its items wait until it is restored.
       if (bot !== "live") continue;
       if (row.state === "ended" && row.ended_at !== null) {
         const since = now - ms(row.ended_at);
@@ -1498,7 +1398,6 @@ const make = Effect.gen(function* () {
           const heard = yield* reportIfHeard(row);
           if (heard === "heard") touched.add(row.bot_thread_id);
           else if (heard === "no" && !turnRuns) yield* wake(row, "unreported", now);
-          // A turn held past the escalation time still puts the item on the owner's list.
           else if (
             row.escalated_at === null &&
             since >= OPEN_WORK_THRESHOLDS.unreportedEscalateMs &&
@@ -1522,8 +1421,6 @@ const make = Effect.gen(function* () {
           row.environment_id !== HOME &&
           now - (row.last_read_at === null ? ms(row.changed_at) : ms(row.last_read_at)) >=
             OPEN_WORK_THRESHOLDS.stalledMs;
-        // An active-run stall alert (`stalled_woken = 2`) suppresses a duplicate 45-min "no
-        // activity" wake, while preserving the 45-min unreachable notice if a linked host dies.
         if (row.stalled_woken === 2 && !isLinkedUnreachable) continue;
         if (row.environment_id === HOME) {
           const threadId = ThreadId.make(row.thread_id);
@@ -1568,7 +1465,6 @@ const make = Effect.gen(function* () {
       iso(now - OPEN_WORK_THRESHOLDS.keepSettledMs),
       OPEN_WORK_THRESHOLDS.keepSettledPerBot,
     );
-    // Every live Bot, so one whose last item was pruned or closed also loses its copy.
     const live = yield* nukoBotRoster(projections).pipe(Effect.orElseSucceed(() => []));
     yield* changed([...touched, ...live.map((bot) => bot.id)]);
   }).pipe(
@@ -1577,7 +1473,6 @@ const make = Effect.gen(function* () {
     sweeping.withPermits(1),
   );
 
-  // A restart catches up on runs that settled while nothing was listening.
   yield* reconcile.pipe(Effect.forkScoped);
   yield* Effect.forever(
     Effect.andThen(Effect.sleep(OPEN_WORK_THRESHOLDS.sweepEveryMs), sweep),
@@ -1594,7 +1489,6 @@ const make = Effect.gen(function* () {
             ? HOME
             : input.environmentId;
 
-      // 1. Canonical PR binding takes precedence over any caller-supplied workerThreadId.
       if (input.pullRequestUrl !== undefined) {
         const trimmed = input.pullRequestUrl.trim().replace(/\/+$/u, "");
         const githubPr =
@@ -1610,8 +1504,6 @@ const make = Effect.gen(function* () {
             ? yield* store.byPullRequestUrl(url)
             : yield* store.byBotAndPullRequestUrl(input.botThreadId, url);
         if (boundRows.length > 0) {
-          // Only bindings whose assignment_generation still matches the open-work row may supply
-          // an approval or satisfy the caller-supplied worker identity; stale rows fail closed.
           const currentRows = boundRows.filter((row) => row.pr_generation_matches === 1);
           if (currentRows.length === 0) {
             if (input.workerThreadId !== undefined) {
@@ -1661,8 +1553,6 @@ const make = Effect.gen(function* () {
                 : { kind: "withheld" };
             return { source: "pr_binding" as const, grant: withheld, localThreadIds };
           }
-          // Only the caller's own PR bindings can supply the owner-only merge exemptions; another
-          // Bot's the owner grant is downgraded to unrequested so the chief never inherits them.
           const ownOwner = currentRows
             .filter((row) => row.bot_thread_id === input.botThreadId)
             .map(grantFromRow)
@@ -1689,8 +1579,6 @@ const make = Effect.gen(function* () {
         }
       }
 
-      // 2. Fallback to explicit workerThreadId lookup when no local PR binding exists (e.g. linked
-      //    worker on another machine or box that opened the PR via gh CLI).
       if (input.workerThreadId !== undefined) {
         if (input.includeAllBots === true) {
           const rows =
