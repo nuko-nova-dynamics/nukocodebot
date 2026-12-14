@@ -781,9 +781,10 @@ const make = Effect.gen(function* () {
     }
     // Status sync sets branchPullRequest later, so a PR this thread just opened counts too,
     // unless it is another branch's.
+    const links = threadPullRequestsOf(thread);
     const opened =
       thread.branchPullRequest === null || thread.branchPullRequest === undefined
-        ? threadPullRequestsOf(thread).findLast(
+        ? links.findLast(
             (link) =>
               link.source === "created" &&
               (link.snapshot === null || link.snapshot.headBranch === thread.branch),
@@ -794,6 +795,26 @@ const make = Effect.gen(function* () {
       project.repositoryIdentity == null
         ? undefined
         : (sourceControlDefinitions.repositorySelector(project.repositoryIdentity) ?? undefined);
+    const targetRepository = input.repository ?? branchRepository;
+    const projectHost =
+      project.repositoryIdentity == null
+        ? null
+        : sourceControlDefinitions
+            .changeRequestHost(project.repositoryIdentity, project.repositoryIdentity.provider)
+            ?.toLowerCase();
+    // A number names a PR on the project's own host when it has one; links only fill a missing host.
+    const matchedLinks =
+      input.number === undefined || input.host !== undefined
+        ? []
+        : visibleThreadPullRequests(links).filter(
+            (link) =>
+              link.number === input.number &&
+              (projectHost == null || link.host.toLowerCase() === projectHost) &&
+              (targetRepository === undefined ||
+                link.repository.toLowerCase() === targetRepository.toLowerCase()),
+          );
+    // A known PR's own URL names its host, which a project without a recognised remote cannot.
+    const linked = matchedLinks.length === 1 ? matchedLinks[0] : undefined;
     let resolvedProject = project;
     let named: {
       readonly number: number;
@@ -802,7 +823,7 @@ const make = Effect.gen(function* () {
       readonly url?: string | undefined;
     } | null;
     if (input.number !== undefined) {
-      const repository = input.repository ?? branchRepository;
+      const repository = targetRepository ?? linked?.repository;
       let host = input.host;
       let knownProjects: ReadonlyArray<OrchestrationProjectShell> | undefined;
       const loadKnownProjects = Effect.fnUntraced(function* () {
@@ -897,18 +918,21 @@ const make = Effect.gen(function* () {
               .pipe(Effect.orElseSucceed(() => undefined))) ?? matched;
         }
       }
-      named = {
-        number: input.number,
-        repository,
-        ...(host === undefined ? {} : { host }),
-      };
+      named =
+        linked !== undefined
+          ? { url: linked.url, repository: linked.repository, number: linked.number }
+          : {
+              number: input.number,
+              repository,
+              ...(host === undefined ? {} : { host }),
+            };
     } else if (branchPullRequest === null) {
       named = null;
     } else {
       named = {
-        number: branchPullRequest.number,
+        url: branchPullRequest.url,
         repository: branchPullRequest.repository,
-        ...(project.repositoryIdentity == null ? { url: branchPullRequest.url } : {}),
+        number: branchPullRequest.number,
       };
     }
     if (named === null) return yield* new PullRequestBranchHasNoneError();

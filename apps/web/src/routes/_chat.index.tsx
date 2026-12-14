@@ -1,5 +1,6 @@
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
+import { deadlineAfter } from "@t3tools/client-runtime/clock";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { createFileRoute, Navigate, useRouter } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
@@ -13,6 +14,7 @@ import { HostedEmptyState } from "../components/HostedEmptyState";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/ui/empty";
 import { SidebarInset } from "../components/ui/sidebar";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
+import { useDeadlinePassed } from "../hooks/useDeadline";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import {
   readProject,
@@ -21,13 +23,19 @@ import {
   useQuietThreadShells, // nuko:
   useVisibleThreadShells,
 } from "../state/entities";
-import { useEnvironments } from "../state/environments";
+import {
+  useConnectedEnvironmentIds,
+  useEnvironments,
+  usePrimaryEnvironment,
+} from "../state/environments";
+import { expectsPrimaryEnvironment, useEnvironmentShellHasSnapshot } from "../state/shell";
 import { indexOpensDesk } from "~/nuko/desk/desk.logic"; // nuko:
 import { useNukoConversations } from "~/nuko/layout/nukoLayout"; // nuko:
 import { useNavMode } from "~/nuko/layout/useNavMode"; // nuko:
 
 /** How long `/` waits for every machine's threads before it shows the Add project screen. */
 const INDEX_MACHINE_WAIT_MS = 4_000;
+const PRIMARY_STARTUP_TIMEOUT_MS = 5_000;
 
 function ChatIndexRouteView() {
   const { authGateState } = Route.useRouteContext();
@@ -54,6 +62,9 @@ function IndexDraftLanding() {
     return () => window.clearTimeout(timer);
   }, []);
   const bootstrapped = allBootstrapped || waitedForMachines;
+  const primary = usePrimaryEnvironment();
+  const primaryHasSnapshot = useEnvironmentShellHasSnapshot(primary?.environmentId ?? null);
+  const connected = useConnectedEnvironmentIds();
   const handleNewThread = useNewThreadHandler();
   const router = useRouter();
   // Read at effect time; this page can stay mounted while the router is already navigating away.
@@ -61,12 +72,32 @@ function IndexDraftLanding() {
   const startedAttemptRef = useRef<number | null>(null);
   const [startState, setStartState] = useState({ failed: false, retryRequest: 0 });
 
+  // A linked machine's cache can beat primary discovery. Bound the wait in case
+  // discovery fails before the primary even has a connection state.
+  const [deadline] = useState(() => deadlineAfter(PRIMARY_STARTUP_TIMEOUT_MS));
+  const phase = primary?.connection.phase ?? "available";
+  const starting = phase === "available" || phase === "connecting";
+  const waitingForPrimary =
+    !allBootstrapped &&
+    !primaryHasSnapshot &&
+    (starting || phase === "connected") &&
+    expectsPrimaryEnvironment();
+  const timedOut = useDeadlinePassed(waitingForPrimary ? deadline : null);
+
+  const recentProjects = sortScopedProjectsForSidebar(
+    projects.filter((project) => project.archivedAt == null),
+    threads,
+    "updated_at",
+  );
+  // Keep the primary's cached projects usable while it connects. If every
+  // machine is offline, preserve the existing recency order.
+  const availableProject = recentProjects.find(
+    (project) =>
+      connected.includes(project.environmentId) ||
+      (starting && project.environmentId === primary?.environmentId),
+  );
   const mostRecentProject =
-    sortScopedProjectsForSidebar(
-      projects.filter((project) => project.archivedAt == null),
-      threads,
-      "updated_at",
-    )[0] ?? null;
+    waitingForPrimary && !timedOut ? null : (availableProject ?? recentProjects[0] ?? null);
   const attempt = startState.retryRequest;
   // nuko: in the Bots-first layout anyone with a Bot lands on Bot home, unless Threads is showing.
   const nukoNavMode = useNavMode().mode;

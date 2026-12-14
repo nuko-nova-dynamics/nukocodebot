@@ -23,10 +23,7 @@ import {
   antigravityUserSkillDirectories,
   resolveAntigravityUserHome,
 } from "./Drivers/AntigravitySkills.ts";
-import {
-  nukoAntigravityUserDirectories,
-  nukoAntigravityUserRuleFiles,
-} from "../nuko/antigravityGlobalRules.ts"; // nuko:
+import { nukoAntigravityUserRuleFiles } from "../nuko/antigravityGlobalRules.ts"; // nuko:
 
 export const ANTIGRAVITY_AUTH_STDOUT_PREFIX =
   "Open the following link to authenticate the ACP server: ";
@@ -331,14 +328,11 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
   for (const [link, target, type] of [
     [links[0], targets[0], directoryType],
     [links[1], targets[1], directoryType],
-    ...nukoAntigravityUserDirectories.map(
-      (segments) =>
-        [
-          path.join(input.profileDirectory, ...segments),
-          path.join(userGemini, ...segments),
-          directoryType,
-        ] as const,
-    ), // nuko:
+    [
+      path.join(input.profileDirectory, "config", "rules"),
+      path.join(userGemini, "config", "rules"),
+      directoryType,
+    ],
     // File symlinks need elevation or Developer Mode on Windows, so config files are copied there.
     ...(input.platform === "win32"
       ? []

@@ -70,6 +70,7 @@
   "apps/server/src/nuko/threadProjectMove/threadProjectMove.test.ts",
   "apps/server/src/nuko/workerMove/recovery.test.ts",
   "apps/server/src/nuko/workerStallWatch.test.ts",
+  "apps/server/src/orchestration-v2/ThreadSettlementService.test.ts",
   "apps/web/src/components/ChatView.botSwitch.browser.test.tsx",
   "apps/web/src/nuko/approvalRules/NukoApprovalRuleActions.browser.test.tsx",
   "apps/web/src/nuko/botUi/NukoBotRoster.browser.test.tsx",

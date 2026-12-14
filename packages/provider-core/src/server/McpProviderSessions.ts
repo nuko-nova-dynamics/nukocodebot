@@ -321,6 +321,7 @@ const make = Effect.gen(function* () {
         // nuko: a Bot's own server reports on its tools page; Settings would offer to remove the
         // same-named server it replaced.
         if (session?.tools?.nukoBotServers?.includes(name)) return;
+        if (session?.subagent) return;
         const supplied = session?.tools?.servers.some((server) => server.name === name);
         const definedBy = !supplied
           ? "agent"

@@ -406,6 +406,7 @@ export function startThreadNotifications(
         archived: state.thread.archivedAt !== null,
         quiet:
           state.raw.latestRunStopRequested === true ||
+          state.raw.latestRunQuiet === true ||
           !inProjectScope(environmentId, state.thread) ||
           (state.raw.groupedUnderThreadId != null &&
             mutingBotIds.has(state.raw.groupedUnderThreadId)) ||

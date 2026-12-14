@@ -9,7 +9,6 @@ import { Atom } from "effect/reactivity";
 import * as Scope from "effect/Scope";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { setSlowRpcAckThresholdMsForTests } from "~/rpc/requestLatencyState";
 
 import * as ConnectionDriver from "../../../packages/client-runtime/src/connection/driver.ts";
 import { fakeDriver } from "./fakeEnvironment";
@@ -31,4 +30,3 @@ const seed = memoMap.getOrElseMemoize(ConnectionDriver.layer, Scope.makeUnsafe()
 );
 // oxlint-disable-next-line effecttsgo/unsafe-effect-type-assertion -- the seeded build above replaces the real layer's, so its needs are never asked for
 Effect.runSync(seed as Effect.Effect<unknown>);
-setSlowRpcAckThresholdMsForTests(2 ** 31 - 1);

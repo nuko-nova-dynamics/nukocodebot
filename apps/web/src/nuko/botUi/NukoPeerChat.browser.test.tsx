@@ -53,11 +53,6 @@ vi.mock(
   },
 );
 
-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
-  ...(await original()),
-  trackRpcRequestSent: () => {},
-}));
-
 function buildNicoFixture(): ReadonlyArray<FakeThread> {
   const nicoBase = threadWithHistory("bot-nico", 1);
   const acmeBase = threadWithHistory("bot-acme", 1);

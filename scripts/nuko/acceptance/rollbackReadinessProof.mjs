@@ -126,7 +126,7 @@ for (const mode of [
             throw candidateFailure;
           }
           NodeAssert.equal(restarts, 2);
-          if (restoreUnready) return maintenance.ready(folder, accepts, undefined, 200);
+          if (restoreUnready) return maintenance.ready(folder, accepts, { idleMs: 200 });
           // Drive the real poller deterministically: C's runtime metadata only becomes visible
           // on the following poll. A/B metadata can still exist when the HTTP endpoint is OK.
           return maintenance.ready(
@@ -137,8 +137,7 @@ for (const mode of [
               if (seen.length === 1) writeRuntime(3);
               return accepted;
             },
-            undefined,
-            2_000,
+            { idleMs: 2_000 },
           );
         },
       },

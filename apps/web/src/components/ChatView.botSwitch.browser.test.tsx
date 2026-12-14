@@ -40,11 +40,6 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
 
-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
-  ...(await original()),
-  trackRpcRequestSent: () => {},
-}));
-
 const at = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
 
 /** A Bot with a secret, whose saved provider thread lets the picker offer another provider. */

@@ -11,7 +11,10 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { queuedRunMoves } from "@t3tools/client-runtime/state/thread-workflows";
-import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+import {
+  resolveUserMessagePresentation,
+  withoutVoiceReferences,
+} from "@t3tools/client-runtime/user-message";
 import {
   AuthOrchestrationOperateScope,
   isBotSystemMessage,
@@ -363,10 +366,10 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
           text:
             answerQuestionId !== null
               ? nukoQuestionAnswerDisplayText(
-                  text,
+                  withoutVoiceReferences(text, context, attachments),
                   botChatQuestions?.find((question) => question.questionId === answerQuestionId),
                 )
-              : text, // nuko: card already shows the question
+              : withoutVoiceReferences(text, context, attachments), // nuko: card already shows the question
         });
         const title =
           controls.displayText || (attachments.length > 0 ? gt`Attachments` : gt`Queued message`);

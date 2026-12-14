@@ -47,11 +47,6 @@ vi.mock(import("./draftFileUpload"), () => ({
   uploadDraftFile: async () => "pending-11111111-2222-4333-8444-555555555555-png",
 }));
 
-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
-  ...(await original()),
-  trackRpcRequestSent: () => {},
-}));
-
 const draft: NukoBotDraft = {
   kind: "email",
   to: "dana@acme.example",
