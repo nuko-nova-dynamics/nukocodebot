@@ -11,14 +11,17 @@ it("a pointer whose build was deleted is no build when asked, and an error other
   const root = NodeFS.realpathSync(
     NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-home-")),
   );
+  const point = (name: string, build: string) =>
+    NodeFS.writeFileSync(
+      NodePath.join(root, name),
+      JSON.stringify(NodePath.join(root, "builds", build)),
+    );
   NodeFS.mkdirSync(NodePath.join(root, "builds", "kept"), { recursive: true });
-  NodeFS.symlinkSync(NodePath.join(root, "builds", "kept"), NodePath.join(root, "current"));
-  NodeFS.symlinkSync(NodePath.join(root, "builds", "deleted"), NodePath.join(root, "previous"));
+  point("current", "kept");
+  point("previous", "deleted");
 
-  expect(existingBuild(root, "current", false)).toBe(
-    NodeFS.realpathSync(NodePath.join(root, "builds", "kept")),
-  );
-  expect(existingBuild(root, "previous", false, true)).toBeUndefined();
-  expect(() => existingBuild(root, "previous", false)).toThrow(/ENOENT/);
-  expect(existingBuild(root, "missing", false, true)).toBeUndefined();
+  expect(existingBuild(root, "current", true)).toBe(NodePath.join(root, "builds", "kept"));
+  expect(existingBuild(root, "previous", true, true)).toBeUndefined();
+  expect(() => existingBuild(root, "previous", true)).toThrow(/ENOENT/);
+  expect(existingBuild(root, "missing", true, true)).toBeUndefined();
 });
