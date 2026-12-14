@@ -62,9 +62,9 @@ it("accepts the trusted merge and one regeneration commit on top of it", async (
   ).rejects.toThrow(/macOS verified tree/);
 });
 
-it("refuses a regeneration commit that changes code", async () => {
-  const { cwd, write, commit, base, upstream, merge, tree } = fixture();
-  write("apps/web/src/upstream.ts", 'export const title = "T3 Code!";\n');
+it("refuses a regeneration commit that changes more than the rebrand does", async () => {
+  const { cwd, write, commit, base, upstream, merge, tree, rebranded } = fixture();
+  write("apps/web/src/upstream.ts", `${rebranded("apps/web/src/upstream.ts")}\n`);
   const verified = commit("Regenerate and resolve the Nuko catch-up");
   await expect(
     checkCandidate({ cwd, base, upstream, merge, verified, macTree: tree(verified) }),

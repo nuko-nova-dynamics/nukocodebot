@@ -481,14 +481,26 @@ async function checkRegeneration(cwd: string, merge: string, regenerated: string
   for (let index = 0; index < entries.length; index += 2) {
     const [oldMode, newMode, oldId, newId, status] = entries[index]!.slice(1).split(" ");
     const path = entries[index + 1]!;
-    const blob = (id: string) => git(cwd, "cat-file", "blob", id);
+    const blob = (id: string) =>
+      NodeChildProcess.execFileSync("git", ["cat-file", "blob", id], {
+        cwd,
+        maxBuffer: 256 * 1024 * 1024,
+      });
     const regular = newMode === "100644" && (status === "A" || oldMode === newMode);
     const generated =
       (path === "pnpm-lock.yaml" && status === "M") ||
       (catalog.test(path) && (status === "M" || status === "A"));
-    const rebranded =
-      status === "M" && oldMode === newMode && rebrandSource(path, blob(oldId!)) === blob(newId!);
-    if (!(generated ? regular : rebranded))
+    const rebranded = () => {
+      const before = blob(oldId!);
+      const text = before.toString("utf8");
+      const after = rebrandSource(path, text);
+      return (
+        Buffer.from(text, "utf8").equals(before) &&
+        after !== text &&
+        Buffer.from(after, "utf8").equals(blob(newId!))
+      );
+    };
+    if (!(generated ? regular : status === "M" && oldMode === newMode && rebranded()))
       throw new Error(
         `The regeneration changed ${path} beyond the lockfile, translation catalogs and rebrand.`,
       );
