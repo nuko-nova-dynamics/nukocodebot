@@ -4,8 +4,18 @@
  * typed answer goes only to the card he picked.
  */
 import { assert, it } from "@effect/vitest";
-import { EnvironmentId, type ThreadBotConfig, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  isBotChatMessage,
+  isBotPeerMessage,
+  type NukoBotQuestion,
+  RunId,
+  type ThreadBotConfig,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as BotService from "../../../bots/BotService.ts";
@@ -13,7 +23,10 @@ import * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
 import type { ProjectionStoreV2Shape } from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { nukoIsOwnerMessage } from "../../ownerMessage.ts";
-import { nukoQuestionAnswerMessageId } from "../../botChat/answerMessage.ts";
+import {
+  nukoChiefQuestionWakeMessageId,
+  nukoQuestionAnswerMessageId,
+} from "../../botChat/answerMessage.ts";
 import {
   nukoBotAskAction,
   nukoBotQuestionAnswerAction,
@@ -25,7 +38,6 @@ import {
   NukoQuestionDelivery,
   NUKO_ANSWER_DELIVERY_WAIT_MS,
 } from "../../botChat/questions.ts";
-import type { NukoBotQuestion } from "@t3tools/contracts";
 import { nukoAnswerTarget } from "@t3tools/shared/nuko/chatCards";
 import { beforeEach, expect } from "vite-plus/test";
 import { setNukoOwner } from "../../owner.ts";
@@ -546,3 +558,484 @@ it("#460 a typed answer goes only to the card Alex picked, never to another open
   expect(nukoAnswerTarget([b, a], pickedB)?.questionId).toBe("b");
   expect(nukoAnswerTarget([answeredB, a], pickedB)).toBeNull();
 });
+
+// Regression for #676
+it.effect(
+  "#676 reporting Bot decision cards wake the chief first without notifying Alex, while owner-only, secret, escalated, and unhandled cards reach Alex",
+  () =>
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const sql = yield* SqlClient.SqlClient;
+      const chiefId = ThreadId.make("bot-chief-nico");
+      const managerId = ThreadId.make("bot-agency");
+      const subBotId = ThreadId.make("bot-client-site");
+      const peerId = ThreadId.make("bot-independent");
+
+      interface BotEntry {
+        readonly id: ThreadId;
+        readonly title: string;
+        archivedAt: string | null;
+        deletedAt: string | null;
+        botConfig: ThreadBotConfig;
+      }
+      const bots: Record<string, BotEntry> = {
+        [chiefId]: {
+          id: chiefId,
+          title: "Nico",
+          archivedAt: null,
+          deletedAt: null,
+          botConfig: { enabled: true, muteChildren: false, chief: true, actsForMe: true },
+        },
+        [managerId]: {
+          id: managerId,
+          title: "Agency Bot",
+          archivedAt: null,
+          deletedAt: null,
+          botConfig: { enabled: true, muteChildren: false, reportsTo: chiefId },
+        },
+        [subBotId]: {
+          id: subBotId,
+          title: "Client Bot",
+          archivedAt: null,
+          deletedAt: null,
+          botConfig: { enabled: true, muteChildren: false, reportsTo: managerId },
+        },
+        [peerId]: {
+          id: peerId,
+          title: "Independent",
+          archivedAt: null,
+          deletedAt: null,
+          botConfig: { enabled: true, muteChildren: false, chief: true },
+        },
+      };
+
+      const makeShell = (id: ThreadId) => {
+        const entry = bots[id];
+        if (entry === undefined) return null;
+        return {
+          ...entry,
+          lineage: { parentThreadId: null },
+          activeRunId: null,
+        };
+      };
+
+      const dispatched: Array<Record<string, unknown>> = [];
+      const storedMessages = new Map<
+        string,
+        { readonly id: string; readonly runId: RunId | null; readonly threadId: ThreadId }
+      >();
+      const runs = new Map<
+        string,
+        { readonly id: RunId; status: string; queueHeld?: boolean; providerThreadId: null }
+      >();
+      let runSeq = 0;
+
+      const projections = {
+        findThread: (id: ThreadId) => Effect.succeed(makeShell(id)),
+        getMessagesById: (threadId: ThreadId, ids: ReadonlyArray<string>) => {
+          const found = new Map<string, unknown>();
+          for (const id of ids) {
+            const msg = storedMessages.get(`${threadId}:${id}`);
+            if (msg !== undefined) found.set(id, msg);
+          }
+          return Effect.succeed(found);
+        },
+        getRun: (threadId: ThreadId, runId: RunId) =>
+          Effect.succeed(runs.get(`${threadId}:${runId}`)),
+        getThreadRecords: (threadId: ThreadId) =>
+          Effect.succeed({
+            runs: [...runs.entries()]
+              .filter(([key]) => key.startsWith(`${threadId}:`))
+              .map(([, run]) => run),
+            turnItems: [],
+          }),
+        hasRunInterruptRequest: () => Effect.succeed(false),
+        findFirstManualContinuation: () => Effect.undefined,
+      } as unknown as ProjectionStoreV2Shape;
+
+      const delivery = yield* makeNukoQuestionDelivery({
+        chat,
+        projections,
+        dispatch: (command) => {
+          const record = command as unknown as Record<string, unknown>;
+          dispatched.push(record);
+          if (record.type === "message.dispatch") {
+            const threadId = record.threadId as ThreadId;
+            const messageId = record.messageId as string;
+            const runId = RunId.make(`run-${++runSeq}`);
+            storedMessages.set(`${threadId}:${messageId}`, { id: messageId, runId, threadId });
+            runs.set(`${threadId}:${runId}`, {
+              id: runId,
+              status: "running",
+              providerThreadId: null,
+            });
+          }
+          return Effect.succeed({ sequence: dispatched.length } as never);
+        },
+        continuationPending: () => Effect.succeed(false),
+        stopRequestedSince: () => Effect.succeed(false),
+        titleOf: (id) => Effect.succeed(bots[id]?.title ?? "a Bot"),
+      });
+
+      const threadsService = {
+        getThreadShell: (id: ThreadId) => Effect.succeed(makeShell(id)),
+      } as unknown as ThreadManagementService.ThreadManagementService["Service"];
+
+      const botService = {
+        isBot: (id: ThreadId) => Effect.succeed(id in bots),
+        otherBots: (id: ThreadId) =>
+          Effect.succeed(
+            Object.values(bots)
+              .filter((bot) => bot.id !== id)
+              .map((bot) => ({ threadId: bot.id })),
+          ),
+      } as unknown as BotService.BotService["Service"];
+
+      const scopeFor = (id: ThreadId) =>
+        ({
+          environmentId: EnvironmentId.make("env-home"),
+          requestNamespace: "mcp",
+          thread: { threadId: id, bot: true, subagent: false },
+        }) as unknown as McpInvocationContext.McpInvocationScope;
+
+      const runWith = <
+        A,
+        E,
+        R extends
+          | McpInvocationContext.McpInvocationContext
+          | ThreadManagementService.ThreadManagementService
+          | BotService.BotService
+          | NukoBotChat.NukoBotChat
+          | NukoQuestionDelivery,
+      >(
+        callerId: ThreadId,
+        effect: Effect.Effect<A, E, R>,
+      ) =>
+        effect.pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(callerId)),
+          Effect.provideService(ThreadManagementService.ThreadManagementService, threadsService),
+          Effect.provideService(BotService.BotService, botService),
+          Effect.provideService(NukoQuestionDelivery, delivery),
+        );
+
+      const ownerAskedEvents: Array<NukoBotChat.NukoAskedQuestion> = [];
+      const askedFiber = yield* Stream.runForEach(chat.asked, (asked) =>
+        Effect.sync(() => {
+          ownerAskedEvents.push(asked);
+        }),
+      ).pipe(Effect.forkChild);
+      yield* Effect.yieldNow;
+
+      const outboxIds = () =>
+        sql<{ readonly sourceId: string }>`
+          SELECT source_id AS "sourceId" FROM nuko_user_delivery_outbox WHERE kind = 'question'
+        `.pipe(Effect.map((rows) => rows.map((row) => row.sourceId)));
+
+      const waitingBotIds = () =>
+        chat.questionsWaiting.pipe(
+          Stream.runHead,
+          Effect.map((head) =>
+            head._tag === "Some" ? head.value.map((entry) => entry.threadId) : [],
+          ),
+        );
+
+      // 1. Transitive reporting Bot (Client Bot -> Agency Bot -> Nico) posts a decision card.
+      const ask1 = yield* runWith(
+        subBotId,
+        nukoBotAskAction({
+          question: "Merge dependency update #740 (wave 1) to main?",
+          options: [{ label: "Yes, merge #740" }, { label: "Hold" }],
+        }),
+      );
+      const q1Id = ask1.nukoChat?.questionId;
+      assert.isDefined(q1Id);
+      assert.include(ask1.next, "Nico (chief of staff) sees this card first");
+      yield* Effect.yieldNow;
+
+      // Held under Nico: Alex gets no outbox push, no askedHub event, and no Needs You entry.
+      assert.deepStrictEqual(yield* outboxIds(), []);
+      assert.deepStrictEqual(ownerAskedEvents, []);
+      assert.deepStrictEqual(yield* waitingBotIds(), []);
+
+      // Reconcile wakes Nico privately with the card details.
+      yield* delivery.reconcile;
+      const wake1Id = nukoChiefQuestionWakeMessageId(q1Id!);
+      const wake1Cmd = dispatched.find(
+        (cmd) =>
+          cmd.type === "message.dispatch" && cmd.threadId === chiefId && cmd.messageId === wake1Id,
+      );
+      assert.isDefined(wake1Cmd);
+      assert.strictEqual(wake1Cmd?.createdBy, "agent");
+      assert.strictEqual(wake1Cmd?.creationSource, "server");
+      assert.isFalse(
+        isBotChatMessage({
+          id: String(wake1Cmd?.messageId),
+          createdBy: String(wake1Cmd?.createdBy),
+          creationSource: String(wake1Cmd?.creationSource),
+        }),
+      );
+      assert.isFalse(isBotPeerMessage({ id: String(wake1Cmd?.messageId) }));
+      assert.include(String(wake1Cmd?.text), "Client Bot posted a decision card");
+      assert.include(String(wake1Cmd?.text), q1Id!);
+      assert.include(String(wake1Cmd?.text), "0. Yes, merge #740");
+      assert.include(String(wake1Cmd?.text), "escalate: true");
+
+      // While Nico is actively working on another turn (even 4 minutes later), the card stays with Nico.
+      yield* TestClock.adjust("4 minutes");
+      yield* delivery.reconcile;
+      assert.deepStrictEqual(yield* outboxIds(), []);
+      assert.deepStrictEqual(ownerAskedEvents, []);
+      assert.deepStrictEqual(yield* waitingBotIds(), []);
+      assert.strictEqual(dispatched.filter((cmd) => cmd.messageId === wake1Id).length, 1);
+
+      // Nico answers under standing rules -> Client Bot gets attested chief answer, Alex is never notified.
+      const answered1 = yield* runWith(
+        chiefId,
+        nukoBotQuestionAnswerAction({ questionId: q1Id!, option: 0 }),
+      );
+      assert.isTrue(answered1.answered);
+      yield* delivery.reconcile;
+      yield* Effect.yieldNow;
+
+      const subBotMsg = dispatched.find(
+        (cmd) => cmd.type === "message.dispatch" && cmd.threadId === subBotId,
+      );
+      assert.isDefined(subBotMsg);
+      assert.deepStrictEqual(subBotMsg?.nukoBotTurn, { bot: "Nico", actsForMe: true });
+      assert.deepStrictEqual(yield* outboxIds(), []);
+      assert.deepStrictEqual(ownerAskedEvents, []);
+      assert.deepStrictEqual(yield* waitingBotIds(), []);
+
+      // 2. Decision outside standing rules (with subject): held for Nico, then escalated to Alex.
+      const ask2 = yield* runWith(
+        subBotId,
+        nukoBotAskAction({
+          question: "When should #741 merge?",
+          options: [{ label: "Hold until 16.1.2" }, { label: "Merge now" }],
+          subject: "https://github.com/acme/web/pull/741",
+        }),
+      );
+      const q2Id = ask2.nukoChat?.questionId;
+      assert.isDefined(q2Id);
+      yield* Effect.yieldNow;
+
+      // Held under Nico before escalation.
+      assert.deepStrictEqual(yield* outboxIds(), []);
+      assert.deepStrictEqual(ownerAskedEvents, []);
+      assert.deepStrictEqual(yield* waitingBotIds(), []);
+
+      // Escalate rejects mixed answer params.
+      const mixedErr = yield* runWith(
+        chiefId,
+        nukoBotQuestionAnswerAction({ questionId: q2Id!, option: 0, escalate: true }),
+      ).pipe(Effect.flip);
+      assert.include(mixedErr.message, "Pass escalate alone");
+
+      // Nico escalates -> Alex immediately gets outbox push, askedHub event, and Needs You entry.
+      yield* TestClock.adjust("2 minutes");
+      const escalated2 = yield* runWith(
+        chiefId,
+        nukoBotQuestionAnswerAction({ questionId: q2Id!, escalate: true }),
+      );
+      assert.isFalse(escalated2.answered);
+      assert.include(escalated2.next, "Passed Client Bot's card");
+      yield* Effect.yieldNow;
+
+      assert.deepStrictEqual(yield* outboxIds(), [q2Id!]);
+      assert.deepStrictEqual(
+        ownerAskedEvents.map((e) => e.questionId),
+        [q2Id!],
+      );
+      assert.deepStrictEqual(yield* waitingBotIds(), [subBotId]);
+
+      // Second escalate is idempotent: no duplicate outbox or askedHub event.
+      const escalatedAgain = yield* runWith(
+        chiefId,
+        nukoBotQuestionAnswerAction({ questionId: q2Id!, escalate: true }),
+      );
+      assert.include(escalatedAgain.next, "already with Alex");
+      yield* Effect.yieldNow;
+      assert.strictEqual(ownerAskedEvents.length, 1);
+
+      // Once escalated, the chief can no longer answer the card and sees it marked ownerOnly.
+      const lateChiefAnswer = yield* runWith(
+        chiefId,
+        nukoBotQuestionAnswerAction({ questionId: q2Id!, option: 0 }),
+      ).pipe(Effect.flip);
+      assert.strictEqual(lateChiefAnswer.code, "capability_denied");
+      const directLateAnswer = yield* chat
+        .recordAnswer({
+          threadId: subBotId,
+          questionId: q2Id!,
+          answer: { option: 0 },
+          source: "web",
+          answeredBy: { botThreadId: chiefId, name: "Nico" },
+        })
+        .pipe(Effect.flip);
+      assert.include(directLateAnswer.message, "Only Alex");
+      const chiefMemoryAfterEsc = yield* runWith(
+        chiefId,
+        NukoBotChat.nukoReadOpenQuestions(chiefId, botService, threadsService),
+      );
+      assert.strictEqual(
+        chiefMemoryAfterEsc.reportsOpenQuestions?.find((c) => c.questionId === q2Id)?.ownerOnly,
+        true,
+      );
+
+      // Clean up q2 so waiting list assertions below stay sharp.
+      yield* chat.dismissQuestion({ threadId: subBotId, questionId: q2Id! });
+
+      // 3. Owner-only (draft, RSI, held box) and secret-bearing cards bypass chief review immediately.
+      const draftAsk = yield* runWith(
+        subBotId,
+        nukoBotAskAction({
+          question: "Send this email?",
+          options: [{ label: "Send" }, { label: "Discard" }],
+          draft: { kind: "email", to: "client@example.com", subject: "Update", body: "Ready." },
+        }),
+      );
+      const draftId = draftAsk.nukoChat!.questionId;
+      const secretAsk = yield* runWith(
+        subBotId,
+        nukoBotAskAction({
+          question: "Use this token?",
+          options: [
+            { label: "Use ghp_1234567890abcdefghijklmnopqrstuvwxyz1234" },
+            { label: "Cancel" },
+          ],
+        }),
+      );
+      const secretId = secretAsk.nukoChat!.questionId;
+      // Service-level defense in depth: even if chiefReviewBotId is passed on an RSI card, it goes straight to Alex.
+      const { questionId: rsiId } = yield* chat.ask({
+        botThreadId: subBotId,
+        question: "Approve RSI policy change?",
+        options: [{ label: "Approve" }, { label: "Reject" }],
+        subject: "rsi:approval:imp-99:1",
+        chiefReviewBotId: chiefId,
+        runId: null,
+      });
+      yield* Effect.yieldNow;
+
+      for (const directId of [draftId, secretId, rsiId]) {
+        const stored = yield* chat.delivery.find(directId);
+        assert.isNull(stored?.chiefReviewBotId);
+        assert.include(yield* outboxIds(), directId);
+        assert.include(
+          ownerAskedEvents.map((e) => e.questionId),
+          directId,
+        );
+      }
+      // Chief cannot escalate owner-only or secret cards.
+      const draftEscErr = yield* runWith(
+        chiefId,
+        nukoBotQuestionAnswerAction({ questionId: draftId, escalate: true }),
+      ).pipe(Effect.flip);
+      assert.strictEqual(draftEscErr.code, "capability_denied");
+      const secretEscErr = yield* runWith(
+        chiefId,
+        nukoBotQuestionAnswerAction({ questionId: secretId, escalate: true }),
+      ).pipe(Effect.flip);
+      assert.strictEqual(secretEscErr.code, "capability_denied");
+
+      yield* delivery.reconcile;
+      assert.isUndefined(
+        dispatched.find((cmd) => cmd.messageId === nukoChiefQuestionWakeMessageId(draftId)),
+      );
+      assert.isUndefined(
+        dispatched.find((cmd) => cmd.messageId === nukoChiefQuestionWakeMessageId(secretId)),
+      );
+      assert.isUndefined(
+        dispatched.find((cmd) => cmd.messageId === nukoChiefQuestionWakeMessageId(rsiId)),
+      );
+
+      // 4. Chief's own card and independent Bot's card go straight to Alex.
+      const chiefOwnAsk = yield* runWith(
+        chiefId,
+        nukoBotAskAction({
+          question: "Approve Nico's own plan?",
+          options: [{ label: "Yes" }, { label: "No" }],
+        }),
+      );
+      const peerAsk = yield* runWith(
+        peerId,
+        nukoBotAskAction({
+          question: "Approve Independent's plan?",
+          options: [{ label: "Yes" }, { label: "No" }],
+        }),
+      );
+      yield* Effect.yieldNow;
+      assert.include(yield* outboxIds(), chiefOwnAsk.nukoChat!.questionId);
+      assert.include(yield* outboxIds(), peerAsk.nukoChat!.questionId);
+
+      // 5a. Automatic fallback: chief wake completes without settling the card -> escalates immediately.
+      // Create it before a newer owner-only card so Needs You must pick the escalated card by escalation time.
+      const ask3 = yield* runWith(
+        subBotId,
+        nukoBotAskAction({
+          question: "Deploy hotfix #742?",
+          options: [{ label: "Yes" }, { label: "No" }],
+        }),
+      );
+      const q3Id = ask3.nukoChat!.questionId;
+      yield* TestClock.adjust("1 minute");
+      const newerDraft = yield* runWith(
+        subBotId,
+        nukoBotAskAction({
+          question: "Send newer owner-only draft?",
+          options: [{ label: "Send" }, { label: "Discard" }],
+          draft: { kind: "email", to: "team@example.com", subject: "Status", body: "FYI." },
+        }),
+      );
+      const newerDraftStored = yield* chat.delivery.find(newerDraft.nukoChat!.questionId);
+      yield* TestClock.adjust("1 minute");
+      yield* delivery.reconcile;
+      const wake3Msg = storedMessages.get(`${chiefId}:${nukoChiefQuestionWakeMessageId(q3Id)}`);
+      assert.isDefined(wake3Msg);
+      runs.get(`${chiefId}:${wake3Msg!.runId!}`)!.status = "completed";
+      yield* delivery.reconcile;
+      yield* Effect.yieldNow;
+      assert.include(yield* outboxIds(), q3Id);
+      assert.include(
+        ownerAskedEvents.map((e) => e.questionId),
+        q3Id,
+      );
+      const waitingAfterQ3 = yield* chat.questionsWaiting.pipe(Stream.runHead);
+      if (waitingAfterQ3._tag !== "Some") throw new Error("Expected waiting snapshot");
+      const subBotWaiting = waitingAfterQ3.value.find((entry) => entry.threadId === subBotId);
+      assert.strictEqual(subBotWaiting?.newest?.questionId, q3Id);
+      assert.isTrue((subBotWaiting?.newest?.createdAt ?? "") > (newerDraftStored?.createdAt ?? ""));
+
+      // 5b. Automatic fallback: chief stalls past safety ceiling -> escalates to Alex.
+      const ask4 = yield* runWith(
+        subBotId,
+        nukoBotAskAction({
+          question: "Deploy hotfix #743?",
+          options: [{ label: "Yes" }, { label: "No" }],
+        }),
+      );
+      const q4Id = ask4.nukoChat!.questionId;
+      yield* delivery.reconcile;
+      assert.notInclude(yield* outboxIds(), q4Id);
+      yield* TestClock.adjust(NukoBotChat.NUKO_CHIEF_REVIEW_STALL_MS);
+      yield* delivery.reconcile;
+      yield* Effect.yieldNow;
+      assert.include(yield* outboxIds(), q4Id);
+
+      // 5c. Automatic fallback: chief is archived while holding a card -> escalates immediately.
+      const ask5 = yield* runWith(
+        subBotId,
+        nukoBotAskAction({
+          question: "Deploy hotfix #744?",
+          options: [{ label: "Yes" }, { label: "No" }],
+        }),
+      );
+      const q5Id = ask5.nukoChat!.questionId;
+      bots[chiefId]!.archivedAt = "2026-12-14T08:30:00.000Z";
+      yield* delivery.reconcile;
+      yield* Effect.yieldNow;
+      assert.include(yield* outboxIds(), q5Id);
+
+      yield* Fiber.interrupt(askedFiber);
+    }).pipe(Effect.provide(chatLayer())),
+);

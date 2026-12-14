@@ -1,5 +1,6 @@
 import {
   CommandId,
+  nukoIsBot,
   NukoBotChatError,
   type NukoBotDraft,
   type NukoBotQuestionAnswer,
@@ -40,7 +41,7 @@ import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE } from "../backgroundWorkRefusal.ts";
-import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
+import { nukoChiefQuestionWakeMessageId, nukoQuestionAnswerMessageId } from "./answerMessage.ts";
 import {
   NukoAskSourceHolder,
   type NukoAskSourcePort,
@@ -56,7 +57,12 @@ import {
   nukoRunPromptFate,
 } from "./answerTaken.ts";
 import { nukoStopRequestedSince } from "./stopHeld.ts";
-import { NukoBotChat, type NukoStoredQuestion, nukoSubjectCardOf } from "./BotChatService.ts";
+import {
+  NukoBotChat,
+  type NukoStoredQuestion,
+  nukoQuestionHoldsSecret,
+  nukoSubjectCardOf,
+} from "./BotChatService.ts";
 import type { QuestionMailRecord, QuestionMailState } from "./store.ts";
 import { NukoDraftMail, type NukoDraftMailPort, type NukoMailStep } from "../behest/draftMail.ts";
 import { ownerWords } from "../owner.ts";
@@ -206,6 +212,29 @@ export function nukoQuestionAnswerText(
   return `${quote(question)}\n>\n${quote(picked.join("\n"))}\n\n${own}${sent}${noted}`;
 }
 
+function nukoChiefQuestionWakeText(
+  botName: string,
+  card: Pick<NukoStoredQuestion, "questionId" | "question" | "options" | "multiSelect">,
+): string {
+  const owner = ownerWords();
+  const optionLines = card.options
+    .map((option, index) => {
+      const base = `${index}. ${option.label}`;
+      return option.detail === undefined ? base : `${base} (${option.detail})`;
+    })
+    .join("\n");
+  const mode = card.multiSelect ? " (multi-select: pass options)" : " (single-choice: pass option)";
+  return [
+    `${botName} posted a decision card (questionId ${card.questionId}) for chief-of-staff review before it goes to ${owner.name}:`,
+    "",
+    quote(card.question),
+    "",
+    `Options${mode}:`,
+    quote(optionLines),
+    "",
+    `If ${owner.possessive} standing rules cover this decision, answer it now with t3_bot_question_answer (questionId ${card.questionId}). If it is outside ${owner.their} standing rules and needs ${owner.them}, pass it to ${owner.them} with t3_bot_question_answer (questionId ${card.questionId}, escalate: true). Do not call send_to_user unless ${owner.name} needs to hear from you separately.`,
+  ].join("\n");
+}
 function nukoSourceNote(question: NukoStoredQuestion): string | undefined {
   const { shared } = question;
   if (shared !== null) {
@@ -767,15 +796,115 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     );
   });
 
+  const reviewForChief = Effect.fn("Nuko.questionDelivery.reviewForChief")(function* (
+    question: NukoStoredQuestion,
+  ) {
+    const chiefId = question.chiefReviewBotId;
+    if (chiefId === null || question.status !== "open" || question.announcePending) return;
+    const asking = yield* projections.findThread(question.botThreadId);
+    if (gone(asking)) {
+      yield* chat.delivery.closeSettled(question, "Its Bot was archived or removed");
+      return;
+    }
+    if (question.ownerOnly || nukoQuestionHoldsSecret(question.question, question.options)) {
+      yield* chat.escalateToOwner(question.questionId);
+      return;
+    }
+    const chief = yield* projections.findThread(chiefId);
+    if (gone(chief) || !nukoIsBot(chief) || chief.botConfig.chief !== true) {
+      yield* chat.escalateToOwner(question.questionId);
+      return;
+    }
+    const deadlineMs =
+      question.chiefReviewUntil === null ? 0 : Date.parse(question.chiefReviewUntil);
+    const now = yield* Clock.currentTimeMillis;
+    if (Number.isNaN(deadlineMs) || now >= deadlineMs) {
+      yield* chat.escalateToOwner(question.questionId);
+      return;
+    }
+    const wakeId = nukoChiefQuestionWakeMessageId(question.questionId);
+    const existing = (yield* projections.getMessagesById(chiefId, [wakeId])).get(wakeId);
+    if (existing === undefined) {
+      const botName = yield* deps.titleOf?.(question.botThreadId) ?? Effect.succeed("a Bot");
+      const sent = yield* Effect.exit(
+        dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(wakeId),
+          threadId: chiefId,
+          messageId: wakeId,
+          text: nukoChiefQuestionWakeText(botName, question),
+          notification: {
+            source: { kind: "system" },
+            outcome: "updated",
+            summary: `${botName} posted a decision card for your review.`,
+          },
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          explicitQueue: true,
+          createdBy: "agent",
+          creationSource: "server",
+        }),
+      );
+      if (Exit.isFailure(sent) && Cause.hasFails(sent.cause)) {
+        yield* chat.escalateToOwner(question.questionId);
+      }
+      return;
+    }
+    const run =
+      existing.runId === null ? undefined : yield* projections.getRun(chiefId, existing.runId);
+    if (run === undefined) return;
+    if (run.status === "queued") {
+      const bot = yield* turns(chiefId);
+      if (bot.busy || bot.continuing) return;
+      if (run.queueHeld === true) {
+        if (!(yield* mayStart(chiefId, bot.latest))) {
+          yield* chat.escalateToOwner(question.questionId);
+          return;
+        }
+        const started = yield* Effect.exit(
+          dispatch({
+            type: "queued-run.start",
+            commandId: CommandId.make(`nuko-chief-question-start:${run.id}:${now}`),
+            threadId: chiefId,
+            runId: run.id,
+          }),
+        );
+        if (Exit.isFailure(started) && Cause.hasFails(started.cause)) {
+          yield* chat.escalateToOwner(question.questionId);
+        }
+      }
+      return;
+    }
+    if (NUKO_ACTIVE_RUN_STATUSES.includes(run.status)) return;
+    if (yield* deps.continuationPending(run.id)) return;
+    if (run.status === "failed") {
+      const refused = yield* refusedForBackgroundWork(chiefId, run);
+      if (refused?.working === true) return;
+    }
+    const fresh = yield* chat.delivery.find(question.questionId);
+    if (fresh !== null && fresh.status === "open" && fresh.chiefReviewBotId !== null) {
+      yield* chat.escalateToOwner(question.questionId);
+    }
+  });
   const reconcile = Effect.gen(function* () {
     yield* followShared(true).pipe(
       Effect.andThen(chat.announceStale),
       Effect.catchCause((cause) => Effect.logWarning("Could not look at shared cards.", { cause })),
     );
     const work = yield* chat.delivery.work;
-    watched = new Set([...work.answers, ...work.unplaced].map((question) => question.botThreadId));
+    watched = new Set([
+      ...work.answers.map((question) => question.botThreadId),
+      ...work.unplaced.map((question) => question.botThreadId),
+      ...work.chiefReview.flatMap((question) =>
+        question.chiefReviewBotId === null
+          ? [question.botThreadId]
+          : [question.botThreadId, question.chiefReviewBotId],
+      ),
+    ]);
     for (const question of work.answers) yield* quietly(deliver(question), question.questionId);
     for (const question of work.unplaced) yield* quietly(place(question), question.questionId);
+    for (const question of work.chiefReview)
+      yield* quietly(reviewForChief(question), question.questionId);
   }).pipe(
     lock.withPermits(1),
     Effect.catchCause((cause) => Effect.logWarning("Could not look at question cards.", { cause })),
@@ -1012,6 +1141,16 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       Stream.runForEach(chat.asked, (asked) => {
         watched = new Set([...watched, asked.botThreadId]);
         return Effect.void;
+      }),
+    );
+    yield* Effect.forkScoped(
+      Stream.runForEach(chat.chiefReview, (question) => {
+        watched = new Set([
+          ...watched,
+          question.botThreadId,
+          ...(question.chiefReviewBotId === null ? [] : [question.chiefReviewBotId]),
+        ]);
+        return lookSoon;
       }),
     );
     yield* Effect.forkScoped(
