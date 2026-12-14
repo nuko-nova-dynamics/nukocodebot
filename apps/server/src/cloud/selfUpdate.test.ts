@@ -377,13 +377,15 @@ it.layer(NodeServices.layer)("server self update", (it) => {
           FileSystem.FileSystem.of({
             ...fs,
             rename: (from, to) =>
-              fs.rename(from, to).pipe(
-                Effect.ensuring(
-                  to.endsWith(DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE)
-                    ? Deferred.succeed(handedOff, undefined)
-                    : Effect.void,
+              fs
+                .rename(from, to)
+                .pipe(
+                  Effect.ensuring(
+                    to.endsWith(DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE)
+                      ? Deferred.succeed(handedOff, undefined)
+                      : Effect.void,
+                  ),
                 ),
-              ),
           }),
         ),
       );
