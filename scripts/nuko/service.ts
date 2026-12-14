@@ -467,7 +467,7 @@ await job(
       try {
         if (sandbox === undefined) {
           if (action === "install") placeJobs(candidate);
-          else activate(true);
+          activate(true);
           await ready(root, (state) => {
             if (state.port !== nukoPort) return false;
             const identity = runtimeIdentity(state);
