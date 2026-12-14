@@ -43,6 +43,7 @@ import * as ProviderEventIngestor from "../orchestration-v2/ProviderEventIngesto
 import * as RunExecutionService from "../orchestration-v2/RunExecutionService.ts";
 import * as RunFinalizationService from "../orchestration-v2/RunFinalizationService.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
+import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as TurnItemPositionStore from "../orchestration-v2/TurnItemPositionStore.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -652,6 +653,7 @@ describe("Nuko zero-side-effect speculative repo context prefetch", () => {
                 }),
                 IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
                 ThreadCommandExecutor.layer,
+                ThreadViewers.layer,
                 Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({
                   ingestNormalized: () => Effect.succeed([]),
                 }),

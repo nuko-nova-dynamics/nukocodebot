@@ -512,10 +512,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (
       number: 42,
       mergedAt: null,
     }),
-    layer: Layer.effect(
-      ThreadSettlementService.ThreadSettlementServiceV2,
-      ThreadSettlementService.make,
-    ).pipe(Layer.provideMerge(layerDependencies)),
+    layer: layerDependencies,
   };
 });
 
@@ -538,7 +535,7 @@ describe("ThreadSettlementServiceV2 worker", () => {
         ]);
 
         yield* Effect.gen(function* () {
-          const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          const reactor = yield* ThreadSettlementService.make;
           yield* reactor.start();
           yield* Deferred.succeed(fixture.activation, undefined);
           yield* Queue.take(fixture.snapshotReads);

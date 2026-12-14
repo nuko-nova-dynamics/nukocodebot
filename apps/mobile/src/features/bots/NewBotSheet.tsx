@@ -33,10 +33,7 @@ import { ListRow } from "../../components/ui/ListRow";
 import { ListSection } from "../../components/ui/ListSection";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { buildModelOptions, groupByProvider } from "../../lib/modelOptions";
-import {
-  resolveProviderOptionDescriptors,
-  withImplicitFastModeSelection,
-} from "../../lib/providerOptions";
+import { withImplicitFastModeSelection } from "../../lib/providerOptions";
 import { botFilesEnvironment } from "../../state/botFiles";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { stickyComposerModelSelectionAtom } from "../../state/use-composer-drafts";
@@ -363,7 +360,7 @@ export function NewBotRouteScreen() {
 /** The model picker the New Bot sheet opens; a Bot has no runtime mode to pick. */
 export function NewBotModelRouteScreen() {
   const navigation = useNavigation();
-  const { draft, selection, options, option } = useNewBotModel();
+  const { draft, selection, options } = useNewBotModel();
   return (
     <ThreadSettingsPickerScreen
       environmentId={draft?.environmentId ?? null}
@@ -374,10 +371,6 @@ export function NewBotModelRouteScreen() {
       prompt=""
       onPromptChange={() => undefined}
       onSelectModel={(picked) => setModel(picked.selection)}
-      optionDescriptors={resolveProviderOptionDescriptors({
-        capabilities: option?.capabilities,
-        selections: selection?.options,
-      })}
       onUpdateOptionSelections={(selections) => {
         if (selection !== null) setModel({ ...selection, options: selections });
       }}

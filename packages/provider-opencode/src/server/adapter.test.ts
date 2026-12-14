@@ -1273,7 +1273,9 @@ it.layer(testLayer)("OpenCodeAdapterV2", (it) => {
               }),
             // Managed config can add a server after the run's own config.
             sdk: {
-              config: { get: async () => ok({ mcp: { github: { type: "local", command: ["gh"] } } }) },
+              config: {
+                get: async () => ok({ mcp: { github: { type: "local", command: ["gh"] } } }),
+              },
             },
           }),
         ),

@@ -169,7 +169,7 @@ export const nukoBoxLaunch = Effect.fn("Nuko.boxLaunchRequest")(function* (
   if (
     input.workspaceStrategy?.type === "worktree" &&
     (input.workspaceStrategy.startFromOrigin !== true ||
-      !input.workspaceStrategy.baseRef.startsWith("origin/"))
+      !(input.workspaceStrategy.baseRef?.startsWith("origin/") ?? false))
   )
     return yield* refuse(
       "A box clones from origin: use a worktree with an origin/<branch> baseRef and startFromOrigin: true, after pushing what it needs.",

@@ -2948,7 +2948,7 @@ export const make = Effect.gen(function* () {
         )?.headSha;
         return stackAction("enable-auto-merge").pipe(
           Effect.flatMap((method) => {
-            if (method === undefined) return Effect.void;
+            if (method === undefined || method === "merged") return Effect.void;
             return pullRequestNodeId(target).pipe(
               Effect.flatMap((pullRequestId) =>
                 actionSummary(

@@ -3829,10 +3829,7 @@ describe("PiAdapterV2", () => {
       const fresh = afterEvents(harness);
       yield* fake.closeStdout;
       assert.deepInclude(
-        yield* harness.awaitEventOf(
-          "steer.updated",
-          (e) => fresh(e) && e.messageId === failedId,
-        ),
+        yield* harness.awaitEventOf("steer.updated", (e) => fresh(e) && e.messageId === failedId),
         { messageId: failedId, status: "completed", unconfirmedCleanup: true },
       );
     }),

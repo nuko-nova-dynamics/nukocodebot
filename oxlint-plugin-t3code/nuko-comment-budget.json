@@ -150,7 +150,7 @@
   "apps/server/src/nuko/alreadyHandled/scorer.ts": 11,
   "apps/server/src/nuko/alreadyHandled/service.ts": 11,
   "apps/server/src/nuko/alreadyHandled/tool.ts": 1,
-  "apps/server/src/nuko/antigravityGlobalRules.ts": 2,
+  "apps/server/src/nuko/antigravityGlobalRules.ts": 1,
   "apps/server/src/nuko/approvalClassifier.ts": 12,
   "apps/server/src/nuko/approvalCommand.ts": 9,
   "apps/server/src/nuko/approvalPathScope.ts": 1,
