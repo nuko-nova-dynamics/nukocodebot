@@ -56,7 +56,7 @@ it.effect("authenticates each release page until the requested channel is found"
     const httpClient = HttpClient.make((request) => {
       const url = new URL(request.url);
       assert.equal(url.origin, "https://api.github.com");
-      assert.equal(url.pathname, "/repos/pingdotgg/t3code/releases");
+      assert.equal(url.pathname, "/repos/nuko-nova-dynamics/nukocodebot/releases");
       assert.equal(request.headers.accept, "application/vnd.github+json");
       assert.equal(request.headers.authorization, "Bearer gh-token");
       const page = url.searchParams.get("page") ?? "";
@@ -156,7 +156,7 @@ it.layer(NodeServices.layer)("t3 update under a managed policy", (it) => {
   it.effect("refuses to update when updates are off", () =>
     Effect.gen(function* () {
       const error = yield* runWithPolicy({ mode: "off" });
-      assert.equal(error.message, "Example Corp manages T3 Code updates.");
+      assert.equal(error.message, "Example Corp manages Nuko updates.");
     }),
   );
 
@@ -173,7 +173,7 @@ it.layer(NodeServices.layer)("t3 update under a managed policy", (it) => {
       for (const error of [byChannel, byVersion]) {
         assert.equal(
           error.message,
-          "Example Corp manages T3 Code updates. Only stable releases can be installed.",
+          "Example Corp manages Nuko updates. Only stable releases can be installed.",
         );
       }
     }),
@@ -647,6 +647,9 @@ it.layer(NodeServices.layer)("t3 update checks the database before switching", (
         allowDowngrade: true,
         assumeYes: true,
       }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          T3CODE_RELEASE_BASE_URL: "https://release.example/download",
+        }),
         Effect.exit,
         Effect.provide(
           Layer.mergeAll(
@@ -677,6 +680,125 @@ it.layer(NodeServices.layer)("t3 update checks the database before switching", (
     }).pipe(
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provideService(HostProcess.Environment, { PATH: "" }),
+    ),
+  );
+
+  // nuko: Nuko never downloads upstream's GitHub releases, so it refuses before any request.
+  it.effect("refuses an exact version without a Nuko release source", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-404-" });
+      const service = Layer.mock(BootService.BootService, {
+        status: Effect.succeed<BootService.BootServiceStatus>({
+          supported: true,
+          installed: false,
+          current: false,
+          unitPath: path.join(baseDir, "t3code.service"),
+          logPath: path.join(baseDir, "boot-service.log"),
+        }),
+      });
+
+      const error = yield* runUpdate({
+        baseDir,
+        logsDir: baseDir,
+        databasePath: path.join(baseDir, "userdata", "statev2.sqlite"),
+        serverRuntimeStatePath: path.join(baseDir, "server-runtime.json"),
+        channel: undefined,
+        requestedVersion: "99.0.0",
+        allowDowngrade: false,
+        assumeYes: true,
+      }).pipe(
+        Effect.flip,
+        Effect.provide(
+          Layer.mergeAll(
+            service,
+            Layer.succeed(ProcessRunner.ProcessRunner, unrelatedLsof),
+            ManagedPolicy.layerTest(),
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make((request) =>
+                Effect.succeed(
+                  HttpClientResponse.fromWeb(request, new Response("Not Found", { status: 404 })),
+                ),
+              ),
+            ),
+            Layer.fresh(TestConsole.layer),
+          ),
+        ),
+      );
+
+      assert.equal(
+        error.message,
+        "Nuko updates require a configured update mirror, or an exact version with T3CODE_RELEASE_BASE_URL.",
+      );
+    }).pipe(
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(HostProcess.Architecture, "x64"),
+      Effect.provideService(HostProcess.Environment, { PATH: "" }),
+    ),
+  );
+
+  it.effect("names the release source, not GitHub, when it has no archive for the version", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-source-404-" });
+      const service = Layer.mock(BootService.BootService, {
+        status: Effect.succeed<BootService.BootServiceStatus>({
+          supported: true,
+          installed: false,
+          current: false,
+          unitPath: path.join(baseDir, "t3code.service"),
+          logPath: path.join(baseDir, "boot-service.log"),
+        }),
+      });
+
+      const error = yield* runUpdate({
+        baseDir,
+        logsDir: baseDir,
+        databasePath: path.join(baseDir, "userdata", "statev2.sqlite"),
+        serverRuntimeStatePath: path.join(baseDir, "server-runtime.json"),
+        channel: undefined,
+        requestedVersion: "99.0.0",
+        allowDowngrade: false,
+        assumeYes: true,
+      }).pipe(
+        Effect.flip,
+        Effect.provide(
+          Layer.mergeAll(
+            service,
+            Layer.succeed(ProcessRunner.ProcessRunner, unrelatedLsof),
+            ManagedPolicy.layerTest(),
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make((request) =>
+                Effect.succeed(
+                  HttpClientResponse.fromWeb(request, new Response("Not Found", { status: 404 })),
+                ),
+              ),
+            ),
+            Layer.fresh(TestConsole.layer),
+          ),
+        ),
+      );
+
+      assert.include(
+        error.message,
+        "No release archive was found for t3@99.0.0 at https://release.example.",
+      );
+      assert.notInclude(error.message, "GitHub");
+      assert.notInclude(error.message, "github-token");
+      assert.notInclude(error.message, "source-secret");
+    }).pipe(
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(HostProcess.Architecture, "x64"),
+      Effect.provideService(HostProcess.Environment, {
+        PATH: "",
+        GH_TOKEN: "gh-secret",
+        T3CODE_RELEASE_BASE_URL:
+          "https://user:source-secret@release.example/source-secret/download?sig=source-secret",
+      }),
     ),
   );
 

@@ -31,7 +31,7 @@ export interface EarlyLinuxElectronOptions {
 }
 
 export const resolveLinuxDesktopEntryName = (isDevelopment: boolean): string =>
-  isDevelopment ? "com.t3tools.T3Code.Development.desktop" : "com.t3tools.T3Code.desktop";
+  isDevelopment ? "com.nukonova.nuko.dev.desktop" : "com.nukonova.nuko.desktop"; // nuko: Linux desktop identity.
 
 const trimNonEmpty = (value: string | undefined): string | null => {
   const trimmed = value?.trim();

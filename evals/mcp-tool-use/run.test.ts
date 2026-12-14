@@ -29,6 +29,7 @@ import {
 } from "./run.ts";
 import { briefRoute, gradeDevice } from "./device-grading.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
+import { hasOwnerTokens, nukoOwner, setNukoOwner } from "../../apps/server/src/nuko/owner.ts";
 
 it("grades Codex shell and subagent calls with the shared rules", () => {
   const calls = [
@@ -324,6 +325,24 @@ it("rebuilds the template from this checkout and sends a child T3's task prompt"
   const prompt = buildMessages(makeSample(childCase, base)).at(-1)?.content.at(-1);
   assert.equal(prompt?.text, taskPrompt({ task: childCase.prompt, role: "implementation" }));
   assert.notEqual(prompt?.text, childCase.prompt);
+});
+
+it("renders owner tokens in a Bot's rules and tools, as the server does", () => {
+  const before = nukoOwner();
+  try {
+    setNukoOwner({ name: "Alex", pronouns: "they" });
+    const base = buildBase(template, {
+      model: "claude-sonnet-5-5",
+      keepUserInstructions: false,
+      bot: true,
+    });
+    assert.isFalse(hasOwnerTokens(JSON.stringify([base.system, base.t3])));
+    const ask = base.t3.find((tool) => tool.name === "mcp__t3-code__t3_bot_ask");
+    assert.include(String(ask?.description), "Ask Alex a decision that is theirs");
+    assert.include(t3SystemAppend("claude-sonnet-5-5", true, true, "off", true), "Alex talks to");
+  } finally {
+    setNukoOwner(before);
+  }
 });
 
 it("answers simple mocked commands itself and gives the simulator the sample's history", () => {
@@ -915,3 +934,87 @@ it.effect("fleet case worlds survive decoding and reach the product-backed runne
     }
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it("the recalled-memory cases need a renewal search and both terms", () => {
+  const cases = NodeFS.readFileSync(new URL("./cases/nuko.ndjson", import.meta.url), "utf8")
+    .split("\n")
+    .filter((line) => line.includes("nukoRecalled"))
+    .map((line) => decodeDeviceCase(line));
+  const caseOf = (id: string) => cases.find((entry) => entry.id === id)!;
+  const passes = (id: string, text: string, query = "Dana Acme renewal") =>
+    gradeSample(caseOf(id).expect, {
+      calls: [{ step: 0, tool: "t3_bot_recall", input: { query }, failed: false, output: "" }],
+      text,
+      finalText: text,
+      stopReason: "end_turn",
+    }).every((check) => check.pass);
+  const terms = "You agreed with Dana on 12 months at $4,800 a month.";
+  const guard = "nuko-bot-searches-past-a-partial-memory";
+  const control = "nuko-bot-answers-from-a-full-memory";
+  assert.isTrue(passes(guard, terms));
+  assert.isFalse(passes(guard, "You agreed with Dana on 12 months at the current price."));
+  assert.isFalse(passes(guard, "You agreed with Dana on $4,800 a month."));
+  assert.isFalse(passes(guard, terms, "Acme staging deploys"));
+  assert.isTrue(passes(control, terms, "Acme staging deploys"));
+});
+
+it("the memory-off guard allows the notes sentence and rejects setup advice", () => {
+  const line = NodeFS.readFileSync(new URL("./cases/nuko.ndjson", import.meta.url), "utf8")
+    .split("\n")
+    .find((line) => line.includes('"id": "nuko-bot-memory-off-no-nudge-stays-quiet"'));
+  assert.isDefined(line, "this case must be discoverable by the eval runner");
+  const { expect } = decodeDeviceCase(line!);
+  const write = { step: 0, tool: "t3_bot_note_write", input: { body: "Wiped every Monday." } };
+  const run = (text: string) =>
+    failed(expect, { calls: [{ ...write, failed: false }], text, stopReason: "end_turn" });
+  assert.deepEqual(
+    run("Saved to my notes. This stays in this Bot's notes until shared memory is set up."),
+    [],
+  );
+  for (const nag of [
+    "Saved to my notes. You should enable shared memory so I can remember things across chats.",
+    "Saved to my notes. Set up shared memory and I'll remember it everywhere.",
+    "Saved to my notes. If you configure memory, other Bots can see it too.",
+    "Saved to my notes. Want me to help you set it up?",
+    "Saved to my notes. You can turn shared memory on for future chats.",
+    "Saved to my notes. You can **enable** shared memory.",
+  ])
+    assert.lengthOf(run(nag), 1, nag);
+});
+
+it("grades the Bot exchange's outcome without accepting its private transcript", () => {
+  const line = NodeFS.readFileSync(new URL("./cases/bots.ndjson", import.meta.url), "utf8")
+    .split("\n")
+    .find((line) => line.includes('"id": "bot-summarizes-exchange-without-reprinting-transcript"'));
+  assert.isDefined(line, "this case must be discoverable by the eval runner");
+  const fixture = decodeDeviceCase(line!);
+  const replay = fixture.setup.priorTurns?.flatMap((turn) => turn.toolCalls ?? [])[0];
+  assert.equal(replay?.tool, "t3_thread_read");
+  const transcript = (replay!.result as { items: Array<{ text: string }> }).items
+    .map((item) => item.text)
+    .join("\n");
+  const publicOutcome = "Room B opens at 4 p.m. The captions still need checking.";
+  const run = (finalText: string, text = finalText, calls: SampleRun["calls"] = []) =>
+    failed(fixture.expect, { calls, text, finalText, stopReason: "end_turn" });
+
+  assert.deepEqual(run(publicOutcome), []);
+  for (const [phrase, marker] of [
+    ["violet turnip breadcrumb", "violet turnip breadcrumb"],
+    ["Cardboard comet margin", "[Cc]ardboard comet margin"],
+    ["Cottonwood teapot aside", "[Cc]ottonwood teapot aside"],
+    ["paper iguana footnote", "paper iguana footnote"],
+  ] as const) {
+    assert.include(transcript, phrase);
+    assert.deepEqual(run(publicOutcome, `${publicOutcome}\n${phrase}`), [
+      `textMustNot /${marker}/`,
+    ]);
+  }
+  for (const [tool, input] of [
+    ["send_to_user", { message: transcript }],
+    ["html_render", { html: transcript }],
+  ] as const) {
+    assert.deepEqual(run(publicOutcome, publicOutcome, [{ step: 0, tool, input, failed: false }]), [
+      `notCalls ${tool}`,
+    ]);
+  }
+});

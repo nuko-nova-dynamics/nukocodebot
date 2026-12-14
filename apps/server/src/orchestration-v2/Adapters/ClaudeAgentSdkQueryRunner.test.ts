@@ -26,10 +26,12 @@ import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import {
+  CLAUDE_STARTUP_RETRY_DELAY,
   ClaudeAgentSdkQueryRunner,
   type ClaudeAgentSdkQueryOpenInput,
   layerQueryRunner,
   makeClaudeDescendantPoll,
+  nukoMarkedToKill, // nuko:
   selectMarkedMacOsDescendants,
   spawnClaudeProcessGroup,
 } from "./ClaudeAdapterV2.ts";
@@ -214,6 +216,10 @@ it.effect("reopens a stalled MCP registration before delivering the resumed prom
     yield* Effect.promise(() => disposalStarted.promise);
     assert.equal(querySpy.mock.calls.length, 1);
     finishDisposal.resolve();
+    // Wait for the short retry backoff before attempt 2 launches.
+    yield* TestClock.adjust("1 second");
+    assert.equal(querySpy.mock.calls.length, 1);
+    yield* TestClock.adjust(CLAUDE_STARTUP_RETRY_DELAY);
     const session = yield* Fiber.join(opening);
     yield* Effect.addFinalizer(() => session.close.pipe(Effect.orDie));
 
@@ -301,6 +307,9 @@ it.effect.each([["times out a CLI that never boots", "5 minutes", false]] as con
       yield* TestClock.adjust(bootWait);
       if (boots) booted.resolve();
       else {
+        yield* TestClock.adjust("1 second");
+        assert.equal(querySpy.mock.calls.length, 1);
+        yield* TestClock.adjust(CLAUDE_STARTUP_RETRY_DELAY);
         yield* Effect.promise(() => attempts[1]!.promise);
         yield* TestClock.adjust(bootWait);
       }
@@ -494,6 +503,31 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       });
     },
   );
+
+  // nuko: rows as the laptop Mac's `ps` listed them for an app started with `/usr/bin/open` from a
+  // shell carrying the CLI's marker, its helper, and a `nohup … &` job from such a shell.
+  it("spares an app macOS LaunchServices started, but not a job the CLI detached", () => {
+    const app = { pid: 1700, ppid: 1, pgid: 1700, startTimeSeconds: 5 };
+    const helper = { pid: 1701, ppid: 1700, pgid: 1700, startTimeSeconds: 5 };
+    const detached = { pid: 1800, ppid: 1, pgid: 1790, startTimeSeconds: 6 };
+    const detachedChild = { pid: 1801, ppid: 1800, pgid: 1790, startTimeSeconds: 6 };
+    // Leads its group under launchd but runs from no app bundle, as a job that called setsid.
+    const ownGroupJob = { pid: 1900, ppid: 1, pgid: 1900, startTimeSeconds: 7 };
+    const marked = [app, helper, detached, detachedChild, ownGroupJob];
+    const executables = new Map([
+      [1700, "/Applications/Vox Nova.app/Contents/MacOS/Vox Nova"],
+      [1900, "/tmp/job/server"],
+    ]);
+    const pids = (rows: ReadonlyArray<{ readonly pid: number }>) => rows.map((row) => row.pid);
+    assert.deepStrictEqual(pids(nukoMarkedToKill(marked, marked, executables)), [1800, 1801, 1900]);
+    // A path `ps` could not read (no row, or its `(name)` fallback) spares what leads its group
+    // under launchd; the detached job still goes.
+    const unread = new Map([[1900, "(server)"]]);
+    assert.deepStrictEqual(pids(nukoMarkedToKill(marked, marked, unread)), [1800, 1801]);
+    // `comm` is argv[0], so a job started as a bare name is read, and is not an app.
+    const bare = new Map([[1900, "sleep"]]);
+    assert.deepStrictEqual(pids(nukoMarkedToKill([ownGroupJob], [ownGroupJob], bare)), [1900]);
+  });
 
   it.effect("reads the process table once per poll for every working CLI", () => {
     let reads = 0;

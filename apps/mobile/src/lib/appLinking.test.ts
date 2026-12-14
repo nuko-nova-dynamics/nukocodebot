@@ -13,18 +13,18 @@ import {
 } from "./appLinking";
 
 describe("shouldHandleAppLink", () => {
-  it.each(["t3code://"])("ignores scheme-only URL %s", (url) => {
+  it.each(["nuko://"])("ignores scheme-only URL %s", (url) => {
     expect(shouldHandleAppLink(url, true)).toBe(false);
   });
 
-  it.each(["t3code://threads/env-1/thread-1", "t3code://pair?pairingUrl=x"])(
+  it.each(["nuko://threads/env-1/thread-1", "nuko://pair?pairingUrl=x"])(
     "handles path-bearing URL %s",
     (url) => {
       expect(shouldHandleAppLink(url, true)).toBe(true);
     },
   );
 
-  it.each(["t3code://expo-sharing/anything"])("ignores lifecycle URL %s", (url) => {
+  it.each(["nuko://expo-sharing/anything"])("ignores lifecycle URL %s", (url) => {
     expect(shouldHandleAppLink(url, true)).toBe(false);
   });
 });
@@ -151,12 +151,12 @@ describe("file deep links", () => {
 });
 
 describe("cloud-only deep links", () => {
-  it.each(["t3code://connect-onboarding"])("ignores %s without cloud config", (url) => {
+  it.each(["nuko://connect-onboarding"])("ignores %s without cloud config", (url) => {
     expect(shouldHandleAppLink(url, false)).toBe(false);
     expect(shouldHandleAppLink(url, true)).toBe(true);
   });
 
-  it.each(["t3code://settings"])("still handles %s without cloud config", (url) => {
+  it.each(["nuko://settings"])("still handles %s without cloud config", (url) => {
     expect(shouldHandleAppLink(url, false)).toBe(true);
   });
 });

@@ -46,6 +46,7 @@ import { ProjectToolkit } from "./tools.ts";
 const clientLaunchHarness = (input: {
   readonly runtimeModeCeiling: RuntimeMode;
   readonly linked?: boolean;
+  readonly completeDuringLaunch?: boolean;
   readonly defaultRuntimeMode?: RuntimeMode;
   readonly newWorktreesStartFromOrigin?: boolean;
   readonly defaultThreadEnvMode?: "local" | "worktree";
@@ -63,6 +64,8 @@ const clientLaunchHarness = (input: {
   readonly refusedByCeiling?: true;
   /** A thread making the call, instead of a client. */
   readonly callerThread?: OrchestrationV2ThreadShell;
+  /** The client is a full-access link forwarding a Bot's launch, under this server's policy. */
+  readonly linkedBot?: { readonly policyCeiling: RuntimeMode }; // nuko:
 }) => {
   const projectId = ProjectId.make("project:client-target");
   const modelSelection = {
@@ -104,31 +107,52 @@ const clientLaunchHarness = (input: {
             },
           }),
     }),
-    Layer.succeed(McpInvocationContext.McpInvocationContext, {
-      environmentId: EnvironmentId.make("environment"),
-      requestNamespace: "client:session-1",
-      thread:
-        input.callerThread === undefined
-          ? undefined
-          : {
-              threadId: input.callerThread.id,
-              providerSessionId: "provider-session-caller",
-              providerInstanceId: input.callerThread.modelSelection.instanceId,
-            },
-      client:
-        input.callerThread === undefined
-          ? {
-              sessionId: "session-1",
-              label: "Claude Code",
-              access: input.runtimeModeCeiling,
-              ...(input.linked ? { linked: true } : {}),
-              hostedAppUrl: input.hostedAppUrl,
-            }
-          : undefined,
-      issuedAt: 0,
-      capabilities: new Set(["orchestration" as const]),
-    }),
+    Layer.succeed(
+      McpInvocationContext.McpInvocationContext,
+      McpInvocationContext.withRuntimeModeCeiling(
+        {
+          environmentId: EnvironmentId.make("environment"),
+          requestNamespace: "client:session-1",
+          thread:
+            input.callerThread === undefined
+              ? undefined
+              : {
+                  threadId: input.callerThread.id,
+                  providerSessionId: "provider-session-caller",
+                  providerInstanceId: input.callerThread.modelSelection.instanceId,
+                },
+          client:
+            input.callerThread === undefined
+              ? {
+                  sessionId: "session-1",
+                  label: "Claude Code",
+                  access: input.runtimeModeCeiling,
+                  ...(input.linked ? { linked: true } : {}),
+                  hostedAppUrl: input.hostedAppUrl,
+                  ...(input.linkedBot === undefined
+                    ? {}
+                    : {
+                        linked: true,
+                        senderThread: {
+                          environmentId: EnvironmentId.make("home"),
+                          threadId: ThreadId.make("thread:bot"),
+                          title: "Bot",
+                          nukoBotTurn: { bot: "Bot" },
+                        },
+                      }), // nuko:
+                }
+              : undefined,
+          issuedAt: 0,
+          capabilities: new Set(["orchestration" as const]),
+        },
+        input.linkedBot?.policyCeiling, // nuko:
+      ),
+    ),
     Layer.mock(ThreadManagement.ThreadManagementService)({
+      waitForThread: (wait) => {
+        expect(wait).toMatchObject({ untilDelegatedWorkSettled: true, runId: "probe-run" });
+        return Effect.succeed({ timedOut: false, run: { status: "completed" } } as never);
+      },
       // A thread exists once a launch started it.
       getThreadShell: (threadId) => {
         if (threadId === input.callerThread?.id) return Effect.succeed(input.callerThread);
@@ -175,7 +199,15 @@ const clientLaunchHarness = (input: {
               title: launch.title,
               modelSelection: launch.modelSelection,
             },
-            runs: [],
+            runs: input.completeDuringLaunch
+              ? [
+                  {
+                    id: "probe-run",
+                    userMessageId: launch.initialMessage?.messageId,
+                    status: "running",
+                  },
+                ]
+              : [],
           },
           resumed: false,
         } as unknown as ThreadLaunch.ThreadLaunchResult);
@@ -227,6 +259,7 @@ it.effect(
           readonly outputSchema?: { readonly type: "object" };
           readonly runtimeMode?: RuntimeMode;
           readonly targeted?: false;
+          readonly notifyOnCompletion?: true;
           readonly overrideModel?: ModelSelection;
           readonly hostedAppUrl?: string;
           readonly refusedByCeiling?: true;
@@ -237,6 +270,7 @@ it.effect(
         const { projectId, modelSelection, dependencies } = clientLaunchHarness({
           runtimeModeCeiling,
           defaultRuntimeMode,
+          completeDuringLaunch: input.notifyOnCompletion === true,
           launched,
           ...(overrideModel === undefined ? {} : { overrideModel }),
           ...(hostedAppUrl === undefined ? {} : { hostedAppUrl }),
@@ -254,6 +288,13 @@ it.effect(
           .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
         return { result: result.at(-1)?.result, launched, projectId, modelSelection };
       });
+
+      const direct = yield* launchWith("full-access", "full-access", {
+        title: "Run a quick check",
+        message: "Test",
+        notifyOnCompletion: true,
+      });
+      expect(direct.result).toMatchObject({ status: "completed", runId: "probe-run" });
 
       const belowCeiling = yield* launchWith("full-access", "approval-required", {
         title: "Fix",
@@ -405,6 +446,83 @@ it.effect("a launch steps an inherited mode down to the provider's, and refuses 
     const offered = yield* launchPi("approval-required");
     expect(offered.launched[0]?.runtimeMode).toBe("approval-required");
   }),
+);
+
+// nuko: a Bot's launch over a full-access link starts at the highest mode allowed here.
+it.effect(
+  "a Bot's linked launch without a mode starts at the highest mode this server allows",
+  () =>
+    Effect.gen(function* () {
+      const pi = ProviderInstanceId.make("pi");
+      const launchLinked = Effect.fn("test.launchLinked")(function* (input: {
+        readonly policyCeiling: RuntimeMode;
+        readonly linkedBot?: false;
+        readonly runtimeMode?: RuntimeMode;
+        readonly pi?: true;
+      }) {
+        const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+        const { projectId, dependencies } = clientLaunchHarness({
+          runtimeModeCeiling: "full-access",
+          defaultRuntimeMode: "approval-required",
+          launched,
+          ...(input.linkedBot === false
+            ? {}
+            : { linkedBot: { policyCeiling: input.policyCeiling } }),
+          ...(input.pi === true
+            ? {
+                providers: [
+                  {
+                    instanceId: pi,
+                    driver: ProviderDriverKind.make("pi"),
+                    enabled: true,
+                    installed: true,
+                    status: "ready",
+                    version: null,
+                    auth: { status: "authenticated" },
+                    checkedAt: "2026-01-01T00:00:00Z",
+                    models: [],
+                    slashCommands: [],
+                    skills: [],
+                    supportedRuntimeModes: ["approval-required", "auto-accept-edits"],
+                  },
+                ],
+              }
+            : {}),
+        });
+        const toolkit = yield* ProjectToolkit.pipe(
+          Effect.provide(
+            McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+              Layer.provide(dependencies),
+            ),
+          ),
+        );
+        const result = yield* toolkit
+          .handle("t3_thread_launch", {
+            projectId,
+            title: "Fix",
+            ...(input.pi === true ? { modelSelection: { instanceId: pi, model: "pi-model" } } : {}),
+            ...(input.runtimeMode === undefined ? {} : { runtimeMode: input.runtimeMode }),
+          })
+          .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+        return { result: result.at(-1)?.result, launched };
+      });
+
+      const full = yield* launchLinked({ policyCeiling: "full-access" });
+      expect(full.launched[0]?.runtimeMode).toBe("full-access");
+      // This server's policy caps it: the worker starts at the ceiling, not refused.
+      const capped = yield* launchLinked({ policyCeiling: "auto" });
+      expect(capped.launched[0]?.runtimeMode).toBe("auto");
+      // A mode the Bot names is a request: above the ceiling it is refused.
+      const explicit = yield* launchLinked({ policyCeiling: "auto", runtimeMode: "full-access" });
+      expect(explicit.result).toMatchObject({ code: "runtime_mode_escalation_denied" });
+      expect(explicit.launched).toHaveLength(0);
+      // A provider without the mode steps down to the broadest one it offers.
+      const stepped = yield* launchLinked({ policyCeiling: "full-access", pi: true });
+      expect(stepped.launched[0]?.runtimeMode).toBe("auto-accept-edits");
+      // Any other client still starts at the project's default.
+      const other = yield* launchLinked({ policyCeiling: "full-access", linkedBot: false });
+      expect(other.launched[0]?.runtimeMode).toBe("approval-required");
+    }),
 );
 
 it.effect("a worker launched by a thread starts with that thread's tool overrides", () =>
@@ -1076,6 +1194,52 @@ it.effect("an agent cannot delete the built-in scratch project, even with force"
       code: "invalid_request",
       message: expect.stringMatching(/scratch|no project/i),
     });
+  }),
+);
+
+// nuko: only a Bot may hand a worker tools; anyone else is refused before a thread starts.
+it.effect("refuses botTools from a caller that is not a Bot, and starts nothing", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const callerThread = {
+      id: ThreadId.make("thread:plain"),
+      projectId: ProjectId.make("project:client-target"),
+      modelSelection: { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+      activeRunId: "run:plain",
+      archivedAt: null,
+      deletedAt: null,
+      lineage: { parentThreadId: null },
+      botConfig: null,
+    } as unknown as OrchestrationV2ThreadShell;
+    const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      launched,
+      callerThread,
+    });
+    const result = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+      Effect.flatMap((toolkit) =>
+        toolkit
+          .handle("t3_thread_launch", {
+            projectId,
+            title: "Worker",
+            modelSelection,
+            botTools: ["linear"],
+          })
+          .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies)),
+      ),
+      Effect.map((collected) => collected.at(-1)?.result),
+    );
+    expect(result).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("botTools is for a Bot"),
+    });
+    expect(launched).toHaveLength(0);
   }),
 );
 

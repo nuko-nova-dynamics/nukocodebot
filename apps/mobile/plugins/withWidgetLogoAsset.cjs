@@ -1,4 +1,5 @@
 "use strict";
+// nuko: widget logo.
 
 // Precede expo-widgets so its reverse-ordered mods create and wipe the target before assets are added.
 
@@ -31,7 +32,14 @@ function withAssetFiles(config) {
   return withDangerousMod(config, [
     "ios",
     (cfg) => {
-      const source = path.join(cfg.modRequest.projectRoot, "assets", "widget", SVG_NAME);
+      const source = path.join(
+        cfg.modRequest.projectRoot,
+        "..",
+        "..",
+        "assets",
+        "nuko",
+        "mark.svg",
+      );
       const catalogDir = path.join(cfg.modRequest.platformProjectRoot, TARGET_NAME, CATALOG_NAME);
       const imageSetDir = path.join(catalogDir, IMAGE_SET);
       fs.mkdirSync(imageSetDir, { recursive: true });

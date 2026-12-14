@@ -1,6 +1,7 @@
 import type { DesktopUpdateState } from "@t3tools/contracts";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
@@ -13,6 +14,7 @@ import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
+import type { StartupRecoverySource } from "../nuko/desktopUpdateFeed.ts";
 import { m } from "../i18n/messages.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import type { BackendStartupFailure } from "../backend/DesktopBackendManager.ts";
@@ -20,7 +22,8 @@ import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopObservability from "./DesktopObservability.ts";
 import * as DesktopState from "./DesktopState.ts";
 
-const RELEASES_URL = "https://github.com/pingdotgg/t3code/releases";
+const RELEASES_URL = "https://github.com/nuko-nova-dynamics/nukocodebot/releases";
+const LAST_STARTED_VERSION_FILE = "desktop-last-started-version";
 // Buttons are plain links to this host; will-navigate cancels them and runs the action.
 const ACTION_ORIGIN = "https://startup-recovery.invalid";
 
@@ -32,10 +35,13 @@ export type StartupRecoveryOffer =
   | { readonly _tag: "Checking" }
   | { readonly _tag: "Update"; readonly version: string }
   | { readonly _tag: "Downloading"; readonly version: string; readonly percent: number | null }
+  | { readonly _tag: "Reinstall"; readonly version: string }
   | { readonly _tag: "Releases" }
+  | { readonly _tag: "PrivateUnavailable" }
+  | { readonly _tag: "Unverified" }
   | { readonly _tag: "ManagedPolicy" };
 
-const STARTUP_RECOVERY_ACTIONS = ["update", "releases", "copy", "quit"] as const;
+const STARTUP_RECOVERY_ACTIONS = ["update", "reinstall", "releases", "copy", "quit"] as const;
 type StartupRecoveryAction = (typeof STARTUP_RECOVERY_ACTIONS)[number];
 
 // Even a build that failed before readiness may have migrated the database past the last good version.
@@ -46,9 +52,12 @@ function isRecoveryUpdate(update: DesktopUpdateState, version: string) {
   );
 }
 
+/** Prefer a forward update, then a recovery option appropriate to this distribution. */
 export function resolveStartupRecoveryOffer(
   update: DesktopUpdateState,
   kind: BackendStartupFailure["kind"],
+  lastStartedVersion: string | null = null,
+  recoverySource: StartupRecoverySource = "legacy",
 ): StartupRecoveryOffer {
   if (
     update.status === "downloading" &&
@@ -70,6 +79,14 @@ export function resolveStartupRecoveryOffer(
   if (kind === "managed-policy") return { _tag: "ManagedPolicy" };
   if (update.enabled && (update.status === "idle" || update.status === "checking")) {
     return { _tag: "Checking" };
+  }
+  // nuko: Nuko builds start on a database a newer build migrated (docs/nuko/CATCHING-UP.md), so
+  // the last build that started here can still open it. Last-started proves a successful launch,
+  // not that its archive is still distributed.
+  if (recoverySource === "private-feed") return { _tag: "PrivateUnavailable" };
+  if (recoverySource === "unknown") return { _tag: "Unverified" };
+  if (lastStartedVersion !== null && lastStartedVersion !== update.currentVersion) {
+    return { _tag: "Reinstall", version: lastStartedVersion };
   }
   return { _tag: "Releases" };
 }
@@ -98,23 +115,42 @@ function describeOffer(offer: StartupRecoveryOffer): { text: string; action: str
         text:
           offer.percent === null
             ? m(
-                msg`Downloading ${{ version: offer.version }}. T3 Code restarts when the download is done.`,
+                msg`Downloading ${{ version: offer.version }}. Nuko restarts when the download is done.`,
               )
             : m(
-                msg`Downloading ${{ version: offer.version }} (${{ percent: String(Math.floor(offer.percent / 10) * 10) }}%). T3 Code restarts when the download is done.`,
+                msg`Downloading ${{ version: offer.version }} (${{ percent: String(Math.floor(offer.percent / 10) * 10) }}%). Nuko restarts when the download is done.`,
               ),
         action: "",
+      };
+    case "Reinstall":
+      return {
+        text: m(
+          msg`Version ${{ version: offer.version }} started correctly on this computer. Download it and install it to go back.`,
+        ),
+        action: actionLink("reinstall", m(msg`Download ${{ version: offer.version }}`), true),
       };
     case "Releases":
       return {
         text: m(msg("Check the releases page for updates.")),
         action: actionLink("releases", m(msg("Open releases")), true),
       };
+    case "PrivateUnavailable":
+      return {
+        text: m(
+          msg("No verified recovery download is available from this private update channel."),
+        ),
+        action: "",
+      };
+    case "Unverified":
+      return {
+        text: m(msg("No verified recovery download is available for this installation.")),
+        action: "",
+      };
     case "ManagedPolicy":
       return {
         text: m(
           msg(
-            "Your organization's managed policy stopped T3 Code from starting. Send the details below to your IT administrator.",
+            "Your organization's managed policy stopped Nuko from starting. Send the details below to your IT administrator.",
           ),
         ),
         action: "",
@@ -134,9 +170,9 @@ function buildStartupRecoveryHtml(input: {
     input.failure.kind === "incompatible-database"
       ? m(msg`Version ${{ version: input.appVersion }}. Logs: ${{ logDir: input.logDir }}`)
       : m(
-          msg`Version ${{ version: input.appVersion }}. T3 Code tries again in the background. Logs: ${{ logDir: input.logDir }}`,
+          msg`Version ${{ version: input.appVersion }}. Nuko tries again in the background. Logs: ${{ logDir: input.logDir }}`,
         );
-  const title = escapeHtml(m(msg("T3 Code could not start")));
+  const title = escapeHtml(m(msg("Nuko could not start")));
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>${title}</title><style>
 :root{color-scheme:light dark;--bg:#fff;--fg:#111;--muted:#666;--line:#ddd;--code:#f4f4f4}
 @media (prefers-color-scheme:dark){:root{--bg:#000;--fg:#fff;--muted:#999;--line:#333;--code:#111}}
@@ -168,6 +204,7 @@ export const listen: Effect.Effect<
   | ElectronShell.ElectronShell
   | ElectronTheme.ElectronTheme
   | ElectronWindow.ElectronWindow
+  | FileSystem.FileSystem
   | Scope.Scope
 > = Effect.gen(function* () {
   const { primaryBackendStartup, quitting } = yield* DesktopState.DesktopState;
@@ -177,7 +214,17 @@ export const listen: Effect.Effect<
   const electronShell = yield* ElectronShell.ElectronShell;
   const electronTheme = yield* ElectronTheme.ElectronTheme;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
+  const fileSystem = yield* FileSystem.FileSystem;
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
+
+  const lastStartedVersionPath = environment.path.join(
+    environment.stateDir,
+    LAST_STARTED_VERSION_FILE,
+  );
+  const lastStartedVersion = yield* fileSystem.readFileString(lastStartedVersionPath).pipe(
+    Effect.map((text) => text.trim() || null),
+    Effect.orElseSucceed(() => null),
+  );
 
   const windowRef = yield* Ref.make(Option.none<Electron.BrowserWindow>());
   const failureRef = yield* Ref.make(Option.none<BackendStartupFailure>());
@@ -185,11 +232,17 @@ export const listen: Effect.Effect<
   const checkedRef = yield* Ref.make(false);
   let backendHasStarted = false;
   const { latest, changes: updateChanges } = yield* updates.subscribe;
+  const recoverySource = yield* updates.startupRecoverySource;
   const updateStateRef = yield* Ref.make(latest);
 
   const offer = Effect.all([Ref.get(updateStateRef), Ref.get(failureRef)]).pipe(
     Effect.map(([state, failure]) =>
-      resolveStartupRecoveryOffer(state, Option.isSome(failure) ? failure.value.kind : "generic"),
+      resolveStartupRecoveryOffer(
+        state,
+        Option.isSome(failure) ? failure.value.kind : "generic",
+        lastStartedVersion,
+        recoverySource,
+      ),
     ),
   );
 
@@ -227,14 +280,19 @@ export const listen: Effect.Effect<
         }
         return;
       }
+      case "reinstall":
+        if (current._tag === "Reinstall") {
+          yield* electronShell.openExternal(`${RELEASES_URL}/tag/v${current.version}`);
+        }
+        return;
       case "releases":
-        yield* electronShell.openExternal(RELEASES_URL);
+        if (current._tag === "Releases") yield* electronShell.openExternal(RELEASES_URL);
         return;
       case "copy": {
         const failure = yield* Ref.get(failureRef);
         if (Option.isNone(failure)) return;
         yield* electronShell.copyText(
-          `T3 Code ${environment.appVersion} (${environment.platform} ${environment.processArch}) could not start.\n${failure.value.reason}\n\n${failure.value.output}`,
+          `Nuko ${environment.appVersion} (${environment.platform} ${environment.processArch}) could not start.\n${failure.value.reason}\n\n${failure.value.output}`,
         );
         return;
       }
@@ -274,7 +332,7 @@ export const listen: Effect.Effect<
           minWidth: 420,
           minHeight: 320,
           show: false,
-          title: m(msg("T3 Code could not start")),
+          title: m(msg("Nuko could not start")),
           autoHideMenuBar: true,
           backgroundColor: shouldUseDarkColors ? "#000000" : "#ffffff",
           webPreferences: {
@@ -327,6 +385,15 @@ export const listen: Effect.Effect<
     },
   );
 
+  const rememberStartedVersion = Effect.gen(function* () {
+    if (lastStartedVersion === environment.appVersion) return;
+    yield* fileSystem.writeFileString(lastStartedVersionPath, environment.appVersion);
+  }).pipe(
+    Effect.catch((error) =>
+      logWarning("could not record the started version", { errorTag: error._tag }),
+    ),
+  );
+
   yield* updateChanges.pipe(
     Stream.runForEach((state) => Ref.set(updateStateRef, state).pipe(Effect.andThen(render))),
     Effect.forkScoped,
@@ -339,6 +406,7 @@ export const listen: Effect.Effect<
           backendHasStarted = true;
           yield* Ref.set(failureRef, Option.none());
           yield* closeWhenMainReady;
+          yield* rememberStartedVersion;
           return;
         }
         if (startup._tag !== "Failing") return;

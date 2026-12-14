@@ -26,6 +26,7 @@ import {
   ProviderInstanceId,
   RuntimeRequestId,
   OrchestrationV2ThreadProjectionJson,
+  RunId,
   ScheduledTaskId,
   type ServerProvider,
   ThreadId,
@@ -80,6 +81,7 @@ import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { NUKO_BRANCH_NAME_TIMEOUT } from "../nuko/branchNameTimeout.ts"; // nuko:
 
 const projectId = ProjectId.make("project:launch-test");
 const otherProjectId = ProjectId.make("project:launch-other");
@@ -1787,13 +1789,14 @@ it.effect("keeps the first message from starting during blocking worktree setup"
           createdBy: "agent",
           creationSource: "mcp",
         });
-      assert.isTrue(Exit.isFailure(yield* Effect.exit(send("during-setup"))));
+      // nuko: a message sent during setup waits for it instead of failing, so the first message is kept.
+      const waiting = yield* Effect.forkChild(send("during-setup"));
+      yield* Effect.yieldNow;
+      assert.isUndefined(waiting.pollUnsafe());
       assert.deepEqual((yield* threads.getThreadProjection(threadId)).runs, []);
 
-      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
       yield* Deferred.succeed(finishSetup, undefined);
-      yield* tracker.awaitWorkspaceRelease(threadId);
-      yield* send("after-setup");
+      yield* Fiber.join(waiting);
       assert.equal((yield* threads.getThreadProjection(threadId)).runs[0]?.status, "starting");
     }).pipe(Effect.provide(harness.layer));
   }),
@@ -3144,7 +3147,7 @@ it.effect("starts the agent on the temporary branch when branch naming hangs", (
         }),
       );
       yield* Deferred.await(branchNameStarted);
-      yield* TestClock.adjust("20 seconds");
+      yield* TestClock.adjust(NUKO_BRANCH_NAME_TIMEOUT); // nuko:
       yield* tracker.stream(launched.threadId).pipe(
         Stream.filter((snapshot) => snapshot?.phase === "done"),
         Stream.runHead,
@@ -3154,7 +3157,7 @@ it.effect("starts the agent on the temporary branch when branch naming hangs", (
       const notice = projection.turnItems.find((item) => item.type === "system_notice");
       assert.include(
         notice?.type === "system_notice" ? notice.message : "",
-        `stays ${projection.thread.branch}. Text generation failed in generateBranchName: Timed out after 20 seconds.`,
+        `stays ${projection.thread.branch}. Text generation failed in generateBranchName: Timed out after ${NUKO_BRANCH_NAME_TIMEOUT}.`, // nuko:
       );
     }).pipe(Effect.provide(harness.layer));
   }),
@@ -3467,4 +3470,62 @@ it.effect.each([{ requested: "werkstatt/baseline", blocking: "werkstatt" }])(
         yield* check(testCase.requested);
       }).pipe(Effect.provide(harness.layer));
     }),
+);
+
+it.effect("strips nukoBotTurn attestation when editing a queued Bot message", () =>
+  Effect.gen(function* () {
+    const harness = makeHarness();
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const threadId = ThreadId.make("thread:queued-edit-bot-turn");
+      yield* launches.launch(
+        launchInput({
+          command: CommandId.make("launch:queued-edit-bot-turn"),
+          thread: threadId,
+          message: "Initial active turn.",
+        }),
+      );
+      const messageId = MessageId.make("msg:queued-manager");
+      const sent = yield* threads.sendToThread({
+        projectId,
+        commandId: CommandId.make("send:queued-manager"),
+        threadId,
+        messageId,
+        senderThreadId: ThreadId.make("thread:nico"),
+        nukoBotTurn: {
+          bot: "Nico",
+          personRunId: RunId.make("run:nico-owner"),
+          personOnly: true,
+        },
+        text: "Original manager instruction.",
+        attachments: [],
+        mode: "queue",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const beforeEdit = (yield* threads.getThreadProjection(threadId)).messages.find(
+        (message) => message.id === messageId,
+      );
+      assert.isDefined(beforeEdit?.nukoBotTurn?.personRunId);
+      yield* threads.dispatch({
+        type: "queued-run.edit",
+        commandId: CommandId.make("edit:queued-manager"),
+        threadId,
+        runId: sent.run.id,
+        text: "Replaced instruction.",
+      });
+      const projection = yield* threads.getThreadProjection(threadId);
+      const editedMessage = projection.messages.find((message) => message.id === messageId);
+      assert.isDefined(editedMessage);
+      assert.equal(editedMessage.text, "Replaced instruction.");
+      assert.isUndefined(editedMessage.nukoBotTurn);
+      const editedTurnItem = projection.turnItems.find(
+        (item) => item.type === "user_message" && item.messageId === messageId,
+      );
+      if (editedTurnItem !== undefined && editedTurnItem.type === "user_message") {
+        assert.isUndefined(editedTurnItem.nukoBotTurn);
+      }
+    }).pipe(Effect.provide(harness.layer));
+  }),
 );

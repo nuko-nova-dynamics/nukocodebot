@@ -294,6 +294,9 @@ catalogs:
     micromark-util-types:
       specifier: 2.0.2
       version: 2.0.2
+    open-bot-avatar:
+      specifier: 0.5.2
+      version: 0.5.2
     pele:
       specifier: ^1.8.0
       version: 1.8.0
@@ -351,6 +354,7 @@ overrides:
   alchemy: 2.0.0-beta.85
   expo-audio: 58.0.12
   expo-network: 58.0.5
+  '@astrojs/mdx': 8.1.6
   '@clerk/expo-native-components': 1.0.0
   '@cursor/sdk': 1.5.5
   expo-sharing: 58.0.23
@@ -833,6 +837,9 @@ importers:
       expo-symbols:
         specifier: ~58.0.5
         version: 58.0.5(97f33acf0df5e053d74c9ba8c786ad30)
+      expo-task-manager:
+        specifier: ~58.0.14
+        version: 58.0.15(861052346dfdd1a6f487b21362f64eab)
       expo-updates:
         specifier: ~58.0.22
         version: 58.0.22(6388ab3c49417bb9ced3c0885ff42750)
@@ -1132,6 +1139,9 @@ importers:
       '@ff-labs/fff-node':
         specifier: 0.11.0
         version: 0.11.0(patch_hash=93f62a76399b435a76588b2bef237db0a1e85880c1ac0d0759c416e9cc579252)
+      '@modelcontextprotocol/client':
+        specifier: 2.4.0
+        version: 2.4.0
       '@muse-code/sdk':
         specifier: 1.4.6
         version: 1.4.6(patch_hash=e77dbb28105a39fad317279d9f89343903dcdd4e7048dfc6733338cdb9c234f9)(@types/node@24.12.4)
@@ -1234,6 +1244,9 @@ importers:
       proper-lockfile:
         specifier: 4.1.2
         version: 4.1.2
+      psychoscript:
+        specifier: 0.20.0
+        version: 0.20.0(effect@4.2.0(patch_hash=15c9b2ba13f36064f7632ed935b162b6be2d9ac11b85ad81bcd5cef3b667e8ca))
       saxes:
         specifier: 6.0.0
         version: 6.0.0
@@ -1526,6 +1539,9 @@ importers:
       lucide-react:
         specifier: ^0.564.0
         version: 0.564.0(react@19.3.0)
+      open-bot-avatar:
+        specifier: 'catalog:'
+        version: 0.5.2
       parse5:
         specifier: 8.0.1
         version: 8.0.1
@@ -1870,6 +1886,9 @@ importers:
       jszip:
         specifier: 3.10.1
         version: 3.10.1
+      open-bot-avatar:
+        specifier: 'catalog:'
+        version: 0.5.2
       three:
         specifier: 0.180.0
         version: 0.180.0
@@ -5427,6 +5446,10 @@ packages:
   '@mermaid-js/parser@2.0.1':
     resolution: {integrity: sha512-j37dj/h6p6pots1L7pLPPNuABEEu9WP4OYg9pW1g+nYG331j0+3canE9OagtYdytYvdSAMG+2fKU5cxep6LgjA==}
     engines: {node: '>=22.12.0'}
+
+  '@modelcontextprotocol/client@2.4.0':
+    resolution: {integrity: sha512-LgrD2OphHuG12vfKFKz6SOnq7bKHQmhGJIAYdD+MZBn2npHEyry6uD8zvktodtl5CQM85MO0anUyD9JwmUmxww==}
+    engines: {node: '>=20'}
 
   '@modelcontextprotocol/core@2.4.0':
     resolution: {integrity: sha512-z8QBKqdfXLPzkLQuG4xp8hrVEMm1PZ1IgxMN2sMbJiFiAKOWXnAzogXn2W4aqIBlP1ea6U5yiqVquvUNM1Cj6Q==}
@@ -10935,6 +10958,12 @@ packages:
       react: '*'
       react-native: '*'
 
+  expo-task-manager@58.0.15:
+    resolution: {integrity: sha512-8kJ9RID0iY9sR+DHGKxW2LbjxNOTgUWW6gKqBOVS6l5AzhUcqMDQYMNgyJksL3FiVpoPO3R+Y5NWOSd+f/PDGQ==}
+    peerDependencies:
+      expo: '*'
+      react-native: '*'
+
   expo-updates-interface@58.0.1:
     resolution: {integrity: sha512-OF+3BtMXtUsXWDfpHVNus9yHpx7WjMwjxDfeeN9LQBYSq/UtYmNNHBSfzChYTuqljWFSOAHRfsDykV9EB73Wlg==}
     peerDependencies:
@@ -11284,6 +11313,7 @@ packages:
   glob@13.0.7:
     resolution: {integrity: sha512-wfsFgXQ8A3SEI9XGf7Nl3Y9l7ffSrGh7SUCT7vU/2CzYPep9kjxAn1S40F9OPKxAMGCVl7HtNlJhrCJUeUq83g==}
     engines: {node: 18 || 20 || >=22}
+    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
 
   glob@14.0.7:
     resolution: {integrity: sha512-ob8P0VbyEjcLG2ycNYmzYhZj65kkcN5b7tt5moGhTq3rkXtuU8MB+i0GIzPtLnSHVF2DkK4M+nQRojDvsOGVJw==}
@@ -12801,6 +12831,9 @@ packages:
     resolution: {integrity: sha512-ijnSghbDHVWaQ2nDPmVccPlCHI8kH1Mx1aJ4a/qzRP16bBcVs4E3EqZQKZCkhWnbqN1tuQWxagimFtDpbPYYQw==}
     os: [win32, darwin, linux]
 
+  open-bot-avatar@0.5.2:
+    resolution: {integrity: sha512-JjSYD9Bd5M6dSKOTr+eD7T3v4Ef9ErxYmTE3UCmSPSLLqsqq4yss3SvYEk8STTq4qEHfJGJYsjg3Dalct6Vphw==}
+
   open@10.2.0:
     resolution: {integrity: sha512-YgBpdJHPyQ2UE5x+hlSXcnejzAvD0b22U2OuAP+8OnlJT+PjWPxtgmGqKKc+RgTM63U9gN0YzrYc71R2WT/hTA==}
     engines: {node: '>=18'}
@@ -13296,6 +13329,15 @@ packages:
   proxy-addr@2.0.8:
     resolution: {integrity: sha512-5nnx0yGyVUcY6t9RnWcARWtwT9F1D8O9rt08htPvnd49W1IgZtmLkhu9WfMzQj1cFxjHIO6connUNVW5k7AVyQ==}
     engines: {node: '>= 0.10'}
+
+  psychoscript@0.20.0:
+    resolution: {integrity: sha512-XuQOSsg2hPnbqc6CMougR5RiZTLa+pkvxBtOsqglEUiZ1Ip4cqCEhw9n2REARShZjUlF4NBeI3ArEJ2mEGqYaQ==}
+    engines: {bun: '>=1.4', node: '>=24'}
+    peerDependencies:
+      effect: 4.2.0
+    peerDependenciesMeta:
+      effect:
+        optional: true
 
   pump@3.0.4:
     resolution: {integrity: sha512-VS7sjc6KR7e1ukRFhQSY5LM2uBWAUPiOPa/A3mkKmiMwSmRFUITt0xuj+/lesgnCv+dPIEYlkzrcyXgquIHMcA==}
@@ -14420,6 +14462,9 @@ packages:
 
   unifont@0.7.5:
     resolution: {integrity: sha512-ULe/Cs+ZIsq+dcFofNkhqielCrUJnb5mr+Yc4EBM2VlL+6OZR6+cjtI2mT1bJvRBrVncqHAbLURxmPLcCXzWMg==}
+
+  unimodules-app-loader@58.0.2:
+    resolution: {integrity: sha512-d7vZN9/awIwPCqzfw1qR/geJEzv3ElW0VdwXFnPw29QZYoAZI0jqXGKPZVG1vQCfhEiWJtBX/nVm1XI8wshrDg==}
 
   unist-util-is@6.0.1:
     resolution: {integrity: sha512-LsiILbtBETkDz8I9p1dQ0uyRUWuaQzd/cuEeS1hoRSyW5E5XGmTzlwY1OrNzzakGowI9Dr/I8HVaw4hTtnxy8g==}
@@ -17794,6 +17839,16 @@ snapshots:
   '@mermaid-js/parser@2.0.1':
     dependencies:
       '@chevrotain/types': 13.2.0
+
+  '@modelcontextprotocol/client@2.4.0':
+    dependencies:
+      '@modelcontextprotocol/core': 2.4.0
+      cross-spawn: 7.0.6
+      eventsource: 3.0.7
+      eventsource-parser: 3.1.1
+      jose: 6.2.17
+      pkce-challenge: 5.0.1
+      zod: 4.6.7
 
   '@modelcontextprotocol/core@2.4.0':
     dependencies:
@@ -22997,6 +23052,20 @@ snapshots:
       - react-native-webview
       - react-native-worklets
 
+  expo-task-manager@58.0.15(861052346dfdd1a6f487b21362f64eab):
+    dependencies:
+      expo: 58.0.26(21442c6c0c06fd7f99a2e39b76bd3d1b)
+      react-native: 0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1)
+      unimodules-app-loader: 58.0.2
+    transitivePeerDependencies:
+      - '@babel/core'
+      - '@expo/dom-webview'
+      - '@expo/log-box'
+      - '@expo/metro-runtime'
+      - expo-widgets
+      - react-native-webview
+      - react-native-worklets
+
   expo-updates-interface@58.0.1(861052346dfdd1a6f487b21362f64eab):
     dependencies:
       expo: 58.0.26(21442c6c0c06fd7f99a2e39b76bd3d1b)
@@ -25674,6 +25743,8 @@ snapshots:
       global-agent: 4.1.8
       onnxruntime-common: 1.31.1
 
+  open-bot-avatar@0.5.2: {}
+
   open@10.2.0:
     dependencies:
       default-browser: 5.5.1
@@ -26362,6 +26433,12 @@ snapshots:
     dependencies:
       forwarded: 0.2.0
       ipaddr.js: 1.9.1
+
+  psychoscript@0.20.0(effect@4.2.0(patch_hash=15c9b2ba13f36064f7632ed935b162b6be2d9ac11b85ad81bcd5cef3b667e8ca)):
+    dependencies:
+      acorn: 8.16.0
+    optionalDependencies:
+      effect: 4.2.0(patch_hash=15c9b2ba13f36064f7632ed935b162b6be2d9ac11b85ad81bcd5cef3b667e8ca)
 
   pump@3.0.4:
     dependencies:
@@ -27687,6 +27764,8 @@ snapshots:
       css-tree: 3.2.1
       ohash: 2.0.12
       undici: 8.12.4
+
+  unimodules-app-loader@58.0.2: {}
 
   unist-util-is@6.0.1:
     dependencies:

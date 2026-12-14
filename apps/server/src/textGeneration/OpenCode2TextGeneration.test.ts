@@ -1,7 +1,12 @@
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeURL from "node:url";
-import { ChatAttachmentId, ChatImageAttachment, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  ChatAttachmentId,
+  ChatImageAttachment,
+  ProviderInstanceId,
+  type ProviderReplayEntry,
+} from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -71,6 +76,74 @@ it.layer(layer)("OpenCode2TextGeneration", (it) => {
           });
         }
       }),
+  );
+
+  // nuko: the day review reads untrusted text, so its session denies every action (no tool).
+  it.effect("runs the day review in a session with no tool and a fixed title", () =>
+    Effect.gen(function* () {
+      const findings = {
+        findings: [
+          {
+            kind: "provider_failure",
+            severity: 3,
+            machine: "home-server",
+            threadId: "t1",
+            evidence: "Provider session failed to open",
+            suggestedAction: "Rerun the dream",
+          },
+        ],
+      };
+      const entries = OPENCODE2_TITLE_GENERATION.map((entry): ProviderReplayEntry => {
+        if (!("label" in entry)) return entry;
+        if (entry.label === "session.create") {
+          return {
+            ...entry,
+            frame: {
+              type: "session.create",
+              input: {
+                title: "Nuko tool-free run",
+                location: { directory: "<any>" },
+                model: { providerID: "opencode", id: "big-pickle" },
+                permissions: [{ action: "*", resource: "*", effect: "deny" }],
+              },
+            },
+          } as ProviderReplayEntry;
+        }
+        if (entry.label === "session.text.ended") {
+          const frame = entry.frame as { event: { data: Record<string, unknown> } };
+          return {
+            ...entry,
+            frame: {
+              ...frame,
+              event: {
+                ...frame.event,
+                data: { ...frame.event.data, text: JSON.stringify(findings) },
+              },
+            },
+          } as ProviderReplayEntry;
+        }
+        return entry;
+      });
+      const server = yield* OpenCode2AdapterV2Testkit.replayServer({
+        provider: "opencode",
+        protocol: OpenCode2AdapterV2Testkit.OPENCODE2_HTTP_PROTOCOL,
+        version: "2.5.1",
+        scenario: "opencode2_day_review_tool_free",
+        entries: [...entries, { type: "runtime_exit", status: "success" }],
+      });
+      const textGeneration = yield* OpenCode2TextGeneration.make().pipe(
+        Effect.provideService(OpenCode2Server.OpenCode2Server, server),
+      );
+      const review = yield* textGeneration.generateDayReview!({
+        cwd: process.cwd(),
+        prompt: "Review the day.",
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("opencode"),
+          model: "opencode/big-pickle",
+        },
+      });
+      assert.deepEqual(review, findings);
+    }),
   );
 
   it.effect("times out when the prompt request and its interrupt never answer", () =>

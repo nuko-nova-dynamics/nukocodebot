@@ -26,6 +26,11 @@ import {
   hasProviderUsageLimits,
   isUsageLimitsCommand,
 } from "@t3tools/shared/usageLimits";
+import { getNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing"; // nuko:
+import {
+  nukoResolveDictationBinding,
+  type NukoDraftAnswerBinding,
+} from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
@@ -125,6 +130,7 @@ import {
   useThreadSettingsSheetPresentation,
   type NavigationWithFinishTransitioning,
 } from "./use-thread-settings-sheet-presentation";
+import { nukoNotifyComposerTyping } from "@t3tools/client-runtime/nuko/composer-typing"; // nuko:
 
 export const COMPOSER_COLLAPSED_CHROME = 60;
 export const THREAD_COMPOSER_BOTTOM_GUTTER = COMPOSER_BOTTOM_GUTTER;
@@ -163,6 +169,7 @@ export interface ThreadComposerProps {
   readonly environmentId: EnvironmentId;
   readonly projectCwd: string | null;
   readonly sendBlockedReason?: string | null;
+  readonly nukoAnswerOnStart?: NukoDraftAnswerBinding | undefined;
   readonly interactionLocked?: boolean;
   readonly draftKey?: string;
   readonly queuedEdit?: {
@@ -464,7 +471,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     readDraftMessage: () => getComposerDraftSnapshot(composerDraftKey).text,
     selection: composerMenu.selection,
     hidden: props.hidden,
-    onChangeDraftMessage: (text) => setComposerDraftText(composerDraftKey, text),
+    onChangeDraftMessage: (text) => {
+      const binding = nukoResolveDictationBinding({
+        captured: props.nukoAnswerOnStart,
+        currentChoice: getNukoAnswerChoice(composerDraftKey),
+        currentOnStart: undefined,
+      });
+      if (binding === undefined) setComposerDraftText(composerDraftKey, text);
+      else setComposerDraftText(composerDraftKey, text, { nukoAnswerOnStart: binding });
+    },
     onChangeSelection: composerMenu.onSelectionChange,
   });
   const isSubmissionLocked =
@@ -634,7 +649,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     armAgentAwarenessLiveActivityForLocalWork({
       environmentId: props.environmentId,
       threadTitle: props.selectedThread.title,
-      projectTitle: props.environmentLabel ?? "T3 Code",
+      projectTitle: props.environmentLabel ?? "Nuko",
     });
   };
 
@@ -919,6 +934,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 supportsFiles={props.serverConfig !== null}
                 onPickMedia={props.onPickDraftMedia}
                 onPickFiles={props.onPickDraftFiles}
+                nukoOnChooseModel={
+                  props.selectedThread.botConfig != null ? openSettings : undefined
+                } // nuko:
               />
               <Animated.View
                 className="min-w-0 flex-1"
@@ -987,6 +1005,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     selection={composerMenu.selection}
                     onChangeText={(text) => {
                       perfProbe?.key();
+                      nukoNotifyComposerTyping(props.selectedThread.id); // nuko: the Bot looks over
                       if (isSubmissionLocked) return;
                       // Mobile has no Tab key; a leading space has no other use in an empty draft.
                       if (offeredPromptSuggestion !== null && text === " ") {
@@ -1157,7 +1176,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   entering={compactEditor.toolbarControlsEntering}
                 >
                   {compactControl}
-                  {modelControl}
+                  {props.selectedThread.botConfig != null ? null : modelControl /* nuko: in "+" */}
                 </Animated.View>
                 <ComposerDictationButton
                   size={usesLargeControls ? "large" : "regular"}

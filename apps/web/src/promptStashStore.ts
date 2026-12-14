@@ -5,6 +5,7 @@ import { create } from "zustand";
 import {
   PersistedComposerFileAttachment,
   PersistedComposerImageAttachment,
+  PersistedNukoDraftAnswerBinding,
 } from "./composerDraftStore";
 import { createMemoryStorage, type StateStorage } from "./lib/storage";
 
@@ -27,6 +28,8 @@ const StashEntrySchema = Schema.Struct({
   unreadableImageNames: Schema.optionalKey(Schema.Array(Schema.String)),
   pendingImageCount: Schema.optionalKey(Schema.Number),
   records: Schema.optionalKey(ForwardCompatibleArray(ComposerContextRecord)),
+  nukoAnswer: Schema.optionalKey(PersistedNukoDraftAnswerBinding),
+  nukoAnswerThreadKey: Schema.optionalKey(Schema.String),
 });
 export type PromptStashEntry = typeof StashEntrySchema.Type;
 

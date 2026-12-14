@@ -883,6 +883,280 @@ describe("CursorAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  // nuko: a dropped prompt takes a Bot's rules with it only when it carried them.
+  it.effect("resends a Bot's rules after a dropped prompt only when that prompt carried them", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const workspace = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "cursor-v2-bot-rules-",
+      });
+      const rules = "[Nuko Bot rules]\n- Ask Alex before you send anything.";
+      const checkpointedRuns = new Set<string>();
+      const sentMessages: Array<string> = [];
+      const instanceId = ProviderInstanceId.make("cursor");
+      const threadId = ThreadId.make("cursor-bot-rules-thread");
+      const modelSelection = { instanceId, model: "composer-2.5" };
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: workspace,
+      });
+      const adapter = yield* makeCursorAdapterV2({
+        instanceId,
+        environment: { HOME: workspace },
+      }).pipe(
+        Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, {
+          assertComplete: Effect.void,
+          open: () =>
+            Effect.succeed({
+              agentId: "native-cursor-bot-rules",
+              listMessages: Effect.succeed([]),
+              close: Effect.void,
+              runCheckpointed: (runId) =>
+                Effect.succeed(runId !== undefined && checkpointedRuns.has(runId)),
+              send: (input) =>
+                Effect.sync(() => {
+                  sentMessages.push(
+                    typeof input.message === "string" ? input.message : input.message.text,
+                  );
+                  const runId = `native-cursor-bot-rules-run-${sentMessages.length}`;
+                  return {
+                    agentId: "native-cursor-bot-rules",
+                    runId,
+                    cancel: Effect.void,
+                    wait: Effect.succeed({
+                      id: runId,
+                      status: "error" as const,
+                      error: { message: "Cursor run failed" },
+                    }),
+                  };
+                }),
+            }),
+          textGenerate: () => Effect.die("unused"),
+        }),
+        Effect.provide(TestProviderHost.layer({ cwd: workspace })),
+      );
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("cursor-bot-rules-session"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const now = yield* DateTime.now;
+      const appThread = {
+        id: threadId,
+        projectId: ProjectId.make("cursor-bot-rules-project"),
+        createdBy: "user" as const,
+        creationSource: "web" as const,
+        title: "Cursor Bot rules",
+        providerInstanceId: instanceId,
+        modelSelection,
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        branch: null,
+        worktreePath: null,
+        activeProviderThreadId: providerThread.id,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+      };
+      // Each run fails; Cursor keeps its prompt only when the run checkpointed.
+      const runTurn = (ordinal: number, kept: boolean, text = `Message ${ordinal}`) =>
+        Effect.gen(function* () {
+          if (kept) checkpointedRuns.add(`native-cursor-bot-rules-run-${ordinal}`);
+          yield* runtime.startTurn({
+            threadId,
+            providerThread,
+            modelSelection,
+            runtimePolicy,
+            runId: RunId.make(`cursor-bot-rules-run-${ordinal}`),
+            runOrdinal: ordinal,
+            providerTurnOrdinal: ordinal,
+            attemptId: RunAttemptId.make(`cursor-bot-rules-attempt-${ordinal}`),
+            rootNodeId: NodeId.make(`cursor-bot-rules-root-${ordinal}`),
+            appThread,
+            message: {
+              messageId: MessageId.make(`cursor-bot-rules-message-${ordinal}`),
+              createdBy: "user",
+              creationSource: "web",
+              text,
+              attachments: [],
+            },
+            nukoSessionInstructions: rules,
+          });
+          yield* runtime.events.pipe(
+            Stream.takeUntil((event) => event.type === "turn.terminal"),
+            Stream.runDrain,
+          );
+          return sentMessages.at(-1)?.includes(rules) === true;
+        });
+
+      assert.isTrue(yield* runTurn(1, false), "the first message carries the rules");
+      assert.isTrue(yield* runTurn(2, true), "Cursor dropped the first one with the rules");
+      assert.isFalse(yield* runTurn(3, false), "the kept second message holds them");
+      assert.isFalse(yield* runTurn(4, true), "the dropped third message did not carry them");
+      // A /compress whose summary never lands leaves the history, rules included, in place.
+      assert.isFalse(yield* runTurn(5, false, "/compress"));
+      assert.isFalse(yield* runTurn(6, true), "the failed /compress kept the rules");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  // nuko: a compaction clears rule delivery but keeps a stopped request that carried the rules.
+  it.effect(
+    "sends a Bot's rules once when a message quotes a stopped request after /compress",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const workspace = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "cursor-v2-bot-rules-stop-",
+        });
+        const rules = "[Nuko Bot rules]\n- Ask Alex before you send anything.";
+        const sentMessages: Array<string> = [];
+        const runEnds: Array<Deferred.Deferred<"finished" | "cancelled">> = [];
+        const runDeltas: Array<(update: InteractionUpdate) => Effect.Effect<void>> = [];
+        const instanceId = ProviderInstanceId.make("cursor");
+        const threadId = ThreadId.make("cursor-bot-rules-stop-thread");
+        const modelSelection = { instanceId, model: "composer-2.5" };
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: workspace,
+        });
+        const adapter = yield* makeCursorAdapterV2({
+          instanceId,
+          environment: { HOME: workspace },
+        }).pipe(
+          Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, {
+            assertComplete: Effect.void,
+            open: () =>
+              Effect.succeed({
+                agentId: "native-cursor-bot-rules-stop",
+                listMessages: Effect.succeed([]),
+                close: Effect.void,
+                runCheckpointed: () => Effect.succeed(false),
+                send: (input) =>
+                  Effect.gen(function* () {
+                    sentMessages.push(
+                      typeof input.message === "string" ? input.message : input.message.text,
+                    );
+                    const runId = `native-cursor-bot-rules-stop-run-${sentMessages.length}`;
+                    const ended = yield* Deferred.make<"finished" | "cancelled">();
+                    runEnds.push(ended);
+                    runDeltas.push((update) => input.onDelta!(update).pipe(Effect.orDie));
+                    return {
+                      agentId: "native-cursor-bot-rules-stop",
+                      runId,
+                      wait: Deferred.await(ended).pipe(
+                        Effect.map((status) => ({
+                          id: runId,
+                          requestId: `native-request-${sentMessages.length}`,
+                          status,
+                          model: { id: "composer-2.5" },
+                          durationMs: 1,
+                        })),
+                      ),
+                      cancel: Deferred.succeed(ended, "cancelled"),
+                    };
+                  }),
+              }),
+            textGenerate: () => Effect.die("unused"),
+          }),
+          Effect.provide(TestProviderHost.layer({ cwd: workspace })),
+        );
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("cursor-bot-rules-stop-session"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const now = yield* DateTime.now;
+        const turnInput = (ordinal: number, text: string) => ({
+          threadId,
+          providerThread,
+          modelSelection,
+          runtimePolicy,
+          runId: RunId.make(`cursor-bot-rules-stop-run-${ordinal}`),
+          runOrdinal: ordinal,
+          providerTurnOrdinal: ordinal,
+          attemptId: RunAttemptId.make(`cursor-bot-rules-stop-attempt-${ordinal}`),
+          rootNodeId: NodeId.make(`cursor-bot-rules-stop-root-${ordinal}`),
+          appThread: {
+            id: threadId,
+            projectId: ProjectId.make("cursor-bot-rules-stop-project"),
+            createdBy: "user" as const,
+            creationSource: "web" as const,
+            title: "Cursor Bot rules after a stop",
+            providerInstanceId: instanceId,
+            modelSelection,
+            runtimeMode: "full-access" as const,
+            interactionMode: "default" as const,
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: providerThread.id,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+          message: {
+            messageId: MessageId.make(`cursor-bot-rules-stop-message-${ordinal}`),
+            createdBy: "user" as const,
+            creationSource: "web" as const,
+            text,
+            attachments: [],
+          },
+          nukoSessionInstructions: rules,
+        });
+        const ended = (status: "completed" | "interrupted") =>
+          runtime.events.pipe(
+            Stream.filter((event) => event.type === "turn.terminal" && event.status === status),
+            Stream.runHead,
+          );
+
+        yield* runtime.startTurn(turnInput(1, "Check the inbox."));
+        const started = Option.getOrThrow(
+          yield* runtime.events.pipe(
+            Stream.filter((event) => event.type === "provider_turn.updated"),
+            Stream.runHead,
+          ),
+        );
+        assert(started.type === "provider_turn.updated");
+        yield* runtime.interruptTurn({ providerThread, providerTurnId: started.providerTurn.id });
+        yield* ended("interrupted");
+
+        yield* runtime.startTurn(turnInput(2, "/compress"));
+        yield* runDeltas[1]!({ type: "summary-completed" });
+        yield* Deferred.succeed(runEnds[1]!, "finished");
+        yield* ended("completed");
+
+        yield* runtime.startTurn(turnInput(3, "And the calendar."));
+        const quoted = sentMessages[2]!;
+        assert.include(quoted, "Check the inbox.", "the stopped request is quoted again");
+        assert.equal(quoted.split("[Nuko Bot rules]").length - 1, 1);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("sends T3 instructions to each Cursor conversation that lacks them", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -2492,6 +2766,13 @@ describe("CursorAdapterV2", () => {
           outputPath: "/terminals/8.txt",
         });
         assert.deepStrictEqual(yield* nextUpdate, [{ tasks: ["7 awaited"], sessionScoped: true }]);
+        assert.strictEqual(
+          wakes[0]?.backgroundContinuationOfRunId,
+          RunId.make("cursor-background-run"),
+        );
+        assert.deepStrictEqual(wakes[0]?.backgroundContinuationSources, [
+          { runId: RunId.make("cursor-background-run") },
+        ]);
 
         // Rolling back stops what the discarded runs left running, so it cannot wake the thread.
         yield* runtime.rollbackThread({

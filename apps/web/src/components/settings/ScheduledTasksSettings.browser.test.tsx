@@ -182,6 +182,11 @@ vi.mock(import("../../state/query"), async (original) => ({
     refresh: vi.fn(),
   })) as never,
 }));
+// nuko: routines read their own subscription, which this test's query fake does not answer.
+vi.mock(import("../../nuko/routines/RoutineTaskSettingsRow"), () => ({
+  useIsRoutineTask: () => false,
+  useRoutineTaskSettingsRow: () => null,
+}));
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
   useEnvironment: ((id: EnvironmentId) =>

@@ -1,3 +1,15 @@
+import { nukoPeerToolParams } from "../nuko/linkedCommandSecrets.ts"; // nuko:
+import { nukoPeerTurnHeader } from "../nuko/botTurnNote.ts"; // nuko:
+import { nukoWakeBox } from "../nuko/boxes/wake.ts"; // nuko:
+import {
+  OpenWorkTaskReturnExecutor,
+  createOpenWorkTaskBridgePump,
+  mintOpenWorkTaskCallbackHeader,
+} from "../nuko/openWork/taskCallback.ts"; // nuko:
+import {
+  type ForwardedLineageBundle,
+  nukoPeerRuleBundleHeader,
+} from "../nuko/constitution/propagate.ts"; // nuko:
 import {
   type EnvironmentId,
   OrchestratorMcpFailure,
@@ -14,10 +26,13 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as DirectEndpoints from "../environment/DirectEndpoints.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as PeerLinks from "./PeerLinks.ts";
@@ -50,6 +65,8 @@ export class PeerMcpClient extends Context.Service<
       readonly limits: PeerCallLimits;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
+      readonly nukoRuleBundle?: ForwardedLineageBundle; // nuko:
+      readonly requestOrigin?: string | undefined; // nuko: origin URL for one-way task callbacks
       readonly success: S;
     }) => Effect.Effect<S["Type"], OrchestratorMcpFailure>;
   }
@@ -156,21 +173,41 @@ const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
   const httpClient = yield* HttpClient.HttpClient;
   const environment = yield* ServerEnvironment.ServerEnvironment;
+  const pumpScope = yield* Effect.scope; // nuko:
+  const secrets = Option.getOrUndefined(
+    yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore),
+  ); // nuko:
+  const directEndpoints = Option.getOrUndefined(
+    yield* Effect.serviceOption(DirectEndpoints.DirectEndpoints),
+  ); // nuko:
+  const openWorkExecutor = Option.getOrUndefined(
+    yield* Effect.serviceOption(OpenWorkTaskReturnExecutor),
+  ); // nuko:
+  const openWorkBridgePump = yield* createOpenWorkTaskBridgePump({
+    links,
+    httpClient,
+    executor: openWorkExecutor,
+    scope: pumpScope,
+  }); // nuko:
+  yield* openWorkBridgePump.restoreActivePumps(); // nuko:
+
   // One MCP session per peer and address, reused across calls. The peer keeps
   // sessions in memory, so a restart there answers 404 and we start a new one.
   const sessions = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
 
   const post = (url: string, token: string, body: unknown, headers: Record<string, string>) =>
-    httpClient.execute(
-      HttpClientRequest.post(`${url}/mcp`).pipe(
-        HttpClientRequest.setHeaders({
-          accept: "application/json, text/event-stream",
-          authorization: `Bearer ${token}`,
-          ...headers,
-        }),
-        HttpClientRequest.setBody(HttpBody.text(JSON.stringify(body), "application/json")),
-      ),
-    );
+    httpClient
+      .execute(
+        HttpClientRequest.post(`${url}/mcp`).pipe(
+          HttpClientRequest.setHeaders({
+            accept: "application/json, text/event-stream",
+            authorization: `Bearer ${token}`,
+            ...headers,
+          }),
+          HttpClientRequest.setBody(HttpBody.text(JSON.stringify(body), "application/json")),
+        ),
+      )
+      .pipe(Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" })); // nuko: never forward custom credentials across redirects
 
   // A peer that renews a used link says when it now ends; one that does not sends nothing.
   const recordLinkExpiry = (
@@ -250,6 +287,7 @@ const make = Effect.gen(function* () {
 
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
+      yield* nukoWakeBox(httpClient, input.environmentId); // nuko: a paused box answers 502/503 while it resumes
       const resolved = yield* links.resolve(input.environmentId);
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
@@ -267,13 +305,40 @@ const make = Effect.gen(function* () {
                 // encodeURIComponent throws on an unpaired surrogate, which a title can hold.
                 .map((part) => encodeURIComponent(part.toWellFormed()))
                 .join("/"),
+              ...nukoPeerTurnHeader(input.sender, resolved.link.access), // nuko:
+              ...(yield* nukoPeerRuleBundleHeader(input.nukoRuleBundle, resolved.link.access, {
+                bearerToken: resolved.token,
+                senderEnvironmentId: input.sender.environmentId,
+                senderThreadId: input.sender.threadId,
+                tool: input.tool,
+                clientRequestId:
+                  typeof input.arguments.clientRequestId === "string"
+                    ? input.arguments.clientRequestId
+                    : undefined,
+              })), // nuko:
             };
       // The peer keeps the name this environment paired with; this one follows a rename.
+      const descriptor = yield* environment.getDescriptor;
       const labelHeader = {
         [McpInvocationContext.LINK_LABEL_HEADER]: encodeURIComponent(
-          `${PeerLinks.LINK_CLIENT_NAME_PREFIX}${(yield* environment.getDescriptor).label}`.toWellFormed(),
+          `${PeerLinks.LINK_CLIENT_NAME_PREFIX}${descriptor.label}`.toWellFormed(),
         ),
       };
+      const openWorkCallbackHeader = yield* mintOpenWorkTaskCallbackHeader({
+        tool: input.tool,
+        link: resolved.link,
+        linkGeneration: resolved.generation,
+        originEnvironmentId: descriptor.environmentId,
+        requestOrigin: input.requestOrigin,
+        secrets,
+        directEndpoints,
+      }); // nuko:
+      yield* openWorkBridgePump.ensurePolling(
+        resolved.link.environmentId,
+        input.tool,
+        resolved.link.access,
+        resolved.generation,
+      ); // nuko:
       const sessionKey = `${input.environmentId} ${resolved.url}`;
       const callOnce = (sessionId: string) =>
         post(
@@ -283,12 +348,13 @@ const make = Effect.gen(function* () {
             jsonrpc: "2.0",
             id: 1,
             method: "tools/call",
-            params: { name: input.tool, arguments: input.arguments },
+            params: nukoPeerToolParams(input.tool, input.arguments), // nuko:
           },
           {
             ...limitHeader,
             ...senderHeader,
             ...labelHeader,
+            ...openWorkCallbackHeader, // nuko:
             "mcp-session-id": sessionId,
             "mcp-protocol-version": PROTOCOL_VERSION,
           },
@@ -336,8 +402,18 @@ const make = Effect.gen(function* () {
         ),
       );
       if (body.error !== undefined) {
+        // Only JSON-RPC parse/protocol/param errors (-32700, -32600..-32602) guarantee the tool
+        // did not run; internal/server errors (-32603, -32000..-32099) may happen after side effects.
+        const isClientProtocolError =
+          body.error.code === -32700 ||
+          body.error.code === -32600 ||
+          body.error.code === -32601 ||
+          body.error.code === -32602;
         return Result.fail(
-          new OrchestratorMcpFailure({ code: "invalid_request", message: body.error.message }),
+          new OrchestratorMcpFailure({
+            code: isClientProtocolError ? "invalid_request" : "orchestration_error",
+            message: body.error.message,
+          }),
         );
       }
       if (body.result === undefined) {

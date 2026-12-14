@@ -196,7 +196,7 @@ it("retains the authenticated connection until the compositor flight has landed"
   const feedback = snapshot!.feedback!;
   expect(snapshot).toMatchObject({ png, window: metadata, feedback: { animationStarted: true } });
   expect(bus.disconnect).not.toHaveBeenCalled();
-  await feedback.activate("T3 Code");
+  await feedback.activate("Nuko");
   const landed = Promise.withResolvers<void>();
   bus.animation = landed.promise;
   const flight = feedback.animateTo({ x: 0.1, y: 0.8, width: 0.2, height: 0.1 });
@@ -204,11 +204,32 @@ it("retains the authenticated connection until the compositor flight has landed"
   expect(bus.disconnect).not.toHaveBeenCalled();
   landed.resolve();
   await Promise.all([flight, complete]);
+  // nuko: the desktop requests the endpoint exported by the fork's GNOME extension.
+  const name = "org.gnome.Shell.Extensions.NukoSnapShot";
+  const path = "/org/gnome/Shell/Extensions/NukoSnapShot";
+  const extension = await NodeFSP.readFile(
+    new URL("../../gnome-extension/extension.js", import.meta.url),
+    "utf8",
+  );
+  expect(extension).toContain(`const NAME = "${name}";`);
+  expect(extension).toContain(`const PATH = "${path}";`);
+  expect(bus.calls).toContainEqual(
+    expect.objectContaining({
+      member: "GetAll",
+      destination: name,
+      path,
+      body: [name],
+    }),
+  );
   expect(
     bus.calls
       .filter((call) => ["CaptureWithFeedback", "Activate", "Animate"].includes(call.member))
-      .map((call) => call.body),
-  ).toEqual([[false, true], ["T3 Code"], [0.1, 0.8, 0.2, 0.1]]);
+      .map((call) => [call.destination, call.path, call.interface, call.body]),
+  ).toEqual([
+    [name, path, name, [false, true]],
+    [name, path, name, ["Nuko"]],
+    [name, path, name, [0.1, 0.8, 0.2, 0.1]],
+  ]);
   expect(bus.disconnect).toHaveBeenCalledOnce();
   feedback.close();
   expect(bus.disconnect).toHaveBeenCalledOnce();

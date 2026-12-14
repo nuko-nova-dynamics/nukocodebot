@@ -332,14 +332,21 @@ export function useTimelineFollow(input: TimelineFollowInput) {
   };
   const scrollToEndStable = useStableCallback(scrollToEnd);
   // The list does not follow footer layout, so the resting composer cannot scroll it. Growth
-  // above the composer (a new notice) would cover the last rows instead.
-  const followedInsetRef = useRef(composerTimelineInset);
+  // above the composer (a new notice or Bot question card) would cover the last rows instead.
+  // Scoped per visit so switching to a thread with a taller composer does not cancel its restore.
+  const followedInsetRef = useRef<{ readonly visit: TimelineFollowVisit; readonly inset: number }>({
+    visit,
+    inset: composerTimelineInset,
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the list after its bottom inset grows
   useLayoutEffect(() => {
-    const grew = composerTimelineInset > followedInsetRef.current;
-    followedInsetRef.current = composerTimelineInset;
-    if (grew && readCurrentFollow().mode === "following") scrollToEndStable();
-  }, [composerTimelineInset, readCurrentFollow, scrollToEndStable]);
+    const previous = followedInsetRef.current;
+    followedInsetRef.current = { visit, inset: composerTimelineInset };
+    if (previous.visit !== visit) return;
+    const grew = composerTimelineInset > previous.inset;
+    if (!grew || readCurrentFollow().mode !== "following") return;
+    scrollToEndStable(false);
+  }, [composerTimelineInset, readCurrentFollow, scrollToEndStable, visit]);
 
   const handleNavigation = (navigation: TimelineNavigation) => {
     const awayFromEnd = () => resolveTimelineIsAtEnd(legendListRef.current?.getState()) === false;

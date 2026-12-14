@@ -61,9 +61,11 @@ export function useVoiceInputController(input: {
         ownerKey,
         captured.readDraftMessage,
         (text, selection) => {
-          captured.onChangeDraftMessage(text);
           if (ownsDraft()) {
+            latestInput.current.onChangeDraftMessage(text);
             latestInput.current.onChangeSelection(selection);
+          } else {
+            captured.onChangeDraftMessage(text);
           }
         },
         captured.selection,

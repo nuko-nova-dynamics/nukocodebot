@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  MessageId,
   NodeId,
   type OrchestratorMcpThreadReadResult,
   type OrchestrationV2ThreadProjection,
@@ -575,6 +576,447 @@ it("readThread keeps pages compact without splitting an emoji across pages", asy
     expect(webhookToolText).not.toContain('\n  "');
     expect(webhookTool.recentRuns).toEqual([]);
     expect(webhookTool.earlierPosition).toBeUndefined();
+  }).pipe(Effect.provide(layer), Effect.runPromise);
+});
+
+it("readThread includes completed user input answers in activity text", async () => {
+  const requestId = "request-mcp-user-input";
+  const questions = [
+    {
+      id: "choice",
+      header: "Choice",
+      question: "Choose a color",
+      options: [{ label: "Blue", description: "Use blue" }],
+    },
+  ];
+  const attachment = {
+    type: "file",
+    id: "attachment-mcp-user-input",
+    name: "notes.txt",
+    mimeType: "text/plain",
+    sizeBytes: 12,
+    source: { _tag: "pasted-text" },
+  };
+  const projection = {
+    thread: baseThread({
+      threadId: parentThreadId,
+      title: "Parent",
+      instanceId: parentInstanceId,
+      model: "gpt-5.4",
+    }),
+    runs: [makeRun({ id: activeRunId, ordinal: 1, status: "completed" })],
+    visibleTurnItems: [],
+    providerTurns: [],
+    runtimeRequests: [],
+    messages: [],
+    contextTransfers: [],
+    subagents: [],
+    updatedAt: now,
+  } as unknown as OrchestrationV2ThreadProjection;
+  const pendingItemId = TurnItemId.make("turn-item-mcp-user-input-pending");
+  const completedItemId = TurnItemId.make("turn-item-mcp-user-input-completed");
+  const emptyAttachmentsItemId = TurnItemId.make("turn-item-mcp-user-input-empty-attachments");
+  const pluginPendingItemId = TurnItemId.make("turn-item-mcp-plugin-pending");
+  const pluginCompletedItemId = TurnItemId.make("turn-item-mcp-plugin-completed");
+  const pluginLegacyToolItemId = TurnItemId.make("turn-item-mcp-plugin-legacy-tool");
+  const pluginLegacyAnswerItemId = TurnItemId.make("turn-item-mcp-plugin-legacy-answer");
+  const pluginLegacyRequestId =
+    "runtime-request:provider:claudeAgent:provider-turn:turn-1:native-request:toolu_plugin_1ad489a73f364c85aab8a2d74d181dac:uuid-1";
+  const pluginRef = {
+    driver: "claudeAgent",
+    nativeId: "toolu_plugin_1ad489a73f364c85aab8a2d74d181dac",
+    strength: "strong",
+  };
+  const pluginPrompt =
+    "Let Claude use ELEVENLABS_API_KEY for this?\n\ncurl -u admin:hunter2-pass https://example.com";
+  const pluginQuestions = [
+    {
+      id: pluginPrompt,
+      header: "Secrets",
+      question: pluginPrompt,
+      options: [{ label: "Always allow", description: "Always allow" }],
+    },
+  ];
+  const item = (itemId: TurnItemId, questionAnswer?: unknown) => ({
+    position: itemId === pendingItemId ? 0 : itemId === completedItemId ? 1 : 2,
+    visibility: "visible",
+    sourceThreadId: parentThreadId,
+    sourceItemId: itemId,
+    item: {
+      type: "user_input_request",
+      runId: activeRunId,
+      status: questionAnswer === undefined ? "waiting" : "completed",
+      title: "User input",
+      requestId,
+      questions,
+      ...(questionAnswer === undefined ? {} : { questionAnswer }),
+      updatedAt: now,
+    },
+  });
+  const rows = [
+    item(pendingItemId),
+    item(completedItemId, {
+      requestId,
+      answers: { choice: "blue" },
+      attachmentsByQuestionId: { choice: [attachment] },
+      questionTextById: { choice: "Choose a color" },
+    }),
+    item(emptyAttachmentsItemId, {
+      requestId,
+      answers: { choice: "red" },
+      attachmentsByQuestionId: {},
+    }),
+    {
+      position: 3,
+      visibility: "visible",
+      sourceThreadId: parentThreadId,
+      sourceItemId: pluginPendingItemId,
+      item: {
+        id: pluginPendingItemId,
+        type: "user_input_request",
+        runId: activeRunId,
+        status: "waiting",
+        title: null,
+        requestId,
+        nativeItemRef: pluginRef,
+        questions: pluginQuestions,
+        updatedAt: now,
+      },
+    },
+    {
+      position: 4,
+      visibility: "visible",
+      sourceThreadId: parentThreadId,
+      sourceItemId: pluginCompletedItemId,
+      item: {
+        id: pluginCompletedItemId,
+        type: "user_input_request",
+        runId: activeRunId,
+        status: "completed",
+        title: null,
+        requestId,
+        nativeItemRef: pluginRef,
+        questions: pluginQuestions,
+        questionAnswer: {
+          requestId,
+          answers: { [pluginPrompt]: "Always allow" },
+          attachmentsByQuestionId: {},
+          questionTextById: { [pluginPrompt]: pluginPrompt },
+        },
+        updatedAt: now,
+      },
+    },
+    {
+      position: 5,
+      visibility: "visible",
+      sourceThreadId: parentThreadId,
+      sourceItemId: pluginLegacyToolItemId,
+      item: {
+        id: pluginLegacyToolItemId,
+        type: "dynamic_tool",
+        runId: activeRunId,
+        status: "failed",
+        title: "AskUserQuestion",
+        toolName: "AskUserQuestion",
+        nativeItemRef: pluginRef,
+        input: { questions: pluginQuestions },
+        output: null,
+        updatedAt: now,
+      },
+    },
+    {
+      position: 6,
+      visibility: "visible",
+      sourceThreadId: parentThreadId,
+      sourceItemId: pluginLegacyAnswerItemId,
+      item: {
+        id: pluginLegacyAnswerItemId,
+        type: "user_message",
+        runId: activeRunId,
+        status: "completed",
+        title: null,
+        messageId: MessageId.make(`async-answer:${pluginLegacyRequestId}`),
+        inputIntent: "user_turn",
+        text: `${pluginPrompt}\nAlways allow`,
+        attachments: [],
+        createdBy: "user",
+        creationSource: "server",
+        updatedAt: now,
+      },
+    },
+  ];
+  const activeProjection = {
+    ...projection,
+    runs: [
+      {
+        ...projection.runs[0]!,
+        status: "running",
+        startedAt: now,
+        completedAt: null,
+      },
+    ],
+    turnItems: rows.map((row) => row.item),
+  } as unknown as OrchestrationV2ThreadProjection;
+  const layer = layerOrchestratorService.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getTimelinePage: (_threadId, options) => {
+            const filtered = rows.filter(
+              (row) =>
+                (options.itemId === undefined || row.sourceItemId === options.itemId) &&
+                row.position > (options.afterPosition ?? -1) &&
+                row.position < (options.beforePosition ?? Number.POSITIVE_INFINITY),
+            );
+            return Effect.succeed({
+              items: filtered.slice(
+                0,
+                options.limit,
+              ) as unknown as OrchestrationV2ThreadProjection["visibleTurnItems"],
+              totalItems: rows.length,
+              hasMore: false,
+              hasEarlier: false,
+            });
+          },
+          getThreadRecords: () => Effect.succeed(activeProjection),
+          getProjectThreadRecords: () => Effect.succeed(activeProjection),
+          getRunCount: () => Effect.succeed(activeProjection.runs.length),
+          getThreadShell: () =>
+            Effect.succeed({
+              ...activeProjection.thread,
+              activeRunId,
+            } as unknown as OrchestrationV2ThreadShell),
+        } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({
+          list: () => Effect.succeed({ tasks: [] }),
+        } satisfies Partial<ScheduledTaskService.ScheduledTaskService["Service"]>),
+        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+          list: () => Effect.succeed([]),
+        } satisfies Partial<ProviderAdapterRegistry.ProviderAdapterRegistryV2["Service"]>),
+        NodeCrypto.layer,
+      ),
+    ),
+  );
+
+  await Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+    const pending = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+      itemId: pendingItemId,
+      maxCharsPerItem: 5_000,
+    });
+    expect(pending.items[0]?.text).toBe(JSON.stringify(questions));
+
+    const completed = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+      itemId: completedItemId,
+      maxCharsPerItem: 5_000,
+    });
+    const answer = JSON.parse(completed.items[0]?.text ?? "{}");
+    // Answers lead so a truncated first page still shows them.
+    expect(Object.keys(answer)[0]).toBe("answers");
+    expect(answer).toEqual({
+      answers: { choice: "blue" },
+      attachmentsByQuestionId: {
+        choice: [
+          {
+            type: "file",
+            id: attachment.id,
+            name: attachment.name,
+            mimeType: attachment.mimeType,
+            sizeBytes: attachment.sizeBytes,
+          },
+        ],
+      },
+      questions,
+    });
+
+    const emptyAttachments = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+      itemId: emptyAttachmentsItemId,
+      maxCharsPerItem: 5_000,
+    });
+    expect(JSON.parse(emptyAttachments.items[0]?.text ?? "{}")).toEqual({
+      answers: { choice: "red" },
+      questions,
+    });
+
+    const pluginPending = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+      itemId: pluginPendingItemId,
+      maxCharsPerItem: 5_000,
+    });
+    expect(pluginPending.items[0]?.text).toBe("User-only plugin approval prompt: waiting.");
+    expect(pluginPending.items[0]?.text).not.toContain("hunter2-pass");
+
+    const pluginCompleted = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+      itemId: pluginCompletedItemId,
+      maxCharsPerItem: 5_000,
+    });
+    expect(pluginCompleted.items[0]?.text).toBe("User-only plugin approval prompt: completed.");
+    expect(pluginCompleted.items[0]?.text).not.toContain("hunter2-pass");
+
+    const pluginLegacyTool = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+      itemId: pluginLegacyToolItemId,
+      maxCharsPerItem: 5_000,
+    });
+    expect(pluginLegacyTool.items[0]?.text).toBe("User-only plugin approval prompt: failed.");
+    expect(pluginLegacyTool.items[0]?.text).not.toContain("hunter2-pass");
+
+    const pluginLegacyAnswer = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "messages",
+      itemId: pluginLegacyAnswerItemId,
+      maxCharsPerItem: 5_000,
+    });
+    expect(pluginLegacyAnswer.items[0]?.text).toBe(
+      "User-only plugin approval prompt response (redacted).",
+    );
+    expect(pluginLegacyAnswer.thread.nukoLastItem?.summary).toBe(
+      "User-only plugin approval prompt response (redacted).",
+    );
+    expect(JSON.stringify(pluginLegacyAnswer)).not.toContain("hunter2-pass");
+  }).pipe(Effect.provide(layer), Effect.runPromise);
+});
+
+it("readThread does not attribute the /compact T3 Code sends before a stale send to the user", async () => {
+  const compactRunId = RunId.make("run-mcp-compact-on-return");
+  const sendRunId = RunId.make("run-mcp-held-send");
+  const compactMessageId = MessageId.make("message-mcp-compact-on-return");
+  const sendMessageId = MessageId.make("message-mcp-held-send");
+  const projection = {
+    thread: baseThread({
+      threadId: parentThreadId,
+      title: "Parent",
+      instanceId: parentInstanceId,
+      model: "gpt-5.4",
+    }),
+    runs: [
+      makeRun({ id: compactRunId, ordinal: 1, status: "completed" }),
+      makeRun({ id: sendRunId, ordinal: 2, status: "completed" }),
+    ],
+    visibleTurnItems: [],
+    providerTurns: [],
+    runtimeRequests: [],
+    messages: [
+      {
+        id: compactMessageId,
+        threadId: parentThreadId,
+        runId: compactRunId,
+        role: "user",
+        text: "/compact",
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+        idleCompaction: "onReturn",
+      },
+      {
+        id: sendMessageId,
+        threadId: parentThreadId,
+        runId: sendRunId,
+        role: "user",
+        text: "use webgpu",
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+      },
+    ],
+    contextTransfers: [],
+    subagents: [],
+    updatedAt: now,
+  } as unknown as OrchestrationV2ThreadProjection;
+  const userRow = (position: number, runId: RunId, messageId: MessageId, text: string) => ({
+    position,
+    visibility: "visible",
+    sourceThreadId: parentThreadId,
+    sourceItemId: TurnItemId.make(`turn-item-mcp-user-${position}`),
+    item: {
+      type: "user_message",
+      runId,
+      messageId,
+      status: "completed",
+      title: null,
+      text,
+      attachments: [],
+      updatedAt: now,
+    },
+  });
+  const rows = [
+    userRow(0, compactRunId, compactMessageId, "/compact"),
+    {
+      position: 1,
+      visibility: "visible",
+      sourceThreadId: parentThreadId,
+      sourceItemId: TurnItemId.make("turn-item-mcp-compaction"),
+      item: {
+        type: "compaction",
+        runId: compactRunId,
+        status: "completed",
+        title: null,
+        summary: "Context compacted",
+        updatedAt: now,
+      },
+    },
+    userRow(2, sendRunId, sendMessageId, "use webgpu"),
+  ];
+
+  const layer = layerOrchestratorService.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getTimelinePage: () =>
+            Effect.succeed({
+              items: rows as unknown as OrchestrationV2ThreadProjection["visibleTurnItems"],
+              totalItems: rows.length,
+              hasMore: false,
+              hasEarlier: false,
+            }),
+          getThreadRecords: () => Effect.succeed(projection),
+          getProjectThreadRecords: () => Effect.succeed(projection),
+          getRunCount: () => Effect.succeed(projection.runs.length),
+          getThreadShell: () =>
+            Effect.succeed(projection.thread as unknown as OrchestrationV2ThreadShell),
+        } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+        } satisfies Partial<ProviderRegistry.ProviderRegistry["Service"]>),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({
+          list: () => Effect.succeed({ tasks: [] }),
+        } satisfies Partial<ScheduledTaskService.ScheduledTaskService["Service"]>),
+        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+          list: () => Effect.succeed([]),
+        } satisfies Partial<ProviderAdapterRegistry.ProviderAdapterRegistryV2["Service"]>),
+        NodeCrypto.layer,
+      ),
+    ),
+  );
+
+  await Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+    for (const view of ["activity", "messages"] as const) {
+      const result = yield* service.readThread(makeScope(), { threadId: parentThreadId, view });
+      const fromUser = result.items.filter(
+        (item) => item.type === "user_message" && item.createdBy === "user",
+      );
+      expect(fromUser.map((item) => item.text)).toEqual(["use webgpu"]);
+    }
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 

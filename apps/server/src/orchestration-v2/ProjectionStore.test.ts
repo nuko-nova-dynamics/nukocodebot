@@ -2763,6 +2763,131 @@ const recordsThreadCreated = (threadId: ThreadId) =>
     },
   }) as never;
 
+// A Bot's chat shows a turn's last reply only when it holds a chat message of that run.
+const snapshotsNameChatRunsOfAWindowStartedInsideATurn = Effect.gen(function* () {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const threadId = ThreadId.make("thread:records:long-joined-turn");
+  const runId = RunId.make("run:long-joined-turn");
+  const nodeId = NodeId.make("node:long-joined-turn");
+  const wakeId = MessageId.make("message:long-joined-turn:wake");
+  const joinedId = MessageId.make("message:long-joined-turn:joined");
+  const replyId = MessageId.make("message:long-joined-turn:reply");
+  yield* store.apply(recordsThreadCreated(threadId));
+  yield* store.apply({
+    id: EventId.make("event:long-joined-turn:run"),
+    type: "run.created",
+    threadId,
+    runId,
+    nodeId,
+    driver,
+    providerInstanceId,
+    occurredAt: recordsAt(1),
+    payload: {
+      id: runId,
+      threadId,
+      ordinal: 1,
+      providerInstanceId,
+      modelSelection,
+      providerThreadId: null,
+      userMessageId: wakeId,
+      rootNodeId: nodeId,
+      activeAttemptId: null,
+      status: "completed",
+      requestedAt: recordsAt(1),
+      startedAt: recordsAt(1),
+      completedAt: recordsAt(30),
+      checkpointId: null,
+      contextHandoffId: null,
+    },
+  });
+  const message = (id: MessageId, role: "user" | "assistant", createdBy: "user" | "agent") =>
+    store.apply({
+      id: EventId.make(`event:${id}`),
+      type: "message.updated",
+      threadId,
+      occurredAt: recordsAt(1),
+      payload: {
+        id,
+        threadId,
+        runId,
+        nodeId,
+        role,
+        text: id,
+        attachments: [],
+        streaming: false,
+        createdBy,
+        creationSource: "server",
+        createdAt: recordsAt(1),
+        updatedAt: recordsAt(1),
+      },
+    });
+  yield* message(wakeId, "user", "agent");
+  yield* message(joinedId, "user", "user");
+  yield* message(replyId, "assistant", "agent");
+  const item = (ordinal: number, fields: object) =>
+    store.apply({
+      id: EventId.make(`event:long-joined-turn:item:${ordinal}`),
+      type: "turn-item.updated",
+      threadId,
+      runId,
+      nodeId,
+      driver,
+      occurredAt: recordsAt(1),
+      payload: {
+        id: TurnItemId.make(`item:long-joined-turn:${ordinal}`),
+        threadId,
+        runId,
+        nodeId,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "completed",
+        title: null,
+        startedAt: recordsAt(1),
+        completedAt: recordsAt(1),
+        updatedAt: recordsAt(1),
+        ...fields,
+      } as OrchestrationV2TurnItem,
+    });
+  const userMessage = (messageId: MessageId, createdBy: "user" | "agent", inputIntent: string) => ({
+    type: "user_message",
+    messageId,
+    createdBy,
+    creationSource: "server",
+    inputIntent,
+    text: messageId,
+    attachments: [],
+  });
+  yield* item(1, userMessage(wakeId, "agent", "turn_start"));
+  yield* item(2, userMessage(joinedId, "user", "steer"));
+  for (let ordinal = 3; ordinal <= 22; ordinal += 1) {
+    yield* item(ordinal, { type: "command_execution", input: `cmd-${ordinal}` });
+  }
+  yield* item(23, {
+    type: "assistant_message",
+    messageId: replyId,
+    text: "Done.",
+    streaming: false,
+  });
+
+  const window = yield* store.getThreadSnapshotWindow(threadId, { rowLimit: 10 });
+  assert.isFalse(
+    window.projection.visibleTurnItems.some((row) => row.item.type === "user_message"),
+  );
+  const bounded = buildBoundedThreadProjection({
+    projection: window.projection,
+    snapshotSequence: window.snapshotSequence,
+  });
+  assert.deepEqual(window.projection.nukoChatRunIds, [runId]);
+  assert.notInclude(
+    bounded.projection.messages.map((retained) => retained.id),
+    joinedId,
+  );
+  assert.deepEqual(bounded.projection.nukoChatRunIds, [runId]);
+});
+
 const queryPlan = Effect.fn("queryPlan")(function* (statement: string | undefined) {
   assert.isDefined(statement);
   const sql = yield* SqlClient.SqlClient;
@@ -4232,6 +4357,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
   it.effect(
     "SQL recovery selects unfinished runless native subagents",
     () => runlessNativeSubagentNeedsRecovery,
+  );
+  it.effect(
+    "a snapshot window that starts inside a turn names it as a chat run",
+    () => snapshotsNameChatRunsOfAWindowStartedInsideATurn,
   );
   it.effect(
     "worktree path and title lookups skip deleted threads, and can include archived ones",

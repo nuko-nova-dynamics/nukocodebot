@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import { useLocale, useMessages } from "gt-react";
 import { useState } from "react";
 import type { MessageResolver } from "../../i18n/messages";
@@ -10,6 +11,7 @@ import {
   type StableMessagesTimelineRowsState,
   type MessagesTimelineRow,
 } from "./MessagesTimeline.logic";
+import { type BotGreeting, deriveBotTimelineRows } from "../bot/botTimelineRows.logic";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
 
 const EMPTY_TIMELINE_RUNS: ReadonlyArray<HandoffTimelineRun> = [];
@@ -42,10 +44,27 @@ export function useStableHandoffRuns(
   return project(runs);
 }
 
+/** A Bot's thread reads as a chat, from its own small set of rows. */
+interface BotTimelineRowsOptions {
+  readonly threadId?: string;
+  readonly environmentId?: EnvironmentId;
+  readonly greeting: BotGreeting | null;
+  readonly suppressGreetingRow?: boolean;
+  readonly chatRunIds: ReadonlySet<string>;
+  readonly foldedQuestionIds?: ReadonlySet<string>;
+  readonly developerView?: boolean;
+  /** nuko: the Conversations layout folds settled turns' work. */
+  readonly foldTurns?: boolean;
+}
+
 interface TimelineRowsEntry {
   readonly identity: string;
   readonly locale: string;
   readonly projection: ReturnType<typeof deriveMessagesTimelineRowsWithState>;
+  readonly chatRunIds: ReadonlySet<string> | null; // nuko:
+  readonly foldedQuestionIds: ReadonlySet<string> | null; // nuko:
+  readonly developerView: boolean; // nuko:
+  readonly foldTurns: boolean; // nuko:
 }
 
 function createRowsProjector() {
@@ -60,6 +79,7 @@ function createRowsProjector() {
     locale: string,
     input: MessagesTimelineRowsInput,
     resolve: MessageResolver,
+    bot: BotTimelineRowsOptions | null, // nuko:
   ) => {
     if (current?.identity !== identity) {
       if (current && current.projection.input.timelineEntries.length > 0) {
@@ -67,11 +87,49 @@ function createRowsProjector() {
       }
       current = cachedByEntries.get(input.timelineEntries);
     }
-    const previous =
-      current?.identity === identity && current.locale === locale ? current.projection : null;
-    if (previous && sameRowsInput(previous.input, input)) return previous.rows;
-    const projection = deriveMessagesTimelineRowsWithState(input, previous, resolve);
-    current = { identity, locale, projection };
+    const chatRunIds = bot?.chatRunIds ?? null; // nuko:
+    const foldedQuestionIds = bot?.foldedQuestionIds ?? null; // nuko:
+    const developerView = bot?.developerView === true; // nuko:
+    const foldTurns = bot?.foldTurns === true; // nuko:
+    const reusable = current?.identity === identity && current.locale === locale ? current : null;
+    const previous = reusable?.projection ?? null;
+    if (
+      reusable &&
+      sameRowsInput(reusable.projection.input, input) &&
+      sameRunIds(reusable.chatRunIds, chatRunIds) && // nuko:
+      sameRunIds(reusable.foldedQuestionIds, foldedQuestionIds) && // nuko:
+      reusable.developerView === developerView && // nuko:
+      reusable.foldTurns === foldTurns // nuko:
+    ) {
+      return reusable.projection.rows;
+    }
+    // nuko: the identity carries whether this is a Bot thread, so Bot and agent rows never mix.
+    const projection =
+      bot !== null
+        ? {
+            input,
+            rows: deriveBotTimelineRows(
+              input,
+              bot.greeting,
+              bot.chatRunIds,
+              bot.foldedQuestionIds,
+              bot.threadId,
+              bot.suppressGreetingRow,
+              bot.environmentId,
+              developerView,
+              foldTurns,
+            ),
+          }
+        : deriveMessagesTimelineRowsWithState(input, previous, resolve);
+    current = {
+      identity,
+      locale,
+      projection,
+      chatRunIds,
+      foldedQuestionIds,
+      developerView,
+      foldTurns,
+    };
     return projection.rows;
   };
 }
@@ -83,12 +141,14 @@ function createRowsProjector() {
 export function useIncrementalTimelineRows(
   identity: string,
   input: MessagesTimelineRowsInput,
+  /** A Bot's thread reads as a chat, from its own small set of rows. */
+  bot: BotTimelineRowsOptions | null,
 ): MessagesTimelineRow[] {
   // Keyed on the locale: without a GTProvider, useMessages() returns a new function every render.
   const locale = useLocale();
   const resolve = useMessages();
   const [project] = useState(createRowsProjector);
-  return project(identity, locale, { ...input, locale }, resolve);
+  return project(identity, locale, { ...input, locale }, resolve, bot);
 }
 
 function createStableRowsProjector() {
@@ -124,6 +184,13 @@ function createStableRowsProjector() {
     currentStable = stable;
     return stable.result;
   };
+}
+
+function sameRunIds(left: ReadonlySet<string> | null, right: ReadonlySet<string> | null) {
+  if (left === right) return true;
+  if (left === null || right === null || left.size !== right.size) return false;
+  for (const id of left) if (!right.has(id)) return false;
+  return true;
 }
 
 export function useStableRows(

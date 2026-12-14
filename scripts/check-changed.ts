@@ -375,6 +375,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   // Ignored generated sources, declarations, env files, and install state affect check results.
   // Hash each category separately so a post-run mismatch names which kind of input changed.
   const ci = Option.getOrElse(yield* Config.option(Config.String("CI")), () => "");
+  if (ci.startsWith("nuko-nightly-")) process.umask(0o022); // nuko: tests expect CI's umask, not the service's 077
+  const prBody = Option.getOrElse(yield* Config.option(Config.String("NUKO_PR_BODY")), () => ""); // nuko: regression guard waivers
   const hashFiles = Effect.fn("checkChanged.hashFiles")(function* (
     fileList: ReadonlyArray<string>,
     prefix?: Uint8Array,
@@ -391,6 +393,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     }
     return hash.digest("hex");
   });
+  const holdoutGate = (yield* fs.exists(inRoot("scripts/nuko/holdout-manifest-gate.ts"))) // nuko: fail when sealed holdout files change without resealing
+    ? yield* Effect.promise(() => import("./nuko/holdout-manifest-gate.ts"))
+    : undefined;
   const inputSnapshot = Effect.gen(function* () {
     const diffBytes = yield* git(root, [
       "diff",
@@ -403,10 +408,21 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ]);
     // Raw bytes of changed files too: .gitattributes normalizes line endings in
     // the diff, but the formatter reads the file as it is on disk.
-    const tracked = yield* hashFiles(yield* changedFiles, diffBytes);
+    const trackedFiles = yield* changedFiles;
+    const untracked = [...(yield* untrackedFiles)];
+    const holdoutDigest = holdoutGate?.holdoutManifestCacheDigest(root, [
+      ...trackedFiles,
+      ...untracked,
+    ]); // nuko: include raw sealed holdout bytes in cache key
+    const tracked = yield* hashFiles(
+      trackedFiles,
+      holdoutDigest
+        ? Buffer.concat([diffBytes, Buffer.from(`\0holdout:${holdoutDigest}\0`)])
+        : diffBytes,
+    );
     const ignored = yield* ignoredCheckInputs(root);
     const byCategory = {
-      untracked: [...(yield* untrackedFiles)],
+      untracked,
       generated: [] as Array<string>,
       declarations: [] as Array<string>,
       env: [] as Array<string>,
@@ -425,6 +441,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     const keyHash = NodeCrypto.createHash("sha256");
     // CI changes test behavior (vite.config.ts rejects .only under CI).
     keyHash.update(`${process.version}\0${base}\0${ci}\0`);
+    keyHash.update(`${prBody}\0`); // nuko: a waiver in the PR body changes the regression guard
     for (const category of Object.keys(INPUT_CATEGORY_LABELS) as ReadonlyArray<InputCategory>) {
       keyHash.update(`${category}:${categories[category]}\0`);
     }
@@ -515,7 +532,13 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   for (const test of docReaderTests(files)) tests.add(test);
   // It reads files other than the ones beside it, so no changed file selects it.
   if (affected.includes("t3")) tests.add("apps/server/src/provider/AgentContextBudget.test.ts");
-  const { vitestTests, nodeTests } = splitTests(tests);
+  const split = splitTests(tests);
+  const verifiedUpstream = yield* Config.option(Config.String("NUKO_VERIFIED_UPSTREAM_FAILURES")); // nuko: use results compared with upstream on this host
+  const { vitestTests, nodeTests } = Option.isSome(verifiedUpstream)
+    ? yield* Effect.promise(async () =>
+        (await import("./nuko/test-baseline.ts")).withoutVerifiedUpstreamFailures(split),
+      )
+    : split;
 
   // React Compiler coverage compiles every client source file, so run only the
   // changed files' cases, in one extra step: a -t filter in the main test step
@@ -630,8 +653,27 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
           ...code.filter((file) => !affectedDirs.some((dir) => file.startsWith(`${dir}/`))),
         ];
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
+  const holdoutManifestStep = holdoutGate?.holdoutManifestStepForChangedFiles(root, files, spawner); // nuko: holdout manifest integrity gate
+
+  // nuko: a branch must not delete, skip or rename away a regression test without a PR waiver.
+  const runRegressionGuard =
+    files.some((file) => /\.regression\.test\.[cm]?[jt]sx?$/.test(file)) &&
+    (yield* fs.exists(inRoot("scripts/nuko/regression-guard.ts")));
 
   const steps: Array<Step<never>> = [
+    ...(holdoutManifestStep ? [holdoutManifestStep] : []), // nuko: holdout manifest integrity gate
+    ...(runRegressionGuard
+      ? [
+          command("regression guard", [
+            "exec",
+            "node",
+            "scripts/nuko/regression-guard.ts",
+            "--base",
+            base,
+            "--body-from-env",
+          ]),
+        ]
+      : []), // nuko: regression guard
     ...(runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
     ...(preResults.length === 0 && present.length > 0
       ? [command("format", ["fmt", "--check", "--no-error-on-unmatched-pattern", ...present])]
@@ -674,6 +716,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
             serial: true,
           },
         ]
+      : []),
+    ...(files.some((file) => file.startsWith("scripts/nuko/"))
+      ? [command("Nuko maintenance tests", ["run", "nuko:test-maintenance"])]
       : []),
     ...(nodeTests.length > 0
       ? [

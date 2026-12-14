@@ -1,5 +1,11 @@
+import { nukoQuestionDispatch } from "../../../nuko/botQuestionAnswer.ts"; // nuko:
+import { nukoMcpPendingQuestions } from "../../../nuko/pluginUserInput.ts"; // nuko:
+import { nukoIsOwnerMessage, nukoKeepOwnerWords } from "../../../nuko/ownerMessage.ts"; // nuko:
+import { hasHeldWorkerEnd, hasPendingThreadReminder } from "../../../nuko/autoSettle/dbGuards.ts"; // nuko:
 import {
   type CommandId,
+  nukoIsBot,
+  pendingGuestMessageCount,
   type ProviderUserInputAnswers,
   type RuntimeRequestId,
   ThreadId,
@@ -8,9 +14,12 @@ import {
   OrchestratorMcpFailure,
   type OrchestrationV2Command,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
@@ -357,8 +366,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           };
         }
         const requestId = yield* required(input.requestId, "requestId");
-        const { item } = yield* readQuestion({ threadId: input.threadId, requestId });
-        return { requestId, questions: item.questions };
+        const { request, item } = yield* readQuestion({ threadId: input.threadId, requestId });
+        return { requestId, questions: nukoMcpPendingQuestions(request, item) }; // nuko:
       }),
     ),
     writesThread((input) =>
@@ -368,7 +377,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         const { threads, projection, item } = yield* readQuestion({
           threadId: input.threadId,
           requestId,
-        });
+        }).pipe(nukoQuestionDispatch); // nuko:
         const questionIds = new Set(item.questions.map((question) => question.id));
         const result = yield* threads
           .dispatch({
@@ -451,6 +460,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           case "edit": {
             const text = yield* required(input.text, "text");
             const { threads, projection } = yield* readThread(input.threadId);
+            yield* nukoKeepOwnerWords(threads, projection.thread.id, runId); // nuko:
             // An agent must not turn a person's queued message into a provider sign-out.
             const command = yield* ThreadMessageIntake.withQueuedAttachmentsOnSignOutText({
               type: "queued-run.edit",
@@ -501,11 +511,87 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   ),
   t3_thread_organize: writesThread((input) =>
     Effect.gen(function* () {
-      const { threads, projection, caller } = yield* readThread(input.threadId);
+      const { scope, threads, projection, caller } = yield* readThread(input.threadId);
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
       if (input.action === "settle") {
+        // nuko: CAS-guarded automated settles (expectedLatestRunId / snapshotAt) verify remote-only
+        // safety guards fail-closed and dispatch strict `thread.auto-settle` under the thread lock.
+        if (input.expectedLatestRunId !== undefined || input.snapshotAt !== undefined) {
+          const nowMs = yield* Clock.currentTimeMillis;
+          const target = projection.thread;
+          const snoozed =
+            target.snoozedUntil != null && DateTime.toEpochMillis(target.snoozedUntil) > nowMs;
+          if (
+            target.autoSettleDisabledAt != null ||
+            target.pinnedAt != null ||
+            snoozed ||
+            pendingGuestMessageCount(target.guestShare) > 0
+          ) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: `Thread ${target.id} is ineligible for automatic settlement.`,
+            });
+          }
+          const sqlOpt = yield* Effect.serviceOption(SqlClient.SqlClient);
+          if (Option.isSome(sqlOpt)) {
+            const [held, reminder] = yield* Effect.all([
+              hasHeldWorkerEnd(sqlOpt.value, target.id),
+              hasPendingThreadReminder(sqlOpt.value, target.id),
+            ]);
+            if (held || reminder) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: `Thread ${target.id} has a held end or scheduled reminder.`,
+              });
+            }
+          }
+          const { messages } = yield* threads
+            .getThreadRecords(target.id, ["messages"], { messageRoles: ["user"] })
+            .pipe(Effect.mapError(unavailable));
+          if (messages.slice(1).some((message) => nukoIsOwnerMessage(message))) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: `Thread ${target.id} has a human follow-up message.`,
+            });
+          }
+          let snapshotAt = target.updatedAt;
+          if (input.snapshotAt !== undefined) {
+            const parsedSnapshotAt = DateTime.make(input.snapshotAt);
+            if (Option.isNone(parsedSnapshotAt)) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: `Invalid snapshotAt timestamp: ${input.snapshotAt}`,
+              });
+            }
+            snapshotAt = parsedSnapshotAt.value;
+          }
+          return yield* threads
+            .settleThread({
+              ...common,
+              byOwnAgent: false,
+              snapshotAt,
+              strictAutoSettle: true,
+              ...(input.expectedLatestRunId === undefined
+                ? {}
+                : { expectedLatestRunId: input.expectedLatestRunId }),
+            })
+            .pipe(Effect.mapError(dispatchFailure));
+        }
+        // nuko: also defer explicit Bot settles of its own still-finishing worker, local or linked,
+        // instead of failing with "is still running" and losing the settle.
+        const byOwnerBot =
+          !nukoIsBot(projection.thread) &&
+          ((caller !== undefined &&
+            nukoIsBot(caller) &&
+            projection.thread.groupedUnderThreadId === caller.id) ||
+            (scope.client?.senderThread?.nukoBot !== undefined &&
+              projection.thread.linkOrigin?.nukoBotThreadId ===
+                scope.client.senderThread.threadId));
         return yield* threads
-          .settleThread({ ...common, byOwnAgent: caller?.id === projection.thread.id })
+          .settleThread({
+            ...common,
+            byOwnAgent: caller?.id === projection.thread.id || byOwnerBot,
+          })
           .pipe(Effect.mapError(dispatchFailure));
       }
       let command: OrchestrationV2Command;

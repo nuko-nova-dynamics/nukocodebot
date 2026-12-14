@@ -16,6 +16,7 @@ interface NativeEvent {
   readonly selection: { readonly start: number; readonly end: number };
   readonly eventCount: number;
   readonly resetGeneration: number;
+  readonly historyAction?: "undo" | "redo";
 }
 
 interface NativeProps {
@@ -86,7 +87,11 @@ function pend(value: string): NativeEvent {
   };
 }
 
-function emit(value: string, resetGeneration = native.resetGeneration) {
+function emit(
+  value: string,
+  resetGeneration = native.resetGeneration,
+  historyAction?: "undo" | "redo",
+) {
   native.eventCount += 1;
   native.text = value;
   native.props!.onComposerChange({
@@ -95,6 +100,7 @@ function emit(value: string, resetGeneration = native.resetGeneration) {
       selection: { start: value.length, end: value.length },
       eventCount: native.eventCount,
       resetGeneration,
+      ...(historyAction === undefined ? {} : { historyAction }),
     },
   });
 }
@@ -271,4 +277,69 @@ it("sends the autocorrection the Send tap accepted, and its late event cannot re
     native.deliver!(lateCorrection);
   });
   expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("");
+});
+
+it("restores short card bindings only on native iOS undo and binds pasted identical text to the active card", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const draftKey = "environment:bot-ios-undo";
+  const cardA = {
+    kind: "question",
+    questionId: "card-a",
+    question: "Ship tonight?",
+    explicit: true,
+  } as const;
+  const cardB = {
+    kind: "question",
+    questionId: "card-b",
+    question: "Use staging?",
+    explicit: true,
+  } as const;
+  let activeCard: typeof cardA | typeof cardB = cardA;
+
+  function BotComposer() {
+    const draft = useComposerDraft(draftKey);
+    return (
+      <ComposerEditor
+        draftKey={draftKey}
+        value={draft.text}
+        onChangeText={(text) =>
+          setComposerDraftText(draftKey, text, { nukoAnswerOnStart: activeCard })
+        }
+      />
+    );
+  }
+
+  const root = createRoot(document.createElement("div"));
+  await act(async () =>
+    root.render(
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <BotComposer />
+      </RegistryContext.Provider>,
+    ),
+  );
+  try {
+    // 1-char draft "1" for A -> delete -> B becomes active -> native Undo restores A.
+    await act(async () => emit("1"));
+    expect(getComposerDraftSnapshot(draftKey).nukoAnswer).toEqual(cardA);
+    await act(async () => emit(""));
+    activeCard = cardB;
+    await act(async () => emit("1", native.resetGeneration, "undo"));
+    expect(getComposerDraftSnapshot(draftKey).nukoAnswer).toEqual(cardA);
+
+    // Clear, type "Yes" for A -> delete -> B becomes active -> pasting "Yes" (no historyAction)
+    // binds to B rather than matching the deleted A text.
+    activeCard = cardA;
+    await act(async () => clearComposerDraftContent(draftKey));
+    await act(async () => emit("Yes"));
+    expect(getComposerDraftSnapshot(draftKey).nukoAnswer).toEqual(cardA);
+    await act(async () => emit(""));
+    activeCard = cardB;
+    await act(async () => emit("Yes"));
+    expect(getComposerDraftSnapshot(draftKey).nukoAnswer).toEqual(cardB);
+  } finally {
+    await act(async () => {
+      clearComposerDraftContent(draftKey);
+      root.unmount();
+    });
+  }
 });

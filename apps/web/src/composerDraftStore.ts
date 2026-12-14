@@ -109,6 +109,12 @@ import {
   toComposerContextId,
   toKindScopedComposerContextId,
 } from "@t3tools/shared/composerContextReferences";
+import { clearNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing"; // nuko:
+import {
+  nukoNextDraftAnswerBinding,
+  nukoNormalizeDraftAnswerBinding,
+  type NukoDraftAnswerBinding,
+} from "@t3tools/shared/nuko/chatCards";
 import { UnifiedSettings } from "@t3tools/contracts/settings";
 
 const isElementContextDetails = Schema.is(ElementContextDetails);
@@ -361,6 +367,19 @@ const PersistedTerminalContextDraft = Schema.Struct({
 });
 type PersistedTerminalContextDraft = typeof PersistedTerminalContextDraft.Type;
 
+export const PersistedNukoDraftAnswerBinding = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("question"),
+    questionId: Schema.String,
+    question: Schema.String,
+    explicit: Schema.optionalKey(Schema.Literal(true)),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("message"),
+  }),
+]);
+const isPersistedNukoDraftAnswerBinding = Schema.is(PersistedNukoDraftAnswerBinding);
+
 const PersistedComposerThreadDraftState = Schema.Struct({
   prompt: Schema.String,
   attachments: Schema.Array(PersistedComposerImageAttachment),
@@ -371,6 +390,7 @@ const PersistedComposerThreadDraftState = Schema.Struct({
   threadContexts: Schema.optionalKey(Schema.Array(ThreadContextRecord)),
   environmentContexts: Schema.optionalKey(Schema.Array(EnvironmentContextRecord)),
   replyTo: Schema.optionalKey(ResponseContextRecord),
+  nukoAnswer: Schema.optionalKey(PersistedNukoDraftAnswerBinding),
   modelSelectionByProvider: Schema.optionalKey(Schema.Record(ProviderInstanceId, ModelSelection)),
   activeProvider: Schema.optionalKey(Schema.NullOr(ProviderInstanceId)),
   modelSelectionExplicit: Schema.optionalKey(Schema.Boolean),
@@ -503,6 +523,8 @@ export interface ComposerThreadDraftState {
   environmentContexts: EnvironmentContextRecord[];
   /** The response this message replies to. It becomes a context record when the message is sent. */
   replyTo: ResponseContextRecord | null;
+  /** Which Bot question card this non-empty draft was typed for, or `"message"` for an ordinary message. */
+  nukoAnswer: NukoDraftAnswerBinding | null;
   modelSelectionByProvider: Partial<Record<ProviderInstanceId, ModelSelection>>;
   activeProvider: ProviderInstanceId | null;
   modelSelectionExplicit?: boolean;
@@ -684,7 +706,15 @@ interface ComposerDraftStoreState {
   finalizePromotedDraftThread: (threadRef: ComposerThreadTarget) => void;
   clearDraftThread: (threadRef: ComposerThreadTarget) => void;
   setStickyModelSelection: (modelSelection: ModelSelection | null | undefined) => void;
-  setPrompt: (threadRef: ComposerThreadTarget, prompt: string) => void;
+  setPrompt: (
+    threadRef: ComposerThreadTarget,
+    prompt: string,
+    nukoAnswerOnStart?: NukoDraftAnswerBinding,
+  ) => void;
+  setNukoAnswer: (
+    threadRef: ComposerThreadTarget,
+    nukoAnswer: NukoDraftAnswerBinding | null,
+  ) => void;
   setTerminalContexts: (threadRef: ComposerThreadTarget, contexts: TerminalContextDraft[]) => void;
   setModelSelection: (
     threadRef: ComposerThreadTarget,
@@ -950,6 +980,7 @@ const EMPTY_THREAD_DRAFT = Object.freeze<ComposerThreadDraftState>({
   threadContexts: EMPTY_THREAD_CONTEXTS,
   environmentContexts: EMPTY_ENVIRONMENT_CONTEXTS,
   replyTo: null,
+  nukoAnswer: null,
   modelSelectionByProvider: EMPTY_MODEL_SELECTION_BY_PROVIDER,
   activeProvider: null,
   runtimeMode: null,
@@ -969,6 +1000,7 @@ function createEmptyThreadDraft(): ComposerThreadDraftState {
     threadContexts: EMPTY_THREAD_CONTEXTS,
     environmentContexts: EMPTY_ENVIRONMENT_CONTEXTS,
     replyTo: null,
+    nukoAnswer: null,
     modelSelectionByProvider: EMPTY_MODEL_SELECTION_BY_PROVIDER,
     activeProvider: null,
     runtimeMode: null,
@@ -2270,6 +2302,9 @@ function normalizePersistedDraftsByThreadId(
       ? draftCandidate.previewAnnotations.filter(isPreviewAnnotationPayload)
       : [];
     const replyTo = isResponseContextRecord(draftCandidate.replyTo) ? draftCandidate.replyTo : null;
+    const nukoAnswer = isPersistedNukoDraftAnswerBinding(draftCandidate.nukoAnswer)
+      ? nukoNormalizeDraftAnswerBinding(draftCandidate.nukoAnswer)
+      : null;
     const legacyElements =
       "elementContexts" in draftValue && Array.isArray(draftValue.elementContexts)
         ? draftValue.elementContexts
@@ -2413,6 +2448,7 @@ function normalizePersistedDraftsByThreadId(
       ...(threadContexts.length > 0 ? { threadContexts } : {}),
       ...(environmentContexts.length > 0 ? { environmentContexts } : {}),
       ...(replyTo ? { replyTo: replyTo as DeepMutable<ResponseContextRecord> } : {}),
+      ...(nukoAnswer && prompt.trim().length > 0 ? { nukoAnswer } : {}),
       ...(hasModelData
         ? {
             modelSelectionByProvider: compactModelSelectionByProvider(modelSelectionByProvider),
@@ -2579,6 +2615,9 @@ export function partializeComposerDraftStoreState(
         : {}),
       ...(draft.replyTo
         ? { replyTo: { ...draft.replyTo } as DeepMutable<ResponseContextRecord> }
+        : {}),
+      ...(draft.nukoAnswer && draft.prompt.trim().length > 0
+        ? { nukoAnswer: draft.nukoAnswer }
         : {}),
       ...(hasModelData
         ? {
@@ -2869,6 +2908,10 @@ function toHydratedThreadDraft(
     threadContexts: persistedDraft.threadContexts?.map((record) => ({ ...record })) ?? [],
     environmentContexts: persistedDraft.environmentContexts?.map((record) => ({ ...record })) ?? [],
     replyTo: persistedDraft.replyTo ?? null,
+    nukoAnswer:
+      persistedDraft.prompt.trim().length > 0
+        ? nukoNormalizeDraftAnswerBinding(persistedDraft.nukoAnswer)
+        : null,
     modelSelectionByProvider,
     activeProvider,
     ...(persistedDraft.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
@@ -3430,7 +3473,8 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             return { draftsByThreadKey: nextDraftsByThreadKey };
           });
         },
-        setPrompt: (threadRef, prompt) => {
+        // nuko: an unchanged prompt keeps its Bot answer binding, so the early return stays safe.
+        setPrompt: (threadRef, prompt, nukoAnswerOnStart) => {
           const current = get();
           const threadKey = resolveComposerDraftKey(current, threadRef);
           if (!threadKey || (current.draftsByThreadKey[threadKey]?.prompt ?? "") === prompt) {
@@ -3441,6 +3485,35 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const nextDraft: ComposerThreadDraftState = {
               ...existing,
               prompt,
+              nukoAnswer: nukoNextDraftAnswerBinding(
+                existing.prompt,
+                existing.nukoAnswer,
+                prompt,
+                nukoAnswerOnStart,
+              ),
+            };
+            const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
+            if (shouldRemoveDraft(nextDraft)) {
+              delete nextDraftsByThreadKey[threadKey];
+            } else {
+              nextDraftsByThreadKey[threadKey] = nextDraft;
+            }
+            return { draftsByThreadKey: nextDraftsByThreadKey };
+          });
+        },
+        setNukoAnswer: (threadRef, nukoAnswer) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
+          if (threadKey.length === 0) {
+            return;
+          }
+          set((state) => {
+            const existing = state.draftsByThreadKey[threadKey];
+            if (!existing) return state;
+            const nextNukoAnswer = existing.prompt.trim() === "" ? null : nukoAnswer;
+            if (Equal.equals(existing.nukoAnswer, nextNukoAnswer)) return state;
+            const nextDraft: ComposerThreadDraftState = {
+              ...existing,
+              nukoAnswer: nextNukoAnswer,
             };
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
             if (shouldRemoveDraft(nextDraft)) {
@@ -4635,6 +4708,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           if (threadKey.length === 0) {
             return;
           }
+          clearNukoAnswerChoice(threadKey);
           forgetComposerDraftEditorState(threadKey);
           forgetComposerDraftEditorState(composerTargetKey(threadRef));
           set((state) => {
@@ -4683,6 +4757,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               files: [],
               nonPersistedImageIds: [],
               persistedAttachments: [],
+              nukoAnswer: null,
             };
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
             if (shouldRemoveDraft(nextDraft)) {

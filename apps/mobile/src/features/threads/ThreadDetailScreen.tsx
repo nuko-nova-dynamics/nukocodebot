@@ -1,4 +1,7 @@
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
+import { BotWorkerRequests } from "../bots/BotWorkerRequests";
+import { NukoApprovalLapses } from "../nuko/approvalRules/NukoApprovalRuleActions"; // nuko:
+import { NukoThreadBoxStrip } from "../nuko/boxes/NukoBoxBadge"; // nuko:
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useSidebarWorkspaceTabs } from "../layout/workspace/useSystemWorkspaceTabBar";
@@ -17,6 +20,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { mobilePreferencesAtom } from "../../state/preferences";
+import { environmentPresentations } from "../../state/presentation";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { createThreadVisitTracker } from "@t3tools/client-runtime/state/thread-visits";
 import {
@@ -150,6 +154,7 @@ import type { StatusTone } from "../../components/StatusPill";
 import {
   captureComposerDraftInsertion,
   getComposerDraftSnapshot,
+  setComposerDraftText,
   setFreshSessionPending,
   insertComposerDraftText,
 } from "../../state/use-composer-drafts";
@@ -204,6 +209,10 @@ import { PendingApprovalCard } from "./PendingApprovalCard";
 import { ComposerErrorNotice } from "./ComposerErrorNotice";
 import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
 import { FreshSessionNotice } from "./FreshSessionNotice";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment"; // nuko:
+import { NukoStandbyComposerNotices } from "../nuko/standby/NukoStandbyChat"; // nuko:
+import { NukoBackupNotice } from "../nuko/chat/NukoBackupNotice"; // nuko:
+import { NukoAwayPauseNotice } from "../nuko/routines/awayPause"; // nuko:
 import { ComposerFeedback } from "./ComposerFeedback";
 import { ComposerUsageLimits } from "./ComposerUsageLimits";
 import { PendingUserInputCard } from "./PendingUserInputCard";
@@ -246,6 +255,18 @@ import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
 import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input";
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
+import { nukoAnswerOnDraftStart } from "@t3tools/shared/nuko/chatCards"; // nuko:
+import { nukoComposerPlaceholder, nukoQuestionPlaceholder } from "../nuko/chat/nukoComposer"; // nuko:
+import {
+  NukoAnswerLine,
+  NukoComposerQuestionCards,
+  useNukoComposerCardsMaxHeight,
+  useNukoAnswerFromComposer,
+  useNukoAnswerTarget,
+} from "../nuko/botChat/NukoQuestionCard"; // nuko:
+import { useNukoComposerQuote } from "../nuko/chat/nukoComposerQuote"; // nuko:
+import { nukoFeedHoldsSentMessage } from "../nuko/chat/sentMessageId"; // nuko:
 import { McpServerIconsProvider } from "./McpServerIconsContext";
 
 export interface ThreadDetailScreenProps {
@@ -568,6 +589,9 @@ function ThreadDetailBody(
   const toolCallVisibility = AsyncResult.isSuccess(preferences)
     ? (preferences.value.toolCallVisibility ?? "showAll")
     : "showAll";
+  const botDeveloperView = AsyncResult.isSuccess(preferences)
+    ? preferences.value.botDeveloperView === true
+    : false;
   const queuedCount = useThreadQueuedCount(props.selectedThreadDetailRef);
   const hasSubagents = useThreadHasSubagents(props.selectedThreadDetailRef);
   const defaultComposerEditorRef = useRef<ComposerEditorHandle>(null);
@@ -645,6 +669,57 @@ function ThreadDetailBody(
   );
   const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata, { reportFailure: false });
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
+  const environmentConnected = useAtomValue(
+    environmentPresentations.presentationsAtom,
+    useCallback(
+      (presentations: ReadonlyMap<string, { readonly connection: { readonly phase: string } }>) =>
+        presentations.get(props.environmentId)?.connection.phase === "connected",
+      [props.environmentId],
+    ),
+  );
+  // A return to the foreground before the socket reconnects would fail and leave routine
+  // away-pause thinking the user is still away, so the visit waits until it goes through.
+  // It names its own thread, so a rerender or a reconnect never drops or redirects it.
+  const pendingForegroundVisit = useRef<{
+    readonly environmentId: typeof props.environmentId;
+    readonly threadId: typeof props.selectedThread.id;
+    readonly visitedAt: string;
+  } | null>(null);
+  const sendForegroundVisit = useCallback(() => {
+    const visit = pendingForegroundVisit.current;
+    if (visit === null) return;
+    void visitThread({
+      environmentId: visit.environmentId,
+      input: { threadId: visit.threadId, visitedAt: visit.visitedAt, opened: true },
+    }).then((result) => {
+      if (result._tag === "Success" && pendingForegroundVisit.current === visit) {
+        pendingForegroundVisit.current = null;
+      }
+    });
+  }, [visitThread]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports mobile foreground return as an explicit open so routine away-pause sees user return on an already-open chat
+  useEffect(() => {
+    let lastState = AppState.currentState;
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      const returnedToForeground = lastState !== "active" && nextState === "active";
+      lastState = nextState;
+      if (returnedToForeground) {
+        pendingForegroundVisit.current = {
+          environmentId: props.environmentId,
+          threadId: props.selectedThread.id,
+          visitedAt: new Date().toISOString(),
+        };
+        sendForegroundVisit();
+      }
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, [props.environmentId, props.selectedThread.id, sendForegroundVisit]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends a foreground visit that failed while the socket was down once it reconnects
+  useEffect(() => {
+    if (environmentConnected) sendForegroundVisit();
+  }, [environmentConnected, sendForegroundVisit]);
   const anyRunStop = useAtomValue(
     props.selectedThreadDetailRef === null
       ? NO_RUN_STOP_ATOM
@@ -1038,7 +1113,9 @@ function ThreadDetailBody(
   );
   const jumpMessageLoaded =
     jumpMessageId !== null &&
-    selectedThreadFeed.some((entry) => threadFeedEntryMatchesSource(entry, jumpMessageId));
+    // nuko: a Bot's send_to_user bubble, quoted by its tool item id
+    (nukoFeedHoldsSentMessage(selectedThreadFeed, props.selectedThread.id, jumpMessageId) ||
+      selectedThreadFeed.some((entry) => threadFeedEntryMatchesSource(entry, jumpMessageId)));
   const historyForJump = props.historyControls;
   // History down to the message in one request; another page if it is not
   // there yet.
@@ -1192,7 +1269,8 @@ function ThreadDetailBody(
   // The question card reads the keyboard frame on the UI thread, in the same frame the sticky
   // view translates, so it gets the full height while the keyboard is closed and never crosses
   // the header while the keyboard moves.
-  const { height: keyboardTranslation } = useReanimatedKeyboardAnimation();
+  const { height: keyboardTranslation, progress: keyboardProgress } =
+    useReanimatedKeyboardAnimation();
   const pendingUserInputMaxHeight = useDerivedValue(() =>
     derivePendingUserInputMaxHeight({
       windowHeight: screenAreaHeight,
@@ -1225,6 +1303,19 @@ function ThreadDetailBody(
   // so typing in the composer does not re-render the screen.
   const usageLimitsOpen = usageLimitsReport !== null && activeUserInputRequestId === null;
   const [usageLimitsLayout, setUsageLimitsLayout] = useState({ overlay: 0, panel: 0 });
+  // nuko: stranded question cards get the room the panels and the stack around them leave.
+  const nukoCards = useNukoComposerCardsMaxHeight({
+    enabled: nukoIsBot(props.selectedThread, true),
+    screenAreaHeight,
+    navigationHeaderHeight,
+    bottomInset: controlInsets.bottom,
+    keyboardTranslation,
+    keyboardProgress,
+    keyboardOffset: composerKeyboardOffset,
+    keyboardStickyEnabled,
+    initialBelowHeight: composerOverlapHeight,
+    composerSlotHidden,
+  });
   const handleComposerOverlayLayout = (event: LayoutChangeEvent) => {
     if (!questionInFlow) onComposerLayout(event);
     if (!usageLimitsOpen) return;
@@ -1409,6 +1500,23 @@ function ThreadDetailBody(
       : (appAtomRegistry.get(
           environmentThreadDetails.pendingRequestsAtom(props.selectedThreadDetailRef),
         )?.approvals ?? []);
+  // nuko: the question card typed words answer, if any.
+  const nukoAnswerTarget = useNukoAnswerTarget(
+    props.environmentId,
+    props.queuedRunEdit === null &&
+      props.activePendingApproval === null &&
+      props.activePendingUserInput === null
+      ? props.selectedThread
+      : null,
+  );
+  const nukoAnswerOnStart =
+    nukoIsBot(props.selectedThread, true) && props.queuedRunEdit === null
+      ? nukoAnswerOnDraftStart(nukoAnswerTarget)
+      : undefined;
+  const nukoAnswerFromComposer = useNukoAnswerFromComposer(
+    props.environmentId,
+    props.selectedThread.id,
+  );
   const handleSendMessage = async (
     followUp?: ActiveTurnComposerAction,
     stillSendable?: () => boolean,
@@ -1421,6 +1529,18 @@ function ThreadDetailBody(
     // Runs only once the send path has validated the draft and is about to deliver it, so an
     // empty submit, a queued-message edit, or `/feedback` leaves approvals alone.
     const approvalsToDecline = props.activePendingApprovals;
+    // nuko: hold a draft whose card was already answered elsewhere until the owner picks a target.
+    if (nukoAnswerTarget?.kind === "answered" || nukoAnswerTarget?.kind === "loading") return null;
+    // nuko: typed words answer a waiting question card instead of going out as a message.
+    if (
+      nukoAnswerTarget?.kind === "answering" &&
+      props.composerDraftKey !== null &&
+      // Steer or queue picked from Send's menu is about the running turn, not the card.
+      followUp === undefined &&
+      (await nukoAnswerFromComposer(nukoAnswerTarget.questionId, props.composerDraftKey))
+    ) {
+      return null;
+    }
     const declineBeforeDispatch =
       approvalsToDecline.length > 0 && props.activePendingUserInput === null
         ? async (text: string, hasAttachmentsOrContext: boolean) => {
@@ -1538,6 +1658,12 @@ function ThreadDetailBody(
       voiceInputSession.ownerKey === props.composerDraftKey &&
       voiceInputBlocksSubmission(voiceInputSession.controller.currentState)
     );
+  // nuko: the Bot chat's Reply quotes into this composer while Cite could
+  useNukoComposerQuote(
+    selectedThreadKey,
+    canCiteAssistantText ? props.composerDraftKey : null,
+    composerEditorRef,
+  );
   const handleCiteAssistantText = (citation: AssistantCitation) => {
     if (!canCiteAssistantText || props.composerDraftKey === null) return;
     const target = captureComposerDraftInsertion(props.composerDraftKey);
@@ -1684,6 +1810,7 @@ function ThreadDetailBody(
                 <McpServerIconsProvider environmentId={props.environmentId}>
                   <ThreadFeed
                     toolCallVisibility={toolCallVisibility}
+                    botDeveloperView={botDeveloperView}
                     windowsHost={props.serverConfig?.environment.platform.os === "windows"}
                     environmentId={props.environmentId}
                     threadId={props.selectedThread.id}
@@ -1852,7 +1979,14 @@ function ThreadDetailBody(
                 list's bottom inset, so any padding above the pill/composer
                 pushes the resting content floor up by the same amount. */}
               <View onLayout={handleComposerOverlayLayout} className="w-full">
-                <View className="w-full self-center" style={{ maxWidth: contentMaxWidth }}>
+                <View
+                  className="w-full self-center"
+                  style={{ maxWidth: contentMaxWidth }}
+                  // nuko: the panels above stranded question cards, measured for the cards' room
+                  onLayout={
+                    nukoIsBot(props.selectedThread, true) ? nukoCards.onAboveLayout : undefined
+                  }
+                >
                   <FloatingWorkingControl
                     colorScheme={isDarkMode ? "dark" : "light"}
                     status={floatingStatus}
@@ -1922,6 +2056,25 @@ function ThreadDetailBody(
                     <ChildThreadApprovals
                       threadRef={props.selectedThreadDetailRef}
                       maxHeight={pendingUserInputMaxHeight}
+                      hideWorkers={props.selectedThread.botConfig != null}
+                    />
+                    <BotWorkerRequests
+                      botRef={
+                        props.selectedThread.botConfig != null
+                          ? props.selectedThreadDetailRef
+                          : null
+                      }
+                      maxHeight={pendingUserInputMaxHeight}
+                    />
+                    {/* nuko: the instabox box the thread runs on, opening its details. */}
+                    <NukoThreadBoxStrip environmentId={props.environmentId} />
+                    {/* nuko: approvals that lapsed unanswered, until dismissed. */}
+                    <NukoApprovalLapses
+                      threadRef={
+                        props.selectedThread.botConfig != null
+                          ? props.selectedThreadDetailRef
+                          : null
+                      }
                     />
                     <ThreadGuestShareBar
                       threadRef={props.selectedThreadDetailRef}
@@ -1940,6 +2093,20 @@ function ThreadDetailBody(
                         onDismiss={() => props.onDismissFeedback(submission.id)}
                       />
                     ))}
+                    {
+                      // nuko: a standby offered while home is unreachable, and what it answered.
+                      props.selectedThread.botConfig != null ? (
+                        <>
+                          <NukoStandbyComposerNotices
+                            threadRef={scopeThreadRef(props.environmentId, props.selectedThread.id)}
+                          />
+                          <NukoAwayPauseNotice environmentId={props.environmentId} />
+                          <NukoBackupNotice
+                            threadRef={scopeThreadRef(props.environmentId, props.selectedThread.id)}
+                          />
+                        </>
+                      ) : null
+                    }
                     {freshSessionAvailable ? (
                       <FreshSessionNotice threadKey={selectedThreadKey} />
                     ) : null}
@@ -2108,105 +2275,157 @@ function ThreadDetailBody(
                       />
                     </View>
                   ) : (
-                    <>
-                      <ThreadComposer
-                        isDraft={Boolean(props.draftMode)}
-                        canOperateThread={props.canOperateThread}
-                        reportedModelSelection={reportedModelSelection}
-                        editorRef={composerEditorRef}
-                        promptSuggestion={
-                          props.draftMode ||
-                          !props.canOperateThread ||
-                          props.activePendingApproval !== null ||
-                          props.activePendingUserInput !== null
-                            ? null
-                            : (props.promptSuggestion ?? null)
+                    // nuko: one bound for the cards and the stack below; the cards give way first
+                    <Animated.View
+                      pointerEvents="box-none"
+                      style={
+                        nukoIsBot(props.selectedThread, true) ? nukoCards.slotStyle : undefined
+                      }
+                    >
+                      {nukoIsBot(props.selectedThread, true) ? (
+                        // nuko: question cards whose place in the chat was never saved
+                        <NukoComposerQuestionCards
+                          environmentId={props.environmentId}
+                          botThreadId={props.selectedThread.id}
+                          maxHeight={nukoCards.maxHeight}
+                        />
+                      ) : null}
+                      {/* nuko: the stack below the cards, measured for their room */}
+                      <View
+                        pointerEvents="box-none"
+                        onLayout={
+                          nukoIsBot(props.selectedThread, true)
+                            ? nukoCards.onBelowLayout
+                            : undefined
                         }
-                        placeholder={
-                          props.activePendingApproval
-                            ? props.activePendingApproval.supportsFeedback
-                              ? gt`Send feedback to decline this request`
-                              : gt`Send a message to decline and redirect the agent`
-                            : gt`Ask anything`
-                        }
-                        contentMaxWidth={contentMaxWidth}
-                        draftControls={props.draftMode?.controls(draftViewportHeight)}
-                        connectionState={props.connectionStateLabel}
-                        environmentLabel={props.environmentLabel}
-                        selectedThread={props.selectedThread}
-                        compactBeforeSend={props.compactBeforeSend ?? null}
-                        hasCompactableConversation={
-                          hasCompactableConversation && !props.isCompacting
-                        }
-                        {...(freshSessionAvailable
-                          ? {
-                              onFreshSession: () => setFreshSessionPending(selectedThreadKey, true),
-                            }
-                          : {})}
-                        offersSideChat={
-                          props.offersSideChat &&
-                          !props.draftMode &&
-                          props.canOperateThread &&
-                          props.queuedRunEdit === null &&
-                          props.activePendingApproval === null &&
-                          props.activePendingUserInput === null
-                        }
-                        serverConfig={props.serverConfig}
-                        queueCount={props.selectedThreadQueueCount}
-                        activeThreadBusy={props.activeThreadBusy}
-                        redirectsApproval={
-                          props.activePendingApprovals.length > 0 &&
-                          props.activePendingUserInput === null
-                        }
-                        canStopThread={props.canStopThread}
-                        environmentId={props.environmentId}
-                        projectCwd={props.threadCwd ?? props.projectWorkspaceRoot}
-                        // Keep follow-ups in the draft until server creation succeeds, or rejection strands them in the outbox.
-                        sendBlockedReason={
-                          props.draftMode
-                            ? props.draftMode.sendBlockedReason
-                            : props.missingWorkspace && props.queuedRunEdit === null
-                              ? gt`Workspace folder missing`
-                              : props.creationState?.kind === "preparing" &&
-                                  !props.creationState.serverOwned
-                                ? gt`Starting the task…`
-                                : null
-                        }
-                        interactionLocked={props.draftMode?.interactionLocked}
-                        draftKey={props.composerDraftKey ?? undefined}
-                        followUpBehavior={
-                          props.activePendingApprovals.length > 0 &&
-                          props.activePendingUserInput === null
-                            ? "steer"
-                            : props.followUpBehavior
-                        }
-                        canSteerActiveTurn={props.canSteerActiveTurn}
-                        hidden={composerSlotHidden}
-                        queuedEdit={
-                          props.queuedRunEdit === null
-                            ? null
-                            : {
-                                edit: props.queuedRunEdit,
-                                saving: props.isSavingQueuedEdit,
-                                onRemoveExistingAttachment: props.onRemoveQueuedEditAttachment,
+                      >
+                        {nukoAnswerTarget === null ? null : (
+                          // nuko: which card typed words answer
+                          <NukoAnswerLine target={nukoAnswerTarget} />
+                        )}
+                        <ThreadComposer
+                          isDraft={Boolean(props.draftMode)}
+                          canOperateThread={props.canOperateThread}
+                          reportedModelSelection={reportedModelSelection}
+                          editorRef={composerEditorRef}
+                          promptSuggestion={
+                            props.draftMode ||
+                            !props.canOperateThread ||
+                            props.activePendingApproval !== null ||
+                            props.activePendingUserInput !== null
+                              ? null
+                              : (props.promptSuggestion ?? null)
+                          }
+                          placeholder={
+                            props.activePendingApproval
+                              ? props.activePendingApproval.supportsFeedback
+                                ? gt`Send feedback to decline this request`
+                                : gt`Send a message to decline and redirect the agent`
+                              : nukoAnswerTarget?.kind === "answering"
+                                ? nukoQuestionPlaceholder() // nuko: a question card waits
+                                : (nukoComposerPlaceholder(props.selectedThread) ??
+                                  gt`Ask anything`) // nuko:
+                          }
+                          contentMaxWidth={contentMaxWidth}
+                          draftControls={props.draftMode?.controls(draftViewportHeight)}
+                          connectionState={props.connectionStateLabel}
+                          environmentLabel={props.environmentLabel}
+                          selectedThread={props.selectedThread}
+                          compactBeforeSend={props.compactBeforeSend ?? null}
+                          hasCompactableConversation={
+                            hasCompactableConversation && !props.isCompacting
+                          }
+                          {...(freshSessionAvailable
+                            ? {
+                                onFreshSession: () =>
+                                  setFreshSessionPending(selectedThreadKey, true),
                               }
-                        }
-                        bottomInset={composerBottomInset}
-                        onChangeDraftMessage={props.onChangeDraftMessage}
-                        onPickDraftMedia={props.onPickDraftMedia}
-                        onPickDraftFiles={props.onPickDraftFiles}
-                        onNativePasteImages={props.onNativePasteImages}
-                        onNativePasteText={props.onNativePasteText}
-                        onRemoveDraftImage={props.onRemoveDraftImage}
-                        onStopThread={props.onStopThread}
-                        onResumeQueue={props.onResumeQueue}
-                        onSendMessage={handleSendMessage}
-                        onShowUsageLimits={showUsageLimits}
-                        canSwitchProvider={props.canSwitchThreadProvider}
-                        onHeightChange={handleComposerHeightChange}
-                        onEditorFocusChange={handleOwnedInputFocusChange}
-                      />
-                    </>
+                            : {})}
+                          offersSideChat={
+                            props.offersSideChat &&
+                            !props.draftMode &&
+                            props.canOperateThread &&
+                            props.queuedRunEdit === null &&
+                            props.activePendingApproval === null &&
+                            props.activePendingUserInput === null
+                          }
+                          serverConfig={props.serverConfig}
+                          queueCount={props.selectedThreadQueueCount}
+                          activeThreadBusy={props.activeThreadBusy}
+                          redirectsApproval={
+                            props.activePendingApprovals.length > 0 &&
+                            props.activePendingUserInput === null
+                          }
+                          canStopThread={props.canStopThread}
+                          environmentId={props.environmentId}
+                          projectCwd={props.threadCwd ?? props.projectWorkspaceRoot}
+                          // Keep follow-ups in the draft until server creation succeeds, or rejection strands them in the outbox.
+                          sendBlockedReason={
+                            props.draftMode
+                              ? props.draftMode.sendBlockedReason
+                              : props.missingWorkspace && props.queuedRunEdit === null
+                                ? gt`Workspace folder missing`
+                                : props.creationState?.kind === "preparing" &&
+                                    !props.creationState.serverOwned
+                                  ? gt`Starting the task…`
+                                  : nukoAnswerTarget?.kind === "answered"
+                                    ? nukoAnswerTarget.closed
+                                      ? gt`This question is no longer open`
+                                      : gt`This question was already answered`
+                                    : nukoAnswerTarget?.kind === "loading"
+                                      ? (nukoAnswerTarget.error ?? gt`Loading…`)
+                                      : null
+                          }
+                          nukoAnswerOnStart={nukoAnswerOnStart}
+                          interactionLocked={props.draftMode?.interactionLocked}
+                          draftKey={props.composerDraftKey ?? undefined}
+                          followUpBehavior={
+                            props.activePendingApprovals.length > 0 &&
+                            props.activePendingUserInput === null
+                              ? "steer"
+                              : nukoAnswerTarget?.kind === "answering"
+                                ? "queue" // nuko: Send answers the card; Steer stays in the menu
+                                : props.followUpBehavior
+                          }
+                          canSteerActiveTurn={props.canSteerActiveTurn}
+                          hidden={composerSlotHidden}
+                          queuedEdit={
+                            props.queuedRunEdit === null
+                              ? null
+                              : {
+                                  edit: props.queuedRunEdit,
+                                  saving: props.isSavingQueuedEdit,
+                                  onRemoveExistingAttachment: props.onRemoveQueuedEditAttachment,
+                                }
+                          }
+                          bottomInset={composerBottomInset}
+                          onChangeDraftMessage={(value) => {
+                            if (
+                              props.composerDraftKey !== null &&
+                              nukoAnswerOnStart !== undefined
+                            ) {
+                              setComposerDraftText(props.composerDraftKey, value, {
+                                nukoAnswerOnStart,
+                              });
+                              return;
+                            }
+                            props.onChangeDraftMessage(value);
+                          }}
+                          onPickDraftMedia={props.onPickDraftMedia}
+                          onPickDraftFiles={props.onPickDraftFiles}
+                          onNativePasteImages={props.onNativePasteImages}
+                          onNativePasteText={props.onNativePasteText}
+                          onRemoveDraftImage={props.onRemoveDraftImage}
+                          onStopThread={props.onStopThread}
+                          onResumeQueue={props.onResumeQueue}
+                          onSendMessage={handleSendMessage}
+                          onShowUsageLimits={showUsageLimits}
+                          canSwitchProvider={props.canSwitchThreadProvider}
+                          onHeightChange={handleComposerHeightChange}
+                          onEditorFocusChange={handleOwnedInputFocusChange}
+                        />
+                      </View>
+                    </Animated.View>
                   )}
                 </View>
               </View>

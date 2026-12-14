@@ -11,6 +11,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
+import { withDirectPushFields } from "../features/nuko/push/registrationStore"; // nuko: extend the secure catalog schema.
 import { m } from "../i18n/messages";
 import * as MobileSecureStorage from "../persistence/mobile-secure-storage";
 import { migrateLegacyConnectionCatalog } from "./migration";
@@ -40,7 +41,9 @@ function catalogError(operation: keyof typeof CATALOG_ERROR_MESSAGES, cause: unk
   });
 }
 
-const ConnectionCatalogDocumentJson = Schema.fromJsonString(ConnectionCatalogDocument);
+const ConnectionCatalogDocumentJson = Schema.fromJsonString(
+  withDirectPushFields(ConnectionCatalogDocument), // nuko: round-trip optional push data.
+);
 const decodeConnectionCatalogDocument = Schema.decodeEffect(ConnectionCatalogDocumentJson);
 const encodeConnectionCatalogDocument = Schema.encodeEffect(ConnectionCatalogDocumentJson);
 

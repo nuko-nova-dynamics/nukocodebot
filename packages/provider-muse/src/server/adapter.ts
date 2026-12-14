@@ -1,6 +1,7 @@
 import { MspError, type ProcessExit, type SendUserTurnOptions } from "@muse-code/sdk";
 import {
   MUSE_DEFAULT_MODEL,
+  mcpServerVariableRecord,
   ProviderDriverKind,
   type ModelSelection,
   type OrchestrationV2AppThread,
@@ -108,6 +109,58 @@ import { museItemStatus, museToolPresentation } from "./itemPresentation.ts";
 const MUSE_PROVIDER = ProviderDriverKind.make("muse");
 const isOpenSessionError = Schema.is(ProviderAdapter.ProviderAdapterOpenSessionError);
 const isProtocolError = Schema.is(ProviderAdapter.ProviderAdapterProtocolError);
+
+// nuko: Mid-session rule/tombstone delta helper so live Muse sessions receive updated rules
+// or tombstones without re-injecting the unchanged static prompt prefix on every turn.
+export const computeMuseRuleDelta = (
+  previous: string | undefined,
+  next: string | undefined,
+): string | null => {
+  if (next === undefined || next.trim() === "") return null;
+  if (previous === undefined) return next;
+  if (previous === next) return null;
+  const prevLines = new Set(
+    previous
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter((line) => line !== ""),
+  );
+  const addedOrChanged = next
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !prevLines.has(line));
+  if (addedOrChanged.length === 0) {
+    return "[Nuko rule update since session start]\nEarlier session rules were pruned or retired; follow only active owner instructions and ignore retired rules.\n[End of Nuko rule update]";
+  }
+  // nuko: a rule replaced in one edit sends the current rules whole, marked as replacing the old ones;
+  // the added line alone would leave the superseded rule in effect.
+  const nextLines = new Set(next.split(/\r?\n/u).map((line) => line.trim()));
+  if ([...prevLines].some((line) => !nextLines.has(line))) {
+    return `[Nuko rule update since session start]\nThe rules below replace all earlier session rules; drop any earlier rule not listed.\n${next}\n[End of Nuko rule update]`;
+  }
+  const delta = addedOrChanged.join("\n");
+  // A delta too large to send whole goes as the full rules, so nothing is marked sent unsent.
+  if (addedOrChanged.length > 40 || delta.length > 3_500) return next;
+  return `[Nuko rule update since session start]\n${delta}\n[End of Nuko rule update]`;
+};
+
+// nuko: Workspace-trust guard preventing untrusted third-party repository `.agents/memory/`
+// folders from being treated as trusted Bot memory roots in Muse sessions.
+export const isTrustedMuseMemoryRoot = (
+  workspaceRoot: string,
+  trustedRoots: ReadonlyArray<string>,
+): boolean => {
+  const normalizeRoot = (p: string) => p.replace(/\\/gu, "/").replace(/\/+$/u, "");
+  const normalizedTarget = normalizeRoot(workspaceRoot);
+  if (normalizedTarget === "") return false;
+  return trustedRoots.some((root) => {
+    const normRoot = normalizeRoot(root);
+    return (
+      normRoot !== "" &&
+      (normalizedTarget === normRoot || normalizedTarget.startsWith(`${normRoot}/`))
+    );
+  });
+};
 
 const MuseProviderCapabilitiesV2 = {
   runtimePolicy: { enforcement: "native" },
@@ -357,6 +410,9 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
       // Only idle host failures can be retried on this runtime.
       let relaunchable = false;
       let nativeSessionId: string | undefined;
+      // nuko: Muse has no session instructions, so a Bot's rules go with its first turn, after
+      // each compaction, and as a compact delta whenever rules or tombstones change mid-session.
+      let nukoLastRulesText: string | undefined;
       let thread: OrchestrationV2ProviderThread | undefined;
       let hasT3Mcp = false;
       let hasBrowserTools = false;
@@ -862,6 +918,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         } else if (item.kind === "reasoning") {
           turnItem = { ...base, type: "reasoning", text, streaming };
         } else if (item.kind === "compaction") {
+          if (status === "completed") nukoLastRulesText = undefined; // nuko:
           turnItem = {
             ...base,
             type: "compaction",
@@ -1959,6 +2016,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         let missingNativeSession = false;
         return yield* Effect.gen(function* () {
           nativeSessionId = requestedId ?? host.connection.mintCommandId();
+          nukoLastRulesText = undefined; // nuko:
           const mcpSession = yield* mcpSessions.read(args.threadId);
           if (mcpSession && !host.initializeResult.grantedCapabilities.includes("sessionMcp"))
             return yield* protocolError(
@@ -1974,6 +2032,26 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
                     url: mcpSession.endpoint,
                     headers: { Authorization: mcpSession.authorizationHeader },
                   },
+                  // nuko: the session's other servers, such as a Bot's own; optional like T3's.
+                  ...Object.fromEntries(
+                    (mcpSession.tools?.servers ?? []).map((server) => [
+                      server.name,
+                      server.transport.type === "stdio"
+                        ? {
+                            transport: "stdio" as const,
+                            mode: "optional" as const,
+                            command: server.transport.command,
+                            args: [...server.transport.args],
+                            env: mcpServerVariableRecord(server.transport.env),
+                          }
+                        : {
+                            transport: "streamableHttp" as const,
+                            mode: "optional" as const,
+                            url: server.transport.url,
+                            headers: mcpServerVariableRecord(server.transport.headers),
+                          },
+                    ]),
+                  ),
                 },
               }
             : undefined;
@@ -2216,6 +2294,10 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
               turnInput.runtimePolicy.workspace?.extraRoots ?? [],
               (root) => museCanonicalPath(root).pipe(Effect.flatMap(museWorkspaceRoot)),
             );
+            const nukoRulePayload = computeMuseRuleDelta(
+              nukoLastRulesText,
+              turnInput.nukoSessionInstructions,
+            ); // nuko:
             const result = yield* request(
               "turn/start",
               {
@@ -2232,6 +2314,9 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
                       }) +
                       (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : ""),
                   },
+                  ...(nukoRulePayload === null
+                    ? []
+                    : [{ type: "text" as const, text: nukoRulePayload }]), // nuko:
                   ...parts,
                 ],
                 displayText: turnInput.message.text || "Image attachment",
@@ -2248,6 +2333,9 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
                 failHost(new Error("Muse admitted an unowned turn")),
               );
               return yield* protocolError("Muse admitted the turn under an unexpected identity");
+            }
+            if (turnInput.nukoSessionInstructions !== undefined) {
+              nukoLastRulesText = turnInput.nukoSessionInstructions; // nuko:
             }
           }
         }).pipe(

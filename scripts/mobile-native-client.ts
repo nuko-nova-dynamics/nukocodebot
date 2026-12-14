@@ -18,6 +18,7 @@ import * as Stream from "effect/Stream";
 import { Argument, Command, Flag } from "effect/cli";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { developmentClientMetroUrl, iosDevelopmentProject } from "./lib/nuko/mobileNativeClient.ts"; // nuko: use Expo's Nuko development identity.
 
 export type NativePlatform = "ios" | "android";
 const NativeClientRecord = Schema.Struct({ fingerprint: Schema.String, binary: Schema.String });
@@ -152,7 +153,8 @@ const clientApps = {
     name: "expo",
     directory: "apps/mobile",
     packageName: "@t3tools/mobile",
-    bundleId: { ios: "com.t3tools.t3code.dev", android: "com.t3tools.t3code.dev" },
+    // nuko: install the matching dev variant.
+    bundleId: { ios: "com.nukonova.nuko.dev", android: "com.nukonova.nuko.dev" },
     artifactNames: { ios: "T3CodeDev.app", android: "app-debug.apk" },
     variant: "development",
     install: "vp run mobile:install",
@@ -810,9 +812,9 @@ const buildExpo = Effect.fn("nativeClient.buildExpo")(function* (
     [
       "xcodebuild",
       "-workspace",
-      path.join(app, "ios/T3CodeDev.xcworkspace"),
+      path.join(app, "ios", iosDevelopmentProject.workspace), // nuko: match the prebuilt project.
       "-scheme",
-      "T3CodeDev",
+      iosDevelopmentProject.scheme,
       ...simulatorBuild,
       "-derivedDataPath",
       output,
@@ -823,7 +825,7 @@ const buildExpo = Effect.fn("nativeClient.buildExpo")(function* (
     true,
   );
   yield* command("ditto", [
-    path.join(output, "Build/Products/Debug-iphonesimulator", artifactNames.ios),
+    path.join(output, "Build/Products/Debug-iphonesimulator", iosDevelopmentProject.product),
     path.join(staging, artifactNames.ios),
   ]);
 });
@@ -1384,7 +1386,6 @@ const installIntoSession = Effect.fn("nativeClient.installIntoSession")(function
   });
   const artifact = fetched ? { source: "remote" as const, buildMs: 0 } : yield* installLocal;
   if (metro) {
-    const url = encodeURIComponent(metro);
     // Nitro's dev launcher reads its server from a launch argument, not a link.
     const server =
       platform === "ios" ? ["-NitroUIDevServerURL", metro] : ["--es", "NitroUIDevServerURL", metro];
@@ -1396,9 +1397,7 @@ const installIntoSession = Effect.fn("nativeClient.installIntoSession")(function
         bundleId,
         ...(app.name === "nitro"
           ? ["--relaunch", ...server.flatMap((argument) => ["--launch-args", argument])]
-          : [
-              `t3code-dev://expo-development-client/?url=${url}&disableOnboarding=1&disableFab=1&disableAutoLaunch=1`,
-            ]),
+          : [developmentClientMetroUrl(metro)]), // nuko: open the registered scheme.
         ...target,
       ],
       true,

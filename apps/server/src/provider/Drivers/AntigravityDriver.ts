@@ -742,6 +742,11 @@ export const AntigravityDriver: ProviderDriver<
       AcpErrors.AcpError | ProviderSetupError,
       Scope.Scope
     > {
+      const authRevision = yield* provider.authRevision;
+      const reportAuthRequired = (cause: unknown) =>
+        input.onAuthorizationUrl === undefined && isAntigravitySignInRequiredError(cause)
+          ? provider.onAuthRequired(authRevision)
+          : Effect.void;
       // `buildAntigravityAcpSpawnInput` sets `extendEnv: false`, so thread variables only reach the
       // agent's shell through `baseEnv`.
       const { processEnvironment: threadEnvironment, profileMcpLogFile, ...runtimeInput } = input;
@@ -759,7 +764,9 @@ export const AntigravityDriver: ProviderDriver<
         spawn,
         profileMcpNames,
       }).pipe(Effect.provideService(SecureRandom.SecureRandom, random));
-      const startCompatible = Effect.fn("AntigravityDriver.startCompatible")(function* () {
+      let compatibilityVerified = false;
+      const ensureCompatible = Effect.fn("AntigravityDriver.ensureCompatible")(function* () {
+        if (compatibilityVerified) return;
         // A launcher can select a different runtime based on the thread's environment.
         const observeVersion = executable.version === null && threadEnvironment === undefined;
         const attempt = observeVersion ? ++nextExternalAttempt : 0;
@@ -776,7 +783,7 @@ export const AntigravityDriver: ProviderDriver<
         if (refused) {
           return yield* new AcpErrors.AcpTransportError({ detail: refused.detail, cause: refused });
         }
-        return yield* runtime.start();
+        compatibilityVerified = true;
       });
       return {
         ...runtime,
@@ -787,14 +794,18 @@ export const AntigravityDriver: ProviderDriver<
             ),
           ),
         start: () =>
-          startCompatible().pipe(
-            Effect.tapError((cause): Effect.Effect<void> =>
-              runtimeInput.onAuthorizationUrl === undefined &&
-              isAntigravitySignInRequiredError(cause)
-                ? provider.onAuthRequired
-                : Effect.void,
-            ),
+          ensureCompatible().pipe(
+            Effect.andThen(runtime.start()),
+            Effect.tapError(reportAuthRequired),
           ),
+        newSession: (options) =>
+          ensureCompatible().pipe(Effect.andThen(runtime.newSession(options))),
+        loadSession: (sessionId, options) =>
+          ensureCompatible().pipe(Effect.andThen(runtime.loadSession(sessionId, options))),
+        resumeSession: (sessionId, options) =>
+          ensureCompatible().pipe(Effect.andThen(runtime.resumeSession(sessionId, options))),
+        forkSession: (sessionId, options, meta) =>
+          ensureCompatible().pipe(Effect.andThen(runtime.forkSession(sessionId, options, meta))),
       };
     });
 
@@ -1217,13 +1228,22 @@ export const AntigravityDriver: ProviderDriver<
 
     const refreshModels = Effect.fn("AntigravityDriver.refreshModels")(
       function* () {
+        const authRevision = yield* provider.authRevision;
         const processScope = yield* Scope.make();
         yield* Effect.addFinalizer((exit) => Scope.close(processScope, exit));
         yield* authFlow
           .withProcess(
             Scope.close(processScope, Exit.void),
             Effect.gen(function* () {
-              const runtime = yield* makeDisposableRuntime({});
+              // Setup errors used to be handled by refresh's outer catch. Starting the
+              // runtime itself already reports its failure with its own revision.
+              const runtime = yield* makeDisposableRuntime({}).pipe(
+                Effect.tapError((cause) =>
+                  isAntigravitySignInRequiredError(cause)
+                    ? provider.onAuthRequired(authRevision)
+                    : Effect.void,
+                ),
+              );
               const started = yield* runtime.start();
               yield* publishCatalog(started, runtime);
             }),
@@ -1242,9 +1262,10 @@ export const AntigravityDriver: ProviderDriver<
             }),
           ),
       }),
+      // nuko: sign-in errors already reach onAuthRequired with their revision where the runtime starts.
       Effect.tapError((cause) =>
         isAntigravitySignInRequiredError(cause)
-          ? provider.onAuthRequired
+          ? Effect.void
           : // The health check reports setup failures too, so re-run it to put this one on the card.
             cause._tag === "ProviderSetupError"
             ? provider.snapshot.refresh

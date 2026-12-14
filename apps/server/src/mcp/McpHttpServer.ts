@@ -1,3 +1,12 @@
+import { layerWorkerMoveRecovery } from "../nuko/workerMove/tool.ts"; // nuko:
+import { nukoCaptureBotTurn, nukoReadPeerTurnHeader } from "../nuko/botTurnNote.ts"; // nuko:
+import { nukoReadPeerRuleBundleHeader } from "../nuko/constitution/propagate.ts"; // nuko:
+import {
+  OPEN_WORK_TASK_CALLBACK_HEADER,
+  recordIncomingOpenWorkTaskCallback,
+} from "../nuko/openWork/taskCallback.ts"; // nuko:
+import { nukoCallArrival } from "../nuko/botCallsInFlight.ts"; // nuko:
+// nuko: MCP server display name.
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -35,6 +44,7 @@ import {
 import packageJson from "../../package.json" with { type: "json" };
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -56,8 +66,12 @@ import {
   toolOutcome,
 } from "../telemetry/ProviderDimensions.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
+import { nukoCompactOutputSchemaField } from "../nuko/botTools/compactSchema.ts"; // nuko:
+import { nukoOwnerToolText } from "../nuko/ownerToolText.ts"; // nuko:
 import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import { registerNukoMaintenance } from "../nuko/maintenanceStatus.ts";
+import { registerBotMemoryTools } from "../nuko/memory/register.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
 import * as ToolFailures from "./ToolFailures.ts";
@@ -111,6 +125,11 @@ import * as WorktreeMcpService from "./WorktreeMcpService.ts";
 import * as PullRequestsHandlers from "./toolkits/pullRequests/handlers.ts";
 import * as ToolSearchHandlers from "./toolkits/toolSearch/handlers.ts";
 import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
+import { BotToolkit } from "./toolkits/bot/tools.ts";
+import { nukoIsEagerBotTool } from "../nuko/botTools/eagerTools.ts"; // nuko:
+import * as BotHandlers from "./toolkits/bot/handlers.ts";
+import * as NukoRoutineTools from "../nuko/routines/mcp.ts";
+import * as NukoThreadMove from "../nuko/threadProjectMove/mcp.ts"; // nuko:
 import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
 import * as IssuesHandlers from "./toolkits/issues/handlers.ts";
 import { IssuesToolkit } from "./toolkits/issues/tools.ts";
@@ -154,7 +173,7 @@ const unauthorized = (input: {
   return HttpServerResponse.jsonUnsafe(
     {
       error: "invalid_mcp_credential",
-      message: "A valid T3 Code MCP credential is required.",
+      message: "A valid Nuko MCP credential is required.",
     },
     {
       status: 401,
@@ -273,6 +292,8 @@ const decodeSenderThread = Schema.decodeUnknownOption(OrchestrationV2LinkedSende
 const withSenderThread = (
   invocation: McpInvocationContext.McpInvocationScope,
   request: HttpServerRequest.HttpServerRequest,
+  bearerToken: string,
+  nowMs: number,
 ): McpInvocationContext.McpInvocationScope => {
   const header = request.headers[McpInvocationContext.SENDER_THREAD_HEADER];
   if (header === undefined || invocation.client?.linked !== true) return invocation;
@@ -283,16 +304,36 @@ const withSenderThread = (
   let decoded: Option.Option<OrchestrationV2LinkedSender>;
   try {
     decoded = decodeSenderThread({
-      environmentId: decodeURIComponent(environmentId),
+      environmentId: invocation.client.peerEnvironmentId ?? decodeURIComponent(environmentId), // nuko:
       threadId: decodeURIComponent(threadId),
       title: decodeURIComponent(title),
+      ...nukoReadPeerTurnHeader(
+        request.headers,
+        invocation.client.access,
+        invocation.client.peerEnvironmentId,
+        decodeURIComponent(title),
+      ), // nuko:
     });
   } catch {
     return invocation;
   }
-  return Option.isNone(decoded)
-    ? invocation
-    : { ...invocation, client: { ...invocation.client, senderThread: decoded.value } };
+  if (Option.isNone(decoded)) return invocation;
+  const nukoRuleBundle = nukoReadPeerRuleBundleHeader(
+    request.headers,
+    invocation.client.access,
+    invocation.client.peerEnvironmentId,
+    decoded.value.threadId,
+    bearerToken,
+    nowMs,
+  ); // nuko:
+  return {
+    ...invocation,
+    client: {
+      ...invocation.client,
+      senderThread: decoded.value,
+      ...(nukoRuleBundle === undefined ? {} : { nukoRuleBundle }), // nuko:
+    },
+  };
 };
 
 /** Same bound as a client name at registration (`McpOAuth`). */
@@ -320,6 +361,7 @@ const withLinkLabel = (
 const FORGE_LOOKUP_WAIT = Duration.seconds(1);
 
 const makeMcpAuthMiddleware = Effect.gen(function* () {
+  const routineMemory = yield* NukoRoutineTools.routineMemoryCheck; // nuko:
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -345,6 +387,9 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
+  const secrets = Option.getOrUndefined(
+    yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore),
+  ); // nuko:
   // Auth runs once per request, so a response that streams on ends when the outside client's
   // session is revoked or expires. `events/stream` ends itself first with
   // `notifications/events/terminated`, which cutting the body here would lose.
@@ -412,8 +457,9 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
       });
     }
+    const nowMs = yield* Clock.currentTimeMillis; // nuko:
     const asked = withModeLimit(
-      withLinkLabel(withSenderThread(invocation, request), request),
+      withLinkLabel(withSenderThread(invocation, request, token, nowMs), request),
       request,
     );
     if (asked === undefined) return invalidModeLimit;
@@ -422,6 +468,14 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     if (limited.client?.linked === true && linksDisabled !== undefined) {
       return linkedEnvironmentsOff;
     }
+    if (limited.client?.linked === true && limited.client.peerEnvironmentId !== undefined) {
+      yield* recordIncomingOpenWorkTaskCallback({
+        header: request.headers[OPEN_WORK_TASK_CALLBACK_HEADER],
+        originEnvironmentId: limited.client.peerEnvironmentId,
+        sessionId: limited.client.sessionId,
+        secrets,
+      });
+    } // nuko:
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
     // A hung forge CLI must not hold the request past the client's connect timeout, and an
     // abandoned wait must not interrupt the lookup, or every retry starts it over.
@@ -435,8 +489,12 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             Effect.map(Option.getOrUndefined),
           );
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
+    const routineMemoryOf = yield* routineMemory(limited.thread); // nuko:
     return {
       ...limited,
+      ...(routineMemoryOf && limited.thread
+        ? { thread: { ...limited.thread, routineMemoryOf } }
+        : {}), // nuko:
       linkedEnvironments: linksDisabled === undefined,
       agentFeedback,
       workflows,
@@ -448,6 +506,8 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   });
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.
   return Effect.fnUntraced(function* (httpEffect) {
+    // nuko: before authentication and its reads, which a call from a run that just ended can outwait.
+    const nukoArrival = nukoCallArrival();
     const request = yield* HttpServerRequest.HttpServerRequest;
     // The transport allows no browser Origin; refuse it before credentials, as the MCP spec requires.
     if (request.headers.origin !== undefined) return HttpServerResponse.empty({ status: 403 });
@@ -456,7 +516,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
     const linkExpiresAt = admitted.client?.linkExpiresAt;
     return yield* httpEffect.pipe(
-      Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        ...admitted,
+        nukoArrival, // nuko:
+      }),
       Effect.map(normalizeMcpHttpResponse),
       Effect.map((response) => endWithSession(response, request, admitted.client)),
       Effect.map((response) =>
@@ -1412,6 +1475,7 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
   registration: Effect.Effect<A, E, R>,
 ) {
   const server = yield* McpServer.McpServer;
+  const captureBotTurn = yield* nukoCaptureBotTurn; // nuko:
   const tracingServer = McpServer.McpServer.of({
     ...server,
     addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
@@ -1429,7 +1493,7 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
                 "mcp.tool.name": name,
               },
             },
-            () => options.handle(payload),
+            () => captureBotTurn(name, options.handle(payload)), // nuko:
           ),
       });
     }),
@@ -1478,11 +1542,13 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
 >(toolkit: Toolkit.Toolkit<Tools>, registration: Effect.Effect<A, E, R>) {
   const server = yield* McpServer.McpServer;
   const tools: Record<string, Tool.Any> = toolkit.tools;
+  const owner = nukoOwnerToolText((options) => server.addTool(options)); // nuko: owner-aware tool text
   const advertisingServer = McpServer.McpServer.of({
     ...server,
     addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
       const tool = tools[options.tool.name];
-      return server.addTool(
+      return owner.register(
+        // nuko:
         tool === undefined
           ? options
           : {
@@ -1490,12 +1556,17 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
               tool: new McpSchema.Tool({
                 ...options.tool,
                 inputSchema: advertisedJsonSchema(tool),
+                ...nukoCompactOutputSchemaField(options.tool.outputSchema), // nuko:
               }),
             },
       );
     }),
   });
-  return yield* registration.pipe(Effect.provideService(McpServer.McpServer, advertisingServer));
+  const result = yield* registration.pipe(
+    Effect.provideService(McpServer.McpServer, advertisingServer),
+  );
+  yield* owner.followOwner; // nuko:
+  return result;
 });
 
 /** Hands each call the services its registration was built with; the request's own still win. */
@@ -1534,6 +1605,23 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
       provideRegistrationServices<
         Exclude<Tool.Requirements<Tools[keyof Tools]>, McpInvocationContext.McpInvocationContext>
       >().layer,
+    ),
+    // nuko: routine saves check the same discovery rules as tool_search.
+    Layer.provide(
+      Layer.effect(
+        NukoRoutineTools.RoutineToolCatalog,
+        Effect.map(
+          McpServer.McpServer,
+          (server) => () =>
+            server.tools.map(({ tool, annotations }) => ({
+              name: tool.name,
+              needsForge:
+                Context.getOrUndefined(annotations, McpSchema.EnabledWhen) ===
+                McpInvocationContext.hiddenWithoutForge,
+              enabled: () => isToolRegistrationEnabled(annotations),
+            })),
+        ),
+      ),
     ),
     Layer.provide(McpServer.McpServer.layer),
     Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
@@ -1657,7 +1745,7 @@ export const layerInProcessMcpServer = McpServer.middleware<{
 
 export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE, RR>) =>
   McpServer.layerHttp({
-    name: "T3 Code",
+    name: "Nuko",
     version: packageJson.version,
     path: MCP_HTTP_PATH,
     protocols: mcpProtocols,
@@ -1737,8 +1825,7 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
   yield* server.addTool({
     tool: new McpSchema.Tool({
       name: McpToolExposure.TOOL_CALL,
-      description:
-        "Invoke any T3 Code MCP tool by exact name (find schemas with tool_search first).",
+      description: "Invoke any Nuko MCP tool by exact name (find schemas with tool_search first).",
       inputSchema: {
         type: "object",
         properties: {
@@ -1875,7 +1962,11 @@ const layerDeferredListing = McpServer.visibility(
       if (mode === undefined || providerSessionId === undefined) {
         return target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL;
       }
-      return exposure.isListed(providerSessionId, target, mode);
+      // nuko: list only the core Bot tools eagerly in deferred mode; specialized Bot tools load via tool_search.
+      return (
+        nukoIsEagerBotTool(Option.getOrUndefined(scope)?.thread, target) ||
+        exposure.isListed(providerSessionId, target, mode)
+      );
     });
   }),
   { global: true },
@@ -1887,6 +1978,9 @@ export const layerToolSearch = Layer.mergeAll(
   Layer.effectDiscard(registerToolCall()),
   layerDeferredListing,
 ).pipe(Layer.provide(layerToolExposure));
+
+/** Outside layerTools: only Bot threads list these, so ordinary threads pay nothing for them. */
+export const layerBotTools = toolkitRegistration(BotToolkit, BotHandlers.layer);
 
 /**
  * A webhook subscription belongs to the outside client's session. Its id is the same for the
@@ -1950,7 +2044,17 @@ export const layerMilestoneEvents = Layer.effectDiscard(
 );
 
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents).pipe(
-    Layer.provide(ToolFailures.layer),
-  ),
+  Layer.mergeAll(
+    layerTools,
+    layerToolSearch,
+    // nuko: t3_bot_message sends as t3_thread_send does; the same layer, so one shared service.
+    layerBotTools.pipe(Layer.provide(OrchestratorMcpService.layer)),
+    // nuko: a Bot's routine tools, listed only to Bots like upstream's Bot tools.
+    toolkitRegistration(NukoRoutineTools.RoutineToolkit, NukoRoutineTools.routineToolHandlers),
+    layerMilestoneEvents,
+    registerNukoMaintenance(toolkitRegistration), // nuko: register status and deliver failed-night wakes
+    layerWorkerMoveRecovery, // nuko:
+    registerBotMemoryTools(toolkitRegistration), // nuko: register configured bot memory tools
+    toolkitRegistration(NukoThreadMove.ThreadMoveToolkit, NukoThreadMove.threadMoveToolHandlers), // nuko:
+  ).pipe(Layer.provide(ToolFailures.layer)),
 );

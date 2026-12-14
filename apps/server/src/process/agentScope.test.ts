@@ -52,6 +52,7 @@ const withFakeSystemd = <A, E>(
     noBinSh = false,
     noScopes = false,
     relativePath = false,
+    environment = {},
   }: {
     readonly oomPolicy?: boolean;
     readonly stopFails?: boolean;
@@ -60,6 +61,7 @@ const withFakeSystemd = <A, E>(
     readonly noBinSh?: boolean;
     readonly noScopes?: boolean;
     readonly relativePath?: boolean;
+    readonly environment?: NodeJS.ProcessEnv;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -120,7 +122,9 @@ const withFakeSystemd = <A, E>(
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provideService(
         HostProcess.Environment,
-        noScopes ? { PATH: searchPath } : { PATH: searchPath, XDG_RUNTIME_DIR: "/run/user/1" },
+        noScopes
+          ? { ...environment, PATH: searchPath }
+          : { ...environment, PATH: searchPath, XDG_RUNTIME_DIR: "/run/user/1" },
       ),
       Effect.provideService(FileSystem.FileSystem, {
         ...fileSystem,
@@ -326,6 +330,26 @@ describe("AgentScope service", () => {
         expect(memoryLimits().at(-1)).toEqual(["MemoryHigh=infinity", `MemoryMax=${18 * GiB}`]);
         memory.swapKb = 2 * 1024 ** 2;
       }),
+    );
+  });
+
+  it.effect.each([
+    { percent: undefined, limit: Math.floor(16 * GiB * 0.4) },
+    { percent: "25", limit: 4 * GiB },
+    { percent: "200", limit: Math.floor(16 * GiB * 0.4) },
+  ])("caps each agent scope at a share of RAM (percent $percent)", ({ percent, limit }) => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(
+      ({ scope }) =>
+        Effect.gen(function* () {
+          const own = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+          const shared = yield* launchCodex(scope, "b");
+          for (const launch of [own, shared]) {
+            expect(launch.args).toContain(`--property=MemoryHigh=${limit}`);
+            expect(launch.args).toContain(`--property=MemoryMax=${limit}`);
+          }
+        }),
+      { environment: percent === undefined ? {} : { T3CODE_AGENT_SCOPE_MEMORY_PERCENT: percent } },
     );
   });
 

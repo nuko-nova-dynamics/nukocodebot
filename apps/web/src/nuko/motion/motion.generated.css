@@ -1,0 +1,193 @@
+/* Generated from motionTokens.ts by `node apps/web/src/nuko/motion/generate.ts`. Do not edit. */
+
+:root {
+  --nuko-spring-gentle: linear(
+    0,
+    0.0044 1.15%,
+    0.0191 2.5%,
+    0.046 4.04%,
+    0.0807 5.58%,
+    0.1596 8.46%,
+    0.3654 15.19%,
+    0.4601 18.46%,
+    0.551 21.92%,
+    0.6306 25.38%,
+    0.6989 28.85%,
+    0.7564 32.31%,
+    0.8066 35.96%,
+    0.8474 39.62%,
+    0.8878 44.23%,
+    0.9203 49.23%,
+    0.946 54.81%,
+    0.9652 60.96%,
+    0.9787 67.69%,
+    0.9882 75.58%,
+    1
+  );
+  --nuko-spring-gentle-duration: 520ms;
+  --nuko-spring-snappy: linear(
+    0,
+    0.0064 1.46%,
+    0.0242 2.93%,
+    0.0566 4.63%,
+    0.1053 6.59%,
+    0.1478 8.05%,
+    0.202 9.76%,
+    0.4439 16.83%,
+    0.547 20%,
+    0.6475 23.41%,
+    0.7291 26.59%,
+    0.7987 29.76%,
+    0.8564 32.93%,
+    0.9031 36.1%,
+    0.9423 39.51%,
+    0.9733 43.17%,
+    0.9971 47.32%,
+    1.0123 51.71%,
+    1.0205 56.59%,
+    1.0216 65.85%,
+    1
+  );
+  --nuko-spring-snappy-duration: 410ms;
+  --nuko-spring-bouncy: linear(
+    0,
+    0.0018 0.48%,
+    0.0094 1.13%,
+    0.0359 2.26%,
+    0.0577 2.9%,
+    0.0839 3.55%,
+    0.1472 4.84%,
+    0.2124 5.97%,
+    0.2951 7.26%,
+    0.6336 12.1%,
+    0.762 14.03%,
+    0.8777 15.97%,
+    0.9297 16.94%,
+    0.9773 17.9%,
+    1.0204 18.87%,
+    1.0587 19.84%,
+    1.0923 20.81%,
+    1.1213 21.77%,
+    1.1456 22.74%,
+    1.1654 23.71%,
+    1.181 24.68%,
+    1.1925 25.65%,
+    1.2019 26.94%,
+    1.2053 28.39%,
+    1.2014 30%,
+    1.1908 31.61%,
+    1.1574 34.68%,
+    1.0572 41.77%,
+    1.0143 45.32%,
+    0.9943 47.42%,
+    0.9799 49.35%,
+    0.9619 53.39%,
+    0.9579 56.45%,
+    0.9606 59.84%,
+    0.996 73.23%,
+    1.0067 80.16%,
+    1.0081 88.23%,
+    1
+  );
+  --nuko-spring-bouncy-duration: 620ms;
+  --nuko-spring-wobbly: linear(
+    0,
+    0.0018 0.26%,
+    0.0109 0.64%,
+    0.0212 0.9%,
+    0.0424 1.28%,
+    0.0702 1.67%,
+    0.104 2.05%,
+    0.1433 2.44%,
+    0.1876 2.82%,
+    0.2707 3.46%,
+    0.3825 4.23%,
+    0.5032 5%,
+    0.8142 6.92%,
+    0.9696 7.95%,
+    1.0413 8.46%,
+    1.108 8.97%,
+    1.169 9.49%,
+    1.2108 9.87%,
+    1.2608 10.38%,
+    1.2939 10.77%,
+    1.332 11.28%,
+    1.356 11.67%,
+    1.3761 12.05%,
+    1.3968 12.56%,
+    1.4078 12.95%,
+    1.4167 13.46%,
+    1.4189 14.1%,
+    1.4095 14.87%,
+    1.3883 15.64%,
+    1.3511 16.54%,
+    1.3106 17.31%,
+    1.2642 18.08%,
+    1.075 20.9%,
+    1.0101 21.92%,
+    0.9524 22.95%,
+    0.9043 23.97%,
+    0.8711 24.87%,
+    0.8497 25.64%,
+    0.833 26.54%,
+    0.8251 27.44%,
+    0.8276 28.72%,
+    0.8463 30.13%,
+    0.8804 31.67%,
+    0.9837 35.38%,
+    1.0263 37.18%,
+    1.0452 38.21%,
+    1.0594 39.23%,
+    1.0678 40.13%,
+    1.0729 41.15%,
+    1.0725 42.56%,
+    1.0651 43.97%,
+    1.0497 45.64%,
+    0.9897 51.03%,
+    0.9755 53.08%,
+    0.9695 55%,
+    0.9729 57.95%,
+    1.004 64.87%,
+    1.0126 68.72%,
+    1.0113 71.92%,
+    0.9985 78.72%,
+    0.9948 82.31%,
+    1.002 95.38%,
+    1
+  );
+  --nuko-spring-wobbly-duration: 780ms;
+  --nuko-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --nuko-ease-drawer-duration: 300ms;
+  --nuko-ease-popover: cubic-bezier(0.2, 0.9, 0.25, 1);
+  --nuko-ease-popover-duration: 180ms;
+}
+
+/* Browsers without linear() (Safari before 17.2, Chrome before 113) get a plain curve. */
+@supports not (transition-timing-function: linear(0, 1)) {
+  :root {
+    --nuko-spring-gentle: cubic-bezier(0.25, 1, 0.5, 1);
+    --nuko-spring-gentle-duration: 260ms;
+    --nuko-spring-snappy: cubic-bezier(0.2, 0.9, 0.3, 1.04);
+    --nuko-spring-snappy-duration: 240ms;
+    --nuko-spring-bouncy: cubic-bezier(0.34, 1.56, 0.64, 1);
+    --nuko-spring-bouncy-duration: 360ms;
+    --nuko-spring-wobbly: cubic-bezier(0.34, 1.56, 0.64, 1);
+    --nuko-spring-wobbly-duration: 420ms;
+  }
+}
+
+/* Reduce Motion: no springing; each token runs short or not at all. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --nuko-spring-gentle: ease-out;
+    --nuko-spring-gentle-duration: 120ms;
+    --nuko-spring-snappy: ease-out;
+    --nuko-spring-snappy-duration: 0ms;
+    --nuko-spring-bouncy: ease-out;
+    --nuko-spring-bouncy-duration: 0ms;
+    --nuko-spring-wobbly: ease-out;
+    --nuko-spring-wobbly-duration: 0ms;
+    --nuko-ease-drawer-duration: 120ms;
+    --nuko-ease-popover-duration: 100ms;
+  }
+}

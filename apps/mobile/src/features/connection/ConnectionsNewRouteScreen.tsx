@@ -231,7 +231,7 @@ function PairingForm({
       <Button
         fullWidth
         tone="primary"
-        label={gt`Sign in to ${{ product: "T3 Connect" }}`}
+        label={gt`Sign in to ${{ product: "Nuko Connect" }}`}
         disabled={account === "loading"}
         onPress={() => navigation.navigate("SettingsAuth")}
       />
@@ -295,7 +295,7 @@ function PairingForm({
               <PairingInputRow
                 label={gt`Address`}
                 keyboardType="url"
-                placeholder="192.168.1.100:3773"
+                placeholder="100.64.0.1:4773"
                 value={hostInput}
                 onChangeText={handleHostChange}
               />

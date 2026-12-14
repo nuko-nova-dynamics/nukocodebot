@@ -8,6 +8,7 @@ import "./src/features/files/text-decoder-polyfill";
 import "./src/features/observability/observe";
 // Pin the splash screen and start storage/connection startup before evaluating App's UI graph.
 import { waitForEarlyStartup } from "./src/startup";
+import "./src/features/nuko/push/background"; // nuko:
 import { registerRootComponent } from "expo";
 import { createElement, useEffect, useState, type ComponentType } from "react";
 import { LogBox } from "react-native";

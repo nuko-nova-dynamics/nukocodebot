@@ -620,6 +620,7 @@ const make = Effect.gen(function* () {
         turnItems: snapshot.projection.turnItems.map(withoutFileText),
         visibleTurnItems: snapshot.projection.visibleTurnItems.map(rowWithoutFileText),
       }),
+      ...(snapshot.hasOlderRows === true ? { hasOlderRows: true } : {}),
     });
     const openingSnapshot = {
       kind: "snapshot" as const,

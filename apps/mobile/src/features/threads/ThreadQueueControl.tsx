@@ -14,12 +14,14 @@ import { queuedRunMoves } from "@t3tools/client-runtime/state/thread-workflows";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import {
   AuthOrchestrationOperateScope,
+  isBotSystemMessage,
+  nukoIsBot,
   type ChatAttachment,
   type EnvironmentId,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { Image } from "expo-image";
 import * as Haptics from "expo-haptics";
 import { msg, T, useGT, useMessages } from "gt-react-native";
@@ -50,6 +52,7 @@ import { useEnvironmentScope } from "../../state/session";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { beginQueuedRunEdit, useQueuedRunEdit } from "../../state/queued-run-edit";
+import { mobilePreferencesAtom } from "../../state/preferences";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -57,6 +60,12 @@ import {
   buildCancelQueuedRunCommand,
   resolveThreadQueueRowControls,
 } from "./threadQueueControlPresentation";
+import { botChatEnvironment } from "../nuko/botChat/botChatState"; // nuko:
+import {
+  nukoIsQuestionAnswerMessage,
+  nukoQuestionAnswerDisplayText,
+  nukoQuestionAnswerQuestionId,
+} from "@t3tools/shared/nuko/chatCards"; // nuko:
 
 const REMOVE_ACTION_WIDTH = 76;
 const THUMBNAIL_LIMIT = 3;
@@ -71,10 +80,28 @@ function useThreadQueueWorkflow(target: QueueTarget) {
   return useAtomValue(environmentThreadDetails.queueWorkflowAtom(target));
 }
 
+const EMPTY_QUEUE_WORKFLOW_ATOM = Atom.make<ReturnType<typeof useThreadQueueWorkflow>>(null).pipe(
+  Atom.withLabel("mobile-thread-queue-workflow:empty"),
+);
+
 export function useThreadQueuedCount(target: QueueTarget | null) {
-  return useAtomValue(
+  const shell = useQuietThreadShell(target);
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const botDeveloperView = AsyncResult.isSuccess(preferences)
+    ? preferences.value.botDeveloperView === true
+    : false;
+  const isBot = nukoIsBot(shell, true);
+  const rawCount = useAtomValue(
     target === null ? EMPTY_QUEUED_COUNT_ATOM : environmentThreadDetails.queuedCountAtom(target),
   );
+  const workflow = useAtomValue(
+    target !== null && isBot && !botDeveloperView
+      ? environmentThreadDetails.queueWorkflowAtom(target)
+      : EMPTY_QUEUE_WORKFLOW_ATOM,
+  );
+  if (!isBot || botDeveloperView || workflow === null) return rawCount;
+  return workflow.queuedRuns.filter((entry) => !entry.message || !isBotSystemMessage(entry.message))
+    .length;
 }
 
 type QueuedRunMessage = NonNullable<
@@ -112,7 +139,7 @@ function QueuedRunSender(props: {
             label: senderShell?.title.trim() || linkedSender?.title.trim() || gt`Agent`,
           }
         : attribution === "t3code"
-          ? { icon: null, label: gt`Sent by T3 Code` }
+          ? { icon: null, label: gt`Sent by Nuko` }
           : null;
   if (sender === null) return null;
   return (
@@ -144,7 +171,13 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const gt = useGT();
   const m = useMessages();
   const workflow = useThreadQueueWorkflow(target);
-  const workspaceMissing = useMissingWorkspace(useQuietThreadShell(target)) !== null;
+  const threadShell = useQuietThreadShell(target);
+  const workspaceMissing = useMissingWorkspace(threadShell) !== null;
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const botDeveloperView = AsyncResult.isSuccess(preferences)
+    ? preferences.value.botDeveloperView === true
+    : false;
+  const hideBotSystemQueued = nukoIsBot(threadShell, true) && !botDeveloperView;
   const threadKey = scopedThreadKey(target.environmentId, target.threadId);
   const editing = useQueuedRunEdit(threadKey);
   const pendingRequests = useAtomValue(environmentThreadDetails.pendingRequestsAtom(target));
@@ -166,7 +199,20 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const [busyRunId, setBusyRunId] = useState<RunId | null>(null);
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
   const busyRef = useRef(false);
-  const queuedRuns = workflow?.queuedRuns ?? [];
+  const queuedRuns = (workflow?.queuedRuns ?? []).filter(
+    (entry) => !hideBotSystemQueued || !entry.message || !isBotSystemMessage(entry.message),
+  );
+  const hasQueuedCardAnswer = queuedRuns.some(({ run }) =>
+    nukoIsQuestionAnswerMessage(run.userMessageId),
+  );
+  const botChatQuestions = useEnvironmentQuery(
+    hasQueuedCardAnswer
+      ? botChatEnvironment.live({
+          environmentId: target.environmentId,
+          input: { threadId: target.threadId },
+        })
+      : null,
+  ).data?.questions;
   const canOperate = useEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope);
   const movesFor = (index: number) => (canOperate ? queuedRunMoves(queuedRuns, index, m) : []);
 
@@ -301,6 +347,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         </Text>
       ) : null}
       {queuedRuns.map(({ run, text, attachments, context, message }, index) => {
+        const answerQuestionId = nukoQuestionAnswerQuestionId(run.userMessageId);
         const controls = resolveThreadQueueRowControls({
           busy: busyRunId !== null,
           canPromoteToSteer:
@@ -311,8 +358,15 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
           canSendNow: !workspaceMissing && workflow?.canSendNow === true,
           editBlocked: editBlockedReason !== null,
           isEditing: editing?.runId === run.id,
-          isGuestMessage: context?.guest !== undefined,
-          text,
+          isGuestMessage:
+            context?.guest !== undefined || nukoIsQuestionAnswerMessage(run.userMessageId), // nuko: a card stores the answer
+          text:
+            answerQuestionId !== null
+              ? nukoQuestionAnswerDisplayText(
+                  text,
+                  botChatQuestions?.find((question) => question.questionId === answerQuestionId),
+                )
+              : text, // nuko: card already shows the question
         });
         const title =
           controls.displayText || (attachments.length > 0 ? gt`Attachments` : gt`Queued message`);

@@ -19,6 +19,13 @@
     "screenshots:mobile": "node scripts/mobile-showcase.ts",
     "icons:export": "node scripts/export-brand-icons.ts",
     "icons:check": "node scripts/export-brand-icons.ts --check",
+    "nuko:standby:proof": "node scripts/nuko/test-standby-recovery.mjs",
+    "nuko:startup-check": "node scripts/nuko/startup-check.ts",
+    "nuko:specs": "node scripts/nuko/specs.ts",
+    "nuko:regression": "node scripts/nuko/regression-suite.ts",
+    "nuko:memory-eval": "node apps/server/scripts/nuko-memory-eval/run.ts",
+    "nuko:test-maintenance": "node --experimental-test-module-mocks --test scripts/nuko/test-maintenance.mjs scripts/nuko/acceptance/rollbackReadinessProof.mjs",
+    "nuko:rebrand": "node scripts/lib/nuko/rebrand.ts",
     "i18n:check": "node scripts/i18n-check.ts",
     "licenses:sync": "node scripts/sync-third-party-license-notices.ts",
     "icons:export:android": "node scripts/export-android-icons.ts",
@@ -61,7 +68,11 @@
     "release:smoke": "node scripts/release-smoke.ts",
     "clip:whats-new": "node scripts/whats-new-clip.ts",
     "clean": "rm -rf node_modules apps/*/node_modules packages/*/node_modules apps/*/dist apps/*/dist-electron packages/*/dist .vite-plus apps/*/.vite-plus packages/*/.vite-plus",
-    "sync:repos": "node scripts/sync-reference-repos.ts"
+    "sync:repos": "node scripts/sync-reference-repos.ts",
+    "nuko:evals": "node scripts/nuko/evals.ts",
+    "nuko:acceptance": "node scripts/nuko/acceptance-live.ts",
+    "nuko:test-acceptance": "node --test scripts/nuko/acceptance/proof.ts",
+    "nuko:migration-bridge-proof": "node scripts/nuko/acceptance/migrationBridgeProof.ts"
   },
   "devDependencies": {
     "@coderabbitai/config": "1.2.0",

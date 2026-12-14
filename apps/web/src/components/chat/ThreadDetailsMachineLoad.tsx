@@ -127,7 +127,8 @@ function DiskTooltip({
               <span className="flex min-w-0 items-baseline gap-1.5">
                 <span className="truncate text-foreground">{disk.displayName}</span>
                 {disk.isT3Storage ? (
-                  <span className="shrink-0 text-3xs text-muted-foreground">T3</span>
+                  // nuko: marks the disk with Nuko's data
+                  <span className="shrink-0 text-3xs text-muted-foreground">Nuko</span>
                 ) : null}
               </span>
               <span className="whitespace-nowrap text-end text-foreground/80">

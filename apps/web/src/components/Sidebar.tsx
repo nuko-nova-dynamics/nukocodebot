@@ -40,7 +40,13 @@ import {
   isThreadWorking,
 } from "@t3tools/client-runtime/state/thread-inbox";
 import {
+  type BotGroups,
+  groupBots,
+  groupThreads,
+} from "@t3tools/client-runtime/state/thread-grouping";
+import {
   deriveThreadListShelves,
+  filterVisibleThreadListThreads,
   partitionThreadList,
   PROJECT_FOLDER_PREVIEW_COUNT,
   resolveOlderSettledScopes,
@@ -77,10 +83,12 @@ import {
   type ThreadGroup,
   type ThreadId,
 } from "@t3tools/contracts";
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
 
 import { ChevronDownIcon, PlusIcon } from "lucide-react";
 import {
+  Fragment,
   memo,
   useEffect,
   useLayoutEffect,
@@ -136,6 +144,12 @@ import {
   useAcknowledgeThreadWoke,
   useThreadActions,
 } from "../hooks/useThreadActions";
+import {
+  isThreadGroupingAction,
+  resolveBulkGroupLeader,
+  threadGroupingMenuState,
+  useThreadGroupingActions,
+} from "../hooks/useThreadGroupingActions";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
@@ -292,6 +306,14 @@ import {
   useDraftTerminalLabels,
   useSidebarDrafts,
 } from "./sidebar/SidebarDraftBlock";
+import { SidebarBotBlock } from "./sidebar/SidebarBotBlock";
+import * as NukoBotMenu from "~/nuko/botUi/botMenu"; // nuko: the Bot right-click menu
+import * as NukoBoxMenu from "~/nuko/boxes/boxMenu"; // nuko: the instabox switch in project menus
+import { NukoNeedsYou } from "~/nuko/NukoSidebar"; // nuko:
+import { useNukoSidebarSections } from "~/nuko/layout/ConversationsSidebar"; // nuko: Bots first shows one mode
+import { BotsSidebarRunning, BotsSidebarTop } from "~/nuko/layout/BotsSidebarSections"; // nuko:
+import { NavModeSwitch } from "~/nuko/layout/NavModeSwitch"; // nuko:
+import { SidebarWorkersBlock } from "./sidebar/SidebarWorkersBlock";
 import {
   SidebarProjectFolderHeader,
   sidebarFolderRowId,
@@ -403,6 +425,9 @@ const REVEAL_ROW_CLASS_NAME =
 const SETTLED_SHELF_EXPANDED_KEY = "t3code:sidebar:settled-expanded";
 const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
+// Explicit fold choices by leader key; a group without one folds when its Bot mutes workers.
+const WORKER_FOLDS_KEY = "t3code:sidebar:worker-folds";
+const WorkerFolds = Schema.Record(Schema.String, Schema.Boolean);
 
 const inboxReturns = createInboxReturnTracker();
 
@@ -421,6 +446,8 @@ type SidebarOptimisticDrop = {
 
 interface SidebarThreadPartitionInput {
   readonly threads: readonly EnvironmentThreadShell[];
+  /** Listed as Bot rows above the threads; their workers are reached from the Bot. */
+  readonly botGroups: BotGroups<EnvironmentThreadShell>;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   /** Tasks linked environments run for a listed thread; they show under it. */
   readonly delegatedUnderParent: ReadonlySet<string>;
@@ -475,6 +502,7 @@ function useSidebarThreads(input: {
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   readonly optimisticDrop: SidebarOptimisticDrop | null;
   readonly threads: readonly EnvironmentThreadShell[];
+  readonly botGroups: BotGroups<EnvironmentThreadShell>;
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly routeRowThreadKey: string | null;
   readonly departingThreadKey: string | null;
@@ -490,6 +518,7 @@ function useSidebarThreads(input: {
     connectedEnvironmentIds,
     optimisticDrop,
     threads,
+    botGroups,
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
@@ -522,6 +551,7 @@ function useSidebarThreads(input: {
     false,
     Schema.Boolean,
   );
+  const [workerFolds, setWorkerFolds] = useLocalStorage(WORKER_FOLDS_KEY, {}, WorkerFolds);
   // Shared with the old per-project sidebar, so folders keep their open state.
   const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
   const setProjectExpanded = useUiStateStore((store) => store.setProjectExpanded);
@@ -540,6 +570,7 @@ function useSidebarThreads(input: {
 
   const partition = partitionSidebarThreads({
     threads,
+    botGroups,
     scopedProjectKeys,
     delegatedUnderParent,
     serverConfigs,
@@ -637,7 +668,18 @@ function useSidebarThreads(input: {
       ...workingThreads,
       ...snoozedThreads,
       ...settledThreads,
+      ...[...partition.workerGroups.values()].flatMap((group) => group.workers),
+      ...botGroups.bots,
+      ...[...botGroups.boardByBotKey.values()].flatMap((board) => [
+        ...board.needsYou,
+        ...board.working,
+        ...board.done,
+      ]),
     ],
+    isWorkersFolded: (leaderKey: string) =>
+      workerFolds[leaderKey] ?? partition.workerGroups.get(leaderKey)?.muted === true,
+    toggleWorkersFold: (leaderKey: string, folded: boolean) =>
+      setWorkerFolds((current) => ({ ...current, [leaderKey]: !folded })),
     settledVisibleCount,
     settledCount,
     olderSettledShelf,
@@ -693,6 +735,7 @@ function useSidebarThreads(input: {
 function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   const {
     threads,
+    botGroups,
     scopedProjectKeys,
     delegatedUnderParent,
     serverConfigs,
@@ -701,10 +744,16 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     sortActiveBySend,
   } = input;
   const preciseNow = new Date().toISOString();
+  // nuko: Bots and their workers live on the Bot's page; a worker group shows under its leader.
+  const visible = filterVisibleThreadListThreads(threads, {
+    scopedProjectKeys,
+    delegatedUnderParent,
+  }).filter((thread) => !botGroups.botAndWorkerKeys.has(threadShellKey(thread)));
+  const grouping = groupThreads(visible);
   const inboxObservation = inboxReturns.observe(workingShelfEnabled ? threads : null);
   // Availability gates dragging only; sorting stays consistent across clients.
   const partition = partitionThreadList({
-    threads,
+    threads: grouping.listed,
     now: preciseNow,
     scopedProjectKeys,
     delegatedUnderParent,
@@ -714,53 +763,64 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     sortActiveBySend,
     isWorking: inboxObservation.isWorking,
     inboxReturnAt: inboxObservation.returnedAt,
-    overrideThread:
-      optimisticDrop === null
-        ? undefined
-        : (thread, threadKey) => {
-            if (optimisticDrop.key !== threadKey) {
-              // A drop can pin a member of the thread's group. Hold it in Pinned until that lands.
-              const orderKey = optimisticDrop.assignedKeys.get(threadKey);
-              return optimisticDrop.section === "pinned" &&
-                orderKey !== undefined &&
-                thread.pinnedAt == null
-                ? {
-                    section: "pinned",
-                    thread: {
-                      ...thread,
-                      pinnedAt: optimisticDrop.occurredAt,
-                      pinOrderKey: orderKey,
-                    },
-                  }
-                : null;
-            }
-            const projected = applySidebarThreadDrop(
-              thread,
-              optimisticDrop.section,
-              optimisticDrop.occurredAt,
-              optimisticDrop.assignedKeys.get(threadKey),
-            );
-            const grouped = optimisticDrop.group
-              ? { ...projected, group: optimisticDrop.group.to }
-              : projected;
-            const section: SidebarSection =
-              optimisticDrop.section === "pinned"
-                ? "pinned"
-                : optimisticDrop.section === "settled"
-                  ? "settled"
-                  : workingShelfEnabled && !grouped.group && isThreadWorking(projected)
-                    ? "working"
-                    : "active";
-            return {
-              section,
-              thread: optimisticDrop.clearsSnooze
-                ? grouped
-                : { ...grouped, snoozedAt: thread.snoozedAt, snoozedUntil: thread.snoozedUntil },
-            };
-          },
+    overrideThread: (thread, threadKey) => {
+      if (optimisticDrop !== null && optimisticDrop.key === threadKey) {
+        const projected = applySidebarThreadDrop(
+          thread,
+          optimisticDrop.section,
+          optimisticDrop.occurredAt,
+          optimisticDrop.assignedKeys.get(threadKey),
+        );
+        const grouped = optimisticDrop.group
+          ? { ...projected, group: optimisticDrop.group.to }
+          : projected;
+        const section: SidebarSection =
+          optimisticDrop.section === "pinned"
+            ? "pinned"
+            : optimisticDrop.section === "settled"
+              ? "settled"
+              : workingShelfEnabled && !grouped.group && isThreadWorking(projected)
+                ? "working"
+                : "active";
+        return {
+          section,
+          thread: optimisticDrop.clearsSnooze
+            ? grouped
+            : { ...grouped, snoozedAt: thread.snoozedAt, snoozedUntil: thread.snoozedUntil },
+        };
+      }
+      if (optimisticDrop !== null) {
+        // A drop can pin a member of the thread's group. Hold it in Pinned until that lands.
+        const orderKey = optimisticDrop.assignedKeys.get(threadKey);
+        if (
+          optimisticDrop.section === "pinned" &&
+          orderKey !== undefined &&
+          thread.pinnedAt == null
+        ) {
+          return {
+            section: "pinned",
+            thread: {
+              ...thread,
+              pinnedAt: optimisticDrop.occurredAt,
+              pinOrderKey: orderKey,
+            },
+          };
+        }
+      }
+      // nuko: workers at work keep their group in view, even when the leader is settled or snoozed.
+      if (grouping.groupByLeaderKey.get(threadKey)?.live !== true) return null;
+      const section: SidebarSection =
+        thread.pinnedAt != null
+          ? "pinned"
+          : // A thread group stays in place while its members work, so it never waits in Working.
+            workingShelfEnabled && !thread.group && inboxObservation.isWorking(thread)
+            ? "working"
+            : "active";
+      return { section, thread };
+    },
   });
   const draggableThreadKeys = resolveSidebarReorderableThreadKeys({
-    threads: partition.visibleThreads,
+    threads: visible,
     serverConfigs,
     connectedEnvironmentIds: input.connectedEnvironmentIds,
   });
@@ -785,7 +845,8 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     workingThreads: partition.workingThreads,
     snoozedThreads: partition.snoozedThreads,
     settledThreads: partition.settledThreads,
-    visibleThreads: partition.visibleThreads,
+    visibleThreads: visible,
+    workerGroups: grouping.groupByLeaderKey,
     snoozeNow: preciseNow,
     inboxReturnAt: inboxObservation.returnedAt,
   };
@@ -968,6 +1029,7 @@ function readRouteThreadKey(router: AnyRouter): string | null {
 
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
   const gt = useGT();
+  const nukoSections = useNukoSidebarSections(); // nuko:
   const messages = useMessages();
   const {
     projects,
@@ -1057,6 +1119,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const newThreadContext = useHandleNewThread();
   // Row callbacks capture only the handler; the rest of the context changes with the route.
   const { handleNewThread } = newThreadContext;
+  const groupingActions = useThreadGroupingActions();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const clearSelection = useThreadSelectionStore((s) => s.clearSelection);
   const toggleThreadSelection = useThreadSelectionStore((s) => s.toggleThread);
@@ -1180,6 +1243,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ? asLaunchingThread(thread)
             : thread,
         );
+  const botGroups = groupBots(listedThreads);
   const routeRowThreadKey =
     routeThreadRef === null
       ? null
@@ -1209,9 +1273,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     isSearching: isSearchingThreads,
     scopedProjectKeys: chosenScopeProjectKeys,
     delegatedUnderParent,
-    // An unsent draft's key names no thread, so it never scans the list.
+    // An unsent draft's key names no thread, so it never scans the list. Bots list whatever
+    // the scope, and their workers are not listed at all.
     findThread: (key) =>
-      key === routeRowThreadKey
+      key === routeRowThreadKey && !botGroups.botAndWorkerKeys.has(key)
         ? threads.find((candidate) => threadShellKey(candidate) === key)
         : undefined,
   });
@@ -1320,12 +1385,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   ]
                 : []),
               { id: "project-settings", label: gt`Project settings`, icon: "settings" },
+              ...NukoBoxMenu.nukoProjectBoxMenuItems(group), // nuko:
             ],
             position,
             source,
           ),
         );
         if (clicked._tag === "Failure") return;
+        if (NukoBoxMenu.nukoProjectBoxMenuAction(group, clicked.value)) return; // nuko:
         switch (clicked.value) {
           case "new-thread":
             startThreadInProjectFolder(group);
@@ -1373,6 +1440,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     visibleWorkingThreads,
     orderedThreadKeys: allOrderedThreadKeys,
     threadByKey,
+    workerGroups,
+    isWorkersFolded,
+    toggleWorkersFold,
     settledThreadKeys,
     snoozedThreadKeys,
     sectionByThreadKey,
@@ -1387,6 +1457,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     connectedEnvironmentIds,
     optimisticDrop,
     threads: listedThreads,
+    botGroups,
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
@@ -1548,6 +1619,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     for (const [index, rowKey] of orderedRowKeys.entries()) {
       const jumpCommand = threadJumpCommandForIndex(index);
       if (!jumpCommand) break;
+      if (nukoSections.reservedJumps.has(jumpCommand)) continue; // nuko: ⌘1 and ⌘2 switch modes
       const label = shortcutLabelForCommand(keybindings, jumpCommand);
       if (label) mapping.set(rowKey, label);
     }
@@ -1953,6 +2025,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       !thread ||
       contextDragThreads().length !== 1 ||
       !canMoveThreadWorkspace(thread) ||
+      nukoIsBot(thread, true) || // nuko: a Bot keeps its project
       !threadRuntimeCanArchive(thread.runtime)
     ) {
       return null;
@@ -2828,6 +2901,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const unpinMenuItem = buildBulkUnpinContextMenuItem({
         pinnedCount: pinnedSelectedThreads.length,
       });
+      const groupLeader = resolveBulkGroupLeader(selectedThreads);
       // Same rule as the single-thread menu: only a settled, completed run can be marked unread.
       const markUnreadThreads = selectedThreads.filter(
         (thread) =>
@@ -2904,6 +2978,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     disabled: !canOperateThreads(selectedThreads),
                   })
                 : []),
+              ...(groupLeader
+                ? [
+                    {
+                      id: "group",
+                      label: gt`Group under ${{ title: groupLeader.title }}`,
+                      disabled: !canOperateThreads(selectedThreads),
+                    },
+                  ]
+                : []),
             ],
             [
               {
@@ -2942,7 +3025,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const joined = joinableGroups(selectedThreads)?.find(
         (g) => clicked.value === `group:${g.id}`,
       );
-      if (joined || clicked.value === "group" || clicked.value === "ungroup") {
+      if (joined || clicked.value === "group" || clicked.value === "leave-group") {
         clearSelection();
         if (joined)
           void setThreadGroups(selectedThreads.map((thread) => ({ thread, group: joined })));
@@ -2964,6 +3047,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         if (preset) {
           await snoozeThreads(selectedThreads, preset);
         }
+        return;
+      }
+      if (clicked.value === "group" && groupLeader) {
+        clearSelection();
+        await groupingActions.groupUnder(
+          scopeThreadRef(groupLeader.environmentId, groupLeader.id),
+          selectedThreads.map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
+        );
         return;
       }
       if (clicked.value === "unpin") {
@@ -3157,57 +3248,79 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const wasPoppedOut = isThreadPoppedOut(threadRef);
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
-            buildSidebarThreadMenuItems({
-              canOperate: readEnvironmentScope(
-                threadRef.environmentId,
-                AuthOrchestrationOperateScope,
-              ),
-              canTriage: threadTriagePermitted(threadRef.environmentId),
-              ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
-                ? { grouped: !!thread.group }
-                : {}),
-              branch: thread.branch ?? null,
-              isPinned,
-              isSettled,
-              isSnoozed,
-              canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
-              isRegeneratingTitle,
-              isRunning: !threadRuntimeCanArchive(thread.runtime),
-              hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
-              canShareWithGuest: appAtomRegistry.get(
-                canShareWithGuestAtom(threadRef.environmentId),
-              ),
-              canMoveWorkspace: canMoveThreadWorkspace(thread),
-              canContinueElsewhere:
-                threadCanStartHandoff(thread.handoff) &&
-                readCanMoveThreads(threadRef.environmentId),
-              canTurnIntoProject: canTurnThreadIntoProject(threadRef),
-              canRename: !fromSearch,
-              // With Labs off, an open window still offers its way back.
-              canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
-              isPoppedOut: wasPoppedOut,
-              ...(threadKey === routeThreadKey
-                ? { shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command) }
-                : {}),
-              supports: {
-                settlement: configLoaded,
-                snooze: configLoaded,
-                pinning: configLoaded,
-                titleRegeneration: configLoaded,
+            // nuko: a Bot's menu leads with pin, unread, its section and hide.
+            NukoBotMenu.nukoBotMenuItems(
+              thread,
+              buildSidebarThreadMenuItems({
+                canOperate: readEnvironmentScope(
+                  threadRef.environmentId,
+                  AuthOrchestrationOperateScope,
+                ),
+                canTriage: threadTriagePermitted(threadRef.environmentId),
+                ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
+                  ? { grouped: !!thread.group }
+                  : {}),
+                branch: thread.branch ?? null,
+                isPinned,
+                isSettled,
+                isSnoozed,
+                canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
+                isRegeneratingTitle,
+                isRunning: !threadRuntimeCanArchive(thread.runtime),
+                hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
+                canShareWithGuest: appAtomRegistry.get(
+                  canShareWithGuestAtom(threadRef.environmentId),
+                ),
+                canMoveWorkspace: canMoveThreadWorkspace(thread) && !nukoIsBot(thread, true), // nuko: a Bot keeps its project
+                canContinueElsewhere:
+                  threadCanStartHandoff(thread.handoff) &&
+                  !nukoIsBot(thread, true) && // nuko: a Bot stays on its machine
+                  readCanMoveThreads(threadRef.environmentId),
+                canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+                canRename: !fromSearch,
+                // With Labs off, an open window still offers its way back.
+                canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
+                isPoppedOut: wasPoppedOut,
+                grouping: threadGroupingMenuState(thread),
+                ...(threadKey === routeThreadKey
+                  ? { shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command) }
+                  : {}),
+                supports: {
+                  settlement: configLoaded,
+                  snooze: configLoaded,
+                  pinning: configLoaded,
+                  titleRegeneration: configLoaded,
+                },
+                snoozePresets,
+                confirmsDelete: confirmThreadDelete,
+              }),
+              {
+                isPinned,
+                canPin:
+                  configLoaded &&
+                  readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
+                canSwitchBoxes: readEnvironmentScope(
+                  threadRef.environmentId,
+                  AuthOrchestrationOperateScope,
+                ), // nuko:
               },
-              snoozePresets,
-              confirmsDelete: confirmThreadDelete,
-            }),
+            ),
             position,
             source,
           ),
         );
         if (clicked._tag === "Failure" || clicked.value === null) return;
+        if (NukoBotMenu.isNukoBotMenuId(clicked.value))
+          return NukoBotMenu.nukoBotMenuAction(thread, clicked.value); // nuko:
         if (
           threadActionRequiresOperate(clicked.value) &&
           !checkThreadOperations([thread], isThreadTriageAction(clicked.value))
         )
           return;
+        if (isThreadGroupingAction(clicked.value)) {
+          await groupingActions.run(clicked.value, threadRef);
+          return;
+        }
         if (clicked.value?.startsWith("snooze:")) {
           const preset =
             clicked.value === "snooze:custom"
@@ -3225,7 +3338,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           case "group":
             openThreadGroupDialog({ kind: "add", threads: [thread] });
             return;
-          case "ungroup":
+          case "leave-group":
             void setThreadGroups(ungrouped([thread]));
             return;
           case "popout":
@@ -3417,6 +3530,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const traversalDirection = capture ? threadTraversalDirectionFromCommand(command) : null;
       const jumpIndex = capture ? null : threadJumpIndexFromCommand(command ?? "");
       if (traversalDirection === null && jumpIndex === null) return;
+      // nuko: ⌘1 and ⌘2 belong to the mode switch, which also leaves them alone behind a dialog.
+      if (jumpIndex !== null && command && nukoSections.reservedJumps.has(command)) return;
       if (blockConfirmationShortcut(event)) return;
       if (traversalDirection !== null) {
         navigateToRowKey(
@@ -3444,6 +3559,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     keybindings,
     navigateToDraft,
     navigateToThread,
+    nukoSections.reservedJumps,
     orderedRowKeys,
     routeRowKey,
     routeThreadRef,
@@ -3504,6 +3620,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
+      <NavModeSwitch /* nuko: Bots | Threads */ />
       <SidebarContent
         ref={sidebarContentRef}
         className="min-h-full"
@@ -3553,7 +3670,34 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           </SidebarGroup>
         }
       >
-        <SidebarGroup className="flex-1" role="presentation">
+        <SidebarGroup
+          className="flex-1"
+          role="presentation"
+          onContextMenu={(event) => void NukoBotMenu.nukoSidebarBlankContextMenu(event)} // nuko: Create section
+        >
+          {
+            // nuko:
+            isSearchingThreads || !nukoSections.needsYou ? null : (
+              <NukoNeedsYou botGroups={botGroups} onNavigate={navigateToThread} />
+            )
+          }
+          {isSearchingThreads || !nukoSections.botsTop ? null : <BotsSidebarTop /> /* nuko: */}
+          {isSearchingThreads || !nukoSections.bots /* nuko: */ ? null : (
+            <SidebarBotBlock
+              botGroups={botGroups}
+              routeThreadKey={routeThreadKey}
+              rename={{
+                threadKey: renamingThreadKey,
+                title: renamingTitle,
+                onTitleChange: setRenamingTitle,
+                onCommit: commitThreadRename,
+                onCancel: cancelThreadRename,
+              }}
+              onNavigate={navigateToThread}
+              onContextMenu={handleThreadContextMenu}
+            />
+          )}
+          {isSearchingThreads || !nukoSections.running ? null : <BotsSidebarRunning /> /* nuko: */}
           {isSearchingThreads ? (
             threadSearchResults.length > 0 ? (
               <DndContext
@@ -3639,7 +3783,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             )
           ) : null}
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
-          {showEmptyState ? (
+          {showEmptyState && nukoSections.threads /* nuko: */ ? (
             <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
               {projects.length === 0 ? (
                 <>
@@ -3679,7 +3823,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               )}
             </div>
           ) : null}
-          {!isSearchingThreads ? (
+          {!isSearchingThreads && nukoSections.threads /* nuko: */ ? (
             <DndContext
               sensors={dndSensors}
               autoScroll={isContextDrag ? false : SIDEBAR_AUTO_SCROLL}
@@ -3741,7 +3885,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           : isCard
                             ? "card"
                             : "slim";
-                      return (
+                      const row = (
                         <MemoSortableThreadRow
                           key={threadKey}
                           sortableId={threadKey}
@@ -3849,6 +3993,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           onAcknowledgeWoke={acknowledgeWoke}
                           onFileDropThreads={handleThreadFileDrop}
                         />
+                      );
+                      const workerGroup = workerGroups.get(threadKey);
+                      if (workerGroup === undefined) return row;
+                      return (
+                        <Fragment key={threadKey}>
+                          {row}
+                          <SidebarWorkersBlock
+                            leaderKey={threadKey}
+                            group={workerGroup}
+                            folded={isWorkersFolded(threadKey)}
+                            routeThreadKey={routeThreadKey}
+                            onToggle={toggleWorkersFold}
+                            onNavigate={navigateToThread}
+                            onContextMenu={handleThreadContextMenu}
+                          />
+                        </Fragment>
                       );
                     };
                     const from =

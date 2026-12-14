@@ -24,7 +24,9 @@ it.each([1])("blocks legacy launcher protocol %i with exact recovery steps", (la
   const reason = result.status === "blocked" ? result.reason : "";
   expect(reason).toMatch(new RegExp(`\\b${launcherProtocol}\\b`));
   expect(reason).toMatch(new RegExp(`\\b${SERVICE_LAUNCHER_PROTOCOL}\\b`));
-  expect(reason).toContain("curl -fsSL https://t3.codes/install.sh | T3CODE_VERSION=9.8.7 sh");
+  expect(reason).toContain(
+    "curl -fsSL https://raw.githubusercontent.com/nuko-nova-dynamics/nukocodebot/main/scripts/install.sh | T3CODE_VERSION=9.8.7 sh",
+  );
   expect(reason).toContain("~/.local/bin/t3 service install");
   expect(reason).toContain("t3 --version");
   expect(reason).toContain("which -a t3");
@@ -74,6 +76,21 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       db.prepare("UPDATE effect_sql_migrations SET name = ? WHERE migration_id = ?").run(
         migrationManifest.at(-1)![1],
         BUILD_MIGRATION_HEAD,
+      );
+
+      // nuko: startup refuses an upstream name inside the shared history, so preflight must too.
+      db.prepare("UPDATE effect_sql_migrations SET name = ? WHERE migration_id = ?").run(
+        "ScheduledRunPromptIndex",
+        42,
+      );
+      const misplaced = preflight();
+      expect(misplaced.status).toBe("blocked");
+      expect(misplaced.status === "blocked" ? misplaced.reason : "").toContain(
+        "42_ScheduledRunPromptIndex",
+      );
+      db.prepare("UPDATE effect_sql_migrations SET name = ? WHERE migration_id = ?").run(
+        new Map(migrationManifest).get(42)!,
+        42,
       );
 
       // Startup reconciles this V2 preview history, so it must not block an update.

@@ -1,10 +1,11 @@
+// nuko: fork install instructions.
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import packageJson from "../../package.json" with { type: "json" };
 import { recordedMigrations } from "../persistence/databaseMigrationHead.ts";
-import { checkMigrationHistory } from "../persistence/Migrations.ts";
+import { BUILD_MIGRATION_HEAD, checkMigrationHistory } from "../persistence/Migrations.ts";
 import type * as ProcessRunner from "../processRunner.ts";
 import {
   pinnedRuntimeCommand,
@@ -51,7 +52,7 @@ export function runServicePreflight(input: {
       // reinstall itself and report success, so name the exact install and the path check.
       reason: [
         `The installed service launcher speaks protocol ${launcherProtocol}, but t3@${version} requires protocol ${SERVICE_LAUNCHER_PROTOCOL}.`,
-        `On the server machine, install this exact CLI: \`curl -fsSL https://t3.codes/install.sh | T3CODE_VERSION=${version} sh\`.`,
+        `On the server machine, install this exact CLI: \`curl -fsSL https://raw.githubusercontent.com/nuko-nova-dynamics/nukocodebot/main/scripts/install.sh | T3CODE_VERSION=${version} sh\`.`,
         `Check that \`t3 --version\` prints ${version} and that \`which -a t3\` lists no older t3 (such as an npm or nvm install) first, then run \`~/.local/bin/t3 service install\` (the installer's default path).`,
         "Updating the desktop app does not update this CLI, and `t3 service update` only repairs the service with whichever CLI runs it.",
       ].join(" "),
@@ -67,6 +68,18 @@ export function runServicePreflight(input: {
     };
   }
   if ("message" in recorded) return { status: "blocked", version, reason: recorded.message };
+  const newer = recorded
+    .filter(({ id }) => id > BUILD_MIGRATION_HEAD)
+    .map(({ id, name }) => `${id}_${name}`);
+  if (newer.length > 0) {
+    return {
+      status: "blocked",
+      version,
+      reason: `This database has migrations that t3@${version} does not know: ${newer.join(", ")}. A newer build wrote them, and running t3@${version} on this database is not safe. Stay on the newer release, or wait for a release that includes these migrations.`,
+    };
+  }
+  // nuko: the same check startup makes before writing, so preflight never approves a history
+  // the new build would refuse.
   const { reason } = checkMigrationHistory(recorded);
   if (reason) return { status: "blocked", version, reason };
 

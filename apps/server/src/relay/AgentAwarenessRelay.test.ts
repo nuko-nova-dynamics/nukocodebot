@@ -166,6 +166,9 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly failSecretRead?: (name: string) => boolean;
     readonly linked?: boolean;
     readonly readShell?: (threadId: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell | null>;
+    readonly readFullShell?: (
+      threadId: ThreadId,
+    ) => Effect.Effect<OrchestrationV2ThreadShell | null>;
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
   } = {},
@@ -204,7 +207,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
   const shellReads: ThreadId[] = [];
   const catchUp = { activitySnapshotReads: 0 };
   const threads = ThreadManagementService.ThreadManagementService.of({
-    getThreadShell: unused,
+    getThreadShell: options.readFullShell ?? unused,
     getShellSnapshot: unused,
     getAgentAwarenessSnapshot: (threadId) =>
       threadId === undefined
@@ -737,6 +740,101 @@ describe("AgentAwarenessRelay", () => {
         publications.map((publication) => publication.state?.phase),
         ["running", "completed"],
       );
+    }),
+  );
+
+  const activeBot = { enabled: true, muteChildren: false } as const;
+  const sent = { ...activeBot, messagedAt: NOW } as const;
+  it.effect.each([
+    { name: "ordinary thread", config: null, count: 1 },
+    { name: "current explicit Bot message", config: sent, count: 1 },
+    {
+      name: "current list-only Bot message",
+      config: { ...sent, messagedListOnly: true },
+      count: 0,
+    },
+    { name: "settled Bot stays eligible", config: sent, settled: "notify", count: 1 },
+    { name: "settled Bot now set to list-only", config: sent, settled: "list", count: 0 },
+    {
+      name: "settled list-only Bot with an earlier tombstone",
+      config: sent,
+      settled: "list",
+      alreadyCleared: true,
+      count: 0,
+    },
+  ] as const)("outbound completion: $name", (scenario) =>
+    Effect.gen(function* () {
+      const runId = RunId.make("run:current");
+      let full = shell({
+        activeRunId: runId,
+        latestRunId: runId,
+        latestRunStartedAt: DateTime.makeUnsafe("2026-09-04T11:59:00.000Z"),
+        botConfig: scenario.config && activeBot,
+      });
+      let listPolicyReads = 0;
+      const { relay, publications } = yield* makeTestRelay({
+        // The real awareness projection omits Bot configuration; only a scoped shell has it.
+        readShell: (id) =>
+          Effect.sync(() => {
+            const { botConfig: _config, ...awareness } = full;
+            return id === full.id ? awareness : null;
+          }),
+        readFullShell: (id) =>
+          Effect.sync(() => {
+            if (id !== full.id) return null;
+            // A second read of this confirmation would lose the Bot settings.
+            if (full.botConfig?.notifications?.message === "list" && ++listPolicyReads > 1) {
+              return null;
+            }
+            return full;
+          }),
+      });
+      if ("alreadyCleared" in scenario) {
+        const running = full;
+        full = {
+          ...full,
+          status: "completed",
+          activeRunId: null,
+          settledOverride: "settled",
+          settledAt: DateTime.makeUnsafe(NOW),
+        };
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        full = running;
+      } else {
+        yield* relay.publishThread(THREAD_ID);
+      }
+      full = {
+        ...full,
+        status: "completed",
+        activeRunId: null,
+        latestRunCompletedAt: DateTime.makeUnsafe(NOW),
+        botConfig: scenario.config,
+      };
+      yield* relay.publishThread(THREAD_ID);
+      if ("settled" in scenario) {
+        full = {
+          ...full,
+          settledOverride: "settled",
+          settledAt: DateTime.makeUnsafe(NOW),
+          botConfig: { ...sent, notifications: { message: scenario.settled } },
+        };
+      }
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      // A null clear for a previous live card is permitted, never a spurious completion.
+      assert.equal(
+        publications.filter(({ state }) => state?.phase === "completed").length,
+        scenario.count,
+      );
+      if ("settled" in scenario && scenario.settled === "list") {
+        assert.equal(listPolicyReads, 1);
+        assert.deepEqual(
+          publications.map(({ state }) => state?.phase ?? null),
+          "alreadyCleared" in scenario ? [null] : ["running", null],
+        );
+      }
     }),
   );
 

@@ -1,0 +1,107 @@
+/* Motion for a Bot's chat and panel, on the shared tokens in ../motion/motion.generated.css. */
+
+/* NukoAvatarFeedback: a dozing avatar nods off to one side and breathes slowly, with a "z". */
+@keyframes nuko-doze-settle {
+  to {
+    transform: translateY(6%) rotate(-8deg) scale(0.94);
+    opacity: 0.75;
+  }
+}
+
+@keyframes nuko-doze-breathe {
+  0%,
+  100% {
+    transform: translateY(6%) rotate(-8deg) scale(0.94);
+    opacity: 0.75;
+  }
+  50% {
+    transform: translateY(8%) rotate(-8deg) scale(0.96, 0.92);
+    opacity: 0.7;
+  }
+}
+
+@keyframes nuko-doze-z {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.8);
+  }
+  30% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(40%, -45%) scale(1);
+  }
+}
+
+[data-nuko-avatar-pose] {
+  transform-origin: 50% 90%;
+}
+
+[data-nuko-dozing] > [data-nuko-avatar-pose] {
+  animation:
+    nuko-doze-settle 900ms var(--nuko-ease-drawer) both,
+    nuko-doze-breathe 3.6s ease-in-out 900ms infinite;
+}
+
+[data-nuko-doze-z] {
+  position: absolute;
+  top: 0;
+  right: -35%;
+  display: none;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--color-muted-foreground);
+  pointer-events: none;
+}
+
+[data-nuko-dozing] > [data-nuko-doze-z] {
+  display: block;
+  animation: nuko-doze-z 3.6s ease-out 900ms infinite both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-nuko-dozing] > [data-nuko-avatar-pose],
+  [data-nuko-dozing] > [data-nuko-doze-z] {
+    animation: none;
+  }
+  [data-nuko-doze-z] {
+    display: none !important;
+  }
+}
+
+/* NukoBotPanel: the Bot's panel slides in from the side, inline or as a popover. */
+@keyframes nuko-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+}
+
+@keyframes nuko-drawer-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+[data-thread-details-panel="inline"]:has([data-nuko-bot-panel]) {
+  animation: nuko-drawer-in var(--nuko-ease-drawer-duration) var(--nuko-ease-drawer) both;
+}
+
+[data-slot="popover-popup"]:has([data-nuko-bot-panel]) {
+  transition-duration: var(--nuko-ease-drawer-duration);
+  transition-timing-function: var(--nuko-ease-drawer);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-thread-details-panel="inline"]:has([data-nuko-bot-panel]) {
+    animation-name: nuko-drawer-fade-in;
+  }
+}
+
+/* A popover in a Bot's chat or panel (marked data-nuko-popover) grows in on the popover ease. */
+[data-slot="popover-popup"][data-nuko-popover] {
+  transition-duration: var(--nuko-ease-popover-duration);
+  transition-timing-function: var(--nuko-ease-popover);
+}

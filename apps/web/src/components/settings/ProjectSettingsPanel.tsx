@@ -38,6 +38,7 @@ import { useThreadShells, waitForProjectRemoval } from "../../state/entities";
 import { refreshProjectFaviconUrl } from "../../state/assets";
 import { projectEnvironment } from "../../state/projects";
 import { ProjectFavicon } from "../ProjectFavicon";
+import { NukoProjectBotsSettings } from "~/nuko/NukoProjectBotsSettings"; // nuko: the Bots that look after it
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -701,6 +702,8 @@ function ProjectDetail({
         <ProjectActionsSettings />
         <ProjectRepositoriesSettings members={group.memberProjects} />
         <ProjectWorktreeLayoutSettings members={group.memberProjects} />
+        {/* // nuko: the Bots that look after this project. */}
+        <NukoProjectBotsSettings members={group.memberProjects} />
         {checkoutChoices}
         <SettingsSection title={gt`Danger`}>
           <SettingsRow

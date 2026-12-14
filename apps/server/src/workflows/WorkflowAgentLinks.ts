@@ -1,4 +1,5 @@
 // Agent steps in a linked environment: the same three operations, as that environment's T3 tools.
+import { nukoIsBoxLaunchPending } from "@t3tools/contracts"; // nuko:
 import {
   type EnvironmentId,
   OrchestratorMcpFailure,
@@ -241,6 +242,8 @@ export const make = Effect.gen(function* () {
         workflowRun: { environmentId: here, ...input.origin },
       },
     );
+    if (nukoIsBoxLaunchPending(launched))
+      return yield* new WorkflowAgentError({ reason: launched.message }); // nuko:
     if (launched.runId === null) {
       return yield* new WorkflowAgentError({
         reason: `Thread ${launched.threadId} in ${environment} started without a turn for its first message.`,

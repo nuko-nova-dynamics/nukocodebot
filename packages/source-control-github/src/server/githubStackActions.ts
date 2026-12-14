@@ -271,4 +271,5 @@ export const runGitHubStackAction = Effect.fn("runGitHubStackAction")(function* 
   if (result.status === "pending") return yield* new GitHubStackMergePendingError({ ...identity });
   if (result.status === "failed")
     return yield* new GitHubStackMergeRejectedError({ ...identity, cause: result });
+  if (result.status === "merged") return "merged" as const;
 });

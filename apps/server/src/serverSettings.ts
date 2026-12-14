@@ -349,6 +349,9 @@ export class ServerSettingsService extends Context.Service<
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    /** nuko: these settings came from a settings.json that did not parse, so they are defaults. */
+    readonly fromUnparsedFile?: (settings: ServerSettings) => boolean;
+
     readonly updateSettings: (
       patch: ServerSettingsPatch,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
@@ -1055,6 +1058,9 @@ const make = Effect.gen(function* () {
     },
   );
 
+  // nuko: by snapshot, so a reader asks about the settings it holds, not a newer load.
+  const unparsedSnapshots = new WeakSet<ServerSettings>();
+
   const loadSettingsFromDisk = Effect.gen(function* () {
     let settings = managed.defaults;
     let legacyProviders: Readonly<Record<string, unknown>> | undefined;
@@ -1183,6 +1189,7 @@ const make = Effect.gen(function* () {
         yield* secretStore.remove(move.from).pipe(Effect.ignore);
       }
     }
+    if (Option.isSome(parseFailure)) unparsedSnapshots.add(migrated); // nuko:
     return { settings: migrated, parseFailure };
   });
 
@@ -1268,6 +1275,7 @@ const make = Effect.gen(function* () {
             Effect.flatMap((settings) => {
               if (generation % 2 === 0 && generation === secretWriteGeneration) {
                 materialized = { source, value: toEffective(settings) };
+                if (unparsedSnapshots.has(source)) unparsedSnapshots.add(materialized.value); // nuko:
                 return Effect.succeed(materialized.value);
               }
               return materialized === null
@@ -1727,6 +1735,7 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
+    fromUnparsedFile: (settings) => unparsedSnapshots.has(settings),
     updateSettings: (patch) =>
       updateAndPersistSettings(patch, (current) =>
         ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(

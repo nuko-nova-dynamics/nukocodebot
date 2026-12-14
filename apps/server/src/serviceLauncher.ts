@@ -11,6 +11,7 @@ import { acquireServiceSelectionLock } from "./cloud/serviceSelectionLock.ts";
 import { RESTORE_OOMD_WATCH_SCRIPT } from "./cloud/userManagerOom.ts";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 import { isNoCopyOnWrite, markNoCopyOnWrite, setNoCopyOnWrite } from "./noCopyOnWrite.ts";
+import { NUKO_SERVICE_NAME, nukoScheduledTaskPath } from "./nuko/serviceIdentity.ts"; // nuko: share the installer's Windows task identity.
 
 import type {
   PendingServiceUpdate,
@@ -196,7 +197,7 @@ async function readSystemdUnitDirectory(): Promise<string | undefined> {
   }
 }
 
-async function serviceUnitFromEnvironment(
+export async function serviceUnitFromEnvironment(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ServiceUnit | undefined> {
   const unitName = env[SERVICE_UNIT_ENV]?.trim();
@@ -204,7 +205,7 @@ async function serviceUnitFromEnvironment(
   if (unitName.endsWith(".xml")) {
     const localAppData = env.LOCALAPPDATA?.trim();
     if (!localAppData) return undefined;
-    const path = NodePath.win32.join(localAppData, "t3code", unitName);
+    const path = nukoScheduledTaskPath(NodePath.win32, localAppData, unitName); // nuko: resolve the installed task.
     const taskName = serviceTaskName(env.USERDOMAIN ?? "", env.USERNAME ?? "");
     return { path, reload: () => registerServiceTask(path, taskName) };
   }
@@ -892,7 +893,9 @@ async function terminateChild(
 }
 
 /** Task Scheduler names are machine-wide, so each Windows account runs its own task. */
-export const serviceTaskName = (domain: string, userName: string) => `t3code-${domain}-${userName}`;
+// nuko: separate the Windows Task Scheduler entry from the official app.
+export const serviceTaskName = (domain: string, userName: string) =>
+  `${NUKO_SERVICE_NAME}-${domain}-${userName}`;
 
 export const serviceLauncherLockPath = (baseDir: string) =>
   NodePath.join(baseDir, "runtime", SERVICE_LAUNCHER_LOCK_FILE);

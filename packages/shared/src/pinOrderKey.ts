@@ -67,6 +67,19 @@ export function topOfPinnedRunOrderKey(
   return pinOrderKeyBetween(null, firstKey);
 }
 
+/** Key for a newly pinned thread at the end of the pinned run: after the
+    largest existing key. Null when that key is corrupt; callers then send no key. */
+export function endOfPinnedRunOrderKey(
+  existingKeys: Iterable<string | null | undefined>,
+): string | null {
+  let lastKey: string | null = null;
+  for (const key of existingKeys) {
+    if (key == null) continue;
+    if (lastKey === null || key > lastKey) lastKey = key;
+  }
+  return pinOrderKeyBetween(lastKey, null);
+}
+
 export function generateSpreadPinOrderKeys(count: number): string[] {
   let width = 2;
   let space = PIN_ORDER_DIGITS.length ** width;

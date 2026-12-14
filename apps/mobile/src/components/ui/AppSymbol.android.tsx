@@ -39,6 +39,7 @@ import IconChevronUp from "@tabler/icons-react-native/IconChevronUp";
 import IconCircle from "@tabler/icons-react-native/IconCircle";
 import IconCircleFilled from "@tabler/icons-react-native/IconCircleFilled";
 import IconCircleCheck from "@tabler/icons-react-native/IconCircleCheck";
+import IconHandStop from "@tabler/icons-react-native/IconHandStop";
 import IconCircleDashed from "@tabler/icons-react-native/IconCircleDashed";
 import IconCircleDot from "@tabler/icons-react-native/IconCircleDot";
 import IconCircleX from "@tabler/icons-react-native/IconCircleX";
@@ -47,6 +48,7 @@ import IconMoodPlus from "@tabler/icons-react-native/IconMoodPlus";
 import IconTag from "@tabler/icons-react-native/IconTag";
 import IconTicket from "@tabler/icons-react-native/IconTicket";
 import IconClock from "@tabler/icons-react-native/IconClock";
+import IconClockX from "@tabler/icons-react-native/IconClockX";
 import IconClipboard from "@tabler/icons-react-native/IconClipboard";
 import IconCode from "@tabler/icons-react-native/IconCode";
 import IconCopy from "@tabler/icons-react-native/IconCopy";
@@ -102,6 +104,7 @@ import IconMinus from "@tabler/icons-react-native/IconMinus";
 import IconMoon from "@tabler/icons-react-native/IconMoon";
 import IconNetwork from "@tabler/icons-react-native/IconNetwork";
 import IconPalette from "@tabler/icons-react-native/IconPalette";
+import IconPaperclip from "@tabler/icons-react-native/IconPaperclip";
 import IconPencil from "@tabler/icons-react-native/IconPencil";
 import IconPlug from "@tabler/icons-react-native/IconPlug";
 import IconPhoto from "@tabler/icons-react-native/IconPhoto";
@@ -127,6 +130,7 @@ import IconStar from "@tabler/icons-react-native/IconStar";
 import IconStarFilled from "@tabler/icons-react-native/IconStarFilled";
 import IconStethoscope from "@tabler/icons-react-native/IconStethoscope";
 import IconSun from "@tabler/icons-react-native/IconSun";
+import IconShieldCheck from "@tabler/icons-react-native/IconShieldCheck";
 import IconShieldQuestion from "@tabler/icons-react-native/IconShieldQuestion";
 import IconTarget from "@tabler/icons-react-native/IconTarget";
 import IconTerminal2 from "@tabler/icons-react-native/IconTerminal2";
@@ -222,6 +226,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   ellipsis: IconDots,
   moon: IconMoon,
   "ellipsis.circle": IconDotsCircleHorizontal,
+  envelope: IconMail,
   "envelope.badge": IconMail,
   "exclamationmark.triangle": IconAlertTriangle,
   "exclamationmark.circle": IconAlertCircle,
@@ -253,6 +258,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   magnifyingglass: IconSearch,
   mic: IconMicrophone,
   paintbrush: IconPalette,
+  paperclip: IconPaperclip,
   pencil: IconPencil,
   "pencil.circle": IconPencil,
   "person.crop.circle": IconUserCircle,
@@ -298,6 +304,9 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "quote.bubble": IconQuote,
   "questionmark.bubble": IconMessageCircleQuestion,
   "exclamationmark.shield": IconShieldQuestion,
+  "checkmark.shield": IconShieldCheck,
+  "hand.raised": IconHandStop,
+  "clock.badge.xmark": IconClockX,
   "bubble.left.and.bubble.right": IconMessage,
   "bubble.left": IconMessage,
   "plus.bubble": IconMessagePlus,

@@ -1,0 +1,89 @@
+/*
+ * nuko: the Bots-first layout in Glass. Keyed on both root markers, [data-nuko-glass] (the
+ * built-in Glass theme) and [data-nuko-layout] (the layout), so neither Classic nor another theme
+ * matches any of it. It reuses Glass's --glass-* tokens and adds no material of its own: the
+ * switch sits on the sidebar's frost, so the only new layer is the phone tab bar's frost.
+ */
+
+/* Attention, work and the tab bar's symbols, in Glass's dusk palette. No blue. */
+:root[data-nuko-glass][data-nuko-layout] {
+  --nuko-count: var(--ring);
+  --nuko-count-foreground: var(--primary-foreground);
+  --nuko-unread: var(--ring);
+  --nuko-working: #3f7d5c;
+  --nuko-nav-bots: #3f7d5c;
+  --nuko-nav-threads: #7b3f78;
+  /* The switch: a tinted track on the frost, the chosen segment a lighter pane on it. */
+  --nuko-segment-track: rgb(33 26 43 / 7%);
+  --nuko-segment-selected: rgb(255 255 255 / 72%);
+  --nuko-segment-shadow: 0 1px 2px rgb(52 32 58 / 16%), 0 0 0 0.5px rgb(52 32 58 / 8%);
+  --nuko-pill: rgb(255 255 255 / 55%);
+}
+
+:root.dark[data-nuko-glass][data-nuko-layout] {
+  --nuko-working: #8fcfaa;
+  --nuko-nav-bots: #8fcfaa;
+  --nuko-nav-threads: #d9a9d4;
+  --nuko-segment-track: rgb(255 255 255 / 7%);
+  --nuko-segment-selected: rgb(255 255 255 / 15%);
+  --nuko-segment-shadow: 0 1px 2px rgb(0 0 0 / 35%), 0 0 0 0.5px rgb(255 255 255 / 8%);
+  --nuko-pill: rgb(255 255 255 / 8%);
+}
+
+@media not (prefers-reduced-transparency: reduce) {
+  @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+    /* Hairlines inside the workspace take the glass edge, as the seam does. */
+    :root[data-nuko-glass][data-nuko-layout] [data-workspace-area="bots"] header,
+    :root[data-nuko-glass][data-nuko-layout] [data-nuko-worker-strip],
+    :root[data-nuko-glass][data-nuko-layout] [data-nuko-tabbar] {
+      border-color: var(--glass-edge);
+    }
+
+    /*
+     * The phone tab bar over a page: dense frost on a layer behind its buttons, as the composer
+     * has. The bar is fixed, so it is its own stacking context and the layer stays inside it.
+     */
+    :root[data-nuko-glass][data-nuko-layout] [data-nuko-tabbar] {
+      background-color: transparent;
+    }
+
+    :root[data-nuko-glass][data-nuko-layout] [data-nuko-tabbar="page"]::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      background-color: var(--glass-pane-dense);
+      -webkit-backdrop-filter: var(--glass-frost);
+      backdrop-filter: var(--glass-frost);
+      pointer-events: none;
+    }
+
+    /*
+     * The tab bar at the foot of the list's sheet: a near-solid layer over the sheet's own
+     * frost, down through the home indicator's inset, so the page under the sheet never reads
+     * through behind its labels. Its z-index makes the bar the layer's stacking context.
+     */
+    :root[data-nuko-glass][data-nuko-layout] [data-nuko-tabbar="sheet"] {
+      position: relative;
+    }
+
+    :root[data-nuko-glass][data-nuko-layout] [data-nuko-tabbar="sheet"]::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 calc(-1 * env(safe-area-inset-bottom, 0px));
+      z-index: -1;
+      background-color: rgb(var(--glass-tint) / max(var(--glass-dense-alpha), 0.92));
+      -webkit-backdrop-filter: var(--glass-frost);
+      backdrop-filter: var(--glass-frost);
+      pointer-events: none;
+    }
+  }
+}
+
+/* Without frost the switch keeps solid segments, so its contrast never depends on the wallpaper. */
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-nuko-glass][data-nuko-layout] {
+    --nuko-segment-selected: var(--background);
+    --nuko-pill: var(--background);
+  }
+}

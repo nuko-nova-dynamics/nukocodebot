@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
@@ -56,18 +57,20 @@ export function MissingWorkspaceCard({
       <Text className="font-mono text-xs text-warning-foreground">{workspace.path}</Text>
       {canMove ? (
         <View className="gap-2">
-          <Button
-            label={workspace.changeProject ? gt`Change project folder` : gt`Choose folder`}
-            onPress={() =>
-              navigation.dispatch(
-                StackActions.push("ThreadWorkspaceFolder", {
-                  environmentId: thread.environmentId,
-                  threadId: thread.id,
-                  mode: workspace.changeProject ? "project-directory" : "directory",
-                }),
-              )
-            }
-          />
+          {nukoIsBot(thread, true) ? null : ( // nuko: a Bot keeps its No project folder
+            <Button
+              label={workspace.changeProject ? gt`Change project folder` : gt`Choose folder`}
+              onPress={() =>
+                navigation.dispatch(
+                  StackActions.push("ThreadWorkspaceFolder", {
+                    environmentId: thread.environmentId,
+                    threadId: thread.id,
+                    mode: workspace.changeProject ? "project-directory" : "directory",
+                  }),
+                )
+              }
+            />
+          )}
           <Button label={gt`Continue without project`} onPress={() => open("scratch")} />
         </View>
       ) : null}

@@ -58,6 +58,7 @@ import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -68,6 +69,9 @@ import * as ThreadLaunchService from "./ThreadLaunchService.ts";
 import * as ThreadForkService from "./ThreadForkService.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import { routineScheduledTasks } from "../nuko/routines/routineTasks.ts";
+import { nukoLayerBotHome } from "../nuko/botHome.ts"; // nuko:
+import { nukoLayerBotTools } from "../nuko/botTools/runtimePolicy.ts"; // nuko:
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
@@ -82,8 +86,11 @@ const layerWorkspaceFoldersProvided = WorkspaceFolders.layer.pipe(
   Layer.provide(Layer.mergeAll(ProjectStore.layer, TaskFolderStore.layer, GitVcsDriver.layer)),
 );
 
-const layerRuntimePolicyProvided = RuntimePolicy.layerFromProjectStore.pipe(
-  Layer.provide(layerWorkspaceFoldersProvided),
+const layerRuntimePolicyProvided = nukoLayerBotTools.pipe(
+  Layer.provide(nukoLayerBotHome), // nuko: a Bot's own skills, after its home project
+  Layer.provide(
+    RuntimePolicy.layerFromProjectStore.pipe(Layer.provide(layerWorkspaceFoldersProvided)),
+  ), // nuko: a Bot's home project
   Layer.provide(ProjectStore.layer),
 );
 
@@ -315,16 +322,24 @@ const layerSecretRequestsProvided = SecretRequests.layer.pipe(
 const layerFeedbackStoreProvided = FeedbackStore.layer.pipe(
   Layer.provide(layerThreadManagementProvided),
 );
-const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
+// nuko: a routine's task runs as fresh workers under its Bot, one at a time.
+const layerScheduledTaskProvided = routineScheduledTasks(
+  ScheduledTaskService.layer,
+  ProjectionStore.layer,
+).pipe(
   Layer.provide(
     Layer.mergeAll(
       layerThreadLaunchProvided,
       layerThreadManagementProvided,
       layerManagedProjectFoldersProvided,
       layerSecretRequestsProvided,
+      // nuko: the dream's day review reads linked machines' threads.
+      PeerForwarding.layer.pipe(Layer.provide(layerThreadManagementProvided)),
       ProcessRunner.layer,
     ),
   ),
+  // Layers memoize by reference, so these are the links Settings and agents use.
+  Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer))),
 );
 const layerThreadWorkspaceServiceProvided = ThreadWorkspaceService.layer.pipe(
   Layer.provide(

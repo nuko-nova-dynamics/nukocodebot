@@ -65,10 +65,16 @@ export const SCENARIOS = [
     file: `${FIXTURES}/multi_turn/registry_transcript.ndjson`,
   },
   {
+    id: "plain-reply",
+    name: "Plain reply",
+    file: "./dev-replay/plain_reply_transcript.ndjson",
+  },
+  {
     id: "command-output",
     name: "Command output",
     file: "./dev-replay/command_output_transcript.ndjson",
   },
+  { id: "send-to-user", name: "Send to user", file: "./dev-replay/send_to_user_transcript.ndjson" }, // nuko: a private Bot turn's send_to_user
   // scripts/metrics/web/client-metrics.ts: a heavy timeline that seeds fast, and a turn that streams for minutes.
   { id: "bench-heavy", name: "Heavy turn", file: "./dev-replay/bench_heavy_transcript.ndjson" },
   { id: "bench-stream", name: "Long stream", file: "./dev-replay/bench_stream_transcript.ndjson" },

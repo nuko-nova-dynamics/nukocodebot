@@ -294,6 +294,7 @@ export const layer = HttpApiBuilder.group(
             projection: snapshot.projection,
             snapshotSequence: snapshot.snapshotSequence,
             pruneOffWindowMessages,
+            ...(snapshot.hasOlderRows === true ? { hasOlderRows: true } : {}),
           });
           const payload = {
             snapshotSequence: snapshot.snapshotSequence,

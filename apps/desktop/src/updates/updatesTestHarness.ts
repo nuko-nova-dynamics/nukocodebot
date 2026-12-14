@@ -37,6 +37,7 @@ export interface UpdatesHarnessOptions {
   readonly backendInstances?: ReadonlyArray<DesktopBackendPool.DesktopBackendInstance>;
   readonly env?: Record<string, string | undefined>;
   readonly platform?: NodeJS.Platform;
+  readonly appUpdateYml?: string;
   readonly packageType?: string | undefined;
   readonly installRecord?: string | undefined;
   readonly policy?: DesktopUpdatePolicy.UpdatePolicy;
@@ -51,6 +52,8 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
   let checkCount = 0;
   let quitAndInstallCount = 0;
   let downloadCount = 0;
+  // Seconds since the user last typed or moved the pointer.
+  let idleSeconds = 3_600;
   let allowDowngrade = false;
   const checkAllowedDowngrade: boolean[] = [];
   let fullChangelog = false;
@@ -120,6 +123,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
   } satisfies ElectronUpdater.ElectronUpdater["Service"]);
 
   const layerPowerMonitor = Layer.mock(ElectronPowerMonitor.ElectronPowerMonitor, {
+    getSystemIdleTime: Effect.sync(() => idleSeconds),
     onSimpleEvent: (eventName, listener) =>
       Effect.acquireRelease(
         Effect.sync(() => addListener(eventName, listener)),
@@ -266,6 +270,9 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
         ? (installRecords.get(path) ?? previousInstallRecord)
         : undefined;
       if (installRecord !== undefined) return Effect.succeed(installRecord);
+      if (path === "/missing/resources/app-update.yml" && options.appUpdateYml !== undefined) {
+        return Effect.succeed(options.appUpdateYml);
+      }
       return path === "/missing/resources/package-type" && options.packageType !== undefined
         ? Effect.succeed(options.packageType)
         : Effect.fail(
@@ -308,6 +315,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     Layer.provideMerge(layerUpdater),
     Layer.provideMerge(layerPowerMonitor),
     Layer.provideMerge(layerWindow),
+    Layer.provideMerge(layerPowerMonitor),
     Layer.provideMerge(layerBackend),
     Layer.provideMerge(layerSshEnvironment),
     Layer.provideMerge(DesktopState.layer),
@@ -337,6 +345,9 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     deletedFiles,
     previousInstallRecord: () => previousInstallRecord,
     downloadCount: () => downloadCount,
+    setIdleSeconds: (seconds: number) => {
+      idleSeconds = seconds;
+    },
     feedUrls: (): ElectronUpdater.ElectronUpdaterFeedUrl[] => feedUrls,
     fullChangelog: () => fullChangelog,
     /** Whether each feed check could offer an older release, and the flag now. */

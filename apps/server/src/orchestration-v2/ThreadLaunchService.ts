@@ -1,9 +1,13 @@
+import type { NukoBotTurn } from "@t3tools/contracts"; // nuko:
+import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
+import { NUKO_BRANCH_NAME_TIMEOUT } from "../nuko/branchNameTimeout.ts"; // nuko:
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
+  type ThreadBotConfig,
   type ChatAttachment,
   type MessageId,
   type ModelSelection,
@@ -74,7 +78,7 @@ import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
-const BRANCH_NAME_TIMEOUT = "20 seconds";
+const BRANCH_NAME_TIMEOUT = NUKO_BRANCH_NAME_TIMEOUT; // nuko:
 
 export type ThreadLaunchWorkspaceStrategy =
   | { readonly type: "root"; readonly branch?: string | undefined }
@@ -95,6 +99,9 @@ export interface ThreadLaunchInitialMessage {
   readonly messageId?: MessageId;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
+  readonly nukoSenderDevice?: string | undefined; // nuko: sender device
+  readonly nukoBotTurn?: NukoBotTurn; // nuko:
+  readonly linkedSender?: import("@t3tools/contracts").OrchestrationV2LinkedSender; // nuko:
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly context?: import("@t3tools/contracts").OrchestrationMessageContext | undefined;
@@ -135,6 +142,10 @@ export interface ThreadLaunchInput {
   readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
   /** The workflow run this thread is an agent step of. */
   readonly workflowRun?: OrchestrationV2WorkflowOrigin;
+  /** The thread that launched this one, whose group it joins as a worker. */
+  readonly groupedUnderThreadId?: ThreadId;
+  /** Starts the thread as a Bot. */
+  readonly botConfig?: ThreadBotConfig;
 }
 
 type PreparationInput = Pick<
@@ -1617,9 +1628,13 @@ const make = Effect.gen(function* () {
               ...(input.initialMessage.scheduledTaskId === undefined
                 ? {}
                 : { scheduledTaskId: input.initialMessage.scheduledTaskId }),
+              ...(input.initialMessage.linkedSender === undefined // nuko:
+                ? {} // nuko:
+                : { linkedSender: input.initialMessage.linkedSender }), // nuko:
               ...(input.initialMessage.senderThreadId === undefined
                 ? {}
                 : { senderThreadId: input.initialMessage.senderThreadId }),
+              ...nukoCopyBotTurn(input.initialMessage), // nuko:
               attachments: input.initialMessage.attachments,
               ...(input.initialMessage.context ? { context: input.initialMessage.context } : {}),
               ...(input.initialMessage.outputSchema === undefined
@@ -1655,6 +1670,10 @@ const make = Effect.gen(function* () {
               ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
               ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
               ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
+              ...(input.groupedUnderThreadId === undefined
+                ? {}
+                : { groupedUnderThreadId: input.groupedUnderThreadId }),
+              ...(input.botConfig === undefined ? {} : { botConfig: input.botConfig }),
               createdBy: input.createdBy,
               creationSource: input.creationSource,
               ...(initialMessage === undefined

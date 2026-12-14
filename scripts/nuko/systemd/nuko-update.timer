@@ -1,0 +1,10 @@
+[Unit]
+Description=Schedule Nuko update
+
+[Timer]
+# Installs a new main within minutes; a run skipped for a busy thread retries at the next one.
+OnCalendar=*:0/10
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1039,7 +1039,11 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       Stream.runForEach(engine.streamDomainEvents, (event) => {
         if (event.type !== "thread.pull-request-synced") return Effect.void;
         const unread = visibleThreadPullRequests(event.payload.pullRequests ?? []).flatMap((link) =>
-          link.watch === undefined || lives.has(lifeKeyOf(event.threadId, link, link.watch))
+          link.watch === undefined ||
+          (lives.has(lifeKeyOf(event.threadId, link, link.watch)) &&
+            // nuko: A push in the thread clears the watch's checks answer. Reading now records the
+            // new head before the pushing run ends, which outdates a queued wake about the old one.
+            link.watch.checksPending !== undefined)
             ? []
             : [threadPullRequestKeyOf(link)],
         );

@@ -1,4 +1,5 @@
 import { requireOptionalNativeModule } from "expo";
+import Constants from "expo-constants";
 
 import { m, type MessageResolver } from "../i18n/messages";
 import {
@@ -28,6 +29,7 @@ async function updateTimeline(
   publishedAt: number,
   resolve: MessageResolver,
 ) {
+  if (Constants.expoConfig?.extra?.nukoIosAdHoc === true) return; // nuko: omit the widget extension.
   if (!requireOptionalNativeModule("ExpoWidgets")) return;
   const { default: widget } = await import("./AgentActivityWidget");
   widget.updateTimeline(agentActivityWidgetTimeline(source, publishedAt, resolve));

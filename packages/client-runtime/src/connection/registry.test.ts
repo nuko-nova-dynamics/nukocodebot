@@ -1,6 +1,7 @@
 import {
   type DesktopSshEnvironmentTarget,
   EnvironmentId,
+  nukoRelayHealthDescriptor, // nuko:
   type OrchestrationV2ShellSnapshot,
   ORCHESTRATION_PROTOCOL_VERSION,
   type ServerConfig,
@@ -791,7 +792,7 @@ describe("EnvironmentRegistry", () => {
   );
 
   it.effect(
-    "wakes a backed-off T3 Connect environment when discovery reports a fresh online check, and ignores offline or stale checks",
+    "wakes a backed-off Nuko Connect environment when discovery reports a fresh online check, and ignores offline or stale checks",
     () =>
       Effect.gen(function* () {
         const environmentId = RELAY_TARGET.environmentId;
@@ -1004,6 +1005,93 @@ describe("EnvironmentRegistry", () => {
           expect(yield* entry(second)).toBeUndefined();
         }).pipe(Effect.provide(harness.layer), Effect.scoped);
       }),
+  );
+
+  // nuko: a Nuko host on the same T3 Connect account marks its relay health answer.
+  it.effect("does not save an account environment whose health check is a Nuko host", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness([], [], []);
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        const nuko = RELAY_TARGET.environmentId;
+        const upstream = SECOND_RELAY_TARGET.environmentId;
+        const endpoint = {
+          httpBaseUrl: "https://relay.example.test",
+          wsBaseUrl: "wss://relay.example.test",
+          providerKind: "manual" as const,
+        };
+        const online = (environmentId: EnvironmentId, protocol: number) =>
+          [
+            environmentId,
+            {
+              environment: {
+                environmentId,
+                label: environmentId,
+                endpoint,
+                linkedAt: "2026-09-15T00:00:00Z",
+              },
+              availability: "online" as const,
+              status: Option.some({
+                environmentId,
+                endpoint,
+                status: "online" as const,
+                checkedAt: "2026-12-07T00:00:00Z",
+                descriptor: {
+                  environmentId,
+                  label: environmentId,
+                  platform: { os: "linux" as const, arch: "x64" as const },
+                  serverVersion: "0.0.0",
+                  orchestrationProtocolVersion: protocol,
+                  capabilities: { repositoryIdentity: false },
+                },
+              }),
+              error: Option.none(),
+            },
+          ] as const;
+        const state =
+          yield* SubscriptionRef.make<RelayEnvironmentDiscovery.RelayEnvironmentDiscoveryState>(
+            RelayEnvironmentDiscovery.EMPTY_RELAY_ENVIRONMENT_DISCOVERY_STATE,
+          );
+        const subscribed = yield* Deferred.make<void>();
+        yield* adoptDiscoveredEnvironments().pipe(
+          Effect.provideService(
+            RelayEnvironmentDiscovery.RelayEnvironmentDiscovery,
+            RelayEnvironmentDiscovery.RelayEnvironmentDiscovery.of({
+              state,
+              refresh: Deferred.succeed(subscribed, undefined),
+            }),
+          ),
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(subscribed);
+        yield* SubscriptionRef.set(state, {
+          ...RelayEnvironmentDiscovery.EMPTY_RELAY_ENVIRONMENT_DISCOVERY_STATE,
+          refreshing: true,
+        });
+        const nukoProtocol = nukoRelayHealthDescriptor({
+          environmentId: nuko,
+          label: "nuko",
+          platform: { os: "linux", arch: "x64" },
+          serverVersion: "0.0.0",
+          orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
+          capabilities: { repositoryIdentity: false },
+        }).orchestrationProtocolVersion!;
+        // Upstream's own environment is listed after the Nuko one, so its save follows that skip.
+        yield* SubscriptionRef.set(state, {
+          ...RelayEnvironmentDiscovery.EMPTY_RELAY_ENVIRONMENT_DISCOVERY_STATE,
+          listed: true,
+          environments: new Map([
+            online(nuko, nukoProtocol),
+            online(upstream, ORCHESTRATION_PROTOCOL_VERSION),
+          ]),
+        });
+        yield* SubscriptionRef.changes(registry.entries).pipe(
+          Stream.filter((entries) => entries.has(upstream)),
+          Stream.runHead,
+        );
+        expect((yield* SubscriptionRef.get(registry.entries)).has(nuko)).toBe(false);
+      }).pipe(Effect.provide(harness.layer), Effect.scoped);
+    }),
   );
 
   it.effect.each([false])(
@@ -1878,7 +1966,7 @@ describe("EnvironmentRegistry routes", () => {
   const lanRegistration = (target = LAN_TARGET, profile = LAN_PROFILE) =>
     new BearerConnectionRegistration({ target, profile, credential: BEARER_CREDENTIAL });
 
-  it.effect("adds a paired LAN route ahead of T3 Connect instead of replacing it", () =>
+  it.effect("adds a paired LAN route ahead of Nuko Connect instead of replacing it", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness([RELAY_TARGET]);
       yield* Effect.gen(function* () {
@@ -1924,7 +2012,7 @@ describe("EnvironmentRegistry routes", () => {
     }),
   );
 
-  it.effect("signing out of T3 Connect keeps an environment that still has a LAN route", () =>
+  it.effect("signing out of Nuko Connect keeps an environment that still has a LAN route", () =>
     Effect.gen(function* () {
       // Paired with a code minted over Connect, so it belongs to the signed-in account.
       const pairedOverConnect = new BearerConnectionTarget({

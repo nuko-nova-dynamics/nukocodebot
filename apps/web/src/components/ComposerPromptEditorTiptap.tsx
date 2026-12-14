@@ -51,6 +51,10 @@ import {
   encodeComposerContextClipboardHtml,
 } from "@t3tools/shared/composerContextClipboard";
 import {
+  nukoNextDraftAnswerBinding,
+  type NukoDraftAnswerBinding,
+} from "@t3tools/shared/nuko/chatCards";
+import {
   createContext,
   use,
   useEffect,
@@ -224,6 +228,10 @@ export interface ComposerPromptEditorProps {
   containerClassName?: string;
   className?: string;
   placeholderClassName?: string;
+  /** Persisted Bot question-card binding for this draft, carried in ProseMirror undo history. */
+  nukoAnswer?: NukoDraftAnswerBinding | null | undefined;
+  /** Bot question-card binding locked when typing begins from an empty composer. */
+  nukoAnswerOnStart?: NukoDraftAnswerBinding | undefined;
   onChange: (
     nextValue: string,
     nextCursor: number,
@@ -234,6 +242,8 @@ export interface ComposerPromptEditorProps {
     textChanged: boolean,
     /** True when the change came from undo or redo. */
     fromHistory?: boolean,
+    /** Card binding restored from ProseMirror history when `fromHistory` is true. */
+    restoredNukoAnswer?: NukoDraftAnswerBinding | null,
   ) => void;
   onVisibleSelectionChange?: () => void;
   onCommandKeyDown?: (key: string, event: KeyboardEvent, isTaskItem?: boolean) => boolean;
@@ -1104,6 +1114,89 @@ export function ComposerPromptEditorTiptap(props: ComposerPromptEditorProps) {
   );
 }
 
+function sameNukoAnswerBinding(
+  a: NukoDraftAnswerBinding | null | undefined,
+  b: NukoDraftAnswerBinding | null | undefined,
+): boolean {
+  const left = a ?? null;
+  const right = b ?? null;
+  if (left === right) return true;
+  if (left === null || right === null || left.kind !== right.kind) return false;
+  return (
+    left.kind === "message" ||
+    (right.kind === "question" &&
+      left.questionId === right.questionId &&
+      left.question === right.question)
+  );
+}
+
+interface ComposerNukoAnswerStorage {
+  readConfig:
+    | (() => {
+        readonly nukoAnswer: NukoDraftAnswerBinding | null;
+        readonly nukoAnswerOnStart: NukoDraftAnswerBinding | undefined;
+      })
+    | null;
+}
+
+function bindNukoAnswerConfig(
+  editor: TiptapEditor,
+  readConfig: NonNullable<ComposerNukoAnswerStorage["readConfig"]>,
+) {
+  const storage = (editor.storage as { "composer-nuko-answer"?: ComposerNukoAnswerStorage })[
+    "composer-nuko-answer"
+  ];
+  if (storage) storage.readConfig = readConfig;
+}
+
+/** Records the draft's Bot question-card binding on `doc` so ProseMirror undo/redo restores it. */
+const ComposerNukoAnswerExtension = Extension.create<
+  Record<string, never>,
+  ComposerNukoAnswerStorage
+>({
+  name: "composer-nuko-answer",
+  addGlobalAttributes() {
+    return [
+      {
+        types: ["doc"],
+        attributes: {
+          nukoAnswer: { default: null },
+        },
+      },
+    ];
+  },
+  addStorage() {
+    return { readConfig: null };
+  },
+  dispatchTransaction({ transaction, next }) {
+    if (
+      transaction.docChanged &&
+      !isHistoryTransaction(transaction) &&
+      transaction.getMeta("addToHistory") !== false
+    ) {
+      const config = this.storage.readConfig?.();
+      if (config) {
+        const beforeBinding = (this.editor.state.doc.attrs.nukoAnswer ??
+          null) as NukoDraftAnswerBinding | null;
+        const afterAttr = (transaction.doc.attrs.nukoAnswer ??
+          null) as NukoDraftAnswerBinding | null;
+        if (sameNukoAnswerBinding(beforeBinding, afterAttr)) {
+          const nextBinding = nukoNextDraftAnswerBinding(
+            serializeEditorDoc(this.editor.state.doc).value,
+            beforeBinding,
+            serializeEditorDoc(transaction.doc).value,
+            config.nukoAnswerOnStart,
+          );
+          if (!sameNukoAnswerBinding(afterAttr, nextBinding)) {
+            transaction.setDocAttribute("nukoAnswer", nextBinding);
+          }
+        }
+      }
+    }
+    next(transaction);
+  },
+});
+
 /** Decide grouping in dispatch middleware before the history plugin applies the transaction. */
 const ComposerUndoGroupingExtension = Extension.create<
   Record<string, never>,
@@ -1146,6 +1239,7 @@ function createComposerExtensions(richText: boolean) {
     // Ctrl/Cmd+click would node-select and outline the whole line (Wispr Flow holds Ctrl to dictate).
     Paragraph.extend({ selectable: false }),
     ComposerUndoGroupingExtension,
+    ComposerNukoAnswerExtension,
     ComposerTextDirectionExtension,
     ComposerMentionExtension,
     ComposerSkillExtension,
@@ -1291,6 +1385,10 @@ function ComposerPromptEditorTiptapInner(
     isPathQueryActive,
     importContextFragment,
   }));
+  const readNukoAnswerConfig = useStableCallback(() => ({
+    nukoAnswer: props.nukoAnswer ?? null,
+    nukoAnswerOnStart: props.nukoAnswerOnStart,
+  }));
 
   const { environmentId } = use(ComposerContextActionsContext);
   const modelKeys = useAtomValue(modelMentionKeysAtom(environmentId ?? ""));
@@ -1402,6 +1500,7 @@ function ComposerPromptEditorTiptapInner(
       [updated.state.selection.$from.nodeBefore, updated.state.selection.$from.nodeAfter].some(
         (node) => node?.isInline && node.isAtom && !node.isText && node.type.name !== "hardBreak",
       );
+    const fromHistory = isHistoryTransaction(transaction);
     readCallbacks().onChange(
       nextValue,
       nextCursor,
@@ -1409,7 +1508,10 @@ function ComposerPromptEditorTiptapInner(
       suppressTrigger,
       contextIds,
       previousSnapshot.value !== nextValue,
-      isHistoryTransaction(transaction),
+      fromHistory,
+      fromHistory
+        ? ((updated.state.doc.attrs.nukoAnswer ?? null) as NukoDraftAnswerBinding | null)
+        : undefined,
     );
   };
 
@@ -1565,6 +1667,10 @@ function ComposerPromptEditorTiptapInner(
   const editor = useEditor(
     {
       extensions: richText ? RICH_TEXT_EXTENSIONS : PLAIN_TEXT_EXTENSIONS,
+      // nuko: upstream hydrates the initial doc (with the nukoAnswer attr) in the controlled-value effect.
+      onCreate: ({ editor: created }) => {
+        bindNukoAnswerConfig(created, readNukoAnswerConfig);
+      },
       editable: !disabled,
       // The composer parses pasted and dropped text itself; paste rules would restyle literal `*`.
       enablePasteRules: false,
@@ -2139,13 +2245,16 @@ function ComposerPromptEditorTiptapInner(
       } else {
         editor.view.updateState(
           EditorState.create({
-            doc: editor.schema.nodeFromJSON(
-              buildDocJson(value, skillLabelFor, {
+            doc: editor.schema.nodeFromJSON({
+              ...buildDocJson(value, skillLabelFor, {
                 styling: richText,
                 literalText,
                 isKnownModel,
               }),
-            ),
+              attrs: {
+                nukoAnswer: value.trim() === "" ? null : readNukoAnswerConfig().nukoAnswer, // nuko:
+              },
+            }),
             plugins: editor.state.plugins,
           }),
         );
@@ -2158,25 +2267,32 @@ function ComposerPromptEditorTiptapInner(
         // Hydrate initial drafts here instead of passing content to useEditor, which would rebuild doc JSON on every render.
         editor.view.updateState(
           EditorState.create({
-            doc: editor.schema.nodeFromJSON(
-              buildDocJson(value, skillLabelFor, {
+            doc: editor.schema.nodeFromJSON({
+              ...buildDocJson(value, skillLabelFor, {
                 styling: richText,
                 literalText,
                 isKnownModel,
               }),
-            ),
+              attrs: { nukoAnswer: value.trim() === "" ? null : readNukoAnswerConfig().nukoAnswer }, // nuko:
+            }),
             plugins: editor.state.plugins,
           }),
         );
       }
     } else if (previousSnapshot.value !== value) {
       saveCitationDraft(editor, previousSnapshot.value, draftKey);
-      editor.commands.setContent(
-        buildDocJson(value, skillLabelFor, { styling: richText, literalText, isKnownModel }),
-        {
-          emitUpdate: false,
-        },
-      );
+      const expectedNukoAnswer = value.trim() === "" ? null : readNukoAnswerConfig().nukoAnswer;
+      editor
+        .chain()
+        .setContent(
+          buildDocJson(value, skillLabelFor, { styling: richText, literalText, isKnownModel }),
+          { emitUpdate: false },
+        )
+        .command(({ tr }) => {
+          tr.setDocAttribute("nukoAnswer", expectedNukoAnswer);
+          return true;
+        })
+        .run();
     }
     selectMarkdownOffset(editor, value, normalizedExpandedCursor);
     const map = serializeEditorDoc(editor.state.doc);
@@ -2223,8 +2339,24 @@ function ComposerPromptEditorTiptapInner(
     richText,
     skillLabelFor,
     isKnownModel,
+    readNukoAnswerConfig,
     value,
   ]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors external Bot card binding changes (e.g. Answer next / Send a message instead) into the ProseMirror doc attribute so subsequent delete+undo restores the latest choice
+  useLayoutEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    bindNukoAnswerConfig(editor, readNukoAnswerConfig);
+    const expected = value.trim() === "" ? null : (props.nukoAnswer ?? null);
+    const current = (editor.state.doc.attrs.nukoAnswer ?? null) as NukoDraftAnswerBinding | null;
+    if (sameNukoAnswerBinding(current, expected)) return;
+    editor.view.dispatch(
+      editor.state.tr
+        .setDocAttribute("nukoAnswer", expected)
+        .setMeta("addToHistory", false)
+        .setMeta(SILENT_SELECTION_META, true),
+    );
+  }, [editor, props.nukoAnswer, readNukoAnswerConfig, value]);
 
   // KeepAlive threads stay mounted out of sight; save and close any open citation comment before
   // another thread takes the viewport so its portal popover does not float over the active thread.

@@ -1,5 +1,9 @@
 import { NodeHttpServer } from "@effect/platform-node";
-import { type ExecutionEnvironmentDescriptor, OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  type ExecutionEnvironmentDescriptor,
+  OrchestratorMcpFailure,
+  ThreadId,
+} from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -38,7 +42,12 @@ import * as PeerMcpClient from "./PeerMcpClient.ts";
 import * as PeerNameLookup from "./PeerNameLookup.ts";
 
 /** What B's probe saw: the calling client and the modes it may start work with. */
-const Probe = Schema.Struct({ caller: Schema.String, modes: Schema.String });
+const Probe = Schema.Struct({
+  caller: Schema.String,
+  modes: Schema.String,
+  senderEnvironment: Schema.optionalKey(Schema.String),
+  attestation: Schema.optionalKey(Schema.String),
+});
 
 const ProbeToolkit = Toolkit.make(
   Tool.make("probe", {
@@ -64,6 +73,16 @@ const probeHandlers = McpToolAccess.toLayer(ProbeToolkit, {
         return {
           caller: scope.client?.label ?? "none",
           modes: `${modes.runtimeMode}/${modes.interactionMode}`,
+          ...(scope.client?.senderThread === undefined
+            ? {}
+            : {
+                senderEnvironment: scope.client.senderThread.environmentId,
+                ...(scope.client.senderThread.nukoBotTurn === undefined
+                  ? {}
+                  : {
+                      attestation: JSON.stringify(scope.client.senderThread.nukoBotTurn),
+                    }),
+              }),
         };
       }),
     ),
@@ -115,6 +134,36 @@ const serveApart = (descriptor: ExecutionEnvironmentDescriptor) =>
   Layer.build(Layer.fresh(NodeHttpServer.layerTest)).pipe(
     Effect.flatMap((server) => serveB(descriptor).pipe(Effect.provideContext(server))),
   );
+
+it.effect("uses the approved peer session identity for a linked Bot attestation", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const pairing = yield* b.auth.issuePairingCredential({
+        access: "full-access",
+        purpose: "peer-link",
+      });
+      yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "full-access" });
+      const turn = { bot: "Bot", actsForMe: true as const };
+      const result = yield* a.peer.call({
+        environmentId: box.environmentId,
+        tool: "probe",
+        arguments: {},
+        limits: { runtimeMode: "full-access", interactionMode: "default" },
+        sender: {
+          environmentId: box.environmentId,
+          threadId: ThreadId.make("sender"),
+          title: "Bot",
+          nukoBotTurn: turn,
+        },
+        success: Probe,
+      });
+      expect(result.senderEnvironment).toBe(laptop.environmentId);
+      expect(result.attestation).toBe(JSON.stringify(turn));
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
 
 it.effect("links with a pairing code, and the peer holds its agents to the limits they carry", () =>
   Effect.scoped(

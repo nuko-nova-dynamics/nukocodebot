@@ -1,6 +1,8 @@
 import { msg, plural, part } from "gt-react";
 import { m } from "~/i18n/messages";
 import type { ChatComposerProps } from "./ChatComposer";
+import { clearNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing"; // nuko:
+import { nukoNormalizeDraftAnswerBinding } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import {
   type ComposerContextRecord,
   type EnvironmentId,
@@ -342,17 +344,40 @@ export function useComposerStash(input: {
           })
         : reference.source;
     });
+    const currentKey = composerTargetKey(composerDraftTarget);
+    const sameThreadBinding =
+      entry.nukoAnswer !== undefined && entry.nukoAnswerThreadKey === currentKey
+        ? nukoNormalizeDraftAnswerBinding(entry.nukoAnswer)
+        : null;
     const currentPrompt = promptRef.current;
+    const hadText = currentPrompt.trim().length > 0;
+    const existingBinding = getComposerDraft(composerDraftTarget)?.nukoAnswer ?? null;
     const nextPrompt =
       restoredPrompt.length === 0
         ? currentPrompt
-        : currentPrompt.trim().length
+        : hadText
           ? `${currentPrompt.replace(/\s+$/, "")}\n\n${restoredPrompt}`
           : restoredPrompt;
     let promptChanged = nextPrompt !== currentPrompt;
     if (promptChanged) {
       promptRef.current = nextPrompt;
-      setComposerDraftPrompt(composerDraftTarget, nextPrompt);
+      setComposerDraftPrompt(
+        composerDraftTarget,
+        nextPrompt,
+        hadText ? undefined : (sameThreadBinding ?? { kind: "message" }),
+      );
+      // Appending another draft onto a question-bound draft must not silently send it to that card.
+      if (
+        hadText &&
+        existingBinding?.kind === "question" &&
+        !(
+          sameThreadBinding?.kind === "question" &&
+          sameThreadBinding.questionId === existingBinding.questionId
+        )
+      ) {
+        clearNukoAnswerChoice(currentKey, existingBinding.questionId);
+        useComposerDraftStore.getState().setNukoAnswer(composerDraftTarget, { kind: "message" });
+      }
       setComposerCursor(collapseExpandedComposerCursor(nextPrompt, nextPrompt.length));
       setComposerTrigger(null);
     }
@@ -723,6 +748,9 @@ export function useComposerStash(input: {
     stashInFlightRef.current.add(snapshotKey);
 
     const stashTarget = composerDraftTarget;
+    const stashedNukoAnswer = getComposerDraft(stashTarget)?.nukoAnswer ?? null;
+    const stashedNukoAnswerThreadKey =
+      stashedNukoAnswer === null ? null : composerTargetKey(stashTarget);
     const movedQueuedMessage = editingQueuedMessage ?? null;
     const entryId = randomUUID();
     const stashAndEncode = async () => {
@@ -740,6 +768,12 @@ export function useComposerStash(input: {
         unreadableImageNames: [],
         pendingImageCount: images.length,
         ...(stashedRecords.length > 0 ? { records: stashedRecords } : {}),
+        ...(stashedNukoAnswer !== null && stashedNukoAnswerThreadKey !== null
+          ? {
+              nukoAnswer: stashedNukoAnswer,
+              nukoAnswerThreadKey: stashedNukoAnswerThreadKey,
+            }
+          : {}),
       });
 
       // A full or rejected write kept nothing, so leave the composer untouched.
@@ -798,6 +832,7 @@ export function useComposerStash(input: {
           removeComposerDraftPreviewAnnotation(stashTarget, annotation.id);
         }
         setComposerDraftPrompt(stashTarget, "");
+        clearNukoAnswerChoice(composerTargetKey(stashTarget));
         for (const image of images) {
           releaseAttachmentUpload(image.id);
         }

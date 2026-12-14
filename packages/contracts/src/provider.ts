@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import { IsoDateTime, ProviderThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
 import { ProjectId, ThreadId } from "./baseSchemas.ts";
 import {
   getProviderAttachmentLimitError,
@@ -45,6 +46,11 @@ export const ProviderMcpSignInStartInput = Schema.Struct({
   threadId: ThreadId,
   providerThreadId: ProviderThreadId,
   server: McpServerName,
+  /**
+   * nuko: a Bot's tools page signs in on the provider instance its rows are checked on. Absent,
+   * as from a chat notice, the requested provider thread is used.
+   */
+  checkedInstanceId: Schema.optional(ProviderInstanceId),
 });
 export type ProviderMcpSignInStartInput = typeof ProviderMcpSignInStartInput.Type;
 

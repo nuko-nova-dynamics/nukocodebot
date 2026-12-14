@@ -1082,7 +1082,18 @@ const harness = Effect.fnUntraced(function* (
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-workflows-" });
-  const database = NodeSqliteClient.layer({ filename: path.join(directory, "state.sqlite") });
+  // Journaled as the server's database is: SQLite's default fsyncs every commit, and on a busy
+  // disk the hundreds of runs one test starts then take minutes.
+  const database = Layer.provideMerge(
+    Layer.effectDiscard(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`PRAGMA journal_mode = WAL;`;
+        yield* sql`PRAGMA synchronous = NORMAL;`;
+      }),
+    ),
+    NodeSqliteClient.layer({ filename: path.join(directory, "state.sqlite") }),
+  );
   yield* Effect.provide(
     Effect.andThen(WorkflowsMigration, WorkflowSkippedRunsMigration).pipe(
       Effect.andThen(WorkflowRunTagsMigration),

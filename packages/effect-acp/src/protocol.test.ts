@@ -677,6 +677,47 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
     }),
   );
 
+  it.effect.each([
+    {
+      name: "the observed process exit",
+      lookup: new AcpError.AcpProcessExitedError({ code: 1 }),
+      reportsLookup: true,
+    },
+    {
+      name: "the write error when the exit lookup fails",
+      lookup: new AcpError.AcpTransportError({
+        operation: "read-process-exit-status",
+        cause: "launcher unavailable",
+      }),
+      reportsLookup: false,
+    },
+  ])("reports $name when the stdout writer fails", ({ lookup, reportsLookup }) =>
+    Effect.gen(function* () {
+      const terminated = yield* Deferred.make<AcpError.AcpError>();
+      const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+        stdio: Stdio.make({
+          args: Effect.succeed([]),
+          stdin: Stream.never,
+          stdout: () => Sink.forEach(() => Effect.die("write EPIPE")),
+          stderr: () => Sink.drain,
+        }),
+        terminationError: Effect.succeed(lookup),
+        serverRequestMethods: new Set(),
+        onTermination: (error) => Deferred.succeed(terminated, error).pipe(Effect.asVoid),
+      });
+      yield* transport.serverProtocol
+        .send(0, { _tag: "Exit", requestId: "1", exit: { _tag: "Success", value: {} } })
+        .pipe(Effect.exit);
+
+      const error = yield* Deferred.await(terminated);
+      if (reportsLookup) assert.strictEqual(error, lookup);
+      else {
+        assert.instanceOf(error, AcpError.AcpTransportError);
+        assert.equal(error.detail, "Failed to write an outgoing ACP message");
+      }
+    }),
+  );
+
   it.effect("drops agent-internal JSON-RPC responses with non-numeric request ids", () =>
     Effect.gen(function* () {
       const { stdio, input } = yield* makeInMemoryStdio();

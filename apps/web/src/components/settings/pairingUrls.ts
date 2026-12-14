@@ -9,7 +9,8 @@ export function resolveDesktopPairingUrl(endpointUrl: string, credential: string
 
 export function resolveHostedPairingUrl(endpointUrl: string, credential: string): string | null {
   const url = new URL(endpointUrl);
-  if (url.protocol !== "https:") {
+  // nuko: direct pairing remains available without a deployed web app.
+  if (url.protocol !== "https:" || !import.meta.env.VITE_HOSTED_APP_URL?.trim()) {
     return null;
   }
 

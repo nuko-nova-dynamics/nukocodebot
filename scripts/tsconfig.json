@@ -2,7 +2,15 @@
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
     "types": ["node"],
-    "lib": ["ESNext", "esnext.disposable"]
+    "lib": ["ESNext", "esnext.disposable"],
+    "allowJs": true
   },
-  "include": ["**/*.ts"]
+  "include": [
+    "**/*.ts",
+    "**/*.mjs",
+    "../apps/server/src/nuko/linkedCommandOp.ts",
+    "../apps/server/src/nuko/linkedCommandProcess.ts",
+    "../apps/server/src/nuko/memory/secrets.ts",
+    "../apps/server/src/nuko/credentialFloor.ts"
+  ]
 }

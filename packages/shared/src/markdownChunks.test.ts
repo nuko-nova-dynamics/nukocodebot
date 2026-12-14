@@ -11,6 +11,7 @@ import {
   buildMarkdownFootnotesSection,
   findFootnoteRefChunkIndex,
   LARGE_MARKDOWN_CHUNK_MAX_CHARS,
+  markdownFlowLineLookup,
   prepareMarkdownChunk,
   splitMarkdown,
   withMarkdownDefinitions,
@@ -369,6 +370,43 @@ describe("withMarkdownDefinitions", () => {
     expect(chunks).toHaveLength(2);
     expect(html(withMarkdownDefinitions(chunks[1]!.text, definitions))).toContain('href="/first"');
     expect(chunks.map((chunk) => chunk.text).join("\n")).toBe(text);
+  });
+
+  it("can restrict flow to top-level paragraphs without changing default quote lookup", () => {
+    const quoted = "> Quoted text\nstill quoted";
+    expect(markdownFlowLineLookup(quoted)(2)).toBe("paragraph");
+    expect(markdownFlowLineLookup(quoted, "top-level")(2)).toBeUndefined();
+    const marker = "NOTHING TO REPORT";
+    for (const length of [3_999, 4_000, 4_001, 4_095, 4_096, 4_097, 20_000]) {
+      for (const [template, expected] of [
+        ["- Logs:\n\n  ~~~text\n  @\n    ~~~\n", "paragraph"],
+        ["~~~~text\n- @\n~~~\n\n", undefined],
+        ["> @\n", undefined],
+        ["- @\n", undefined],
+        ["- Logs:\n\n@\n", "paragraph"],
+      ] as const) {
+        const source =
+          template.replace("@", "x".repeat(length - template.length + 1 - marker.length)) + marker;
+        expect(source).toHaveLength(length);
+        expect(markdownFlowLineLookup(source, "top-level")(source.split("\n").length)).toBe(
+          expected,
+        );
+      }
+    }
+  });
+
+  it("distinguishes an unparsed log from a proved nested paragraph", () => {
+    const mark = "NOTHING TO REPORT";
+    const quoted = (body: string) => `> ${body}\n${mark}`;
+    const final = (text: string) =>
+      markdownFlowLineLookup(text, "top-level")(text.split("\n").length);
+    for (const size of [4095, 4096, 4097, 16_500, 64_000]) {
+      const body = "é".repeat(size);
+      expect(final(quoted(body))).toBeUndefined();
+      expect(final(`> ~~~log\n> ${body}\n> ~~~\n${mark}`)).toBe("paragraph");
+    }
+    expect(final(quoted("x".repeat(150_000)))).toBe("unknown");
+    expect(final(quoted("x*".repeat(8_000)))).toBe("unknown");
   });
 
   it("keeps frontmatter hidden and task offsets shifted by exactly the prefix", () => {

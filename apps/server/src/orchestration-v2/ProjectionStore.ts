@@ -1,4 +1,11 @@
+import { FIRST_MANUAL_CONTINUATION_SQL } from "./manualContinuationLookup.ts";
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
+import { NUKO_CHAT_OUTPUT_KEY } from "@t3tools/contracts"; // nuko:
+import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards"; // nuko:
+import {
+  nukoDrawnQuestionIdFromPayloadJson,
+  nukoDrawnQuestionIdOfTurnItem,
+} from "./nukoQuestionCards.ts"; // nuko:
 import {
   isIntermediateCheckpointBaseline,
   findProviderHandoffAtRewindBoundary,
@@ -7,6 +14,13 @@ import {
   ProviderRequestKind,
 } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
+import { recordStandbyReceipt } from "../nuko/standby/handBack.ts"; // nuko:
+import { readNukoChatRunIds } from "../nuko/nukoChatRunIds.ts"; // nuko:
+import {
+  hasHeldWorkerEnd,
+  hasLaunchClaim,
+  hasPendingThreadReminder,
+} from "../nuko/autoSettle/dbGuards.ts"; // nuko:
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as Stream from "effect/Stream";
@@ -112,6 +126,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import { nukoIsPluginUserInput } from "../nuko/pluginUserInput.ts"; // nuko:
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 
@@ -275,6 +290,7 @@ export type ProjectionSettlementCandidate = Pick<
   | "pendingRuntimeRequest"
   | "pendingBackgroundTasks"
   | "pendingGuestMessageCount"
+  | "botConfig"
 > &
   Pick<OrchestrationV2AppThread, "lastSnoozeWakeAt"> & {
     /** Latest user or MCP agent message; automatic server and provider wakes are excluded. */
@@ -515,8 +531,12 @@ export interface ProjectionRecordFilter {
   readonly providerTurnAttemptId?: RunAttemptId | null;
   readonly providerTurnAttemptIds?: ReadonlyArray<RunAttemptId>;
   readonly attemptIds?: ReadonlyArray<RunAttemptId>;
+  /** nuko: only these runs' attempts, by their stored IDs (derived IDs changed format). */
+  readonly attemptRunIds?: ReadonlyArray<RunId>;
   readonly checkpointIds?: ReadonlyArray<CheckpointId>;
   readonly messageRoles?: ReadonlyArray<OrchestrationV2ConversationMessage["role"]>;
+  /** nuko: order messages by SQLite insertion `rowid` (durable arrival order) instead of timestamp/id. */
+  readonly orderMessagesByArrival?: boolean;
   readonly recentMessageLimit?: number;
   readonly monitorNotificationsOnly?: boolean;
   /** User messages that are monitor notifications or delegated-completion wakes, through their partial index. */
@@ -611,7 +631,7 @@ const inheritsForkConversation = ({
 
 export type ProjectionRecordField = Exclude<
   keyof OrchestrationV2ThreadProjection,
-  "thread" | "updatedAt" | "visibleTurnItems"
+  "thread" | "updatedAt" | "visibleTurnItems" | "nukoChatRunIds" | "nukoFoldedQuestionIds"
 >;
 export type ProjectionRecords<K extends ProjectionRecordField> = Pick<
   OrchestrationV2ThreadProjection,
@@ -728,6 +748,21 @@ export interface ProjectionStoreV2Shape {
     limit: number,
   ) => Effect.Effect<number, ProjectionStoreV2Error>;
   readonly getSubagentCount: (threadId: ThreadId) => Effect.Effect<number, ProjectionStoreV2Error>;
+  /** Live threads grouped as workers under this one. Scans thread rows; only grouping uses it. */
+  readonly listGroupedWorkerIds: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
+  /** Live, unarchived Bots: threads with a Bot config. Scans thread rows; only Bots use it. */
+  readonly listBots: () => Effect.Effect<
+    ReadonlyArray<{ readonly threadId: ThreadId; readonly title: string }>,
+    ProjectionStoreV2Error
+  >;
+  /** True when a thread has a held worker end or scheduled/starting reminder blocking strict auto-settlement. */
+  readonly hasOutstandingLaunch?: (
+    threadId: ThreadId,
+    ownerRuns?: readonly RunId[],
+  ) => Effect.Effect<boolean>;
+  readonly hasStrictAutoSettleBlocker?: (threadId: ThreadId) => Effect.Effect<boolean>;
   readonly getRunCount: (threadId: ThreadId) => Effect.Effect<number, ProjectionStoreV2Error>;
   /** Child threads of the thread's app-owned tasks, in task order, without decoding the tasks. */
   readonly listAppOwnedChildThreadIds: (
@@ -1025,6 +1060,11 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
     runId: RunId,
   ) => Effect.Effect<OrchestrationV2Run | undefined, ProjectionStoreV2Error>;
+  /** Earliest direct child in this thread, irrespective of its position in recent history. */
+  readonly findFirstManualContinuation: (
+    threadId: ThreadId,
+    sourceRunId: RunId,
+  ) => Effect.Effect<OrchestrationV2Run | undefined, ProjectionStoreV2Error>;
   /**
    * One snapshot: the `windowSize` runs that ended last, unfinished runs, the runs of `taskIds` and
    * their wakes. `runsFloor` is set when older runs were left out; every run that ran after it is
@@ -1081,6 +1121,7 @@ export interface ProjectionStoreV2Shape {
       readonly schemaVersion: number;
       readonly snapshotSequence: number;
       readonly projection: OrchestrationV2ThreadProjection;
+      readonly hasOlderRows?: boolean | undefined;
     },
     ProjectionStoreV2Error
   >;
@@ -1093,6 +1134,7 @@ type ProjectionWindow = Omit<
   readonly suppressLocal?: boolean | undefined;
   readonly forkRunIdsJson?: string | undefined;
   readonly historyAnchor?: { readonly threadId: ThreadId; readonly itemId: TurnItemId } | undefined;
+  readonly meta?: { hasOlderRows: boolean } | undefined;
 };
 
 export class ProjectionStoreV2 extends Context.Service<ProjectionStoreV2, ProjectionStoreV2Shape>()(
@@ -2062,6 +2104,7 @@ function pendingRuntimeRequestSummary(
     kind: request.kind,
     createdAt: request.createdAt,
     blocking: request.responseCapability.type !== "message",
+    ...(nukoIsPluginUserInput(request.nativeRequestRef) ? { userOnly: true } : {}), // nuko:
   };
 }
 
@@ -2319,6 +2362,10 @@ export function threadShellFromProjection(
     pinOrderKey: projection.thread.pinOrderKey ?? null,
     ...(projection.thread.group ? { group: projection.thread.group } : {}),
     ...(projection.thread.tags?.length ? { tags: projection.thread.tags } : {}),
+    ...(projection.thread.groupedUnderThreadId == null
+      ? {}
+      : { groupedUnderThreadId: projection.thread.groupedUnderThreadId }),
+    ...(projection.thread.botConfig == null ? {} : { botConfig: projection.thread.botConfig }),
     ...(projection.thread.toolOverrides === undefined
       ? {}
       : { toolOverrides: projection.thread.toolOverrides }),
@@ -2359,17 +2406,33 @@ function activeProviderGoalForShell(
   return providerThreads.find((thread) => thread.id === activeProviderThreadId)?.goal ?? null;
 }
 
+const SILENT_THREAD_REMINDER_PREFIX = "nuko:thread-reminder:silent:";
+
 function isSilentRunForShell(
   run: OrchestrationV2ThreadProjection["runs"][number],
-  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">,
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages" | "turnItems">,
 ): boolean {
-  return (
+  const prompt = projection.messages.find((message) => message.id === run.userMessageId);
+  if (prompt === undefined) return false;
+  if (
     run.status !== "failed" &&
-    projection.messages.some(
-      (message) => message.id === run.userMessageId && idleCompactionOf(message) !== undefined,
-    ) &&
+    idleCompactionOf(prompt) !== undefined &&
     !projection.turnItems.some(
       (item) => item.runId === run.id && item.type === "compaction" && item.status === "failed",
+    )
+  ) {
+    return true;
+  }
+  // Hide completed silent reminders only on non-Bot worker threads; Bot threads gate desktop
+  // notifications on `botConfig.messagedAt` and need completed runs visible after interrupted turns.
+  return (
+    projection.thread.botConfig == null &&
+    run.status === "completed" &&
+    String(prompt.id).startsWith(SILENT_THREAD_REMINDER_PREFIX) &&
+    prompt.createdBy === "agent" &&
+    prompt.creationSource === "server" &&
+    !projection.messages.some(
+      (candidate) => candidate.runId === run.id && candidate.createdBy === "user",
     )
   );
 }
@@ -2546,6 +2609,10 @@ function shellFromState(input: {
     pinOrderKey: input.state.thread.pinOrderKey ?? null,
     ...(input.state.thread.group ? { group: input.state.thread.group } : {}),
     ...(input.state.thread.tags?.length ? { tags: input.state.thread.tags } : {}),
+    ...(input.state.thread.groupedUnderThreadId == null
+      ? {}
+      : { groupedUnderThreadId: input.state.thread.groupedUnderThreadId }),
+    ...(input.state.thread.botConfig == null ? {} : { botConfig: input.state.thread.botConfig }),
     ...(input.state.thread.toolOverrides === undefined
       ? {}
       : { toolOverrides: input.state.thread.toolOverrides }),
@@ -2563,7 +2630,7 @@ function shellFromState(input: {
 // in migration 095, where a tool name counts anywhere after the first toolName. Searching from
 // that first one once avoids rescanning the payload for every nested toolName.
 const INLINE_WORK_OUTPUT = new RegExp(
-  `htmlRender|${MCP_APP_OUTPUT_KEY}|"viewedImagePath"|sentMessage`,
+  `htmlRender|${MCP_APP_OUTPUT_KEY}|"viewedImagePath"|sentMessage|${NUKO_CHAT_OUTPUT_KEY}`, // nuko: a Bot's chat lines
   "i",
 );
 const TOOL_NAME_PREFIX = /"toolName":"/i;
@@ -2977,6 +3044,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ),
                 )}
             `;
+              yield* recordStandbyReceipt(sql, event.payload); // nuko:
               break;
             }
             case "run.background-work-cancelled": {
@@ -3760,6 +3828,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const retainedWindowRows = Effect.fn("ProjectionStore.retainedWindowRows")(function* (
       threadId: ThreadId,
       window: ProjectionWindow,
+      isBotThread = false,
     ) {
       const deferWorkMode = normalizeDeferredWorkMode(window.deferWork);
       const deferWorkEnabled = deferWorkMode !== undefined;
@@ -3935,7 +4004,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   LIMIT ${(window.userTurnLimit ?? 0) + 2}
                 ), boundary AS (
                   SELECT CASE
-                    WHEN COUNT(*) >= ${(window.userTurnLimit ?? 0) + 2} THEN MIN(ordinal)
+                    WHEN ${isBotThread ? 0 : 1} = 1 AND COUNT(*) >= ${(window.userTurnLimit ?? 0) + 2} THEN MIN(ordinal)
                     WHEN (SELECT COUNT(*) FROM turn_anchors) >= ${THREAD_HISTORY_MAX_RAW_TURNS + 2}
                       THEN (SELECT MIN(ordinal) FROM turn_anchors)
                     ELSE 0
@@ -4030,9 +4099,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ORDER BY ordinal DESC
                   LIMIT ${tailRows}
                 ), turn AS (
-                  SELECT (
-                    SELECT COUNT(*) FROM visible_tail WHERE ordinal >= ${boundary.latest}
-                  ) > ${THREAD_HISTORY_PAGE_POLICY.maxTurnItems} AS long_turn
+                  SELECT CASE
+                    WHEN ${isBotThread ? 1 : 0} = 1 THEN 0
+                    ELSE (
+                      SELECT COUNT(*) FROM visible_tail WHERE ordinal >= ${boundary.latest}
+                    ) > ${THREAD_HISTORY_PAGE_POLICY.maxTurnItems}
+                  END AS long_turn
                 ), conversation_tail AS (
                   SELECT visible_tail.ordinal FROM visible_tail
                   ORDER BY visible_tail.ordinal DESC
@@ -4379,6 +4451,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   LIMIT CASE
                     WHEN ${window.rowLimit} = 0 THEN 0
                     WHEN ${longTurn ? 1 : 0} = 1 THEN ${window.rowLimit}
+                    WHEN ${isBotThread && window.userTurnLimit !== undefined ? 1 : 0} = 1
+                      THEN ${THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT}
                     WHEN (SELECT row_count FROM latest_user_turn)
                       BETWEEN 1 AND ${THREAD_HISTORY_PAGE_POLICY.maxTurnItems}
                       THEN ${THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT}
@@ -4406,6 +4480,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     LIMIT 1
                   ) AS latest
                   ORDER BY ordinal ASC, turn_item_id ASC
+                ), older_probe AS (
+                  SELECT EXISTS (
+                    SELECT 1
+                    FROM eligible AS earlier
+                    CROSS JOIN (
+                      SELECT ordinal, turn_item_id
+                      FROM retained
+                      ORDER BY ordinal ASC, turn_item_id ASC
+                      LIMIT 1
+                    ) AS oldest
+                    WHERE (
+                      earlier.ordinal < oldest.ordinal
+                      OR (earlier.ordinal = oldest.ordinal AND earlier.turn_item_id < oldest.turn_item_id)
+                    )
+                    ${
+                      turnOmittedItemIds.length === 0
+                        ? sql``
+                        : sql`AND earlier.turn_item_id NOT IN (SELECT value FROM json_each(${encodeIdList(turnOmittedItemIds)}))`
+                    }
+                  ) AS has_older_rows
                 )
               `;
       return { query, turnDeferredWorkByAnchorId };
@@ -4697,8 +4791,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         fields?: ReadonlyArray<ProjectionRecordField>,
         filter?: ProjectionRecordFilter,
       ) {
-        const threadRows = yield* sql<PayloadRow>`
-          SELECT payload_json
+        const threadRows = yield* sql<PayloadRow & { readonly is_bot: number | boolean | null }>`
+          SELECT payload_json, json_extract(payload_json, '$.botConfig.enabled') AS is_bot
           FROM orchestration_v2_projection_threads
           WHERE thread_id = ${threadId}
           LIMIT 1
@@ -4707,6 +4801,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         if (!threadRow) {
           return yield* new ProjectionStoreThreadNotFoundError({ threadId });
         }
+        const isBotThread = threadRow.is_bot === 1 || threadRow.is_bot === true;
         const recentRuns =
           window === undefined && filter?.recentCommandRuns !== undefined
             ? yield* recentCommandRunIds(threadId, filter.recentCommandRuns)
@@ -4738,13 +4833,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           readonly work_last_id?: string | null;
           readonly work_last_ordinal?: number | null;
           readonly work_item_count?: number | null;
+          readonly has_older_rows?: number | null;
         };
         const windowPlan =
           window === undefined ||
           (fields !== undefined && !fields.includes("turnItems")) ||
           promptRuns !== null
             ? undefined
-            : yield* retainedWindowRows(threadId, window);
+            : yield* retainedWindowRows(threadId, window, isBotThread);
         const boundedTurnItemRows: ReadonlyArray<WindowPayloadRow> =
           (fields !== undefined && !fields.includes("turnItems")) ||
           // A command read loads its items once its runs are known.
@@ -4790,14 +4886,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 }
                 ORDER BY ordinal ASC, turn_item_id ASC
               `
-              : yield* sql<PayloadRow>`
+              : yield* sql<WindowPayloadRow>`
                 ${windowPlan!.query}
                 -- CROSS JOIN keeps the sorted IDs as the outer loop, so SQLite
                 -- skips sorting again once the payloads are attached. Carry the
                 -- rowid through selection to avoid a second string-key index lookup.
                 SELECT item.payload_json, tail.turn_item_id AS work_last_id,
-                  deferred.last_ordinal AS work_last_ordinal, deferred.item_count AS work_item_count
+                  deferred.last_ordinal AS work_last_ordinal, deferred.item_count AS work_item_count,
+                  older_probe.has_older_rows
                 FROM retained
+                CROSS JOIN older_probe
                 CROSS JOIN orchestration_v2_projection_turn_items AS item
                   ON item.rowid = retained.item_rowid
                 LEFT JOIN deferred_work deferred ON deferred.run_id = item.run_id
@@ -4810,6 +4908,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   )
                 ORDER BY retained.ordinal ASC, retained.turn_item_id ASC
               `;
+        if (window?.meta && boundedTurnItemRows[0]?.has_older_rows === 1) {
+          window.meta.hasOlderRows = true;
+        }
         // Decode items once for cohort ids and projection; repeated parsing duplicates retained tool output.
         const decodedTurnItems = yield* decodeRows(
           decodeTurnItemPayload,
@@ -5124,6 +5225,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             FROM orchestration_v2_projection_run_attempts
             WHERE ${threadColumn(filter?.attemptIds)} = ${threadId}
               ${filter?.attemptIds === undefined ? sql`` : sql`AND attempt_id IN (SELECT value FROM json_each(${encodeIdList(filter.attemptIds)}))`}
+              ${filter?.attemptRunIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.attemptRunIds)}))`}
               ${
                 filter?.archiveWorkOnly
                   ? sql`AND run_id IN (
@@ -5495,9 +5597,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ${filter?.delegatedTaskMessagesOnly === true ? sql`AND ${sql.literal(DELEGATED_TASK_MESSAGE_CONDITION)}` : sql``}
                   ${filter?.messageRunIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageRunIds)}))`}
                 ${
-                  filter?.recentMessageLimit === undefined
-                    ? sql`ORDER BY created_at ASC, message_id ASC`
-                    : sql`ORDER BY created_at DESC, message_id DESC LIMIT ${filter.recentMessageLimit}`
+                  filter?.orderMessagesByArrival === true
+                    ? filter?.recentMessageLimit === undefined
+                      ? sql`ORDER BY rowid ASC`
+                      : sql`ORDER BY rowid DESC LIMIT ${filter.recentMessageLimit}`
+                    : filter?.recentMessageLimit === undefined
+                      ? sql`ORDER BY created_at ASC, message_id ASC`
+                      : sql`ORDER BY created_at DESC, message_id DESC LIMIT ${filter.recentMessageLimit}`
                 }
               `.pipe(
                   Effect.map((rows) =>
@@ -5849,6 +5955,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           filter?.firstUserMessageItemForMessageId === undefined &&
           (filter?.turnItemTypes === undefined || filter.turnItemTypes.includes(type));
         if (
+          filter?.orderMessagesByArrival !== true &&
           fields !== undefined &&
           fields.includes("messages") &&
           messages.length > 1 &&
@@ -5874,7 +5981,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           `;
           for (const row of rows) messageOrdinals.set(row.message_id, row.ordinal);
         }
-        const orderedMessages = sortMessagesByTurnItemOrder(messages, turnItems, messageOrdinals);
+        const orderedMessages =
+          filter?.orderMessagesByArrival === true
+            ? messages
+            : sortMessagesByTurnItemOrder(messages, turnItems, messageOrdinals);
         const projection = {
           thread,
           runs,
@@ -6080,6 +6190,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           `;
           const inheritedRowCount = counted[0]?.inherited_rows ?? null;
           if (inheritedRowCount !== null) {
+            if (window.meta && inheritedRowCount > 0) {
+              window.meta.hasOlderRows = true;
+            }
             return {
               ...projection,
               visibleTurnItems: buildVisibleTurnItems({
@@ -8183,6 +8296,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         )
         .pipe(Effect.mapError(controlReadError(threadId)));
 
+    const findFirstManualContinuation: ProjectionStoreV2Shape["findFirstManualContinuation"] = (
+      threadId,
+      sourceRunId,
+    ) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* requireThread(threadId);
+            const rows = yield* sql.unsafe<PayloadRow>(FIRST_MANUAL_CONTINUATION_SQL, [
+              threadId,
+              sourceRunId,
+            ]);
+            return rows[0] === undefined
+              ? undefined
+              : yield* decodeRunPayload(rows[0].payload_json);
+          }),
+        )
+        .pipe(Effect.mapError(controlReadError(threadId)));
+
     const canStartQueuedRun: ProjectionStoreV2Shape["canStartQueuedRun"] = (threadId) =>
       sql
         .withTransaction(
@@ -8269,6 +8401,43 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.map((rows) => rows[0]?.count ?? 0),
         Effect.mapError(controlReadError(threadId)),
       );
+    const listGroupedWorkerIds: ProjectionStoreV2Shape["listGroupedWorkerIds"] = Effect.fn(
+      "ProjectionStore.listGroupedWorkerIds",
+    )((threadId) =>
+      sql<{ readonly threadId: string }>`SELECT thread_id AS "threadId"
+        FROM orchestration_v2_projection_threads
+        WHERE deleted_at IS NULL
+          AND json_extract(payload_json, '$.groupedUnderThreadId') = ${threadId}`.pipe(
+        Effect.map((rows) => rows.map((row) => ThreadId.make(row.threadId))),
+        Effect.mapError(controlReadError(threadId)),
+      ),
+    );
+    // nuko: No stand-ins take a place in this machine’s bot roster.
+    const listBots: ProjectionStoreV2Shape["listBots"] = Effect.fn("ProjectionStore.listBots")(() =>
+      sql<{ readonly threadId: string; readonly title: string | null }>`SELECT
+          thread_id AS "threadId",
+          title
+        FROM orchestration_v2_projection_threads
+        WHERE deleted_at IS NULL
+          AND archived_at IS NULL
+          AND json_extract(payload_json, '$.botConfig') IS NOT NULL
+          AND json_extract(payload_json, '$.botConfig.standbyOf') IS NULL
+        ORDER BY created_at ASC`.pipe(
+        Effect.map((rows) =>
+          rows.map((row) => ({ threadId: ThreadId.make(row.threadId), title: row.title ?? "" })),
+        ),
+        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+      ),
+    );
+    const hasStrictAutoSettleBlocker: NonNullable<
+      ProjectionStoreV2Shape["hasStrictAutoSettleBlocker"]
+    > = Effect.fn("ProjectionStore.hasStrictAutoSettleBlocker")(function* (threadId: ThreadId) {
+      const [heldEnd, pendingReminder] = yield* Effect.all([
+        hasHeldWorkerEnd(sql, threadId),
+        hasPendingThreadReminder(sql, threadId),
+      ]);
+      return heldEnd || pendingReminder;
+    });
     const listAppOwnedChildThreadIds: ProjectionStoreV2Shape["listAppOwnedChildThreadIds"] = (
       threadId,
     ) =>
@@ -10074,6 +10243,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 : bounded.hasMoreHistory
                   ? bounded.hasEarlierUserMessage
                   : page.hasEarlierUserMessage;
+            const nukoChatRunIds = yield* readPageNukoChatRunIds(threadId, rows);
+            const nukoFoldedQuestionIds = yield* readPageNukoFoldedQuestionIds(threadId, rows);
             const messageIds = isDeferredTurnWork
               ? rows.flatMap(({ sourceThreadId, item }) =>
                   item.type === "assistant_message" && sourceThreadId === threadId
@@ -10100,6 +10271,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ...(hasEarlierUserMessage === true ? { hasEarlierUserMessage: true as const } : {}),
               ...(isDeferredTurnWork ? { deferredTurn: true as const } : {}),
               ...(subagents.length === 0 ? {} : { subagents }),
+              ...(nukoChatRunIds.length === 0 ? {} : { nukoChatRunIds }),
+              ...(nukoFoldedQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds }),
               ...(messages.length === 0 ? {} : { messages }),
             };
           }),
@@ -10501,6 +10674,106 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ),
         );
 
+    // nuko: Bot question-card answers fold into their drawn card across bounded history windows
+    // so clients, Find, and Search always agree on which answer bubbles exist.
+    const readNukoFoldedQuestionIds = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      windowItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+      includeUnanswered: boolean,
+    ) {
+      const drawnInWindow = new Set<string>();
+      const answeredInWindow = new Set<string>();
+      for (const row of windowItems) {
+        const drawn = nukoDrawnQuestionIdOfTurnItem(row.item);
+        if (drawn !== null) drawnInWindow.add(drawn);
+        if (row.item.type === "user_message") {
+          const answered = nukoQuestionAnswerQuestionId(row.item.messageId);
+          if (answered !== null) answeredInWindow.add(answered);
+        }
+      }
+      const needsOutsideCheck =
+        includeUnanswered || [...answeredInWindow].some((id) => !drawnInWindow.has(id));
+      if (!needsOutsideCheck) return [] as ReadonlyArray<string>;
+      const cardRows = yield* sql<{ readonly payload_json: string }>`
+        SELECT item.payload_json
+        FROM orchestration_v2_projection_turn_items AS item
+        LEFT JOIN orchestration_v2_projection_runs AS run
+          ON run.run_id = item.run_id
+        WHERE item.thread_id = ${threadId}
+          AND item.type = 'dynamic_tool'
+          AND item.status = 'completed'
+          AND item.inline_work_output = 1
+          AND (run.status IS NULL OR run.status <> 'rolled_back')
+      `;
+      const drawnOutsideWindow = new Set<string>();
+      for (const row of cardRows) {
+        const questionId = nukoDrawnQuestionIdFromPayloadJson(row.payload_json);
+        if (questionId !== null && !drawnInWindow.has(questionId)) {
+          drawnOutsideWindow.add(questionId);
+        }
+      }
+      if (drawnOutsideWindow.size === 0) return [] as ReadonlyArray<string>;
+      if (!includeUnanswered) {
+        return [...drawnOutsideWindow].filter((id) => answeredInWindow.has(id)).toSorted();
+      }
+      // On bounded snapshots, include every drawn card outside the window so pending/requeued
+      // turns, retry attempts, and live cross-device answers all fold in lockstep with Find.
+      return [...drawnOutsideWindow].toSorted();
+    });
+
+    const readPageNukoChatRunIds = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+    ) {
+      const runIds = [
+        ...new Set(
+          rows.flatMap(({ sourceThreadId, item }) =>
+            sourceThreadId === threadId && item.runId !== null ? [item.runId] : [],
+          ),
+        ),
+      ];
+      if (runIds.length === 0) return [] as ReadonlyArray<RunId>;
+      const botRows = yield* sql<{ readonly ok: number }>`
+        SELECT 1 AS ok
+        FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${threadId}
+          AND json_extract(payload_json, '$.botConfig.enabled') = 1
+        LIMIT 1
+      `;
+      if (botRows.length === 0) return [] as ReadonlyArray<RunId>;
+      return yield* readNukoChatRunIds(sql, threadId, runIds);
+    });
+
+    const readPageNukoFoldedQuestionIds = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+    ) {
+      const drawnInPage = new Set<string>();
+      let hasUnmatchedAnswer = false;
+      for (const row of rows) {
+        const drawn = nukoDrawnQuestionIdOfTurnItem(row.item);
+        if (drawn !== null) drawnInPage.add(drawn);
+      }
+      for (const row of rows) {
+        if (row.item.type !== "user_message") continue;
+        const answered = nukoQuestionAnswerQuestionId(row.item.messageId);
+        if (answered !== null && !drawnInPage.has(answered)) {
+          hasUnmatchedAnswer = true;
+          break;
+        }
+      }
+      if (!hasUnmatchedAnswer) return [] as ReadonlyArray<string>;
+      const botRows = yield* sql<{ readonly ok: number }>`
+        SELECT 1 AS ok
+        FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${threadId}
+          AND json_extract(payload_json, '$.botConfig.enabled') = 1
+        LIMIT 1
+      `;
+      if (botRows.length === 0) return [] as ReadonlyArray<string>;
+      return yield* readNukoFoldedQuestionIds(threadId, rows, false);
+    });
+
     const getThreadSnapshotWindow: ProjectionStoreV2Shape["getThreadSnapshotWindow"] = (
       threadId,
       options,
@@ -10523,11 +10796,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       `).map((row) => ThreadId.make(row.thread_id))[0] ??
                       threadId,
                   };
+            const windowMeta = { hasOlderRows: false };
             const projection = yield* readProjection(threadId, new Set(), {
               rowLimit: options.rowLimit,
               userTurnLimit: options.userTurnLimit,
               deferWork: options.deferWork,
               pruneOffWindowMessages: options.pruneOffWindowMessages,
+              meta: windowMeta,
               ...(historyAnchor?.threadId === threadId
                 ? { anchorItemId: historyAnchor.itemId }
                 : {}),
@@ -10552,16 +10827,30 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND item.thread_id = ${threadId}
               `,
             )).filter((item) => !retainedIds.has(item.id));
-            const windowProjection =
-              pendingCards.length === 0
-                ? projection
+            // The window can leave out the message that started or joined a run; a Bot's main chat
+            // shows the run's reply only for a human chat message (or its continuation).
+            const nukoChatRunIds = yield* readNukoChatRunIds(
+              sql,
+              threadId,
+              projection.runs.map((run) => run.id),
+            ); // nuko: includes restart/limit continuations of human chat runs
+            const nukoFoldedQuestionIds =
+              projection.thread.botConfig?.enabled === true
+                ? yield* readNukoFoldedQuestionIds(threadId, projection.visibleTurnItems, true)
+                : [];
+            const windowProjection = {
+              ...projection,
+              ...(pendingCards.length === 0
+                ? {}
                 : {
-                    ...projection,
                     turnItems: [...projection.turnItems, ...pendingCards].toSorted(
                       (left, right) =>
                         left.ordinal - right.ordinal || left.id.localeCompare(right.id),
                     ),
-                  };
+                  }),
+              ...(nukoChatRunIds.length === 0 ? {} : { nukoChatRunIds }),
+              ...(nukoFoldedQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds }),
+            };
             const rows = yield* sql<{ readonly snapshot_sequence: number | null }>`
               SELECT MAX(sequence) AS snapshot_sequence
               FROM orchestration_events
@@ -10573,6 +10862,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
               snapshotSequence: rows[0]?.snapshot_sequence ?? 0,
               projection: windowProjection,
+              ...(windowMeta.hasOlderRows ? { hasOlderRows: true as const } : {}),
             };
           }),
         )
@@ -10607,16 +10897,36 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const isSilentShellRun = (alias: string) => {
       const run = sql.literal(alias);
       return sql`(
-        ${run}.status <> 'failed'
-        AND EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_messages prompt
-          WHERE prompt.message_id = json_extract(${run}.payload_json, '$.userMessageId')
-            AND ${isIdleCompactionMessage("prompt")}
-        ) AND NOT EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_turn_items compaction
-          WHERE compaction.thread_id = ${run}.thread_id AND compaction.run_id = ${run}.run_id
-            AND compaction.type = 'compaction'
-            AND compaction.status = 'failed'
+        (
+          ${run}.status <> 'failed'
+          AND EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_messages prompt
+            WHERE prompt.message_id = json_extract(${run}.payload_json, '$.userMessageId')
+              AND ${isIdleCompactionMessage("prompt")}
+          ) AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_turn_items compaction
+            WHERE compaction.thread_id = ${run}.thread_id AND compaction.run_id = ${run}.run_id
+              AND compaction.type = 'compaction'
+              AND compaction.status = 'failed'
+          )
+        ) OR (
+          ${run}.status = 'completed'
+          AND EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_threads th
+            WHERE th.thread_id = ${run}.thread_id
+              AND json_extract(th.payload_json, '$.botConfig') IS NULL
+          )
+          AND EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_messages prompt
+            WHERE prompt.message_id = json_extract(${run}.payload_json, '$.userMessageId')
+              AND prompt.message_id LIKE ${`${SILENT_THREAD_REMINDER_PREFIX}%`}
+              AND json_extract(prompt.payload_json, '$.createdBy') = 'agent'
+              AND json_extract(prompt.payload_json, '$.creationSource') = 'server'
+          ) AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_messages steer
+            WHERE steer.run_id = ${run}.run_id
+              AND json_extract(steer.payload_json, '$.createdBy') = 'user'
+          )
         )
       )`;
     };
@@ -12363,6 +12673,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getRunMessage: readOnReader(getRunMessage),
       getDelegatedChildControls: readOnReader(getDelegatedChildControls),
       getRun: readOnReader(getRun),
+      findFirstManualContinuation: readOnReader(findFirstManualContinuation),
       canStartQueuedRun: readOnReader(canStartQueuedRun),
       getHeldQueuedRuns: readOnReader(getHeldQueuedRuns),
       getPendingNativeRequests: readOnReader(getPendingNativeRequests),
@@ -12374,6 +12685,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getMessageCount: readOnReader(getMessageCount),
       getTranscriptByteFloor: readOnReader(getTranscriptByteFloor),
       getSubagentCount: readOnReader(getSubagentCount),
+      listGroupedWorkerIds: readOnReader(listGroupedWorkerIds),
+      listBots: readOnReader(listBots),
+      // Read on the writer connection so a reminder inserted right before the lock is always visible.
+      hasOutstandingLaunch: (threadId, ownerRuns) => hasLaunchClaim(sql, threadId, ownerRuns),
+      hasStrictAutoSettleBlocker,
       getRunCount: readOnReader(getRunCount),
       listAppOwnedChildThreadIds: readOnReader(listAppOwnedChildThreadIds),
       findAppOwnedTaskThreadId: readOnReader(findAppOwnedTaskThreadId),

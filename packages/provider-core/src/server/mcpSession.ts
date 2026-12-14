@@ -47,6 +47,36 @@ export interface McpProviderSessionTools {
    * secret. Adapters compare it to decide when a live process is stale.
    */
   readonly fingerprint: string;
+  /**
+   * nuko: the servers among `servers` that Nuko added for a Bot. Only these get status reads
+   * after each turn, so other chats keep the provider's plain behavior.
+   */
+  readonly nukoBotServers?: ReadonlyArray<string> | undefined;
+  /**
+   * nuko: a Bot's home project servers it has not added. A provider that starts a working
+   * folder's servers by itself (Claude's `.mcp.json`) must leave these off.
+   */
+  readonly nukoBlockedProjectServers?: ReadonlyArray<string> | undefined;
+  /**
+   * nuko: the Bot's home `.mcp.json` couldn't be read, so its servers are unknown. A provider that
+   * starts a working folder's servers by itself takes only the servers T3 passes.
+   */
+  readonly nukoStrictMcpConfig?: true | undefined;
+  /**
+   * nuko: a Bot session in its home project. A provider that starts a working folder's servers by
+   * itself reads that folder's `.mcp.json` names at each process start and leaves them all off.
+   */
+  readonly nukoBlockWorkspaceMcpJson?: true | undefined;
+  /**
+   * nuko: a run that reads untrusted text. A provider that starts servers from a folder's config
+   * by itself (Claude's `.mcp.json`) starts none, whatever a later read of that folder finds.
+   */
+  readonly nukoNoFolderServers?: true | undefined;
+  /**
+   * nuko: the morning brief's run, which reads the owner's mail. Its data comes in the prompt, so it
+   * gets no tool at all: no shell, no file writes, no MCP server, T3's included.
+   */
+  readonly nukoNoTools?: true | undefined;
 }
 
 export const EMPTY_MCP_PROVIDER_SESSION_TOOLS: McpProviderSessionTools = {
@@ -78,6 +108,16 @@ export interface McpProviderSessionConfig {
    * Only then should Settings offer sign-in for a failed startup.
    */
   readonly gatewaySignInRequired?: (server: string) => Effect.Effect<boolean>;
+  /** nuko: the Behest server a Bot reaches through the server's proxy; it stays on the server. */
+  readonly nukoBehestUpstream?:
+    | {
+        readonly name: string;
+        readonly url: string;
+        readonly authorization: string;
+        /** The entry's other configured headers, sent upstream as the provider would have. */
+        readonly headers: Readonly<Record<string, string>>;
+      }
+    | undefined;
 }
 
 export function withAgentDeviceEnvironment(

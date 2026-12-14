@@ -3,6 +3,9 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { Navigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 
+import { BoxBadge } from "~/nuko/boxes/BoxBadge"; // nuko:
+import { NukoBackPill } from "~/nuko/layout/NukoBackPill"; // nuko: back to the Bot the user came from
+
 import { isElectron } from "~/env";
 import { linkedThreadSurface } from "../../linkedThreadSurface";
 import { useEnvironment } from "../../state/environments";
@@ -37,6 +40,10 @@ export function LinkedThreadPage(props: {
         to="/$environmentId/$threadId"
         params={buildThreadRouteParams(scopeThreadRef(environmentId, threadId))}
         replace
+        // nuko: the back pill stays when the thread opens on its own machine.
+        state={(previous) =>
+          previous.nukoReturnTo === undefined ? {} : { nukoReturnTo: previous.nukoReturnTo }
+        }
       />
     );
   }
@@ -57,11 +64,14 @@ export function LinkedThreadPage(props: {
         autoConnect={props.autoConnect === true}
         renderHeader={(title) => (
           <WorkspacePageHeader electron={isElectron} className="relative bg-background">
+            <NukoBackPill /* nuko: */ />
             <WorkspaceBreadcrumb ariaLabel={gt`Thread breadcrumb`}>
               <WorkspaceBreadcrumbItem current>
                 <h1 className="truncate">{title}</h1>
               </WorkspaceBreadcrumbItem>
             </WorkspaceBreadcrumb>
+            <BoxBadge ownerEnvironmentId={viaEnvironmentId} environmentId={environmentId} />{" "}
+            {/* nuko: */}
           </WorkspacePageHeader>
         )}
       />

@@ -215,7 +215,14 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       dispatch,
     }),
     Layer.mock(PullRequestService.PullRequestService)({
-      addressedProject: () => Effect.succeed(project ?? undefined),
+      addressedProject: (projectId) =>
+        Effect.succeed(
+          (options.projects ?? (project ? [project] : [])).find(
+            (candidate) => candidate.id === projectId,
+          ) ??
+            project ??
+            undefined,
+        ),
       ...options.pullRequests,
     }),
     Layer.mock(GitManager.GitManager)({
@@ -964,6 +971,370 @@ describe("source control tools", () => {
         },
       ]);
     }),
+  );
+
+  it.effect("nuko: keeps a merge GitHub confirmed when reading the PR back fails", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          runAction: (input) =>
+            Effect.succeed((input.replyWithSummary ? { state: "merged" } : undefined) as never),
+          summary: () =>
+            Effect.fail(new PullRequestOperationError({ operation: "summary", detail: "503" })),
+        },
+      });
+      const confirmed = yield* harness.call("pull_request_merge", { expectedHeadSha: "abc123" });
+      expect(confirmed).toMatchObject({ number: 42, state: "merged" });
+    }),
+  );
+
+  it.effect("merges by repository and number from a thread whose project has no remote", () =>
+    Effect.gen(function* () {
+      const actions: Array<PullRequestActionInput> = [];
+      const noRemoteProject = makeProject(null);
+      const harness = yield* makeHarness({
+        thread: makeThread([]),
+        project: noRemoteProject,
+        projects: [noRemoteProject],
+        pullRequests: {
+          runAction: (input) => Effect.sync(() => void actions.push(input)),
+          summary: () => Effect.succeed({ state: "merged" } as never),
+        },
+      });
+      const result = yield* harness.call("pull_request_merge", {
+        repository: "nuko-nova-dynamics/nukocodebot",
+        number: 615,
+        expectedHeadSha: "deadbeef",
+      });
+      expect(result).toMatchObject({
+        host: "github.com",
+        repository: "nuko-nova-dynamics/nukocodebot",
+        number: 615,
+        url: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/615",
+        state: "merged",
+      });
+      expect(actions).toMatchObject([
+        {
+          projectId: PROJECT_ID,
+          host: "github.com",
+          repository: "nuko-nova-dynamics/nukocodebot",
+          number: 615,
+          action: "merge",
+          expectedHeadSha: "deadbeef",
+        },
+      ]);
+    }),
+  );
+
+  it.effect(
+    "resolves host and project from workspace projects when the thread project has no remote",
+    () =>
+      Effect.gen(function* () {
+        const actions: Array<PullRequestActionInput> = [];
+        const noRemoteProject = makeProject(null);
+        const gitlabProject: OrchestrationProjectShell = {
+          ...makeProject({
+            provider: SourceControlProviderKind.make("gitlab"),
+            canonicalKey: "gitlab.com/acme/web",
+            displayName: "acme/web",
+            owner: "acme",
+            name: "web",
+            locator: {
+              source: "git-remote",
+              remoteName: "origin",
+              remoteUrl: "https://gitlab.com/acme/web.git",
+            },
+          }),
+          id: ProjectId.make("project-gitlab"),
+          workspaceRoot: "/workspace/gitlab-web",
+        };
+        const harness = yield* makeHarness({
+          thread: makeThread([]),
+          project: noRemoteProject,
+          projects: [noRemoteProject, gitlabProject],
+          pullRequests: {
+            runAction: (input) => Effect.sync(() => void actions.push(input)),
+            summary: () => Effect.succeed({ state: "merged" } as never),
+          },
+        });
+        const result = yield* harness.call("pull_request_merge", {
+          repository: "acme/web",
+          number: 19,
+          expectedHeadSha: "abc999",
+        });
+        expect(result).toMatchObject({
+          host: "gitlab.com",
+          repository: "acme/web",
+          number: 19,
+          url: "https://gitlab.com/acme/web/-/merge_requests/19",
+          state: "merged",
+        });
+        expect(actions).toMatchObject([
+          {
+            projectId: ProjectId.make("project-gitlab"),
+            host: "gitlab.com",
+            repository: "acme/web",
+            number: 19,
+            action: "merge",
+          },
+        ]);
+      }),
+  );
+
+  it.effect(
+    "requires explicit host when a repository matches workspace projects on multiple hosts",
+    () =>
+      Effect.gen(function* () {
+        const actions: Array<PullRequestActionInput> = [];
+        const noRemoteProject = makeProject(null);
+        const githubProject: OrchestrationProjectShell = {
+          ...makeProject({
+            provider: SourceControlProviderKind.make("github"),
+            canonicalKey: "github.com/acme/app",
+            displayName: "acme/app",
+            owner: "acme",
+            name: "app",
+            locator: {
+              source: "git-remote",
+              remoteName: "origin",
+              remoteUrl: "https://github.com/acme/app.git",
+            },
+          }),
+          id: ProjectId.make("project-github"),
+        };
+        const gitlabProject: OrchestrationProjectShell = {
+          ...makeProject({
+            provider: SourceControlProviderKind.make("gitlab"),
+            canonicalKey: "gitlab.com/acme/app",
+            displayName: "acme/app",
+            owner: "acme",
+            name: "app",
+            locator: {
+              source: "git-remote",
+              remoteName: "origin",
+              remoteUrl: "https://gitlab.com/acme/app.git",
+            },
+          }),
+          id: ProjectId.make("project-gitlab"),
+        };
+        const harness = yield* makeHarness({
+          thread: makeThread([]),
+          project: noRemoteProject,
+          projects: [noRemoteProject, githubProject, gitlabProject],
+          pullRequests: {
+            runAction: (input) => Effect.sync(() => void actions.push(input)),
+            summary: () => Effect.succeed({ state: "merged" } as never),
+          },
+        });
+        const ambiguous = yield* harness
+          .call("pull_request_merge", {
+            repository: "acme/app",
+            number: 7,
+            expectedHeadSha: "aaa111",
+          })
+          .pipe(Effect.flip);
+        expect(ambiguous._tag).toBe("PullRequestForgeError");
+        expect(ambiguous.message).toContain("github.com, gitlab.com");
+
+        const explicit = yield* harness.call("pull_request_merge", {
+          repository: "acme/app",
+          host: "gitlab.com",
+          number: 7,
+          expectedHeadSha: "aaa111",
+        });
+        expect(explicit).toMatchObject({
+          host: "gitlab.com",
+          repository: "acme/app",
+          number: 7,
+          state: "merged",
+        });
+        expect(actions).toMatchObject([
+          {
+            projectId: ProjectId.make("project-gitlab"),
+            host: "gitlab.com",
+            repository: "acme/app",
+            number: 7,
+          },
+        ]);
+      }),
+  );
+
+  it.effect(
+    "uses a linked PR host and still requires host for non-owner/repo selectors without a match",
+    () =>
+      Effect.gen(function* () {
+        const actions: Array<PullRequestActionInput> = [];
+        const noRemoteProject = makeProject(null);
+        const harness = yield* makeHarness({
+          thread: makeThread([
+            makeLink(88, {
+              host: "gitlab.com",
+              repository: "acme/docs",
+              url: "https://gitlab.com/acme/docs/-/merge_requests/88",
+            }),
+          ]),
+          project: noRemoteProject,
+          projects: [noRemoteProject],
+          pullRequests: {
+            runAction: (input) => Effect.sync(() => void actions.push(input)),
+            summary: () => Effect.succeed({ state: "merged" } as never),
+          },
+        });
+        const linked = yield* harness.call("pull_request_merge", {
+          repository: "acme/docs",
+          number: 88,
+          expectedHeadSha: "bbb222",
+        });
+        expect(linked).toMatchObject({
+          host: "gitlab.com",
+          repository: "acme/docs",
+          number: 88,
+          state: "merged",
+        });
+
+        const missingHost = yield* harness
+          .call("pull_request_merge", {
+            repository: "group/sub/repo",
+            number: 9,
+            expectedHeadSha: "ccc333",
+          })
+          .pipe(Effect.flip);
+        expect(missingHost._tag).toBe("PullRequestHostRequiredError");
+      }),
+  );
+
+  it.effect(
+    "refuses ambiguous thread links, ambiguous bare Azure repos, and conflicting host without number",
+    () =>
+      Effect.gen(function* () {
+        const actions: Array<PullRequestActionInput> = [];
+        const noRemoteProject = makeProject(null);
+        const linkedConflict = yield* makeHarness({
+          thread: makeThread([
+            makeLink(7, {
+              host: "github.com",
+              repository: "acme/app",
+              url: "https://github.com/acme/app/pull/7",
+            }),
+            makeLink(7, {
+              host: "gitlab.com",
+              repository: "acme/app",
+              url: "https://gitlab.com/acme/app/-/merge_requests/7",
+            }),
+          ]),
+          project: noRemoteProject,
+          projects: [noRemoteProject],
+          pullRequests: {
+            runAction: (input) => Effect.sync(() => void actions.push(input)),
+            summary: () => Effect.succeed({ state: "merged" } as never),
+          },
+        });
+        const conflictErr = yield* linkedConflict
+          .call("pull_request_merge", {
+            repository: "acme/app",
+            number: 7,
+            expectedHeadSha: "ddd444",
+          })
+          .pipe(Effect.flip);
+        expect(conflictErr._tag).toBe("PullRequestForgeError");
+        expect(conflictErr.message).toContain("github.com, gitlab.com");
+
+        const azureProject = (id: string, org: string): OrchestrationProjectShell => ({
+          ...makeProject({
+            provider: SourceControlProviderKind.make("azure-devops"),
+            canonicalKey: `dev.azure.com/${org}/proj/_git/web`,
+            displayName: `${org}/proj/web`,
+            owner: `${org}/proj`,
+            name: "web",
+            locator: {
+              source: "git-remote",
+              remoteName: "origin",
+              remoteUrl: `https://dev.azure.com/${org}/proj/_git/web`,
+            },
+          }),
+          id: ProjectId.make(id),
+        });
+        const azureHarness = yield* makeHarness({
+          thread: makeThread([]),
+          project: noRemoteProject,
+          projects: [noRemoteProject, azureProject("az-1", "org-a"), azureProject("az-2", "org-b")],
+          pullRequests: {
+            runAction: (input) => Effect.sync(() => void actions.push(input)),
+            summary: () => Effect.succeed({ state: "merged" } as never),
+          },
+        });
+        const azureBareErr = yield* azureHarness
+          .call("pull_request_merge", {
+            repository: "web",
+            number: 12,
+            expectedHeadSha: "eee555",
+          })
+          .pipe(Effect.flip);
+        expect(azureBareErr._tag).toBe("PullRequestForgeError");
+        expect(azureBareErr.message).toContain("full repository path");
+
+        const azureExplicitHostErr = yield* azureHarness
+          .call("pull_request_merge", {
+            repository: "web",
+            host: "dev.azure.com",
+            number: 12,
+            expectedHeadSha: "eee555",
+          })
+          .pipe(Effect.flip);
+        expect(azureExplicitHostErr._tag).toBe("PullRequestForgeError");
+        expect(azureExplicitHostErr.message).toContain("full repository path");
+
+        // In an Azure checkout itself, passing number + matching host without repository keeps the current project.
+        const azCurrent = azureProject("az-current", "org-a");
+        const azOther = azureProject("az-other", "org-b");
+        const azureCurrentActions: Array<PullRequestActionInput> = [];
+        const azureCurrentHarness = yield* makeHarness({
+          thread: { ...makeThread([]), projectId: azCurrent.id },
+          project: azCurrent,
+          projects: [azCurrent, azOther],
+          pullRequests: {
+            runAction: (input) => Effect.sync(() => void azureCurrentActions.push(input)),
+            summary: () => Effect.succeed({ state: "merged" } as never),
+          },
+        });
+        const azureDefault = yield* azureCurrentHarness.call("pull_request_merge", {
+          host: "dev.azure.com",
+          number: 12,
+          expectedHeadSha: "eee555",
+        });
+        expect(azureDefault).toMatchObject({
+          host: "dev.azure.com",
+          repository: "org-a/proj/_git/web",
+          number: 12,
+          state: "merged",
+        });
+        expect(azureCurrentActions).toMatchObject([
+          {
+            projectId: azCurrent.id,
+            host: "dev.azure.com",
+            repository: "org-a/proj/_git/web",
+            number: 12,
+          },
+        ]);
+
+        const branchHarness = yield* makeHarness({
+          thread: branchThread,
+          pullRequests: {
+            runAction: (input) => Effect.sync(() => void actions.push(input)),
+            summary: () => Effect.succeed({ state: "merged" } as never),
+          },
+        });
+        const hostMismatchErr = yield* branchHarness
+          .call("pull_request_merge", {
+            host: "gitlab.com",
+            expectedHeadSha: "fff666",
+          })
+          .pipe(Effect.flip);
+        expect(hostMismatchErr._tag).toBe("PullRequestForgeError");
+        expect(hostMismatchErr.message).toContain("github.com");
+        expect(actions).toHaveLength(0);
+      }),
   );
 
   it.effect("a stack merge pins every open layer up to the PR", () =>

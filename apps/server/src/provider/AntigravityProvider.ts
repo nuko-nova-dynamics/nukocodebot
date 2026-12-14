@@ -22,6 +22,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import type * as EffectAcpErrors from "effect-acp/errors";
@@ -317,6 +318,14 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     draft: initialDraft,
     authRevision: 0,
   });
+  const authRevision = SubscriptionRef.get(metadata).pipe(
+    Effect.map((state) => state.authRevision),
+  );
+  // Serialize publication against clearing account-owned caches, not the runtime's I/O.
+  const authPublication = yield* Semaphore.make(1);
+  const modifyAuth = <A>(
+    update: (state: AntigravityProviderState) => readonly [A, AntigravityProviderState],
+  ) => authPublication.withPermit(SubscriptionRef.modify(metadata, update));
   // Skills from the registry's last scan of each folder. A folder without them stays pending so it is scanned.
   const discoveredSkills = new Map<string, ServerProvider["skills"]>();
   // Commands of folders whose draft entry a skill scan dropped, so later scans still report them.
@@ -569,11 +578,6 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   ) {
     if (!settings.enabled) return;
     const authoritative = session?.resumed !== true;
-    if (authoritative) {
-      const modelSlug = sessionModelSlug(started.sessionSetupResult);
-      if (modelSlug) defaultModelSlug = modelSlug;
-    }
-    observeThinkingLevels(started.sessionSetupResult.configOptions, authoritative);
     const before = yield* SubscriptionRef.get(metadata);
     const supportsTextGeneration = yield* options.supportsTextGeneration;
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
@@ -581,13 +585,18 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     const email = yield* readAccountEmail;
     const accountChanged = isOtherAccount(before.draft.auth.email, email);
     if (accountChanged) yield* resetUsage;
-    const storeSession = SubscriptionRef.modify(metadata, (state) => {
+    const storeSession = modifyAuth((state) => {
       if (
         state.authRevision !== before.authRevision &&
         state.draft.auth.status === "unauthenticated"
       ) {
         return [supportedRuntimeModes, state] as const;
       }
+      if (authoritative) {
+        const modelSlug = sessionModelSlug(started.sessionSetupResult);
+        if (modelSlug) defaultModelSlug = modelSlug;
+      }
+      observeThinkingLevels(started.sessionSetupResult.configOptions, authoritative);
       const { message: _previousMessage, ...draft } = state.draft;
       const workspaces = draft.workspaceSnapshots ?? [];
       const workspace = cwd ? workspaces.find((entry) => entry.cwd === cwd) : undefined;
@@ -721,7 +730,12 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     });
   });
 
-  const clearAccountMetadata = Effect.fn("AntigravityProvider.clearAccountMetadata")(function* () {
+  const clearAccountMetadata = Effect.fn("AntigravityProvider.clearAccountMetadata")(function* (
+    expectedRevision?: number,
+  ) {
+    // A failed start still fails its caller. Only a current rejection can change shared
+    // account status, catalog, modes or usage cache after another attempt authenticated.
+    if (expectedRevision !== undefined && (yield* authRevision) !== expectedRevision) return;
     yield* resetUsage;
     if (!settings.enabled) return;
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
@@ -828,8 +842,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       ),
       Effect.asVoid,
     ),
-    onSignedOut: clearAccountMetadata(),
-    onAuthRequired: clearAccountMetadata(),
+    authRevision,
+    onSignedOut: authPublication.withPermit(clearAccountMetadata()),
+    onAuthRequired: (revision: number) =>
+      authPublication.withPermit(clearAccountMetadata(revision)),
     snapshotForCwd,
   };
 });

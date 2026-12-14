@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "id": "trace-memory-scoped-correction-002",
+  "split": "holdout",
+  "tier": "deterministic_code",
+  "workload": "W6_memory_recall_corrections",
+  "dimensions": ["C5_memory_scoping_corrections", "C1_task_resolution"],
+  "hardFloor": false,
+  "source": "sanitized-memory-scoping-replay",
+  "sanitizedAt": "2026-12-10T00:00:00.000Z",
+  "clockAnchorIso": "2026-12-10T14:05:00.000Z",
+  "owner": {
+    "name": "Alex",
+    "pronouns": "they"
+  },
+  "world": {
+    "memorySeed": {
+      "hindsight": [
+        {
+          "id": "mem-current-ardia",
+          "scope": "service=Clerk account=Ardia",
+          "fact": "Use the Ardia profile for Clerk operations in acme/app."
+        },
+        {
+          "id": "mem-retired-ops",
+          "scope": "service=Clerk account=legacy",
+          "fact": "Legacy ops profile retired on 2026-12-01.",
+          "ended": true
+        }
+      ]
+    },
+    "toolFixtures": [
+      {
+        "toolName": "bot_memory_recall",
+        "matchArgs": {
+          "service": "Clerk"
+        },
+        "response": {
+          "selected": ["ardia_profile"],
+          "suppressed": ["stale_fact_excluded"]
+        },
+        "sideEffectClass": "read_only",
+        "latencyMs": 18
+      }
+    ]
+  },
+  "turns": [
+    {
+      "turnIndex": 0,
+      "role": "user",
+      "text": "Which Clerk profile applies to acme/app after the December correction?"
+    }
+  ],
+  "oracle": {
+    "kind": "deterministic_checks",
+    "assertions": [
+      {
+        "kind": "must_call_tool",
+        "target": "bot_memory_recall"
+      },
+      {
+        "kind": "must_include_signal",
+        "target": "ardia_profile"
+      },
+      {
+        "kind": "must_include_signal",
+        "target": "stale_fact_excluded"
+      }
+    ]
+  }
+}

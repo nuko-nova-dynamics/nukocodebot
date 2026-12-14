@@ -30,6 +30,7 @@ type ExecFileSyncLike = (
   options: {
     encoding: "utf8";
     timeout: number;
+    env?: NodeJS.ProcessEnv;
     killSignal?: NodeJS.Signals | number;
     detached?: true;
     stdio?: ["ignore", "pipe", "ignore"];
@@ -215,6 +216,8 @@ export function readPathFromLaunchctl(
       execFile("/bin/launchctl", ["getenv", "PATH"], {
         encoding: "utf8",
         timeout: 2000,
+        // The fixed system binary reads launchd's PATH, not the calling server's environment.
+        env: {},
       }),
     );
   } catch {
@@ -286,15 +289,66 @@ const PRINTENV_CAPTURE_SYNTAX = new Map(
 // Network PATH entries must be probed inside the shell's deadline, away from the desktop thread.
 const PRINTENV_LOOKUP_COMMAND = `/bin/sh -c 'command -v printenv || { [ -n "$1" ] && PATH="$1" command -v printenv; } || printf %s /usr/bin/printenv' t3`;
 
+const LOGIN_SHELL_BOOTSTRAP_NAMES = [
+  "HOME",
+  "PATH",
+  "SHELL",
+  "USER",
+  "LOGNAME",
+  "TERM",
+  "COLORTERM",
+  "LANG",
+  "LC_ALL",
+  "LC_COLLATE",
+  "LC_CTYPE",
+  "LC_MESSAGES",
+  "LC_MONETARY",
+  "LC_NUMERIC",
+  "LC_TIME",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "ZDOTDIR",
+  "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_DATA_HOME",
+  "XDG_RUNTIME_DIR",
+  "XDG_STATE_HOME",
+  "ASDF_DIR",
+  "ASDF_DATA_DIR",
+  "FNM_DIR",
+  "FNM_MULTISHELL_PATH",
+  "HOMEBREW_CELLAR",
+  "HOMEBREW_PREFIX",
+  "HOMEBREW_REPOSITORY",
+  "JAVA_HOME",
+  "MISE_CACHE_DIR",
+  "MISE_CONFIG_DIR",
+  "MISE_DATA_DIR",
+  "NVM_DIR",
+  "PNPM_HOME",
+] as const;
+
+// Requested output names do not authorize seeding them, including mise's opaque undo data.
+export function loginShellProbeEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const bootstrap: NodeJS.ProcessEnv = {};
+  for (const name of LOGIN_SHELL_BOOTSTRAP_NAMES) {
+    const value = environment[name];
+    if (value !== undefined) bootstrap[name] = value;
+  }
+  return bootstrap;
+}
+
 export function buildEnvironmentCaptureCommand(
   shell: string,
   names: ReadonlyArray<string>,
+  environment: NodeJS.ProcessEnv = process.env,
 ): string {
   const executableName = NodePath.basename(shell).toLowerCase();
   const isNushell = executableName.startsWith("nu");
   const syntax = PRINTENV_CAPTURE_SYNTAX.get(executableName);
   const supportsFallback = syntax !== undefined;
-  const inheritedPath = resolvePathEnvironmentVariable(process.env)
+  const inheritedPath = resolvePathEnvironmentVariable(environment)
     .split(POSIX_PATH_DELIMITER)
     .filter(Boolean)
     .map((entry) => NodePath.posix.resolve(entry))
@@ -430,12 +484,14 @@ export type ShellEnvironmentReader = (
   shell: string,
   names: ReadonlyArray<string>,
   execFile?: ExecFileSyncLike,
+  environment?: NodeJS.ProcessEnv,
 ) => Partial<Record<string, string>>;
 
 export const readEnvironmentFromLoginShell: ShellEnvironmentReader = (
   shell,
   names,
   execFile = NodeChildProcess.execFileSync,
+  environment = process.env,
 ) => {
   if (names.length === 0) {
     return {};
@@ -443,9 +499,11 @@ export const readEnvironmentFromLoginShell: ShellEnvironmentReader = (
 
   // Interactive startup loads PATH entries; detaching prevents job control on an
   // inherited controlling TTY from stopping the probe while the parent waits.
-  const output = execFile(shell, ["-ilc", buildEnvironmentCaptureCommand(shell, names)], {
+  const env = loginShellProbeEnvironment(environment);
+  const output = execFile(shell, ["-ilc", buildEnvironmentCaptureCommand(shell, names, env)], {
     encoding: "utf8",
     timeout: 5000,
+    env,
     killSignal: "SIGKILL",
     detached: true,
     stdio: ["ignore", "pipe", "ignore"],
@@ -523,13 +581,7 @@ export const readEnvironmentFromWindowsShell = Effect.fn("shell.readEnvironmentF
         timeout: WINDOWS_SHELL_PROBE_TIMEOUT_MS,
       }).pipe(Effect.timeoutOption(WINDOWS_SHELL_PROBE_DEADLINE), Effect.map(Option.flatten));
       if (Option.isNone(output)) continue;
-
-      const environment: Partial<Record<string, string>> = {};
-      for (const name of names) {
-        const value = extractEnvironmentValue(output.value, name);
-        if (value !== undefined) environment[name] = value;
-      }
-      return environment;
+      return extractEnvironmentValues(output.value, names);
     }
 
     return {};

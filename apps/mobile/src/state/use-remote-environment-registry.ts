@@ -29,9 +29,9 @@ import { relayEnvironmentDiscovery } from "./relay";
 import { connectPairingUrl as connectPairingUrlCommand } from "../connection/onboarding";
 
 const RELAY_REMOVAL_ACCOUNT_NOTE: Record<Discovery.RelayEnvironmentRegistration, string | Msg> = {
-  registered: msg`It stays on your ${{ connect: "T3 Connect" }} account and keeps its host space. Deregister it under ${{ account: "T3 Account" }} → ${{ connect: "T3 Connect" }} to free it.`,
-  unregistered: msg`It's no longer on your ${{ connect: "T3 Connect" }} account.`,
-  unknown: msg`This doesn't change your ${{ connect: "T3 Connect" }} account. To deregister it there, use ${{ account: "T3 Account" }} → ${{ connect: "T3 Connect" }}.`,
+  registered: msg`It stays on your ${{ connect: "Nuko Connect" }} account and keeps its host space. Deregister it under ${{ account: "T3 Account" }} → ${{ connect: "Nuko Connect" }} to free it.`,
+  unregistered: msg`It's no longer on your ${{ connect: "Nuko Connect" }} account.`,
+  unknown: msg`This doesn't change your ${{ connect: "Nuko Connect" }} account. To deregister it there, use ${{ account: "T3 Account" }} → ${{ connect: "Nuko Connect" }}.`,
 };
 
 const connectionPairingUrlAtom = Atom.make("").pipe(
@@ -224,13 +224,15 @@ export function useRemoteConnections() {
       );
       return;
     }
-    Dialog.alert(
-      m(msg("Remove from this device?")),
-      m(
-        msg`Forget ${{ name: environment.environmentLabel }} and its cached threads on this device. Switch it off instead to keep it saved.`,
+    Dialog.confirm({
+      title: m(msg("Remove from this device?")),
+      message: m(
+        msg`Forget ${{ name: environment.environmentLabel }} and its cached threads on this device. Local drafts and queued messages for this environment will be cleared. Switch it off instead to keep it saved.`,
       ),
-      [{ text: m(msg("Cancel")), style: "cancel" }, remove],
-    );
+      confirmText: remove.text,
+      destructive: true,
+      onConfirm: remove.onPress,
+    });
   };
 
   return {

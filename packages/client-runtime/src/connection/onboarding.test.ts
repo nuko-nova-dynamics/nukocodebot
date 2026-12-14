@@ -51,7 +51,7 @@ const layerClientPresentation = Layer.succeed(
   ClientCapabilities.ClientPresentation,
   ClientCapabilities.ClientPresentation.of({
     metadata: {
-      label: "T3 Code Test",
+      label: "Nuko Test",
       deviceType: "desktop",
       os: "Test OS",
     },
@@ -291,7 +291,7 @@ describe("connection onboarding", () => {
       const tokenParams = new URLSearchParams(tokenBody);
       expect(tokenParams.get("subject_token")).toBe("pairing-token");
       expect(tokenParams.has("scope")).toBe(false);
-      expect(tokenParams.get("client_label")).toBe("T3 Code Test");
+      expect(tokenParams.get("client_label")).toBe("Nuko Test");
       expect(tokenParams.get("client_device_type")).toBe("desktop");
       expect(tokenParams.get("client_os")).toBe("Test OS");
     }),
@@ -636,7 +636,7 @@ describe("connection onboarding", () => {
       const registration = yield* prepareBearerConnectionUpdate({
         input: {
           environmentId,
-          httpBaseUrl: "http://100.65.180.100:3773/path",
+          httpBaseUrl: "http://100.64.0.1:3773/path",
         },
         entry: Option.some({
           target: new BearerConnectionTarget({
@@ -667,8 +667,8 @@ describe("connection onboarding", () => {
         profile: {
           environmentId,
           label: "Old label",
-          httpBaseUrl: "http://100.65.180.100:3773/",
-          wsBaseUrl: "ws://100.65.180.100:3773/",
+          httpBaseUrl: "http://100.64.0.1:3773/",
+          wsBaseUrl: "ws://100.64.0.1:3773/",
         },
         credential: { token: "bearer-token" },
       });
@@ -676,7 +676,7 @@ describe("connection onboarding", () => {
   );
 });
 
-describe("pairing directly over T3 Connect", () => {
+describe("pairing directly over Nuko Connect", () => {
   const RELAY = new RelayConnectionTarget({
     environmentId: PAIRED_ENVIRONMENT_ID,
     label: "Paired environment",
@@ -897,7 +897,7 @@ describe("pairing directly over T3 Connect", () => {
     }),
   );
 
-  it.effect("mints nothing over a session T3 Connect did not issue", () =>
+  it.effect("mints nothing over a session Nuko Connect did not issue", () =>
     Effect.gen(function* () {
       const calls: Array<{ readonly url: string; readonly body: unknown }> = [];
       const registered: Array<ConnectionRegistration> = [];
@@ -905,7 +905,7 @@ describe("pairing directly over T3 Connect", () => {
         Effect.flip,
       );
 
-      expect(error.message).toContain("through T3 Connect");
+      expect(error.message).toContain("through Nuko Connect");
       expect(calls).toEqual([]);
       expect(registered).toEqual([]);
     }),
@@ -917,7 +917,7 @@ describe("pairing directly over T3 Connect", () => {
       const registered: Array<ConnectionRegistration> = [];
       const error = yield* run({ calls, registered, sessionKeyPairing: false }).pipe(Effect.flip);
 
-      expect(error.message).toContain("Update T3 Code");
+      expect(error.message).toContain("Update Nuko");
       expect(calls).toEqual([]);
       expect(registered).toEqual([]);
     }),

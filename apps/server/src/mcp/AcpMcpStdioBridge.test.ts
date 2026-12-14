@@ -159,6 +159,44 @@ describe("AcpMcpStdioBridge", () => {
     }),
   );
 
+  it.effect("relays another server with its own headers and no T3 credential", () =>
+    Effect.gen(function* () {
+      const input = new NodeStream.PassThrough();
+      const written: Array<string> = [];
+      const seen: Array<Headers> = [];
+      const redirects: Array<string | undefined> = [];
+      const bridge = runAcpMcpStdioBridge({
+        endpoint: "https://mcp.example.com/mcp",
+        headers: { "X-Api-Key": "relay-secret", "Content-Type": "text/plain" },
+        input,
+        output: { write: (chunk: string) => void written.push(chunk) },
+        fetchImplementation: async (_url, init) => {
+          seen.push(new Request("https://mcp.example.com/mcp", init).headers);
+          redirects.push(init?.redirect);
+          if (seen.length === 2) throw new TypeError("Invalid header value relay-secret\n");
+          if (seen.length === 3) return new Response(null, { status: 307 });
+          return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        },
+      });
+      const fiber = yield* Effect.forkChild(bridge);
+      for (const id of [1, 2, 3])
+        input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/list" })}\n`);
+      input.end();
+      yield* Fiber.join(fiber);
+      expect(seen[0]?.get("x-api-key")).toBe("relay-secret");
+      expect(seen[0]?.get("authorization")).toBeNull();
+      // A relayed header never overrides the JSON-RPC framing, whatever its spelling.
+      expect(seen[0]?.get("content-type")).toBe("application/json");
+      // A redirect is never followed, and a failure names no detail that could quote a header.
+      expect(redirects.every((redirect) => redirect === "manual")).toBe(true);
+      expect(written.join("")).not.toContain("relay-secret");
+      expect(written.join("")).toContain("HTTP 307");
+    }),
+  );
+
   it.effect("acknowledges notifications silently and synthesizes errors for failed requests", () =>
     Effect.gen(function* () {
       let call = 0;

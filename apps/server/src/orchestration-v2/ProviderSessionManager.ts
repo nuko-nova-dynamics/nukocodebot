@@ -67,6 +67,23 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
+import { NukoBotToolsService, nukoBotSessionTools } from "../nuko/botTools/tag.ts"; // nuko:
+import { nukoProxyBehest } from "../nuko/behest/mcpProxy.ts"; // nuko:
+import { heartbeatOwnerCheck } from "../nuko/routines/heartbeatCaller.ts"; // nuko:
+import { nukoToolFreeSessionFlags } from "../nuko/promises/toolFree.ts"; // nuko:
+import { nukoSessionRulesFor, nukoWithSessionRules } from "../nuko/sessionRules.ts"; // nuko:
+import {
+  type NukoSession,
+  nukoOpenSession,
+  nukoProviderEndedTurn,
+  nukoProviderOwnTurn,
+  nukoProviderStartedRun,
+  nukoSessionClosed,
+  nukoTurnHanded,
+  nukoTurnNotDelivered,
+  nukoTurnTaken,
+} from "../nuko/botCallsInFlight.ts"; // nuko:
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import {
   environmentReferenceNames,
   expandEnvironmentReferences,
@@ -377,6 +394,8 @@ interface LiveSessionEntry {
   readonly openGeneration: number;
   readonly idleGeneration: number;
   readonly busyTurns: ReadonlySet<string>;
+  /** nuko: which session a Bot's turns were handed to, until its scope has closed. */
+  readonly nukoSession: NukoSession;
   readonly idleFiber: Fiber.Fiber<void, never> | null;
   readonly pinnedSinceMs: number | null;
   /** Keyed by native thread: a fresh session leaves the replaced one to unload on its own timer. */
@@ -519,7 +538,9 @@ export const layerWithOptions = (
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
-      const withEnvironmentReferences = Effect.fn(
+      const nukoBotTools = yield* Effect.serviceOption(NukoBotToolsService); // nuko:
+      const heartbeatOwner = yield* heartbeatOwnerCheck; // nuko:
+      const withSettingsEnvironmentReferences = Effect.fn(
         "ProviderSessionManagerV2.withEnvironmentReferences",
       )(function* (threadId: ThreadId, tools: McpProviderSessionTools) {
         const names = environmentReferenceNames(tools.servers);
@@ -545,6 +566,17 @@ export const layerWithOptions = (
         }
         return agentTools(expanded.servers, tools.disabledSkills, tools.disabledAgentMcpServers);
       });
+      // nuko: a Bot's own servers join after expansion; their values are already filled in.
+      const withEnvironmentReferences = (
+        threadId: ThreadId,
+        tools: McpProviderSessionTools,
+        providerInstanceId?: ProviderInstanceId,
+      ) =>
+        withSettingsEnvironmentReferences(threadId, tools).pipe(
+          Effect.flatMap((expanded) =>
+            nukoBotSessionTools(nukoBotTools, threadId, expanded, providerInstanceId),
+          ),
+        );
       const eventSink = yield* EventSink.EventSinkV2;
       const commandOutput = yield* CommandOutputHub.CommandOutputHub;
       const promptSuggestionStore = yield* SubscriptionRef.make<
@@ -553,6 +585,8 @@ export const layerWithOptions = (
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
       const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      // nuko: getThread, which session opening already reads, finds a Bot's or fork source's thread.
+      const nukoFindThread = (threadId: ThreadId) => projectionStore.getThread(threadId);
       const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
       const agentScope = yield* AgentScope;
       const portDiscovery = yield* Effect.serviceOption(PortScanner.PortDiscovery);
@@ -586,7 +620,7 @@ export const layerWithOptions = (
             Effect.orElseSucceed(() => "off" as const),
           );
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
-        function* (threadId: ThreadId) {
+        function* (threadId: ThreadId, providerInstanceId?: ProviderInstanceId) {
           if (Option.isNone(serverSettings))
             return {
               mcpProject: undefined,
@@ -630,6 +664,7 @@ export const layerWithOptions = (
                   tools: yield* withEnvironmentReferences(
                     threadId,
                     resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
+                    providerInstanceId, // nuko: the session's own provider
                   ),
                 };
             }
@@ -641,6 +676,7 @@ export const layerWithOptions = (
               tools: yield* withEnvironmentReferences(
                 threadId,
                 resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
+                providerInstanceId, // nuko: the session's own provider
               ),
             };
           }).pipe(
@@ -671,7 +707,10 @@ export const layerWithOptions = (
                   browser: false,
                   device: false,
                   mcpProject: undefined,
-                  tools: agentTools([], [...lastKnown, ...threadOff], serversOff),
+                  tools: {
+                    ...agentTools([], [...lastKnown, ...threadOff], serversOff),
+                    ...(yield* nukoToolFreeSessionFlags(threadId)), // nuko: a thread that read mail
+                  },
                 };
               }),
             ),
@@ -774,6 +813,23 @@ export const layerWithOptions = (
           });
         },
       );
+      // nuko: Behest goes through Nuko's proxy first; gateway routing keeps Nuko's tool fields.
+      const nukoRouteTools = Effect.fnUntraced(function* (
+        threadId: ThreadId,
+        providerInstanceId: ProviderInstanceId,
+        bot: boolean,
+        credential: Parameters<typeof routeThroughGateway>[2],
+        tools: McpProviderSessionTools,
+      ) {
+        const proxied = nukoProxyBehest(bot, tools, credential);
+        const routed = yield* routeThroughGateway(
+          threadId,
+          providerInstanceId,
+          credential,
+          proxied.tools,
+        );
+        return { ...proxied, tools: { ...proxied.tools, ...routed } };
+      });
       const gatewaySignInRequiredFor = (threadId: ThreadId) =>
         Option.isNone(mcpGateway)
           ? {}
@@ -796,7 +852,7 @@ export const layerWithOptions = (
               browser: browserToolsAvailable,
               device: deviceToolsAvailable,
               tools,
-            } = yield* agentAccessSettings(threadId);
+            } = yield* agentAccessSettings(threadId, providerInstanceId); // nuko:
             const capabilities = new Set<import("../mcp/McpInvocationContext.ts").McpCapability>([
               "orchestration",
               "worktree",
@@ -813,10 +869,15 @@ export const layerWithOptions = (
             if (Option.getOrElse(backgroundWait, () => false)) {
               capabilities.add("background-wait");
             }
-            const subagent = yield* projectionStore.getThread(threadId).pipe(
-              Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
-              Effect.orElseSucceed(() => false),
+            const { subagent, bot } = yield* projectionStore.getThread(threadId).pipe(
+              Effect.map((thread) => ({
+                subagent: thread.lineage.relationshipToParent === "subagent",
+                bot: thread.botConfig != null,
+              })),
+              Effect.orElseSucceed(() => ({ subagent: false, bot: false })),
             );
+            // nuko: a heartbeat run reads its Bot's area with the Bot's read-only tools.
+            const heartbeatOf = bot || subagent ? undefined : yield* heartbeatOwner(threadId);
             const existing = yield* mcpSessions.read(threadId);
             if (existing !== undefined) {
               // Reserve before async validation so release cannot revoke between validation and reservation.
@@ -842,7 +903,9 @@ export const layerWithOptions = (
                 (Option.isNone(backgroundWait) ||
                   resolved.capabilities.has("background-wait") === backgroundWait.value) &&
                 // A credential issued while the lineage read failed is replaced once it works.
-                (resolved.thread.subagent === true) === subagent
+                (resolved.thread.subagent === true) === subagent &&
+                (resolved.thread.bot === true) === bot &&
+                resolved.thread.heartbeatOf === heartbeatOf // nuko:
               ) {
                 // The credential stays; the user's tools are re-read on
                 // every prepare so a reopened process picks up an edit. Routing reads the
@@ -853,12 +916,7 @@ export const layerWithOptions = (
                     ...existing,
                     mcpProject,
                     ...gatewaySignInRequiredFor(threadId),
-                    tools: yield* routeThroughGateway(
-                      threadId,
-                      providerInstanceId,
-                      existing,
-                      tools,
-                    ),
+                    ...(yield* nukoRouteTools(threadId, providerInstanceId, bot, existing, tools)),
                   });
                 }).pipe(
                   Effect.onInterrupt(() =>
@@ -887,17 +945,20 @@ export const layerWithOptions = (
               browserToolsAvailable,
               capabilities,
               subagent,
+              bot,
+              heartbeatOf, // nuko:
             });
             yield* mcpSessions.set({
               ...credential.config,
               mcpProject,
               ...gatewaySignInRequiredFor(threadId),
-              tools: yield* routeThroughGateway(
+              ...(yield* nukoRouteTools(
                 threadId,
                 providerInstanceId,
+                bot,
                 credential.config,
                 tools,
-              ),
+              )),
               hasPendingWake: projectionStore
                 .getThreadRecords(threadId, ["runs", "subagents"])
                 .pipe(
@@ -1294,6 +1355,7 @@ export const layerWithOptions = (
                 threadId,
                 providerSessionId,
                 providerThreadId: providerThread.id,
+                appThreadId: providerThread.appThreadId,
                 driver: providerThread.driver,
                 taskIds: new Set(
                   (providerThread.pendingBackgroundTasks ?? []).map((task) => task.taskId),
@@ -1325,24 +1387,31 @@ export const layerWithOptions = (
         ReturnType<typeof readReleasedProviderThreads>
       >[number];
 
+      const readReleasedRosterChange = Effect.fn("ProviderSessionManager.readReleasedRosterChange")(
+        function* ({ threadId, providerThreadId, taskIds }: ReleasedProviderThread) {
+          if (taskIds.size === 0) return undefined;
+          const { providerThreads } = yield* projectionStore.getThreadRecords(
+            threadId,
+            ["providerThreads"],
+            { providerThreadIds: [providerThreadId] },
+          );
+          const providerThread = providerThreads.find((row) => row.id === providerThreadId);
+          if (providerThread === undefined) return undefined;
+          const tasks = providerThread.pendingBackgroundTasks ?? [];
+          const remaining = tasks.filter((task) => !taskIds.has(task.taskId));
+          return remaining.length === tasks.length ? undefined : { providerThread, remaining };
+        },
+      );
+
       // Dead processes cannot report task endings; stale rosters keep threads Waiting.
       const writeReleasedRosterEvents = Effect.fn(
         "ProviderSessionManager.writeReleasedRosterEvents",
-      )(function* ({
-        threadId,
-        providerSessionId,
-        providerThreadId,
-        taskIds,
-      }: ReleasedProviderThread) {
-        if (taskIds.size === 0) return;
+      )(function* (released: ReleasedProviderThread) {
+        const { threadId, providerSessionId, providerThreadId } = released;
         for (let attempt = 0; attempt < 3; attempt++) {
-          const projection = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"]);
-          const providerThread = projection.providerThreads.find(
-            (candidate) => candidate.id === providerThreadId,
-          );
-          const tasks = providerThread?.pendingBackgroundTasks ?? [];
-          const remaining = tasks.filter((task) => !taskIds.has(task.taskId));
-          if (providerThread === undefined || remaining.length === tasks.length) return;
+          const change = yield* readReleasedRosterChange(released);
+          if (change === undefined) return;
+          const { providerThread, remaining } = change;
           const now = yield* DateTime.now;
           const { committed } = yield* eventSink.writeIfProviderThreadUnchanged({
             expected: providerThread,
@@ -1437,40 +1506,47 @@ export const layerWithOptions = (
         });
       });
 
+      const readReleasedSubagentCutoff = Effect.fn(
+        "ProviderSessionManager.readReleasedSubagentCutoff",
+      )(function* (
+        { threadId, providerThreadId, driver }: ReleasedProviderThread,
+        releasedAt: DateTime.Utc,
+      ) {
+        const { subagents, turnItems } = yield* projectionStore.getThreadRecords(
+          threadId,
+          ["subagents", "turnItems"],
+          {
+            omitSettledSubagents: true,
+            turnItemTypes: ["subagent"],
+            turnItemStatuses: activeTurnItemStatuses,
+          },
+        );
+        const cutOff = subagents.filter((subagent) => {
+          if (
+            subagent.origin !== "provider_native" ||
+            subagent.driver !== driver ||
+            !isOrchestrationV2WorkActive(subagent.status) ||
+            DateTime.isGreaterThan(subagent.startedAt ?? subagent.updatedAt, releasedAt)
+          ) {
+            return false;
+          }
+          // Record and item are written together; a record without a live item lost its end.
+          const item = turnItems.find(
+            (candidate) => candidate.type === "subagent" && candidate.subagentId === subagent.id,
+          );
+          return item === undefined || item.providerThreadId === providerThreadId;
+        });
+        return { subagents: cutOff, turnItems };
+      });
+
       // Background native subagents die with the process too, often after their run completed,
       // so run finalization does not end them. One started or resumed after the release belongs
       // to a replacement session.
       const writeReleasedSubagentEvents = Effect.fn(
         "ProviderSessionManager.writeReleasedSubagentEvents",
       )(function* (released: ReleasedProviderThread, releasedAt: DateTime.Utc) {
-        const { threadId, providerSessionId, providerThreadId, driver } = released;
-        const readCutOff = Effect.gen(function* () {
-          const { subagents, turnItems } = yield* projectionStore.getThreadRecords(
-            threadId,
-            ["subagents", "turnItems"],
-            {
-              omitSettledSubagents: true,
-              turnItemTypes: ["subagent"],
-              turnItemStatuses: activeTurnItemStatuses,
-            },
-          );
-          const cutOff = subagents.filter((subagent) => {
-            if (
-              subagent.origin !== "provider_native" ||
-              subagent.driver !== driver ||
-              !isOrchestrationV2WorkActive(subagent.status) ||
-              DateTime.isGreaterThan(subagent.startedAt ?? subagent.updatedAt, releasedAt)
-            ) {
-              return false;
-            }
-            // Record and item are written together; a record without a live item lost its end.
-            const item = turnItems.find(
-              (candidate) => candidate.type === "subagent" && candidate.subagentId === subagent.id,
-            );
-            return item === undefined || item.providerThreadId === providerThreadId;
-          });
-          return { subagents: cutOff, turnItems };
-        });
+        const { threadId, providerSessionId, providerThreadId } = released;
+        const readCutOff = readReleasedSubagentCutoff(released, releasedAt);
         let pending = yield* readCutOff;
         for (let pass = 0; pass < 3 && pending.subagents.length > 0; pass++) {
           const { nodes } = yield* projectionStore.getThreadRecords(threadId, ["nodes"], {
@@ -1601,20 +1677,133 @@ export const layerWithOptions = (
         },
       );
 
+      const recordsLostWork = (released: ReleasedProviderThread) =>
+        released.lostTasks.length > 0 || released.lostItems.length > 0;
+
+      const foreignThreadsWrittenByRelease = Effect.fn(
+        "ProviderSessionManager.foreignThreadsWrittenByRelease",
+      )(function* (rows: ReadonlyArray<ReleasedProviderThread>, releasedAt: DateTime.Utc) {
+        const examined = new Set<ThreadId>();
+        const written = new Set<ThreadId>();
+        for (const row of rows) {
+          const roster = yield* readReleasedRosterChange(row);
+          // Clearing a real roster touches its app thread as well as the event owner.
+          const rosterThreadId = roster?.providerThread.appThreadId;
+          if (rosterThreadId != null && rosterThreadId !== row.threadId)
+            written.add(rosterThreadId);
+          const { subagents } = yield* readReleasedSubagentCutoff(row, releasedAt);
+          for (const { childThreadId } of subagents) {
+            if (childThreadId === null || examined.has(childThreadId)) continue;
+            examined.add(childThreadId);
+            const child = yield* projectionStore.getThreadRecords(childThreadId, ["nodes"]).pipe(
+              Effect.catchTags({
+                ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
+              }),
+            );
+            // endRunlessRootTurns emits child-thread events only for an active runless root.
+            if (
+              child?.nodes.some(
+                (node) =>
+                  node.kind === "root_turn" &&
+                  node.runId === null &&
+                  isOrchestrationV2WorkActive(node.status),
+              )
+            )
+              written.add(childThreadId);
+          }
+        }
+        return [...written];
+      });
+
+      const writeScopedReleaseBatch = Effect.fn("ProviderSessionManager.writeScopedReleaseBatch")(
+        function* <E, R>(
+          threadId: ThreadId,
+          rows: ReadonlyArray<ReleasedProviderThread>,
+          releasedAt: DateTime.Utc,
+          work: Effect.Effect<void, E, R>,
+        ) {
+          const foreignThreads = foreignThreadsWrittenByRelease(rows, releasedAt);
+          const scope = new Set([threadId, ...(yield* foreignThreads)]);
+          for (let attempt = 0; attempt < 3; attempt++) {
+            const added = yield* eventSink.withProviderBatch(
+              Effect.gen(function* () {
+                const unadmitted = (yield* foreignThreads).filter((id) => !scope.has(id));
+                // Queued snapshots can expose another written thread during admission. Do not write or wait
+                // in this transaction; the next attempt waits outside, then rechecks.
+                if (unadmitted.length > 0) return unadmitted;
+                yield* work;
+                return [];
+              }),
+              [...scope],
+            );
+            if (added.length === 0) return;
+            for (const id of added) scope.add(id);
+          }
+          return yield* new EventSink.EventSinkWriteError({
+            eventCount: 0,
+            cause: new Error("Cleanup scope kept changing during provider exit."),
+          });
+        },
+      );
+
       const writeReleasedBackgroundWorkEvents = (
         released: ReadonlyArray<ReleasedProviderThread>,
         releasedAt: DateTime.Utc,
-      ) =>
-        Effect.forEach(
-          released,
-          (providerThread) =>
-            writeReleasedRosterEvents(providerThread).pipe(
-              Effect.andThen(writeReleasedToolCallEvents(providerThread, releasedAt)),
-              Effect.andThen(writeReleasedSubagentEvents(providerThread, releasedAt)),
-              Effect.andThen(writeReleasedWorkNote(providerThread)),
-            ),
+      ) => {
+        const owners = new Map<ProviderThreadId, ReleasedProviderThread>();
+        for (const row of released) {
+          if (row.appThreadId === row.threadId && row.lostTasks.length > 0)
+            owners.set(row.providerThreadId, row);
+        }
+        const byThread = new Map<ThreadId, ReleasedProviderThread[]>();
+        for (const row of released) {
+          const owner = owners.get(row.providerThreadId);
+          // A projected foreign row can duplicate the real owner's release. Clear shared
+          // captured IDs alongside the owner's note, not earlier in this alias's batch.
+          // Keep the alias's lost-work evidence: it can still belong to one of its runs.
+          const cleanup =
+            owner !== undefined &&
+            owner.threadId !== row.threadId &&
+            owner.threadId === row.appThreadId &&
+            owner.providerSessionId === row.providerSessionId
+              ? {
+                  ...row,
+                  taskIds: new Set([...row.taskIds].filter((id) => !owner.taskIds.has(id))),
+                }
+              : row;
+          const siblings = byThread.get(row.threadId);
+          if (siblings === undefined) byThread.set(row.threadId, [cleanup]);
+          else siblings.push(cleanup);
+        }
+        return Effect.forEach(
+          byThread,
+          ([threadId, rows]) => {
+            const clearWork = Effect.forEach(
+              rows,
+              (row) =>
+                writeReleasedRosterEvents(row).pipe(
+                  Effect.andThen(writeReleasedToolCallEvents(row, releasedAt)),
+                  Effect.andThen(writeReleasedSubagentEvents(row, releasedAt)),
+                ),
+              { discard: true },
+            );
+            // The held worker end may read the moment cleanup becomes visible. Keep the
+            // receipt and cleanup in the same commit, retaining the item changes the note
+            // uses to distinguish lost work from a genuine late completion.
+            return rows.some(recordsLostWork)
+              ? writeScopedReleaseBatch(
+                  threadId,
+                  rows,
+                  releasedAt,
+                  clearWork.pipe(
+                    Effect.andThen(Effect.forEach(rows, writeReleasedWorkNote, { discard: true })),
+                  ),
+                )
+              : clearWork;
+          },
           { discard: true },
         );
+      };
 
       const writeReleaseRecords = (input: {
         readonly entry: LiveSessionEntry;
@@ -1623,6 +1812,7 @@ export const layerWithOptions = (
         readonly releasedProviderThreads: ReadonlyArray<ReleasedProviderThread>;
         readonly releasedAt: DateTime.Utc;
         readonly detachedThreadId?: ThreadId;
+        readonly afterBackgroundRecorded: Effect.Effect<void>;
       }) =>
         Effect.all(
           [
@@ -1633,7 +1823,10 @@ export const layerWithOptions = (
               ),
             ),
             Effect.exit(
-              writeReleasedBackgroundWorkEvents(input.releasedProviderThreads, input.releasedAt),
+              writeReleasedBackgroundWorkEvents(
+                input.releasedProviderThreads,
+                input.releasedAt,
+              ).pipe(Effect.andThen(input.afterBackgroundRecorded)),
             ),
           ],
           { concurrency: 1 },
@@ -1812,7 +2005,8 @@ export const layerWithOptions = (
                   if (input.cancelIdleFiber !== false) {
                     yield* cancelIdleFiber(entry.idleFiber);
                   }
-                  const afterDrain = Effect.forEach(
+                  // Queued events can persist tool calls after the release-time scan.
+                  const cleanAfterDrain = Effect.forEach(
                     releasedProviderThreads,
                     (thread) =>
                       writeReleasedToolCallEvents(thread, releasedAt).pipe(
@@ -1820,6 +2014,22 @@ export const layerWithOptions = (
                       ),
                     { discard: true },
                   ).pipe(logReleaseFailure(input.providerSessionId));
+                  // Draining a subscriber can race the main commit or its retry. Queue the
+                  // cutoff sweep instead of waiting in a detached fiber, so it cannot expose
+                  // the same gap through an item update and never delays its consumer.
+                  let backgroundRecorded = !releasedProviderThreads.some(recordsLostWork);
+                  let drainRequested = false;
+                  const afterDrain = Effect.suspend(() => {
+                    if (backgroundRecorded) return cleanAfterDrain;
+                    drainRequested = true;
+                    return Effect.void;
+                  });
+                  const afterBackgroundRecorded = Effect.suspend(() => {
+                    backgroundRecorded = true;
+                    if (!drainRequested) return Effect.void;
+                    drainRequested = false;
+                    return Effect.forkDetach(cleanAfterDrain).pipe(Effect.asVoid);
+                  });
                   if (input.gracefulSubscribers === true) {
                     yield* endSubscribers(entry, afterDrain);
                   } else if (input.reason === "server_shutdown") {
@@ -1843,6 +2053,7 @@ export const layerWithOptions = (
                     ...(input.detail === undefined ? {} : { detail: input.detail }),
                     releasedProviderThreads,
                     releasedAt,
+                    afterBackgroundRecorded,
                     ...detachedThread,
                   };
                   const recorded = yield* Effect.exit(writeReleaseRecords(records));
@@ -2763,6 +2974,7 @@ export const layerWithOptions = (
       const decorateRuntime = (
         runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
         eventSubscribers: LiveSessionEntry["eventSubscribers"],
+        nukoSession: NukoSession, // nuko:
       ): ProviderAdapter.ProviderAdapterV2SessionRuntime => {
         const providerSessionId = runtime.providerSessionId;
         const subscribeEvents = (accept?: SessionSubscriber["accept"]) =>
@@ -2781,7 +2993,7 @@ export const layerWithOptions = (
         const busyTurn = <E>(
           input: Pick<
             ProviderAdapter.ProviderAdapterV2TurnInput,
-            "threadId" | "providerThread" | "runOrdinal" | "runId"
+            "threadId" | "providerThread" | "runOrdinal" | "runId" | "appThread" // nuko: appThread
           >,
           run: () => Effect.Effect<void, E>,
         ) =>
@@ -2830,7 +3042,22 @@ export const layerWithOptions = (
                         ),
                   ),
                 ),
-                run,
+                // nuko: only once the provider has the turn can a Bot's calls be this run's; one
+                // that comes during any wait before that is an earlier run's.
+                () =>
+                  nukoIsBot(input.appThread, true)
+                    ? nukoTurnHanded(
+                        nukoSession,
+                        input.threadId,
+                        input.providerThread.id,
+                        input.runOrdinal,
+                      ).pipe(
+                        Effect.andThen(run()),
+                        Effect.tap(() =>
+                          nukoTurnTaken(input.threadId, input.runId, input.runOrdinal),
+                        ),
+                      )
+                    : run(),
                 (_, exit) =>
                   Exit.isFailure(exit)
                     ? observeActivity(
@@ -2967,7 +3194,11 @@ export const layerWithOptions = (
             busyTurn(input, () =>
               prepareRtfText(input.message.attachments).pipe(
                 Effect.andThen(agentFeedbackMode),
-                Effect.flatMap((agentFeedback) => runtime.startTurn({ ...input, agentFeedback })),
+                Effect.flatMap(
+                  (agentFeedback) =>
+                    nukoWithSessionRules({ ...input, agentFeedback }, nukoFindThread), // nuko:
+                ),
+                Effect.flatMap((ruled) => runtime.startTurn(ruled)),
                 turnMetrics("send", input.modelSelection.model),
               ),
             ),
@@ -2976,7 +3207,9 @@ export const layerWithOptions = (
             : {
                 resumeTurn: (input: ProviderAdapter.ProviderAdapterV2ResumeTurnInput) =>
                   busyTurn(input, () =>
-                    runtime.resumeTurn!(input).pipe(
+                    nukoWithSessionRules(input, nukoFindThread).pipe(
+                      // nuko:
+                      Effect.flatMap((ruled) => runtime.resumeTurn!(ruled)),
                       turnMetrics("resume", input.modelSelection.model),
                     ),
                   ),
@@ -2986,7 +3219,9 @@ export const layerWithOptions = (
             : {
                 compactThread: (input: ProviderAdapter.ProviderAdapterV2TurnInput) =>
                   busyTurn(input, () =>
-                    runtime.compactThread!(input).pipe(
+                    nukoWithSessionRules(input, nukoFindThread).pipe(
+                      // nuko:
+                      Effect.flatMap((ruled) => runtime.compactThread!(ruled)),
                       turnMetrics("compact", input.modelSelection.model),
                     ),
                   ),
@@ -3272,6 +3507,27 @@ export const layerWithOptions = (
                 ),
               );
             }
+            // nuko: a Bot keeps its servers' reports, to show and to leave out a crashing one.
+            if (nativeEvent.type === "mcp_server.status") {
+              return Option.isNone(nukoBotTools)
+                ? Effect.void
+                : nukoBotTools.value.observeServerStatus(
+                    nativeEvent.threadId,
+                    entry.runtime.instanceId,
+                    nativeEvent,
+                  );
+            }
+            if (nativeEvent.type === "nuko.run_opened") {
+              return nukoProviderStartedRun(nativeEvent.threadId, nativeEvent.runId);
+            }
+            if (nativeEvent.type === "nuko.own_work") {
+              return nukoProviderOwnTurn(
+                entry.runtime.providerSessionId,
+                nativeEvent.threadId,
+                nativeEvent.providerThreadId,
+                nativeEvent.working,
+              );
+            }
             if (nativeEvent.type === "prompt_suggestion.updated") {
               return SubscriptionRef.update(promptSuggestionStore, (current) => {
                 const next = new Map(current);
@@ -3320,6 +3576,23 @@ export const layerWithOptions = (
                   : touchActivity(entry.runtime.providerSessionId, { providerActivity: true }),
             ).pipe(
               Effect.andThen(armRetryStall),
+              // nuko: only the provider's own end of a turn lets a Bot's next run go live. Read
+              // from the adapter's event: a stalled retry's rewrite keeps no provider fields.
+              Effect.andThen(
+                nativeEvent.type === "turn.terminal" && nativeEvent.nukoProviderEnded === true
+                  ? nukoProviderEndedTurn(
+                      entry.nukoSession,
+                      nativeEvent.providerThreadId,
+                      nativeEvent.runOrdinal,
+                    )
+                  : nativeEvent.type === "turn.terminal" && nativeEvent.nukoRanNothing === true
+                    ? nukoTurnNotDelivered(
+                        entry.runtime.providerSessionId,
+                        nativeEvent.providerThreadId,
+                        nativeEvent.runOrdinal,
+                      )
+                    : Effect.void,
+              ),
               Effect.andThen(
                 event.type === "provider_session.updated"
                   ? persistProviderSessionUpdate(entry, event)
@@ -3596,7 +3869,11 @@ export const layerWithOptions = (
               // Added before the adapter's finalizers so it runs after them: the pump drains shutdown events first.
               const sessionClosed = yield* Deferred.make<void>();
               yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
+              // nuko: also after them, so a Bot's turns end only once the provider process has.
+              const nukoSession = nukoOpenSession(input.providerSessionId);
+              yield* Scope.addFinalizer(sessionScope, nukoSessionClosed(nukoSession));
               yield* agentScope.clear(input.threadId);
+              const nukoRules = yield* nukoSessionRulesFor(input.threadId, nukoFindThread); // nuko:
               const runtime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
@@ -3619,6 +3896,7 @@ export const layerWithOptions = (
                           initialProviderItemIdentityVersion:
                             input.initialProviderItemIdentityVersion,
                         }),
+                    ...(nukoRules === undefined ? {} : { nukoSessionInstructions: nukoRules }), // nuko:
                   }),
                 )
                 .pipe(
@@ -3655,7 +3933,7 @@ export const layerWithOptions = (
               const eventSubscribers = yield* Ref.make<ReadonlyMap<number, SessionSubscriber>>(
                 new Map(),
               );
-              const exposedRuntime = decorateRuntime(runtime, eventSubscribers);
+              const exposedRuntime = decorateRuntime(runtime, eventSubscribers, nukoSession);
               const entry: LiveSessionEntry = {
                 attachedThreadIds: new Set([input.threadId]),
                 loadedProviderThreadKeyByThread: new Map(),
@@ -3674,6 +3952,7 @@ export const layerWithOptions = (
                 openGeneration: yield* Ref.updateAndGet(openGenerations, (last) => last + 1),
                 idleGeneration: 0,
                 busyTurns: new Set(),
+                nukoSession, // nuko:
                 idleFiber: null,
                 pinnedSinceMs: null,
                 idleThreadUnloads: new Map(),

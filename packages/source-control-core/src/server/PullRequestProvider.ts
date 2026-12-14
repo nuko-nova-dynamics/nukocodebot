@@ -571,7 +571,10 @@ export interface PullRequestProviderApi {
     },
   ) => Effect.Effect<ProviderFileRevisions, PullRequestProviderError>;
 
-  /** Returns the change request as the host's reply left it, or void when the reply lacks it. */
+  /**
+   * Returns the change request as the host's reply left it, "merged" when the host confirmed a
+   * merge without returning it, or void when the reply lacks it.
+   */
   readonly runAction: (
     input: ProviderRepositoryRef & {
       readonly number: number;
@@ -584,7 +587,7 @@ export interface PullRequestProviderApi {
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly updateMethod?: PullRequestUpdateMethod;
     },
-  ) => Effect.Effect<ProviderChangeRequestSummary | void, PullRequestProviderError>;
+  ) => Effect.Effect<ProviderChangeRequestSummary | "merged" | void, PullRequestProviderError>;
 
   /** Tails of the named checks' logs. A check the host holds no log for gets a `detail`. */
   readonly getCheckLogs?: (

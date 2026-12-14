@@ -2,6 +2,7 @@ import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import type { ThreadRunSummary } from "@t3tools/client-runtime/state/models";
 import type {
+  BotAvatarChoice,
   ProviderApprovalDecision,
   ResponseContextRecord,
   RuntimeRequestId,
@@ -109,6 +110,20 @@ export interface TimelineRowSharedState {
   onWorktreeSetupWorkLocally: (() => void) | null;
   onOpenWorktreeSetupTerminal: ((terminalId: string) => void) | null;
   workGroupViewState: WorkGroupViewState;
+  bot: TimelineBot | null;
+  /** Shared Bot peer-chat run context from ChatView so group-chat pills and overlay assess identical messages. */
+  botPeerActiveRunId?: string | null | undefined;
+  botChatRunIds?: ReadonlySet<string> | undefined;
+  /** Opens a Bot's separate Bot-to-Bot conversation channel at a peer exchange. */
+  onOpenPeerChat?: ((peerKey: string, anchorMessageId?: string) => void) | undefined;
+}
+
+export interface TimelineBot {
+  readonly threadId: ThreadId;
+  readonly name: string;
+  readonly avatar: BotAvatarChoice | null;
+  /** Set for a Bot whose chat opens with it asking what to look after. */
+  readonly greeting: { readonly text: string; readonly createdAt: string } | null;
 }
 
 export interface TimelineRowActivityState {

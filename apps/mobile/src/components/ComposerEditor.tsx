@@ -28,6 +28,7 @@ import {
   insertComposerDraftText,
   rememberComposerDraftSelection,
   setComposerDraftContext,
+  setComposerDraftNukoAnswer,
   setComposerContextImporting,
   useComposerDraft,
   useComposerDraftResetGeneration,
@@ -81,15 +82,20 @@ export function ComposerEditor({
   const contextHistory = createComposerDraftContextHistory();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases the attachment file leases held for native text undo when the history is replaced or unmounts
   useEffect(() => () => contextHistory.dispose(), [contextHistory]);
-  const changeText = (text: string) => {
+  const changeText: NativeComposerEditorProps["onChangeText"] = (text, meta) => {
     const restored = contextHistory.restore(
       text,
       draftKey ? getComposerDraftSnapshot(draftKey) : draft,
+      readResetGeneration(),
+      meta?.historyAction,
     );
-    props.onChangeText(text);
+    props.onChangeText(text, meta);
     if (draftKey) {
       setComposerDraftContext(draftKey, restored.context);
       appendComposerDraftAttachments(draftKey, restored.attachments, { restore: true });
+      if (restored.nukoAnswer !== undefined) {
+        setComposerDraftNukoAnswer(draftKey, restored.nukoAnswer.binding ?? undefined);
+      }
     }
   };
   const [selected, setSelected] = useState<{ source: string; start: number; end: number } | null>(

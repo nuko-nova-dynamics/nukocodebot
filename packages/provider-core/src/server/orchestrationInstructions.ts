@@ -1,4 +1,6 @@
-import type { ProviderInteractionMode } from "@t3tools/contracts";
+import { nukoWorkerTurnInstructions } from "../nuko/workerInstructions.ts"; // nuko:
+export { type NukoOwnerWords, setNukoOwnerWords } from "../nuko/workerInstructions.ts"; // nuko:
+import { parseGoalCommand, type ProviderInteractionMode } from "@t3tools/contracts"; // nuko: parseGoalCommand
 import type { McpToolExposureMode } from "./mcpSession.ts";
 
 // In the evals only an OpenAI model (GPT-6 Luna) edited files when asked to restyle T3 Code, so
@@ -36,9 +38,11 @@ ${themeRouting ? THEME_ROUTING : ""}- T3 tools may load late. Try the name once 
 
 - Answer data with a trend or comparison with a chart and show any visual asked for here: pass an HTML file or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot file or text reply doesn't show it. Never start a server for it. Local images: absolute paths, unresized. Page tools write only on user request. Never use them to show results. An image to post, send or use elsewhere: a \`.png\` file path, never \`html_render\`.
 - Never use \`preview_*\` unasked to verify or show your own edit. Use them when the current request asks for browser work, including recording edits, or names a page or tab. Don't repeat preview calls from an earlier turn. Public pages: web fetch or search unless browser work was asked; then preview tools only, no web fetch. Close a tab you opened before you reply, unless the user asked for it or uses it.`,
+  ...nukoWorkerTurnInstructions(), // nuko:
 ];
 
-export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `
+// nuko: a function, not a constant, so the Bot messages section names the owner at each use.
+export const t3CodeOrchestrationInstructions = (): string => `
 
 ${t3CodeOrchestrationSections().join("\n\n")}
 `;
@@ -90,6 +94,7 @@ export interface T3AcpInstructionState {
   readonly hasDeviceTools: boolean;
   readonly hasBrowserTools: boolean;
   readonly toolExposure?: McpToolExposureMode | undefined;
+  readonly nukoSessionInstructions?: string | undefined; // nuko:
 }
 
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
@@ -99,13 +104,22 @@ export function t3AcpPromptWithInstructions(input: {
   readonly previousState?: T3AcpInstructionState;
 }): string {
   // Native slash commands must remain at the start of the prompt.
-  if (input.prompt.trimStart().startsWith("/")) return input.prompt;
+  if (input.prompt.trimStart().startsWith("/"))
+    // nuko: a Bot's rules not yet sent follow a command as its arguments; a control command
+    // (/compact with or without its preservation text, /logout, /goal) gets none, as before.
+    return input.state.nukoSessionInstructions === undefined ||
+      input.previousState?.nukoSessionInstructions === input.state.nukoSessionInstructions ||
+      /^\/(compact|logout)(?:\s|$)/i.test(input.prompt.trim()) ||
+      parseGoalCommand({ text: input.prompt }) !== null
+      ? input.prompt
+      : `${input.prompt}\n\n${input.state.nukoSessionInstructions}`;
   if (
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
     input.previousState.hasBrowserTools === input.state.hasBrowserTools &&
-    input.previousState.toolExposure === input.state.toolExposure
+    input.previousState.toolExposure === input.state.toolExposure &&
+    input.previousState.nukoSessionInstructions === input.state.nukoSessionInstructions // nuko:
   ) {
     return input.prompt;
   }
@@ -117,19 +131,24 @@ export function t3AcpPromptWithInstructions(input: {
       ? [
           ...(input.state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
           ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
-          T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
+          t3CodeOrchestrationInstructions().trim(), // nuko:
           ...(input.state.toolExposure === "deferred-proxy"
             ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS]
             : []),
           T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
         ]
       : []),
+    // nuko: a mode or tool change resends the rest, but the rules only when they are new.
+    ...(input.state.nukoSessionInstructions === undefined ||
+    input.previousState?.nukoSessionInstructions === input.state.nukoSessionInstructions
+      ? []
+      : [input.state.nukoSessionInstructions]),
   ];
   return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
 
 const orchestrationInstructions = (hasDeviceTools: boolean, hasBrowserTools: boolean) =>
-  T3_CODE_ORCHESTRATION_INSTRUCTIONS +
+  t3CodeOrchestrationInstructions() + // nuko:
   (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : "") +
   (hasDeviceTools ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n` : "");
 
@@ -149,8 +168,18 @@ export function t3OrchestrationPrompt(input: {
   /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
   readonly providerInstructions?: string;
   readonly providerInstructionsDelivered?: boolean;
+  /** nuko: a Bot's rules, sent until the conversation has them. */
+  readonly nukoSessionInstructions?: string | undefined;
+  readonly nukoSessionInstructionsDelivered?: boolean;
 }): string {
-  if (!input.hasT3Mcp) return input.prompt;
+  const nukoRules =
+    (input.nukoSessionInstructionsDelivered ?? input.orchestrationDelivered)
+      ? undefined
+      : input.nukoSessionInstructions; // nuko:
+  if (!input.hasT3Mcp)
+    return nukoRules === undefined
+      ? input.prompt
+      : prependT3OrchestrationInstructions(input.prompt, nukoRules); // nuko:
   const instructions = [
     ...(input.orchestrationDelivered
       ? [
@@ -163,6 +192,7 @@ export function t3OrchestrationPrompt(input: {
         ]
       : [orchestrationInstructions(input.hasDeviceTools, input.hasBrowserTools)]),
     input.providerInstructionsDelivered === true ? undefined : input.providerInstructions,
+    nukoRules, // nuko:
   ].flatMap((part) => (part === undefined ? [] : [part.trim()]));
   return instructions.length === 0
     ? input.prompt

@@ -1,4 +1,10 @@
-import { CommandId, type ModelSelection, type RunId, type ThreadId } from "@t3tools/contracts";
+import {
+  type BotAvatarChoice,
+  CommandId,
+  type ModelSelection,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -77,6 +83,7 @@ import {
   watchThreadPullRequest,
 } from "../operations/commands.ts";
 import { connectionProjectionPhase } from "../connection/model.ts";
+import { nukoThreadCommands } from "../nuko/botChain.ts"; // nuko:
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
@@ -398,6 +405,34 @@ export function createThreadEnvironmentAtoms<R, E>(
       scheduler,
       concurrency,
     }),
+    // nuko: a worker's place under its Bot; upstream's `setGroup` is the experimental Thread groups.
+    setGroupedUnder: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:set-grouped-under",
+      execute: withShellReceipt(
+        (input: UpdateThreadMetadataInput & { readonly groupedUnderThreadId: ThreadId | null }) =>
+          updateThreadMetadata(input),
+      ),
+      scheduler,
+      concurrency,
+    }),
+    setBotMuteChildren: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:set-bot-mute-children",
+      execute: withShellReceipt(
+        (input: UpdateThreadMetadataInput & { readonly botMuteChildren: boolean }) =>
+          updateThreadMetadata(input),
+      ),
+      scheduler,
+      concurrency,
+    }),
+    setBotAvatar: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:set-bot-avatar",
+      execute: withShellReceipt(
+        (input: UpdateThreadMetadataInput & { readonly botAvatar: BotAvatarChoice }) =>
+          updateThreadMetadata(input),
+      ),
+      scheduler,
+      concurrency,
+    }),
     setModelSelection: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:set-model-selection",
       execute: withShellReceipt(
@@ -662,6 +697,7 @@ export function createThreadEnvironmentAtoms<R, E>(
   };
   return {
     ...commands,
+    ...nukoThreadCommands({ runtime, scheduler, concurrency, optimistic, withShellReceipt }), // nuko:
     regenerateTitle,
     rowActionsAtom,
     mcpSignedInAtom,
@@ -735,6 +771,24 @@ export function createThreadEnvironmentAtoms<R, E>(
       ...thread,
       activeOrderKey: input.orderKey,
       activeOrderAt: now,
+    })),
+    setGroupedUnder: optimistic.wrap(commands.setGroupedUnder, (thread, input) => ({
+      ...thread,
+      groupedUnderThreadId: input.groupedUnderThreadId,
+    })),
+    setBotMuteChildren: optimistic.wrap(commands.setBotMuteChildren, (thread, input) => ({
+      ...thread,
+      botConfig:
+        thread.botConfig == null
+          ? thread.botConfig
+          : { ...thread.botConfig, muteChildren: input.botMuteChildren },
+    })),
+    setBotAvatar: optimistic.wrap(commands.setBotAvatar, (thread, input) => ({
+      ...thread,
+      botConfig:
+        thread.botConfig == null
+          ? thread.botConfig
+          : { ...thread.botConfig, avatar: input.botAvatar },
     })),
     // Shown at once, so a composer that releases its accepted pick keeps showing it.
     setModelSelection: optimistic.wrap(commands.setModelSelection, (thread, input) => ({

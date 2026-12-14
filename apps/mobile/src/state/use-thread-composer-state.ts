@@ -142,12 +142,15 @@ import { msg, useLocale, useMessages, plural, part } from "gt-react-native";
 import { m } from "../i18n/messages";
 import { setPendingConnectionError } from "./use-remote-environment-registry";
 import { clearThreadComposerError, setThreadComposerError } from "./thread-composer-error";
+import { nukoReportSendFailed } from "@t3tools/shared/nuko/sendFailures"; // nuko:
 import {
   useSelectedThreadProjection,
   useSelectedThreadVisibleTurnItems,
 } from "./use-thread-detail";
 import { useThreadSelection } from "./use-thread-selection";
 import { enqueueThreadOutboxMessage } from "./thread-outbox";
+import { enqueueBotMentionCopies } from "./botMentionOutbox";
+import type { QueuedThreadMessage } from "./thread-outbox-model";
 import { hasComposerDraftOperations } from "./composerDraftOperations";
 import { dispatchingQueuedMessageIdsAtom, useThreadOutboxMessages } from "./use-thread-outbox";
 import { threadEnvironment } from "./threads";
@@ -940,7 +943,7 @@ export function useThreadComposerState(input: {
     const messageId = MessageId.make(metadata.messageId);
     onWillEnqueue?.();
     clearThreadComposerError(threadKey);
-    const enqueuePromise = enqueueThreadOutboxMessage({
+    const queuedMessage: QueuedThreadMessage = {
       environmentId: selectedThreadShell.environmentId,
       threadId: selectedThreadShell.id,
       messageId,
@@ -958,13 +961,19 @@ export function useThreadComposerState(input: {
           : { dispatchMode: followUpDispatchMode }),
       ...(freshContext ? { freshContext: true } : {}),
       createdAt: metadata.createdAt,
-    });
+    };
+    const enqueuePromise = enqueueThreadOutboxMessage(queuedMessage);
     clearComposerDraftContent(threadKey, { deferAttachmentCleanup: true });
     if (freshContext) setFreshSessionPending(threadKey, false);
     enqueuePromise.then(
       () => {
         setKeepFullHistory(threadKey, false);
         scheduleUnusedComposerAttachmentCleanup(attachments);
+        // nuko: each @mentioned Bot also gets the person's words from this phone, as their own.
+        void enqueueBotMentionCopies(queuedMessage, selectedThreadShell.title).then((failed) => {
+          for (const bot of failed)
+            setThreadComposerError(threadKey, m(msg`Could not send this message to ${{ bot }}.`));
+        });
       },
       (error: unknown) => {
         // Restore with uncapped append; capped merge could drop attachments added during the failed write.
@@ -979,6 +988,7 @@ export function useThreadComposerState(input: {
           threadKey,
           errorDisplayMessage(error, m) ?? m(msg("Failed to save the queued message.")),
         );
+        nukoReportSendFailed(selectedThreadShell.id); // nuko: a Bot's avatar shakes
       },
     );
     return messageId;
@@ -997,7 +1007,7 @@ export function useThreadComposerState(input: {
     }
     if (serverConfig.environment.capabilities.sideChats !== true) {
       return resolve(
-        msg`Update this environment's ${{ product: "T3 Code" }} server to use side chats.`,
+        msg`Update this environment's ${{ product: "Nuko" }} server to use side chats.`,
       );
     }
     if (selectedThreadCreation !== null) {

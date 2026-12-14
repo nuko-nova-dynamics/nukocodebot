@@ -7,6 +7,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeSqlite from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodePath from "@effect/platform-node/NodePath"; // nuko: test Windows resolution on any host.
 import { assert, expect, it } from "@effect/vitest";
 import { SERVER_EXIT_CODE_STATE_DIR_OWNED } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -16,10 +17,12 @@ import * as Path from "effect/Path";
 import { vi } from "vite-plus/test";
 
 import {
+  bootServiceUnitPath,
   renderBootServicePlist,
   renderBootServiceTask,
   renderBootServiceUnit,
 } from "./cloud/bootService.ts";
+import { ProcessRunner } from "./processRunner.ts"; // nuko: keep the scheduler path test offline.
 import {
   databaseBackupBlocker,
   Launcher,
@@ -31,6 +34,7 @@ import {
   serviceLauncherIsRunning,
   serviceLauncherIsServing,
   serviceLauncherLockPath,
+  serviceUnitFromEnvironment,
   writeServiceState,
 } from "./serviceLauncher.ts";
 import {
@@ -392,6 +396,29 @@ setInterval(() => {}, 1_000);
           EMPTY: "",
         });
       }),
+  );
+
+  it.effect("resolves the same Windows task XML the installer writes", () =>
+    Effect.gen(function* () {
+      // nuko: use a simulated scheduler environment without registering a task.
+      const home = "C:\\Users\\theo";
+      const env = {
+        LOCALAPPDATA: `${home}\\AppData\\Local`,
+        T3_BOOT_SERVICE_UNIT: "nuko-task.xml",
+      };
+      const installedPath = yield* bootServiceUnitPath().pipe(
+        Effect.provide(NodePath.layerWin32),
+        Effect.provideService(ProcessRunner, {
+          run: () => Effect.die("Windows unit lookup should not run a command"),
+        }),
+        Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.provideService(HostProcess.HomeDirectory, home),
+        Effect.provideService(HostProcess.Environment, env),
+      );
+      const unit = yield* Effect.promise(() => serviceUnitFromEnvironment(env));
+      assert.equal(installedPath, `${env.LOCALAPPDATA}\\nuko\\nuko-task.xml`);
+      assert.equal(unit?.path, installedPath);
+    }),
   );
 
   it.effect("registers its task again without enabling one the CLI disabled", () =>

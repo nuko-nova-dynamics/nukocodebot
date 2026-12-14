@@ -9,6 +9,8 @@ import {
 } from "./methods/appleSpeech.ts";
 import * as DesktopIpc from "./DesktopIpc.ts";
 import { installNotificationBadge } from "./methods/notificationBadge.ts";
+import { installNukoMenuBarTray } from "../nuko/menuBarTray.ts"; // nuko: menu-bar icon
+import { installNukoGlassWindowIpc } from "../nuko/glassWindowIpc.ts"; // nuko: Glass vibrancy
 import { getClientSettings, setClientSettings } from "./methods/clientSettings.ts";
 import { getConnectionCatalog, setConnectionCatalog } from "./methods/connectionCatalog.ts";
 import {
@@ -104,6 +106,8 @@ import {
 export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers")(function* () {
   const ipc = yield* DesktopIpc.DesktopIpc;
   yield* installNotificationBadge();
+  yield* installNukoMenuBarTray(); // nuko: menu-bar icon
+  yield* installNukoGlassWindowIpc(); // nuko: Glass vibrancy
   yield* PreviewIpc.installPreviewEventForwarding();
 
   yield* ipc.handle(AppActivationIpc.setReady);

@@ -189,6 +189,7 @@ export const make = Effect.gen(function* () {
   const readSource = Effect.fn("UsageLimitSources.readSource")(function* (
     id: UsageLimitSourceId,
     config: UsageLimitSourceConfig,
+    refreshAccountId?: string,
   ) {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     const url = URL.parse(config.url);
@@ -245,7 +246,14 @@ export const make = Effect.gen(function* () {
       return { ...base, accounts: [], error: missingManagementKey(config) };
     }
     const accounts = yield* api
-      .readAccounts({ url: config.url, managementKey })
+      .readAccounts(
+        { url: config.url, managementKey },
+        // nuko: only the environment marked as usage reader reads the provider through the hub.
+        {
+          upstream: config.usageReader === true,
+          ...(refreshAccountId === undefined ? {} : { refreshAccountId }),
+        },
+      )
       .pipe(Effect.result);
     if (accounts._tag === "Failure") {
       yield* Effect.logDebug("usage limit source read failed", { id, cause: accounts.failure });
@@ -309,9 +317,27 @@ export const make = Effect.gen(function* () {
       input.creditId,
     );
     // A redemption changes the reading, so a refused re-read must not bring back the one before it.
-    const snapshot = yield* readSource(input.sourceId, config);
+    // nuko: the redeemed account is read from the provider now, whichever environment reads usage.
+    // Only nothingToReset leaves the account and its credit as they were.
+    const redeemed = result.outcome !== "nothingToReset";
+    const snapshot = yield* readSource(
+      input.sourceId,
+      config,
+      redeemed ? input.accountId : undefined,
+    );
     const previous = yield* Ref.get(stateRef);
-    yield* publish(previous.map((source) => (source.id === input.sourceId ? snapshot : source)));
+    // nuko: accounts held back by their read interval keep their last good readings.
+    const [kept = snapshot] = keepLastGoodReadings(previous, [snapshot]);
+    const merged = {
+      ...kept,
+      accounts: kept.accounts.map(
+        (account) =>
+          (redeemed && account.id === input.accountId
+            ? snapshot.accounts.find((candidate) => candidate.id === account.id)
+            : undefined) ?? account,
+      ),
+    };
+    yield* publish(previous.map((source) => (source.id === input.sourceId ? merged : source)));
     return result;
   }, refreshLock.withPermits(1));
 

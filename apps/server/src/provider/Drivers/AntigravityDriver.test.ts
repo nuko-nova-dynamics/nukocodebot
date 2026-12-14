@@ -23,6 +23,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -55,6 +56,8 @@ import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 
 const hostPlatform = HostProcess.Platform.defaultValue();
 const windowsHost = hostPlatform === "win32";
+const fixtureAuthorizationUrl =
+  "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A51234%2F&state=fixture-state";
 const decodeRequest = Schema.decodeEffect(
   Schema.fromJsonString(
     Schema.Struct({
@@ -135,7 +138,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   const directories = yield* resolveAntigravityInstanceDirectories(config.stateDir, instanceId);
   const profileDirectory = directories.profile;
   // Ends with the vendor CLI folder, so the driver appends nothing whatever the host PATH holds.
-  const instancePath = `${path.join(root, "instance-bin")}:${baseEnv.PATH ?? ""}:${baseEnv.HOME?.trim() || (yield* HostProcess.HomeDirectory)}/.local/bin`;
+  const instancePath = `${path.join(root, "instance-bin")}:${baseEnv.PATH ?? ""}:${path.join(root, "home")}/.local/bin`; // nuko: the harness's private HOME, set below
 
   const agentExecutables = new Set<string>();
   const makeExecutable = Effect.fn("AntigravityDriverTest.makeExecutable")(function* (
@@ -151,8 +154,6 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     const directory = path.join(root, name);
     const executablePath = path.join(directory, "agy");
     yield* fs.makeDirectory(directory, { recursive: true });
-    const authorizationUrl =
-      "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A51234%2F&state=fixture-state";
     yield* fs.writeFileString(
       executablePath,
       [
@@ -161,7 +162,9 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
           ? `if [ "$1" = "usage" ]; then echo 'Error: unexpected argument "usage".' >&2; exit 1; fi`
           : `if [ "$1" = "usage" ]; then printf '%s\\n' ${shellQuote(usageStdout)}; exit 0; fi`,
         ...(options.loginRequired
-          ? [`printf '%s\\n' ${shellQuote(ANTIGRAVITY_AUTH_STDOUT_PREFIX + authorizationUrl)}`]
+          ? [
+              `printf '%s\\n' ${shellQuote(ANTIGRAVITY_AUTH_STDOUT_PREFIX + fixtureAuthorizationUrl)}`,
+            ]
           : []),
         ...(options.newSessionErrorData === undefined
           ? []
@@ -193,10 +196,14 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     selected: AntigravityInstallation.AntigravityExecutable;
     failResolution: boolean;
     beforeAcquire: Effect.Effect<void>;
+    agentStdout: (
+      stdout: ChildProcessSpawner.ChildProcessHandle["stdout"],
+    ) => ChildProcessSpawner.ChildProcessHandle["stdout"];
   } = {
     selected: options.pathRuntime ? { ...first, source: "path", version: null } : first,
     failResolution: false,
     beforeAcquire: Effect.void,
+    agentStdout: (stdout) => stdout,
   };
   if (options.usageVersion !== undefined) {
     controls.selected = { ...controls.selected, version: options.usageVersion };
@@ -304,7 +311,9 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
         agent: agentExecutables.has(command.command),
         handle,
       });
-      return handle;
+      return agentExecutables.has(command.command)
+        ? { ...handle, stdout: controls.agentStdout(handle.stdout) }
+        : handle;
     }),
   );
   if (options.statusCache) {
@@ -340,6 +349,8 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       { name: "GOOGLE_APPLICATION_CREDENTIALS", value: "/must-not-be-used.json" },
       { name: "GOOGLE_GENAI_USE_VERTEXAI", value: "true" },
       { name: "GEMINI_HOME", value: "/must-not-be-used" },
+      // The driver links the user's ~/.gemini MCP servers, which turn text generation off.
+      { name: "HOME", value: path.join(root, "home") },
       { name: "BROWSER", value: "must-not-run" },
       ...(options.environment ?? []),
     ].map((variable) => ({ ...variable, sensitive: false })),
@@ -722,6 +733,91 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(h.acquisitions).toHaveLength(2);
         expect(h.releases).toEqual([h.first.version, h.signedOut.version]);
         yield* h.assertClosed;
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "does not let an older auth-required refresh erase a newer chat session's model catalog",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        const other = yield* makeHarness();
+        const otherHealth = yield* other.instance.snapshot.refresh;
+        expect(otherHealth.auth.status).toBe("unknown");
+        expect(otherHealth.models).toEqual([]);
+        expect(other.launches.filter((launch) => launch.agent)).toHaveLength(0);
+
+        const oldReadReached = yield* Deferred.make<void>();
+        const finishOld = yield* Deferred.make<void>();
+        // Both attempts launch the same fixture-managed executable and profile. Delay only the
+        // older ACP process's sign-in-required response until the newer chat is authenticated.
+        let deferOlderRead = true;
+        h.controls.agentStdout = (stdout) => {
+          if (!deferOlderRead) return stdout;
+          deferOlderRead = false;
+          const oldRejection = Deferred.succeed(oldReadReached, undefined).pipe(
+            Effect.andThen(Deferred.await(finishOld)),
+            Effect.as(
+              new TextEncoder().encode(
+                ANTIGRAVITY_AUTH_STDOUT_PREFIX + fixtureAuthorizationUrl + "\n",
+              ),
+            ),
+          );
+          return Stream.concat(Stream.fromEffect(oldRejection), stdout);
+        };
+        const older = yield* h.refresh().pipe(Effect.flip, Effect.forkChild);
+        yield* Deferred.await(oldReadReached);
+
+        const cwd = yield* h.fs.makeTempDirectoryScoped({ prefix: "t3-ag-status-chat-" });
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd,
+        });
+        const threadId = ThreadId.make("thread-antigravity-newer-status");
+        const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const session = yield* h.instance.orchestrationAdapter.openSession({
+              threadId,
+              providerSessionId: ProviderSessionId.make(
+                "provider-session-antigravity-newer-status",
+              ),
+              modelSelection,
+              runtimePolicy,
+            });
+            yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
+            const ready = yield* h.instance.snapshot.getSnapshot;
+            expect(ready.auth.status).toBe("authenticated");
+            expect(ready.models.map((model) => model.slug)).toEqual([
+              "gemini-test-low",
+              "gemini-test-high",
+            ]);
+            expect((yield* other.instance.snapshot.getSnapshot).auth.status).toBe("unknown");
+
+            yield* Deferred.succeed(finishOld, undefined);
+            expect((yield* Fiber.join(older)).detail).toContain("Sign in to Antigravity");
+            expect(
+              h.launches
+                .filter((launch) => launch.agent)
+                .map(({ command, profileDirectory }) => ({
+                  command,
+                  profileDirectory,
+                })),
+            ).toEqual([
+              { command: h.first.executablePath, profileDirectory: h.profileDirectory },
+              { command: h.first.executablePath, profileDirectory: h.profileDirectory },
+            ]);
+            const after = yield* h.instance.snapshot.getSnapshot;
+            expect({
+              auth: after.auth.status,
+              models: after.models.map((model) => model.slug),
+            }).toEqual({
+              auth: ready.auth.status,
+              models: ready.models.map((model) => model.slug),
+            });
+          }),
+        );
       }),
   );
 

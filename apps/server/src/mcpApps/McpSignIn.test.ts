@@ -5,12 +5,14 @@ import {
   ProjectId,
   McpServerName,
   ProviderInstanceId,
+  ProviderMcpSignInError,
   ProviderSessionId,
   ProviderThreadId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -21,6 +23,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { NukoBotToolsService } from "../nuko/botTools/tag.ts"; // nuko:
 import * as McpSignIn from "./McpSignIn.ts";
 
 const threadId = ThreadId.make("thread-a");
@@ -43,6 +46,8 @@ const harness = (options: {
   readonly unrouted?: boolean;
   /** The provider can't connect a server again in its live session. */
   readonly noReconnect?: boolean;
+  /** The provider refuses to connect the server again in its live session. */
+  readonly reconnectFails?: boolean;
   readonly busy?: boolean;
   /** Another thread still works on the shared provider session. */
   readonly othersWorking?: boolean;
@@ -52,10 +57,17 @@ const harness = (options: {
     native: [] as Array<string>,
     released: 0,
     reconnected: [] as Array<string>,
+    botSignedIn: [] as Array<string>,
   };
   const layer = McpSignIn.layer.pipe(
     Layer.provide(McpProviderSessions.layer),
     Layer.provide(Layer.mock(McpSignInNotices.McpSignInNotices)({})),
+    Layer.provide(
+      Layer.mock(NukoBotToolsService)({
+        signedIn: (thread, instance, server) =>
+          Effect.sync(() => void calls.botSignedIn.push(`${thread}/${instance}/${server}`)),
+      }),
+    ),
     Layer.provide(
       Layer.mock(McpGateway.McpGateway)({
         routes: () => Effect.succeed(options.routed === true),
@@ -134,7 +146,14 @@ const harness = (options: {
                 ? {}
                 : {
                     reconnect: ({ server }: { server: string }) =>
-                      Effect.sync(() => void calls.reconnected.push(server)),
+                      options.reconnectFails
+                        ? Effect.fail(
+                            new ProviderMcpSignInError({
+                              server,
+                              detail: `${server} refused to reconnect`,
+                            }),
+                          )
+                        : Effect.sync(() => void calls.reconnected.push(server)),
                   }),
             },
           } as never),
@@ -170,6 +189,32 @@ it.effect("signs a gateway server in through T3, then reopens the idle agent thr
       assert.deepStrictEqual(calls.native, []);
       assert.strictEqual(calls.released, 1);
     }
+  }),
+);
+
+// nuko: a Bot's tools page shows "Needs sign-in" from its checked provider's saved report.
+it.effect("a T3 sign-in clears the report on the Bot's checked provider", () =>
+  Effect.gen(function* () {
+    const codex = ProviderInstanceId.make("codex");
+    for (const [checkedInstanceId, expected] of [
+      [undefined, claude],
+      [codex, codex],
+    ] as const) {
+      const { calls, signIn } = harness({ enabled: true });
+      const service = yield* signIn;
+      const request = checkedInstanceId === undefined ? input : { ...input, checkedInstanceId };
+      yield* service.start(request);
+      yield* service.complete({ ...request, callbackUrl });
+      assert.deepStrictEqual(calls.t3Completed, [callbackUrl]);
+      assert.deepStrictEqual(calls.botSignedIn, [`${threadId}/${expected}/logs`]);
+    }
+    // The sign-in stands even when the live session can't connect the server again.
+    const { calls, signIn } = harness({ enabled: true, routed: true, reconnectFails: true });
+    const service = yield* signIn;
+    yield* service.start(input);
+    const finished = yield* Effect.exit(service.complete({ ...input, callbackUrl }));
+    assert.isTrue(Exit.isFailure(finished));
+    assert.deepStrictEqual(calls.botSignedIn, [`${threadId}/${claude}/logs`]);
   }),
 );
 

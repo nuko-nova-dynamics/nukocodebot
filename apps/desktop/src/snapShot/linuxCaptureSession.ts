@@ -1,3 +1,4 @@
+// nuko: capture portal identity.
 // oxlint-disable effecttsgo/node-builtin-import -- Reads portal-owned screenshot files at the native boundary.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeURL from "node:url";

@@ -1,3 +1,4 @@
+import { nukoVersionMismatch } from "./nuko/serverUpdate"; // nuko:
 import type {
   EnvironmentId,
   ServerConfig,
@@ -77,7 +78,7 @@ export function resolveVersionMismatch(
     clientVersion: normalizedClientVersion,
     serverVersion: normalizedServerVersion,
     hint: resolve(
-      msg("Version mismatch. Try syncing the client and server to the same T3 Code version."),
+      msg("Version mismatch. Try syncing the client and server to the same Nuko version."),
     ),
   };
 }
@@ -86,7 +87,10 @@ export function resolveServerConfigVersionMismatch(
   serverConfig: Pick<ServerConfig, "environment"> | null | undefined,
   resolve: MessageResolver = m,
 ): VersionMismatch | null {
-  return resolveVersionMismatch(serverConfig?.environment.serverVersion, APP_VERSION, resolve);
+  const source = serverConfig?.environment.capabilities.nukoUpdate; // nuko:
+  return source
+    ? nukoVersionMismatch(source, resolve)
+    : resolveVersionMismatch(serverConfig?.environment.serverVersion, APP_VERSION, resolve);
 }
 
 export function resolveServerSelfUpdateCapability(

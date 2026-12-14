@@ -10,6 +10,7 @@ import {
   evaluatePullRequestWatch as evaluate,
   pullRequestWatchMessage,
 } from "./pullRequestWatch.ts";
+import pr101 from "./testkit/fixtures/pr_watch_codex_review/pr101.json" with { type: "json" };
 
 // These cases read the head once or at one moment, so the no-checks notice never comes due.
 const evaluatePullRequestWatch = (
@@ -746,6 +747,183 @@ describe("evaluatePullRequestWatch", () => {
       report,
     });
     assert.include(text, `: "${quoted}" `);
+  });
+
+  // nuko: the Codex connector's summary comment, as it read on a real pull request.
+  const codexSummary = (status: string, state: object) =>
+    `<!-- codex-pull-request-review-summary -->
+<!-- codex-review-state:v1 ${JSON.stringify(state)} -->
+
+<details>
+<summary><strong>Codex Review Summary</strong>: ${status}</summary>
+
+This comment shows the latest Codex review activity on this pull request.
+</details>`;
+  const reviewState = (code: string | null, security: string | null = null) => ({
+    code_review: { commit_sha: "c1d7c9e9bc", has_any_findings: null, status: code },
+    security_review: { commit_sha: null, has_any_findings: null, status: security },
+  });
+  const codex = "chatgpt-codex-connector[bot]";
+
+  it("stays quiet while a Codex review runs and wakes when its summary says it finished", () => {
+    const running = {
+      ...remark(codex, "2026-10-02T12:05:00Z", codexSummary("🔄 Running", reviewState("running"))),
+      kind: "issue-comment" as const,
+      path: null,
+    };
+    const quiet = evaluatePullRequestWatch(watch(), detail(), [running]);
+    assert.deepEqual(quiet.changes, []);
+    assert.equal(quiet.next.wakes, 0);
+    assert.equal(quiet.next.remarksThrough, running.createdAt);
+    const finished = {
+      ...running,
+      body: codexSummary("✅ Completed", reviewState("completed")),
+      editedAt: "2026-10-02T12:09:00Z",
+    };
+    assert.deepEqual(evaluatePullRequestWatch(quiet.next, detail(), [finished]).changes, [
+      { kind: "remarks", remarks: [finished] },
+    ]);
+  });
+
+  it.each([
+    ["a finished review", codex, codexSummary("✅ Completed", reviewState("completed"))],
+    [
+      "another bot's running summary",
+      "other-bot[bot]",
+      codexSummary("🔄 Running", reviewState("running")),
+    ],
+    [
+      "a person quoting a running summary",
+      "reviewer",
+      codexSummary("🔄 Running", reviewState("running")),
+    ],
+    [
+      "a finished security review beside a running code review",
+      codex,
+      codexSummary("🔄 Running", reviewState("running", "completed")),
+    ],
+    [
+      "a running status with no review started",
+      codex,
+      codexSummary("🔄 Running", reviewState(null)),
+    ],
+    [
+      "a state marker that does not parse",
+      codex,
+      codexSummary("🔄 Running", reviewState("running")).replace("}} -->", "} -->"),
+    ],
+    [
+      "a review entry with no status",
+      codex,
+      codexSummary("🔄 Running", {
+        code_review: reviewState("running").code_review,
+        security_review: { commit_sha: null },
+      }),
+    ],
+    [
+      "a running marker under a finished status",
+      codex,
+      codexSummary("✅ Completed", reviewState("running")),
+    ],
+    [
+      "a running status with no state marker",
+      codex,
+      codexSummary("🔄 Running", reviewState("running")).replace(
+        /<!-- codex-review-state.*-->/,
+        "",
+      ),
+    ],
+    ["a Codex review with findings", codex, "### 💡 Codex Review\n\nHere are some suggestions."],
+  ])("wakes for %s", (_name, login, body) => {
+    const comment = remark(login, "2026-10-02T12:05:00Z", body);
+    assert.deepEqual(evaluatePullRequestWatch(watch(), detail(), [comment]).changes, [
+      { kind: "remarks", remarks: [comment] },
+    ]);
+  });
+
+  it("replays nuko-nova-dynamics/example-church-website#101 with only its running Codex summaries quiet", () => {
+    const toStatus = (conclusion: string | null): PullRequestCheck["status"] =>
+      conclusion === "success" || conclusion === "skipped" || conclusion === "cancelled"
+        ? conclusion
+        : "pending";
+    const { summaryComment, heads } = pr101;
+    const events = [
+      ...summaryComment.versions.map(({ editedAt }) => editedAt),
+      ...heads.flatMap(({ pushedAt, checks }) => [
+        pushedAt,
+        ...checks.map(({ completedAt }) => completedAt),
+      ]),
+    ].toSorted();
+    let current = watch({
+      startedAt: "2026-10-07T20:54:54Z",
+      remarksThrough: "2026-10-07T20:54:54Z",
+    });
+    const quiet: Array<string> = [];
+    const wakes: Array<{ readonly at: string; readonly kinds: ReadonlyArray<string> }> = [];
+    for (const at of new Set(events)) {
+      // The first head's push is dated by its first check, seconds after the pull request opened.
+      const head = heads.findLast(({ pushedAt }) => pushedAt <= at) ?? heads[0]!;
+      const versions = summaryComment.versions.filter(({ editedAt }) => editedAt <= at);
+      const version = versions.at(-1)!;
+      const summary: PullRequestComment = {
+        ...remark(summaryComment.login, summaryComment.createdAt, version.body),
+        id: summaryComment.id,
+        kind: "issue-comment",
+        path: null,
+        ...(versions.length > 1 && { editedAt: version.editedAt }),
+      };
+      const report = evaluatePullRequestWatch(
+        current,
+        detail({
+          headSha: head.sha,
+          checks: head.checks.map(({ name, completedAt, conclusion }) =>
+            check(name, completedAt <= at ? toStatus(conclusion) : "pending"),
+          ),
+        }),
+        [summary],
+      );
+      if (version.editedAt === at && report.changes.every(({ kind }) => kind !== "remarks")) {
+        quiet.push(at);
+      }
+      if (report.changes.length > 0) {
+        wakes.push({ at, kinds: report.changes.map(({ kind }) => kind) });
+      }
+      current = report.next;
+    }
+
+    const running = summaryComment.versions
+      .filter(({ body }) => body.includes("🔄 Running"))
+      .map(({ editedAt }) => editedAt);
+    // Every running summary is quiet, the five the burn alert counted among them.
+    assert.deepEqual(quiet, running);
+    assert.lengthOf(
+      running.filter((at) => at >= "2026-10-07T20:56:00Z" && at <= "2026-10-07T21:29:59Z"),
+      5,
+    );
+    // Each finished review still wakes, and so does CI on the head it ran on.
+    assert.deepEqual(
+      wakes.filter(({ kinds }) => kinds.includes("remarks")).map(({ at }) => at),
+      summaryComment.versions
+        .filter(({ body }) => body.includes("✅ Completed"))
+        .map(({ editedAt }) => editedAt),
+    );
+    assert.deepEqual(
+      wakes.filter(({ kinds }) => kinds.includes("checks-passed")).map(({ at }) => at),
+      heads.flatMap(({ checks }) =>
+        checks.every(({ conclusion }) => conclusion !== "cancelled")
+          ? [
+              checks
+                .map(({ completedAt }) => completedAt)
+                .toSorted()
+                .at(-1)!,
+            ]
+          : [],
+      ),
+    );
+    assert.deepEqual(
+      wakes.filter(({ kinds }) => kinds.includes("checks-failed")).map(({ at }) => at),
+      ["2026-10-07T21:19:29Z"],
+    );
   });
 
   it("reports a conflict once, until the branch is clean again", () => {

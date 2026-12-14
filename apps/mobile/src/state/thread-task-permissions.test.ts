@@ -155,7 +155,11 @@ vi.mock("@effect/atom-react", async () => {
   const { appAtomRegistry } = await import("./atom-registry");
   return { useAtomValue: <A>(atom: Atom.Atom<A>) => appAtomRegistry.get(atom) };
 });
-vi.mock("./entities", () => ({ useEnvironmentServerConfig: () => null }));
+vi.mock("./entities", () => ({
+  useEnvironmentServerConfig: () => null,
+  // nuko: the composer queues Bot mention copies, which read thread shells.
+  readThreadShell: () => null,
+}));
 vi.mock("./orchestration", () => ({ orchestrationEnvironment: {} }));
 vi.mock("./query", () => ({ useEnvironmentQuery: () => ({ data: undefined }) }));
 vi.mock("./session", () => ({

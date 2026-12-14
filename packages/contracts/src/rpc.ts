@@ -1,3 +1,4 @@
+import { NukoUpdateRequest } from "./nuko/serverUpdate.ts"; // nuko:
 import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
@@ -217,6 +218,19 @@ import {
   ProviderUploadFeedbackInput,
   ProviderUploadFeedbackResult,
 } from "./provider.ts";
+import {
+  BotError,
+  BotFilesReadInput,
+  BotFilesReadResult,
+  BotNote,
+  BotNoteDeleteInput,
+  BotNoteReadInput,
+  BotNoteWriteInput,
+  BotPreferencesWriteInput,
+  BotCreateInput,
+  BotStartInput,
+  BotStartResult,
+} from "./bots.ts";
 import { ProviderInstanceId, ProviderInstanceMutation } from "./providerInstance.ts";
 import {
   IssueCandidates,
@@ -518,6 +532,15 @@ import {
 } from "./sourceControl.ts";
 import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
+import { NUKO_ROUTINE_RPCS } from "./nuko/routines.ts";
+import { NUKO_PUSH_RPCS } from "./nuko/push.ts"; // nuko:
+import { NUKO_STANDBY_RPCS } from "./nuko/standby.ts"; // nuko:
+import { NUKO_THREAD_MOVE_RPCS } from "./nuko/threadMove.ts"; // nuko:
+import { NUKO_STANDBY_CHAT_RPCS } from "./nuko/standbyChat.ts"; // nuko:
+import { NUKO_BOT_CHAT_RPCS } from "./nuko/botChat.ts"; // nuko:
+import { NUKO_RSI_RPCS } from "./nuko/rsi.ts"; // nuko:
+import { NUKO_BOX_RPCS } from "./nuko/boxes.ts"; // nuko:
+import { NUKO_OPTIONAL_SERVICES_RPCS } from "./nuko/optionalServices.ts"; // nuko:
 
 export const WS_METHODS = {
   projectsListEntries: "projects.listEntries",
@@ -553,6 +576,14 @@ export const WS_METHODS = {
   mcpAppsToolInfo: "mcpApps.toolInfo",
   mcpAppsReadResource: "mcpApps.readResource",
   mcpAppsUpdateModelContext: "mcpApps.updateModelContext",
+
+  botFilesRead: "bot.files.read",
+  botFilesWrite: "bot.files.write",
+  botNoteRead: "bot.note.read",
+  botNoteWrite: "bot.note.write",
+  botNoteDelete: "bot.note.delete",
+  botStart: "bot.start",
+  botCreate: "bot.create",
 
   providerUploadFeedback: "provider.uploadFeedback",
   providerMcpSignInStart: "provider.mcpSignIn.start",
@@ -814,7 +845,7 @@ const WsServerProbeRpc = Rpc.make(WS_METHODS.serverProbe, {
 });
 
 const WsServerGetConfigRpc = Rpc.make(WS_METHODS.serverGetConfig, {
-  payload: Schema.Struct({}),
+  payload: Schema.Struct({ nukoRefreshTip: Schema.optionalKey(Schema.Boolean) }), // nuko:
   success: ServerConfig,
   error: Schema.Union([KeybindingsConfigError, ServerSettingsError, EnvironmentAuthorizationError]),
 });
@@ -1969,6 +2000,45 @@ const WsMcpAppsReadResourceRpc = Rpc.make(WS_METHODS.mcpAppsReadResource, {
   error: Schema.Union([McpAppRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsBotFilesReadRpc = Rpc.make(WS_METHODS.botFilesRead, {
+  payload: BotFilesReadInput,
+  success: BotFilesReadResult,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotFilesWriteRpc = Rpc.make(WS_METHODS.botFilesWrite, {
+  payload: BotPreferencesWriteInput,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotNoteReadRpc = Rpc.make(WS_METHODS.botNoteRead, {
+  payload: BotNoteReadInput,
+  success: BotNote,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotNoteWriteRpc = Rpc.make(WS_METHODS.botNoteWrite, {
+  payload: BotNoteWriteInput,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotNoteDeleteRpc = Rpc.make(WS_METHODS.botNoteDelete, {
+  payload: BotNoteDeleteInput,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotStartRpc = Rpc.make(WS_METHODS.botStart, {
+  payload: BotStartInput,
+  success: BotStartResult,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotCreateRpc = Rpc.make(WS_METHODS.botCreate, {
+  payload: BotCreateInput,
+  success: BotStartResult,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
 const WsProviderUploadFeedbackRpc = Rpc.make(WS_METHODS.providerUploadFeedback, {
   payload: ProviderUploadFeedbackInput,
   success: ProviderUploadFeedbackResult,
@@ -2536,6 +2606,7 @@ export const WsSubscribeServerConfigRpc = Rpc.make(WS_METHODS.subscribeServerCon
      * pointing at them by `optionProfileId`. A snapshot that uses it arrives as `compactSnapshot`.
      */
     modelCapabilityProfiles: Schema.optional(Schema.Boolean),
+    nukoUpdateTip: Schema.optionalKey(Schema.Boolean), // nuko:
     /** Send late open/endpoint discovery as `discoveryUpdated`; older clients reject the event type. */
     discoveryDeltas: Schema.optional(Schema.Boolean),
     /** Send checkedAt-only provider and usage-limit polls as `checkStampsUpdated`; older clients reject the event type. */
@@ -2547,7 +2618,9 @@ export const WsSubscribeServerConfigRpc = Rpc.make(WS_METHODS.subscribeServerCon
 });
 
 const WsSubscribeServerLifecycleRpc = Rpc.make(WS_METHODS.subscribeServerLifecycle, {
-  payload: Schema.Struct({}),
+  payload: Schema.Struct({
+    nukoUpdate: Schema.optionalKey(NukoUpdateRequest), // nuko:
+  }), // nuko:
   success: ServerLifecycleStreamEvent,
   error: EnvironmentAuthorizationError,
   stream: true,
@@ -2896,6 +2969,13 @@ export const WsRpcGroup = RpcGroup.make(
   WsMcpAppsToolInfoRpc,
   WsMcpAppsReadResourceRpc,
   WsMcpAppsUpdateModelContextRpc,
+  WsBotFilesReadRpc,
+  WsBotFilesWriteRpc,
+  WsBotNoteReadRpc,
+  WsBotNoteWriteRpc,
+  WsBotNoteDeleteRpc,
+  WsBotStartRpc,
+  WsBotCreateRpc,
   WsProviderUploadFeedbackRpc,
   WsProviderMcpSignInStartRpc,
   WsProviderMcpSignInCompleteRpc,
@@ -2981,4 +3061,14 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeThreadRpc,
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
+  // nuko: routine RPCs.
+  ...NUKO_ROUTINE_RPCS,
+  ...NUKO_PUSH_RPCS, // nuko:
+  ...NUKO_STANDBY_RPCS, // nuko:
+  ...NUKO_STANDBY_CHAT_RPCS, // nuko:
+  ...NUKO_BOT_CHAT_RPCS, // nuko:
+  ...NUKO_THREAD_MOVE_RPCS, // nuko:
+  ...NUKO_RSI_RPCS, // nuko:
+  ...NUKO_BOX_RPCS, // nuko:
+  ...NUKO_OPTIONAL_SERVICES_RPCS, // nuko:
 ).middleware(RpcScopeAuthorization);

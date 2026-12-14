@@ -276,12 +276,12 @@
     ["reason"],
     " Du kan fortfarande använda den strömmade webbläsaren för den här fliken."
   ],
-  "dfeb121b3d5b58c6": ["Uppdatera T3 Code på ", ["environment"]],
+  "dfeb121b3d5b58c6": ["Update T3 Code on ", ["environment"]],
   "75468727bc97f171": ["Inte ansluten till ", ["environment"]],
   "ef0966762e0bc8a2": ["Kan inte nå ", ["host"]],
   "af5b12bdf2165f3d": [
     ["environment"],
-    " kör en version av T3 Code som inte kan öppna sina localhost-sidor på den här enheten. Uppdatera den där och försök sedan igen."
+    " runs a version of T3 Code that can't open its localhost pages on this device. Update it there, then try again."
   ],
   "e0024a2eaf9b5531": [
     "Sidor på localhost i ",
@@ -340,22 +340,22 @@
   ],
   "dc169b011b0738a6": [
     ["device"],
-    " anslöt via ",
+    " connected through ",
     ["product"],
-    ". Om det inte var du, ta bort den under Inställningar → Åtkomst i T3 Code på den datorn."
+    ". If this was not you, remove it in Settings → Access in T3 Code on that computer."
   ],
   "c8b9648b261cadc6": [
     [
       "count",
       "plural",
       {
-        "one": [["count"], " enhet"],
-        "other": [["count"], " enheter"]
+        "one": [["count"], " device"],
+        "other": [["count"], " devices"]
       }
     ],
-    " anslöt via ",
+    " connected through ",
     ["product"],
-    ". Om det inte var du, ta bort dem under Inställningar → Åtkomst i T3 Code på den datorn."
+    ". If this was not you, remove them in Settings → Access in T3 Code on that computer."
   ],
   "264a434905bff2fe": [
     ["device"],
@@ -634,7 +634,7 @@
   "86bfd4007360f1b2": "Agenterna misslyckas när disken är full. Ta bort worktrees du inte längre behöver.",
   "54088d2b7b56b87b": [
     ["free"],
-    " kvar där T3 Code sparar sina data och worktrees. Agenterna misslyckas när det är fullt. Ta bort worktrees du inte längre behöver."
+    " left where T3 Code keeps its data and worktrees. Agents fail once it is full. Remove worktrees you no longer need."
   ],
   "79c1175191d93fb9": "Arbetet väntar på en ledig processor större delen av tiden, så agenter och byggen går långsamt.",
   "a6932d527b6e3772": "Arbetet väntar på läsningar och skrivningar till disken större delen av tiden, så agenterna går långsamt.",
@@ -884,7 +884,7 @@
   "06f372b474ad4cc7": "Miljön är offline",
   "d499607681259951": "Anslut igen för att läsa in ärenden.",
   "9d4dd7d1d3c2c1bf": "Ärenden är inte tillgängliga",
-  "129754340233135d": "Uppdatera miljöns T3 Code-server för att bläddra bland ärenden.",
+  "129754340233135d": "Update the environment's T3 Code server to browse issues.",
   "a20baba0c6f9c47f": "Anslut en miljö",
   "6302509a41c43566": "Lägg till en miljö i Inställningar för att bläddra bland dess ärenden.",
   "ee07a37a7d4fa36f": "Nästa sida misslyckades.",
@@ -2407,7 +2407,7 @@
   "67b629d0f2dcabdb": "När jag ber om det",
   "0c642bfe7530bfda": "När du ber om det visas en kort rapport som du kan godkänna och skicka.",
   "7649181bd2173f19": "Automatisk",
-  "1c3550ca6f3e631a": "Agenter rapporterar även problem med T3 Code som de själva stöter på.",
+  "1c3550ca6f3e631a": "Agents also report T3 Code problems they hit on their own.",
   "7f4410b72f4ab572": ["Beta: ", ["feature"]],
   "eaa192350a5a77de": "Snabb utcheckning av worktree",
   "852caba091be79ab": "På en Mac klonas nya worktrees från en utcheckning som cachas i T3-hemmappen i stället för att varje fil skrivs. Använder Gits vanliga utcheckning när det inte går. Om du stänger av det tas cachen bort.",
@@ -3603,7 +3603,6 @@
   "08ace06c89b1257e": "Slutför inloggningen",
   "702686f194689cec": "Fråga inte igen",
   "688280f8a1e75025": "Stäng av",
-  "6a8ce5846e51d3bd": ["Stäng av ", ["server"], " för agenter i T3 Code"],
   "2f534072153fe558": "Avstängd",
   "a10f79215faceff5": [["preview"], ", avstängd"],
   "9fe86c1eda93d28b": ["Bilden är inte tillgänglig. ", ["detail"]],
@@ -3627,7 +3626,7 @@
   "6d49600afc9dede2": "Inga meddelanden väntar i kön.",
   "509a461bc24d0107": "Bilagor",
   "7ac271fd763812bc": "Köat meddelande",
-  "202218c66cf95127": "Skickat av T3 Code",
+  "202218c66cf95127": "Sent by T3 Code",
   "79dc8f0e03d92a29": "Redigeras",
   "a4a5a4c55a65e00d": ["Åtgärder för köat meddelande ", ["number"]],
   "30acc752519ca54c": "Skicka nu",
@@ -4444,11 +4443,6 @@
   "ece7c59acc26a52f": "Löser deltan",
   "72ff7998c0bc5796": "Checkar ut filer",
   "f999afca00c8768e": "Har stannat",
-  "1c0b60942485e277": [["organization"], " hanterar uppdateringar av T3 Code."],
-  "3790963245580be2": [
-    ["organization"],
-    " hanterar uppdateringar av T3 Code. Bara stabila versioner kan installeras."
-  ],
   "78f24f0bffc911e5": [["organization"], " begränsar trådar till Övervakat."],
   "3d01047596ba4f86": [["organization"], " begränsar trådar till Godkänn ändringar automatiskt."],
   "82c17aed007413e9": [["organization"], " begränsar trådar till Auto."],
@@ -4462,7 +4456,6 @@
     ["organization"],
     " tillåter inte anslutning från andra enheter."
   ],
-  "9f63780fba436eaf": ["Policyn för ", ["organization"], " tillåter inte T3 Connect."],
   "ce3cd163937e0408": ["Policyn för ", ["organization"], " tillåter inte webhook-uppgifter."],
   "dd55ffa14363ed2b": [
     "Policyn för ",
@@ -4490,7 +4483,6 @@
   "173fdc5b4643db9d": "Inte installerad på den här datorn.",
   "844111bf06abda7b": "Behöver åtkomst till nyckelringen för att läsa sina cookies.",
   "5200d1e06ba2b6af": "Ingen krypteringsnyckel i nyckelringen. Logga in i webbläsaren en gång och försök sedan igen.",
-  "5ca851d41763ed6e": "Ge T3 Code Full skivåtkomst i Systeminställningar → Integritet och säkerhet och försök sedan igen.",
   "0014fd338f658c7e": "Avsluta webbläsaren först så att dess cookie-databas kan läsas.",
   "a9c9b92f663fa340": "Import från den här webbläsaren går inte på den här plattformen.",
   "d8429a8868b599d8": "Systemets nyckelring kunde inte nås. Kontrollera att skrivbordets nyckelring körs och är upplåst och försök sedan igen.",
@@ -7075,9 +7067,6 @@
   "01072a167f10eb08": "Komprimerar…",
   "cd7b04b6cf312a8e": "Komprimerades automatiskt innan cachen gick ut",
   "29996e99c60908c9": "Kontexten komprimerades före sändning",
-  "b4dc01021faf4127": "Länka den här miljön till T3 Connect för en publik URL.",
-  "c197c95f5ed66584": "Bara den här datorn kan anropa den här adressen. Länka T3 Connect för en publik URL.",
-  "656bc2938fa43ab7": "Fungerar där den här miljöns adress kan nås, till exempel via Tailscale eller din egen proxy. Länka T3 Connect för en publik URL.",
   "50bf2c8a1914d74d": "Inte längre registrerat på den här servern",
   "ff740b9a85183f7a": "Körs som en del av andra arbetsflöden",
   "3a22d6e521b377c5": "Startas manuellt",
@@ -7113,7 +7102,6 @@
   ],
   "f2364cf2e915fb11": "Kunde inte skapa auktoriseringsbeviset för websocket.",
   "fa218ed09d743bea": "Din molninloggning har ändrats. Logga in igen för att auktorisera miljön.",
-  "b333695edbedd54d": "Väntar på att inloggningen till T3 Connect ska laddas.",
   "84d2e00915e85ac4": "Kunde inte skapa miljöns auktoriseringsbevis.",
   "bb92b468263bf828": "Kunde inte läsa in miljöns auktoriseringsnyckel.",
   "10a08bee0ec77b65": "Tidsgränsen nåddes när miljöns autentiseringsuppgift skulle förnyas.",
@@ -7122,42 +7110,22 @@
     ["host"],
     "."
   ],
-  "c74f5d4944999841": [
-    "Den här klienten kräver en nyare server. Uppdatera T3 Code på ",
-    ["host"],
-    " för att ansluta."
-  ],
   "061db4286660c980": "Den här enheten är offline",
-  "7ada273df5553bca": "Den här enheten läser fortfarande in sin T3 Connect-inloggning",
   "bc1e9f13486ec3a5": [["host"], " väntar på att någon ska godkänna den här enheten"],
-  "48914c27b7c236c1": [["host"], " kör en äldre T3 Code"],
   "1264a8595d7f54c0": "Den här enhetens klocka går fel",
-  "7f1fbbeca06af652": [["host"], " är inte länkad till ditt T3 Connect-konto"],
-  "a74cb03733de05dd": "T3 Connect returnerade ett fel",
   "9cb566bb725d2984": ["Tunneln för ", ["host"], " håller fortfarande på att konfigureras"],
-  "57dea97fc7fb406f": ["T3 Connect är inte aktiverat för ", ["host"]],
   "ec84381209552a7a": ["Tunneln för ", ["host"], " är offline"],
-  "ff7dd3aab2eb7853": ["Tunneln fungerar, men T3 Code på ", ["host"], " svarade inte"],
-  "d5e292bd317ce0f5": ["T3 Code på ", ["host"], " skickade ett oväntat svar"],
   "1eaee247ae41504e": ["Tunneladressen för ", ["host"], " kunde inte slås upp"],
   "e10f24b8aaffb6cc": ["Den säkra anslutningen till tunneln för ", ["host"], " misslyckades"],
   "89afd6fd3f7e1da0": ["Tunneln för ", ["host"], " nekade anslutningen"],
   "b55a208cde6310e5": [["host"], " svarade inte i tid"],
   "0e7c41f9168ff3d4": "Den här enheten kunde inte förbereda anslutningen",
-  "232d79ff914c910d": "T3 Connect godtog inte den här enhetens inloggning",
-  "c987a6d0235cc6c4": "Den här enheten når inte T3 Connect",
   "8f820ec6dbabefd2": ["Den här enheten når inte tunneln för ", ["host"]],
-  "5ec39810fe974f5c": ["T3 Connect kunde inte nå tunneln för ", ["host"]],
-  "51ae508ed80acee6": ["T3 Code på ", ["host"], " godtog inte den här enheten"],
-  "0bdc021cb93821d7": ["T3 Code på ", ["host"], " svarade inte"],
   "bb54c41bcdcd711b": [
     "Öppna Inställningar > Delning och åtkomst på ",
     ["host"],
     " eller kör `t3 connect status`."
   ],
-  "b3fb340aca1c3cf1": "Anslut den här enheten till internet. T3 Code återansluter av sig själv.",
-  "6c121f1343c70355": "Vänta en stund. T3 Code försöker igen av sig själv.",
-  "50aa3d832d08ed63": "Om den fortsätter att vänta, läs in igen eller starta om T3 Code på den här enheten.",
   "d8acbd125d2486c5": [
     "Öppna Inställningar > Delning och åtkomst på en enhet som redan är ansluten till ",
     ["host"],
@@ -7177,38 +7145,24 @@
     ["host"],
     "."
   ],
-  "2cdb53a074eaf3e2": ["Uppdatera T3 Code på ", ["host"], "."],
   "1bac9f2b328d0f1a": [
     "Aktivera automatiskt datum och tid på den här enheten och på ",
     ["host"],
     " och försök sedan igen."
   ],
-  "959db46811a67482": "Kontrollera att den här enheten är inloggad på samma T3 Connect-konto som värden.",
-  "08623649139481e8": [
-    "Öppna Inställningar > Delning och åtkomst på ",
-    ["host"],
-    " och aktivera T3 Connect."
-  ],
-  "5aa542d96a0586e4": "Vänta en minut. T3 Code försöker igen av sig själv.",
-  "da20a85d67fc4a71": "Vänta några minuter. T3 Code försöker igen av sig själv.",
   "e3f82d69d5f4af68": "Om det fortsätter att misslyckas, kopiera diagnostiken och rapportera det.",
-  "22c061bbf746d551": ["Se till att ", ["host"], " är vaken och att T3 Code körs på den."],
   "39eb7a38b5f05efa": [
     "Ett VPN eller en Tailscale-exitnod på ",
     ["host"],
     " kan blockera tunneln (port 7844). Stäng av det eller tillåt tunneln."
   ],
-  "3819e28f9f4791d8": ["Öppna eller starta om T3 Code på ", ["host"], "."],
   "9bf7e48e6694d2cf": ["Se till att ", ["host"], " är vaken och online."],
-  "66be29976146fa46": "Starta om T3 Code på den här enheten.",
   "a06bdd94d9a766d7": [
     "Om det fortsätter att misslyckas, ta bort ",
     ["host"],
     " från den här enheten och lägg till den igen."
   ],
-  "a300aff809415eee": "Logga ut från T3 Connect och logga in igen.",
   "e074b845dd506894": "Kontrollera den här enhetens internetanslutning.",
-  "886730f4461ac81a": "Ett VPN, en brandvägg eller en annonsblockerare på den här enheten kan blockera T3 Connect.",
   "78e71c35396e1200": "Ett VPN, en brandvägg eller ett DNS-filter på den här enheten kan blockera tunneln.",
   "1a91e028fcc66d25": "Prova ett annat nätverk eller lägg till en direkt rutt, till exempel en Tailscale-adress.",
   "a13e24621d73dee1": [
@@ -7218,10 +7172,8 @@
     ["host"],
     "."
   ],
-  "af6e26f55b8534f4": ["Se till att T3 Code körs på ", ["host"], "."],
   "908211dc25baaa25": "Försök igen. Om det fortsätter att misslyckas, kopiera diagnostiken.",
   "febd60fc49e52e52": ["Tunnel för ", ["host"]],
-  "77cf0dd437e97fc8": ["T3 Code på ", ["host"]],
   "19525502f7f9d83d": "Orsak",
   "142615b813f083e3": "HTTP-status",
   "5097e97ca9105f0b": "Försök",
@@ -7238,13 +7190,6 @@
     "Autentiseringsuppgiften för anslutningen ",
     ["connectionId"],
     " är inte tillgänglig."
-  ],
-  "14c3786a3f156c23": [
-    "Den här adressen kör nu en annan T3 Code-installation (",
-    ["actual"],
-    ", inte ",
-    ["expected"],
-    "). Ta bort anslutningen och lägg till den igen."
   ],
   "6a7eefcdebd51956": "Miljöns autentiseringsuppgift är ogiltig.",
   "0a923bdf389555ac": "Miljöns autentiseringsuppgift ger inte den åtkomst som krävs.",
@@ -7267,7 +7212,6 @@
     ],
     ")."
   ],
-  "c8b5aa11f271a13f": ["T3 Code på ", ["host"], " var för upptagen för att svara."],
   "8abbb805af80b2a5": "Uppgifterna för parkopplingen är ogiltiga.",
   "f0d1a3ad1f6a872f": [
     "Den adressen leder till ",
@@ -7277,12 +7221,6 @@
   "9e0bfb0117e752dd": "Miljöns URL är ogiltig.",
   "78b74c9039fcde9a": "Bara sparade bearer-miljöer kan redigeras.",
   "3aebd53b885b54da": "Den sparade bearer-uppgiften är inte tillgänglig.",
-  "b621c5f18bf15dbe": [
-    "Uppdatera T3 Code på ",
-    ["host"],
-    " manuellt; det kan inte uppdatera sig självt."
-  ],
-  "eb5348123c451d7e": [["host"], " kom inte tillbaka med en kompatibel version av T3 Code."],
   "967e098b5f1cd486": "Tillgänglig",
   "e5178e2feb17b236": "Ansluter...",
   "fc6c336587b4276a": "Väntar på godkännande på värden",
@@ -7338,7 +7276,6 @@
   "4f334daae8d6f5fd": "Den här webbläsaren kan inte ta emot enhetens WebRTC-ström.",
   "f1b60a28c714227b": "Den här webbläsaren kan inte avkoda Android-strömmen (WebCodecs är inte tillgängligt).",
   "65dacd78e64ee408": "Den här webbläsaren kan inte avkoda enhetens ström (WebCodecs är inte tillgängligt).",
-  "d3136d981487784d": "Din DNS eller brandvägg kanske blockerar T3 Connect. Prova ett annat nätverk, till exempel ett annat wifi eller mobildata.",
   "6fe2a1d2cdd2b639": "Den kan vara överbelastad, i viloläge eller utanför nätverket.",
   "94bf1f38fc8b649e": [["host"], " bekräftade inte meddelandet inom 60 sekunder."],
   "43f8b64a91308514": "Git-URL",
@@ -7373,9 +7310,6 @@
   "c0f95819f7b40c4a": "Reläet avvisade den autentiserade begäran.",
   "d97bd3895f42af39": "Reläet avvisade ett utgånget bevis för miljölänken.",
   "ef1c3cc4ca798ef0": ["Reläet avvisade beviset för miljölänken (", ["reason"], ")."],
-  "f1d9007e232392b0": "Reläet har ingen aktiv länk för den här miljön. Om den avregistrerades från T3 Connect, länka den igen på den datorn.",
-  "8589743dd6d95593": "Miljöns T3 Connect-tunnel håller fortfarande på att konfigureras.",
-  "7ce2293d65777d54": "Den här miljön är bara länkad för att publicera agentaktivitet, så den kan inte ta emot anslutningar. Öppna Inställningar > Delning och åtkomst på den datorn och aktivera T3 Connect.",
   "0185144978496216": ["Reläet avvisade miljöns anslutningsbegäran (", ["reason"], ")."],
   "7862e9408c2e2094": "Reläet avvisade miljöns anslutningsbegäran.",
   "a7ae4d73f8f95762": ["Reläet kunde inte nå miljöns slutpunkt (", ["reason"], ")."],
@@ -7389,15 +7323,6 @@
     "."
   ],
   "0eb6b4d6d8d550e8": ["Reläet kan inte etablera den hanterade slutpunkten (", ["reason"], ")."],
-  "9d908d3bc33e3492": [
-    "Reläet nekade länken: kontot har redan sitt maximala antal på ",
-    ["maxTunnels"],
-    " hanterade tunnlar. Ta bort länken till en miljö, eller länka ett betalt T3 Chat-konto i kontoinställningarna för T3 Connect på webben eller i skrivbordsappen. Pro höjer standardgränsen till ",
-    ["pro"],
-    " och Premier till ",
-    ["premier"],
-    "."
-  ],
   "393dd3ea657c1ffd": [
     "Reläet nekade länken: kontot har redan sitt maximala antal på ",
     ["maxTunnels"],
@@ -7412,7 +7337,6 @@
   "95690dfe04bff138": ["Reläet råkade ut för ett internt fel (", ["reason"], ")."],
   "451052f59781a678": "Reläet fick timeout innan begäran var klar (HTTP 504). Försök igen om några minuter. Om det fortsätter att misslyckas, kopiera spårnings-ID:t när du rapporterar det.",
   "cd1b7f7fe4209f60": ["Reläet returnerade en oväntad HTTP ", ["status"], "."],
-  "9aaa21da01497d8d": "Har varit offline ett tag, så dess T3 Connect-tunnel togs bort. Starta T3 Code på den datorn och uppdatera till den senaste versionen för att återansluta.",
   "2047a3b7ca77f365": "Kunde inte läsa in reläets DPoP-bevisnyckel.",
   "9516251633488486": "Tidsgränsen nåddes vid utbyte av reläets DPoP-åtkomsttoken.",
   "1860144bdea16f13": "Tidsgränsen nåddes vid listning av reläets miljöer.",
@@ -7463,14 +7387,6 @@
   "732a89aba392f0e2": "Reläet beviljade oväntade omfång för DPoP-åtkomsttoken.",
   "5f452876d6f22e93": "Kunde inte skapa DPoP-bevis för relätoken.",
   "5ccb5d6ac62fb4c4": "Kunde inte skapa DPoP-bevis för relä-begäran.",
-  "6901989f53524711": "Kunde inte hämta sessionstoken för T3 Connect.",
-  "33a1468c910c1c59": "Tidsgränsen nåddes när sessionstoken för T3 Connect skulle hämtas.",
-  "8d8c6560ae7c6983": "Sessionstoken för T3 Connect är inte tillgänglig.",
-  "5dcd1920bf4390e5": "Logga in på T3 Connect innan du avregistrerar en miljö.",
-  "90eecee7de5a621f": "Logga in på T3 Connect innan du länkar T3 Chat.",
-  "165d0f587b040a74": "Logga in på T3 Connect innan du tar bort länken till T3 Chat.",
-  "4ab74e5b04bcbbdb": "Logga in på T3 Connect innan du läser in reläets data.",
-  "f50c2c167df8c59e": "Kunde inte läsa in data från T3 Connect.",
   "3d04fa76db44a4c8": ["Den här anslutningen kräver ", ["scope"], "."],
   "849d98121b8e81c5": [["host"], " är inte ansluten."],
   "0521142bfed308ba": [
@@ -7515,7 +7431,6 @@
     ]
   ],
   "5906e2d9c2a37c35": ["”", ["name"], "” överskrider gränsen på ", ["size"], " för bilagor."],
-  "7a852a806bf97a90": "Kunde inte nå den miljön via T3 Connect med det här kontot.",
   "2cab5cc58b8bf952": "Versionerna av enhetsverktygen har inte kontrollerats.",
   "faf9a54c3da0cfa0": "Enhetshubb",
   "dd60f32ec278b01d": "Agentverktyg",
@@ -7780,12 +7695,9 @@
   "94e485621988ab44": ["Sökväg: ", ["path"]],
   "ff56417bdb195448": ["Miljö: ", ["environment"]],
   "d4c2ae84e841347e": ["Det här tar bort ", ["count"], " grupperade projektposter."],
-  "883dcb0264d65bf1": "De trådarna och eventuella arkiverade trådar tas bort från T3 Code. Leverantörssessioner behålls.",
-  "f8991a490732b907": "Eventuella arkiverade trådar tas bort från T3 Code. Leverantörssessioner behålls.",
   "bebcd316dae945d9": "Det här tar bara bort projektposterna, inte filerna på disken.",
   "35dbd4fa0d95b57e": "Andra poster i det här grupperade projektet påverkas inte.",
   "0e54bead1984a4c7": "Den här åtgärden kan inte ångras.",
-  "fc2ffe5f298d89fa": "Den här miljösessionen är inte längre giltig (invalid_credential). Uppdatera sidan eller avsluta och öppna T3 Code igen.",
   "f35ed412353e4761": "Miljön svarade inte på PR-begäran.",
   "fbd8f6c6e68baa18": "Miljön togs bort.",
   "d08ccb18ce9f350f": "Miljöns HTTP-anslutning är inte klar.",
@@ -8015,7 +7927,6 @@
   "86fd5e56fce46f08": "Konfigurerad hook",
   "983f531acc51c3c2": "Varför får jag den här frågan?",
   "2f74dfe54d8347e3": "Full åtkomst hoppar över godkännanden, men en fråga-regel i agentens egna inställningar matchar den här åtgärden, så den frågar ändå. Ta bort eller begränsa regeln för att slippa de här frågorna.",
-  "ec72bcb7a2beb08b": "Full åtkomst hoppar över godkännanden, men agenten stannar ändå för några egna säkerhetskontroller som ingen inställning kan hoppa över, till exempel en radering vars sökväg den inte kan verifiera. T3 Code kan inte stänga av dem, så kontrollera begäran och godkänn den om den är vad du väntar dig.",
   "1c7d050a23500052": [
     [
       "count",
@@ -10304,7 +10215,6 @@
   "359a378d204fef31": "Dev",
   "5d4dcc8a1fbee6bf": "Förhandsversion",
   "72204cfcf2944f48": "Mobil kontrollyta för dina aktiva kodmiljöer",
-  "4dff75c6cde64b6e": "T3 Code, trådar",
   "fef8fba3d31d6e90": ["Försök ladda upp ", ["name"], " igen"],
   "c487d01b5d9e8bf4": ["Laddar upp ", ["name"], ", ", ["percent"], " %"],
   "b7fc3c8b11777d62": ["Öppna ", ["name"]],
@@ -10991,7 +10901,6 @@
       "t": "s"
     }
   },
-  "bb42e5259b4a0da4": "Hjälper T3 Code-teamet att åtgärda anslutningsproblem. Spårningar innehåller tider, feltyper, ett ID för den här appsessionen och appversionen, aldrig dina trådar, prompter eller din kod. Du kan ändra det under Inställningar > Om T3 Code > Diagnostik.",
   "303f9e0e53a6ce33": ["Åtgärder för ", ["environment"]],
   "380ac33a4ff9f22e": "Läser in miljöer",
   "5db99c0d6e154509": "Anslutningar på den här enheten hanteras i Inställningar.",
@@ -11151,14 +11060,8 @@
   "7464b878a45eda77": "Poster om krascher vid start sparas bara i App Store- och TestFlight-versioner.",
   "b769ecfb64585798": "Kraschrapporter",
   "dc7bb245682702c3": "Skicka kraschrapporter",
-  "e98d7b1583b5057c": [
-    "När appen ansluter till en dator via ",
-    ["product"],
-    " skickar den hur lång tid varje steg tog, feltypen, ett ID för den här appsessionen och appversionen till T3 Code-teamet. Spårningar innehåller aldrig dina trådar, prompter eller din kod."
-  ],
   "93eb8ae0bf209025": "Läser kraschloggen…",
   "4429ccae147b2b2f": "Klistra in rapporten i ett GitHub-ärende. Den innehåller appversionen, JavaScript-felmeddelandet och komponentstacken. Felmeddelanden kan citera värden från appen, så läs igenom den innan du delar den.",
-  "58df920ec2681250": "När appen kraschar eller stöter på ett fel skickas felmeddelandet, stackspårningen, appversionen samt enhetsmodell och OS-version till T3 Code-teamet. Varje start skickar också starttider. Rapporterna har ett slumpmässigt id för den här installationen.",
   "1dd993097b000338": "Kunde inte visa diffen",
   "9f5803fbf9c4c9f2": "Försök läsa in diff-vyn igen.",
   "6303d25312581389": "Försök med diffen igen",
@@ -12995,7 +12898,6 @@
   ],
   "1f8486f9b5a75976": "Kunde inte spara användningsåtkomst",
   "411d9136c9e0dae3": "Visa agenternas användning?",
-  "b8621dc367f22530": "T3 Code läser det här från varje agent, i hela systemet. Välj vilka agenter du tillåter.",
   "16d1331d666983ae": "Du kan ändra detta för varje agent under Inställningar → Leverantörer på webben eller i skrivbordsappen.",
   "20b2af0ee024aed5": [["environment"], " · ", ["detail"]],
   "a4620bf76d66be52": "Tillåt",
@@ -13147,7 +13049,6 @@
   "7b24d6356be51736": "Starta diktering",
   "6cd19936ba9f9f89": "Försök diktera igen",
   "136e886dfbe5951a": "Röstinspelaren är inte redo. Försök igen.",
-  "8aa3e3ac3bbc5255": "Uppdatera T3 Code för att transkribera i en miljö.",
   "60fbd9ca94b40a70": ["Skäl för ", ["title"]],
   "5609160185fd6322": [
     "frågade",
@@ -13428,7 +13329,6 @@
   "d94081fe7365f85b": "Det gick inte att lägga till datorn:",
   "a91876ba6f77c9da": "Det gick inte att avvisa datorn.",
   "9d4f6d521e23b390": "Det gick inte att avvisa datorn:",
-  "92ec6fee3f2afee1": "Logga in på T3 Connect innan du lägger till eller avvisar en dator.",
   "53d86c6c1d6bd54c": "Lägg bara till den om datorn visar den här koden.",
   "ed5a32eddd489a9d": "Väntar på att datorn ansluter",
   "60886391b6fa0380": "Nyckeln i begäran matchar inte. Avvisa den.",
@@ -13459,7 +13359,14 @@
   "3399ff8d8652ca56": "Trådarna stannar i sina nuvarande listor.",
   "4ae50f4e814f3569": "Håll en dators relaterade trådar samlade i trådlistan, med trådar från andra projekt och datorer. Dess agenter kan läsa och ändra grupper. Slå på det för varje dator. Tryck länge på en tråd för att lägga till den i en grupp, eller på en grupps rubrik för att byta namn på den eller dela upp den.",
   "47cd1f3aafc890ef": [
-    ["count", "plural", { "one": [["shown"], " tråd"], "other": [["shown"], " trådar"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["shown"], " tråd"],
+        "other": [["shown"], " trådar"]
+      }
+    ]
   ],
   "079c938b15263152": [
     [
@@ -13496,15 +13403,7 @@
   "d026e4c5624bd14c": ["Fäst ", ["title"]],
   "4b3c32488aeb6888": ["Den här enhetens session på ", ["host"], " har gått ut"],
   "4f999b756625e3c9": ["Den här enhetens åtkomst till ", ["host"], " har återkallats"],
-  "2c0262f6931c8c4d": ["T3 Code på ", ["host"], " tog inte emot den här enhetens inloggning"],
-  "96b19540d3b0d48b": "T3 Connect avvisade den här enhetens inloggningsbevis",
-  "133b5b6c6db541b9": ["T3 Code på ", ["host"], " avvisade den här enhetens inloggningsbevis"],
   "99764ff16fb386f2": ["Den här enheten har inte behörighet att komma åt ", ["host"]],
-  "f121312ffb55e385": [
-    "Den här enhetens session på ",
-    ["host"],
-    " har gått ut. Försök igen, eller logga ut från T3 Connect och logga in igen."
-  ],
   "296de0abdaad2844": [
     "Den här enhetens session på ",
     ["host"],
@@ -13533,16 +13432,10 @@
     ["host"],
     "."
   ],
-  "2e7dc4607c528a79": "Försök igen. Om det fortsätter att misslyckas, logga ut från T3 Connect och logga in igen.",
   "f6b8265f592c9ff9": [
     "Försök igen. Om det fortsätter att misslyckas, kontrollera eventuella proxys mellan den här enheten och ",
     ["host"],
     ", eller parkoppla den här enheten igen."
-  ],
-  "cfce15ec99663778": [
-    "Den här enhetens inloggning till ",
-    ["host"],
-    " ger inte den åtkomst som krävs. Försök igen, eller logga ut från T3 Connect och logga in igen."
   ],
   "be9c037310085460": [
     "Den här enhetens inloggning till ",
@@ -13550,11 +13443,6 @@
     " ger inte den åtkomst som krävs. Parkoppla den igen med en parkopplingslänk från ",
     ["host"],
     " som ger de behörigheter som behövs."
-  ],
-  "a424fe10a4cfed9d": [
-    "T3 Code på ",
-    ["host"],
-    " godtog inte den här enhetens inloggning. Försök igen, eller logga ut från T3 Connect och logga in igen."
   ],
   "57b997ea239b01eb": "Miljön tog inte emot några autentiseringsuppgifter för den här begäran.",
   "4e35f20768655e8d": "Miljösessionen har gått ut.",
@@ -13629,7 +13517,6 @@
   "06159fe223ae0433": "Hoppa över kodblock",
   "95be9183d2878d55": "Stoppa förhandsvisningen",
   "92d17671e6a4dff8": "Spela upp förhandsvisning",
-  "184c28e16922152d": "Det här är T3 Code. Agentens svar är redo att läsas upp.",
   "8ed56457c94b3078": "Körs på den valda miljön, så svar läses upp utan att lämna den.",
   "635dac88b4f0e978": ["Avbryt nedladdningen av ", ["name"]],
   "f3df412f1662e110": [["percent"], " % nedladdat"],
@@ -13859,20 +13746,15 @@
   "3b4425712658dc07": "Tillåt T3 Code att lägga till bilder i Inställningar.",
   "9cbfb8fc9be6b579": ["Bevakar pull requests ", ["references"]],
   "8aa9ad39cfb09049": "Reläet begränsar uppdateringar av agentaktivitet från den här miljön.",
-  "a00650204a67f954": "Bara en adress som T3 Connect hittat kan parkopplas direkt.",
   "3706b4712aa54731": "Anslut till den här miljön innan du parkopplar direkt.",
-  "19ec7f443ee94399": "Uppdatera T3 Code i den här miljön för att parkoppla direkt.",
   "2f27f3ecb9bf8c15": ["Miljön kunde inte utfärda en parkopplingskod: ", ["cause"]],
   "fdf05ae83a79abfe": "Den här miljön är inte längre sparad.",
   "515cd49a93147b17": "Den här enheten kunde inte signera parkopplingsbegäran.",
   "e0714695efb14842": "hittades automatiskt",
   "ef47854ab3206640": "Parkopplar…",
   "38d7dab5d4d934bd": "Parkoppla direkt",
-  "4d46008614db6682": "Anslut till den här miljön via T3 Connect innan du parkopplar direkt.",
-  "392aee0f679754d8": "Du loggade ut från T3 Connect under parkopplingen.",
   "7277ba8fdbec9bf4": "parkopplad direkt",
   "e5b172ccc7d67441": "Parkopplad direkt",
-  "58e50732a57c3e94": "Tas bort när du loggar ut från T3 Connect eller byter konto.",
   "5a6ecd53c23f1ef1": [["address"], " · parkopplad direkt"],
   "d26940b4c84bc412": "Det gick inte att parkoppla direkt",
   "cf60d69dc03bf548": "Den här rutten ändrades eller togs bort under parkopplingen.",
@@ -13989,8 +13871,6 @@
   "36f90da0385c22bf": ["Ansluter till ", ["target"], "…"],
   "a225a064cdcfc41a": [["target"], " har inte godkänt den här enheten än."],
   "9a0dec0467a9d35e": ["Kunde inte ansluta till ", ["target"], "."],
-  "308d0f4d21435be5": [["target"], " är inte online i T3 Code."],
-  "8b02d3cdb4d6ac64": "Starta T3 Code där och återanslut sedan för att länka utan parkopplingskod.",
   "652e3e4292197762": "Bara när en tråd behöver dig",
   "c484a6192b725afd": "Godkännanden, frågor och fel. Avslutade turer förblir tysta.",
   "733b1f24386eec96": "Det gick inte att uppdatera aviseringar",
@@ -14023,5 +13903,2010 @@
   ],
   "c868b348e6b2f4b0": "Ta bort från kön",
   "a8edc9a3b31cf829": "Ta bort från kön?",
-  "eaf3beb8101eccd9": "Inget valt"
+  "eaf3beb8101eccd9": "Inget valt",
+  "2e02617bdccc0442": [["organization"], " hanterar uppdateringar av Nuko."],
+  "e7888d932bf9926f": [
+    ["organization"],
+    " hanterar uppdateringar av Nuko. Bara stabila versioner kan installeras."
+  ],
+  "e56fd54730db435a": ["Policyn för ", ["organization"], " tillåter inte Nuko Connect."],
+  "6d663bddf0e06611": "Ge Nuko Full skivåtkomst i Systeminställningar → Integritet och säkerhet och försök sedan igen.",
+  "76b29d1bc093c4d8": [["target"], " is not online in Nuko."],
+  "336baeb3089dca54": "Start Nuko there, then reconnect to link without a pairing code.",
+  "915d9a9dc953cf20": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Läste sitt minne ", ["count"], " gång"],
+        "other": ["Läste sitt minne ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "40927bdea935a9e4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte läsa sitt minne ", ["count"], " gång"],
+        "other": ["Försökte läsa sitt minne ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "6a014a06cb98e191": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Läste ", ["count"], " anteckning"],
+        "other": ["Läste ", ["count"], " anteckningar"]
+      }
+    ]
+  ],
+  "b73fb377762b63b2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte läsa ", ["count"], " anteckning"],
+        "other": ["Försökte läsa ", ["count"], " anteckningar"]
+      }
+    ]
+  ],
+  "302d2da5ebb0e0f1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Sparade ", ["count"], " anteckning"],
+        "other": ["Sparade ", ["count"], " anteckningar"]
+      }
+    ]
+  ],
+  "1c295c8936c2d947": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte spara ", ["count"], " anteckning"],
+        "other": ["Försökte spara ", ["count"], " anteckningar"]
+      }
+    ]
+  ],
+  "6b9a1834238e150f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tog bort ", ["count"], " anteckning"],
+        "other": ["Tog bort ", ["count"], " anteckningar"]
+      }
+    ]
+  ],
+  "8239e2a73ef525da": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte ta bort ", ["count"], " anteckning"],
+        "other": ["Försökte ta bort ", ["count"], " anteckningar"]
+      }
+    ]
+  ],
+  "55f5c0bef715e69a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Sökte i anteckningar ", ["count"], " gång"],
+        "other": ["Sökte i anteckningar ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "d96103f28ca96f3a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte söka i anteckningar ", ["count"], " gång"],
+        "other": ["Försökte söka i anteckningar ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "26cf39ccf1cd1210": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Sparade ", ["count"], " inställning"],
+        "other": ["Sparade ", ["count"], " inställningar"]
+      }
+    ]
+  ],
+  "6d768f7854d9565c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte spara ", ["count"], " inställning"],
+        "other": ["Försökte spara ", ["count"], " inställningar"]
+      }
+    ]
+  ],
+  "d8d62aef09b6d539": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Bevakar ", ["count"], " tråd eller körning"],
+        "other": ["Bevakar ", ["count"], " trådar eller körningar"]
+      }
+    ]
+  ],
+  "f94a98f4c152998c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte bevaka ", ["count"], " tråd eller körning"],
+        "other": ["Försökte bevaka ", ["count"], " trådar eller körningar"]
+      }
+    ]
+  ],
+  "7626eb200cba9d92": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Slutade bevaka ", ["count"], " tråd eller körning"],
+        "other": ["Slutade bevaka ", ["count"], " trådar eller körningar"]
+      }
+    ]
+  ],
+  "e21cb712bd40a8a9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte sluta bevaka ", ["count"], " tråd eller körning"],
+        "other": ["Försökte sluta bevaka ", ["count"], " trådar eller körningar"]
+      }
+    ]
+  ],
+  "6e93b9aa79d834ca": "Länka den här miljön till Nuko Connect för en publik URL.",
+  "be81b21f8fc450a5": "Bara den här datorn kan anropa den här adressen. Länka Nuko Connect för en publik URL.",
+  "4b02111e9efe046f": "Fungerar där den här miljöns adress kan nås, till exempel via Tailscale eller din egen proxy. Länka Nuko Connect för en publik URL.",
+  "04569814a36a379c": "Väntar på att inloggningen till Nuko Connect ska laddas.",
+  "b7b7d600ca5b7270": [
+    "Den här klienten kräver en nyare server. Uppdatera Nuko på ",
+    ["host"],
+    " för att ansluta."
+  ],
+  "8260a02dba440c12": "Den här enheten läser fortfarande in sin Nuko Connect-inloggning",
+  "14bacdc5f012ce4f": [["host"], " kör en äldre Nuko"],
+  "c43beb36cd580e06": ["Nuko on ", ["host"], " did not receive this device's sign-in"],
+  "14af5a533fcc3b4a": "Nuko Connect rejected this device's sign-in proof",
+  "42cc61aae2ea0811": ["Nuko on ", ["host"], " rejected this device's sign-in proof"],
+  "6f39f8aaa9d73ca1": [["host"], " är inte länkad till ditt Nuko Connect-konto"],
+  "5666594a5f55c96e": "Nuko Connect returnerade ett fel",
+  "881944deeac4ab56": ["Nuko Connect är inte aktiverat för ", ["host"]],
+  "457eed7e9850af6c": ["Tunneln fungerar, men Nuko på ", ["host"], " svarade inte"],
+  "17f80b74d5137b26": ["Nuko på ", ["host"], " skickade ett oväntat svar"],
+  "b385ec076ffbe14c": "Nuko Connect godtog inte den här enhetens inloggning",
+  "c27bc2f4802bbe06": "Den här enheten når inte Nuko Connect",
+  "0d5e61f621f08512": ["Nuko Connect kunde inte nå tunneln för ", ["host"]],
+  "1b75f689491a7852": ["Nuko på ", ["host"], " godtog inte den här enheten"],
+  "e8a30c572b79ff79": ["Nuko på ", ["host"], " svarade inte"],
+  "3a3f73df34f11f6b": "Anslut den här enheten till internet. Nuko återansluter av sig själv.",
+  "89ba813e8205bfe0": "Vänta en stund. Nuko försöker igen av sig själv.",
+  "eef4b4fd02fe7e52": "Om den fortsätter att vänta, läs in igen eller starta om Nuko på den här enheten.",
+  "43a5bf1894a87841": ["Uppdatera Nuko på ", ["host"], "."],
+  "9ee6e0b9dcb75971": [
+    "This device's session on ",
+    ["host"],
+    " expired. Retry, or sign out of Nuko Connect and sign in again."
+  ],
+  "73cf51283f09dd13": "Retry. If it keeps failing, sign out of Nuko Connect and sign in again.",
+  "3d88aded80559b6d": "Kontrollera att den här enheten är inloggad på samma Nuko Connect-konto som värden.",
+  "20e7a98133287649": [
+    "Öppna Inställningar > Delning och åtkomst på ",
+    ["host"],
+    " och aktivera Nuko Connect."
+  ],
+  "4bc1f71786f1140f": "Vänta en minut. Nuko försöker igen av sig själv.",
+  "01d1471e81e1f555": "Vänta några minuter. Nuko försöker igen av sig själv.",
+  "a5bccc06e197b0db": ["Se till att ", ["host"], " är vaken och att Nuko körs på den."],
+  "96ab6d0b55252086": ["Öppna eller starta om Nuko på ", ["host"], "."],
+  "1a41cfb5fac02130": "Starta om Nuko på den här enheten.",
+  "15e4b115328f3c5a": "Logga ut från Nuko Connect och logga in igen.",
+  "dca6f10d71691dd5": "Ett VPN, en brandvägg eller en annonsblockerare på den här enheten kan blockera Nuko Connect.",
+  "1b8ae9466c7c9a61": [
+    "This device's sign-in to ",
+    ["host"],
+    " does not grant the required access. Retry, or sign out of Nuko Connect and sign in again."
+  ],
+  "0ea29ff15c7fe804": [
+    "Nuko on ",
+    ["host"],
+    " did not accept this device's sign-in. Retry, or sign out of Nuko Connect and sign in again."
+  ],
+  "fb70e16f6b23fc9e": ["Se till att Nuko körs på ", ["host"], "."],
+  "fd064274448c551a": ["Nuko på ", ["host"]],
+  "f56a126a220aa623": [
+    "Den här adressen kör nu en annan Nuko-installation (",
+    ["actual"],
+    ", inte ",
+    ["expected"],
+    "). Ta bort anslutningen och lägg till den igen."
+  ],
+  "96112157c9f8c504": ["Nuko på ", ["host"], " var för upptagen för att svara."],
+  "d96da3b96c67b13b": "Only an address Nuko Connect found can be paired directly.",
+  "d5cb228e5d61f124": "Connect to this environment through Nuko Connect before pairing directly.",
+  "608e61dab6b962e6": "Update Nuko on this environment to pair directly.",
+  "79b415ddd350f571": "You signed out of Nuko Connect while pairing.",
+  "21461db8c9798918": [
+    "Uppdatera Nuko på ",
+    ["host"],
+    " manuellt; det kan inte uppdatera sig självt."
+  ],
+  "68e54ab2c8464e51": [["host"], " kom inte tillbaka med en kompatibel version av Nuko."],
+  "26a38a9d70ef73d7": "Din DNS eller brandvägg kanske blockerar Nuko Connect. Prova ett annat nätverk, till exempel ett annat wifi eller mobildata.",
+  "909773af42d36774": [["provider"], " är utloggad."],
+  "3cc6badbf0b2045d": [["provider"], " svarar inte."],
+  "bbee16c93009892b": [["provider"], " erbjuder inte längre ", ["model"], "."],
+  "bf7ba1adab7a0fed": [
+    "Svarar med ",
+    ["backup"],
+    ": ",
+    ["provider"],
+    " är utloggad. Tillbaka till ",
+    ["main"],
+    " när den svarar."
+  ],
+  "bad85ef4c0eee53c": [
+    "Svarar med ",
+    ["backup"],
+    ": ",
+    ["provider"],
+    " svarar inte. Tillbaka till ",
+    ["main"],
+    " när den svarar."
+  ],
+  "f3d91a73be25355f": [
+    "Svarar med ",
+    ["backup"],
+    ": ",
+    ["provider"],
+    " erbjuder inte längre ",
+    ["main"],
+    "."
+  ],
+  "269fc3767a4e79e1": ["Svarar med ", ["backup"]],
+  "5890f9e65807c0e3": ["Tillbaka till ", ["main"], " när den svarar."],
+  "12be603c1f707247": ["Byt till ", ["model"]],
+  "f1e45bf5befed9ce": "Den här botens dator finns inte längre bland appens anslutningar.",
+  "d63a78520d5e034d": [
+    "Den här enhetens åtkomst till ",
+    ["host"],
+    " tillåter inte den här ändringen. Parkoppla den igen med en länk som tillåter den."
+  ],
+  "9cb392123f1a8864": "Nuko på värden angav ingen orsak.",
+  "f0a5e4a28b8d0a08": "Den här enheten är offline. Försök igen när den är online.",
+  "94510f14a42ce036": [
+    "Din inloggning på ",
+    ["host"],
+    " har gått ut. Logga in igen eller parkoppla enheten med en ny länk från ",
+    ["host"],
+    "."
+  ],
+  "16f14e05360dfbab": [
+    "Den här enhetens åtkomst till ",
+    ["host"],
+    " har återkallats. Godkänn eller parkoppla den igen på ",
+    ["host"],
+    "."
+  ],
+  "2303af750e489e45": [
+    ["host"],
+    " har inte godkänt den här enheten än. Godkänn den i Inställningar > Delning och åtkomst på ",
+    ["host"],
+    "."
+  ],
+  "900470a6f9118fac": [
+    ["host"],
+    " godtar inte längre den här enhetens inloggning. Parkoppla den igen med en ny länk från ",
+    ["host"],
+    "."
+  ],
+  "7b982ccd479d80db": [["cause"], " Ändringen kanske inte sparades."],
+  "0ff98f039699bbb3": [
+    "Anslutningen till ",
+    ["host"],
+    " bröts innan den svarade. Ändringen kanske inte sparades."
+  ],
+  "7bd2d68682d72401": [
+    ["host"],
+    " har slutat svara. Den kan vara i viloläge eller utanför nätverket."
+  ],
+  "94a5dfddd1675dfb": [["headline"], "."],
+  "0d202098cb7556e8": [["headline"], ". ", ["step"]],
+  "791903bd25b0cffd": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": ["Its one tool works on ", ["provider"]],
+        "other": ["All ", ["count"], " tools work on ", ["provider"]]
+      }
+    ]
+  ],
+  "62cc4500c72ff71d": [
+    [
+      "ready",
+      "plural",
+      {
+        "one": [["ready"], " works"],
+        "other": [["ready"], " work"]
+      }
+    ],
+    ", ",
+    ["name"],
+    " needs a sign-in on ",
+    ["provider"],
+    [
+      "more",
+      "plural",
+      {
+        "=0": "",
+        "other": [", and ", ["more"], " more"]
+      }
+    ]
+  ],
+  "d95fe642f0d248b4": [
+    [
+      "ready",
+      "plural",
+      {
+        "one": [["ready"], " works"],
+        "other": [["ready"], " work"]
+      }
+    ],
+    ", ",
+    ["name"],
+    " needs a secret on ",
+    ["provider"],
+    [
+      "more",
+      "plural",
+      {
+        "=0": "",
+        "other": [", and ", ["more"], " more"]
+      }
+    ]
+  ],
+  "5929fc747febcf93": [
+    [
+      "ready",
+      "plural",
+      {
+        "one": [["ready"], " works"],
+        "other": [["ready"], " work"]
+      }
+    ],
+    ", ",
+    ["name"],
+    " is not set up for ",
+    ["provider"],
+    [
+      "more",
+      "plural",
+      {
+        "=0": "",
+        "other": [", and ", ["more"], " more"]
+      }
+    ]
+  ],
+  "3ce6159fca5d729e": [
+    [
+      "ready",
+      "plural",
+      {
+        "one": [["ready"], " works"],
+        "other": [["ready"], " work"]
+      }
+    ],
+    ", ",
+    ["name"],
+    " needs a program installed for ",
+    ["provider"],
+    [
+      "more",
+      "plural",
+      {
+        "=0": "",
+        "other": [", and ", ["more"], " more"]
+      }
+    ]
+  ],
+  "e8a76f089e670fc8": [
+    [
+      "ready",
+      "plural",
+      {
+        "one": [["ready"], " works"],
+        "other": [["ready"], " work"]
+      }
+    ],
+    ", ",
+    ["name"],
+    " is failing on ",
+    ["provider"],
+    [
+      "more",
+      "plural",
+      {
+        "=0": "",
+        "other": [", and ", ["more"], " more"]
+      }
+    ]
+  ],
+  "b59ecf5452df1e4b": [
+    [
+      "ready",
+      "plural",
+      {
+        "one": [["ready"], " works"],
+        "other": [["ready"], " work"]
+      }
+    ],
+    ", ",
+    ["name"],
+    " is not found for ",
+    ["provider"],
+    [
+      "more",
+      "plural",
+      {
+        "=0": "",
+        "other": [", and ", ["more"], " more"]
+      }
+    ]
+  ],
+  "1c2078d52891ae7b": [
+    [
+      "ready",
+      "plural",
+      {
+        "one": [["ready"], " works"],
+        "other": [["ready"], " work"]
+      }
+    ],
+    ", ",
+    ["name"],
+    " can't run on ",
+    ["provider"],
+    [
+      "more",
+      "plural",
+      {
+        "=0": "",
+        "other": [", and ", ["more"], " more"]
+      }
+    ]
+  ],
+  "63d437562fcec795": [
+    [
+      "ready",
+      "plural",
+      {
+        "one": [["ready"], " works"],
+        "other": [["ready"], " work"]
+      }
+    ],
+    ", ",
+    ["name"],
+    " is missing on ",
+    ["provider"],
+    [
+      "more",
+      "plural",
+      {
+        "=0": "",
+        "other": [", and ", ["more"], " more"]
+      }
+    ]
+  ],
+  "feb928d0c217dea2": "Systemaktivitet · Sparande före komprimering",
+  "d4ee3b35a7abc777": "Systemaktivitet · Automatisk komprimering",
+  "b2906af9c2ddefe0": "Systemaktivitet · Återuppta automatiskt",
+  "cb86f025db026d43": "Systemaktivitet · Fortsättning hos reservleverantör",
+  "321b93dcd7d3cf15": "Systemaktivitet · Konfigurationsprompt",
+  "b0e498d041da44b0": "Systemaktivitet · Rutinprompt",
+  "f30a0a4b1f3719f2": "Systemaktivitet · Systemprompt",
+  "13d6861113f9f45e": "Systemaktivitet · Svar i bakgrunden",
+  "c6cc0ba30e36e9fa": "Systemaktivitet · Systemavisering",
+  "8c5d71a623ab4169": "Systemaktivitet · Bakgrundsaktivitet",
+  "29a0ef2e54ca8aec": "Systemaktivitet · Kontextkomprimering",
+  "51414a3775da96a0": "Körs",
+  "d6c12805cbc810bc": "Nothing new",
+  "7e4b85f12199216e": "Reported",
+  "4c394ec382bbedb1": "Behöver dig",
+  "47252cf08619899f": "Failed",
+  "aabdbef2217f8616": "Överhoppad",
+  "63199971debcf2a8": "Did not finish",
+  "6b5059968e5e0405": "Klar",
+  "159d89a1afcb66de": "This run is still going.",
+  "599df953d27ed22e": "The run checked and found nothing to tell you.",
+  "622e96500e12e090": "The run found something and reported it.",
+  "51df17f1d2fcaa5e": "The run is waiting for your answer. Open it to reply.",
+  "6bd07cc5a14bb801": "The run found something only you can decide. Open it to see what.",
+  "15ba3e77f7d541c4": "The run could not finish its job, but a later run did. Nothing to do.",
+  "31acc526ae8d1e46": "The run could not finish its job, and that was reported.",
+  "4b107a59617968aa": "The run could not finish its job. The Bot will look at it.",
+  "efe08ab12a75b479": "This run did not start. The line below says why.",
+  "3154ba43ec678586": "This run stopped before it had a result.",
+  "6acbde949f2b3170": "This run finished.",
+  "b913eb66d0b94569": "Ingen standby",
+  "d97cc24b4e7332e7": "Standby klar",
+  "42abb7dd1e77b6b6": "Standby inte klar",
+  "d61b67e37da7c5fe": ["Godkänn under Inställningar, Miljöer på ", ["name"], "."],
+  "458b51e0e4fc31bb": ["Slå på Länkade miljöer på ", ["name"], " för att godkänna."],
+  "d06aa62e7d747883": ["Väntar på godkännande på ", ["name"]],
+  "5ce9cfb5c232e0e2": ["Avböjd på ", ["name"]],
+  "3bbc5563ad7f04ce": ["Godkänd på ", ["name"], " vid senaste kontrollen"],
+  "370fdd5ae5321ba6": ["Kopia klar, godkännande på ", ["name"], " okänt"],
+  "7c67f454837e3a59": "Körs på standby",
+  "8af5e9755958981e": "Besvarades på standby",
+  "432e15a95acbfa46": "Väntar på svar",
+  "886e5fff326adc08": "Avbröts innan det blev klart",
+  "ff12b31ccad94272": "Inget svar: standby kunde inte svara",
+  "c94e5588b8ca59d3": "Besvarades utan minne",
+  "2fa4c0b2eae18d14": "Standby tar emot meddelanden när hemmaservern har varit tyst i 30 sekunder",
+  "b3d87102555b9a29": "Hemmaservern är tillbaka; standby lämnar tillbaka chatten",
+  "1902f65760020c6d": "Standby kan inte svara",
+  "ffa8fb0b937b12d6": "Väntar på ditt godkännande",
+  "b18e3e588eda37c4": "Approved",
+  "b3b64259d6648e1d": "Avböj",
+  "c3634a39f8c033a6": "Återkalla",
+  "b2fdcf1433c6888c": "Reläet har ingen aktiv länk för den här miljön. Om den avregistrerades från Nuko Connect, länka den igen på den datorn.",
+  "5be0dd75184b3bbb": "Miljöns Nuko Connect-tunnel håller fortfarande på att konfigureras.",
+  "1598ad76213907ac": "Den här miljön är bara länkad för att publicera agentaktivitet, så den kan inte ta emot anslutningar. Öppna Inställningar > Delning och åtkomst på den datorn och aktivera Nuko Connect.",
+  "a25d85cd7b547ceb": [
+    "Reläet nekade länken: kontot har redan sitt maximala antal på ",
+    ["maxTunnels"],
+    " hanterade tunnlar. Ta bort länken till en miljö, eller länka ett betalt T3 Chat-konto i kontoinställningarna för Nuko Connect på webben eller i skrivbordsappen. Pro höjer standardgränsen till ",
+    ["pro"],
+    " och Premier till ",
+    ["premier"],
+    "."
+  ],
+  "a11a3f1ecf1e5ed3": "Har varit offline ett tag, så dess Nuko Connect-tunnel togs bort. Starta Nuko på den datorn och uppdatera till den senaste versionen för att återansluta.",
+  "b5c88df87b190f6a": "Kunde inte hämta sessionstoken för Nuko Connect.",
+  "dd4cb8e7320a9b1a": "Tidsgränsen nåddes när sessionstoken för Nuko Connect skulle hämtas.",
+  "a5728ef9ac36a80f": "Sessionstoken för Nuko Connect är inte tillgänglig.",
+  "6734b3d6241c17a1": "Logga in på Nuko Connect innan du avregistrerar en miljö.",
+  "33ea1b86247e5e54": "Logga in på Nuko Connect innan du länkar T3 Chat.",
+  "fb82752b67ad77c2": "Logga in på Nuko Connect innan du tar bort länken till T3 Chat.",
+  "0eceb48e0dcf78a4": "Sign in to Nuko Connect before adding or rejecting a machine.",
+  "c0fbf267bcd525b8": "Logga in på Nuko Connect innan du läser in reläets data.",
+  "501e594307541b6b": "Kunde inte läsa in data från Nuko Connect.",
+  "f50e7069dda3f377": "Orange",
+  "8214fecad9959e12": "Röd",
+  "0572075e5faa505a": "Vit",
+  "2c5ae6735f716c91": "Gul",
+  "af0a99430f239415": "Lila",
+  "8771b3b230c30b93": "Grön",
+  "6864f2eded31f576": "Blågrön",
+  "67497ba2544359da": "Brun",
+  "7697f7bf9b961482": "Rosa",
+  "c200eb0ca1db82e0": "Grå",
+  "72021d5faa976210": "Blå",
+  "142839c75a988bfa": "Kunde inte nå den miljön via Nuko Connect med det här kontot.",
+  "4313eb8413b9eb9e": "De trådarna och eventuella arkiverade trådar tas bort från Nuko. Leverantörssessioner behålls.",
+  "f0648b2b0e98090c": "Eventuella arkiverade trådar tas bort från Nuko. Leverantörssessioner behålls.",
+  "f65a018e2f767e25": "Den här miljösessionen är inte längre giltig (invalid_credential). Uppdatera sidan eller avsluta och öppna Nuko igen.",
+  "9bc31f680232100c": "Uppdateringen hoppades över.",
+  "516fdbf1d7f06bba": "Uppdatering begärd. Förloppet har inte bekräftats.",
+  "e8be531f9546b7b9": ["Senast rapporterade steg: ", ["step"]],
+  "39bae4fad1a17a3d": "Full åtkomst hoppar över godkännanden, men agenten stannar ändå för några egna säkerhetskontroller som ingen inställning kan hoppa över, till exempel en radering vars sökväg den inte kan verifiera. Nuko kan inte stänga av dem, så kontrollera begäran och godkänn den om den är vad du väntar dig.",
+  "2f83ce13aa10c4fe": "Läs sitt minne",
+  "27e48ed7764f838d": "Läs en anteckning",
+  "0588936a6d12708b": "Spara en anteckning",
+  "3bacebb5ee444caa": "Ta bort en anteckning",
+  "dac859f03d2eab0b": "Sök i anteckningar",
+  "074b75ea9d5148b4": "Spara en inställning",
+  "c549a7ebc4ec6412": "Börja bevaka en tråd eller körning",
+  "585760f634ead2a1": "Sluta bevaka en tråd eller körning",
+  "458aafd68f59eba1": "Sending mail",
+  "9d125924adcdf744": "Drafting a reply",
+  "1f8476082ff4e366": "Searching mail",
+  "6c6d75b7a8e7974a": "Reading mail",
+  "eb1c506af4a11b35": "Checking mail",
+  "2d0bb2842daa013a": ["Reading PR #", ["number"]],
+  "cd392ef0a1d175bf": "Reading a PR",
+  "ad63a8084f942e47": ["Reviewing PR #", ["number"]],
+  "67509f5f24e3cc56": "Reviewing a PR",
+  "df6ee4dbdea738a1": ["Replying on PR #", ["number"]],
+  "78cb317eaba81ab1": "Replying on a PR",
+  "473d5bf4b280f5b4": ["Merging PR #", ["number"]],
+  "43170a0a2931791e": "Merging a PR",
+  "a6b05e3ca5c4c5fd": "Opening a PR",
+  "d5721c243b06a9ee": ["Updating PR #", ["number"]],
+  "17b8f2414967fb89": "Updating a PR",
+  "7b5ba13d522d08d1": "Checking open PRs",
+  "c09d843a5f016e04": ["Checking PR #", ["number"]],
+  "1c12411980a6c001": "Checking a PR",
+  "142b3f71a6c43303": ["Watching PR #", ["number"]],
+  "385d5bc6e53432f1": "Watching a PR",
+  "039c393f1fc5aec8": ["Unwatching PR #", ["number"]],
+  "3683dcfddee81ea3": "Stopping PR watch",
+  "784ac069c5623d2b": ["Linking PR #", ["number"]],
+  "3f6a870647ba9ebf": "Linking a PR",
+  "df34b3cf6bbc31f7": ["Unlinking PR #", ["number"]],
+  "a183be4450b53d96": "Unlinking a PR",
+  "86cc17b397373ca1": "Checking PR guide",
+  "ce6958d4c6305dec": ["Checking CI on PR #", ["number"]],
+  "26680070158e1bf5": "Checking CI logs",
+  "e96a25450db6da69": ["Re-running CI on PR #", ["number"]],
+  "707815a1603dfd61": "Re-running CI",
+  "9cd95c1ebd690172": ["Reading issue #", ["number"]],
+  "848a39d7e615ba25": "Reading an issue",
+  "c476d9b45eef3c52": "Checking issues",
+  "7bb598e4be1453e6": "Filing an issue",
+  "ddac7196f008a46e": ["Replying on issue #", ["number"]],
+  "e89e99e9c537f884": "Replying on an issue",
+  "bf7784c527004a70": ["Updating issue #", ["number"]],
+  "3536f0564ae3406d": "Updating an issue",
+  "c6b8344bf8cdc852": ["Messaging ", ["bot"]],
+  "ec4079f4ef3bb0d4": "Messaging a Bot",
+  "2e27d8f997163faa": ["Posting in ", ["group"]],
+  "fddbdf2202af3e75": "Posting in a group",
+  "7485127d22ccdc97": "Checking Bots",
+  "027bdc483b9e206d": ["Creating ", ["bot"]],
+  "5cafc88f615667df": "Creating a Bot",
+  "a069b8e067b76254": "Waiting for you",
+  "2c8f2ebb62f8fddb": "Kontrollerar senaste trådar",
+  "d81010540a986c58": "Closing a question",
+  "a8b5e857ce63a303": "Sending a message",
+  "29e1cd2e00442fca": "Starting a worker",
+  "ca5c9ef4a59a1319": "Checking a worker",
+  "3a3fae0e56c30704": "Stopping a task",
+  "8ef1b0a20cbc7062": "Checking models",
+  "8caaa1be45327cc2": "Starting a thread",
+  "c52718f05f1d39ee": "Reading a thread",
+  "4b4ed1c407c08693": "Checking threads",
+  "6f54f18dadc8935f": "Messaging a thread",
+  "087b9c7bc1c75b07": "Searching threads",
+  "adcc7794e7463e12": "Waiting on a task",
+  "9829738169028a1c": "Updating a thread",
+  "ef5a0a313a151d38": "Running a workflow",
+  "8582cc587cc85978": "Handling an approval",
+  "5811ef11dc82a862": "Checking requests",
+  "2bc9fbdd824d3c4a": "Checking queued work",
+  "593afc8e837d5673": "Checking projects",
+  "7ac6a23b0607c13e": "Checking branches",
+  "b41ca86f86e25836": "Checking machines",
+  "1a2b5c4fb45df634": "Updating open work",
+  "1f83409458385ebe": ["Opening ", ["site"]],
+  "446e3ec3fe72b2e7": "Opening a page",
+  "01dfcd3f784a5b7d": "Looking at the page",
+  "4d341ddee125b0ff": ["Using ", ["site"]],
+  "b566d0e84990f243": "Using the browser",
+  "9435d1ed1d638354": "Rendering a page",
+  "a4cec8e23b6254df": "On the device",
+  "2ddb76b01142417d": "On its computer",
+  "c67d1a746d54eb0c": "Searching memory",
+  "f8c3b257256a410e": "Checking memory",
+  "a6d614c0f7eee7c1": "Saving to memory",
+  "c4670244437aa093": "Updating memory",
+  "4527231e2aaa632a": "Reading notes",
+  "55a0cb8f10d5c2f2": "Updating notes",
+  "8c173414884f84f0": "Searching history",
+  "1574ced5749955e4": "Updating settings",
+  "db27ef8d561ce058": "Updating goals",
+  "c10c818433246f41": "Checking promises",
+  "5bce3646cfce23d0": "Checking alerts",
+  "0261ce8d71f13f2b": "Loading a skill",
+  "5a1424ef72da1940": "Checking routines",
+  "8a2eee3088d6452d": "Updating a routine",
+  "041649f06627277e": "Removing a routine",
+  "3af1f61a4c4dc262": "Running a routine",
+  "2272add79e586ce8": "Updating watches",
+  "e2aecc1154a9310a": "Setting a reminder",
+  "3032da1905260b62": "Reading a file",
+  "293b008ab1de7008": "Drafting the file",
+  "72fb859c38224086": "Editing a file",
+  "1c7a5d79e59141bd": "Searching files",
+  "8bd69e3b5ba36d68": "Searching the web",
+  "bb65aa132bb5dea2": ["Reading ", ["site"]],
+  "3614cef6576aadaf": "Reading a page",
+  "ddfabf4041a37a3a": ["Checking ", ["tool"]],
+  "70b32359ba0d7b48": "Checking tools",
+  "89583656b561536a": "Updating tools",
+  "eeda39154cac81ff": "Finding a tool",
+  "f99dd5d14683f09a": "Preparing a file",
+  "b7fc8bfeb2ebbb93": "Updating theme",
+  "3e77353d6e95a0ec": ["Checking ", ["site"]],
+  "9ca99faaace34144": "Browsing the web",
+  "a458bca4824260f9": ["Using ", ["tool"]],
+  "2eb842d8910cbc9f": "Using a tool",
+  "95426785ff07f936": "Using Nuko",
+  "b0cdaadd415ea4ec": "Running a worker",
+  "126ca01ecb417da0": "Nuko, trådar",
+  "6814e1753d9718f2": [
+    "Forget ",
+    ["name"],
+    " and its cached threads on this device. Local drafts and queued messages for this environment will be cleared. Switch it off instead to keep it saved."
+  ],
+  "9953479061b469c3": ["Det gick inte att skicka meddelandet till ", ["bot"], "."],
+  "5d0e4b4491dd26e8": "Redigera",
+  "e20d7c867c0e1d18": "Mål",
+  "03470ef2a18a13a3": "Growth & learning",
+  "36bb8cf6110278dd": "Beteenderegler",
+  "d8d5e61b9ef47565": "Observatorium",
+  "d4db6c141aceae00": "Open work",
+  "5e86ed2338772555": "Routines",
+  "2086260f84f1f56a": "Dator",
+  "0e41d5b23fff4d46": "Instruktioner",
+  "852d770ba0394d81": "Godkännanderegler",
+  "5a42afbd6757501c": "Arbetare",
+  "f37481fdbd4ef67d": "Tysta arbetarnas aviseringar",
+  "c64696eb860498c7": "Det gick inte att uppdatera Bot",
+  "9d21dd1ab76b46fe": "no measurable change",
+  "0f8bf9c96f5dc5c4": [["count"], " active"],
+  "e7bab4b3b2642412": [["count"], " adopted"],
+  "14553b1ed5d29e15": [["count"], " open"],
+  "9569633d7b60853f": [["count"], " awaiting approval"],
+  "d6f79f38195c3115": "Needs review",
+  "5a61ef704b1c7f0e": [["count"], " på"],
+  "7c3c50ed097f300f": "Så fungerar det",
+  "263fe0cf149780e7": "Instruktioner och anteckningar",
+  "4c0327f8329b8e73": [["count"], " anteckningar"],
+  "6b7329a83616b990": "Avatar",
+  "b880c8a2e7e2c56e": "Det gick inte att spara Bot-instruktionerna",
+  "816ef1d3aed6f78b": "Hur du vill att Bot ska arbeta.",
+  "5d70d8f4b4a9f151": "Anteckningar",
+  "8aee23987f89a680": "Ny anteckning",
+  "6ec30ce0d6ff3436": ["Klara · ", ["count"]],
+  "1208b38c79edb762": ["Tools: ", ["names"]],
+  "cce49a6819116ac9": "Redigera anteckning",
+  "58946ec66c244662": "Ge anteckningen en titel.",
+  "014e7dc644cc0a52": ["Ta bort anteckningen ”", ["title"], "”?"],
+  "b8280dcc9dac7ca8": "Titel",
+  "9d8c9ba70c462b1a": "En rad, så att Bot vet när den ska läsas.",
+  "2336aeedb9bb9c14": "Obs",
+  "ca5f9da157b9e762": "Radera anteckning",
+  "61a43a89f093e3f0": "Bot sparar sina anteckningar här.",
+  "f333888c960dffb1": ["Förfrågan från ", ["title"]],
+  "e70a6c2c2c40c5fb": "Visa godkännandet",
+  "c78ad74192853716": "Dölj godkännandet",
+  "c92657bb7f2293ff": "Behöver godkännande",
+  "03027d58fe8e299a": "Bots",
+  "6fc00af3e9491802": "Utan sektion",
+  "2f0f7d01f93a9ea6": "Dolda Bots",
+  "3a1e3ea77940f516": "Ny Bot",
+  "12383ee57bbc50d2": "Det gick inte att ange Bot-utseendet",
+  "a07a116976ea9d19": "Bot skapades. Välj utseendet igen på dess sida under Redigera.",
+  "982fbb7f457c3cad": "Skapa",
+  "a96c63a62eded8df": "Namn",
+  "59c664a3174de1db": "Valfritt. Utan namn frågar Bot vad den ska heta.",
+  "93cd1d52e2a8adba": "Namnge din Bot",
+  "bee9f0e059d5bf75": "Utseende",
+  "99f9e7b3b0f92822": "En Bot samordnar andra trådar åt dig. Välj var den körs och vilken modell den använder, och berätta sedan i chatten vad den ska ta hand om.",
+  "b6e5f69b44a37cb9": "Hemprojekt",
+  "be5461ed6a2ce382": "The Bot runs in this project's folder and reads its files. Skills from this project come along. Changes still go to workers.",
+  "d43fcd2d66df9a12": "Valfritt. Boten körs i projektets mapp och läser dess filer. Ändringar går fortfarande till arbetare.",
+  "ba30007427030d21": "None",
+  "a09d925d9a72698a": ["Servers from ", ["project"]],
+  "02abcc61f9fec5bc": "Only the ones you add start for this Bot.",
+  "254aa0e8243274db": ["Uppdatera Nuko på ", ["environment"]],
+  "0da4744cf39b3b32": [
+    ["environment"],
+    " kör en version av Nuko som inte kan öppna sina localhost-sidor på den här enheten. Uppdatera den där och försök sedan igen."
+  ],
+  "6cb801749c3475dd": "Hjälper Nuko-teamet att åtgärda anslutningsproblem. Spårningar innehåller tider, feltyper, ett ID för den här appsessionen och appversionen, aldrig dina trådar, prompter eller din kod. Du kan ändra det under Inställningar > Om Nuko > Diagnostik.",
+  "989f89bd9bc6f749": [
+    ["device"],
+    " anslöt via ",
+    ["product"],
+    ". Om det inte var du, ta bort den under Inställningar → Åtkomst i Nuko på den datorn."
+  ],
+  "88d28449f8633846": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " enhet"],
+        "other": [["count"], " enheter"]
+      }
+    ],
+    " anslöt via ",
+    ["product"],
+    ". Om det inte var du, ta bort dem under Inställningar → Åtkomst i Nuko på den datorn."
+  ],
+  "91d6d28077edff34": [
+    ["device"],
+    " connected through ",
+    ["product"],
+    ". If this was not you, remove it in Settings → Access in Nuko on each computer."
+  ],
+  "993a2e5c2be0d765": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " device"],
+        "other": [["count"], " devices"]
+      }
+    ],
+    " connected through ",
+    ["product"],
+    ". If this was not you, remove them in Settings → Access in Nuko on each computer."
+  ],
+  "0c6f554db88658d2": [
+    "När appen ansluter till en dator via ",
+    ["product"],
+    " skickar den hur lång tid varje steg tog, feltypen, ett ID för den här appsessionen och appversionen till Nuko-teamet. Spårningar innehåller aldrig dina trådar, prompter eller din kod."
+  ],
+  "d34ba9370f180251": "När appen kraschar eller stöter på ett fel skickas felmeddelandet, stackspårningen, appversionen samt enhetsmodell och OS-version till Nuko-teamet. Varje start skickar också starttider. Rapporterna har ett slumpmässigt id för den här installationen.",
+  "d56576cccd21e9b9": [
+    ["free"],
+    " kvar där Nuko sparar sina data och worktrees. Agenterna misslyckas när det är fullt. Ta bort worktrees du inte längre behöver."
+  ],
+  "34268fb6a64a0e41": "Uppdatera miljöns Nuko-server för att bläddra bland ärenden.",
+  "7c4e02bc3e971dc4": "Reservmodell",
+  "064767123b518c76": "Om den här Botens leverantör är utloggad eller nere, eller om dess modell har tagits bort, görs turen om en gång med den här modellen. Den byter tillbaka när huvudmodellen svarar igen.",
+  "fbaf82c228519619": "Av",
+  "1b3c19487bd6731c": "Titel",
+  "c0effda0bb7991ee": "Till exempel Säkerhetschef",
+  "0a8a67a8b5806490": "Chef",
+  "077514b37323ed67": [["name"], " är chef"],
+  "7512fa1724294ee2": "Agerar åt mig",
+  "2f3d5aeca3c1e526": "Den här boten kan svara på sina arbetares frågor och godkänna tillåtna kommandon och filändringar i deras arbetsyta, deras egna tillfälliga mappar och botens tilldelade projekt. Skyddade sökvägar och bredare behörigheter kräver fortfarande ditt godkännande. Servern kontrollerar kommandot och de angivna sökvägarna. Skript i arbetsytan behåller sin vanliga åtkomst.",
+  "3cb8b4242a9f1771": "Rapporterar till",
+  "12605008ded6f6e3": "Ingen",
+  "d10591a96ba805e5": [["name"], " (chef)"],
+  "51d77e6c4bccd9d1": "Hög",
+  "9ac102a15d0f094e": "Låg",
+  "975a94d0ed3cd3b7": "Klar",
+  "8b6e7a9b72a97612": "Avbrutet",
+  "d425262d855b9ed5": "Aktiv",
+  "a5b516d712bdb348": "Heartbeat",
+  "a4b05fdab07cfd81": ["Försenat sedan ", ["date"]],
+  "c817b6ae791b2e16": ["Förfaller ", ["date"]],
+  "87d28fe3444aaa5e": ["Väntar på ", ["blocker"]],
+  "2e8fd6733e6d0962": ["Kriterier: ", ["criteria"]],
+  "9e82734d98f6ac72": ["Verifiera: ", ["command"]],
+  "bf9ef769b3d3fe04": "Satt av dig",
+  "0d14e08bf7114f30": "Satt av boten",
+  "b5d2f6fad832aa9a": "Rensa blockering",
+  "a881f20ee1d07f09": "Markera som klart",
+  "9f25feb90583ab95": "Öppna igen",
+  "99f43bc6a52ac79f": "Ta bort mål",
+  "0cc24ff4ba40d9d3": "Långsiktiga mål som den här boten arbetar mot tills varje mål är nått.",
+  "498919a0542a5d2b": "Mål",
+  "35efe8f5e9b8d5e9": "Till exempel: håll versionsanteckningarna aktuella",
+  "ffcff4b6d5171e4f": "Lägg till ett mål",
+  "d976382e9c365829": "Klara eller avbrutna",
+  "e92f39929f028851": "Projektet finns inte längre",
+  "a8876ada5328ead3": "Projektet har inte lästs in",
+  "5debb62b93940972": "Inget: den körs i en kladdmapp. Med ett hemprojekt läser den projektets filer, och ändringar går fortfarande till arbetare.",
+  "b4cd8c812ef05fa7": "Körs i en kladdmapp tills projektet är tillbaka",
+  "5ba224d5253ca608": "Läser filerna här. Ändringar går till arbetare.",
+  "f5dd970947dcd6b4": "Ta bort hemprojektet?",
+  "8ac223f8c4a8d4e2": "Boten går tillbaka till en kladdmapp.",
+  "d1b3a1774d83ca17": "Inga projekt matchar",
+  "2fa2c262f8d353bd": [["count"], " till: skriv för att begränsa"],
+  "e313f7f4170f01b5": "Välj ett hemprojekt",
+  "a6381905cd0d94c4": "Begäran att dölja har tagits emot. Väntar på att listan uppdateras.",
+  "f1f9781540edb335": "Det går inte att dölja posten just nu. Du kan försöka igen.",
+  "20fc9eec26535809": "Det är inte bekräftat att posten har dolts. Du kan försöka igen.",
+  "6da107d7b6d4419d": "No activity",
+  "e361682650bd6a1c": "Running",
+  "fde957b62eb1762a": "Needs input",
+  "ce29e64e0e2abb89": "Körning slutförd, ej rapporterad",
+  "0b5e1826be6d01b0": "Misslyckad körning, ej rapporterad",
+  "09aec30e65ca164b": "Körning avbruten, ej rapporterad",
+  "4a0b09f754ca7c1c": "Körning annullerad, ej rapporterad",
+  "ac2cba0129240ae6": "Can't be read, not reported",
+  "50e43bcd849fb2f0": "Ended, not reported",
+  "9b17161d8797cde0": "Dismissed by you",
+  "ca2d3e4287a7ea75": "Closed by the Bot",
+  "134a04396a8bc08c": "Closed",
+  "8bdb6139993d8edd": "On your list",
+  "7f858cc82c3285f8": [["count"], " more not shown"],
+  "940f047e58e9e0de": "Closed without a report",
+  "2865ee2d5720c4e4": "No open work listed",
+  "d2f25d2c714a164d": "En dator som inte är ansluten här",
+  "847e1063bba2c785": [["machine"], " är inte ansluten"],
+  "c572df1407248cd2": ["Ta bort ", ["title"], " från denna Bot?"],
+  "a57298b8cabf1737": "Boten kan fortfarande arbeta i det.",
+  "63bc76e2d500d836": "Projekt som denna Bot tar hand om. Den kan fortfarande arbeta i alla projekt.",
+  "364bc122645b5d5b": "Sök projekt eller datorer",
+  "348af08b0abfeedd": "Lägg till ett projekt",
+  "26047429c57740b7": "Send the Bot a message first, then sign in.",
+  "89a8bcda3cb42875": ["Value for ", ["name"]],
+  "55873b20ee56f329": "Paste the value",
+  "6097bbe8e212eba8": "1Password, Agent Secrets",
+  "26ae99e654c28a70": "Den här datorn",
+  "155334b797a30293": "Nukos MCP-inställningar",
+  "c7325a1c759facd1": "Ett projekt",
+  "499db5e938736e06": "Färdighet",
+  "4bbcf45a5431af18": "MCP-server",
+  "334e9e58cd6105df": "Hemlighet",
+  "6d0d97ca7e98fac4": "Linked environments are off on the Bot's machine by its organization's policy.",
+  "e2bb3b43072f2845": "Saknas",
+  "1a72bbbe42a2aaa1": "Needs sign-in",
+  "3bb3c3d5825fa17a": "Needs secret",
+  "cd5fb6a0a0056a9f": "Not set up here",
+  "aa969cb5d110b9e3": "Program missing",
+  "b6b67ba83b132650": "Misslyckade",
+  "7e42ba5a68cca2de": "Not found",
+  "b400a96e09e70769": "Can't run here",
+  "31421f7827f98907": ["Can't run on ", ["provider"]],
+  "ebe0b1cdfc77dd2b": "Loaded by its provider",
+  "c43a06c66c87c5d9": ["Loaded by ", ["provider"]],
+  "de1152bfb72e56d0": "Added by Nuko",
+  "1640211a045c9b9d": "Through Nuko",
+  "e6494c75fc430e69": ["Remove ", ["name"], " from this Bot?"],
+  "2c5e1ed9ff09670d": "Its sessions start without it.",
+  "87b3ec84f2865a6a": "Färdigheter och verktyg",
+  "44ecb842953d45ec": "Its own skills, MCP servers and secret names, on top of what every session on its machine gets.",
+  "aeccd75be951d0cf": ["Couldn't check ", ["machine"], ": ", ["error"]],
+  "4bf9a0873b2618c8": ["Checking ", ["machine"], "…"],
+  "4ab3186df292afbc": ["Checked on ", ["machine"], " ", ["age"], " ago."],
+  "e03a0f3f3e8398f8": [
+    "Waiting for approval on ",
+    ["machine"],
+    ". Approve it in Settings, Environments there."
+  ],
+  "0a0bf7ab8810c06a": [
+    "Couldn't check ",
+    ["machine"],
+    ": ",
+    ["error"],
+    " It was last checked ",
+    ["age"],
+    " ago."
+  ],
+  "b5a40a3947331d97": [["machine"], " can't be reached now and hasn't been checked yet."],
+  "bbf4eee44aa05c0e": [["machine"], ": last checked ", ["age"], " ago, not reachable now."],
+  "c267d7ea4bada2f2": ["Kunde inte kontrollera dess dator: ", ["error"]],
+  "3780c02a63ce42de": "Checking the Bot's machine…",
+  "093efd2ae7c22983": "Checked on the Bot's machine.",
+  "9e85e0b95235ea86": "Hem",
+  "37ea131bb96869f5": ["Home · ", ["provider"]],
+  "40671c3e195e429d": ["Standby: ", ["machine"]],
+  "0be898f7f17490a4": ["No tools on ", ["machine"], " yet."],
+  "1812421e0614c788": "From the home project",
+  "0e3de449f8d02a37": ["MCP server from ", ["project"]],
+  "918628e6be193636": "Search, or type a secret's name",
+  "bc0d3045d4af8e46": ["Add secret ", ["name"]],
+  "c25aa2f611e5a096": "Nothing matches",
+  "275f3c8992a5e4af": "Add a skill, MCP server or secret",
+  "dd4bce40a79633c0": "Ja",
+  "b92e627de0701ea2": "Nej",
+  "59dce404b5b4ac88": "Avfärda",
+  "23ad65e11896afa1": "Ditt svar nådde inte fram",
+  "c007307739d2a086": ["Svaret kom inte fram: ", ["question"]],
+  "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
+  "b1dbd7ee90a3eab8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "A skill or tool needs you",
+        "other": [["count"], " skills or tools need you"]
+      }
+    ]
+  ],
+  "d7261666e626be75": [["title"], " behöver godkännande"],
+  "c512694b40d51a5c": [["title"], " har ett gästmeddelande"],
+  "c244fa3b96e813e3": [["title"], " har en fråga till dig"],
+  "6554dd0109bd009a": "Behöver godkännande",
+  "04e5bf4b9b7ce3b8": "Har ett gästmeddelande",
+  "113055e8380d8370": "Skickade ett meddelande till dig",
+  "372cc27a0f17fce0": "Har en fråga till dig",
+  "4b4347a583a51a97": "Behöver dig",
+  "bab7c92e58ba25f2": "Ingen Bot tar hand om det här projektet",
+  "78247486af7674b0": "Lägg till det från en Bots sida, under Projekt. Alla Bots kan fortfarande arbeta i det.",
+  "1acc10c693475d05": "Botens dator",
+  "24d9585faad8e4c3": "Inte nu",
+  "e41a7ef846f33694": "Removed when you sign out of Nuko Connect or switch accounts.",
+  "5169246ba8e3a085": "This is Nuko. Your agent’s response is ready to read aloud.",
+  "d0f46caa445aa144": [
+    "Installera Nuko-commit ",
+    ["version"],
+    ". Servern startar om och återansluter när inga trådar är aktiva."
+  ],
+  "c58aa238eb28e2e4": "Remove from this device",
+  "eb45e19a495fd34c": "Utvecklarvy för botar",
+  "6d70045199325a62": "Visa Nukos bakgrundsaktivitet i botchattar, inklusive sparanden före komprimering, automatiska komprimeringar, systemväckningar och svaren på dem.",
+  "77e8b9d0178617cf": "Agenter rapporterar även problem med Nuko som de själva stöter på.",
+  "59a99f3a0d54c07e": "utvecklarvy för botar",
+  "1fb0d2a80e5c772d": "systemaktivitet",
+  "bf0f1e07c44c72e9": "före komprimering",
+  "04e12c095de320ac": "komprimera",
+  "8b935b60775a3f12": "loggning",
+  "33d80eb00f882358": "felsökning",
+  "5ba0fef640708b45": "Modell",
+  "c7e620f7df1e9fbb": ["Turn off ", ["server"], " for agents in Nuko"],
+  "b8815d5940810b09": "Den här frågan är inte längre öppen",
+  "3ae841a4f0a86104": "Den här frågan är redan besvarad",
+  "75777a0301aa943d": "Skickat av Nuko",
+  "d0e20145d74b77ae": "Hej! Vad ska jag ta hand om åt dig? Berätta vad jobbet är och hur du vill ha det gjort, så ställer jag in mig själv därifrån.",
+  "dc9e9177c1c0f4c7": "Bot-detaljer",
+  "3d44efe73d11e396": "Nuko läser det här från varje agent, i hela systemet. Välj vilka agenter du tillåter.",
+  "ae68bf208d3174a8": "Uppdatera Nuko för att transkribera i en miljö.",
+  "83056c02103998af": "Det gick inte att godkänna den här begäran",
+  "11cfd2da4049c197": "Tillåt alltid från och med nu",
+  "04a04f5b23095d79": [["title"], ": godkänd automatiskt av din sparade regel"],
+  "89e4c5c259270e26": "Redigera regel",
+  "fc3c0e75084b31bd": "Förfallna godkännanden",
+  "263b8c61dff20846": [
+    "Din regel säger redan: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2095761912d6567b": [
+    "Lägger till regeln: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "98dd70ee67990861": "Redigera regel",
+  "976cfb3ac4589928": [
+    "Inget svar i tid, så ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " gjorde inte detta:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "48e4f996433d05a9": "Tillåt",
+  "40d2aded403b871e": "Fråga först",
+  "357be334aa0741fd": "Ny godkännanderegel",
+  "2b82f76f759b7e88": "Redigera godkännanderegel",
+  "871a23ac9044dbae": "Regel",
+  "0b1de4788e30626c": "Till exempel: köra testsviten i dess arbetsyta",
+  "b0ac4c70c89e07d7": "Till exempel: allt som pushar till en fjärr",
+  "77fb0ca3181cacf1": "Läs in den sparade regeln",
+  "7df20d143cb88f8d": "Lägg till regel",
+  "f63e1ba340a697c0": "Spara regel",
+  "be1e47d669ce8735": "Ta bort regel",
+  "87920be4ca867afa": "Den här regeln har tagits bort.",
+  "1c1bf40db630165d": "Matchande åtgärder godkänns utan att du tillfrågas.",
+  "32eda9f2526febb8": "Matchande åtgärder kommer alltid till dig först.",
+  "71fefdba642dd080": "Den här Boten har redan så många regler den kan ha. Ta bort en först.",
+  "111b7c5fe65f1f95": "Bara en enhet som kan ändra inställningar kan redigera regler.",
+  "fe7d2f7b2a6ea53b": "Den här regeln ändrades på en annan enhet. Läs in den för att se ändringen och redigera sedan igen.",
+  "6a4bb3be7f6ec55a": ["Redigera regel: ", ["text"]],
+  "95fdce6dbbbd218a": "Varje kommando eller filändring som en arbetare ber om kontrolleras mot de här reglerna efter serverns egna kontroller. Fråga först går före Tillåt, och när kontrollen är osäker frågar den dig. Regler gäller aldrig inloggningsuppgifter, skyddade sökvägar eller bredare åtkomst; de kommer fortfarande till dig.",
+  "9483d2dca118999e": "Den här Boten har redan så många regler den kan ha. Ta bort en först.",
+  "a34e3943096fcdfd": "Bara en enhet som kan ändra inställningar kan lägga till eller redigera regler.",
+  "721e2bfd10f8bd14": "Det gick inte att uppdatera godkännandereglerna",
+  "8fd91ae1ad8753fe": ["Created routine ", ["title"]],
+  "1a4666a95ae2db9a": ["Paused routine ", ["title"]],
+  "0d7e18bc156d51f1": ["Resumed routine ", ["title"]],
+  "20a3428198697a75": ["Changed routine ", ["title"]],
+  "f03799a74bae034f": "Could not approve routine",
+  "81659bbabbed416e": "Could not decline routine",
+  "2d09ada7463ea201": "Allowed. It runs at the new rate now.",
+  "87e31289572ee2a9": "A newer request replaced this one.",
+  "30a8efd965bc9533": "This routine no longer exists.",
+  "1b212e7b6221af3b": "Not now. It keeps its current settings.",
+  "fa1a32c2f791da0a": [["rate"], ". Until you allow it, the routine keeps its current settings."],
+  "629c76cc6c0620fb": "Tillåt",
+  "93648cc5856da9f4": "behöver dig",
+  "1a7eeeb107bb495c": "klar",
+  "c0e8fdceeb933464": "misslyckades",
+  "3c0a980028b70c07": "stoppad",
+  "d59039eec60fe8a7": "Started a worker",
+  "78eafa88332f82e3": ["Started a worker: ", ["title"]],
+  "cdfc2e2e7ba7fa22": "Saved to shared memory",
+  "4bd91fe7a9ced9c6": "Saved to memory",
+  "b47a3f3f09572eed": "Försök igen",
+  "cbac6a59ac4d66d2": "Changes to its instructions",
+  "93583a18d7f84d15": ["Removed: ", ["line"]],
+  "a4e843ca8999ab9e": ["Added: ", ["line"]],
+  "842511f317af755a": "Uppdatera",
+  "85107917eb19ef20": ["Asked ", ["name"], ": ", ["text"]],
+  "225cc8137f183034": ["Saved to shared memory: ", ["text"]],
+  "4dd97da9b55605e2": ["Saved to memory: ", ["text"]],
+  "7293688513184e0a": "en rutin",
+  "4fc2e095d9428d7e": ["Körde ", ["name"]],
+  "a16958549c596969": ["Körde ", ["name"], " ", ["count"], " gånger"],
+  "aa9b5e99259e9176": "Removed from memory.",
+  "1adb68686bb32c4b": ["Removed from ", ["removed"], ". Still saved: ", ["kept"]],
+  "1b25a1ad9dcdcea7": ["Not removed. ", ["kept"]],
+  "b16d1bd12a7fddc5": "Uppdaterad. Alla Bots skriver så nu.",
+  "fd6c23be81dcfe37": ["Uppdaterad. Delat minne för alla Bots: ", ["note"]],
+  "6b5592e390c9d66e": "Uppdaterad och sparad i det delade minnet för alla Bots.",
+  "06dd7a9f979a2bcf": ["Uppdaterad. Inte sparad i det delade minnet: ", ["note"]],
+  "a0b69ac009286985": "Updated. These are its instructions now.",
+  "6f73731a4c82cd6e": "Not now. Its instructions stay as they are.",
+  "e404956656ae3441": "No longer applies: its instructions changed after this was suggested.",
+  "43e8e4b37c1213d1": [
+    "Run ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " more often?"
+  ],
+  "1c8ead535ab5d4ef": "That did not go through, or its result is unknown. It shows here once Nuko answers again.",
+  "4b3dc9551a927bde": [
+    "Suggestion from ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "59573b3c35d93663": [
+    "Tar bort ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " av ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " rader i sina instruktioner."
+  ],
+  "73a3aeb080c64c9f": "Vad du sa varje gång:",
+  "c18207e0b9dd6f5c": "En ändring i din stilprofil, som alla Bots följer när de skriver åt dig.",
+  "41b680486d9a3d52": "En regel för alla Bots: Uppdatera sparar den också i det delade minnet.",
+  "949d61be19584e51": "Shows the start of the change.",
+  "1765d7239a8b769b": "Redigera e-post",
+  "05d8cc9e72d002b8": "Redigera meddelande",
+  "ca59a3e35151fea3": "Klar",
+  "0a2560648563f9ae": ["Inte en e-postadress: ", ["text"]],
+  "b3180b819074eda9": "Ämne",
+  "e2c2c843f4aa24b3": "E-posttext",
+  "9f1bbc156f0ffe1f": "Meddelande",
+  "6eac42675434e5f2": ["Inte skickat: ", ["reason"]],
+  "b0297272e5623064": "Det gick inte igenom. Försök igen.",
+  "e6df1698599636f7": ["Över 25 MB, inte bifogat: ", ["names"]],
+  "501f20e62483dd4e": "Inklistrad bild",
+  "f2cd10c956670c9b": "Det gick inte att klistra in bilden.",
+  "570fd02e18146ebb": ["E-postutkast: ", ["question"]],
+  "57106bc3bc7efa0e": ["Meddelandeutkast: ", ["question"]],
+  "28d19e49e8473310": ["Löst: ", ["reason"]],
+  "d6b6849b3d657565": "Visa mindre",
+  "aa3aa36e437ff7b6": "Visa allt",
+  "550b3f569de7f2fc": "Till",
+  "6409b809baa10369": "Ämne",
+  "dbf02a24dea3b8bb": "För långt för att skicka.",
+  "475e8515cbedfc39": "Lägg till någon att skicka det till.",
+  "743be81b303b0edf": "En mottagare är inte en e-postadress.",
+  "44509e4d7909bfa9": "Upp till 10 filer kan bifogas i ett e-postmeddelande.",
+  "b081ce4052165580": "Ämnet måste vara en kort rad.",
+  "7afe3d21b18b7fab": "Skickar",
+  "3f1bd5d4091884a7": [
+    "Skickat med dina ändringar från ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3f8062c2eb47d6d4": [
+    "Skickat från ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e866a0d57b14d537": "Väntar på godkännande i Behest",
+  "fdc33292ebed26f1": "Inte skickat",
+  "4c887b4418a90d84": "Behest bekräftade det inte. Kontrollera mappen Skickat innan du skickar det igen.",
+  "52d2a9d7d6be3e41": "Godkänt med dina ändringar. Väntar på boten.",
+  "a35b68f666a29a2f": "Godkänt med dina ändringar",
+  "7aa27536be2da97a": "Godkänt. Väntar på boten.",
+  "15b4f68e73fb7a2a": "Godkänt",
+  "2c6e504dccabcf04": "Kastat. Väntar på boten.",
+  "faf0eedc411932d5": "Kastat",
+  "b37334d48cfb5016": "Besvarad. Väntar på boten.",
+  "4215d54c1a995c2e": "Besvarad",
+  "13f4de901c1a54e6": "Ditt svar nådde inte boten.",
+  "e66340293d61c040": "Skicka igen",
+  "4bd8ae105f92e834": "En fil laddades inte upp. Ta bort den för att skicka.",
+  "263139b18958d976": "Laddar upp filer",
+  "28c298edc9f3ac7a": "Redigera",
+  "08384fa5c35eb921": "Kasta",
+  "27bad61b4fa170da": "Skicka",
+  "2e91d614f0c4c1e0": "Löst",
+  "3a074da63aede2d3": "Avfärdad",
+  "56c0dfeb92a511c2": "Från",
+  "6fb9e57bf6373f78": "Till",
+  "12bcf0e09fc0d808": "Kopia",
+  "ffbd2cdbda881c1f": "Dold kopia",
+  "2c4de3e3c8a2a8b9": ["Ta bort ", ["name"]],
+  "d2a4bd487e0f39e7": ["Ta bort ", ["address"]],
+  "f46caa34fab963ba": "Namn eller e-postadress",
+  "fa48a5efd98290ae": "Bifoga",
+  "af60fac8ab5dee03": [
+    "Svarar ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "28bae94494b3baf7": [
+    "Svarar ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "cb86d621b97a1aed": "Inte uppladdad",
+  "eb81860555570250": "Kopia och dold kopia",
+  "585c0adba553841b": "Bifoga",
+  "99c0961ffe42d09d": "Gruppchatt för Bots",
+  "36ef2b597abd98d1": "en annan Bot",
+  "fefea8f634d14e3d": "en annan tråd",
+  "badb48d244b68344": ["Skickade meddelande till ", ["name"]],
+  "e799c1e08e73b080": ["Meddelande från ", ["name"]],
+  "a56a050f3526d7a1": ["Meddelanden från ", ["name"]],
+  "320893870494e943": ["Bot-chatt med ", ["name"]],
+  "42311b0150c637c1": ["Chatt med ", ["name"]],
+  "a4f6ece7b994bc99": [["label"], ", ", ["count"], " meddelanden"],
+  "97978db99e5db8cd": [["label"], ", hög tokenförbrukning i den här gruppchatten"],
+  "f4085ec13713a9f1": "En annan Bot",
+  "3906ecdcac665576": "En annan tråd",
+  "becde5c8e2470ee7": "Granska min användning",
+  "435fd07a0d5bc730": "Stäng meddelande om gruppchattens förbrukning",
+  "e6e80a244b9aea2f": "Stäng chatt",
+  "f1a62a34e0b66bab": [
+    "Hög trafik i gruppchatten: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " meddelanden mellan",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " Botar. Oadresserade inlägg väcker flera Botar och kan förbruka tokens snabbt."
+  ],
+  "003485c82687944f": "Gruppchattar kan använda fler tokens när oadresserade meddelanden väcker flera Botar.",
+  "3988c2324d77aa09": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " och ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "8cbe92676d12f4fe": [
+    "Bot-grupp · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "eea27774795b4eae": "Gruppchatt för Bots",
+  "df347c3a2ef37a38": "Bot-till-Bot-kanal",
+  "90fe14ad4256de77": [
+    "Öppna ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "cd42349c1ff887e4": "Något annat",
+  "7fe71aca8a6f731a": "Avfärda fråga",
+  "13ef0f12bf2c7b9a": ["Answered by ", ["name"]],
+  "0db63416fa1a188e": ["Answered by ", ["name"], ". Waiting for the Bot."],
+  "1bbca67735093132": [["name"], "'s answer did not reach the Bot."],
+  "c62811de3a509f84": ["Löst: ", ["reason"]],
+  "bcd27cf395761d62": "Skicka ett meddelande i stället",
+  "b327f56d2b2b23aa": ["Inte längre öppen: ", ["question"]],
+  "597496af0685b64a": ["Redan besvarad: ", ["question"]],
+  "d6fc6d6a039a5ecc": "Svara på nästa",
+  "c739303e75078724": ["Svarar på: ", ["question"]],
+  "406b6044b0be429f": "Välj alla som stämmer",
+  "7478c4a806d6acb6": "Skicka",
+  "947dad6cc1ccc6b5": "Besvarad",
+  "5d7ce1b7865a591a": "Besvarad. Väntar på boten.",
+  "65420a7421e433d4": "Ditt svar nådde inte boten.",
+  "e542ba40bd1c8ad1": "Skicka igen",
+  "9e66e7c04402daa0": "Löst",
+  "c66fe3676ec0bc0e": "Avfärdad",
+  "17910e5d9290ee10": "instabox-box",
+  "9bdbcad21bcbcd91": [["vcpus"], " vCPU"],
+  "54a8c00c2bff3ee1": [["memory"], " GiB"],
+  "e253a87252a8d721": [["hourly"], " per timme"],
+  "9456cd4b1d0833b5": "Öppnar boxens detaljer",
+  "cdad299bca701ab8": "Box",
+  "9c0b3fb6d25572ab": "Status",
+  "5c103f0ba0e2addb": "CPU",
+  "7d122e30297c15df": "Minne",
+  "61359555b20e8d09": "Kostnad hittills",
+  "a615a0c45a7a6a1f": "Kostnad per timme",
+  "25c28420ac44403d": "Medan den körs räknar timkostnaden in CPU:er, minne och disk; medan den sover bara disken.",
+  "6ed2fe256080ed9c": "Instabox",
+  "f9649beeafec6e58": "Fortsätt använda instaboxar för nytt arbete",
+  "80f48b43a49cbd81": "Sluta använda instaboxar",
+  "335d21b11e974789": "startar",
+  "50230e9a77e41e42": "körs",
+  "c52b09f0a9881cb4": "vilar",
+  "2d79bb3bc5bedf62": "tas bort",
+  "6e44e88dbebc3a27": "borttagen",
+  "5c02c1086c74999c": [["box"], " · ", ["vcpus"], " vCPU · ", ["state"], " · ", ["cost"]],
+  "cc85fb5289233456": [
+    "Körs på instabox-boxen ",
+    ["box"],
+    " (",
+    ["vcpus"],
+    " vCPU, ",
+    ["memory"],
+    " GiB), ",
+    ["state"],
+    ". Kostnad hittills ",
+    ["cost"],
+    "; nu ",
+    ["hourly"],
+    " i timmen."
+  ],
+  "01eed713ceced2ae": "Det gick inte att byta Botens modell",
+  "f3053df2ecad8b42": "Tänker efter",
+  "1c1683f3c66cfd96": "Waiting for you",
+  "0cf014590d69a488": "Skriver…",
+  "7b7e7ad859ef222f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " steg"],
+        "other": [["count"], " steg"]
+      }
+    ]
+  ],
+  "8abb35a2b7c99f0a": "Steg hittills",
+  "82cd1228715ac40c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " tidigare steg"],
+        "other": [["count"], " tidigare steg"]
+      }
+    ]
+  ],
+  "054951ea865cc106": "Tryck och håll på texten för att markera den.",
+  "3a6bb3134bf35b0b": "Svara",
+  "957676b3112d6dd2": "Förgrena härifrån",
+  "07c907917a00179e": "Öppna avsändarens chatt",
+  "9e43df5705a84f60": ["Öppna chatten med ", ["name"]],
+  "339219623610b807": "Med det här citatet blir meddelandet för långt att skicka. Korta utkastet först.",
+  "d99b552a3e46d248": "Början av meddelandet citerades",
+  "6dee49f20adde50a": [
+    "Meddelandet är längre än ",
+    ["max"],
+    " tecken, så svaret citerar de första ",
+    ["max"],
+    "."
+  ],
+  "fa99e3f48e12bedf": "Det gick inte att kopiera meddelandet",
+  "8b56f8718d0cd534": "I går",
+  "9544a2196a5527ec": ["Idag ", ["time"]],
+  "cd278159c6ea394d": ["Igår ", ["time"]],
+  "420495e182c8f41c": ["Skriv till ", ["name"]],
+  "f0974c4ebb196184": "Skriv ditt svar",
+  "e60dd4ecd3bf5535": "Arbetar",
+  "b7f20686b8bb2836": "Stoppad",
+  "135070b843efb194": "Inaktiv",
+  "3245c3d5a462059a": ["Redigera ", ["name"]],
+  "30305834ca01d15a": "Redigera",
+  "9de84ea935fb0286": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Behöver dig",
+        "other": [["count"], " behöver dig"]
+      }
+    ]
+  ],
+  "4232d46be6c70c39": ["Du: ", ["text"]],
+  "96d9ec7c52e6d56d": "Stoppad. Öppna chatten för att se vad som misslyckades.",
+  "2f168900c4f4007b": [["name"], " arbetar…"],
+  "85a8553a0f275ef6": "Lossa",
+  "499087644565f147": "Fäst",
+  "0c22080f41b3947d": "Visa",
+  "d2a378bba384123e": "Flytta till",
+  "b4d7c4abd5df8c1a": "Ny sektion…",
+  "8cf42ef95d7d5615": "Ny sektion",
+  "26d98c9dffaaed30": [["name"], " flyttas dit."],
+  "064031158ffb297d": "Sektionens namn",
+  "6c1088c6c5fde43d": "Skapa",
+  "12ba7656499a5d7b": ["Byt namn på ", ["name"]],
+  "dac6a085f70ab31b": "Byt namn",
+  "af295edfe2c007b0": "Det gick inte att byta namn på Bot",
+  "c8f1a564df775b96": "Byt namn",
+  "09f008b6bd090cf3": "Dölj",
+  "636fcdc0eaa7c957": "Mer",
+  "53cf20be765ecaed": "Det gick inte att markera Boten som oläst",
+  "33db9717f03232b4": "Olästa",
+  "2f32d386907e6c36": "Öppnar chatten. Tryck och håll för mer.",
+  "8e82ff148a1115f6": "Fästa",
+  "7a8d9718ae3c661c": "Flytta upp",
+  "d4f20c25ec515b3b": "Flytta ned",
+  "db2d9c12faeac311": "Ta bort",
+  "31b7aad50ff1c7b6": "Byt namn",
+  "54cc409f4767ddae": ["Radera ", ["name"], "?"],
+  "d0140cea4e47eadf": "Dess Bot flyttas tillbaka till listan. Ingen Bot raderas.",
+  "e10d8a22a954c6dd": [["name"], " (", ["count"], ")"],
+  "c021a23e8269c8d8": [
+    ["name"],
+    ", ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Bot"],
+        "other": [["count"], " Bots"]
+      }
+    ]
+  ],
+  "c2085580a738a65d": "Visar sektionens Bots.",
+  "995bde0f4c631d87": "Döljer sektionens Bots.",
+  "37218b887422b855": "Visar sektionens Bot. Håll ned för mer.",
+  "a7eac65414d6c7b1": "Döljer sektionens Bot. Håll ned för mer.",
+  "669a5b69611c8546": "Trådar",
+  "c30cb67979e08474": "Kodtrådar som du startar med skrivknappen visas här.",
+  "72727790287390e6": "Det gick inte att flytta Bot",
+  "8e1883833dfc0341": "Det gick inte att visa boten",
+  "0d065a00f497fe31": "Det gick inte att dölja Bot",
+  "fb8ccb61dc2dfd95": "Det gick inte att byta namn på sektionen",
+  "1327ae5e5f0107ba": "Det gick inte att flytta sektionen",
+  "12028239b79aa0fe": "Det gick inte att radera sektionen",
+  "dee9c8a1ff386db6": "Det gick inte att ändra sektionen",
+  "6df44c1bce52342a": "Notify",
+  "68c8eac3210c3f0b": "List only",
+  "aea4fd5b37d76d8d": "Av",
+  "84173d68900b5a55": "Messages",
+  "cf89c8609f7d9be1": "Questions",
+  "688fefe633059e3b": "Approvals",
+  "b471088c9480a8a2": "Routine approvals",
+  "e7d3e9e5faedffc3": "Failed nights",
+  "12b32d8990a907e9": "Routine results reach you as the Bot's messages.",
+  "6cb9dc3a9f4c529b": "Questions and approvals passed up to you, failures and messages the Bot marks urgent arrive as Time Sensitive. Failures and urgent messages also come through quiet hours.",
+  "42ecdeb2b7a942d7": "Urgent alerts (Time Sensitive)",
+  "849c1225f9c1b934": ["In ", ["zone"], ". Inside them, Notify works as List only."],
+  "b43e1221109cf351": [
+    "In ",
+    ["zone"],
+    ", not this device's ",
+    ["device"],
+    ". Inside them, Notify works as List only."
+  ],
+  "613af07c8a76e2ec": "Quiet hours",
+  "a319c41e74bb9425": "Quiet hours start",
+  "99474203555c6a24": "Quiet hours end",
+  "c14759c4c548d428": ["Use ", ["zone"]],
+  "5015d14aed4caa89": "Servern är frånkopplad",
+  "153c70e9f9dbb6f1": "Direkta pushnotiser är inte tillgängliga på den här servern",
+  "2b575ef4b8046fcb": "Den här versionen av Nuko kan inte ta emot pushnotiser. Installera Nuko från TestFlight eller App Store.",
+  "1f6f2b11a638ec50": "Notiser avstängda",
+  "b9f11d41b05162a8": "Väntar på att notiserna ska stängas av på servern",
+  "2f28a2df845e1784": "Registrerar på servern…",
+  "eaa93fe5d60fdfa1": "Pushnotiser registrerade",
+  "a31a111b78e2c3a3": "Det gick inte att registrera pushnotiser",
+  "37bb4b6319df0227": "Tillåt notiser för Nuko i iPhone-inställningarna.",
+  "c5bd6239c923e897": "Öppna iPhone-inställningarna",
+  "2db632124d3dac19": "Parkopplade servrar",
+  "07420e53d0873a1e": "Parkoppla en Nuko-server för att få dess notiser.",
+  "0eccf792f6d53bf7": ["Fel för Apple-pushnotiser: ", ["code"]],
+  "1c7bbb811d98d30b": ["Försök registrera notiser för ", ["server"], " igen"],
+  "881bfe32d590a89b": "Väntar på avregistrering",
+  "7d2be6d6a4d008e3": "Notiser kan fortfarande komma tills den här iPhonen har avregistrerats.",
+  "c13666e0c9dc13b6": "Det här ärendet väntar inte längre på ditt svar.",
+  "79759058ff45fea1": "Öppna chatten för att granska ärendet.",
+  "ffcfc3d5389fdadb": "Öppna chatt",
+  "a5fa15aff094ebb7": "Nuko kunde inte nå den här miljön.",
+  "b872215d11b12de0": "Nuko kunde inte bekräfta ditt svar. Kontrollera chatten.",
+  "be691f88e60df391": "Den här miljön är inte längre sparad på den här iPhonen.",
+  "5b4a59b1f2e1e85a": "Could not turn on the heartbeat",
+  "bfdc321d49e28a9f": "Kunde inte aktivera nattdrömmen",
+  "e319176249df9062": "New routine",
+  "78e6ed0c789a766c": "Turn on heartbeat",
+  "a8c9a30a814d7ead": "Aktivera nattdröm",
+  "f49ac312658a3561": "Opens the run",
+  "bcf926cc605e7520": ["Earlier runs of ", ["title"]],
+  "7c9dedec4484cac1": "Could not update routine",
+  "232c07b4309a0083": "Could not run routine",
+  "a4dcb0fa46becb7b": ["Delete routine \"", ["title"], "\"?"],
+  "98cd5470de332662": "It stops running.",
+  "26a94b67f2184a26": "Could not delete routine",
+  "63a34bf84119c86b": [["trigger"], " · Pausad under frånvaro"],
+  "83d2ce12957ad853": [["trigger"], " · Paused"],
+  "9e0b436cb2769e26": [["title"], " runs"],
+  "ce1ff51a48ca4be5": "Open last run",
+  "0247c240d6063a71": ["Pausa ", ["title"], " när du är borta"],
+  "c5419636314ac697": "Use the Bot's servers and secrets",
+  "88cc2407c22b0a2a": "Use the Bot's model",
+  "72d5bd3811427283": "You allowed it in a message to the Bot.",
+  "3fc5626e2d75364a": "You allowed it in the Bot's chat.",
+  "d409926701140ba7": "You allowed it on this page.",
+  "e13121c85b52f04a": "Unknown project",
+  "e65230cd31c75837": [["trigger"], " · ", ["project"]],
+  "7e9fe80e2860d9d9": [["trigger"], " · ", ["project"], " · Paused"],
+  "e61a65e6f53a2a78": "No routines yet. A routine runs a check for this Bot on a timer or a webhook, and tells the Bot only when something needs it.",
+  "d4c17049a7443af1": "The routine that line opened no longer exists.",
+  "4612820b58f52558": "An hourly look around this Bot's area that only speaks up when something changed.",
+  "8828c905524dfa11": "En skrivskyddad nattlig genomgång av senaste chattar som föreslår minnesuppdateringar när tillräckligt har ändrats.",
+  "78a456b973e04b4c": [
+    "History (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "a18cdeda4a46fc15": "Paused while its Bot is archived",
+  "1da1e4fbefee0eb5": "Pausades automatiskt medan du var borta för att undvika onödiga kostnader. Slå på den igen när du är redo.",
+  "f677a3b1eedbafa0": "Pausa automatiskt medan du är borta. Lämna av för brådskande varningar, e-postbevakare, heartbeats och nattlig uppdatering.",
+  "bbe609e583f15c1d": "Use the Bot's servers and secrets. Off by default: outside events start these runs.",
+  "2d1b79ce2ccf527c": [
+    "Model: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", set for this routine"
+  ],
+  "22d6833af755f416": "Could not start",
+  "8cfd1cdbc773df82": "Running now",
+  "955779a0f820e716": "Not run yet",
+  "49ec609a99884392": "Waiting for your OK",
+  "84836f4fdefb6a10": "Incomplete routine",
+  "88ddf25bc2f3b606": "Add a title, a prompt and a valid trigger.",
+  "6122a8899c035e49": "Pick a later time",
+  "995c7958e2f426b6": "A routine that runs once needs a time in the future.",
+  "ba39ca384150f087": "Could not save routine",
+  "193d53f6567a1d73": "Edit routine",
+  "4985ea2cb4f84efd": "What to check, and what is worth telling the Bot.",
+  "007e0f655b111a9e": "When it runs",
+  "c43dcc0561146be5": "The time is in the environment's time zone.",
+  "3905e8175bd4b7e2": ["The time is in ", ["zone"], ", the environment's time zone."],
+  "9df234c85ea4dd13": "Runs",
+  "484ea2c7c889c726": "Hours between runs",
+  "d54ced7d9fb26435": [
+    "The prompt can use ",
+    ["body"],
+    ", ",
+    ["headers"],
+    " and ",
+    ["query"],
+    " from the request."
+  ],
+  "5e2eb34bf839f05f": "Runs in",
+  "346691ff11af305c": "Pausas automatiskt när du har varit borta i 24 timmar för att undvika onödiga kostnader. Lämna av för brådskande varningar, e-postbevakare, heartbeats och nattlig uppdatering.",
+  "cbe7e0086fc8dd6f": "Pausa vid frånvaro",
+  "a611462c64947f66": "Create routine",
+  "6ceaa00783d71a45": "Save routine",
+  "32f20e20f8bbeb34": "This routine no longer exists.",
+  "bc02cc86e32fe1d5": "Enter a whole number, 1 or more.",
+  "52825141d8b22603": "This routine runs only on some days. Saving here keeps those days.",
+  "7af0e2f08cd879c7": "Save the routine to get its webhook URL.",
+  "12b5f788266ba351": "its Bot",
+  "d19b07b3f9e40474": [
+    "This is a routine of ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Change it on the Bot's page."
+  ],
+  "464235bda0c1f983": "Det gick inte att återuppta rutinerna",
+  "9d10b3238fb0f7e8": "Det gick inte att hålla rutinerna pausade",
+  "41cb63b73ef738ca": "Återuppta rutiner",
+  "234964fdd70bb184": "Jag pausade dina rutiner medan du var borta för att undvika onödiga kostnader. Vill du att jag startar dem igen?",
+  "2f0a8e47d757e837": "Låt dem vara pausade",
+  "9335f2398305062a": "Behåll pausade",
+  "d23c6711c07c713d": "1 rutin pausad under frånvaro · brådskande varningar förblev på.",
+  "77844ce9bb96e41f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rutiner pausade under frånvaro · brådskande varningar förblev på."
+  ],
+  "7d8ee8f171231350": "Rutiner pausade medan du var borta",
+  "ef234e9c1eac1577": "1 rutin pausades för att undvika onödiga kostnader.",
+  "6d67aada09aa4bfe": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rutiner pausades för att undvika onödiga kostnader."
+  ],
+  "979dffc5f38fd168": "Every few hours",
+  "7deefa31ecf5861f": "Every few minutes",
+  "98c6de6ebc5e143f": "Every day at a time",
+  "c3ac2899a1e9b750": "En gång",
+  "5f83e3c8b8db904b": "Starts at most once an hour",
+  "2a2e5a40a1221a25": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Starts at most once a minute",
+        "other": ["Starts at most every ", ["count"], " minutes"]
+      }
+    ]
+  ],
+  "eb08ecdb00b8a2eb": ["Every day at ", ["time"]],
+  "836ea42f3011de82": ["Every day at ", ["time"], " ", ["zone"]],
+  "267554ac67d98132": "Could not approve improvement",
+  "96b4450fe95e5ea4": "Could not reject improvement",
+  "8c7c05619e2db837": "Could not roll back improvement",
+  "e485e07eb9927de1": ["Roll back \"", ["title"], "\"?"],
+  "e95fc49ab69aee22": "This reverts the adopted change to its previous snapshot.",
+  "b517676dd430d303": "Rollback",
+  "efac2f7767cccda8": ["Återställa beteendereglerna till v", ["version"], "?"],
+  "9b9773abec68aa8f": "Boten går tillbaka till reglerna från den versionen.",
+  "8a9721167c0fe3ed": "Det gick inte att återställa beteendereglerna",
+  "47c181d7eef0ee52": "Aktiva regler",
+  "256aad4648939c70": "Din bot föreslår regeländringar utifrån det den lär sig. Du godkänner eller avvisar dem nedan.",
+  "03240a9d22feda53": "Föreslagna ändringar",
+  "59b2126cc3651bcb": "Senaste ändringar",
+  "ebe289921764abfd": ["Pensionerade regler · ", ["count"]],
+  "43fcfd1dcb02d09d": "Versioner",
+  "fa8b82a342f63f95": "Aktuellt",
+  "3b0910f7b8fabdf8": ["Återställ till version ", ["version"]],
+  "9eab6c3fad85aa55": "Pensionerad",
+  "098b9e2f07fce0ea": "Verified",
+  "72907a8698c658a4": [["helpful"], " hjälpsamma, ", ["harmful"], " skadliga"],
+  "0b232608131cc08f": "Awaiting approval",
+  "7f14f8f679f67ee7": "Pensionerad regel",
+  "7066fcbd5ec7dc32": "Resultat",
+  "725b78ed430baa67": "En regel pensioneras av sig själv efter minst 3 skadliga utfall som är fler än de hjälpsamma.",
+  "2d11c39d5329b0c8": "Hjälpsam",
+  "43572c9311e7261d": "Skadlig",
+  "e4a8231595b1df3b": "Belägg",
+  "d8f316268eec5f38": [["count"], "×"],
+  "1576ca9943828f5c": "Ja",
+  "8d237c21512045de": "Nej",
+  "89d8463fb6f514d5": "Lägg till",
+  "31b73181a6aba904": "Ändra",
+  "c15adc7119387075": "Pensionera",
+  "397268f1b86adc46": ["Flyttas till ", ["area"], "."],
+  "ce3f262bd0a4fd3a": "Markerar den som verifierad.",
+  "86dc54555113c565": "Markerar den som overifierad.",
+  "1d5cf28a4d73d04a": "Uppdaterar antalet belägg.",
+  "836d0a7916de806a": "En regel som inte längre är sparad",
+  "27961fa62133cf91": "Regeländring",
+  "7ef9a29bdd102076": "Holdout passed",
+  "4d28a1b1939ec490": "Holdout failed",
+  "dd0fae9397f6d77c": "Ändring och mål",
+  "b11aafa3ad4e3727": "Steg",
+  "e559bc84e92d39dc": "Hypotes",
+  "b5e9f8151f1a2d7c": "Utvärdering",
+  "9533a27c98bd38bb": "Baslinje",
+  "10666fa924280984": "Kandidat",
+  "bf3831bde3f4df56": "Förändring",
+  "c1fb7371a12d6774": "Granskare",
+  "e6a26e148e451b3e": "Beslut",
+  "8a703b8a93e89acc": "Commit",
+  "db80931f570b5438": "Visa PR",
+  "2588e2bc26f12f20": ["Approve ", ["title"]],
+  "192e4e228ff081d0": ["Reject ", ["title"]],
+  "ddd2ee0a491a6f54": ["Roll back ", ["title"]],
+  "c936cdc6ed2fbaee": "Resonemang",
+  "db8d4ddb44ae81f1": "Planering",
+  "a2bf28ab9f533cfc": "Verktygsval",
+  "1da6cc17ad57530b": "Kontext",
+  "2c7cedfe94fe8fe3": "Kommunikation",
+  "77c253542389af12": "Delegering",
+  "4cab26c0bc7daf24": "Återhämtning",
+  "9665eed8b9202045": "Eskalering",
+  "678e16efb913949f": "Osäkerhet",
+  "77cac517bf77bdb2": "Observed",
+  "fdd0aeed7985b057": "Reflected",
+  "cbe2df2da12e89ff": "Prioritized",
+  "2dc91e205c7cb2bc": "Hypothesized",
+  "b8458ec22a46d027": "Experimenting",
+  "4b2dd6c4829667e5": "Evaluated",
+  "5c3dff72c952ec24": "Adopted",
+  "2658694e4e3791d5": "Rejected",
+  "eae67ee55f02ba4a": "Rolled back",
+  "8bcc1ad3112e6028": "Software",
+  "9a7160012020a576": "Memory",
+  "9ecf0da5320f5019": "Dreaming",
+  "fbbb8c3a5baf67b1": "Knowledge",
+  "1836dd3666028039": "Behavior",
+  "128f10fe4c403157": "Meta RSI",
+  "ecb0a11813bdb030": "Auto safe",
+  "66608622d50bd7c0": "Guarded",
+  "406ba52096d6eb59": "Protected",
+  "107e61fd17921735": "Verifier approved",
+  "376b43518ca1d994": "Verifier rejected",
+  "96917a4580b5a710": "Verifier pending",
+  "ddb9ad9facdc1fab": "Inga sparade beteenderegler än.",
+  "df54d94763db1f1d": "Inga regeländringar pågår.",
+  "4ca9d4b2d0901bc9": "Standardreglerna används. Tidigare versioner visas här när en ändring har antagits.",
+  "308ea52156ddce1a": "Senast använd",
+  "94493230e3966179": "Uppdaterad",
+  "dcbd7f7aa8841a8a": "Eval score",
+  "15cc476907935d32": "Ingen förändring i utvärderingen än",
+  "c675c9af8845627a": "No measurable change",
+  "242376929723007b": ["Förändring ", ["delta"]],
+  "632669842a37b6b7": "Aktiva experiment",
+  "da5baf59898cce03": [["count"], " öppna svagheter"],
+  "42ff632a3a28b1cf": "Antagna / Återställda",
+  "97db6c705c361fe1": [["count"], " avvisade"],
+  "412430c1c2c17b10": "7d est. spend",
+  "f6e307989d4eb5f4": [["tokens"], " tokens · list-price est."],
+  "079ff6b2be55260a": "24h est. spend",
+  "1adfdd96198cbffa": "Cacheträffprocent",
+  "433265a730ed71e8": [["cached"], " cachade · ", ["created"], " skrivn."],
+  "5ab733dc8c086575": "Est. cache savings",
+  "b24d190648ee8e59": "List-price prompt-cache discount",
+  "47cce9a373a59230": "Undviket arbete",
+  "483936bdd0d73bd8": [["measured"], " uppmätt · ", ["est"], " uppsk."],
+  "3a2c31c6b4367ec7": "Uppsk. sparad kostnad",
+  "48781528e5e951cc": "Överhoppade körningar & dedubblerade väckningar",
+  "bfaff15dc23af616": "Felfrekvens för verktyg",
+  "ce3d6606bcc4093d": [
+    ["turns"],
+    " turer · ",
+    ["stalls"],
+    " stopp · ",
+    ["compactions"],
+    " komprim."
+  ],
+  "6b66bd2e2b6a59d3": "Senaste utvärderingar",
+  "b757a5d434a138b1": [
+    ["baseline"],
+    " -> ",
+    ["candidate"],
+    ", ",
+    ["passed"],
+    "/",
+    ["total"],
+    " fall"
+  ],
+  "50d5f4e1428c4581": [" · ", ["split"], " · ", ["cost"], " est. list"],
+  "90ccec40604a0e75": "Godkänd",
+  "bae9c656d4125d2e": "Effektivitet",
+  "4ee38da78bb8eaef": ["Senaste ", ["hours"], " h"],
+  "82c1c9ea8fad67f3": "Fördelning av undviket arbete",
+  "5b82cf3782b53cb2": "Uppmätta tokenbesparingar skilda från uppskattade överhoppade turer",
+  "377560ae7dbcd221": [["tokens"], " uppmätta tokens"],
+  "ac0a6c647ca91c61": ["~", ["tokens"], " uppsk. · ", ["usd"]],
+  "60965650b25616f7": "Deterministiska recept",
+  "ffa817ea4e83b6ae": [["count"], " antagna · ", ["total"], " totalt"],
+  "d314639e98906fc9": [
+    "v",
+    ["version"],
+    ", ",
+    ["runs"],
+    " körningar, ",
+    ["unchanged"],
+    " oförändrade"
+  ],
+  "1f18d2d0a2779a4d": [["tokens"], " sparade"],
+  "87b011757441e81d": "Est. spend by model (list)",
+  "ad8fa6dee622fae7": [["turns"], " turer, cache ", ["hit"]],
+  "d8db4ae82c824a1a": "Est. spend by trigger (list)",
+  "a8394f20f14e1da2": "Autonomi",
+  "524c01d359816d69": "Alla sviter",
+  "f5b20fdd3e762e4f": "Holdout",
+  "64fe6526051a8021": "Träning",
+  "72efd5f476013656": "Heartbeat överhoppad",
+  "147b78fd86df0b7b": "Röstkontroll överhoppad",
+  "d012439b049be15a": "Drömkörning överhoppad",
+  "7d6ef681f3db3d0e": "Väckning sammanslagen",
+  "4a431438b793b06f": "Väckning ersatt",
+  "1eb604d208e9bcde": "Rutinväckning dedubblerad",
+  "5cb958534cee4ba3": "Minnesrader dedubblerade",
+  "27d8b79514d68abe": "Färdighetsnotis dedubblerad",
+  "b476cc9317c3f4fd": "Graphiti-sparning dedubblerad",
+  "d9aeed8c579a0665": "Recept oförändrat",
+  "0f5b427987aa98b9": "Utkast",
+  "97340799ddada2af": "Testad",
+  "c041fc527d25e817": "Ogiltigförklarad",
+  "574036bfea493ff5": "Interaktiv användare",
+  "0ff7d9336c58052a": "Väckningsavisering",
+  "b7eb6832f3e3e905": "Heartbeat",
+  "13f930975ee929bd": "Rutin",
+  "c6a9596de4019a4b": "Dream",
+  "07d3d0006dd3eabf": "Komprimeringsspolning",
+  "b725d5af5e6ac805": "Arbetare",
+  "d24ea5811989eb2a": "RSI-experiment",
+  "16985ba2564a2a64": "RSI-verifierare",
+  "31a12abf35982e1d": "Inga utvärderingar har registrerats än.",
+  "87c257c110727971": "Inga recept än. Boten sparar upprepade läs- och jämförelsesteg som recept.",
+  "ebfe7fbfa73dee43": "Could not update Autonomous RSI",
+  "44dd106192cbd970": "Could not run evaluation",
+  "7e52c97d99315c3b": "Could not dismiss weakness",
+  "95978373229374f8": "Poäng, recept, routning och effektivitet.",
+  "2e81f8acd42db33e": [["count"], " aktiva"],
+  "cb80f83e16b6392f": "Vad som förbrukar mest bland dina Bots och rutiner, och hur du kan dra ner.",
+  "c3dd64140ed8c5a2": "Summary & eval",
+  "60e0af2ebc27e7e0": "No evaluation runs yet.",
+  "e1807020b408b555": [["passed"], "/", ["total"], " cases · ", ["suite"]],
+  "db22dc0dd05fbc6f": [
+    ["adopted"],
+    " adopted · ",
+    ["active"],
+    " active · ",
+    ["weaknesses"],
+    " open"
+  ],
+  "500eb4500b77467a": [["adopted"], " adopted · ", ["active"], " active"],
+  "f93e4b0ad57988b4": "Est. spend (list price)",
+  "1eca262c4d957776": ["24h: ", ["tokens24h"], " tokens (", ["usd24h"], ")"],
+  "f1a72efbb4452cfa": ["7d: ", ["tokens7d"], " tokens (", ["usd7d"], ")"],
+  "5330e8986e7e4532": [
+    "Cache ",
+    ["hit"],
+    " (",
+    ["saved"],
+    " est. discount) · ",
+    ["avoided"],
+    " avoided"
+  ],
+  "d7c3a273fd3c4c5a": [
+    "Daily RSI experiment limit: ",
+    ["tokens"],
+    " tokens / ",
+    ["usd"],
+    " est. list"
+  ],
+  "c10f4a9c33126035": "Autonomous RSI",
+  "aa40cc4186e6b582": "Runs self-improvement loops within daily limits.",
+  "1bb776bd4932ee8c": "Paused. Manual evals and reviews stay available.",
+  "161c68be7e2754a0": "Run eval",
+  "df6fa7430ffa7598": "Run all evaluation suites and update hill climbing.",
+  "8a3defde4058555d": "Active & recent improvements",
+  "c5bda3a40d65d438": "Dreaming & weaknesses",
+  "0df5e0534a5f0fdd": "Recent dreams",
+  "5bff289f4444b904": "Open weaknesses",
+  "063dd5407766f984": ["Open weaknesses (", ["count"], ")"],
+  "ea38bc7ad97fcf9f": ["Severity ", ["severity"]],
+  "dab4344d7a6c0f1d": ["Dismiss ", ["title"]],
+  "c550d7a539f1abd3": "Evolving knowledge",
+  "f924549eef3161a1": [["verified"], " verified"],
+  "0e332e0a89376cbb": [["rejected"], " rejected"],
+  "93d6d9b5ed485b51": ["Usefulness ", ["score"]],
+  "28eb337f9e3b4c4b": ["Confidence ", ["confidence"]],
+  "6cb68f069d92ec24": "Telemetry",
+  "fc13b98c9e67b944": "Correction",
+  "95b0f013748ab16b": "Eval",
+  "b338e3a8ec05ab17": "PR rejection",
+  "2fa8530807fa1288": "Reflection",
+  "3621b68bdaed7854": "Skipped",
+  "c4b46d694f7978d3": "Owner",
+  "6e5d74f142820d76": "Research",
+  "e1f3dd8c5812d58e": "Experience",
+  "54b1572ad91f9a1e": "Dream",
+  "1a1e029018f60b75": "Peer Bot",
+  "37676e140bdac433": "Private",
+  "d79b696f098f6b61": "Project",
+  "b2e96bcb4d18ac7b": "Shared",
+  "d3fef7fc77c45446": "Active",
+  "7bef25a70285b9e6": "Stale",
+  "13151bfa1629a96f": "Contradicted",
+  "f00aabe4514cf294": "Retracted",
+  "687331f84cb00fe3": "No self-improvement experiments yet.",
+  "026195888afb65a8": "No other recent improvements.",
+  "3e4778b6f4c8e273": "No dream reports yet.",
+  "f564e6c03f368d3d": "No open weaknesses.",
+  "041e72e8d98e8af3": "No evolving knowledge recorded yet.",
+  "8c44eaa968986457": "Pausad under frånvaro",
+  "024b7b8562035343": "Pausas vid frånvaro",
+  "a92af0fd6b1c81ae": "Förblir på",
+  "35bc791760320b00": "Arkiverad Bot",
+  "40f81c7e173f9384": ["Kostnad (", ["window"], ")"],
+  "c777dcec7fc957e8": [["tokens"], " tokens"],
+  "f82049cfb3a30609": "Senaste 24 tim",
+  "9bc3b17a7995beca": [["saved"], " sparat"],
+  "cfb436e8f7f2639a": "Flottans turer",
+  "1bff05e3f914eb90": [["bots"], " aktiva Botar"],
+  "b5f8fa6ecbfb2a6f": "Sätt att använda mindre",
+  "25ba415170b3c46f": "Topp-Botar",
+  "3f34e2fa09ef57e4": [["turns"], " turns · ", ["tokens"], " tokens · cache ", ["cache"]],
+  "f711cdfc3e9d0ff0": "Topprutiner",
+  "2336539c8136c136": [["bot"], " · ", ["runs"], " körningar"],
+  "cbc9be2b1c29821c": "Efter utlösare",
+  "fdb07d6509f37d90": "Bot",
+  "7035f55315054bad": "Kunde inte skicka begäran om användningsgranskning",
+  "268825a31bfca087": ["Fråga ", ["bot"], " i chatten"],
+  "7d21d7abbf9b4b29": "Användarchatt",
+  "ba571f5c53647318": "Bot-väckningar och grupper",
+  "f1faa5e52febaafa": "Nattlig Dream",
+  "5ace9bd7e9aa8db5": "Komprimering",
+  "8e96051ef594329e": "RSI-experiment",
+  "5aa49d675a0d33ef": "RSI-verifiering",
+  "a4eb90bef664f7f3": "Ingen Bot-telemetri registrerad i det här fönstret än. Kostnader för Botar, rutiner och modeller visas här automatiskt när turer slutförs.",
+  "36a8db98cdcea217": "Vad använder mest, och hur kan mina Botar och rutiner använda mindre?",
+  "fbc8e99d5374b261": "Läser in flottans användningstelemetri…",
+  "3b62e85775187d5d": "Det gick inte att uppdatera standby",
+  "06961ada431855f3": ["Använda ", ["name"], " som standby?"],
+  "94967b41e011375a": [
+    "Nuko på ",
+    ["name"],
+    " måste vara installerat som en tjänst så att det startar igen efter en omstart. Det får en kopia av botens namn, anteckningar och rutiner. Det kör inget av det, och hemmaservern fortsätter svara."
+  ],
+  "8362155aa14743f3": "Nuko är installerat där som en tjänst",
+  "a139a4afac76ca00": "Det gick inte att uppdatera standby-begäran",
+  "0a3c877135bb7eb6": "Standby",
+  "b51055840d610f82": "None",
+  "4decf6aa3dc658bb": ["Godkänn på ", ["name"]],
+  "ea2102b0d979262c": [
+    "Hemma: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "f4591e241a042cec": "Hemmaservern fortsätter svara, med eller utan standby.",
+  "0d3a5d5f95e5de6d": [
+    "Senaste kopia ",
+    {
+      "i": 1,
+      "v": "rt"
+    }
+  ],
+  "aee6b2a1cd470154": [
+    "Godkännande kontrollerat ",
+    {
+      "i": 1,
+      "v": "rt"
+    }
+  ],
+  "71a4990e1e46dcd8": "Tillbaka till hemmavyn",
+  "0a417116c3d51013": "Chattens läge när hemmaservern kopierades senast",
+  "e3ab2e2511c53475": "Skickar",
+  "40065b12014148ba": "Obekräftat. Standby kan ha det, eller inte.",
+  "de5dd95927ea9cdb": "Skicka igen",
+  "3a1969d888046478": "Flytta tillbaka till utkastet",
+  "239e02315a53e240": "Meddelande",
+  "5a8862ea79fd3ea3": [
+    "Hemmaservern kan inte nås. ",
+    ["name"],
+    " kan svara från sin standby; ditt utkast stannar här."
+  ],
+  "3478f09b76611124": "Använd standby",
+  "62f627141dcddc2c": "Standby-chatt",
+  "1a6308d5b6949935": "Standby-utkast",
+  "1e389a42155f9a05": "Botar som använder den här datorn som standby",
+  "8b372661081eed4c": ["Huvuddator: ", ["home"], " · ", ["status"]],
+  "c4ae929fdb6fc4e8": "Serveruppdateringar",
+  "4b615738deb70c94": "Uppdatera alla",
+  "21f3082feec7a4a3": "Uppdateringar är inte tillgängliga",
+  "7ecfa9a382e5f9d8": "En Nuko-uppdatering är tillgänglig.",
+  "41cf34ce7b5df3ed": "Glas",
+  "9973ccc33f829f18": [["preset"], ", Glas-förval"],
+  "11b39d76dab0b8e3": "Bottar",
+  "b684c896df8188cc": "Trådar",
+  "5a326f2a6eba8a23": "Här visas dina bottar och vad var och en behöver från dig.",
+  "88653c580add46dd": "Layout",
+  "4a932283a3536ea5": "Klassisk",
+  "cd0737ce3c0a66e5": "Bottar först",
+  "d205c135bc8777b2": "Öppnas på dina bottar, med en växel Bottar | Trådar högst upp i listan.",
+  "533fb0544a395150": "Dina bottar ligger ovanför dina trådar i en lista."
 }

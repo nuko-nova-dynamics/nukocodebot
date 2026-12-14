@@ -111,10 +111,12 @@ class TestXmlHttpRequest {
   readonly headers = new Map<string, string>();
   readonly listeners = new Map<string, () => void>();
   progressListener: ProgressListener | null = null;
+  uploadLoadListener: (() => void) | null = null;
 
   readonly upload = {
-    addEventListener: (_event: string, listener: ProgressListener) => {
-      this.progressListener = listener;
+    addEventListener: (event: string, listener: ProgressListener & (() => void)) => {
+      if (event === "progress") this.progressListener = listener;
+      if (event === "load") this.uploadLoadListener = listener;
     },
   };
 
@@ -143,6 +145,10 @@ class TestXmlHttpRequest {
 
   progress(loaded: number, total: number): void {
     this.progressListener?.({ lengthComputable: true, loaded, total });
+  }
+
+  bodySent(): void {
+    this.uploadLoadListener?.();
   }
 
   complete(status = 204): void {
@@ -183,6 +189,11 @@ function makeFile(id: string): ComposerFileAttachment {
     sizeBytes: file.size,
     file,
   };
+}
+
+function makeVideo(id: string): ComposerFileAttachment {
+  const file = new File([new Uint8Array([1, 2, 3])], `${id}.mp4`, { type: "video/mp4" });
+  return { type: "file", id, name: file.name, mimeType: file.type, sizeBytes: file.size, file };
 }
 
 const connectionStates = Atom.family((_environmentId: EnvironmentId) =>
@@ -492,6 +503,91 @@ describe("attachmentUploadQueue", () => {
     } finally {
       useComposerDraftStore.getState().clearComposerContent(draftId);
     }
+  });
+
+  it("keeps a slow video upload running past five minutes while its bytes move", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const video = makeVideo("clip");
+      startAttachmentUpload({ environmentId: firstEnvironment, image: video });
+      await Promise.resolve();
+      const request = TestXmlHttpRequest.requests[0]!;
+      expect(request.headers.get("Content-Type")).toBe("video/mp4");
+      expect(request.timeout).toBe(0);
+
+      for (let percent = 1; percent <= 12; percent++) {
+        vi.advanceTimersByTime(30_000);
+        request.progress(percent, 100);
+      }
+      request.progress(12.5, 100);
+      expect(readAttachmentUpload(video.id)).toMatchObject({ status: "uploading", progress: 0.12 });
+
+      const settled = awaitAttachmentUploads([video.id]);
+      request.complete();
+      await settled;
+      expect(readAttachmentUpload(video.id)).toMatchObject({ status: "ready" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails a stalled upload with a reason, and retry starts it again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const video = makeVideo("stalled");
+      startAttachmentUpload({ environmentId: firstEnvironment, image: video });
+      await Promise.resolve();
+      TestXmlHttpRequest.requests[0]!.progress(10, 100);
+
+      const settled = awaitAttachmentUploads([video.id]);
+      vi.advanceTimersByTime(90_000);
+      await settled;
+      expect(readAttachmentUpload(video.id)).toMatchObject({
+        status: "failed",
+        reason: "The upload stalled. Check the connection and retry.",
+      });
+
+      retryAttachmentUpload({ environmentId: firstEnvironment, image: video });
+      await Promise.resolve();
+      expect(TestXmlHttpRequest.requests).toHaveLength(2);
+      expect(readAttachmentUpload(video.id)).toMatchObject({ status: "uploading" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits for the server's answer after the last byte without the stall limit", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const video = makeVideo("sent");
+      startAttachmentUpload({ environmentId: firstEnvironment, image: video });
+      await Promise.resolve();
+      const request = TestXmlHttpRequest.requests[0]!;
+      request.progress(100, 100);
+      request.bodySent();
+      vi.advanceTimersByTime(120_000);
+      expect(readAttachmentUpload(video.id)).toMatchObject({ status: "uploading" });
+
+      const settled = awaitAttachmentUploads([video.id]);
+      request.complete();
+      await settled;
+      expect(readAttachmentUpload(video.id)).toMatchObject({ status: "ready" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("explains a size refusal from the server or a proxy", async () => {
+    const video = makeVideo("too-big");
+    startAttachmentUpload({ environmentId: firstEnvironment, image: video });
+    await Promise.resolve();
+    const settled = awaitAttachmentUploads([video.id]);
+    TestXmlHttpRequest.requests[0]!.complete(413);
+    await settled;
+    expect(readAttachmentUpload(video.id)).toMatchObject({
+      status: "failed",
+      reason: "The server or a proxy in front of it refused a file this large.",
+    });
   });
 
   it("does not let stalled uploads block another environment", async () => {

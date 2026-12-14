@@ -27,6 +27,12 @@ const reactTests = [
   "src/features/diffs/nativeReviewDiffSurface.test.tsx",
   "src/features/pull-requests/usePullRequestDiff.test.tsx",
   "src/components/ui/Dialog.android.test.tsx",
+  "src/features/bots/BotAvatar.test.tsx", // nuko: mobile Bot avatar rigs and acts
+  "src/features/bots/BotAvatarFeedback.test.tsx", // nuko: Bot avatar perk, shake and doze
+  "src/features/bots/BotInspectorPane.test.tsx", // nuko: Bot open work on mobile
+  "src/features/nuko/botChat/NukoQuestionCard.test.tsx", // nuko: question card draft targeting
+  "src/features/nuko/botChat/NukoDraftCard.test.tsx", // nuko: email and message draft cards
+  "src/features/voice-input/useVoiceInputController.test.tsx", // nuko: dictation draft writer update
   "src/features/pull-requests/usePullRequestList.test.tsx",
   "src/features/pull-requests/PullRequestInlineCommentScreen.test.tsx",
   "src/components/ui/AppBar.android.test.tsx",
@@ -35,6 +41,7 @@ const reactTests = [
   "src/features/files/ZipArchiveView.test.tsx",
   "src/features/files/WorkspaceFileWebPreview.test.tsx",
   "src/features/pull-requests/guide/useReviewGuide.test.tsx",
+  "src/features/settings/SettingsEnvironmentDetailRouteScreen.test.tsx",
   "src/features/settings/SettingsServerControlsRouteScreen.test.tsx",
   "src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx",
   "src/features/settings/components/BranchNamingSettings.test.tsx",
@@ -43,6 +50,7 @@ const reactTests = [
   "src/features/threads/UsageLimitRecoveryCard.test.tsx",
   "src/features/threads/NewTaskDraftRouteScreen.test.tsx",
   "src/native/NativeHeaderToolbar.test.tsx",
+  "src/components/ComposerEditor.android.test.tsx",
   "src/components/ComposerEditor.ios.test.tsx",
   "src/native/V5StackHeader.ios.test.tsx",
   "src/native/createV5StackNavigator.ios.test.tsx",

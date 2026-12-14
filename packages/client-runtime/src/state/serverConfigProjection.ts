@@ -275,6 +275,26 @@ export function applyServerConfigProjection(
           source: "live",
         });
       });
+    case "nukoUpdateTip": // nuko:
+      return Option.map(current, (projection) => {
+        const environment = projection.config.environment;
+        const nuko = environment.capabilities.nukoUpdate;
+        if (!nuko) return projection;
+        return {
+          config: {
+            ...projection.config,
+            environment: {
+              ...environment,
+              capabilities: {
+                ...environment.capabilities,
+                nukoUpdate: { installedCommit: nuko.installedCommit, ...event.payload },
+              },
+            },
+          },
+          latestEvent: event,
+          source: "live",
+        };
+      });
     case "usageLimitSourcesUpdated":
       return Option.map(current, (projection) => ({
         config: {

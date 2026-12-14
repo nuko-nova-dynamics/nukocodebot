@@ -1,3 +1,4 @@
+// nuko: use the Nuko renderer schemes in navigation fixtures.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { DesktopSnapShotId } from "@t3tools/contracts";
@@ -47,6 +48,7 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { SNAP_SHOT_EVENT_CHANNEL } from "../ipc/channels.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
+import * as NukoGlassWindow from "../nuko/glassWindow.ts"; // nuko: Glass vibrancy
 import {
   PASSKEY_BRIDGE_ARGUMENT,
   PRIMARY_PASTE_DISABLED_ARGUMENT,
@@ -84,7 +86,7 @@ function makeFakeBrowserWindow() {
     copyImageAt: vi.fn(),
     focus: vi.fn(),
     isDestroyed: vi.fn(() => false),
-    getURL: vi.fn(() => "t3code-dev://app/"),
+    getURL: vi.fn(() => "nuko-dev://app/"),
     getZoomLevel: vi.fn(() => zoomLevel),
     getZoomFactor: vi.fn(() => 1.2 ** zoomLevel),
     setZoomLevel: vi.fn((level: number) => {
@@ -133,6 +135,7 @@ function makeFakeBrowserWindow() {
     }),
     restore: vi.fn(),
     setBackgroundColor: vi.fn(),
+    setVibrancy: vi.fn(), // nuko: Glass vibrancy
     setAutoHideCursor: vi.fn(),
     setFullScreen: vi.fn(),
     setOpacity: vi.fn(),
@@ -166,6 +169,8 @@ function makeFakeBrowserWindow() {
     setAutoHideCursor: window.setAutoHideCursor,
     setFullScreen: window.setFullScreen,
     setOpacity: window.setOpacity,
+    setBackgroundColor: window.setBackgroundColor, // nuko: Glass vibrancy
+    setVibrancy: window.setVibrancy, // nuko: Glass vibrancy
     webContentsListeners,
     webContentsOnce: webContents.once,
     windowListeners,
@@ -258,6 +263,8 @@ function layerTest(input: {
   }>;
   readonly primaryPasteEnabled?: boolean;
   readonly previewPasskeyBridgeEnabled?: boolean;
+  /** nuko: whether Glass was active when the app last saved its window material. */
+  readonly glassWindow?: boolean;
 }) {
   let desktopSettings = input.desktopSettings ?? DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS;
   const layerDesktopAppSettings = Layer.succeed(DesktopAppSettings.DesktopAppSettings, {
@@ -363,6 +370,11 @@ function layerTest(input: {
         } satisfies ElectronShell.ElectronShell["Service"]),
         layerElectronTheme,
         layerElectronWindow,
+        // nuko: Glass vibrancy
+        NukoGlassWindow.layerTest({
+          platform: input.platform ?? environmentInput.platform,
+          glass: input.glassWindow ?? false,
+        }),
         Layer.succeed(DesktopPrimaryPaste.DesktopPrimaryPaste, {
           enabled: input.primaryPasteEnabled ?? true,
         }),
@@ -410,7 +422,7 @@ describe("DesktopWindow", () => {
   });
 
   it("rejects renderer navigations whose origin only serializes as null", () => {
-    for (const applicationUrl of ["t3code://app/", "t3code-dev://app/"]) {
+    for (const applicationUrl of ["nuko://app/", "nuko-dev://app/"]) {
       assert.isTrue(
         DesktopWindow.isSameOriginRendererNavigation({
           applicationUrl,
@@ -420,21 +432,21 @@ describe("DesktopWindow", () => {
       );
     }
     for (const navigationUrl of [
-      "t3code://other/",
-      "t3code://app.example/",
-      "t3code://app:8080/",
-      "t3code://user@other/",
-      "t3code:app",
-      "t3code-dev://app/",
+      "nuko://other/",
+      "nuko://app.example/",
+      "nuko://app:8080/",
+      "nuko://user@other/",
+      "nuko:app",
+      "nuko-dev://app/",
       "file:///etc/passwd",
       "data:text/html,<p>hi</p>",
       "javascript:alert(1)",
       "about:blank",
-      "blob:t3code://app/0b5e2c4a",
+      "blob:nuko://app/0b5e2c4a",
     ]) {
       assert.isFalse(
         DesktopWindow.isSameOriginRendererNavigation({
-          applicationUrl: "t3code://app/",
+          applicationUrl: "nuko://app/",
           navigationUrl,
         }),
         navigationUrl,
@@ -870,9 +882,9 @@ describe("DesktopWindow", () => {
           return yield* Effect.die("will-navigate listener was not registered");
         }
         for (const [url, expectedPrevented] of [
-          ["t3code-dev://app/threads?id=1#latest", false],
-          ["t3code-dev://other/", true],
-          ["t3code://app/", true],
+          ["nuko-dev://app/threads?id=1#latest", false],
+          ["nuko-dev://other/", true],
+          ["nuko://app/", true],
         ] as const) {
           const preventDefault = vi.fn();
           willNavigate({ preventDefault }, url);
@@ -988,7 +1000,7 @@ describe("DesktopWindow", () => {
         createCount,
         mainWindow,
         onReveal: () => {
-          foreground = "T3 Code";
+          foreground = "Nuko";
           operations.push("reveal");
         },
       });
@@ -1001,7 +1013,7 @@ describe("DesktopWindow", () => {
         operations.length = 0;
         foreground = "Discord";
         yield* desktopWindow.dispatchSnapShotEvent({ type: "started", id: captureOne });
-        assert.equal(foreground, "T3 Code");
+        assert.equal(foreground, "Nuko");
         foreground = "Explorer";
         yield* desktopWindow.dispatchSnapShotEvent({ type: "ready", id: captureOne });
         yield* desktopWindow.dispatchSnapShotEvent({ type: "failed", id: captureTwo });
@@ -1046,5 +1058,124 @@ describe("DesktopWindow", () => {
           assert.equal(overlay.height, expectedHeight);
         }
       }),
+  );
+  // nuko: native vibrancy only while Glass is active, and only on macOS.
+  it.effect.each([
+    {
+      platform: "darwin" as const,
+      glassWindow: true,
+      expectedOptions: {
+        backgroundColor: "#00000000",
+        vibrancy: "under-window",
+        visualEffectState: "active",
+      },
+      expectedSync: { vibrancy: [["under-window"]], background: [["#00000000"]] },
+    },
+    {
+      platform: "darwin" as const,
+      glassWindow: false,
+      expectedOptions: {
+        backgroundColor: "#ffffff",
+        vibrancy: "under-window",
+        visualEffectState: "active",
+      },
+      expectedSync: { vibrancy: [[null]], background: [["#ffffff"]] },
+    },
+    {
+      platform: "linux" as const,
+      glassWindow: true,
+      expectedOptions: {
+        backgroundColor: "#ffffff",
+        vibrancy: undefined,
+        visualEffectState: undefined,
+      },
+      expectedSync: { vibrancy: [], background: [["#ffffff"]] },
+    },
+    {
+      platform: "win32" as const,
+      glassWindow: true,
+      expectedOptions: {
+        backgroundColor: "#ffffff",
+        vibrancy: undefined,
+        visualEffectState: undefined,
+      },
+      expectedSync: { vibrancy: [], background: [["#ffffff"]] },
+    },
+  ])(
+    "gives the $platform main window its material (Glass saved: $glassWindow)",
+    ({ platform, glassWindow, expectedOptions, expectedSync }) =>
+      Effect.gen(function* () {
+        const fakeWindow = makeFakeBrowserWindow();
+        const createdWindowOptions: Array<Electron.BrowserWindowConstructorOptions> = [];
+        const layer = layerTest({
+          window: fakeWindow.window,
+          createCount: yield* Ref.make(0),
+          mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+          platform,
+          createdWindowOptions,
+          glassWindow,
+        });
+
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.createMain;
+          // A solid launch needs a translucent compositor for a later switch to Glass,
+          // but neither the main window nor a new pop-out should keep the material.
+          if (platform === "darwin") {
+            const initialCalls = glassWindow ? [] : [[null]];
+            assert.deepStrictEqual(fakeWindow.setVibrancy.mock.calls, initialCalls);
+            fakeWindow.setVibrancy.mockClear();
+            const popout = makeFakeBrowserWindow();
+            fakeWindow.webContentsListeners.get("did-create-window")!(popout.window, {
+              frameName: "thread",
+            });
+            assert.deepStrictEqual(popout.setVibrancy.mock.calls, initialCalls);
+          }
+          yield* desktopWindow.syncAppearance;
+        }).pipe(Effect.provide(layer));
+
+        assert.equal(createdWindowOptions.length, 1);
+        const options = createdWindowOptions[0];
+        assert.deepStrictEqual<unknown>(
+          {
+            backgroundColor: options?.backgroundColor,
+            vibrancy: options?.vibrancy,
+            visualEffectState: options?.visualEffectState,
+          },
+          expectedOptions,
+        );
+        // The window keeps its native frame and shadow; vibrancy alone makes it translucent.
+        assert.isUndefined(options?.transparent);
+        assert.deepStrictEqual(fakeWindow.setVibrancy.mock.calls, expectedSync.vibrancy);
+        assert.deepStrictEqual(fakeWindow.setBackgroundColor.mock.calls, expectedSync.background);
+      }),
+  );
+
+  it.effect("keeps windows other than the app's opaque when Glass is active", () =>
+    Effect.gen(function* () {
+      const appWindow = makeFakeBrowserWindow();
+      const otherWindow = makeFakeBrowserWindow();
+      const layer = layerTest({
+        window: appWindow.window,
+        createCount: yield* Ref.make(0),
+        mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+        platform: "darwin",
+        glassWindow: true,
+        appearanceWindows: [
+          { window: appWindow.window, titleBarOverlay: false },
+          { window: otherWindow.window, titleBarOverlay: false },
+        ],
+      });
+
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.createMain;
+        yield* desktopWindow.syncAppearance;
+      }).pipe(Effect.provide(layer));
+
+      assert.deepStrictEqual(appWindow.setVibrancy.mock.calls, [["under-window"]]);
+      assert.deepStrictEqual(otherWindow.setVibrancy.mock.calls, []);
+      assert.deepStrictEqual(otherWindow.setBackgroundColor.mock.calls, [["#ffffff"]]);
+    }),
   );
 });

@@ -1,3 +1,4 @@
+import { NUKO_NAME, NUKO_APP_ID } from "@t3tools/shared/nuko/identity"; // nuko: install identity.
 import type {
   DesktopAppBranding,
   DesktopAppStageLabel,
@@ -86,7 +87,7 @@ export class DesktopEnvironment extends Context.Service<
   }
 >()("@t3tools/desktop/app/DesktopEnvironment") {}
 
-const APP_BASE_NAME = "T3 Code";
+const APP_BASE_NAME = NUKO_NAME; // nuko: install identity.
 
 function resolveDesktopAppStageLabel(input: {
   readonly isDevelopment: boolean;
@@ -107,7 +108,7 @@ export function resolveDesktopAppBranding(input: {
   return {
     baseName: APP_BASE_NAME,
     stageLabel,
-    displayName: `${APP_BASE_NAME} (${stageLabel})`,
+    displayName: APP_BASE_NAME, // nuko: install identity.
   };
 }
 
@@ -155,7 +156,11 @@ const make = Effect.fn("desktop.environment.make")(function* (
           path.join(homeDirectory, "AppData", "Roaming"),
         )
       : input.platform === "darwin"
-        ? path.join(homeDirectory, "Library", "Application Support")
+        ? Option.match(config.t3Home, {
+            // nuko: isolate the Electron profile with an explicit Nuko home.
+            onNone: () => path.join(homeDirectory, "Library", "Application Support"),
+            onSome: (home) => path.join(home, "app-data"),
+          })
         : Option.getOrElse(config.xdgConfigHome, () => path.join(homeDirectory, ".config"));
   const baseDir = resolveDesktopBaseDir({
     homeDirectory,
@@ -229,8 +234,9 @@ const make = Effect.fn("desktop.environment.make")(function* (
     otlpProtocol: config.otlpProtocol,
     branding,
     displayName,
-    appUserModelId: Option.getOrElse(config.appUserModelIdOverride, () =>
-      isDevelopment ? "com.t3tools.t3code.dev" : "com.t3tools.t3code",
+    appUserModelId: Option.getOrElse(
+      config.appUserModelIdOverride,
+      () => (isDevelopment ? `${NUKO_APP_ID}.dev` : NUKO_APP_ID), // nuko: install identity.
     ),
     linuxDesktopEntryName: resolveLinuxDesktopEntryName(isDevelopment),
     linuxApplicationsDir,

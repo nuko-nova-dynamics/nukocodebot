@@ -6,12 +6,17 @@ import {
   EnvironmentId,
   ExecutionEnvironmentDescriptor,
   MessageId,
+  NUKO_BOT_CHAT_WS_METHODS, // nuko:
+  type NukoProposalsWaiting, // nuko:
+  NodeId,
   OrchestrationV2DispatchCommandError,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_V2_WS_METHODS,
   ProjectId,
   ProviderInstanceId,
+  ProviderSessionId,
   RunId,
+  RuntimeRequestId,
   ServerConfig,
   ThreadId,
   TurnItemId,
@@ -48,6 +53,7 @@ import * as Queue from "effect/Queue";
 import type * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef"; // nuko:
 import { RpcSchema } from "effect/rpc";
 
 export const ENVIRONMENT_ID = EnvironmentId.make("environment-render");
@@ -255,6 +261,14 @@ export interface FakeThread {
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
+  /** nuko: the shell reports the first pending runtime request, as the server's does. */
+  readonly pendingInShell?: true;
+  /** Makes this a Bot. */
+  readonly botConfig?: OrchestrationV2ThreadShell["botConfig"];
+  /** nuko: makes this a worker of that Bot. */
+  readonly workerOf?: ThreadId;
+  /** nuko: when it last changed; every fixture shares one time otherwise. */
+  readonly updatedAt?: DateTime.Utc;
 }
 
 /** A thread of `turns` user prompts, each answered in markdown with a list and inline code. */
@@ -284,7 +298,99 @@ export function threadWithHistory(
   return { id, title: `Thread ${name}`, modelSelection, runs, items };
 }
 
+export function threadWithQuestion(name: string, question: string): FakeThread {
+  const thread = threadWithHistory(name, 1);
+  const requestId = RuntimeRequestId.make(`${name}-request`);
+  return {
+    ...thread,
+    items: [
+      ...thread.items,
+      {
+        ...base(thread.id, RunId.make(`${name}-run-0`), `${name}-question`, 2),
+        type: "user_input_request",
+        requestId,
+        responseMode: "message",
+        questions: [
+          {
+            id: "choice",
+            header: "Choice",
+            question,
+            required: true,
+            allowCustomAnswer: false,
+            options: [{ label: "Continue", value: "continue", description: "Resume work" }],
+          },
+        ],
+      },
+    ],
+    runtimeRequests: [
+      {
+        id: requestId,
+        nodeId: NodeId.make(`${name}-node`),
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "pending",
+        responseCapability: { type: "message" },
+        createdAt: AT,
+        resolvedAt: null,
+      },
+    ],
+  };
+}
+
+/** nuko: a thread waiting on one live approval, with what the request names. */
+export function threadWithApproval(
+  name: string,
+  approval: Pick<
+    Extract<OrchestrationV2TurnItem, { readonly type: "approval_request" }>,
+    "requestKind" | "prompt" | "reason" | "pushHooks"
+  >,
+): FakeThread {
+  const thread = threadWithHistory(name, 1);
+  const requestId = RuntimeRequestId.make(`${name}-request`);
+  return {
+    ...thread,
+    pendingInShell: true,
+    items: [
+      ...thread.items,
+      {
+        ...base(thread.id, RunId.make(`${name}-run-0`), `${name}-approval`, 2),
+        status: "waiting",
+        type: "approval_request",
+        requestId,
+        ...approval,
+      },
+    ],
+    runtimeRequests: [
+      {
+        id: requestId,
+        nodeId: NodeId.make(`${name}-node`),
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: approval.requestKind,
+        status: "pending",
+        responseCapability: {
+          type: "live",
+          providerSessionId: ProviderSessionId.make(`${name}-session`),
+        },
+        createdAt: AT,
+        resolvedAt: null,
+      },
+    ],
+  };
+}
+
 const parentOf = (thread: FakeThread) => thread.sideChatOf ?? thread.providerSubagentOf;
+
+// nuko: the shell's summary of the thread's first pending runtime request.
+function pendingRequestSummary(
+  thread: FakeThread,
+): OrchestrationV2ThreadShell["pendingRuntimeRequest"] {
+  const pending = thread.runtimeRequests?.find((request) => request.status === "pending");
+  return pending === undefined
+    ? null
+    : { id: pending.id, kind: pending.kind, createdAt: pending.createdAt };
+}
 
 function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const latest = thread.runs.at(-1);
@@ -302,6 +408,8 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
     ...(thread.issues === undefined ? {} : { issues: thread.issues }),
     ...(thread.pullRequests === undefined ? {} : { pullRequests: thread.pullRequests }),
+    ...(thread.botConfig === undefined ? {} : { botConfig: thread.botConfig }),
+    ...(thread.workerOf === undefined ? {} : { groupedUnderThreadId: thread.workerOf }), // nuko:
     ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
     ...(thread.delegatedFrom === undefined ? {} : { delegatedFrom: thread.delegatedFrom }),
     lineage: {
@@ -317,14 +425,14 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     activeRunId: null,
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
     status: latest ? "completed" : "idle",
-    pendingRuntimeRequest: null,
+    pendingRuntimeRequest: thread.pendingInShell ? pendingRequestSummary(thread) : null,
     latestVisibleMessage: null,
     latestUserMessageAt: AT,
     hasActionableProposedPlan: false,
     itemCount: thread.items.length,
     visibleItemCount: thread.items.length,
     createdAt: AT,
-    updatedAt: AT,
+    updatedAt: thread.updatedAt ?? AT, // nuko:
     archivedAt: null,
     settledOverride: thread.olderSettled ? "settled" : null,
     settledAt: thread.olderSettled ? AT : null,
@@ -368,6 +476,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       archivedAt: null,
       settledOverride: shell.settledOverride,
       settledAt: shell.settledAt,
+      ...(shell.botConfig === undefined ? {} : { botConfig: shell.botConfig }),
       lastVisitedAt: AT,
       deletedAt: thread.deleted ? AT : null,
     },
@@ -405,7 +514,10 @@ let projects: ReadonlyArray<OrchestrationProjectShell> = [project];
 let holdCommand: (command: OrchestrationV2Command) => boolean = () => false;
 let pendingDispatches: Array<{
   readonly command: OrchestrationV2Command;
-  readonly reply: Deferred.Deferred<never, OrchestrationV2DispatchCommandError>;
+  readonly reply: Deferred.Deferred<
+    { readonly sequence: number },
+    OrchestrationV2DispatchCommandError
+  >;
 }> = [];
 let sequence = 1;
 const configSnapshot = () => ({
@@ -455,7 +567,20 @@ const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>
     }),
   );
 
+// nuko: each Bot's waiting proposals, as the server lists them. Every subscription reads this one
+// ref: the app holds its subscription for minutes after a test ends, so a test changes the ref.
+const proposalsWaiting = Effect.runSync(
+  SubscriptionRef.make<ReadonlyArray<NukoProposalsWaiting>>([]),
+);
+
+/** nuko: the server lists these Bots' open proposals until disposed. */
+export function serveProposalsWaiting(waiting: ReadonlyArray<NukoProposalsWaiting>): Disposable {
+  Effect.runSync(SubscriptionRef.set(proposalsWaiting, waiting));
+  return { [Symbol.dispose]: () => Effect.runSync(SubscriptionRef.set(proposalsWaiting, [])) };
+}
+
 const handlers: Record<string, (input: never) => unknown> = {
+  [NUKO_BOT_CHAT_WS_METHODS.proposalsWaiting]: () => SubscriptionRef.changes(proposalsWaiting), // nuko:
   // Recorded, and accepted only when the scenario asks, since a pending command holds every
   // later command on its thread. Accepted commands' events never arrive.
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
@@ -480,7 +605,10 @@ const handlers: Record<string, (input: never) => unknown> = {
           thread: shellOf(fork),
         }).pipe(Effect.as({ sequence }));
       }
-      const reply = Deferred.makeUnsafe<never, OrchestrationV2DispatchCommandError>();
+      const reply = Deferred.makeUnsafe<
+        { readonly sequence: number },
+        OrchestrationV2DispatchCommandError
+      >();
       pendingDispatches.push({ command, reply });
       return Deferred.await(reply);
     }),
@@ -668,6 +796,13 @@ export function installFakeEnvironment(
   };
 }
 
+/** nuko: accepts the oldest unanswered command, as the server would once it applied it. */
+export async function acceptPendingCommand(): Promise<void> {
+  const pending = pendingDispatches.shift();
+  if (!pending) throw new Error("No pending command");
+  await Effect.runPromise(Deferred.succeed(pending.reply, { sequence: sequence + 1 }));
+}
+
 /** Answers the oldest unanswered command with the server's rejection. */
 export async function rejectPendingCommand(message: string): Promise<void> {
   const pending = pendingDispatches.shift();
@@ -682,6 +817,34 @@ export async function rejectPendingCommand(message: string): Promise<void> {
       }),
     ),
   );
+}
+
+/**
+ * nuko: replaces a thread's fixture, as the server would after a change, and sends its new shell
+ * and snapshot to the live subscriptions.
+ */
+export function replaceFakeThread(next: FakeThread): void {
+  threads = threads.map((thread) => (thread.id === next.id ? next : thread));
+  sequence += 1;
+  const subscriber = threadSubscribers.get(next.id);
+  if (subscriber !== undefined) {
+    Effect.runSync(
+      Queue.offerAll(subscriber, [
+        { kind: "snapshot", snapshotSequence: sequence, projection: projectionOf(next) },
+        { kind: "synchronized" },
+      ]),
+    );
+  }
+  if (shellSubscriber !== null) {
+    Effect.runSync(
+      Queue.offer(shellSubscriber, {
+        kind: "thread.updated",
+        sequence,
+        location: "active",
+        thread: shellOf(next),
+      }),
+    );
+  }
 }
 
 /** Commands the app dispatched to the environment, oldest first. */

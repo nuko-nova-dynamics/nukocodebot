@@ -886,6 +886,7 @@ const actionReply = {
   state: "merged" as const,
   isDraft: false,
   updatedAt: "2026-10-27T10:00:00Z",
+  mergedAt: "2026-10-27T10:00:00Z",
   observedAt: 200,
 };
 
@@ -1095,6 +1096,40 @@ it.effect("keeps an action's reply when a refresh started before the action answ
       (yield* AtomRegistry.getResult(registry, detail, { suspendOnWaiting: true })).state,
     ).toBe("merged");
     expect(Option.getOrThrow(AsyncResult.value(registry.get(detail))).state).toBe("merged");
+  }),
+);
+
+it.effect("re-reads a merge the host confirmed without its merge time", () =>
+  Effect.gen(function* () {
+    const mergedAt = "2026-10-27T10:00:00Z";
+    let reads = 0;
+    const release = yield* Deferred.make<void>();
+    const { mergedAt: _unknown, ...withoutTime } = actionReply;
+    const client = actionReplyClient({
+      [WS_METHODS.pullRequestsDetail]: () =>
+        Effect.gen(function* () {
+          reads++;
+          if (reads === 1) return { ...actionReference, state: "open", observedAt: 100 };
+          yield* Deferred.await(release);
+          return { ...actionReference, state: "merged", mergedAt, observedAt: 300 };
+        }),
+      [WS_METHODS.pullRequestsRunAction]: () => Effect.succeed(withoutTime),
+    });
+    const { atoms, registry } = yield* makeTestRuntime(client);
+    const target = { environmentId: TARGET.environmentId, input: actionReference };
+    const detail = atoms.detail(target);
+    registry.mount(detail);
+    yield* AtomRegistry.getResult(registry, detail, { suspendOnWaiting: true });
+
+    yield* Effect.exit(
+      atoms.runAction.run(registry, { ...target, input: { ...actionReference, action: "merge" } }),
+    );
+
+    expect(reads).toBe(2);
+    yield* Deferred.succeed(release, undefined);
+    expect(
+      (yield* AtomRegistry.getResult(registry, detail, { suspendOnWaiting: true })).mergedAt,
+    ).toBe(mergedAt);
   }),
 );
 

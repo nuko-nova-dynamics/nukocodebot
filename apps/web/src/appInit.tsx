@@ -33,6 +33,8 @@ import { startDesktopUpdateLaunchNotice } from "./components/sidebar/updateEvery
 import { startSlowRpcRequestToasts } from "./components/SlowRpcRequestToastCoordinator";
 import { startThreadNotifications } from "./components/ThreadNotificationCoordinator";
 import { startGuideRunNotifications } from "./components/pullRequest/guide/PullRequestGuideRunCoordinator";
+import { startNukoNeedsYouNotifications } from "./nuko/notifications/needsYouNotifications"; // nuko:
+import { startNukoMenuBar } from "./nuko/menuBar/menuBar"; // nuko: menu-bar icon
 import { APP_BASE_NAME, APP_DISPLAY_NAME, APP_STAGE_LABEL } from "./branding";
 import { resolveServerBackedAppDisplayName, resolveWindowTitle } from "./branding.logic";
 import { isElectron } from "./env";
@@ -177,6 +179,18 @@ function startDocumentTitle(router: AppRouter): void {
               scopeProjectRef(thread.environmentId, thread.projectId),
             ),
           );
+    // A Bot stands alone in the title; its workers sit under the Bot instead of their project.
+    const windowTitleScope = (shell: typeof thread): string | null => {
+      if (shell === null) return null;
+      if (shell.botConfig != null) return "";
+      if (shell.groupedUnderThreadId == null) return null;
+      const leader = appAtomRegistry.get(
+        environmentThreadShells.quietThreadShellAtom(
+          scopeThreadRef(shell.environmentId, shell.groupedUnderThreadId),
+        ),
+      );
+      return leader?.botConfig != null ? leader.title : null;
+    };
     const title = resolveWindowTitle({
       appDisplayName: resolveServerBackedAppDisplayName({
         baseName: APP_BASE_NAME,
@@ -185,7 +199,9 @@ function startDocumentTitle(router: AppRouter): void {
         primaryServerVersion:
           appAtomRegistry.get(primaryServerConfigAtom)?.environment.serverVersion ?? null,
       }),
-      projectTitle: project?.isScratch ? m(msg("No project")) : (project?.title ?? null),
+      projectTitle:
+        windowTitleScope(thread) ??
+        (project?.isScratch ? m(msg("No project")) : (project?.title ?? null)),
       threadTitle: thread?.title ?? null,
       ...(getClientSettings().screenReaderWindowTitle && {
         screenReader: {
@@ -339,6 +355,8 @@ export function startAppServices(): AppRouter {
   startLegacyThreadMigrationToast();
   startPermissionUpdateNotices(router);
   startThreadNotifications(appAtomRegistry, router);
+  startNukoNeedsYouNotifications(appAtomRegistry, router); // nuko: what waits for the owner
+  startNukoMenuBar(appAtomRegistry, router); // nuko: menu-bar icon
   startGuideRunNotifications(appAtomRegistry, router);
   if (isElectron) startDesktopUpdateLaunchNotice();
 

@@ -1,3 +1,6 @@
+import type { RunId } from "@t3tools/contracts"; // nuko:
+import type { VerifiedPeerLineageBundle } from "../nuko/constitution/lineage.ts"; // nuko:
+import { nukoScriptEnabled } from "../nuko/script/switch.ts"; // nuko:
 import {
   type AgentFeedbackMode,
   type AuthMcpClientAccess,
@@ -35,6 +38,18 @@ export interface McpThreadCaller {
   readonly providerInstanceId: ProviderInstanceId;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
+  /**
+   * The thread was created as a Bot. Fixed for its life, so it decides what is
+   * listed; Bot tools still check on every call that it is a live Bot right now.
+   */
+  readonly bot?: boolean;
+  /**
+   * nuko: a heartbeat run's worker, and the Bot whose heartbeat it runs. Fixed for its life; it
+   * lists and calls that Bot's read-only tools, which answer for the Bot.
+   */
+  readonly heartbeatOf?: ThreadId | undefined;
+  /** nuko: only while this run and its routine both allow memory reads. */
+  readonly routineMemoryOf?: ThreadId | undefined;
 }
 
 export interface McpClientCaller {
@@ -46,6 +61,7 @@ export interface McpClientCaller {
    * session as `linkOrigin`, and it changes only that work (`linkOrigin.ts`).
    */
   readonly linked?: boolean | undefined;
+  readonly peerEnvironmentId?: EnvironmentId | undefined; // nuko:
   /** When a peer link's session ends unless it is used again, answered as `T3-Link-Expires-At`. */
   readonly linkExpiresAt?: DateTime.Utc | undefined;
   /**
@@ -55,6 +71,8 @@ export interface McpClientCaller {
   readonly narrowedTo?: ClientModes | undefined;
   /** A linked environment's thread this request is made for (`T3-Sender-Thread`). */
   readonly senderThread?: OrchestrationV2LinkedSender | undefined;
+  /** nuko: Cryptographically verified peer lineage bundle (`x-nuko-rule-bundle`), full-access links only. */
+  readonly nukoRuleBundle?: VerifiedPeerLineageBundle | undefined;
   /** An outside client's thread links go through this hosted app, as Copy thread's do. */
   readonly hostedAppUrl?: string | undefined;
 }
@@ -159,6 +177,9 @@ export interface McpInvocationScope {
   readonly capabilities: ReadonlySet<McpCapability>;
   readonly issuedAt: number;
   readonly requestNamespace: string;
+  readonly nukoCallerRun?: { readonly id: RunId; readonly enteredAt: number } | null; // nuko:
+  /** nuko: where the request reached `/mcp` among Bot runs' live marks (`nukoCallArrival`). */
+  readonly nukoArrival?: number;
   readonly thread: McpThreadCaller | undefined;
   readonly client: McpClientCaller | undefined;
   /** False while a managed policy turns links off here. */
@@ -237,11 +258,74 @@ export const hiddenWithoutBackgroundWait = (): boolean => {
   );
 };
 
+const isBotCaller = (thread: McpThreadCaller | undefined) =>
+  thread?.bot === true && thread.subagent !== true;
+
+/**
+ * `McpSchema.EnabledWhen` for a Bot's own tools: only a Bot thread lists them, so ordinary
+ * threads pay nothing for them. Discovery only; the handlers check the Bot on every call.
+ */
+export const hiddenFromNonBots = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return isBotCaller(scope?.thread);
+};
+
+/**
+ * nuko: `McpSchema.EnabledWhen` for a Bot's read-only tools a heartbeat run also needs, such as
+ * its routines. Discovery only; the handlers check the caller and its Bot on every call.
+ */
+export const hiddenFromNonBotsExceptHeartbeats = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const thread = (fiber && Context.getOrUndefined(fiber.context, McpInvocationContext))?.thread;
+  return isBotCaller(thread) || (thread?.heartbeatOf !== undefined && thread.subagent !== true);
+};
+
+// nuko: ordinary routines opt in. Heartbeats keep their existing two reads by default.
+export const botOrMemoryRoutine = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const thread = (fiber && Context.getOrUndefined(fiber.context, McpInvocationContext))?.thread;
+  return isBotCaller(thread) || (thread?.routineMemoryOf !== undefined && thread.subagent !== true);
+};
+
+export const botOrMemoryReader = (): boolean =>
+  hiddenFromNonBotsExceptHeartbeats() || botOrMemoryRoutine();
+
+/**
+ * nuko: `McpSchema.EnabledWhen` for NukoScript's Bot tool: listed only to a Bot whose programs are
+ * switched on (`NUKO_SCRIPT_BOTS`), so no other Bot's tool list grows. The handler checks again.
+ */
+export const hiddenFromNonScriptBots = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const thread = (fiber && Context.getOrUndefined(fiber.context, McpInvocationContext))?.thread;
+  return isBotCaller(thread) && nukoScriptEnabled(process.env, thread!.threadId);
+};
+
+/** nuko: `McpSchema.EnabledWhen` for a read only a routine that opted in to its Bot's memory lists. */
+export const memoryRoutineOnly = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const thread = (fiber && Context.getOrUndefined(fiber.context, McpInvocationContext))?.thread;
+  return thread?.routineMemoryOf !== undefined && thread.subagent !== true;
+};
+
+/** nuko: `McpSchema.EnabledWhen` for a Bot tool kept in code but offered to no thread or client. */
+export const hiddenFromAll = (): boolean => false;
+
 /** `McpSchema.EnabledWhen` for tools only a client outside a thread drives, such as the CLI. */
 export const hiddenFromThreads = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.thread === undefined;
+};
+
+/**
+ * `McpSchema.EnabledWhen` for workflow tools: outside clients and the CLI see them, and so do Bots
+ * while Workflows are on. No other thread does.
+ */
+export const hiddenFromThreadsExceptBots = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.thread === undefined || (isBotCaller(scope.thread) && scope.workflows === true);
 };
 
 /**

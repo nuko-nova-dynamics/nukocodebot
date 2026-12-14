@@ -1,5 +1,11 @@
+import { stageReportedPullRequest } from "../nuko/openWork/reportedPullRequests.ts"; // nuko:
+import { nukoStageWorkerEnds } from "../nuko/workerHeldEnds.ts"; // nuko:
+import { nukoStageBotReplies, nukoWakeBotReplies } from "../nuko/botChat/replyToSender.ts"; // nuko:
+import { nukoStageUserDeliveries } from "../nuko/notifications/userDeliveryOutbox.ts"; // nuko:
 import {
   CommandId,
+  EventId,
+  nukoReportsUpTo, // nuko:
   type OrchestrationV2Run,
   OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
@@ -41,6 +47,12 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import {
+  nukoDeletedProjectsRefusal,
+  nukoLostManagerAccessRefusal,
+  type NukoCommitGuard,
+} from "../nuko/botChain.ts"; // nuko:
+import { nukoBotRoster } from "../nuko/botRoster.ts"; // nuko:
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
 export class EventSinkWriteError extends Schema.TaggedError<EventSinkWriteError>()(
@@ -110,6 +122,8 @@ export interface EventSinkV2Shape {
   /** Normalize and persist an ordered group against one transaction; publish after its commit. */
   readonly withProviderBatch: <A, E, R>(
     effect: Effect.Effect<A, E, R>,
+    /** An outer batch may wait for already queued snapshots on these written threads. */
+    afterPendingFor?: ReadonlyArray<ThreadId>,
   ) => Effect.Effect<A, E | EventSinkV2Error, R>;
 
   readonly write: (input: {
@@ -124,6 +138,10 @@ export interface EventSinkV2Shape {
     readonly commandId?: CommandId;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly moveTurnItemToEnd?: OrchestrationV2TurnItem["id"];
+    readonly moveTurnItemBefore?: {
+      readonly itemId: OrchestrationV2TurnItem["id"];
+      readonly beforeItemId: OrchestrationV2TurnItem["id"];
+    };
   }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventSinkV2Error>;
   readonly writeWithEffects: (input: {
     /**
@@ -229,6 +247,8 @@ export interface EventSinkV2Shape {
     };
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
+    /** nuko: active local projects and reporting-line managers verified inside this transaction. */
+    readonly nukoCommitGuard?: NukoCommitGuard;
   }) => Effect.Effect<
     {
       readonly receipt: CommandReceiptStore.CommandReceiptV2;
@@ -343,12 +363,11 @@ const layerBase: Layer.Layer<
       events: ReadonlyArray<OrchestrationV2StoredEvent>,
       outcomes: ReadonlyArray<RunOutcome>,
     ) =>
-      runOutcomes
-        .record(outcomes)
-        .pipe(
-          Effect.andThen(eventStore.publishCommitted(events)),
-          Effect.andThen(publishLiveEvents(events)),
-        );
+      runOutcomes.record(outcomes).pipe(
+        Effect.andThen(eventStore.publishCommitted(events)),
+        Effect.andThen(publishLiveEvents(events)),
+        Effect.andThen(nukoWakeBotReplies(effectOutbox, events)), // nuko:
+      );
 
     // Serialize commit and publish; reordered publication makes clients drop earlier sequences.
     const publishLane = yield* Semaphore.make(1);
@@ -521,6 +540,10 @@ const layerBase: Layer.Layer<
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
       moveTurnItemToEnd?: OrchestrationV2TurnItem["id"],
       keepStoredContextUsage = false,
+      moveTurnItemBefore?: {
+        readonly itemId: OrchestrationV2TurnItem["id"];
+        readonly beforeItemId: OrchestrationV2TurnItem["id"];
+      },
     ) => {
       const runOrdinals = new Map(
         events.flatMap((event) =>
@@ -532,21 +555,73 @@ const layerBase: Layer.Layer<
       return Effect.forEach(
         events,
         (input) =>
-          Effect.gen(function* (): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
-            const event = yield* keepNewerContextUsage(
-              yield* keepRecordedAnswer(input),
-              keepStoredContextUsage,
-            );
-            if (event.type !== "turn-item.updated") return event;
-            const payload = yield* turnItemPositions.normalize(
-              event.payload,
-              event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
-              event.payload.id === moveTurnItemToEnd,
-            );
-            return { ...event, payload };
-          }),
+          keepRecordedAnswer(input).pipe(
+            Effect.flatMap((recorded) => keepNewerContextUsage(recorded, keepStoredContextUsage)),
+            Effect.flatMap(
+              (event): Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, unknown> => {
+                if (event.type !== "turn-item.updated") {
+                  return Effect.succeed([event]);
+                }
+                const runOrdinal =
+                  event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId);
+                if (
+                  moveTurnItemBefore !== undefined &&
+                  event.payload.id === moveTurnItemBefore.itemId
+                ) {
+                  return Effect.gen(function* () {
+                    const moved = yield* turnItemPositions.moveBefore({
+                      threadId: event.payload.threadId,
+                      turnItemId: event.payload.id,
+                      beforeTurnItemId: moveTurnItemBefore.beforeItemId,
+                      runId: event.payload.runId,
+                      ...(runOrdinal === undefined ? {} : { runOrdinal }),
+                    });
+                    const out: Array<OrchestrationV2DomainEvent> = [];
+                    if (moved.parkedOrdinal !== undefined) {
+                      const current = yield* projectionStore.getTurnItem({
+                        threadId: event.payload.threadId,
+                        itemId: event.payload.id,
+                      });
+                      if (current !== null) {
+                        out.push({
+                          ...event,
+                          id: EventId.make(`${event.id}:park`),
+                          payload: { ...current, ordinal: moved.parkedOrdinal },
+                        });
+                      }
+                    }
+                    for (const [index, shifted] of moved.shifted.entries()) {
+                      const existing = yield* projectionStore.getTurnItem({
+                        threadId: event.payload.threadId,
+                        itemId: shifted.turnItemId,
+                      });
+                      if (existing === null || existing.ordinal === shifted.ordinal) continue;
+                      out.push({
+                        ...event,
+                        id: EventId.make(`${event.id}:shift:${index}`),
+                        runId: existing.runId ?? event.runId,
+                        nodeId: existing.nodeId ?? event.nodeId,
+                        payload: { ...existing, ordinal: shifted.ordinal },
+                      });
+                    }
+                    out.push({
+                      ...event,
+                      payload:
+                        event.payload.ordinal === moved.ordinal
+                          ? event.payload
+                          : { ...event.payload, ordinal: moved.ordinal },
+                    });
+                    return out;
+                  });
+                }
+                return turnItemPositions
+                  .normalize(event.payload, runOrdinal, event.payload.id === moveTurnItemToEnd)
+                  .pipe(Effect.map((payload) => [{ ...event, payload }]));
+              },
+            ),
+          ),
         { concurrency: 1 },
-      );
+      ).pipe(Effect.map((groups) => groups.flat()));
     };
 
     // The enclosing write or commit span already traces this projection bookkeeping.
@@ -576,9 +651,17 @@ const layerBase: Layer.Layer<
     const applyStoredEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) {
-        yield* Effect.forEach(storedEvents, (stored) => projectionStore.apply(stored.event), {
-          concurrency: 1,
-        });
+        yield* nukoStageWorkerEnds(sql, storedEvents); // nuko:
+        yield* nukoStageBotReplies(sql, effectOutbox, storedEvents); // nuko:
+        yield* nukoStageUserDeliveries(sql, storedEvents); // nuko:
+        yield* Effect.forEach(
+          storedEvents,
+          ({ event }) =>
+            stageReportedPullRequest(sql, projectionStore, event).pipe(
+              Effect.andThen(projectionStore.apply(event)),
+            ),
+          { concurrency: 1 },
+        );
         const sequence = storedEvents.at(-1)?.sequence;
         if (sequence !== undefined) {
           const batch = yield* CurrentProviderBatch;
@@ -613,7 +696,7 @@ const layerBase: Layer.Layer<
 
     const writeEffect = Effect.fn("orchestrationV2.EventSink.write")(function* (
       input: Parameters<EventSinkV2Shape["writeWithEffects"]>[0] &
-        Pick<Parameters<EventSinkV2Shape["write"]>[0], "moveTurnItemToEnd">,
+        Pick<Parameters<EventSinkV2Shape["write"]>[0], "moveTurnItemToEnd" | "moveTurnItemBefore">,
     ) {
       yield* Effect.annotateCurrentSpan({
         "orchestration_v2.command_id": input.commandId ?? null,
@@ -654,6 +737,7 @@ const layerBase: Layer.Layer<
               : events,
             input.moveTurnItemToEnd,
             input.keepStoredContextUsage,
+            input.moveTurnItemBefore,
           );
           const committed = yield* eventStore.append({
             ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
@@ -974,6 +1058,52 @@ const layerBase: Layer.Layer<
                   cancelledEffectIds: [],
                 };
               }
+            }
+          }
+
+          // nuko: Planning does not hold ProjectService's lock, and archive/delete do not hold the
+          // Bot chain lock, so deleted local projects or managers who lost access before commit
+          // must still block saving Bot tool changes.
+          if (input.nukoCommitGuard !== undefined) {
+            const { projectIds, managers, refusalPrefix } = input.nukoCommitGuard;
+            let guardRefusal: string | undefined;
+            if (projectIds !== undefined && projectIds.length > 0) {
+              const active = yield* sql<{ readonly project_id: string }>`
+                SELECT project_id FROM projection_projects
+                WHERE ${sql.in("project_id", projectIds)}
+                  AND deleted_at IS NULL
+              `;
+              const live = new Set(active.map((row) => row.project_id));
+              const gone = projectIds.filter((id) => !live.has(id));
+              if (gone.length > 0) guardRefusal = nukoDeletedProjectsRefusal(gone);
+            }
+            if (guardRefusal === undefined && managers !== undefined && managers.length > 0) {
+              const bots = yield* nukoBotRoster(projectionStore);
+              const lost = managers.find(
+                (managerId) => !nukoReportsUpTo(input.threadId, managerId, bots),
+              );
+              if (lost !== undefined) {
+                guardRefusal = nukoLostManagerAccessRefusal(input.threadId, lost);
+              }
+            }
+            if (guardRefusal !== undefined) {
+              const receipt: CommandReceiptStore.CommandReceiptV2 = {
+                commandId: input.commandId,
+                threadId: input.threadId,
+                commandType: input.commandType,
+                acceptedAt: input.acceptedAt,
+                resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
+                status: "rejected",
+                error:
+                  refusalPrefix === undefined ? guardRefusal : `${refusalPrefix}${guardRefusal}`,
+              };
+              yield* commandReceipts.upsert(receipt);
+              return {
+                receipt,
+                storedEvents: [],
+                committed: false as const,
+                cancelledEffectIds: [],
+              };
             }
           }
 
@@ -1355,7 +1485,22 @@ const layerBase: Layer.Layer<
 
     return EventSinkV2.of({
       consumeProviderEvents: coordinator.consume,
-      withProviderBatch,
+      withProviderBatch: (effect, afterPendingFor) => {
+        const batch = withProviderBatch(effect);
+        if (afterPendingFor === undefined) return batch;
+        return Effect.flatMap(Effect.serviceOption(sql.transactionService), (active) =>
+          Option.isSome(active)
+            ? Effect.fail(
+                new EventSinkWriteError({
+                  eventCount: 0,
+                  cause: new Error(
+                    "Cannot wait for queued provider snapshots inside a transaction.",
+                  ),
+                }),
+              )
+            : coordinator.barrier(batch, afterPendingFor),
+        );
+      },
       write: (input) =>
         writeEffect({ ...input, effects: [] }).pipe(
           Effect.mapError(

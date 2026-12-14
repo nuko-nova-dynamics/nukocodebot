@@ -436,6 +436,12 @@ const fetchNamedReleaseAsset = Effect.fn("cloud.pinned_runtime.fetch_named_relea
 const downloadArchive = Effect.fn("cloud.pinned_runtime.download_archive")(function* (
   input: PinnedRuntimeInstallInput,
 ) {
+  // nuko: cached runtimes work offline; downloading a new one requires a configured mirror.
+  if (!input.releaseBaseUrl?.trim()) {
+    return yield* new PinnedRuntimeInstallError({
+      step: "downloading Nuko without a configured release source",
+    });
+  }
   const platformKey = cliArchivePlatformKey(input.platform, input.arch);
   if (platformKey === undefined) {
     return yield* new PinnedRuntimeInstallError({

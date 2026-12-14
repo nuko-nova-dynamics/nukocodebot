@@ -167,7 +167,7 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
     (effect, request) => {
       const { operation } = request;
       return effect.pipe(
-        Effect.timeoutOption(PI_TIMEOUT_MS),
+        Effect.timeoutOption(request.responseTimeout ?? PI_TIMEOUT_MS),
         Effect.flatMap(
           Option.match({
             onNone: () =>
@@ -192,5 +192,6 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
   return TextGenerationOperations.fromRunner(
     "PiTextGeneration",
     TextGenerationOperations.withoutInvestigation("Pi", runPiJson),
+    { toolFree: true }, // nuko:
   );
 });

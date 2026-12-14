@@ -424,3 +424,31 @@ it.effect.each([
     expect(outcomes).toEqual([]);
   }),
 );
+
+it.effect("maps JSON-RPC -32603 internal errors to orchestration_error (unknown outcome) and -32602 to invalid_request", () =>
+  Effect.gen(function* () {
+    const rpcHttp = (code: number, message: string) => {
+      let n = 0;
+      return HttpClient.make((request) =>
+        Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(
+              n++ < 2 ? "" : JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code, message } }),
+              { status: 200, headers: { "mcp-session-id": "session" } },
+            ),
+          ),
+        ),
+      );
+    };
+    const internalErr = yield* Effect.flip(
+      yield* probeThrough(rpcHttp(-32603, "Internal error after persist")),
+    );
+    expect(internalErr.code).toBe("orchestration_error");
+
+    const invalidParamErr = yield* Effect.flip(
+      yield* probeThrough(rpcHttp(-32602, "Tool 't3_peer_group_cas_commit' not found")),
+    );
+    expect(invalidParamErr.code).toBe("invalid_request");
+  }),
+);

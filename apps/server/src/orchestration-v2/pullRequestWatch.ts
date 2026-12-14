@@ -51,6 +51,39 @@ function isReviewAcknowledgement(remark: PullRequestComment): boolean {
   );
 }
 
+// nuko: The Codex connector edits one summary comment to "Running" when a review starts and again
+// when it finishes, and the finished edit wakes the thread. Only a summary whose state marker and
+// visible status both say every started review is running is quiet; anything else wakes.
+function isCodexReviewRunning(remark: PullRequestComment): boolean {
+  if (remark.author?.login.toLowerCase().replace(/\[bot\]$/, "") !== "chatgpt-codex-connector") {
+    return false;
+  }
+  const head = remark.body.slice(0, 2_000);
+  if (
+    !head.startsWith("<!-- codex-pull-request-review-summary -->") ||
+    !/<summary><strong>Codex Review Summary<\/strong>: 🔄 Running<\/summary>/u.test(head)
+  ) {
+    return false;
+  }
+  const marker = /<!-- codex-review-state:v1 (\{.*?\}) -->/.exec(head)?.[1];
+  if (marker === undefined) return false;
+  let reviews: unknown;
+  try {
+    reviews = JSON.parse(marker);
+  } catch {
+    return false;
+  }
+  if (typeof reviews !== "object" || reviews === null) return false;
+  // Each review must say it is running or has not started; a missing status is unknown, so it wakes.
+  const statuses = Object.values(reviews).map((review: unknown) =>
+    typeof review === "object" && review !== null && "status" in review ? review.status : undefined,
+  );
+  return (
+    statuses.includes("running") &&
+    statuses.every((status) => status === "running" || status === null)
+  );
+}
+
 export function evaluatePullRequestWatch(
   watch: ThreadPullRequestWatch,
   detail: Pick<
@@ -242,7 +275,9 @@ export function evaluatePullRequestWatch(
       remark.author?.login.toLowerCase() !== own
     );
   });
-  const actionable = fresh.filter((remark) => !isReviewAcknowledgement(remark));
+  const actionable = fresh.filter(
+    (remark) => !isReviewAcknowledgement(remark) && !isCodexReviewRunning(remark), // nuko:
+  );
   if (actionable.length > 0) changes.push({ kind: "remarks", remarks: actionable });
   const latest = Math.max(through, ...fresh.map((remark) => Date.parse(activeAt(remark))));
   const atLatest = fresh.filter((remark) => Date.parse(activeAt(remark)) === latest);
@@ -470,6 +505,10 @@ const SUMMARY: Record<PullRequestWatchChange["kind"], string> = {
   "needs-rebase": "rebase required",
   "merge-queue-removed": "removed from merge queue",
 };
+
+// nuko: a wake whose only news, on each pull request it covers, is new comments.
+export const isCommentsOnlyPullRequestWake = (summary: string) =>
+  summary.split("; ").every((part) => new RegExp(`^#\\d+: ${SUMMARY.remarks}$`, "u").test(part));
 
 const WATCHING_CLOSING =
   "Look into each item and act on it as your task requires. This PR stays linked and watched, so do not link, watch, or list it again. End your turn when you are done, and T3 Code wakes you on the next change. When you hand the work back to the user, call unwatch_pull_request first so the thread returns to their inbox.";

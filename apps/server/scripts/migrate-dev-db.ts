@@ -3,7 +3,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as NodeOS from "node:os";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
@@ -22,6 +21,7 @@ import { rebuildMessageSearch } from "../src/orchestration-v2/messageSearchIndex
 import { runMigrations } from "../src/persistence/Migrations.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { devDatabaseHomes, isInstalledDatabaseDestination } from "./nuko/devDatabaseProtection.ts"; // nuko: protect both installed databases.
 
 export class MigrateDevDbNotInWorktreeError extends Schema.TaggedError<MigrateDevDbNotInWorktreeError>()(
   "MigrateDevDbNotInWorktreeError",
@@ -37,7 +37,7 @@ export class MigrateDevDbSharedHomeError extends Schema.TaggedError<MigrateDevDb
   {},
 ) {
   override get message(): string {
-    return "Refusing to rebuild the shared ~/.t3 database. Use an isolated --base-dir.";
+    return "Refusing to modify an installed database in ~/.nuko or ~/.t3. Use an isolated --base-dir or database copy."; // nuko: protect both installed homes.
   }
 }
 
@@ -128,7 +128,7 @@ export interface RunMigrateDevDbInput {
 }
 
 export interface RunMigrateDevDbOptions {
-  /** Test override for the directory writes must never target. */
+  /** Test override for the default snapshot source, which is also protected from writes. */
   readonly sharedHome?: string | undefined;
 }
 
@@ -404,16 +404,20 @@ export const dropResumableFamilies = Effect.fn("dropResumableDevDbFamilies")(fun
       Effect.map((info) => Option.map(info.ino, (ino) => `${info.dev}:${ino}`)),
       Effect.orElseSucceed(() => Option.none<string>()),
     );
-  const sharedHome = path.resolve(options.sharedHome ?? path.join(NodeOS.homedir(), ".t3"));
-  const liveDatabase = path.join(sharedHome, "userdata", "statev2.sqlite");
-  const [target, live] = yield* Effect.all([resolve(databasePath), resolve(liveDatabase)]);
+  // nuko: compare both installed databases and their sidecars.
+  const { protectedHomes } = yield* devDatabaseHomes(options.sharedHome);
+  const liveFiles = [...protectedHomes].flatMap((home) => {
+    const database = path.join(home, "userdata", "statev2.sqlite");
+    return [database, `${database}-wal`, `${database}-shm`];
+  });
+  const [target, livePaths] = yield* Effect.all([
+    resolve(databasePath),
+    Effect.forEach(liveFiles, resolve),
+  ]);
   const targetIdentity = yield* identity(target);
-  const liveIdentities = yield* Effect.forEach(
-    [liveDatabase, `${liveDatabase}-wal`, `${liveDatabase}-shm`],
-    identity,
-  );
+  const liveIdentities = yield* Effect.forEach(liveFiles, identity);
   if (
-    comparable(target) === comparable(live) ||
+    livePaths.some((live) => comparable(target) === comparable(live)) ||
     (Option.isSome(targetIdentity) &&
       liveIdentities.some(
         (candidate) => Option.isSome(candidate) && candidate.value === targetIdentity.value,
@@ -631,9 +635,9 @@ export const runMigrateDevDb = Effect.fn("runMigrateDevDb")(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
-  const sharedHome = path.resolve(options.sharedHome ?? path.join(NodeOS.homedir(), ".t3"));
+  const { sourceHome, protectedHomes } = yield* devDatabaseHomes(options.sharedHome); // nuko: keep the copy source and installed homes protected.
   const sourcePath = path.resolve(
-    input.source ?? path.join(sharedHome, "userdata", "statev2.sqlite"),
+    input.source ?? path.join(sourceHome, "userdata", "statev2.sqlite"),
   );
 
   const baseDir =
@@ -648,15 +652,13 @@ export const runMigrateDevDb = Effect.fn("runMigrateDevDb")(function* (
   const snapshotPath = `${databasePath}.migrate-dev-db-tmp`;
   const lockPath = path.join(stateDir, "migrate-dev-db-lock.sqlite");
 
+  // nuko: a dev directory or its userdata can resolve into an installed home.
+  const ensureIsolatedHome = isInstalledDatabaseDestination(baseDir, stateDir, protectedHomes).pipe(
+    Effect.flatMap((installed) => (installed ? new MigrateDevDbSharedHomeError() : Effect.void)),
+  );
+  yield* ensureIsolatedHome;
   if (!(yield* fs.exists(sourcePath))) {
     return yield* new MigrateDevDbSourceMissingError({ sourcePath });
-  }
-  const [canonicalBaseDir, canonicalSharedHome] = yield* Effect.all([
-    fs.realPath(baseDir).pipe(Effect.orElseSucceed(() => baseDir)),
-    fs.realPath(sharedHome).pipe(Effect.orElseSucceed(() => sharedHome)),
-  ]);
-  if (canonicalBaseDir === canonicalSharedHome) {
-    return yield* new MigrateDevDbSharedHomeError();
   }
   // The seed deletes or writes each of these paths; reject sources resolving to any of them.
   const canonicalSourcePath = yield* fs
@@ -710,6 +712,7 @@ export const runMigrateDevDb = Effect.fn("runMigrateDevDb")(function* (
       }),
     );
     // Checkpoints the destination, so it runs after the copy's legacy guard.
+    yield* ensureIsolatedHome; // nuko: check again before opening the destination for writes.
     yield* ensureNotInUse(databasePath);
 
     // Migrate first so prune queries can use columns missing from older sources.
@@ -738,6 +741,7 @@ export const runMigrateDevDb = Effect.fn("runMigrateDevDb")(function* (
 
     yield* Console.log(`Compacting into ${databasePath}...`);
     // A server may have started during pruning; re-check before replacing its database.
+    yield* ensureIsolatedHome; // nuko: reject a redirected destination before replacing it.
     yield* ensureNotInUse(databasePath);
     yield* removeDatabaseFiles(databasePath);
     yield* Effect.gen(function* () {

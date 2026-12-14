@@ -582,12 +582,16 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
     }).pipe(Effect.asVoid);
 
   // A broken pipe can win the race against the exit that explains it; wait briefly on the live clock.
-  const preferProcessExit = Effect.fn("preferProcessExit")(function* (error: AcpError.AcpError) {
+  // nuko: `accept` limits which observed termination errors replace the fallback.
+  const preferProcessExit = Effect.fn("preferProcessExit")(function* (
+    error: AcpError.AcpError,
+    accept: (exit: AcpError.AcpError) => boolean = () => true, // nuko:
+  ) {
     if (!options.terminationError) return error;
     return yield* options.terminationError.pipe(
       Effect.timeoutOption("250 millis"),
       Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
-      Effect.map(Option.getOrElse(() => error)),
+      Effect.map((exit) => Option.getOrElse(Option.filter(exit, accept), () => error)), // nuko:
     );
   });
 
@@ -1001,7 +1005,11 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
             Effect.andThen(
               Cause.hasInterruptsOnly(cause)
                 ? Effect.void
-                : handleTermination(preferProcessExit(error)),
+                : // An agent that exits before reading stdin fails the first write with EPIPE.
+                  // Keep the write error unless an exit was actually observed.
+                  handleTermination(
+                    preferProcessExit(error, (exit) => exit._tag === "AcpProcessExitedError"), // nuko:
+                  ),
             ),
           );
         },

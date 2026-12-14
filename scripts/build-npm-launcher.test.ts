@@ -158,6 +158,21 @@ it.layer(NodeServices.layer)("build-npm-launcher", (it) => {
           T3CODE_RELEASE_BASE_URL: release.baseUrl,
         };
         const launcher = path.join(packageDir, "bin/t3.mjs");
+        // nuko: a cache miss without a source stops before any download or cache write.
+        const noSource = { ...env, T3CODE_RELEASE_BASE_URL: undefined };
+        const denyFetch =
+          "data:text/javascript,globalThis.fetch=()=>new Response('Unexpected download',{status:403})";
+        const unconfigured = yield* run(process.execPath, ["--import", denyFetch, launcher], {
+          cwd: root,
+          env: noSource,
+        });
+        assert.equal(unconfigured.exitCode, 1);
+        assert.include(
+          unconfigured.stderr,
+          "Set T3CODE_RELEASE_BASE_URL to your Nuko release base URL",
+        );
+        assert.isFalse(yield* fs.exists(path.join(home, "runtime", "versions")));
+
         const first = yield* run(process.execPath, [launcher, "serve", "a b"], {
           cwd: root,
           env,
@@ -180,7 +195,10 @@ it.layer(NodeServices.layer)("build-npm-launcher", (it) => {
         );
 
         const requestsAfterFirst = release.requests.length;
-        const second = yield* run(process.execPath, [launcher, "--version"], { cwd: root, env });
+        const second = yield* run(process.execPath, [launcher, "--version"], {
+          cwd: root,
+          env: noSource,
+        });
         assert.equal(second.exitCode, 0);
         assert.equal(release.requests.length, requestsAfterFirst);
         assert.deepStrictEqual(

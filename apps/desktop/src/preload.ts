@@ -13,6 +13,12 @@ import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 
 import * as IpcChannels from "./ipc/channels.ts";
 import { mergeLegacyLocalStorage } from "./legacyLocalStorageMerge.ts";
+import { nukoMenuBarBridge } from "./nuko/menuBarPreload.ts"; // nuko: menu-bar icon
+// nuko: Glass vibrancy
+import {
+  NUKO_GET_WINDOW_MATERIAL_CHANNEL,
+  NUKO_SET_GLASS_WINDOW_CHANNEL,
+} from "./nuko/glassWindowChannels.ts";
 
 declare const __T3CODE_BUILD_CONNECT_CONFIG__: NonNullable<DesktopBridge["connectConfig"]> | null;
 
@@ -109,6 +115,10 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
 let cachedLocalEnvironmentEnabled: boolean | undefined;
 
 contextBridge.exposeInMainWorld("desktopBridge", {
+  // nuko: Glass vibrancy; the boot script reads the material before first paint.
+  getWindowMaterial: () =>
+    ipcRenderer.sendSync(NUKO_GET_WINDOW_MATERIAL_CHANNEL) === "vibrancy" ? "vibrancy" : "opaque",
+  setGlassWindow: (glass) => ipcRenderer.invoke(NUKO_SET_GLASS_WINDOW_CHANNEL, glass),
   connectConfig: __T3CODE_BUILD_CONNECT_CONFIG__,
   isCustomFrontend: () => ipcRenderer.sendSync(IpcChannels.IS_CUSTOM_FRONTEND_CHANNEL) === true,
   restoreBundledFrontend: () => ipcRenderer.invoke(IpcChannels.RESTORE_BUNDLED_FRONTEND_CHANNEL),
@@ -136,6 +146,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ipcRenderer.on(IpcChannels.SET_NOTIFICATION_BADGE_CHANNEL, handler);
     return () => ipcRenderer.removeListener(IpcChannels.SET_NOTIFICATION_BADGE_CHANNEL, handler);
   },
+  nukoMenuBar: nukoMenuBarBridge(ipcRenderer), // nuko: menu-bar icon
   onTrackpadScrollBegin: (listener) => {
     const handler = () => listener();
     ipcRenderer.on(IpcChannels.TRACKPAD_SCROLL_BEGIN_CHANNEL, handler);

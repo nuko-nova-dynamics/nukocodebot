@@ -1,0 +1,8 @@
+[Unit]
+Description=Nuko update
+After=nuko-catch-up.service
+
+[Service]
+Type=oneshot
+ExecStart="%h/.nuko/maintenance/update.sh"
+UMask=0077

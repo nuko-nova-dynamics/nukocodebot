@@ -1,3 +1,4 @@
+import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { copySnapshot as copySnapshotToClipboard } from "./copySnapshot";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import { filePreviewKind } from "@t3tools/shared/filePreview";
@@ -8,6 +9,8 @@ import {
   type EnvironmentId,
   isThreadMoveMessage,
   type MessageId,
+  nukoLinkedBotIdentity, // nuko:
+  nukoSenderBot, // nuko:
   type ScheduledTaskId,
   type ServerProviderSkill,
   ThreadId,
@@ -104,6 +107,7 @@ import {
   userMessageFileLabel,
 } from "./TimelineUserMessageRow.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { BotAvatar } from "../bot/BotAvatar";
 
 // Drawn inside the media so dark screenshots keep an edge on the dark background.
 const MEDIA_EDGE_CLASS_NAME =
@@ -334,7 +338,7 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
       {modelSwitch ? (
         <ModelSwitchRow environmentId={ctx.activeThreadEnvironmentId} modelSwitch={modelSwitch} />
       ) : null}
-      <UserMessageContent row={row} />
+      {nukoIsFoldedCardAnswerMessage(row.message) ? null : <UserMessageContent row={row} />}
     </>
   );
 }
@@ -602,11 +606,19 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     (attachment) => !isImageAttachment(attachment) && !isFileAttachment(attachment),
   );
   const userMessage = resolveUserMessagePresentation(row.message);
+  const fromAgent = userMessage.attribution === "agent";
+  const senderShell = useQuietThreadShell(fromAgent ? senderRef : null);
+  // Another Bot talks like a person: its message shows in full under its name and avatar.
+  const senderBot = fromAgent
+    ? nukoSenderBot(
+        senderShell,
+        row.message.linkedSender ? nukoLinkedBotIdentity(row.message.linkedSender) : null,
+      ) // nuko:
+    : null;
   // Messages from other agents fold to one line so the user's own messages stay easy to find.
-  const folded = userMessage.attribution === "agent";
+  const folded = fromAgent && senderBot === null;
   const [expanded, setExpanded] = useState(false);
   const revealFoldRef = findRevealRef(() => setExpanded(true));
-  const senderShell = useQuietThreadShell(folded ? senderRef : null);
   const senderTitle = senderShell?.title.trim() || row.message.linkedSender?.title.trim();
   const senderLabel =
     senderTitle || gt({ context: "sender of a message from another agent" })`Agent`;
@@ -983,7 +995,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         floatActions ? "flex-wrap" : "shrink-0",
       )}
     >
-      {folded && senderRef && canOpenSender ? (
+      {fromAgent && senderRef && canOpenSender ? (
         <InlineButton
           onClick={() => ctx.onOpenThread(senderRef.threadId, senderRef.environmentId)}
           tone="muted"
@@ -1036,12 +1048,26 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
       className="group @container flex flex-col items-end gap-1"
       data-user-message-attribution={folded ? "agent" : undefined}
     >
+      {senderBot !== null ? (
+        <div
+          aria-hidden
+          className="me-1 flex items-center gap-1.5 text-xs font-medium text-foreground/80"
+        >
+          <BotAvatar
+            threadId={senderBot.threadId}
+            choice={senderBot.avatar}
+            state="idle"
+            size={18}
+          />
+          <span className="min-w-0 truncate">{senderBot.name}</span>
+        </div>
+      ) : null}
       {userMessage.attribution === "t3code" ? (
         <p
           className="me-1 text-2xs text-muted-foreground/70"
           data-user-message-attribution="t3code"
         >
-          <T>Sent by T3 Code</T>
+          <T>Sent by Nuko</T>
         </p>
       ) : null}
       {/* The row's heading already names the guest for screen readers. */}
@@ -1103,9 +1129,11 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           <MessageAuthorHeading>
             {folded
               ? senderLabel
-              : userMessage.guestName === undefined
-                ? gt({ context: "author of the user's own message" })`You`
-                : gt`${{ name: userMessage.guestName }} (guest)`}
+              : senderBot !== null
+                ? senderBot.name
+                : userMessage.guestName === undefined
+                  ? gt({ context: "author of the user's own message" })`You`
+                  : gt`${{ name: userMessage.guestName }} (guest)`}
           </MessageAuthorHeading>
         )}
         {folded ? (

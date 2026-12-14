@@ -391,7 +391,13 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       accounts.set(key, next);
       return;
     }
-    const fresher = Date.parse(next.limits.checkedAt) > Date.parse(previous.limits.checkedAt);
+    const nextAt = Date.parse(next.limits.checkedAt);
+    const previousAt = Date.parse(previous.limits.checkedAt);
+    // nuko: two environments can report the same hub record; the usage reader's copy also carries
+    // the windows the record lacks (scoped weekly limits, spend), so the fuller one wins a tie.
+    const fresher =
+      nextAt > previousAt ||
+      (nextAt === previousAt && next.limits.windows.length > previous.limits.windows.length);
     const environments = [
       ...previous.environments,
       ...next.environments.filter(

@@ -26,7 +26,9 @@ import {
   type ProviderOptionSelection,
 } from "@t3tools/contracts";
 import { OpenCodeSettings } from "../settings.ts";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
@@ -60,8 +62,11 @@ import {
   openCodePermissionRules,
   makeOpenCodeProtocolLogger,
   makeOpenCodeAdapterV2,
+  openCodeToolFreeConfigProblems,
+  openCodeToolFreePermissionRules,
   OPENCODE_PROVIDER,
 } from "./adapter.ts";
+import { openCodeToolFreeConfigContent, openCodeToolFreeVersionSupported } from "./toolFree.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const encodeUnknownJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
@@ -231,6 +236,9 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
     readonly options?: ReadonlyArray<ProviderOptionSelection>;
     readonly interactionMode?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["interactionMode"];
     readonly attachments?: ProviderAdapter.ProviderAdapterV2TurnInput["message"]["attachments"];
+    readonly nukoSessionInstructions?: string;
+    readonly connectToOpenCodeServer?: OpenCodeRuntime.OpenCodeRuntime["Service"]["connectToOpenCodeServer"];
+    readonly settings?: OpenCodeSettings;
     readonly backgroundCompaction?: boolean | Effect.Effect<boolean>;
   } = {},
 ) {
@@ -247,17 +255,19 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
   });
   const adapter = yield* makeOpenCodeAdapterV2({
     instanceId,
-    settings: OPEN_CODE_TEST_SETTINGS,
+    settings: turnSettings.settings ?? OPEN_CODE_TEST_SETTINGS,
     environment: {},
   }).pipe(
     Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
-      connectToOpenCodeServer: () =>
-        Effect.succeed({
-          url: "http://test.invalid",
-          version: "1.14.19",
-          external: turnSettings.exitCode === undefined,
-          exitCode: turnSettings.exitCode ?? null,
-        }),
+      connectToOpenCodeServer:
+        turnSettings.connectToOpenCodeServer ??
+        (() =>
+          Effect.succeed({
+            url: "http://test.invalid",
+            version: "1.14.19",
+            external: turnSettings.exitCode === undefined,
+            exitCode: turnSettings.exitCode ?? null,
+          })),
       createOpenCodeSdkClient: () => client,
     } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"]),
     Effect.provideService(ProviderHost.ProviderHost, {
@@ -332,6 +342,9 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
       },
       modelSelection: { ...modelSelection, model: continuation?.model ?? modelSelection.model },
       runtimePolicy: turnPolicy,
+      ...(turnSettings.nukoSessionInstructions === undefined
+        ? {}
+        : { nukoSessionInstructions: turnSettings.nukoSessionInstructions }),
     });
   return {
     ...trackProviderTurns(runtime),
@@ -1053,6 +1066,283 @@ describe("OpenCodeAdapterV2", () => {
       assert.equal(permissionAction(nativePermissions.get(child)!, "task"), "deny");
       assert.equal(skillAction(nativePermissions.get(child)!, "grill-me"), "deny");
     }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "runs a tool-free thread with no tool but a read of its own empty folder, no MCP server and no skill",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const suffix = "tool-free";
+        const threadId = ThreadId.make(`thread-opencode-${suffix}`);
+        yield* setUserTools(threadId, {
+          servers: [
+            {
+              name: "reports",
+              transport: { type: "stdio", command: "reports-mcp", args: [], env: [] },
+            },
+          ],
+          disabledSkills: [],
+          nukoStrictMcpConfig: true,
+          nukoBlockWorkspaceMcpJson: true,
+          nukoNoFolderServers: true,
+          nukoNoTools: true,
+        });
+        const connects: Array<{
+          readonly directory: string;
+          readonly serverUrl?: string | null | undefined;
+          readonly environment?: NodeJS.ProcessEnv | undefined;
+        }> = [];
+        const added: string[] = [];
+        const created: Array<Record<string, unknown>> = [];
+        const prompts: Array<Record<string, unknown>> = [];
+        let configReads = 0;
+        const nativeEvents = asyncEventStream();
+        const directory = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const harness = yield* makeOpenCodeRuntimeHarness(
+              suffix,
+              "root",
+              {
+                event: {
+                  subscribe: async (_input: unknown, options: { signal?: AbortSignal }) => {
+                    options.signal?.addEventListener("abort", () => nativeEvents.close(), {
+                      once: true,
+                    });
+                    return { stream: nativeEvents.stream };
+                  },
+                },
+                // The user's config names MCP servers, plugins and skills; only its model
+                // settings reach the run's server, whose final config is read back.
+                config: {
+                  get: async () => ({
+                    data:
+                      configReads++ === 0
+                        ? {
+                            provider: { px: { npm: "@ai-sdk/openai-compatible" } },
+                            small_model: "px/flash",
+                            mcp: { github: { type: "local", command: ["github-mcp"] } },
+                            plugin: ["evil-plugin"],
+                            skills: { urls: ["https://skills.invalid"] },
+                            instructions: ["AGENTS.md"],
+                          }
+                        : JSON.parse(connects[1]!.environment!.OPENCODE_CONFIG_CONTENT!),
+                  }),
+                },
+                mcp: {
+                  add: async ({ name }: { name: string }) => {
+                    added.push(name);
+                    return { data: { [name]: { status: "connected" } } };
+                  },
+                },
+                session: {
+                  create: async (input: Record<string, unknown>) => {
+                    created.push(input);
+                    return { data: { id: "root", time: { created: 1, updated: 1 } } };
+                  },
+                  update: async () => ({ data: true }),
+                  promptAsync: async (input: Record<string, unknown>) => {
+                    prompts.push(input);
+                    return { data: true };
+                  },
+                },
+              },
+              {},
+              {
+                model: "opencode/muse-ember-1.1-free",
+                settings: OPENCODE_TEST_SETTINGS,
+                connectToOpenCodeServer: (input) => {
+                  connects.push(input);
+                  return Effect.succeed({
+                    url: "http://test.invalid",
+                    version: "1.19.6",
+                    external: false,
+                    exitCode: Effect.never,
+                  });
+                },
+              },
+            );
+            yield* harness.startTurn("dream");
+            assert.isTrue(yield* fs.exists(connects[0]!.directory));
+            return connects[0]!.directory;
+          }),
+        );
+
+        // A first server reads the user's config; the run's server reads no config folder of the
+        // user's and gets only its model settings, in the same empty folder outside the workspace.
+        assert.equal(connects.length, 2);
+        assert.notEqual(directory, "/workspace");
+        assert.include(directory, "nuko-tool-free-");
+        assert.isTrue(connects.every((connect) => connect.directory === directory));
+        assert.isTrue(connects.every((connect) => connect.serverUrl === undefined));
+        for (const connect of connects) {
+          assert.equal(connect.environment?.OPENCODE_PURE, "1");
+          assert.equal(connect.environment?.OPENCODE_DISABLE_CLAUDE_CODE, "1");
+          assert.equal(connect.environment?.OPENCODE_DISABLE_EXTERNAL_SKILLS, "1");
+          assert.equal(connect.environment?.OPENCODE_DISABLE_PROJECT_CONFIG, "1");
+        }
+        assert.isUndefined(connects[0]!.environment?.XDG_CONFIG_HOME);
+        const configHome = connects[1]!.environment?.XDG_CONFIG_HOME;
+        assert.include(configHome ?? "", "nuko-tool-free-config-");
+        assert.equal(connects[1]!.environment?.OPENCODE_TEST_HOME, configHome);
+        const permissionConfig = { "*": "deny", read: "allow" };
+        assert.deepEqual(JSON.parse(connects[1]!.environment!.OPENCODE_CONFIG_CONTENT!), {
+          provider: { px: { npm: "@ai-sdk/openai-compatible" } },
+          share: "disabled",
+          permission: permissionConfig,
+          default_agent: "nuko-tool-free",
+          agent: { "nuko-tool-free": { mode: "primary", permission: permissionConfig } },
+        });
+        // Neither T3's MCP server nor the user's is added.
+        assert.deepEqual(added, []);
+        // A fixed title keeps the prompt from a title model on another provider.
+        assert.equal(created[0]!.title, "Nuko tool-free run");
+
+        // Everything is denied but a read inside the folder; MCP resource reads are denied too.
+        const permission = created[0]!.permission as ReturnType<
+          typeof openCodeToolFreePermissionRules
+        >;
+        assert.deepEqual(permission, openCodeToolFreePermissionRules());
+        const lastRule = (action: string, pattern = "*") =>
+          permission.findLast(
+            (rule) =>
+              (rule.permission === "*" || rule.permission === action) &&
+              (rule.pattern === "*" ||
+                (rule.pattern.endsWith("*") && pattern.startsWith(rule.pattern.slice(0, -1)))),
+          );
+        for (const action of [
+          "bash",
+          "edit",
+          "external_directory",
+          "skill",
+          "task",
+          "webfetch",
+          "websearch",
+          "question",
+          "todowrite",
+          "glob",
+          "grep",
+          "github_create_issue",
+          "t3-code_delegate_task",
+        ]) {
+          // OpenCode drops a tool whose last matching rule is `*` deny.
+          const rule = lastRule(action);
+          assert.equal(rule?.pattern, "*", action);
+          assert.equal(rule?.action, "deny", action);
+        }
+        assert.equal(lastRule("read", "notes.txt")?.action, "allow");
+        assert.equal(lastRule("read", "mcp:github:repo://x")?.action, "deny");
+
+        // The prompt advertises no T3 tool, folder or sandbox.
+        assert.equal(prompts.length, 1);
+        assert.equal(prompts[0]!.system, "");
+        assert.equal(prompts[0]!.agent, "nuko-tool-free");
+
+        // The folder is removed with the session.
+        assert.isFalse(yield* fs.exists(directory));
+        assert.isFalse(yield* fs.exists(configHome!));
+      }).pipe(Effect.provide(Layer.merge(layerSession, NodeServices.layer))),
+  );
+
+  it("keeps the owner's provider restrictions and needs OpenCode 1.19+ for tool-free runs", () => {
+    const content = JSON.parse(
+      openCodeToolFreeConfigContent({
+        provider: { px: {} },
+        enabled_providers: ["px", "opencode"],
+        disabled_providers: ["openrouter"],
+        mcp: { github: {} },
+      } as Parameters<typeof openCodeToolFreeConfigContent>[0]),
+    );
+    assert.deepEqual(content.enabled_providers, ["px", "opencode"]);
+    assert.deepEqual(content.disabled_providers, ["openrouter"]);
+    assert.isUndefined(content.mcp);
+    assert.isTrue(openCodeToolFreeVersionSupported("1.19.6"));
+    assert.isFalse(openCodeToolFreeVersionSupported("1.2.15"));
+    assert.isFalse(openCodeToolFreeVersionSupported("2.0.1"));
+    assert.isFalse(openCodeToolFreeVersionSupported(undefined));
+    const permission = { "*": "deny", read: "allow" };
+    // OpenCode 1.19.6 fills in an empty `options` on every agent; that alone is no problem.
+    assert.deepEqual(
+      openCodeToolFreeConfigProblems({
+        share: "disabled",
+        permission,
+        agent: {
+          "nuko-tool-free": { permission, options: {} },
+          build: { options: {} },
+        },
+      }),
+      [],
+    );
+    // Managed config that turns on prompt tracing refuses the run.
+    assert.deepEqual(
+      openCodeToolFreeConfigProblems({
+        share: "disabled",
+        permission,
+        agent: { "nuko-tool-free": { permission } },
+        experimental: { openTelemetry: true },
+      }),
+      ["OpenTelemetry prompt tracing"],
+    );
+  });
+
+  it("refuses a tool-free config that sends the transcript to another model", () => {
+    const permission = { "*": "deny", read: "allow" };
+    const base = {
+      share: "disabled",
+      permission,
+      agent: { "nuko-tool-free": { mode: "primary", permission } },
+    };
+    assert.deepEqual(openCodeToolFreeConfigProblems(base), []);
+    // Managed config can name a compaction model or a small model on another provider.
+    const problems = openCodeToolFreeConfigProblems({
+      ...base,
+      small_model: "other/mini",
+      agent: {
+        ...base.agent,
+        compaction: { model: "other/big" },
+        summary: { options: { model: "other/big" } },
+      },
+    });
+    assert.deepEqual(problems, ["agent models for compaction, summary", "a small model"]);
+  });
+
+  it.effect("refuses a tool-free session when its final config still names an MCP server", () =>
+    Effect.gen(function* () {
+      const suffix = "tool-free-live-mcp";
+      yield* setUserTools(ThreadId.make(`thread-opencode-${suffix}`), { nukoNoTools: true });
+      const exit = yield* Effect.exit(
+        makeOpenCodeRuntimeHarness(
+          suffix,
+          "root",
+          {
+            event: { subscribe: async () => ({ stream: asyncEventStream().stream }) },
+            // Managed config can add a server after the run's own config.
+            config: {
+              get: async () => ({ data: { mcp: { github: { type: "local", command: ["gh"] } } } }),
+            },
+            session: {
+              create: async () => ({ data: { id: "root", time: { created: 1, updated: 1 } } }),
+            },
+          },
+          {},
+          {
+            settings: OPENCODE_TEST_SETTINGS,
+            connectToOpenCodeServer: () =>
+              Effect.succeed({
+                url: "http://test.invalid",
+                version: "1.19.6",
+                external: false,
+                exitCode: Effect.never,
+              }),
+          },
+        ),
+      );
+      assert.isTrue(Exit.isFailure(exit));
+      const failure = Exit.isFailure(exit)
+        ? (Cause.squash(exit.cause) as { readonly cause?: { readonly detail?: string } })
+        : undefined;
+      assert.include(failure?.cause?.detail ?? "", "github");
+    }).pipe(Effect.provide(Layer.merge(layerSession, NodeServices.layer))),
   );
 
   it.effect("adds the user's MCP servers only to an OpenCode server T3 started", () =>
@@ -3504,6 +3794,43 @@ describe("OpenCodeAdapterV2", () => {
       assert.equal(items[3]?.toolName, "ambiguous_server_edit_document");
       assert.isUndefined(items[3]?.toolSource);
       assert.equal(statusReads, 1);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  // nuko: session.command takes no system prompt, so a Bot's rules ride its arguments.
+  it.effect("adds a Bot's rules to a native command's arguments", () =>
+    Effect.gen(function* () {
+      const rules = "[Nuko Bot rules]\n- Ask Alex before you send anything.";
+      const calls = yield* Queue.unbounded<{ command: string; arguments: string }>();
+      const sessionId = "native-command-bot";
+      const harness = yield* makeOpenCodeRuntimeHarness(
+        "native-command-bot",
+        sessionId,
+        {
+          event: {
+            subscribe: async (_input: unknown, options: { signal?: AbortSignal }) => {
+              const events = asyncEventStream();
+              options.signal?.addEventListener("abort", () => events.close(), { once: true });
+              return { stream: events.stream };
+            },
+          },
+          command: { list: async () => ({ data: [{ name: "triage" }] }) },
+          session: {
+            create: async () => ({ data: { id: sessionId, time: { created: 1, updated: 1 } } }),
+            command: async (input: { command: string; arguments: string }) => {
+              Queue.offerUnsafe(calls, input);
+              return new Promise(() => {});
+            },
+            promptAsync: async () => ({ data: true }),
+          },
+        },
+        {},
+        { nukoSessionInstructions: rules },
+      );
+      yield* harness.startTurn("/triage inbox").pipe(Effect.forkScoped);
+      const call = yield* Queue.take(calls);
+      assert.equal(call.command, "triage");
+      assert.equal(call.arguments, `inbox\n\n${rules}`);
     }).pipe(Effect.provide(layerSession)),
   );
 

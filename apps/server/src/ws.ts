@@ -1,3 +1,4 @@
+import { nukoClientAuthorityEditor } from "./nuko/actsForMe.ts"; // nuko:
 import {
   AgentToolsListError,
   GitCommandError,
@@ -158,6 +159,30 @@ import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
+import * as BotService from "./bots/BotService.ts";
+import {
+  captureNukoPush,
+  nukoPushAuthChanges,
+  nukoPushRpcHandlers,
+  withNukoPushSessions,
+} from "./nuko/push/rpc.ts"; // nuko:
+import {
+  nukoUpdateLifecycle,
+  keepNukoUpdateTip,
+  nukoUpdateTipChanges,
+  withNukoUpdateCapability,
+} from "./nuko/serverUpdate.ts"; // nuko:
+import { routineRpcHandlers } from "./nuko/routines/routineRpc.ts";
+import { captureStandbyRpc, standbyRpcHandlers } from "./nuko/standby/rpc.ts"; // nuko:
+import { nukoBoxRpcHandlers } from "./nuko/boxes/badge.ts"; // nuko:
+import {
+  nukoOptionalServicesRpcHandlers,
+  withNukoOptionalServices,
+} from "./nuko/optionalServices.ts"; // nuko:
+import { threadMoveRpcHandlers } from "./nuko/threadProjectMove/rpc.ts"; // nuko:
+import { captureNukoOtherMachines, nukoBotChatRpcHandlers } from "./nuko/botChat/rpc.ts"; // nuko:
+import { nukoRsiRpcHandlers } from "./nuko/rsi/rpc.ts"; // nuko:
+import { nukoBoxSwitchRpcHandlers } from "./nuko/boxes/switchTool.ts"; // nuko:
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
@@ -293,6 +318,7 @@ import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as DefectReporter from "./observability/DefectReporter.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
+import { nukoStampCommandSenderDevice, resolveNukoSessionDevice } from "./nuko/clientDevice.ts"; // nuko:
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { requiredScopeForDeviceList, rpcAuthorizationError } from "./auth/RpcAuthorization.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
@@ -1217,6 +1243,7 @@ const SPLIT_WS_RPC_PREFIXES = [
   "issueTrackers",
   "provider",
   "orchestration",
+  "nuko.botChat",
 ] as const;
 type SplitWsRpc = Extract<
   ServerWsRpc,
@@ -2043,6 +2070,7 @@ export const layerWsRpc = (
       const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
       const mcpSignIn = yield* McpSignIn.McpSignIn;
+      const bots = yield* BotService.BotService;
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
       const canManageProviders = currentSession.scopes.includes(AuthProvidersManageScope);
       const withMcpFailures = (
@@ -2178,6 +2206,12 @@ export const layerWsRpc = (
         yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
       const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+      const nukoResolveSenderDevice = yield* resolveNukoSessionDevice({
+        sql,
+        session: currentSession,
+        analyticsProps: originProps,
+        serverEnvironment,
+      }); // nuko:
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
       yield* Effect.addFinalizer(() =>
@@ -2437,7 +2471,7 @@ export const layerWsRpc = (
       const loadAuthAccessSnapshot = () =>
         Effect.all({
           pairingLinks: serverAuth.listPairingLinks(),
-          clientSessions: serverAuth.listClientSessions(currentSessionId),
+          clientSessions: withNukoPushSessions(serverAuth.listClientSessions(currentSessionId)), // nuko:
           connectDevices: serverAuth.listConnectDevices(),
         }).pipe(
           Effect.mapError(
@@ -2478,7 +2512,12 @@ export const layerWsRpc = (
                 )
               : providerRegistry.getProviders,
             currentSettings: serverSettings.getSettings,
-            environment: serverEnvironment.getDescriptor,
+            environment: serverEnvironment.getDescriptor.pipe(
+              Effect.flatMap((descriptor) =>
+                withNukoUpdateCapability(descriptor, serverSelfUpdate.nuko),
+              ),
+              Effect.flatMap(withNukoOptionalServices),
+            ), // nuko:
             auth: serverAuth.getDescriptor(),
             scratchWorkspaceRoot: managedFolders.scratchRoot,
             lastEventLoopStall: eventLoopMonitor.latestNoticeableStall,
@@ -2736,18 +2775,24 @@ export const layerWsRpc = (
                   (command.type === "prepared-run.retry"
                     ? threadLaunch.retryPreparation(command)
                     : ThreadMessageIntake.dispatchCommand(
-                        ThreadManagementService.withCreationProvenance(command, {
-                          createdBy: "user",
-                          creationSource:
-                            ("creationSource" in command ? command.creationSource : undefined) ??
-                            "web",
-                        }),
+                        nukoStampCommandSenderDevice(
+                          ThreadManagementService.withCreationProvenance(command, {
+                            createdBy: "user",
+                            creationSource:
+                              ("creationSource" in command ? command.creationSource : undefined) ??
+                              "web",
+                          }),
+                          nukoResolveSenderDevice,
+                        ), // nuko:
                         {
                           managesProviders:
                             currentSession.scopes.includes(AuthProvidersManageScope),
                         },
                       )
-                  ).pipe(Effect.provide(intakeContext)),
+                  ).pipe(
+                    nukoClientAuthorityEditor(currentSession.scopes),
+                    Effect.provide(intakeContext),
+                  ), // nuko:
                 )
                 .pipe(
                   Effect.tap((result) =>
@@ -2993,6 +3038,7 @@ export const layerWsRpc = (
                             : projected,
                           snapshotSequence: snapshot.snapshotSequence,
                           pruneOffWindowMessages,
+                          ...(snapshot.hasOlderRows === true ? { hasOlderRows: true } : {}),
                         }).projection;
                         return input.fields !== undefined ? sliceProjection(bounded) : bounded;
                       }),
@@ -3055,6 +3101,9 @@ export const layerWsRpc = (
                                 ...(input.initialMessage.context === undefined
                                   ? {}
                                   : { context: input.initialMessage.context }),
+                                nukoSenderDevice: nukoResolveSenderDevice(
+                                  input.creationSource ?? "web",
+                                ), // nuko:
                               },
                             }),
                         createdBy: "user",
@@ -3258,12 +3307,18 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.serverProbe]: (_input) =>
           Effect.map(DateTime.now, (now) => ({ serverTime: DateTime.formatIso(now) })),
-        [WS_METHODS.serverGetConfig]: (_input) =>
+        [WS_METHODS.serverGetConfig]: (input) =>
           loadServerConfig({
             usageLimitsCommand: false,
             workspaceSnapshotsOnDemand: false,
             deferOpenDiscovery: false,
-          }),
+          }).pipe(
+            Effect.tap(() =>
+              input.nukoRefreshTip
+                ? (serverSelfUpdate.nuko?.refreshTip.pipe(Effect.forkDetach) ?? Effect.void)
+                : Effect.void,
+            ),
+          ), // nuko:
         [WS_METHODS.serverSearchAcpRegistry]: (input) =>
           acpRegistryCatalog
             .search(input)
@@ -3496,6 +3551,24 @@ export const layerWsRpc = (
         [WS_METHODS.mcpAppsToolInfo]: (input) => mcpAppRequests.toolInfo(input),
         [WS_METHODS.mcpAppsUpdateModelContext]: (input) => mcpAppRequests.updateModelContext(input),
         [WS_METHODS.mcpAppsReadResource]: (input) => mcpAppRequests.readResource(input),
+        [WS_METHODS.botFilesRead]: (input) => bots.readFiles(input),
+        [WS_METHODS.botFilesWrite]: (input) => bots.writePreferences(input),
+        [WS_METHODS.botNoteRead]: (input) => bots.readNote(input),
+        [WS_METHODS.botNoteWrite]: (input) => bots.writeNote(input),
+        [WS_METHODS.botNoteDelete]: (input) => bots.deleteNote(input),
+        [WS_METHODS.botStart]: (input) => bots.start(input),
+        [WS_METHODS.botCreate]: (input) =>
+          bots.create(input).pipe(nukoClientAuthorityEditor(currentSession.scopes)), // nuko:
+        // nuko: routine RPCs.
+        ...(yield* routineRpcHandlers(currentSession.scopes)),
+        ...(yield* nukoPushRpcHandlers(currentSession)), // nuko:
+        ...(yield* standbyRpcHandlers), // nuko:
+        ...(yield* threadMoveRpcHandlers), // nuko:
+        ...(yield* nukoBotChatRpcHandlers(currentSession)), // nuko:
+        ...(yield* nukoRsiRpcHandlers()), // nuko:
+        ...(yield* nukoBoxRpcHandlers), // nuko:
+        ...(yield* nukoBoxSwitchRpcHandlers), // nuko:
+        ...(yield* nukoOptionalServicesRpcHandlers), // nuko:
         [WS_METHODS.providerMcpSignInStart]: (input) => mcpSignIn.start(input),
         [WS_METHODS.providerMcpSignInComplete]: (input) => mcpSignIn.complete(input),
         [WS_METHODS.mcpGatewayServers]: () => mcpSignIn.gatewayServers,
@@ -4634,10 +4707,8 @@ export const layerWsRpc = (
                 managedFolders.settledScratchRoot,
                 { discoveryDeltas: input.discoveryDeltas === true },
               );
-              const events = Stream.concat(
-                rpcInitialItems([
-                  { version: 1 as const, type: "snapshot" as const, config: initialConfig },
-                ]),
+              // nuko: named so the Nuko update tip can merge into it below.
+              const configUpdates =
                 input.providerStatusDeltas === true || input.checkStampDeltas === true
                   ? updates.pipe(
                       withConfigDeltas(initialConfig.providers, {
@@ -4645,7 +4716,17 @@ export const layerWsRpc = (
                         checkStampDeltas: input.checkStampDeltas === true,
                       }),
                     )
-                  : updates,
+                  : updates;
+              const nukoTip = nukoUpdateTipChanges(
+                serverSelfUpdate.nuko,
+                input.nukoUpdateTip,
+                initialConfig.environment.capabilities.nukoUpdate,
+              ); // nuko:
+              const events = Stream.concat(
+                rpcInitialItems([
+                  { version: 1 as const, type: "snapshot" as const, config: initialConfig },
+                ]),
+                nukoTip ? keepNukoUpdateTip(Stream.merge(configUpdates, nukoTip)) : configUpdates, // nuko:
               );
               return keybindingsOverridesOnly || modelCapabilityProfiles || sparseSettings
                 ? events.pipe(
@@ -4658,7 +4739,7 @@ export const layerWsRpc = (
                 : events;
             }),
           ),
-        [WS_METHODS.subscribeServerLifecycle]: (_input) =>
+        [WS_METHODS.subscribeServerLifecycle]: (input) =>
           Stream.unwrap(
             Effect.gen(function* () {
               const liveBuffer = yield* Queue.unbounded<ServerLifecycleStreamEvent>();
@@ -4675,7 +4756,13 @@ export const layerWsRpc = (
               const liveEvents = Stream.fromQueue(liveBuffer).pipe(
                 Stream.filter((event) => event.sequence > snapshot.sequence),
               );
-              return Stream.concat(rpcInitialItems(snapshotEvents), liveEvents);
+              const normal = Stream.concat(rpcInitialItems(snapshotEvents), liveEvents);
+              const nukoUpdates = nukoUpdateLifecycle(
+                serverSelfUpdate.nuko,
+                input.nukoUpdate,
+                lifecycleEvents.snapshot,
+              ); // nuko:
+              return nukoUpdates ? Stream.merge(normal, nukoUpdates) : normal; // nuko:
             }),
           ),
         [WS_METHODS.subscribeAuthAccess]: (_input) =>
@@ -4692,7 +4779,8 @@ export const layerWsRpc = (
                 { startImmediately: true },
               );
               yield* Effect.forkScoped(
-                Stream.runForEach(sessions.streamChanges, (change) =>
+                Stream.runForEach(yield* nukoPushAuthChanges(sessions.streamChanges), (change) =>
+                  // nuko:
                   Queue.offer(liveBuffer, change),
                 ),
                 { startImmediately: true },
@@ -4774,6 +4862,9 @@ export const layer = Layer.unwrap(
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
+    const pushRpc = yield* captureNukoPush; // nuko:
+    const standbyRpc = yield* captureStandbyRpc; // nuko:
+    const otherMachinesRpc = yield* captureNukoOtherMachines; // nuko:
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const sql = yield* SqlClient.SqlClient;
     return HttpRouter.add(
@@ -4860,54 +4951,62 @@ export const layer = Layer.unwrap(
                     ...(isTailscalePeerRequest(request) ? { tailscalePeer: true as const } : {}),
                   }
                 : undefined,
-            ).pipe(
-              Layer.provideMerge(RpcSerialization.layerJson),
-              // Handler-context reporters see only request defects, not server-wide defects.
-              Layer.provide(DefectReporter.layer),
-              Layer.provide(AcpRegistrySessions.layer),
-              Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
-              // Installs outlive the connection that started them and lock across clients.
-              Layer.provide(
-                Layer.succeed(
-                  ProviderMaintenanceRunner.ProviderMaintenanceRunner,
-                  providerMaintenanceRunner,
+            )
+              .pipe(
+                Layer.provideMerge(RpcSerialization.layerJson),
+                Layer.provide(pushRpc(yield* Effect.scope)), // nuko:
+                Layer.provide(standbyRpc), // nuko:
+                Layer.provide(otherMachinesRpc), // nuko:
+              )
+              .pipe(
+                // Handler-context reporters see only request defects, not server-wide defects.
+                Layer.provide(DefectReporter.layer),
+                Layer.provide(AcpRegistrySessions.layer),
+                Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
+                // Installs outlive the connection that started them and lock across clients.
+                Layer.provide(
+                  Layer.succeed(
+                    ProviderMaintenanceRunner.ProviderMaintenanceRunner,
+                    providerMaintenanceRunner,
+                  ),
                 ),
-              ),
-              Layer.provide(Layer.succeed(NpmRelease.NpmRelease, npmRelease)),
-              Layer.provide(Layer.succeed(ServerSelfUpdate.ServerSelfUpdate, serverSelfUpdate)),
-              // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
-              Layer.provide(Layer.succeed(PullRequestService.PullRequestService, pullRequests)),
-              Layer.provide(Layer.succeed(IssueService.IssueService, issues)),
-              Layer.provide(Layer.succeed(ThreadIssueService.ThreadIssueService, threadIssues)),
-              Layer.provide(
-                Layer.succeed(IssueTrackerConnections.IssueTrackerConnections, issueTrackers),
-              ),
-              Layer.provide(OtlpEndpointCheck.layer),
-              Layer.provide(
-                Layer.succeed(
-                  PullRequestReviewGuideService.PullRequestReviewGuideService,
-                  reviewGuides,
+                Layer.provide(Layer.succeed(NpmRelease.NpmRelease, npmRelease)),
+                Layer.provide(Layer.succeed(ServerSelfUpdate.ServerSelfUpdate, serverSelfUpdate)),
+                // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
+                Layer.provide(Layer.succeed(PullRequestService.PullRequestService, pullRequests)),
+                Layer.provide(Layer.succeed(IssueService.IssueService, issues)),
+                Layer.provide(Layer.succeed(ThreadIssueService.ThreadIssueService, threadIssues)),
+                Layer.provide(
+                  Layer.succeed(IssueTrackerConnections.IssueTrackerConnections, issueTrackers),
                 ),
-              ),
-              Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),
-              Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
-              Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
-              Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),
-              Layer.provide(Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff)),
-              Layer.provide(
-                SourceControlDiscovery.layer.pipe(
-                  Layer.provide(
-                    SourceControlProviderRegistry.layer.pipe(
-                      Layer.provide(SourceControlBuiltInDrivers.layer),
-                      Layer.provideMerge(GitVcsDriver.layer),
-                      Layer.provide(
-                        VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer)),
+                Layer.provide(OtlpEndpointCheck.layer),
+                Layer.provide(
+                  Layer.succeed(
+                    PullRequestReviewGuideService.PullRequestReviewGuideService,
+                    reviewGuides,
+                  ),
+                ),
+                Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),
+                Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
+                Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
+                Layer.provide(
+                  Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing),
+                ),
+                Layer.provide(Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff)),
+                Layer.provide(
+                  SourceControlDiscovery.layer.pipe(
+                    Layer.provide(
+                      SourceControlProviderRegistry.layer.pipe(
+                        Layer.provide(SourceControlBuiltInDrivers.layer),
+                        Layer.provideMerge(GitVcsDriver.layer),
+                        Layer.provide(
+                          VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer)),
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
           ),
         );
         const splitFrames = url.value.searchParams.has(SOCKET_FRAME_PARTS_QUERY_PARAM);

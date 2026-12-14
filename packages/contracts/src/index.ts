@@ -51,6 +51,23 @@ export * from "./threadMetadataMcp.ts";
 export * from "./threadPullRequest.ts";
 export * from "./threadSearch.ts";
 export * from "./threadTags.ts";
+export * from "./bots.ts";
+export * from "./nuko.ts"; // nuko:
+// nuko: routines, Bot-owned scheduled tasks.
+export * from "./nuko/routines.ts";
+export * from "./nuko/push.ts"; // nuko:
+export * from "./nuko/pushStatus.ts"; // nuko:
+export * from "./nuko/standby.ts"; // nuko:
+export * from "./nuko/standbyChat.ts"; // nuko:
+export * from "./nuko/botChat.ts"; // nuko:
+export * from "./nuko/botGroupChat.ts"; // nuko:
+export * from "./nuko/relayHealth.ts"; // nuko:
+export * from "./nuko/optionalServices.ts"; // nuko:
+export * from "./nuko/threadMove.ts"; // nuko:
+export * from "./nuko/rsi.ts"; // nuko:
+export * from "./nuko/boxes.ts"; // nuko:
+export * from "./nuko/ownerValue.ts"; // nuko:
+export { type NukoWorkerLastItem, type NukoWorkerToolOutcome } from "./nuko/workerActivity.ts"; // nuko:
 export * from "./threadTitle.ts";
 export * from "./t3ProjectFile.ts";
 export * from "./editor.ts";
@@ -81,4 +98,11 @@ export * from "./secretReference.ts";
 export * from "./settingsSecretValue.ts";
 export * from "./clientRpcPermissions.ts";
 
+export {
+  NUKO_OWNER_QUOTE_MAX_CHARS,
+  NukoBotTurn,
+  nukoAgentText,
+  nukoBotTurnMarkers,
+  setNukoBotTurnOwnerName,
+} from "./nuko/botTurnNote.ts"; // nuko:
 export * from "./readAloud.ts";

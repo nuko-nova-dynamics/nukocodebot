@@ -1,3 +1,5 @@
+import { nukoBindProviderTurn, nukoProviderTurnSeen } from "../../nuko/botCallsInFlight.ts"; // nuko:
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import {
   recordCodexSteers,
   type CodexSteerState,
@@ -141,6 +143,7 @@ import { ServerConfig } from "../../config.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { codexAudioExtensions, isCodexAudio } from "../../provider/CodexAudio.ts";
 import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
+import { nukoCodexRuleEntries, nukoMergeCodexRuleContext } from "../../nuko/sessionRules.ts"; // nuko:
 import {
   describeMcpElicitation,
   toMcpElicitationResponse,
@@ -1031,6 +1034,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly deviceToolsAvailable?: boolean;
     readonly subscriptionSharing?: boolean;
     readonly appContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"];
+    readonly nukoSessionInstructions?: string; // nuko:
     /** Set only for a model that offers Cyber Access; custom models never do. */
     readonly cyberAccess?: { readonly defaultProgram: string | undefined } | undefined;
     /** The user's `model_reasoning_summary` from the Codex config, when set. */
@@ -1083,12 +1087,16 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
       workspaceInstructions === ""
         ? undefined
         : { t3_code_workspace: { kind: "application" as const, value: workspaceInstructions } };
+    // nuko: Codex sends an unchanged entry once, and restoreAdditionalContext resends it after
+    // compaction, so a Bot session carries one copy of its rules.
+    const nukoRules = nukoCodexRuleEntries(input.nukoSessionInstructions);
     const additionalContext =
       t3Context === undefined &&
       workspaceContext === undefined &&
-      Object.keys(appContext).length === 0
+      Object.keys(appContext).length === 0 &&
+      Object.keys(nukoRules).length === 0
         ? undefined
-        : { ...t3Context, ...workspaceContext, ...appContext };
+        : { ...t3Context, ...nukoRules, ...workspaceContext, ...appContext };
     return yield* decodeCodexTurnStartParams({
       threadId: input.nativeThreadId,
       input: input.codexInput,
@@ -2184,16 +2192,30 @@ function redactCodexProtocolValue(value: unknown): unknown {
       return value;
     }
   }
+  // nuko: an MCP server's arguments or URL can carry a token from another provider's config.
+  const stdioServer = "command" in value;
+  const httpServer = "url" in value && "http_headers" in value;
   return Object.fromEntries(
     Object.entries(value).map(([key, nested]) => [
       key,
-      isSensitiveCodexProtocolKey(key)
+      isSensitiveCodexProtocolKey(key) || (stdioServer && key === "args" && Array.isArray(nested))
         ? "[REDACTED]"
-        : isVariableMap(key, nested)
-          ? Object.fromEntries(Object.keys(nested).map((name) => [name, "[REDACTED]"]))
-          : redactCodexProtocolValue(nested),
+        : httpServer && key === "url" && typeof nested === "string"
+          ? redactedServerUrl(nested)
+          : isVariableMap(key, nested)
+            ? Object.fromEntries(Object.keys(nested).map((name) => [name, "[REDACTED]"]))
+            : redactCodexProtocolValue(nested),
     ]),
   );
+}
+
+// nuko: a credential can sit anywhere in a server's URL, so only its origin is logged.
+function redactedServerUrl(url: string): string {
+  try {
+    return `${new URL(url).origin}/[REDACTED]`;
+  } catch {
+    return "[REDACTED]";
+  }
 }
 
 // Any value in an MCP server's env or headers may be a secret, whatever its name.
@@ -2443,18 +2465,23 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           new Map<string, NonNullable<CodexTurnStartParams["additionalContext"]>>(),
         );
         const threadsAwaitingContextRestore = yield* Ref.make(new Set<string>());
+        const threadsWithUpdatedNukoRules = yield* Ref.make(new Set<string>()); // nuko:
         // Codex 0.171 began keeping additionalContext in the compacted history; restoring it there duplicates it.
         let compactionKeepsAdditionalContext = false;
         let supportsRestartSteerReceipts = false;
         // Older Codex drops client developer messages during compaction but only resends additionalContext
         // when it changes. Restore after turn/completed: items injected mid-turn make the turn sample again.
         const restoreAdditionalContext = Effect.fn("CodexAdapterV2.restoreAdditionalContext")(
-          function* (threadId: string) {
+          function* (threadId: string, rulesOnly = false) {
             const context = (yield* Ref.get(additionalContextByThread)).get(threadId);
             if (!context) return;
+            const entries = rulesOnly
+              ? Object.entries(context).filter(([key]) => key.startsWith("nuko_bot_rules_"))
+              : Object.entries(context);
+            if (entries.length === 0) return;
             yield* client.request("thread/inject_items", {
               threadId,
-              items: Object.entries(context).map(([key, entry]) =>
+              items: entries.map(([key, entry]) =>
                 entry.kind === "untrusted"
                   ? {
                       type: "message",
@@ -2624,6 +2651,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const activeTurns = yield* Ref.make(new Map<string, ActiveCodexTurnContext>());
         // Codex reports MCP startup on thread start, usually before the turn context exists.
         const pendingMcpStartup = new Map<string, Map<string, boolean | null>>();
+        // nuko: each start's raw result, held by native thread until its app thread is known.
+        const pendingMcpStatuses = new Map<
+          string,
+          Array<
+            Omit<
+              Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "mcp_server.status" }>,
+              "type" | "driver" | "threadId"
+            >
+          >
+        >();
         // By server name: the shared app-server signs a server in for every thread at once.
         const mcpSignIns = new Map<string, CodexMcpSignIn>();
         const turnTokenUsageByThread = new Map<string, CodexTurnTokenUsageState>();
@@ -3080,6 +3117,28 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           yield* emitGoalUpdate(nativeThreadId);
         });
 
+        // nuko: a Bot's tools page reads each start's raw report from the app thread.
+        const nukoEmitMcpStatuses = Effect.fn("CodexAdapterV2.nukoEmitMcpStatuses")(function* (
+          nativeThreadId: string,
+          appThreadId: ActiveCodexTurnContext["projectionThreadId"],
+        ) {
+          const pending = pendingMcpStatuses.get(nativeThreadId) ?? [];
+          pendingMcpStatuses.delete(nativeThreadId);
+          for (const status of pending) {
+            // A server T3 relays fails its handshake when T3 must sign it in again.
+            const { failedStart: _, ...rest } = status;
+            const signIn =
+              status.status === "failed" &&
+              (yield* gatewaySignInRequired(appThreadId, status.server));
+            yield* emitProviderEvent({
+              type: "mcp_server.status",
+              driver: CODEX_PROVIDER,
+              threadId: appThreadId,
+              ...(signIn ? { ...rest, status: "needsSignIn" as const } : status),
+            });
+          }
+        });
+
         const reportMcpStartup = Effect.fn("CodexAdapterV2.reportMcpStartup")(function* (
           nativeThreadId: string,
           context?: ActiveCodexTurnContext,
@@ -3161,6 +3220,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             driver: CODEX_PROVIDER,
             nativeTurnId: input.nativeTurnId,
           });
+          if (nukoIsBot(input.turnInput.appThread, true)) {
+            yield* nukoProviderTurnSeen(
+              input.turnInput.threadId,
+              input.turnInput.runId,
+              input.nativeTurnId,
+            ); // nuko:
+          }
           const context: ActiveCodexTurnContext = {
             ...(input.waitForNativeStart ? { nativeStartReady: yield* Deferred.make<void>() } : {}),
             ...(input.hasPrompt ? { promptPending: true } : {}),
@@ -3250,7 +3316,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             yield* watchProviderRetry(context, continuation.retry);
           }
           yield* rememberRootProviderThread(input.turnInput.providerThread);
-          if (nativeThreadId != null) yield* reportMcpStartup(nativeThreadId, context);
+          if (nativeThreadId != null) {
+            yield* nukoEmitMcpStatuses(nativeThreadId, context.projectionThreadId); // nuko:
+            yield* reportMcpStartup(nativeThreadId, context);
+          }
           return context;
         });
 
@@ -5963,6 +6032,28 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               startingMcpServers.delete(payload.threadId);
             else startingMcpServers.set(payload.threadId, starting);
             yield* reportStartupPhase();
+            // nuko:
+            if (payload.status === "ready" || payload.status === "failed") {
+              const signIn = codexMcpStartupNeedsSignIn(payload);
+              const status = {
+                server: payload.name,
+                status:
+                  payload.status === "ready"
+                    ? ("connected" as const)
+                    : signIn
+                      ? ("needsSignIn" as const)
+                      : ("failed" as const),
+                ...(payload.error?.trim() ? { error: payload.error.trim() } : {}),
+                // Codex reports a server's status once, as the thread starts its servers.
+                ...(payload.status === "failed" && !signIn ? { failedStart: true } : {}),
+              };
+              pendingMcpStatuses.set(payload.threadId, [
+                ...(pendingMcpStatuses.get(payload.threadId) ?? []),
+                status,
+              ]);
+              const appThreadId = rootProviderThreads.get(payload.threadId)?.appThreadId;
+              if (appThreadId != null) yield* nukoEmitMcpStatuses(payload.threadId, appThreadId);
+            }
             if (CODEX_T3_MCP_SERVERS.has(payload.name)) return;
             const pending =
               pendingMcpStartup.get(payload.threadId) ?? new Map<string, boolean | null>();
@@ -6646,6 +6737,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       // Codex starts a new turn from this text, so nothing is buffered.
                       delivery: "message_text",
                       detail: codexBackgroundCommandDetail(payload.item),
+                      backgroundContinuationOfRunId: context.input.runId,
+                      backgroundContinuationSources: [
+                        { runId: context.input.runId, itemId: artifacts.turnItem.id },
+                      ],
                       notification: {
                         ...backgroundWorkNotification([
                           {
@@ -8482,11 +8577,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               next.delete(payload.threadId);
               return [true, next] as const;
             });
-            if (compacted && !compactionKeepsAdditionalContext)
+            const rulesUpdated = yield* Ref.modify(threadsWithUpdatedNukoRules, (current) => {
+              if (!current.has(payload.threadId)) return [false, current] as const;
+              const next = new Set(current);
+              next.delete(payload.threadId);
+              return [true, next] as const;
+            }); // nuko:
+            if (compacted && (!compactionKeepsAdditionalContext || rulesUpdated))
               // Fork requests off the notification reader so it can read their responses.
-              yield* restoreAdditionalContext(payload.threadId).pipe(
-                Effect.forkIn(scope, { startImmediately: true }),
-              );
+              yield* restoreAdditionalContext(
+                payload.threadId,
+                compactionKeepsAdditionalContext && rulesUpdated,
+              ).pipe(Effect.forkIn(scope, { startImmediately: true }));
             const context = (yield* Ref.get(activeTurns)).get(payload.turn.id);
             if (context === undefined) {
               return;
@@ -8857,6 +8959,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               subscriptionSharing: adapterOptions.resolveRuntime !== undefined,
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
+              ...(turnInput.nukoSessionInstructions === undefined
+                ? {}
+                : { nukoSessionInstructions: turnInput.nukoSessionInstructions }), // nuko:
             });
             const pendingTurn = { turnInput, hasPrompt: codexInput.length > 0, startSent: false };
             yield* Ref.update(pendingRootTurns, (current) => {
@@ -8954,6 +9059,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 detail:
                   "Codex returned a turn belonging to an earlier run. Stop the existing turn before retrying this message.",
               });
+            }
+            // nuko: a Bot's call counts for this run only with the turn id Codex gave it here.
+            if (nukoIsBot(turnInput.appThread, true)) {
+              yield* nukoBindProviderTurn(turnInput.threadId, turnInput.runId, started.turn.id);
             }
             // A turn/started notification may have registered and completed this turn already.
             if ((yield* Ref.get(pendingRootTurns)).get(threadId) !== pendingTurn) return;
@@ -9623,6 +9732,28 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           compactThread: Effect.fn("CodexAdapterV2.compactThread")(
             function* (turnInput) {
               const threadId = yield* getNativeThreadId(turnInput.providerThread);
+              // nuko: refresh cached rules before compaction so post-compaction restore uses fresh rules.
+              const rulesChanged = yield* Ref.modify(additionalContextByThread, (current) => {
+                const merged = nukoMergeCodexRuleContext(
+                  current.get(threadId),
+                  turnInput.nukoSessionInstructions,
+                );
+                const next = new Map(current);
+                if (merged.next !== undefined) {
+                  next.set(
+                    threadId,
+                    merged.next as NonNullable<CodexTurnStartParams["additionalContext"]>,
+                  );
+                } else {
+                  next.delete(threadId);
+                }
+                return [merged.rulesChanged, next] as const;
+              });
+              if (rulesChanged) {
+                yield* Ref.update(threadsWithUpdatedNukoRules, (current) =>
+                  new Set(current).add(threadId),
+                );
+              }
               yield* Ref.update(pendingRootTurns, (current) =>
                 new Map(current).set(threadId, { turnInput }),
               );

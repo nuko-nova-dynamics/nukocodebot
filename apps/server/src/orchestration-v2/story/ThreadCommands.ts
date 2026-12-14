@@ -3,6 +3,7 @@ import {
   type CommandId,
   type MessageId,
   type ModelSelection,
+  type NukoBotTurn,
   type OrchestrationV2Command,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2Notification,
@@ -105,6 +106,7 @@ interface SendOptions {
   readonly freshContext?: boolean;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly notification?: OrchestrationV2Notification;
+  readonly nukoBotTurn?: NukoBotTurn; // nuko:
 }
 
 const dispatchMessage = (
@@ -131,6 +133,7 @@ const dispatchMessage = (
   ...(options.freshContext === undefined ? {} : { freshContext: options.freshContext }),
   ...(options.scheduledTaskId === undefined ? {} : { scheduledTaskId: options.scheduledTaskId }),
   ...(options.notification === undefined ? {} : { notification: options.notification }),
+  ...(options.nukoBotTurn === undefined ? {} : { nukoBotTurn: options.nukoBotTurn }), // nuko:
   dispatchMode,
   createdBy: options.createdBy ?? "user",
   creationSource: options.creationSource ?? "web",

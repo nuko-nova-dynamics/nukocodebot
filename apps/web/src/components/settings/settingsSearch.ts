@@ -407,6 +407,17 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    // nuko: the Bots-first layout (apps/web/src/nuko/layout).
+    id: "nuko-layout",
+    title: msg({ context: "setting: how the app is arranged" })`Layout`,
+    to: "/settings/appearance",
+    searchTerms: [
+      msg(
+        "bots first conversations classic home threads switch contacts messages workers navigation tab bar",
+      ),
+    ],
+  },
+  {
     id: "chat-width",
     title: msg("Chat width"),
     to: "/settings/appearance",
@@ -589,6 +600,16 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [
       msg(
         "hide tool calls commands edits searches work log activity quiet chat zen final answers only",
+      ),
+    ],
+  },
+  {
+    id: "bot-developer-view",
+    title: msg("Bot developer view"),
+    to: "/settings/chat",
+    searchTerms: [
+      msg(
+        "bot developer view system activity hidden messages pre-compaction flush compact idle logging debug wakes",
       ),
     ],
   },
@@ -1013,6 +1034,50 @@ const SETTINGS_SEARCH_ITEMS = [
       msg("new worktrees start remote origin latest fetched branch local"),
     ],
   },
+  // nuko: the Bots' owner
+  {
+    id: "nuko-owner-name",
+    title: msg("Your name"),
+    to: "/settings/threads",
+    scope: "environment",
+    searchTerms: [msg("bots owner name call me user")],
+  },
+  {
+    id: "nuko-owner-pronouns",
+    title: msg("Your pronouns"),
+    to: "/settings/threads",
+    scope: "environment",
+    searchTerms: [msg("bots owner pronouns he she they")],
+  },
+  // nuko: optional services
+  {
+    id: "nuko-optional-shared-memory",
+    title: msg("Shared memory"),
+    to: "/settings/threads",
+    scope: "environment",
+    searchTerms: [msg("optional services bots memory remember hindsight honcho graphiti")],
+  },
+  {
+    id: "nuko-optional-1password",
+    title: msg("1Password"),
+    to: "/settings/threads",
+    scope: "environment",
+    searchTerms: [msg("optional services secrets vault op service account")],
+  },
+  {
+    id: "nuko-optional-instabox",
+    title: msg("instabox"),
+    to: "/settings/threads",
+    scope: "environment",
+    searchTerms: [msg("optional services worker boxes cloud sandbox")],
+  },
+  {
+    id: "nuko-optional-model-proxy",
+    title: msg("Model proxy"),
+    to: "/settings/threads",
+    scope: "environment",
+    searchTerms: [msg("optional services cliproxyapi proxy base url")],
+  },
   {
     id: "add-project-starts-in",
     title: msg("Add project starts in"),
@@ -1376,7 +1441,7 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "pull-request-links-open-in-app",
-    title: msg("Open pull requests in T3 Code"),
+    title: msg("Open pull requests in Nuko"),
     to: "/settings/diffs",
     searchTerms: [
       `pr commit links ${SOURCE_CONTROL_HOST_LABELS} browser external click default pull request view panel`,
@@ -1577,7 +1642,7 @@ const SETTINGS_SEARCH_ITEMS = [
   {
     id: "t3-connect",
     localEnvironmentOnly: true,
-    title: msg("T3 Connect"),
+    title: msg("Nuko Connect"),
     to: "/settings/access",
     targetId: "connections-environment",
     searchTerms: [msg("managed tunnel cloud other devices remote tunnels limit t3 chat")],

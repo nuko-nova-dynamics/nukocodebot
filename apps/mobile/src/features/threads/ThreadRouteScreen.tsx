@@ -67,7 +67,7 @@ import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { connectionRetryLabel } from "./floating-working-status";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { useThreadShell } from "../../state/entities";
+import { useQuietThreadShell, useThreadShell } from "../../state/entities";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { connectionTone } from "../connection/connectionTone";
 import { runtimeConnectionErrorText } from "../connection/environmentStatusText";
@@ -153,6 +153,14 @@ import { useStartSideChat } from "./useStartSideChat";
 import { useThreadStatusAnnouncements } from "./useThreadStatusAnnouncements";
 import type { ThreadInspectorMode, ThreadInspectorTarget } from "./thread-inspector-navigation";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { useOpenBotThread } from "../bots/BotHeaderAvatar";
+import { BotInspectorPane } from "../bots/BotInspectorPane";
+import { useNukoOpenBotPageOnRoutine } from "../nuko/routines/routineFocus"; // nuko:
+import {
+  NukoThreadStandbyScope,
+  useNukoThreadStandbyFallback,
+  useNukoThreadStandbyFooter,
+} from "../nuko/standby/NukoThreadStandbyView"; // nuko:
 import {
   forgetWorkspaceThread,
   workspaceThreadReopening,
@@ -193,6 +201,7 @@ function ThreadRouteFallbackLayout(props: {
   const gt = useGT();
   const goBack = useWorkspaceBackNavigation();
   const inspectorHeaderShown = use(InspectorHeaderShownContext);
+  const standbyFooter = useNukoThreadStandbyFooter(); // nuko:
   return (
     <ThreadScreenFallback
       header={
@@ -206,6 +215,7 @@ function ThreadRouteFallbackLayout(props: {
         )
       }
     >
+      {standbyFooter /* nuko: */}
       {props.children}
     </ThreadScreenFallback>
   );
@@ -466,7 +476,10 @@ export function ThreadRouteScreen(props: ThreadRouteScreenProps) {
           route={{ ...props.route, params: props.route.params.draft }}
         />
       ) : (
-        <LiveThreadRouteController {...props} />
+        <NukoThreadStandbyScope params={props.route.params}>
+          {/* nuko: */}
+          <LiveThreadRouteController {...props} />
+        </NukoThreadStandbyScope>
       )}
     </ThreadScreenHost>
   );
@@ -499,6 +512,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     selectedThread === null
       ? null
       : scopedThreadKey(selectedThread.environmentId, selectedThread.id);
+  const standby = useNukoThreadStandbyFallback(ThreadRouteFallbackLayout); // nuko:
   const selectedThreadDetailState = useSelectedThreadDetailState();
   const detailError = selectedThreadDetailState.error;
   const [errorBeforeConnected, setErrorBeforeConnected] = useState(() =>
@@ -584,6 +598,8 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     return withInspectorHeader(<OpeningThreadLoadingScreen />);
   }
 
+  if (standby.view !== null) return withInspectorHeader(standby.view); // nuko:
+
   const detailHasError = threadDetailErrorIsCurrent({
     connectionState: routeConnectionState,
     error: detailError,
@@ -649,6 +665,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
 
   if (
     routeName === "Thread" &&
+    !standby.keepRoute && // nuko:
     !props.inspectorPresentation &&
     threadRouteOpensDraft({
       detailStatus: selectedThreadDetailState.status,
@@ -693,8 +710,11 @@ function ThreadRouteHeader(
   const projectTitle = project
     ? resolveProjectDisplayTitle(project, projects, projectGroupingSettings)
     : null;
+  // nuko: a Bot's bar drops the project; a worker's shows its Bot where the project would be.
+  const bot = headerProps.bot ?? null;
+  const projectLabel = bot === null ? projectTitle : bot.isWorker ? bot.name : null;
   const subtitle =
-    statusLabel ?? [projectTitle, environmentLabel, originLabel].filter(Boolean).join(" · ");
+    statusLabel ?? [projectLabel, environmentLabel, originLabel].filter(Boolean).join(" · ");
   return (
     <ThreadHeader
       {...headerProps}
@@ -882,7 +902,8 @@ function ThreadRouteContent(
         : chosenInspectorMode === null || chosenInspectorMode === "route"
           ? "route"
           : chosenInspectorMode;
-    return mode === "files" && selectedThreadCwd === null ? null : mode;
+    if (mode === "files" && selectedThreadCwd === null) return null;
+    return mode === "bot" && selectedThread?.botConfig == null ? null : mode;
   })();
   const revealPreview = useEffectEvent(() => showInspector());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the workspace navigator's inspector pane when route params bring a preview target
@@ -914,6 +935,21 @@ function ThreadRouteContent(
       : scopeThreadRef(delegatedFrom.environmentId, delegatedFrom.threadId);
   // The title it had at delegation, until this client sees the parent itself.
   const delegatedFromThread = useThreadShell(delegatedFromRef);
+  // A Bot's bar shows its avatar; a worker's shows its Bot where the project would be.
+  const botRef =
+    selectedThread === null
+      ? null
+      : selectedThread.botConfig != null
+        ? scopeThreadRef(selectedThread.environmentId, selectedThread.id)
+        : selectedThread.groupedUnderThreadId != null
+          ? scopeThreadRef(selectedThread.environmentId, selectedThread.groupedUnderThreadId)
+          : null;
+  const botShell = useQuietThreadShell(botRef);
+  const headerBot =
+    botRef !== null && botShell?.botConfig != null
+      ? { ref: botRef, name: botShell.title, isWorker: botShell.id !== selectedThread?.id }
+      : null;
+  const openBotThread = useOpenBotThread();
   // A linked environment's delegated task names its parent; other linked work its origin.
   const headerOriginLabel =
     delegatedFrom !== null
@@ -971,6 +1007,12 @@ function ThreadRouteContent(
     setChosenInspectorMode(props.renderInspector === undefined ? "files" : "route");
     showInspector();
   };
+  const handleOpenBotInspector = () => {
+    navigation.setParams({ inspector: undefined });
+    setChosenInspectorMode("bot");
+    showInspector();
+  };
+  useNukoOpenBotPageOnRoutine(selectedThread, handleOpenBotInspector); // nuko:
   const handleOpenAgentsInspector = () => {
     if (selectedThread === null) {
       return;
@@ -1030,6 +1072,21 @@ function ThreadRouteContent(
         )}
       </InspectorSheetContext.Consumer>
     ) : null;
+  const renderBotInspector = () =>
+    selectedThread?.botConfig != null ? (
+      <InspectorSheetContext.Consumer>
+        {(closeInspectorSheet) => (
+          <BotInspectorPane
+            threadRef={scopeThreadRef(selectedThread.environmentId, selectedThread.id)}
+            onOpenThread={(threadRef) =>
+              closeInspectorSheet
+                ? closeInspectorSheet(() => openBotThread(threadRef))
+                : openBotThread(threadRef)
+            }
+          />
+        )}
+      </InspectorSheetContext.Consumer>
+    ) : null;
   const renderPreviewInspector = () =>
     previewTarget ? (
       <ThreadInspectorPreviewWhileVisible
@@ -1073,6 +1130,9 @@ function ThreadRouteContent(
             { key: "files", render: renderFilesInspector, prewarm: true },
             { key: "git", render: renderGitInspector, prewarm: true },
             { key: "agents", render: renderAgentsInspector },
+            ...(selectedThread?.botConfig != null
+              ? [{ key: "bot", render: renderBotInspector }]
+              : []),
             ...(props.renderInspector ? [{ key: "route", render: props.renderInspector }] : []),
           ],
         };
@@ -1524,6 +1584,8 @@ function ThreadRouteContent(
               cwd={requiresWorktreePath ? selectedThreadWorktreePath : selectedThreadCwd}
               inspectorMode={inspectorMode}
               onOpenFilesInspector={handleOpenFilesInspector}
+              bot={headerBot}
+              onOpenBotInspector={handleOpenBotInspector}
               onReturnToThread={props.onReturnToThread}
             />
           )

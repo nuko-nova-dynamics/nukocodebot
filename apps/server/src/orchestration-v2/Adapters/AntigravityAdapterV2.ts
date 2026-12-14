@@ -72,6 +72,73 @@ import {
 
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
 
+const ANTIGRAVITY_EXPIRED_TOKEN_PATTERN =
+  /oauth2:\s*token expired(?:\s+and\s+refresh token is not set)?/i;
+
+function errorTextForTokenExpiryCheck(error: unknown, depth = 0): string {
+  if (depth > 3 || error == null) return "";
+  if (typeof error === "string") return error;
+  if (typeof error !== "object") return "";
+  const parts: Array<string> = [];
+  if (error instanceof Error && error.message) parts.push(error.message);
+  const record = error as Record<string, unknown>;
+  for (const field of ["errorMessage", "detail", "details", "message"] as const) {
+    const value = record[field];
+    if (typeof value === "string" && value.length > 0) parts.push(value);
+  }
+  if (record.data !== undefined) {
+    const nested = errorTextForTokenExpiryCheck(record.data, depth + 1);
+    if (nested) parts.push(nested);
+  }
+  if (record.cause !== undefined) {
+    const nested = errorTextForTokenExpiryCheck(record.cause, depth + 1);
+    if (nested) parts.push(nested);
+  }
+  return parts.join("\n");
+}
+
+/**
+ * Worker boxes give agy an access-token-only file with no refresh token. Once agy's in-memory
+ * copy expires, every prompt fails with `oauth2: token expired and refresh token is not set`
+ * until the process restarts and re-reads the refreshed file.
+ */
+export function isAntigravityExpiredTokenError(error: unknown): boolean {
+  return ANTIGRAVITY_EXPIRED_TOKEN_PATTERN.test(errorTextForTokenExpiryCheck(error));
+}
+
+function parseExternalOnlyAntigravityToken(contents: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(contents);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const record = parsed as Record<string, unknown>;
+    const token =
+      record.token !== null && typeof record.token === "object" && !Array.isArray(record.token)
+        ? (record.token as Record<string, unknown>)
+        : record;
+    const refreshToken =
+      (typeof token.refresh_token === "string" ? token.refresh_token.trim() : "") ||
+      (typeof record.refresh_token === "string" ? record.refresh_token.trim() : "");
+    // Self-managed sign-ins have a refresh token; agy refreshes them in memory and rewrites the file.
+    if (refreshToken.length > 0) return null;
+    const accessToken = typeof token.access_token === "string" ? token.access_token.trim() : "";
+    if (accessToken.length === 0) return null;
+    const expiry = typeof token.expiry === "string" ? token.expiry.trim() : "";
+    return `${accessToken}\0${expiry}`;
+  } catch {
+    return null;
+  }
+}
+
+function readExternalOnlyAntigravityToken(
+  fileSystem: FileSystem.FileSystem,
+  tokenPath: string,
+): Effect.Effect<string | null> {
+  return fileSystem.readFileString(tokenPath).pipe(
+    Effect.map(parseExternalOnlyAntigravityToken),
+    Effect.orElseSucceed(() => null),
+  );
+}
+
 const AntigravityProviderCapabilitiesV2 = {
   ...AcpProviderCapabilitiesV2,
   sessions: {
@@ -165,6 +232,14 @@ export function makeAntigravityAcpAdapterFlavor(
   options: AntigravityAdapterV2Options & AntigravityFlavorServices,
 ): AcpAdapterV2Flavor {
   const { profileDirectory } = options;
+  const tokenPath =
+    profileDirectory === undefined
+      ? undefined
+      : options.path.join(profileDirectory, "antigravity-acp", "antigravity-oauth-token");
+  const startupExternalTokens = new WeakMap<
+    AcpSessionRuntime.AcpSessionRuntime["Service"],
+    string | null
+  >();
   const antigravityClientFileRoots = (cwd: string | null, extraRoots: ReadonlyArray<string>) => [
     ...(cwd === null ? [] : [cwd]),
     ...extraRoots,
@@ -173,6 +248,10 @@ export function makeAntigravityAcpAdapterFlavor(
   const makeRuntime = Effect.fn("AntigravityAdapterV2.makeRuntime")(
     function* (input: AcpAdapterV2RuntimeInput) {
       const scope = yield* Scope.fork(yield* Effect.scope);
+      const initialExternalToken =
+        tokenPath === undefined
+          ? null
+          : yield* readExternalOnlyAntigravityToken(options.fileSystem, tokenPath);
       const profileMcpLogFile =
         profileDirectory === undefined
           ? undefined
@@ -201,7 +280,7 @@ export function makeAntigravityAcpAdapterFlavor(
       // Served reads are reported from the read handler, so they take turns with agent updates.
       const updates = yield* Semaphore.make(1);
       let projectUpdate: Parameters<typeof runtime.handleSessionUpdate>[0] | undefined;
-      return {
+      const wrappedRuntime = {
         ...runtime,
         handleReadTextFile: (handler) =>
           runtime.handleReadTextFile((request, context) =>
@@ -281,6 +360,8 @@ export function makeAntigravityAcpAdapterFlavor(
             ),
           ),
       } satisfies typeof runtime;
+      startupExternalTokens.set(wrappedRuntime, initialExternalToken);
+      return wrappedRuntime;
     },
     Effect.provideService(SecureRandom.SecureRandom, options.random),
     Effect.mapError((cause): EffectAcpErrors.AcpError =>
@@ -386,8 +467,20 @@ export function makeAntigravityAcpAdapterFlavor(
     checksVersionAtHandshake: true,
     // Antigravity can leave a prompt open without updates; long tools and approvals pause this.
     promptInactivityTimeout: "15 minutes",
+    restartRuntimeAfterPromptError: isAntigravityExpiredTokenError,
     reportsPerTurnPromptUsage: true,
     geminiPromptUsage: true,
+    ...(tokenPath === undefined
+      ? {}
+      : {
+          shouldRestartRuntimeBeforeTurn: (runtime) =>
+            readExternalOnlyAntigravityToken(options.fileSystem, tokenPath).pipe(
+              Effect.map(
+                (current) =>
+                  current !== null && current !== (startupExternalTokens.get(runtime) ?? null),
+              ),
+            ),
+        }),
     ...(profileDirectory === undefined
       ? {}
       : {

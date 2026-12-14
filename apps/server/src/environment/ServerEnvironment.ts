@@ -1,7 +1,7 @@
 import {
   EnvironmentId,
   ORCHESTRATION_PROTOCOL_VERSION,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  ATTACHMENT_UPLOAD_MAX_FILE_BYTES,
   type ExecutionEnvironmentDescriptor,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -229,7 +229,7 @@ export const make = Effect.gen(function* () {
       accessTokenRenewal: true,
       sessionKeyPairing: true,
       questionAttachments: true,
-      fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES },
+      fileAttachments: { maxUploadBytes: ATTACHMENT_UPLOAD_MAX_FILE_BYTES },
       pullRequests: true,
       pullRequestChecks: true,
       issues: true,

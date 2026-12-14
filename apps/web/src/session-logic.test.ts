@@ -1046,6 +1046,23 @@ describe("native provider presentation in the v2 timeline", () => {
     item,
   });
 
+  it("shows a notice's message, which names the Bot tool, not its title", () => {
+    const notice: OrchestrationV2TurnItem = {
+      ...base,
+      type: "system_notice",
+      level: "warning",
+      title: "Started without broken-probe",
+      message:
+        "Started without broken-probe: Claude reported it failing: ENOENT: no such file or directory, posix_spawn 'stdio'",
+      nukoBotTool: true,
+    };
+    const [entry] = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: [visible(notice)],
+      optimisticMessages: [],
+    });
+    expect(entry).toMatchObject({ kind: "work", entry: { label: notice.message } });
+  });
+
   it("keeps async answers in the question row, including incrementally appended replies", () => {
     const requestId = RuntimeRequestId.make("question");
     const question: OrchestrationV2TurnItem = {

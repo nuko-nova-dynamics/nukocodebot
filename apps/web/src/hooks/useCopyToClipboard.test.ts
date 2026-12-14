@@ -68,6 +68,7 @@ describe("writePngToClipboard", () => {
 });
 
 describe("resolveActiveReferenceCopyTarget", () => {
+  // nuko: thread links use Nuko's default hosted origin (DEFAULT_HOSTED_APP_URL), not app.t3.codes.
   const envId = EnvironmentId.make("env-1");
   const threadRef = { environmentId: envId, threadId: ThreadId.make("thread-1") };
   const thread = {
@@ -110,7 +111,7 @@ describe("resolveActiveReferenceCopyTarget", () => {
       }),
     ).toMatchObject({
       kind: "thread",
-      value: "https://app.t3.codes/threads/env-1/thread-1",
+      value: "http://127.0.0.1:4773/threads/env-1/thread-1",
       paletteTitle: "Copy thread",
       successTitle: "Thread copied",
     });
@@ -281,7 +282,7 @@ describe("resolveActiveReferenceCopyTarget", () => {
       }),
     ).toMatchObject({
       kind: "thread",
-      value: "https://app.t3.codes/threads/env-1/side-1",
+      value: "http://127.0.0.1:4773/threads/env-1/side-1",
       description: "Side investigation",
       successTitle: "Thread copied",
     });
@@ -301,7 +302,7 @@ describe("resolveActiveReferenceCopyTarget", () => {
       }),
     ).toMatchObject({
       kind: "thread",
-      value: "https://app.t3.codes/threads/env-2/remote-1",
+      value: "http://127.0.0.1:4773/threads/env-2/remote-1",
       description: "Remote thread",
       successTitle: "Thread copied",
     });
@@ -315,7 +316,7 @@ describe("resolveActiveReferenceCopyTarget", () => {
       }),
     ).toMatchObject({
       kind: "thread",
-      value: "https://app.t3.codes/threads/env-1/thread-1",
+      value: "http://127.0.0.1:4773/threads/env-1/thread-1",
     });
 
     expect(

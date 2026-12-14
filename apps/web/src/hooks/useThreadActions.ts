@@ -13,10 +13,12 @@ import {
   AuthSourceControlWriteScope,
   EnvironmentAuthorizationError,
   EnvironmentId,
+  nukoIsBot,
   type ScopedThreadRef,
   ThreadId,
   sessionGrantsScope,
 } from "@t3tools/contracts";
+import { endOfPinnedRunOrderKey, topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
@@ -24,7 +26,7 @@ import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-react";
 import { useRouter } from "@tanstack/react-router";
 
-import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../components/Sidebar.logic";
+import { getFallbackThreadIdAfterDelete } from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentSession, readEnvironmentScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -132,13 +134,11 @@ export class ThreadSnoozeBlockedError extends Schema.TaggedError<ThreadSnoozeBlo
   }
 }
 
-function topOfPinnedRunOrderKey(): string | undefined {
-  let firstKey: string | null = null;
-  for (const shell of readThreadShells()) {
-    if (shell.pinnedAt == null || shell.pinOrderKey == null) continue;
-    if (firstKey === null || shell.pinOrderKey < firstKey) firstKey = shell.pinOrderKey;
-  }
-  return pinOrderKeyBetween(null, firstKey) ?? undefined;
+function newPinOrderKey(atEnd: boolean): string | undefined {
+  const keys = readThreadShells().flatMap((shell) =>
+    shell.pinnedAt == null ? [] : [shell.pinOrderKey],
+  );
+  return (atEnd ? endOfPinnedRunOrderKey(keys) : topOfPinnedRunOrderKey(keys)) ?? undefined;
 }
 
 export class ThreadAutoSettleOptOutUnsupportedError extends Schema.TaggedError<ThreadAutoSettleOptOutUnsupportedError>()(
@@ -278,7 +278,11 @@ function clearDeletedThreadPanelState(ref: ScopedThreadRef) {
 export function canTurnThreadIntoProject(threadRef: ScopedThreadRef): boolean {
   const thread = readThreadShell(threadRef);
   const config = appAtomRegistry.get(environmentServerConfigsAtom).get(threadRef.environmentId);
-  if (!thread?.worktreePath || config?.environment.capabilities.threadProjectFromScratch !== true) {
+  if (
+    !thread?.worktreePath ||
+    nukoIsBot(thread, true) ||
+    config?.environment.capabilities.threadProjectFromScratch !== true
+  ) {
     return false;
   }
   const project = readProject({
@@ -907,8 +911,11 @@ export function useThreadActions() {
         ),
       );
     }
+    // A new pinned Bot joins the end of the pinned Bots, so earlier pins keep their places.
     const orderKey =
-      opts.orderKey === undefined ? topOfPinnedRunOrderKey() : (opts.orderKey ?? undefined);
+      opts.orderKey === undefined
+        ? newPinOrderKey(nukoIsBot(readThreadShell(target)))
+        : (opts.orderKey ?? undefined);
     ThreadUndo.invalidate("pin", scopedThreadKey(target));
     // Pinning clears snooze, so older Settled or Snoozed undos would fight this pin.
     ThreadUndo.invalidate("settle", scopedThreadKey(target));

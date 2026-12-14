@@ -1,4 +1,9 @@
 import * as Effect from "effect/Effect";
+import { NukoChatOutputFields, NukoMessageSeenFields } from "./nuko/botChat.ts"; // nuko:
+import { nukoWorkerActivityFields } from "./nuko/workerActivity.ts"; // nuko:
+import { nukoWorkerReplyFields, nukoWorkerReplyReadFields } from "./nuko/workerReplies.ts"; // nuko:
+import { NukoBotWorkerToolNames } from "./nuko/botTools.ts"; // nuko:
+import { NukoBoxOption } from "./nuko/boxOption.ts"; // nuko:
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
@@ -189,11 +194,16 @@ export const OrchestratorMcpTerminalDelegatedTaskStatus = Schema.Literals([
 export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
+const NukoDelegateTarget = Schema.Struct({
+  ...OrchestratorMcpTarget.fields,
+  box: Schema.optional(NukoBoxOption),
+}); // nuko: a new instabox box for the child (nuko/boxes)
+
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(
-    Schema.Union([OrchestratorMcpTarget, Schema.fromJsonString(OrchestratorMcpTarget)]),
+    Schema.Union([NukoDelegateTarget, Schema.fromJsonString(NukoDelegateTarget)]), // nuko:
   ),
   title: Schema.optional(OrchestratorMcpTitle),
   role: Schema.optional(OrchestratorMcpTaskRole),
@@ -220,6 +230,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
     }),
   ),
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
+  botTools: Schema.optional(NukoBotWorkerToolNames), // nuko: a Bot's child gets only what it hands
 });
 export type OrchestratorMcpDelegateTaskInput = typeof OrchestratorMcpDelegateTaskInput.Type;
 
@@ -291,6 +302,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   model: Schema.NullOr(Schema.String),
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
+  launchedAs: Schema.optional(Schema.String),
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
   summary: Schema.NullOr(Schema.String),
   resultContextTransferId: Schema.NullOr(ContextTransferId),
@@ -481,6 +493,8 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   waitingForInput: Schema.optional(Schema.Boolean),
   parentThreadId: Schema.NullOr(ThreadId),
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
+  /** True when this thread is a Nuko Bot (including standby); absent from older peers. */
+  nukoBot: Schema.optional(Schema.Boolean), // nuko:
   readOnly: OrchestratorMcpThreadReadOnly,
   /** The linked environment's thread that delegated this one; absent otherwise. */
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
@@ -501,6 +515,7 @@ export const OrchestratorMcpThreadListResult = Schema.Struct({
 export type OrchestratorMcpThreadListResult = typeof OrchestratorMcpThreadListResult.Type;
 
 export const OrchestratorMcpThreadReadInput = Schema.Struct({
+  ...nukoWorkerReplyReadFields, // nuko:
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
   itemId: Schema.optional(TurnItemId),
@@ -541,6 +556,8 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   worktreePath: Schema.NullOr(Schema.String),
   parentThreadId: Schema.NullOr(ThreadId),
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
+  /** True when this thread is a Nuko Bot (including standby); absent from older peers. */
+  nukoBot: Schema.optional(Schema.Boolean), // nuko:
   readOnly: OrchestratorMcpThreadReadOnly,
   /** The linked environment's thread that delegated this one; absent otherwise. */
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
@@ -561,12 +578,14 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
   /** Absent from linked environments that predate it. */
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestratorMcpThreadBackgroundTask)),
+  ...nukoWorkerActivityFields, // nuko:
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
 export type OrchestratorMcpThreadDetail = typeof OrchestratorMcpThreadDetail.Type;
 
 export const OrchestratorMcpThreadRun = Schema.Struct({
+  ...nukoWorkerReplyFields, // nuko:
   runId: RunId,
   ordinal: PositiveInt,
   status: OrchestrationV2RunStatus,
@@ -580,6 +599,7 @@ export const OrchestratorMcpThreadRun = Schema.Struct({
 export type OrchestratorMcpThreadRun = typeof OrchestratorMcpThreadRun.Type;
 
 export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
+  ...NukoMessageSeenFields, // nuko:
   position: NonNegativeInt,
   visibility: Schema.Literals(["local", "inherited", "synthetic"]),
   sourceThreadId: ThreadId,
@@ -613,6 +633,10 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
 });
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 
+/** nuko: t3_thread_launch and t3_thread_send's `includeOwnerMessage`, for a Bot's worker. */
+export const NUKO_INCLUDE_OWNER_MESSAGE_DESCRIPTION =
+  "Bots only, to your worker: true adds the owner's own words, verified by Nuko, to relay their approval: the message that started this turn, or from a later turn (a wake), their answer to your card within 30 minutes, if it is still their latest message.";
+
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
@@ -630,6 +654,15 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
         "JSON Schema for a result the turn must return as data, read back as `output` from `t3_thread_wait`. Never steers.",
     }),
   ),
+  ifLatestMessageId: Schema.optional(TrimmedNonEmptyString).annotate({
+    description:
+      "Compare-and-swap precondition: send only if this messageId is still the latest message on the thread. Fails with code `newer_message` if a newer message arrived or no message matches.",
+  }),
+  /** nuko: marks automatic Bot reply forwarding so settled or Bot-owned targets refuse it under lock. */
+  nukoAutoBotReply: Schema.optional(Schema.Boolean),
+  includeOwnerMessage: Schema.optional(
+    Schema.Boolean.annotate({ description: NUKO_INCLUDE_OWNER_MESSAGE_DESCRIPTION }),
+  ), // nuko:
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
@@ -642,6 +675,7 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   taskId: Schema.optional(NodeId),
   status: OrchestrationV2RunStatus,
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
+  ...NukoChatOutputFields, // nuko: a hand-off line in the sending Bot's chat
   /** With `steered`: whether the provider has read the message yet. */
   read: Schema.optional(Schema.Boolean),
 });
@@ -754,6 +788,8 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
   canRunChildTask: Schema.Boolean,
   canRunCrossProviderChildTask: Schema.Boolean,
   constraints: Schema.Array(Schema.String),
+  /** Passive Antigravity status only, not a launch constraint or proof of readiness. */
+  authenticationStatus: Schema.optionalKey(Schema.Literal("unconfirmed")),
 });
 export type OrchestratorMcpProviderCapability = typeof OrchestratorMcpProviderCapability.Type;
 
@@ -862,6 +898,23 @@ export const OrchestratorMcpThreadHandoffResult = Schema.Struct({
 });
 export type OrchestratorMcpThreadHandoffResult = typeof OrchestratorMcpThreadHandoffResult.Type;
 
+export const OrchestratorMcpEnvironmentLinkMachine = Schema.Struct({
+  pressure: Schema.Struct({
+    memory: Schema.Literals(["none", "elevated", "severe"]),
+    cpu: Schema.Literals(["none", "elevated", "severe"]),
+    io: Schema.Literals(["none", "elevated", "severe"]),
+    disk: Schema.Literals(["none", "elevated", "severe"]),
+  }),
+  cpuCount: Schema.Number,
+  cpuUsedPercent: Schema.NullOr(Schema.Number),
+  loadAverage15m: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  loadPerCpu15m: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  memoryAvailableGb: Schema.Number,
+  overloaded: Schema.Boolean,
+});
+export type OrchestratorMcpEnvironmentLinkMachine =
+  typeof OrchestratorMcpEnvironmentLinkMachine.Type;
+
 export const OrchestratorMcpEnvironmentLink = Schema.Struct({
   environmentId: EnvironmentId,
   label: Schema.String,
@@ -871,12 +924,16 @@ export const OrchestratorMcpEnvironmentLink = Schema.Struct({
   access: AuthMcpClientAccess,
   expiresAt: IsoDateTime,
   lastError: Schema.NullOr(Schema.String),
+  /** Latest load snapshot when the peer answered within the probe budget. */
+  machine: Schema.optionalKey(OrchestratorMcpEnvironmentLinkMachine),
 });
 export type OrchestratorMcpEnvironmentLink = typeof OrchestratorMcpEnvironmentLink.Type;
 
 export const OrchestratorMcpEnvironmentLinksResult = Schema.Struct({
   environmentId: EnvironmentId,
   links: Schema.Array(OrchestratorMcpEnvironmentLink),
+  /** Preferred host for launching a new worker under the load threshold, when one is reachable. */
+  recommendedWorkerEnvironmentId: Schema.optionalKey(Schema.NullOr(EnvironmentId)),
   /** What to do when the machine the user means is not among `links`. */
   notListed: Schema.String,
 });
@@ -1189,6 +1246,7 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
       "orchestration_error",
       "thread_credential_required",
       "target_required",
+      "newer_message",
     ]),
     message: Schema.String,
   },

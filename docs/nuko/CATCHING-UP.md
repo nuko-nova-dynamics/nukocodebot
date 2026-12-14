@@ -1,0 +1,54 @@
+# Catching Nuko up to upstream
+
+Nightly catch-up runs via `~/.nuko/maintenance/catch-up.ts` (installed copy, since a checkout may lag the running build) in a separate Git worktree.
+
+The nightly run starts the catch-up routine's agent when the merge has unresolved paths or when verification fails. The agent resumes the same worktree with `prepare`, fixes the merge, then runs `verify` and `publish`. A cycle ends as failed only when no agent could be started or the agent it started failed. Running threads hold the catch-up back until the night's quiet time (`NUKO_UPDATE_QUIET_TIME`, 04:00 by default), then it goes ahead: it works in its own worktree and never restarts the server.
+
+## Resolving a merge
+
+1. Run `node scripts/nuko/catch-up.ts prepare` with the Node version in `package.json` to fetch `origin/main` and `upstream/main` and get the worktree path and unresolved paths.
+2. In overlapping shared code, inspect both sides from the merge base and preserve both sides' behavior while keeping Nuko's identity and service defaults.
+3. `preserveOwnedBots` in `scripts/nuko/merge.ts` keeps Nuko's files at owned Bot paths and drops upstream additions inside owned Bot folders. Always report colliding owned Bot paths to the owner even when verification passes.
+4. Do not hand-edit translation catalogs (`apps/{web,mobile,desktop}/src/i18n/translations/*.json`); `verify` regenerates them. If a catalog conflict blocks staging, take `--theirs` and let `verify` regenerate.
+5. For manifest conflicts, keep dependencies from both sides, start from upstream's lockfile, and preserve every SQLite migration ID and name from both parents. Stage all resolutions.
+6. Run `node scripts/nuko/catch-up.ts verify` from the original checkout (`CHECK_CHANGED_TIMEOUT` in `service.env` overrides the 2-hour per-step ceiling). Retry up to 3 times if checks fail.
+7. Run `node scripts/nuko/catch-up.ts review`. It lists every path resolved or edited by hand since `prepare`, with the commits to diff it against. A conflicted path whose result equals one parent's version (taken whole from one side) and files `verify` regenerates (translation catalogs, `pnpm-lock.yaml`) are not listed. If it lists any, have Codex Sol review that resolution diff, fix its blockers, verify again, and record the last round with `review --commit <reviewed commit> --fingerprint <listing fingerprint> --verdict <APPROVE|CHANGES> --round <n> --blockers <open> --shoulds <open> --provider <id> --model <id> --effort <level> [--task <id>]`.
+8. Run `node scripts/nuko/catch-up.ts publish` from the original checkout after verification passes. Never push or update `nuko-catch-up-accepted` by hand.
+
+`publish` refuses a merge with hand-resolved paths unless a recorded review covers their current contents (a hash of the paths' modes and contents at the verified commit) and left no blocker open. `review` refuses to record a round whose `--fingerprint` is not the current listing's, or whose `--commit` held other contents at those paths. A merge with no hand-resolved paths publishes as before. The published run's `last.json` carries `handResolved` and the accepted `review` (verdict, round, open blockers and shoulds, provider, model, effort), and its log names them.
+
+## When an update cannot roll back
+
+Before it switches builds, the updater migrates a copy of the database with the new build and makes the installed build reopen that copy. A failed update switches back to the installed build, so a build that refuses the migrated database would leave nothing that starts. When the installed build refuses, the update stops at "Test migration on a copy of the database" and changes nothing.
+
+`verify` runs the same check before a catch-up can publish: Nuko `main` from before the merge, and the build installed on the catch-up host, must each reopen the database the merge migrates, and the pre-merge server must start on it. A merge that fails this must not reach `main`.
+
+A host that is further behind than the catch-up host can still be refused. Install an earlier commit of `main` that its build can reopen, one that was `main`'s tip, then let the next run continue to the tip:
+
+```sh
+~/.nuko/maintenance/update.sh --commit <full commit id>
+```
+
+Candidates are the commits just before each migration change, newest first: `git log --first-parent --format=%H <installed>..origin/main -- apps/server/src/persistence/Migrations.ts` lists the changes, and the first parent of each is a candidate. A host whose installed updater predates `--commit` runs the script from a checkout of current `main` instead, with the service's environment and Node:
+
+```sh
+m=~/.nuko/maintenance; source "$m/runtime.sh"; nuko_load_service_env
+node=$(nuko_maintenance_node "$m")
+repo=$("$node" -p "JSON.parse(require('node:fs').readFileSync('$m/config.json', 'utf8')).repo")
+"$node" <checkout of main>/scripts/nuko/service.ts update --repo "$repo" --commit <full commit id>
+```
+
+`--repo` must be the host's own checkout from `config.json`: the installed builds are its worktrees, and the update removes the oldest one after it switches.
+
+Never make a build accept another build's migrations by a closed list of names. 256b168 accepted upstream's migrations after 126 only as an exact prefix of the five it knew (127 to 131), so it refused the database of the next catch-up, which added 132 and 133, and no host could install that catch-up. A build must start on a ledger where a newer build recorded later migrations; `Migrations.test.ts` ("still starts after a newer build recorded a later V2 migration") holds that.
+
+## Manual acceptance escape hatch
+
+After a reviewed PR merges upstream commits onto Nuko `main` outside nightly catch-up, publish the acceptance record on a Nuko host without pulling newer upstream commits:
+
+```sh
+~/.nuko/maintenance/nightly.sh accept
+# or: node ~/.nuko/maintenance/catch-up.ts accept
+```
+
+If upstream `main` ever merges the old Bots history with its original commit IDs, updates pause until the next catch-up accepts the new `main`.

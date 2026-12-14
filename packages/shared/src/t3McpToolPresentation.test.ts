@@ -31,6 +31,12 @@ describe("resolveT3McpToolPresentation", () => {
       expect(resolveT3McpToolPresentation(`mcp__another-server__${tool}`), tool).toBeNull();
     }
   });
+
+  it("names Nuko's Bot tools", () => {
+    expect(resolveT3McpToolPresentation("mcp__t3-code__t3_bot_watch_add")?.displayName).toBe(
+      "Start watching a thread or run",
+    );
+  });
 });
 
 describe("resolveT3McpSummaryAction", () => {

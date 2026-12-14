@@ -89,6 +89,7 @@ import {
   UserPlusIcon,
   WorkflowIcon,
 } from "lucide-react";
+import { useThreadGroupingActions } from "../hooks/useThreadGroupingActions";
 import { openThreadFind } from "./chat/threadFindStore";
 import { preloadThreadPullRequestsPanel } from "./chat/rightPanelSurfacePreload";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
@@ -129,6 +130,7 @@ import { desktopLocalBackendId } from "../connection/desktopLocal";
 import { filesystemEnvironment, useFilesystemReadAccess } from "../state/filesystem";
 import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
+import { botFilesEnvironment } from "../state/botFiles";
 import { serverEnvironment } from "../state/server";
 import { threadEnvironment } from "../state/threads";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
@@ -289,6 +291,7 @@ import { openLinkPullRequestDialog } from "./pullRequest/LinkPullRequestDialog";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { openUseInAnotherApp } from "./mcp/useInAnotherAppDialogStore";
+import { openNewBotDialog } from "./chat/NewBotDialog";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
@@ -470,6 +473,7 @@ function OpenCommandPaletteDialog(props: {
   readonly initialContext: CommandPaletteReturnContext | undefined;
 }) {
   const gt = useGT();
+  const groupingActions = useThreadGroupingActions();
   const messages = useMessages();
   const router = useRouter();
   const navigate = useNavigate();
@@ -932,6 +936,9 @@ function OpenCommandPaletteDialog(props: {
       .map((environment) => environment.environmentId),
     supportsTriage,
   });
+  const canCreateBot = useAtomValue(
+    botFilesEnvironment.create.permissionAtom(scratchTargetEnvironmentId),
+  );
   const canTriage =
     useAtomValue(serverEnvironment.prepareTriage.permissionAtom(triageEnvironmentId)) &&
     supportsTriage(triageEnvironmentId);
@@ -1613,7 +1620,7 @@ function OpenCommandPaletteDialog(props: {
       value: "action:triage",
       searchTerms: ["triage", "bug", "issue", "report", "broken", "debug", "help", "support"],
       title: gt`Triage an issue`,
-      description: gt`An agent investigates a T3 Code problem and helps file an issue`,
+      description: gt`An agent investigates a Nuko problem and helps file an issue`,
       icon: <BugIcon className={ITEM_ICON_CLASS} />,
       run: () => startTriage(triageEnvironmentId),
     });
@@ -1747,6 +1754,35 @@ function OpenCommandPaletteDialog(props: {
       icon: <LinkIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "thread.copyReference",
       run: copyActiveThreadReference,
+    });
+  }
+
+  if (scratchTargetEnvironmentId !== null && canCreateBot) {
+    const environmentId = scratchTargetEnvironmentId;
+    actionItems.push({
+      kind: "action",
+      value: "action:new-bot",
+      searchTerms: ["bot", "new bot", "coordinator", "workers", "chief of staff", "assistant"],
+      title: gt`New Bot`,
+      icon: <BotIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openNewBotDialog(environmentId);
+      },
+    });
+  }
+
+  // The server refuses a thread a Bot cannot start from, such as a subagent.
+  if (activeThread != null && activeThread.botConfig == null) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    actionItems.push({
+      kind: "action",
+      value: "action:start-bot",
+      searchTerms: ["bot", "coordinator", "workers", "delegate", "start a bot"],
+      title: gt`Start a Bot from this thread`,
+      icon: <BotIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await groupingActions.startBot(threadRef);
+      },
     });
   }
 
@@ -2008,7 +2044,7 @@ function OpenCommandPaletteDialog(props: {
       "openclaw",
       "hermes",
     ],
-    title: gt`Use T3 Code in another app (MCP)`,
+    title: gt`Use Nuko in another app (MCP)`,
     icon: <PlugIcon className={ITEM_ICON_CLASS} />,
     run: async () => {
       openUseInAnotherApp(

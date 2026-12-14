@@ -1,6 +1,7 @@
 import {
   AuthSettingsWriteScope,
   type EnvironmentId,
+  type ProviderInstanceId,
   type McpStartupFailure,
   type ProviderThreadId,
   type ThreadId,
@@ -30,15 +31,20 @@ export function McpSignInAction({
   environmentId,
   threadId,
   providerThreadId,
+  checkedInstanceId,
   server,
   noticeAt,
+  onSignedIn,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly providerThreadId: ProviderThreadId;
+  /** nuko: set by a Bot's tools page, the provider instance its rows are checked on. */
+  readonly checkedInstanceId?: ProviderInstanceId;
   readonly server: string;
   /** When the environment raised the notice, in epoch milliseconds. */
   readonly noticeAt: number;
+  readonly onSignedIn?: () => void;
 }) {
   const gt = useGT();
   const allowed = useAtomValue(threadEnvironment.mcpSignInStart.permissionAtom(environmentId));
@@ -71,10 +77,12 @@ export function McpSignInAction({
             environmentId={environmentId}
             target={{ threadId, providerThreadId }}
             server={server}
+            {...(checkedInstanceId === undefined ? {} : { checkedInstanceId })}
+            {...(onSignedIn === undefined ? {} : { onSignedIn })}
           />
           {canDismiss && settings != null && ownServer ? (
             <InlineButton
-              aria-label={gt`Turn off ${{ server }} for agents in T3 Code`}
+              aria-label={gt`Turn off ${{ server }} for agents in Nuko`}
               onClick={(event) => {
                 event.stopPropagation();
                 void writeAgentMcpServerOff(
@@ -117,30 +125,43 @@ export function McpSessionSignIn({
   environmentId,
   target,
   server,
+  checkedInstanceId,
+  onSignedIn,
 }: {
   readonly environmentId: EnvironmentId;
   readonly target: McpStartupFailure["signIn"];
   readonly server: string;
+  /** nuko: set by a Bot's tools page, the provider instance its rows are checked on. */
+  readonly checkedInstanceId?: ProviderInstanceId;
+  readonly onSignedIn?: () => void;
 }) {
   const gt = useGT();
   const start = useAtomCommand(threadEnvironment.mcpSignInStart, { reportFailure: false });
   const complete = useAtomCommand(threadEnvironment.mcpSignInComplete, { reportFailure: false });
-  const input = target && { ...target, server };
+  const input = target && {
+    ...target,
+    server,
+    ...(checkedInstanceId === undefined ? {} : { checkedInstanceId }), // nuko:
+  };
   const { begin, dialog } = useMcpSignInDialog(
     input
       ? {
           server,
           start: async () => {
             const result = await start({ environmentId, input });
-            return result._tag === "Failure"
-              ? { ok: false, message: formatEnvironmentQueryError(result.cause) }
-              : { ok: true, value: result.value.authorizationUrl };
+            if (result._tag === "Failure") {
+              return { ok: false, message: formatEnvironmentQueryError(result.cause) };
+            }
+            if (result.value.authorizationUrl === null) onSignedIn?.(); // nuko:
+            return { ok: true, value: result.value.authorizationUrl };
           },
           complete: async (callbackUrl) => {
             const result = await complete({ environmentId, input: { ...input, callbackUrl } });
-            return result._tag === "Failure"
-              ? { ok: false, message: formatEnvironmentQueryError(result.cause) }
-              : { ok: true, value: result.value };
+            if (result._tag === "Failure") {
+              return { ok: false, message: formatEnvironmentQueryError(result.cause) };
+            }
+            onSignedIn?.(); // nuko:
+            return { ok: true, value: result.value };
           },
         }
       : null,

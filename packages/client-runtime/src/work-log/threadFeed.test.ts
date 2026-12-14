@@ -61,6 +61,22 @@ it.each(["info", "warning", "error", undefined] as const)(
   },
 );
 
+it("shows a notice's message, which names the Bot tool, not its title", () => {
+  const item = {
+    ...base("tool-notice", "2026-08-29T00:00:00.000Z", 1),
+    type: "system_notice" as const,
+    level: "warning" as const,
+    title: "Started without broken-probe",
+    message:
+      "Started without broken-probe: Claude reported it failing: ENOENT: no such file or directory, posix_spawn 'stdio'",
+    nukoBotTool: true as const,
+  };
+  const activity = buildThreadFeed([projected(item, 0)]).flatMap((entry) =>
+    entry.type === "activity-group" ? entry.activities : [],
+  )[0];
+  expect(activity?.summary).toBe(item.message);
+});
+
 it("shows a captured MCP app for a failed deferred write", () => {
   const mcpApp = {
     attachmentId: "deferred-app-html",
@@ -147,6 +163,36 @@ it("keeps historical plan detail accessible from its paged turn item", () => {
     false,
   );
   expect(messageFoldRunId(entries, item.id, presented)).toBe(runId);
+
+  const cardEntry = {
+    type: "activity-group",
+    id: "nuko-action:card-1",
+    activities: [
+      {
+        projectedItem: projected(
+          {
+            ...userMessage(),
+            id: TurnItemId.make("turn-item:card-1"),
+            type: "dynamic_tool",
+            toolName: "mcp__t3-code__t3_bot_ask",
+            input: {},
+            output: {
+              nukoChat: {
+                kind: "question",
+                questionId: "q-jump",
+                question: "Pick one?",
+                options: [{ label: "Yes" }, { label: "No" }],
+              },
+            },
+          } as OrchestrationV2TurnItem,
+          4,
+        ),
+      } as never,
+    ],
+  };
+  expect(threadFeedEntryMatchesSource(cardEntry, "nuko-question-answer:q-jump")).toBe(true);
+  expect(threadFeedEntryMatchesSource(cardEntry, "nuko-question-answer:q-jump:1")).toBe(true);
+  expect(threadFeedEntryMatchesSource(cardEntry, "nuko-question-answer:q-other")).toBe(false);
 });
 
 it("shows a compact command as one mobile divider before, during, and after compaction", () => {

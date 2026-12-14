@@ -132,7 +132,8 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect("rejects unknown migrations but permits a lower partial target", () =>
+  // nuko: the installed build must reopen a database the next build migrated (CATCHING-UP.md).
+  it.effect("still starts after a newer build recorded a later V2 migration", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations();
@@ -142,9 +143,7 @@ describe("runMigrations", () => {
         VALUES (${newerMigrationId}, 'NewerV2Migration')
       `;
 
-      const failure = yield* Effect.flip(runMigrations());
-      assert.equal(failure._tag, "MigrationError");
-      assert.include(failure.message, `${newerMigrationId}_NewerV2Migration`);
+      assert.deepStrictEqual(yield* runMigrations(), []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

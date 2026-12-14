@@ -26,8 +26,10 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as EventStore from "./EventStore.ts";
 import {
+  buildBoundedThreadProjection,
   encodeThreadHistoryCursor,
   OLDER_THREAD_HISTORY_PAGE_POLICY,
+  OLDER_THREAD_USER_TURN_LIMIT,
   selectHistoryPageFromCursor,
   THREAD_HISTORY_PAGE_POLICY,
 } from "./threadHistoryPaging.ts";
@@ -554,6 +556,539 @@ describe("V2 thread find", () => {
       assert.equal(historyError._tag, "ProjectionStoreThreadNotFoundError");
     }).pipe(Effect.provide(layerTest)),
   );
+  it.effect(
+    "skips folded Bot question-card answers when the card is drawn, but still finds unanchored answers",
+    () =>
+      Effect.gen(function* () {
+        yield* createProject(projectId);
+        const projection = yield* ProjectionStore.ProjectionStoreV2;
+        const botThread = ThreadId.make("thread:bot-cards");
+        const askRun = RunId.make("run:bot-ask");
+        const answerRun = RunId.make("run:bot-answer");
+        const unanchoredRun = RunId.make("run:bot-unanchored");
+        const created = thread(botThread, projectId);
+        if (created.type !== "thread.created") return;
+        yield* commit([
+          {
+            ...created,
+            payload: { ...created.payload, botConfig: { enabled: true, muteChildren: false } },
+          },
+          run(botThread, askRun, 1),
+          run(botThread, answerRun, 2),
+          run(botThread, unanchoredRun, 3),
+        ]);
+        const cardTool: OrchestrationV2TurnItem = {
+          ...item("card-tool", 1, "", "assistant_message"),
+          threadId: botThread,
+          runId: askRun,
+          type: "dynamic_tool",
+          toolName: "mcp__t3-code__t3_bot_ask",
+          input: {},
+          output: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                nukoChat: {
+                  kind: "question",
+                  questionId: "q-drawn",
+                  question: "Ship tonight?",
+                  options: [{ label: "Yes" }, { label: "No" }],
+                },
+              }),
+            },
+          ],
+        };
+        const drawnAnswer: OrchestrationV2TurnItem = {
+          ...item(
+            "nuko-question-answer:q-drawn",
+            2,
+            "> Ship tonight?\n\nneedle-drawn-card",
+            "user_message",
+          ),
+          threadId: botThread,
+          runId: answerRun,
+        };
+        const unanchoredAnswer: OrchestrationV2TurnItem = {
+          ...item(
+            "nuko-question-answer:q-unanchored",
+            3,
+            "> Older question?\n\nneedle-unanchored-card",
+            "user_message",
+          ),
+          threadId: botThread,
+          runId: unanchoredRun,
+        };
+        yield* commit(
+          [cardTool, drawnAnswer, unanchoredAnswer].map((payload) => ({
+            id: EventId.make(`${payload.id}:initial`),
+            threadId: botThread,
+            occurredAt: at(1),
+            type: "turn-item.updated" as const,
+            payload,
+          })),
+        );
+        const drawnResult = yield* projection.searchThread({
+          threadId: botThread,
+          query: "needle-drawn-card",
+        });
+        assert.equal(drawnResult.totalMatches, 0);
+        assert.isNull(drawnResult.match);
+        const unanchoredResult = yield* projection.searchThread({
+          threadId: botThread,
+          query: "needle-unanchored-card",
+        });
+        assert.equal(unanchoredResult.totalMatches, 1);
+        assert.deepEqual(unanchoredResult.match, {
+          entryId: "nuko-question-answer:q-unanchored",
+          runId: unanchoredRun,
+          occurrence: 0,
+        });
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "carries nukoFoldedQuestionIds across bounded snapshots and history pages so aged-out cards match Find",
+    () =>
+      Effect.gen(function* () {
+        yield* createProject(projectId);
+        const projection = yield* ProjectionStore.ProjectionStoreV2;
+        const botThread = ThreadId.make("thread:bot-aged-cards");
+        const askRun = RunId.make("run:bot-aged-ask");
+        const answerRun = RunId.make("run:bot-aged-answer");
+        const queuedRun = RunId.make("run:bot-aged-queued");
+        const tailRun = RunId.make("run:bot-aged-tail");
+        const created = thread(botThread, projectId);
+        if (created.type !== "thread.created") return;
+        const queued = run(botThread, queuedRun, 4, "queued");
+        yield* commit([
+          {
+            ...created,
+            payload: { ...created.payload, botConfig: { enabled: true, muteChildren: false } },
+          },
+          run(botThread, askRun, 1),
+          run(botThread, answerRun, 2),
+          run(botThread, tailRun, 3),
+          { ...queued, payload: { ...queued.payload, startedAt: null, completedAt: null } },
+        ]);
+        const agedCard: OrchestrationV2TurnItem = {
+          ...item("aged-card", 1, "", "assistant_message"),
+          threadId: botThread,
+          runId: askRun,
+          type: "dynamic_tool",
+          toolName: "mcp__t3-code__t3_bot_ask",
+          input: {},
+          output: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                nukoChat: {
+                  kind: "question",
+                  questionId: "q-aged-out",
+                  question: "Deploy now?",
+                  options: [{ label: "Yes" }, { label: "No" }],
+                },
+              }),
+            },
+          ],
+        };
+        const requeuedCard: OrchestrationV2TurnItem = {
+          ...item("requeued-card", 2, "", "assistant_message"),
+          threadId: botThread,
+          runId: askRun,
+          type: "dynamic_tool",
+          toolName: "mcp__t3-code__t3_bot_ask",
+          input: {},
+          output: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                nukoChat: {
+                  kind: "question",
+                  questionId: "q-requeued",
+                  question: "Retry deploy?",
+                  options: [{ label: "Yes" }, { label: "No" }],
+                },
+              }),
+            },
+          ],
+        };
+        // More user turns than an older history page holds, so the page ends between the answer and its card.
+        const FILLERS = OLDER_THREAD_USER_TURN_LIMIT + 5;
+        const fillers: OrchestrationV2TurnItem[] = Array.from({ length: FILLERS }, (_, idx) => ({
+          ...item(`filler-${idx + 3}`, idx + 3, `filler message ${idx + 3}`, "user_message"),
+          threadId: botThread,
+          runId: askRun,
+        }));
+        const agedAnswer: OrchestrationV2TurnItem = {
+          ...item(
+            "nuko-question-answer:q-aged-out",
+            FILLERS + 3,
+            "> Deploy now?\n\nneedle-aged-out",
+            "user_message",
+          ),
+          threadId: botThread,
+          runId: answerRun,
+        };
+        const unanchoredAnswer: OrchestrationV2TurnItem = {
+          ...item(
+            "nuko-question-answer:q-unanchored-window",
+            FILLERS + 4,
+            "> Unanchored?\n\nneedle-unanchored-window",
+            "user_message",
+          ),
+          threadId: botThread,
+          runId: answerRun,
+        };
+        const tailReply: OrchestrationV2TurnItem = {
+          ...item("tail-reply", FILLERS + 5, "Done.", "assistant_message"),
+          threadId: botThread,
+          runId: tailRun,
+        };
+        const queuedAnswerItem = item(
+          "nuko-question-answer:q-requeued:1",
+          FILLERS + 6,
+          "> Retry deploy?\n\nYes",
+          "user_message",
+        );
+        if (queuedAnswerItem.type !== "user_message") return;
+        const requeuedPendingAnswer: OrchestrationV2TurnItem = {
+          ...queuedAnswerItem,
+          threadId: botThread,
+          runId: queuedRun,
+          status: "pending",
+          inputIntent: "queued_turn",
+        };
+        yield* commit(
+          [
+            agedCard,
+            requeuedCard,
+            ...fillers,
+            agedAnswer,
+            unanchoredAnswer,
+            tailReply,
+            requeuedPendingAnswer,
+          ].map((payload) => ({
+            id: EventId.make(`${payload.id}:aged`),
+            threadId: botThread,
+            occurredAt: at(1),
+            type: "turn-item.updated" as const,
+            payload,
+          })),
+        );
+
+        const window = yield* projection.getThreadSnapshotWindow(botThread, { rowLimit: 4 });
+        assert.isFalse(
+          window.projection.visibleTurnItems.some((row) => row.item.type === "dynamic_tool"),
+        );
+        // Includes both already-delivered and pending/requeued aged-out cards.
+        assert.deepEqual(window.projection.nukoFoldedQuestionIds, ["q-aged-out", "q-requeued"]);
+        const bounded = buildBoundedThreadProjection({
+          projection: window.projection,
+          snapshotSequence: window.snapshotSequence,
+        });
+        assert.deepEqual(bounded.projection.nukoFoldedQuestionIds, ["q-aged-out", "q-requeued"]);
+
+        // History page containing the answer without its older card also carries nukoFoldedQuestionIds.
+        const page = yield* projection.getThreadHistoryPage(
+          botThread,
+          encodeThreadHistoryCursor({
+            snapshotSequence: window.snapshotSequence,
+            sourceThreadId: botThread,
+            sourceItemId: tailReply.id,
+            position: FILLERS + 4,
+            ordinal: tailReply.ordinal,
+          }),
+        );
+        assert.isTrue(
+          page.items.some(
+            (row) =>
+              row.item.type === "user_message" &&
+              row.item.messageId === "nuko-question-answer:q-aged-out",
+          ),
+        );
+        assert.isFalse(page.items.some((row) => row.item.type === "dynamic_tool"));
+        assert.deepEqual(page.nukoFoldedQuestionIds, ["q-aged-out"]);
+
+        // Find agrees 100% with the folded/unfolded state across the window.
+        assert.equal(
+          (yield* projection.searchThread({ threadId: botThread, query: "needle-aged-out" }))
+            .totalMatches,
+          0,
+        );
+        const unanchoredFind = yield* projection.searchThread({
+          threadId: botThread,
+          query: "needle-unanchored-window",
+        });
+        assert.equal(unanchoredFind.totalMatches, 1);
+        assert.equal(unanchoredFind.match?.entryId, "nuko-question-answer:q-unanchored-window");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "carries nukoChatRunIds on history pages for human and interrupted-restart runs while keeping background wakes and settled-restart notices private",
+    () =>
+      Effect.gen(function* () {
+        yield* createProject(projectId);
+        const projection = yield* ProjectionStore.ProjectionStoreV2;
+        const botThread = ThreadId.make("thread:bot-history-bg-wake");
+        const humanRun = RunId.make("run:bot-history-human");
+        const humanWakeRun = RunId.make("run:bot-history-human-wake");
+        const interruptedRestartRun = RunId.make("run:bot-history-interrupted-restart");
+        const settledRestartRun = RunId.make("run:bot-history-settled-restart");
+        const routineRun = RunId.make("run:bot-history-routine");
+        const routineWakeRun = RunId.make("run:bot-history-routine-wake");
+        const cardRun = RunId.make("run:bot-history-card");
+        const cardWakeRun = RunId.make("run:bot-history-card-wake");
+        const tailRun = RunId.make("run:bot-history-tail");
+        const created = thread(botThread, projectId);
+        if (created.type !== "thread.created") return;
+        const humanWakeEvent = run(botThread, humanWakeRun, 2);
+        const interruptedRestartEvent = run(botThread, interruptedRestartRun, 3);
+        const settledRestartEvent = run(botThread, settledRestartRun, 4);
+        const routineWakeEvent = run(botThread, routineWakeRun, 6);
+        const cardWakeEvent = run(botThread, cardWakeRun, 8);
+        if (
+          humanWakeEvent.type !== "run.created" ||
+          interruptedRestartEvent.type !== "run.created" ||
+          settledRestartEvent.type !== "run.created" ||
+          routineWakeEvent.type !== "run.created" ||
+          cardWakeEvent.type !== "run.created"
+        ) {
+          return;
+        }
+        yield* commit([
+          {
+            ...created,
+            payload: { ...created.payload, botConfig: { enabled: true, muteChildren: false } },
+          },
+          run(botThread, humanRun, 1),
+          {
+            ...humanWakeEvent,
+            payload: {
+              ...humanWakeEvent.payload,
+              backgroundContinuationOfRunId: humanRun,
+              nukoBotChatOwned: true,
+            },
+          },
+          {
+            ...interruptedRestartEvent,
+            payload: {
+              ...interruptedRestartEvent.payload,
+              userMessageId: MessageId.make(`message:restart-continuation:${humanRun}`),
+              restartContinuationOfRunId: humanRun,
+            },
+          },
+          {
+            ...settledRestartEvent,
+            payload: {
+              ...settledRestartEvent.payload,
+              userMessageId: MessageId.make(
+                `message:restart-continuation:${interruptedRestartRun}`,
+              ),
+              restartContinuationOfRunId: interruptedRestartRun,
+            },
+          },
+          run(botThread, routineRun, 5),
+          {
+            ...routineWakeEvent,
+            payload: { ...routineWakeEvent.payload, backgroundContinuationOfRunId: routineRun },
+          },
+          run(botThread, cardRun, 7),
+          {
+            ...cardWakeEvent,
+            payload: {
+              ...cardWakeEvent.payload,
+              backgroundContinuationOfRunId: cardRun,
+              nukoBotChatOwned: true,
+            },
+          },
+          run(botThread, tailRun, 9),
+          {
+            id: EventId.make("msg:bot-history-human"),
+            threadId: botThread,
+            occurredAt: at(1),
+            type: "message.updated",
+            payload: {
+              id: MessageId.make("msg:bot-history-human"),
+              threadId: botThread,
+              runId: humanRun,
+              nodeId: null,
+              role: "user",
+              text: "Check my inbox",
+              attachments: [],
+              createdBy: "user",
+              creationSource: "web",
+              streaming: false,
+              createdAt: at(1),
+              updatedAt: at(1),
+            },
+          },
+          {
+            id: EventId.make("msg:bot-history-interrupted-restart"),
+            threadId: botThread,
+            occurredAt: at(2),
+            type: "message.updated",
+            payload: {
+              id: MessageId.make(`message:restart-continuation:${humanRun}`),
+              threadId: botThread,
+              runId: interruptedRestartRun,
+              nodeId: null,
+              role: "user",
+              text: "Continue where you left off. Your last turn was cut short.",
+              notification: {
+                source: { kind: "system" },
+                outcome: "updated",
+                summary: "T3 Code restarted and resumed this turn",
+              },
+              attachments: [],
+              createdBy: "agent",
+              creationSource: "server",
+              streaming: false,
+              createdAt: at(2),
+              updatedAt: at(2),
+            },
+          },
+          {
+            id: EventId.make("msg:bot-history-settled-restart"),
+            threadId: botThread,
+            occurredAt: at(3),
+            type: "message.updated",
+            payload: {
+              id: MessageId.make(`message:restart-continuation:${interruptedRestartRun}`),
+              threadId: botThread,
+              runId: settledRestartRun,
+              nodeId: null,
+              role: "user",
+              text: "Note: the T3 server restarted, and this background work was cancelled before it finished.",
+              notification: {
+                source: { kind: "system" },
+                outcome: "updated",
+                summary: "T3 Code restarted and stopped background work",
+              },
+              attachments: [],
+              createdBy: "agent",
+              creationSource: "server",
+              streaming: false,
+              createdAt: at(3),
+              updatedAt: at(3),
+            },
+          },
+          {
+            id: EventId.make("msg:bot-history-routine"),
+            threadId: botThread,
+            occurredAt: at(4),
+            type: "message.updated",
+            payload: {
+              id: MessageId.make("routine-wake:sentry:history"),
+              threadId: botThread,
+              runId: routineRun,
+              nodeId: null,
+              role: "user",
+              text: "Routine Sentry check",
+              attachments: [],
+              createdBy: "agent",
+              creationSource: "server",
+              streaming: false,
+              createdAt: at(4),
+              updatedAt: at(4),
+            },
+          },
+        ]);
+
+        const humanPrompt: OrchestrationV2TurnItem = {
+          ...item("hist-human-prompt", 1, "Check my inbox", "user_message"),
+          threadId: botThread,
+          runId: humanRun,
+        };
+        const humanWakeReply: OrchestrationV2TurnItem = {
+          ...item("hist-human-wake-reply", 2, "Private background wake note.", "assistant_message"),
+          threadId: botThread,
+          runId: humanWakeRun,
+        };
+        const interruptedRestartReply: OrchestrationV2TurnItem = {
+          ...item(
+            "hist-interrupted-restart-reply",
+            3,
+            "Resumed answer after server restart.",
+            "assistant_message",
+          ),
+          threadId: botThread,
+          runId: interruptedRestartRun,
+        };
+        const settledRestartReply: OrchestrationV2TurnItem = {
+          ...item(
+            "hist-settled-restart-reply",
+            4,
+            "I already told Alex it was installing.",
+            "assistant_message",
+          ),
+          threadId: botThread,
+          runId: settledRestartRun,
+        };
+        const routineWakeReply: OrchestrationV2TurnItem = {
+          ...item("hist-routine-wake-reply", 5, "Private Sentry note.", "assistant_message"),
+          threadId: botThread,
+          runId: routineWakeRun,
+        };
+        const syncCardAnswer: OrchestrationV2TurnItem = {
+          ...item("hist-card-answer", 6, "", "assistant_message"),
+          threadId: botThread,
+          runId: cardRun,
+          type: "user_input_request",
+          requestId: "req:hist-card" as never,
+          questions: [],
+          questionAnswer: {
+            requestId: "req:hist-card",
+            answers: { choice: "Proceed" },
+            attachmentsByQuestionId: {},
+          },
+        } as unknown as OrchestrationV2TurnItem;
+        const cardWakeReply: OrchestrationV2TurnItem = {
+          ...item("hist-card-wake-reply", 7, "Private sync card wake note.", "assistant_message"),
+          threadId: botThread,
+          runId: cardWakeRun,
+        };
+        const tailReply: OrchestrationV2TurnItem = {
+          ...item("hist-tail-reply", 8, "Later status update.", "assistant_message"),
+          threadId: botThread,
+          runId: tailRun,
+        };
+        yield* commit(
+          [
+            humanPrompt,
+            humanWakeReply,
+            interruptedRestartReply,
+            settledRestartReply,
+            routineWakeReply,
+            syncCardAnswer,
+            cardWakeReply,
+            tailReply,
+          ].map((payload) => ({
+            id: EventId.make(`${payload.id}:bg`),
+            threadId: botThread,
+            occurredAt: at(1),
+            type: "turn-item.updated" as const,
+            payload,
+          })),
+        );
+
+        const window = yield* projection.getThreadSnapshotWindow(botThread, { rowLimit: 1 });
+        const page = yield* projection.getThreadHistoryPage(
+          botThread,
+          encodeThreadHistoryCursor({
+            snapshotSequence: window.snapshotSequence,
+            sourceThreadId: botThread,
+            sourceItemId: tailReply.id,
+            position: 7,
+            ordinal: tailReply.ordinal,
+          }),
+        );
+        assert.sameMembers(
+          [...(page.nukoChatRunIds ?? [])],
+          [humanRun, interruptedRestartRun, cardRun],
+        );
+      }).pipe(Effect.provide(layerTest)),
+  );
 });
 
 describe("V2 history materialization", () => {
@@ -861,5 +1396,211 @@ describe("V2 history materialization", () => {
         items.map((entry) => String(entry.id)),
       );
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("excludes peer Bot messages and peer-only replies from Bot thread Find results", () =>
+    Effect.gen(function* () {
+      const projection = yield* ProjectionStore.ProjectionStoreV2;
+      const botThreadId = ThreadId.make("thread:bot-find");
+      const peerRunId = RunId.make("run:bot-peer");
+      const humanRunId = RunId.make("run:bot-human");
+      yield* createProject(projectId);
+      const baseCreated = thread(botThreadId, projectId);
+      if (baseCreated.type !== "thread.created") throw new Error("expected thread.created");
+      yield* commit([
+        {
+          ...baseCreated,
+          payload: {
+            ...baseCreated.payload,
+            botConfig: { enabled: true, muteChildren: true },
+          },
+        },
+        run(botThreadId, peerRunId, 1),
+        run(botThreadId, humanRunId, 2),
+      ]);
+      yield* putItems([
+        {
+          ...item("peer-u", 1, "secret-needle from Nico", "user_message", botThreadId),
+          runId: peerRunId,
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: ThreadId.make("thread:nico"),
+        } as OrchestrationV2TurnItem,
+        {
+          ...item("peer-a", 2, "secret-needle peer reply", "assistant_message", botThreadId),
+          runId: peerRunId,
+        },
+        {
+          ...item("human-u", 3, "secret-needle from Alex", "user_message", botThreadId),
+          runId: humanRunId,
+          createdBy: "user",
+          creationSource: "web",
+        } as OrchestrationV2TurnItem,
+        {
+          ...item("human-a", 4, "secret-needle human reply", "assistant_message", botThreadId),
+          runId: humanRunId,
+        },
+        {
+          ...item("peer-late-u", 5, "secret-needle late peer steer", "user_message", botThreadId),
+          runId: humanRunId,
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: ThreadId.make("thread:nico"),
+        } as OrchestrationV2TurnItem,
+        {
+          ...item(
+            "peer-late-a",
+            6,
+            "secret-needle late peer reply",
+            "assistant_message",
+            botThreadId,
+          ),
+          runId: humanRunId,
+        },
+      ]);
+
+      const found = yield* projection.searchThread({
+        threadId: botThreadId,
+        query: "secret-needle",
+      });
+      assert.strictEqual(found.totalMatches, 2);
+      assert.strictEqual(found.match?.entryId, "human-u");
+      const second = yield* projection.searchThread({
+        threadId: botThreadId,
+        query: "secret-needle",
+        index: 1,
+      });
+      assert.strictEqual(second.match?.entryId, "human-a");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "excludes Bot system housekeeping prompts and background replies from default Find, and includes them in Bot developer view",
+    () =>
+      Effect.gen(function* () {
+        const projection = yield* ProjectionStore.ProjectionStoreV2;
+        const botThreadId = ThreadId.make("thread:bot-find-sys");
+        const setupRunId = RunId.make("run:bot-setup");
+        const flushRunId = RunId.make("run:bot-flush");
+        const compactRunId = RunId.make("run:bot-compact");
+        const wakeRunId = RunId.make("run:bot-wake");
+        const humanRunId = RunId.make("run:bot-human-sys");
+        const peerRunId = RunId.make("run:bot-peer-sys");
+        yield* createProject(projectId);
+        const baseCreated = thread(botThreadId, projectId);
+        if (baseCreated.type !== "thread.created") throw new Error("expected thread.created");
+        yield* commit([
+          {
+            ...baseCreated,
+            payload: {
+              ...baseCreated.payload,
+              botConfig: { enabled: true, muteChildren: true },
+            },
+          },
+          run(botThreadId, setupRunId, 1),
+          run(botThreadId, flushRunId, 2),
+          run(botThreadId, compactRunId, 3),
+          run(botThreadId, wakeRunId, 4),
+          run(botThreadId, humanRunId, 5),
+          run(botThreadId, peerRunId, 6),
+        ]);
+        yield* putItems([
+          {
+            ...item(
+              "setup-u",
+              1,
+              "find-needle Introduce yourself in a few lines",
+              "user_message",
+              botThreadId,
+            ),
+            runId: setupRunId,
+            createdBy: "user",
+            creationSource: "server",
+          } as OrchestrationV2TurnItem,
+          {
+            ...item(
+              "setup-a",
+              2,
+              "find-needle Hi! I am your Bot.",
+              "assistant_message",
+              botThreadId,
+            ),
+            runId: setupRunId,
+          },
+          {
+            ...item(
+              "pre-compact-flush:bot-find-sys:run-0",
+              3,
+              "find-needle [Pre-compaction memory flush]",
+              "user_message",
+              botThreadId,
+            ),
+            runId: flushRunId,
+            createdBy: "agent",
+            creationSource: "server",
+          } as OrchestrationV2TurnItem,
+          {
+            ...item("flush-a", 4, "find-needle FLUSHED", "assistant_message", botThreadId),
+            runId: flushRunId,
+          },
+          {
+            ...item(
+              "idle-compact:bot-find-sys:run-1",
+              5,
+              "find-needle /compact",
+              "user_message",
+              botThreadId,
+            ),
+            runId: compactRunId,
+            createdBy: "agent",
+            creationSource: "server",
+            idleCompaction: "beforeCacheExpires",
+          } as OrchestrationV2TurnItem,
+          {
+            ...item(
+              "wake-a",
+              6,
+              "find-needle background wake reply",
+              "assistant_message",
+              botThreadId,
+            ),
+            runId: wakeRunId,
+          },
+          {
+            ...item("human-u", 7, "find-needle human question", "user_message", botThreadId),
+            runId: humanRunId,
+            createdBy: "user",
+            creationSource: "web",
+          } as OrchestrationV2TurnItem,
+          {
+            ...item("human-a", 8, "find-needle human answer", "assistant_message", botThreadId),
+            runId: humanRunId,
+          },
+          {
+            ...item("peer-u", 9, "find-needle peer msg", "user_message", botThreadId),
+            runId: peerRunId,
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: ThreadId.make("thread:other-bot"),
+          } as OrchestrationV2TurnItem,
+        ]);
+
+        // Default Find sees the Bot's intro reply plus the human prompt and reply (hiding setup-u and housekeeping).
+        const defaultFound = yield* projection.searchThread({
+          threadId: botThreadId,
+          query: "find-needle",
+        });
+        assert.strictEqual(defaultFound.totalMatches, 3);
+        assert.strictEqual(defaultFound.match?.entryId, "setup-a");
+
+        // Developer view Find includes setup-u, system prompts, and background replies, while still excluding peer chat.
+        const devFound = yield* projection.searchThread({
+          threadId: botThreadId,
+          query: "find-needle",
+          includeBotSystemActivity: true,
+        });
+        assert.strictEqual(devFound.totalMatches, 8);
+        assert.strictEqual(devFound.match?.entryId, "setup-u");
+      }).pipe(Effect.provide(layerTest)),
   );
 });

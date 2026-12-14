@@ -1,3 +1,4 @@
+import { NukoPushSessionStatus } from "~/nuko/push/NukoPushSessionStatus"; // nuko:
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
@@ -586,6 +587,7 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
             ) : null}
             <AccessScopeSummary scopes={clientSession.scopes} label={gt`Client scopes`} />
           </p>
+          <NukoPushSessionStatus status={clientSession.nukoPush} /> {/* nuko: */}
         </div>
         <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">
           {!clientSession.current ? (

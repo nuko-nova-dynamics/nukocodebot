@@ -183,12 +183,40 @@ function fake(responses: readonly unknown[]) {
 it.effect("submits one atomic merge with the reviewed head and respects the merge queue", () =>
   Effect.gen(function* () {
     const api = fake([stack, { status: "enqueued", details: {} }]);
-    yield* runGitHubStackAction(api.execute, { ...input, mergeMethod: "squash" });
+    const result = yield* runGitHubStackAction(api.execute, { ...input, mergeMethod: "squash" });
+    expect(result).toBeUndefined();
     expect(api.calls).toHaveLength(2);
     expect(api.calls[1]).toContain("repos/acme/web/pulls/3/merge-async");
     expect(api.calls[1]).toContain("sha=ccc");
     expect(api.calls[1]).toContain("merge_action=default");
     expect(api.calls[1]).toContain("merge_method=squash");
+  }),
+);
+
+it.effect("merges through the selected layer without including later draft layers", () =>
+  Effect.gen(function* () {
+    const fiveLayers = [
+      {
+        ...stack[0],
+        pull_requests: Array.from({ length: 5 }, (_, index) => ({
+          number: index + 1,
+          head: { ref: `layer-${index + 1}`, sha: `sha-${index + 1}` },
+          state: "open",
+          draft: index >= 3,
+        })),
+      },
+    ];
+    const api = fake([fiveLayers, { status: "merged", details: {} }]);
+    const result = yield* runGitHubStackAction(api.execute, {
+      ...input,
+      number: 3,
+      expectedStackHeads: [1, 2, 3].map((number) => ({ number, headSha: `sha-${number}` })),
+    });
+    expect(result).toBe("merged");
+    expect(api.calls).toHaveLength(2);
+    expect(api.calls[1]).toContain("repos/acme/web/pulls/3/merge-async");
+    expect(api.calls[1]).toContain("sha=sha-3");
+    expect(api.calls[1]).toContain("merge_action=default");
   }),
 );
 

@@ -34,8 +34,19 @@ import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Option from "effect/Option";
 
 import * as GitManager from "../git/GitManager.ts";
+import {
+  bindingKey,
+  claimReportedPullRequests,
+  readReportedPullRequestOrigins,
+  reportedPullRequestLinkIdentity,
+  type ReportedPullRequestOrigin,
+  WorkerCreatedPullRequest,
+  WorkerPullRequestObservation,
+} from "../nuko/openWork/reportedPullRequests.ts"; // nuko:
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -502,6 +513,7 @@ export const make = Effect.gen(function* () {
   const git = yield* GitManager.GitManager;
   const random = yield* SecureRandom.SecureRandom;
 
+  const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
   const lastSyncedAt = new Map<string, number>();
   const requested = new Set<string>();
   // Requests arriving during a host read wait for the next sweep.
@@ -517,14 +529,43 @@ export const make = Effect.gen(function* () {
   // Pause per project and host because credentials are project-specific; leave paused PRs due until reset.
   const pausedUntil = new Map<string, number>();
 
-  const isDue = (key: string, entries: ReadonlyArray<LinkEntry>, nowMs: number): boolean => {
+  const mayFollow = ({ thread, link }: LinkEntry) =>
+    !isUnsettled(thread) &&
+    link.source === "created" &&
+    link.snapshot !== null &&
+    link.watch === undefined &&
+    link.endedWatch === undefined;
+  const mayAttest = (link: ThreadPullRequestLink) =>
+    link.source === "created" && link.watch === undefined && link.endedWatch === undefined;
+  const originFor = (
+    { thread, link }: LinkEntry,
+    origins: ReadonlyMap<string, ReportedPullRequestOrigin>,
+  ) => {
+    if (!mayAttest(link)) return undefined;
+    const origin = origins.get(bindingKey(thread.id, threadPullRequestKeyOf(link), link.linkedAt));
+    return origin?.linkIdentity === reportedPullRequestLinkIdentity(link) ? origin : undefined;
+  };
+  const isDue = (
+    key: string,
+    entries: ReadonlyArray<LinkEntry>,
+    nowMs: number,
+    claimed: ReadonlySet<string>,
+  ): boolean => {
     if ((failedReads.get(key)?.retryAtMs ?? 0) > nowMs) return false;
     if (requested.has(key)) return true;
     const active = entries.filter((entry) => isUnsettled(entry.thread));
-    if (active.length === 0) return false;
+    const reportDue =
+      claimed.size > 0 &&
+      entries.some(
+        (e) =>
+          mayFollow(e) &&
+          claimed.has(bindingKey(e.thread.id, threadPullRequestKeyOf(e.link), e.link.linkedAt)),
+      );
+    if (!reportDue && active.length === 0) return false;
     const last = lastSyncedAt.get(key);
     const sinceLastMs = last === undefined ? Number.POSITIVE_INFINITY : nowMs - last;
     if (missing.has(key)) return sinceLastMs >= SLOW_SYNC_INTERVAL_MS;
+    if (reportDue) return true;
     if (retryStacks.has(key) || active.some((entry) => entry.link.snapshot === null)) return true;
     // Merged snapshots without mergedAt cannot settle threads; reread slowly until supplied.
     const isFinal = ({ link: { snapshot } }: LinkEntry) =>
@@ -555,16 +596,31 @@ export const make = Effect.gen(function* () {
     const nowMs = DateTime.toEpochMillis(now);
     const nowIso = DateTime.formatIso(now);
 
+    let hasCandidate = false;
     const groups = new Map<string, Array<LinkEntry>>();
     for (const thread of threads) {
       for (const link of visibleThreadPullRequests(thread.pullRequests ?? [])) {
         // Reads depend on the project's checkout and credentials, including their failures.
         const key = `${thread.projectId}\0${threadPullRequestKeyOf(link)}`;
         const entries = groups.get(key) ?? [];
-        entries.push({ thread, link });
+        const entry = { thread, link };
+        entries.push(entry);
+        hasCandidate ||= mayFollow(entry);
         groups.set(key, entries);
       }
     }
+
+    const claimed =
+      scope === "all" && hasCandidate && sql !== undefined
+        ? yield* claimReportedPullRequests(sql, nowMs).pipe(
+            Effect.catchCause((cause) =>
+              logSkipped(
+                "reported worker PR scheduling failed",
+                {},
+              )(cause).pipe(Effect.as(new Set<string>())),
+            ),
+          )
+        : new Set<string>();
 
     // A host-level refresh reaches every project, each retaining its own pending retry.
     for (const [key, entries] of groups) {
@@ -595,6 +651,7 @@ export const make = Effect.gen(function* () {
       hostFields: SnapshotFields,
       fetchedStack: { readonly stack: ThreadPullRequestStack | null } | null,
       summary: PullRequestSummary,
+      origin: ReportedPullRequestOrigin | undefined,
     ) {
       const { thread, link } = entry;
       const fields = withKnownMergeability(link.snapshot, hostFields, summary.provider);
@@ -603,6 +660,7 @@ export const make = Effect.gen(function* () {
       const changed =
         url !== null ||
         link.snapshot === null ||
+        (fields.state === "open" && origin?.hostOpen === false) ||
         !snapshotFieldsEqual(link.snapshot, fields) ||
         !stacksEqual(link.stack, nextStack);
       // Persist siblings before terminal snapshots trigger settlement; settled threads get snapshots without new links.
@@ -637,23 +695,65 @@ export const make = Effect.gen(function* () {
       }
       if (changed) {
         const uuid = yield* random.uuidV4();
-        yield* engine.dispatch({
-          type: "thread.pull-request-link.sync",
-          commandId: CommandId.make(`server:pr-sync:${thread.id}:${uuid}`),
-          threadId: thread.id,
-          host: normalizeThreadPullRequestKey(link).host,
-          repository: link.repository,
-          number: link.number,
-          ...(url !== null && { url }),
-          snapshot: { ...fields, syncedAt: nowIso },
-          stack: nextStack,
-        });
+        yield* engine
+          .dispatch({
+            type: "thread.pull-request-link.sync",
+            commandId: CommandId.make(`server:pr-sync:${thread.id}:${uuid}`),
+            threadId: thread.id,
+            host: normalizeThreadPullRequestKey(link).host,
+            repository: link.repository,
+            number: link.number,
+            ...(url !== null && { url }),
+            snapshot: { ...fields, syncedAt: nowIso },
+            stack: nextStack,
+          })
+          .pipe(
+            Effect.provideService(
+              WorkerPullRequestObservation,
+              (() => {
+                if (origin === undefined) return undefined;
+                const hostLink = sourceControlDefinitions.parseChangeRequestUrl(summary.url)?.link;
+                const prKey = threadPullRequestKeyOf(link);
+                if (hostLink === undefined || threadPullRequestKeyOf(hostLink) !== prKey)
+                  return undefined;
+                const state = fields.state;
+                return {
+                  threadId: thread.id,
+                  prKey,
+                  linkedAt: link.linkedAt,
+                  projectId: thread.projectId,
+                  originEventId: origin.eventId,
+                  linkIdentity: origin.linkIdentity,
+                  state,
+                  at:
+                    state === "merged"
+                      ? fields.mergedAt
+                      : state === "closed"
+                        ? fields.closedAt
+                        : undefined,
+                };
+              })(),
+            ),
+          );
       }
     }, Effect.withSpan("PullRequestSyncReactor.syncEntry"));
 
     const syncGroup = Effect.fnUntraced(function* (key: string, entries: ReadonlyArray<LinkEntry>) {
       const first = entries[0]!;
       const ref = referenceOf(first);
+      // An absent origin is ordinary. A failed lookup must use the group's normal retry:
+      // projecting a terminal answer without its origin can permanently suppress its notice.
+      const origins =
+        sql !== undefined && entries.some(({ link }) => mayAttest(link))
+          ? yield* readReportedPullRequestOrigins(
+              sql,
+              ref.projectId,
+              threadPullRequestKeyOf(first.link),
+            )
+          : new Map<string, ReportedPullRequestOrigin>();
+      const needsFirstHostObservation = entries.some(
+        (entry) => originFor(entry, origins)?.hostOpen === false,
+      );
       const refreshRequested = requested.has(key);
       // A held merged summary is served without asking the host, so a snapshot still missing its
       // merge time has to drop it or the slow-cadence re-read would hand back the same gap.
@@ -661,7 +761,20 @@ export const make = Effect.gen(function* () {
         (entry) => entry.link.snapshot?.state === "merged" && entry.link.snapshot.mergedAt == null,
       );
       // A stack retry reads past the cache, or it could get back the layer list it is retrying.
-      const invalidated = refreshRequested || missingMergedAt || retryStacks.has(key);
+      const incompleteReported =
+        claimed.size > 0 &&
+        entries.some(
+          ({ thread, link }) =>
+            mayFollow({ thread, link }) &&
+            link.snapshot?.state !== "open" &&
+            claimed.has(bindingKey(thread.id, threadPullRequestKeyOf(link), link.linkedAt)),
+        );
+      const invalidated =
+        refreshRequested ||
+        needsFirstHostObservation ||
+        missingMergedAt ||
+        incompleteReported ||
+        retryStacks.has(key);
       if (invalidated) yield* pullRequests.invalidate({ reference: ref });
       const summary = yield* pullRequests.summary(ref, { recoverTransientFailure: false }).pipe(
         Effect.tapError((error) =>
@@ -755,7 +868,7 @@ export const make = Effect.gen(function* () {
       yield* Effect.forEach(
         entries,
         (entry) =>
-          syncEntry(entry, fields, fetchedStack, summary).pipe(
+          syncEntry(entry, fields, fetchedStack, summary, originFor(entry, origins)).pipe(
             persistence.withPermits(1),
             Effect.catchCause((cause) => {
               if (!Cause.hasInterruptsOnly(cause)) retryStacks.add(key);
@@ -809,7 +922,7 @@ export const make = Effect.gen(function* () {
     ) =>
       reads.withPermits(1)(
         Effect.suspend(() =>
-          isDue(key, entries, nowMs)
+          isDue(key, entries, nowMs, claimed)
             ? Clock.currentTimeMillis.pipe(
                 Effect.flatMap((startedAtMs) =>
                   isPaused(pauseKey, startedAtMs) ? Effect.void : readGroup(key, entries, pauseKey),
@@ -829,7 +942,7 @@ export const make = Effect.gen(function* () {
         // the flagging group's own host, so nothing on it becomes due this sweep.
         if (
           isPaused(pauseKey, nowMs) ||
-          !hostGroups.some(([key, entries]) => isDue(key, entries, nowMs))
+          !hostGroups.some(([key, entries]) => isDue(key, entries, nowMs, claimed))
         ) {
           return Effect.void;
         }
@@ -922,6 +1035,12 @@ export const make = Effect.gen(function* () {
               source: "created",
             })
             .pipe(
+              Effect.provideService(
+                WorkerCreatedPullRequest,
+                item.status === "completed" && item.runId !== null
+                  ? { threadId, runId: item.runId, prKey: threadPullRequestKeyOf(created) }
+                  : undefined,
+              ),
               Effect.catchCause(
                 logSkipped("linking a pull request a command created failed", { threadId }),
               ),

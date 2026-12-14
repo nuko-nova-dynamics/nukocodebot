@@ -25,6 +25,9 @@ export const KernelRelease = Context.Reference<string>(
 
 // Without excludeNetwork, getReport() does a synchronous reverse DNS lookup per open socket.
 function readGlibcVersionRuntime(): string | undefined {
+  // nuko: on Windows, getReport() walks native stacks with dbghelp, which intermittently crashes
+  // the process during server startup (0xC0000409). The libc only matters on Linux.
+  if (process.platform !== "linux") return undefined;
   const report = process.report as (NodeJS.ProcessReport & { excludeNetwork: boolean }) | undefined;
   if (!report) return undefined;
   const excludeNetwork = report.excludeNetwork;
@@ -42,7 +45,10 @@ function readGlibcVersionRuntime(): string | undefined {
 export const LinuxLibc = Context.Reference<"gnu" | "musl">(
   "@t3tools/shared/HostProcess/LinuxLibc",
   {
-    defaultValue: () => (readGlibcVersionRuntime() === undefined ? "musl" : "gnu"),
+    defaultValue: () => {
+      if (process.platform !== "linux") return "gnu"; // nuko: see readGlibcVersionRuntime.
+      return readGlibcVersionRuntime() === undefined ? "musl" : "gnu";
+    },
   },
 );
 

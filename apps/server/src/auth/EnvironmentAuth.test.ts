@@ -421,65 +421,100 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
     );
 
-    it.effect("renews a peer link's session while it is used, and no other MCP client's", () =>
-      Effect.gen(function* () {
-        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
-        const day = 24 * 60 * 60 * 1000;
-        const issue = (peerLink: boolean) =>
-          serverAuth.issueMcpClientSession({
-            label: peerLink ? "T3 Code · A" : "ChatGPT",
-            access: "auto",
-            peerLink,
-            client: requestMetadata,
-          });
-        const use = (session: { readonly token: string }) =>
-          serverAuth.authenticateMcpClient(makeBearerRequest(session.token)).pipe(
-            Effect.map((client) => client.linkExpiresAt?.epochMilliseconds ?? null),
-            Effect.catchTags({
-              ServerAuthInvalidCredentialError: () => Effect.succeed("refused" as const),
-            }),
+    const mcpClientSessions = Effect.gen(function* () {
+      const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+      const issue = (peerLink: boolean) =>
+        serverAuth.issueMcpClientSession({
+          label: peerLink ? "T3 Code · A" : "Claude Code",
+          access: "auto",
+          peerLink,
+          client: requestMetadata,
+        });
+      const use = (session: { readonly token: string }) =>
+        serverAuth.authenticateMcpClient(makeBearerRequest(session.token)).pipe(
+          Effect.map((client) => client.linkExpiresAt?.epochMilliseconds ?? null),
+          Effect.catchTags({
+            ServerAuthInvalidCredentialError: () => Effect.succeed("refused" as const),
+          }),
+        );
+      const listedExpiry = (session: { readonly sessionId: string }) =>
+        serverAuth
+          .listSessions()
+          .pipe(
+            Effect.map(
+              (sessions) =>
+                sessions.find((listed) => listed.sessionId === session.sessionId)?.expiresAt
+                  .epochMilliseconds,
+            ),
           );
-        const listedExpiry = (session: { readonly sessionId: string }) =>
-          serverAuth
-            .listSessions()
-            .pipe(
-              Effect.map(
-                (sessions) =>
-                  sessions.find((listed) => listed.sessionId === session.sessionId)?.expiresAt
-                    .epochMilliseconds,
-              ),
-            );
+      return { serverAuth, issue, use, listedExpiry };
+    });
+    const day = 24 * 60 * 60 * 1000;
+
+    it.effect("renews every MCP client's session while it is used", () =>
+      Effect.gen(function* () {
+        const { issue, use, listedExpiry } = yield* mcpClientSessions;
         const issuedAt = (yield* DateTime.now).epochMilliseconds;
-        const used = yield* issue(true);
-        const idle = yield* issue(true);
-        const revoked = yield* issue(true);
         const outside = yield* issue(false);
+        const link = yield* issue(true);
 
         // Within a day of its full lifetime, a call leaves the session row alone.
         yield* TestClock.adjust("12 hours");
-        expect(yield* use(used)).toBe(issuedAt + 30 * day);
-        expect(yield* listedExpiry(used)).toBe(issuedAt + 30 * day);
-
-        yield* TestClock.adjust("468 hours");
-        expect(yield* use(used)).toBe(issuedAt + 50 * day);
-        expect(yield* listedExpiry(used)).toBe(issuedAt + 50 * day);
         expect(yield* use(outside)).toBeNull();
         expect(yield* listedExpiry(outside)).toBe(issuedAt + 30 * day);
-        expect(yield* serverAuth.revokeSession(revoked.sessionId)).toBe(true);
-        expect(yield* use(revoked)).toBe("refused");
+        expect(yield* use(link)).toBe(issuedAt + 30 * day);
 
-        // Day 40: past the token's own 30 days, so only the renewal keeps the used link.
+        yield* TestClock.adjust("468 hours");
+        expect(yield* use(outside)).toBeNull();
+        expect(yield* listedExpiry(outside)).toBe(issuedAt + 50 * day);
+        expect(yield* use(link)).toBe(issuedAt + 50 * day);
+
+        // Day 40: past the token's own 30 days, so only the renewal keeps the sign-ins.
         yield* TestClock.adjust("20 days");
-        expect(yield* use(used)).toBe(issuedAt + 70 * day);
-        expect(yield* use(idle)).toBe("refused");
-        expect(yield* use(outside)).toBe("refused");
-        expect(yield* use(revoked)).toBe("refused");
-        expect(yield* listedExpiry(idle)).toBeUndefined();
-        expect(yield* listedExpiry(revoked)).toBeUndefined();
+        expect(yield* use(outside)).toBeNull();
+        expect(yield* listedExpiry(outside)).toBe(issuedAt + 70 * day);
+        expect(yield* use(link)).toBe(issuedAt + 70 * day);
+      }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
+    );
 
-        // Renewed links still end 30 days after their last use.
-        yield* TestClock.adjust("30 days");
+    it.effect("ends an MCP client's session 30 days after its last use", () =>
+      Effect.gen(function* () {
+        const { issue, use, listedExpiry } = yield* mcpClientSessions;
+        const idle = yield* issue(false);
+        const used = yield* issue(false);
+
+        yield* TestClock.adjust("20 days");
+        expect(yield* use(used)).toBeNull();
+
+        yield* TestClock.adjust("10 days");
+        expect(yield* use(idle)).toBe("refused");
+        expect(yield* listedExpiry(idle)).toBeUndefined();
+
+        yield* TestClock.adjust("19 days");
+        expect(yield* listedExpiry(used)).toEqual(expect.any(Number));
+        yield* TestClock.adjust("1 day");
         expect(yield* use(used)).toBe("refused");
+        expect(yield* listedExpiry(used)).toBeUndefined();
+      }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
+    );
+
+    it.effect("keeps a revoked MCP client session revoked", () =>
+      Effect.gen(function* () {
+        const { serverAuth, issue, use, listedExpiry } = yield* mcpClientSessions;
+        const fresh = yield* issue(false);
+        const renewed = yield* issue(false);
+
+        yield* TestClock.adjust("20 days");
+        expect(yield* use(renewed)).toBeNull();
+        expect(yield* serverAuth.revokeSession(fresh.sessionId)).toBe(true);
+        expect(yield* serverAuth.revokeSession(renewed.sessionId)).toBe(true);
+
+        expect(yield* use(fresh)).toBe("refused");
+        expect(yield* use(renewed)).toBe("refused");
+        yield* TestClock.adjust("1 day");
+        expect(yield* use(renewed)).toBe("refused");
+        expect(yield* listedExpiry(fresh)).toBeUndefined();
+        expect(yield* listedExpiry(renewed)).toBeUndefined();
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
     );
 
@@ -875,7 +910,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           origin: "https://box.tail1234.ts.net",
           "x-forwarded-host": "box.tail1234.ts.net",
         });
-        yield* upgrade({ origin: "t3code://app" });
+        yield* upgrade({ origin: "nuko://app" }); // nuko: install identity;
         yield* upgrade({ origin: "http://localhost:5733" });
         yield* upgrade({});
 

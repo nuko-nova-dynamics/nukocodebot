@@ -328,6 +328,27 @@ import {
   type GroupedThreadFeedRow,
   type ThreadFeedRow,
 } from "./pending-thread-feed";
+import {
+  createBotFeedDeriver,
+  deriveBotPeerConversations,
+  type BotFeedInput,
+} from "../bots/botFeed.logic";
+import { NukoPeerChatSheet } from "../nuko/botChat/NukoPeerChat"; // nuko:
+import { useNukoHighBurnPeerKeys } from "../nuko/botChat/useGroupChatBurn"; // nuko:
+import { useBotChatRunIds, useBotFoldedQuestionIds } from "../bots/useBotChatRunIds";
+import { BotNameLine } from "../bots/BotFeedRows";
+import { NukoBotPresenceRow } from "../nuko/chat/NukoBotPresence"; // nuko:
+import { useNukoLoadTurnStart } from "../nuko/chat/useNukoLoadTurnStart"; // nuko:
+import { nukoBubbleMarkdown, nukoTintedBubble } from "../nuko/chat/bubbleTint"; // nuko:
+import { nukoBotRows } from "../nuko/chat/nukoBotRows"; // nuko:
+import { nukoRowViewAmount, useNukoFeed } from "../nuko/chat/NukoMessageSeen"; // nuko:
+import { NukoChatBarBackdrop } from "../nuko/chat/NukoChatBarBackdrop"; // nuko:
+import {
+  NukoBotFeedRow,
+  nukoBotFeedAction,
+  nukoBotRowIsMeasured,
+} from "../nuko/botChat/NukoBotFeedRow"; // nuko:
+import { type BotIdentity, useBotSenders } from "../bots/useBotSenders";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { resolveThreadFeedFixedItemSize } from "./thread-feed-item-size";
 import { htmlRenderFrameHeight } from "@t3tools/shared/htmlRender";
@@ -459,6 +480,7 @@ export interface ThreadFeedProps {
   /** The cached messages can be out of date while the thread checks in; they dim until it is current. */
   readonly syncing?: boolean;
   readonly toolCallVisibility?: ToolCallVisibility;
+  readonly botDeveloperView?: boolean;
   readonly windowsHost?: boolean;
   readonly worktreeSetup?: WorktreeSetupCardProps | null;
   readonly preparingWorktree?: boolean;
@@ -1339,13 +1361,20 @@ function ThreadFeedScrollView(props: ComponentPropsWithRef<typeof Animated.Scrol
 
 function ThreadMediaVisibility(props: {
   readonly rowId: string;
+  readonly nukoFeed: string; // nuko:
   readonly setRetainedRowId: Dispatch<SetStateAction<string | null>>;
   readonly children: ReactNode;
 }) {
-  const { rowId, setRetainedRowId } = props;
+  const { rowId, nukoFeed, setRetainedRowId } = props; // nuko: nukoFeed
   const [visible, setVisible] = useState(false);
   useViewabilityAmount<ThreadFeedEntry>(
-    useCallback((token) => setVisible(token.sizeVisible > 0), []),
+    useCallback(
+      (token) => {
+        setVisible(token.sizeVisible > 0);
+        nukoRowViewAmount(nukoFeed, rowId, token); // nuko: a Bot's sent message reports when it is seen
+      },
+      [rowId, nukoFeed], // nuko: nukoFeed
+    ),
   );
   const retain = useCallback(
     (retained: boolean) =>
@@ -2175,6 +2204,9 @@ function renderFeedEntry(
     readonly workflowOpening: WorkflowOpening | null;
     readonly userMessageGrouping: GroupedThreadFeedRow["userMessageGrouping"];
     readonly m: ReturnType<typeof useMessages>;
+    /** The open thread, when it is a Bot. */
+    readonly bot: BotIdentity | null;
+    readonly botSenders: ReadonlyMap<string, BotIdentity>;
   },
 ) {
   const entry = info.item;
@@ -2195,6 +2227,17 @@ function renderFeedEntry(
             onPlaybackStart={props.onPlaybackStart}
           />
         )}
+      />
+    );
+  }
+
+  if (entry.type === "bot-presence") {
+    return props.bot === null ? null : (
+      <NukoBotPresenceRow
+        key={props.bot.threadId}
+        bot={props.bot}
+        presence={entry.presence}
+        steps={entry.steps}
       />
     );
   }
@@ -2384,6 +2427,9 @@ function renderFeedEntry(
     );
   }
 
+  if (props.bot !== null && nukoBotFeedAction(entry) !== null)
+    return <NukoBotFeedRow environmentId={props.environmentId} bot={props.bot} entry={entry} />; // nuko:
+
   if (entry.type === "activity-group" && isContextHandoffActivityGroup(entry)) {
     return (
       <ThreadHandoffRow
@@ -2547,13 +2593,21 @@ function renderFeedEntry(
     }
     if (isUser) {
       const enterAnimated = isFreshTimestamp(message.createdAt);
-      const foldRowId = presentation.attribution === "agent" ? `agent:${message.id}` : null;
       // A linked environment's agent sent it from a thread there.
       const senderRef =
         message.linkedSender ??
         (message.senderThreadId
           ? scopeThreadRef(props.environmentId, message.senderThreadId)
           : null);
+      // Another Bot talks like a person: its message shows in full under its name and avatar.
+      const senderBot =
+        presentation.attribution === "agent" && senderRef
+          ? props.botSenders.get(scopedThreadKey(senderRef.environmentId, senderRef.threadId))
+          : undefined;
+      const foldRowId =
+        presentation.attribution === "agent" && senderBot === undefined
+          ? `agent:${message.id}`
+          : null;
       const foldExpanded = foldRowId !== null && (props.expandedWorkRows[foldRowId] ?? false);
       const bubbleBodyVisible = foldRowId === null || foldExpanded;
       const intentBadge = props.userMessageGrouping.continuesSteer
@@ -2608,12 +2662,13 @@ function renderFeedEntry(
         >
           {presentation.attribution === "t3code" ? (
             <Text className="mb-1 pr-1 font-t3-medium text-2xs text-foreground-muted opacity-60">
-              {m(msg("Sent by T3 Code"))}
+              {m(msg("Sent by Nuko"))}
             </Text>
           ) : null}
           {presentation.guestName !== undefined ? (
             <GuestMessageName name={presentation.guestName} />
           ) : null}
+          {senderBot !== undefined ? <BotNameLine bot={senderBot} alignEnd /> : null}
           {mediaAttachments.length + pendingMedia.length > 0 ? (
             <View
               className={hasBubble ? "mb-2" : undefined}
@@ -2796,7 +2851,7 @@ function renderFeedEntry(
           ) : null}
           {bubbleBodyVisible ? (
             <View className="mt-1 flex-row items-center justify-end gap-1 pr-0.5">
-              {foldRowId !== null && senderRef ? (
+              {(foldRowId !== null || senderBot !== undefined) && senderRef ? (
                 <OpenSenderThreadButton
                   environmentId={senderRef.environmentId}
                   senderThreadId={senderRef.threadId}
@@ -2890,6 +2945,7 @@ function renderFeedEntry(
         )}
         {...(enterAnimated ? { entering: FadeIn.duration(220) } : {})}
       >
+        {props.bot !== null ? <BotNameLine bot={props.bot} /> : null}
         {renderedText.trim().length > 0 ? (
           <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
             <AssistantMarkdownContent
@@ -3289,11 +3345,18 @@ function useThreadFeedPresentation(
   expandedTurnIds: ReadonlySet<RunId>,
   expandedWorkGroups: Record<string, boolean>,
   revealedMessageId: MessageId | null,
+  bot: BotFeedInput | null,
 ) {
   const [feedCache] = useState(createThreadFeedCache);
+  const [deriveBotFeed] = useState(createBotFeedDeriver);
   const messages = useMessages();
   const locale = useLocale();
-  return appendPendingThreadMessages(
+  if (bot !== null) {
+    const { rows, presence } = deriveBotFeed(props.feed, bot);
+    const chat = appendPendingThreadMessages(rows, props.feed, props.queuedMessages);
+    return { bot: true as const, rows: [...chat, presence] };
+  }
+  const rows = appendPendingThreadMessages(
     deriveThreadFeedPresentation(
       props.feed,
       props.latestRun,
@@ -3320,6 +3383,7 @@ function useThreadFeedPresentation(
     props.feed,
     props.queuedMessages,
   );
+  return { bot: false as const, rows };
 }
 
 type DisclosureLayout = {
@@ -3423,6 +3487,7 @@ function PerfContentMark(props: { readonly probe: PerfProbe; readonly thread: st
   useLayoutEffect(() => probe.contentShown(thread), [probe, thread]);
   return null;
 }
+const nukoRenderFeedEntry = nukoBotRows(renderFeedEntry); // nuko:
 
 export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const gt = useGT();
@@ -3453,6 +3518,50 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const { listRef, onIsAtEndChange, onHeaderMaterialVisibilityChange } = props;
   const workflowOpening = useWorkflowOpening(props.detailRef);
   const guestShare = useThreadGuestShare(props.detailRef);
+  const threadShell = useQuietThreadShell(scopeThreadRef(props.environmentId, props.threadId));
+  const botConfig = threadShell?.botConfig ?? null;
+  const isBot = botConfig !== null;
+  const botName = threadShell?.title ?? "";
+  const avatarShape = botConfig?.avatar?.shape;
+  const avatarColor = botConfig?.avatar?.color;
+  // Built from values, so a rebuilt shell keeps the list's appearance data unchanged.
+  const bot = useMemo<BotIdentity | null>(
+    () =>
+      isBot
+        ? {
+            threadId: props.threadId,
+            name: botName,
+            avatar:
+              avatarShape === undefined || avatarColor === undefined
+                ? null
+                : { shape: avatarShape, color: avatarColor },
+          }
+        : null,
+    [isBot, props.threadId, botName, avatarShape, avatarColor],
+  );
+  const botChatRunIds = useBotChatRunIds(props.environmentId, props.threadId, isBot);
+  const botFoldedQuestionIds = useBotFoldedQuestionIds(props.environmentId, props.threadId, isBot);
+  const botFeedInput: BotFeedInput | null =
+    bot === null || threadShell === null
+      ? null
+      : {
+          threadId: props.threadId,
+          homeEnvironmentId: props.environmentId,
+          latestRun: props.latestRun,
+          chatRunIds: botChatRunIds,
+          foldedQuestionIds: botFoldedQuestionIds,
+          developerView: props.botDeveloperView === true,
+          awaitingUser: threadShell.hasPendingApprovals || threadShell.hasPendingUserInput,
+          greeting:
+            botConfig?.greets === true
+              ? {
+                  threadId: props.threadId,
+                  text: gt`Hi! What should I look after for you? Tell me the job and how you like things done, and I'll set myself up from there.`,
+                  createdAt: threadShell.createdAt,
+                }
+              : null,
+        };
+  const botSenders = useBotSenders(props.environmentId, props.feed);
   const deviceType = useDeviceType();
   const duoColumns = useNativeWorkspaceColumnsSupported() && isDuoDevice(deviceType);
   const openPullRequest = useOpenPullRequest();
@@ -3629,7 +3738,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     [androidButtonSize, androidIconSize],
   );
   const screenColor = theme["--color-screen"];
-  const userBubbleColor = theme["--color-user-bubble"];
+  const userBubbleColor = nukoTintedBubble(bot, theme); // nuko: the Bot's color in its chat
   const openSkillInstructions = (path: string) => {
     void Haptics.selectionAsync();
     navigation.navigate("ThreadFile", {
@@ -4134,7 +4243,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       />
     ) : null;
   };
-  const markdownStyles = useMarkdownStyles();
+  const markdownStyles = nukoBubbleMarkdown(bot, useMarkdownStyles(), theme); // nuko:
   const renderReasoning = (text: string, sourceId?: MessageId) => (
     <AssistantMarkdownContent
       markdown={text}
@@ -4190,6 +4299,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     contentWidth,
     skills: props.skills,
     workflowOpening,
+    bot,
+    botSenders,
   };
   const reportHeaderMaterialVisibility = (visible: boolean) => {
     if (headerMaterialVisibleRef.current === visible) {
@@ -4199,11 +4310,44 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     onHeaderMaterialVisibilityChange?.(visible);
   };
   const feedThreadKey = scopedThreadKey(props.environmentId, props.threadId);
+  const [peerChatState, setPeerChatState] = useState<{
+    readonly threadKey: string;
+    readonly peerKey: string;
+    readonly anchorMessageId?: string | undefined;
+  } | null>(null);
+  const botPeerConversations = useMemo(
+    () =>
+      bot === null
+        ? []
+        : deriveBotPeerConversations(props.feed, {
+            latestRun: props.latestRun,
+            homeEnvironmentId: props.environmentId,
+            chatRunIds: botChatRunIds,
+          }),
+    [bot, props.feed, props.latestRun, props.environmentId, botChatRunIds],
+  );
+  // nuko: group chats burning tokens quickly mark their pill
+  const nukoPeerHighBurnKeys = useNukoHighBurnPeerKeys({
+    homeEnvironmentId: props.environmentId,
+    conversations: botPeerConversations,
+    bot,
+  });
+  const activePeerChat =
+    bot !== null &&
+    peerChatState !== null &&
+    peerChatState.threadKey === feedThreadKey &&
+    botPeerConversations.length > 0
+      ? peerChatState
+      : null;
+  const onOpenPeerChat = (peerKey: string, anchorMessageId?: string) => {
+    setPeerChatState({ threadKey: feedThreadKey, peerKey, anchorMessageId });
+  };
   const [loadedListKey, setLoadedListKey] = useState<string | null>(null);
   const [landedListKey, setLandedListKey] = useState<string | null>(null);
   // LegendList reports ready, and shows its rows, while rows measured during its initial scroll can
   // still leave it hundreds of points short of the end; isAtEnd stays true through that.
   const settling = props.feed.length > 0 && landedListKey !== feedThreadKey;
+  const nukoFeed = useNukoFeed(!settling); // nuko: no sighting while the feed is still hidden
   const landingFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reportMetrics = (ready: boolean) => {
     const state = listRef.current?.getState();
@@ -4259,12 +4403,28 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     setInteractionState((current) => ({ ...current, revealedMessageId: jumpToMessageId }));
   }
   const [appendPendingTurn] = useState(createPendingTurnAppender);
+  const presentation = useThreadFeedPresentation(
+    props,
+    expandedTurnIds,
+    expandedWorkGroups,
+    revealedMessageId,
+    botFeedInput,
+  );
+  const lastBotRow = presentation.bot ? presentation.rows.at(-1) : undefined;
+  useNukoLoadTurnStart(
+    lastBotRow?.type === "bot-presence"
+      ? {
+          unloaded: lastBotRow.turnStartUnloaded === true,
+          startOrdinal: lastBotRow.turnStartOrdinal,
+        }
+      : null,
+    props.historyControls,
+  ); // nuko: a running Bot turn shows its whole activity
   const presentedFeed = appendGuestPendingMessages(
-    appendPendingTurn(
-      useThreadFeedPresentation(props, expandedTurnIds, expandedWorkGroups, revealedMessageId),
-      { zen: props.toolCallVisibility === "zen" },
-      m,
-    ),
+    // A Bot's chat has its own typing row instead of the starting turn's rows.
+    presentation.bot
+      ? presentation.rows
+      : appendPendingTurn(presentation.rows, { zen: props.toolCallVisibility === "zen" }, m),
     guestShare,
     m,
   );
@@ -4309,7 +4469,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     resolveThreadWorkGroupInitialScroll(groupedFeed, props.resumePosition),
   );
   const gapSeamsByRow = historyGapSeamsByRow(props.historyControls?.gaps, groupedFeed, (row) =>
-    row.type === "guest-pending" || row.type === "pending-fold"
+    row.type === "guest-pending" || row.type === "pending-fold" || row.type === "bot-presence" // nuko:
       ? undefined
       : feedEntryHistoryEndOrdinal(row),
   );
@@ -4319,6 +4479,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     appearance: listAppearanceData,
     gapRowsKey,
     gapLoading: gapSeamsByRow.size > 0 && historyLoading,
+    nukoPeerHighBurnKeys, // nuko: redraws a pill when its group chat's burn changes
   };
   const onLoadGap = props.historyControls?.onLoadGap;
   const gapControls = (rowId: string | null) =>
@@ -4876,6 +5037,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       case "thinking":
         return WORK_GROUP_TOGGLE_HEIGHT;
       case "activity-group":
+        if (nukoBotRowIsMeasured(bot, entry)) return undefined; // nuko: cards grow, so the list measures them
         if (entry.activities[0]?.projectedItem.item.type === "subagent") {
           return undefined;
         }
@@ -4979,6 +5141,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         props.syncing === true &&
         info.item.type !== "guest-pending" &&
         info.item.type !== "pending-fold" &&
+        info.item.type !== "bot-presence" && // nuko:
         info.item.pendingMessage === undefined
       }
     >
@@ -4988,7 +5151,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         threadId={props.threadId}
         workspaceRoot={props.workspaceRoot}
       >
-        <ThreadMediaVisibility rowId={info.item.id} setRetainedRowId={setRetainedMediaRowId}>
+        <ThreadMediaVisibility
+          rowId={info.item.id}
+          nukoFeed={nukoFeed} // nuko:
+          setRetainedRowId={setRetainedMediaRowId}
+        >
           {gapControls(info.item.id)}
           {info.item.type === "message" &&
           info.item.message.projectedItem?.item.type === "user_message" &&
@@ -5009,8 +5176,14 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               iconColor={iconSubtleColor}
             />
           ) : null}
-          {renderFeedEntry(info, {
+          {nukoRenderFeedEntry(info, {
+            // nuko: a Bot's chat as a messaging app
+            nukoFeed,
             m,
+            bot,
+            onOpenPeerChat: bot === null ? undefined : onOpenPeerChat,
+            nukoPeerHighBurnKeys,
+            botSenders,
             userMessageGrouping: info.item.userMessageGrouping,
             formatMessageTime,
             environmentId: props.environmentId,
@@ -5289,6 +5462,19 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           onRequestClose={closeFilePreview}
           onAttachFile={props.onAttachPreviewFile}
         />
+        {bot !== null && activePeerChat !== null ? (
+          <NukoPeerChatSheet
+            visible
+            homeEnvironmentId={props.environmentId}
+            bot={bot}
+            conversations={botPeerConversations}
+            selectedPeerKey={activePeerChat.peerKey}
+            anchorMessageId={activePeerChat.anchorMessageId}
+            onSelectPeer={(peerKey) => setPeerChatState({ threadKey: feedThreadKey, peerKey })}
+            onClose={() => setPeerChatState(null)}
+          />
+        ) : null}
+        <NukoChatBarBackdrop bot={bot} /* nuko: a solid bar over a Bot's chat */ />
         {Platform.OS === "ios" && savedToPhotos ? (
           <View
             pointerEvents="none"

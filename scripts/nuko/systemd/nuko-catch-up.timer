@@ -1,0 +1,10 @@
+[Unit]
+Description=Schedule Nuko catch-up
+
+[Timer]
+# One catch-up a night; a run that skipped or waits on its agent retries every 30 minutes.
+OnCalendar=*-*-* 01..06:00,30:00
+OnCalendar=*-*-* 07:00:00
+
+[Install]
+WantedBy=timers.target

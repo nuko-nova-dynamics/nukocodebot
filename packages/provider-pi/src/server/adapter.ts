@@ -412,6 +412,7 @@ interface ActivePiTurn {
   activeProviderRetry: PiProviderRetryState | null;
   failure: ReturnType<typeof makeProviderFailure> | null;
   rejectedPromptFailure: ReturnType<typeof makeProviderFailure> | null;
+  promptDropped: boolean;
   /** Steers Pi queued in send order; it reads them at a step boundary, after running tools return. */
   readonly unreadSteers: Array<MessageId>;
   stopTreeRefs?: PiTurnTreeRefs | null;
@@ -542,6 +543,25 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       if (!resolvedLaunchArgs.ok) {
         return yield* protocolError(resolvedLaunchArgs.message);
       }
+      // nuko: Pi takes no system prompt over RPC. T3's extension adds a Bot's rules from this file
+      // at every agent start. Pi's --append-system-prompt would turn off its own APPEND_SYSTEM.md
+      // lookup. Pi before 1.2 skips the hook for a run an extension wakes; see the extension.
+      const sessionInstructionsPath =
+        input.nukoSessionInstructions === undefined
+          ? undefined
+          : `${(yield* provideCacheFs(
+              fileSystem
+                .makeTempDirectoryScoped({
+                  directory: host.paths.providerStatusCacheDir,
+                  prefix: "pi-session-",
+                })
+                .pipe(Effect.provideService(Scope.Scope, scope)),
+            )).replace(/\\/g, "/")}/instructions.md`;
+      let writtenSessionInstructions = input.nukoSessionInstructions;
+      if (sessionInstructionsPath !== undefined && writtenSessionInstructions !== undefined)
+        yield* provideCacheFs(
+          fileSystem.writeFileString(sessionInstructionsPath, writtenSessionInstructions),
+        );
       // A relative --session-dir yields a cwd-relative sessionFile; a moved thread must still find it.
       const stateSessionFile = (stateData: unknown) => {
         const file = recordString(stateData, "sessionFile");
@@ -577,6 +597,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             environment: { ...options.environment, T3CODE_THREAD_ID: input.threadId },
             mcpSession,
             extensionPath,
+            sessionInstructionsPath, // nuko:
             sessionPath,
             runtimeMode: input.runtimePolicy.runtimeMode,
           });
@@ -818,6 +839,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         turn: ActivePiTurn,
         messageId: MessageId,
         status: "pending" | "completed" | "cancelled",
+        unconfirmedCleanup?: true, // nuko:
         atPromptStart = false,
       ) =>
         emit({
@@ -827,6 +849,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           runId: turn.turnInput.runId,
           messageId,
           status,
+          ...(unconfirmedCleanup === true ? { unconfirmedCleanup: true as const } : {}),
           ...(atPromptStart ? { atPromptStart: true } : {}),
         });
 
@@ -2266,14 +2289,55 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           }
         }
         yield* cancelPendingPrompts(completedAt);
-        // Stop clears Pi's queue, so an unread steer was dropped; otherwise Pi read it before settling.
+        const failure = interrupted ? null : (turn.rejectedPromptFailure ?? turn.failure);
+        // Stop clears Pi's queue, so an unread steer was dropped; a failed turn leaves delivery
+        // unconfirmed; otherwise Pi read it before settling.
         for (const messageId of turn.unreadSteers.splice(0)) {
-          yield* emitSteerStatus(turn, messageId, interrupted ? "cancelled" : "completed");
+          yield* emitSteerStatus(
+            turn,
+            messageId,
+            interrupted ? "cancelled" : "completed",
+            !interrupted && failure !== null ? true : undefined,
+          );
         }
+        // Any steer still awaiting its prompt response or held during compaction was never confirmed.
+        // Keep pendingPromptResponses intact so late ACKs still drain before the next turn starts.
+        for (const pending of pendingPromptResponses) {
+          if (
+            pending.providerTurnId === turn.providerTurn.id &&
+            pending.kind === "steer" &&
+            pending.messageId !== undefined
+          ) {
+            yield* emitSteerStatus(
+              turn,
+              pending.messageId,
+              interrupted ? "cancelled" : "completed",
+              true,
+            );
+          }
+        }
+        let droppedHeldTurnStart = false;
+        for (let index = heldPrompts.length - 1; index >= 0; index -= 1) {
+          const pending = heldPrompts[index]!;
+          if (pending.providerTurnId === turn.providerTurn.id) {
+            heldPrompts.splice(index, 1);
+            if (pending.kind === "steer" && pending.messageId !== undefined) {
+              yield* emitSteerStatus(
+                turn,
+                pending.messageId,
+                interrupted ? "cancelled" : "completed",
+                true,
+              );
+            } else if (pending.kind === "turn_start") {
+              droppedHeldTurnStart = true;
+            }
+          }
+        }
+        const promptDropped =
+          turn.promptDropped || (droppedHeldTurnStart && !turn.sawAgentActivity);
         const treeRefs =
           turn.stopTreeRefs !== undefined ? turn.stopTreeRefs : yield* captureTurnTreeRefs();
         const tokenUsage = readUsage ? yield* readTokenUsage(turn, completedAt) : undefined;
-        const failure = interrupted ? null : (turn.rejectedPromptFailure ?? turn.failure);
         yield* emit({
           type: "provider_turn.updated",
           driver: PI_PROVIDER,
@@ -2288,6 +2352,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               : { nativeThreadRef: state.providerThread.nativeThreadRef }),
             status: interrupted ? "interrupted" : failure !== null ? "failed" : "completed",
             completedAt,
+            ...(promptDropped ? { promptDropped: true as const } : {}),
             ...(tokenUsage === undefined ? {} : { tokenUsage }),
             ...(turn.reportedModel === undefined ? {} : { model: turn.reportedModel }),
           },
@@ -2341,6 +2406,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             failureItemOrdinal: itemOrdinal(turn, failureItemId),
             status: "failed",
             failure,
+            ...(promptDropped ? { promptDropped: true as const } : {}),
             ...(!closed &&
             ([...piAsyncRuns.values()].some((run) => run.turn === turn) ||
               [...openTools.values()].some((toolTurn) => toolTurn === turn))
@@ -2363,6 +2429,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             runOrdinal: turn.turnInput.runOrdinal,
             status: interrupted ? "interrupted" : "completed",
             failure: null,
+            ...(promptDropped ? { promptDropped: true as const } : {}),
             threadDisposition: "reusable",
           });
         }
@@ -2542,7 +2609,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             }
             const readSteer = role === "user" ? turn?.unreadSteers.shift() : undefined;
             if (turn !== null && readSteer !== undefined) {
-              yield* emitSteerStatus(turn, readSteer, "completed", true);
+              yield* emitSteerStatus(turn, readSteer, "completed", undefined, true);
             }
             return;
           }
@@ -2911,13 +2978,13 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 (pending) => pending.providerTurnId === responseTurn.providerTurn.id,
               );
             if (event["success"] === true) {
-              if (
-                pendingPrompt?.messageId !== undefined &&
-                responseTurn !== null &&
-                recordString(recordField(event, "data"), "disposition") === "queued"
-              ) {
-                responseTurn.unreadSteers.push(pendingPrompt.messageId);
-                yield* emitSteerStatus(responseTurn, pendingPrompt.messageId, "pending");
+              if (pendingPrompt?.messageId !== undefined && responseTurn !== null) {
+                if (recordString(recordField(event, "data"), "disposition") === "queued") {
+                  responseTurn.unreadSteers.push(pendingPrompt.messageId);
+                  yield* emitSteerStatus(responseTurn, pendingPrompt.messageId, "pending");
+                } else if (pendingPrompt.kind === "steer") {
+                  yield* emitSteerStatus(responseTurn, pendingPrompt.messageId, "completed");
+                }
               }
               // Consumed input may emit no agent_settled; probe idle behind preceding native events.
               if (
@@ -2940,6 +3007,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               yield* Effect.logWarning("Pi rejected a steer message.", {
                 errorLength: recordString(event, "error")?.length,
               });
+              if (pendingPrompt?.messageId !== undefined && responseTurn !== null) {
+                yield* emitSteerStatus(responseTurn, pendingPrompt.messageId, "completed", true);
+              }
               if (consumedInputIsIdleCandidate && responseTurn !== null)
                 yield* scheduleSettleProbe(responseTurn, responseTurn.settleWhenIdle);
               return;
@@ -2955,6 +3025,12 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 message: recordString(event, "error") ?? "Pi rejected the prompt.",
                 class: "provider_error",
               });
+              if (
+                (command === "prompt" && pendingPrompt?.kind === "turn_start") ||
+                !failedTurn.sawAgentActivity
+              ) {
+                failedTurn.promptDropped = true;
+              }
               if (failedTurn.adoptedWake && command === "prompt") {
                 failedTurn.rejectedPromptFailure = failure;
                 failedTurn.settleWhenIdle = true;
@@ -4023,6 +4099,22 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             if (!isLiveSessionOf(state, turnInput.providerThread.nativeThreadRef?.nativeId)) {
               return yield* protocolError("Pi turn requested for a different native session");
             }
+            // nuko: T3's extension rereads this file at each agent start. The rules change
+            // mid-process only with 1Password access.
+            if (
+              sessionInstructionsPath !== undefined &&
+              turnInput.nukoSessionInstructions !== undefined &&
+              turnInput.nukoSessionInstructions !== writtenSessionInstructions
+            ) {
+              const staging = `${sessionInstructionsPath}.tmp`;
+              yield* fileSystem.writeFileString(staging, turnInput.nukoSessionInstructions).pipe(
+                Effect.andThen(fileSystem.rename(staging, sessionInstructionsPath)),
+                Effect.mapError((cause) =>
+                  protocolError("Could not write the Bot's rules for Pi", cause),
+                ),
+              );
+              writtenSessionInstructions = turnInput.nukoSessionInstructions;
+            }
             // Fork adoption uses the orchestrator-allocated row; preserve that identity in later updates.
             const continuation =
               turnInput.message.createdBy === "agent" &&
@@ -4096,6 +4188,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               activeProviderRetry: null,
               failure: null,
               rejectedPromptFailure: null,
+              promptDropped: false,
               unreadSteers: [],
             };
             // Lock only install/send/start events; correlated setup must leave the pump free for dialogs.

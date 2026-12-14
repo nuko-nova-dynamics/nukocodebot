@@ -17,6 +17,7 @@ import {
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import * as Equal from "effect/Equal";
 import { shallow } from "zustand/vanilla/shallow";
+import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { claudeResumeCompactionAge } from "@t3tools/shared/claudeCompaction";
 import {
   IDLE_COMPACTING_LABELS,
@@ -59,6 +60,7 @@ import {
 } from "../../session-logic";
 import { type ChatMessage, type ProposedPlan, type TurnDiffSummary } from "../../types";
 import {
+  type BotSystemActivityKind,
   idleCompactionOf,
   isCompactionCommandMessage,
   isOrchestrationV2WorkActive,
@@ -69,6 +71,7 @@ import {
   type RunAttemptId,
   type RuntimeRequestId,
   RunId,
+  type ScheduledTaskId,
   type ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
@@ -89,6 +92,16 @@ import {
   formatSearchToolLabel,
 } from "@t3tools/shared/toolActivityCopy";
 import { isHostPath } from "@t3tools/shared/path";
+import { type NukoBotStep, nukoSameBotSteps } from "~/nuko/botUi/botSteps.logic"; // nuko:
+import { type NukoBotReceipt, nukoSameBotReceipt } from "~/nuko/layout/botReceipts.logic"; // nuko:
+import {
+  type NukoBotPresence,
+  nukoSameBotPresence,
+} from "@t3tools/client-runtime/nuko/bot-transcript"; // nuko:
+import {
+  type NukoPeerChatMarker,
+  nukoSamePeerChatMarker,
+} from "@t3tools/client-runtime/nuko/bot-peer-chat"; // nuko:
 
 export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
   if (entry.kind === "message") {
@@ -534,7 +547,7 @@ function maxIsoTimestamp(a: string | null, b: string | null): string | null {
 
 export type TimelineLatestRun = Pick<
   ThreadRunSummary,
-  "runId" | "status" | "startedAt" | "completedAt" | "turnEnded"
+  "runId" | "status" | "startedAt" | "completedAt" | "turnEnded" | "userMessageId"
 >;
 
 const INLINE_AGENT_LIMIT = 3;
@@ -554,6 +567,7 @@ const LIVE_ACTIVITY_ROW_ID = "live-activity-row";
 export type MessagesTimelineRow = MessagesTimelineRowContent & {
   readonly continuesWorkLog?: boolean;
   readonly historyEndOrdinal?: number | undefined;
+  readonly nukoSystemActivity?: BotSystemActivityKind | undefined; // nuko:
 };
 
 export function timelineRowHistoryEndOrdinal(row: MessagesTimelineRow): number | undefined {
@@ -613,6 +627,69 @@ type MessagesTimelineRowContent =
       createdAt: string | null;
       /** A running compaction owns the working row, so its divider appears only once it ends. */
       compacting?: true;
+    }
+  | {
+      /**
+       * nuko: the Bot's avatar under its latest message, with what it is doing now; a Bot thread's
+       * stand-in for the working and thinking rows.
+       */
+      kind: "bot-presence";
+      id: string;
+      createdAt: null;
+      presence: NukoBotPresence;
+      /** What the running turn did, for a step list that opens on click. */
+      steps?: ReadonlyArray<NukoBotStep>;
+      /** The running turn began before the loaded rows, so its steps are not all here yet. */
+      turnStartUnloaded?: true;
+      /** Where the running turn's start sits in history, so a gap after it can be filled. */
+      turnStartOrdinal?: number;
+    }
+  | {
+      /**
+       * nuko: in the Conversations layout, a settled Bot turn's worker and tool lines folded into
+       * one line that opens them. The workers it lists stay folded when it opens; its other lines
+       * show again below it.
+       */
+      kind: "nuko-bot-turn-fold";
+      id: string;
+      createdAt: string;
+      runId: RunId;
+      durationMs: number | null;
+      /** The workers the turn started, in order, each listed on its own line when the fold opens. */
+      workers: ReadonlyArray<{
+        readonly id: string;
+        readonly threadId: ThreadId;
+        readonly title: string | null;
+      }>;
+      /** The tools the turn ran itself, each one quiet line when the fold opens. */
+      steps: ReadonlyArray<NukoBotStep>;
+      expanded: boolean;
+    }
+  | {
+      /**
+       * nuko: in the Conversations layout, one of the Bot's own approvals or questions the user
+       * answered, as one line saying how: "Approved: `git push`", "Answered: Strict schemas".
+       */
+      kind: "nuko-bot-receipt";
+      id: string;
+      createdAt: string;
+      receipt: NukoBotReceipt;
+    }
+  | {
+      /** nuko: a Bot's routine ran, once or several times in a row; the line opens the routine. */
+      kind: "nuko-routine-run";
+      id: string;
+      createdAt: string;
+      taskId: ScheduledTaskId;
+      runs: number;
+      lastRunAt: string;
+    }
+  | {
+      /** nuko: a Bot-to-Bot exchange collapsed into one centered pill that opens the Bot channel. */
+      kind: "nuko-peer-chat";
+      id: string;
+      createdAt: string;
+      marker: NukoPeerChatMarker;
     }
   | {
       kind: "thinking";
@@ -700,6 +777,8 @@ type MessagesTimelineRowContent =
       groupedWithPrevious?: boolean;
       /** Set when the message above is a steer too, so the label shows once. */
       continuesSteer?: boolean;
+      /** A Bot's reply, shown under its name and avatar. */
+      botAvatar?: true;
     }
   | {
       kind: "assistant-meta";
@@ -958,7 +1037,7 @@ function deriveSupersededAttemptFolds(
 }
 
 // After send, the previous turn stays active until the server creates its replacement.
-function deriveUnsettledRunId(
+export function deriveUnsettledRunId(
   latestRun: TimelineLatestRun | null,
   runningRunId: RunId | null = null,
 ): RunId | null {
@@ -2851,13 +2930,21 @@ export function deriveMessagesTimelineRows(
   const result = attachTrailingToolGroupsToAssistant(
     attachCreatedThreadSummaries(nextRows, timelineEntries, collapsedFoldMemberIds),
   );
-  return result.map((row, index) => {
-    if (timelineRowIsWorkLog(row) && timelineRowIsWorkLog(result[index + 1])) {
-      return { ...row, continuesWorkLog: true };
-    }
+  return groupOwnUserMessages(
+    result.map((row, index) =>
+      timelineRowIsWorkLog(row) && timelineRowIsWorkLog(result[index + 1])
+        ? { ...row, continuesWorkLog: true }
+        : row,
+    ),
+  );
+}
+
+/** Marks your consecutive messages so they sit together and a steer label shows once. */
+export function groupOwnUserMessages(rows: MessagesTimelineRow[]): MessagesTimelineRow[] {
+  return rows.map((row, index) => {
     if (!timelineRowIsOwnUserMessage(row)) return row;
-    const previous = result[index - 1];
-    const groupedWithNext = timelineRowIsOwnUserMessage(result[index + 1]);
+    const previous = rows[index - 1];
+    const groupedWithNext = timelineRowIsOwnUserMessage(rows[index + 1]);
     const groupedWithPrevious = timelineRowIsOwnUserMessage(previous);
     const continuesSteer =
       groupedWithPrevious && messageIsSteer(row.message) && messageIsSteer(previous.message);
@@ -2872,6 +2959,7 @@ function timelineRowIsOwnUserMessage(
   return (
     row?.kind === "message" &&
     row.message.role === "user" &&
+    !nukoIsFoldedCardAnswerMessage(row.message) && // nuko: divider-only folded card answer
     resolveUserMessagePresentation(row.message).attribution === null
   );
 }
@@ -3198,7 +3286,13 @@ export function computeStableMessagesTimelineRows(
 }
 
 function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean {
-  if (a.kind !== b.kind || a.id !== b.id || a.continuesWorkLog !== b.continuesWorkLog) return false;
+  if (
+    a.kind !== b.kind ||
+    a.id !== b.id ||
+    a.continuesWorkLog !== b.continuesWorkLog ||
+    a.nukoSystemActivity !== b.nukoSystemActivity
+  )
+    return false;
 
   switch (a.kind) {
     case "working":
@@ -3220,6 +3314,46 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       const bw = b as typeof a;
       return a.snapshot === bw.snapshot && a.embedded === bw.embedded;
     }
+
+    case "nuko-routine-run": {
+      const br = b as typeof a;
+      return a.taskId === br.taskId && a.runs === br.runs && a.lastRunAt === br.lastRunAt;
+    }
+
+    case "nuko-peer-chat": {
+      const bp = b as typeof a;
+      return a.createdAt === bp.createdAt && nukoSamePeerChatMarker(a.marker, bp.marker);
+    }
+
+    case "nuko-bot-turn-fold": {
+      // nuko:
+      const bf = b as typeof a;
+      return (
+        a.createdAt === bf.createdAt &&
+        a.durationMs === bf.durationMs &&
+        a.expanded === bf.expanded &&
+        a.workers.length === bf.workers.length &&
+        a.workers.every(
+          (worker, index) =>
+            worker.id === bf.workers[index]!.id && worker.title === bf.workers[index]!.title,
+        ) &&
+        nukoSameBotSteps(a.steps, bf.steps)
+      );
+    }
+
+    case "nuko-bot-receipt": // nuko:
+      return (
+        a.createdAt === (b as typeof a).createdAt &&
+        nukoSameBotReceipt(a.receipt, (b as typeof a).receipt)
+      );
+
+    case "bot-presence": // nuko:
+      return (
+        nukoSameBotPresence(a.presence, (b as typeof a).presence) &&
+        nukoSameBotSteps(a.steps, (b as typeof a).steps) &&
+        a.turnStartUnloaded === (b as typeof a).turnStartUnloaded &&
+        a.turnStartOrdinal === (b as typeof a).turnStartOrdinal
+      );
 
     case "assistant-meta": {
       const bm = b as typeof a;
@@ -3352,7 +3486,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.revertTurnCount === bm.revertTurnCount &&
         a.groupedWithNext === bm.groupedWithNext &&
         a.groupedWithPrevious === bm.groupedWithPrevious &&
-        a.continuesSteer === bm.continuesSteer
+        a.continuesSteer === bm.continuesSteer &&
+        a.botAvatar === bm.botAvatar
       );
     }
   }

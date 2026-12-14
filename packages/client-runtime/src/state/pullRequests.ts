@@ -1705,11 +1705,13 @@ export function createPullRequestEnvironmentAtoms<R, E>(
         onAnswer: onAnswer.detail,
         concerns: samePullRequest,
         rereadWithoutReply: true,
-        // Reopening or a new head changes branch data and permissions the reply lacks.
+        // Reopening or a new head changes branch data and permissions the reply lacks, and a
+        // merge confirmed without its time leaves the timeline's merge event to a read.
         rereads: (value, reply) =>
           !isStalePullRequestReply(value, reply) &&
           ((value.state === "closed" && reply.state === "open") ||
-            (reply.headSha !== undefined && reply.headSha !== value.headSha)),
+            (reply.headSha !== undefined && reply.headSha !== value.headSha) ||
+            (reply.state === "merged" && reply.mergedAt == null)),
         patch: (_input, value, _reference, reply) => {
           if (isStalePullRequestReply(value, reply)) return value;
           const patched = {

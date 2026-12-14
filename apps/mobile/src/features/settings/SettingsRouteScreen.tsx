@@ -1,3 +1,4 @@
+import { directPushSettingsRows } from "../nuko/push/DirectPushSettings"; // nuko:
 import { overflowNavigationTabs } from "../layout/workspace/navigation-tab-order";
 import {
   NAVIGATION_TAB_ICONS,
@@ -150,7 +151,10 @@ function LocalSettingsRouteScreen() {
   const { savedConnectionsById } = useSavedRemoteConnections();
   return (
     <SettingsList
-      connections={[environmentsRow(gt`Environments`, Object.keys(savedConnectionsById).length)]}
+      connections={[
+        environmentsRow(gt`Environments`, Object.keys(savedConnectionsById).length),
+        ...directPushSettingsRows(Platform.OS, gt`Notifications`), // nuko:
+      ]}
     />
   );
 }

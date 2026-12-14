@@ -1016,6 +1016,41 @@ it.live("a thread moved over a limited link stays fenced until its user there ad
   ).pipe(Effect.provide(layerTestHost)),
 );
 
+// nuko:
+it.live("a Bot cannot be moved to another machine", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const a = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(a.links, b, "full-access");
+      yield* a.orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "server",
+        commandId: CommandId.make("command:create:bot"),
+        threadId,
+        projectId: ProjectId.make("project:laptop"),
+        title: "Bot",
+        modelSelection,
+        runtimeMode: "auto",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: laptopRepo,
+        botConfig: { enabled: true, muteChildren: false },
+      });
+
+      const refused = yield* a.handoff
+        .start({ threadId, environmentId: box.environmentId })
+        .pipe(Effect.flip);
+      expect(refused.message).toContain("A Bot stays on its machine");
+      expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff).toBeUndefined();
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
 it.live("a thread still held to a limited link cannot be moved on until it is adopted", () =>
   Effect.scoped(
     Effect.gen(function* () {

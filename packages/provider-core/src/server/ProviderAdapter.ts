@@ -173,6 +173,10 @@ export const ProviderAdapterV2Event = Schema.Union([
     status: Schema.Literals(["pending", "completed", "cancelled"]),
     /** Acceptance arrived before the provider emitted the reply to the steer. */
     atPromptStart: Schema.optional(Schema.Literal(true)),
+    /** Acceptance arrived after this reply item already began streaming; place the steer before it. */
+    beforeTurnItemId: Schema.optional(TurnItemId),
+    /** Terminal/error cleanup when the provider did not confirm reading the steer. */
+    unconfirmedCleanup: Schema.optional(Schema.Literal(true)),
   }),
   // Start before the root terminal; clear only after the final covered projection.
   // Consumer lifetime cannot depend on a producer probe that runs ahead of its queue.
@@ -206,6 +210,42 @@ export const ProviderAdapterV2Event = Schema.Union([
     runId: RunId,
     text: Schema.String,
   }),
+  /**
+   * Unpersisted: an MCP server of the thread's session connected, failed or wants a sign-in, as
+   * the provider reported it. `failedStart` marks the one `failed` per provider process whose
+   * server never connected there, so a consumer can count failed starts apart from later failures.
+   */
+  Schema.Struct({
+    type: Schema.Literal("mcp_server.status"),
+    driver: ProviderDriverKind,
+    threadId: ThreadId,
+    server: Schema.String,
+    status: Schema.Literals(["connected", "failed", "needsSignIn"]),
+    error: Schema.optional(Schema.String),
+    failedStart: Schema.optional(Schema.Boolean),
+  }),
+  /**
+   * nuko: unpersisted: the provider opened a turn with this run's own message, not one it started
+   * by itself or folded the message into, for adapters outside the server that cannot report it
+   * directly (`apps/server/src/nuko/botCallsInFlight.ts`).
+   */
+  Schema.Struct({
+    type: Schema.Literal("nuko.run_opened"),
+    driver: ProviderDriverKind,
+    threadId: ThreadId,
+    runId: RunId,
+  }),
+  /**
+   * nuko: unpersisted: the provider works on something no run handed it, or (`working` false) has
+   * stopped. Until it stops, no run of the thread goes live, and the live one loses its credit.
+   */
+  Schema.Struct({
+    type: Schema.Literal("nuko.own_work"),
+    driver: ProviderDriverKind,
+    threadId: ThreadId,
+    providerThreadId: ProviderThreadId,
+    working: Schema.Boolean,
+  }),
   Schema.Struct({
     type: Schema.Literal("runtime_request.updated"),
     driver: ProviderDriverKind,
@@ -231,6 +271,8 @@ export const ProviderAdapterV2Event = Schema.Union([
     /** The provider dropped this turn's request before persisting it to native history. */
     promptDropped: Schema.optional(Schema.Literal(true)),
     retainedRuntimeRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
+    nukoProviderEnded: Schema.optional(Schema.Literal(true)), // nuko: see the failed variant
+    nukoRanNothing: Schema.optional(Schema.Literal(true)),
   }),
   Schema.Struct({
     type: Schema.Literal("turn.terminal"),
@@ -251,6 +293,14 @@ export const ProviderAdapterV2Event = Schema.Union([
     /** Child turns outlive root failure and report their own terminals; otherwise open children settle. */
     childTurnsContinue: Schema.optional(Schema.Literal(true)),
     retainedRuntimeRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
+    /**
+     * nuko: the provider itself ended the turn, by its own end message or by its process exiting,
+     * not the adapter on a timer or after a Stop it could not confirm. Only then may a Bot's next
+     * run on the thread go live (`apps/server/src/nuko/botCallsInFlight.ts`).
+     */
+    nukoProviderEnded: Schema.optional(Schema.Literal(true)),
+    /** nuko: the provider ran nothing for this turn, so it no longer holds the next run back. */
+    nukoRanNothing: Schema.optional(Schema.Literal(true)),
   }),
 ]);
 export type ProviderAdapterV2Event = typeof ProviderAdapterV2Event.Type;
@@ -581,6 +631,8 @@ export interface ProviderAdapterV2OpenSessionInput {
   readonly resumeFromSession?: OrchestrationV2ProviderSession;
   readonly initialNativeThreadId?: string;
   readonly initialProviderItemIdentityVersion?: 2;
+  /** nuko: the thread's Bot rules, for a provider that must know at launch whether it has them (Pi). */
+  readonly nukoSessionInstructions?: string;
 }
 
 export interface ProviderAdapterV2EnsureThreadInput {
@@ -617,6 +669,11 @@ export interface ProviderAdapterV2TurnInput {
     /** ISO time the note was last set, so a resent note reads as earlier state, not news. */
     readonly updatedAt?: string;
   }>;
+  /**
+   * nuko: a Bot's standing rules. Adapters put them in the session's instruction channel, or in
+   * the prompt only on a conversation's first turn and after compaction.
+   */
+  readonly nukoSessionInstructions?: string;
   /** The highest stored turn ordinal of a provider thread in an app thread, or 0. */
   readonly readLatestProviderTurnOrdinal?: (input: {
     readonly threadId: ThreadId;

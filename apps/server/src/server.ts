@@ -4,12 +4,32 @@ import type { RelayManagedEndpointRuntimeConfig } from "@t3tools/contracts/relay
 import * as Random from "effect/Random";
 import * as EnvironmentKeys from "./cloud/environmentKeys.ts";
 import * as AssetSigner from "./assets/AssetSigner.ts";
+import { ATTACHMENT_UPLOAD_ROUTE_PREFIX } from "./assets/AttachmentUpload.ts";
 import * as WorkspacePreviewRevisions from "./assets/WorkspacePreviewRevisions.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
+import * as BotService from "./bots/BotService.ts";
+import * as BotWakeReactor from "./bots/BotWakeReactor.ts";
+import { withRoutines } from "./nuko/routines/routineWakes.ts";
+import * as NukoBotTools from "./nuko/botTools/service.ts"; // nuko:
+import { withCatchUpRoutine } from "./nuko/catchUpRoutine.ts"; // nuko:
+import { startNukoIdleCompaction } from "./nuko/idleCompactionRecovery.ts"; // nuko:
+import * as NukoPush from "./nuko/push/service.ts"; // nuko:
+import { memoryOutboxLayer } from "./nuko/memory/register.ts"; // nuko:
+import { botAutoSettleLayer } from "./nuko/autoSettle/service.ts"; // nuko:
+import { threadStateSyncLayer } from "./nuko/memory/threadStateSync.ts"; // nuko:
+import { nukoConstitutionLayer } from "./nuko/constitution/store.ts"; // nuko:
+import { nukoWorldFactsLayer } from "./nuko/constitution/preAction.ts"; // nuko:
+import { nukoLaunchEffectProbesLayer } from "./nuko/constitution/verifyEffect.ts"; // nuko:
+import { nukoRsiLayer } from "./nuko/constitution/rsiCompiler.ts"; // nuko:
+import { nukoBoxDelegationLayer, nukoBoxesLayer } from "./nuko/boxes/service.ts"; // nuko:
+import { withStandbyCopy } from "./nuko/standby/runtime.ts"; // nuko:
+import { withBotToolsElsewhere } from "./nuko/botTools/runtime.ts"; // nuko:
+import { withNukoOwner } from "./nuko/owner.ts"; // nuko:
+import { withMachineNames, withSettingsMachineNames } from "./nuko/machineNamesLayer.ts"; // nuko:
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
 // Effect wraps this raw Node HTTP server after its startup and write-error guards attach.
@@ -43,6 +63,7 @@ import packageJson from "../package.json" with { type: "json" };
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
 import {
+  allowSlowRequestBodies,
   exemptLongUploadsFromRequestTimeout,
   guardHttpResponseWriteErrors,
   keepIdleConnections,
@@ -108,7 +129,7 @@ import * as ProviderHostPathWatcher from "./provider/ProviderHostPathWatcher.ts"
 import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
-import * as PeerForwarding from "./peer/PeerForwarding.ts";
+import * as LinkedWorkers from "./nuko/linkedWorkerWatches.ts"; // nuko:
 import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerClientPairingHttp from "./peer/http.ts";
@@ -129,6 +150,12 @@ import * as McpGatewayHttp from "./mcp/McpGatewayHttp.ts";
 import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
 import * as DeviceService from "./device/DeviceService.ts";
 import * as DeviceHubProxy from "./device/DeviceHubProxy.ts";
+import * as NukoBehestMcpProxy from "./nuko/behest/mcpProxy.ts"; // nuko:
+import { layerOpenWorkTaskBridge } from "./nuko/openWork/taskCallback.ts"; // nuko:
+import {
+  openWorkTaskCallbackRouteLayer,
+  openWorkTaskReturnExecutorLayer,
+} from "./nuko/openWork/tool.ts"; // nuko:
 import * as PreviewManager from "./preview/Manager.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as PreviewTunnel from "./preview/PreviewTunnel.ts";
@@ -268,6 +295,7 @@ import * as RunFinalizationService from "./orchestration-v2/RunFinalizationServi
 import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as EffectOutbox from "./orchestration-v2/EffectOutbox.ts"; // nuko:
 import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
 import { closeNonPrivateNetworkConnections, loopbackUrlHostForAddress } from "./startupAccess.ts";
 import * as OrchestrationHttp from "./orchestration-v2/http.ts";
@@ -318,6 +346,8 @@ const layerServerSettings = ServerSettings.layer.pipe(
   Layer.provide(ServerSecretStore.layer),
   Layer.provideMerge(ManagedPolicy.layer),
   Layer.provideMerge(SqlitePersistence.layerConfig),
+  withNukoOwner, // nuko: Bot text names the owner from these settings
+  withSettingsMachineNames, // nuko: memory scope's machine names from these settings
 );
 
 const layerNativeTelemetry = NativeTelemetryClient.layer.pipe(
@@ -420,8 +450,11 @@ const layerHttpServer = Layer.unwrap(
     return NodeHttpServer.layer(
       () => {
         const server = rejectRequestsUntilServing(
-          exemptLongUploadsFromRequestTimeout(
-            keepIdleConnections(guardHttpResponseWriteErrors(NodeHttp.createServer())),
+          allowSlowRequestBodies(
+            exemptLongUploadsFromRequestTimeout(
+              keepIdleConnections(guardHttpResponseWriteErrors(NodeHttp.createServer())),
+            ),
+            { exemptPostPath: (path) => path.startsWith(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`) },
           ),
           () => Ref.getUnsafe(migrationProgress.current),
         );
@@ -717,8 +750,9 @@ const layerThreadSettlementWorker = Layer.effectDiscard(
 ).pipe(Layer.provide(layerPullRequestService), Layer.provide(ProjectionStoreV2.layer));
 
 const layerIdleCompactionWorker = Layer.effectDiscard(
-  IdleCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
-).pipe(Layer.provide(ProjectionStoreV2.layer));
+  IdleCompactionService.make.pipe(Effect.flatMap(startNukoIdleCompaction)), // nuko:
+  // nuko: the effect worker's outbox (memoized by reference), so capture settles signal the timer.
+).pipe(Layer.provide(ProjectionStoreV2.layer), Layer.provide(EffectOutbox.layer));
 
 const layerBackgroundCompactionWorker = Layer.effectDiscard(
   BackgroundCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
@@ -776,6 +810,12 @@ const layerServerRestart = Layer.effect(
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   AgentAwarenessRelay.layer,
+  NukoPush.layer, // nuko:
+  memoryOutboxLayer, // nuko: queued memory writes outlive a restart
+  nukoConstitutionLayer, // nuko: attested rules and HMAC-signed lineage bundles
+  nukoWorldFactsLayer, // nuko: structured repo visibility and world facts
+  nukoLaunchEffectProbesLayer, // nuko: post-launch verifyEffect probes
+  nukoRsiLayer, // nuko: repeated owner correction escalation and regression cases
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,
@@ -819,6 +859,9 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       yield* (yield* OrchestrationMilestones.OrchestrationMilestones).start();
     }),
   ).pipe(Layer.provide(OrchestrationMilestones.layer), Layer.provide(ProjectionStoreV2.layer)),
+  Layer.effectDiscard(
+    BotWakeReactor.BotWakeReactor.pipe(Effect.flatMap((reactor) => reactor.start())),
+  ).pipe(Layer.provide(BotWakeReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,
@@ -850,7 +893,16 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     }),
   ),
 ).pipe(
-  Layer.provideMerge(layerOrchestrationApplication),
+  // Bots are read by WebSocket, MCP and the wake reactor above; they launch through the runtime.
+  Layer.provideMerge(
+    // nuko: routines, and Bots woken by a routine run only when it needs attention.
+    withRoutines(BotService.layer).pipe(
+      Layer.provide(ProjectionStoreV2.layer),
+      Layer.provideMerge(layerOrchestrationApplication),
+      // nuko: a Bot's own skills, MCP servers and secrets, read by its sessions and its page.
+      Layer.provideMerge(NukoBotTools.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
+    ),
+  ),
   // One hub, which the feeders above and the workflow store inside the runtime publish to.
   Layer.provideMerge(MilestoneHub.layer),
   Layer.provideMerge(Layer.merge(layerTaskFolders, LayoutCommandApprovalWrites.layer)),
@@ -991,6 +1043,8 @@ const layerMakeRoutes = Layer.mergeAll(
     GuestHttp.layer,
     LinkThreadHttp.layer,
     DeviceHubProxy.layer,
+    NukoBehestMcpProxy.routeLayer, // nuko: a Bot's Behest MCP calls, with the owner's instruction
+    openWorkTaskCallbackRouteLayer, // nuko: one-way linked worker open-work task callbacks
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
     ServerHttp.layerStaticAndDevRoute,
@@ -1023,68 +1077,92 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),
   ),
-).pipe(
-  Layer.provide(
-    PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
-  ),
-  // delegate_task to a linked environment, from /mcp and the follower above.
-  Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
-  // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
-  Layer.provide(PeerLinkRequests.layer),
-  // Moving a thread to a linked environment, from Settings, menus and agents,
-  // and applying one moved here (t3_thread_import).
-  Layer.provide(
-    Layer.merge(
-      ThreadHandoff.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
-      HandoffImport.layer,
-    ).pipe(Layer.provideMerge(HandoffGit.layer)),
-  ),
-  // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
-  Layer.provide(layerPullRequestService),
-  Layer.provide(layerThreadIssueService),
-  Layer.provide(layerIssueService),
-  // The same activity instance RunExecutionService reports to, by layer memoization.
-  Layer.provide(
-    ServerBrowser.layer.pipe(
-      Layer.provide(Layer.merge(DesktopBrowserChannel.layer, PreviewAgentActivity.layer)),
+)
+  .pipe(
+    withStandbyCopy, // nuko:
+    withBotToolsElsewhere, // nuko: a Bot's tools on its other machines
+    withMachineNames, // nuko: machine names for memory scope, from this server and its links
+    withCatchUpRoutine, // nuko: register the local catch-up setup command
+  )
+  .pipe(
+    Layer.provide(
+      PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
     ),
-  ),
-  Layer.provide(PreviewBrowser.layer),
-  // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
-  Layer.provide(
-    Layer.mergeAll(PeerForwarding.layer, PeerThreadRelay.layer, PeerClientPairing.layer).pipe(
-      Layer.provideMerge(PeerMcpClient.layer),
-      Layer.provideMerge(PeerLinks.layer),
+    Layer.provide(nukoBoxDelegationLayer), // nuko: box children start through RemoteDelegation, provided next
+    // delegate_task to a linked environment, from /mcp and the follower above.
+    Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
+    // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
+    Layer.provide(PeerLinkRequests.layer),
+    // Moving a thread to a linked environment, from Settings, menus and agents,
+    // and applying one moved here (t3_thread_import).
+    Layer.provide(
+      Layer.merge(
+        ThreadHandoff.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
+        HandoffImport.layer,
+      ).pipe(Layer.provideMerge(HandoffGit.layer)),
     ),
-  ),
-  // Grouped because `.pipe` is only typed up to 20 steps.
-  Layer.provide(
-    SpeechSynthesisStreams.layer.pipe(
-      Layer.provideMerge(
-        Layer.mergeAll(
-          SpeechService.layer.pipe(
-            Layer.provide(layerServerSettings),
-            Layer.provide(SpeechCleanupTagger.layer),
-          ),
-          SpeechAligner.layer.pipe(Layer.provideMerge(LocalSpeechSynthesis.layer)),
-          MathSpeech.layer,
-        ).pipe(Layer.provide(SpeechModelStore.layer)),
+    // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
+    Layer.provide(layerPullRequestService),
+    Layer.provide(layerThreadIssueService),
+    Layer.provide(layerIssueService),
+    // The same activity instance RunExecutionService reports to, by layer memoization.
+    Layer.provide(
+      ServerBrowser.layer.pipe(
+        Layer.provide(Layer.merge(DesktopBrowserChannel.layer, PreviewAgentActivity.layer)),
       ),
     ),
-  ),
-  Layer.provide(
-    OpenRouterSignIn.layer.pipe(
-      Layer.provideMerge(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
+    Layer.provide(PreviewBrowser.layer),
+    // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
+    Layer.provide(
+      // nuko: follow linked launches from the home Bot and sync owned thread state changes into Bot memory.
+      Layer.mergeAll(
+        LinkedWorkers.layer,
+        threadStateSyncLayer().pipe(
+          Layer.provide(LinkedWorkers.layer),
+          Layer.provide(ProjectionStoreV2.layer),
+        ),
+        botAutoSettleLayer().pipe(
+          Layer.provide(LinkedWorkers.layer),
+          Layer.provide(ProjectionStoreV2.layer),
+        ),
+        PeerThreadRelay.layer,
+        PeerClientPairing.layer,
+        nukoBoxesLayer.pipe(Layer.provide(LinkedWorkers.layer)), // nuko: worker threads on their own instabox box
+      ).pipe(
+        Layer.provideMerge(PeerMcpClient.layer),
+        Layer.provideMerge(PeerLinks.layer),
+        Layer.provideMerge(layerOpenWorkTaskBridge), // nuko:
+        Layer.provideMerge(openWorkTaskReturnExecutorLayer), // nuko:
+      ),
     ),
-  ),
-  Layer.provide(layerServerSettings),
-  Layer.provide(PreviewAutomationBroker.layer),
-  Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
-  Layer.provide(ProviderMaintenanceRunner.layer),
-  Layer.provide(layerCommandReadiness),
-  Layer.provide(ServerHttp.layerBrowserApiCors),
-  Layer.provide(ServerHttp.layerHttpCompression),
-);
+    // Grouped because `.pipe` is only typed up to 20 steps.
+    Layer.provide(
+      SpeechSynthesisStreams.layer.pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            SpeechService.layer.pipe(
+              Layer.provide(layerServerSettings),
+              Layer.provide(SpeechCleanupTagger.layer),
+            ),
+            SpeechAligner.layer.pipe(Layer.provideMerge(LocalSpeechSynthesis.layer)),
+            MathSpeech.layer,
+          ).pipe(Layer.provide(SpeechModelStore.layer)),
+        ),
+      ),
+    ),
+    Layer.provide(
+      OpenRouterSignIn.layer.pipe(
+        Layer.provideMerge(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
+      ),
+    ),
+    Layer.provide(layerServerSettings),
+    Layer.provide(PreviewAutomationBroker.layer),
+    Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
+    Layer.provide(ProviderMaintenanceRunner.layer),
+    Layer.provide(layerCommandReadiness),
+    Layer.provide(ServerHttp.layerBrowserApiCors),
+    Layer.provide(ServerHttp.layerHttpCompression),
+  );
 
 const layerMakeServer = Layer.unwrap(
   Effect.gen(function* () {

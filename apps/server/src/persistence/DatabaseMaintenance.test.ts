@@ -131,8 +131,9 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
         const main = yield* fs.readFile(dbPath);
         const wal = yield* Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
-          yield* sql`INSERT INTO effect_sql_migrations (migration_id, name)
-            VALUES (${BUILD_MIGRATION_HEAD + 1}, 'FutureLayout')`;
+          // nuko: a newer build's later migration is allowed, so a renamed one is incompatible.
+          yield* sql`UPDATE effect_sql_migrations SET name = 'FutureLayout'
+            WHERE migration_id = ${BUILD_MIGRATION_HEAD}`;
           return yield* fs.readFile(`${dbPath}-wal`);
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
         yield* fs.writeFile(dbPath, main);

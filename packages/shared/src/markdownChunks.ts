@@ -70,6 +70,17 @@ const HTML_FLOW_MAX_CHARS = 8 * 1024;
 const HTML_PARSE_BUDGET_CHARS = 16 * 1024;
 // Charge for parser startup even when a block is only a few characters long.
 const MIN_FLOW_PARSE_COST = 512;
+
+// Long lines of log data can be cheap to parse; titles, links and delimiter-rich
+// text are not. Only spend the exception once, bounded in both source length and syntax.
+function plainLogChunk(text: string): boolean {
+  if (text.length > LARGE_MARKDOWN_CHUNK_MAX_CHARS) return false;
+  const syntax = /[^\p{L}\p{N} .,]/gu;
+  for (let i = 0; i <= 128; i++) {
+    if (!syntax.test(text)) return true;
+  }
+  return false;
+}
 const SETEXT_EQUALS = /^ {0,3}=+[ \t]*\r?$/;
 // A plain line in this position cannot be a table, link definition, or block opener.
 const PLAIN_PROSE = /^ {0,3}[\p{L}\p{N}][^|\r]*\r?$/u;
@@ -78,13 +89,22 @@ const PLAIN_PROSE = /^ {0,3}[\p{L}\p{N}][^|\r]*\r?$/u;
 type FlowLineKind = "indented-code" | "paragraph" | "inline-code" | "code-end";
 
 /** Classifies candidate lines in ascending, 1-based order, with one parse budget per document. */
-export function markdownFlowLineLookup(source: string) {
+export function markdownFlowLineLookup(
+  source: string,
+  scope?: "all",
+): (line: number) => FlowLineKind | undefined;
+export function markdownFlowLineLookup(
+  source: string,
+  scope: "top-level",
+): (line: number) => FlowLineKind | "unknown" | undefined;
+export function markdownFlowLineLookup(source: string, scope: "all" | "top-level" = "all") {
+  const budget = scope === "top-level" ? CHUNK_TARGET_CHARS : HTML_PARSE_BUDGET_CHARS;
   const knownLines = new Map<number, FlowLineKind>();
   const chunks =
-    source.length <= HTML_PARSE_BUDGET_CHARS
+    source.length <= budget
       ? [{ text: source, lines: Infinity }]
-      : splitMarkdownBlocks(source, 0, knownLines).chunks;
-  let remaining = HTML_PARSE_BUDGET_CHARS;
+      : splitMarkdownBlocks(source, 0, knownLines, true, false, scope === "top-level").chunks;
+  let remaining = budget;
   let precedingLines = 0;
   let chunkIndex = 0;
   let kinds: ReturnType<typeof classifyFlowLines> | undefined;
@@ -101,15 +121,18 @@ export function markdownFlowLineLookup(source: string) {
     if (!chunk) return undefined;
     if (kinds === undefined) {
       const cost = Math.max(chunk.text.length, MIN_FLOW_PARSE_COST);
-      if (cost > remaining) return undefined;
-      remaining -= cost;
-      kinds = classifyFlowLines(chunk.text);
+      if (cost > remaining) {
+        if (scope !== "top-level") return undefined;
+        if (remaining !== budget || !plainLogChunk(chunk.text)) return "unknown";
+        remaining = 0;
+      } else remaining -= cost;
+      kinds = classifyFlowLines(chunk.text, scope);
     }
     return kinds.get(line - precedingLines);
   };
 }
 
-function classifyFlowLines(source: string) {
+function classifyFlowLines(source: string, scope: "all" | "top-level") {
   const kinds = new Map<number, FlowLineKind>();
   const nodes = [...flowParser.parse(source).children];
   const topLevelCount = nodes.length;
@@ -142,7 +165,7 @@ function classifyFlowLines(source: string) {
       const first = position.start.line + (source[start] === " " || source[start] === "\t" ? 0 : 1);
       for (let at = first; at < last; at++) kinds.set(at, "indented-code");
       kinds.set(last, "code-end");
-    } else if ("children" in node) nodes.push(...node.children);
+    } else if (scope === "all" && "children" in node) nodes.push(...node.children);
   }
   return kinds;
 }
@@ -1024,6 +1047,7 @@ function splitMarkdownBlocks(
   knownLines?: Map<number, FlowLineKind>,
   math = true,
   mathHtmlBlocks = false,
+  topLevel = false,
 ): SplitMarkdown {
   const mayHaveFootnotes = text.includes("[^") && text.includes("]:");
   const chunks: MarkdownChunk[] = [];
@@ -1688,6 +1712,19 @@ function splitMarkdownBlocks(
             if (afterPlainProse && SETEXT_EQUALS.test(line)) closedBlock = true;
             plainProse =
               !item && (startsDedentedBlock || afterPlainProse) && PLAIN_PROSE.test(line);
+            // A long plain paragraph may exceed the AST budget. Its last column-zero
+            // prose line is known without guessing about lazy lists, quotes or tables.
+            if (
+              topLevel &&
+              lineIndex === sourceLines.length - 1 &&
+              plainProse &&
+              indent === 0 &&
+              listContentIndent === Infinity &&
+              !afterQuote &&
+              !continuesTable
+            ) {
+              knownLines.set(lineIndex + 1, "paragraph");
+            }
           }
           let isDefinition = false;
           // A definition cannot interrupt a paragraph, so it follows a blank line, a heading,

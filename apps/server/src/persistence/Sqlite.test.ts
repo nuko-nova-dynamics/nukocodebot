@@ -134,26 +134,29 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
     }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
   );
 
-  it.effect("rejects a newer schema before changing the journal mode or clearing statistics", () =>
-    Effect.gen(function* () {
-      const { dbPath } = yield* ServerConfig.ServerConfig;
-      const fs = yield* FileSystem.FileSystem;
-      yield* migrateTo();
-      yield* Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* sql`INSERT INTO effect_sql_migrations (migration_id, name)
-          VALUES (${BUILD_MIGRATION_HEAD + 1}, 'FutureLayout')`;
-        yield* sql`ANALYZE`;
-      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+  it.effect(
+    "rejects an incompatible schema before changing the journal mode or clearing statistics",
+    () =>
+      Effect.gen(function* () {
+        const { dbPath } = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        yield* migrateTo();
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          // nuko: a newer build's later migration is allowed, so a renamed one is the incompatible history.
+          yield* sql`UPDATE effect_sql_migrations SET name = 'FutureLayout'
+          WHERE migration_id = ${BUILD_MIGRATION_HEAD}`;
+          yield* sql`ANALYZE`;
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
 
-      const before = yield* fs.readFile(dbPath);
-      const failure = yield* Effect.void.pipe(
-        Effect.provide(SqlitePersistence.layerCliConfig),
-        Effect.flip,
-      );
-      assert.include(failure.message, "FutureLayout");
-      assert.deepEqual(yield* fs.readFile(dbPath), before);
-    }).pipe(Effect.provide(layerT3Home)),
+        const before = yield* fs.readFile(dbPath);
+        const failure = yield* Effect.void.pipe(
+          Effect.provide(SqlitePersistence.layerCliConfig),
+          Effect.flip,
+        );
+        assert.include(failure.message, "FutureLayout");
+        assert.deepEqual(yield* fs.readFile(dbPath), before);
+      }).pipe(Effect.provide(layerT3Home)),
   );
 
   it.effect("refuses a migration committed only in the WAL without checkpointing it", () =>
@@ -166,8 +169,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
         const sql = yield* SqlClient.SqlClient;
         yield* sql`PRAGMA journal_mode = WAL`;
         const main = yield* fs.readFile(dbPath);
-        yield* sql`INSERT INTO effect_sql_migrations (migration_id, name)
-          VALUES (${BUILD_MIGRATION_HEAD + 1}, 'FutureInWal')`;
+        yield* sql`UPDATE effect_sql_migrations SET name = 'FutureInWal'
+          WHERE migration_id = ${BUILD_MIGRATION_HEAD}`;
         return { main, wal: yield* fs.readFile(`${dbPath}-wal`) };
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
       yield* fs.writeFile(dbPath, main);

@@ -1,6 +1,11 @@
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages, plural, part as gtPart } from "gt-react";
+import { BotWorkerRequests } from "./bot/BotWorkerRequests";
+import {
+  NukoApprovalLapses,
+  useNukoApprovalLapseCount,
+} from "~/nuko/approvalRules/NukoApprovalRuleActions"; // nuko:
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
   draftRuntimeModeLimitsInstance,
@@ -87,6 +92,7 @@ import { useChatShortcuts } from "./chat/useChatShortcuts";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { ChatBannerLane } from "./chat/ChatBannerLane";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -211,7 +217,10 @@ import { copyActiveReference } from "../lib/copyThreadReference";
 import { subscribeSnapShotComposerFocus } from "../lib/desktopSnapShot";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { FileMetadataThreadProvider } from "../hooks/FileMetadataThreadProvider";
-import { useRightPanelSheetLayout } from "../hooks/useRightPanelSheetLayout";
+import {
+  useRightPanelSheetLayout,
+  useWorkspaceTooNarrowForInlinePanel,
+} from "../hooks/useRightPanelSheetLayout";
 import { PopoverCreateHandle } from "./ui/popover";
 import {
   selectThreadPanelOpen,
@@ -310,7 +319,11 @@ import { useEnvironmentScope } from "~/state/session";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server";
 import { holdBrowserTraceUploads } from "../state/browserTraceUpload";
 import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
-import { environmentThreadDetails, threadEnvironment } from "../state/threads";
+import {
+  botWorkerRequestsAtom,
+  environmentThreadDetails,
+  threadEnvironment,
+} from "../state/threads";
 import {
   resolveProviderSkillsForCwd,
   resolveProvidersForCwd,
@@ -325,6 +338,8 @@ import {
 } from "../state/environments";
 import {
   resolveThreadDetailRef,
+  useBotChatRunIds,
+  useBotFoldedQuestionIds,
   useEnvironmentSupportsServerBrowser,
   useProject,
   useQuietThreadProjection,
@@ -379,6 +394,23 @@ import {
 } from "./chat/PanelLayoutControls";
 import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
 import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
+import { BotBoardPanel } from "./bot/BotBoardPanel";
+import { NukoImportedExchanges } from "../nuko/standby/NukoStandbyChat"; // nuko:
+import { useNukoBackupBanner } from "../nuko/botUi/useNukoBackupBanner"; // nuko:
+import { useNukoAwayPauseBanner } from "../nuko/routines/useNukoAwayPauseBanner"; // nuko:
+import { NukoPeerChatHeaderButton, NukoPeerChatOverlay } from "../nuko/botUi/NukoPeerChat"; // nuko:
+import { ThreadBoxBadge } from "../nuko/boxes/BoxBadge"; // nuko:
+import { NukoPhoneWorkerStrip } from "../nuko/layout/NukoWorkerCards"; // nuko:
+import { deriveBotPeerConversationsFromItems } from "./bot/botTimelineRows.logic"; // nuko:
+import { useNukoBotSwitchPreview } from "../nuko/botUi/useNukoBotSwitchPreview"; // nuko:
+import { nukoAnswerOnDraftStart } from "@t3tools/shared/nuko/chatCards"; // nuko:
+import {
+  NukoComposerQuestionCards,
+  nukoDetachedSendAsAnswer,
+  useNukoAnswerBanner,
+  useNukoAnswerByText,
+  useNukoAnswerTarget,
+} from "../nuko/botUi/NukoQuestionCard"; // nuko:
 import { NoActiveThreadState } from "./NoActiveThreadState";
 import {
   offersWorkspaceModes,
@@ -914,11 +946,16 @@ export default function ChatView(props: ChatViewProps) {
     view.addEventListener("dragend", clearWorkspaceFileDrag);
     return () => view.removeEventListener("dragend", clearWorkspaceFileDrag);
   }, [isWorkspaceFileDragActive, view]);
-  const prefersPlanSidebarSheet = useRightPanelSheetLayout();
+  const windowPrefersRightPanelSheet = useRightPanelSheetLayout();
   const isMobileViewport = useMediaQuery("max-sm");
   // Focusing the composer without a tap raises the on-screen keyboard on touch devices.
   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
   const [workspaceLayoutElement, setWorkspaceLayoutElement] = useState<HTMLDivElement | null>(null);
+  // nuko: a widened sidebar takes room beside the workspace, so its own width decides as well.
+  const workspaceTooNarrowForInlinePanel = useWorkspaceTooNarrowForInlinePanel(
+    embedded ? null : workspaceLayoutElement,
+  );
+  const prefersPlanSidebarSheet = windowPrefersRightPanelSheet || workspaceTooNarrowForInlinePanel;
   const threadPanelPopoverAnchorRef = useRef<HTMLElement | null>(null);
   const [terminalUiLaunchContext, setTerminalUiLaunchContext] =
     useState<TerminalLaunchContext | null>(null);
@@ -1022,6 +1059,28 @@ export default function ChatView(props: ChatViewProps) {
       )
     : undefined;
   const isServerThread = serverThread !== null;
+  const isBotThread = serverThread?.botConfig != null;
+  const botThreadId = isBotThread ? serverThread.id : null;
+  const botName = isBotThread ? serverThread.title : null;
+  const timelineBot =
+    botThreadId === null || botName === null
+      ? null
+      : {
+          threadId: botThreadId,
+          name: botName,
+          avatar: serverThread?.botConfig?.avatar ?? null,
+          greeting:
+            serverThread?.botConfig?.greets === true
+              ? {
+                  text: gt`Hi! What should I look after for you? Tell me the job and how you like things done, and I'll set myself up from there.`,
+                  createdAt: serverThread.createdAt,
+                }
+              : null,
+        };
+  const timelineBotChatRunIds = useBotChatRunIds(isBotThread ? routeThreadDetailRef : null);
+  const timelineBotFoldedQuestionIds = useBotFoldedQuestionIds(
+    isBotThread ? routeThreadDetailRef : null,
+  );
   const serverThreadProviders = serverThread
     ? (providersByEnvironment.get(serverThread.environmentId) ?? [])
     : [];
@@ -1274,7 +1333,11 @@ export default function ChatView(props: ChatViewProps) {
     return labels;
   })();
   const activeThreadRef = useActiveThreadRef(activeThread);
+  const nukoLapseCount = useNukoApprovalLapseCount(activeThreadRef); // nuko:
   const activeThreadKey = activeThreadRef ? scopedThreadKey(activeThreadRef) : null;
+  const botWorkerRequests = useAtomValue(
+    botWorkerRequestsAtom(isBotThread ? activeThreadRef : null),
+  );
   const activeEnvironmentServerBrowser = useEnvironmentSupportsServerBrowser(
     activeThreadRef?.environmentId ?? null,
   );
@@ -1421,6 +1484,7 @@ export default function ChatView(props: ChatViewProps) {
       ? {
           path: workspacePath,
           changeProject: !activeThread?.worktreePath && activeProject?.isScratch !== true,
+          chooseFolder: !nukoIsBot(activeThreadShell, true), // nuko: a Bot keeps its folder
           canMove:
             canMoveWorkspace &&
             canOperateThread &&
@@ -2049,7 +2113,7 @@ export default function ChatView(props: ChatViewProps) {
     remoteOpenMode: remoteOpenState.mode,
   });
   useOpenFavoriteEditorShortcut({
-    enabled: showOpenInPicker && !backgroundThread,
+    enabled: showOpenInPicker && !backgroundThread && !isBotThread,
     environmentId: openInEnvironmentId,
     keybindings,
     availableEditors,
@@ -2151,6 +2215,7 @@ export default function ChatView(props: ChatViewProps) {
         );
   const showComposerContextStrip =
     !embedded &&
+    !isBotThread &&
     shouldShowComposerContextStrip({
       isDraftHeroState,
       persistInActiveThreads: settings.persistComposerContextStrip,
@@ -2443,6 +2508,48 @@ export default function ChatView(props: ChatViewProps) {
       )
     : linkedThreadPullRequestKey;
   const activeRunningTurnId = activeRuntime?.activeRunId ?? null;
+  const [peerChatState, setPeerChatState] = useState<{
+    readonly threadKey: string;
+    readonly peerKey: string;
+    readonly anchorMessageId?: string | undefined;
+  } | null>(null);
+  const botPeerActiveRunId =
+    isWorking && activeActivityRun?.turnEnded !== true
+      ? (activeRunningTurnId ?? activeActivityRun?.runId ?? null)
+      : null;
+  const botPeerConversations =
+    timelineBot === null
+      ? []
+      : deriveBotPeerConversationsFromItems(serverVisibleTurnItems.filter(isCompleteTurnItemRow), {
+          activeRunId: botPeerActiveRunId,
+          homeEnvironmentId: displayedThreadRef?.environmentId ?? activeThread?.environmentId,
+          knownChatRunIds: timelineBotChatRunIds,
+        });
+  const activePeerChat =
+    timelineBot !== null &&
+    peerChatState !== null &&
+    peerChatState.threadKey === displayedTimelineKey &&
+    botPeerConversations.length > 0
+      ? peerChatState
+      : null;
+  const onOpenPeerChatStable = useStableCallback((peerKey: string, anchorMessageId?: string) => {
+    setPeerChatState({
+      threadKey: displayedTimelineKey,
+      peerKey,
+      anchorMessageId,
+    });
+  });
+  const onTogglePeerChatStable = useStableCallback(() => {
+    if (activePeerChat !== null) {
+      setPeerChatState(null);
+      return;
+    }
+    const latest = botPeerConversations[0];
+    if (latest !== undefined) {
+      setPeerChatState({ threadKey: displayedTimelineKey, peerKey: latest.peer.key });
+    }
+  });
+  const onClosePeerChatStable = useStableCallback(() => setPeerChatState(null));
   useProactivePanels({
     threadRef: isServerThread && !embedded ? activeThreadRef : null,
     enabled: settings.proactivePanelsEnabled && !shouldUsePlanSidebarSheet && !embedded,
@@ -3069,8 +3176,26 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
+  const nukoBackupBanner = useNukoBackupBanner(environmentId, serverProjection);
+  const nukoAwayPauseBanner = useNukoAwayPauseBanner(environmentId, isBotThread);
+  const nukoSwitchPreview = useNukoBotSwitchPreview(isBotThread ? activeThreadRef : null);
+  // nuko: the question card typed words answer (or hold for a choice if answered elsewhere).
+  const nukoAnswerTarget = useNukoAnswerTarget(
+    activePendingApproval === null && pendingUserInputs.length === 0 && !queuedRunEdit.isEditing
+      ? environmentId
+      : null,
+    serverThread,
+    freshSessionPending,
+  );
+  const nukoAnswerBanner = useNukoAnswerBanner(nukoAnswerTarget);
   const composerBannerItems = (() => {
-    const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
+    const handoffItems = [
+      ...(threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem]),
+      ...nukoAwayPauseBanner, // nuko: welcome-back prompt for routines paused while away
+      ...nukoBackupBanner.items, // nuko: a Bot's backup model or its one-tap switch
+      ...nukoSwitchPreview, // nuko: what a provider switch does to a Bot's tools
+      ...nukoAnswerBanner, // nuko: the question card typed words answer
+    ];
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
       draftDefaultModelSelection ??
@@ -3387,7 +3512,7 @@ export default function ChatView(props: ChatViewProps) {
         : serverConfig === null
           ? gt`Side chats are not ready yet. Try again in a moment.`
           : serverConfig.environment.capabilities.sideChats !== true
-            ? gt`Update this environment's T3 Code server to use side chats.`
+            ? gt`Update this environment's Nuko server to use side chats.`
             : poppedOut
               ? gt`Return to the main window to start a side chat.`
               : sideChatsOffered && !isServerThread
@@ -3567,7 +3692,65 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
-  const onComposerSendStable = useStableCallback(onSend);
+  const nukoAnswerByText = useNukoAnswerByText(environmentId, threadId);
+  const onComposerSendStable = useStableCallback((...args: Parameters<typeof onSend>) => {
+    const explicitDispatch = args[1] === "steer" || args[1] === "restart";
+    // Resolve from the live draft store and card query so same-tick dictation or stash commits match.
+    if (
+      isBotThread &&
+      !queuedRunEdit.isEditing &&
+      activePendingApproval === null &&
+      pendingUserInputs.length === 0
+    ) {
+      return nukoDetachedSendAsAnswer({
+        environmentId,
+        threadId,
+        draftTarget: composerDraftTarget,
+        prompt: promptRef.current,
+        promptRef,
+        composerRef,
+        freshContext: freshSessionPending,
+        explicitDispatch,
+        answer: nukoAnswerByText,
+        send: () => onSend(...args),
+        event: args[0],
+      });
+    }
+    return onSend(...args);
+  });
+  const captureDetachedSendForNuko = useStableCallback(() => {
+    const detachedSend = captureDetachedSend();
+    if (
+      !isBotThread ||
+      queuedRunEdit.isEditing ||
+      activePendingApproval !== null ||
+      pendingUserInputs.length > 0
+    ) {
+      return detachedSend;
+    }
+    const capturedEnvironmentId = environmentId;
+    const capturedThreadId = threadId;
+    const capturedDraftTarget = composerDraftTarget;
+    const capturedFreshContext = freshSessionPending;
+    const capturedAnswerByText = nukoAnswerByText;
+    return (...args: Parameters<typeof detachedSend>) => {
+      const prompt =
+        args[4]?.prompt ??
+        useComposerDraftStore.getState().getComposerDraft(capturedDraftTarget)?.prompt ??
+        "";
+      return nukoDetachedSendAsAnswer({
+        environmentId: capturedEnvironmentId,
+        threadId: capturedThreadId,
+        draftTarget: capturedDraftTarget,
+        prompt,
+        freshContext: capturedFreshContext,
+        explicitDispatch: args[1] === "steer" || args[1] === "restart",
+        answer: capturedAnswerByText,
+        send: () => detachedSend(...args),
+        event: args[0],
+      });
+    };
+  });
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
@@ -3780,6 +3963,8 @@ export default function ChatView(props: ChatViewProps) {
   // The end of the timeline holds the thread's present and next turns: what it is doing now,
   // its lifecycle status, guest messages awaiting you, then your queued messages.
   const timelineFooter =
+    botWorkerRequests.length === 0 &&
+    nukoLapseCount === 0 && // nuko:
     pendingHandoff === null &&
     !hasThreadNow &&
     threadStatusLine === null &&
@@ -3806,6 +3991,8 @@ export default function ChatView(props: ChatViewProps) {
             onFileOpen={openFileAttachmentStable}
           />
         ) : null}
+        <BotWorkerRequests requests={botWorkerRequests} />
+        <NukoApprovalLapses threadRef={activeThreadRef} /> {/* nuko: */}
         {hasQueuedTurns ? queuedRunsControl : null}
         {missingWorkspace !== null && activeThreadRef !== null ? (
           <MissingWorkspaceWarning
@@ -3930,14 +4117,14 @@ export default function ChatView(props: ChatViewProps) {
     />
   ) : null;
   const panelToggleControlProps = {
-    terminalAvailable: activeProject !== null,
+    terminalAvailable: activeProject !== null && !isBotThread,
     terminalOpen: terminalUiState.terminalOpen,
     terminalShortcutLabel: shortcutLabelForCommand(keybindings, "terminal.toggle"),
     threadPanelOpen,
     threadPanelPresentation,
     threadPanelPopoverHandle,
     threadPanelShortcutLabel: shortcutLabelForCommand(keybindings, "threadPanel.toggle"),
-    rightPanelAvailable: activeProject !== null,
+    rightPanelAvailable: activeProject !== null && !isBotThread,
     rightPanelOpen,
     rightPanelShortcutLabel: shortcutLabelForCommand(keybindings, "rightPanel.toggle"),
     onToggleTerminal: toggleTerminalVisibilityStable,
@@ -4051,9 +4238,23 @@ export default function ChatView(props: ChatViewProps) {
                 ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
                 : {})}
               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
+              botHeaderAccessory={
+                timelineBot !== null && botPeerConversations.length > 0 ? (
+                  <NukoPeerChatHeaderButton
+                    count={botPeerConversations.length}
+                    active={activePeerChat !== null}
+                    onClick={onTogglePeerChatStable}
+                  />
+                ) : (
+                  <ThreadBoxBadge environmentId={activeThread.environmentId} /> // nuko: instabox box
+                )
+              }
             />
           </header>
         )}
+        {isBotThread && activeThreadRef && !embedded ? (
+          <NukoPhoneWorkerStrip threadRef={activeThreadRef} /> // nuko: a phone's worker cards
+        ) : null}
 
         <div className="relative flex min-h-0 min-w-0 flex-1">
           <ThreadFindCanvas
@@ -4086,7 +4287,11 @@ export default function ChatView(props: ChatViewProps) {
               onOpenProviderSetup={openProviderSetupStable}
               threadId={activeThread.id}
               threadError={
-                workspaceError && threadErrorIsServerRuntimeError ? null : timelineThreadError
+                (workspaceError && threadErrorIsServerRuntimeError) ||
+                (threadErrorIsServerRuntimeError &&
+                  timelineThreadError === nukoBackupBanner.quietedError) // nuko: the switch line already says why that run failed
+                  ? null
+                  : timelineThreadError
               }
               threadErrorClass={
                 threadErrorIsServerRuntimeError ? (serverRuntime?.lastErrorClass ?? null) : null
@@ -4169,6 +4374,11 @@ export default function ChatView(props: ChatViewProps) {
                   }
                   listRef={legendListRef}
                   runs={serverProjection?.runs ?? []}
+                  bot={timelineBot}
+                  botChatRunIds={timelineBotChatRunIds}
+                  botFoldedQuestionIds={timelineBotFoldedQuestionIds}
+                  botPeerActiveRunId={botPeerActiveRunId}
+                  onOpenPeerChat={timelineBot !== null ? onOpenPeerChatStable : undefined}
                   latestRun={activeActivityRun}
                   announcedRun={announcedRun(activeActivityRun, serverProjection?.runs ?? [])}
                   detailBehindShell={isDetailBehindShell(
@@ -4282,7 +4492,22 @@ export default function ChatView(props: ChatViewProps) {
                         : undefined
                     }
                   >
-                    <ChildThreadApprovals threadRef={activeThreadRef} />
+                    <ChildThreadApprovals threadRef={activeThreadRef} hideWorkers={isBotThread} />
+                    {
+                      // nuko: what the standby answered while home was away.
+                      isBotThread && activeThreadRef ? (
+                        <NukoImportedExchanges threadRef={activeThreadRef} />
+                      ) : null
+                    }
+                    {
+                      // nuko: question cards whose place in the chat was never saved.
+                      isBotThread ? (
+                        <NukoComposerQuestionCards
+                          environmentId={environmentId}
+                          botThreadId={threadId}
+                        />
+                      ) : null
+                    }
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
@@ -4373,7 +4598,20 @@ export default function ChatView(props: ChatViewProps) {
                                               ? gt`Messages loading`
                                               : worktreeSetupBlocksSend
                                                 ? gt`Preparing worktree`
-                                                : projectCloneSendBlockReason))
+                                                : (projectCloneSendBlockReason ??
+                                                  (nukoAnswerTarget?.kind === "answered"
+                                                    ? nukoAnswerTarget.closed
+                                                      ? gt`This question is no longer open`
+                                                      : gt`This question was already answered`
+                                                    : nukoAnswerTarget?.kind === "loading"
+                                                      ? (nukoAnswerTarget.error ?? gt`Loading…`)
+                                                      : null))))
+                                }
+                                nukoQuestionWaits={nukoAnswerTarget?.kind === "answering"}
+                                nukoAnswerOnStart={
+                                  isBotThread && !queuedRunEdit.isEditing
+                                    ? nukoAnswerOnDraftStart(nukoAnswerTarget)
+                                    : undefined
                                 }
                                 isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                                 scrollToEndShown={showScrollToBottom && !isThreadFindActive}
@@ -4446,7 +4684,7 @@ export default function ChatView(props: ChatViewProps) {
                                 onCompactContext={onComposerCompactContextStable}
                                 onSend={onComposerSendStable}
                                 onSteerNextQueuedMessage={steerNextQueuedMessageStable}
-                                captureDetachedSend={captureDetachedSend}
+                                captureDetachedSend={captureDetachedSendForNuko}
                                 onResume={onComposerResumeStable}
                                 onInterrupt={onInterruptStable}
                                 onSelectActivePendingUserInputOption={
@@ -4600,78 +4838,88 @@ export default function ChatView(props: ChatViewProps) {
                   onConfirm={handleSwitchCheckoutToThreadStable}
                 />
 
-                <ThreadDetailsPanel
-                  anchor={threadPanelPopoverAnchorRef}
-                  handle={threadPanelPopoverHandle}
-                  forceNewWorktree={multipleModelSelections !== null}
-                  environmentId={detailsEnvironmentId}
-                  threadId={detailsThreadId}
-                  projectId={detailsProjectId}
-                  worktreePath={detailsWorktreePath}
-                  isServerThread={isServerThread}
-                  {...(draftId ? { draftId } : {})}
-                  composerDraftTarget={composerDraftTarget}
-                  activeProjectName={activeProject?.title}
-                  activeProjectScripts={activeProject ? activeProjectScripts : undefined}
-                  preferredScriptId={
-                    activeProject ? (lastInvokedScriptByProjectId[activeProject.id] ?? null) : null
-                  }
-                  keybindings={keybindings}
-                  availableEditors={availableEditors}
-                  showOpenInPicker={showOpenInPicker}
-                  openInShortcutEnabled={
-                    !(
-                      rightPanelOpen &&
-                      renderedRightPanelSurface?.kind === "file" &&
-                      renderedRightPanelSurface.attachment === undefined
-                    )
-                  }
-                  gitCwd={gitCwd}
-                  workspaceMutationId={workspaceRevision.revision}
-                  isGitRepo={isGitRepo}
-                  offersWorkspaceModes={workspaceModesOffered}
-                  envLocked={envLocked}
-                  availableEnvironments={logicalProjectEnvironments}
-                  autoEnvironmentLabel={autoEnvironmentLabel}
-                  onAutoEnvironment={
-                    draftId &&
-                    !envLocked &&
-                    canAutoBalanceEnvironments &&
-                    loadBalancingSettings.loadBalancingEnabled
-                      ? onAutoEnvironmentStable
-                      : undefined
-                  }
-                  {...(canChangeEnvironment
-                    ? { onEnvironmentChange: onEnvironmentChangeStable }
-                    : {})}
-                  onEnvModeChange={onEnvModeChangeStable}
-                  envMode={envMode}
-                  {...(canOverrideServerThreadEnvMode
-                    ? {
-                        activeThreadBranchOverride: activeThreadBranch,
-                        onActiveThreadBranchOverrideChange: setPendingServerThreadBranch,
-                      }
-                    : {})}
-                  startFromOrigin={startFromOrigin}
-                  onStartFromOriginChange={onStartFromOriginChange}
-                  {...(canCheckoutPullRequestIntoThread
-                    ? { onCheckoutPullRequestRequest: openPullRequestDialogStable }
-                    : {})}
-                  onComposerFocusRequest={scheduleComposerFocusStable}
-                  {...(isGitRepo ? { onOpenChanges: openChangesFromThreadPanelStable } : {})}
-                  onRunProjectScript={runProjectScriptStable}
-                  onAddProjectScript={saveProjectScriptStable}
-                  onUpdateProjectScript={updateProjectScriptStable}
-                  onDeleteProjectScript={deleteProjectScriptStable}
-                  usage={{
-                    providerInstanceId: activeProviderInstanceId,
-                    model: activeUsageModel,
-                    providers: providerStatuses,
-                    sources: serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES,
-                    contextWindow: activeContextWindow,
-                  }}
-                  taskList={detailsTaskList}
-                />
+                {isBotThread && activeThreadRef ? (
+                  <BotBoardPanel
+                    anchor={threadPanelPopoverAnchorRef}
+                    handle={threadPanelPopoverHandle}
+                    threadRef={activeThreadRef}
+                  />
+                ) : (
+                  <ThreadDetailsPanel
+                    anchor={threadPanelPopoverAnchorRef}
+                    handle={threadPanelPopoverHandle}
+                    forceNewWorktree={multipleModelSelections !== null}
+                    environmentId={detailsEnvironmentId}
+                    threadId={detailsThreadId}
+                    projectId={detailsProjectId}
+                    worktreePath={detailsWorktreePath}
+                    isServerThread={isServerThread}
+                    {...(draftId ? { draftId } : {})}
+                    composerDraftTarget={composerDraftTarget}
+                    activeProjectName={activeProject?.title}
+                    activeProjectScripts={activeProject ? activeProjectScripts : undefined}
+                    preferredScriptId={
+                      activeProject
+                        ? (lastInvokedScriptByProjectId[activeProject.id] ?? null)
+                        : null
+                    }
+                    keybindings={keybindings}
+                    availableEditors={availableEditors}
+                    showOpenInPicker={showOpenInPicker}
+                    openInShortcutEnabled={
+                      !(
+                        rightPanelOpen &&
+                        renderedRightPanelSurface?.kind === "file" &&
+                        renderedRightPanelSurface.attachment === undefined
+                      )
+                    }
+                    gitCwd={gitCwd}
+                    workspaceMutationId={workspaceRevision.revision}
+                    isGitRepo={isGitRepo}
+                    offersWorkspaceModes={workspaceModesOffered}
+                    envLocked={envLocked}
+                    availableEnvironments={logicalProjectEnvironments}
+                    autoEnvironmentLabel={autoEnvironmentLabel}
+                    onAutoEnvironment={
+                      draftId &&
+                      !envLocked &&
+                      canAutoBalanceEnvironments &&
+                      loadBalancingSettings.loadBalancingEnabled
+                        ? onAutoEnvironmentStable
+                        : undefined
+                    }
+                    {...(canChangeEnvironment
+                      ? { onEnvironmentChange: onEnvironmentChangeStable }
+                      : {})}
+                    onEnvModeChange={onEnvModeChangeStable}
+                    envMode={envMode}
+                    {...(canOverrideServerThreadEnvMode
+                      ? {
+                          activeThreadBranchOverride: activeThreadBranch,
+                          onActiveThreadBranchOverrideChange: setPendingServerThreadBranch,
+                        }
+                      : {})}
+                    startFromOrigin={startFromOrigin}
+                    onStartFromOriginChange={onStartFromOriginChange}
+                    {...(canCheckoutPullRequestIntoThread
+                      ? { onCheckoutPullRequestRequest: openPullRequestDialogStable }
+                      : {})}
+                    onComposerFocusRequest={scheduleComposerFocusStable}
+                    {...(isGitRepo ? { onOpenChanges: openChangesFromThreadPanelStable } : {})}
+                    onRunProjectScript={runProjectScriptStable}
+                    onAddProjectScript={saveProjectScriptStable}
+                    onUpdateProjectScript={updateProjectScriptStable}
+                    onDeleteProjectScript={deleteProjectScriptStable}
+                    usage={{
+                      providerInstanceId: activeProviderInstanceId,
+                      model: activeUsageModel,
+                      providers: providerStatuses,
+                      sources: serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES,
+                      contextWindow: activeContextWindow,
+                    }}
+                    taskList={detailsTaskList}
+                  />
+                )}
 
                 <PullRequestThreadDialogHost
                   threadKey={activeThreadKey}
@@ -4683,6 +4931,23 @@ export default function ChatView(props: ChatViewProps) {
               </>
             )}
           </ThreadFindCanvas>
+          {timelineBot !== null && activePeerChat !== null && routeThreadDetailRef !== null ? (
+            <NukoPeerChatOverlay
+              threadRef={routeThreadDetailRef}
+              bot={timelineBot}
+              activeRunId={botPeerActiveRunId}
+              knownChatRunIds={timelineBotChatRunIds}
+              selectedPeerKey={activePeerChat.peerKey}
+              anchorMessageId={activePeerChat.anchorMessageId}
+              timestampFormat={timestampFormat}
+              markdownCwd={gitCwd ?? undefined}
+              onSelectPeer={(peerKey) =>
+                setPeerChatState({ threadKey: displayedTimelineKey, peerKey })
+              }
+              onOpenThread={onOpenRelatedThreadStable}
+              onClose={onClosePeerChatStable}
+            />
+          ) : null}
         </div>
 
         {embedded ? null : (

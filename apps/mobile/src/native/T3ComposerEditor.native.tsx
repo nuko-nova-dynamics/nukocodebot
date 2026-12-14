@@ -44,7 +44,11 @@ import {
   resolveComposerControlledEventCount,
   type ComposerNativeEventSnapshot,
 } from "./composerEditorRevision";
-import type { ComposerEditorProps, ComposerEditorSelection } from "./T3ComposerEditor.types";
+import type {
+  ComposerEditorProps,
+  ComposerEditorSelection,
+  ComposerHistoryAction,
+} from "./T3ComposerEditor.types";
 
 const NATIVE_MODULE_NAME = "T3ComposerEditor";
 const EMPTY_SKILLS: NonNullable<ComposerEditorProps["skills"]> = [];
@@ -54,12 +58,14 @@ type NativeEditorEvent = NativeSyntheticEvent<{
   readonly value: string;
   readonly selection: ComposerEditorSelection;
   readonly eventCount: number;
+  readonly historyAction?: ComposerHistoryAction;
 }>;
 
 type NativeSelectionEvent = NativeSyntheticEvent<{
   readonly value: string;
   readonly selection: ComposerEditorSelection;
   readonly eventCount: number;
+  readonly historyAction?: ComposerHistoryAction;
 }>;
 
 type NativePasteImagesEvent = NativeSyntheticEvent<{
@@ -365,7 +371,12 @@ export function ComposerEditor({
             event.nativeEvent.selection,
           );
           if (acknowledgedEventCount === false) return;
-          onChangeText(event.nativeEvent.value);
+          onChangeText(
+            event.nativeEvent.value,
+            event.nativeEvent.historyAction === undefined
+              ? undefined
+              : { historyAction: event.nativeEvent.historyAction },
+          );
           onSelectionChange?.(event.nativeEvent.selection);
           setMostRecentEventCount(acknowledgedEventCount);
           forceNativeEventRender((sequence) => sequence + 1);
@@ -379,7 +390,12 @@ export function ComposerEditor({
           if (acknowledgedEventCount === false) return;
           // Android selection events may precede text changes; publish text and revision together to reject stale drafts.
           if (event.nativeEvent.value !== props.value) {
-            onChangeText(event.nativeEvent.value);
+            onChangeText(
+              event.nativeEvent.value,
+              event.nativeEvent.historyAction === undefined
+                ? undefined
+                : { historyAction: event.nativeEvent.historyAction },
+            );
           }
           onSelectionChange?.(event.nativeEvent.selection);
           setMostRecentEventCount(acknowledgedEventCount);

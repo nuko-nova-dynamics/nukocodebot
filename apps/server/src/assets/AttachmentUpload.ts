@@ -37,6 +37,7 @@ import * as DocumentText from "../provider/DocumentText.ts";
 export const ATTACHMENT_UPLOAD_ROUTE_PREFIX = "/api/attachments/upload";
 
 const PENDING_ATTACHMENT_SWEEP_INTERVAL_MS = 15 * 60_000;
+const ATTACHMENT_UPLOAD_STALL_TIMEOUT = "60 seconds";
 const lastPendingSweepByDirectory = new Map<string, number>();
 
 const AttachmentUploadClaims = Schema.Struct({
@@ -225,7 +226,17 @@ export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(functio
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   let receivedBytes = 0;
-  const bodyStream = body instanceof Uint8Array ? Stream.make(body) : body;
+  let stalled = false;
+  // The server has no whole-request timeout, so a body that stops arriving is ended here.
+  const bodyStream = (body instanceof Uint8Array ? Stream.make(body) : body).pipe(
+    Stream.timeoutOrElse({
+      duration: ATTACHMENT_UPLOAD_STALL_TIMEOUT,
+      orElse: () => {
+        stalled = true;
+        return Stream.empty;
+      },
+    }),
+  );
   return yield* Effect.gen(function* () {
     const directory = path.dirname(finalPath);
     // Made first, so a new attachments directory still gets its free space checked.
@@ -249,6 +260,13 @@ export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(functio
       ),
       fileSystem.sink(partPath),
     );
+    if (stalled) {
+      return {
+        ok: false,
+        status: 408,
+        detail: "The upload stalled. No data arrived for a minute.",
+      } satisfies StoreAttachmentUploadResult;
+    }
     if (receivedBytes !== claims.sizeBytes) {
       return {
         ok: false,

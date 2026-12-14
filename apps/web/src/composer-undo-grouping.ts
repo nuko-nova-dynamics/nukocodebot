@@ -1,6 +1,6 @@
 import { closeHistory, isHistoryTransaction } from "@tiptap/pm/history";
 import type { Transaction } from "@tiptap/pm/state";
-import { ReplaceStep } from "@tiptap/pm/transform";
+import { DocAttrStep, ReplaceStep } from "@tiptap/pm/transform";
 
 // Whole-draft rewrites make all edits adjacent; explicit boundaries keep change kinds separate.
 export const COMPOSER_UNDO_GROUP_DELAY = 1000;
@@ -31,9 +31,12 @@ function changeKindOf(tr: Transaction): ComposerChangeKind | null {
   if (tr.getMeta(CLIPBOARD_EDIT_META) != null) return "other";
   // IME input replaces its own range on each keystroke; it is still typing.
   if (tr.getMeta("composition") != null || tr.getMeta(COMPOSITION_REPLACE_META)) return "insert";
+  // nuko: a question card binding rides along as a DocAttrStep and is not a text edit.
+  const steps = tr.steps.filter((step) => !(step instanceof DocAttrStep));
+  if (steps.length === 0) return null;
   // Multi-step edits (such as wrapping a selection) are distinct commands, not typing.
-  if (tr.steps.length !== 1) return "other";
-  const [step] = tr.steps;
+  if (steps.length !== 1) return "other";
+  const [step] = steps;
   if (!(step instanceof ReplaceStep)) return "other";
   const inserts = step.slice.size > 0;
   const deletes = step.to > step.from;

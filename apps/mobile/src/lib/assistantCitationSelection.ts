@@ -118,3 +118,5 @@ export function collectMobileAssistantTextSelectors(markdown: string, path: stri
     return selector ? [{ selector: { ...selector, text }, index, count: matches.length }] : [];
   });
 }
+
+export { citationSegments as nukoCitationSegments }; // nuko: the Bot chat's Reply

@@ -28,6 +28,7 @@ import {
   DEFAULT_MODEL,
   type EnvironmentId,
   type ModelSelection,
+  nukoIsBot,
   type PreviewAnnotationPayload,
   type ResponseContextRecord,
   type ScopedThreadRef,
@@ -109,6 +110,9 @@ import {
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { threadEnvironment } from "../../state/threads";
+import { readThreadShell } from "../../state/entities";
+import { nukoBotMentionSends } from "@t3tools/client-runtime/nuko/bot-mentions";
+import { nukoReportSendFailed } from "@t3tools/shared/nuko/sendFailures"; // nuko:
 import { vcsEnvironment } from "../../state/vcs";
 import { runMobileComposerTransition } from "./draftHeroTransition";
 import { useClientSettingsHydrated } from "../../hooks/useSettings";
@@ -1709,6 +1713,49 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        // nuko: each @mentioned Bot also gets the person's words from this client, as their own.
+        for (const mention of nukoBotMentionSends({
+          records: outgoingMessageContext?.records,
+          shellOf: (mentionEnvironmentId, mentionThreadId) =>
+            readThreadShell(scopeThreadRef(mentionEnvironmentId, mentionThreadId)),
+          from: {
+            environmentId,
+            threadId: threadIdForSend,
+            title: activeThread.title,
+            isBot: nukoIsBot(readThreadShell(scopeThreadRef(environmentId, threadIdForSend))),
+          },
+          messageId: messageIdForSend,
+          // What the person typed: the provider's effort prefix is for this thread's model only.
+          text: messageTextForSend,
+        })) {
+          void startThreadTurn({
+            environmentId: mention.environmentId,
+            input: {
+              threadId: mention.threadId,
+              message: {
+                messageId: mention.messageId,
+                role: "user",
+                attachments: [],
+                ...withMessageContext({ text: mention.text, context: mention.context }),
+              },
+              runtimeMode: mention.runtimeMode,
+              interactionMode: mention.interactionMode,
+              dispatchMode: "queue",
+              createdAt: messageCreatedAt,
+            },
+          }).then((mentionResult) => {
+            if (mentionResult._tag !== "Failure") return;
+            const bot = readThreadShell(
+              scopeThreadRef(mention.environmentId, mention.threadId),
+            )?.title;
+            toastManager.add(
+              stackedThreadToast({
+                type: "error",
+                title: m(msg`Could not send this message to ${{ bot: bot ?? "the Bot" }}`),
+              }),
+            );
+          });
+        }
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,
@@ -1915,6 +1962,7 @@ export function useComposerSend(input: ComposerSendInput) {
           threadIdForSend,
           thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
         );
+        nukoReportSendFailed(threadIdForSend); // nuko: a Bot's avatar shakes
         if (
           draftId &&
           (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey)

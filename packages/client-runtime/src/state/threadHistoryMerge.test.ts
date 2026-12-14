@@ -28,6 +28,8 @@ import {
   MAX_AUTO_CONTINUE_HISTORY_ITEMS,
   MAX_AUTO_CONTINUE_HISTORY_PAGES,
   mergeOlderHistoryIntoProjection,
+  mergeOlderNukoChatRunIdsIntoProjection,
+  mergeOlderNukoFoldedQuestionIdsIntoProjection,
   mergeOlderMessagesIntoProjection,
   mergeOlderSubagentsIntoProjection,
   mergeRestoredHistoryMessagesIntoProjection,
@@ -267,6 +269,25 @@ describe("threadHistoryMerge", () => {
       ["agent-live", "claude-sonnet-live"],
     ]);
     expect(mergeOlderSubagentsIntoProjection(projection, undefined)).toBe(projection);
+  });
+
+  it("merges older pages' Bot chat run ids without duplicates", () => {
+    const projection = { ...v2Projection, nukoChatRunIds: ["run-1" as never] };
+    const merged = mergeOlderNukoChatRunIdsIntoProjection(projection, [
+      "run-1" as never,
+      "run-2" as never,
+    ]);
+    expect(merged.nukoChatRunIds).toEqual(["run-1", "run-2"]);
+    expect(mergeOlderNukoChatRunIdsIntoProjection(merged, ["run-2" as never])).toBe(merged);
+    expect(mergeOlderNukoChatRunIdsIntoProjection(projection, undefined)).toBe(projection);
+  });
+
+  it("merges older pages' folded Bot question ids without duplicates", () => {
+    const projection = { ...v2Projection, nukoFoldedQuestionIds: ["q-1"] };
+    const merged = mergeOlderNukoFoldedQuestionIdsIntoProjection(projection, ["q-1", "q-2"]);
+    expect(merged.nukoFoldedQuestionIds).toEqual(["q-1", "q-2"]);
+    expect(mergeOlderNukoFoldedQuestionIdsIntoProjection(merged, ["q-2"])).toBe(merged);
+    expect(mergeOlderNukoFoldedQuestionIdsIntoProjection(projection, undefined)).toBe(projection);
   });
 
   it("fills inherited activity without confusing identical item IDs from different source threads", () => {
@@ -530,6 +551,242 @@ describe("threadHistoryMerge", () => {
           hasEarlierUserMessage: true,
         },
         EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+      ),
+    ).toBeNull();
+
+    // Bot threads stop continuing as soon as a page contains visible Bot chat content (such as a
+    // routine run or send_to_user), even when hasEarlierUserMessage is true across a routine tail.
+    const routineStart = {
+      ...row(2),
+      item: {
+        ...row(2).item,
+        type: "user_message",
+        messageId: "routine-1",
+        scheduledTaskId: "routine-1",
+        createdBy: "system",
+        creationSource: "server",
+        inputIntent: "turn_start",
+        text: "Routine check",
+        attachments: [],
+      },
+    } as unknown as OrchestrationV2ProjectedTurnItem;
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        {
+          items: [routineStart],
+          hasMoreHistory: true,
+          hasEarlierUserMessage: true,
+        },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        { botThread: true },
+      ),
+    ).toBeNull();
+    // Still continues when a Bot page holds only hidden background work items.
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        {
+          items: [row(1)],
+          hasMoreHistory: true,
+          hasEarlierUserMessage: true,
+        },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        { botThread: true },
+      ),
+    ).not.toBeNull();
+    // Stops on completed HTML renders, MCP app cards, and final Bot chat replies even when the
+    // initiating user message lives on another page.
+    const htmlRenderRow = {
+      ...row(2),
+      item: {
+        ...row(2).item,
+        type: "dynamic_tool",
+        toolName: "mcp__t3-code__html_render",
+        status: "completed",
+        output: {
+          htmlRender: {
+            attachmentId: "thread-abc-123.html",
+            title: "Chart",
+            height: 420,
+          },
+        },
+      },
+    } as unknown as OrchestrationV2ProjectedTurnItem;
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        { items: [htmlRenderRow], hasMoreHistory: true, hasEarlierUserMessage: true },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        { botThread: true },
+      ),
+    ).toBeNull();
+    const mcpAppRow = {
+      ...row(3),
+      item: {
+        ...row(3).item,
+        type: "dynamic_tool",
+        toolName: "mcp__bank__transfer",
+        status: "completed",
+        output: {
+          t3McpApp: {
+            attachmentId: "thread-1-abc-html",
+            server: "bank",
+            tool: "transfer",
+            resourceUri: "ui://bank/app",
+          },
+        },
+      },
+    } as unknown as OrchestrationV2ProjectedTurnItem;
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        { items: [mcpAppRow], hasMoreHistory: true, hasEarlierUserMessage: true },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        { botThread: true },
+      ),
+    ).toBeNull();
+    const chatReplyRow = {
+      ...row(4),
+      item: {
+        ...row(4).item,
+        type: "assistant_message",
+        runId: "run-chat-known",
+        status: "completed",
+        text: "Final Bot answer",
+      },
+    } as unknown as OrchestrationV2ProjectedTurnItem;
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        { items: [chatReplyRow], hasMoreHistory: true, hasEarlierUserMessage: true },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        { botThread: true, botChatRunIds: new Set(["run-chat-known"]) },
+      ),
+    ).toBeNull();
+    // Private run assistant messages do not stop continuation.
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        { items: [chatReplyRow], hasMoreHistory: true, hasEarlierUserMessage: true },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        { botThread: true, botChatRunIds: new Set(["other-run"]) },
+      ),
+    ).not.toBeNull();
+    // Completed progress assistant messages hidden behind a newer final reply do not stop continuation.
+    const progressReplyRow = {
+      ...row(3),
+      item: {
+        ...row(3).item,
+        id: "item-progress",
+        type: "assistant_message",
+        runId: "run-chat-known",
+        status: "completed",
+        text: "Checking the logs...",
+      },
+    } as unknown as OrchestrationV2ProjectedTurnItem;
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        { items: [progressReplyRow, row(4)], hasMoreHistory: true, hasEarlierUserMessage: true },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        {
+          botThread: true,
+          botChatRunIds: new Set(["run-chat-known"]),
+          botExistingItems: [chatReplyRow],
+        },
+      ),
+    ).not.toBeNull();
+    // Active run commentary/latest reply is hidden until the turn ends, so it does not stop Load earlier.
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        { items: [chatReplyRow], hasMoreHistory: true, hasEarlierUserMessage: true },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        {
+          botThread: true,
+          botChatRunIds: new Set(["run-chat-known"]),
+          botActiveRunId: "run-chat-known",
+        },
+      ),
+    ).not.toBeNull();
+    // Pages containing only hidden Bot system housekeeping (flush prompt + quiet memory save + FLUSHED)
+    // keep auto-continuing until a visible chat row is reached.
+    const flushPromptRow = {
+      ...row(1),
+      item: {
+        ...row(1).item,
+        id: "item-flush-u",
+        type: "user_message",
+        messageId: "pre-compact-flush:bot-1:run-0",
+        runId: "run-flush",
+        createdBy: "agent",
+        creationSource: "server",
+        text: "[Pre-compaction memory flush]",
+      },
+    } as unknown as OrchestrationV2ProjectedTurnItem;
+    const flushQuietMemRow = {
+      ...row(2),
+      item: {
+        ...row(2).item,
+        id: "item-flush-mem",
+        type: "dynamic_tool",
+        runId: "run-flush",
+        status: "completed",
+        toolName: "mcp__t3-code__t3_bot_remember",
+        output: { nukoChat: { kind: "memory", memory: "own", text: "Saved fact" } },
+      },
+    } as unknown as OrchestrationV2ProjectedTurnItem;
+    const flushReplyRow = {
+      ...row(3),
+      item: {
+        ...row(3).item,
+        id: "item-flush-a",
+        type: "assistant_message",
+        runId: "run-flush",
+        status: "completed",
+        text: "FLUSHED",
+      },
+    } as unknown as OrchestrationV2ProjectedTurnItem;
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        {
+          items: [flushPromptRow, flushQuietMemRow, flushReplyRow],
+          hasMoreHistory: true,
+          hasEarlierUserMessage: true,
+        },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        { botThread: true },
+      ),
+    ).not.toBeNull();
+    // Even when a page contains ONLY the split background run's quiet memory save (starter cut off),
+    // Load earlier still continues paging.
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        {
+          items: [flushQuietMemRow],
+          hasMoreHistory: true,
+          hasEarlierUserMessage: true,
+        },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        { botThread: true },
+      ),
+    ).not.toBeNull();
+    // A real human message stops continuation.
+    const humanPromptRow = {
+      ...row(4),
+      item: {
+        ...row(4).item,
+        id: "item-human-u",
+        type: "user_message",
+        messageId: "msg-human-1",
+        runId: "run-human",
+        createdBy: "user",
+        creationSource: "web",
+        text: "Hello",
+      },
+    } as unknown as OrchestrationV2ProjectedTurnItem;
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        {
+          items: [humanPromptRow],
+          hasMoreHistory: true,
+          hasEarlierUserMessage: true,
+        },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        { botThread: true },
       ),
     ).toBeNull();
   });

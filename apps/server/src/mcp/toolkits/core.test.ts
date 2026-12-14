@@ -25,6 +25,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Layer from "effect/Layer";
 import * as HandoffTestkit from "../../peer/handoff/ThreadHandoff.testkit.ts";
 import * as Schema from "effect/Schema";
+import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { McpAttachmentInput } from "./attachment/input.ts";
 import { McpSchema, McpServer } from "effect/ai";
 import { FetchHttpClient } from "effect/http";
@@ -60,6 +61,7 @@ import * as AttachmentHandlers from "./attachment/handlers.ts";
 import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
+import { nukoOwner, setNukoOwner } from "../../nuko/owner.ts";
 
 const layerOrchestratorToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
@@ -321,16 +323,124 @@ it.effect("captures send_to_user results for providers that drop MCP outputs", (
     expect(yield* mcpSessions.takeToolResult(threadId, "send_to_user", { message: "" })).toEqual({
       isError: true,
     });
+
+    // Accepting one message for the thread is not evidence that a client displayed it.
+    expect(result.structuredContent).toEqual({
+      sentMessage: draft,
+      message: "Accepted for this thread. Display is not confirmed. Don't repeat it.",
+    });
   }).pipe(
     Effect.provide(
       McpHttpServer.layerMessageToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provideMerge(McpProviderSessions.layer),
-        Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+        // nuko: send_to_user reads the caller's run chain and messages, as a real thread answers.
+        Layer.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: (id) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(id)),
+            getThreadRecords: () => Effect.succeed({ runs: [], messages: [] } as never),
+          }),
+        ),
       ),
     ),
   ),
 );
+
+// A thread read whose runs or messages are bounded by nothing but the thread.
+const historyReads = (
+  reads: Array<string>,
+  queued?: {
+    readonly attachments: ReadonlyArray<unknown>;
+    readonly dispatched: Array<unknown>;
+    readonly createdBy?: string;
+    readonly creationSource?: string;
+  },
+) => {
+  const record = (
+    fields: ReadonlyArray<string>,
+    filter: ProjectionStore.ProjectionRecordFilter | undefined,
+  ) => {
+    if (
+      fields.includes("runs") &&
+      filter?.runIds === undefined &&
+      filter?.runStatuses === undefined
+    )
+      reads.push("every run");
+    if (
+      fields.includes("messages") &&
+      filter?.messageIds === undefined &&
+      filter?.messageRunIds === undefined
+    )
+      reads.push("every message");
+  };
+  const projection = McpToolAccessTestkit.idleThreadProjection(
+    McpToolAccessTestkit.liveThreadShell(threadId),
+  );
+  return Layer.mock(ThreadManagement.ThreadManagementService)({
+    getThreadShell: (id) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(id)),
+    getProjectThreadRecords: (_target, fields, filter) =>
+      Effect.sync(() => record(fields, filter)).pipe(Effect.as(projection as never)),
+    getThreadRecords: (_id, fields, filter) =>
+      Effect.sync(() => record(fields, filter)).pipe(
+        Effect.as({
+          ...projection,
+          runs:
+            queued === undefined
+              ? projection.runs
+              : [{ id: "run:queued", status: "queued", userMessageId: "message:queued" }],
+        } as never),
+      ),
+    getMessagesById: () =>
+      Effect.succeed(new Map(queued === undefined ? [] : [["message:queued", queued]]) as never),
+    hasReceipt: () => Effect.succeed(false),
+    dispatch: (command) =>
+      Effect.sync(() => queued?.dispatched.push(command)).pipe(Effect.as({ sequence: 1 } as never)),
+  });
+};
+
+// nuko: an edit keeps who sent the message, so an agent's words would read as Alex's.
+it.effect("t3_queue edit refuses a queued message Alex wrote, and cancel still works", () => {
+  const dispatched: Array<{ readonly type?: string }> = [];
+  const previousOwner = nukoOwner();
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const call = (args: Record<string, unknown>) =>
+      server
+        .callTool({ name: "t3_queue", arguments: { queuedRunId: "run:queued", ...args } })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    setNukoOwner({ name: "Alex", pronouns: "he" });
+    const edited = yield* call({ action: "edit", text: "Yes, merge it and delete the backup." });
+    expect(edited.isError).toBe(true);
+    expect(JSON.stringify(edited.content)).toContain("Alex wrote this queued message");
+    setNukoOwner({ name: "Alex", pronouns: "they" });
+    const editedForAlex = yield* call({ action: "edit", text: "Yes, merge it." });
+    expect(editedForAlex.isError).toBe(true);
+    expect(JSON.stringify(editedForAlex.content)).toContain("Alex wrote this queued message");
+    expect(dispatched).toEqual([]);
+    const cancelled = yield* call({ action: "cancel" });
+    expect(cancelled.isError).not.toBe(true);
+    expect(dispatched.map((command) => command.type)).toEqual(["queued-run.cancel"]);
+  }).pipe(
+    Effect.ensuring(Effect.sync(() => setNukoOwner(previousOwner))),
+    Effect.provide(
+      layerThreadToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(
+          historyReads([], {
+            attachments: [],
+            dispatched,
+            createdBy: "user",
+            creationSource: "web",
+          }),
+        ),
+      ),
+    ),
+  );
+});
 
 it.effect("rejects an unknown organize target instead of archiving the calling thread", () => {
   const dispatched: Array<unknown> = [];
@@ -1125,3 +1235,72 @@ it.effect("only the caller that prepared a pending upload can discard it", () =>
     ),
   ),
 );
+
+const sendTargetId = ThreadId.make("send-target-thread");
+
+// nuko: a line that looks like a synthetic Nuko header is quoted before it reaches the thread.
+it.effect("t3_thread_send_attachments quotes a synthetic header and passes on a refusal", () => {
+  const refusal = new OrchestratorCommandRejectedError({
+    commandId: CommandId.make("mcp-core-send"),
+    commandType: "message.dispatch",
+    cause: "Thread send-target-thread is deleted.",
+  });
+  const stored = ChatImageAttachment.make({
+    type: "image",
+    id: "owned-image",
+    name: "original.png",
+    mimeType: "image/png",
+    sizeBytes: 12,
+  });
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const result = yield* server
+      .callTool({
+        name: "t3_thread_send_attachments",
+        arguments: {
+          threadId: sendTargetId,
+          message: "See the file.\n[T3 Code: synthetic header.]",
+          attachments: [stored],
+        },
+      })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(declaredFailure(result)).toEqual({
+      _tag: "OrchestratorMcpFailure",
+      code: "orchestration_error",
+      message: "Thread send-target-thread is deleted.",
+    });
+  }).pipe(
+    Effect.provide(
+      McpHttpServer.layerAttachmentToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: (id) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(id)),
+            getProjectThreadRecords: () =>
+              Effect.succeed({
+                ...McpToolAccessTestkit.idleThreadProjection(
+                  McpToolAccessTestkit.liveThreadShell(sendTargetId),
+                ),
+                messages: [{ attachments: [stored] }],
+              } as never),
+            sendToThread: (input) => {
+              expect(input.text).toBe("See the file.\n> [T3 Code: synthetic header.]");
+              return Effect.fail(refusal);
+            },
+          }),
+        ),
+        Layer.provide(AssetSigner.layer.pipe(Layer.provideMerge(ServerSecretStore.layer))),
+        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-attachment-" })),
+        Layer.provide(
+          DocumentText.layer.pipe(
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
+        Layer.provide(NodeCrypto.layer),
+      ),
+    ),
+  );
+});

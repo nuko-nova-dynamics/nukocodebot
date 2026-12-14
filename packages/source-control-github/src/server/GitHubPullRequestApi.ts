@@ -803,7 +803,7 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly removeAgentCreditsOnMerge?: boolean;
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly updateMethod?: PullRequestUpdateMethod;
-    }) => Effect.Effect<ProviderChangeRequestSummary | void, GitHubPullRequestApiError>;
+    }) => Effect.Effect<ProviderChangeRequestSummary | "merged" | void, GitHubPullRequestApiError>;
 
     readonly commentOnPullRequest: (input: {
       readonly cwd: string;

@@ -7,17 +7,18 @@ import { QRCodeSvg } from "../ui/qr-code";
 import { SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 
+// nuko: show store links only after Nuko is published.
 const stores = [
   {
     label: msg("iPhone and iPad"),
     store: "App Store",
-    url: "https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824",
+    url: import.meta.env.VITE_NUKO_IOS_STORE_URL,
     Icon: AppleIcon,
   },
   {
     label: "Android",
     store: "Google Play",
-    url: "https://play.google.com/store/apps/details?id=com.t3tools.t3code",
+    url: import.meta.env.VITE_NUKO_ANDROID_STORE_URL,
     Icon: AndroidIcon,
   },
 ];
@@ -26,13 +27,17 @@ export function MobileAppSettingsRow() {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const m = useMessages();
+  const publishedStores = stores.flatMap((store) =>
+    store.url ? [{ ...store, url: store.url }] : [],
+  );
+  if (publishedStores.length === 0) return null;
   return (
     <SettingsRow
       {...searchableSetting("mobile-app")}
       description={gt`Connect to your server from your phone or tablet.`}
       control={
         <div className="flex items-center gap-2">
-          {stores.map(({ label, store, url, Icon }) => (
+          {publishedStores.map(({ label, store, url, Icon }) => (
             <Popover key={store}>
               <PopoverTrigger render={<Button size="sm" variant="outline" />}>
                 <Icon />

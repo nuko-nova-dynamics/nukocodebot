@@ -305,3 +305,52 @@ describe("rejectRequestsUntilServing", () => {
       ),
   );
 });
+
+describe("allowSlowRequestBodies", () => {
+  const closed = (socket: NodeNet.Socket) =>
+    new Promise<void>((resolve) => socket.once("close", () => resolve()));
+
+  it("keeps a body deadline for other requests but not for attachment uploads", async () => {
+    const server = HttpResponseErrorGuard.allowSlowRequestBodies(NodeHttp.createServer(), {
+      exemptPostPath: (path) => path.startsWith("/api/attachments/upload/"),
+      timeoutMs: 50,
+    });
+    // Answers before the body arrives, as a size check does.
+    server.on("request", (_request, response) => response.writeHead(413).end());
+    expect(server.requestTimeout).toBe(0);
+    const port = await listen(server);
+    const sendPartialBody = (target: string, headers = "") => {
+      const socket = NodeNet.connect(port, "127.0.0.1");
+      sockets.push(socket);
+      socket.resume();
+      socket.write(
+        `POST ${target} HTTP/1.1\r\nHost: test\r\nContent-Length: 10\r\n${headers}\r\nx`,
+      );
+      return socket;
+    };
+
+    const upload = sendPartialBody("/api/attachments/upload/token");
+    const absoluteUpload = sendPartialBody("http://test/api/attachments/upload/token");
+    const redeem = sendPartialBody("/api/guest/redeem");
+    const continued = sendPartialBody("/api/guest/redeem", "Expect: 100-continue\r\n");
+    await Promise.all([closed(redeem), closed(continued)]);
+    expect(upload.destroyed).toBe(false);
+    expect(absoluteUpload.destroyed).toBe(false);
+  });
+  it("arms the deadline when a serving handler answers 100-continue itself", async () => {
+    const server = HttpResponseErrorGuard.allowSlowRequestBodies(NodeHttp.createServer(), {
+      exemptPostPath: () => false,
+      timeoutMs: 50,
+    });
+    // A second listener turns off the startup fallback, as Effect's handler does once serving.
+    server.on("checkContinue", (_request, response) => response.writeContinue());
+    const port = await listen(server);
+    const socket = NodeNet.connect(port, "127.0.0.1");
+    sockets.push(socket);
+    socket.resume();
+    socket.write(
+      "POST /api/guest/redeem HTTP/1.1\r\nHost: test\r\nContent-Length: 10\r\nExpect: 100-continue\r\n\r\nx",
+    );
+    await new Promise<void>((resolve) => socket.once("close", () => resolve()));
+  });
+});

@@ -111,10 +111,47 @@ export type ReviewGuideGenerationResult = Omit<
   "headSha" | "generatedAt" | "modelSelection"
 >;
 
-export interface TranscriptionPostProcessingInput {
+interface GenerationPrompt {
   cwd: string;
   prompt: string;
   modelSelection: ModelSelection;
+}
+
+export type TranscriptionPostProcessingInput = GenerationPrompt;
+
+// nuko: What a runner can report about one model call; any field may be unknown.
+export interface TextGenerationUsage {
+  readonly inputTokens?: number | undefined;
+  readonly outputTokens?: number | undefined;
+  readonly reasoningTokens?: number | undefined;
+  readonly costUsd?: number | undefined;
+}
+
+// nuko: One finding the nightly day review's model pass returns.
+export interface DayReviewModelFinding {
+  readonly kind: string;
+  readonly severity: number;
+  readonly machine: string;
+  readonly threadId: string;
+  readonly evidence: string;
+  readonly suggestedAction: string;
+}
+
+// nuko: A summary rewrite can outlast the runner's default limit, so its caller sets the bound.
+export interface StandbySummaryGenerationInput extends GenerationPrompt {
+  /** Bounds the model's answer in place of the runner's default limit. */
+  readonly responseTimeout?: `${number} ${Duration.Unit}` | undefined;
+}
+
+export interface DayReviewGenerationInput extends GenerationPrompt {
+  /** Bounds the model's answer. */
+  readonly responseTimeout?: `${number} ${Duration.Unit}` | undefined;
+  /** Called once with the call's token and cost usage when the runner knows it. */
+  readonly onUsage?: ((usage: TextGenerationUsage) => void) | undefined;
+}
+
+export interface DayReviewGenerationResult {
+  readonly findings: ReadonlyArray<DayReviewModelFinding>;
 }
 
 export interface TranscriptionPostProcessingResult {
@@ -122,6 +159,17 @@ export interface TranscriptionPostProcessingResult {
 }
 
 export interface ProviderTextGeneration {
+  // nuko: Standby summaries may use only a runner that disables all tools.
+  readonly generateStandbySummary?: (
+    input: StandbySummaryGenerationInput,
+  ) => Effect.Effect<{ summary: string }, TextGenerationError>;
+
+  // nuko: The nightly day review's read-only JSON pass; only runners that give the model no
+  // side-effecting tools offer it.
+  readonly generateDayReview?: (
+    input: DayReviewGenerationInput,
+  ) => Effect.Effect<DayReviewGenerationResult, TextGenerationError>;
+
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;

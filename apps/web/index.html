@@ -11,6 +11,19 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <script>
+      // nuko: the Mac app's window material (desktop src/nuko/glassWindow.ts), before first paint.
+      (() => {
+        try {
+          const bridge = window.desktopBridge;
+          if (
+            bridge &&
+            typeof bridge.getWindowMaterial === "function" &&
+            bridge.getWindowMaterial() === "vibrancy"
+          ) {
+            document.documentElement.dataset.windowMaterial = "vibrancy";
+          }
+        } catch {}
+      })();
       (() => {
         const LIGHT_BACKGROUND = "#ffffff";
         const DARK_BACKGROUND = "#000000";
@@ -122,6 +135,21 @@
               chrome: "oklch(0.225975 0.031062 293.741)",
             },
           },
+          // nuko: Glass theme (apps/web/src/nuko/glass/glassTheme.ts).
+          nuko_glass: {
+            light: {
+              background: "#f3ecf3",
+              foreground: "#211a2b",
+              accent: "#4e144d",
+              chrome: "#e6d9e9",
+            },
+            dark: {
+              background: "#1e1726",
+              foreground: "#f2eaf3",
+              accent: "#ffe1fb",
+              chrome: "#15101d",
+            },
+          },
         };
         const BUILT_IN_THEME_MODES = Object.fromEntries(
           Object.entries(BUILT_IN_THEME_PALETTES).map(([id, palettes]) => [
@@ -138,6 +166,7 @@
           "ocean",
           "ember",
           "iris",
+          "nuko_glass", // nuko: Glass theme
           "t3-chat-dark",
           "t3-grove",
           "t3-ocean",
@@ -172,6 +201,103 @@
         };
         const isRecord = (value) =>
           typeof value === "object" && value !== null && !Array.isArray(value);
+        // nuko: the boot copy of readGlassRecord (src/nuko/glass/glassCustomizerStorage.ts),
+        // check for check; glassBoot.test.ts runs both over the same records. A saved Glass
+        // record counts only with a known preset and valid picks, exactly Glass's custom
+        // properties, each with a value it could hold, and splash colors that fit their roles.
+        // Returns those properties and splash colors, or null.
+        const readGlassBootRecord = (raw) => {
+          const glass = JSON.parse(raw ?? "null");
+          const hex = /^#[0-9a-f]{6}$/i;
+          const isHex = (value) => typeof value === "string" && hex.test(value);
+          const inRange = (value, min, max) =>
+            Number.isInteger(value) && value >= min && value <= max;
+          if (
+            !isRecord(glass) ||
+            glass.version !== 1 ||
+            !["dusk", "rosewood", "amber", "sage", "orchard", "graphite"].includes(glass.preset) ||
+            !(
+              glass.sky === null ||
+              (Array.isArray(glass.sky) &&
+                glass.sky.length >= 2 &&
+                glass.sky.length <= 3 &&
+                glass.sky.every(isHex))
+            ) ||
+            !(glass.accent === null || isHex(glass.accent)) ||
+            !inRange(glass.clarity, 0, 100) ||
+            !inRange(glass.blur, 8, 56)
+          ) {
+            return null;
+          }
+          const kinds = { "--glass-frost-blur": "blur" };
+          for (const prefix of ["l", "d"]) {
+            const names = {
+              hex: ["sky-1", "sky-2", "sky-3", "sky-deep", "sky-glow"],
+              rgb: ["tint", "vib-tint"],
+              alpha: ["sidebar-alpha", "workspace-alpha", "dense-alpha"],
+            };
+            names.hex.push("vib-sky-1", "vib-sky-2", "vib-sky-3", "vib-sky-glow");
+            names.alpha.push("vib-sidebar-alpha", "vib-workspace-alpha", "vib-dense-alpha");
+            for (const [kind, list] of Object.entries(names)) {
+              for (const name of list) kinds[`--glass-${prefix}-${name}`] = kind;
+            }
+          }
+          const checks = {
+            hex: (value) => /^#[0-9a-f]{6}$/.test(value),
+            rgb: (value) =>
+              /^\d{1,3} \d{1,3} \d{1,3}$/.test(value) &&
+              value.split(" ").every((channel) => Number(channel) <= 255),
+            alpha: (value) => /^(?:0|1|0\.\d{1,2})$/.test(value),
+            blur: (value) => {
+              const pixels = /^(\d{1,2})px$/.exec(value)?.[1];
+              return pixels !== undefined && Number(pixels) >= 8 && Number(pixels) <= 56;
+            },
+          };
+          const css = glass.css;
+          if (
+            !isRecord(css) ||
+            Object.keys(css).length !== Object.keys(kinds).length ||
+            !Object.entries(css).every(
+              ([name, value]) =>
+                Object.hasOwn(kinds, name) &&
+                typeof value === "string" &&
+                checks[kinds[name]](value),
+            )
+          ) {
+            return null;
+          }
+          const luminance = (color) => {
+            const [r, g, b] = [1, 3, 5].map((index) => {
+              const channel = Number.parseInt(color.slice(index, index + 2), 16) / 255;
+              return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+            });
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          };
+          const boot = glass.boot;
+          const bootFits =
+            isRecord(boot) &&
+            ["light", "dark"].every((mode) => {
+              const colors = boot[mode];
+              if (
+                !isRecord(colors) ||
+                !["background", "foreground", "accent", "chrome"].every((role) =>
+                  isHex(colors[role]),
+                )
+              ) {
+                return false;
+              }
+              const fits = (color) =>
+                mode === "light" ? luminance(color) >= 0.45 : luminance(color) <= 0.06;
+              const text = luminance(colors.foreground);
+              const ground = luminance(colors.background);
+              return (
+                fits(colors.background) &&
+                fits(colors.chrome) &&
+                (Math.max(text, ground) + 0.05) / (Math.min(text, ground) + 0.05) >= 4.5
+              );
+            });
+          return bootFits ? { css, boot } : null;
+        };
         const isThemeId = (value) =>
           typeof value === "string" && /^[a-z0-9](?:[a-z0-9-]{0,47})$/.test(value);
         const isThemeLabel = (value) =>
@@ -352,6 +478,29 @@
           } else {
             delete document.documentElement.dataset.themeId;
           }
+          // nuko: Glass's stylesheet keys on this marker, set only for the built-in Glass theme.
+          if (effectiveIsThemed && !effectiveCustomTheme && effectiveThemeId === "nuko_glass") {
+            document.documentElement.dataset.nukoGlass = "";
+            // nuko: Glass customizer picks (src/nuko/glass/glassCustomizerStorage.ts), stored
+            // resolved: custom properties for the sky and frost, and the splash colors.
+            try {
+              const glass = readGlassBootRecord(
+                window.localStorage.getItem("nuko:glass-customization:v1"),
+              );
+              if (glass) {
+                for (const [name, value] of Object.entries(glass.css)) {
+                  document.documentElement.style.setProperty(name, value);
+                }
+                if (builtInSplash) {
+                  for (const role of ["background", "foreground", "accent", "chrome"]) {
+                    builtInSplash[role] = glass.boot[effectiveThemeMode][role];
+                  }
+                }
+              }
+            } catch {}
+          } else {
+            delete document.documentElement.dataset.nukoGlass;
+          }
           // A resolved half is a selection even when the base theme is gone
           // (deleting the base leaves the mix pointing at a real theme).
           const hasSelection = halfThemeId !== null || (isKnownTheme && storedTheme !== null);
@@ -384,6 +533,7 @@
             prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
           } catch {}
           delete document.documentElement.dataset.themeId;
+          delete document.documentElement.dataset.nukoGlass; // nuko: Glass theme
           delete document.documentElement.dataset.themeSelected;
           document.documentElement.classList.toggle("dark", prefersDark);
           const fallbackColor = prefersDark ? DARK_BACKGROUND : LIGHT_BACKGROUND;
@@ -690,13 +840,13 @@
       if (desktopDisplayName) document.title = desktopDisplayName;
     </script>
     <!-- vite.config.ts stamps the web build's channel into this title. -->
-    <title>T3 Code</title>
+    <title>Nuko</title>
   </head>
   <body>
     <div id="root">
       <div id="boot-shell">
-        <div id="boot-shell-card" aria-label="T3 Code splash screen">
-          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="T3 Code" />
+        <div id="boot-shell-card" aria-label="Nuko splash screen">
+          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="Nuko" />
           <p id="boot-shell-progress" role="status" aria-live="polite"></p>
         </div>
       </div>

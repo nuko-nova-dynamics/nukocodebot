@@ -165,6 +165,12 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`streaming haptics`,
     msg({ context: "settings search keyword" })`vibration`,
     msg({ context: "settings search keyword" })`vibrate`,
+    msg({ context: "settings search keyword" })`bot developer view`,
+    msg({ context: "settings search keyword" })`system activity`,
+    msg({ context: "settings search keyword" })`pre-compaction`,
+    msg({ context: "settings search keyword" })`compact`,
+    msg({ context: "settings search keyword" })`logging`,
+    msg({ context: "settings search keyword" })`debug`,
   ],
   SettingsArchive: [
     msg({ context: "settings search keyword" })`archive`,

@@ -23,6 +23,9 @@ import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
+import { nukoBotThreadReadParams } from "../nuko/botThreadRead.ts"; // nuko:
+import { nukoGuardAlreadyHandledLaunch } from "../nuko/alreadyHandled/hooks.ts"; // nuko:
+import { nukoGuardThreadLaunch } from "../nuko/constitution/preAction.ts"; // nuko:
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import {
@@ -165,6 +168,15 @@ export const readsHistory = <P, A, E, R>(handle: (params: P) => Effect.Effect<A,
 
 export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare((params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))), undefined);
+
+/** A history read only a thread may make, sharing the two-at-once limit of `readsHistory`. */
+// nuko: Bot history search holds a reader for its whole search snapshot.
+export const readsHistoryAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
+  declare(
+    (params: P) =>
+      requireThreadCaller.pipe(Effect.flatMap(() => historyReads.withPermits(1)(handle(params)))),
+    undefined,
+  );
 
 export const actsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare(
@@ -352,6 +364,17 @@ export const afterForwarding = <P, A, E, R, E2, R2>(
     forwarded,
   );
 
+const ACCEPTED_FORWARDED_LAUNCHES_MAX = 256;
+const acceptedForwardedLaunches = new Set<string>();
+const rememberForwardedLaunch = (key: string): void => {
+  if (acceptedForwardedLaunches.has(key)) return;
+  if (acceptedForwardedLaunches.size >= ACCEPTED_FORWARDED_LAUNCHES_MAX) {
+    const oldest = acceptedForwardedLaunches.values().next().value;
+    if (oldest !== undefined) acceptedForwardedLaunches.delete(oldest);
+  }
+  acceptedForwardedLaunches.add(key);
+};
+
 const fullAccessRequired =
   "Changing projects or environment settings needs a live full-access/default calling thread or a full-access client.";
 const changesEnvironment = "change projects or environment settings";
@@ -446,6 +469,13 @@ const linksUnavailable = new OrchestratorMcpFailure({
 const THREAD_ONLY = new Set<unknown>([
   McpInvocationContext.hiddenFromOutsideClients,
   McpInvocationContext.hiddenWithoutBackgroundWait,
+  McpInvocationContext.hiddenFromNonBots,
+  McpInvocationContext.hiddenFromNonBotsExceptHeartbeats, // nuko:
+  McpInvocationContext.botOrMemoryRoutine, // nuko:
+  McpInvocationContext.botOrMemoryReader, // nuko:
+  McpInvocationContext.hiddenFromNonScriptBots, // nuko:
+  McpInvocationContext.memoryRoutineOnly, // nuko:
+  McpInvocationContext.hiddenFromAll, // nuko:
 ]);
 
 /**
@@ -484,18 +514,84 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
     const here = handlers[name] as (
       params: object,
     ) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>;
-    handlers[name] = ({ environmentId, ...params }: { readonly environmentId?: EnvironmentId }) =>
+    handlers[name] = ({ environmentId, ...input }: { readonly environmentId?: EnvironmentId }) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
+        const params = nukoBotThreadReadParams(scope, name, input, environmentId); // nuko:
         const target = PeerForwarding.remoteTarget(scope, environmentId);
         if (target === undefined) return yield* here(params);
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
-        const result = yield* forwarding.value.call(scope, tool, target, {
-          ...params,
-          environmentId,
-        });
+        const launchReplayKey =
+          name === "t3_thread_launch" &&
+          typeof (params as { readonly clientRequestId?: unknown }).clientRequestId === "string"
+            ? `${scope.requestNamespace}:${target}:${(params as { readonly clientRequestId: string }).clientRequestId}`
+            : undefined;
+        if (name === "t3_thread_launch" && scope.thread?.bot === true) {
+          const launchParams = params as {
+            readonly title?: unknown;
+            readonly message?: unknown;
+            readonly overrideAlreadyHandled?: unknown;
+            readonly modelSelection?: { readonly instanceId?: unknown; readonly model?: unknown };
+          };
+          const launchMessage =
+            typeof launchParams.message === "string" ? launchParams.message : "";
+          const linkLabel = yield* forwarding.value.links(scope).pipe(
+            Effect.map(
+              (listed) => listed.links.find((link) => link.environmentId === target)?.label,
+            ),
+            Effect.orElseSucceed(() => undefined),
+          );
+          yield* nukoGuardThreadLaunch({
+            brief: launchMessage,
+            title: typeof launchParams.title === "string" ? launchParams.title : undefined,
+            callerIsBot: true,
+            botThreadId: scope.thread.threadId,
+            targetEnvironmentLabel: linkLabel,
+            requestedProviderInstanceId:
+              typeof launchParams.modelSelection?.instanceId === "string"
+                ? launchParams.modelSelection.instanceId
+                : undefined,
+            requestedModel:
+              typeof launchParams.modelSelection?.model === "string"
+                ? launchParams.modelSelection.model
+                : undefined,
+          });
+          if (
+            launchMessage.trim() !== "" &&
+            (launchReplayKey === undefined || !acceptedForwardedLaunches.has(launchReplayKey))
+          ) {
+            yield* nukoGuardAlreadyHandledLaunch({
+              callerIsBot: true,
+              title: typeof launchParams.title === "string" ? launchParams.title : "",
+              brief: launchMessage,
+              overrideAlreadyHandled: launchParams.overrideAlreadyHandled === true,
+            });
+          }
+        }
+        // nuko: omit Bot-only local override flag before forwarding so older peers accept the call.
+        const forwardedParams =
+          name === "t3_thread_launch" &&
+          "overrideAlreadyHandled" in (params as Record<string, unknown>)
+            ? Object.fromEntries(
+                Object.entries(params as Record<string, unknown>).filter(
+                  ([key]) => key !== "overrideAlreadyHandled",
+                ),
+              )
+            : params;
+        const result = yield* forwarding.value
+          .call(scope, tool, target, {
+            ...forwardedParams,
+            environmentId,
+          })
+          .pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                if (launchReplayKey !== undefined) rememberForwardedLaunch(launchReplayKey);
+              }),
+            ),
+          );
         return forwarded === undefined ? result : yield* forwarded(params, target, result);
       });
   }

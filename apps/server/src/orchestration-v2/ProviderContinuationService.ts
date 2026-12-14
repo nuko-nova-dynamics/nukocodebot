@@ -2,7 +2,9 @@ import {
   CommandId,
   type MessageId,
   type OrchestrationV2ThreadProjection,
+  type RunId,
   type ThreadId,
+  type TurnItemId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -131,6 +133,34 @@ export const layer = Layer.effectDiscard(
       },
     );
 
+    // Background-task wakes stay private in Bot chats (reaching the owner only via `send_to_user`),
+    // so we record launch lineage only when unambiguous and never promote a wake into Bot chat.
+    const resolveBackgroundContinuationAttribution = (
+      sources: ReadonlyArray<ProviderContinuationRequests.ProviderBackgroundContinuationSource>,
+    ) => {
+      if (sources.length === 0) {
+        return {
+          backgroundContinuationOfRunId: undefined as RunId | undefined,
+          backgroundContinuationLaunchItemId: undefined as TurnItemId | undefined,
+        };
+      }
+      const firstRunId = sources[0]!.runId;
+      if (!sources.every((source) => source.runId === firstRunId)) {
+        return {
+          backgroundContinuationOfRunId: undefined as RunId | undefined,
+          backgroundContinuationLaunchItemId: undefined as TurnItemId | undefined,
+        };
+      }
+      const firstItemId = sources[0]!.itemId;
+      return {
+        backgroundContinuationOfRunId: firstRunId,
+        backgroundContinuationLaunchItemId:
+          firstItemId !== undefined && sources.every((source) => source.itemId === firstItemId)
+            ? firstItemId
+            : undefined,
+      };
+    };
+
     const dispatchContinuation = Effect.fn("ProviderContinuationService.dispatchContinuation")(
       function* (request: ProviderContinuationRequests.ProviderContinuationRequest) {
         const projection = yield* threads.getThreadRecords(
@@ -237,6 +267,38 @@ export const layer = Layer.effectDiscard(
           yield* clearRetryAttempt(retryKey);
           return;
         }
+        let sources: ReadonlyArray<ProviderContinuationRequests.ProviderBackgroundContinuationSource> =
+          request.backgroundContinuationSources !== undefined
+            ? request.backgroundContinuationSources
+            : request.backgroundContinuationOfRunId !== undefined
+              ? [{ runId: request.backgroundContinuationOfRunId }]
+              : [];
+        if (
+          sources.length === 0 &&
+          request.notification?.source.kind === "subagent" &&
+          request.notification.source.childThreadId !== undefined
+        ) {
+          const childThreadId = request.notification.source.childThreadId;
+          const { subagents } = yield* threads.getThreadRecords(request.threadId, ["subagents"]);
+          const subagent = subagents.find((candidate) => candidate.childThreadId === childThreadId);
+          if (subagent?.runId !== null && subagent?.runId !== undefined) {
+            const { turnItems } = yield* threads.getThreadRecords(request.threadId, ["turnItems"], {
+              turnItemRunId: subagent.runId,
+              turnItemTypes: ["subagent"],
+            });
+            const launchItem = turnItems.find(
+              (item) => item.type === "subagent" && item.subagentId === subagent.id,
+            );
+            sources = [
+              {
+                runId: subagent.runId,
+                ...(launchItem === undefined ? {} : { itemId: launchItem.id }),
+              },
+            ];
+          }
+        }
+        const { backgroundContinuationOfRunId, backgroundContinuationLaunchItemId } =
+          resolveBackgroundContinuationAttribution(sources);
         const messageId =
           request.messageId ??
           (yield* ids.allocate.message({
@@ -256,6 +318,14 @@ export const layer = Layer.effectDiscard(
               outcome: "updated",
               summary: "Background activity updated",
             },
+            ...(backgroundContinuationOfRunId === undefined
+              ? {}
+              : {
+                  backgroundContinuationOfRunId,
+                  ...(backgroundContinuationLaunchItemId === undefined
+                    ? {}
+                    : { backgroundContinuationLaunchItemId }),
+                }),
             attachments: [],
             dispatchMode: { type: "queue_after_active" },
             createdBy: "agent",

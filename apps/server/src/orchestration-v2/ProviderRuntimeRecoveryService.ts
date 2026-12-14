@@ -1,3 +1,8 @@
+import { nukoReconcilePluginUserInputs } from "../nuko/pluginUserInput.ts"; // nuko:
+import {
+  nukoShouldAutoResendUnstartedBotRun,
+  nukoShouldHoldQueuedBotRunOnRestart,
+} from "../nuko/restartQueuedMessages.ts"; // nuko:
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
@@ -440,20 +445,29 @@ export const make = Effect.gen(function* () {
           )
           .map((message) => message.id),
       );
+      const autoResendBotUser = nukoShouldAutoResendUnstartedBotRun(
+        projection.thread,
+        continueAfterRestart,
+      ); // nuko:
       // A saved user message the provider never accepted stays available through the held queue.
-      const retryableRuns = unstartedRuns.filter((run) =>
-        retryableMessageIds.has(run.userMessageId),
-      );
+      const retryableRuns = autoResendBotUser
+        ? []
+        : unstartedRuns.filter((run) => retryableMessageIds.has(run.userMessageId));
       // Nobody reviews a delegated, agent-sent or scheduled prompt, so it is sent again instead.
       const unattendedRuns = continueAfterRestart
         ? unstartedRuns.filter((run) =>
             queuedMessages.some(
               (message) =>
                 message.id === run.userMessageId &&
-                !retryableMessageIds.has(message.id) &&
-                message.notification === undefined &&
-                message.delegatedCompletion === undefined &&
-                (message.scheduledTaskId !== undefined || message.creationSource === "mcp"),
+                (autoResendBotUser
+                  ? retryableMessageIds.has(message.id) ||
+                    (message.notification === undefined &&
+                      message.delegatedCompletion === undefined &&
+                      (message.scheduledTaskId !== undefined || message.creationSource === "mcp"))
+                  : !retryableMessageIds.has(message.id) &&
+                    message.notification === undefined &&
+                    message.delegatedCompletion === undefined &&
+                    (message.scheduledTaskId !== undefined || message.creationSource === "mcp")),
             ),
           )
         : [];
@@ -584,12 +598,33 @@ export const make = Effect.gen(function* () {
         ...retryableRuns,
         ...queuedRunsInDeliveryOrder({ runs: queuedRuns, messages: queuedMessages }),
       ];
+      let activeStoppedByUser = false;
+      if (autoResendBotUser && heldRuns.length > 0 && runs.length > 0) {
+        for (const activeRun of runs) {
+          if (
+            yield* restartStopRequested(
+              projections.getThreadRecords,
+              projection.thread,
+              activeRun,
+            ).pipe(Effect.orElseSucceed(() => false))
+          ) {
+            activeStoppedByUser = true;
+            break;
+          }
+        }
+      }
       for (const [index, run] of heldRuns.entries()) {
         if (bufferedMessageIds.has(run.userMessageId)) {
           runs.push(run);
           continue;
         }
-        if (run.queueHeld === true && retryableRuns.length === 0) continue;
+        const holdQueued = nukoShouldHoldQueuedBotRunOnRestart(
+          projection.thread,
+          continueAfterRestart,
+          run.queueHeld === true,
+          activeStoppedByUser,
+        ); // nuko:
+        if ((!holdQueued || run.queueHeld === true) && retryableRuns.length === 0) continue;
         events.push({
           id: yield* allocateEventId(),
           type: "run.updated",
@@ -600,7 +635,7 @@ export const make = Effect.gen(function* () {
           payload: {
             ...run,
             status: "queued",
-            queueHeld: true,
+            ...(holdQueued ? { queueHeld: true } : {}),
             ...(retryableRuns.length === 0 ? {} : { queuePosition: index + 1 }),
           },
         });
@@ -1055,6 +1090,20 @@ export const make = Effect.gen(function* () {
       ).length;
       let retiredEffects: number;
       let cancelledEffectIds: ReadonlyArray<string> = [];
+      yield* nukoReconcilePluginUserInputs({
+        threadId: projection.thread.id,
+        fallbackProviderInstanceId: projection.thread.providerInstanceId,
+        pendingRequests,
+        questionItems,
+        nodes: projection.nodes,
+        closedRequests: requests,
+        events,
+        trigger,
+        now,
+        allocateEventId,
+        resolveProviderInstanceId: (item) =>
+          resolveStaleBackgroundItemProviderInstanceId(item, projection),
+      }); // nuko:
       if (events.length === 0) {
         const retiredEffectIds = yield* outbox
           .cancelUnsettled({

@@ -21,6 +21,8 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { threadArrangementOpenAtom } from "../../state/thread-order";
 import { staleThreadRowEnvironmentIdsAtom, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { boxSwitchEnvironment, useThreadBoxSwitch } from "../../state/boxes"; // nuko:
+import { buildNukoBoxMenuItems, nukoBoxMenuSelection } from "../nuko/boxes/boxes"; // nuko:
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 import type { ThreadMoveDestination } from "./threadOrder";
 import type {
@@ -38,6 +40,7 @@ import {
   type EnvironmentMachineKind,
   type ThreadGroup,
 } from "@t3tools/contracts";
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
@@ -421,7 +424,7 @@ function ThreadListV2Section(props: {
   );
 }
 
-const ThreadListV2SectionDivider = memo(function ThreadListV2SectionDivider(props: {
+export const ThreadListV2SectionDivider = memo(function ThreadListV2SectionDivider(props: {
   readonly label: string;
   readonly pane?: "screen" | "sidebar";
 }) {
@@ -1542,6 +1545,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
 
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const markThreadUnread = useAtomCommand(threadEnvironment.markUnread, { reportFailure: false });
+  // nuko: the thread's instabox switch, read only where this session may change it.
+  const canSwitchBoxes = props.canOperateThread && props.preview !== true;
+  const boxSwitch = useThreadBoxSwitch(thread.environmentId, thread.id, canSwitchBoxes);
+  const setBoxSwitch = useAtomCommand(boxSwitchEnvironment.set, "instabox switch");
   const handleAcknowledgeWoke = useCallback(() => {
     if (selectionMode) {
       onToggleMultiSelect?.(thread);
@@ -1573,11 +1580,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const handleDelete = useCallback(() => onDeleteThread(thread), [onDeleteThread, thread]);
   const handleRename = useCallback(() => onRenameThread(thread), [onRenameThread, thread]);
   const { canOperateThread, triageOnly, canShareWithGuest } = props;
-  const canContinueElsewhere = props.canMoveThreads && threadCanStartHandoff(thread.handoff);
+  const canContinueElsewhere =
+    props.canMoveThreads && threadCanStartHandoff(thread.handoff) && !nukoIsBot(thread, true); // nuko: a Bot stays on its machine
   const canMoveWorkspace =
     useCanMoveThreadWorkspace(thread.environmentId) &&
     thread.lineage.relationshipToParent !== "subagent" &&
     threadCanStartHandoff(thread.handoff) &&
+    !nukoIsBot(thread, true) && // nuko: a Bot keeps its project
     thread.archivedAt === null;
   const navigation = useNavigation();
   const handleOpenIssues = useCallback(() => {
@@ -1727,6 +1736,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         : [],
     [gt, props.autoSettleOptOutSupported, thread.autoSettleDisabledAt],
   );
+  const boxMenuItems = useMemo(
+    () => buildNukoBoxMenuItems({ canSwitch: canSwitchBoxes, state: boxSwitch }, m),
+    [boxSwitch, canSwitchBoxes, m],
+  );
   const canTurnIntoProject = canTurnThreadIntoProject(thread);
   const groupMenuItems = useMemo<MenuAction[]>(() => {
     if (props.canGroupThreads !== true) return [];
@@ -1868,7 +1881,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       secondary: groupsUnderMore ? [...secondaryMetaItems, ...groupMenuItems] : secondaryMetaItems,
       handOff: handOffActions,
     };
-    const trailingWithArchive = [...copyActions, ...autoSettleMenuItems, archiveAction];
+    const trailingWithArchive = [
+      ...copyActions,
+      ...autoSettleMenuItems,
+      ...boxMenuItems,
+      archiveAction,
+    ];
     if (snoozedRow) {
       return layoutThreadListV2RowMenuActions(
         {
@@ -1887,7 +1905,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           ...shared,
           direct: [archiveAction, ...pinMenuItems, ...quickTail],
           organize: [...organizeBase, ...reorderMenuItems],
-          trailing: copyActions,
+          trailing: [...copyActions, ...boxMenuItems],
           destructive: [localized(LEGACY_MENU_ACTIONS[1]!)],
         },
         m,
@@ -1936,6 +1954,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     );
   }, [
     autoSettleMenuItems,
+    boxMenuItems,
     canShareWithGuest,
     canContinueElsewhere,
     canMoveWorkspace,
@@ -1959,6 +1978,14 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) => {
       if (nativeEvent.event === "select") {
         onStartMultiSelect?.(thread);
+        return;
+      }
+      const boxOn = nukoBoxMenuSelection(nativeEvent.event); // nuko:
+      if (boxOn !== null) {
+        void setBoxSwitch({
+          environmentId: thread.environmentId,
+          input: { scope: "thread", id: thread.id, on: boxOn },
+        });
         return;
       }
       if (nativeEvent.event === "new-thread-on-branch") onNewThreadOnBranch(thread);
@@ -2063,6 +2090,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       handleUnsettle,
       handleUnsnooze,
       markThreadUnread,
+      setBoxSwitch,
       setCustomSnoozeOpen,
       snoozePresets,
       props.snoozePresets,

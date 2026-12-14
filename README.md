@@ -93,6 +93,7 @@ We wanted something performant, remote-ready, and truly open. If we ever go the 
 - [Source control](./docs/user/source-control.md)
 - [Connect outside agents over MCP](./docs/user/outside-agents.md)
 - [FAQ](./docs/user/faq.md)
+- [Getting started with Nuko](./docs/nuko/getting-started.md): run it with yourself as the owner, and set up its optional services <!-- nuko: -->
 
 [All docs](./docs/README.md) has the full list.
 
@@ -102,7 +103,7 @@ We have limited review capacity. Small, focused fixes are the most likely to be 
 
 - Read [CONTRIBUTING.md](./CONTRIBUTING.md) before you report a bug or open a pull request.
 - Put feature requests in [Ideas](https://github.com/pingdotgg/t3code/discussions/categories/ideas).
-- Build from source with the [development runbook](./docs/operations/00_development.md#first-checkout). The [architecture overview](./docs/internals/01_architecture.md) explains how it works.
+- Build from source with the [development runbook](./docs/operations/00_development.md#first-checkout).
 - Get help in [Discord](https://discord.gg/jn4EGJjrvv).
 
 ## License

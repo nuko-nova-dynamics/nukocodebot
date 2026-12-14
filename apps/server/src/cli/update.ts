@@ -418,7 +418,7 @@ const belongsToBootService = Effect.fn("cli.update.belongs_to_boot_service")(fun
   const runner = yield* ProcessRunner.ProcessRunner;
   if (platform === "linux") {
     const cgroup = yield* fs.readFileString(`/proc/${pid}/cgroup`).pipe(Effect.option);
-    return Option.isSome(cgroup) && cgroup.value.includes("/t3code.service");
+    return Option.isSome(cgroup) && cgroup.value.includes("/nuko.service");
   }
   if (platform === "darwin") {
     const parent = yield* runner
@@ -476,6 +476,14 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   if (input.requestedVersion !== undefined && !isExactServiceVersion(input.requestedVersion)) {
     return yield* new CliUpdateError({
       reason: `'${input.requestedVersion}' is not an exact t3 version.`,
+    });
+  }
+  // nuko: never discover or download builds from upstream by default.
+  const releaseBaseUrl = mirror?.feedUrl ?? environment[CLI_RELEASE_BASE_URL_ENV]?.trim();
+  if (!releaseBaseUrl || (mirror === undefined && input.requestedVersion === undefined)) {
+    return yield* new CliUpdateError({
+      reason:
+        "Nuko updates require a configured update mirror, or an exact version with T3CODE_RELEASE_BASE_URL.",
     });
   }
   const retryCommand = buildAuthenticatedUpdateCommand({
@@ -567,8 +575,8 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
       : executableCurrent
         ? `Updating the background service ${serviceVersion ?? "(unknown version)"} -> ${targetVersion} (${targetChannel}).`
         : alreadyOnDisk
-          ? "Switching T3 Code"
-          : "Updating T3 Code",
+          ? "Switching Nuko"
+          : "Updating Nuko",
     executableCurrent
       ? ""
       : `${currentVersion} → ${targetVersion}${targetChannel === "stable" ? "" : ` (${targetChannel})`}`,
@@ -594,8 +602,6 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     }
   }
 
-  const releaseBaseUrl =
-    mirror?.feedUrl ?? (environment[CLI_RELEASE_BASE_URL_ENV]?.trim() || undefined);
   const runtime = yield* ensurePinnedRuntimeInstalled({
     onProgress: progress.report,
     baseDir: input.baseDir,
@@ -655,6 +661,16 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
         return Effect.fail(
           new CliUpdateError({
             reason: `${mirror.organization}'s update mirror has no t3@${targetVersion} for this machine.`,
+          }),
+        );
+      }
+      // nuko: the download came from this source without a GitHub token, so GitHub advice can't help.
+      if (releaseBaseUrl) {
+        // A signed source URL can carry its token in user info, path or query: show only the host.
+        const source = URL.parse(releaseBaseUrl);
+        return Effect.fail(
+          new CliUpdateError({
+            reason: `No release archive was found for t3@${targetVersion}${source === null ? "" : ` at ${source.origin}`}.`,
           }),
         );
       }
@@ -722,7 +738,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     });
   }
 
-  progress.success(`Installed T3 Code ${targetVersion}`);
+  progress.success(`Installed Nuko ${targetVersion}`);
   if (Option.isSome(repointed)) {
     yield* Console.log("  Run t3 to get started.\n");
   } else {

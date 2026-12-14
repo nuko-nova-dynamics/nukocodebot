@@ -42,7 +42,9 @@ import type { AttachmentUploadState, ReadyAttachmentUpload } from "./attachmentU
 import { m } from "../i18n/messages";
 
 const MAX_UPLOADS_PER_ENVIRONMENT = 3;
-const UPLOAD_STALL_TIMEOUT_MS = 5 * 60_000;
+/** Longer than the server's own stall limit, so its answer usually arrives first. */
+const UPLOAD_STALL_TIMEOUT_MS = 90_000;
+const UPLOAD_RESPONSE_TIMEOUT_MS = 5 * 60_000;
 
 interface AttachmentUploadStore {
   readonly uploadsByImageId: Readonly<Record<string, AttachmentUploadState>>;
@@ -153,35 +155,61 @@ function uploadBytes(input: {
 }): Promise<void> {
   const xhr = new XMLHttpRequest();
   return new Promise<void>((resolve, reject) => {
+    const stalledError = () =>
+      new Error(m(msg("The upload stalled. Check the connection and retry.")));
+    let abortError: Error | undefined;
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
+    const abortAfter = (ms: number, error: () => Error) => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        abortError = error();
+        xhr.abort();
+      }, ms);
+    };
+    // A large file on a slow link outlasts any fixed limit, so only a transfer that stops moving fails.
+    const watchForStall = () => abortAfter(UPLOAD_STALL_TIMEOUT_MS, stalledError);
+    const fail = (error: Error) => {
+      clearTimeout(stallTimer);
+      reject(error);
+    };
     xhr.open("POST", input.url, true);
-    xhr.timeout = UPLOAD_STALL_TIMEOUT_MS;
     xhr.setRequestHeader("Content-Type", input.mimeType);
-    const startedAt = performance.now();
     xhr.upload.addEventListener("progress", (event) => {
-      // `timeout` counts from the start of the request. Moving it forward with each progress
-      // event lets a large file take as long as it needs and still ends one that stops moving.
-      xhr.timeout = Math.ceil(performance.now() - startedAt) + UPLOAD_STALL_TIMEOUT_MS;
+      watchForStall();
       if (event.lengthComputable && event.total > 0) {
         input.onProgress(event.loaded / event.total);
       }
     });
+    // Every byte is sent; a proxy may still be forwarding them, so wait longer for the answer.
+    xhr.upload.addEventListener("load", () =>
+      abortAfter(
+        UPLOAD_RESPONSE_TIMEOUT_MS,
+        () => new Error(m(msg("The server did not confirm the upload. Retry to send it again."))),
+      ),
+    );
     xhr.addEventListener("load", () => {
       if (xhr.status >= 200 && xhr.status < 300) {
+        clearTimeout(stallTimer);
         resolve();
+      } else if (xhr.status === 413) {
+        fail(new Error(m(msg("The server or a proxy in front of it refused a file this large."))));
+      } else if (xhr.status === 408) {
+        fail(stalledError());
       } else {
-        reject(new Error(m(msg`Upload rejected (${{ status: xhr.status }})`)));
+        fail(new Error(m(msg`Upload rejected (${{ status: xhr.status }})`)));
       }
     });
     xhr.addEventListener("error", () => {
       input.onTransportFailure();
-      reject(new Error(m(msg("Upload failed"))));
+      fail(new Error(m(msg("Upload failed"))));
     });
-    xhr.addEventListener("timeout", () => {
-      input.onTransportFailure();
-      reject(new Error(m(msg("Upload timed out"))));
+    xhr.addEventListener("abort", () => {
+      // A stalled or unconfirmed upload is a connection problem, not a cancel.
+      if (abortError !== undefined) input.onTransportFailure();
+      fail(abortError ?? new Error(m(msg("Upload cancelled"))));
     });
-    xhr.addEventListener("abort", () => reject(new Error(m(msg("Upload cancelled")))));
     input.signal.addEventListener("abort", () => xhr.abort(), { once: true });
+    watchForStall();
     xhr.send(input.file);
   });
 }
@@ -300,7 +328,8 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
               transportFailed = true;
             },
             onProgress: (progress) => {
-              const step = Math.floor(progress * 20);
+              // Whole percents, matching what the chip shows, so a slow upload visibly moves.
+              const step = Math.floor(progress * 100);
               if (step === lastStep || signal.aborted) return;
               lastStep = step;
               setUploadState(job.image.id, {

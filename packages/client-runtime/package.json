@@ -486,6 +486,70 @@
       "types": "./src/state/threadSort.ts",
       "default": "./src/state/threadSort.ts"
     },
+    "./state/bot-avatar": {
+      "types": "./src/state/botAvatar.ts",
+      "default": "./src/state/botAvatar.ts"
+    },
+    "./state/bot-files": {
+      "types": "./src/state/botFiles.ts",
+      "default": "./src/state/botFiles.ts"
+    },
+    "./nuko/routines": {
+      "types": "./src/nuko/routines.ts",
+      "default": "./src/nuko/routines.ts"
+    },
+    "./nuko/bot-acts": {
+      "types": "./src/nuko/botActs/index.ts",
+      "default": "./src/nuko/botActs/index.ts"
+    },
+    "./nuko/bot-chat": {
+      "types": "./src/nuko/botChat.ts",
+      "default": "./src/nuko/botChat.ts"
+    },
+    "./nuko/rsi": {
+      "types": "./src/nuko/rsi.ts",
+      "default": "./src/nuko/rsi.ts"
+    },
+    "./nuko/bot-roster": {
+      "types": "./src/nuko/botRoster.ts",
+      "default": "./src/nuko/botRoster.ts"
+    },
+    "./nuko/bot-failure": {
+      "types": "./src/nuko/botFailure.ts",
+      "default": "./src/nuko/botFailure.ts"
+    },
+    "./nuko/bot-chat-times": {
+      "types": "./src/nuko/botChatTimes.ts",
+      "default": "./src/nuko/botChatTimes.ts"
+    },
+    "./nuko/bot-transcript": {
+      "types": "./src/nuko/botTranscript.ts",
+      "default": "./src/nuko/botTranscript.ts"
+    },
+    "./nuko/bot-peer-chat": {
+      "types": "./src/nuko/botPeerChat.ts",
+      "default": "./src/nuko/botPeerChat.ts"
+    },
+    "./nuko/composer-typing": {
+      "types": "./src/nuko/composerTyping.ts",
+      "default": "./src/nuko/composerTyping.ts"
+    },
+    "./nuko/bot-chat-tint": {
+      "types": "./src/nuko/botChatTint.ts",
+      "default": "./src/nuko/botChatTint.ts"
+    },
+    "./nuko/approval-rules": {
+      "types": "./src/nuko/approvalRules.ts",
+      "default": "./src/nuko/approvalRules.ts"
+    },
+    "./nuko/backup-model": {
+      "types": "./src/nuko/backupModel.ts",
+      "default": "./src/nuko/backupModel.ts"
+    },
+    "./state/thread-grouping": {
+      "types": "./src/state/threadGrouping.ts",
+      "default": "./src/state/threadGrouping.ts"
+    },
     "./state/thread-inbox": {
       "types": "./src/state/threadInbox.ts",
       "default": "./src/state/threadInbox.ts"
@@ -797,6 +861,38 @@
     "./pull-request-references": {
       "types": "./src/pullRequestReferences.ts",
       "default": "./src/pullRequestReferences.ts"
+    },
+    "./nuko/bot-chain": {
+      "types": "./src/nuko/botChain.ts",
+      "default": "./src/nuko/botChain.ts"
+    },
+    "./nuko/bot-mentions": {
+      "types": "./src/nuko/botMentions.ts",
+      "default": "./src/nuko/botMentions.ts"
+    },
+    "./nuko/bot-tools": {
+      "types": "./src/nuko/botTools.ts",
+      "default": "./src/nuko/botTools.ts"
+    },
+    "./nuko/standby": {
+      "types": "./src/nuko/standby.ts",
+      "default": "./src/nuko/standby.ts"
+    },
+    "./nuko/box-switches": {
+      "types": "./src/nuko/boxSwitches.ts",
+      "default": "./src/nuko/boxSwitches.ts"
+    },
+    "./nuko/standby-enrollments": {
+      "types": "./src/nuko/standbyEnrollments.ts",
+      "default": "./src/nuko/standbyEnrollments.ts"
+    },
+    "./nuko/standby-chat": {
+      "types": "./src/nuko/standbyChat.ts",
+      "default": "./src/nuko/standbyChat.ts"
+    },
+    "./nuko/boxes": {
+      "types": "./src/nuko/boxes.ts",
+      "default": "./src/nuko/boxes.ts"
     }
   },
   "scripts": {
@@ -823,6 +919,7 @@
     "emojibase-data": "18.0.0",
     "gt-i18n": "2.0.0-samsara.15",
     "jszip": "3.10.1",
+    "open-bot-avatar": "catalog:",
     "three": "0.180.0",
     "unbash": "^5.0.0"
   },

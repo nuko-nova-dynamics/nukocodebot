@@ -1,0 +1,286 @@
+import * as SqlClient from "effect/sql/SqlClient";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import { deliverLaunchClaims, launchNoticeClaimed } from "./autoSettle/launchClaims.ts";
+import { hasLaunchClaim } from "./autoSettle/dbGuards.ts";
+import { expect, it } from "@effect/vitest";
+import {
+  EnvironmentId,
+  OrchestratorMcpFailure,
+  type PeerLink,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
+
+import { BotService, type BotWake } from "../bots/BotService.ts";
+import { makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
+import { ServerConfig } from "../config.ts";
+import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
+import type { PeerForwarding } from "../peer/PeerForwarding.ts";
+import type * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import { linkedWorkerLaunches, linkedWorkerScope } from "./linkedWorkerLaunches.ts";
+import { linkNeedsRenewal, linkWarning, renewIdleLinks } from "./linkHealth.ts";
+
+const home = EnvironmentId.make("home");
+const remote = EnvironmentId.make("remote");
+const worker = ThreadId.make("worker");
+const runId = RunId.make("run");
+const launch = ProjectToolkit.tools.t3_thread_launch;
+const params = { title: "Build reports" };
+const lost = new OrchestratorMcpFailure({ code: "orchestration_error", message: "Lost reply" });
+
+const fixture = () => {
+  const orchestration = makeOrchestration();
+  const bot = orchestration.addThread("bot", { botConfig: { enabled: true, muteChildren: false } });
+  return {
+    provide: provideBots(orchestration),
+    id: bot.id,
+    caller: linkedWorkerScope(home, bot.id, ProviderInstanceId.make("provider")),
+  };
+};
+
+const testLink = Effect.gen(function* () {
+  const linkedAt = yield* DateTime.now;
+  const link = {
+    label: "Builder",
+    linkedAt,
+    expiresAt: DateTime.add(linkedAt, { days: 30 }),
+  } as PeerLink;
+  return { get: () => Effect.succeedSome(link) };
+});
+
+it.effect(
+  "recovers a process loss before saving the watch without duplicating the remote thread",
+  () => {
+    const { provide, id, caller } = fixture();
+    return Effect.gen(function* () {
+      const bots = yield* BotService;
+      const links = yield* testLink;
+      const stopped = yield* Deferred.make<void>();
+      const requests: string[] = [];
+      const receipts = new Map<string, typeof worker>();
+      const wakes: BotWake[] = [];
+      const simulatedBots = {
+        ...bots,
+        wakeLinkedLaunch: (wake: BotWake) =>
+          Effect.sync(() => {
+            wakes.push(wake);
+            return true;
+          }),
+      };
+      const call: PeerForwarding["Service"]["call"] = (received, _tool, _remote, input) =>
+        Effect.gen(function* () {
+          const requestId = (input as { clientRequestId: string }).clientRequestId;
+          const key = `${received.requestNamespace}:${requestId}`;
+          requests.push(key);
+          if (!receipts.has(key)) receipts.set(key, worker);
+          if (requests.length === 1) {
+            yield* Deferred.succeed(stopped, undefined);
+            return yield* Effect.never;
+          }
+          return { threadId: receipts.get(key), runId } as never;
+        });
+      const initial = yield* linkedWorkerLaunches({ call }, simulatedBots, links);
+      const fiber = yield* initial
+        .call({ ...caller, requestNamespace: "old provider session" }, launch, remote, params)
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(stopped);
+      yield* Fiber.interrupt(fiber);
+      expect((yield* bots.watches(id)).length).toBe(0);
+
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const config = yield* ServerConfig;
+      const directory = path.join(config.baseDir, "bots", "linked-launches");
+      const files = yield* fs.readDirectory(directory);
+      expect(files).toHaveLength(1);
+      yield* fs.writeFileString(path.join(directory, `${files[0]}.tmp`), "unfinished write");
+
+      const restarted = yield* linkedWorkerLaunches({ call }, simulatedBots, links);
+      yield* TestClock.adjust("5 seconds");
+      yield* restarted.refresh(home);
+      yield* restarted.refresh(home);
+      expect(requests).toHaveLength(2);
+      expect(requests[0]).toBe(requests[1]);
+      expect(receipts.size).toBe(1);
+      expect(yield* bots.watches(id)).toMatchObject([
+        { threadId: worker, environmentId: remote, runId },
+      ]);
+      expect(wakes.map((wake) => wake.notification.summary)).toEqual(["Linked launch confirmed"]);
+      expect(yield* fs.readDirectory(directory)).toEqual([]);
+    }).pipe(provide);
+  },
+);
+
+it.effect("persists the retry delay across restart and warns once at the deadline", () => {
+  const { provide, id, caller } = fixture();
+  return Effect.gen(function* () {
+    const bots = yield* BotService;
+    const links = yield* testLink;
+    const wakes: BotWake[] = [];
+    let attempts = 0;
+    const call: PeerForwarding["Service"]["call"] = () =>
+      Effect.sync(() => {
+        attempts += 1;
+      }).pipe(Effect.andThen(Effect.fail(lost)));
+    const simulatedBots = {
+      ...bots,
+      wakeLinkedLaunch: (wake: BotWake) =>
+        Effect.sync(() => {
+          wakes.push(wake);
+          return true;
+        }),
+    };
+    const first = yield* linkedWorkerLaunches({ call }, simulatedBots, links);
+    yield* first.call(caller, launch, remote, params).pipe(Effect.flip);
+    const restarted = yield* linkedWorkerLaunches({ call }, simulatedBots, links);
+    yield* restarted.refresh(home);
+    expect(attempts).toBe(1);
+    yield* TestClock.adjust("5 seconds");
+    yield* restarted.refresh(home);
+    expect(attempts).toBe(2);
+    yield* TestClock.adjust("24 hours");
+    yield* restarted.refresh(home);
+    yield* restarted.refresh(home);
+    expect(wakes.map((wake) => wake.notification.summary)).toEqual([
+      "A launch on Builder may have started",
+    ]);
+    expect(yield* bots.watches(id)).toEqual([]);
+  }).pipe(provide);
+});
+
+it.effect("evaluates link health warnings, renewal thresholds, and idle renewal gating", () =>
+  Effect.gen(function* () {
+    const DAY = 86_400_000;
+    const now = Date.UTC(2026, 10, 29, 12);
+    const at = (epochMs: number) => DateTime.formatIso(DateTime.makeUnsafe(epochMs));
+    const healthy = {
+      environmentId: "env-builder",
+      name: "builder",
+      reachable: true,
+      expiresAt: at(now + 20 * DAY),
+    };
+    expect(linkWarning(healthy, now)).toBeNull();
+    const soon = { ...healthy, expiresAt: at(now + 2 * DAY) };
+    expect(linkWarning(soon, now)?.key).toBe(`nuko-link-expiry:env-builder:${soon.expiresAt}`);
+    const since = at(now - DAY);
+    expect(linkWarning({ ...healthy, reachable: false, unreachableSince: since }, now)?.key).toBe(
+      `nuko-link-down:env-builder:${since}`,
+    );
+    expect(
+      linkWarning({ ...healthy, reachable: false, unreachableSince: at(now - DAY / 2) }, now),
+    ).toBeNull();
+
+    expect(linkNeedsRenewal(DateTime.makeUnsafe(now + 29 * DAY), now)).toBe(true);
+    expect(linkNeedsRenewal(DateTime.makeUnsafe(now + 29.5 * DAY), now)).toBe(false);
+    expect(linkNeedsRenewal(DateTime.makeUnsafe(now - DAY), now)).toBe(false);
+
+    const calls: Array<string> = [];
+    const stored = {
+      environmentId: EnvironmentId.make("env-builder"),
+      label: "builder",
+      urls: ["https://builder.example"],
+      access: "read-only" as const,
+      linkedAt: DateTime.makeUnsafe(0),
+      expiresAt: DateTime.makeUnsafe(20 * DAY),
+      lastReachedAt: null,
+      lastError: null,
+    };
+    const links = (enabled: boolean) => ({
+      disabled: enabled ? undefined : "Linked environments are off.",
+      names: Effect.succeed([{ environmentId: stored.environmentId, label: stored.label }]),
+      get: () => Effect.succeedSome(stored),
+    });
+    const peers = {
+      call: (input: { readonly environmentId: string }) =>
+        Effect.sync(() => calls.push(input.environmentId)),
+    } as Pick<PeerMcpClient.PeerMcpClient["Service"], "call">;
+    yield* renewIdleLinks(links(false), peers);
+    expect(calls).toEqual([]);
+    yield* renewIdleLinks(links(true), peers);
+    expect(calls).toEqual(["env-builder"]);
+  }),
+);
+
+it.effect("a worker's linked launch survives a lost reply and wakes its launcher once", () => {
+  const orchestration = makeOrchestration();
+  const owner = orchestration.addThread("lead");
+  const origin = RunId.make("launching-run");
+  Object.assign(owner, { createdBy: "agent", activeRunId: origin });
+  const scope = linkedWorkerScope(home, owner.id, ProviderInstanceId.make("provider"));
+  return Effect.gen(function* () {
+    const bots = yield* BotService;
+    const links = yield* testLink;
+    const sql = yield* SqlClient.SqlClient;
+    const threads = yield* ThreadManagementService;
+    const attempts: string[] = [];
+    const call: PeerForwarding["Service"]["call"] = (received, _tool, _env, input) =>
+      Effect.gen(function* () {
+        attempts.push(
+          `${received.requestNamespace}:${(input as { clientRequestId: string }).clientRequestId}`,
+        );
+        if (attempts.length === 1) return yield* lost;
+        return { threadId: worker, runId } as never;
+      });
+    const first = yield* linkedWorkerLaunches({ call }, bots, links);
+    const request = {
+      ...params,
+      message: "Run tests",
+      clientRequestId: "worker-retry",
+      notifyOnCompletion: true,
+    };
+    yield* first.call(scope, launch, remote, request).pipe(Effect.flip);
+    expect(yield* hasLaunchClaim(sql, owner.id)).toBe(true);
+    Object.assign(owner, { activeRunId: RunId.make("later-run") });
+    const restarted = yield* linkedWorkerLaunches({ call }, bots, links);
+    yield* TestClock.adjust("5 seconds");
+    yield* restarted.refresh(home);
+    expect(attempts).toEqual([attempts[0], attempts[0]]);
+    const replay = yield* restarted.call(scope, launch, remote, request);
+    expect(launchNoticeClaimed in replay).toBe(true);
+    expect(yield* hasLaunchClaim(sql, owner.id)).toBe(true);
+    expect(yield* hasLaunchClaim(sql, owner.id, ["later-run"])).toBe(false);
+    expect(yield* hasLaunchClaim(sql, owner.id, [origin])).toBe(true);
+    let done = false;
+    const deliver = deliverLaunchClaims(
+      sql,
+      threads,
+      {
+        waitForThread: (_scope, environmentId, input) => {
+          expect(environmentId).toBe(remote);
+          expect(input).toMatchObject({ threadId: worker, runId, untilDelegatedWorkSettled: true });
+          return Effect.succeed({
+            threadId: worker,
+            runId,
+            status: done ? "completed" : "running",
+            timedOut: !done,
+          });
+        },
+      },
+      links,
+      () => scope,
+    );
+    yield* deliver;
+    expect(orchestration.dispatched).toHaveLength(0);
+    done = true;
+    yield* deliver;
+    yield* deliver;
+    expect(orchestration.dispatched).toMatchObject([
+      {
+        type: "message.dispatch",
+        threadId: owner.id,
+        commandId: "server:launch-notice:remote:worker:run",
+        notification: { sourceRunId: origin },
+        dispatchMode: { type: "queue_after_active" },
+      },
+    ]);
+    expect(yield* hasLaunchClaim(sql, owner.id)).toBe(false);
+  }).pipe(provideBots(orchestration));
+});

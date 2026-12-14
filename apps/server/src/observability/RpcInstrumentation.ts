@@ -1,4 +1,17 @@
-import { ORCHESTRATION_V2_WS_METHODS, WS_METHODS, type WsRpcGroup } from "@t3tools/contracts";
+import {
+  NUKO_ROUTINE_RPC_AGGREGATES,
+  NUKO_PUSH_RPC_AGGREGATES, // nuko:
+  NUKO_STANDBY_RPC_AGGREGATES, // nuko:
+  NUKO_THREAD_MOVE_RPC_AGGREGATES, // nuko:
+  NUKO_STANDBY_CHAT_RPC_AGGREGATES, // nuko:
+  NUKO_BOT_CHAT_RPC_AGGREGATES, // nuko:
+  NUKO_RSI_RPC_AGGREGATES, // nuko:
+  NUKO_BOX_RPC_AGGREGATES, // nuko:
+  NUKO_OPTIONAL_SERVICES_RPC_AGGREGATES, // nuko:
+  ORCHESTRATION_V2_WS_METHODS,
+  WS_METHODS,
+  type WsRpcGroup,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -229,6 +242,13 @@ const RPC_AGGREGATES = {
   [WS_METHODS.attachmentsCreateUploadUrl]: "workspace",
   [WS_METHODS.attachmentsDelete]: "workspace",
   [WS_METHODS.providerUploadFeedback]: "provider",
+  [WS_METHODS.botFilesRead]: "orchestration",
+  [WS_METHODS.botFilesWrite]: "orchestration",
+  [WS_METHODS.botNoteRead]: "orchestration",
+  [WS_METHODS.botNoteWrite]: "orchestration",
+  [WS_METHODS.botNoteDelete]: "orchestration",
+  [WS_METHODS.botStart]: "orchestration",
+  [WS_METHODS.botCreate]: "orchestration",
   [WS_METHODS.mcpAppsCallTool]: "provider",
   [WS_METHODS.mcpAppsToolInfo]: "provider",
   [WS_METHODS.mcpAppsUpdateModelContext]: "provider",
@@ -287,6 +307,16 @@ const RPC_AGGREGATES = {
   [WS_METHODS.subscribeServerConfig]: "server",
   [WS_METHODS.subscribeServerLifecycle]: "server",
   [WS_METHODS.subscribeAuthAccess]: "auth",
+  // nuko: routine RPCs.
+  ...NUKO_ROUTINE_RPC_AGGREGATES,
+  ...NUKO_PUSH_RPC_AGGREGATES, // nuko:
+  ...NUKO_STANDBY_RPC_AGGREGATES, // nuko:
+  ...NUKO_STANDBY_CHAT_RPC_AGGREGATES, // nuko:
+  ...NUKO_BOT_CHAT_RPC_AGGREGATES, // nuko:
+  ...NUKO_THREAD_MOVE_RPC_AGGREGATES, // nuko:
+  ...NUKO_RSI_RPC_AGGREGATES, // nuko:
+  ...NUKO_BOX_RPC_AGGREGATES, // nuko:
+  ...NUKO_OPTIONAL_SERVICES_RPC_AGGREGATES, // nuko:
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 const RPC_SPAN_PREFIX = "ws.rpc";

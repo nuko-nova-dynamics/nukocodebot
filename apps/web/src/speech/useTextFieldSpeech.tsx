@@ -27,6 +27,8 @@ export function useTextFieldSpeech(input: {
   readonly textareaRef: RefObject<HTMLTextAreaElement | null>;
   readonly onTextChange: (text: string) => void;
   readonly disabled?: boolean | undefined;
+  /** Shows the mic before voice input is set up, opening setup on first use like the composer. */
+  readonly offerSetup?: boolean | undefined;
 }) {
   const latest = useRef(input);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes committed field callbacks to the asynchronous recording controller
@@ -41,7 +43,7 @@ export function useTextFieldSpeech(input: {
     label: input.label,
     persistentDraft: input.persistentDraft,
     disabled: input.disabled,
-    offerSetup: false,
+    offerSetup: input.offerSetup ?? false,
     readsActivity: false,
     readDraft: () => {
       const field = latest.current.textareaRef.current;

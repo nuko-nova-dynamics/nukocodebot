@@ -22,6 +22,7 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import { nukoSubagentInherited } from "../nuko/subagentInherited.ts"; // nuko:
 import { derive } from "./IdAllocator.ts";
 import { isOrchestrationV2WorkActive, latestProviderTurnForAttempt } from "@t3tools/contracts";
 
@@ -67,7 +68,7 @@ export function makeSubagentChildThread(input: {
   // Nor does a subagent take part in its parent's move.
   const { delegatedFrom: _delegatedFrom, handoff: _handoff, ...inherited } = input.parentThread;
   return {
-    ...inherited,
+    ...nukoSubagentInherited(inherited), // nuko:
     createdBy: input.createdBy,
     creationSource: input.creationSource,
     id: input.childThreadId,

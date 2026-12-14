@@ -1,3 +1,6 @@
+import { nukoFitThreadReadToolDescription } from "../../../nuko/botThreadRead.ts"; // nuko:
+import { NUKO_THREAD_WAIT_DESCRIPTION } from "../../../nuko/threadWaitText.ts"; // nuko:
+import { nukoBoxLaunchSuccess } from "@t3tools/contracts"; // nuko:
 import {
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
@@ -95,7 +98,7 @@ const DelegateTaskTool = Tool.make("delegate_task", {
   description:
     "Start one child agent with only `task`. No parent history. Separate checkout or PR per child: `isolation:'worktree'`. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
   parameters: OrchestratorMcpDelegateTaskInput,
-  success: OrchestratorMcpDelegateTaskResult,
+  success: nukoBoxLaunchSuccess(OrchestratorMcpDelegateTaskResult), // nuko: a box child answers at once with its box being made
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
@@ -271,6 +274,7 @@ const ThreadReadTool = Tool.make("t3_thread_read", {
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
+nukoFitThreadReadToolDescription(ThreadReadTool); // nuko:
 
 const ThreadUpdateTool = Tool.make("t3_thread_update", {
   description:
@@ -303,8 +307,7 @@ const ThreadSendTool = Tool.make("t3_thread_send", {
   .annotate(Tool.OpenWorld, true);
 
 const ThreadWaitTool = Tool.make("t3_thread_wait", {
-  description:
-    "Wait for a thread's run. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.",
+  description: NUKO_THREAD_WAIT_DESCRIPTION, // nuko: end the turn on timeout instead of polling
   parameters: OrchestratorMcpThreadWaitInput,
   success: OrchestratorMcpThreadWaitResult,
   failure: OrchestratorMcpFailure,

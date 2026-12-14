@@ -67,6 +67,11 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { registerCommands, registerMenuAction } from "../shortcuts/dispatcher";
 import { resolveThreadRouteRef } from "../threadRoutes";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
+import { NukoBotRail } from "~/nuko/botUi/NukoBotRail"; // nuko:
+// nuko: the Bots-first layout's phone tab bar and root marker.
+import { NukoSidebarBody } from "~/nuko/layout/ConversationsSidebar";
+import { ConversationsPageTabBar } from "~/nuko/layout/ConversationsTabBar";
+import { NukoLayoutRootMarker } from "~/nuko/layout/nukoLayout";
 
 const MACOS_TRAFFIC_LIGHTS_LEFT_INSET = "var(--desktop-window-controls-inset, 90px)";
 
@@ -503,12 +508,17 @@ export function AppSidebarLayout({
               }}
               style={windowControlsInsetStyle}
             >
-              <ThreadSidebar routeReveal={sidebarRouteReveal} />
+              <NukoSidebarBody /* nuko: the Bots-first phone tab bar */>
+                <ThreadSidebar routeReveal={sidebarRouteReveal} />
+              </NukoSidebarBody>
               <SidebarRail onDoubleClick={resetSidebarWidth} />
             </Sidebar>
+            <NukoBotRail /* nuko: the collapsed sidebar keeps the Bots */ />
           </>
         ) : null}
         {children}
+        {showSidebar ? <ConversationsPageTabBar /> : null /* nuko: */}
+        <NukoLayoutRootMarker /* nuko: */ />
         <BackgroundThreadAnnouncer />
         <SidebarControl showSidebar={showSidebar} />
         {isElectron ? <HistorySwipeNavigation /> : null}

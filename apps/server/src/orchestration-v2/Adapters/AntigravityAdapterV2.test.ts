@@ -70,6 +70,7 @@ import type * as ProviderContinuationRequests from "@t3tools/provider-core/serve
 import {
   type AntigravityAdapterV2Options,
   type AntigravityAdapterV2RuntimeInput,
+  isAntigravityExpiredTokenError,
   makeAntigravityAcpAdapterFlavor,
   makeAntigravityAdapterV2,
 } from "./AntigravityAdapterV2.ts";
@@ -5211,6 +5212,228 @@ describe("AntigravityAdapterV2 command exits", () => {
       const terminal = events.findLast((event) => event.type === "turn.terminal");
       assert.equal(terminal?.type === "turn.terminal" ? terminal.status : undefined, "completed");
     }).pipe(Effect.provide(layerSession)),
+  );
+});
+
+describe("AntigravityAdapterV2 external token reload (#612)", () => {
+  it("detects expired OAuth token prompt errors", () => {
+    assert.isTrue(
+      isAntigravityExpiredTokenError(
+        EffectAcpErrors.AcpRequestError.internalError(
+          'agent executor error: Post "https://daily-cloudcode-pa.googleapis.com": oauth2: token expired and refresh token is not set',
+        ),
+      ),
+    );
+    assert.isTrue(
+      isAntigravityExpiredTokenError(
+        new Error("oauth2: token expired and refresh token is not set"),
+      ),
+    );
+    assert.isFalse(
+      isAntigravityExpiredTokenError(
+        EffectAcpErrors.AcpRequestError.internalError("network reset"),
+      ),
+    );
+  });
+
+  it.effect(
+    "restarts the agy runtime between turns when an external token file is rewritten and after an expired-token error",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const crypto = yield* SecureRandom.SecureRandom;
+        const mockAgentPath = yield* path.fromFileUrl(
+          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+        );
+        const profileDirectory = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-agy-token-reload-",
+        });
+        const tokenPath = path.join(profileDirectory, "antigravity-acp", "antigravity-oauth-token");
+        yield* fileSystem.makeDirectory(path.dirname(tokenPath), { recursive: true });
+        yield* fileSystem.writeFileString(
+          tokenPath,
+          JSON.stringify({
+            token: {
+              access_token: "ya29.token-1",
+              token_type: "Bearer",
+              expiry: "2026-12-11T04:00:00Z",
+              expires_in: 3500,
+            },
+            auth_method: "consumer",
+          }),
+        );
+
+        let runtimeSpawns = 0;
+        let failNextPromptExpired = false;
+        const instanceId = ProviderInstanceId.make("antigravity-token-reload-test");
+        const threadId = ThreadId.make("thread-antigravity-token-reload");
+        const adapter = yield* makeAntigravityAdapterV2({
+          instanceId,
+          selfInvocation: yield* resolveSelfInvocation(),
+          profileDirectory,
+          makeRuntime: (input) =>
+            Effect.suspend(() => {
+              runtimeSpawns += 1;
+              return makeAntigravityAcpRuntime({
+                ...input,
+                childProcessSpawner,
+                spawn: {
+                  command: process.execPath,
+                  args: [mockAgentPath],
+                  cwd: input.cwd,
+                  env: { T3_ACP_ANTIGRAVITY: "1" },
+                },
+              }).pipe(
+                Effect.provideService(SecureRandom.SecureRandom, crypto),
+                Effect.map((runtime) => ({
+                  ...runtime,
+                  prompt: () => {
+                    if (failNextPromptExpired) {
+                      failNextPromptExpired = false;
+                      return Effect.fail(
+                        EffectAcpErrors.AcpRequestError.internalError(
+                          "agent executor error: oauth2: token expired and refresh token is not set",
+                        ),
+                      );
+                    }
+                    return Effect.succeed({ stopReason: "end_turn" as const });
+                  },
+                })),
+              );
+            }),
+          withProcess: (_stop, task) => task,
+          defaultModel: Effect.undefined,
+        });
+
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+        });
+        const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+        const session = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-antigravity-token-reload"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = yield* session.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        assert.equal(runtimeSpawns, 1);
+
+        const runTurn = (ordinal: number) =>
+          Effect.gen(function* () {
+            const now = yield* DateTime.now;
+            yield* session.startTurn({
+              appThread: {
+                createdBy: "user",
+                creationSource: "web",
+                id: threadId,
+                projectId: ProjectId.make("project-antigravity-token-reload"),
+                title: "Antigravity token reload",
+                providerInstanceId: instanceId,
+                modelSelection,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                branch: null,
+                worktreePath: process.cwd(),
+                activeProviderThreadId: providerThread.id,
+                lineage: {
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                  rootThreadId: threadId,
+                },
+                forkedFrom: null,
+                createdAt: now,
+                updatedAt: now,
+                archivedAt: null,
+                settledOverride: null,
+                settledAt: null,
+                lastVisitedAt: null,
+                deletedAt: null,
+              },
+              threadId,
+              runId: RunId.make(`run-token-reload-${ordinal}`),
+              runOrdinal: ordinal,
+              providerTurnOrdinal: ordinal,
+              attemptId: RunAttemptId.make(`attempt-token-reload-${ordinal}`),
+              rootNodeId: NodeId.make(`node-token-reload-${ordinal}`),
+              providerThread,
+              message: {
+                createdBy: "user",
+                creationSource: "web",
+                messageId: MessageId.make(`message-token-reload-${ordinal}`),
+                text: `turn ${ordinal}`,
+                attachments: [],
+              },
+              modelSelection,
+              runtimePolicy,
+            });
+            return Array.from(
+              yield* session.events.pipe(
+                Stream.takeUntil((event) => event.type === "turn.terminal"),
+                Stream.runCollect,
+              ),
+            );
+          });
+
+        // Turn 1: unchanged external token does not restart.
+        yield* runTurn(1);
+        assert.equal(runtimeSpawns, 1);
+
+        // Turn 2: rewritten external token (no refresh_token) restarts agy before the turn.
+        yield* fileSystem.writeFileString(
+          tokenPath,
+          JSON.stringify({
+            token: {
+              access_token: "ya29.token-2",
+              token_type: "Bearer",
+              expiry: "2026-12-11T05:00:00Z",
+              expires_in: 3500,
+            },
+            auth_method: "consumer",
+          }),
+        );
+        yield* runTurn(2);
+        assert.equal(runtimeSpawns, 2);
+
+        // Turn 3: same token again does not restart.
+        yield* runTurn(3);
+        assert.equal(runtimeSpawns, 2);
+
+        // Turn 4: self-managed token with a refresh_token does not trigger proactive restarts.
+        yield* fileSystem.writeFileString(
+          tokenPath,
+          JSON.stringify({
+            token: {
+              access_token: "ya29.token-self-managed",
+              refresh_token: "1//self-managed",
+              token_type: "Bearer",
+              expiry: "2026-12-11T06:00:00Z",
+              expires_in: 3500,
+            },
+            auth_method: "consumer",
+          }),
+        );
+        yield* runTurn(4);
+        assert.equal(runtimeSpawns, 2);
+
+        // Turn 5 fails mid-turn with expired token; Turn 6 restarts the runtime.
+        failNextPromptExpired = true;
+        const failedEvents = yield* runTurn(5);
+        const failedTerminal = failedEvents.findLast((event) => event.type === "turn.terminal");
+        assert.equal(
+          failedTerminal?.type === "turn.terminal" ? failedTerminal.status : undefined,
+          "failed",
+        );
+        yield* runTurn(6);
+        assert.equal(runtimeSpawns, 3);
+      }).pipe(Effect.provide(layerSession)),
   );
 });
 

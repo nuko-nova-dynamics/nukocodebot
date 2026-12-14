@@ -30,7 +30,7 @@ The first time an outside agent connects, approve its sign-in page (via your T3 
 
 - **Read only**: Inspect projects, threads, providers, and models.
 - **Supervised → Full access**: Also launch, message, and stop threads up to the granted permission mode. Managing [workflow runs](./workflows.md) or using approval-skipping agent modes requires **Full access** (or your policy's maximum mode).
-- Sign-ins last **30 days**; revoke anytime in **Settings → Sharing & access**.
+- Sign-ins stay valid while the agent uses them and end after about **30 days** without use; revoke anytime in **Settings → Sharing & access**.
 
 ## Available tools and limits
 

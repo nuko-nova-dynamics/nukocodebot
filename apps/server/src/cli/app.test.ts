@@ -1,3 +1,4 @@
+// nuko: use disposable Nuko home paths in desktop socket fixtures.
 // oxlint-disable effecttsgo/node-builtin-import -- The integration fixture binds the same platform socket or named pipe as the CLI.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeNet from "node:net";
@@ -176,7 +177,7 @@ describe("t3 app", () => {
                 Effect.sync(() => setProcessEnv("TMPDIR", root)),
                 (restore) => Effect.sync(restore),
               );
-              const baseDir = NodePath.join(root, ".t3");
+              const baseDir = NodePath.join(root, ".nuko");
               const userId = yield* HostProcess.UserId;
               assert(userId !== undefined);
               const expectedUserId =

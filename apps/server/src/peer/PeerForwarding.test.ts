@@ -1,4 +1,5 @@
 import * as DocumentText from "../provider/DocumentText.ts";
+import { managedBoxes } from "../nuko/boxes/registry.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -656,17 +657,45 @@ it.effect("launches in a linked environment with the caller's modes, retry-safe"
       // An escalation past the caller's own modes is refused here.
       const escalated = yield* launch("thread:laptop-plan", { interactionMode: "default" });
       expect(failureOf(escalated)).toMatchObject({ code: "interaction_mode_escalation_denied" });
-      // A pending upload lives here, so it cannot go along.
+      // Pending uploads live here. Refuse image and text separately as well as together.
       yield* Ref.set(b.bearers, []);
-      const withUpload = yield* launch("thread:laptop-full", {
-        clientRequestId: "launch-2",
-        attachments: [
-          { type: "image", id: "upload-1", name: "a.png", mimeType: "image/png", sizeBytes: 1 },
-        ],
-      });
-      expect(failureOf(withUpload)).toMatchObject({ code: "invalid_request" });
+      const image = {
+        type: "image",
+        id: "upload-image",
+        name: "sample.png",
+        mimeType: "image/png",
+        sizeBytes: 1,
+      };
+      const text = {
+        type: "file",
+        id: "upload-text",
+        name: "sample.txt",
+        mimeType: "text/plain",
+        sizeBytes: 1,
+      };
+      const refused = yield* Effect.forEach(
+        [[image], [text], [image, text]],
+        (attachments, index) =>
+          launch("thread:laptop-full", {
+            clientRequestId: `launch-attachment-${index}`,
+            attachments,
+          }).pipe(Effect.map(failureOf)),
+      );
+      expect(refused.map((failure) => failure?.code)).toEqual([
+        "invalid_request",
+        "invalid_request",
+        "invalid_request",
+      ]);
       expect(yield* Ref.get(b.bearers)).toEqual([]);
       expect((yield* Ref.get(seen)).launches).toHaveLength(2);
+      for (const failure of refused) {
+        expect(failure?.message).toContain("This request did not start a linked thread.");
+        expect(failure?.message).toContain(
+          "already on the destination and the worker is allowed to read it",
+        );
+        expect(failure?.message).toContain("reference its path");
+        expect(failure?.message).not.toContain("describe it");
+      }
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -843,6 +872,36 @@ it.effect("refuses what a linked environment cannot take before anything leaves"
         expect(failureOf(relayed), name).toMatchObject({ code: "capability_denied" });
       }
       expect(yield* Ref.get(b.bearers)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("t3_environment_links never probes or recommends managed InstaBoxes", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const seen = yield* Ref.make<Seen>(nothingSeen);
+      const linkSession = yield* Ref.make("");
+      const b = yield* serveBox(seen, linkSession);
+      const a = yield* makeLaptop;
+      yield* linkTo(a.links, b, "auto");
+      yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
+      yield* Effect.addFinalizer(() => Effect.sync(() => managedBoxes.delete(box.environmentId)));
+      managedBoxes.set(box.environmentId, b.url);
+      yield* Ref.set(b.bearers, []);
+
+      const listed = yield* a.call("thread:laptop-full", "t3_environment_links", {});
+      expect(listed.isError).toBe(false);
+      expect(yield* Ref.get(b.bearers)).toEqual([]);
+      const structured = listed.structuredContent as {
+        readonly links: ReadonlyArray<{
+          readonly environmentId: string;
+          readonly machine?: unknown;
+        }>;
+        readonly recommendedWorkerEnvironmentId?: string | null;
+      };
+      expect(structured.links).toHaveLength(1);
+      expect(structured.links[0]?.machine).toBeUndefined();
+      expect(structured.recommendedWorkerEnvironmentId).not.toBe(box.environmentId);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

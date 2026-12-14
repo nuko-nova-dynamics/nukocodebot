@@ -62,6 +62,7 @@ import * as Stream from "effect/Stream";
 import { brokenVersionDetail } from "@t3tools/provider-core/server/compatibility";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
+import type * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import {
@@ -89,6 +90,11 @@ import {
   subagentThreadTitle,
 } from "@t3tools/provider-core/server/subagentProjection";
 import { openCodeCommandFailed, openCodeToolOutput, openCodeToolTurnItem } from "./toolItems.ts";
+import {
+  OPENCODE_TOOL_FREE_AGENT,
+  OPENCODE_TOOL_FREE_SESSION_TITLE,
+  openOpenCodeToolFreeServer,
+} from "./toolFree.ts";
 
 export const OPENCODE_PROVIDER = ProviderDriverKind.make("opencode");
 export const OPENCODE_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(OPENCODE_PROVIDER);
@@ -465,6 +471,7 @@ interface ActiveOpenCodeTurn {
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly agentFeedback: AgentFeedbackMode;
+  readonly nukoSessionInstructions?: string | undefined; // nuko:
   readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
   readonly providerThreadId: OrchestrationV2ProviderTurn["providerThreadId"];
   readonly runOrdinal: number;
@@ -831,6 +838,32 @@ export function openCodePermissionRules(
     action: "deny" as const,
   }));
   return [...openCodeRuntimePermissionRules(runtimePolicy), ...skillRules];
+}
+
+/**
+ * nuko: a tool-free run's rules. Only `read` stays (Zen refuses free-model requests with no tool);
+ * its folder is empty and `external_directory` is denied. MCP resource reads, asked as `read` of
+ * `mcp:<server>:<uri>`, are denied.
+ */
+export function openCodeToolFreePermissionRules(): PermissionRuleset {
+  return [
+    { permission: "*", pattern: "*", action: "deny" },
+    ...[...OPENCODE_RESTRICTED_PERMISSIONS, ...OPENCODE_ALWAYS_ALLOWED_PERMISSIONS].map(
+      (permission) => ({ permission, pattern: "*", action: "deny" as const }),
+    ),
+    { permission: "read", pattern: "*", action: "allow" },
+    { permission: "read", pattern: "mcp:*", action: "deny" },
+  ];
+}
+
+/** The rules for a thread's session: its runtime policy's, or none at all for a tool-free run. */
+function openCodeSessionPermissionRules(
+  runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+  tools: McpProviderSession.McpProviderSessionTools | undefined,
+): PermissionRuleset {
+  return tools?.nukoNoTools === true // nuko:
+    ? openCodeToolFreePermissionRules()
+    : openCodePermissionRules(runtimePolicy, tools?.disabledSkills);
 }
 
 function openCodeRuntimePermissionRules(
@@ -1251,6 +1284,9 @@ function unwrapData<A>(operation: string, result: { readonly data?: A }): NonNul
   return result.data as NonNullable<A>;
 }
 
+// nuko: the tool-free server pieces live in toolFree.ts, shared with text generation.
+export { openCodeToolFreeConfigProblems } from "./toolFree.ts";
+
 export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function* (
   options: OpenCodeAdapterV2Options,
 ) {
@@ -1272,8 +1308,19 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
     while (root.parentSubagent !== null) root = root.parentSubagent.parentState;
     const appThreadId = root.providerThread.appThreadId;
     const tools = appThreadId === null ? undefined : (yield* mcpSessions.read(appThreadId))?.tools;
-    return openCodePermissionRules(policy, tools?.disabledSkills);
+    return openCodeSessionPermissionRules(policy, tools);
   });
+
+  // nuko: a tool-free run's server; see openOpenCodeToolFreeServer.
+  const openToolFreeServer = (scope: Scope.Scope) =>
+    openOpenCodeToolFreeServer({
+      runtime,
+      fileSystem,
+      settings: options.settings,
+      environment: options.environment,
+      fail: (detail) =>
+        new ProviderSetupError({ instanceId: options.instanceId, operation: "runtime", detail }),
+    }).pipe(Effect.provideService(Scope.Scope, scope));
 
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: options.instanceId,
@@ -1288,17 +1335,23 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
     openSession: Effect.fn("OpenCodeAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
         const scope = yield* Effect.scope;
-        const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
+        const mcpSession = yield* mcpSessions.read(input.threadId);
+        // nuko: a run that reads untrusted text gets no tool, no MCP server and no skill.
+        const toolFree = mcpSession?.tools?.nukoNoTools === true;
+        const toolFreeServer = toolFree ? yield* openToolFreeServer(scope) : null;
+        const cwd = toolFreeServer?.directory ?? input.runtimePolicy.cwd ?? host.paths.cwd;
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
-        const connection = yield* runtime.connectToOpenCodeServer({
-          binaryPath: options.settings.binaryPath,
-          directory: cwd,
-          serverUrl: options.settings.serverUrl,
-          ...(settingsSecretLiteral(options.settings.serverPassword)
-            ? { serverPassword: settingsSecretLiteral(options.settings.serverPassword) }
-            : {}),
-          environment: options.environment,
-        });
+        const connection =
+          toolFreeServer?.connection ??
+          (yield* runtime.connectToOpenCodeServer({
+            binaryPath: options.settings.binaryPath,
+            directory: cwd,
+            serverUrl: options.settings.serverUrl,
+            ...(settingsSecretLiteral(options.settings.serverPassword)
+              ? { serverPassword: settingsSecretLiteral(options.settings.serverPassword) }
+              : {}),
+            environment: options.environment,
+          }));
         const broken = brokenVersionDetail({
           name: "OpenCode",
           version: connection.version,
@@ -1319,8 +1372,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             : {}),
         });
 
-        const mcpSession = yield* mcpSessions.read(input.threadId);
-        const hasT3Mcp = mcpSession !== undefined && !connection.external;
+        const hasT3Mcp = mcpSession !== undefined && !connection.external && !toolFree;
         const orchestrationSystemPrompt = t3OrchestrationSystemPrompt(
           hasT3Mcp,
           mcpSession?.capabilities?.has("device") === true,
@@ -1343,7 +1395,9 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
         // added servers with every client in the directory, including threads
         // that switched them off, so it gets none, like T3's own. One that fails
         // to register must not stop the session.
-        for (const server of connection.external ? [] : (mcpSession?.tools?.servers ?? [])) {
+        for (const server of connection.external || toolFree
+          ? []
+          : (mcpSession?.tools?.servers ?? [])) {
           yield* OpenCodeRuntime.runOpenCodeSdk("mcp.add", () =>
             client.mcp.add({
               name: server.name,
@@ -3845,21 +3899,26 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
         // OpenCode runs each step with the agent and system prompt of the latest
         // user message, so every prompt in a turn, steers included, repeats them.
         const turnPromptOptions = (turn: ActiveOpenCodeTurn) => {
-          const agent =
-            getModelSelectionStringOptionValue(turn.modelSelection, "agent") ??
-            (turn.runtimePolicy.interactionMode === "plan" ? "plan" : undefined);
+          const agent = toolFree
+            ? OPENCODE_TOOL_FREE_AGENT // nuko:
+            : (getModelSelectionStringOptionValue(turn.modelSelection, "agent") ??
+              (turn.runtimePolicy.interactionMode === "plan" ? "plan" : undefined));
           const variant = OpenCodeRuntime.openCodeVariant(turn.modelSelection);
           return {
             ...(agent === undefined ? {} : { agent }),
             ...(variant === undefined ? {} : { variant }),
             system: [
-              orchestrationSystemPrompt,
-              buildRuntimeInstructions({
-                harness: "OpenCode",
-                model: turn.modelSelection.model,
-                agentFeedback: hasT3Mcp ? turn.agentFeedback : "off",
-                runtimePolicy: turn.runtimePolicy,
-              }),
+              // nuko: a tool-free run is told of no tool, folder or sandbox it does not have.
+              toolFree ? undefined : orchestrationSystemPrompt,
+              toolFree
+                ? undefined
+                : buildRuntimeInstructions({
+                    harness: "OpenCode",
+                    model: turn.modelSelection.model,
+                    agentFeedback: hasT3Mcp ? turn.agentFeedback : "off",
+                    runtimePolicy: turn.runtimePolicy,
+                  }),
+              turn.nukoSessionInstructions, // nuko:
             ]
               .filter(Boolean)
               .join("\n\n"),
@@ -3924,7 +3983,10 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             sessionID: payload.sessionID,
             messageID: payload.messageID,
             command: command.name,
-            arguments: match?.[2] ?? "",
+            // nuko: a native command takes no system prompt, so a Bot's rules follow its arguments.
+            arguments: [match?.[2] ?? "", turn.nukoSessionInstructions]
+              .filter((part) => part !== undefined && part !== "")
+              .join("\n\n"),
             ...(payload.model
               ? { model: `${payload.model.providerID}/${payload.model.modelID}` }
               : {}),
@@ -4441,12 +4503,16 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   providerThread: threadInput.existingProviderThread,
                 });
               }
-              const disabledSkills =
-                (yield* mcpSessions.read(threadInput.threadId))?.tools?.disabledSkills ?? [];
-              const permission = openCodePermissionRules(threadInput.runtimePolicy, disabledSkills);
-              // OpenCode generates a title only when session.create leaves it unset.
-              const response = yield* sdkCall("session.create", { permission }, () =>
-                client.session.create({ permission }),
+              const tools = (yield* mcpSessions.read(threadInput.threadId))?.tools;
+              const permission = openCodeSessionPermissionRules(threadInput.runtimePolicy, tools);
+              // OpenCode generates a title only when session.create leaves it unset. nuko: a
+              // tool-free session gets a fixed one, so its prompt never reaches a title model.
+              const createInput =
+                tools?.nukoNoTools === true
+                  ? { permission, title: OPENCODE_TOOL_FREE_SESSION_TITLE }
+                  : { permission };
+              const response = yield* sdkCall("session.create", createInput, () =>
+                client.session.create(createInput),
               );
               const nativeSession = unwrapData("session.create", response);
               const createdAt = yield* DateTime.now;
@@ -4627,6 +4693,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 modelSelection: turnInput.modelSelection,
                 runtimePolicy: turnInput.runtimePolicy,
                 agentFeedback: turnInput.agentFeedback ?? "off",
+                nukoSessionInstructions: turnInput.nukoSessionInstructions, // nuko:
                 providerTurnId,
                 providerThreadId: turnInput.providerThread.id,
                 runOrdinal: turnInput.runOrdinal,
@@ -5181,14 +5248,12 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 const fork = yield* forkAtBoundary(sessionId, boundaryMessageId, messages);
                 // The fork replaces the session, so it needs the skill rules too.
                 const appThreadId = rollbackInput.providerThread.appThreadId;
-                const disabledSkills =
-                  appThreadId === null
-                    ? []
-                    : ((yield* mcpSessions.read(appThreadId))?.tools?.disabledSkills ?? []);
+                const forkTools =
+                  appThreadId === null ? undefined : (yield* mcpSessions.read(appThreadId))?.tools;
                 yield* sdkCall("session.update", { sessionID: fork.id }, () =>
                   client.session.update({
                     sessionID: fork.id,
-                    permission: openCodePermissionRules(input.runtimePolicy, disabledSkills),
+                    permission: openCodeSessionPermissionRules(input.runtimePolicy, forkTools),
                   }),
                 );
                 retainedThread = {

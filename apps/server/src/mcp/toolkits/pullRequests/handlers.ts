@@ -285,6 +285,46 @@ function projectForPullRequest(
   return projects.find(matches);
 }
 
+function isOwnerRepoSelector(repository: string): boolean {
+  const parts = repository.split("/");
+  return (
+    parts.length === 2 && parts[0]!.length > 0 && parts[1]!.length > 0 && !/\s/.test(repository)
+  );
+}
+
+function repositoryMatchesInProject(
+  project: OrchestrationProjectShell,
+  repository: string,
+): ReadonlyArray<{ readonly host: string; readonly repository: string }> {
+  const wanted = repository.toLowerCase();
+  const matches = new Map<string, { readonly host: string; readonly repository: string }>();
+  const selector =
+    project.repositoryIdentity == null
+      ? null
+      : (sourceControlDefinitions.repositorySelector(project.repositoryIdentity)?.toLowerCase() ??
+        null);
+  for (const { key } of ownPullRequestRepositories(project.repositoryIdentity)) {
+    if (key.repository.toLowerCase() === wanted || (!wanted.includes("/") && selector === wanted)) {
+      matches.set(`${key.host}/${key.repository}`, { host: key.host, repository: key.repository });
+    }
+  }
+  return [...matches.values()];
+}
+
+function hostsFromThreadLinks(
+  thread: OrchestrationV2ThreadShell,
+  repository: string,
+  number: number,
+): ReadonlyArray<string> {
+  const wanted = repository.toLowerCase();
+  const links = threadPullRequestsOf(thread).filter(
+    (link) => link.source !== "stack-dismissed" && link.repository.toLowerCase() === wanted,
+  );
+  const exact = links.filter((link) => link.number === number);
+  const pool = exact.length > 0 ? exact : links;
+  return [...new Set(pool.map((link) => normalizeThreadPullRequestKey(link).host))];
+}
+
 const isPushHooksUnapproved = Schema.is(GitManager.GitPushHooksUnapprovedError);
 const isPullRequestProviderError = Schema.is(PullRequestProviderError);
 const isSourceControlProviderError = Schema.is(SourceControlProviderError);
@@ -754,16 +794,136 @@ const make = Effect.gen(function* () {
       project.repositoryIdentity == null
         ? undefined
         : (sourceControlDefinitions.repositorySelector(project.repositoryIdentity) ?? undefined);
-    const named =
-      input.number !== undefined
-        ? { number: input.number, repository: input.repository ?? branchRepository }
-        : branchPullRequest === null
-          ? null
-          : { number: branchPullRequest.number, repository: branchPullRequest.repository };
+    let resolvedProject = project;
+    let named: {
+      readonly number: number;
+      readonly repository: string | undefined;
+      readonly host?: string | undefined;
+      readonly url?: string | undefined;
+    } | null;
+    if (input.number !== undefined) {
+      const repository = input.repository ?? branchRepository;
+      let host = input.host;
+      let knownProjects: ReadonlyArray<OrchestrationProjectShell> | undefined;
+      const loadKnownProjects = Effect.fnUntraced(function* () {
+        if (knownProjects === undefined) {
+          knownProjects = yield* projects
+            .listShells()
+            .pipe(Effect.mapError((cause) => new PullRequestForgeError({ cause })));
+        }
+        return knownProjects;
+      });
+      if (host === undefined && repository !== undefined && project.repositoryIdentity == null) {
+        const linkedHosts = hostsFromThreadLinks(thread, repository, input.number);
+        if (linkedHosts.length > 1) {
+          return yield* new PullRequestForgeError({
+            detail: `Repository ${repository} is linked on multiple hosts (${linkedHosts.toSorted().join(", ")}). Pass host.`,
+          });
+        }
+        host = linkedHosts[0];
+        if (host === undefined) {
+          const known = yield* loadKnownProjects();
+          const matchedHosts = new Set<string>();
+          const matchedRepositories = new Set<string>();
+          let matchedProject: OrchestrationProjectShell | undefined;
+          for (const candidate of known) {
+            const candidateMatches = repositoryMatchesInProject(candidate, repository);
+            if (candidateMatches.length === 0) continue;
+            for (const candidateMatch of candidateMatches) {
+              matchedHosts.add(candidateMatch.host);
+              matchedRepositories.add(candidateMatch.repository);
+            }
+            matchedProject ??= candidate;
+          }
+          if (matchedHosts.size > 1) {
+            return yield* new PullRequestForgeError({
+              detail: `Repository ${repository} matches projects on multiple hosts (${[...matchedHosts].toSorted().join(", ")}). Pass host.`,
+            });
+          }
+          if (matchedRepositories.size > 1) {
+            return yield* new PullRequestForgeError({
+              detail: `Repository ${repository} matches multiple repositories (${[...matchedRepositories].toSorted().join(", ")}). Pass the full repository path.`,
+            });
+          }
+          if (matchedHosts.size === 1) {
+            host = [...matchedHosts][0];
+            if (matchedProject !== undefined) {
+              resolvedProject =
+                (yield* pullRequests
+                  .addressedProject(matchedProject.id)
+                  .pipe(Effect.orElseSucceed(() => undefined))) ?? matchedProject;
+            }
+          } else if (isOwnerRepoSelector(repository)) {
+            host = "github.com";
+          }
+        }
+      }
+      if (
+        host !== undefined &&
+        repository !== undefined &&
+        resolvedProject.id === project.id &&
+        (project.repositoryIdentity == null ||
+          (input.host !== undefined &&
+            !repositoryMatchesInProject(project, repository).some(
+              (candidateMatch) => candidateMatch.host === host.toLowerCase(),
+            )))
+      ) {
+        const known = yield* loadKnownProjects();
+        const hostLower = host.toLowerCase();
+        const matchedRepositories = new Set<string>();
+        let matchedProject: OrchestrationProjectShell | undefined;
+        for (const candidate of known) {
+          const candidateMatches = repositoryMatchesInProject(candidate, repository).filter(
+            (candidateMatch) => candidateMatch.host === hostLower,
+          );
+          if (candidateMatches.length === 0) continue;
+          for (const candidateMatch of candidateMatches) {
+            matchedRepositories.add(candidateMatch.repository);
+          }
+          if (candidate.id === project.id) matchedProject = candidate;
+          else matchedProject ??= candidate;
+        }
+        if (matchedRepositories.size > 1) {
+          return yield* new PullRequestForgeError({
+            detail: `Repository ${repository} matches multiple repositories on ${hostLower} (${[...matchedRepositories].toSorted().join(", ")}). Pass the full repository path.`,
+          });
+        }
+        const matched =
+          matchedProject ?? projectForPullRequest(known, { host, repository }, project);
+        if (matched !== undefined) {
+          resolvedProject =
+            (yield* pullRequests
+              .addressedProject(matched.id)
+              .pipe(Effect.orElseSucceed(() => undefined))) ?? matched;
+        }
+      }
+      named = {
+        number: input.number,
+        repository,
+        ...(host === undefined ? {} : { host }),
+      };
+    } else if (branchPullRequest === null) {
+      named = null;
+    } else {
+      named = {
+        number: branchPullRequest.number,
+        repository: branchPullRequest.repository,
+        ...(project.repositoryIdentity == null ? { url: branchPullRequest.url } : {}),
+      };
+    }
     if (named === null) return yield* new PullRequestBranchHasNoneError();
-    const target = yield* resolveTarget(named, project);
+    const target = yield* resolveTarget(named, resolvedProject);
+    if (
+      input.number === undefined &&
+      input.host !== undefined &&
+      input.host.toLowerCase() !== target.host.toLowerCase()
+    ) {
+      return yield* new PullRequestForgeError({
+        detail: `This branch's pull request is on ${target.host}, not ${input.host}. Pass number to target another pull request.`,
+      });
+    }
     const ref: PullRequestRef = {
-      projectId: project.id,
+      projectId: resolvedProject.id,
       host: target.host,
       repository: target.repository,
       number: target.number,
@@ -773,7 +933,7 @@ const make = Effect.gen(function* () {
       const summary = yield* pullRequests.summary(ref).pipe(Effect.mapError(forgeFailure));
       if (summary.headBranch !== thread.branch) return yield* new PullRequestBranchHasNoneError();
     }
-    return { thread, project, target, ref };
+    return { thread, project: resolvedProject, target, ref };
   });
 
   const identityOf = (target: ResolvedTarget) => ({
@@ -1536,13 +1696,14 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const { target, ref } = yield* locate(input);
         const stack = input.stack === true ? yield* stackMergeScope(ref, input) : {};
-        yield* pullRequests
+        const acted = yield* pullRequests
           .runAction({
             ...ref,
             action: input.auto === true ? "enable-auto-merge" : "merge",
             expectedHeadSha: input.expectedHeadSha,
             ...(input.method === undefined ? {} : { mergeMethod: input.method }),
             ...stack,
+            replyWithSummary: true, // nuko: keeps the host's own answer for a failed read-back.
           })
           .pipe(Effect.mapError(forgeFailure));
         // The host has acted by now, so a failed read is not a failed merge: an error here
@@ -1550,11 +1711,15 @@ const make = Effect.gen(function* () {
         return yield* pullRequests.summary({ ...ref, allowStale: false }).pipe(
           Effect.match({
             onSuccess: (after) => ({ ...identityOf(target), state: after.state }),
-            onFailure: (error) => ({
-              ...identityOf(target),
-              state: null,
-              note: `${input.auto === true ? "Auto-merge is on" : "The host accepted the merge"}, but reading the PR afterwards failed: ${error.message} Do not ${input.auto === true ? "enable it" : "merge"} again. pull_request_read shows its state.`,
-            }),
+            onFailure: (error) =>
+              // nuko: a merge the host already confirmed reports merged.
+              acted?.state === "merged"
+                ? { ...identityOf(target), state: acted.state }
+                : {
+                    ...identityOf(target),
+                    state: null,
+                    note: `${input.auto === true ? "Auto-merge is on" : "The host accepted the merge"}, but reading the PR afterwards failed: ${error.message} Do not ${input.auto === true ? "enable it" : "merge"} again. pull_request_read shows its state.`,
+                  },
           }),
         );
       }),

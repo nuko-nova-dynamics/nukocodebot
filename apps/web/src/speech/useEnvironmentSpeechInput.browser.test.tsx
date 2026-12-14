@@ -273,6 +273,8 @@ function Probe(props: {
   readonly showWizard?: boolean;
   readonly ownerKey?: string;
   readonly persistent?: boolean;
+  readonly onStartRecording?: () => void;
+  readonly onCancelRecording?: () => void;
 }) {
   const value = useEnvironmentSpeechInput({
     environmentId: THREAD_ENV as EnvironmentId,
@@ -280,6 +282,8 @@ function Probe(props: {
     projectName: props.projectName,
     cleanup: props.cleanup,
     ownerKey: props.ownerKey ?? "draft",
+    onStartRecording: props.onStartRecording,
+    onCancelRecording: props.onCancelRecording,
     persistentDraft: props.persistent
       ? {
           readStoredText: () => mocks.storedDraft,
@@ -691,6 +695,71 @@ it("delivers a queued submission for a persistent draft after switching owners",
   await vi.waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith("dictated"));
   expect(staleSubmit).not.toHaveBeenCalled();
   expect(mocks.storedDraft).toBe("dictated");
+});
+
+it("fires onStartRecording once on start (not on adopt) and onCancelRecording on cancel", async () => {
+  setup({ destination: "env-a" });
+  const onStartRecording = vi.fn();
+  const onCancelRecording = vi.fn();
+  await using screen = await render(
+    <Probe
+      ownerKey="thread-a"
+      persistent
+      onStartRecording={onStartRecording}
+      onCancelRecording={onCancelRecording}
+    />,
+  );
+  await act(() => mocks.voice.start());
+  expect(onStartRecording).toHaveBeenCalledTimes(1);
+  // Switching away and returning adopts the running recording without re-capturing start intent.
+  await act(async () => {
+    await screen.rerender(
+      <Probe
+        ownerKey="thread-b"
+        persistent
+        onStartRecording={onStartRecording}
+        onCancelRecording={onCancelRecording}
+      />,
+    );
+    await screen.rerender(
+      <Probe
+        ownerKey="thread-a"
+        persistent
+        onStartRecording={onStartRecording}
+        onCancelRecording={onCancelRecording}
+      />,
+    );
+  });
+  expect(onStartRecording).toHaveBeenCalledTimes(1);
+  expect(onCancelRecording).not.toHaveBeenCalled();
+
+  await act(() => {
+    mocks.voice.cancel();
+  });
+  expect(onCancelRecording).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the original start intent when retrying a failed batch recording", async () => {
+  setup({ destination: "env-a" });
+  mocks.transcripts = [new Error("transient network error"), "answer for card A"];
+  const onStartRecording = vi.fn();
+  await using _screen = await render(
+    <Probe ownerKey="thread-a" persistent onStartRecording={onStartRecording} />,
+  );
+  await act(() => mocks.voice.start());
+  expect(onStartRecording).toHaveBeenCalledTimes(1);
+  await act(() => mocks.voice.stop());
+  await vi.waitFor(() => expect(mocks.voice.state.phase).toBe("error"));
+  expect(mocks.voice.state.errorAction).toBe("retry");
+
+  // Retry reuses the recorded audio without re-firing onStartRecording.
+  await act(() => mocks.voice.start());
+  await vi.waitFor(() => expect(mocks.voice.state.phase).toBe("idle"));
+  expect(onStartRecording).toHaveBeenCalledTimes(1);
+  expect(mocks.committed).toHaveBeenCalledWith("answer for card A", {
+    start: "answer for card A".length,
+    end: "answer for card A".length,
+  });
 });
 
 it("cancels a persistent recording immediately on owner switch when the stored draft is gone", async () => {

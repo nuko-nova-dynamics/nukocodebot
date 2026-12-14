@@ -1,0 +1,361 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses randomUUID for forwarded launch dedupe IDs.
+import * as NodeCrypto from "node:crypto";
+
+import {
+  type EnvironmentId,
+  type NukoBotCandidate,
+  nukoIsBot,
+  OrchestratorMcpFailure,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+
+import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { nukoAttestedTurn, nukoCallerRunFor } from "../botTurnNote.ts";
+import {
+  deriveTaskGrantFromOwnerTurn,
+  isPeerLineageTool,
+  type LineageBundlePayload,
+  type LineageTaskGrant,
+  PEER_BUNDLE_MAX_AGE_MS,
+  PEER_RULE_BUNDLE_HEADER,
+  PEER_TASK_GRANT_HEADER,
+  signPeerLineageBundleHeader,
+  signPeerTaskGrantHeader,
+  type VerifiedPeerLineageBundle,
+  verifyPeerLineageBundleHeader,
+  verifyPeerTaskGrantHeader,
+} from "./lineage.ts";
+import { activeConstitutionStore, type ConstitutionStore } from "./store.ts";
+
+type LaunchCaller =
+  | (NukoBotCandidate<object> & {
+      readonly id: ThreadId;
+      readonly title?: string | undefined;
+    })
+  | undefined;
+
+export interface PeerLaunchBindingExpectation {
+  readonly tool: "t3_thread_launch" | "delegate_task";
+  readonly clientRequestId?: string | undefined;
+}
+
+const orchestrationError = (message: string) => () =>
+  new OrchestratorMcpFailure({ code: "orchestration_error", message });
+
+/**
+ * Derives a server-attested task merge grant for a Bot's active turn when the owner's own message(s)
+ * started the turn (direct chat or picked card option). Preserves merge holds across steers in the
+ * same turn and timestamps the grant using the latest owner message's recorded creation time.
+ */
+export const nukoDeriveBotTurnTaskGrant = Effect.fn("NukoConstitution.deriveBotTurnTaskGrant")(
+  function* (
+    botThreadId: ThreadId,
+    options?: {
+      readonly callerRun?: { readonly id: RunId; readonly enteredAt: number } | null | undefined;
+      readonly threads?:
+        | Pick<
+            ThreadManagementService.ThreadManagementServiceShape,
+            "getThreadShell" | "getThreadRecords"
+          >
+        | undefined;
+    },
+  ): Effect.fn.Return<
+    { readonly grant: LineageTaskGrant; readonly ownerText: string } | undefined
+  > {
+    const threads =
+      options?.threads ??
+      Option.getOrUndefined(
+        yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService),
+      );
+    if (threads === undefined) return undefined;
+    const callerRun =
+      options?.callerRun !== undefined
+        ? options.callerRun
+        : yield* nukoCallerRunFor(threads, botThreadId);
+    if (callerRun === null) return undefined;
+    const turn = yield* nukoAttestedTurn(threads, botThreadId, callerRun);
+    if (turn === undefined) return undefined;
+    if (turn.byOwner && turn.starter !== undefined) {
+      const ownerMsgs = [turn.starter, ...turn.steers];
+      const latestOwner = ownerMsgs.at(-1)!;
+      const grantedAtMs = DateTime.toEpochMillis(latestOwner.createdAt);
+      const grant = deriveTaskGrantFromOwnerTurn({
+        byOwner: true,
+        originBotThreadId: botThreadId,
+        originRunId: turn.runId,
+        grantedAtMs,
+        ownerMessages: ownerMsgs.map((msg) => msg.text),
+      });
+      return grant === undefined
+        ? undefined
+        : { grant, ownerText: ownerMsgs.map((msg) => msg.text).join("\n") };
+    }
+    // In a non-the owner-started turn (e.g. a CI/watch wake), an attested the owner steer never mints new
+    // approval, but an explicit veto ("don't merge") must take effect immediately.
+    if (turn.steers.length > 0) {
+      const latestSteer = turn.steers.at(-1)!;
+      const vetoGrant = deriveTaskGrantFromOwnerTurn({
+        byOwner: true,
+        originBotThreadId: botThreadId,
+        originRunId: turn.runId,
+        grantedAtMs: DateTime.toEpochMillis(latestSteer.createdAt),
+        ownerMessages: turn.steers.map((msg) => msg.text),
+      });
+      if (vetoGrant?.mergeWithheld === true) {
+        return {
+          grant: vetoGrant,
+          ownerText: turn.steers.map((msg) => msg.text).join("\n"),
+        };
+      }
+    }
+    return undefined;
+  },
+  Effect.catchCause(() => Effect.undefined),
+);
+
+/** A verified bundle from a linked peer, when this request carries one. */
+const linkedPeerBundle = Effect.gen(function* () {
+  const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+  return Option.isSome(scope) && scope.value.client?.linked === true
+    ? scope.value.client.nukoRuleBundle
+    : undefined;
+});
+
+/** A forwarded launch or send that carries a rule bundle needs a request id to bind it to. */
+export const nukoEnsureForwardedRequestId = (
+  existing: unknown,
+  hasBundle: boolean,
+): string | undefined => {
+  if (typeof existing === "string" && existing.trim() !== "") return existing;
+  return hasBundle ? `nuko-peer:${NodeCrypto.randomUUID()}` : undefined;
+};
+
+/**
+ * Stores a server-signed rule bundle for a launched worker: from a Bot (hop 1), a worker (hop 2+),
+ * or a verified full-access peer. A launch that fails before it commits removes the bundle; one
+ * that fails after (for example, while replying) keeps it.
+ */
+export const nukoPropagateRuleBundleAroundLaunch =
+  <E2, R2>(
+    caller: LaunchCaller,
+    workerThreadId: ThreadId,
+    replaying: boolean,
+    acceptedMeanwhile: Effect.Effect<boolean, E2, R2>,
+    options?: {
+      readonly store?: ConstitutionStore | undefined;
+      readonly launchBinding?: PeerLaunchBindingExpectation | undefined;
+    },
+  ) =>
+  <A, E, R>(
+    launch: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E | E2 | OrchestratorMcpFailure, R | R2> =>
+    Effect.gen(function* () {
+      const store = options?.store ?? activeConstitutionStore();
+      const alreadyAccepted = replaying || (yield* acceptedMeanwhile);
+      if (alreadyAccepted && store.getVerifiedThreadBundle(workerThreadId) !== null) {
+        return yield* launch;
+      }
+      let peer: VerifiedPeerLineageBundle | undefined;
+      const expected = options?.launchBinding;
+      const candidate = caller === undefined ? yield* linkedPeerBundle : undefined;
+      if (
+        candidate !== undefined &&
+        expected !== undefined &&
+        candidate.binding.tool === expected.tool &&
+        candidate.binding.clientRequestId !== "" &&
+        candidate.binding.clientRequestId === expected.clientRequestId
+      ) {
+        const claimed = yield* store
+          .claimPeerBundleSignature(
+            candidate.signature,
+            workerThreadId,
+            candidate.binding.issuedAtMs + PEER_BUNDLE_MAX_AGE_MS,
+          )
+          .pipe(Effect.mapError(orchestrationError("Could not record the peer rule bundle.")));
+        if (claimed) peer = candidate;
+      }
+      const parentIsBot = nukoIsBot(caller, true);
+      const derived =
+        caller !== undefined && parentIsBot
+          ? yield* nukoDeriveBotTurnTaskGrant(caller.id)
+          : undefined;
+      const taskGrant = derived?.grant;
+      const issued = yield* store
+        .issueChildBundle({
+          childThreadId: workerThreadId,
+          parentThreadId: caller?.id,
+          parentIsBot,
+          parentName: caller?.title,
+          ...(taskGrant === undefined ? {} : { taskGrant }),
+          incomingPeerBundle: peer?.payload,
+          incomingPeerIssuedAtMs: peer?.binding.issuedAtMs,
+        })
+        .pipe(
+          Effect.mapError(
+            orchestrationError("Could not persist the worker's inherited rule bundle."),
+          ),
+        );
+      if (issued === null || alreadyAccepted) return yield* launch;
+      return yield* launch.pipe(
+        Effect.onError(() =>
+          acceptedMeanwhile.pipe(
+            Effect.orElseSucceed(() => true),
+            Effect.flatMap((committed) =>
+              committed ? Effect.void : Effect.ignore(store.deleteThreadBundle(workerThreadId)),
+            ),
+          ),
+        ),
+      );
+    }).pipe(Effect.withSpan("Nuko.propagateRuleBundleAroundLaunch"));
+
+/** Updates a linked worker's bundle when its origin Bot sends it a follow-up turn. */
+export const nukoReconcileLinkedWorkerBundle = Effect.fn(
+  "NukoConstitution.reconcileLinkedWorkerBundle",
+)(function* (
+  workerThreadId: ThreadId,
+  clientRequestId: string | undefined,
+  store: ConstitutionStore = activeConstitutionStore(),
+) {
+  const peer = yield* linkedPeerBundle;
+  if (
+    peer === undefined ||
+    peer.binding.tool !== "t3_thread_send" ||
+    peer.binding.clientRequestId === "" ||
+    peer.binding.clientRequestId !== clientRequestId
+  ) {
+    return;
+  }
+  const claimed = yield* store
+    .claimPeerBundleSignature(
+      peer.signature,
+      workerThreadId,
+      peer.binding.issuedAtMs + PEER_BUNDLE_MAX_AGE_MS,
+    )
+    .pipe(Effect.orElseSucceed(() => false));
+  if (!claimed) return;
+  yield* Effect.ignore(
+    store.reconcilePeerThreadBundle(workerThreadId, peer.payload, peer.binding.issuedAtMs),
+  );
+});
+
+/** Synchronously updates a local worker's task grant when its Bot sends a follow-up in a turn the owner started. */
+export const nukoReconcileLocalWorkerTaskGrant = Effect.fn(
+  "NukoConstitution.reconcileLocalWorkerTaskGrant",
+)(function* (workerThreadId: ThreadId, store: ConstitutionStore = activeConstitutionStore()) {
+  const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+  if (Option.isNone(scope) || scope.value.thread?.bot !== true) return;
+  const botThreadId = scope.value.thread.threadId;
+  const derived = yield* nukoDeriveBotTurnTaskGrant(botThreadId);
+  if (derived === undefined) return;
+  yield* Effect.ignore(store.reconcileLocalTaskGrant(workerThreadId, botThreadId, derived.grant));
+});
+
+export interface ForwardedLineageBundle {
+  readonly payload: LineageBundlePayload;
+  /** Capture time, so a snapshot signed late still sorts before a newer one. */
+  readonly capturedAtMs: number;
+}
+
+/** Captures the caller's bundle for a linked launch or send. */
+export const nukoForwardRuleBundlePayload = Effect.fn("NukoConstitution.forwardRuleBundlePayload")(
+  function* (
+    caller: LaunchCaller,
+    toolName: string,
+    store: ConstitutionStore = activeConstitutionStore(),
+  ): Effect.fn.Return<ForwardedLineageBundle | undefined> {
+    if (caller === undefined || !isPeerLineageTool(toolName)) return undefined;
+    const callerIsBot = nukoIsBot(caller, true);
+    const derived = callerIsBot ? yield* nukoDeriveBotTurnTaskGrant(caller.id) : undefined;
+    const taskGrant = derived?.grant;
+    const payload = store.buildForwardedBundlePayload({
+      callerThreadId: caller.id,
+      callerIsBot,
+      callerName: caller.title ?? caller.id,
+      ...(taskGrant === undefined ? {} : { taskGrant }),
+    });
+    if (payload === null) return undefined;
+    return {
+      payload,
+      capturedAtMs: store.nextSnapshotIssuedAtMs(yield* Clock.currentTimeMillis),
+    };
+  },
+);
+
+/** Signs `x-nuko-rule-bundle` only on full-access links, bound to the sender and request. */
+export const nukoPeerRuleBundleHeader = Effect.fn("NukoConstitution.peerRuleBundleHeader")(
+  function* (
+    bundle: ForwardedLineageBundle | undefined,
+    access: string,
+    context: {
+      readonly bearerToken: string;
+      readonly senderEnvironmentId: EnvironmentId;
+      readonly senderThreadId: ThreadId;
+      readonly tool: string;
+      readonly clientRequestId?: string | undefined;
+    },
+  ) {
+    if (bundle === undefined || access !== "full-access" || !isPeerLineageTool(context.tool)) {
+      return {};
+    }
+    const clientRequestId = context.clientRequestId?.trim() ?? "";
+    if (clientRequestId === "") {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "Forwarded rule bundle requires a non-empty clientRequestId.",
+      });
+    }
+    const binding = {
+      senderEnvironmentId: context.senderEnvironmentId,
+      senderThreadId: context.senderThreadId,
+      tool: context.tool,
+      clientRequestId,
+      issuedAtMs: bundle.capturedAtMs,
+    } as const;
+    const encoded = signPeerLineageBundleHeader(bundle.payload, binding, context.bearerToken);
+    if (encoded === undefined) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "Inherited rule bundle could not be encoded for the linked call.",
+      });
+    }
+    const grantEncoded =
+      bundle.payload.taskGrant === undefined
+        ? undefined
+        : signPeerTaskGrantHeader(bundle.payload.taskGrant, binding, context.bearerToken);
+    const headers: Record<string, string> = { [PEER_RULE_BUNDLE_HEADER]: encoded };
+    if (grantEncoded !== undefined) headers[PEER_TASK_GRANT_HEADER] = grantEncoded;
+    return headers;
+  },
+);
+
+/** Verifies `x-nuko-rule-bundle` (and optional sibling `x-nuko-task-grant`) on a full-access link. */
+export const nukoReadPeerRuleBundleHeader = (
+  headers: Readonly<Record<string, string | undefined>>,
+  access: string,
+  peerEnvironmentId: EnvironmentId | undefined,
+  senderThreadId: ThreadId,
+  bearerToken: string,
+  nowMs: number,
+): VerifiedPeerLineageBundle | undefined => {
+  if (access !== "full-access" || peerEnvironmentId === undefined) return undefined;
+  const verified = verifyPeerLineageBundleHeader(headers[PEER_RULE_BUNDLE_HEADER], {
+    bearerToken,
+    senderEnvironmentId: peerEnvironmentId,
+    senderThreadId,
+    nowMs,
+  });
+  if (verified === undefined) return undefined;
+  const taskGrant = verifyPeerTaskGrantHeader(headers[PEER_TASK_GRANT_HEADER], {
+    bearerToken,
+    binding: verified.binding,
+  });
+  return taskGrant === undefined
+    ? verified
+    : { ...verified, payload: { ...verified.payload, taskGrant } };
+};

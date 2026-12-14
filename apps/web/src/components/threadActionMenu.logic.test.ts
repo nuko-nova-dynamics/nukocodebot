@@ -82,6 +82,26 @@ describe("buildThreadActionMenuItems", () => {
     expect(items.find((item) => item.id === "turn-into-project")?.disabled).toBe(true);
     expect(items.find((item) => item.id === "continue-elsewhere")?.disabled).toBe(true);
   });
+
+  it("gives a Bot only the actions that apply to it, with its worker muting", () => {
+    const bot = (mutesWorkers: boolean) =>
+      buildThreadActionMenuItems({
+        ...baseState,
+        branch: "main",
+        canTurnIntoProject: true,
+        grouping: { isBot: true, isGrouped: false, hasWorkers: true, mutesWorkers },
+      }).map((item) => item.id);
+    expect(bot(false)).toEqual([
+      "rename",
+      "mute-workers",
+      "mark-unread",
+      "ungroup",
+      "copy",
+      "archive",
+      "delete",
+    ]);
+    expect(bot(true)).toContain("unmute-workers");
+  });
 });
 
 describe("buildSidebarThreadMenuItems", () => {

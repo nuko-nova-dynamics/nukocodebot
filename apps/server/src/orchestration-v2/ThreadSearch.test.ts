@@ -8,6 +8,7 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2DomainEvent,
   IssueTrackerKind,
   type ThreadIssueLink,
@@ -599,6 +600,236 @@ it.layer(layerTest)("ThreadSearch filters before it ranks", (it) => {
         assert.deepEqual((yield* search.search({ query: hidden })).matches, [], hidden);
       }
     }),
+  );
+  it.effect(
+    "skips Bot question-card delivery messages when their card is drawn, keeping unanchored answers searchable",
+    () =>
+      Effect.gen(function* () {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const search = yield* ThreadSearch.ThreadSearch;
+        const project = ProjectId.make("project:bot-card-search");
+        const bot = ThreadId.make("thread:bot-card-search");
+        const botCreated = thread(bot, project);
+        if (botCreated.type !== "thread.created") return;
+        const askRunId = RunId.make(`run:${bot}:ask`);
+        const cardEvent: OrchestrationV2DomainEvent = {
+          id: EventId.make(`item:${bot}:card`),
+          type: "turn-item.updated",
+          threadId: bot,
+          providerInstanceId,
+          occurredAt: at(1),
+          payload: {
+            id: TurnItemId.make(`turn-item:${bot}:card`),
+            threadId: bot,
+            runId: askRunId,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "completed",
+            title: "Ask Alex a question",
+            startedAt: at(1),
+            completedAt: at(1),
+            updatedAt: at(1),
+            type: "dynamic_tool",
+            toolName: "mcp__t3-code__t3_bot_ask",
+            input: {},
+            output: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  nukoChat: {
+                    kind: "question",
+                    questionId: "q-card-drawn",
+                    question: "Ship tonight?",
+                    options: [{ label: "Yes" }, { label: "No" }],
+                  },
+                }),
+              },
+            ],
+          },
+        };
+        const mentionCardEvent: OrchestrationV2DomainEvent = {
+          id: EventId.make(`item:${bot}:card-mention`),
+          type: "turn-item.updated",
+          threadId: bot,
+          providerInstanceId,
+          occurredAt: at(2),
+          payload: {
+            id: TurnItemId.make(`turn-item:${bot}:card-mention`),
+            threadId: bot,
+            runId: askRunId,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2,
+            status: "completed",
+            title: "Ask Alex a question",
+            startedAt: at(2),
+            completedAt: at(2),
+            updatedAt: at(2),
+            type: "dynamic_tool",
+            toolName: "mcp__t3-code__t3_bot_ask",
+            input: {},
+            output: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  nukoChat: {
+                    kind: "question",
+                    questionId: "q-card-followup",
+                    // Mentioning the unanchored id in another card's text must not suppress it.
+                    question: "Follow up on q-card-unanchored?",
+                    options: [{ label: "Yes" }, { label: "No" }],
+                  },
+                }),
+              },
+            ],
+          },
+        };
+        yield* createProject(project);
+        yield* Effect.forEach(
+          [
+            {
+              ...botCreated,
+              payload: {
+                ...botCreated.payload,
+                botConfig: { enabled: true as const, muteChildren: false },
+              },
+            },
+            cardEvent,
+            mentionCardEvent,
+            message(
+              bot,
+              "nuko-question-answer:q-card-drawn",
+              "user",
+              "> Ship tonight?\n\nquicksilver drawn answer",
+            ),
+            message(
+              bot,
+              "nuko-question-answer:q-card-unanchored",
+              "user",
+              "> Older question?\n\nquicksilver unanchored answer",
+            ),
+          ],
+          projections.apply,
+          { discard: true },
+        );
+        const { matches } = yield* search.search({ query: "quicksilver" });
+        assert.deepEqual(
+          matches.map((match) => match.messageId),
+          [MessageId.make("nuko-question-answer:q-card-unanchored")],
+        );
+      }),
+  );
+
+  it.effect(
+    "backfills past folded Bot card answers so they never crowd an older unanchored answer out of hitLimit",
+    () =>
+      Effect.gen(function* () {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const search = yield* ThreadSearch.ThreadSearch;
+        const project = ProjectId.make("project:bot-card-backfill");
+        const olderThread = ThreadId.make("thread:bot-card-backfill-older");
+        const noiseThread = ThreadId.make("thread:bot-card-backfill-noise");
+        const bot = ThreadId.make("thread:bot-card-backfill-bot");
+        const botCreated = thread(bot, project);
+        if (botCreated.type !== "thread.created") return;
+        const askRunId = RunId.make(`run:${bot}:ask`);
+        const cardEvent: OrchestrationV2DomainEvent = {
+          id: EventId.make(`item:${bot}:card`),
+          type: "turn-item.updated",
+          threadId: bot,
+          providerInstanceId,
+          occurredAt: at(1),
+          payload: {
+            id: TurnItemId.make(`turn-item:${bot}:card`),
+            threadId: bot,
+            runId: askRunId,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "completed",
+            title: "Ask Alex a question",
+            startedAt: at(1),
+            completedAt: at(1),
+            updatedAt: at(1),
+            type: "dynamic_tool",
+            toolName: "mcp__t3-code__t3_bot_ask",
+            input: {},
+            output: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  nukoChat: {
+                    kind: "question",
+                    questionId: "q-backfill-drawn",
+                    question: "Ship tonight?",
+                    options: [{ label: "Yes" }, { label: "No" }],
+                  },
+                }),
+              },
+            ],
+          },
+        };
+        yield* createProject(project);
+        yield* Effect.forEach(
+          [
+            thread(olderThread, project),
+            thread(noiseThread, project),
+            {
+              ...botCreated,
+              payload: {
+                ...botCreated.payload,
+                botConfig: { enabled: true as const, muteChildren: false },
+              },
+            },
+            cardEvent,
+            // Oldest hit: sits at slot 2001 before backfilling past the newest folded answer.
+            message(
+              olderThread,
+              "nuko-question-answer:q-backfill-unanchored",
+              "user",
+              "cinnabar unanchored hit",
+            ),
+          ],
+          projections.apply,
+          { discard: true },
+        );
+        // 1,999 newer matches in noiseThread + 1 newest folded Bot answer = 2,000 initial SQL slots.
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            for (let i = 0; i < 1999; i += 1) {
+              yield* projections.apply(
+                message(noiseThread, `noise-${i}`, "assistant", `cinnabar noise ${i}`),
+              );
+            }
+            yield* projections.apply(
+              message(
+                bot,
+                "nuko-question-answer:q-backfill-drawn",
+                "user",
+                "> Ship tonight?\n\ncinnabar folded hit",
+              ),
+            );
+          }),
+        );
+        const { matches } = yield* search.search({ query: "cinnabar" });
+        const byThread = new Map(matches.map((match) => [match.threadId, match.messageId]));
+        assert.isFalse(byThread.has(bot));
+        assert.equal(
+          byThread.get(olderThread),
+          MessageId.make("nuko-question-answer:q-backfill-unanchored"),
+        );
+      }),
   );
 });
 

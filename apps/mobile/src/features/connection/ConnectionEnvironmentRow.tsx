@@ -54,7 +54,7 @@ export function ConnectionEnvironmentRow(props: {
   readonly opensDetails?: boolean;
   readonly onToggle: () => void;
   readonly onReconnect: (environmentId: EnvironmentId) => void;
-  readonly onRemove: (environmentId: EnvironmentId) => void;
+  readonly onRemove?: ((environmentId: EnvironmentId) => void) | undefined;
   readonly onSetEnabled: (environmentId: EnvironmentId, enabled: boolean) => void;
   readonly onSetPinned?: (environmentId: EnvironmentId, pinned: boolean) => void;
   readonly draftUrl?: string | undefined;
@@ -64,6 +64,7 @@ export function ConnectionEnvironmentRow(props: {
     updates: { readonly displayUrl: string },
   ) => Promise<AtomCommandResult<unknown, unknown>>;
 }) {
+  const { onRemove } = props;
   const gt = useGT();
   const m = useMessages();
   const [localUrl, setLocalUrl] = useState(props.environment.displayUrl);
@@ -261,7 +262,7 @@ export function ConnectionEnvironmentRow(props: {
           ) : null}
           {props.environment.isRelayManaged ? (
             <Text className="text-sm text-foreground-muted">
-              {gt`Managed by ${{ product: "T3 Connect" }}. Tunnel details update automatically.`}
+              {gt`Managed by ${{ product: "Nuko Connect" }}. Tunnel details update automatically.`}
             </Text>
           ) : (
             <ConnectionFormField
@@ -269,7 +270,7 @@ export function ConnectionEnvironmentRow(props: {
               autoCapitalize="none"
               autoCorrect={false}
               keyboardType="url"
-              placeholder="192.168.1.100:8080"
+              placeholder="100.64.0.1:8080"
               value={url}
               onChangeText={setUrl}
             />
@@ -296,12 +297,14 @@ export function ConnectionEnvironmentRow(props: {
                 disabled={!enabled}
                 onPress={() => props.onReconnect(props.environment.environmentId)}
               />
-              <IconButton
-                accessibilityLabel={gt`Remove environment`}
-                icon="trash"
-                variant="danger"
-                onPress={() => props.onRemove(props.environment.environmentId)}
-              />
+              {onRemove ? (
+                <IconButton
+                  accessibilityLabel={gt`Remove environment`}
+                  icon="trash"
+                  variant="danger"
+                  onPress={() => onRemove(props.environment.environmentId)}
+                />
+              ) : null}
             </View>
           ) : (
             <View className="flex-row justify-end gap-2">
@@ -338,19 +341,21 @@ export function ConnectionEnvironmentRow(props: {
                 />
               </Pressable>
 
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={gt`Remove environment`}
-                className="h-[42px] w-[42px] items-center justify-center rounded-[14px] border border-danger-border bg-danger active:opacity-70"
-                onPress={() => props.onRemove(props.environment.environmentId)}
-              >
-                <SymbolView
-                  name="trash"
-                  size={14}
-                  tintColorClassName="accent-danger-foreground"
-                  type="monochrome"
-                />
-              </Pressable>
+              {onRemove ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={gt`Remove environment`}
+                  className="h-[42px] w-[42px] items-center justify-center rounded-[14px] border border-danger-border bg-danger active:opacity-70"
+                  onPress={() => onRemove(props.environment.environmentId)}
+                >
+                  <SymbolView
+                    name="trash"
+                    size={14}
+                    tintColorClassName="accent-danger-foreground"
+                    type="monochrome"
+                  />
+                </Pressable>
+              ) : null}
             </View>
           )}
         </View>

@@ -1090,6 +1090,58 @@ it.effect("publishes a merge for immediate settlement only after host confirmati
   }),
 );
 
+it.effect("reports a confirmed stack merge with the read-back's time, or none when it fails", () =>
+  Effect.gen(function* () {
+    const mergedAt = "2026-09-03T02:00:00.000Z";
+    let readBackFails = false;
+    const base = fakePullRequestProvider(SourceControlProviderKind.make("github"));
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        {
+          ...base,
+          capabilities: { ...base.capabilities, stackActions: true },
+          getChangeRequest: () =>
+            Effect.succeed({ ...hostedChangeRequest("Body"), number: 3, headSha: "ccc" }),
+          getChangeRequestSummary: () =>
+            readBackFails
+              ? Effect.fail(requestFailed)
+              : Effect.succeed({
+                  ...changeRequest(3, mergedAt),
+                  state: "merged" as const,
+                  mergedAt,
+                }),
+          runAction: () => Effect.succeed("merged" as const),
+        },
+      ],
+    });
+    const merges = yield* service.subscribeMerges;
+    const stackMerge = service.runAction({
+      projectId: "p1" as ProjectId,
+      repository: "acme/web",
+      number: 3,
+      action: "merge",
+      expectedHeadSha: "ccc",
+      stackNumber: 50,
+      expectedStackHeads: [{ number: 3, headSha: "ccc" }],
+      replyWithSummary: true,
+    });
+
+    const readBack = yield* stackMerge;
+    assert.strictEqual(readBack?.state, "merged");
+    assert.strictEqual(readBack?.mergedAt, mergedAt);
+    assert.strictEqual(Option.getOrThrow(yield* Stream.runHead(merges)).mergedAt, mergedAt);
+
+    readBackFails = true;
+    const unread = yield* stackMerge;
+    assert.strictEqual(unread?.number, 3);
+    assert.strictEqual(unread?.state, "merged");
+    // Unknown, so the client reads it rather than show a time nobody reported.
+    assert.isFalse(unread !== undefined && "mergedAt" in unread);
+    assert.isNull(Option.getOrThrow(yield* Stream.runHead(merges)).mergedAt);
+  }),
+);
+
 it.effect("runs branch deletion only when the host and viewer support it, never for a stack", () =>
   Effect.gen(function* () {
     let actions = 0;

@@ -1,3 +1,4 @@
+import { nukoServerUpdate } from "~/nuko/serverUpdate"; // nuko:
 import {
   managedNightlyDeniedMessage,
   managedUpdatesDenial,
@@ -82,7 +83,7 @@ export interface SkippedMachine {
 
 // Desktop servers without the desktop control fd (older apps, WSL backends: wsl.exe cannot pass
 // fds) cannot be updated from here, and their desktop app is not necessarily the stale part.
-const UPDATE_ON_THAT_MACHINE = msg("update T3 Code on that machine");
+const UPDATE_ON_THAT_MACHINE = msg("update Nuko on that machine");
 
 /** The registry can know a release this app's own check has not found yet. Only a newer release on
  * the app's track raises the version servers move to. */
@@ -113,9 +114,12 @@ export function collectServerUpdateTargets(
   for (const machine of machines) {
     const config = machine.serverConfig;
     if (machine.hostedByThisApp) continue;
+    const nuko = nukoServerUpdate(config, resolve); // nuko:
     if (
       config !== null &&
-      resolveVersionMismatch(config.environment.serverVersion, targetVersion) === null
+      (nuko === undefined // nuko:
+        ? resolveVersionMismatch(config.environment.serverVersion, targetVersion) === null
+        : nuko.status === "current") // nuko:
     ) {
       continue;
     }
@@ -126,6 +130,10 @@ export function collectServerUpdateTargets(
       skip(unavailable ?? resolve(msg("not connected")));
       continue;
     }
+    if (nuko?.status === "unknown") {
+      skip(nuko.reason);
+      continue;
+    } // nuko:
     const selfUpdate = resolveServerSelfUpdateCapability(config);
     const managedDenial = managedMachineUpdateDenial(
       config,
@@ -149,6 +157,7 @@ export function collectServerUpdateTargets(
     // A desktop app installs its own track's newest release. Nightly builds run ahead of Stable, so a
     // Nightly host behind a Stable target has something newer; a Stable host may not.
     if (
+      nuko === undefined && // nuko: a Nuko server follows commits, not package channels.
       serverChannel !== cliReleaseChannelOf(targetVersion) &&
       (selfUpdate !== "desktop-managed" || serverChannel === "stable")
     ) {
@@ -161,7 +170,7 @@ export function collectServerUpdateTargets(
       selfUpdate,
       installation: config.environment.capabilities.serverInstallation,
       desktopAppUpdate,
-      targetVersion,
+      targetVersion: nuko?.status === "behind" ? nuko.targetVersion : targetVersion, // nuko:
     };
     targets.push(target);
   }
@@ -495,6 +504,7 @@ export type UpdateRunMachineStatus =
   | "providers"
   | "waiting"
   | "downloading"
+  | "installing"
   | "restarting"
   | "done"
   | "failed";
@@ -526,6 +536,8 @@ export function resolveUpdateRunMachineStatus(
   serverState: ServerUpdateState,
 ): UpdateRunMachineStatus {
   if (machine.result !== null) return machine.result;
+  // nuko: a Nuko server builds and waits for its threads before it restarts.
+  if (serverState.status === "running" && serverState.stage === "installing") return "installing";
   if (machine.handedOffVersion !== null) return "restarting";
   if (phase === "providers" && machine.updatesProviders) return "providers";
   if (machine.server !== null && serverState.status === "running") {
@@ -548,10 +560,13 @@ export function resolveRestoredRetry(
   const current = machines.find(({ environmentId }) => environmentId === machine.environmentId);
   if (current === undefined) return null;
   const config = current.serverConfig;
+  const nuko = nukoServerUpdate(config, m, targetVersion); // nuko:
   if (
     current.connected &&
     config !== null &&
-    resolveVersionMismatch(config.environment.serverVersion, targetVersion) === null
+    (nuko === undefined // nuko:
+      ? resolveVersionMismatch(config.environment.serverVersion, targetVersion) === null
+      : nuko.status === "current") // nuko:
   ) {
     return "current";
   }
@@ -685,6 +700,7 @@ export const RUN_STATUS_LABELS: Record<UpdateRunMachineStatus, string> = {
   providers: msg("updating providers"),
   waiting: msg("waiting"),
   downloading: msg("downloading"),
+  installing: msg("installing"),
   restarting: msg("restarting"),
   done: msg("done"),
   failed: msg("failed"),

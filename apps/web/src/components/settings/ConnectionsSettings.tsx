@@ -1,3 +1,4 @@
+import { NukoPrimaryUpdateRow } from "../../nuko/NukoPrimaryUpdateRow"; // nuko:
 import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
@@ -6,6 +7,7 @@ import { useSearch } from "@tanstack/react-router";
 import { ChevronRightIcon, EllipsisIcon, PencilIcon, PinIcon, PinOffIcon } from "lucide-react";
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import { Fragment, type ReactNode, useState } from "react";
+import { NukoStandbyRequests } from "~/nuko/standby/NukoStandbyEnrollments"; // nuko:
 import { T, useGT, useMessages, Var, plural, part } from "gt-react";
 import {
   AuthAccessReadScope,
@@ -126,6 +128,7 @@ import { useUpdateEnvironmentSettings } from "~/hooks/useSettings";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { environmentIdsKey } from "~/state/environmentAtomList";
 import { environmentUpdateStatesAtom, serverEnvironment } from "~/state/server";
+import { nukoUpdateProgressText } from "@t3tools/client-runtime/state/server";
 import {
   ServerUpdateAction,
   ServerUpdateProgress,
@@ -313,16 +316,16 @@ function ConnectionsSettingsContent({
   );
   const savedServerUpdateStates = savedEnvironments.map((environment, index) => ({
     environment,
-    updateStatus: savedUpdateStates[index]!.status,
+    updateState: savedUpdateStates[index]!,
   }));
   const savedServerUpdateTargets = savedServerUpdateStates.flatMap(
-    ({ environment, updateStatus }): ServerUpdateTarget[] => {
+    ({ environment, updateState }): ServerUpdateTarget[] => {
       const mismatch = resolveServerConfigVersionMismatch(environment.serverConfig, m);
       const selfUpdate = resolveServerSelfUpdateCapability(environment.serverConfig);
       const desktopAppUpdate = supportsDesktopAppUpdate(environment.serverConfig);
       if (
         !mismatch ||
-        updateStatus === "running" ||
+        updateState.status === "running" ||
         !environment.entry.enabled ||
         environment.connection.phase !== "connected" ||
         isDesktopLocalConnectionTarget(environment.entry.target) ||
@@ -433,6 +436,42 @@ function ConnectionsSettingsContent({
   const primaryServerUpdateState = useAtomValue(
     serverEnvironment.updateStateAtom(primaryEnvironmentId),
   );
+  // nuko: the web app can be hosted by a source-build server too.
+  const primarySource = primaryServerConfig?.environment.capabilities.nukoUpdate;
+  const primarySourceTarget =
+    primaryEnvironment && primarySource && primaryVersionMismatch
+      ? {
+          environmentId: primaryEnvironment.environmentId,
+          serverLabel: primaryEnvironment.label,
+          selfUpdate: resolveServerSelfUpdateCapability(primaryServerConfig),
+          targetVersion: primaryVersionMismatch.clientVersion,
+        }
+      : null;
+  const allServerUpdateTargets =
+    primarySourceTarget && primaryServerUpdateState.status !== "running"
+      ? [...savedServerUpdateTargets, primarySourceTarget]
+      : savedServerUpdateTargets;
+  const omittedNukoMachines = savedServerUpdateStates.flatMap(({ environment, updateState }) => {
+    if (
+      allServerUpdateTargets.some(
+        ({ environmentId }) => environmentId === environment.environmentId,
+      )
+    )
+      return [];
+    const source = environment.serverConfig?.environment.capabilities.nukoUpdate;
+    const reason =
+      !environment.entry.enabled || environment.connection.phase !== "connected"
+        ? gt`Not connected`
+        : updateState.status === "running"
+          ? (nukoUpdateProgressText(updateState, m) ?? gt`Update is still running.`)
+          : !source
+            ? gt`Updates unavailable`
+            : source.latestCommit === source.installedCommit
+              ? gt`You are up to date.`
+              : gt`Check for updates`;
+    return [{ label: environment.label, reason }];
+  }); // nuko:
+
   const [isAdvertisedEndpointListExpanded, setIsAdvertisedEndpointListExpanded] = useState(false);
   const defaultAdvertisedEndpointKey = useUiStateStore(
     (state) => state.defaultAdvertisedEndpointKey,
@@ -1134,7 +1173,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
         {desktopWslState.enabled ? (
           <SettingsRow
             title={gt`WSL only`}
-            description={gt`Run only the WSL backend. T3 Code restarts when this changes.`}
+            description={gt`Run only the WSL backend. Nuko restarts when this changes.`}
             className="bg-muted/20 pl-7 sm:pl-8"
             control={
               <Switch
@@ -1568,8 +1607,8 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 </AlertDialogTitle>
                 <AlertDialogDescription>
                   {pendingDesktopServerExposureMode === "network-accessible"
-                    ? gt`Let your other devices connect to T3 Code over the network. Pair devices to give them access. T3 Code will restart.`
-                    : gt`Devices connected over your local network will disconnect. Existing tunnels, such as T3 Connect or Tailscale HTTPS, keep working. T3 Code will restart.`}
+                    ? gt`Let your other devices connect to Nuko over the network. Pair devices to give them access. Nuko will restart.`
+                    : gt`Devices connected over your local network will disconnect. Existing tunnels, such as Nuko Connect or Tailscale HTTPS, keep working. Nuko will restart.`}
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
@@ -1627,15 +1666,15 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 <AlertDialogDescription>
                   {pendingWslChange?.kind === "disable"
                     ? pendingWslChange.wasWslOnly
-                      ? gt`T3 Code will restart on the Windows backend. Threads and projects opened against WSL stay safe inside the distro and become available again when you re-enable WSL.`
-                      : gt`The WSL backend will stop. Threads and projects opened against WSL stay safe inside the distro, but they'll be unavailable in T3 Code until you re-enable WSL.`
+                      ? gt`Nuko will restart on the Windows backend. Threads and projects opened against WSL stay safe inside the distro and become available again when you re-enable WSL.`
+                      : gt`The WSL backend will stop. Threads and projects opened against WSL stay safe inside the distro, but they'll be unavailable in Nuko until you re-enable WSL.`
                     : pendingWslChange?.kind === "distro"
-                      ? gt`T3 Code will restart the WSL backend on the new distro. Sessions still running on the current distro will be interrupted.`
+                      ? gt`Nuko will restart the WSL backend on the new distro. Sessions still running on the current distro will be interrupted.`
                       : pendingWslChange?.kind === "enable"
                         ? gt`Run the WSL backend alongside the Windows one, or stop the Windows backend and use only WSL? You can change this later from Settings.`
                         : pendingWslChange?.nextValue
-                          ? gt`T3 Code will restart and start only the WSL backend. Your Windows-side projects won't be accessible until you turn this off again.`
-                          : gt`T3 Code will restart and bring the Windows backend back up alongside WSL.`}
+                          ? gt`Nuko will restart and start only the WSL backend. Your Windows-side projects won't be accessible until you turn this off again.`
+                          : gt`Nuko will restart and bring the Windows backend back up alongside WSL.`}
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
@@ -1723,7 +1762,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                   <T>Disable Tailscale HTTPS?</T>
                 </AlertDialogTitle>
                 <AlertDialogDescription>
-                  <T>T3 Code will restart the local backend without Tailscale Serve.</T>
+                  <T>Nuko will restart the local backend without Tailscale Serve.</T>
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
@@ -1764,7 +1803,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 </DialogTitle>
                 <DialogDescription>
                   <T>
-                    T3 Code will restart the local backend with Tailscale Serve enabled and ask
+                    Nuko will restart the local backend with Tailscale Serve enabled and ask
                     Tailscale to proxy HTTPS traffic to this backend.
                   </T>
                 </DialogDescription>
@@ -1877,8 +1916,12 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
         }
         headerAction={
           <div className="flex items-center gap-1">
-            {savedServerUpdateTargets.length > 0 ? (
-              <ServerUpdatesAction targets={savedServerUpdateTargets} variant="ghost-muted" />
+            {allServerUpdateTargets.length > 0 ? ( // nuko:
+              <ServerUpdatesAction
+                targets={allServerUpdateTargets}
+                omitted={omittedNukoMachines}
+                variant="ghost-muted"
+              />
             ) : null}
             {/* Actions on several machines at once, such as linking several, go here. */}
             <AddEnvironmentDialog
@@ -1894,6 +1937,17 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           </div>
         }
       >
+        {
+          primaryEnvironment && primarySource ? (
+            <NukoPrimaryUpdateRow
+              environmentId={primaryEnvironment.environmentId}
+              label={primaryEnvironment.label}
+              source={primarySource}
+              state={primaryServerUpdateState}
+              target={primarySourceTarget}
+            />
+          ) : null /* nuko: */
+        }
         {environmentsView === "map" ? (
           <EnvironmentsMap
             footerId={searchableSetting("linked-environments").id}
@@ -1981,6 +2035,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             />
           ))
         : null}
+      <NukoStandbyRequests hosts={peerLinkHosts} /* nuko: in the map and the list */ />
       <LoadBalancingSettings environments={loadBalancingEnvironments} />
       <PullRequestRoutingSettings environments={loadBalancingEnvironments} />
     </SettingsPageContainer>

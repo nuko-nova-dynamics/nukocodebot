@@ -8,6 +8,7 @@ import {
   type MobileThemeVariables,
 } from "../../lib/mobileTheme";
 import type { SegmentedControlProps } from "./SegmentedControl.types";
+import { NUKO_GLASS_THEME_ID } from "@t3tools/shared/themePalettes";
 
 export function segmentedControlColors(
   colors: MobileThemeVariables,
@@ -20,7 +21,7 @@ export function segmentedControlColors(
   const card = variant === "card";
   const accent =
     colors[themeId === "material-you" ? "--color-primary" : "--color-prominent-action"];
-  const trackColor = card
+  let trackColor = card
     ? dark
       ? colors["--color-screen"]
       : flattenThemeColor(
@@ -32,6 +33,14 @@ export function segmentedControlColors(
   if (card && !dark) selectedColor = colors["--color-screen"];
   if (dark && (!card || themeId === "t3-code")) {
     selectedColor = flattenThemeColor(themeColorWithAlpha(accent, 0.32), colors["--color-screen"]);
+  }
+  // nuko: over Glass's light sky the selection is a white lens on a darker track, as on iOS.
+  if (themeId === NUKO_GLASS_THEME_ID && !dark && !card) {
+    trackColor = flattenThemeColor(
+      themeColorWithAlpha(colors["--color-foreground"], 0.1),
+      colors["--color-screen"],
+    );
+    selectedColor = "#ffffff";
   }
   let selectedTextColor =
     colors[!card && dark ? "--color-foreground" : "--color-secondary-foreground"];

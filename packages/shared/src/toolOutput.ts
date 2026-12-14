@@ -15,6 +15,8 @@ import {
   readMcpAppReference,
   type McpAppReference,
 } from "./mcpApp.ts";
+import { NUKO_SENDS_TO_USER } from "./nuko/toolPresentation.ts"; // nuko:
+import { nukoCompactChatOutput } from "./nuko/chatEvent.ts"; // nuko:
 import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
 
 export const SEND_TO_USER_TOOL_NAME = "send_to_user";
@@ -62,6 +64,7 @@ interface CompactToolOutput {
   guides?: Array<{ outcome: "started" | "running" | "failed" }>;
   checks?: Array<{ rerun: boolean }>;
   sentMessage?: string;
+  urgent?: true;
 }
 
 function readResult(value: unknown, budget: ResultReadBudget, depth = 0): ResultEnvelope {
@@ -191,6 +194,7 @@ export function compactDynamicToolOutput(
       data.sentMessage.length <= SEND_TO_USER_MAX_LENGTH
     ) {
       output.sentMessage = data.sentMessage;
+      if (data.urgent === true) output.urgent = true;
     }
     const htmlRender = readHtmlRenderReference(data.htmlRender);
     if (htmlRender !== undefined) output.htmlRender = htmlRender;
@@ -208,6 +212,7 @@ export function compactDynamicToolOutput(
         }
       }
     }
+    nukoCompactChatOutput(data, output); // nuko: a Bot tool's line in its chat
 
     if (Array.isArray(data.threads)) {
       let complete = data.threads.length <= MAX_THREADS;
@@ -276,18 +281,35 @@ export function htmlRenderFromToolItem(item: {
 }
 
 /** The text `send_to_user` showed the user, which clients render as the agent's own words. */
-export function sentMessageFromToolItem(item: {
+function sentOutput(item: {
   readonly toolName: string | null | undefined;
   readonly output?: unknown;
-}): string | undefined {
+}) {
   if (
     item.toolName !== OPENCODE_CODE_MODE_TOOL_NAME &&
-    resolveT3McpToolId(item.toolName) !== SEND_TO_USER_TOOL_NAME
+    resolveT3McpToolId(item.toolName) !== SEND_TO_USER_TOOL_NAME &&
+    !NUKO_SENDS_TO_USER.has(resolveT3McpToolId(item.toolName) ?? "") // nuko:
   ) {
     return undefined;
   }
   const output = compactDynamicToolOutput(item.output);
-  return output?.isError ? undefined : output?.sentMessage;
+  return output?.isError ? undefined : output;
+}
+
+export function sentMessageFromToolItem(item: {
+  readonly toolName: string | null | undefined;
+  readonly output?: unknown;
+}): string | undefined {
+  return sentOutput(item)?.sentMessage;
+}
+
+/** Whether a sent message was flagged urgent (`send_to_user` with `urgent: true`). */
+export function sentUrgentFromToolItem(item: {
+  readonly toolName: string | null | undefined;
+  readonly output?: unknown;
+}): boolean {
+  const output = sentOutput(item);
+  return output?.sentMessage !== undefined && output.urgent === true;
 }
 
 /** The thread-owned file `preview_recording_stop` stored for the agent. */

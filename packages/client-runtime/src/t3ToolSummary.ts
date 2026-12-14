@@ -2600,6 +2600,98 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "bot-memory-read": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural({ count }, { one: part`Read its memory ${{ count }} time`, other: part`Read its memory ${{ count }} times` })}`,
+          )
+        : resolve(
+            msg`${plural({ count }, { one: part`Tried to read its memory ${{ count }} time`, other: part`Tried to read its memory ${{ count }} times` })}`,
+          );
+      break;
+    }
+    case "bot-note-read": {
+      const count = countEntities(entityIds("slug"));
+      label = done
+        ? resolve(
+            msg`${plural({ count }, { one: part`Read ${{ count }} note`, other: part`Read ${{ count }} notes` })}`,
+          )
+        : resolve(
+            msg`${plural({ count }, { one: part`Tried to read ${{ count }} note`, other: part`Tried to read ${{ count }} notes` })}`,
+          );
+      break;
+    }
+    case "bot-note-write": {
+      const count = countEntities(entityIds("slug"));
+      label = done
+        ? resolve(
+            msg`${plural({ count }, { one: part`Saved ${{ count }} note`, other: part`Saved ${{ count }} notes` })}`,
+          )
+        : resolve(
+            msg`${plural({ count }, { one: part`Tried to save ${{ count }} note`, other: part`Tried to save ${{ count }} notes` })}`,
+          );
+      break;
+    }
+    case "bot-note-delete": {
+      const count = countEntities(entityIds("slug"));
+      label = done
+        ? resolve(
+            msg`${plural({ count }, { one: part`Deleted ${{ count }} note`, other: part`Deleted ${{ count }} notes` })}`,
+          )
+        : resolve(
+            msg`${plural({ count }, { one: part`Tried to delete ${{ count }} note`, other: part`Tried to delete ${{ count }} notes` })}`,
+          );
+      break;
+    }
+    case "bot-note-search": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural({ count }, { one: part`Searched notes ${{ count }} time`, other: part`Searched notes ${{ count }} times` })}`,
+          )
+        : resolve(
+            msg`${plural({ count }, { one: part`Tried to search notes ${{ count }} time`, other: part`Tried to search notes ${{ count }} times` })}`,
+          );
+      break;
+    }
+    case "bot-preference-save": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural({ count }, { one: part`Saved ${{ count }} preference`, other: part`Saved ${{ count }} preferences` })}`,
+          )
+        : resolve(
+            msg`${plural({ count }, { one: part`Tried to save ${{ count }} preference`, other: part`Tried to save ${{ count }} preferences` })}`,
+          );
+      break;
+    }
+    case "bot-watch-add": {
+      const count = countEntities(
+        selected.map((call) => id(call.input?.threadId) ?? id(call.input?.workflowRunId)),
+      );
+      label = done
+        ? resolve(
+            msg`${plural({ count }, { one: part`Watching ${{ count }} thread or run`, other: part`Watching ${{ count }} threads or runs` })}`,
+          )
+        : resolve(
+            msg`${plural({ count }, { one: part`Tried to watch ${{ count }} thread or run`, other: part`Tried to watch ${{ count }} threads or runs` })}`,
+          );
+      break;
+    }
+    case "bot-watch-remove": {
+      const count = countEntities(
+        selected.map((call) => id(call.input?.threadId) ?? id(call.input?.workflowRunId)),
+      );
+      label = done
+        ? resolve(
+            msg`${plural({ count }, { one: part`Stopped watching ${{ count }} thread or run`, other: part`Stopped watching ${{ count }} threads or runs` })}`,
+          )
+        : resolve(
+            msg`${plural({ count }, { one: part`Tried to stop watching ${{ count }} thread or run`, other: part`Tried to stop watching ${{ count }} threads or runs` })}`,
+          );
+      break;
+    }
   }
   return { label, failedCount };
 }

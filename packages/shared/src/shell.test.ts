@@ -86,7 +86,15 @@ describe("readEnvironmentFromLoginShell", () => {
       ].join("\n"),
     );
 
-    expect(readEnvironmentFromLoginShell("/bin/zsh", ["PATH", "SSH_AUTH_SOCK"], execFile)).toEqual({
+    const environment = {
+      HOME: "/fixture/home",
+      PATH: "/fixture/bootstrap/bin",
+      SHELL: "/bin/zsh",
+      T3CODE_TEST_UNRELATED_MARKER: "not inherited",
+    };
+    expect(
+      readEnvironmentFromLoginShell("/bin/zsh", ["PATH", "SSH_AUTH_SOCK"], execFile, environment),
+    ).toEqual({
       PATH: "/a:/b",
       SSH_AUTH_SOCK: "/tmp/secretive.sock",
     });
@@ -94,6 +102,7 @@ describe("readEnvironmentFromLoginShell", () => {
     expect(execFile).toHaveBeenCalledWith("/bin/zsh", expect.any(Array), {
       encoding: "utf8",
       timeout: 5000,
+      env: { HOME: "/fixture/home", PATH: "/fixture/bootstrap/bin", SHELL: "/bin/zsh" },
       killSignal: "SIGKILL",
       detached: true,
       stdio: ["ignore", "pipe", "ignore"],

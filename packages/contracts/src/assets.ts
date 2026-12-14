@@ -2,8 +2,8 @@ import * as Schema from "effect/Schema";
 
 import { NonNegativeInt, ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
 import {
+  ATTACHMENT_UPLOAD_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
 } from "./chatAttachment.ts";
@@ -132,15 +132,15 @@ const fileAttachmentCreateUploadUrlInput = (maxBytes: number) =>
     ),
   });
 
-/** The server refuses a file past the usual cap unless the upload arrives on a direct route. */
+/** The server refuses a file past the route-independent cap unless the upload arrives on a direct route. */
 export const AttachmentCreateUploadUrlInput = Schema.Union([
   ImageAttachmentCreateUploadUrlInput,
   fileAttachmentCreateUploadUrlInput(PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES),
 ]);
-/** Uploads an agent tool prepares stay within the usual cap. */
+/** Uploads an agent tool prepares stay within the cap every route accepts. */
 export const AgentAttachmentCreateUploadUrlInput = Schema.Union([
   ImageAttachmentCreateUploadUrlInput,
-  fileAttachmentCreateUploadUrlInput(PROVIDER_SEND_TURN_MAX_FILE_BYTES),
+  fileAttachmentCreateUploadUrlInput(ATTACHMENT_UPLOAD_MAX_FILE_BYTES),
 ]);
 export type AttachmentCreateUploadUrlInput = typeof AttachmentCreateUploadUrlInput.Type;
 

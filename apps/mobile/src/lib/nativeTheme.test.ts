@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import { getMobileThemeVariables, MOBILE_THEME_OPTIONS } from "./mobileTheme";
 import { createNativeThemeColors } from "./nativeTheme";
+import { NUKO_GLASS_THEME_ID } from "@t3tools/shared/themePalettes";
+import { glassMobileThemeVariables } from "../features/nuko/glass/glassMobileTheme";
 
 function luminance(hex: string) {
   const channels = [1, 3, 5].map((offset) => {
@@ -29,7 +31,11 @@ describe("native theme colors", () => {
   it.each(cases)(
     "$label $appearance keeps native labels legible on every container",
     ({ themeId, appearance }) => {
-      const colors = createNativeThemeColors(getMobileThemeVariables(themeId, appearance));
+      const colors = createNativeThemeColors(
+        themeId === NUKO_GLASS_THEME_ID // nuko:
+          ? glassMobileThemeVariables("dusk", appearance)
+          : getMobileThemeVariables(themeId, appearance),
+      );
       for (const surface of [
         colors.surface,
         colors.surfaceContainer,

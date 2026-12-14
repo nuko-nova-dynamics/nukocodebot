@@ -1,0 +1,592 @@
+import {
+  applyNukoBotChainUpdate,
+  type NukoBotChainUpdate,
+  type NukoBotTreeEntry,
+  nukoApprovalIsForPerson,
+  nukoApprovalOffers,
+  nukoApprovalSurfacesAt,
+  nukoBotMessageKind,
+  nukoNotifyLevel,
+  nukoIsBot,
+  nukoReportsTo,
+  type EnvironmentId,
+  type NukoBotToolCheck,
+  type NukoBotToolsMachineInspection,
+  type NukoQuestionsWaiting,
+  type RuntimeRequestId,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+
+import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
+import {
+  type UpdateThreadMetadataInput,
+  updateThreadMetadata,
+  type withCommandDispatch,
+} from "../operations/commands.ts";
+import type { EnvironmentThreadShell } from "../state/models.ts";
+import type { ShellCommandReceipt } from "../state/shell.ts";
+import type { NukoRoutineApproval } from "./routines.ts";
+import type * as SecureRandom from "effect/crypto/SecureRandom";
+import type * as Effect from "effect/Effect";
+import { Atom, type AtomRegistry } from "effect/reactivity";
+
+import type * as EnvironmentRegistry from "../connection/registry.ts";
+import {
+  type AtomCommandConcurrency,
+  type AtomCommandScheduler,
+  createEnvironmentCommand,
+} from "../state/runtime.ts";
+import type { createOptimisticThreadLifecycle } from "../state/threadLifecycle.ts";
+import { type BotGroups, botWorkersBoard } from "../state/threadGrouping.ts";
+import type { BotWorkerRequest } from "../state/threadRequests.ts";
+
+type ChainThread = Pick<EnvironmentThreadShell, "environmentId" | "id" | "botConfig" | "lineage">;
+
+const keyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) =>
+  scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+
+/**
+ * Changes whenever a Bot's tool inspection may read differently: the server bumps the revision
+ * when a tool status changes, even at the same count, and a save of the names, provider or home
+ * project changes what it reports too. Null for a thread that is not a Bot.
+ */
+export function nukoBotToolsInspectionKey(
+  thread:
+    | Pick<EnvironmentThreadShell, "botConfig" | "lineage" | "modelSelection">
+    | null
+    | undefined,
+): string | null {
+  if (!nukoIsBot(thread)) return null;
+  const { botConfig, modelSelection } = thread;
+  return JSON.stringify([
+    botConfig.toolsNeedYou?.revision ?? botConfig.toolsNeedYou?.count ?? 0,
+    botConfig.tools ?? null,
+    modelSelection.instanceId,
+    modelSelection.model,
+    botConfig.homeProject ?? null,
+  ]);
+}
+
+/** The secret a row's Add saves: its own name, or the Bot secret an MCP server needs. */
+export const nukoBotToolSecretName = (check: NukoBotToolCheck): string | null =>
+  check.kind === "secret" ? check.name : (check.secret ?? null);
+
+/** The one button a Bot's tool row offers. `messageFirst`: a sign-in that needs a live session. */
+export type NukoBotToolFixButton = "signIn" | "messageFirst" | "addSecret" | "tryAgain" | "remove";
+
+/**
+ * Which button a tool row shows, or null when it needs none. Sign in goes through the Bot's live
+ * provider session. Set up and Ask the Bot get none: no check asks for them yet.
+ */
+export function nukoBotToolFixButton(
+  check: NukoBotToolCheck,
+  activeProviderThreadId: string | null,
+): NukoBotToolFixButton | null {
+  if (check.status !== "missing") return null;
+  switch (check.fix) {
+    case "signIn":
+      if (check.kind !== "mcpServer") return null;
+      return activeProviderThreadId === null ? "messageFirst" : "signIn";
+    case "addSecret":
+      return nukoBotToolSecretName(check) === null ? null : "addSecret";
+    case "tryAgain":
+    case "remove":
+      return check.fix;
+    default:
+      return null;
+  }
+}
+
+/**
+ * What Skills & tools says about another machine: `checking` before its first answer, `live` when
+ * it answered just now, `unreachable` when it did not, with the time of the last answer the Bot's
+ * home kept (null when it has none since it started). `missing` counts the rows that need the user
+ * in the answer shown.
+ */
+export type NukoMachineToolsState =
+  | { readonly kind: "checking" }
+  | { readonly kind: "live"; readonly checkedAt: string; readonly missing: number }
+  /** It answers, but its owner has not approved the Bot there, so it checked nothing. */
+  | { readonly kind: "awaitingApproval" }
+  /**
+   * A managed policy turns linked environments off on the home, so it did not ask; the last
+   * answer is kept. `reason` is the server's denial, null from a server that sent none.
+   */
+  | {
+      readonly kind: "linksOff";
+      readonly lastCheckedAt: string | null;
+      readonly reason: string | null;
+      readonly missing: number;
+    }
+  | {
+      readonly kind: "unreachable";
+      readonly lastCheckedAt: string | null;
+      readonly reason: string | null;
+      readonly missing: number;
+    };
+
+export function nukoMachineToolsState(
+  inspection: NukoBotToolsMachineInspection | null,
+): NukoMachineToolsState {
+  if (inspection === null) return { kind: "checking" };
+  const missing = inspection.checks.filter((check) => check.status === "missing").length;
+  if (inspection.reachable && inspection.checkedAt !== null)
+    return { kind: "live", checkedAt: inspection.checkedAt, missing };
+  if (inspection.awaitingApproval) return { kind: "awaitingApproval" };
+  if (inspection.linksOff)
+    return {
+      kind: "linksOff",
+      lastCheckedAt: inspection.checkedAt,
+      reason: inspection.reason,
+      missing,
+    };
+  return {
+    kind: "unreachable",
+    lastCheckedAt: inspection.checkedAt,
+    reason: inspection.reason,
+    missing,
+  };
+}
+
+/**
+ * Bots in tree order by reporting chain: each Bot, then those who report to it, top-level Bots in
+ * the order given. A chain never leaves its server, so a Bot's manager is found on its own
+ * machine. With no chief and no reporting links the order is exactly the one given.
+ */
+export function nukoBotTreeOf<T extends ChainThread>(
+  candidates: ReadonlyArray<T>,
+): ReadonlyArray<NukoBotTreeEntry<T>> {
+  const bots = candidates.filter((bot) => nukoIsBot(bot));
+  const linked = bots.some(
+    (bot) => bot.botConfig?.chief === true || bot.botConfig?.reportsTo !== undefined,
+  );
+  if (!linked) return bots.map((bot) => ({ bot, depth: 0 }));
+  const children = new Map<string, T[]>();
+  const roots: T[] = [];
+  for (const bot of bots) {
+    const sameMachine = bots.filter((other) => other.environmentId === bot.environmentId);
+    const manager = nukoReportsTo(bot, sameMachine);
+    if (manager === undefined) {
+      roots.push(bot);
+      continue;
+    }
+    const list = children.get(keyOf(manager));
+    if (list === undefined) children.set(keyOf(manager), [bot]);
+    else list.push(bot);
+  }
+  const entries: Array<NukoBotTreeEntry<T>> = [];
+  const seen = new Set<string>();
+  const visit = (bot: T, depth: number) => {
+    if (seen.has(keyOf(bot))) return;
+    seen.add(keyOf(bot));
+    entries.push({ bot, depth });
+    for (const child of children.get(keyOf(bot)) ?? []) visit(child, depth + 1);
+  };
+  for (const root of roots) visit(root, 0);
+  for (const bot of bots) visit(bot, 0);
+  return entries;
+}
+
+/** A Bot's question cards that wait on the user, on one environment. */
+export interface NukoBotQuestionsWaiting extends NukoQuestionsWaiting {
+  readonly environmentId: EnvironmentId;
+}
+
+/** Each environment's waiting cards, tagged with it, for `nukoNeedsYou`. */
+export const nukoQuestionsWaitingOn = (
+  environmentId: EnvironmentId,
+  waiting: ReadonlyArray<NukoQuestionsWaiting> | null | undefined,
+): ReadonlyArray<NukoBotQuestionsWaiting> =>
+  (waiting ?? []).map((bot) => ({ ...bot, environmentId }));
+
+export interface NukoNeedsYouItem<T> {
+  readonly key: string;
+  readonly bot: T;
+  /** The worker that waits; null when the Bot itself waits. */
+  readonly worker: T | null;
+  /**
+   * `approval`: a permission request. `question`: a question for the user. `guest`: a guest's
+   * message to send or dismiss. `message`: the Bot told the user something they have not read.
+   * `routine`: a routine change of the Bot's that runs faster than hourly, waiting for approval.
+   * `unreported`: work of the Bot that finished long ago and that it never reported.
+   */
+  readonly kind: "approval" | "question" | "guest" | "message" | "routine" | "unreported" | "tools";
+  /** For `tools`, one item per Bot: how many of its own skills and tools need the user. */
+  readonly toolsCount?: number;
+  /** The routine that waits, for `routine`. */
+  readonly routine?: { readonly title: string };
+  /** The finished work, for `unreported`. */
+  readonly openWork?: {
+    readonly id: string;
+    readonly title: string;
+    readonly thread: ScopedThreadRef;
+  };
+  /** When the request or message arrived; the thread's last change when the shell has no time. */
+  readonly since: string;
+  /** The Bot's question to the user about its worker's approval. */
+  readonly question?: string;
+  /** For a Bot's question cards: only answers that did not reach the Bot wait. */
+  readonly answerFailed?: true;
+  /** The question card id shown on this Needs you row, so the user can dismiss it directly. */
+  readonly questionId?: string;
+  readonly machine?: string;
+  /** For a worker's approval: when it became the user's (epoch ms), for notifying once. */
+  readonly surfacedAt?: number;
+  /** For a worker's approval: the exact request the row stands for. */
+  readonly requestId?: RuntimeRequestId;
+  /** The worker's approval the row stands for, so its Yes and No answer that exact request. */
+  readonly approval?: {
+    readonly thread: ScopedThreadRef;
+    readonly requestId: RuntimeRequestId;
+    /** False when the provider can no longer take an answer. */
+    readonly live: boolean;
+    /** Whether the request offers a one-time accept (Yes) and a decline (No). */
+    readonly yes: boolean;
+    readonly no: boolean;
+    /** What it asks for, so "Always allow next time" can name the rule it adds. */
+    readonly requestKind: string;
+    readonly detail?: string;
+  };
+}
+
+type WaitingThread = Pick<
+  EnvironmentThreadShell,
+  | "hasPendingApprovals"
+  | "hasPendingUserInput"
+  | "pendingSubagentRequest"
+  | "pendingGuestMessageCount"
+  | "updatedAt"
+> & { readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest"> };
+
+const requestTime = (thread: WaitingThread) => {
+  const request = thread.source?.pendingRuntimeRequest;
+  return request == null ? thread.updatedAt : DateTime.formatIso(request.createdAt);
+};
+
+/**
+ * What a thread waits on the user for, if anything. A worker's approvals are its Bot's first; they
+ * reach the user through `nukoWorkerApprovalItems`. A worker's question notifies the user at once,
+ * so it is listed at once: something waiting on the user is never invisible.
+ */
+function waitingOn(
+  thread: WaitingThread,
+  asWorker: boolean,
+): Pick<NukoNeedsYouItem<unknown>, "kind" | "since"> | null {
+  if (thread.hasPendingApprovals && !asWorker)
+    return { kind: "approval", since: requestTime(thread) };
+  if (thread.hasPendingUserInput) return { kind: "question", since: requestTime(thread) };
+  if (thread.pendingSubagentRequest != null) {
+    return {
+      kind: thread.pendingSubagentRequest === "approval" ? "approval" : "question",
+      since: thread.updatedAt,
+    };
+  }
+  if ((thread.pendingGuestMessageCount ?? 0) > 0) return { kind: "guest", since: thread.updatedAt };
+  return null;
+}
+
+/**
+ * A message the Bot sent that the user has not read; a Bot never opened has read nothing. A kind
+ * of message the owner turned off for this Bot is not listed.
+ */
+function nukoUnreadBotMessage(
+  bot: Pick<EnvironmentThreadShell, "botConfig" | "lastVisitedAt">,
+): string | null {
+  const kind = nukoBotMessageKind(bot.botConfig);
+  if (nukoNotifyLevel(bot.botConfig?.notifications, kind) === "off") return null;
+  const messagedAt = bot.botConfig?.messagedAt;
+  if (messagedAt === undefined || Number.isNaN(Date.parse(messagedAt))) return null;
+  if (!bot.lastVisitedAt) return messagedAt;
+  const visitedAt = Date.parse(bot.lastVisitedAt);
+  return Number.isNaN(visitedAt) || Date.parse(messagedAt) > visitedAt ? messagedAt : null;
+}
+
+/**
+ * What waits on the user across every Bot, newest first: approvals, questions and guest messages
+ * of a Bot and its workers, and a message from the Bot they have not read. A Bot speaks from a
+ * private turn only when it matters, so that is where its questions arrive.
+ */
+export function nukoNeedsYou<T extends EnvironmentThreadShell>(
+  groups: BotGroups<T>,
+  routineApprovals: ReadonlyArray<NukoRoutineApproval> = [],
+  workerApprovals: ReadonlyArray<NukoNeedsYouItem<T>> = [],
+  questionsWaiting: ReadonlyArray<NukoBotQuestionsWaiting> = [],
+): ReadonlyArray<NukoNeedsYouItem<T>> {
+  const items: Array<NukoNeedsYouItem<T>> = [];
+  for (const approval of routineApprovals) {
+    const bot = groups.bots.find(
+      (candidate) =>
+        candidate.environmentId === approval.environmentId && candidate.id === approval.botThreadId,
+    );
+    if (bot === undefined) continue;
+    items.push({
+      key: `routine:${approval.environmentId}:${approval.taskId}`,
+      bot,
+      worker: null,
+      kind: "routine",
+      routine: { title: approval.title },
+      since: approval.requestedAt,
+    });
+  }
+  for (const bot of groups.bots) {
+    const key = keyOf(bot);
+    const own = waitingOn(bot, false);
+    const unread = own === null ? nukoUnreadBotMessage(bot) : null;
+    if (own !== null) items.push({ key, bot, worker: null, ...own });
+    else if (unread !== null)
+      items.push({ key, bot, worker: null, kind: "message", since: unread });
+    const cards = questionsWaiting.find(
+      (waiting) => waiting.environmentId === bot.environmentId && waiting.threadId === bot.id,
+    );
+    // Question cards wait in the Bot's chat; a pending request of its own is listed above.
+    if (cards !== undefined && own?.kind !== "question") {
+      const questionId = cards.newest?.questionId ?? cards.failedCard?.questionId;
+      const question = cards.newest?.question ?? cards.failedCard?.question;
+      items.push({
+        key: `questions:${key}`,
+        bot,
+        worker: null,
+        kind: "question",
+        since: cards.since,
+        ...(question === undefined ? {} : { question }),
+        ...(cards.newest === null ? { answerFailed: true as const } : {}),
+        ...(questionId === undefined ? {} : { questionId }),
+      });
+    }
+    const toolsNeedYou = bot.botConfig?.toolsNeedYou;
+    if (toolsNeedYou !== undefined)
+      items.push({
+        key: `tools:${key}`,
+        bot,
+        worker: null,
+        kind: "tools",
+        toolsCount: toolsNeedYou.count,
+        since: toolsNeedYou.since,
+      });
+    const board = botWorkersBoard(groups, key);
+    // The board keeps a worker with a question working, since its Bot answers it first.
+    for (const worker of [...board.needsYou, ...board.working]) {
+      const waiting = waitingOn(worker, true);
+      if (waiting !== null) items.push({ key: keyOf(worker), bot, worker, ...waiting });
+    }
+  }
+  items.push(...workerApprovals);
+  return items.sort((left, right) => right.since.localeCompare(left.since));
+}
+
+/**
+ * Work a Bot finished long ago and never told the user about, listed under "Needs you" so the
+ * user sees it without the Bot. The server decides when an item gets there.
+ */
+export function nukoUnreportedWork<T extends EnvironmentThreadShell>(
+  groups: BotGroups<T>,
+): ReadonlyArray<NukoNeedsYouItem<T>> {
+  return groups.bots.flatMap((bot) =>
+    // It is news from the Bot: a Bot whose messages the owner turned off keeps it on its own page.
+    (nukoNotifyLevel(bot.botConfig?.notifications, "message") === "off"
+      ? []
+      : (bot.botConfig?.openWork ?? [])
+    )
+      .filter((item) => item.state === "ended" && item.unreported === true)
+      .map((item) => ({
+        key: `unreported:${keyOf(bot)}:${item.id}`,
+        bot,
+        worker: null,
+        kind: "unreported" as const,
+        openWork: {
+          id: item.id,
+          title: item.title,
+          thread: scopeThreadRef(item.environmentId ?? bot.environmentId, item.threadId),
+        },
+        since: item.changedAt,
+      })),
+  );
+}
+
+/** Shorter would flash rows the Bot handles. The rule lives with the notification settings. */
+export { NUKO_BOT_APPROVAL_GRACE_MS } from "@t3tools/contracts";
+
+/** A worker's open approval, with the Bot it belongs to. */
+export interface NukoBotWorkerRequest {
+  readonly botKey: string;
+  readonly request: BotWorkerRequest;
+}
+
+/** Every open approval of the given Bots' workers, from each Bot's own request atom. */
+export function createNukoBotsWorkerRequestsAtom(
+  botWorkerRequestsAtom: (
+    ref: ScopedThreadRef | null,
+  ) => Atom.Atom<ReadonlyArray<BotWorkerRequest>>,
+) {
+  const family = Atom.family((botKeys: string) =>
+    Atom.make((get): ReadonlyArray<NukoBotWorkerRequest> =>
+      (JSON.parse(botKeys) as Array<ScopedThreadRef>).flatMap((ref) =>
+        get(botWorkerRequestsAtom(ref)).map((request) => ({
+          botKey: scopedThreadKey(ref),
+          request,
+        })),
+      ),
+    ),
+  );
+  return <T extends Pick<EnvironmentThreadShell, "environmentId" | "id">>(bots: ReadonlyArray<T>) =>
+    family(JSON.stringify(bots.map((bot) => scopeThreadRef(bot.environmentId, bot.id))));
+}
+
+/**
+ * The needs-you rows for the Bots' workers' approvals, matched on worker and request: one the Bot
+ * asked about shows its question and answers that request; one it has not handled shows once
+ * `NUKO_BOT_APPROVAL_GRACE_MS` passed. `nextChangeAt` is when a waiting one will show.
+ */
+export function nukoLinkedWorkerApprovalItems<T extends EnvironmentThreadShell>(
+  groups: BotGroups<T>,
+  threads: ReadonlyArray<T>,
+  now: number,
+): { readonly items: ReadonlyArray<NukoNeedsYouItem<T>>; readonly nextChangeAt: number | null } {
+  const shells = new Map(threads.map((thread) => [keyOf(thread), thread]));
+  const items = new Map<string, NukoNeedsYouItem<T>>();
+  let nextChangeAt: number | null = null;
+  for (const bot of groups.bots) {
+    for (const work of bot.botConfig?.openWork ?? []) {
+      if (work.environmentId === undefined || work.environmentId === bot.environmentId) continue;
+      if (work.state !== "running" && work.state !== "needsInput") continue;
+      const worker = shells.get(scopedThreadKey(scopeThreadRef(work.environmentId, work.threadId)));
+      const request = worker?.source.pendingRuntimeRequest;
+      if (worker === undefined || !worker.hasPendingApprovals || request == null) continue;
+      const key = `${keyOf(worker)}:${request.id}`;
+      if (items.has(key)) continue;
+      const asked = bot.botConfig?.approvalQuestions?.find(
+        (question) =>
+          question.environmentId === worker.environmentId &&
+          question.threadId === worker.id &&
+          question.requestId === request.id,
+      );
+      const createdAt = DateTime.toEpochMillis(request.createdAt);
+      const due = nukoApprovalSurfacesAt({
+        asked: asked !== undefined,
+        forPerson: nukoApprovalIsForPerson(request.kind),
+        createdAt,
+      });
+      if (now < due) {
+        nextChangeAt = Math.min(nextChangeAt ?? due, due);
+        continue;
+      }
+      items.set(key, {
+        key,
+        bot,
+        worker,
+        kind: "approval",
+        requestId: request.id,
+        since: asked?.askedAt ?? DateTime.formatIso(request.createdAt),
+        ...(work.machine === undefined ? {} : { machine: work.machine }),
+        ...(asked === undefined ? {} : { question: asked.question }),
+      });
+    }
+  }
+  return { items: [...items.values()], nextChangeAt };
+}
+
+export function nukoWorkerApprovalItems<T extends EnvironmentThreadShell>(
+  groups: BotGroups<T>,
+  requests: ReadonlyArray<NukoBotWorkerRequest>,
+  now: number,
+): { readonly items: ReadonlyArray<NukoNeedsYouItem<T>>; readonly nextChangeAt: number | null } {
+  const items: Array<NukoNeedsYouItem<T>> = [];
+  let nextChangeAt: number | null = null;
+  for (const { botKey, request } of requests) {
+    const bot = groups.bots.find((candidate) => keyOf(candidate) === botKey);
+    if (bot === undefined) continue;
+    const board = botWorkersBoard(groups, botKey);
+    const worker = [...board.needsYou, ...board.working, ...board.done].find(
+      (candidate) =>
+        candidate.environmentId === request.thread.environmentId &&
+        candidate.id === request.thread.threadId,
+    );
+    if (worker === undefined) continue;
+    const { approval } = request;
+    const asked = bot.botConfig?.approvalQuestions?.find(
+      (open) => open.threadId === worker.id && open.requestId === approval.requestId,
+    );
+    const createdAt = Date.parse(approval.createdAt);
+    const person = nukoApprovalIsForPerson(approval.requestKind, approval);
+    const due = nukoApprovalSurfacesAt({
+      asked: asked !== undefined,
+      forPerson: person,
+      createdAt,
+    });
+    if (!(now >= due)) {
+      if (!Number.isNaN(due))
+        nextChangeAt = nextChangeAt === null ? due : Math.min(nextChangeAt, due);
+      continue;
+    }
+    items.push({
+      key: `${keyOf(worker)}:${approval.requestId}`,
+      bot,
+      worker,
+      kind: "approval",
+      requestId: approval.requestId,
+      since: asked?.askedAt ?? approval.createdAt,
+      surfacedAt: asked !== undefined ? Date.parse(asked.askedAt) : person ? createdAt : due,
+      ...(asked === undefined
+        ? {}
+        : {
+            question: asked.question,
+            approval: {
+              thread: request.thread,
+              requestId: approval.requestId,
+              live: approval.responseCapability === "live",
+              // A request that offers no one-time accept (only "always allow") gets no Yes: the owner
+              // answers it on the worker, where every choice it offers is shown.
+              yes: nukoApprovalOffers(approval.options, "accept"),
+              no: nukoApprovalOffers(approval.options, "decline"),
+              requestKind: approval.requestKind,
+              ...(approval.detail === undefined ? {} : { detail: approval.detail }),
+            },
+          }),
+    });
+  }
+  return { items, nextChangeAt };
+}
+
+type OptimisticLifecycle = ReturnType<typeof createOptimisticThreadLifecycle>;
+
+/** Sets a Bot's title, whom it reports to, or whether it is the chief. */
+export function nukoThreadCommands<R, ER>(input: {
+  readonly runtime: Atom.AtomRuntime<
+    EnvironmentRegistry.EnvironmentRegistry | SecureRandom.SecureRandom | R,
+    ER
+  >;
+  readonly scheduler: AtomCommandScheduler;
+  readonly concurrency: AtomCommandConcurrency<{
+    readonly environmentId: string;
+    readonly input: { readonly threadId: string };
+  }>;
+  readonly optimistic: OptimisticLifecycle;
+  readonly withShellReceipt: <I, A, E, R2>(
+    execute: (input: I) => Effect.Effect<A, E, R2>,
+  ) => (
+    input: I,
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+  ) => ReturnType<
+    typeof withCommandDispatch<A, E, R2, NonNullable<ShellCommandReceipt["dispatched"]>>
+  >;
+}) {
+  const setNukoBotChain = createEnvironmentCommand(input.runtime, {
+    label: "environment-data:commands:thread:set-nuko-bot-chain",
+    execute: input.withShellReceipt(
+      (command: UpdateThreadMetadataInput & { readonly nukoBotChain: NukoBotChainUpdate }) =>
+        updateThreadMetadata(command),
+    ),
+    scheduler: input.scheduler,
+    concurrency: input.concurrency,
+  });
+  return {
+    setNukoBotChain: input.optimistic.wrap(setNukoBotChain, (thread, command) => ({
+      ...thread,
+      botConfig: !nukoIsBot(thread, true)
+        ? thread.botConfig
+        : applyNukoBotChainUpdate(thread.botConfig, command.nukoBotChain),
+    })),
+  };
+}

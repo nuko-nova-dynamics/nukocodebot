@@ -1,0 +1,21 @@
+[project]
+name = "nuko-graphiti"
+version = "0.1.0"
+description = "Nuko's Graphiti memory service"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "graphiti-core[falkordb]==0.32.1",
+  # FalkorDB's embedded package ships the redis-server binary and FalkorDB module the service runs.
+  "falkordblite==0.13.1",
+  "fastapi==0.166.0",
+  "uvicorn==0.56.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.format]
+quote-style = "single"

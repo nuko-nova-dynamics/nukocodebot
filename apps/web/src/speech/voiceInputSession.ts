@@ -293,6 +293,10 @@ export class VoiceInputSession {
     return this.target?.ownerKey ?? null;
   }
 
+  hasRetryRecording(ownerKey: string): boolean {
+    return this.controller.hasRetryRecording(ownerKey);
+  }
+
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);

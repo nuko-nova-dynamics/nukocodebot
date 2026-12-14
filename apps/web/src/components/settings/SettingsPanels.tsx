@@ -1,4 +1,6 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { NukoOwnerSettings } from "~/nuko/NukoOwnerSettings"; // nuko:
+import { NukoOptionalServicesSettings } from "~/nuko/NukoOptionalServicesSettings"; // nuko:
 import { m as resolveMessage } from "~/i18n/messages";
 import { useAtomValue } from "@effect/atom-react";
 import { NotificationSettings } from "./NotificationSettings";
@@ -1542,6 +1544,7 @@ export function ChatSettingsPanel() {
 
       <SettingsSection id="activity" title={gt`Activity`}>
         <ToolCallVisibilityRow />
+        <BotDeveloperViewRow />
       </SettingsSection>
 
       <SettingsSection id="screen-reader" title={gt`Screen reader`}>
@@ -1549,6 +1552,37 @@ export function ChatSettingsPanel() {
         <ScreenReaderWindowTitleRow />
       </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+function BotDeveloperViewRow() {
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      {...setting("bot-developer-view")}
+      devicePreference
+      description={gt`Show background Nuko activity in Bot chats, including pre-compaction flushes, auto-compactions, system wakes, and their replies.`}
+      resetAction={
+        settings.botDeveloperView !== DEFAULT_UNIFIED_SETTINGS.botDeveloperView ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset Bot developer view to default`}
+            onClick={() =>
+              updateSettings({ botDeveloperView: DEFAULT_UNIFIED_SETTINGS.botDeveloperView })
+            }
+          />
+        ) : null
+      }
+      control={
+        <Switch
+          checked={settings.botDeveloperView}
+          onCheckedChange={(checked) => updateSettings({ botDeveloperView: Boolean(checked) })}
+          aria-label={gt`Bot developer view`}
+        />
+      }
+    />
   );
 }
 
@@ -2147,6 +2181,9 @@ export function ThreadsSettingsPanel() {
 
       <ProjectDefaultsSettings category="general" />
 
+      {!isProjectScope ? <NukoOwnerSettings /> : null /* nuko: the Bots' owner */}
+      {!isProjectScope ? <NukoOptionalServicesSettings /> : null /* nuko: optional services */}
+
       {!isProjectScope ? (
         <SettingsSection id="snooze" title={gt`Snooze`}>
           <SnoozePresetsRow />
@@ -2665,7 +2702,7 @@ export function AboutSettingsPanel() {
           {...setting("privacy-policy")}
           description={
             telemetryOff === undefined
-              ? gt`How we handle your data, including the pseudonymous product usage data T3 Code collects.`
+              ? gt`How we handle your data.`
               : gt`How we handle your data. ${{ telemetryOff }}`
           }
           control={
@@ -2680,7 +2717,7 @@ export function AboutSettingsPanel() {
         />
         <SettingsRow
           {...setting("open-source-licenses")}
-          description={gt`Notices for dependencies, assets, and optional tools used by T3 Code.`}
+          description={gt`Notices for dependencies, assets, and optional tools used by Nuko.`}
           control={
             <Button
               render={<Link to="/settings/open-source-licenses" />}

@@ -54,6 +54,7 @@ import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts"
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import * as DesktopApplicationMenu from "../window/DesktopApplicationMenu.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
+import * as NukoGlassWindow from "../nuko/glassWindow.ts"; // nuko: Glass vibrancy
 import * as DesktopWslBackend from "../wsl/DesktopWslBackend.ts";
 
 import * as BrowserImport from "../preview/BrowserImport/BrowserImport.ts";
@@ -205,6 +206,11 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
         Effect.provideService(DesktopRendererHistory.DesktopRendererHistory, {
           shutdown: stub.flushRendererHistory ?? Effect.void,
         } as DesktopRendererHistory.DesktopRendererHistory["Service"]),
+        // nuko: Glass vibrancy
+        Effect.provideService(NukoGlassWindow.NukoGlassWindow, {
+          material: Effect.succeed("opaque" as const),
+          setGlass: () => Effect.succeed({ material: "opaque" as const, changed: false }),
+        }),
       );
     return yield* runApp.pipe(
       Effect.provide(

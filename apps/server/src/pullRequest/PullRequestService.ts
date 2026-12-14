@@ -5,7 +5,6 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -82,6 +81,7 @@ import {
   type ThreadPullRequestKey,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { filterDiscoveredPullRequestRepos } from "../nuko/filterDiscoveredPullRequestRepos.ts"; // nuko: filter scan-only GitHub repositories
 import { foldPullRequestCompletionSearch } from "@t3tools/shared/pullRequestComposerTrigger";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
@@ -111,7 +111,8 @@ import * as ViewedFiles from "./pullRequestViewedFiles.ts";
 import { toChangeBreakdown } from "./pullRequestChangeBreakdown.ts";
 
 export interface PullRequestMergeEvent extends PullRequestRef {
-  readonly mergedAt: string;
+  /** Null when the host confirmed the merge but no read reported its time. */
+  readonly mergedAt: string | null;
 }
 
 type PullRequestReading = Pick<
@@ -1144,6 +1145,14 @@ export const make = Effect.gen(function* () {
       { concurrency: REPOSITORY_CONCURRENCY },
     )).flat();
     const remoteHosts = yield* resolveRemoteHosts(expanded, filter);
+    // nuko: filter scan-only GitHub repositories before repository deduplication
+    const { projects: listed } = yield* filterDiscoveredPullRequestRepos(
+      { projects: expanded, remoteHosts },
+      filter,
+      registry,
+      remoteHostKey,
+      REPOSITORY_CONCURRENCY,
+    );
     const supported: SupportedProject[] = [];
     const unimplemented = new Map<
       string,
@@ -1154,7 +1163,11 @@ export const make = Effect.gen(function* () {
     const projectIdsByRepoKey = new Map<string, ProjectId[]>();
     const reposByProjectId = new Map<ProjectId, Array<IndexedProjectRepo>>();
     const seen = new Set<string>();
+    // nuko: every checkout joins the repository index, so a PR's refresh still finds its projects;
+    // only the listing leaves out the scan-only repositories the filter dropped.
+    const listedProjects = new Set(listed);
     for (const project of expanded) {
+      const isListed = listedProjects.has(project); // nuko:
       if (filter.projectId !== undefined && project.id !== filter.projectId) continue;
       if (filter.projectIds !== undefined && !filter.projectIds.includes(project.id)) continue;
       const identity = project.repositoryIdentity;
@@ -1171,14 +1184,18 @@ export const make = Effect.gen(function* () {
       if (filter.host !== undefined && host !== filter.host.toLowerCase()) {
         continue;
       }
-      if (host !== sourceControlDefinitions.changeRequestHost(identity, identity.provider)) {
+      if (
+        isListed && // nuko:
+        host !== sourceControlDefinitions.changeRequestHost(identity, identity.provider)
+      ) {
         const projectIds = refinedProjectIdsByHost.get(host);
         if (projectIds === undefined) refinedProjectIdsByHost.set(host, [project.id]);
         else projectIds.push(project.id);
       }
       const registered = yield* registry.get(kind);
       const api = registered?.servesHost?.(host) === false ? null : registered;
-      if (api !== null) {
+      if (isListed && api !== null) {
+        // nuko: isListed
         const roots = viewerRoots.get(host);
         if (roots === undefined) viewerRoots.set(host, [project.workspaceRoot]);
         else if (!roots.includes(project.workspaceRoot)) roots.push(project.workspaceRoot);
@@ -1200,6 +1217,7 @@ export const make = Effect.gen(function* () {
           projectRepos.push(repoEntry);
         }
       }
+      if (!isListed) continue; // nuko:
       if (seen.has(key)) continue;
       seen.add(key);
       if (api === null) {
@@ -1278,7 +1296,7 @@ export const make = Effect.gen(function* () {
       }
     }
     return {
-      projects: expanded,
+      projects: listed, // nuko:
       supported,
       unimplemented,
       viewerRoots,
@@ -2589,12 +2607,13 @@ export const make = Effect.gen(function* () {
                     ),
                   )
                 : Effect.succeed(false);
-            return pinnedHead(project, input, "runAction").pipe(
-              Effect.zipWith(mergeSettings, (expectedHeadSha, removeAgentCreditsOnMerge) => ({
-                expectedHeadSha,
+            return pinnedChangeRequest(project, input, "runAction").pipe(
+              Effect.zipWith(mergeSettings, (pinned, removeAgentCreditsOnMerge) => ({
+                pinned,
+                expectedHeadSha: pinned?.headSha,
                 removeAgentCreditsOnMerge,
               })),
-              Effect.flatMap(({ expectedHeadSha, removeAgentCreditsOnMerge }) =>
+              Effect.flatMap(({ pinned, expectedHeadSha, removeAgentCreditsOnMerge }) =>
                 project.api
                   .runAction({
                     cwd: project.project.workspaceRoot,
@@ -2633,9 +2652,15 @@ export const make = Effect.gen(function* () {
                           ? input.repository.trim()
                           : project.repository,
                       summary:
-                        value === undefined || input.stackNumber !== undefined
-                          ? undefined
-                          : toSummary(project, value, observedAt, true),
+                        // A host that confirms a merge without the change request: the pinned
+                        // read before the merge, now merged, with its merge time unknown.
+                        value === "merged"
+                          ? pinned === undefined
+                            ? undefined
+                            : mergedWithoutTimes(toSummary(project, pinned, observedAt))
+                          : value === undefined || input.stackNumber !== undefined
+                            ? undefined
+                            : toSummary(project, value, observedAt, true),
                     })),
                   ),
               ),
@@ -2665,7 +2690,24 @@ export const make = Effect.gen(function* () {
     project: SupportedProject,
     input: { readonly number: number; readonly expectedHeadSha?: string | undefined },
     operation: string,
-  ): Effect.Effect<string | undefined, PullRequestError> => {
+  ): Effect.Effect<string | undefined, PullRequestError> =>
+    pinnedChangeRequest(project, input, operation).pipe(Effect.map((pinned) => pinned?.headSha));
+
+  const mergedWithoutTimes = ({
+    mergedAt: _mergedAt,
+    closedAt: _closedAt,
+    ...summary
+  }: PullRequestSummary): PullRequestSummary => ({ ...summary, state: "merged" });
+
+  /** The change request read to pin its head, when the caller expects one. */
+  const pinnedChangeRequest = (
+    project: SupportedProject,
+    input: { readonly number: number; readonly expectedHeadSha?: string | undefined },
+    operation: string,
+  ): Effect.Effect<
+    (ProviderChangeRequestDetail & { readonly headSha: string }) | undefined,
+    PullRequestError
+  > => {
     const expected = input.expectedHeadSha;
     return expected === undefined
       ? Effect.undefined
@@ -2680,7 +2722,7 @@ export const make = Effect.gen(function* () {
             Effect.mapError(toPullRequestError(operation)),
             Effect.flatMap((current) =>
               typeof current.headSha === "string" && isHeadSha(current.headSha, expected)
-                ? Effect.succeed(current.headSha)
+                ? Effect.succeed({ ...current, headSha: current.headSha })
                 : Effect.fail(
                     new PullRequestOperationError({
                       operation,
@@ -4791,6 +4833,7 @@ export const make = Effect.gen(function* () {
       project,
       inputRef: input,
     });
+    let reply = summary;
     if (input.action === "merge") {
       // A successful merge action can merely enqueue the PR or enable auto-merge.
       const merged = summary?.state === "merged" ? summary : null;
@@ -4806,15 +4849,17 @@ export const make = Effect.gen(function* () {
               ),
             );
       if (confirmed?.state === "merged") {
+        // The read-back carries what the host's reply may lack, such as the merge time.
+        if (confirmed !== merged) reply = confirmed;
         yield* PubSub.publish(mergedPullRequests, {
           projectId: input.projectId,
           repository,
           number: input.number,
-          mergedAt: confirmed.mergedAt ?? DateTime.formatIso(yield* DateTime.now),
+          mergedAt: confirmed.mergedAt ?? null,
         });
       }
     }
-    return input.replyWithSummary === true ? summary : undefined;
+    return input.replyWithSummary === true ? reply : undefined;
   });
 
   const credentialCached =

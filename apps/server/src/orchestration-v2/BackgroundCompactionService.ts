@@ -8,6 +8,7 @@ import type {
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Cause from "effect/Cause";
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -216,6 +217,13 @@ export const make = Effect.gen(function* () {
         input.unsupported.add(input.providerThreadId);
         return;
       }
+      // nuko: turn start never applies a copy to a Bot, which compacts with its own summary
+      // instructions. A provider that uses the copy itself (Pi) still prepares one.
+      if (
+        session.value.applyPreparedCompaction !== undefined &&
+        nukoIsBot(yield* projections.getThreadShell(input.threadId), true)
+      )
+        return;
       const source: BackgroundCompactionSource = {
         appThreadId: input.threadId,
         providerThreadId: providerThread.id,

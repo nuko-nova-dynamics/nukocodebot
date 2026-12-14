@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodePathLayer from "@effect/platform-node/NodePath";
 import { codexAuthHandoffUrl, readCodexAuthDelivery } from "@t3tools/shared/codexAuthHandoff";
+import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth"; // nuko: hosted web origin.
 import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, describe, it } from "@effect/vitest";
@@ -39,6 +40,7 @@ vi.mock("@clerk/electron/storage", () => ({
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as ElectronApp from "../electron/ElectronApp.ts";
+import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
@@ -46,6 +48,16 @@ import * as DesktopClerk from "./DesktopClerk.ts";
 import * as DesktopWebLinks from "./DesktopWebLinks.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopPreReadyFileSystem from "./DesktopPreReadyFileSystem.ts";
+import * as DesktopUserData from "./DesktopUserData.ts";
+
+// nuko: expected values come from the app's own identity, so a rebrand does not break them.
+const appDataDirectory = "/tmp/app-data";
+const expectedUserDataPath = (isDevelopment: boolean, platform: NodeJS.Platform) =>
+  DesktopUserData.resolveUserDataPath({ appDataDirectory, isDevelopment, platform }).pipe(
+    Effect.provide(NodePathLayer.layerPosix),
+  );
+const devOrigin = ElectronProtocol.getDesktopOrigin(true);
+const productionOrigin = ElectronProtocol.getDesktopOrigin(false);
 
 const ignoreWebLinks = DesktopWebLinks.DesktopWebLinks.of({
   receive: () => Effect.void,
@@ -83,7 +95,7 @@ const layerDesktopClerk = (
     appVersion: "0.1.15",
     branding,
     displayName: branding.displayName,
-    appDataDirectory: "/tmp/app-data",
+    appDataDirectory,
     platform,
   } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]);
 
@@ -134,27 +146,12 @@ describe("DesktopClerk", () => {
   });
 
   it.each([
-    {
-      name: "packaged macOS",
-      isDevelopment: false,
-      platform: "darwin" as const,
-      userData: "/tmp/app-data/t3code-v2",
-    },
-    {
-      name: "packaged Windows",
-      isDevelopment: false,
-      platform: "win32" as const,
-      userData: "/tmp/app-data/t3code-v2",
-    },
-    {
-      name: "development",
-      isDevelopment: true,
-      platform: "win32" as const,
-      userData: "/tmp/app-data/t3code-dev",
-    },
+    { name: "packaged macOS", isDevelopment: false, platform: "darwin" as const },
+    { name: "packaged Windows", isDevelopment: false, platform: "win32" as const },
+    { name: "development", isDevelopment: true, platform: "win32" as const },
   ])(
     "creates the bridge before startup can yield to the event loop ($name)",
-    ({ isDevelopment, platform, userData }) => {
+    ({ isDevelopment, platform }) => {
       const events: string[] = [];
       storageMock.mockReturnValue(storageAdapter);
       createClerkBridgeMock.mockImplementation(() => {
@@ -162,12 +159,12 @@ describe("DesktopClerk", () => {
         return { cleanup: vi.fn(), isPrimaryInstance: true };
       });
       // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- The assertion IS that the layer builds synchronously; it.effect would mask a regression to async.
-      Effect.runSync(
+      const userData = Effect.runSync(
         Effect.scoped(
           Layer.build(
             layerDesktopClerk(isDevelopment, events, platform, DesktopPreReadyFileSystem.layer),
           ),
-        ),
+        ).pipe(Effect.andThen(expectedUserDataPath(isDevelopment, platform))), // nuko: Nuko's profile.
       );
 
       assert.deepEqual(events, [
@@ -296,7 +293,7 @@ describe("DesktopClerk", () => {
 
         assert.isTrue(Exit.hasInterrupts(exit));
         assert.deepEqual(events, [
-          "setPath:userData:/tmp/app-data/t3code-v2",
+          `setPath:userData:${yield* expectedUserDataPath(false, platform)}`, // nuko: Nuko's profile.
           "requestSingleInstanceLock",
           "quit",
         ]);
@@ -336,7 +333,7 @@ describe("DesktopClerk", () => {
     } as unknown as ElectronWindow.ElectronWindow["Service"];
     const nightly = {
       stageLabel: "Nightly",
-      execPath: NodePath.join(clerkStateDir, "T3 Code (Nightly)"),
+      execPath: NodePath.join(clerkStateDir, "Nuko (Nightly)"),
     };
 
     return Effect.gen(function* () {
@@ -349,7 +346,8 @@ describe("DesktopClerk", () => {
       // Clerk OAuth callbacks on the app scheme never trigger a channel-switch prompt.
       listeners.get("second-instance")!(
         {},
-        ["nightly", "t3code://app/?__clerk_oauth_attempt=abc"],
+        // nuko: Nuko registers its own app scheme.
+        ["nightly", `${ElectronProtocol.getDesktopScheme(false)}://app/?__clerk_oauth_attempt=abc`],
         "/tmp",
         nightly,
       );
@@ -423,19 +421,18 @@ it.effect(
       const clerk = yield* DesktopClerk.DesktopClerk;
       yield* clerk.configure();
       const event = { preventDefault: vi.fn() };
-      listeners.get("open-url")!(event, "t3code-dev://app/auth/callback?code=clerk-code");
-      listeners.get("open-url")!(event, "t3code://app/welcome");
+      // nuko: the desktop schemes come from ElectronProtocol, not upstream's t3code literals.
+      listeners.get("open-url")!(event, `${devOrigin}/auth/callback?code=clerk-code`);
+      listeners.get("open-url")!(event, `${productionOrigin}/welcome`);
       assert.equal(loadURL.mock.calls.length, 0);
       assert.equal(event.preventDefault.mock.calls.length, 0);
       listeners.get("second-instance")!({}, [
         "t3",
-        "t3code-dev://app/settings/providers?instanceId=work&code=never-forward",
+        `${devOrigin}/settings/providers?instanceId=work&code=never-forward`,
       ]);
       yield* Effect.promise(() => revealed.promise);
-      assert.deepEqual(loadURL.mock.calls, [
-        ["t3code-dev://app/settings/providers?instanceId=work"],
-      ]);
-      listeners.get("open-url")!(event, "t3code-dev://app/welcome#agents:machine-id");
+      assert.deepEqual(loadURL.mock.calls, [[`${devOrigin}/settings/providers?instanceId=work`]]);
+      listeners.get("open-url")!(event, `${devOrigin}/welcome#agents:machine-id`);
       assert.equal(event.preventDefault.mock.calls.length, 1);
     }).pipe(
       Effect.scoped,
@@ -473,7 +470,7 @@ it.effect.each(["startup", "open-url", "early-second-instance"] as const)(
       }).toString();
       const request = {
         authorizationUrl: authorize.toString(),
-        returnUrl: "https://app.t3.codes/welcome#agents:remote-one",
+        returnUrl: new URL("/welcome#agents:remote-one", DEFAULT_HOSTED_APP_URL).toString(), // nuko: Nuko's hosted web origin.
         environmentId: EnvironmentId.make("remote-one"),
         instanceId: ProviderInstanceId.make("work"),
         flowId: "flow-one",

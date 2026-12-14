@@ -5,6 +5,7 @@ import {
   type ThreadId,
   type ThreadWorkspaceDestination,
 } from "@t3tools/contracts";
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -86,6 +87,11 @@ const make = Effect.gen(function* () {
 
   const fail = (reason: string) => (cause: unknown) => new ThreadWorkspaceError({ reason, cause });
 
+  const botWorkspaceError = () =>
+    new ThreadWorkspaceError({
+      reason: "A Bot keeps its project and folder. Set its home project on its page instead.",
+    });
+
   const promote: ThreadWorkspaceService["Service"]["promote"] = Effect.fn(
     "ThreadWorkspaceService.promote",
   )(function* (input) {
@@ -96,6 +102,7 @@ const make = Effect.gen(function* () {
         () => new ThreadWorkspaceError({ reason: "Thread not found." }),
       ),
     );
+    if (nukoIsBot(thread, true)) return yield* botWorkspaceError();
     const project = yield* projects
       .getById(thread.projectId)
       .pipe(Effect.mapError(fail("Could not read the thread's project.")));
@@ -127,7 +134,10 @@ const make = Effect.gen(function* () {
       }
     }
 
+    // Promotion adopts the whole folder. Refuse before creating a project or moving tasks
+    // if the selected thread shares that folder with a Bot.
     for (const candidate of moveSet.values()) {
+      if (nukoIsBot(candidate, true)) return yield* botWorkspaceError();
       const records = yield* threads
         .getThreadRecords(candidate.id, ["runs", "runtimeRequests"], { turnItemTypes: [] })
         .pipe(Effect.mapError(fail(`Could not read "${candidate.title}".`)));
@@ -239,6 +249,13 @@ const make = Effect.gen(function* () {
         return yield* new ThreadWorkspaceError({
           reason: "The destination project is unavailable.",
         });
+      }
+      // nuko: a Bot's thread stays in its project and folder; its turns follow its home project.
+      if (
+        nukoIsBot(thread, true) &&
+        (projectId !== thread.projectId || target.type === "directory")
+      ) {
+        return yield* botWorkspaceError();
       }
       const isScratch = yield* managedFolders.isScratchProject(projectId);
       const directoryTarget =

@@ -1,0 +1,9 @@
+/* A Bot's reply sits in a rounded bubble; NukoBotReplyMark marks its timeline row. */
+[data-timeline-row-kind="message"]:has(> [data-nuko-bot-reply]) [data-thread-find-text] {
+  width: fit-content;
+  max-width: 100%;
+  border-radius: var(--radius-2xl);
+  background: var(--color-message);
+  color: var(--color-message-foreground);
+  padding: 0.625rem 0.875rem;
+}

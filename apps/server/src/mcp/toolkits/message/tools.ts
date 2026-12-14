@@ -16,10 +16,15 @@ const SendToUserTool = Tool.make(SEND_TO_USER_TOOL_NAME, {
       Schema.isMinLength(1),
       Schema.isMaxLength(SEND_TO_USER_MAX_LENGTH),
     ).annotate({ description: "Markdown, shown verbatim." }),
+    urgent: Schema.optional(Schema.Boolean).annotate({
+      description:
+        "true only when the user must act on it now. From a Bot, it alerts their phone as Time Sensitive.",
+    }),
   }),
   success: Schema.Struct({
     sentMessage: Schema.String,
     message: Schema.String,
+    urgent: Schema.optional(Schema.Literal(true)),
   }),
   failure: OrchestratorMcpFailure,
   failureMode: "return",

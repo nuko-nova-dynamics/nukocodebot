@@ -55,6 +55,11 @@ export interface CommandOutputHubShape {
   readonly append: (input: CommandOutputTarget & { readonly chunk: string }) => Effect.Effect<void>;
   /** Retains the tail briefly for settlements without output; otherwise rows use persisted output. */
   readonly finish: (input: CommandOutputTarget) => Effect.Effect<void>;
+  /** Epoch ms of the newest live command output chunk appended for any of `itemIds` on `threadId`. */
+  readonly lastOutputAt: (
+    threadId: CommandOutputTarget["threadId"],
+    itemIds: ReadonlyArray<CommandOutputTarget["itemId"]>,
+  ) => Effect.Effect<number | undefined>;
   readonly subscribe: (
     input: CommandOutputTarget,
   ) => Stream.Stream<OrchestrationV2CommandOutputFrame, OrchestrationV2CommandOutputError>;
@@ -111,6 +116,7 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const tails = new Map<string, TerminalOutputScreenState>();
   const finished = new Map<string, TerminalOutputScreenState>();
+  const lastOutputByCommand = new Map<string, number>();
   const subscribers = new Map<string, Set<Subscriber>>();
 
   const wakeAll = (key: string, chunk: string) =>
@@ -130,22 +136,34 @@ export const make = Effect.gen(function* () {
       { discard: true },
     );
 
-  const append: CommandOutputHubShape["append"] = ({ chunk, ...target }) =>
-    Effect.suspend(() => {
-      if (chunk.length === 0) return Effect.void;
-      const key = commandKey(target);
-      const tail = appendTerminalOutputScreen(
-        tails.get(key) ?? EMPTY_TERMINAL_OUTPUT_SCREEN,
-        chunk,
-      );
-      setBounded(tails, key, tail, MAX_LIVE_COMMANDS, (oldest) => {
-        // Eviction invalidates viewers' state; resync on their next frame.
-        for (const subscriber of subscribers.get(oldest) ?? []) {
-          subscriber.needsReplace = true;
-          subscriber.pendingAppend = "";
-        }
-      });
-      return wakeAll(key, chunk);
+  // Untraced: runs per live command output chunk, so per-chunk spans would flood traces.
+  const append: CommandOutputHubShape["append"] = Effect.fnUntraced(function* ({
+    chunk,
+    ...target
+  }) {
+    if (chunk.length === 0) return;
+    const now = yield* Clock.currentTimeMillis;
+    const key = commandKey(target);
+    setBounded(lastOutputByCommand, key, now, MAX_LIVE_COMMANDS);
+    const tail = appendTerminalOutputScreen(tails.get(key) ?? EMPTY_TERMINAL_OUTPUT_SCREEN, chunk);
+    setBounded(tails, key, tail, MAX_LIVE_COMMANDS, (oldest) => {
+      // Eviction invalidates viewers' state; resync on their next frame.
+      for (const subscriber of subscribers.get(oldest) ?? []) {
+        subscriber.needsReplace = true;
+        subscriber.pendingAppend = "";
+      }
+    });
+    yield* wakeAll(key, chunk);
+  });
+
+  const lastOutputAt: CommandOutputHubShape["lastOutputAt"] = (threadId, itemIds) =>
+    Effect.sync(() => {
+      let newest: number | undefined;
+      for (const itemId of itemIds) {
+        const at = lastOutputByCommand.get(commandKey({ threadId, itemId }));
+        if (at !== undefined && (newest === undefined || at > newest)) newest = at;
+      }
+      return newest;
     });
 
   const finish: CommandOutputHubShape["finish"] = (target) =>
@@ -309,7 +327,7 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  return CommandOutputHub.of({ append, finish, subscribe });
+  return CommandOutputHub.of({ append, finish, lastOutputAt, subscribe });
 });
 
 export const layer: Layer.Layer<

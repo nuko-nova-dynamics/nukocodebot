@@ -21,6 +21,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { desktopUpdateStateAtom } from "~/state/desktopUpdate";
 import { serverEnvironment } from "~/state/server";
 import { resolveVersionMismatch } from "~/versionSkew";
+import { nukoRetryTarget, nukoServerUpdate } from "~/nuko/serverUpdate"; // nuko:
 import type { ServerUpdateOutcome, ServerUpdateTarget } from "../ServerUpdateAction";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
@@ -76,6 +77,8 @@ export function settleUpdateRunMachine(
 }
 
 function runsVersion(config: ServerConfig | null, targetVersion: string): boolean {
+  const nuko = nukoServerUpdate(config, m, targetVersion); // nuko:
+  if (nuko !== undefined) return nuko.status === "current"; // nuko:
   return (
     config !== null &&
     resolveVersionMismatch(config.environment.serverVersion, targetVersion) === null
@@ -116,7 +119,12 @@ export function retryFailedUpdateRunServers(
     ) {
       settleUpdateRunMachine(environmentId, providerFailure, { serverUpdated: true });
     } else if (target !== "current") {
-      pending.push({ target, providerFailure });
+      // nuko: a Nuko server retries with its own newest commit, and not while that is unknown.
+      const retry = nukoRetryTarget(
+        target,
+        appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId)),
+      );
+      if (retry !== null) pending.push({ target: retry, providerFailure }); // nuko:
     }
   }
   const retried = new Map(pending.map(({ target }) => [target.environmentId, target]));
@@ -208,6 +216,8 @@ const SAVED_RESULT_KEY = "t3code:update-everything-result:v1";
 const SAVED_RESULT_MAX_AGE_MS = 10 * 60 * 1000;
 // Covers a background service's 30-minute trial start, like the server update itself.
 const HANDOFF_TIMEOUT_MS = 32 * 60 * 1000;
+// nuko: a Nuko host may build, then wait up to 4 hours for its update job.
+const NUKO_HANDOFF_TIMEOUT_MS = 5 * 60 * 60 * 1000;
 
 const HandedOffServer = Schema.Struct({
   environmentId: EnvironmentId,
@@ -329,11 +339,13 @@ function followHandedOffServers(
   let updatedServers = 0;
   const failures: string[] = [];
   for (const server of servers) {
+    // nuko: a Nuko server builds, tests, and may wait for running threads before it restarts.
+    const nuko = server.updateId?.startsWith("nuko-") === true;
     // Update state is in memory, so restore it or the relaunched app offers this server's update again.
     const stateAtom = serverUpdateStateAtom(server.environmentId);
     appAtomRegistry.set(stateAtom, {
       status: "running",
-      stage: "resuming",
+      stage: nuko ? "installing" : "resuming", // nuko:
       fromVersion:
         appAtomRegistry.get(serverEnvironment.configValueAtom(server.environmentId))?.environment
           .serverVersion ?? server.targetVersion,
@@ -368,9 +380,16 @@ function followHandedOffServers(
         });
       }
     };
+    // nuko: the host reports its own outcome; the deadline covers a host that stays offline.
+    const timeoutMs = nuko ? NUKO_HANDOFF_TIMEOUT_MS : HANDOFF_TIMEOUT_MS;
     const timer = setTimeout(
-      () => settle(m(msg`Not back after ${{ minutes: HANDOFF_TIMEOUT_MS / 60_000 }} minutes`)),
-      server.startedAt + HANDOFF_TIMEOUT_MS - Date.now(),
+      () =>
+        settle(
+          nuko
+            ? m(msg`No result from the host after ${{ hours: timeoutMs / 3_600_000 }} hours`)
+            : m(msg`Not back after ${{ minutes: timeoutMs / 60_000 }} minutes`),
+        ),
+      server.startedAt + timeoutMs - Date.now(),
     );
     const stopReconnectNudge = Effect.runCallback(
       nudgeReconnectDuringUpdateRestart({
@@ -397,14 +416,19 @@ function followHandedOffServers(
       server.updateId === undefined
         ? () => {}
         : appAtomRegistry.subscribe(
-            serverEnvironment.updateOutcome({ environmentId: server.environmentId, input: {} }),
+            serverEnvironment.updateOutcome({
+              environmentId: server.environmentId,
+              // nuko: a Nuko host reports an update's outcome only to a subscriber that names it.
+              input: nuko
+                ? { nukoUpdate: { id: server.updateId!, targetVersion: server.targetVersion } }
+                : {},
+            }),
             (result) => {
               const outcome = AsyncResult.getOrElse(result, () => null);
-              if (
-                outcome === null ||
-                outcome.id !== server.updateId ||
-                outcome.status === "committed"
-              ) {
+              if (outcome === null || outcome.id !== server.updateId) return;
+              // nuko: a later update may already have replaced the build this one installed.
+              if (outcome.status === "committed") {
+                if (nuko) settle(null);
                 return;
               }
               const error = new ServerUpdateTerminalError({
@@ -441,7 +465,7 @@ export function startDesktopUpdateLaunchNotice(): () => void {
           type: "error",
           title: m(msg("Update did not apply")),
           description: m(
-            msg`T3 Code is still on ${{ current: APP_VERSION }}. Install ${{ version: notAppliedVersion }} again from the update button.`,
+            msg`Nuko is still on ${{ current: APP_VERSION }}. Install ${{ version: notAppliedVersion }} again from the update button.`,
           ),
         }),
       );

@@ -331,6 +331,8 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       ...(options.providerCatalogDigests === true ? { providerCatalogDigests: true } : {}),
       ...(options.providerStatusDeltas === true ? { providerStatusDeltas: true } : {}),
       ...(options.modelCapabilityProfiles === true ? { modelCapabilityProfiles: true } : {}),
+      // nuko: every config subscription asks for update tips, so config state shares this one.
+      nukoUpdateTip: true,
     };
   };
   // Config state merges fetched snapshots, discovery deltas, and check-stamp deltas back in,
@@ -877,7 +879,10 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
           }),
       ),
     );
-    const subscribeServerConfig = (input: ServerConfigSubscriptionInput = serverConfigInput) => {
+    const subscribeServerConfig = (
+      requested: ServerConfigSubscriptionInput = serverConfigInput,
+    ) => {
+      const input = { ...requested, nukoUpdateTip: true }; // nuko:
       const wireInput = normalizedSubscriptionInput(input);
       return Stream.unwrap(
         validatedInitialConfig.pipe(

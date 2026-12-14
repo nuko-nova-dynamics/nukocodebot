@@ -41,6 +41,7 @@ import { SettingsSection } from "./components/SettingsSection";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { ProjectRepositoriesSection } from "./ProjectRepositoriesSection";
+import { NukoProjectBotsSection } from "../nuko/NukoProjectBotsSection"; // nuko: the Bots that look after it
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 import { leaveSettingsPage } from "./settings-navigation";
@@ -455,6 +456,8 @@ function ProjectOverviewContent(props: {
           />
         );
       })}
+      {/* // nuko: the Bots that look after this project. */}
+      <NukoProjectBotsSection members={props.members} />
       <SettingsSection title={gt({ context: "section heading for destructive actions" })`Danger`}>
         <SettingsActionRow
           icon="trash"

@@ -21,6 +21,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
   type OrchestrationV2DomainEvent,
@@ -70,6 +71,7 @@ const PARENT = ThreadId.make("thread:compact-transport:parent");
 const FORK = ThreadId.make("thread:compact-transport:fork");
 const LONG = ThreadId.make("thread:compact-transport:long");
 const BODIES = ThreadId.make("thread:compact-transport:bodies");
+const BOT_ROUTINE_TAIL = ThreadId.make("thread:compact-transport:bot-routine-tail");
 const parentRun = RunId.make("run:compact-transport:parent");
 const longRun = RunId.make("run:compact-transport:long");
 const bodiesRun = RunId.make("run:compact-transport:bodies");
@@ -374,6 +376,105 @@ function bodiesLiveTail(): OrchestrationV2StoredEvent[] {
   ].map((event, index) => ({ sequence: 1_000 + index, commandId: null, event }));
 }
 
+function botRoutineTailEvents(at: DateTime.Utc): OrchestrationV2DomainEvent[] {
+  const baseThread = threadCreated(BOT_ROUTINE_TAIL, at);
+  const events: OrchestrationV2DomainEvent[] = [
+    {
+      ...baseThread,
+      payload: {
+        ...(baseThread.type === "thread.created" ? baseThread.payload : ({} as never)),
+        botConfig: { enabled: true, muteChildren: true, greets: true },
+      },
+    } as OrchestrationV2DomainEvent,
+  ];
+  let ordinal = 1;
+  let runOrdinal = 1;
+  const addRun = (runId: RunId, userMessageId: MessageId) => {
+    const runEvent = runCreated(BOT_ROUTINE_TAIL, runId, at);
+    events.push({
+      ...runEvent,
+      payload: {
+        ...(runEvent.type === "run.created" ? runEvent.payload : ({} as never)),
+        ordinal: runOrdinal++,
+        userMessageId,
+      },
+    } as OrchestrationV2DomainEvent);
+  };
+  const msgItem = (
+    key: string,
+    runId: RunId,
+    fields: Record<string, unknown>,
+  ): OrchestrationV2DomainEvent => ({
+    id: EventId.make(`event:${BOT_ROUTINE_TAIL}:${key}`),
+    type: "turn-item.updated",
+    threadId: BOT_ROUTINE_TAIL,
+    runId,
+    occurredAt: at,
+    payload: {
+      id: TurnItemId.make(`turn-item:${BOT_ROUTINE_TAIL}:${key}`),
+      threadId: BOT_ROUTINE_TAIL,
+      runId,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: ordinal++,
+      status: "completed",
+      title: null,
+      startedAt: at,
+      completedAt: at,
+      updatedAt: at,
+      ...fields,
+    } as unknown as OrchestrationV2TurnItem,
+  });
+  // 35 human chat turns = 70 stored chat rows.
+  for (let i = 0; i < 35; i += 1) {
+    const runId = RunId.make(`run:${BOT_ROUTINE_TAIL}:chat-${i}`);
+    const userMessageId = MessageId.make(`msg:${BOT_ROUTINE_TAIL}:u-${i}`);
+    addRun(runId, userMessageId);
+    events.push(
+      msgItem(`u-${i}`, runId, {
+        type: "user_message",
+        createdBy: "user",
+        creationSource: "web",
+        messageId: userMessageId,
+        inputIntent: "turn_start",
+        text: `Chat ${i}`,
+        attachments: [],
+      }),
+      msgItem(`a-${i}`, runId, {
+        type: "assistant_message",
+        messageId: MessageId.make(`msg:${BOT_ROUTINE_TAIL}:a-${i}`),
+        text: `Reply ${i}`,
+        streaming: false,
+      }),
+    );
+  }
+  // 30 routine runs x 14 rows = 420 stored routine rows after the chat turns.
+  for (let i = 0; i < 30; i += 1) {
+    const runId = RunId.make(`run:${BOT_ROUTINE_TAIL}:routine-${i}`);
+    const routineMsgId = MessageId.make(`msg:${BOT_ROUTINE_TAIL}:r-${i}`);
+    addRun(runId, routineMsgId);
+    events.push(
+      msgItem(`r-${i}`, runId, {
+        type: "user_message",
+        createdBy: "system",
+        creationSource: "server",
+        scheduledTaskId: ScheduledTaskId.make("sched-hourly"),
+        messageId: routineMsgId,
+        inputIntent: "turn_start",
+        text: `Routine ${i}`,
+        attachments: [],
+      }),
+    );
+    for (let step = 0; step < 13; step += 1) {
+      events.push(itemUpdated(BOT_ROUTINE_TAIL, runId, `r-${i}-cmd-${step}`, ordinal++, at));
+    }
+  }
+  return events;
+}
+
 const seed = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const at = yield* DateTime.now;
@@ -391,6 +492,7 @@ const seed = Effect.gen(function* () {
     ),
     itemUpdated(LONG, longRun, "result", 92, at, "run_interrupt_result"),
     ...bodiesEvents(at),
+    ...botRoutineTailEvents(at),
   ];
   for (const event of events) yield* projections.apply(event);
 });
@@ -575,6 +677,64 @@ it.layer(TestLayer)("compact bounded snapshot transport", (it) => {
           { ...legacy.decoded, turnItemsOmitLocalVisible: undefined },
         );
       }),
+    );
+  });
+
+  describe("bot snapshot window", () => {
+    it.effect(
+      "preserves history cursor when a Bot thread has 420 routine rows after 70 chat rows",
+      () =>
+        withHttp(async (get) => {
+          const base = `/api/orchestration/threads/${encodeURIComponent(BOT_ROUTINE_TAIL)}`;
+          const boundedResp = await get(`${base}/bounded?compactTurnItems=1`);
+          assert.strictEqual(boundedResp.status, 200);
+          const snap = decodeBounded(await boundedResp.text());
+          assert.isTrue(snap.hasMoreHistory);
+          assert.isNotNull(snap.historyCursor);
+          // Bot DB policy reads past the regular 77-row unmatched-turn fallback to fill the visible window.
+          assert.isAbove(snap.projection.visibleTurnItems.length, 77);
+
+          // Follow cursors back and confirm the earliest chat row (u-0) remains reachable with no lost rows.
+          let totalRows = snap.projection.visibleTurnItems.length;
+          let cursor: string | null = snap.historyCursor;
+          let foundFirstChat = snap.projection.visibleTurnItems.some((row) =>
+            String(row.sourceItemId).includes(":u-0"),
+          );
+          for (let page = 0; page < 10 && cursor !== null; page += 1) {
+            const histResp = await get(`${base}/history?cursor=${encodeURIComponent(cursor)}`);
+            assert.strictEqual(histResp.status, 200);
+            const hist = decodeHistoryPage(await histResp.text());
+            totalRows += hist.items.length;
+            if (hist.items.some((row) => String(row.sourceItemId).includes(":u-0"))) {
+              foundFirstChat = true;
+            }
+            cursor = hist.hasMoreHistory ? hist.nextCursor : null;
+          }
+          assert.isTrue(foundFirstChat);
+          assert.strictEqual(totalRows, 490);
+        }),
+    );
+
+    it.effect(
+      "carries hasOlderRows forward when the Bot selector keeps every row returned by a small DB window",
+      () =>
+        Effect.gen(function* () {
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const window = yield* projections.getThreadSnapshotWindow(BOT_ROUTINE_TAIL, {
+            rowLimit: 77,
+          });
+          assert.isTrue(window.hasOlderRows);
+          const { buildBoundedThreadProjection } = yield* Effect.promise(
+            () => import("./threadHistoryPaging.ts"),
+          );
+          const bounded = buildBoundedThreadProjection({
+            projection: window.projection,
+            snapshotSequence: window.snapshotSequence,
+            hasOlderRows: window.hasOlderRows,
+          });
+          assert.isTrue(bounded.hasMoreHistory);
+          assert.isNotNull(bounded.historyCursor);
+        }),
     );
   });
 

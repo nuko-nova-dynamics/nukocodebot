@@ -20,6 +20,9 @@ import { getMobileUniwindThemeName } from "../../../../lib/mobileThemeRuntime";
 import type { MessageResolver } from "../../../../i18n/messages";
 import { cn } from "../../../../lib/cn";
 import { useAppearancePreferences } from "../AppearancePreferencesProvider";
+import { NUKO_GLASS_THEME_ID } from "@t3tools/shared/themePalettes";
+import { GlassPresetPicker } from "../../../nuko/glass/GlassPresetPicker"; // nuko:
+import { glassPreviewColors } from "../../../nuko/glass/glassMobileTheme"; // nuko:
 
 const THEME_NAMES: Readonly<Record<string, string | Msg>> = {
   grove: msg({ context: "color theme name" })`Grove`,
@@ -55,12 +58,14 @@ const PreviewOrb = memo(function PreviewOrb(props: {
   const idPrefix = useId().replaceAll(":", "");
   const accentGradientId = `${idPrefix}-accent-glow`;
   const actionGradientId = `${idPrefix}-action-glow`;
-  const { systemColorPalettes } = useAppearancePreferences();
+  const { systemColorPalettes, glassPreset } = useAppearancePreferences();
   const palette = systemColorPalettes?.[props.appearance];
   const colors =
     props.themeId === "material-you" && palette
       ? { canvas: palette.surface, accent: palette.primary, messageAction: palette.tertiary }
-      : getMobileThemePreviewColors(props.themeId, props.appearance);
+      : props.themeId === NUKO_GLASS_THEME_ID // nuko:
+        ? glassPreviewColors(glassPreset, props.appearance)
+        : getMobileThemePreviewColors(props.themeId, props.appearance);
   const spec = THEME_PREVIEW_RENDER_SPECS[props.appearance];
   const accentRadius = Math.hypot(
     Math.max(spec.accent.center[0], 1 - spec.accent.center[0]),
@@ -362,6 +367,12 @@ export function ThemeAppearanceSection() {
           ))}
         </View>
       </View>
+      {
+        // nuko: Glass's presets, while Glass is the theme of either appearance.
+        themeIds.light === NUKO_GLASS_THEME_ID || themeIds.dark === NUKO_GLASS_THEME_ID ? (
+          <GlassPresetPicker disabled={!isReady} />
+        ) : null
+      }
     </View>
   );
 }

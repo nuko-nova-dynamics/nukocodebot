@@ -4,7 +4,7 @@ import * as Option from "effect/Option";
 import { getPropertyName, unwrapExpression } from "../utils.ts";
 
 const MESSAGE =
-  "Untranslated copy. Wrap JSX text in <T>, props in gt`…`, and strings outside React in m(msg(…)). See docs/internals/14_i18n.md.";
+  "Untranslated copy. Wrap JSX text in <T>, props in gt`…` via useGT(), and strings outside React in m(msg(…)).";
 
 // Props and object keys whose string values users read.
 const COPY_NAMES = new Set([
@@ -109,6 +109,8 @@ const WHOLE_TEXT_NAMES = new Set([
 
 // Names shown as-is in every language. Removed from the text before looking for words.
 const PROPER_NOUNS = [
+  "Nuko Connect", // nuko: product names are literal in every locale.
+  "Nuko",
   "T3 Code",
   "T3 Connect",
   "T3 Chat",

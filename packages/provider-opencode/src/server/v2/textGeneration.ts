@@ -12,6 +12,7 @@ import { isProviderNativeImageAttachment } from "@t3tools/provider-core/server/a
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as OpenCode2Server from "./OpenCode2Server.ts";
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
+import { OPENCODE2_TOOL_FREE_RULES, OPENCODE_TOOL_FREE_SESSION_TITLE } from "../toolFree.ts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 
 const isTextGenerationError = Schema.is(TextGenerationError);
@@ -20,6 +21,10 @@ const GENERATION_TIMEOUT = "3 minutes";
 
 // Free models refuse denied read/shell permissions; ask and reject requests as they arrive.
 const GENERATION_PERMISSIONS = [{ action: "*", resource: "*", effect: "ask" }] as const;
+
+/** nuko: the day review reads untrusted text, so its session gets no tool at all. */
+const isToolFree = (operation: TextGenerationOperations.Operation) =>
+  operation === "generateDayReview";
 
 // Provider error text stays in cause, outside detail.
 type Outcome =
@@ -81,6 +86,8 @@ const runOnServer = Effect.fn("Opencode2TextGeneration.runOnServer")(function* (
   const outcome = yield* Deferred.make<Outcome>();
   let sessionId: string | undefined;
   const texts = new Map<string, string>();
+  // nuko: token usage summed over the session's steps, for callers that record it.
+  const usage = { input: 0, output: 0, reasoning: 0, steps: 0 };
   // Subscribed first: the stream is volatile, and the reply arrives on it.
   const events = yield* connection.events;
   yield* events.pipe(
@@ -112,6 +119,17 @@ const runOnServer = Effect.fn("Opencode2TextGeneration.runOnServer")(function* (
         case "session.text.ended":
           texts.set(`${event.data.assistantMessageID}:${event.data.ordinal}`, event.data.text);
           return Effect.void;
+        case "session.step.ended":
+        case "session.step.failed": {
+          const tokens = event.data.tokens;
+          if (tokens !== undefined) {
+            usage.steps += 1;
+            usage.input += tokens.input + tokens.cache.read + tokens.cache.write;
+            usage.output += tokens.output;
+            usage.reasoning += tokens.reasoning;
+          }
+          return Effect.void;
+        }
         case "permission.asked":
           return client.permission
             .reply({
@@ -155,15 +173,16 @@ const runOnServer = Effect.fn("Opencode2TextGeneration.runOnServer")(function* (
   // The limit covers creating the session and sending the prompt as well, since
   // either request can stall while the event stream stays connected.
   const generate = Effect.gen(function* () {
+    const toolFree = isToolFree(input.operation);
     const session = yield* client.session.create({
-      title: `T3 Code ${input.operation}`,
+      title: toolFree ? OPENCODE_TOOL_FREE_SESSION_TITLE : `T3 Code ${input.operation}`,
       location: Location.PublicRef.make({ directory: AbsolutePath.make(input.cwd) }),
       model: Model.Ref.make({
         providerID: Provider.ID.make(parsed.providerID),
         id: Model.ID.make(parsed.modelID),
         ...(variant === undefined ? {} : { variant: Model.VariantID.make(variant) }),
       }),
-      permissions: GENERATION_PERMISSIONS,
+      permissions: toolFree ? OPENCODE2_TOOL_FREE_RULES : GENERATION_PERMISSIONS,
     });
     sessionId = session.id;
     yield* Effect.addFinalizer(() =>
@@ -212,6 +231,13 @@ const runOnServer = Effect.fn("Opencode2TextGeneration.runOnServer")(function* (
       ...(result.cause === undefined ? {} : { cause: result.cause }),
     });
   }
+  if (usage.steps > 0) {
+    input.onUsage?.({
+      inputTokens: usage.input,
+      outputTokens: usage.output,
+      reasoningTokens: usage.reasoning,
+    });
+  }
   if (result.text.length === 0) {
     return yield* new TextGenerationError({
       operation: input.operation,
@@ -245,5 +271,7 @@ export const make = Effect.fn("OpenCode2TextGeneration.make")(function* () {
   return TextGenerationOperations.fromRunner(
     "OpenCode2TextGeneration",
     TextGenerationOperations.withoutInvestigation("OpenCode", run),
+    // nuko: the day review's session denies every action, which leaves it no tool.
+    { isolatedJson: true },
   );
 });

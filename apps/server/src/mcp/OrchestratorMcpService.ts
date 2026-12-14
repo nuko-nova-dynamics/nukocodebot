@@ -1,3 +1,13 @@
+import { nukoWorkerReplyFields } from "../nuko/workerReplies.ts"; // nuko:
+import { nukoAgentText, nukoIsBot } from "@t3tools/contracts"; // nuko:
+import { NUKO_BOT_REPLY_NAMESPACE } from "../nuko/botChat/linkedReply.ts"; // nuko:
+import { nukoBotTurn, nukoIncomingBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
+import { nukoMessageSeenOnItems } from "../nuko/botChat/seen.ts"; // nuko:
+import { nukoHandToolsAroundLaunch } from "../nuko/botTools/handTools.ts"; // nuko:
+import { nukoPropagateRuleBundleAroundLaunch } from "../nuko/constitution/propagate.ts"; // nuko:
+import { formatLaunchedAs, nukoGuardThreadLaunch } from "../nuko/constitution/preAction.ts"; // nuko:
+import { nukoRegisterLaunchEffectProbe } from "../nuko/constitution/verifyEffect.ts"; // nuko:
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator"; // nuko:
 import {
   CommandId,
   ProviderDriverKind,
@@ -76,6 +86,10 @@ import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3too
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import {
+  nukoDelegateTaskPluginQuestionNext,
+  nukoMcpPluginTurnItemText,
+} from "../nuko/pluginUserInput.ts"; // nuko:
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { threadPullRequestUpdatedAtMs } from "@t3tools/shared/threadPullRequests";
@@ -129,6 +143,9 @@ import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingEr
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts"; // nuko:
+import { nukoActiveRunActivity } from "../nuko/workerStallWatch.ts"; // nuko:
+import * as SqlClient from "effect/sql/SqlClient"; // nuko:
 import * as ServerSettings from "../serverSettings.ts";
 import {
   clientModeCeiling,
@@ -262,6 +279,7 @@ export interface OrchestratorMcpServiceShape {
   readonly sendToThread: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadSendInput,
+    options?: { readonly nukoBotGroup?: import("@t3tools/contracts").NukoBotGroupMeta | undefined },
   ) => Effect.Effect<OrchestratorMcpThreadSendResult, OrchestratorMcpFailure>;
   readonly waitForThread: (
     scope: McpInvocationScope,
@@ -1129,6 +1147,7 @@ function listItemFromShell(
     waitingForInput: shell.pendingRuntimeRequest !== null,
     parentThreadId: shell.lineage.parentThreadId,
     relationshipToParent: shell.lineage.relationshipToParent,
+    ...(shell.botConfig == null ? {} : { nukoBot: true }), // nuko:
     ...orchestratorMcpThreadReadOnly(shell),
     ...(shell.delegatedFrom == null ? {} : { delegatedFrom: shell.delegatedFrom }),
     itemCount: shell.visibleItemCount,
@@ -1214,6 +1233,7 @@ function threadDetail(
     worktreePath: projection.thread.worktreePath,
     parentThreadId: projection.thread.lineage.parentThreadId,
     relationshipToParent: projection.thread.lineage.relationshipToParent,
+    ...(projection.thread.botConfig == null ? {} : { nukoBot: true }), // nuko:
     ...orchestratorMcpThreadReadOnly(projection.thread),
     ...(projection.thread.delegatedFrom == null
       ? {}
@@ -1410,7 +1430,7 @@ function timelineItem(input: {
   readonly textOffset?: number;
   readonly messagesByThreadId: ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection["messages"]>;
 }): OrchestratorMcpThreadTimelineItem {
-  const itemText = turnItemText(input.row.item);
+  const itemText = nukoMcpPluginTurnItemText(input.row.item) ?? turnItemText(input.row.item); // nuko:
   const text = itemText === null ? null : withoutWebhookUrlToken(itemText);
   const offset = textPageStart(text, input.textOffset ?? 0);
   const end = textPageEnd(text, offset, input.maxChars);
@@ -1530,6 +1550,10 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const commandOutput = Option.getOrUndefined(
+    yield* Effect.serviceOption(CommandOutputHub.CommandOutputHub),
+  ); // nuko:
+  const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient)); // nuko:
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -2276,6 +2300,11 @@ const make = Effect.gen(function* () {
       providerInstanceId: modelSelection.instanceId,
       model: modelSelection.model,
       executedModel: runExecutedModel(childControls, executionRun),
+      launchedAs: formatLaunchedAs(
+        modelSelection.instanceId,
+        modelSelection.model,
+        runExecutedModel(childControls, executionRun),
+      ),
       options: modelSelection.options ?? [],
       summary: derivedResult,
       resultContextTransferId,
@@ -2303,7 +2332,7 @@ const make = Effect.gen(function* () {
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
       endsTaskWait(result) || task.completionDelivery?.state === "disposed"
-        ? result
+        ? nukoDelegateTaskPluginQuestionNext(result, childControls.runtimeRequests) // nuko:
         : { ...result, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT };
     if (
       acknowledgeTerminal &&
@@ -2475,6 +2504,7 @@ const make = Effect.gen(function* () {
       providerInstanceId: task.providerInstanceId,
       model: task.model,
       executedModel: task.executedModel ?? null,
+      launchedAs: formatLaunchedAs(task.providerInstanceId, task.model, task.executedModel ?? null),
       options: task.modelSelection?.options ?? [],
       summary: task.result,
       resultContextTransferId: null,
@@ -3178,6 +3208,13 @@ const make = Effect.gen(function* () {
             canRunChildTask: constraints.length === 0,
             canRunCrossProviderChildTask: constraints.length === 0,
             constraints: [...constraints],
+            // A lightweight Antigravity health check can establish installation, not sign-in.
+            ...(constraints.length === 0 &&
+            provider.driver === "antigravity" &&
+            provider.status === "warning" &&
+            provider.auth.status === "unknown"
+              ? { authenticationStatus: "unconfirmed" as const }
+              : {}),
           };
         }),
         features: {
@@ -3201,9 +3238,38 @@ const make = Effect.gen(function* () {
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        // nuko: a worker on another machine can't be handed the Bot's tools yet.
+        const { botTools, ...forwarded } = input;
+        if (botTools !== undefined && botTools.length > 0)
+          return yield* failure(
+            "invalid_request",
+            "botTools is for a Bot handing its own tools to a worker on the Bot's machine. Omit botTools. No thread was created.",
+          );
+        if (scope.thread.bot === true) {
+          const forwardingOpt = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+          const linkLabel = Option.isNone(forwardingOpt)
+            ? undefined
+            : yield* forwardingOpt.value.links(scope).pipe(
+                Effect.map(
+                  (listed) =>
+                    listed.links.find((link) => link.environmentId === environmentId)?.label,
+                ),
+                Effect.orElseSucceed(() => undefined),
+              );
+          yield* nukoGuardThreadLaunch({
+            brief: taskPrompt(input),
+            title,
+            callerIsBot: true,
+            botThreadId: scope.thread.threadId,
+            targetEnvironmentLabel: linkLabel,
+            requestedProviderInstanceId: input.target.providerInstanceId,
+            requestedModel: input.target.model,
+            requestedDriverKind: input.target.driverKind,
+          });
+        }
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
-          ...input,
+          ...forwarded,
           ...(title === undefined ? {} : { title }),
           target: { ...input.target, environmentId },
         });
@@ -3330,6 +3396,22 @@ const make = Effect.gen(function* () {
         };
       }
       const parentNodeId = parentRun.rootNodeId;
+      const nukoChildThreadId = IdAllocator.derive.delegatedTaskThread({ commandId });
+      const nukoTaskBrief = taskPrompt(input);
+      if (!isRetryOfAcceptedDelegation) {
+        const matchedProvider = providers.find(
+          (provider) => provider.instanceId === target.modelSelection.instanceId,
+        );
+        yield* nukoGuardThreadLaunch({
+          brief: nukoTaskBrief,
+          title,
+          callerIsBot: parent.thread.botConfig != null,
+          botThreadId: parent.thread.id,
+          requestedProviderInstanceId: target.modelSelection.instanceId,
+          requestedModel: target.modelSelection.model,
+          requestedDriverKind: matchedProvider?.driver,
+        });
+      }
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
       return yield* Effect.uninterruptibleMask((restore) =>
@@ -3346,7 +3428,8 @@ const make = Effect.gen(function* () {
               parentThreadId: scope.thread.threadId,
               parentRunId: parentRun.id,
               parentNodeId,
-              task: taskPrompt(input),
+              task: nukoAgentText(taskPrompt(input)), // nuko:
+              ...(yield* nukoBotTurn(threadManagement, parent.thread)), // nuko:
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
               runtimeMode,
@@ -3366,6 +3449,25 @@ const make = Effect.gen(function* () {
                       `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
                     ),
               ),
+              nukoPropagateRuleBundleAroundLaunch(
+                parent.thread,
+                nukoChildThreadId,
+                isRetryOfAcceptedDelegation,
+                threadManagement.hasReceipt(commandId),
+                {
+                  launchBinding: {
+                    tool: "delegate_task",
+                    clientRequestId: input.clientRequestId,
+                  },
+                },
+              ),
+              nukoHandToolsAroundLaunch(
+                parent.thread,
+                nukoChildThreadId,
+                input.botTools,
+                isRetryOfAcceptedDelegation,
+                threadManagement.hasReceipt(commandId),
+              ), // nuko:
             );
           const taskEvent = result.storedEvents.find(
             (stored) =>
@@ -3380,6 +3482,15 @@ const make = Effect.gen(function* () {
           }
           const taskId = taskEvent.event.payload.id;
           const childThreadId = taskEvent.event.payload.childThreadId;
+          if (childThreadId !== null) {
+            yield* nukoRegisterLaunchEffectProbe({
+              callerIsBot: parent.thread.botConfig != null,
+              botThreadId: parent.thread.id,
+              workerThreadId: childThreadId,
+              workerTitle: title ?? "Delegated task",
+              brief: nukoTaskBrief,
+            });
+          }
           const childRunEvent = result.storedEvents.find(
             (stored) =>
               stored.event.type === "run.created" && stored.event.threadId === childThreadId,
@@ -3704,7 +3815,8 @@ const make = Effect.gen(function* () {
                         requestKey: key,
                         index,
                       }),
-                      text: request.prompt,
+                      text: nukoAgentText(request.prompt), // nuko:
+                      ...(yield* nukoBotTurn(threadManagement, parent.thread)), // nuko:
                       attachments: [],
                     };
               const created = yield* threadManagement
@@ -3726,7 +3838,7 @@ const make = Effect.gen(function* () {
                     ? {}
                     : { toolOverrides: parent.thread.toolOverrides }),
                   ...(parent.thread.linkOrigin === undefined
-                    ? {}
+                    ? { groupedUnderThreadId: parent.thread.id }
                     : { linkOrigin: parent.thread.linkOrigin }),
                   ...(initialMessage === undefined ? {} : { initialMessage }),
                 })
@@ -3992,7 +4104,7 @@ const make = Effect.gen(function* () {
         input.afterPosition === undefined &&
         input.itemId === undefined &&
         (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems);
-      const thread = threadDetail(
+      const baseThread = threadDetail(
         scope,
         target,
         runCount,
@@ -4001,6 +4113,25 @@ const make = Effect.gen(function* () {
         yield* Clock.currentTimeMillis,
         firstPage,
       );
+      const nukoActivity =
+        baseThread.activeRunId === null
+          ? {}
+          : yield* nukoActiveRunActivity({
+              ...(sql === undefined ? {} : { sql }),
+              readRecords: (threadId, runId) =>
+                threadManagement
+                  .getThreadRecords(threadId, ["turnItems", "messages", "providerThreads"], {
+                    turnItemRunId: runId,
+                    messageRunIds: [runId],
+                  })
+                  .pipe(Effect.orElseSucceed(() => undefined)),
+              commandOutput,
+              threadId: input.threadId,
+              shell,
+              activeRun: target.runs.find((candidate) => candidate.id === baseThread.activeRunId),
+              ...(input.nukoWatchAfter === undefined ? {} : { includeRecentToolOutcomes: true }),
+            }); // nuko:
+      const thread = { ...baseThread, ...nukoActivity }; // nuko:
       const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
       const recentRuns =
         effectiveRunLimit === 0
@@ -4082,73 +4213,122 @@ const make = Effect.gen(function* () {
       return {
         thread,
         recentRuns,
-        items,
+        items: yield* nukoMessageSeenOnItems(target.thread, page, items), // nuko:
         nextPosition: items.at(-1)?.position ?? null,
         hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.items.length),
         ...(earlierPosition === null ? {} : { earlierPosition }),
         ...(items.some((item) => item.textTruncated) ? { note: THREAD_READ_TRUNCATED_NOTE } : {}),
+        ...(yield* nukoWorkerReplyFields(scope, input, recentRuns)), // nuko:
       } satisfies OrchestratorMcpThreadReadResult;
     }),
-    sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input) {
-      const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
-      yield* assertLiveCallerForOtherThread(scope, parent, target);
-      yield* assertTargetWithinLimits(limits, target.thread, scope.client);
-      yield* assertSendableThread(target.thread, parent?.thread.id);
+    sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(
+      function* (scope, input, options) {
+        const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
+        yield* assertLiveCallerForOtherThread(scope, parent, target);
+        yield* assertTargetWithinLimits(limits, target.thread, scope.client);
+        yield* assertSendableThread(target.thread, parent?.thread.id);
 
-      const mode = input.mode ?? "auto";
-      const key = yield* requestKey(input.clientRequestId);
-      const messageId = stableOperationMessageId({
-        scope,
-        requestKey: key,
-        operation: "thread-send",
-      });
-      const result = yield* threadManagement
-        .sendToThread({
-          projectId: target.thread.projectId,
-          commandId: stableCommandId({
-            scope,
-            requestKey: key,
-            operation: "thread-send",
-          }),
+        // nuko: an automatic Bot reply ("<Bot>'s answer to your message") must never wake or
+        // unsettle an already-settled/archived thread, nor the sending Bot's own linked worker.
+        const isAutoBotReply =
+          input.nukoAutoBotReply === true ||
+          scope.requestNamespace.startsWith(NUKO_BOT_REPLY_NAMESPACE) ||
+          input.clientRequestId?.startsWith(NUKO_BOT_REPLY_NAMESPACE) === true;
+        if (isAutoBotReply) {
+          const senderBotId = parent?.thread.id ?? scope.client?.senderThread?.threadId;
+          const ownedBySenderBot =
+            senderBotId !== undefined &&
+            !nukoIsBot(target.thread) &&
+            (target.thread.groupedUnderThreadId === senderBotId ||
+              target.thread.linkOrigin?.nukoBotThreadId === senderBotId);
+          if (
+            target.thread.settledOverride === "settled" ||
+            target.thread.settledAt != null ||
+            target.thread.archivedAt != null ||
+            ownedBySenderBot
+          ) {
+            return yield* failure(
+              "thread_not_sendable",
+              `Skipped automatic Bot reply: thread ${input.threadId} is already settled or owned by this Bot.`,
+            );
+          }
+        }
+
+        const mode = input.mode ?? "auto";
+        const key = yield* requestKey(input.clientRequestId);
+        const messageId = stableOperationMessageId({
+          scope,
+          requestKey: key,
+          operation: "thread-send",
+        });
+        const result = yield* threadManagement
+          .sendToThread({
+            projectId: target.thread.projectId,
+            commandId: stableCommandId({
+              scope,
+              requestKey: key,
+              operation: "thread-send",
+            }),
+            threadId: input.threadId,
+            ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
+            // A linked environment's agent has no thread here; the link names it.
+            ...(parent === undefined && scope.client?.senderThread !== undefined
+              ? { linkedSender: scope.client.senderThread }
+              : {}),
+            messageId,
+            text: nukoAgentText(input.message), // nuko:
+            ...(yield* nukoIncomingBotTurn(
+              threadManagement,
+              parent?.thread,
+              scope.client?.senderThread,
+              target.thread,
+              { includeOwnerMessage: input.includeOwnerMessage },
+            )), // nuko:
+            ...(options?.nukoBotGroup === undefined ? {} : { nukoBotGroup: options.nukoBotGroup }), // nuko:
+            attachments: [],
+            mode,
+            ...(input.freshContext ? { freshContext: true } : {}),
+            ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+            ...(input.ifLatestMessageId === undefined
+              ? {}
+              : { ifLatestMessageId: input.ifLatestMessageId }), // nuko:
+            ...(isAutoBotReply ? { nukoAutoBotReply: true } : {}), // nuko:
+            createdBy: "agent",
+            creationSource: "mcp",
+          })
+          .pipe(
+            Effect.mapError((error) =>
+              error._tag === "OrchestratorNewerMessageError"
+                ? failure("newer_message", error.message) // nuko:
+                : error._tag === "OrchestratorDispatchError" &&
+                    typeof error.cause === "string" &&
+                    error.cause.startsWith("Skipped automatic Bot reply:")
+                  ? failure("thread_not_sendable", error.cause) // nuko:
+                  : isThreadManagementError(error)
+                    ? threadManagementFailure(error)
+                    : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
+                        error._tag === "OrchestratorSubagentThreadReadOnlyError"
+                      ? failure("thread_not_sendable", error.message)
+                      : failure(
+                          "orchestration_error",
+                          `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                        ),
+            ),
+          );
+        return {
           threadId: input.threadId,
-          ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
-          // A linked environment's agent has no thread here; the link names it.
-          ...(parent === undefined && scope.client?.senderThread !== undefined
-            ? { linkedSender: scope.client.senderThread }
-            : {}),
+          link: threadLinkFor(scope, input.threadId, target.thread.title),
           messageId,
-          text: input.message,
-          attachments: [],
-          mode,
-          ...(input.freshContext ? { freshContext: true } : {}),
-          ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
-          createdBy: "agent",
-          creationSource: "mcp",
-        })
-        .pipe(
-          Effect.mapError((error) =>
-            isThreadManagementError(error)
-              ? threadManagementFailure(error)
-              : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
-                  error._tag === "OrchestratorSubagentThreadReadOnlyError"
-                ? failure("thread_not_sendable", error.message)
-                : failure(
-                    "orchestration_error",
-                    `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                  ),
-          ),
-        );
-      return {
-        threadId: input.threadId,
-        link: threadLinkFor(scope, input.threadId, target.thread.title),
-        messageId,
-        runId: result.run.id,
-        ...(result.run.delegatedTaskId === undefined ? {} : { taskId: result.run.delegatedTaskId }),
-        status: result.run.status,
-        delivery: result.delivery,
-        ...(result.read === undefined ? {} : { read: result.read }),
-      } satisfies OrchestratorMcpThreadSendResult;
-    }),
+          runId: result.run.id,
+          ...(result.run.delegatedTaskId === undefined
+            ? {}
+            : { taskId: result.run.delegatedTaskId }),
+          status: result.run.status,
+          delivery: result.delivery,
+          ...(result.read === undefined ? {} : { read: result.read }),
+        } satisfies OrchestratorMcpThreadSendResult;
+      },
+    ),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {
       const { parent, target } = yield* loadScopedThread(scope, input.threadId, []);
       // Older linked peers send 50 s wait slices and treat invalid_request as terminal.

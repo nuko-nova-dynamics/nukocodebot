@@ -84,6 +84,8 @@ import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { truncate } from "@t3tools/shared/String";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import type { McpAppReference } from "@t3tools/shared/mcpApp";
+import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards"; // nuko:
+import { nukoBotActionOf } from "@t3tools/shared/nuko/chatEvent"; // nuko:
 import {
   compactDynamicToolOutput,
   htmlRenderFromToolItem,
@@ -302,6 +304,8 @@ export interface ThreadFeedLatestRun {
   readonly startedAt: string | null;
   readonly completedAt: string | null;
   readonly turnEnded?: boolean;
+  /** The message that started the run, when the server sent it. */
+  readonly userMessageId?: MessageId;
   readonly providerStartingLabel?: string;
   readonly providerStartingLabelMsg?: string | Msg;
   readonly providerStarting?: { readonly driver: string };
@@ -602,6 +606,7 @@ function itemIcon(item: OrchestrationV2TurnItem): ThreadFeedActivity["icon"] {
         return "eye";
       case "background_task":
       case "system":
+      case "nuko_bot_group":
         return "zap";
       default:
         source satisfies never;
@@ -1399,7 +1404,13 @@ export function threadFeedEntryMatchesSource(
   if (entry.type === "message") return entry.id === sourceId;
   if (entry.type !== "activity-group") return false;
   const item = entry.activities?.[0]?.projectedItem.item;
-  return item?.type === "proposed_plan" && item.id === sourceId;
+  if (item?.type === "proposed_plan" && item.id === sourceId) return true;
+  const answerQuestionId = nukoQuestionAnswerQuestionId(sourceId);
+  if (answerQuestionId !== null && item !== undefined) {
+    const action = nukoBotActionOf(item);
+    return action?.kind === "question" && action.questionId === answerQuestionId;
+  }
+  return false;
 }
 
 /**

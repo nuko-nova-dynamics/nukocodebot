@@ -29,11 +29,33 @@ import {
   resolveNewTaskModelSelection,
 } from "../../lib/modelOptions";
 
+/** Whether the machine's model picker offers `selection` now, ready to run. */
+function isOffered(
+  config: ServerConfig | null,
+  selection: ModelSelection | null,
+  projectId: ProjectId | null,
+): selection is ModelSelection {
+  if (selection === null || resolveDefaultableModelSelection(config, selection, projectId) === null)
+    return false;
+  return buildModelOptions(config, null, undefined, projectId).some(
+    (option) =>
+      option.selection.instanceId === selection.instanceId &&
+      option.selection.model === selection.model &&
+      option.isUnavailable !== true &&
+      option.providerUpdateRequired?.updateRequiredModels?.some(
+        (gated) => gated.slug === selection.model,
+      ) !== true,
+  );
+}
+
+/** The user's default model, else `recent` (a model they just used) while it is still offered. */
 export function scheduledTaskDefaultModel(
   config: ServerConfig | null,
   project: (LegacyProjectSettingsFields & { readonly id: ProjectId }) | null,
+  recent: ReadonlyArray<ModelSelection | null> = [],
 ): ModelSelection | null {
   const settings = config?.settings ?? DEFAULT_SERVER_SETTINGS;
+  const projectId = project?.id ?? null;
   const configured = resolveProjectSettings(settings, project?.id ?? null, project).settings
     .defaultModelSelection;
   const projectDefaultSelection =
@@ -42,7 +64,7 @@ export function scheduledTaskDefaultModel(
   return resolveNewTaskModelSelection({
     draftSelection: null,
     projectDefaultSelection,
-    stickySelection: null,
+    stickySelection: recent.find((selection) => isOffered(config, selection, projectId)) ?? null,
     modelOptions: buildModelOptions(
       config,
       projectDefaultSelection,

@@ -110,6 +110,16 @@ import {
   replaceTextRange,
 } from "../../composer-logic";
 import { DEFAULT_COMPOSER_PLACEHOLDER } from "../../composerPlaceholder";
+import {
+  nukoResolveDictationBinding,
+  type NukoDraftAnswerBinding,
+} from "@t3tools/shared/nuko/chatCards"; // nuko:
+import { nukoBotComposerPlaceholder } from "~/nuko/botUi/NukoBotChat"; // nuko:
+import { nukoQuestionPlaceholder } from "~/nuko/botUi/NukoQuestionCard"; // nuko:
+import {
+  getNukoAnswerChoice,
+  nukoNotifyComposerTyping,
+} from "@t3tools/client-runtime/nuko/composer-typing"; // nuko:
 import { deriveComposerSendState, getAntigravitySendBlockReason } from "../ChatView.logic";
 import { threadHasStarted } from "../../lib/chatThreadActions";
 import {
@@ -359,6 +369,7 @@ import {
   useSubmitAfterPreparingImages,
 } from "./preparingComposerImages";
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
+import { NUKO_SWITCH_PREVIEW_BANNER_ID } from "../../nuko/botUi/useNukoBotSwitchPreview"; // nuko:
 import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
@@ -485,6 +496,8 @@ export interface ChatComposerProps {
   canResume: boolean;
   isRevertingCheckpoint?: boolean;
   sendDisabledReason: string | null;
+  nukoQuestionWaits?: boolean;
+  nukoAnswerOnStart?: NukoDraftAnswerBinding | undefined;
   isPreparingWorktree: boolean;
   canSteer: boolean;
   bannerItems: readonly ComposerBannerStackItem[];
@@ -619,6 +632,8 @@ const LazyComposerAddProviderDialog = lazy(() =>
 const NO_PROVIDER_SKILLS: ServerProvider["skills"] = [];
 const NO_PROVIDER_SLASH_COMMANDS: ServerProvider["slashCommands"] = [];
 
+const dictationNukoAnswerByOwner = new Map<string, NukoDraftAnswerBinding>();
+
 // Component-local cursor clamp cache: avoids re-tokenizing unchanged prompts on caret moves
 // and reuses already-bounded selections emitted by the Tiptap editor on edits.
 function createPromptCursorClamper() {
@@ -712,6 +727,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     canResume,
     isRevertingCheckpoint = false,
     sendDisabledReason: externalSendDisabledReason,
+    nukoQuestionWaits = false,
+    nukoAnswerOnStart,
     isPreparingWorktree,
     canSteer,
     environmentUnavailable,
@@ -1215,7 +1232,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // Modes above an administrator's ceiling, or that the provider cannot run in this folder,
   // stay listed, disabled with the reason.
   const compatibleRuntimeModeOptions = resolveRuntimeModeOptions(
-    compatibleRuntimeModes,
+    // Bots need slack to orchestrate, so they offer only auto and full-access.
+    activeThread?.botConfig == null
+      ? compatibleRuntimeModes
+      : compatibleRuntimeModes.filter((mode) => mode === "auto" || mode === "full-access"),
     managedPolicy,
     m,
     runtimeModeLimits,
@@ -1489,7 +1509,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (approval) => !heldRequestIds.has(approval.requestId),
   )
     ? "steer"
-    : settings.followUpBehavior;
+    : nukoQuestionWaits
+      ? "queue" // nuko: Send answers the card; Steer stays the alternate action
+      : settings.followUpBehavior;
   const composerSuggestionsVisible = composerMenuOpen;
   const composerSuggestionListVisible = composerSuggestionsVisible && composerMenuItems.length > 0;
   const activePendingUserInput = pendingUserInputs[0] ?? null;
@@ -1562,8 +1584,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const showMobilePendingAnswerActions =
     isMobileViewport && !isComposerCollapsedMobile && activePendingProgress !== null;
 
-  const setPrompt = (nextPrompt: string) => {
-    setComposerDraftPrompt(composerDraftTarget, nextPrompt);
+  const setPrompt = (
+    nextPrompt: string,
+    answerOnStart: NukoDraftAnswerBinding | null = nukoAnswerOnStart ?? null,
+  ) => {
+    setComposerDraftPrompt(composerDraftTarget, nextPrompt, answerOnStart ?? undefined);
   };
 
   const addComposerImage = (image: ComposerImageAttachment) =>
@@ -1947,8 +1972,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     contextIds: string[],
     textChanged: boolean,
     fromHistory = false,
+    restoredNukoAnswer?: NukoDraftAnswerBinding | null,
   ) => {
     refreshWorkspaceSnapshotOnTyping();
+    if (textChanged) nukoNotifyComposerTyping(activeThreadId); // nuko: the Bot's avatar looks over
     const trigger = cursorAdjacentToMention
       ? null
       : detectComposerTrigger(nextPrompt, expandedCursor);
@@ -1969,7 +1996,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     onTypingGuardDraftChange();
     if (textChanged) pendingPromptHistoryRef.current = null;
     promptRef.current = nextPrompt;
-    setPrompt(nextPrompt);
+    if (fromHistory) {
+      // History undo/redo restores the draft's recorded card binding instead of rebinding to
+      // whatever card happens to be open now.
+      setPrompt(nextPrompt, restoredNukoAnswer ?? null);
+      if (nextPrompt.trim() !== "") {
+        useComposerDraftStore
+          .getState()
+          .setNukoAnswer(composerDraftTarget, restoredNukoAnswer ?? null);
+      }
+    } else {
+      setPrompt(nextPrompt, nukoAnswerOnStart ?? null);
+    }
     if (promptHistoryPositionRef.current?.position.recalled !== nextPrompt) {
       promptHistoryPositionRef.current = null;
     }
@@ -2114,6 +2152,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       expectedText?: string;
       expandedCursorAfterReplace?: number;
       focusEditorAfterReplace?: boolean;
+      nukoAnswerOnStart?: NukoDraftAnswerBinding | undefined;
       citationComment?: {
         start: number;
         sourceAnchor: AssistantCitationSourceAnchor;
@@ -2172,7 +2211,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         isLiteralPendingAnswer,
       );
     } else {
-      setPrompt(next.text);
+      setPrompt(
+        next.text,
+        options && "nukoAnswerOnStart" in options
+          ? (options.nukoAnswerOnStart ?? null)
+          : (nukoAnswerOnStart ?? null),
+      );
       onTypingGuardDraftChange();
     }
     setComposerCursor(nextCursor);
@@ -2219,6 +2263,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isComposerApprovalState ||
     activePendingIsResponding ||
     activePendingProgress?.activeQuestion?.allowCustomAnswer === false;
+  const speechOwnerKey = questionAttachmentTarget ?? composerDraftTargetKey;
   const openDraftRoute = () =>
     void (routeKind === "draft" && typeof composerDraftTarget === "string"
       ? navigate({
@@ -2253,10 +2298,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     environmentId,
     projectId: activeProjectId,
     projectName,
-    ownerKey: questionAttachmentTarget ?? composerDraftTargetKey,
+    ownerKey: speechOwnerKey,
     disabled: dictationDisabled,
     label: activeThread?.title ?? null,
     presented: !hiddenThread,
+    onStartRecording: () => {
+      if (nukoAnswerOnStart === undefined) dictationNukoAnswerByOwner.delete(speechOwnerKey);
+      else dictationNukoAnswerByOwner.set(speechOwnerKey, nukoAnswerOnStart);
+    },
+    onCancelRecording: () => {
+      dictationNukoAnswerByOwner.delete(speechOwnerKey);
+    },
     readsActivity: false,
     offerSetup: false,
     inlineSetup: true,
@@ -2265,8 +2317,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       : {
           readStoredText: () => readComposerDraftPrompt(composerDraftTarget),
           commitStoredText: (text) => {
+            const captured = dictationNukoAnswerByOwner.get(speechOwnerKey);
+            dictationNukoAnswerByOwner.delete(speechOwnerKey);
             const live = resolveLiveComposerDraftTarget(composerDraftTarget);
-            if (live !== null) setComposerDraftPrompt(live, text);
+            if (live !== null) {
+              const binding = nukoResolveDictationBinding({
+                captured,
+                currentChoice: getNukoAnswerChoice(composerTargetKey(live)),
+                currentOnStart: undefined,
+              });
+              setComposerDraftPrompt(live, text, binding);
+            }
           },
           // The route, not the draft target: a queued-message edit has a draft id but no route.
           open: openDraftRoute,
@@ -2282,10 +2343,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       };
     },
     commitDraft: (text, selection) => {
+      const captured = dictationNukoAnswerByOwner.get(speechOwnerKey);
+      dictationNukoAnswerByOwner.delete(speechOwnerKey);
       const snapshot = readComposerSnapshot();
+      const binding = nukoResolveDictationBinding({
+        captured,
+        currentChoice: getNukoAnswerChoice(speechOwnerKey),
+        currentOnStart: nukoAnswerOnStart,
+      });
       const applied = applyPromptReplacement(0, snapshot.value.length, text, {
         expectedText: snapshot.value,
         focusEditorAfterReplace: false,
+        nukoAnswerOnStart: binding,
       });
       if (!applied) return;
       const cursor = collapseExpandedComposerCursor(text, selection.start, isLiteralPendingAnswer);
@@ -3298,6 +3367,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     ? bannerItems.filter(
         (item) =>
           item.id === HELD_COMPOSER_SEND_BANNER_ID ||
+          item.id === NUKO_SWITCH_PREVIEW_BANNER_ID || // nuko: Switch and Cancel for a model pick
           (item.group === "environment" &&
             (item.variant === "error" || item.variant === "warning")),
       )
@@ -4771,6 +4841,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     <ComposerPromptEditor
                       draftKey={composerDraftTargetKey}
                       answeringQuestion={activePendingProgress !== null}
+                      nukoAnswer={activePendingProgress ? null : (composerDraft.nukoAnswer ?? null)}
+                      nukoAnswerOnStart={activePendingProgress ? undefined : nukoAnswerOnStart}
                       // Switching threads lands focus here, so the label names the thread.
                       ariaLabel={
                         activeThread
@@ -4821,7 +4893,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                               ? gt`Choose a project above to start a thread`
                               : showProviderUnavailable
                                 ? gt`Enable a provider in Settings to send a message`
-                                : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
+                                : (offeredPromptSuggestion ??
+                                  (nukoQuestionWaits ? nukoQuestionPlaceholder(gt) : null) ?? // nuko: a question card waits
+                                  nukoBotComposerPlaceholder(gt, activeThread) ?? // nuko: "Message Nico"
+                                  m(DEFAULT_COMPOSER_PLACEHOLDER))
                       }
                       placeholderSuffix={
                         offeredPromptSuggestion !== null ? (

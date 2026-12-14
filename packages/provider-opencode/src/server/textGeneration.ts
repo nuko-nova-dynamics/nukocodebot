@@ -11,13 +11,23 @@ import {
 import { brokenVersionDetail } from "@t3tools/provider-core/server/compatibility";
 import type { OpenCodeSettings } from "../settings.ts";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
+import { parseSemver } from "@t3tools/shared/semver";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import * as OpenCodeServerOwner from "./OpenCodeServerOwner.ts";
+import {
+  OPENCODE_TOOL_FREE_AGENT,
+  OPENCODE_TOOL_FREE_SESSION_TITLE,
+  openOpenCodeToolFreeServer,
+} from "./toolFree.ts";
 
 const GENERATION_TIMEOUT = "3 minutes";
+const isTextGenerationError = Schema.is(TextGenerationError);
+const isOpenCodeRuntimeError = Schema.is(OpenCodeRuntime.OpenCodeRuntimeError);
+/** nuko: the day review's refusal when its OpenCode call cannot run on a tool-free server. */
+const OPENCODE_NO_TOOL_FREE_DETAIL = "The selected model cannot run without tools.";
 
 const OpenCodeTextGenerationOperation = Schema.Literals([
   "generateCommitMessage",
@@ -26,6 +36,8 @@ const OpenCodeTextGenerationOperation = Schema.Literals([
   "generateThreadTitle",
   "generateReviewGuide",
   "generateTranscriptionPostProcessing",
+  "generateStandbySummary", // nuko:
+  "generateDayReview", // nuko:
 ]);
 
 const openCodeTextGenerationErrorContext = {
@@ -180,8 +192,27 @@ function getOpenCodeTextResponse(parts: ReadonlyArray<unknown> | undefined): str
     .trim();
 }
 
+// nuko: An assistant message's tokens and cost, read defensively from the SDK payload.
+function openCodeMessageUsage(info: unknown) {
+  const record = info !== null && typeof info === "object" ? (info as Record<string, unknown>) : {};
+  const tokens =
+    record.tokens !== null && typeof record.tokens === "object"
+      ? (record.tokens as Record<string, unknown>)
+      : {};
+  const count = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value) ? value : undefined;
+  return {
+    inputTokens: count(tokens.input),
+    outputTokens: count(tokens.output),
+    reasoningTokens: count(tokens.reasoning),
+    costUsd: count(record.cost),
+  };
+}
+
 export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration")(function* (
   openCodeSettings: OpenCodeSettings,
+  /** nuko: the instance's environment, for the day review's tool-free server. */
+  environment?: NodeJS.ProcessEnv,
 ) {
   const host = yield* ProviderHost.ProviderHost;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -211,7 +242,10 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
           OpenCodeRuntime.OpenCodeServerConnection,
           "url" | "serverPassword" | "version"
         >,
+        // nuko: set when the call runs on a tool-free server in this empty folder.
+        toolFreeDirectory?: string,
       ) {
+        const cwd = toolFreeDirectory ?? input.cwd;
         // Text generation does not open a session, so the shared session check never sees it.
         const broken = brokenVersionDetail({
           name: "OpenCode",
@@ -223,14 +257,17 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
         }
         const client = openCodeRuntime.createOpenCodeSdkClient({
           baseUrl: server.url,
-          directory: input.cwd,
+          directory: cwd,
           ...(server.serverPassword !== undefined ? { serverPassword: server.serverPassword } : {}),
         });
         const session = yield* Effect.tryPromise({
           try: (signal) =>
             client.session.create(
               {
-                title: `T3 Code ${input.operation}`,
+                title:
+                  toolFreeDirectory === undefined
+                    ? `T3 Code ${input.operation}`
+                    : OPENCODE_TOOL_FREE_SESSION_TITLE,
                 // OpenCode Zen refuses free-model requests that carry no tools, so keep read.
                 permission: [
                   { permission: "*", pattern: "*", action: "deny" },
@@ -242,14 +279,14 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
           catch: (cause) =>
             new OpenCodeTextGenerationSessionRequestError({
               operation: input.operation,
-              cwd: input.cwd,
+              cwd,
               cause,
             }),
         });
         if (!session.data) {
           return yield* new OpenCodeTextGenerationSessionPayloadError({
             operation: input.operation,
-            cwd: input.cwd,
+            cwd,
           });
         }
         yield* Effect.addFinalizer(() =>
@@ -257,7 +294,10 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
             client.session.delete({ sessionID: session.data.id }, { signal }),
           ).pipe(Effect.timeout("5 seconds"), Effect.ignore({ log: "Warn" })),
         );
-        const selectedAgent = getModelSelectionStringOptionValue(input.modelSelection, "agent");
+        const selectedAgent =
+          toolFreeDirectory === undefined
+            ? getModelSelectionStringOptionValue(input.modelSelection, "agent")
+            : OPENCODE_TOOL_FREE_AGENT;
         const selectedVariant = yield* OpenCodeRuntime.resolveOpenCodeVariant(
           client,
           parsedModel,
@@ -265,7 +305,7 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
         );
         const promptContext = {
           operation: input.operation,
-          cwd: input.cwd,
+          cwd,
           sessionId: session.data.id,
           providerId: parsedModel.providerID,
           modelId: parsedModel.modelID,
@@ -318,6 +358,8 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
             cause: promptError,
           });
         }
+        // nuko: Token and cost usage for callers that record it.
+        input.onUsage?.(openCodeMessageUsage(result.data?.info));
         const responseParts = result.data?.parts ?? [];
         const rawText = getOpenCodeTextResponse(responseParts);
         if (rawText.length === 0) {
@@ -374,19 +416,55 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
       }),
     );
 
+    // nuko: the day review reads untrusted text, so it runs only on a tool-free server of its own
+    // (no user plugin, custom tool, MCP server or skill), and refuses when one can't be set up.
+    // The reason stays in the detail so a refused night's record says what to fix.
+    const refuseToolFree = (cause: unknown) =>
+      new TextGenerationError({
+        operation: input.operation,
+        detail:
+          cause instanceof Error && cause.message !== ""
+            ? `${OPENCODE_NO_TOOL_FREE_DETAIL} ${cause.message}`
+            : OPENCODE_NO_TOOL_FREE_DETAIL,
+        cause,
+      });
+    const toolFreeOutput = Effect.gen(function* () {
+      const isolated = yield* openOpenCodeToolFreeServer({
+        runtime: openCodeRuntime,
+        fileSystem,
+        settings: openCodeSettings,
+        environment,
+        fail: (detail) => refuseToolFree(new Error(detail)),
+      }).pipe(
+        Effect.mapError((cause) =>
+          isTextGenerationError(cause) || isOpenCodeRuntimeError(cause)
+            ? cause
+            : refuseToolFree(cause),
+        ),
+      );
+      if (parseSemver(isolated.connection.version)?.major !== 1) {
+        return yield* refuseToolFree(
+          new Error(`OpenCode ${isolated.connection.version} is not a 1.x server.`),
+        );
+      }
+      return yield* runAgainstServer(isolated.connection, isolated.directory);
+    }).pipe(Effect.scoped);
+
     const serverOutput =
-      openCodeSettings.serverUrl.length > 0
-        ? openCodeRuntime
-            .connectToOpenCodeServer({
-              binaryPath: openCodeSettings.binaryPath,
-              directory: input.cwd,
-              serverUrl: openCodeSettings.serverUrl,
-              ...(settingsSecretLiteral(openCodeSettings.serverPassword)
-                ? { serverPassword: settingsSecretLiteral(openCodeSettings.serverPassword) }
-                : {}),
-            })
-            .pipe(Effect.flatMap(runAgainstServer), Effect.scoped)
-        : serverOwner.withServer(runAgainstServer);
+      input.operation === "generateDayReview"
+        ? toolFreeOutput
+        : openCodeSettings.serverUrl.length > 0
+          ? openCodeRuntime
+              .connectToOpenCodeServer({
+                binaryPath: openCodeSettings.binaryPath,
+                directory: input.cwd,
+                serverUrl: openCodeSettings.serverUrl,
+                ...(settingsSecretLiteral(openCodeSettings.serverPassword)
+                  ? { serverPassword: settingsSecretLiteral(openCodeSettings.serverPassword) }
+                  : {}),
+              })
+              .pipe(Effect.flatMap(runAgainstServer), Effect.scoped)
+          : serverOwner.withServer(runAgainstServer);
     const rawOutput = yield* serverOutput.pipe(
       Effect.timeoutOrElse({
         duration: GENERATION_TIMEOUT,
@@ -416,5 +494,7 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
   return TextGenerationOperations.fromRunner(
     "OpenCodeTextGeneration",
     TextGenerationOperations.withoutInvestigation("OpenCode", runOpenCodeJson),
+    // nuko: The session denies every permission but read, inside cwd.
+    { isolatedJson: true },
   );
 });

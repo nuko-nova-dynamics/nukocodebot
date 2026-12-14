@@ -27,6 +27,11 @@ export type ThreadActionMenuId =
   | "organize"
   | "hand-off"
   | "share-guest"
+  | "start-bot"
+  | "remove-from-group"
+  | "ungroup"
+  | "mute-workers"
+  | "unmute-workers"
   | "move-workspace"
   | "continue-elsewhere"
   | "copy"
@@ -37,8 +42,11 @@ export type ThreadActionMenuId =
   | "archive"
   | "delete";
 
-/** `group` opens the dialog. `group:<id>` joins that group. `groups` is the submenu itself. */
-export type GroupMenuId = "groups" | "group" | `group:${string}` | "ungroup";
+/**
+ * `group` opens the dialog. `group:<id>` joins that group. `groups` is the submenu itself.
+ * nuko: `leave-group` leaves a thread group; Nuko's `ungroup` releases a leader's workers.
+ */
+export type GroupMenuId = "groups" | "group" | `group:${string}` | "leave-group";
 
 export type DraftActionMenuId =
   | "copy"
@@ -140,6 +148,16 @@ export interface ThreadActionMenuState {
   readonly canMoveWorkspace?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  /** Absent for threads that cannot lead (subagents, side chats) or rows without grouping. */
+  readonly grouping?:
+    | {
+        readonly isBot: boolean;
+        readonly isGrouped: boolean;
+        readonly hasWorkers: boolean;
+        /** A Bot's worker updates are muted. */
+        readonly mutesWorkers?: boolean;
+      }
+    | undefined;
   /** Only for the open thread's menu: elsewhere these shortcuts would act on another thread. */
   readonly shortcutLabel?: (command: KeybindingCommand) => string | null;
 }
@@ -235,7 +253,7 @@ export function buildGroupMenuItems(
     ...(grouped
       ? [
           {
-            id: "ungroup" as const,
+            id: "leave-group" as const,
             label: resolve(msg("Remove from group")),
             icon: "ungroup",
             ...lock,
@@ -372,6 +390,10 @@ export function buildSidebarThreadMenuItems(
   state: SidebarThreadMenuState,
   resolve: MessageResolver = m,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  if (state.grouping?.isBot) {
+    const items = buildBotActionMenuItems(state, resolve);
+    return state.canOperate ? items : lockForReadOnly(items, state.canTriage === true);
+  }
   const status: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
     ...(state.supports.pinning
       ? [
@@ -423,10 +445,11 @@ export function buildSidebarThreadMenuItems(
             label: state.grouped ? resolve(msg("Move to group…")) : resolve(msg("Add to group…")),
           },
           ...(state.grouped
-            ? [{ id: "ungroup" as const, label: resolve(msg("Remove from group")) }]
+            ? [{ id: "leave-group" as const, label: resolve(msg("Remove from group")) }]
             : []),
         ]
       : []),
+    ...nukoGroupingItems(state.grouping, resolve).map(({ icon: _icon, ...item }) => item),
     ...(state.canMoveWorkspace
       ? [
           {
@@ -531,10 +554,91 @@ export function buildSidebarThreadMenuItems(
   return state.canOperate ? items : lockForReadOnly(items, state.canTriage === true);
 }
 
+/** nuko: Bot and worker-group entries for a thread that can lead or join a Bot's group. */
+function nukoGroupingItems(
+  grouping: ThreadActionMenuState["grouping"],
+  resolve: MessageResolver,
+): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  if (grouping === undefined) return [];
+  return [
+    // A worker already belongs to a group, and a Bot is one.
+    ...(grouping.isBot || grouping.isGrouped
+      ? []
+      : [
+          {
+            id: "start-bot" as const,
+            label: resolve(msg("Start a Bot from this thread")),
+            icon: "bot",
+          },
+        ]),
+    ...(grouping.isGrouped
+      ? [
+          {
+            id: "remove-from-group" as const,
+            label: resolve(msg("Remove from group")),
+            icon: "layers",
+          },
+        ]
+      : []),
+    ...(grouping.hasWorkers
+      ? [{ id: "ungroup" as const, label: resolve(msg("Ungroup")), icon: "layers" }]
+      : []),
+  ];
+}
+
+/** A Bot lives at the top of the sidebar outside any project, so it keeps only what applies to it. */
+function buildBotActionMenuItems(
+  state: Pick<ThreadActionMenuState, "canRename" | "grouping" | "hasCompletedRun" | "isRunning">,
+  resolve: MessageResolver,
+): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  return [
+    {
+      id: "rename",
+      label: resolve(msg("Rename Bot")),
+      icon: "pencil",
+      disabled: state.canRename === false,
+    },
+    state.grouping?.mutesWorkers === true
+      ? { id: "unmute-workers", label: resolve(msg("Unmute worker updates")), icon: "bell" }
+      : { id: "mute-workers", label: resolve(msg("Mute worker updates")), icon: "bell-off" },
+    ...(state.hasCompletedRun && !state.isRunning
+      ? [{ id: "mark-unread" as const, label: resolve(msg("Mark unread")), icon: "mail-open" }]
+      : []),
+    ...(state.grouping?.hasWorkers
+      ? [{ id: "ungroup" as const, label: resolve(msg("Release workers")), icon: "layers" }]
+      : []),
+    {
+      id: "copy",
+      label: resolve(msg({ context: "submenu of things to copy" })`Copy`),
+      icon: "copy",
+      separatorBefore: true,
+      // A Bot has no workspace of its own to copy.
+      children: copyChildren(null, resolve).filter((child) => child.id !== "copy-path"),
+    },
+    {
+      id: "archive",
+      label: resolve(msg("Archive Bot")),
+      icon: "archive",
+      disabled: state.isRunning,
+      separatorBefore: true,
+    },
+    {
+      id: "delete",
+      label: resolve(msg({ context: "verb, delete the thread" })`Delete`),
+      destructive: true,
+      icon: "trash",
+    },
+  ];
+}
+
 export function buildThreadActionMenuItems(
   state: ThreadActionMenuState,
   resolve: MessageResolver = m,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  if (state.grouping?.isBot) {
+    const items = buildBotActionMenuItems(state, resolve);
+    return state.canOperate ? items : lockForReadOnly(items, state.canTriage === true);
+  }
   const menuItems: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
     // The way back leads a popped-out thread's menu.
     ...(state.canPopout && state.isPoppedOut
@@ -647,6 +751,7 @@ export function buildThreadActionMenuItems(
           },
         ]
       : []),
+    ...nukoGroupingItems(state.grouping, resolve),
     ...(state.canTurnIntoProject
       ? [
           {

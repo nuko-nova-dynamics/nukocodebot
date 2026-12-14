@@ -273,12 +273,12 @@
   "82bcca755b3375da": "O túnel de pré-visualização está desativado lá, então seus servidores locais só abrem no navegador transmitido.",
   "02149a5e94cf92b9": "Este dispositivo não consegue abrir páginas de localhost",
   "01e9eeba94f16e47": [["reason"], " Você ainda pode usar o navegador transmitido para esta aba."],
-  "dfeb121b3d5b58c6": ["Atualize o T3 Code em ", ["environment"]],
+  "dfeb121b3d5b58c6": ["Update T3 Code on ", ["environment"]],
   "75468727bc97f171": ["Sem conexão com ", ["environment"]],
   "ef0966762e0bc8a2": ["Não é possível acessar ", ["host"]],
   "af5b12bdf2165f3d": [
     ["environment"],
-    " executa uma versão do T3 Code que não consegue abrir as páginas de localhost dele neste dispositivo. Atualize-o lá e tente novamente."
+    " runs a version of T3 Code that can't open its localhost pages on this device. Update it there, then try again."
   ],
   "e0024a2eaf9b5531": [
     "As páginas do localhost de ",
@@ -337,22 +337,22 @@
   ],
   "dc169b011b0738a6": [
     ["device"],
-    " se conectou pelo ",
+    " connected through ",
     ["product"],
-    ". Se não foi você, remova-o em Configurações → Acesso no T3 Code desse computador."
+    ". If this was not you, remove it in Settings → Access in T3 Code on that computer."
   ],
   "c8b9648b261cadc6": [
     [
       "count",
       "plural",
       {
-        "one": [["count"], " dispositivo se conectou"],
-        "other": [["count"], " dispositivos se conectaram"]
+        "one": [["count"], " device"],
+        "other": [["count"], " devices"]
       }
     ],
-    " pelo ",
+    " connected through ",
     ["product"],
-    ". Se não foi você, remova-os em Configurações → Acesso no T3 Code desse computador."
+    ". If this was not you, remove them in Settings → Access in T3 Code on that computer."
   ],
   "264a434905bff2fe": [
     ["device"],
@@ -630,9 +630,8 @@
   "cc68f10e6c5a1150": "Os agentes ficam esperando enquanto o sistema libera memória, então podem parar de responder. Parar o maior agente ajuda os demais.",
   "86bfd4007360f1b2": "Os agentes falham quando o disco enche. Remova os worktrees de que você não precisa mais.",
   "54088d2b7b56b87b": [
-    "Restam ",
     ["free"],
-    " onde o T3 Code guarda seus dados e worktrees. Os agentes falham quando ele enche. Remova os worktrees de que você não precisa mais."
+    " left where T3 Code keeps its data and worktrees. Agents fail once it is full. Remove worktrees you no longer need."
   ],
   "79c1175191d93fb9": "O trabalho espera por uma CPU livre a maior parte do tempo, então agentes e builds ficam lentos.",
   "a6932d527b6e3772": "O trabalho espera por leituras e gravações no disco a maior parte do tempo, então os agentes ficam lentos.",
@@ -890,7 +889,7 @@
   "06f372b474ad4cc7": "Ambiente offline",
   "d499607681259951": "Reconecte para carregar as issues.",
   "9d4dd7d1d3c2c1bf": "Issues indisponíveis",
-  "129754340233135d": "Atualize o servidor do T3 Code do ambiente para navegar pelas issues.",
+  "129754340233135d": "Update the environment's T3 Code server to browse issues.",
   "a20baba0c6f9c47f": "Conectar um ambiente",
   "6302509a41c43566": "Adicione um ambiente em Configurações para navegar pelas issues dele.",
   "ee07a37a7d4fa36f": "Falha ao carregar a próxima página.",
@@ -2433,7 +2432,7 @@
   "67b629d0f2dcabdb": "Quando eu pedir",
   "0c642bfe7530bfda": "Quando você pede, vê um breve relatório e o envia se aprovar.",
   "7649181bd2173f19": "Automático",
-  "1c3550ca6f3e631a": "Os agentes também relatam por conta própria os problemas que encontram no T3 Code.",
+  "1c3550ca6f3e631a": "Agents also report T3 Code problems they hit on their own.",
   "7f4410b72f4ab572": ["Beta: ", ["feature"]],
   "eaa192350a5a77de": "Checkout rápido de worktree",
   "852caba091be79ab": "No Mac, clona novos worktrees a partir de um checkout em cache na pasta T3 home em vez de gravar cada arquivo. Usa o checkout normal do Git quando não consegue. Desativar exclui o cache.",
@@ -3631,7 +3630,6 @@
   "08ace06c89b1257e": "Concluir login",
   "702686f194689cec": "Não perguntar novamente",
   "688280f8a1e75025": "Desativar",
-  "6a8ce5846e51d3bd": ["Desativar ", ["server"], " para os agentes no T3 Code"],
   "2f534072153fe558": "Desativado",
   "a10f79215faceff5": [["preview"], ", desativado"],
   "9fe86c1eda93d28b": ["Imagem indisponível. ", ["detail"]],
@@ -3652,7 +3650,7 @@
   "6d49600afc9dede2": "Nenhuma mensagem aguardando nesta fila.",
   "509a461bc24d0107": "Anexos",
   "7ac271fd763812bc": "Mensagem na fila",
-  "202218c66cf95127": "Enviado pelo T3 Code",
+  "202218c66cf95127": "Sent by T3 Code",
   "79dc8f0e03d92a29": "Editando",
   "a4a5a4c55a65e00d": ["Ações da mensagem da fila ", ["number"]],
   "30acc752519ca54c": "Enviar agora",
@@ -4480,11 +4478,6 @@
   "ece7c59acc26a52f": "Resolvendo deltas",
   "72ff7998c0bc5796": "Fazendo checkout dos arquivos",
   "f999afca00c8768e": "Travado",
-  "1c0b60942485e277": [["organization"], " gerencia as atualizações do T3 Code."],
-  "3790963245580be2": [
-    ["organization"],
-    " gerencia as atualizações do T3 Code. Só é possível instalar versões estáveis."
-  ],
   "78f24f0bffc911e5": [["organization"], " limita as threads a Supervisionado."],
   "3d01047596ba4f86": [["organization"], " limita as threads a Aceitar edições automaticamente."],
   "82c17aed007413e9": [["organization"], " limita as threads a Auto."],
@@ -4498,7 +4491,6 @@
     ["organization"],
     " não permite conexões de outros dispositivos."
   ],
-  "9f63780fba436eaf": ["A política de ", ["organization"], " não permite o T3 Connect."],
   "ce3cd163937e0408": ["A política de ", ["organization"], " não permite tarefas de webhook."],
   "dd55ffa14363ed2b": [
     "A política de ",
@@ -4527,7 +4519,6 @@
   "173fdc5b4643db9d": "Não instalado nesta máquina.",
   "844111bf06abda7b": "Precisa de acesso ao Keychain para ler os cookies.",
   "5200d1e06ba2b6af": "Não há chave de criptografia no seu Keychain. Entre nesse navegador uma vez e tente novamente.",
-  "5ca851d41763ed6e": "Dê ao T3 Code Acesso Total ao Disco em Ajustes do Sistema → Privacidade e Segurança e tente novamente.",
   "0014fd338f658c7e": "Feche o navegador primeiro para que o banco de dados de cookies possa ser lido.",
   "a9c9b92f663fa340": "Não é possível importar deste navegador nesta plataforma.",
   "d8429a8868b599d8": "Não foi possível acessar o keyring do sistema. Verifique se o keyring da área de trabalho está em execução e desbloqueado e tente novamente.",
@@ -7104,9 +7095,6 @@
   "01072a167f10eb08": "Compactando…",
   "cd7b04b6cf312a8e": "Compactado automaticamente antes de o cache expirar",
   "29996e99c60908c9": "Contexto compactado antes do envio",
-  "b4dc01021faf4127": "Vincule este ambiente ao T3 Connect para ter uma URL pública.",
-  "c197c95f5ed66584": "Só este computador pode acessar este endereço. Vincule o T3 Connect para ter uma URL pública.",
-  "656bc2938fa43ab7": "Funciona onde o endereço deste ambiente for acessível, por exemplo pelo Tailscale ou pelo seu próprio proxy. Vincule o T3 Connect para ter uma URL pública.",
   "50bf2c8a1914d74d": "Não está mais registrado neste servidor",
   "ff740b9a85183f7a": "Executa como parte de outros workflows",
   "3a22d6e521b377c5": "Iniciado manualmente",
@@ -7142,7 +7130,6 @@
   ],
   "f2364cf2e915fb11": "Não foi possível criar a prova de autorização do websocket.",
   "fa218ed09d743bea": "Seu login na nuvem mudou. Entre novamente para autorizar o ambiente.",
-  "b333695edbedd54d": "Aguardando o login do T3 Connect carregar.",
   "84d2e00915e85ac4": "Não foi possível criar a prova de autorização do ambiente.",
   "bb92b468263bf828": "Não foi possível carregar a chave de autorização do ambiente.",
   "10a08bee0ec77b65": "Tempo esgotado ao renovar a credencial do ambiente.",
@@ -7151,42 +7138,22 @@
     ["host"],
     "."
   ],
-  "c74f5d4944999841": [
-    "Este cliente exige um servidor mais recente. Atualize o T3 Code em ",
-    ["host"],
-    " para se conectar."
-  ],
   "061db4286660c980": "Este dispositivo está offline",
-  "7ada273df5553bca": "Este dispositivo ainda está carregando o login do T3 Connect",
   "bc1e9f13486ec3a5": [["host"], " está aguardando alguém aprovar este dispositivo"],
-  "48914c27b7c236c1": [["host"], " usa uma versão antiga do T3 Code"],
   "1264a8595d7f54c0": "O relógio deste dispositivo está errado",
-  "7f1fbbeca06af652": [["host"], " não está vinculado à sua conta do T3 Connect"],
-  "a74cb03733de05dd": "O T3 Connect retornou um erro",
   "9cb566bb725d2984": ["O túnel de ", ["host"], " ainda está sendo configurado"],
-  "57dea97fc7fb406f": ["O T3 Connect não está ativado em ", ["host"]],
   "ec84381209552a7a": ["O túnel de ", ["host"], " está offline"],
-  "ff7dd3aab2eb7853": ["O túnel funciona, mas o T3 Code em ", ["host"], " não respondeu"],
-  "d5e292bd317ce0f5": ["O T3 Code em ", ["host"], " enviou uma resposta inesperada"],
   "1eaee247ae41504e": ["O endereço do túnel de ", ["host"], " não foi resolvido"],
   "e10f24b8aaffb6cc": ["A conexão segura com o túnel de ", ["host"], " falhou"],
   "89afd6fd3f7e1da0": ["O túnel de ", ["host"], " recusou a conexão"],
   "b55a208cde6310e5": [["host"], " não respondeu a tempo"],
   "0e7c41f9168ff3d4": "Este dispositivo não conseguiu preparar a conexão",
-  "232d79ff914c910d": "O T3 Connect não aceitou o login deste dispositivo",
-  "c987a6d0235cc6c4": "Este dispositivo não consegue acessar o T3 Connect",
   "8f820ec6dbabefd2": ["Este dispositivo não consegue acessar o túnel de ", ["host"]],
-  "5ec39810fe974f5c": ["O T3 Connect não conseguiu acessar o túnel de ", ["host"]],
-  "51ae508ed80acee6": ["O T3 Code em ", ["host"], " não aceitou este dispositivo"],
-  "0bdc021cb93821d7": ["O T3 Code em ", ["host"], " não respondeu"],
   "bb54c41bcdcd711b": [
     "Em ",
     ["host"],
     ", verifique Configurações > Compartilhamento e acesso ou execute `t3 connect status`."
   ],
-  "b3fb340aca1c3cf1": "Conecte este dispositivo à internet. O T3 Code se reconecta sozinho.",
-  "6c121f1343c70355": "Aguarde um momento. O T3 Code tenta novamente sozinho.",
-  "50aa3d832d08ed63": "Se continuar aguardando, recarregue ou reinicie o T3 Code neste dispositivo.",
   "d8acbd125d2486c5": [
     "Em um dispositivo já conectado a ",
     ["host"],
@@ -7206,38 +7173,24 @@
     ["host"],
     "."
   ],
-  "2cdb53a074eaf3e2": ["Atualize o T3 Code em ", ["host"], "."],
   "1bac9f2b328d0f1a": [
     "Ative data e hora automáticas neste dispositivo e em ",
     ["host"],
     " e tente novamente."
   ],
-  "959db46811a67482": "Verifique se este dispositivo está conectado à mesma conta do T3 Connect que o host.",
-  "08623649139481e8": [
-    "Em ",
-    ["host"],
-    ", abra Configurações > Compartilhamento e acesso e ative o T3 Connect."
-  ],
-  "5aa542d96a0586e4": "Aguarde um minuto. O T3 Code tenta novamente sozinho.",
-  "da20a85d67fc4a71": "Aguarde alguns minutos. O T3 Code tenta novamente sozinho.",
   "e3f82d69d5f4af68": "Se continuar falhando, copie o diagnóstico e relate o problema.",
-  "22c061bbf746d551": ["Verifique se ", ["host"], " está ativo e com o T3 Code em execução."],
   "39eb7a38b5f05efa": [
     "Uma VPN ou um exit node do Tailscale em ",
     ["host"],
     " pode bloquear o túnel (porta 7844). Desative-o ou libere o túnel."
   ],
-  "3819e28f9f4791d8": ["Abra ou reinicie o T3 Code em ", ["host"], "."],
   "9bf7e48e6694d2cf": ["Verifique se ", ["host"], " está ativo e online."],
-  "66be29976146fa46": "Reinicie o T3 Code neste dispositivo.",
   "a06bdd94d9a766d7": [
     "Se continuar falhando, remova ",
     ["host"],
     " deste dispositivo e adicione-o novamente."
   ],
-  "a300aff809415eee": "Saia do T3 Connect e entre novamente.",
   "e074b845dd506894": "Verifique a conexão com a internet deste dispositivo.",
-  "886730f4461ac81a": "Uma VPN, um firewall ou um bloqueador de anúncios neste dispositivo pode bloquear o T3 Connect.",
   "78e71c35396e1200": "Uma VPN, um firewall ou um filtro de DNS neste dispositivo pode bloquear o túnel.",
   "1a91e028fcc66d25": "Tente outra rede ou adicione uma rota direta, como um endereço do Tailscale.",
   "a13e24621d73dee1": [
@@ -7247,10 +7200,8 @@
     ["host"],
     "."
   ],
-  "af6e26f55b8534f4": ["Verifique se o T3 Code está em execução em ", ["host"], "."],
   "908211dc25baaa25": "Tente novamente. Se continuar falhando, copie o diagnóstico.",
   "febd60fc49e52e52": ["Túnel de ", ["host"]],
-  "77cf0dd437e97fc8": ["T3 Code em ", ["host"]],
   "19525502f7f9d83d": "Causa",
   "142615b813f083e3": "Status HTTP",
   "5097e97ca9105f0b": "Tentativas",
@@ -7264,13 +7215,6 @@
   "1a0b465bc6ae14a6": [["host"], " não respondeu em nenhuma rota salva."],
   "f5ab5f07f6647836": ["O perfil de conexão ", ["connectionId"], " não está disponível."],
   "1b71a62f4551088c": ["A credencial de conexão ", ["connectionId"], " não está disponível."],
-  "14c3786a3f156c23": [
-    "Este endereço agora executa outra instalação do T3 Code (",
-    ["actual"],
-    ", não ",
-    ["expected"],
-    "). Remova esta conexão e adicione-a novamente."
-  ],
   "6a7eefcdebd51956": "A credencial do ambiente é inválida.",
   "0a923bdf389555ac": "A credencial do ambiente não concede o acesso necessário.",
   "b554ce38015db36b": "O ambiente rejeitou a solicitação de autenticação.",
@@ -7292,7 +7236,6 @@
     ],
     ")."
   ],
-  "c8b5aa11f271a13f": ["O T3 Code em ", ["host"], " estava ocupado demais para responder."],
   "8abbb805af80b2a5": "Os detalhes de pareamento são inválidos.",
   "f0d1a3ad1f6a872f": [
     "Esse endereço leva a ",
@@ -7302,12 +7245,6 @@
   "9e0bfb0117e752dd": "A URL do ambiente é inválida.",
   "78b74c9039fcde9a": "Só é possível editar ambientes bearer salvos.",
   "3aebd53b885b54da": "A credencial bearer salva não está disponível.",
-  "b621c5f18bf15dbe": [
-    "Atualize o T3 Code em ",
-    ["host"],
-    " manualmente; ele não consegue se atualizar sozinho."
-  ],
-  "eb5348123c451d7e": [["host"], " não voltou em uma versão compatível do T3 Code."],
   "967e098b5f1cd486": "Disponível",
   "e5178e2feb17b236": "Conectando...",
   "fc6c336587b4276a": "Aguardando aprovação no host",
@@ -7371,7 +7308,6 @@
   "4f334daae8d6f5fd": "Este navegador não consegue receber o stream WebRTC do dispositivo.",
   "f1b60a28c714227b": "Este navegador não consegue decodificar o stream do Android (WebCodecs indisponível).",
   "65dacd78e64ee408": "Este navegador não consegue decodificar o stream deste dispositivo (WebCodecs indisponível).",
-  "d3136d981487784d": "Seu DNS ou firewall pode estar bloqueando o T3 Connect. Tente outra rede, como outro Wi-Fi ou dados móveis.",
   "6fe2a1d2cdd2b639": "Ele pode estar sobrecarregado, em repouso ou fora da rede.",
   "94bf1f38fc8b649e": [["host"], " não confirmou a mensagem em 60 segundos."],
   "43f8b64a91308514": "URL do Git",
@@ -7406,9 +7342,6 @@
   "c0f95819f7b40c4a": "O relay rejeitou a solicitação autenticada.",
   "d97bd3895f42af39": "O relay rejeitou uma prova de vínculo de ambiente expirada.",
   "ef1c3cc4ca798ef0": ["O relay rejeitou a prova de vínculo do ambiente (", ["reason"], ")."],
-  "f1d9007e232392b0": "O relay não tem vínculo ativo para este ambiente. Se ele foi removido do T3 Connect, vincule-o novamente naquela máquina.",
-  "8589743dd6d95593": "O túnel do T3 Connect do ambiente ainda está sendo configurado.",
-  "7ce2293d65777d54": "Este ambiente está vinculado apenas para publicar a atividade dos agentes, então não aceita conexões. Naquele computador, abra Configurações > Compartilhamento e acesso e ative o T3 Connect.",
   "0185144978496216": ["O relay rejeitou a solicitação de conexão do ambiente (", ["reason"], ")."],
   "7862e9408c2e2094": "O relay rejeitou a solicitação de conexão do ambiente.",
   "a7ae4d73f8f95762": ["O relay não conseguiu acessar o endpoint do ambiente (", ["reason"], ")."],
@@ -7426,15 +7359,6 @@
     ["reason"],
     ")."
   ],
-  "9d908d3bc33e3492": [
-    "O relay recusou o vínculo: esta conta já atingiu o máximo de ",
-    ["maxTunnels"],
-    " túneis gerenciados. Desvincule um ambiente ou vincule uma conta paga do T3 Chat nas configurações da sua conta do T3 Connect na web ou no desktop. O Pro aumenta o limite padrão para ",
-    ["pro"],
-    " e o Premier para ",
-    ["premier"],
-    "."
-  ],
   "393dd3ea657c1ffd": [
     "O relay recusou o vínculo: esta conta já atingiu o máximo de ",
     ["maxTunnels"],
@@ -7449,7 +7373,6 @@
   "95690dfe04bff138": ["O relay encontrou um erro interno (", ["reason"], ")."],
   "451052f59781a678": "O relay atingiu o tempo limite antes de concluir a solicitação (HTTP 504). Tente novamente em alguns minutos. Se continuar falhando, copie o ID de rastreamento ao relatar o problema.",
   "cd1b7f7fe4209f60": ["O relay retornou um HTTP ", ["status"], " inesperado."],
-  "9aaa21da01497d8d": "Ficou offline por um tempo, então o túnel do T3 Connect foi removido. Inicie o T3 Code naquele computador e atualize-o para a versão mais recente para reconectar.",
   "2047a3b7ca77f365": "Não foi possível carregar a chave de prova DPoP do relay.",
   "9516251633488486": "A troca do token de acesso DPoP do relay atingiu o tempo limite.",
   "1860144bdea16f13": "A listagem de ambientes do relay atingiu o tempo limite.",
@@ -7500,14 +7423,6 @@
   "732a89aba392f0e2": "O relay concedeu escopos inesperados ao token de acesso DPoP.",
   "5f452876d6f22e93": "Não foi possível criar a prova DPoP do token do relay.",
   "5ccb5d6ac62fb4c4": "Não foi possível criar a prova DPoP da solicitação ao relay.",
-  "6901989f53524711": "Não foi possível obter o token de sessão do T3 Connect.",
-  "33a1468c910c1c59": "Tempo esgotado ao obter o token de sessão do T3 Connect.",
-  "8d8c6560ae7c6983": "O token de sessão do T3 Connect não está disponível.",
-  "5dcd1920bf4390e5": "Entre no T3 Connect antes de cancelar o registro de um ambiente.",
-  "90eecee7de5a621f": "Entre no T3 Connect antes de vincular o T3 Chat.",
-  "165d0f587b040a74": "Entre no T3 Connect antes de desvincular o T3 Chat.",
-  "4ab74e5b04bcbbdb": "Entre no T3 Connect antes de carregar os dados do relay.",
-  "f50c2c167df8c59e": "Não foi possível carregar os dados do T3 Connect.",
   "3d04fa76db44a4c8": ["Esta conexão exige ", ["scope"], "."],
   "849d98121b8e81c5": [["host"], " não está conectado."],
   "0521142bfed308ba": [
@@ -7562,7 +7477,6 @@
     ]
   ],
   "5906e2d9c2a37c35": ["'", ["name"], "' excede o limite de anexo de ", ["size"], "."],
-  "7a852a806bf97a90": "Não foi possível acessar esse ambiente pelo T3 Connect com esta conta.",
   "2cab5cc58b8bf952": "As versões das ferramentas de dispositivo não foram verificadas.",
   "faf9a54c3da0cfa0": "Hub de dispositivos",
   "dd60f32ec278b01d": "Ferramentas do agente",
@@ -7847,12 +7761,9 @@
   "94e485621988ab44": ["Caminho: ", ["path"]],
   "ff56417bdb195448": ["Ambiente: ", ["environment"]],
   "d4c2ae84e841347e": ["Isto remove ", ["count"], " entradas de projeto agrupadas."],
-  "883dcb0264d65bf1": "Essas threads e as threads arquivadas são excluídas do T3 Code. As sessões do provedor são mantidas.",
-  "f8991a490732b907": "As threads arquivadas são excluídas do T3 Code. As sessões do provedor são mantidas.",
   "bebcd316dae945d9": "Isto remove apenas as entradas do projeto, não os arquivos no disco.",
   "35dbd4fa0d95b57e": "As outras entradas deste projeto agrupado não são afetadas.",
   "0e54bead1984a4c7": "Esta ação não pode ser desfeita.",
-  "fc2ffe5f298d89fa": "Esta sessão do ambiente não é mais válida (invalid_credential). Atualize a página ou feche e reabra o T3 Code.",
   "f35ed412353e4761": "O ambiente não respondeu à solicitação do PR.",
   "fbd8f6c6e68baa18": "O ambiente foi removido.",
   "d08ccb18ce9f350f": "A conexão HTTP do ambiente não está pronta.",
@@ -8082,7 +7993,6 @@
   "86fd5e56fce46f08": "Hook configurado",
   "983f531acc51c3c2": "Por que estou recebendo esta pergunta?",
   "2f74dfe54d8347e3": "O acesso total ignora as aprovações, mas uma regra de pergunta nas configurações do próprio agente corresponde a esta ação, então ele ainda pergunta. Remova ou restrinja essa regra para parar esses pedidos.",
-  "ec72bcb7a2beb08b": "O acesso total ignora as aprovações, mas o agente ainda para em algumas verificações de segurança próprias que nenhuma configuração ignora, como uma exclusão cujo caminho ele não consegue verificar. O T3 Code não consegue desativá-las, então confira a solicitação e aprove se for o que você espera.",
   "1c7d050a23500052": [
     [
       "count",
@@ -10379,7 +10289,6 @@
   "359a378d204fef31": "Dev",
   "5d4dcc8a1fbee6bf": "Preview",
   "72204cfcf2944f48": "Controle móvel dos seus ambientes de programação ativos",
-  "4dff75c6cde64b6e": "T3 Code, Threads",
   "fef8fba3d31d6e90": ["Tentar enviar ", ["name"], " novamente"],
   "c487d01b5d9e8bf4": ["Enviando ", ["name"], ", ", ["percent"], "%"],
   "b7fc3c8b11777d62": ["Abrir ", ["name"]],
@@ -11066,7 +10975,6 @@
       "t": "s"
     }
   },
-  "bb42e5259b4a0da4": "Ajuda a equipe do T3 Code a corrigir problemas de conexão. Os traces incluem tempos, tipos de erro, um ID desta sessão do app e a versão do app, nunca suas conversas, prompts ou código. Você pode mudar isso em Configurações > Sobre o T3 Code > Diagnóstico.",
   "303f9e0e53a6ce33": ["Ações de ", ["environment"]],
   "380ac33a4ff9f22e": "Carregando ambientes",
   "5db99c0d6e154509": "As conexões deste dispositivo são gerenciadas em Configurações.",
@@ -11229,14 +11137,8 @@
   "7464b878a45eda77": "Os registros de falhas na inicialização só são mantidos nas builds da loja e do TestFlight.",
   "b769ecfb64585798": "Relatórios de falhas",
   "dc7bb245682702c3": "Enviar relatórios de falhas",
-  "e98d7b1583b5057c": [
-    "Quando o app se conecta a um computador pelo ",
-    ["product"],
-    ", ele envia à equipe do T3 Code quanto tempo cada etapa levou, o tipo de erro, um ID desta sessão do app e a versão do app. Os traces nunca incluem suas conversas, prompts ou código."
-  ],
   "93eb8ae0bf209025": "Lendo log de falhas…",
   "4429ccae147b2b2f": "Cole o relatório em uma issue do GitHub. Ele contém a versão do app, a mensagem de erro do JavaScript e a pilha de componentes. As mensagens de erro podem citar valores do app, então revise antes de compartilhar.",
-  "58df920ec2681250": "Quando o app falha ou encontra um erro, ele envia a mensagem de erro, o stack trace, a versão do app e o modelo e a versão do sistema do dispositivo à equipe do T3 Code. Cada inicialização também envia os tempos de inicialização. Os relatórios levam um ID aleatório desta instalação.",
   "1dd993097b000338": "Não foi possível exibir o diff",
   "9f5803fbf9c4c9f2": "Tente carregar a visualização do diff novamente.",
   "6303d25312581389": "Tentar o diff novamente",
@@ -11479,7 +11381,7 @@
   "25aabb11cf5057a7": "Testes",
   "5adf6b20efd9050f": "Mocks",
   "a797a614624e676b": "Gerados",
-  "287c3a4af473530e": "Docs",
+  "287c3a4af473530e": "Documentação",
   "9813ea2974604fdf": [
     [
       "count",
@@ -13102,7 +13004,6 @@
   ],
   "1f8486f9b5a75976": "Não foi possível salvar o acesso ao uso",
   "411d9136c9e0dae3": "Mostrar o uso dos agentes?",
-  "b8621dc367f22530": "O T3 Code lê isso de cada agente em todo o sistema. Escolha quais agentes permitir.",
   "16d1331d666983ae": "Você pode mudar isso para cada agente em Configurações → Provedores, na web ou no desktop.",
   "20b2af0ee024aed5": [["environment"], " · ", ["detail"]],
   "a4620bf76d66be52": "Permitir",
@@ -13262,7 +13163,6 @@
   "7b24d6356be51736": "Iniciar ditado",
   "6cd19936ba9f9f89": "Tentar o ditado novamente",
   "136e886dfbe5951a": "O gravador de voz não está pronto. Tente novamente.",
-  "8aa3e3ac3bbc5255": "Atualize o T3 Code para transcrever em um ambiente.",
   "60fbd9ca94b40a70": ["Motivo para ", ["title"]],
   "5609160185fd6322": [
     "perguntou",
@@ -13543,7 +13443,6 @@
   "d94081fe7365f85b": "Não foi possível adicionar a máquina:",
   "a91876ba6f77c9da": "Não foi possível rejeitar a máquina.",
   "9d4f6d521e23b390": "Não foi possível rejeitar a máquina:",
-  "92ec6fee3f2afee1": "Entre no T3 Connect antes de adicionar ou rejeitar uma máquina.",
   "53d86c6c1d6bd54c": "Adicione-a apenas se a máquina mostrar este código.",
   "ed5a32eddd489a9d": "Aguardando a máquina se conectar",
   "60886391b6fa0380": "A chave desta solicitação não corresponde. Rejeite-a.",
@@ -13574,7 +13473,14 @@
   "3399ff8d8652ca56": "As threads continuam nas listas atuais.",
   "4ae50f4e814f3569": "Mantém threads relacionadas de uma máquina juntas na lista de threads, com threads de outros projetos e máquinas. Os agentes dela podem ler e alterar grupos. Ative em cada máquina. Toque e segure uma thread para adicioná-la a um grupo, ou o título de um grupo para renomeá-lo ou desagrupá-lo.",
   "47cd1f3aafc890ef": [
-    ["count", "plural", { "one": [["shown"], " thread"], "other": [["shown"], " threads"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["shown"], " thread"],
+        "other": [["shown"], " threads"]
+      }
+    ]
   ],
   "079c938b15263152": [
     [
@@ -13611,15 +13517,7 @@
   "d026e4c5624bd14c": ["Fixar ", ["title"]],
   "4b3c32488aeb6888": ["A sessão deste dispositivo em ", ["host"], " expirou"],
   "4f999b756625e3c9": ["O acesso deste dispositivo a ", ["host"], " foi revogado"],
-  "2c0262f6931c8c4d": ["O T3 Code em ", ["host"], " não recebeu o login deste dispositivo"],
-  "96b19540d3b0d48b": "O T3 Connect rejeitou a prova de login deste dispositivo",
-  "133b5b6c6db541b9": ["O T3 Code em ", ["host"], " rejeitou a prova de login deste dispositivo"],
   "99764ff16fb386f2": ["Este dispositivo não tem permissão para acessar ", ["host"]],
-  "f121312ffb55e385": [
-    "A sessão deste dispositivo em ",
-    ["host"],
-    " expirou. Tente novamente ou saia do T3 Connect e faça login novamente."
-  ],
   "296de0abdaad2844": [
     "A sessão deste dispositivo em ",
     ["host"],
@@ -13648,16 +13546,10 @@
     ["host"],
     "."
   ],
-  "2e7dc4607c528a79": "Tente novamente. Se continuar falhando, saia do T3 Connect e faça login novamente.",
   "f6b8265f592c9ff9": [
     "Tente novamente. Se continuar falhando, verifique qualquer proxy entre este dispositivo e ",
     ["host"],
     " ou pareie este dispositivo novamente."
-  ],
-  "cfce15ec99663778": [
-    "O login deste dispositivo em ",
-    ["host"],
-    " não concede o acesso necessário. Tente novamente ou saia do T3 Connect e faça login novamente."
   ],
   "be9c037310085460": [
     "O login deste dispositivo em ",
@@ -13665,11 +13557,6 @@
     " não concede o acesso necessário. Pareie-o novamente com um link de pareamento de ",
     ["host"],
     " que conceda as permissões necessárias."
-  ],
-  "a424fe10a4cfed9d": [
-    "O T3 Code em ",
-    ["host"],
-    " não aceitou o login deste dispositivo. Tente novamente ou saia do T3 Connect e faça login novamente."
   ],
   "57b997ea239b01eb": "O ambiente não recebeu credenciais para esta solicitação.",
   "4e35f20768655e8d": "A sessão do ambiente expirou.",
@@ -13744,7 +13631,6 @@
   "06159fe223ae0433": "Pular blocos de código",
   "95be9183d2878d55": "Parar prévia",
   "92d17671e6a4dff8": "Reproduzir prévia",
-  "184c28e16922152d": "Este é o T3 Code. A resposta do seu agente está pronta para ser lida em voz alta.",
   "8ed56457c94b3078": "É executado no ambiente selecionado, então as respostas são lidas sem sair dele.",
   "635dac88b4f0e978": ["Cancelar o download de ", ["name"]],
   "f3df412f1662e110": [["percent"], "% baixado"],
@@ -13982,20 +13868,15 @@
   "3b4425712658dc07": "Permita que o T3 Code adicione fotos nos Ajustes.",
   "9cbfb8fc9be6b579": ["Monitorando os pull requests ", ["references"]],
   "8aa9ad39cfb09049": "O relay está limitando as atualizações de atividade do agente deste ambiente.",
-  "a00650204a67f954": "Só é possível parear diretamente um endereço encontrado pelo T3 Connect.",
   "3706b4712aa54731": "Conecte-se a este ambiente antes de parear diretamente.",
-  "19ec7f443ee94399": "Atualize o T3 Code neste ambiente para parear diretamente.",
   "2f27f3ecb9bf8c15": ["O ambiente não conseguiu emitir um código de pareamento: ", ["cause"]],
   "fdf05ae83a79abfe": "Este ambiente não está mais salvo.",
   "515cd49a93147b17": "Este dispositivo não conseguiu assinar a solicitação de pareamento.",
   "e0714695efb14842": "encontrado automaticamente",
   "ef47854ab3206640": "Pareando…",
   "38d7dab5d4d934bd": "Parear diretamente",
-  "4d46008614db6682": "Conecte-se a este ambiente pelo T3 Connect antes de parear diretamente.",
-  "392aee0f679754d8": "Você saiu do T3 Connect durante o pareamento.",
   "7277ba8fdbec9bf4": "pareado diretamente",
   "e5b172ccc7d67441": "Pareado diretamente",
-  "58e50732a57c3e94": "Removido quando você sai do T3 Connect ou troca de conta.",
   "5a6ecd53c23f1ef1": [["address"], " · pareado diretamente"],
   "d26940b4c84bc412": "Não foi possível parear diretamente",
   "cf60d69dc03bf548": "Esta rota foi alterada ou removida durante o pareamento.",
@@ -14112,8 +13993,6 @@
   "36f90da0385c22bf": ["Conectando a ", ["target"], "…"],
   "a225a064cdcfc41a": [["target"], " ainda não aprovou este dispositivo."],
   "9a0dec0467a9d35e": ["Não foi possível conectar a ", ["target"], "."],
-  "308d0f4d21435be5": [["target"], " não está online no T3 Code."],
-  "8b02d3cdb4d6ac64": "Inicie o T3 Code lá e reconecte para vincular sem um código de pareamento.",
   "652e3e4292197762": "Só quando uma thread precisar de você",
   "c484a6192b725afd": "Aprovações, perguntas e falhas. Turnos concluídos ficam em silêncio.",
   "733b1f24386eec96": "Não foi possível atualizar as notificações",
@@ -14146,5 +14025,2008 @@
   ],
   "c868b348e6b2f4b0": "Remover da fila",
   "a8edc9a3b31cf829": "Remover da fila?",
-  "eaf3beb8101eccd9": "Nenhuma opção selecionada"
+  "eaf3beb8101eccd9": "Nenhuma opção selecionada",
+  "2e02617bdccc0442": [["organization"], " gerencia as atualizações do Nuko."],
+  "e7888d932bf9926f": [
+    ["organization"],
+    " gerencia as atualizações do Nuko. Só é possível instalar versões estáveis."
+  ],
+  "e56fd54730db435a": ["A política de ", ["organization"], " não permite o Nuko Connect."],
+  "6d663bddf0e06611": "Dê ao Nuko Acesso Total ao Disco em Ajustes do Sistema → Privacidade e Segurança e tente novamente.",
+  "76b29d1bc093c4d8": [["target"], " is not online in Nuko."],
+  "336baeb3089dca54": "Start Nuko there, then reconnect to link without a pairing code.",
+  "915d9a9dc953cf20": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Leu sua memória ", ["count"], " vez"],
+        "other": ["Leu sua memória ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "40927bdea935a9e4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou ler sua memória ", ["count"], " vez"],
+        "other": ["Tentou ler sua memória ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "6a014a06cb98e191": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Leu ", ["count"], " nota"],
+        "other": ["Leu ", ["count"], " notas"]
+      }
+    ]
+  ],
+  "b73fb377762b63b2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou ler ", ["count"], " nota"],
+        "other": ["Tentou ler ", ["count"], " notas"]
+      }
+    ]
+  ],
+  "302d2da5ebb0e0f1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Salvou ", ["count"], " nota"],
+        "other": ["Salvou ", ["count"], " notas"]
+      }
+    ]
+  ],
+  "1c295c8936c2d947": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou salvar ", ["count"], " nota"],
+        "other": ["Tentou salvar ", ["count"], " notas"]
+      }
+    ]
+  ],
+  "6b9a1834238e150f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Excluiu ", ["count"], " nota"],
+        "other": ["Excluiu ", ["count"], " notas"]
+      }
+    ]
+  ],
+  "8239e2a73ef525da": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou excluir ", ["count"], " nota"],
+        "other": ["Tentou excluir ", ["count"], " notas"]
+      }
+    ]
+  ],
+  "55f5c0bef715e69a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Pesquisou notas ", ["count"], " vez"],
+        "other": ["Pesquisou notas ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "d96103f28ca96f3a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou pesquisar notas ", ["count"], " vez"],
+        "other": ["Tentou pesquisar notas ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "26cf39ccf1cd1210": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Salvou ", ["count"], " preferência"],
+        "other": ["Salvou ", ["count"], " preferências"]
+      }
+    ]
+  ],
+  "6d768f7854d9565c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou salvar ", ["count"], " preferência"],
+        "other": ["Tentou salvar ", ["count"], " preferências"]
+      }
+    ]
+  ],
+  "d8d62aef09b6d539": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Acompanhando ", ["count"], " thread ou execução"],
+        "other": ["Acompanhando ", ["count"], " threads ou execuções"]
+      }
+    ]
+  ],
+  "f94a98f4c152998c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou acompanhar ", ["count"], " thread ou execução"],
+        "other": ["Tentou acompanhar ", ["count"], " threads ou execuções"]
+      }
+    ]
+  ],
+  "7626eb200cba9d92": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Parou de acompanhar ", ["count"], " thread ou execução"],
+        "other": ["Parou de acompanhar ", ["count"], " threads ou execuções"]
+      }
+    ]
+  ],
+  "e21cb712bd40a8a9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou parar de acompanhar ", ["count"], " thread ou execução"],
+        "other": ["Tentou parar de acompanhar ", ["count"], " threads ou execuções"]
+      }
+    ]
+  ],
+  "6e93b9aa79d834ca": "Vincule este ambiente ao Nuko Connect para ter uma URL pública.",
+  "be81b21f8fc450a5": "Só este computador pode acessar este endereço. Vincule o Nuko Connect para ter uma URL pública.",
+  "4b02111e9efe046f": "Funciona onde o endereço deste ambiente for acessível, por exemplo pelo Tailscale ou pelo seu próprio proxy. Vincule o Nuko Connect para ter uma URL pública.",
+  "04569814a36a379c": "Aguardando o login do Nuko Connect carregar.",
+  "b7b7d600ca5b7270": [
+    "Este cliente exige um servidor mais recente. Atualize o Nuko em ",
+    ["host"],
+    " para se conectar."
+  ],
+  "8260a02dba440c12": "Este dispositivo ainda está carregando o login do Nuko Connect",
+  "14bacdc5f012ce4f": [["host"], " usa uma versão antiga do Nuko"],
+  "c43beb36cd580e06": ["Nuko on ", ["host"], " did not receive this device's sign-in"],
+  "14af5a533fcc3b4a": "Nuko Connect rejected this device's sign-in proof",
+  "42cc61aae2ea0811": ["Nuko on ", ["host"], " rejected this device's sign-in proof"],
+  "6f39f8aaa9d73ca1": [["host"], " não está vinculado à sua conta do Nuko Connect"],
+  "5666594a5f55c96e": "O Nuko Connect retornou um erro",
+  "881944deeac4ab56": ["O Nuko Connect não está ativado em ", ["host"]],
+  "457eed7e9850af6c": ["O túnel funciona, mas o Nuko em ", ["host"], " não respondeu"],
+  "17f80b74d5137b26": ["O Nuko em ", ["host"], " enviou uma resposta inesperada"],
+  "b385ec076ffbe14c": "O Nuko Connect não aceitou o login deste dispositivo",
+  "c27bc2f4802bbe06": "Este dispositivo não consegue acessar o Nuko Connect",
+  "0d5e61f621f08512": ["O Nuko Connect não conseguiu acessar o túnel de ", ["host"]],
+  "1b75f689491a7852": ["O Nuko em ", ["host"], " não aceitou este dispositivo"],
+  "e8a30c572b79ff79": ["O Nuko em ", ["host"], " não respondeu"],
+  "3a3f73df34f11f6b": "Conecte este dispositivo à internet. O Nuko se reconecta sozinho.",
+  "89ba813e8205bfe0": "Aguarde um momento. O Nuko tenta novamente sozinho.",
+  "eef4b4fd02fe7e52": "Se continuar aguardando, recarregue ou reinicie o Nuko neste dispositivo.",
+  "43a5bf1894a87841": ["Atualize o Nuko em ", ["host"], "."],
+  "9ee6e0b9dcb75971": [
+    "This device's session on ",
+    ["host"],
+    " expired. Retry, or sign out of Nuko Connect and sign in again."
+  ],
+  "73cf51283f09dd13": "Retry. If it keeps failing, sign out of Nuko Connect and sign in again.",
+  "3d88aded80559b6d": "Verifique se este dispositivo está conectado à mesma conta do Nuko Connect que o host.",
+  "20e7a98133287649": [
+    "Em ",
+    ["host"],
+    ", abra Configurações > Compartilhamento e acesso e ative o Nuko Connect."
+  ],
+  "4bc1f71786f1140f": "Aguarde um minuto. O Nuko tenta novamente sozinho.",
+  "01d1471e81e1f555": "Aguarde alguns minutos. O Nuko tenta novamente sozinho.",
+  "a5bccc06e197b0db": ["Verifique se ", ["host"], " está ativo e com o Nuko em execução."],
+  "96ab6d0b55252086": ["Abra ou reinicie o Nuko em ", ["host"], "."],
+  "1a41cfb5fac02130": "Reinicie o Nuko neste dispositivo.",
+  "15e4b115328f3c5a": "Saia do Nuko Connect e entre novamente.",
+  "dca6f10d71691dd5": "Uma VPN, um firewall ou um bloqueador de anúncios neste dispositivo pode bloquear o Nuko Connect.",
+  "1b8ae9466c7c9a61": [
+    "This device's sign-in to ",
+    ["host"],
+    " does not grant the required access. Retry, or sign out of Nuko Connect and sign in again."
+  ],
+  "0ea29ff15c7fe804": [
+    "Nuko on ",
+    ["host"],
+    " did not accept this device's sign-in. Retry, or sign out of Nuko Connect and sign in again."
+  ],
+  "fb70e16f6b23fc9e": ["Verifique se o Nuko está em execução em ", ["host"], "."],
+  "fd064274448c551a": ["Nuko em ", ["host"]],
+  "f56a126a220aa623": [
+    "Este endereço agora executa outra instalação do Nuko (",
+    ["actual"],
+    ", não ",
+    ["expected"],
+    "). Remova esta conexão e adicione-a novamente."
+  ],
+  "96112157c9f8c504": ["O Nuko em ", ["host"], " estava ocupado demais para responder."],
+  "d96da3b96c67b13b": "Only an address Nuko Connect found can be paired directly.",
+  "d5cb228e5d61f124": "Connect to this environment through Nuko Connect before pairing directly.",
+  "608e61dab6b962e6": "Update Nuko on this environment to pair directly.",
+  "79b415ddd350f571": "You signed out of Nuko Connect while pairing.",
+  "21461db8c9798918": [
+    "Atualize o Nuko em ",
+    ["host"],
+    " manualmente; ele não consegue se atualizar sozinho."
+  ],
+  "68e54ab2c8464e51": [["host"], " não voltou em uma versão compatível do Nuko."],
+  "26a38a9d70ef73d7": "Seu DNS ou firewall pode estar bloqueando o Nuko Connect. Tente outra rede, como outro Wi-Fi ou dados móveis.",
+  "909773af42d36774": [["provider"], " está desconectado."],
+  "3cc6badbf0b2045d": [["provider"], " não está respondendo."],
+  "bbee16c93009892b": [["provider"], " não oferece mais ", ["model"], "."],
+  "bf7ba1adab7a0fed": [
+    "Respondendo com ",
+    ["backup"],
+    ": ",
+    ["provider"],
+    " está desconectado. Volta para ",
+    ["main"],
+    " quando responder."
+  ],
+  "bad85ef4c0eee53c": [
+    "Respondendo com ",
+    ["backup"],
+    ": ",
+    ["provider"],
+    " não está respondendo. Volta para ",
+    ["main"],
+    " quando responder."
+  ],
+  "f3d91a73be25355f": [
+    "Respondendo com ",
+    ["backup"],
+    ": ",
+    ["provider"],
+    " não oferece mais ",
+    ["main"],
+    "."
+  ],
+  "269fc3767a4e79e1": ["Respondendo com ", ["backup"]],
+  "5890f9e65807c0e3": ["Volta para ", ["main"], " quando responder."],
+  "12be603c1f707247": ["Mudar para ", ["model"]],
+  "f1e45bf5befed9ce": "A máquina deste Bot não está mais nas conexões deste app.",
+  "d63a78520d5e034d": [
+    "O acesso deste dispositivo a ",
+    ["host"],
+    " não permite esta alteração. Pareie-o de novo com um link que a permita."
+  ],
+  "9cb392123f1a8864": "O Nuko no host não disse o motivo.",
+  "f0a5e4a28b8d0a08": "Este dispositivo está offline. Tente de novo quando ele voltar a ficar online.",
+  "94510f14a42ce036": [
+    "Seu login em ",
+    ["host"],
+    " expirou. Entre de novo ou pareie este dispositivo com um link novo de ",
+    ["host"],
+    "."
+  ],
+  "16f14e05360dfbab": [
+    "O acesso deste dispositivo a ",
+    ["host"],
+    " foi revogado. Aprove ou pareie de novo em ",
+    ["host"],
+    "."
+  ],
+  "2303af750e489e45": [
+    ["host"],
+    " ainda não aprovou este dispositivo. Aprove em Configurações > Compartilhamento e acesso em ",
+    ["host"],
+    "."
+  ],
+  "900470a6f9118fac": [
+    ["host"],
+    " não aceita mais o login deste dispositivo. Pareie de novo com um link novo de ",
+    ["host"],
+    "."
+  ],
+  "7b982ccd479d80db": [["cause"], " A alteração pode não ter sido salva."],
+  "0ff98f039699bbb3": [
+    "A conexão com ",
+    ["host"],
+    " caiu antes da resposta. A alteração pode não ter sido salva."
+  ],
+  "7bd2d68682d72401": [["host"], " parou de responder. Talvez esteja em repouso ou fora da rede."],
+  "94a5dfddd1675dfb": [["headline"], "."],
+  "0d202098cb7556e8": [["headline"], ". ", ["step"]],
+  "791903bd25b0cffd": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": ["Its one tool works on ", ["provider"]],
+        "other": ["All ", ["count"], " tools work on ", ["provider"]]
+      }
+    ]
+  ],
+  "62cc4500c72ff71d": [
+    [
+      "ready",
+      "plural",
+      {
+        "one": [["ready"], " works"],
+        "other": [["ready"], " work"]
+      }
+    ],
+    ", ",
+    ["name"],
+    " needs a sign-in on ",
+    ["provider"],
+    [
+      "more",
+      "plural",
+      {
+        "=0": "",
+        "other": [", and ", ["more"], " more"]
+      }
+    ]
+  ],
+  "d95fe642f0d248b4": [
+    [
+      "ready",
+      "plural",
+      {
+        "one": [["ready"], " works"],
+        "other": [["ready"], " work"]
+      }
+    ],
+    ", ",
+    ["name"],
+    " needs a secret on ",
+    ["provider"],
+    [
+      "more",
+      "plural",
+      {
+        "=0": "",
+        "other": [", and ", ["more"], " more"]
+      }
+    ]
+  ],
+  "5929fc747febcf93": [
+    [
+      "ready",
+      "plural",
+      {
+        "one": [["ready"], " works"],
+        "other": [["ready"], " work"]
+      }
+    ],
+    ", ",
+    ["name"],
+    " is not set up for ",
+    ["provider"],
+    [
+      "more",
+      "plural",
+      {
+        "=0": "",
+        "other": [", and ", ["more"], " more"]
+      }
+    ]
+  ],
+  "3ce6159fca5d729e": [
+    [
+      "ready",
+      "plural",
+      {
+        "one": [["ready"], " works"],
+        "other": [["ready"], " work"]
+      }
+    ],
+    ", ",
+    ["name"],
+    " needs a program installed for ",
+    ["provider"],
+    [
+      "more",
+      "plural",
+      {
+        "=0": "",
+        "other": [", and ", ["more"], " more"]
+      }
+    ]
+  ],
+  "e8a76f089e670fc8": [
+    [
+      "ready",
+      "plural",
+      {
+        "one": [["ready"], " works"],
+        "other": [["ready"], " work"]
+      }
+    ],
+    ", ",
+    ["name"],
+    " is failing on ",
+    ["provider"],
+    [
+      "more",
+      "plural",
+      {
+        "=0": "",
+        "other": [", and ", ["more"], " more"]
+      }
+    ]
+  ],
+  "b59ecf5452df1e4b": [
+    [
+      "ready",
+      "plural",
+      {
+        "one": [["ready"], " works"],
+        "other": [["ready"], " work"]
+      }
+    ],
+    ", ",
+    ["name"],
+    " is not found for ",
+    ["provider"],
+    [
+      "more",
+      "plural",
+      {
+        "=0": "",
+        "other": [", and ", ["more"], " more"]
+      }
+    ]
+  ],
+  "1c2078d52891ae7b": [
+    [
+      "ready",
+      "plural",
+      {
+        "one": [["ready"], " works"],
+        "other": [["ready"], " work"]
+      }
+    ],
+    ", ",
+    ["name"],
+    " can't run on ",
+    ["provider"],
+    [
+      "more",
+      "plural",
+      {
+        "=0": "",
+        "other": [", and ", ["more"], " more"]
+      }
+    ]
+  ],
+  "63d437562fcec795": [
+    [
+      "ready",
+      "plural",
+      {
+        "one": [["ready"], " works"],
+        "other": [["ready"], " work"]
+      }
+    ],
+    ", ",
+    ["name"],
+    " is missing on ",
+    ["provider"],
+    [
+      "more",
+      "plural",
+      {
+        "=0": "",
+        "other": [", and ", ["more"], " more"]
+      }
+    ]
+  ],
+  "feb928d0c217dea2": "Atividade do sistema · Salvamento antes da compactação",
+  "d4ee3b35a7abc777": "Atividade do sistema · Compactação automática",
+  "b2906af9c2ddefe0": "Atividade do sistema · Retomada automática",
+  "cb86f025db026d43": "Atividade do sistema · Continuação no provedor reserva",
+  "321b93dcd7d3cf15": "Atividade do sistema · Prompt de configuração",
+  "b0e498d041da44b0": "Atividade do sistema · Prompt de rotina",
+  "f30a0a4b1f3719f2": "Atividade do sistema · Prompt do sistema",
+  "13d6861113f9f45e": "Atividade do sistema · Resposta em segundo plano",
+  "c6cc0ba30e36e9fa": "Atividade do sistema · Notificação do sistema",
+  "8c5d71a623ab4169": "Atividade do sistema · Atividade em segundo plano",
+  "29a0ef2e54ca8aec": "Atividade do sistema · Compactação do contexto",
+  "51414a3775da96a0": "Em execução",
+  "d6c12805cbc810bc": "Nothing new",
+  "7e4b85f12199216e": "Reported",
+  "4c394ec382bbedb1": "Precisam de você",
+  "47252cf08619899f": "Failed",
+  "aabdbef2217f8616": "Skipped",
+  "63199971debcf2a8": "Did not finish",
+  "6b5059968e5e0405": "Concluída",
+  "159d89a1afcb66de": "This run is still going.",
+  "599df953d27ed22e": "The run checked and found nothing to tell you.",
+  "622e96500e12e090": "The run found something and reported it.",
+  "51df17f1d2fcaa5e": "The run is waiting for your answer. Open it to reply.",
+  "6bd07cc5a14bb801": "The run found something only you can decide. Open it to see what.",
+  "15ba3e77f7d541c4": "The run could not finish its job, but a later run did. Nothing to do.",
+  "31acc526ae8d1e46": "The run could not finish its job, and that was reported.",
+  "4b107a59617968aa": "The run could not finish its job. The Bot will look at it.",
+  "efe08ab12a75b479": "This run did not start. The line below says why.",
+  "3154ba43ec678586": "This run stopped before it had a result.",
+  "6acbde949f2b3170": "This run finished.",
+  "b913eb66d0b94569": "Sem reserva",
+  "d97cc24b4e7332e7": "Reserva pronta",
+  "42abb7dd1e77b6b6": "Reserva não pronta",
+  "d61b67e37da7c5fe": ["Aprove em Configurações, Ambientes em ", ["name"], "."],
+  "458b51e0e4fc31bb": ["Ative Ambientes vinculados em ", ["name"], " para aprovar."],
+  "d06aa62e7d747883": ["Aguardando aprovação em ", ["name"]],
+  "5ce9cfb5c232e0e2": ["Recusado em ", ["name"]],
+  "3bbc5563ad7f04ce": ["Aprovado em ", ["name"], " na última verificação"],
+  "370fdd5ae5321ba6": ["Cópia pronta, aprovação em ", ["name"], " desconhecida"],
+  "7c67f454837e3a59": "Em execução na reserva",
+  "8af5e9755958981e": "Respondido na reserva",
+  "432e15a95acbfa46": "Aguardando uma resposta",
+  "886e5fff326adc08": "Interrompido antes de terminar",
+  "ff12b31ccad94272": "Sem resposta: a reserva não conseguiu responder",
+  "c94e5588b8ca59d3": "Respondido sem memória",
+  "2fa4c0b2eae18d14": "A reserva aceita mensagens depois que o principal fica 30 segundos sem responder",
+  "b3d87102555b9a29": "O principal voltou; a reserva está devolvendo o chat",
+  "1902f65760020c6d": "A reserva não pode responder",
+  "ffa8fb0b937b12d6": "Aguardando sua aprovação",
+  "b18e3e588eda37c4": "Approved",
+  "b3b64259d6648e1d": "Recusar",
+  "c3634a39f8c033a6": "Revogar",
+  "b2fdcf1433c6888c": "O relay não tem vínculo ativo para este ambiente. Se ele foi removido do Nuko Connect, vincule-o novamente naquela máquina.",
+  "5be0dd75184b3bbb": "O túnel do Nuko Connect do ambiente ainda está sendo configurado.",
+  "1598ad76213907ac": "Este ambiente está vinculado apenas para publicar a atividade dos agentes, então não aceita conexões. Naquele computador, abra Configurações > Compartilhamento e acesso e ative o Nuko Connect.",
+  "a25d85cd7b547ceb": [
+    "O relay recusou o vínculo: esta conta já atingiu o máximo de ",
+    ["maxTunnels"],
+    " túneis gerenciados. Desvincule um ambiente ou vincule uma conta paga do T3 Chat nas configurações da sua conta do Nuko Connect na web ou no desktop. O Pro aumenta o limite padrão para ",
+    ["pro"],
+    " e o Premier para ",
+    ["premier"],
+    "."
+  ],
+  "a11a3f1ecf1e5ed3": "Ficou offline por um tempo, então o túnel do Nuko Connect foi removido. Inicie o Nuko naquele computador e atualize-o para a versão mais recente para reconectar.",
+  "b5c88df87b190f6a": "Não foi possível obter o token de sessão do Nuko Connect.",
+  "dd4cb8e7320a9b1a": "Tempo esgotado ao obter o token de sessão do Nuko Connect.",
+  "a5728ef9ac36a80f": "O token de sessão do Nuko Connect não está disponível.",
+  "6734b3d6241c17a1": "Entre no Nuko Connect antes de cancelar o registro de um ambiente.",
+  "33ea1b86247e5e54": "Entre no Nuko Connect antes de vincular o T3 Chat.",
+  "fb82752b67ad77c2": "Entre no Nuko Connect antes de desvincular o T3 Chat.",
+  "0eceb48e0dcf78a4": "Sign in to Nuko Connect before adding or rejecting a machine.",
+  "c0fbf267bcd525b8": "Entre no Nuko Connect antes de carregar os dados do relay.",
+  "501e594307541b6b": "Não foi possível carregar os dados do Nuko Connect.",
+  "f50e7069dda3f377": "Laranja",
+  "8214fecad9959e12": "Vermelho",
+  "0572075e5faa505a": "Branco",
+  "2c5ae6735f716c91": "Amarelo",
+  "af0a99430f239415": "Roxo",
+  "8771b3b230c30b93": "Verde",
+  "6864f2eded31f576": "Azul-petróleo",
+  "67497ba2544359da": "Marrom",
+  "7697f7bf9b961482": "Rosa",
+  "c200eb0ca1db82e0": "Cinza",
+  "72021d5faa976210": "Azul",
+  "142839c75a988bfa": "Não foi possível acessar esse ambiente pelo Nuko Connect com esta conta.",
+  "4313eb8413b9eb9e": "Essas threads e as threads arquivadas são excluídas do Nuko. As sessões do provedor são mantidas.",
+  "f0648b2b0e98090c": "As threads arquivadas são excluídas do Nuko. As sessões do provedor são mantidas.",
+  "f65a018e2f767e25": "Esta sessão do ambiente não é mais válida (invalid_credential). Atualize a página ou feche e reabra o Nuko.",
+  "9bc31f680232100c": "Atualização ignorada.",
+  "516fdbf1d7f06bba": "Atualização solicitada. Progresso não confirmado.",
+  "e8be531f9546b7b9": ["Última etapa informada: ", ["step"]],
+  "39bae4fad1a17a3d": "O acesso total ignora as aprovações, mas o agente ainda para em algumas verificações de segurança próprias que nenhuma configuração ignora, como uma exclusão cujo caminho ele não consegue verificar. O Nuko não consegue desativá-las, então confira a solicitação e aprove se for o que você espera.",
+  "2f83ce13aa10c4fe": "Ler sua memória",
+  "27e48ed7764f838d": "Ler uma nota",
+  "0588936a6d12708b": "Salvar uma nota",
+  "3bacebb5ee444caa": "Excluir uma nota",
+  "dac859f03d2eab0b": "Pesquisar notas",
+  "074b75ea9d5148b4": "Salvar uma preferência",
+  "c549a7ebc4ec6412": "Começar a acompanhar uma thread ou execução",
+  "585760f634ead2a1": "Parar de acompanhar uma thread ou execução",
+  "458aafd68f59eba1": "Sending mail",
+  "9d125924adcdf744": "Drafting a reply",
+  "1f8476082ff4e366": "Searching mail",
+  "6c6d75b7a8e7974a": "Reading mail",
+  "eb1c506af4a11b35": "Checking mail",
+  "2d0bb2842daa013a": ["Reading PR #", ["number"]],
+  "cd392ef0a1d175bf": "Reading a PR",
+  "ad63a8084f942e47": ["Reviewing PR #", ["number"]],
+  "67509f5f24e3cc56": "Reviewing a PR",
+  "df6ee4dbdea738a1": ["Replying on PR #", ["number"]],
+  "78cb317eaba81ab1": "Replying on a PR",
+  "473d5bf4b280f5b4": ["Merging PR #", ["number"]],
+  "43170a0a2931791e": "Merging a PR",
+  "a6b05e3ca5c4c5fd": "Opening a PR",
+  "d5721c243b06a9ee": ["Updating PR #", ["number"]],
+  "17b8f2414967fb89": "Updating a PR",
+  "7b5ba13d522d08d1": "Checking open PRs",
+  "c09d843a5f016e04": ["Checking PR #", ["number"]],
+  "1c12411980a6c001": "Checking a PR",
+  "142b3f71a6c43303": ["Watching PR #", ["number"]],
+  "385d5bc6e53432f1": "Watching a PR",
+  "039c393f1fc5aec8": ["Unwatching PR #", ["number"]],
+  "3683dcfddee81ea3": "Stopping PR watch",
+  "784ac069c5623d2b": ["Linking PR #", ["number"]],
+  "3f6a870647ba9ebf": "Linking a PR",
+  "df34b3cf6bbc31f7": ["Unlinking PR #", ["number"]],
+  "a183be4450b53d96": "Unlinking a PR",
+  "86cc17b397373ca1": "Checking PR guide",
+  "ce6958d4c6305dec": ["Checking CI on PR #", ["number"]],
+  "26680070158e1bf5": "Checking CI logs",
+  "e96a25450db6da69": ["Re-running CI on PR #", ["number"]],
+  "707815a1603dfd61": "Re-running CI",
+  "9cd95c1ebd690172": ["Reading issue #", ["number"]],
+  "848a39d7e615ba25": "Reading an issue",
+  "c476d9b45eef3c52": "Checking issues",
+  "7bb598e4be1453e6": "Filing an issue",
+  "ddac7196f008a46e": ["Replying on issue #", ["number"]],
+  "e89e99e9c537f884": "Replying on an issue",
+  "bf7784c527004a70": ["Updating issue #", ["number"]],
+  "3536f0564ae3406d": "Updating an issue",
+  "c6b8344bf8cdc852": ["Messaging ", ["bot"]],
+  "ec4079f4ef3bb0d4": "Messaging a Bot",
+  "2e27d8f997163faa": ["Posting in ", ["group"]],
+  "fddbdf2202af3e75": "Posting in a group",
+  "7485127d22ccdc97": "Checking Bots",
+  "027bdc483b9e206d": ["Creating ", ["bot"]],
+  "5cafc88f615667df": "Creating a Bot",
+  "a069b8e067b76254": "Waiting for you",
+  "2c8f2ebb62f8fddb": "Verificando threads recentes",
+  "d81010540a986c58": "Closing a question",
+  "a8b5e857ce63a303": "Sending a message",
+  "29e1cd2e00442fca": "Starting a worker",
+  "ca5c9ef4a59a1319": "Checking a worker",
+  "3a3fae0e56c30704": "Stopping a task",
+  "8ef1b0a20cbc7062": "Checking models",
+  "8caaa1be45327cc2": "Starting a thread",
+  "c52718f05f1d39ee": "Reading a thread",
+  "4b4ed1c407c08693": "Checking threads",
+  "6f54f18dadc8935f": "Messaging a thread",
+  "087b9c7bc1c75b07": "Searching threads",
+  "adcc7794e7463e12": "Waiting on a task",
+  "9829738169028a1c": "Updating a thread",
+  "ef5a0a313a151d38": "Running a workflow",
+  "8582cc587cc85978": "Handling an approval",
+  "5811ef11dc82a862": "Checking requests",
+  "2bc9fbdd824d3c4a": "Checking queued work",
+  "593afc8e837d5673": "Checking projects",
+  "7ac6a23b0607c13e": "Checking branches",
+  "b41ca86f86e25836": "Checking machines",
+  "1a2b5c4fb45df634": "Updating open work",
+  "1f83409458385ebe": ["Opening ", ["site"]],
+  "446e3ec3fe72b2e7": "Opening a page",
+  "01dfcd3f784a5b7d": "Looking at the page",
+  "4d341ddee125b0ff": ["Using ", ["site"]],
+  "b566d0e84990f243": "Using the browser",
+  "9435d1ed1d638354": "Rendering a page",
+  "a4cec8e23b6254df": "On the device",
+  "2ddb76b01142417d": "On its computer",
+  "c67d1a746d54eb0c": "Searching memory",
+  "f8c3b257256a410e": "Checking memory",
+  "a6d614c0f7eee7c1": "Saving to memory",
+  "c4670244437aa093": "Updating memory",
+  "4527231e2aaa632a": "Reading notes",
+  "55a0cb8f10d5c2f2": "Updating notes",
+  "8c173414884f84f0": "Searching history",
+  "1574ced5749955e4": "Updating settings",
+  "db27ef8d561ce058": "Updating goals",
+  "c10c818433246f41": "Checking promises",
+  "5bce3646cfce23d0": "Checking alerts",
+  "0261ce8d71f13f2b": "Loading a skill",
+  "5a1424ef72da1940": "Checking routines",
+  "8a2eee3088d6452d": "Updating a routine",
+  "041649f06627277e": "Removing a routine",
+  "3af1f61a4c4dc262": "Running a routine",
+  "2272add79e586ce8": "Updating watches",
+  "e2aecc1154a9310a": "Setting a reminder",
+  "3032da1905260b62": "Reading a file",
+  "293b008ab1de7008": "Drafting the file",
+  "72fb859c38224086": "Editing a file",
+  "1c7a5d79e59141bd": "Searching files",
+  "8bd69e3b5ba36d68": "Searching the web",
+  "bb65aa132bb5dea2": ["Reading ", ["site"]],
+  "3614cef6576aadaf": "Reading a page",
+  "ddfabf4041a37a3a": ["Checking ", ["tool"]],
+  "70b32359ba0d7b48": "Checking tools",
+  "89583656b561536a": "Updating tools",
+  "eeda39154cac81ff": "Finding a tool",
+  "f99dd5d14683f09a": "Preparing a file",
+  "b7fc8bfeb2ebbb93": "Updating theme",
+  "3e77353d6e95a0ec": ["Checking ", ["site"]],
+  "9ca99faaace34144": "Browsing the web",
+  "a458bca4824260f9": ["Using ", ["tool"]],
+  "2eb842d8910cbc9f": "Using a tool",
+  "95426785ff07f936": "Using Nuko",
+  "b0cdaadd415ea4ec": "Running a worker",
+  "126ca01ecb417da0": "Nuko, Threads",
+  "6814e1753d9718f2": [
+    "Forget ",
+    ["name"],
+    " and its cached threads on this device. Local drafts and queued messages for this environment will be cleared. Switch it off instead to keep it saved."
+  ],
+  "9953479061b469c3": ["Não foi possível enviar esta mensagem para ", ["bot"], "."],
+  "5d0e4b4491dd26e8": "Editar",
+  "e20d7c867c0e1d18": "Metas",
+  "03470ef2a18a13a3": "Growth & learning",
+  "36bb8cf6110278dd": "Regras de comportamento",
+  "d8d5e61b9ef47565": "Observatório",
+  "d4db6c141aceae00": "Open work",
+  "5e86ed2338772555": "Routines",
+  "2086260f84f1f56a": "Computador",
+  "0e41d5b23fff4d46": "Instruções",
+  "852d770ba0394d81": "Regras de aprovação",
+  "5a42afbd6757501c": "Trabalhadores",
+  "f37481fdbd4ef67d": "Silenciar avisos dos trabalhadores",
+  "c64696eb860498c7": "Falha ao atualizar o Bot",
+  "9d21dd1ab76b46fe": "no measurable change",
+  "0f8bf9c96f5dc5c4": [["count"], " active"],
+  "e7bab4b3b2642412": [["count"], " adopted"],
+  "14553b1ed5d29e15": [["count"], " open"],
+  "9569633d7b60853f": [["count"], " awaiting approval"],
+  "d6f79f38195c3115": "Needs review",
+  "5a61ef704b1c7f0e": [["count"], " ativas"],
+  "7c3c50ed097f300f": "Como funciona",
+  "263fe0cf149780e7": "Instruções e notas",
+  "4c0327f8329b8e73": [["count"], " notas"],
+  "6b7329a83616b990": "Avatar",
+  "b880c8a2e7e2c56e": "Falha ao salvar as instruções do Bot",
+  "816ef1d3aed6f78b": "Como você prefere que o Bot trabalhe.",
+  "5d70d8f4b4a9f151": "Notas",
+  "8aee23987f89a680": "Nova nota",
+  "6ec30ce0d6ff3436": ["Concluídos · ", ["count"]],
+  "1208b38c79edb762": ["Tools: ", ["names"]],
+  "cce49a6819116ac9": "Editar nota",
+  "58946ec66c244662": "Dê um título à nota.",
+  "014e7dc644cc0a52": ["Excluir a nota \"", ["title"], "\"?"],
+  "b8280dcc9dac7ca8": "Título",
+  "9d8c9ba70c462b1a": "Uma linha, para o Bot saber quando lê-la.",
+  "2336aeedb9bb9c14": "Nota",
+  "ca5f9da157b9e762": "Excluir nota",
+  "61a43a89f093e3f0": "O Bot guarda as notas dele aqui.",
+  "f333888c960dffb1": ["Solicitação de ", ["title"]],
+  "e70a6c2c2c40c5fb": "Mostrar a aprovação",
+  "c78ad74192853716": "Ocultar a aprovação",
+  "c92657bb7f2293ff": "Precisa de aprovação",
+  "03027d58fe8e299a": "Bots",
+  "6fc00af3e9491802": "Sem seção",
+  "2f0f7d01f93a9ea6": "Bots ocultos",
+  "3a1e3ea77940f516": "Novo Bot",
+  "12383ee57bbc50d2": "Não foi possível definir a aparência do Bot",
+  "a07a116976ea9d19": "O Bot foi criado. Escolha a aparência de novo na página dele, em Editar.",
+  "982fbb7f457c3cad": "Criar",
+  "a96c63a62eded8df": "Nome",
+  "59c664a3174de1db": "Opcional. Sem nome, o Bot pergunta como você quer chamá-lo.",
+  "93cd1d52e2a8adba": "Dê um nome ao seu Bot",
+  "bee9f0e059d5bf75": "Aparência",
+  "99f9e7b3b0f92822": "Um Bot coordena outras threads para você. Escolha onde ele roda e o modelo, depois diga no chat do que ele deve cuidar.",
+  "b6e5f69b44a37cb9": "Projeto base",
+  "be5461ed6a2ce382": "The Bot runs in this project's folder and reads its files. Skills from this project come along. Changes still go to workers.",
+  "d43fcd2d66df9a12": "Opcional. O Bot roda na pasta deste projeto e lê os arquivos dele. As mudanças continuam indo para os trabalhadores.",
+  "ba30007427030d21": "Nenhum",
+  "a09d925d9a72698a": ["Servers from ", ["project"]],
+  "02abcc61f9fec5bc": "Only the ones you add start for this Bot.",
+  "254aa0e8243274db": ["Atualize o Nuko em ", ["environment"]],
+  "0da4744cf39b3b32": [
+    ["environment"],
+    " executa uma versão do Nuko que não consegue abrir as páginas de localhost dele neste dispositivo. Atualize-o lá e tente novamente."
+  ],
+  "6cb801749c3475dd": "Ajuda a equipe do Nuko a corrigir problemas de conexão. Os traces incluem tempos, tipos de erro, um ID desta sessão do app e a versão do app, nunca suas conversas, prompts ou código. Você pode mudar isso em Configurações > Sobre o Nuko > Diagnóstico.",
+  "989f89bd9bc6f749": [
+    ["device"],
+    " se conectou pelo ",
+    ["product"],
+    ". Se não foi você, remova-o em Configurações → Acesso no Nuko desse computador."
+  ],
+  "88d28449f8633846": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " dispositivo se conectou"],
+        "other": [["count"], " dispositivos se conectaram"]
+      }
+    ],
+    " pelo ",
+    ["product"],
+    ". Se não foi você, remova-os em Configurações → Acesso no Nuko desse computador."
+  ],
+  "91d6d28077edff34": [
+    ["device"],
+    " connected through ",
+    ["product"],
+    ". If this was not you, remove it in Settings → Access in Nuko on each computer."
+  ],
+  "993a2e5c2be0d765": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " device"],
+        "other": [["count"], " devices"]
+      }
+    ],
+    " connected through ",
+    ["product"],
+    ". If this was not you, remove them in Settings → Access in Nuko on each computer."
+  ],
+  "0c6f554db88658d2": [
+    "Quando o app se conecta a um computador pelo ",
+    ["product"],
+    ", ele envia à equipe do Nuko quanto tempo cada etapa levou, o tipo de erro, um ID desta sessão do app e a versão do app. Os traces nunca incluem suas conversas, prompts ou código."
+  ],
+  "d34ba9370f180251": "Quando o app falha ou encontra um erro, ele envia a mensagem de erro, o stack trace, a versão do app e o modelo e a versão do sistema do dispositivo à equipe do Nuko. Cada inicialização também envia os tempos de inicialização. Os relatórios levam um ID aleatório desta instalação.",
+  "d56576cccd21e9b9": [
+    "Restam ",
+    ["free"],
+    " onde o Nuko guarda seus dados e worktrees. Os agentes falham quando ele enche. Remova os worktrees de que você não precisa mais."
+  ],
+  "34268fb6a64a0e41": "Atualize o servidor do Nuko do ambiente para navegar pelas issues.",
+  "7c4e02bc3e971dc4": "Modelo reserva",
+  "064767123b518c76": "Se o provedor deste Bot estiver desconectado ou fora do ar, ou se o modelo dele for removido, o turno é repetido uma vez neste modelo. Ele volta quando o modelo principal responder de novo.",
+  "fbaf82c228519619": "Off",
+  "1b3c19487bd6731c": "Título",
+  "c0effda0bb7991ee": "Por exemplo, Chefe de segurança",
+  "0a8a67a8b5806490": "Chefe",
+  "077514b37323ed67": [["name"], " é o chefe"],
+  "7512fa1724294ee2": "Age por mim",
+  "2f3d5aeca3c1e526": "Permite que este bot responda às perguntas de seus agentes e aprove comandos e alterações de arquivos permitidos na área de trabalho dos agentes, em suas próprias pastas temporárias e nos projetos atribuídos ao bot. Caminhos protegidos e permissões mais amplas ainda precisam da sua aprovação. O servidor verifica o comando e os caminhos indicados. Os scripts da área de trabalho mantêm o acesso habitual.",
+  "3cb8b4242a9f1771": "Reporta a",
+  "12605008ded6f6e3": "Ninguém",
+  "d10591a96ba805e5": [["name"], " (chefe)"],
+  "51d77e6c4bccd9d1": "Alta",
+  "9ac102a15d0f094e": "Baixa",
+  "975a94d0ed3cd3b7": "Done",
+  "8b6e7a9b72a97612": "Descartado",
+  "d425262d855b9ed5": "Ativo",
+  "a5b516d712bdb348": "Heartbeat",
+  "a4b05fdab07cfd81": ["Atrasado desde ", ["date"]],
+  "c817b6ae791b2e16": ["Prazo ", ["date"]],
+  "87d28fe3444aaa5e": ["Aguardando ", ["blocker"]],
+  "2e8fd6733e6d0962": ["Critérios: ", ["criteria"]],
+  "9e82734d98f6ac72": ["Verificar: ", ["command"]],
+  "bf9ef769b3d3fe04": "Definido por você",
+  "0d14e08bf7114f30": "Definido pelo Bot",
+  "b5d2f6fad832aa9a": "Remover bloqueio",
+  "a881f20ee1d07f09": "Marcar como concluído",
+  "9f25feb90583ab95": "Reabrir",
+  "99f43bc6a52ac79f": "Remover meta",
+  "0cc24ff4ba40d9d3": "Metas duradouras que este Bot persegue até cumprir cada uma.",
+  "498919a0542a5d2b": "Meta",
+  "35efe8f5e9b8d5e9": "Por exemplo: manter as notas de versão em dia",
+  "ffcff4b6d5171e4f": "Adicionar uma meta",
+  "d976382e9c365829": "Concluídas ou descartadas",
+  "e92f39929f028851": "O projeto não existe mais",
+  "a8876ada5328ead3": "Projeto não carregado",
+  "5debb62b93940972": "Nenhum: ele roda em uma pasta temporária. Com um projeto base, ele lê os arquivos desse projeto, e as mudanças continuam indo para os trabalhadores.",
+  "b4cd8c812ef05fa7": "Roda em uma pasta temporária até o projeto voltar",
+  "5ba224d5253ca608": "Lê os arquivos aqui. As mudanças vão para os trabalhadores.",
+  "f5dd970947dcd6b4": "Remover o projeto base?",
+  "8ac223f8c4a8d4e2": "O Bot volta para uma pasta temporária.",
+  "d1b3a1774d83ca17": "Nenhum projeto corresponde",
+  "2fa2c262f8d353bd": ["Mais ", ["count"], ": digite para filtrar"],
+  "e313f7f4170f01b5": "Escolher um projeto base",
+  "a6381905cd0d94c4": "Solicitação de ocultar aceita. A lista ainda não foi atualizada.",
+  "f1f9781540edb335": "Não é possível ocultar o item agora. Você pode tentar novamente.",
+  "20fc9eec26535809": "Não foi possível confirmar se o item foi ocultado. Você pode tentar novamente.",
+  "6da107d7b6d4419d": "No activity",
+  "e361682650bd6a1c": "Running",
+  "fde957b62eb1762a": "Needs input",
+  "ce29e64e0e2abb89": "Execução concluída, ainda não informada",
+  "0b5e1826be6d01b0": "Falha na execução, ainda não informada",
+  "09aec30e65ca164b": "Execução interrompida, ainda não informada",
+  "4a0b09f754ca7c1c": "Execução cancelada, ainda não informada",
+  "ac2cba0129240ae6": "Can't be read, not reported",
+  "50e43bcd849fb2f0": "Ended, not reported",
+  "9b17161d8797cde0": "Dismissed by you",
+  "ca2d3e4287a7ea75": "Closed by the Bot",
+  "134a04396a8bc08c": "Closed",
+  "8bdb6139993d8edd": "On your list",
+  "7f858cc82c3285f8": [["count"], " more not shown"],
+  "940f047e58e9e0de": "Closed without a report",
+  "2865ee2d5720c4e4": "No open work listed",
+  "d2f25d2c714a164d": "Uma máquina não conectada aqui",
+  "847e1063bba2c785": [["machine"], " não está conectada"],
+  "c572df1407248cd2": ["Remover ", ["title"], " deste Bot?"],
+  "a57298b8cabf1737": "O Bot ainda pode trabalhar nele.",
+  "63bc76e2d500d836": "Projetos de que este Bot cuida. Ele ainda pode trabalhar em qualquer projeto.",
+  "364bc122645b5d5b": "Pesquisar projetos ou máquinas",
+  "348af08b0abfeedd": "Adicione um projeto",
+  "26047429c57740b7": "Send the Bot a message first, then sign in.",
+  "89a8bcda3cb42875": ["Value for ", ["name"]],
+  "55873b20ee56f329": "Paste the value",
+  "6097bbe8e212eba8": "1Password, Agent Secrets",
+  "26ae99e654c28a70": "Esta máquina",
+  "155334b797a30293": "Configurações MCP do Nuko",
+  "c7325a1c759facd1": "Um projeto",
+  "499db5e938736e06": "Skill",
+  "4bbcf45a5431af18": "Servidor MCP",
+  "334e9e58cd6105df": "Segredo",
+  "6d0d97ca7e98fac4": "Linked environments are off on the Bot's machine by its organization's policy.",
+  "e2bb3b43072f2845": "Ausente",
+  "1a72bbbe42a2aaa1": "Needs sign-in",
+  "3bb3c3d5825fa17a": "Needs secret",
+  "cd5fb6a0a0056a9f": "Not set up here",
+  "aa969cb5d110b9e3": "Program missing",
+  "b6b67ba83b132650": "Falhando",
+  "7e42ba5a68cca2de": "Not found",
+  "b400a96e09e70769": "Can't run here",
+  "31421f7827f98907": ["Can't run on ", ["provider"]],
+  "ebe0b1cdfc77dd2b": "Loaded by its provider",
+  "c43a06c66c87c5d9": ["Loaded by ", ["provider"]],
+  "de1152bfb72e56d0": "Added by Nuko",
+  "1640211a045c9b9d": "Through Nuko",
+  "e6494c75fc430e69": ["Remove ", ["name"], " from this Bot?"],
+  "2c5e1ed9ff09670d": "Its sessions start without it.",
+  "87b3ec84f2865a6a": "Skills e ferramentas",
+  "44ecb842953d45ec": "Its own skills, MCP servers and secret names, on top of what every session on its machine gets.",
+  "aeccd75be951d0cf": ["Couldn't check ", ["machine"], ": ", ["error"]],
+  "4bf9a0873b2618c8": ["Checking ", ["machine"], "…"],
+  "4ab3186df292afbc": ["Checked on ", ["machine"], " ", ["age"], " ago."],
+  "e03a0f3f3e8398f8": [
+    "Waiting for approval on ",
+    ["machine"],
+    ". Approve it in Settings, Environments there."
+  ],
+  "0a0bf7ab8810c06a": [
+    "Couldn't check ",
+    ["machine"],
+    ": ",
+    ["error"],
+    " It was last checked ",
+    ["age"],
+    " ago."
+  ],
+  "b5a40a3947331d97": [["machine"], " can't be reached now and hasn't been checked yet."],
+  "bbf4eee44aa05c0e": [["machine"], ": last checked ", ["age"], " ago, not reachable now."],
+  "c267d7ea4bada2f2": ["Não foi possível verificar a máquina do Bot: ", ["error"]],
+  "3780c02a63ce42de": "Checking the Bot's machine…",
+  "093efd2ae7c22983": "Checked on the Bot's machine.",
+  "9e85e0b95235ea86": "Início",
+  "37ea131bb96869f5": ["Home · ", ["provider"]],
+  "40671c3e195e429d": ["Standby: ", ["machine"]],
+  "0be898f7f17490a4": ["No tools on ", ["machine"], " yet."],
+  "1812421e0614c788": "From the home project",
+  "0e3de449f8d02a37": ["MCP server from ", ["project"]],
+  "918628e6be193636": "Search, or type a secret's name",
+  "bc0d3045d4af8e46": ["Add secret ", ["name"]],
+  "c25aa2f611e5a096": "Nothing matches",
+  "275f3c8992a5e4af": "Add a skill, MCP server or secret",
+  "dd4bce40a79633c0": "Sim",
+  "b92e627de0701ea2": "Não",
+  "59dce404b5b4ac88": "Dispensar",
+  "23ad65e11896afa1": "Sua resposta não chegou",
+  "c007307739d2a086": ["A resposta não chegou: ", ["question"]],
+  "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
+  "b1dbd7ee90a3eab8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "A skill or tool needs you",
+        "other": [["count"], " skills or tools need you"]
+      }
+    ]
+  ],
+  "d7261666e626be75": [["title"], " precisa de aprovação"],
+  "c512694b40d51a5c": [["title"], " tem uma mensagem de convidado"],
+  "c244fa3b96e813e3": [["title"], " tem uma pergunta para você"],
+  "6554dd0109bd009a": "Precisa de aprovação",
+  "04e5bf4b9b7ce3b8": "Tem uma mensagem de convidado",
+  "113055e8380d8370": "Enviou uma mensagem para você",
+  "372cc27a0f17fce0": "Tem uma pergunta para você",
+  "4b4347a583a51a97": "Precisam de você",
+  "bab7c92e58ba25f2": "Nenhum Bot cuida deste projeto",
+  "78247486af7674b0": "Adicione-o na página de um Bot, em Projetos. Qualquer Bot ainda pode trabalhar nele.",
+  "1acc10c693475d05": "A máquina do Bot",
+  "24d9585faad8e4c3": "Agora não",
+  "e41a7ef846f33694": "Removed when you sign out of Nuko Connect or switch accounts.",
+  "5169246ba8e3a085": "This is Nuko. Your agent’s response is ready to read aloud.",
+  "d0f46caa445aa144": [
+    "Instalar o commit ",
+    ["version"],
+    " do Nuko. O servidor reiniciará e se reconectará quando não houver conversas ativas."
+  ],
+  "c58aa238eb28e2e4": "Remove from this device",
+  "eb45e19a495fd34c": "Visualização de desenvolvedor do Bot",
+  "6d70045199325a62": "Mostra a atividade do Nuko em segundo plano nos chats com Bots, incluindo salvamentos antes da compactação, compactações automáticas, despertares do sistema e suas respostas.",
+  "77e8b9d0178617cf": "Os agentes também relatam por conta própria os problemas que encontram no Nuko.",
+  "59a99f3a0d54c07e": "visualização de desenvolvedor do bot",
+  "1fb0d2a80e5c772d": "atividade do sistema",
+  "bf0f1e07c44c72e9": "antes da compactação",
+  "04e12c095de320ac": "compactar",
+  "8b935b60775a3f12": "registro",
+  "33d80eb00f882358": "depuração",
+  "5ba0fef640708b45": "Modelo",
+  "c7e620f7df1e9fbb": ["Turn off ", ["server"], " for agents in Nuko"],
+  "b8815d5940810b09": "Esta pergunta não está mais aberta",
+  "3ae841a4f0a86104": "Esta pergunta já foi respondida",
+  "75777a0301aa943d": "Enviado pelo Nuko",
+  "d0e20145d74b77ae": "Oi! Do que eu devo cuidar para você? Conte qual é o trabalho e como você gosta que seja feito, e eu me configuro a partir daí.",
+  "dc9e9177c1c0f4c7": "Detalhes do Bot",
+  "3d44efe73d11e396": "O Nuko lê isso de cada agente em todo o sistema. Escolha quais agentes permitir.",
+  "ae68bf208d3174a8": "Atualize o Nuko para transcrever em um ambiente.",
+  "83056c02103998af": "Não foi possível aprovar esta solicitação",
+  "11cfd2da4049c197": "Sempre permitir daqui em diante",
+  "04a04f5b23095d79": [["title"], ": aprovado automaticamente pela sua regra salva"],
+  "89e4c5c259270e26": "Editar regra",
+  "fc3c0e75084b31bd": "Aprovações expiradas",
+  "263b8c61dff20846": [
+    "Sua regra já diz: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2095761912d6567b": [
+    "Adiciona a regra: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "98dd70ee67990861": "Editar regra",
+  "976cfb3ac4589928": [
+    "Sem resposta a tempo, então ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " não fez isto:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "48e4f996433d05a9": "Permitir",
+  "40d2aded403b871e": "Perguntar",
+  "357be334aa0741fd": "Nova regra de aprovação",
+  "2b82f76f759b7e88": "Editar regra de aprovação",
+  "871a23ac9044dbae": "Regra",
+  "0b1de4788e30626c": "Por exemplo: executar a suíte de testes na área de trabalho dele",
+  "b0ac4c70c89e07d7": "Por exemplo: qualquer coisa que faça push para um remoto",
+  "77fb0ca3181cacf1": "Carregar a regra salva",
+  "7df20d143cb88f8d": "Adicionar regra",
+  "f63e1ba340a697c0": "Salvar regra",
+  "be1e47d669ce8735": "Remover regra",
+  "87920be4ca867afa": "Esta regra foi removida.",
+  "1c1bf40db630165d": "Ações correspondentes são aprovadas sem perguntar a você.",
+  "32eda9f2526febb8": "Ações correspondentes sempre chegam a você primeiro.",
+  "71fefdba642dd080": "Este Bot já tem o máximo de regras. Remova uma primeiro.",
+  "111b7c5fe65f1f95": "Só um dispositivo que pode alterar as configurações pode editar regras.",
+  "fe7d2f7b2a6ea53b": "Esta regra foi alterada em outro dispositivo. Carregue-a para ver a alteração e depois edite de novo.",
+  "6a4bb3be7f6ec55a": ["Editar regra: ", ["text"]],
+  "95fdce6dbbbd218a": "Cada comando ou alteração de arquivo que um trabalhador pede é comparado com estas regras depois das verificações do próprio servidor. Perguntar tem prioridade sobre Permitir, e quando a verificação não tem certeza, ela pergunta a você. As regras nunca cobrem credenciais, caminhos protegidos ou acesso mais amplo; esses pedidos continuam chegando a você.",
+  "9483d2dca118999e": "Este Bot já tem o máximo de regras. Remova uma primeiro.",
+  "a34e3943096fcdfd": "Só um dispositivo que pode alterar as configurações pode adicionar ou editar regras.",
+  "721e2bfd10f8bd14": "Falha ao atualizar as regras de aprovação",
+  "8fd91ae1ad8753fe": ["Created routine ", ["title"]],
+  "1a4666a95ae2db9a": ["Paused routine ", ["title"]],
+  "0d7e18bc156d51f1": ["Resumed routine ", ["title"]],
+  "20a3428198697a75": ["Changed routine ", ["title"]],
+  "f03799a74bae034f": "Could not approve routine",
+  "81659bbabbed416e": "Could not decline routine",
+  "2d09ada7463ea201": "Allowed. It runs at the new rate now.",
+  "87e31289572ee2a9": "A newer request replaced this one.",
+  "30a8efd965bc9533": "This routine no longer exists.",
+  "1b212e7b6221af3b": "Not now. It keeps its current settings.",
+  "fa1a32c2f791da0a": [["rate"], ". Until you allow it, the routine keeps its current settings."],
+  "629c76cc6c0620fb": "Permitir",
+  "93648cc5856da9f4": "precisa de você",
+  "1a7eeeb107bb495c": "concluído",
+  "c0e8fdceeb933464": "falhou",
+  "3c0a980028b70c07": "interrompido",
+  "d59039eec60fe8a7": "Started a worker",
+  "78eafa88332f82e3": ["Started a worker: ", ["title"]],
+  "cdfc2e2e7ba7fa22": "Saved to shared memory",
+  "4bd91fe7a9ced9c6": "Saved to memory",
+  "b47a3f3f09572eed": "Tentar novamente",
+  "cbac6a59ac4d66d2": "Changes to its instructions",
+  "93583a18d7f84d15": ["Removed: ", ["line"]],
+  "a4e843ca8999ab9e": ["Added: ", ["line"]],
+  "842511f317af755a": "Atualizar",
+  "85107917eb19ef20": ["Asked ", ["name"], ": ", ["text"]],
+  "225cc8137f183034": ["Saved to shared memory: ", ["text"]],
+  "4dd97da9b55605e2": ["Saved to memory: ", ["text"]],
+  "7293688513184e0a": "uma rotina",
+  "4fc2e095d9428d7e": ["Executou ", ["name"]],
+  "a16958549c596969": ["Executou ", ["name"], " ", ["count"], " vezes"],
+  "aa9b5e99259e9176": "Removed from memory.",
+  "1adb68686bb32c4b": ["Removed from ", ["removed"], ". Still saved: ", ["kept"]],
+  "1b25a1ad9dcdcea7": ["Not removed. ", ["kept"]],
+  "b16d1bd12a7fddc5": "Atualizado. Todos os Bots escrevem assim agora.",
+  "fd6c23be81dcfe37": ["Atualizado. Memória compartilhada para todos os Bots: ", ["note"]],
+  "6b5592e390c9d66e": "Atualizado e salvo na memória compartilhada para todos os Bots.",
+  "06dd7a9f979a2bcf": ["Atualizado. Não foi salvo na memória compartilhada: ", ["note"]],
+  "a0b69ac009286985": "Updated. These are its instructions now.",
+  "6f73731a4c82cd6e": "Not now. Its instructions stay as they are.",
+  "e404956656ae3441": "No longer applies: its instructions changed after this was suggested.",
+  "43e8e4b37c1213d1": [
+    "Run ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " more often?"
+  ],
+  "1c8ead535ab5d4ef": "That did not go through, or its result is unknown. It shows here once Nuko answers again.",
+  "4b3dc9551a927bde": [
+    "Suggestion from ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "59573b3c35d93663": [
+    "Remove ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " linhas das suas instruções."
+  ],
+  "73a3aeb080c64c9f": "O que você disse cada vez:",
+  "c18207e0b9dd6f5c": "Uma mudança no seu perfil de voz, que todos os Bots seguem quando escrevem por você.",
+  "41b680486d9a3d52": "Uma regra para todos os Bots: Atualizar também a salva na memória compartilhada.",
+  "949d61be19584e51": "Shows the start of the change.",
+  "1765d7239a8b769b": "Editar e-mail",
+  "05d8cc9e72d002b8": "Editar mensagem",
+  "ca59a3e35151fea3": "OK",
+  "0a2560648563f9ae": ["Não é um endereço de e-mail: ", ["text"]],
+  "b3180b819074eda9": "Assunto",
+  "e2c2c843f4aa24b3": "Corpo do e-mail",
+  "9f1bbc156f0ffe1f": "Mensagem",
+  "6eac42675434e5f2": ["Não enviado: ", ["reason"]],
+  "b0297272e5623064": "Não deu certo. Tente de novo.",
+  "e6df1698599636f7": ["Acima de 25 MB, não anexado: ", ["names"]],
+  "501f20e62483dd4e": "Imagem colada",
+  "f2cd10c956670c9b": "Não foi possível colar a imagem.",
+  "570fd02e18146ebb": ["Rascunho de e-mail: ", ["question"]],
+  "57106bc3bc7efa0e": ["Rascunho de mensagem: ", ["question"]],
+  "28d19e49e8473310": ["Resolvida: ", ["reason"]],
+  "d6b6849b3d657565": "Ver menos",
+  "aa3aa36e437ff7b6": "Ver tudo",
+  "550b3f569de7f2fc": "Para",
+  "6409b809baa10369": "Assunto",
+  "dbf02a24dea3b8bb": "Longo demais para enviar.",
+  "475e8515cbedfc39": "Adicione alguém para enviar.",
+  "743be81b303b0edf": "Um destinatário não é um endereço de e-mail.",
+  "44509e4d7909bfa9": "Um e-mail pode ter até 10 arquivos anexados.",
+  "b081ce4052165580": "O assunto deve ser uma única linha curta.",
+  "7afe3d21b18b7fab": "Enviando",
+  "3f1bd5d4091884a7": [
+    "Enviado com suas edições de ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3f8062c2eb47d6d4": [
+    "Enviado de ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e866a0d57b14d537": "Aguardando aprovação no Behest",
+  "fdc33292ebed26f1": "Não enviado",
+  "4c887b4418a90d84": "O Behest não confirmou. Verifique sua pasta Enviados antes de enviar de novo.",
+  "52d2a9d7d6be3e41": "Aprovado com suas edições. Aguardando o Bot.",
+  "a35b68f666a29a2f": "Aprovado com suas edições",
+  "7aa27536be2da97a": "Aprovado. Aguardando o Bot.",
+  "15b4f68e73fb7a2a": "Aprovado",
+  "2c6e504dccabcf04": "Descartado. Aguardando o Bot.",
+  "faf0eedc411932d5": "Descartado",
+  "b37334d48cfb5016": "Respondida. Aguardando o Bot.",
+  "4215d54c1a995c2e": "Respondida",
+  "13f4de901c1a54e6": "Sua resposta não chegou ao Bot.",
+  "e66340293d61c040": "Enviar novamente",
+  "4bd8ae105f92e834": "Um arquivo não foi enviado. Remova-o para enviar.",
+  "263139b18958d976": "Enviando arquivos",
+  "28c298edc9f3ac7a": "Editar",
+  "08384fa5c35eb921": "Descartar",
+  "27bad61b4fa170da": "Enviar",
+  "2e91d614f0c4c1e0": "Resolvida",
+  "3a074da63aede2d3": "Dispensado",
+  "56c0dfeb92a511c2": "De",
+  "6fb9e57bf6373f78": "Para",
+  "12bcf0e09fc0d808": "Cc",
+  "ffbd2cdbda881c1f": "Cco",
+  "2c4de3e3c8a2a8b9": ["Remover ", ["name"]],
+  "d2a4bd487e0f39e7": ["Remover ", ["address"]],
+  "f46caa34fab963ba": "Nome ou e-mail",
+  "fa48a5efd98290ae": "Anexar",
+  "af60fac8ab5dee03": [
+    "Respondendo a ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "28bae94494b3baf7": [
+    "Respondendo a ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "cb86d621b97a1aed": "Não enviado",
+  "eb81860555570250": "Cc e Cco",
+  "585c0adba553841b": "Anexar",
+  "99c0961ffe42d09d": "Chat em grupo de Bots",
+  "36ef2b597abd98d1": "outro Bot",
+  "fefea8f634d14e3d": "outro tópico",
+  "badb48d244b68344": ["Mensagem enviada para ", ["name"]],
+  "e799c1e08e73b080": ["Mensagem de ", ["name"]],
+  "a56a050f3526d7a1": ["Mensagens de ", ["name"]],
+  "320893870494e943": ["Chat de Bots com ", ["name"]],
+  "42311b0150c637c1": ["Chat com ", ["name"]],
+  "a4f6ece7b994bc99": [["label"], ", ", ["count"], " mensagens"],
+  "97978db99e5db8cd": [["label"], ", alto consumo de tokens neste chat em grupo"],
+  "f4085ec13713a9f1": "Outro Bot",
+  "3906ecdcac665576": "Outro tópico",
+  "becde5c8e2470ee7": "Revisar meu uso",
+  "435fd07a0d5bc730": "Dispensar aviso de uso do chat em grupo",
+  "e6e80a244b9aea2f": "Fechar chat",
+  "f1a62a34e0b66bab": [
+    "Alto tráfego no chat em grupo: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " mensagens entre",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " Bots. Mensagens sem destinatário acordam vários Bots e podem consumir tokens rapidamente."
+  ],
+  "003485c82687944f": "Chats em grupo podem usar mais tokens quando mensagens sem destinatário acordam vários Bots.",
+  "3988c2324d77aa09": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " e ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "8cbe92676d12f4fe": [
+    "Grupo de Bots · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "eea27774795b4eae": "Chat em grupo de Bots",
+  "df347c3a2ef37a38": "Canal entre Bots",
+  "90fe14ad4256de77": [
+    "Abrir ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "cd42349c1ff887e4": "Outra coisa",
+  "7fe71aca8a6f731a": "Dispensar pergunta",
+  "13ef0f12bf2c7b9a": ["Answered by ", ["name"]],
+  "0db63416fa1a188e": ["Answered by ", ["name"], ". Waiting for the Bot."],
+  "1bbca67735093132": [["name"], "'s answer did not reach the Bot."],
+  "c62811de3a509f84": ["Resolvida: ", ["reason"]],
+  "bcd27cf395761d62": "Enviar uma mensagem em vez disso",
+  "b327f56d2b2b23aa": ["Não está mais aberta: ", ["question"]],
+  "597496af0685b64a": ["Já respondida: ", ["question"]],
+  "d6fc6d6a039a5ecc": "Responder à próxima",
+  "c739303e75078724": ["Respondendo: ", ["question"]],
+  "406b6044b0be429f": "Escolha todas as que se aplicam",
+  "7478c4a806d6acb6": "Enviar",
+  "947dad6cc1ccc6b5": "Respondida",
+  "5d7ce1b7865a591a": "Respondida. Aguardando o Bot.",
+  "65420a7421e433d4": "Sua resposta não chegou ao Bot.",
+  "e542ba40bd1c8ad1": "Enviar novamente",
+  "9e66e7c04402daa0": "Resolvida",
+  "c66fe3676ec0bc0e": "Dispensada",
+  "17910e5d9290ee10": "Caixa do instabox",
+  "9bdbcad21bcbcd91": [["vcpus"], " vCPU"],
+  "54a8c00c2bff3ee1": [["memory"], " GiB"],
+  "e253a87252a8d721": [["hourly"], " por hora"],
+  "9456cd4b1d0833b5": "Abre os detalhes do box",
+  "cdad299bca701ab8": "Box",
+  "9c0b3fb6d25572ab": "Estado",
+  "5c103f0ba0e2addb": "CPU",
+  "7d122e30297c15df": "Memória",
+  "61359555b20e8d09": "Custo até agora",
+  "a615a0c45a7a6a1f": "Custo por hora",
+  "25c28420ac44403d": "Enquanto roda, o custo por hora inclui CPUs, memória e disco; enquanto dorme, só o disco.",
+  "6ed2fe256080ed9c": "Instabox",
+  "f9649beeafec6e58": "Continuar usando instaboxes no trabalho novo",
+  "80f48b43a49cbd81": "Parar de usar instaboxes",
+  "335d21b11e974789": "iniciando",
+  "50230e9a77e41e42": "em execução",
+  "c52b09f0a9881cb4": "dormindo",
+  "2d79bb3bc5bedf62": "excluindo",
+  "6e44e88dbebc3a27": "excluída",
+  "5c02c1086c74999c": [["box"], " · ", ["vcpus"], " vCPU · ", ["state"], " · ", ["cost"]],
+  "cc85fb5289233456": [
+    "Roda na caixa do instabox ",
+    ["box"],
+    " (",
+    ["vcpus"],
+    " vCPU, ",
+    ["memory"],
+    " GiB), ",
+    ["state"],
+    ". Custo até agora ",
+    ["cost"],
+    "; agora ",
+    ["hourly"],
+    " por hora."
+  ],
+  "01eed713ceced2ae": "Não foi possível mudar o modelo do Bot",
+  "f3053df2ecad8b42": "Pensando no assunto",
+  "1c1683f3c66cfd96": "Waiting for you",
+  "0cf014590d69a488": "Digitando…",
+  "7b7e7ad859ef222f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " etapa"],
+        "other": [["count"], " etapas"]
+      }
+    ]
+  ],
+  "8abb35a2b7c99f0a": "Etapas até agora",
+  "82cd1228715ac40c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " etapa anterior"],
+        "other": [["count"], " etapas anteriores"]
+      }
+    ]
+  ],
+  "054951ea865cc106": "Toque e segure o texto para selecioná-lo.",
+  "3a6bb3134bf35b0b": "Responder",
+  "957676b3112d6dd2": "Ramificar a partir daqui",
+  "07c907917a00179e": "Abrir o chat do remetente",
+  "9e43df5705a84f60": ["Abrir o chat de ", ["name"]],
+  "339219623610b807": "Com esta citação, a mensagem ficaria longa demais para enviar. Encurte o rascunho primeiro.",
+  "d99b552a3e46d248": "O início da mensagem foi citado",
+  "6dee49f20adde50a": [
+    "Esta mensagem tem mais de ",
+    ["max"],
+    " caracteres, então a resposta cita os primeiros ",
+    ["max"],
+    "."
+  ],
+  "fa99e3f48e12bedf": "Não foi possível copiar a mensagem",
+  "8b56f8718d0cd534": "Ontem",
+  "9544a2196a5527ec": ["Hoje ", ["time"]],
+  "cd278159c6ea394d": ["Ontem ", ["time"]],
+  "420495e182c8f41c": ["Enviar mensagem para ", ["name"]],
+  "f0974c4ebb196184": "Digite sua resposta",
+  "e60dd4ecd3bf5535": "Trabalhando",
+  "b7f20686b8bb2836": "Stopped",
+  "135070b843efb194": "Ocioso",
+  "3245c3d5a462059a": ["Editar ", ["name"]],
+  "30305834ca01d15a": "Editar",
+  "9de84ea935fb0286": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Precisa de você",
+        "other": [["count"], " precisam de você"]
+      }
+    ]
+  ],
+  "4232d46be6c70c39": ["Você: ", ["text"]],
+  "96d9ec7c52e6d56d": "Parou. Abra o chat dele para ver o que falhou.",
+  "2f168900c4f4007b": [["name"], " está trabalhando…"],
+  "85a8553a0f275ef6": "Desafixar",
+  "499087644565f147": "Fixar",
+  "0c22080f41b3947d": "Mostrar",
+  "d2a378bba384123e": "Mover para",
+  "b4d7c4abd5df8c1a": "Nova seção…",
+  "8cf42ef95d7d5615": "Nova seção",
+  "26d98c9dffaaed30": [["name"], " será movido para ela."],
+  "064031158ffb297d": "Nome da seção",
+  "6c1088c6c5fde43d": "Criar",
+  "12ba7656499a5d7b": ["Renomear ", ["name"]],
+  "dac6a085f70ab31b": "Renomear",
+  "af295edfe2c007b0": "Não foi possível renomear o Bot",
+  "c8f1a564df775b96": "Renomear",
+  "09f008b6bd090cf3": "Ocultar",
+  "636fcdc0eaa7c957": "Mais",
+  "53cf20be765ecaed": "Não foi possível marcar o Bot como não lido",
+  "33db9717f03232b4": "Não lida",
+  "2f32d386907e6c36": "Abre o chat. Toque e segure para ver mais.",
+  "8e82ff148a1115f6": "Fixadas",
+  "7a8d9718ae3c661c": "Mover para cima",
+  "d4f20c25ec515b3b": "Mover para baixo",
+  "db2d9c12faeac311": "Excluir",
+  "31b7aad50ff1c7b6": "Renomear",
+  "54cc409f4767ddae": ["Excluir ", ["name"], "?"],
+  "d0140cea4e47eadf": "Os Bots dela voltam para a lista. Nenhum Bot é excluído.",
+  "e10d8a22a954c6dd": [["name"], " (", ["count"], ")"],
+  "c021a23e8269c8d8": [
+    ["name"],
+    ", ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Bot"],
+        "other": [["count"], " Bots"]
+      }
+    ]
+  ],
+  "c2085580a738a65d": "Mostra os Bots da seção.",
+  "995bde0f4c631d87": "Oculta os Bots da seção.",
+  "37218b887422b855": "Mostra os Bots da seção. Toque e segure para mais opções.",
+  "a7eac65414d6c7b1": "Oculta os Bots da seção. Toque e segure para mais opções.",
+  "669a5b69611c8546": "Threads",
+  "c30cb67979e08474": "As threads de código que você inicia com o botão de compor aparecem aqui.",
+  "72727790287390e6": "Não foi possível mover o Bot",
+  "8e1883833dfc0341": "Não foi possível mostrar o Bot",
+  "0d065a00f497fe31": "Não foi possível ocultar o Bot",
+  "fb8ccb61dc2dfd95": "Não foi possível renomear a seção",
+  "1327ae5e5f0107ba": "Não foi possível mover a seção",
+  "12028239b79aa0fe": "Não foi possível excluir a seção",
+  "dee9c8a1ff386db6": "Não foi possível alterar a seção",
+  "6df44c1bce52342a": "Notify",
+  "68c8eac3210c3f0b": "List only",
+  "aea4fd5b37d76d8d": "Off",
+  "84173d68900b5a55": "Messages",
+  "cf89c8609f7d9be1": "Questions",
+  "688fefe633059e3b": "Approvals",
+  "b471088c9480a8a2": "Routine approvals",
+  "e7d3e9e5faedffc3": "Failed nights",
+  "12b32d8990a907e9": "Routine results reach you as the Bot's messages.",
+  "6cb9dc3a9f4c529b": "Questions and approvals passed up to you, failures and messages the Bot marks urgent arrive as Time Sensitive. Failures and urgent messages also come through quiet hours.",
+  "42ecdeb2b7a942d7": "Urgent alerts (Time Sensitive)",
+  "849c1225f9c1b934": ["In ", ["zone"], ". Inside them, Notify works as List only."],
+  "b43e1221109cf351": [
+    "In ",
+    ["zone"],
+    ", not this device's ",
+    ["device"],
+    ". Inside them, Notify works as List only."
+  ],
+  "613af07c8a76e2ec": "Quiet hours",
+  "a319c41e74bb9425": "Quiet hours start",
+  "99474203555c6a24": "Quiet hours end",
+  "c14759c4c548d428": ["Use ", ["zone"]],
+  "5015d14aed4caa89": "O servidor está offline",
+  "153c70e9f9dbb6f1": "As notificações push diretas não estão disponíveis neste servidor",
+  "2b575ef4b8046fcb": "Esta versão do Nuko não pode receber notificações push. Instale o Nuko pelo TestFlight ou pela App Store.",
+  "1f6f2b11a638ec50": "Notificações desativadas",
+  "b9f11d41b05162a8": "Aguardando a desativação das notificações no servidor",
+  "2f28a2df845e1784": "Registrando no servidor…",
+  "eaa93fe5d60fdfa1": "Notificações push registradas",
+  "a31a111b78e2c3a3": "Não foi possível registrar as notificações push",
+  "37bb4b6319df0227": "Permita as notificações do Nuko nos Ajustes do iPhone.",
+  "c5bd6239c923e897": "Abrir Ajustes do iPhone",
+  "2db632124d3dac19": "Servidores emparelhados",
+  "07420e53d0873a1e": "Emparelhe um servidor Nuko para receber suas notificações.",
+  "0eccf792f6d53bf7": ["Erro de push da Apple: ", ["code"]],
+  "1c7bbb811d98d30b": ["Tentar novamente as notificações de ", ["server"]],
+  "881bfe32d590a89b": "Aguardando o cancelamento do registro",
+  "7d2be6d6a4d008e3": "As notificações ainda podem chegar até o registro deste iPhone ser cancelado.",
+  "c13666e0c9dc13b6": "Este item não aguarda mais sua resposta.",
+  "79759058ff45fea1": "Abra a conversa para revisar este item.",
+  "ffcfc3d5389fdadb": "Abrir conversa",
+  "a5fa15aff094ebb7": "O Nuko não conseguiu se conectar a este ambiente.",
+  "b872215d11b12de0": "O Nuko não conseguiu confirmar sua resposta. Confira a conversa.",
+  "be691f88e60df391": "Este ambiente não está mais salvo neste iPhone.",
+  "5b4a59b1f2e1e85a": "Could not turn on the heartbeat",
+  "bfdc321d49e28a9f": "Não foi possível ativar o sonho noturno",
+  "e319176249df9062": "New routine",
+  "78e6ed0c789a766c": "Turn on heartbeat",
+  "a8c9a30a814d7ead": "Ativar sonho noturno",
+  "f49ac312658a3561": "Opens the run",
+  "bcf926cc605e7520": ["Earlier runs of ", ["title"]],
+  "7c9dedec4484cac1": "Could not update routine",
+  "232c07b4309a0083": "Could not run routine",
+  "a4dcb0fa46becb7b": ["Delete routine \"", ["title"], "\"?"],
+  "98cd5470de332662": "It stops running.",
+  "26a94b67f2184a26": "Could not delete routine",
+  "63a34bf84119c86b": [["trigger"], " · Pausada durante ausência"],
+  "83d2ce12957ad853": [["trigger"], " · Paused"],
+  "9e0b436cb2769e26": [["title"], " runs"],
+  "ce1ff51a48ca4be5": "Open last run",
+  "0247c240d6063a71": ["Pausar ", ["title"], " enquanto você estiver ausente"],
+  "c5419636314ac697": "Use the Bot's servers and secrets",
+  "88cc2407c22b0a2a": "Use the Bot's model",
+  "72d5bd3811427283": "You allowed it in a message to the Bot.",
+  "3fc5626e2d75364a": "You allowed it in the Bot's chat.",
+  "d409926701140ba7": "You allowed it on this page.",
+  "e13121c85b52f04a": "Unknown project",
+  "e65230cd31c75837": [["trigger"], " · ", ["project"]],
+  "7e9fe80e2860d9d9": [["trigger"], " · ", ["project"], " · Paused"],
+  "e61a65e6f53a2a78": "No routines yet. A routine runs a check for this Bot on a timer or a webhook, and tells the Bot only when something needs it.",
+  "d4c17049a7443af1": "The routine that line opened no longer exists.",
+  "4612820b58f52558": "An hourly look around this Bot's area that only speaks up when something changed.",
+  "8828c905524dfa11": "Uma revisão noturna somente leitura dos chats recentes que propõe atualizações de memória quando houve mudanças suficientes.",
+  "78a456b973e04b4c": [
+    "History (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "a18cdeda4a46fc15": "Paused while its Bot is archived",
+  "1da1e4fbefee0eb5": "Pausada automaticamente enquanto você esteve fora para evitar gastos desnecessários. Reative quando estiver pronto.",
+  "f677a3b1eedbafa0": "Pausar automaticamente enquanto você estiver fora. Mantenha desativado para alertas urgentes, monitores de e-mail, heartbeats e o resumo noturno.",
+  "bbe609e583f15c1d": "Use the Bot's servers and secrets. Off by default: outside events start these runs.",
+  "2d1b79ce2ccf527c": [
+    "Model: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", set for this routine"
+  ],
+  "22d6833af755f416": "Could not start",
+  "8cfd1cdbc773df82": "Running now",
+  "955779a0f820e716": "Not run yet",
+  "49ec609a99884392": "Waiting for your OK",
+  "84836f4fdefb6a10": "Incomplete routine",
+  "88ddf25bc2f3b606": "Add a title, a prompt and a valid trigger.",
+  "6122a8899c035e49": "Pick a later time",
+  "995c7958e2f426b6": "A routine that runs once needs a time in the future.",
+  "ba39ca384150f087": "Could not save routine",
+  "193d53f6567a1d73": "Edit routine",
+  "4985ea2cb4f84efd": "What to check, and what is worth telling the Bot.",
+  "007e0f655b111a9e": "When it runs",
+  "c43dcc0561146be5": "The time is in the environment's time zone.",
+  "3905e8175bd4b7e2": ["The time is in ", ["zone"], ", the environment's time zone."],
+  "9df234c85ea4dd13": "Runs",
+  "484ea2c7c889c726": "Hours between runs",
+  "d54ced7d9fb26435": [
+    "The prompt can use ",
+    ["body"],
+    ", ",
+    ["headers"],
+    " and ",
+    ["query"],
+    " from the request."
+  ],
+  "5e2eb34bf839f05f": "Runs in",
+  "346691ff11af305c": "Pausa automaticamente quando você fica 24 horas ausente para evitar gastos desnecessários. Mantenha desativado para alertas urgentes, monitores de e-mail, heartbeats e o resumo noturno.",
+  "cbe7e0086fc8dd6f": "Pausar ao ausentar-se",
+  "a611462c64947f66": "Create routine",
+  "6ceaa00783d71a45": "Save routine",
+  "32f20e20f8bbeb34": "This routine no longer exists.",
+  "bc02cc86e32fe1d5": "Enter a whole number, 1 or more.",
+  "52825141d8b22603": "This routine runs only on some days. Saving here keeps those days.",
+  "7af0e2f08cd879c7": "Save the routine to get its webhook URL.",
+  "12b5f788266ba351": "its Bot",
+  "d19b07b3f9e40474": [
+    "This is a routine of ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Change it on the Bot's page."
+  ],
+  "464235bda0c1f983": "Não foi possível retomar as rotinas",
+  "9d10b3238fb0f7e8": "Não foi possível manter as rotinas pausadas",
+  "41cb63b73ef738ca": "Retomar rotinas",
+  "234964fdd70bb184": "Pausei suas rotinas enquanto você esteve fora para evitar gastos desnecessários. Quer que eu as inicie novamente?",
+  "2f0a8e47d757e837": "Mantê-las pausadas",
+  "9335f2398305062a": "Manter pausadas",
+  "d23c6711c07c713d": "1 rotina pausada durante a ausência · alertas urgentes permaneceram ativos.",
+  "77844ce9bb96e41f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rotinas pausadas durante a ausência · alertas urgentes permaneceram ativos."
+  ],
+  "7d8ee8f171231350": "Rotinas pausadas durante sua ausência",
+  "ef234e9c1eac1577": "1 rotina foi pausada para evitar gastos desnecessários.",
+  "6d67aada09aa4bfe": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rotinas foram pausadas para evitar gastos desnecessários."
+  ],
+  "979dffc5f38fd168": "Every few hours",
+  "7deefa31ecf5861f": "Every few minutes",
+  "98c6de6ebc5e143f": "Every day at a time",
+  "c3ac2899a1e9b750": "Uma vez",
+  "5f83e3c8b8db904b": "Starts at most once an hour",
+  "2a2e5a40a1221a25": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Starts at most once a minute",
+        "other": ["Starts at most every ", ["count"], " minutes"]
+      }
+    ]
+  ],
+  "eb08ecdb00b8a2eb": ["Every day at ", ["time"]],
+  "836ea42f3011de82": ["Every day at ", ["time"], " ", ["zone"]],
+  "267554ac67d98132": "Could not approve improvement",
+  "96b4450fe95e5ea4": "Could not reject improvement",
+  "8c7c05619e2db837": "Could not roll back improvement",
+  "e485e07eb9927de1": ["Roll back \"", ["title"], "\"?"],
+  "e95fc49ab69aee22": "This reverts the adopted change to its previous snapshot.",
+  "b517676dd430d303": "Rollback",
+  "efac2f7767cccda8": ["Reverter as regras de comportamento para a v", ["version"], "?"],
+  "9b9773abec68aa8f": "O Bot volta às regras que tinha nessa versão.",
+  "8a9721167c0fe3ed": "Não foi possível reverter as regras de comportamento",
+  "47c181d7eef0ee52": "Regras ativas",
+  "256aad4648939c70": "Seu Bot propõe mudanças de regras a partir do que aprende. Você as aprova ou rejeita abaixo.",
+  "03240a9d22feda53": "Mudanças propostas",
+  "59b2126cc3651bcb": "Mudanças recentes",
+  "ebe289921764abfd": ["Regras desativadas · ", ["count"]],
+  "43fcfd1dcb02d09d": "Versões",
+  "fa8b82a342f63f95": "Atual",
+  "3b0910f7b8fabdf8": ["Reverter para a versão ", ["version"]],
+  "9eab6c3fad85aa55": "Desativada",
+  "098b9e2f07fce0ea": "Verified",
+  "72907a8698c658a4": [["helpful"], " úteis, ", ["harmful"], " prejudiciais"],
+  "0b232608131cc08f": "Awaiting approval",
+  "7f14f8f679f67ee7": "Regra desativada",
+  "7066fcbd5ec7dc32": "Histórico",
+  "725b78ed430baa67": "Uma regra é desativada sozinha após pelo menos 3 resultados prejudiciais que superem os úteis.",
+  "2d11c39d5329b0c8": "Útil",
+  "43572c9311e7261d": "Prejudicial",
+  "e4a8231595b1df3b": "Evidências",
+  "d8f316268eec5f38": [["count"], "×"],
+  "1576ca9943828f5c": "Sim",
+  "8d237c21512045de": "Não",
+  "89d8463fb6f514d5": "Adicionar",
+  "31b73181a6aba904": "Editar",
+  "c15adc7119387075": "Aposentar",
+  "397268f1b86adc46": ["Passa para ", ["area"], "."],
+  "ce3f262bd0a4fd3a": "Marca como verificada.",
+  "86dc54555113c565": "Marca como não verificada.",
+  "1d5cf28a4d73d04a": "Atualiza a contagem de evidências.",
+  "836d0a7916de806a": "Uma regra que não está mais salva",
+  "27961fa62133cf91": "Mudança de regra",
+  "7ef9a29bdd102076": "Holdout passed",
+  "4d28a1b1939ec490": "Holdout failed",
+  "dd0fae9397f6d77c": "Alteração e alvo",
+  "b11aafa3ad4e3727": "Etapas",
+  "e559bc84e92d39dc": "Hipótese",
+  "b5e9f8151f1a2d7c": "Avaliação",
+  "9533a27c98bd38bb": "Linha de base",
+  "10666fa924280984": "Candidato",
+  "bf3831bde3f4df56": "Variação",
+  "c1fb7371a12d6774": "Verificador",
+  "e6a26e148e451b3e": "Decisão",
+  "8a703b8a93e89acc": "Commit",
+  "db80931f570b5438": "Ver PR",
+  "2588e2bc26f12f20": ["Approve ", ["title"]],
+  "192e4e228ff081d0": ["Reject ", ["title"]],
+  "ddd2ee0a491a6f54": ["Roll back ", ["title"]],
+  "c936cdc6ed2fbaee": "Raciocínio",
+  "db8d4ddb44ae81f1": "Planejamento",
+  "a2bf28ab9f533cfc": "Escolha de ferramentas",
+  "1da6cc17ad57530b": "Contexto",
+  "2c7cedfe94fe8fe3": "Comunicação",
+  "77c253542389af12": "Delegação",
+  "4cab26c0bc7daf24": "Recuperação",
+  "9665eed8b9202045": "Escalonamento",
+  "678e16efb913949f": "Incerteza",
+  "77cac517bf77bdb2": "Observed",
+  "fdd0aeed7985b057": "Reflected",
+  "cbe2df2da12e89ff": "Prioritized",
+  "2dc91e205c7cb2bc": "Hypothesized",
+  "b8458ec22a46d027": "Experimenting",
+  "4b2dd6c4829667e5": "Evaluated",
+  "5c3dff72c952ec24": "Adopted",
+  "2658694e4e3791d5": "Rejected",
+  "eae67ee55f02ba4a": "Rolled back",
+  "8bcc1ad3112e6028": "Software",
+  "9a7160012020a576": "Memory",
+  "9ecf0da5320f5019": "Dreaming",
+  "fbbb8c3a5baf67b1": "Knowledge",
+  "1836dd3666028039": "Behavior",
+  "128f10fe4c403157": "Meta RSI",
+  "ecb0a11813bdb030": "Auto safe",
+  "66608622d50bd7c0": "Guarded",
+  "406ba52096d6eb59": "Protected",
+  "107e61fd17921735": "Verifier approved",
+  "376b43518ca1d994": "Verifier rejected",
+  "96917a4580b5a710": "Verifier pending",
+  "ddb9ad9facdc1fab": "Ainda não há regras de comportamento salvas.",
+  "df54d94763db1f1d": "Nenhuma mudança de regra em andamento.",
+  "4ca9d4b2d0901bc9": "Usando as regras padrão. Versões anteriores aparecem aqui depois que uma mudança é adotada.",
+  "308ea52156ddce1a": "Último uso",
+  "94493230e3966179": "Atualizado",
+  "dcbd7f7aa8841a8a": "Eval score",
+  "15cc476907935d32": "Ainda sem variação de avaliação",
+  "c675c9af8845627a": "No measurable change",
+  "242376929723007b": ["Variação ", ["delta"]],
+  "632669842a37b6b7": "Experimentos ativos",
+  "da5baf59898cce03": [["count"], " fraquezas em aberto"],
+  "42ff632a3a28b1cf": "Adotadas / Revertidas",
+  "97db6c705c361fe1": [["count"], " rejeitadas"],
+  "412430c1c2c17b10": "7d est. spend",
+  "f6e307989d4eb5f4": [["tokens"], " tokens · list-price est."],
+  "079ff6b2be55260a": "24h est. spend",
+  "1adfdd96198cbffa": "Taxa de acerto do cache",
+  "433265a730ed71e8": [["cached"], " em cache · ", ["created"], " escrita"],
+  "5ab733dc8c086575": "Est. cache savings",
+  "b24d190648ee8e59": "List-price prompt-cache discount",
+  "47cce9a373a59230": "Trabalho evitado",
+  "483936bdd0d73bd8": [["measured"], " medidos · ", ["est"], " est."],
+  "3a2c31c6b4367ec7": "Custo evitado est.",
+  "48781528e5e951cc": "Execuções ignoradas e avisos deduplicados",
+  "bfaff15dc23af616": "Taxa de erros de ferramentas",
+  "ce3d6606bcc4093d": [
+    ["turns"],
+    " turnos · ",
+    ["stalls"],
+    " travamentos · ",
+    ["compactions"],
+    " compact."
+  ],
+  "6b66bd2e2b6a59d3": "Avaliações recentes",
+  "b757a5d434a138b1": [
+    ["baseline"],
+    " -> ",
+    ["candidate"],
+    ", ",
+    ["passed"],
+    "/",
+    ["total"],
+    " casos"
+  ],
+  "50d5f4e1428c4581": [" · ", ["split"], " · ", ["cost"], " est. list"],
+  "90ccec40604a0e75": "Aprovado",
+  "bae9c656d4125d2e": "Eficiência",
+  "4ee38da78bb8eaef": ["Últimas ", ["hours"], " h"],
+  "82c1c9ea8fad67f3": "Detalhamento de trabalho evitado",
+  "5b82cf3782b53cb2": "Cortes medidos separados da economia estimada de turnos ignorados",
+  "377560ae7dbcd221": [["tokens"], " tokens medidos"],
+  "ac0a6c647ca91c61": ["~", ["tokens"], " est. · ", ["usd"]],
+  "60965650b25616f7": "Receitas determinísticas",
+  "ffa817ea4e83b6ae": [["count"], " adotadas · ", ["total"], " total"],
+  "d314639e98906fc9": [
+    "v",
+    ["version"],
+    ", ",
+    ["runs"],
+    " execuções, ",
+    ["unchanged"],
+    " sem mudanças"
+  ],
+  "1f18d2d0a2779a4d": [["tokens"], " economizados"],
+  "87b011757441e81d": "Est. spend by model (list)",
+  "ad8fa6dee622fae7": [["turns"], " turnos, cache ", ["hit"]],
+  "d8db4ae82c824a1a": "Est. spend by trigger (list)",
+  "a8394f20f14e1da2": "Autonomia",
+  "524c01d359816d69": "Todas as suítes",
+  "f5b20fdd3e762e4f": "Holdout",
+  "64fe6526051a8021": "Treino",
+  "72efd5f476013656": "Heartbeat ignorado",
+  "147b78fd86df0b7b": "Verificação de voz ignorada",
+  "d012439b049be15a": "Sonho ignorado",
+  "7d6ef681f3db3d0e": "Aviso consolidado",
+  "4a431438b793b06f": "Aviso substituído",
+  "1eb604d208e9bcde": "Aviso de rotina deduplicado",
+  "5cb958534cee4ba3": "Linhas de memória deduplicadas",
+  "27d8b79514d68abe": "Nota de habilidades deduplicada",
+  "b476cc9317c3f4fd": "Salvamento no Graphiti deduplicado",
+  "d9aeed8c579a0665": "Receita sem alterações",
+  "0f5b427987aa98b9": "Rascunho",
+  "97340799ddada2af": "Testada",
+  "c041fc527d25e817": "Invalidada",
+  "574036bfea493ff5": "Usuário interativo",
+  "0ff7d9336c58052a": "Notificação de aviso",
+  "b7eb6832f3e3e905": "Heartbeat",
+  "13f930975ee929bd": "Rotina",
+  "c6a9596de4019a4b": "Dream",
+  "07d3d0006dd3eabf": "Descarregamento de compactação",
+  "b725d5af5e6ac805": "Worker",
+  "d24ea5811989eb2a": "Experimento RSI",
+  "16985ba2564a2a64": "Verificador RSI",
+  "31a12abf35982e1d": "Ainda não há avaliações registradas.",
+  "87c257c110727971": "Ainda não há receitas. O Bot salva como receitas as etapas repetidas de leitura e comparação.",
+  "ebfe7fbfa73dee43": "Could not update Autonomous RSI",
+  "44dd106192cbd970": "Could not run evaluation",
+  "7e52c97d99315c3b": "Could not dismiss weakness",
+  "95978373229374f8": "Pontuações, receitas, roteamento e eficiência.",
+  "2e81f8acd42db33e": [["count"], " ativas"],
+  "cb80f83e16b6392f": "O que mais consome entre seus Bots e rotinas, e como gastar menos.",
+  "c3dd64140ed8c5a2": "Summary & eval",
+  "60e0af2ebc27e7e0": "No evaluation runs yet.",
+  "e1807020b408b555": [["passed"], "/", ["total"], " cases · ", ["suite"]],
+  "db22dc0dd05fbc6f": [
+    ["adopted"],
+    " adopted · ",
+    ["active"],
+    " active · ",
+    ["weaknesses"],
+    " open"
+  ],
+  "500eb4500b77467a": [["adopted"], " adopted · ", ["active"], " active"],
+  "f93e4b0ad57988b4": "Est. spend (list price)",
+  "1eca262c4d957776": ["24h: ", ["tokens24h"], " tokens (", ["usd24h"], ")"],
+  "f1a72efbb4452cfa": ["7d: ", ["tokens7d"], " tokens (", ["usd7d"], ")"],
+  "5330e8986e7e4532": [
+    "Cache ",
+    ["hit"],
+    " (",
+    ["saved"],
+    " est. discount) · ",
+    ["avoided"],
+    " avoided"
+  ],
+  "d7c3a273fd3c4c5a": [
+    "Daily RSI experiment limit: ",
+    ["tokens"],
+    " tokens / ",
+    ["usd"],
+    " est. list"
+  ],
+  "c10f4a9c33126035": "Autonomous RSI",
+  "aa40cc4186e6b582": "Runs self-improvement loops within daily limits.",
+  "1bb776bd4932ee8c": "Paused. Manual evals and reviews stay available.",
+  "161c68be7e2754a0": "Run eval",
+  "df6fa7430ffa7598": "Run all evaluation suites and update hill climbing.",
+  "8a3defde4058555d": "Active & recent improvements",
+  "c5bda3a40d65d438": "Dreaming & weaknesses",
+  "0df5e0534a5f0fdd": "Recent dreams",
+  "5bff289f4444b904": "Open weaknesses",
+  "063dd5407766f984": ["Open weaknesses (", ["count"], ")"],
+  "ea38bc7ad97fcf9f": ["Severity ", ["severity"]],
+  "dab4344d7a6c0f1d": ["Dismiss ", ["title"]],
+  "c550d7a539f1abd3": "Evolving knowledge",
+  "f924549eef3161a1": [["verified"], " verified"],
+  "0e332e0a89376cbb": [["rejected"], " rejected"],
+  "93d6d9b5ed485b51": ["Usefulness ", ["score"]],
+  "28eb337f9e3b4c4b": ["Confidence ", ["confidence"]],
+  "6cb68f069d92ec24": "Telemetry",
+  "fc13b98c9e67b944": "Correction",
+  "95b0f013748ab16b": "Eval",
+  "b338e3a8ec05ab17": "PR rejection",
+  "2fa8530807fa1288": "Reflection",
+  "3621b68bdaed7854": "Skipped",
+  "c4b46d694f7978d3": "Owner",
+  "6e5d74f142820d76": "Research",
+  "e1f3dd8c5812d58e": "Experience",
+  "54b1572ad91f9a1e": "Dream",
+  "1a1e029018f60b75": "Peer Bot",
+  "37676e140bdac433": "Private",
+  "d79b696f098f6b61": "Project",
+  "b2e96bcb4d18ac7b": "Shared",
+  "d3fef7fc77c45446": "Active",
+  "7bef25a70285b9e6": "Stale",
+  "13151bfa1629a96f": "Contradicted",
+  "f00aabe4514cf294": "Retracted",
+  "687331f84cb00fe3": "No self-improvement experiments yet.",
+  "026195888afb65a8": "No other recent improvements.",
+  "3e4778b6f4c8e273": "No dream reports yet.",
+  "f564e6c03f368d3d": "No open weaknesses.",
+  "041e72e8d98e8af3": "No evolving knowledge recorded yet.",
+  "8c44eaa968986457": "Pausada durante ausência",
+  "024b7b8562035343": "Pausa durante ausência",
+  "a92af0fd6b1c81ae": "Continua ativa",
+  "35bc791760320b00": "Bot arquivado",
+  "40f81c7e173f9384": ["Gasto (", ["window"], ")"],
+  "c777dcec7fc957e8": [["tokens"], " tokens"],
+  "f82049cfb3a30609": "Últimas 24h",
+  "9bc3b17a7995beca": [["saved"], " economizado"],
+  "cfb436e8f7f2639a": "Turnos da frota",
+  "1bff05e3f914eb90": [["bots"], " Bots ativos"],
+  "b5f8fa6ecbfb2a6f": "Como usar menos",
+  "25ba415170b3c46f": "Principais Bots",
+  "3f34e2fa09ef57e4": [["turns"], " turns · ", ["tokens"], " tokens · cache ", ["cache"]],
+  "f711cdfc3e9d0ff0": "Principais rotinas",
+  "2336539c8136c136": [["bot"], " · ", ["runs"], " execuções"],
+  "cbc9be2b1c29821c": "Por gatilho",
+  "fdb07d6509f37d90": "Bot",
+  "7035f55315054bad": "Não foi possível enviar a solicitação de revisão de uso",
+  "268825a31bfca087": ["Perguntar a ", ["bot"], " no chat"],
+  "7d21d7abbf9b4b29": "Chat do usuário",
+  "ba571f5c53647318": "Chamadas de Bots e grupos",
+  "f1faa5e52febaafa": "Dream noturno",
+  "5ace9bd7e9aa8db5": "Compactação",
+  "8e96051ef594329e": "Experimentos RSI",
+  "5aa49d675a0d33ef": "Verificação RSI",
+  "a4eb90bef664f7f3": "Nenhuma telemetria de Bot registrada nesta janela ainda. Os gastos de Bots, rotinas e modelos aparecem aqui automaticamente conforme os turnos terminam.",
+  "36a8db98cdcea217": "O que está consumindo mais e como meus Bots e rotinas podem usar menos?",
+  "fbc8e99d5374b261": "Carregando telemetria de uso da frota…",
+  "3b62e85775187d5d": "Falha ao atualizar a reserva",
+  "06961ada431855f3": ["Usar ", ["name"], " como reserva?"],
+  "94967b41e011375a": [
+    "O Nuko em ",
+    ["name"],
+    " precisa estar instalado como serviço para voltar após uma reinicialização. Ele recebe uma cópia do nome, das notas e das rotinas deste bot. Não executa nada disso, e o principal continua respondendo."
+  ],
+  "8362155aa14743f3": "O Nuko está instalado lá como serviço",
+  "a139a4afac76ca00": "Falha ao atualizar a solicitação de reserva",
+  "0a3c877135bb7eb6": "Reserva",
+  "b51055840d610f82": "Nenhum",
+  "4decf6aa3dc658bb": ["Aprovar em ", ["name"]],
+  "ea2102b0d979262c": [
+    "Principal: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "f4591e241a042cec": "O principal continua respondendo, com ou sem reserva.",
+  "0d3a5d5f95e5de6d": [
+    "Última cópia ",
+    {
+      "i": 1,
+      "v": "rt"
+    }
+  ],
+  "aee6b2a1cd470154": [
+    "Aprovação verificada ",
+    {
+      "i": 1,
+      "v": "rt"
+    }
+  ],
+  "71a4990e1e46dcd8": "Voltar à visão do principal",
+  "0a417116c3d51013": "Como estava o chat quando o principal foi copiado pela última vez",
+  "e3ab2e2511c53475": "Enviando",
+  "40065b12014148ba": "Não confirmado. A reserva pode ter a mensagem ou não.",
+  "de5dd95927ea9cdb": "Enviar de novo",
+  "3a1969d888046478": "Voltar para o rascunho",
+  "239e02315a53e240": "Mensagem",
+  "5a8862ea79fd3ea3": [
+    "O principal está inacessível. ",
+    ["name"],
+    " pode responder pela reserva; seu rascunho fica aqui."
+  ],
+  "3478f09b76611124": "Usar a reserva",
+  "62f627141dcddc2c": "Chat da reserva",
+  "1a6308d5b6949935": "Rascunho da reserva",
+  "1e389a42155f9a05": "Bots que usam esta máquina como reserva",
+  "8b372661081eed4c": ["Principal: ", ["home"], " · ", ["status"]],
+  "c4ae929fdb6fc4e8": "Atualizações de servidores",
+  "4b615738deb70c94": "Atualizar todos",
+  "21f3082feec7a4a3": "Atualizações indisponíveis",
+  "7ecfa9a382e5f9d8": "Há uma atualização do Nuko disponível.",
+  "41cf34ce7b5df3ed": "Vidro",
+  "9973ccc33f829f18": [["preset"], ", predefinição de Vidro"],
+  "11b39d76dab0b8e3": "Bots",
+  "b684c896df8188cc": "Threads",
+  "5a326f2a6eba8a23": "Seus Bots aparecem aqui, com o que cada um precisa de você.",
+  "88653c580add46dd": "Layout",
+  "4a932283a3536ea5": "Clássico",
+  "cd0737ce3c0a66e5": "Bots primeiro",
+  "d205c135bc8777b2": "Abre nos seus Bots, com uma opção Bots | Threads no topo da lista.",
+  "533fb0544a395150": "Seus Bots ficam acima das suas threads em uma só lista."
 }

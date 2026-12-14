@@ -17,6 +17,8 @@ import {
   type ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
+import { nukoToolFreeRefused, nukoToolFreeThreadStays } from "../../nuko/promises/toolFree.ts"; // nuko:
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -899,6 +901,8 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const NUKO_BOT_STAYS = "A Bot stays on its machine. Move one of its workers instead."; // nuko:
+
   const notFound = () =>
     new ThreadHandoffError({ reason: "not_found", message: "The thread was not found." });
 
@@ -985,6 +989,17 @@ const make = Effect.gen(function* () {
       if (thread.linkOrigin !== undefined && linkOriginIsFenced(thread.linkOrigin)) {
         return yield* new ThreadHandoffError({ reason: "refused", message: STILL_FENCED });
       }
+      // nuko: a move carries no Bot settings, so the destination would get a plain thread.
+      if (nukoIsBot(thread, true)) {
+        return yield* new ThreadHandoffError({ reason: "refused", message: NUKO_BOT_STAYS });
+      }
+      if (yield* nukoToolFreeThreadStays(thread.id)) {
+        // nuko: its transcript holds the owner's mail
+        return yield* new ThreadHandoffError({
+          reason: "refused",
+          message: nukoToolFreeRefused(),
+        });
+      }
       const current = thread.handoff?.state ?? null;
       if (current === "pending" || current === "departing" || current === "departed") {
         return yield* new ThreadHandoffError({
@@ -1052,6 +1067,17 @@ const make = Effect.gen(function* () {
       // Moving on over a broader link would shed the limit this thread arrived with.
       if (thread.linkOrigin !== undefined && linkOriginIsFenced(thread.linkOrigin)) {
         return yield* new ThreadHandoffError({ reason: "refused", message: STILL_FENCED });
+      }
+      // nuko: a move carries no Bot settings, so the destination would get a plain thread.
+      if (nukoIsBot(thread, true)) {
+        return yield* new ThreadHandoffError({ reason: "refused", message: NUKO_BOT_STAYS });
+      }
+      if (yield* nukoToolFreeThreadStays(thread.id)) {
+        // nuko: its transcript holds the owner's mail
+        return yield* new ThreadHandoffError({
+          reason: "refused",
+          message: nukoToolFreeRefused(),
+        });
       }
       const current = thread.handoff?.state ?? null;
       if (current === "pending" || current === "departing" || current === "departed") {

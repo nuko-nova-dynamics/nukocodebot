@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   AuthSettingsWriteScope,
   type EnvironmentId,
+  type ProviderInstanceId,
   type ProviderThreadId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -32,6 +33,8 @@ export interface McpSignInTarget {
   readonly threadId: ThreadId;
   readonly providerThreadId: ProviderThreadId;
   readonly server: string;
+  /** nuko: set by a Bot's tools page, the provider instance its rows are checked on. */
+  readonly checkedInstanceId?: ProviderInstanceId;
 }
 
 /**
@@ -192,7 +195,7 @@ export function McpSignInSheet(props: {
         {canDismiss && settings != null && ownServer ? (
           <Button
             label={gt`Turn off`}
-            accessibilityLabel={gt`Turn off ${{ server }} for agents in T3 Code`}
+            accessibilityLabel={gt`Turn off ${{ server }} for agents in Nuko`}
             tone="secondary"
             disabled={busy}
             onPress={async () => {

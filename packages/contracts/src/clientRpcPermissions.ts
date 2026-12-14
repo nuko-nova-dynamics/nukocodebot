@@ -16,6 +16,14 @@ import {
 import { PeerLinkLinkPairingInput } from "./peerLink.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS } from "./rpc.ts";
+import { NUKO_ROUTINE_CLIENT_GUARDED_RPC_SCOPES } from "./nuko/routines.ts";
+import { NUKO_PUSH_CLIENT_GUARDED_RPC_SCOPES } from "./nuko/push.ts"; // nuko:
+import { NUKO_STANDBY_CLIENT_GUARDED_RPC_SCOPES } from "./nuko/standby.ts"; // nuko:
+import { NUKO_THREAD_MOVE_RPC_SCOPES } from "./nuko/threadMove.ts"; // nuko:
+import { NUKO_STANDBY_CHAT_CLIENT_GUARDED_RPC_SCOPES } from "./nuko/standbyChat.ts"; // nuko:
+import { NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES } from "./nuko/botChat.ts"; // nuko:
+import { NUKO_RSI_CLIENT_GUARDED_RPC_SCOPES } from "./nuko/rsi.ts"; // nuko:
+import { NUKO_BOX_CLIENT_GUARDED_RPC_SCOPES } from "./nuko/boxes.ts"; // nuko:
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
@@ -59,6 +67,12 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // Writing a guide runs a model on this environment's providers, which reading one does not.
   [WS_METHODS.pullRequestsGenerateReviewGuide]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectsCreateFromThread]: AuthOrchestrationOperateScope,
+  // A Bot's notes steer its later turns, as a message to it does.
+  [WS_METHODS.botFilesWrite]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botNoteWrite]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botNoteDelete]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botStart]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botCreate]: AuthOrchestrationOperateScope,
   [WS_METHODS.threadsMoveWorkspace]: AuthOrchestrationOperateScope,
   [WS_METHODS.sourceControlCloneRepository]: AuthSourceControlWriteScope,
   [WS_METHODS.sourceControlPublishRepository]: AuthSourceControlWriteScope,
@@ -113,6 +127,15 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.threadHandoffAdopt]: AuthOrchestrationOperateScope,
   // Send stores and sends a report from a thread's turn: the bar of running that thread.
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
+  // nuko: saving a routine needs the scheduled-task bar.
+  ...NUKO_ROUTINE_CLIENT_GUARDED_RPC_SCOPES,
+  ...NUKO_PUSH_CLIENT_GUARDED_RPC_SCOPES, // nuko:
+  ...NUKO_STANDBY_CLIENT_GUARDED_RPC_SCOPES, // nuko:
+  ...NUKO_STANDBY_CHAT_CLIENT_GUARDED_RPC_SCOPES, // nuko:
+  ...NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES, // nuko:
+  ...NUKO_THREAD_MOVE_RPC_SCOPES, // nuko:
+  ...NUKO_RSI_CLIENT_GUARDED_RPC_SCOPES, // nuko:
+  ...NUKO_BOX_CLIENT_GUARDED_RPC_SCOPES, // nuko:
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

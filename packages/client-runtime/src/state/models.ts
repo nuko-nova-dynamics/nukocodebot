@@ -1,3 +1,4 @@
+import { presentNukoBotConfig } from "../nuko/botConfig.ts"; // nuko:
 import {
   backgroundWorkHoldsCompletion,
   backgroundWorkNeedsUserAction,
@@ -91,6 +92,8 @@ export interface ThreadRunSummary {
   readonly startedAt: string | null;
   readonly completedAt: string | null;
   readonly assistantMessageId: MessageId | null;
+  /** The message that started the run. Absent from summaries an older server sent. */
+  readonly userMessageId?: MessageId;
   /**
    * The run is still open, but its provider turn already ended, so nothing is
    * generating while the server settles it.
@@ -246,6 +249,9 @@ export interface EnvironmentThreadShell {
   readonly limitRecovery?: import("@t3tools/contracts").OrchestrationV2LimitRecovery | null;
   readonly pinnedAt: string | null;
   readonly autoSettleDisabledAt?: string | null;
+  /** The top-level thread this one is a worker of; absent from older servers. */
+  readonly groupedUnderThreadId?: ThreadId | null;
+  readonly botConfig?: import("@t3tools/contracts").ThreadBotConfig | null;
   readonly pinOrderKey: string | null;
   readonly activeOrderKey: string | null;
   readonly activeOrderAt?: string | null;
@@ -434,6 +440,8 @@ export function presentThreadShell(
     limitRecovery: thread.limitRecovery ?? null,
     pinnedAt: nullableIso(thread.pinnedAt ?? null),
     autoSettleDisabledAt: nullableIso(thread.autoSettleDisabledAt ?? null),
+    groupedUnderThreadId: thread.groupedUnderThreadId ?? null,
+    botConfig: presentNukoBotConfig(thread), // nuko:
     pinOrderKey: thread.pinOrderKey ?? null,
     activeOrderKey: thread.activeOrderKey ?? null,
     ...(thread.activeOrderAt === undefined

@@ -1,0 +1,17 @@
+[Unit]
+Description=Nuko server
+After=network.target
+
+[Service]
+ExecStart="%h/.nuko/maintenance/serve.sh"
+Restart=on-failure
+RestartSec=5
+UMask=0077
+# systemd-oomd picks a cgroup to kill when the user manager stalls on memory. Before systemd 256
+# on kernels before 6.9, killing a multi-threaded cgroup returns an error, and oomd kills the next
+# candidate too, until a kill returns cleanly (systemd commit 8783355fd984). The server was killed
+# that way while an update build or an agent caused the pressure. Avoid puts it last.
+ManagedOOMPreference=avoid
+
+[Install]
+WantedBy=default.target

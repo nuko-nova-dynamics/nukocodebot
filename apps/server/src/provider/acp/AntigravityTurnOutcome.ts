@@ -60,6 +60,9 @@ const QUOTA_EXHAUSTED = /\breason"?\s*:\s*"?QUOTA_EXHAUSTED\b/;
 // history, so every later prompt to that session fails the same way.
 const INVALID_THINKING_SIGNATURE =
   /\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)/;
+// agy holding an access token it cannot refresh (a worker box's token without a refresh path).
+// agy keeps that token in memory, so only a new agy process reads the fresh one from its file.
+const EXPIRED_ACCESS_TOKEN = /oauth2: token expired and refresh token is not set/;
 const RESET_TIMESTAMP = /\bquotaResetTimeStamp"?\s*:\s*"?([^\s\]",}]+)/;
 const RESET_DELAY =
   /\bquotaResetDelay"?\s*:\s*"?((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]",}])/;
@@ -296,6 +299,19 @@ function turnFailure(
         code: "VALIDATION_REQUIRED",
         retryable: false,
         verificationUrl: verification.metadata?.validation_url,
+      }),
+    );
+  }
+  if (EXPIRED_ACCESS_TOKEN.test(text)) {
+    // Every outcome failure restarts agy, so the next message starts with the token file's
+    // current token. Resuming in this process would fail the same way.
+    return reusable(
+      makeProviderFailure({
+        class: "provider_error",
+        message:
+          "Antigravity's sign-in expired during this turn. Antigravity restarts with a fresh sign-in on the next message; send one to continue.",
+        code: "TOKEN_EXPIRED",
+        retryable: true,
       }),
     );
   }

@@ -18,6 +18,8 @@ import {
 } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
 import {
+  isBotSystemMessage,
+  nukoIsBot,
   parseGoalCommand,
   type ChatAttachment as ContractChatAttachment,
   type EnvironmentId,
@@ -47,6 +49,7 @@ import { useAssetUrls } from "../../assets/assetUrls";
 import { threadEnvironment } from "../../state/threads";
 import { useQuietThreadProjection, useQuietThreadShell } from "../../state/entities";
 import { useEnvironment } from "../../state/environments";
+import { useClientSettings } from "../../hooks/useSettings";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { isImageAttachment, type ChatImageAttachment, type ChatMessage } from "../../types";
 import { cn } from "~/lib/utils";
@@ -64,6 +67,13 @@ import { GuestMessageName } from "./guestMessageStyle";
 import { TimelineRowTimestamp } from "./TimelineRowParts";
 import { FoldedMessageHeader, useScheduledTaskTitle } from "./TimelineUserMessageRow";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
+import { useEnvironmentQuery } from "../../state/query"; // nuko:
+import { botChatEnvironment } from "~/nuko/botUi/state"; // nuko:
+import {
+  nukoIsQuestionAnswerMessage,
+  nukoQuestionAnswerDisplayText,
+  nukoQuestionAnswerQuestionId,
+} from "@t3tools/shared/nuko/chatCards"; // nuko:
 
 export interface EditQueuedRunRequest {
   readonly runId: RunId;
@@ -140,8 +150,24 @@ export function QueuedRunsControl({
     props.environmentId,
     queuedImageAttachmentResources,
   );
+  const botDeveloperView = useClientSettings((settings) => settings.botDeveloperView);
   const workflow = projection ? deriveThreadQueueWorkflowState(projection, messages) : null;
-  const queued = workflow?.queuedRuns ?? [];
+  const hideBotSystemQueued = nukoIsBot(projection?.thread, true) && !botDeveloperView;
+  const queued = (workflow?.queuedRuns ?? []).filter(
+    (entry) => !hideBotSystemQueued || !entry.message || !isBotSystemMessage(entry.message),
+  );
+  const hasQueuedCardAnswer = queued.some(({ run }) =>
+    nukoIsQuestionAnswerMessage(run.userMessageId),
+  );
+  const botChatQuestions = useEnvironmentQuery(
+    hasQueuedCardAnswer
+      ? botChatEnvironment.live({
+          environmentId: props.environmentId,
+          input: { threadId: props.threadId },
+        })
+      : null,
+    messages,
+  ).data?.questions;
   const activeRun = workflow?.activeRun ?? null;
   const canSendRun = (startsOwnTurn: boolean, stopBlocksPromotion = false) =>
     !props.workspaceMissing &&
@@ -169,7 +195,7 @@ export function QueuedRunsControl({
       serverIndex,
       text,
       // A guest's message keeps the guest's words; the owner can cancel it, not rewrite it.
-      editable: context?.guest === undefined,
+      editable: context?.guest === undefined && !nukoIsQuestionAnswerMessage(run.userMessageId), // nuko: a card stores the answer
       attachments,
       thumbnails: attachments.filter(isImageAttachment).map<ChatImageAttachment>((attachment) => {
         const previewUrl = queuedImageUrlById.get(attachment.id);
@@ -251,6 +277,7 @@ export function QueuedRunsControl({
       if (
         !latest ||
         latest.context?.guest !== undefined ||
+        nukoIsQuestionAnswerMessage(latest.run.userMessageId) || // nuko:
         props.editingRunId !== null ||
         props.editBlockedReason !== null ||
         busyRunId !== null
@@ -325,13 +352,20 @@ export function QueuedRunsControl({
       </span>
       <ol className="flex flex-col items-end gap-3" id={queueListId}>
         {visibleItems.map((item, position) => {
+          const answerQuestionId =
+            item.messageId === null ? null : nukoQuestionAnswerQuestionId(item.messageId);
           const previewText = isAttachmentOnlyBootstrapPrompt(item.text)
             ? ""
-            : trimMessageText(
-                composerFileLinksToPlainText(
-                  replaceComposerContextReferences(item.text, (reference) => reference.label),
-                ),
-              );
+            : answerQuestionId !== null
+              ? nukoQuestionAnswerDisplayText(
+                  item.text,
+                  botChatQuestions?.find((question) => question.questionId === answerQuestionId),
+                ) // nuko: card already shows the question
+              : trimMessageText(
+                  composerFileLinksToPlainText(
+                    replaceComposerContextReferences(item.text, (reference) => reference.label),
+                  ),
+                );
           const lastCollapsedRow = collapsible && !showAll && position === visibleItems.length - 1;
           const isEditing = item.runId !== null && item.runId === props.editingRunId;
           // The server decides on the agent's text, and a goal command can stop the turn.
@@ -633,7 +667,7 @@ function QueuedMessage(props: {
     <>
       {attribution === "t3code" ? (
         <p className="me-1 text-2xs text-muted-foreground/70">
-          <T>Sent by T3 Code</T>
+          <T>Sent by Nuko</T>
         </p>
       ) : null}
       {presentation?.guestName === undefined ? null : (

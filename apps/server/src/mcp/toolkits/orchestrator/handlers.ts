@@ -1,6 +1,31 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpEnvironmentLinkMachine,
+} from "@t3tools/contracts";
+import {
+  nukoMarkHandoff,
+  nukoStampForwardedHandoffEnvironment,
+} from "../../../nuko/botChat/handoff.ts"; // nuko:
+import {
+  nukoReconcileLinkedWorkerBundle,
+  nukoReconcileLocalWorkerTaskGrant,
+} from "../../../nuko/constitution/propagate.ts"; // nuko:
+import {
+  computeLoadPerCpu15m,
+  isMachineOverloaded,
+  pickWorkerMachine,
+  rankWorkerMachines,
+  type WorkerMachineCandidate,
+} from "../../../nuko/fleetLoadPreference.ts"; // nuko:
+import { nukoBoxDelegate } from "../../../nuko/boxes/delegate.ts"; // nuko:
+import { isManagedBox } from "../../../nuko/boxes/registry.ts"; // nuko:
+import { EnvironmentToolkit } from "../environment/tools.ts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+
+import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
+import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
@@ -38,6 +63,8 @@ const handlers = {
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const nukoBoxed = yield* nukoBoxDelegate(scope, input); // nuko: target.box, or the instabox switch
+      if (nukoBoxed !== undefined) return nukoBoxed; // nuko:
       return yield* service.delegateTask(scope, input);
     }),
   ),
@@ -215,7 +242,11 @@ const handlers = {
         Effect.gen(function* () {
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          return yield* service.sendToThread(scope, input);
+          yield* nukoReconcileLinkedWorkerBundle(input.threadId, input.clientRequestId); // nuko:
+          yield* nukoReconcileLocalWorkerTaskGrant(input.threadId); // nuko:
+          return yield* service
+            .sendToThread(scope, input)
+            .pipe(Effect.flatMap((sent) => nukoMarkHandoff(input, sent))); // nuko:
         }),
     ),
     // There the thread's parent is here, so only this side can make a follow-up a task.
@@ -223,7 +254,8 @@ const handlers = {
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const remote = yield* RemoteDelegation.RemoteDelegation;
-        return yield* remote.followUp(scope, environmentId, input, sent);
+        const next = yield* remote.followUp(scope, environmentId, input, sent);
+        return nukoStampForwardedHandoffEnvironment(next, environmentId); // nuko:
       }),
   ),
   t3_thread_wait: McpToolAccess.reads((input) =>
@@ -274,7 +306,133 @@ const handlers = {
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const forwarding = yield* PeerForwarding.PeerForwarding;
-      return yield* forwarding.links(scope);
+      const listed = yield* forwarding.links(scope);
+      const probed = yield* Effect.forEach(
+        listed.links,
+        (link) => {
+          // Never probe managed InstaBoxes: forwarding any call wakes a paused box and records it used.
+          if (
+            link.status !== "reachable" ||
+            link.access === "read-only" ||
+            isManagedBox(link.environmentId)
+          ) {
+            return Effect.succeed({
+              link,
+              machine: undefined as OrchestratorMcpEnvironmentLinkMachine | undefined,
+            });
+          }
+          return forwarding
+            .call(scope, EnvironmentToolkit.tools.t3_environment_read, link.environmentId, {
+              environmentId: link.environmentId,
+            })
+            .pipe(
+              Effect.timeoutOption("1500 millis"),
+              Effect.map((response) => {
+                const raw = response._tag === "Some" ? response.value.machine : undefined;
+                if (raw === undefined) return { link, machine: undefined };
+                const loadAverage15m = raw.loadAverage15m ?? null;
+                const loadPerCpu15m =
+                  raw.loadPerCpu15m ?? computeLoadPerCpu15m(loadAverage15m, raw.cpuCount);
+                const summary: OrchestratorMcpEnvironmentLinkMachine = {
+                  pressure: raw.pressure,
+                  cpuCount: raw.cpuCount,
+                  cpuUsedPercent: raw.cpuUsedPercent,
+                  loadAverage15m,
+                  loadPerCpu15m,
+                  memoryAvailableGb: raw.memoryAvailableGb,
+                  overloaded:
+                    raw.overloaded ??
+                    isMachineOverloaded({ ...raw, loadAverage15m, loadPerCpu15m }),
+                };
+                return { link, machine: summary };
+              }),
+              Effect.orElseSucceed(() => ({ link, machine: undefined })),
+            );
+        },
+        { concurrency: "unbounded" },
+      );
+
+      const candidates: Array<WorkerMachineCandidate> = probed
+        .filter(({ link }) => !isManagedBox(link.environmentId))
+        .map(({ link, machine }) => ({
+          environmentId: link.environmentId,
+          label: link.label,
+          reachable: link.status === "reachable",
+          writable: link.access !== "read-only",
+          ...(machine === undefined ? {} : { machine }),
+        }));
+
+      const localResourcesOpt = yield* Effect.serviceOption(HostResources.HostResources);
+      const localEnvOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+      if (Option.isSome(localResourcesOpt) && Option.isSome(localEnvOpt)) {
+        const localDescriptor = yield* localEnvOpt.value.getDescriptor.pipe(
+          Effect.orElseSucceed(() => undefined),
+        );
+        const localLoad = yield* Effect.all(
+          [localResourcesOpt.value.read, localResourcesOpt.value.readPressure],
+          { concurrency: "unbounded" },
+        ).pipe(
+          Effect.timeoutOption("500 millis"),
+          Effect.orElseSucceed(() => Option.none()),
+        );
+        if (localDescriptor !== undefined && Option.isSome(localLoad)) {
+          const [snapshot, pressure] = localLoad.value;
+          const loadAverage15m = snapshot.loadAverage15m ?? null;
+          const loadPerCpu15m =
+            snapshot.loadPerCpu15m !== undefined
+              ? snapshot.loadPerCpu15m
+              : computeLoadPerCpu15m(loadAverage15m, snapshot.cpuCount);
+          const localSummary: OrchestratorMcpEnvironmentLinkMachine = {
+            pressure: {
+              memory: pressure.memory,
+              cpu: pressure.cpu,
+              io: pressure.io,
+              disk: pressure.disk,
+            },
+            cpuCount: snapshot.cpuCount,
+            cpuUsedPercent:
+              snapshot.cpuUtilization === null ? null : Math.round(snapshot.cpuUtilization * 100),
+            loadAverage15m,
+            loadPerCpu15m,
+            memoryAvailableGb: Math.round((snapshot.availableMemoryBytes / 1e9) * 10) / 10,
+            overloaded: false,
+          };
+          candidates.push({
+            environmentId: localDescriptor.environmentId,
+            label: localDescriptor.label,
+            reachable: true,
+            writable: true,
+            machine: {
+              ...localSummary,
+              overloaded: isMachineOverloaded(localSummary),
+            },
+          });
+        }
+      }
+
+      const ranked = rankWorkerMachines(candidates);
+      const rankOrder = new Map(
+        ranked.map((entry, index) => [entry.environmentId, index] as const),
+      );
+      const enrichedLinks = probed
+        .map(({ link, machine }) => ({
+          ...link,
+          ...(machine === undefined ? {} : { machine }),
+        }))
+        .toSorted((left, right) => {
+          const leftRank = rankOrder.get(left.environmentId) ?? Number.MAX_SAFE_INTEGER;
+          const rightRank = rankOrder.get(right.environmentId) ?? Number.MAX_SAFE_INTEGER;
+          if (leftRank !== rightRank) return leftRank - rightRank;
+          return left.label.localeCompare(right.label);
+        });
+      const recommended = pickWorkerMachine(candidates);
+      return {
+        ...listed,
+        links: enrichedLinks,
+        ...(recommended === null
+          ? {}
+          : { recommendedWorkerEnvironmentId: recommended.environmentId }),
+      };
     }),
   ),
   // A link lets every agent here reach the other environment, so it is an

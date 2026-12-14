@@ -21,6 +21,7 @@ import {
   type ThreadId,
   type ContextMenuSource,
 } from "@t3tools/contracts";
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { useRouter } from "@tanstack/react-router";
 import { msg } from "gt-react";
 
@@ -68,6 +69,11 @@ import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
+import {
+  isThreadGroupingAction,
+  threadGroupingMenuState,
+  useThreadGroupingActions,
+} from "./useThreadGroupingActions";
 
 function failureToast(title: string, error: unknown) {
   toastManager.add(
@@ -117,6 +123,7 @@ export function useThreadActionMenu(input: {
     reportFailure: false,
   });
   const handleNewThread = useNewThreadHandler();
+  const groupingActions = useThreadGroupingActions();
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
@@ -179,10 +186,14 @@ export function useThreadActionMenu(input: {
       canMoveWorkspace:
         thread.lineage.relationshipToParent !== "subagent" &&
         threadCanStartHandoff(thread.handoff) &&
+        !nukoIsBot(thread, true) && // nuko: a Bot keeps its project
         readCanMoveThreadWorkspace(threadRef.environmentId),
       canContinueElsewhere:
-        threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
+        threadCanStartHandoff(thread.handoff) &&
+        !nukoIsBot(thread, true) && // nuko: a Bot stays on its machine
+        readCanMoveThreads(threadRef.environmentId),
       canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+      grouping: threadGroupingMenuState(thread),
       ...(shortcutLabel ? { shortcutLabel } : {}),
     });
     const run = async (action: ThreadActionMenuId) => {
@@ -232,11 +243,15 @@ export function useThreadActionMenu(input: {
           failureToast(title, squashAtomCommandFailure(result));
         }
       };
+      if (isThreadGroupingAction(action)) {
+        await groupingActions.run(action, threadRef);
+        return;
+      }
       switch (action) {
         case "group":
           openThreadGroupDialog({ kind: "add", threads: [thread] });
           return;
-        case "ungroup":
+        case "leave-group":
           void setThreadGroups(ungrouped([thread]));
           return;
         case "find":

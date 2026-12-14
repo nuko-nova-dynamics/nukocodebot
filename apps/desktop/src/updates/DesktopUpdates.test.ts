@@ -146,7 +146,7 @@ describe("DesktopUpdates", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
-  it.effect("checks shortly after startup, every hour, and after a wake", () => {
+  it.effect("checks shortly after startup, every thirty minutes, and after a wake", () => {
     const harness = makeHarness();
 
     return Effect.scoped(
@@ -157,7 +157,7 @@ describe("DesktopUpdates", () => {
         yield* TestClock.adjust("15 seconds");
         assert.equal(harness.checkCount(), 1);
 
-        yield* TestClock.adjust("59 minutes");
+        yield* TestClock.adjust("29 minutes");
         assert.equal(harness.checkCount(), 1);
 
         yield* TestClock.adjust("1 minute");
@@ -735,7 +735,7 @@ describe("describeUpdateErrorCause", () => {
 });
 
 describe("DesktopUpdates under a managed policy", () => {
-  const message = "Example Corp manages T3 Code updates.";
+  const message = "Example Corp manages Nuko updates.";
   const managed = (
     policy: Partial<DesktopUpdatePolicy.UpdatePolicy>,
   ): DesktopUpdatePolicy.UpdatePolicy => ({
@@ -779,6 +779,153 @@ describe("DesktopUpdates under a managed policy", () => {
         assert.deepEqual(harness.feedUrls(), [
           { provider: "generic", url: "https://updates.example.com/t3code" },
         ]);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect.each([
+    {
+      name: "the packaged Mac tailnet feed",
+      platform: "darwin",
+      appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/x64/\n",
+      recoverySource: "private-feed",
+    },
+    {
+      name: "an embedded GitHub feed for this fork",
+      platform: "darwin",
+      appUpdateYml: "provider: github\nowner: nuko-nova-dynamics\nrepo: nukocodebot\n",
+      recoverySource: "github-feed",
+    },
+    {
+      name: "an embedded private GitHub feed",
+      platform: "darwin",
+      appUpdateYml:
+        "provider: github\nowner: nuko-nova-dynamics\nrepo: nukocodebot\nprivate: true\n",
+      recoverySource: "unknown",
+    },
+    {
+      name: "a packaged Mac without parseable recovery provenance",
+      platform: "darwin",
+      appUpdateYml: "unreadable fixture",
+      recoverySource: "unknown",
+    },
+    {
+      name: "a non-Mac build",
+      platform: "linux",
+      appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/x64/\n",
+      recoverySource: "legacy",
+    },
+  ] as const)("classifies startup recovery for $name without making updater calls", (scenario) => {
+    const harness = makeHarness({
+      platform: scenario.platform,
+      appUpdateYml: scenario.appUpdateYml,
+    });
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        const before = [harness.checkCount(), harness.downloadCount(), harness.quitAndInstalls()];
+        assert.equal(yield* updates.startupRecoverySource, scenario.recoverySource);
+        assert.deepEqual(
+          [harness.checkCount(), harness.downloadCount(), harness.quitAndInstalls()],
+          before,
+        );
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("downloads a tailnet update, holds while active, and installs once idle", () => {
+    let holdFirstRefresh = true;
+    const harness = makeHarness({
+      appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/arm64/\n",
+      env: { T3CODE_DESKTOP_MOCK_UPDATES: undefined },
+      checkForUpdates: Effect.sync(() => {
+        if (holdFirstRefresh) {
+          holdFirstRefresh = false;
+          harness.setIdleSeconds(5);
+        }
+      }),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        harness.emit("update-available", { version: "1.2.4" });
+        yield* flushCallbacks;
+        assert.equal(harness.downloadCount(), 1);
+        harness.emit("update-downloaded", { version: "1.2.4" });
+        yield* flushCallbacks;
+
+        yield* TestClock.adjust("10 seconds");
+        assert.equal(harness.checkCount(), 1);
+        assert.equal(harness.quitAndInstalls(), 0);
+
+        yield* TestClock.adjust("1 minute");
+        assert.equal(harness.quitAndInstalls(), 0);
+
+        harness.setIdleSeconds(30);
+        yield* TestClock.adjust("10 seconds");
+        assert.equal(harness.quitAndInstalls(), 1);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("does not retry a failed tailnet install on its own", () => {
+    const harness = makeHarness({
+      appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/arm64/\n",
+      env: { T3CODE_DESKTOP_MOCK_UPDATES: undefined },
+      checkForUpdates: Effect.fail(
+        new ElectronUpdater.ElectronUpdaterCheckForUpdatesError({
+          channel: null,
+          cause: new Error("feed offline"),
+        }),
+      ),
+      quitAndInstall: Effect.fail(
+        new ElectronUpdater.ElectronUpdaterQuitAndInstallError({
+          channel: "latest",
+          isSilent: true,
+          isForceRunAfter: true,
+          cause: new Error("installer refused"),
+        }),
+      ),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        harness.emit("update-available", { version: "1.2.4" });
+        yield* flushCallbacks;
+        harness.emit("update-downloaded", { version: "1.2.4" });
+        yield* flushCallbacks;
+
+        yield* TestClock.adjust("1 hour");
+        assert.isAtLeast(harness.checkCount(), 3);
+        assert.equal(harness.quitAndInstalls(), 1);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("does not reinstall a tailnet update that did not apply", () => {
+    const harness = makeHarness({
+      appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/arm64/\n",
+      env: { T3CODE_DESKTOP_MOCK_UPDATES: undefined },
+      installRecord: JSON.stringify({ fromVersion: "1.2.3", targetVersion: "1.2.4" }),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        harness.emit("update-available", { version: "1.2.4" });
+        yield* flushCallbacks;
+        harness.emit("update-downloaded", { version: "1.2.4" });
+        yield* flushCallbacks;
+
+        yield* TestClock.adjust("1 minute");
+        assert.equal((yield* updates.getState).status, "downloaded");
+        assert.equal(harness.quitAndInstalls(), 0);
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });

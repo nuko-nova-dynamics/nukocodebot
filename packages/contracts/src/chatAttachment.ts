@@ -16,6 +16,11 @@ export const PROVIDER_SEND_TURN_MAX_ATTACHMENTS = 100;
 export const PROVIDER_SEND_TURN_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const PROVIDER_SEND_TURN_MAX_TOTAL_IMAGE_BYTES = 80 * 1024 * 1024;
 export const PROVIDER_SEND_TURN_MAX_FILE_BYTES = 50 * 1024 * 1024;
+/**
+ * Chat file uploads on any route; other callers of the 50 MiB limit (recorder, transcript export,
+ * previews, provider budgets) keep it.
+ */
+export const ATTACHMENT_UPLOAD_MAX_FILE_BYTES = 512 * 1024 * 1024;
 /** A person on a direct route (this machine or Tailscale) may send files past the usual cap. */
 export const PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES = 2 * 1024 * 1024 * 1024;
 export const PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES = [
@@ -174,9 +179,9 @@ const chatFileAttachmentFields = (maxBytes: number) => ({
   source: Schema.optional(PastedTextAttachmentSource),
 });
 
-/** Files an agent tool may name stay within the usual cap. */
+/** Files an agent tool may name stay within the upload cap every route accepts. */
 export const AgentChatFileAttachment = Schema.Struct(
-  chatFileAttachmentFields(PROVIDER_SEND_TURN_MAX_FILE_BYTES),
+  chatFileAttachmentFields(ATTACHMENT_UPLOAD_MAX_FILE_BYTES),
 );
 
 const directFileAttachmentFields = chatFileAttachmentFields(

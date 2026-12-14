@@ -562,6 +562,42 @@ describe("bulk thread actions", () => {
     ).toEqual(["a:m", "b:n"]);
   });
 
+  it("bulk pins other threads above the pinned run in order and Bots after it", async () => {
+    const pinned = makeThread({
+      id: ThreadId.make("pinned"),
+      pinnedAt: "2026-09-02T00:00:00.000Z",
+      pinOrderKey: "m",
+    });
+    const a = makeThread({ id: ThreadId.make("a") });
+    const b = makeThread({ id: ThreadId.make("b") });
+    const bot = makeThread({
+      id: ThreadId.make("bot"),
+      botConfig: { enabled: true, muteChildren: false },
+    } as Partial<EnvironmentThreadShell>);
+    state.shells = [pinned, a, bot, b];
+    expect(await useThreadListActions().pinThreads([a, bot, b])).toBe(3);
+    const keys = new Map(
+      state.requests
+        .filter(({ action }) => action === "pin")
+        .map(({ input }) => [input.threadId, input.orderKey]),
+    );
+    expect(keys.get("a")! < keys.get("b")!).toBe(true);
+    expect(keys.get("b")! < "m").toBe(true);
+    expect(keys.get("bot")! > "m").toBe(true);
+
+    // With no keyed pins, the Bot still sorts after the ordinary threads pinned with it.
+    state.requests = [];
+    state.shells = [a, bot, b];
+    expect(await useThreadListActions().pinThreads([a, bot, b])).toBe(3);
+    const fresh = new Map(
+      state.requests
+        .filter(({ action }) => action === "pin")
+        .map(({ input }) => [input.threadId, input.orderKey]),
+    );
+    expect(fresh.get("a")! < fresh.get("b")!).toBe(true);
+    expect(fresh.get("b")! < fresh.get("bot")!).toBe(true);
+  });
+
   it("confirms bulk delete, rechecks permissions, clears drafts, and reports deleted keys", async () => {
     const actions = useThreadListActions();
     const first = makeThread({ id: ThreadId.make("d-1"), title: "One" });

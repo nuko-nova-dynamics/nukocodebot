@@ -9,6 +9,7 @@ Click the **Update** button at the bottom of the sidebar (web or desktop) to upd
 - Hover to preview what will update; click while running to view per-machine progress or retry failures.
 - Confirmation dialogs show which machines are skipped (offline or manual-only) and how many active threads will pause/resume.
 - Choose **Later** on the desktop restart countdown to restart when ready.
+- Nuko's Mac app installs updates on its own: it checks every 30 minutes and restarts once you have been idle for 30 seconds. Threads running on the Mac continue after the restart. <!-- nuko: -->
 
 ## Switch between Stable and Nightly
 

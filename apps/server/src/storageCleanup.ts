@@ -693,13 +693,18 @@ const make = Effect.gen(function* () {
       },
       Effect.orElseSucceed(() => undefined),
     );
-    // Git runs with safe.bareRepository=explicit, so a project without a `.git` entry at its
-    // root or any ancestor cannot list worktrees and only records not_a_repository failures.
+    // Git runs with safe.bareRepository=explicit. A sandbox can leave an empty .git
+    // directory in an otherwise non-Git parent; it is not a repository discovery marker.
+    // Keep treating unreadable, non-empty, and non-directory markers conservatively.
     const gitRepositoryRoot = Effect.fnUntraced(function* (root: string) {
       let current = path.resolve(root);
       while (true) {
-        if (yield* fs.exists(path.join(current, ".git")).pipe(Effect.orElseSucceed(() => false))) {
-          return current;
+        const marker = path.join(current, ".git");
+        const stat = yield* fs.lstat(marker).pipe(Effect.option);
+        if (Option.isSome(stat)) {
+          if (stat.value.type !== "Directory") return current;
+          const entries = yield* fs.readDirectory(marker).pipe(Effect.option);
+          if (Option.isNone(entries) || entries.value.length > 0) return current;
         }
         const parent = path.dirname(current);
         if (parent === current) return null;

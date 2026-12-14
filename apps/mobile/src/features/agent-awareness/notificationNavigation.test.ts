@@ -28,6 +28,10 @@ vi.mock("../../native/androidLaunchIntent", () => ({
   consumeAndroidLaunchIntent: vi.fn(),
 }));
 vi.mock("./androidNotifications", () => ({ setAndroidThreadOnScreen: vi.fn() }));
+// nuko: Nuko's push navigation loads React Native; these tests cover only agent notifications.
+vi.mock("../nuko/push/pushNotificationNavigation", () => ({
+  installNukoPushNavigation: () => ({ handleResponse: () => false, dispose: vi.fn() }),
+}));
 
 function responseWithData(data: Record<string, unknown>, identifier = "notification-1") {
   return {

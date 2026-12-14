@@ -70,6 +70,8 @@ import { GitConfirmSheet } from "./features/threads/git/GitConfirmSheet";
 import { GitOverviewSheet } from "./features/threads/git/GitOverviewSheet";
 import { ThreadPullRequestsSheet } from "./features/threads/ThreadPullRequestsSheet";
 import { ThreadAgentsSheet } from "./features/threads/ThreadAgentsSheet";
+import { NewBotModelRouteScreen, NewBotRouteScreen } from "./features/bots/NewBotSheet";
+import { PushNeedsYouRouteScreen } from "./features/nuko/push/PushNeedsYouRouteScreen"; // nuko:
 import { LinkedThreadSheet } from "./features/threads/LinkedThreadSheet";
 import { ThreadGuestShareSheet } from "./features/threads/ThreadGuestShareSheet";
 import { ThreadWorkspaceSheet } from "./features/threads/ThreadWorkspaceSheet";
@@ -169,6 +171,7 @@ import { deriveLayout } from "./lib/layout";
 import { useNativeLayoutMetrics } from "./native/native-layout-metrics";
 import { isPresentedRoute } from "./native/workspace-stack-projection";
 import { workspaceDetailRouter } from "./features/layout/workspace/workspace-detail-selection";
+import { GlassSky } from "./features/nuko/glass/GlassSky"; // nuko:
 
 const settingsPage = () => pageRoute({ itemStyle: "standard" });
 
@@ -227,7 +230,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   ThreadFiles: msg("Files"),
   WorkflowRun: msg({ context: "noun, page title for one workflow run" })`Run`,
   SettingsLegal: msg("Legal"),
-  ConnectOnboarding: msg`Set up ${{ product: "T3 Connect" }}`,
+  ConnectOnboarding: msg`Set up ${{ product: "Nuko Connect" }}`,
   Connections: msg("Environments"),
   ConnectionsNew: msg("Add Environment"),
 };
@@ -682,6 +685,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
       linking: { path: "threads/:environmentId?/:threadId?", alias: ["new/draft"] },
       options: pageRoute({ duoMinimize: "onScrollUp" }),
     }),
+    NukoPushNeedsYou: createNativeStackScreen({
+      screen: PushNeedsYouRouteScreen,
+      options: sheetRoute({ detent: 0.55 }),
+    }), // nuko:
     NewTaskProject: createNativeStackScreen({
       screen: NewTaskRouteScreen,
       linking: { path: "new", alias: ["new/project"] },
@@ -840,6 +847,14 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: ThreadGuestShareSheet,
       options: sheetRoute({ detent: 0.5 }),
     }),
+    NewBot: createNativeStackScreen({
+      screen: NewBotRouteScreen,
+      options: sheetRoute({ detent: 0.55, androidFit: true }),
+    }),
+    NewBotModel: createNativeStackScreen({
+      screen: NewBotModelRouteScreen,
+      options: THREAD_SETTINGS_ROUTE,
+    }),
     ThreadWorkspaceFolder: createNativeStackScreen({
       screen: ThreadWorkspaceFolderRoute,
       options: pageRoute(),
@@ -931,6 +946,7 @@ function GuardedScreenLayout(props: {
         <ScreenRenderFallback {...fallback} routeName={props.route.name} />
       )}
     >
+      <GlassSky />
       {props.children}
     </RenderErrorBoundary>
   );

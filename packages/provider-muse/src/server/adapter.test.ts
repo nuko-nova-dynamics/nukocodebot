@@ -393,6 +393,30 @@ describe("MuseAdapterV2", () => {
         endpoint: "http://127.0.0.1:43210/mcp",
         authorizationHeader: "Bearer thread-scoped-test-token",
         browserToolsAvailable: true,
+        // nuko: the session's other servers, such as a Bot's own, reach Muse too.
+        tools: {
+          servers: [
+            {
+              name: "notes" as never,
+              transport: {
+                type: "stdio" as const,
+                command: "notes-mcp",
+                args: ["--stdio"],
+                env: [{ name: "NOTES_TOKEN", value: "notes-secret", sensitive: true }],
+              },
+            },
+            {
+              name: "linear" as never,
+              transport: {
+                type: "http" as const,
+                url: "https://mcp.linear.app/mcp",
+                headers: [{ name: "Authorization", value: "Bearer lin", sensitive: true }],
+              },
+            },
+          ],
+          disabledSkills: [],
+          fingerprint: "test",
+        },
       };
       for (const nativeId of [undefined, "saved-native-session"]) {
         const browser = nativeId === undefined;
@@ -408,6 +432,19 @@ describe("MuseAdapterV2", () => {
               mode: "optional",
               url: "http://127.0.0.1:43210/mcp",
               headers: { Authorization: "Bearer thread-scoped-test-token" },
+            },
+            notes: {
+              transport: "stdio",
+              mode: "optional",
+              command: "notes-mcp",
+              args: ["--stdio"],
+              env: { NOTES_TOKEN: "notes-secret" },
+            },
+            linear: {
+              transport: "streamableHttp",
+              mode: "optional",
+              url: "https://mcp.linear.app/mcp",
+              headers: { Authorization: "Bearer lin" },
             },
           },
         });

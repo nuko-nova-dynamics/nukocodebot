@@ -15,6 +15,12 @@ import {
   reconciledV2PreviewHistory,
   reconcileV2PreviewMigration,
 } from "./reconcileV2PreviewMigration.ts";
+import {
+  ensureNukoSchema,
+  nukoSchemaIsCurrent,
+  releaseLegacyNukoMigrationIds,
+  withoutLegacyNukoMigrations,
+} from "../nuko/nukoSchema.ts"; // nuko:
 
 import Migration0001 from "./Migrations/001_OrchestrationEvents.ts";
 import Migration0002 from "./Migrations/002_OrchestrationCommandReceipts.ts";
@@ -309,42 +315,57 @@ const manifestNames = new Map<number, string>(migrationManifest);
 export const BUILD_MIGRATION_HEAD = Math.max(...migrationManifest.map(([id]) => id));
 type MigrationRow = { readonly id: number; readonly name: string };
 
-// A track switch is safe only when this build knows the recorded V2 history. Older
-// databases can have site-local migrations before V2, so those remain warnings.
+// nuko: upstream's migrations after the history shared with Nuko main, by name.
+const upstreamSuffixNames = new Set<string>(
+  migrationEntries.filter(([id]) => id > 126).map(([, name]) => name),
+);
+
+// Site-local migrations before V2 remain warnings. nuko: a newer build's later migrations stay
+// allowed so the installed build reopens a database the next build migrated (CATCHING-UP.md).
+// Judged after the preview reconcile and the release of Nuko's legacy rows; service preflight
+// uses this check too.
 export function checkMigrationHistory(
   recorded: ReadonlyArray<MigrationRow>,
   throughId = BUILD_MIGRATION_HEAD,
 ) {
-  const unknown = recorded.findLast(
-    ({ id }) => id >= FIRST_V2_MIGRATION_ID && !manifestNames.has(id),
-  );
-  if (unknown) {
-    return {
-      reason: `This T3 Code build does not support database migration ${unknown.id}_${unknown.name}. Its latest migration is ${BUILD_MIGRATION_HEAD}. Start the build that wrote the database or update to a release that includes this migration.`,
-    };
-  }
-
   // Preview ids move before the migrator skips everything up to the highest recorded id.
-  const history =
+  const reconciled =
     throughId < FIRST_V2_MIGRATION_ID ? recorded : reconciledV2PreviewHistory(recorded);
-  if (history === null) {
+  if (reconciled === null) {
     return {
       reason:
         "Cannot upgrade V2 preview with unexpected later migrations. Start the build that wrote this database.",
     };
   }
-  const latest = history.at(-1)?.id ?? 0;
+  const history =
+    throughId < FIRST_V2_MIGRATION_ID ? reconciled : withoutLegacyNukoMigrations(reconciled); // nuko:
+  const latest = Math.max(0, ...history.map(({ id }) => id));
   const names = new Map(history.map(({ id, name }) => [id, name]));
+  const wrong: Array<string> = [];
   for (const [id, name] of migrationManifest) {
     if (id < FIRST_V2_MIGRATION_ID || id > latest || id > throughId) continue;
     const actual = names.get(id);
-    if (actual !== name) {
-      return {
-        reason: `This database's migration history would skip ${id}_${name} (recorded: ${actual ?? "nothing"}). Start the build that wrote it, or report this migration history so an upgrade path can be added.`,
-      };
+    if (actual !== name) wrong.push(`${id}_${name} (recorded: ${actual ?? "nothing"})`);
+  }
+  // nuko:
+  for (const row of history) {
+    if (row.id <= 126 && upstreamSuffixNames.has(row.name)) {
+      wrong.push(
+        `${row.id}_${row.name} (upstream's migration, recorded inside the shared history)`,
+      );
     }
   }
-  return { history, latest, preview: history !== recorded };
+  if (wrong.length > 0) {
+    return {
+      reason: `This database's migration history does not match this build's: ${wrong.join(", ")}. It was probably written by a different build. Start the build that wrote it, or report this migration history so an upgrade path can be added. Nothing was changed.`,
+    };
+  }
+  return {
+    history,
+    latest,
+    preview: reconciled !== recorded,
+    releasesLegacyNukoRows: history !== reconciled, // nuko:
+  };
 }
 
 export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId?: number) {
@@ -352,7 +373,7 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
   const tables = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
   `;
-  if (tables.length === 0) return { latest: 0, preview: false };
+  if (tables.length === 0) return { latest: 0, preview: false, releasesLegacyNukoRows: false };
   const recorded = yield* sql<MigrationRow>`
     SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id
   `;
@@ -369,7 +390,11 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
       "Database migration history diverges from this build; recorded migration ids are skipped, not reconciled by name.",
     ).pipe(Effect.annotateLogs({ divergent }));
   }
-  return { latest: result.latest, preview: result.preview };
+  return {
+    latest: result.latest,
+    preview: result.preview,
+    releasesLegacyNukoRows: result.releasesLegacyNukoRows, // nuko:
+  };
 });
 
 export const isDatabaseBusy = (cause: unknown) =>
@@ -389,22 +414,45 @@ const run = Migrator.make({});
 
 export interface RunMigrationsOptions {
   readonly toMigrationInclusive?: number | undefined;
+  /**
+   * Check the recorded history without writing. A process that does not own the database (a CLI
+   * next to a running server) uses this; pending work fails with a `Locked` `MigrationError`.
+   */
+  readonly readOnly?: boolean | undefined;
 }
+
+// nuko: the Migrator's own kind for "another process is migrating".
+const migrationsNeedOwner = () =>
+  new Migrator.MigrationError({
+    kind: "Locked",
+    message:
+      "Database migrations are pending, and only the process that owns the database may run them.",
+  });
 
 export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
+  readOnly = false,
 }: RunMigrationsOptions = {}) {
   const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
-  const { latest: latestRecordedId, preview } = yield* checkMigrations(toMigrationInclusive);
-  // The desktop waits past its readiness budget until the finished line follows this one.
-  if (preview || latestRecordedId < (toMigrationInclusive ?? BUILD_MIGRATION_HEAD)) {
-    yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
-  }
-  const previewMigrations = preview ? yield* reconcileV2PreviewMigration() : [];
+  const {
+    latest: latestRecordedId,
+    preview,
+    releasesLegacyNukoRows,
+  } = yield* checkMigrations(toMigrationInclusive);
   const pending = migrationEntries.filter(
     ([id]) =>
       id > latestRecordedId && (toMigrationInclusive === undefined || id <= toMigrationInclusive),
   );
+  // nuko: building Nuko's indexes is migration work the desktop must see started and finished.
+  const nukoSchemaPending = toMigrationInclusive === undefined && !(yield* nukoSchemaIsCurrent());
+  const hasPending = preview || releasesLegacyNukoRows || pending.length > 0 || nukoSchemaPending;
+  // nuko: another build's server may change the ledger between a read and a write, so a process
+  // without ownership must never write; it hands pending work to the path that takes the lock.
+  if (readOnly && hasPending) return yield* migrationsNeedOwner();
+  // The desktop waits past its readiness budget until the finished line follows this one.
+  if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
+  const previewMigrations = preview ? yield* reconcileV2PreviewMigration() : [];
+  if (releasesLegacyNukoRows) yield* releaseLegacyNukoMigrationIds(); // nuko:
   // One transaction per migration: an index build on a large database can take minutes, and a
   // restart then resumes after the last finished migration instead of rolling all of them back.
   const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];
@@ -428,8 +476,11 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   }).pipe(
     Effect.ensuring(Option.isSome(progress) ? Ref.set(progress.value.current, null) : Effect.void),
   );
+  // nuko: a read-only check already confirmed the schema; it never writes, even if that changed.
+  if (!readOnly && toMigrationInclusive === undefined) yield* ensureNukoSchema();
   const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);
-  yield* migrations.length === 0
+  // nuko: a started line always gets its finished line, also when only Nuko's schema was built.
+  yield* migrations.length === 0 && !hasPending
     ? Effect.logDebug("Database schema is current")
     : Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(Effect.annotateLogs({ migrations }));
 

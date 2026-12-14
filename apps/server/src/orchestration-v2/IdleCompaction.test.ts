@@ -4,6 +4,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   EventId,
   MessageId,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadProjection,
   NodeId,
   ProjectId,
@@ -19,12 +20,14 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as IdleCompactionService from "./IdleCompactionService.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -41,6 +44,11 @@ const providerThreadId = ProviderThreadId.make("provider-thread");
 const modelSelection = { instanceId, model: "claude-opus-5-5" };
 const noScheduledTasks = Layer.mock(ScheduledTaskService.ScheduledTaskService)({
   findSettled: () => Effect.succeed(null),
+});
+
+// No turn-end checkpoint capture is pending in these threads.
+const noPendingCapture = Layer.mock(EffectOutbox.EffectOutboxV2)({
+  get: () => Effect.succeedNone,
 });
 
 function records(
@@ -266,6 +274,7 @@ describe("IdleCompactionService", () => {
           },
         });
         const dependencies = Layer.mergeAll(
+          noPendingCapture,
           Layer.mock(Orchestrator.OrchestratorV2)({
             streamDomainEvents: Stream.make({
               id: EventId.make("idle-completed"),
@@ -377,6 +386,7 @@ describe("IdleCompactionService", () => {
       const dispatched: Array<string> = [];
       const streamDone = yield* Deferred.make<void>();
       const dependencies = Layer.mergeAll(
+        noPendingCapture,
         Layer.mock(Orchestrator.OrchestratorV2)({
           // A delegated completion on the earlier run lands after the later run completed.
           streamDomainEvents: Stream.make(completed(laterRun), completed(earlierRun)).pipe(
@@ -478,6 +488,7 @@ describe("IdleCompactionService", () => {
         },
       });
       const dependencies = Layer.mergeAll(
+        noPendingCapture,
         Layer.mock(Orchestrator.OrchestratorV2)({
           streamDomainEvents: Stream.make({
             id: EventId.make("scheduled-completed"),
@@ -536,6 +547,142 @@ describe("IdleCompactionService", () => {
         yield* Deferred.await(done);
       }).pipe(Effect.provide(dependencies), Effect.withTracer(tracer));
       expect(dispatches).toBe(test.dispatches);
+    }),
+  );
+});
+
+describe("IdleCompactionService on a Bot", () => {
+  it.effect("keeps the deadline Alex's turn set while wake turns refresh the cache", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const base = records({ cacheExpiresInMs: 60 * MINUTE_MS });
+      const alexRun = base.runs[0]!;
+      const wakeMessageId = MessageId.make("wake-message");
+      const wakeRun = {
+        ...alexRun,
+        id: RunId.make("wake-run"),
+        ordinal: 2,
+        userMessageId: wakeMessageId,
+        completedAt: at(30 * MINUTE_MS),
+      };
+      const wakeMessage = {
+        ...base.messages[0]!,
+        id: wakeMessageId,
+        runId: wakeRun.id,
+        text: "Watch update.",
+        createdBy: "agent" as const,
+        creationSource: "server" as const,
+        notification: {
+          source: { kind: "system" as const },
+          outcome: "completed" as const,
+          summary: "Done",
+        },
+      };
+      const thread = { ...base.thread, botConfig: { enabled: true, muteChildren: false } };
+      let data = { ...base, thread } as unknown as OrchestrationV2ThreadProjection;
+      const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      const completed = (run: typeof alexRun) =>
+        ({
+          id: EventId.make(`completed-${run.id}`),
+          type: "run.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: run.completedAt!,
+          payload: run,
+        }) as OrchestrationV2DomainEvent;
+      const dispatched: Array<string> = [];
+      const dependencies = Layer.mergeAll(
+        noPendingCapture,
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          streamDomainEvents: Stream.fromQueue(events),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              dispatched.push(command.commandId);
+              return { sequence: 1, storedEvents: [] };
+            }),
+        }),
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getThread: () => Effect.succeed(data.thread),
+          getThreadRecords: (_threadId, _keys, options) =>
+            Effect.succeed({
+              ...data,
+              messages: data.messages.filter(
+                (message) =>
+                  options?.messageRunIds === undefined ||
+                  (message.runId !== null && options.messageRunIds.includes(message.runId)),
+              ),
+            }),
+          getMessagesById: () => Effect.succeed(new Map()),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed({
+            ...DEFAULT_SERVER_SETTINGS,
+            idleCompaction: "beforeCacheExpires",
+          }),
+        }),
+        noScheduledTasks,
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* IdleCompactionService.make;
+        yield* service.start();
+        yield* Queue.offer(events, completed(alexRun));
+        yield* TestClock.adjust(30 * MINUTE_MS);
+        // A wake turn ends with the cache refreshed for another hour.
+        data = {
+          ...data,
+          runs: [alexRun, wakeRun],
+          messages: [...data.messages, wakeMessage],
+          providerTurns: [
+            {
+              ...base.providerTurns[0]!,
+              tokenUsage: {
+                ...base.providerTurns[0]!.tokenUsage!,
+                promptCacheExpiresAt: DateTime.formatIso(at(90 * MINUTE_MS)),
+              },
+            },
+          ],
+        };
+        yield* Queue.offer(events, completed(wakeRun));
+        yield* TestClock.adjust(29 * MINUTE_MS);
+        // The Bot runs a silent pre-compaction flush at the kept deadline, then compacts immediately.
+        const flushMessageId = MessageId.make("pre-compact-flush:idle-thread:wake-run");
+        const flushRun = {
+          ...base.runs[0]!,
+          id: RunId.make("flush-run"),
+          ordinal: 3,
+          userMessageId: flushMessageId,
+          completedAt: at(59 * MINUTE_MS),
+        };
+        const flushMessage = {
+          ...base.messages[0]!,
+          id: flushMessageId,
+          runId: flushRun.id,
+          text: "[Pre-compaction memory flush, from Nuko]\nThis chat is about to compact while the prompt cache is warm. Save any durable facts, decisions, or preferences from recent turns using t3_bot_remember (include scope and source for service/account/machine rules) or t3_bot_note_write (skip secrets and ephemeral details). Do not call send_to_user or message Alex. When done, reply FLUSHED.",
+          createdBy: "agent" as const,
+          creationSource: "server" as const,
+        };
+        data = {
+          ...data,
+          runs: [alexRun, wakeRun, flushRun],
+          messages: [...data.messages, flushMessage],
+          // Even when the flush turn's usage omits promptCacheExpiresAt, /compact still fires while warm.
+          providerTurns: [
+            {
+              ...base.providerTurns[0]!,
+              tokenUsage: {
+                usedTokens: base.providerTurns[0]!.tokenUsage!.usedTokens,
+                updatedAt: DateTime.formatIso(at(59 * MINUTE_MS)),
+              },
+            },
+          ],
+        };
+        yield* Queue.offer(events, completed(flushRun));
+        yield* TestClock.adjust(1);
+      }).pipe(Effect.provide(dependencies));
+      expect(dispatched).toEqual([
+        "server:pre-compact-flush:idle-thread:wake-run",
+        "server:idle-compact:idle-thread:flush-run",
+      ]);
     }),
   );
 });

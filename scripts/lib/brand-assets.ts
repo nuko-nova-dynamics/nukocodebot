@@ -1,3 +1,5 @@
+import { NUKO_WEB_ICON_PATHS } from "./nuko/brandAssets.ts"; // nuko: web install icons.
+
 export const BRAND_ASSET_PATHS = {
   developmentIconComposerProject: "assets/dev/app-icon.icon",
   developmentIosIconPng: "assets/dev/blueprint-ios-1024.png",
@@ -92,7 +94,7 @@ export function resolveWebIconOverrides(
   brand: WebAssetBrand,
   targetDirectory: string,
 ): ReadonlyArray<IconOverride> {
-  const sourcePaths = WEB_ICON_SOURCE_PATHS_BY_BRAND[brand];
+  const sourcePaths = { ...WEB_ICON_SOURCE_PATHS_BY_BRAND[brand], ...NUKO_WEB_ICON_PATHS }; // nuko: use the Nuko icons for every channel.
   return [
     {
       sourceRelativePath: sourcePaths.faviconIco,

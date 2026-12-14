@@ -104,6 +104,11 @@ import {
   threadOutboxShellStatusesAtom,
 } from "./use-thread-outbox";
 import { clearThreadComposerError, setThreadComposerError } from "./thread-composer-error";
+import {
+  nukoPruneSendShakes,
+  nukoQueuedSendFailed,
+  nukoSendAlreadyShook,
+} from "./nukoSendFailureShake"; // nuko:
 import { workspaceConnections } from "./workspace";
 
 const threadOutboxDebug = createDebugLogger("thread-outbox");
@@ -616,6 +621,25 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
   },
 );
 
+/**
+ * nuko: hands a message that did not send back to its draft, and shakes a Bot's avatar once for
+ * it: not again on each blocked retry, nor after an earlier dropped connection already shook.
+ */
+export const handBackFailedQueuedMessage = Effect.fn("ThreadOutbox.handBackFailedMessage")(
+  function* (queuedMessage: QueuedThreadMessage, message: string, alreadyBlocked: boolean) {
+    // Read before the hand-back, whose queue removal forgets an earlier shake.
+    const alreadyShook = nukoSendAlreadyShook(queuedMessage.messageId);
+    const result = yield* restoreRejectedQueuedMessage(queuedMessage, message);
+    if (!alreadyShook && (result === "restored" || (result === "blocked" && !alreadyBlocked))) {
+      nukoQueuedSendFailed({
+        messageId: queuedMessage.messageId,
+        threadId: queuedMessage.threadId,
+      });
+    }
+    return result;
+  },
+);
+
 /** Derive keys from message ids so failed recovery retries reuse the same draft. */
 function recoveryDraftKey(queuedMessage: QueuedThreadMessage): string {
   return queuedMessage.creation
@@ -735,7 +759,7 @@ const deliveryCommand = <W, A, E>(
     }),
   );
 
-function reportCommandFailure(
+export function reportCommandFailure(
   queuedMessage: QueuedThreadMessage,
   commandResult: AtomCommandResult<unknown, unknown>,
   stage: ThreadOutboxCommandStage,
@@ -744,10 +768,11 @@ function reportCommandFailure(
     return null;
   }
   const error = Cause.squash(commandResult.cause);
+  const interrupted = Cause.hasInterruptsOnly(commandResult.cause);
   const action = logThreadOutboxDeliveryFailure({
     stage,
     error,
-    interrupted: Cause.hasInterruptsOnly(commandResult.cause),
+    interrupted,
     context: {
       environmentId: queuedMessage.environmentId,
       threadId: queuedMessage.threadId,
@@ -755,10 +780,27 @@ function reportCommandFailure(
       cause: commandResult.cause,
     },
   });
+  // nuko: the message went out and its connection dropped, which the outbox retries: a Bot's
+  // avatar shakes, once per message. A rejection or a timeout shakes when the message is handed
+  // back; no session yet, or a settings sync, is not a failed send.
+  if (stage === "start-turn" && action === "retry" && !interrupted && !nukoNoSession(error)) {
+    nukoQueuedSendFailed({ messageId: queuedMessage.messageId, threadId: queuedMessage.threadId });
+  }
   return {
     action,
     message: errorDisplayMessage(error, m) ?? m(msg("The message could not be sent.")),
   };
+}
+
+/** nuko: the send never left this device, because no session to its environment was open. */
+function nukoNoSession(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "_tag" in error &&
+    (error._tag === "EnvironmentRpcUnavailableError" ||
+      error._tag === "EnvironmentNotRegisteredError")
+  );
 }
 
 interface ThreadOutboxRetry {
@@ -839,7 +881,11 @@ export function createThreadOutboxDelivery(): {
     queuedMessage: QueuedThreadMessage,
     message: string,
   ) {
-    const result = yield* restoreRejectedQueuedMessage(queuedMessage, message);
+    const result = yield* handBackFailedQueuedMessage(
+      queuedMessage,
+      message,
+      blockedRecoveries.has(queuedMessage.messageId),
+    );
     if (result === "retry") return yield* retryDelivery;
     if (result !== "blocked" || disposed || blockedRecoveries.has(queuedMessage.messageId)) {
       return;
@@ -1563,6 +1609,7 @@ export function createThreadOutboxDelivery(): {
     readyEnvironmentIds = ready;
 
     const queuedMessageIds = new Set(queued.map((message) => message.messageId));
+    nukoPruneSendShakes(queuedMessageIds); // nuko:
     for (const messageId of acknowledgedExistingThreadMessageIds) {
       if (!queuedMessageIds.has(messageId)) acknowledgedExistingThreadMessageIds.delete(messageId);
     }

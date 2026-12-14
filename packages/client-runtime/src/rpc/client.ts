@@ -14,6 +14,9 @@ import {
   type AuthEnvironmentScope,
   type EnvironmentId,
   type ClientGuardedRpcTag,
+  NUKO_ROUTINE_WS_METHODS,
+  NUKO_BOT_CHAT_WS_METHODS, // nuko:
+  NUKO_RSI_WS_METHODS, // nuko:
   ORCHESTRATION_V2_WS_METHODS,
   WS_METHODS,
 } from "@t3tools/contracts";
@@ -37,8 +40,22 @@ export class EnvironmentRpcUnavailableError extends Schema.TaggedError<Environme
     environmentId: Schema.String,
     message: Schema.String,
     i18nMessage: Schema.optionalKey(MarkedText),
+    /** Set when a live session sent the request but the host never answered it in time. */
+    reason: Schema.optionalKey(Schema.Literal("timeout")),
   },
 ) {}
+
+/** True for a request that went out on a live session and got no answer before its timeout. */
+export function isEnvironmentRpcTimeout(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "_tag" in error &&
+    error._tag === "EnvironmentRpcUnavailableError" &&
+    "reason" in error &&
+    error.reason === "timeout"
+  );
+}
 
 export interface EnvironmentRpcRequestObservation {
   readonly environmentId: string;
@@ -89,7 +106,14 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.subscribeWorktreeSetup
   | typeof WS_METHODS.subscribeProjectClones
   | typeof WS_METHODS.terminalAttach
-  | typeof WS_METHODS.terminalObserve;
+  | typeof WS_METHODS.terminalObserve
+  | typeof NUKO_BOT_CHAT_WS_METHODS.subscribe // nuko: a Bot's chat cards
+  | typeof NUKO_BOT_CHAT_WS_METHODS.sidebarLayout // nuko: the Bot roster layout
+  | typeof NUKO_BOT_CHAT_WS_METHODS.questionsWaiting // nuko: question cards for Needs you
+  | typeof NUKO_BOT_CHAT_WS_METHODS.proposalsWaiting // nuko: proposals for Needs you
+  | typeof NUKO_RSI_WS_METHODS.subscribe // nuko: a Bot's RSI observability state
+  // nuko: the routine list.
+  | typeof NUKO_ROUTINE_WS_METHODS.routinesSubscribe;
 
 export type EnvironmentStreamCommandRpcTag =
   | typeof WS_METHODS.chatGptHandoffSubscribe

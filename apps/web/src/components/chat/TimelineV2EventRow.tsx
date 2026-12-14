@@ -8,11 +8,14 @@ import { HandoffRequestCard } from "./HandoffRequestCard";
 import { LinkRequestCard } from "./LinkRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
+import { NukoBotActionTimelineRow, nukoBotActionOf } from "~/nuko/botUi/NukoBotActions"; // nuko:
 
 export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "event" }> }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
   const { item, visibility } = row.projectedItem;
+  if (ctx.bot !== null && nukoBotActionOf(item) !== null)
+    return <NukoBotActionTimelineRow item={item} />; // nuko:
   const retryRunId =
     visibility === "local" &&
     item.type === "run_interrupt_result" &&

@@ -165,6 +165,10 @@ import {
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
 } from "./settingsLayout";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import {
+  useIsRoutineTask,
+  useRoutineTaskSettingsRow,
+} from "~/nuko/routines/RoutineTaskSettingsRow"; // nuko:
 
 const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0] as const;
 const WEEKDAY_SHORT = [
@@ -441,9 +445,11 @@ export function ScheduledTasksSettings(target: {
       ? serverEnvironment.scheduledTasksLive({ environmentId: linkedEnvironmentId, input: {} })
       : null,
   );
+  const nukoLinkedRoutine = useIsRoutineTask(linkedEnvironmentId, target.taskId); // nuko:
   const linkedTask = linkedTasksQuery.data?.tasks.find(
     (task) =>
       task.id === target.taskId &&
+      !nukoLinkedRoutine && // nuko: a routine's link opens no editor
       linkedEnvironmentId !== undefined &&
       matchesScheduledTaskScope(scope, linkedEnvironmentId, task.projectId),
   );
@@ -974,6 +980,9 @@ function ScheduledTaskRow({
       );
     }
   };
+  // nuko: a routine's task is read-only here; its Bot's page owns it.
+  const routineRow = useRoutineTaskSettingsRow({ environmentId, task, timeZone });
+  if (routineRow !== null) return routineRow;
   return (
     <SettingsRow
       title={<span dir={textDirection(task.title)}>{task.title}</span>}

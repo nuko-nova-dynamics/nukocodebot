@@ -430,6 +430,11 @@ export const VoiceTranscriptionDestination = Schema.Union([
 ]);
 export type VoiceTranscriptionDestination = typeof VoiceTranscriptionDestination.Type;
 
+// nuko: the app's layout, a device preference like the theme. Classic is stock T3 Code.
+export const NukoLayout = Schema.Literals(["classic", "conversations"]);
+export type NukoLayout = typeof NukoLayout.Type;
+export const DEFAULT_NUKO_LAYOUT: NukoLayout = "classic";
+
 export const ClientSettingsSchema = Schema.Struct({
   notificationMode: NotificationMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
@@ -565,6 +570,9 @@ export const ClientSettingsSchema = Schema.Struct({
   proactivePanelsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   showSkillsInSlashMenu: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   boringSidebarEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  // nuko: the app's layout. Classic is stock T3 Code; "conversations" (shown as Bots first) opens
+  // on the Bots, with a Bots | Threads switch, and Bot chats that read like Messages.
+  nukoLayout: NukoLayout.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_NUKO_LAYOUT))),
   boringSidebarMultilineRows: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
@@ -574,6 +582,7 @@ export const ClientSettingsSchema = Schema.Struct({
   toolCallVisibility: ToolCallVisibility.pipe(
     Schema.withDecodingDefault(Effect.succeed("showAll" as const)),
   ),
+  botDeveloperView: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   screenReaderAnnouncements: ScreenReaderAnnouncements.pipe(
     Schema.withDecodingDefault(Effect.succeed("status" as const)),
   ),
@@ -1009,6 +1018,10 @@ export const UsageLimitSourceConfig = Schema.Struct({
     secretSetting,
   ),
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  // nuko: a CLIProxyAPI hub is read from the provider (Anthropic, ChatGPT) only by the one
+  // environment with this set; every other environment shows the quota the hub recorded from real
+  // traffic. Set it on one always-on machine per fleet.
+  usageReader: Schema.optional(Schema.Boolean),
 });
 export type UsageLimitSourceConfig = typeof UsageLimitSourceConfig.Type;
 
@@ -1452,6 +1465,37 @@ export const CloudSpeechCredentials = Schema.Struct({
   elevenlabs: CloudSpeechCredential,
 });
 
+// nuko: who a Nuko install's Bots work for. An empty name is unset: Bots say "the user".
+export const NUKO_OWNER_NAME_MAX_LENGTH = 64;
+export const NukoOwnerPronouns = Schema.Literals(["he", "she", "they"]);
+export type NukoOwnerPronouns = typeof NukoOwnerPronouns.Type;
+// One line: control characters and line or paragraph separators become spaces, since the name
+// goes into the verified sender line on a Bot's message (contracts/nuko/botTurnNote.ts).
+const NUKO_OWNER_NAME_BREAKS = /[\p{Cc}\p{Zl}\p{Zp}]+/gu;
+const singleLineOwnerName = (value: string) => value.replace(NUKO_OWNER_NAME_BREAKS, " ");
+export const NukoOwnerName = Schema.String.pipe(
+  Schema.decodeTo(
+    TrimmedString,
+    SchemaTransformation.transformEffect({
+      decode: (value) => Effect.succeed(singleLineOwnerName(value)),
+      encode: (value) => Effect.succeed(singleLineOwnerName(value)),
+    }),
+  ),
+).check(Schema.isMaxLength(NUKO_OWNER_NAME_MAX_LENGTH));
+/**
+ * An IANA name of a time zone, trimmed and at most 64 chars: "America/New_York", "Europe/Madrid".
+ * Validated at use: an unknown name is ignored by callers, never a decode failure.
+ */
+export const NukoOwnerTimeZone = TrimmedString.check(Schema.isMaxLength(64));
+export const NukoOwner = Schema.Struct({
+  name: NukoOwnerName.pipe(Schema.withDecodingDefaultKey(Effect.succeed(""))),
+  pronouns: NukoOwnerPronouns.pipe(Schema.withDecodingDefaultKey(Effect.succeed("they" as const))),
+  /** The owner's time zone. Absent means this machine's time zone; never stored unless set. */
+  timeZone: ForwardCompatibleOptional(NukoOwnerTimeZone),
+});
+export type NukoOwner = typeof NukoOwner.Type;
+export const DEFAULT_NUKO_OWNER: NukoOwner = { name: "", pronouns: "they" };
+
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -1541,6 +1585,19 @@ export const ServerSettings = Schema.Struct({
   providerDisplayNamesMigrated: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
+  // nuko: the Bots' owner, and whether an install that had Bots before this setting got the owner once.
+  nukoOwner: NukoOwner.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_NUKO_OWNER))),
+  nukoOwnerMigrated: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** nuko: more names for the owner's machines in memory scope, beside NUKO_KNOWN_MACHINES. */
+  nukoKnownMachines: Schema.Array(TrimmedString).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  /** nuko: an install from before nukoOwner got the owner's machine names once. */
+  nukoLegacyMachinesMigrated: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
+  /** nuko: an install from before nukoOwner got the owner's service-accounts note once. */
+  nukoLegacyInfraMigrated: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 
   enableAgentDeviceAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Enabling the Device panel must not grant providers device control. */
@@ -2234,7 +2291,15 @@ export const ServerSettingsPatch = Schema.Struct({
   fastWorktreeCheckout: Schema.optionalKey(Schema.Boolean),
   responseStreamingMode: Schema.optionalKey(ResponseStreamingMode),
   agentFeedback: Schema.optionalKey(Schema.Struct({ mode: AgentFeedbackMode })),
+  nukoOwner: Schema.optionalKey(
+    Schema.Struct({
+      name: Schema.optionalKey(NukoOwnerName),
+      pronouns: Schema.optionalKey(NukoOwnerPronouns),
+      timeZone: Schema.optionalKey(Schema.UndefinedOr(NukoOwnerTimeZone)),
+    }),
+  ), // nuko:
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
+  nukoKnownMachines: Schema.optionalKey(Schema.Array(TrimmedString)), // nuko:
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
   requireConnectDeviceApproval: Schema.optionalKey(Schema.Boolean),

@@ -1,3 +1,4 @@
+import * as Config from "effect/Config"; // nuko: release metadata requires our own package.
 import {
   ServerNpmReleaseError,
   ServerNpmReleaseInput,
@@ -56,6 +57,9 @@ function toRelease(spec: string, json: string) {
 }
 
 export const make = Effect.fn("NpmRelease.make")(function* () {
+  const packageName = (yield* Config.String("NUKO_NPM_PACKAGE").pipe(
+    Config.withDefault(""),
+  )).trim();
   const runner = yield* ProcessRunner.ProcessRunner;
   const http = yield* HttpClient.HttpClient;
   const lookupPublic = Effect.fn("NpmRelease.lookupPublic")(function* (spec: string) {
@@ -63,7 +67,9 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
       reason: "npm is not installed and the public npm registry could not be reached.",
     });
     const json = yield* Effect.gen(function* () {
-      const response = yield* http.get(`https://registry.npmjs.org/t3/${spec}`);
+      const response = yield* http.get(
+        `https://registry.npmjs.org/${encodeURIComponent(packageName)}/${spec}`,
+      );
       if (response.status === 404) return Option.none<string>();
       if (response.status < 200 || response.status >= 300) return yield* unreachable;
       return Option.some(yield* response.text);
@@ -87,7 +93,7 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
           runner.run({
             command: npmPath,
             // Named fields keep the output small; the full package document grows with every release.
-            args: ["view", "--global", "--json", `t3@${spec}`, "version", "t3code"],
+            args: ["view", "--global", "--json", `${packageName}@${spec}`, "version", "t3code"],
             timeout: Duration.seconds(15),
             maxOutputBytes: 256 * 1024,
           }),
@@ -117,6 +123,7 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
   });
   return NpmRelease.of({
     get: Effect.fn("NpmRelease.get")(function* (input) {
+      if (!packageName || packageName === "t3") return null; // nuko: no upstream npm release lookups.
       const { spec } = yield* decodeInput(input).pipe(
         Effect.mapError(
           // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; the reason already names the invalid input

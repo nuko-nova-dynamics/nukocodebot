@@ -39,6 +39,34 @@ it.effect("a healthy server cannot clear a different project’s same-named MCP 
   }).pipe(Effect.provide(McpProviderSessions.layer)),
 );
 
+// nuko: Settings would offer to remove the same-named environment server the Bot's replaced.
+it.effect("leaves a Bot's own server out of Settings' startup failures", () =>
+  Effect.gen(function* () {
+    const sessions = yield* McpProviderSessions.McpProviderSessions;
+    const instance = ProviderInstanceId.make("codex");
+    const threadId = ThreadId.make("bot");
+    yield* sessions.set({
+      environmentId: EnvironmentId.make("env"),
+      threadId,
+      providerSessionId: threadId,
+      providerInstanceId: instance,
+      endpoint: "http://127.0.0.1/mcp",
+      authorizationHeader: "Bearer token",
+      browserToolsAvailable: false,
+      tools: {
+        servers: [
+          { name: "docs", transport: { type: "stdio", command: "docs", args: [], env: [] } },
+        ],
+        disabledSkills: [],
+        fingerprint: threadId,
+        nukoBotServers: ["docs"],
+      },
+    });
+    yield* sessions.reportStartup(threadId, instance, "docs", { canDisable: true });
+    assert.deepEqual(yield* sessions.startupFailures, []);
+  }).pipe(Effect.provide(McpProviderSessions.layer)),
+);
+
 describe("McpProviderSessions tool results", () => {
   const threadId = ThreadId.make("thread-tool-results");
 

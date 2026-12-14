@@ -1,8 +1,9 @@
 import * as NodeSqlite from "node:sqlite";
 
-import { assert, it } from "@effect/vitest";
+import { assert, it, vi } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   MessageId,
   EventId,
   NodeId,
@@ -36,6 +37,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
+import { hasWorkerMoveGuard, withWorkerMoveLock } from "../nuko/workerMove/store.ts";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
@@ -985,6 +987,109 @@ it.effect(
       });
       assert.isNotNull((yield* projections.getThread(threadId)).deletedAt);
     }).pipe(Effect.provide(layerTest)),
+);
+
+// nuko: a provider session keeps the folder it opened in, so a new home needs a new session.
+it.effect("ends a Bot's provider session only when its home project changes", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:home-bot");
+    const now = yield* DateTime.now;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-home-bot"),
+      threadId,
+      projectId: ProjectId.make("project:scratch"),
+      title: "Example Studio",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "server",
+      botConfig: { enabled: true, muteChildren: false },
+    });
+    const attach = (id: string) =>
+      projections.apply({
+        id: EventId.make(`attach:${id}`),
+        type: "provider-session.attached",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: ProviderSessionId.make(id),
+          driver: adapter.driver,
+          providerInstanceId: instanceId,
+          status: "ready",
+          cwd: "/scratch",
+          model: modelSelection.model,
+          capabilities: CodexProviderCapabilitiesV2,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+      });
+    const update = (id: string, nukoBotChain: Record<string, unknown>) =>
+      orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make(id),
+        threadId,
+        nukoBotChain,
+      });
+    const sessions = projections
+      .getThreadProviderContext(threadId)
+      .pipe(Effect.map((context) => context.providerSessions.map((session) => session.id)));
+    const home = {
+      environmentId: EnvironmentId.make("env:local"),
+      projectId: ProjectId.make("project:studio"),
+    };
+
+    yield* attach("session:scratch");
+    yield* update("home-set", { homeProject: home });
+    assert.deepEqual(yield* sessions, []);
+    assert.deepEqual((yield* projections.getThread(threadId)).botConfig?.homeProject, home);
+
+    yield* attach("session:home");
+    yield* update("home-same", { homeProject: home, title: "Web lead" });
+    assert.deepEqual(yield* sessions, [ProviderSessionId.make("session:home")]);
+
+    yield* update("home-moved", { homeMoved: true });
+    assert.deepEqual(yield* sessions, []);
+    assert.deepEqual((yield* projections.getThread(threadId)).botConfig?.homeProject, home);
+    assert.notProperty((yield* projections.getThread(threadId)).botConfig ?? {}, "homeMoved");
+
+    yield* update("home-clear", { homeProject: null });
+    assert.deepEqual(yield* sessions, []);
+    assert.isUndefined((yield* projections.getThread(threadId)).botConfig?.homeProject);
+
+    yield* projections.apply({
+      id: EventId.make("home-bot:run"),
+      type: "run.created",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: RunId.make("run:home-bot"),
+        threadId,
+        ordinal: 1,
+        providerInstanceId: instanceId,
+        modelSelection,
+        providerThreadId: null,
+        userMessageId: MessageId.make("message:home-bot"),
+        rootNodeId: null,
+        activeAttemptId: null,
+        status: "starting",
+        requestedAt: now,
+        startedAt: now,
+        completedAt: null,
+        checkpointId: null,
+        contextHandoffId: null,
+      },
+    });
+    const refused = yield* update("home-while-starting", { homeProject: home }).pipe(Effect.flip);
+    assert.include(String(refused.cause ?? refused.message), "Stop the Bot's current turn");
+    assert.isUndefined((yield* projections.getThread(threadId)).botConfig?.homeProject);
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("implements a proposed plan that the command projection leaves out", () =>
@@ -2691,6 +2796,97 @@ it.effect.each(["run.interrupt"] as const)(
   checkQueueAndStopReads,
 );
 
+it.effect("keeps thread groups one level deep without bumping activity", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const projectId = ProjectId.make("project:groups");
+    const [leader, worker, other, launched, bot, elsewhere] = [
+      "leader",
+      "worker",
+      "other",
+      "launched",
+      "bot",
+      "elsewhere",
+    ].map((name) => ThreadId.make(`thread:group-${name}`)) as ReadonlyArray<ThreadId> as [
+      ThreadId,
+      ThreadId,
+      ThreadId,
+      ThreadId,
+      ThreadId,
+      ThreadId,
+    ];
+    const create = (
+      threadId: ThreadId,
+      extra: {
+        readonly groupedUnderThreadId?: ThreadId;
+        readonly botConfig?: { readonly enabled: true; readonly muteChildren: boolean };
+        readonly projectId?: ProjectId;
+      } = {},
+    ) =>
+      orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`create:${threadId}`),
+        threadId,
+        projectId: extra.projectId ?? projectId,
+        title: threadId,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "agent",
+        creationSource: "mcp",
+        ...extra,
+      });
+    const group = (threadId: ThreadId, groupedUnderThreadId: ThreadId | null) =>
+      orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make(`group:${threadId}:${groupedUnderThreadId}`),
+        threadId,
+        groupedUnderThreadId,
+      });
+    yield* create(leader);
+    yield* create(worker);
+    yield* create(other);
+    yield* TestClock.adjust("1 minute");
+
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(group(worker, worker))));
+    yield* group(worker, leader);
+    const grouped = yield* projections.getThread(worker);
+    assert.equal(grouped.groupedUnderThreadId, leader);
+    assert.deepEqual(grouped.updatedAt, grouped.createdAt);
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(group(other, worker))));
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(group(leader, other))));
+
+    yield* create(launched, { groupedUnderThreadId: worker });
+    assert.equal((yield* projections.getThread(launched)).groupedUnderThreadId, leader);
+
+    yield* create(bot, { botConfig: { enabled: true, muteChildren: false } });
+    yield* create(elsewhere, {
+      groupedUnderThreadId: bot,
+      projectId: ProjectId.make("project:elsewhere"),
+    });
+    assert.equal((yield* projections.getThread(elsewhere)).groupedUnderThreadId, bot);
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(group(bot, leader))));
+    const mute = (threadId: ThreadId) =>
+      orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make(`mute:${threadId}`),
+        threadId,
+        botMuteChildren: true,
+      });
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(mute(leader))));
+    yield* mute(bot);
+    const muted = yield* projections.getThread(bot);
+    assert.deepEqual(muted.botConfig, { enabled: true, muteChildren: true });
+    assert.deepEqual(muted.updatedAt, muted.createdAt);
+
+    yield* group(worker, null);
+    assert.isNull((yield* projections.getThread(worker)).groupedUnderThreadId);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect(
   "binding a worktree while a run is active does not detach the run's provider session",
   () =>
@@ -2883,6 +3079,101 @@ it.effect("a message waits for the worktree a launch is still preparing", () =>
     assert.equal(projection.thread.worktreePath, "/repo-worktrees/t3-send-before-bind");
     assert.lengthOf(projection.runs, 1);
   }).pipe(Effect.provide(Layer.mergeAll(layerTest, WorktreeSetupTracker.layer))),
+);
+
+it.effect.each(["before-bind", "moved-while-waiting"] as const)(
+  "binds a pending worktree while a guarded message waits (%s)",
+  (phase) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      assert.isTrue(hasWorkerMoveGuard(sql), "production move guard is installed");
+      const threadId = ThreadId.make(`thread:guard-bind-${phase}`);
+      const messageId = MessageId.make(`message:guard-bind-${phase}`);
+      const path = "/repo-worktrees/guard-bind";
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("guard-bind:create"),
+        threadId,
+        projectId: ProjectId.make("project:guard-bind"),
+        title: "Guard bind",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const release = yield* tracker.holdWorkspace(threadId);
+      yield* Effect.addFinalizer(() => release);
+      const waiting = yield* Deferred.make<void>();
+      const original = tracker.awaitWorkspaceRelease;
+      const spy = vi
+        .spyOn(tracker, "awaitWorkspaceRelease")
+        .mockImplementation((id) =>
+          Deferred.succeed(waiting, undefined).pipe(Effect.andThen(original(id))),
+        );
+      yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+      const sent = yield* orchestrator
+        .dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("guard-bind:send"),
+          threadId,
+          messageId,
+          text: "Synthetic first message",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.result, Effect.forkChild);
+      yield* Deferred.await(waiting);
+      assert.lengthOf((yield* projections.getThreadProjection(threadId)).runs, 0);
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("guard-bind:workspace"),
+        threadId,
+        worktreePath: path,
+      });
+      if (phase === "moved-while-waiting") {
+        yield* withWorkerMoveLock(
+          threadId,
+          sql`INSERT INTO nuko_worker_move_peers
+                (thread_id, move_id, owner_environment, owner_thread, state, data)
+                VALUES (${threadId}, 'fixture-move', 'fixture-env', 'fixture-bot',
+                        'moved', 'the test destination')`,
+        );
+      }
+      yield* release;
+      const outcome = yield* Fiber.join(sent);
+      const projection = yield* projections.getThreadProjection(threadId);
+      assert.equal(projection.thread.worktreePath, path);
+      if (phase === "moved-while-waiting") {
+        assert.ok(Result.isFailure(outcome));
+        assert.include(String(outcome.failure.cause), "This worker moved.");
+        assert.isEmpty(projection.runs);
+        assert.isEmpty(projection.messages);
+        return;
+      }
+      assert.ok(Result.isSuccess(outcome));
+      assert.deepEqual(
+        projection.runs.map((run) => run.userMessageId),
+        [messageId],
+      );
+      assert.deepEqual(
+        projection.messages.map((message) => message.id),
+        [messageId],
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(layerTest, WorktreeSetupTracker.layer).pipe(
+          Layer.provideMerge(layerDatabase),
+        ),
+      ),
+    ),
 );
 
 it.effect("refuses a live question answer keyed by an unknown question id", () =>
@@ -3233,6 +3524,182 @@ it.effect("deletes a thread without reading its finished runs' history", () =>
     });
     assert.isNotNull((yield* projections.getThread(threadId)).deletedAt);
   }).pipe(Effect.provide(layerTest)),
+);
+
+// nuko: lock-time guards for strict auto-settlement and automatic Bot replies.
+it.effect(
+  "enforces strictAutoSettle pin/request guards and nukoAutoBotReply rejection under the thread lock",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const botId = ThreadId.make("thread:bot-owner");
+      const threadId = ThreadId.make("thread:strict-auto-settle");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-bot-owner"),
+        threadId: botId,
+        projectId: ProjectId.make("project:strict-auto-settle"),
+        title: "Nico",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        botConfig: { enabled: true, muteChildren: false },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-strict-auto-settle"),
+        threadId,
+        projectId: ProjectId.make("project:strict-auto-settle"),
+        title: "Worker",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        groupedUnderThreadId: botId,
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      assert.equal((yield* projections.getThread(threadId)).groupedUnderThreadId, botId);
+
+      const snapshotBeforePin = (yield* projections.getThread(threadId)).updatedAt;
+      yield* orchestrator.dispatch({
+        type: "thread.pin",
+        commandId: CommandId.make("pin-strict-auto-settle"),
+        threadId,
+      });
+      const pinnedThread = yield* projections.getThread(threadId);
+      assert.isNotNull(pinnedThread.pinnedAt);
+
+      // Even with a fresh snapshotAt and unchanged run ID, strictAutoSettle must never clear a pin.
+      const pinnedAttempt = yield* orchestrator
+        .dispatch({
+          type: "thread.auto-settle",
+          commandId: CommandId.make("auto-settle-while-pinned"),
+          threadId,
+          snapshotAt: pinnedThread.updatedAt,
+          strictAutoSettle: true,
+        })
+        .pipe(Effect.result);
+      assert.isTrue(Result.isFailure(pinnedAttempt));
+      assert.isNotNull((yield* projections.getThread(threadId)).pinnedAt);
+      assert.isNull((yield* projections.getThread(threadId)).settledAt);
+
+      // Stale snapshotAt before the pin also fails under the lock.
+      yield* orchestrator.dispatch({
+        type: "thread.unpin",
+        commandId: CommandId.make("unpin-strict-auto-settle"),
+        threadId,
+      });
+      const afterUnpin = yield* projections.getThread(threadId);
+      if (
+        DateTime.toEpochMillis(afterUnpin.updatedAt) > DateTime.toEpochMillis(snapshotBeforePin)
+      ) {
+        const staleAttempt = yield* orchestrator
+          .dispatch({
+            type: "thread.auto-settle",
+            commandId: CommandId.make("auto-settle-stale"),
+            threadId,
+            snapshotAt: snapshotBeforePin,
+            strictAutoSettle: true,
+          })
+          .pipe(Effect.result);
+        assert.isTrue(Result.isFailure(staleAttempt));
+      }
+
+      // Automatic Bot reply to the sending Bot's own worker is rejected under the lock.
+      const ownWorkerReply = yield* orchestrator
+        .dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("auto-reply-own-worker"),
+          threadId,
+          messageId: MessageId.make("msg-auto-reply-own"),
+          text: "Nico's answer to your message:\n\nDone.",
+          attachments: [],
+          dispatchMode: { type: "defer_start" },
+          senderThreadId: botId,
+          nukoAutoBotReply: true,
+          createdBy: "agent",
+          creationSource: "mcp",
+        })
+        .pipe(Effect.result);
+      assert.isTrue(Result.isFailure(ownWorkerReply));
+
+      // A newly scheduled reminder in SQLite blocks strictAutoSettle under the lock even when
+      // neither updatedAt nor latestRunId changed.
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        CREATE TABLE IF NOT EXISTS nuko_thread_reminders (
+          check_back_id TEXT PRIMARY KEY,
+          bot_thread_id TEXT NOT NULL,
+          target_thread_id TEXT NOT NULL,
+          run_at TEXT NOT NULL,
+          note TEXT NOT NULL,
+          no_sync INTEGER NOT NULL,
+          state TEXT NOT NULL,
+          starting_at TEXT,
+          set_by TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          wake_id TEXT NOT NULL,
+          sent_at TEXT
+        )
+      `;
+      yield* sql`
+        INSERT INTO nuko_thread_reminders (
+          check_back_id, bot_thread_id, target_thread_id, run_at, note, no_sync, state, starting_at, set_by, created_at, wake_id, sent_at
+        ) VALUES (
+          'cb_lock_race', ${botId}, ${threadId}, '2099-01-01T00:00:00.000Z', 'Follow up', 1, 'scheduled', NULL, 'bot', '2026-12-11T00:00:00.000Z', 'wake_1', NULL
+        )
+      `;
+      const autoSettleCommandId = CommandId.make("auto-settle-same-run-retry");
+      const reminderBlocked = yield* orchestrator
+        .dispatch({
+          type: "thread.auto-settle",
+          commandId: autoSettleCommandId,
+          threadId,
+          snapshotAt: afterUnpin.updatedAt,
+          strictAutoSettle: true,
+        })
+        .pipe(Effect.result);
+      assert.isTrue(Result.isFailure(reminderBlocked));
+      assert.isNull((yield* projections.getThread(threadId)).settledAt);
+
+      yield* sql`UPDATE nuko_thread_reminders SET state = 'cancelled' WHERE check_back_id = 'cb_lock_race'`;
+
+      // Retrying with the exact same commandId must succeed once the reminder is cancelled
+      // (temporary strictAutoSettle refusals must not persist a rejected receipt).
+      yield* orchestrator.dispatch({
+        type: "thread.auto-settle",
+        commandId: autoSettleCommandId,
+        threadId,
+        snapshotAt: afterUnpin.updatedAt,
+        strictAutoSettle: true,
+      });
+      assert.isNotNull((yield* projections.getThread(threadId)).settledAt);
+
+      const postSettleReply = yield* orchestrator
+        .dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("auto-reply-after-settle"),
+          threadId,
+          messageId: MessageId.make("msg-auto-reply-settled"),
+          text: "Other Bot's answer to your message:\n\nThanks.",
+          attachments: [],
+          dispatchMode: { type: "defer_start" },
+          senderThreadId: ThreadId.make("thread:other-bot"),
+          nukoAutoBotReply: true,
+          createdBy: "agent",
+          creationSource: "mcp",
+        })
+        .pipe(Effect.result);
+      assert.isTrue(Result.isFailure(postSettleReply));
+      assert.isNotNull((yield* projections.getThread(threadId)).settledAt);
+    }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect(

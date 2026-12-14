@@ -6253,16 +6253,20 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.notEqual(yield* snapshot, fetched);
 
         const head = yield* git(cwd, ["rev-parse", "HEAD"]);
-        yield* driver.execute({
-          operation: "GitVcsDriver.test.git",
-          cwd,
-          args: ["update-ref", "--stdin"],
-          stdin: Array.from(
-            { length: 16_000 },
-            (_, index) => `create refs/heads/snapshot-${String(index).padStart(5, "0")} ${head}\n`,
-          ).join(""),
-        });
-        yield* git(cwd, ["pack-refs", "--all"]);
+        // Avoid 16,000 loose refs and reflogs; the snapshot only needs the packed identities.
+        const batchSize = 1_000;
+        for (let start = 0; start < 16_000; start += batchSize) {
+          yield* driver.execute({
+            operation: "GitVcsDriver.test.git",
+            cwd,
+            args: ["-c", "core.logAllRefUpdates=false", "update-ref", "--stdin"],
+            stdin: Array.from({ length: batchSize }, (_, offset) => {
+              const suffix = String(start + offset).padStart(5, "0");
+              return `create refs/heads/snapshot-${suffix} ${head}\n`;
+            }).join(""),
+          });
+          yield* git(cwd, ["pack-refs", "--all"]);
+        }
         const large = yield* snapshot;
         assert.isNotNull(large);
         assert.isAbove(Buffer.byteLength(large ?? "", "utf8"), 1_000_000);

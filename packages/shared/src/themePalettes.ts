@@ -2,6 +2,10 @@ export const BUILT_IN_THEME_IDS = ["t3-chat", "grove", "ocean", "ember", "iris"]
 
 export const MOBILE_DEFAULT_THEME_ID = "t3-code";
 
+// nuko: Glass is built into web and desktop only. Its id has an underscore, so no published theme
+// can take it; the server sets it by this name alone.
+export const NUKO_GLASS_THEME_ID = "nuko_glass";
+
 export const MOBILE_THEME_IDS = [MOBILE_DEFAULT_THEME_ID, ...BUILT_IN_THEME_IDS] as const;
 
 /** Reserve appearance keywords, built-ins, and legacy aliases so custom themes cannot capture stored preferences. */

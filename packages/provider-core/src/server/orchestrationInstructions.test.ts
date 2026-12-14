@@ -3,7 +3,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
-  T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+  t3CodeOrchestrationInstructions, // nuko:
   t3AcpPromptWithInstructions,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
@@ -52,7 +52,7 @@ describe("T3 device instructions", () => {
 
       const late = prompt({ granted: true, orchestrationDelivered: true, delivered: false });
       assert.include(late, block);
-      assert.notInclude(late, T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim());
+      assert.notInclude(late, t3CodeOrchestrationInstructions().trim());
       assert.equal(
         prompt({ granted: true, orchestrationDelivered: true, delivered: true }),
         "Check the login screen.",
@@ -74,7 +74,7 @@ describe("T3 device instructions", () => {
         providerInstructionsDelivered,
       });
     assert.include(providerRun(false), "Mark awaited shells.");
-    assert.notInclude(providerRun(false), T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim());
+    assert.notInclude(providerRun(false), t3CodeOrchestrationInstructions().trim());
     assert.equal(providerRun(true), "Check the login screen.");
   });
 
@@ -124,5 +124,72 @@ describe("T3 device instructions", () => {
     assert.include(withProxy, "including `delegate_task`");
     assert.include(withProxy, "tool_call({ name, arguments })");
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
+  });
+
+  // nuko: a Bot's rules ride with the orchestration text, so they come back after compaction.
+  it("send a Bot's rules on the first prompt and after compaction, not on every turn", () => {
+    const rules = "[Nuko Bot rules] Ask Alex first.";
+    const cursor = (orchestrationDelivered: boolean, hasT3Mcp = true) =>
+      t3OrchestrationPrompt({
+        prompt: "Check the inbox.",
+        hasT3Mcp,
+        hasDeviceTools: false,
+        hasBrowserTools: false,
+        orchestrationDelivered,
+        deviceInstructionsDelivered: false,
+        browserInstructionsDelivered: false,
+        nukoSessionInstructions: rules,
+      });
+    assert.include(cursor(false), rules);
+    assert.equal(cursor(true), "Check the inbox.");
+    assert.include(cursor(false, false), rules);
+
+    const state = {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: false,
+      nukoSessionInstructions: rules,
+    } as const;
+    assert.include(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), rules);
+    assert.equal(
+      t3AcpPromptWithInstructions({ prompt: "Again.", state, previousState: state }),
+      "Again.",
+    );
+    // A mode switch resends the mode text, not another copy of the rules.
+    const planned = t3AcpPromptWithInstructions({
+      prompt: "Plan it.",
+      state: { ...state, interactionMode: "plan" },
+      previousState: state,
+    });
+    assert.include(planned, "interaction mode: Plan");
+    assert.notInclude(planned, rules);
+    // A slash command must lead, so unsent rules follow it as its arguments.
+    assert.equal(
+      t3AcpPromptWithInstructions({ prompt: "/review staged", state }),
+      `/review staged\n\n${rules}`,
+    );
+    assert.equal(
+      t3AcpPromptWithInstructions({ prompt: "/review staged", state, previousState: state }),
+      "/review staged",
+    );
+    for (const control of ["/compact", "/compact keep the plan", " /Logout ", "/goal ship it"])
+      assert.equal(t3AcpPromptWithInstructions({ prompt: control, state }), control);
+
+    // Cursor tracks the rules apart from its orchestration text.
+    const told = (orchestrationDelivered: boolean, nukoSessionInstructionsDelivered: boolean) =>
+      t3OrchestrationPrompt({
+        prompt: "Check the inbox.",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        hasBrowserTools: false,
+        orchestrationDelivered,
+        deviceInstructionsDelivered: false,
+        browserInstructionsDelivered: false,
+        nukoSessionInstructions: rules,
+        nukoSessionInstructionsDelivered,
+      });
+    assert.include(told(true, false), rules);
+    assert.notInclude(told(false, true), rules);
   });
 });

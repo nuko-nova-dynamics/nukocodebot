@@ -1,3 +1,5 @@
+import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
+import { nukoDeliverBotReply } from "../nuko/botChat/replyToSender.ts"; // nuko:
 import { CommandId, type RunId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -85,6 +87,7 @@ export interface OrchestrationEffectExecutorV2Shape {
     effect: EffectOutbox.OrchestrationEffectV2,
     options?: { readonly willRetry: boolean },
   ) => Effect.Effect<void, OrchestrationEffectExecutionError>;
+  readonly onSettled?: (effect: EffectOutbox.OrchestrationEffectV2) => Effect.Effect<void>; // nuko:
 }
 
 export class OrchestrationEffectExecutorV2 extends Context.Service<
@@ -455,6 +458,7 @@ export const layerExecutor: Layer.Layer<
                         ...(message.linkedSender === undefined
                           ? {}
                           : { linkedSender: message.linkedSender }),
+                        ...nukoCopyBotTurn(message), // nuko:
                       })
                       .pipe(
                         // A disabled instance cannot retry this completed turn; its result stands.
@@ -542,6 +546,9 @@ export const layerExecutor: Layer.Layer<
                 ...(effect.request.answers === undefined
                   ? {}
                   : { answers: effect.request.answers }),
+                ...(effect.request.releasedToMessage === undefined
+                  ? {}
+                  : { releasedToMessage: effect.request.releasedToMessage }),
               })
               .pipe(
                 Effect.tapCause((cause) =>
@@ -756,6 +763,26 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
+          case "nuko.bot-reply": // nuko:
+            return nukoDeliverBotReply(threads, effect.threadId, effect.request.runId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                    cause,
+                  }),
+              ),
+            );
+        }
+      }),
+      // nuko: if a restart continuation settles without starting a run, promote unheld queued runs.
+      onSettled: Effect.fnUntraced(function* (effect: EffectOutbox.OrchestrationEffectV2) {
+        if (
+          effect.request.type === "provider-runtime.continue" &&
+          threads.resumeQueuedRuns !== undefined
+        ) {
+          yield* threads.resumeQueuedRuns.pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
         }
       }),
     });
@@ -1008,6 +1035,9 @@ export const layerWithOptions = (
                   cause: "The worker no longer owns the effect lease.",
                 });
               }
+              if (executor.onSettled !== undefined) {
+                yield* executor.onSettled(effect).pipe(Effect.ignoreCause({ log: true })); // nuko:
+              }
               return true;
             }).pipe(Effect.onError((cause) => recoverPostSuccessSettlement(effect, cause)));
           }
@@ -1045,6 +1075,14 @@ export const layerWithOptions = (
               effectId: effect.id,
               cause: "The worker no longer owns the effect lease.",
             });
+          }
+          if (
+            (nonRetryable ||
+              (effect.attemptCount >= maxAttempts &&
+                (!ownsStartingRun(effect.request) || cannotSettleRun(exit.cause)))) &&
+            executor.onSettled !== undefined
+          ) {
+            yield* executor.onSettled(effect).pipe(Effect.ignoreCause({ log: true })); // nuko:
           }
           return true;
         },

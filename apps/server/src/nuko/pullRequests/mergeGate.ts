@@ -1,0 +1,637 @@
+import type { ReadOutcome } from "../readOutcome.ts";
+import { isProtectedRsiPath } from "../rsi/guardrails.ts";
+import type { ConvexSchemaSafety } from "./convexSchemaSafety.ts";
+import { renderOwnerText } from "../owner.ts";
+
+/**
+ * the owner's standing approval lets a worker's pull request merge without him when Codex approved it
+ * at its current head, its checks and proof passed, and it touches no area only he approves. Its
+ * size does not matter. Anything else waits for his Yes / No with the proof attached.
+ */
+
+export interface MergeGateFile {
+  readonly path: string;
+  /** Where a renamed file came from. */
+  readonly previousPath?: string | undefined;
+  readonly additions: number;
+  readonly deletions: number;
+}
+
+/** `.github/nuko-merge.json` at the base commit. */
+export interface MergePolicy {
+  /** Commands the worker's proof must list as passed. */
+  readonly localChecks: ReadonlyArray<string>;
+  /** Check or commit status names that must have succeeded on the head; proof cannot stand in. */
+  readonly requiredStatuses: ReadonlyArray<string>;
+}
+
+export type LocalChecksPolicy = ReadOutcome<MergePolicy>;
+
+export interface VerifiedFlakeEvidence {
+  readonly checkName: string;
+  readonly headSha: string;
+  readonly isolatedRerunsPassed: number;
+  readonly isolatedRerunsTotal: number;
+  readonly suiteFileCount: number;
+}
+
+/** Server-attested task-lineage merge grant resolved from the owner's originating turn / worker bundle. */
+export type MergeTaskGrant =
+  | {
+      readonly kind: "owner";
+      readonly allowedBaseBranches?: ReadonlyArray<string> | undefined;
+      readonly grantedAtMs?: number | undefined;
+    }
+  | { readonly kind: "chief" }
+  | { readonly kind: "unrequested" }
+  | { readonly kind: "withheld"; readonly grantedAtMs?: number | undefined };
+
+export interface MergeGateInput {
+  readonly state: string;
+  readonly isDraft: boolean;
+  /** GitHub's MERGEABLE, CONFLICTING or UNKNOWN. */
+  readonly mergeable: string;
+  readonly headSha: string;
+  /** The branch the pull request merges into now. */
+  readonly baseRef: string;
+  /** That branch's commit now, which the check after the merge compares against; "" if unread. */
+  readonly baseSha: string;
+  /** Every file the pull request changes, as GitHub lists them. */
+  readonly files: ReadonlyArray<MergeGateFile>;
+  /** GitHub's count; more than `files` holds means some files were not listed. */
+  readonly changedFiles: number;
+  readonly checks: ReadonlyArray<{ readonly name: string; readonly outcome: string }>;
+  /**
+   * The repository runs CI (Actions workflows, or any check or status on its base branch); null
+   * when that could not be read.
+   */
+  readonly repositoryHasCi: boolean | null;
+  /** The repository's default branch: only a merge there can be held to the reviewed base. */
+  readonly defaultBranch: string;
+  /** The base branch merges through a queue, which merges later on its own; null when unknown. */
+  readonly mergeQueue: boolean | null;
+  /**
+   * The base policy's local checks and required statuses, regardless of CI. An unreadable policy
+   * cannot authorize a merge; without a policy, local checks alone do not suffice.
+   */
+  readonly localChecksPolicy: LocalChecksPolicy;
+  readonly codexApproved: boolean;
+  /** The commit the approving Codex round reviewed, and the branch it was compared against. */
+  readonly reviewedSha: string;
+  readonly reviewedBase: string;
+  /** Blocker findings still open after the last review round. */
+  readonly openBlockers: number;
+  /** Should findings still open after the last review round. */
+  readonly openShould: number;
+  /** The last review round: 1 reviews the change, 2 only verifies round 1's fixes. */
+  readonly reviewRound: number;
+  readonly proof: MergeProof;
+  /** Fail-closed clearance for a single verified CI flake in a >=500-file suite (>=3/3 reruns). */
+  readonly verifiedFlake?: VerifiedFlakeEvidence | undefined;
+  /** Server-attested merge grant from the originating the owner task lineage, when known. */
+  readonly taskGrant?: MergeTaskGrant | undefined;
+  /** Verified screenshot/recording URLs extracted directly from the GitHub pull request body. */
+  readonly bodyVisualProofs?: ReadonlyArray<string> | undefined;
+  /** Pinned base-vs-head safety classification when convex/schema.ts is modified. */
+  readonly convexSchemaSafety?: ConvexSchemaSafety | undefined;
+}
+
+/** What the worker's report attaches, item by item, so a sentence cannot pass for a result. */
+export interface MergeProof {
+  /** Each test, eval or check it ran, with its result. */
+  readonly checks: ReadonlyArray<{ readonly name: string; readonly result: "passed" | "failed" }>;
+  /** Links or paths of before and after screenshots or recordings of the real app. */
+  readonly screenshots: ReadonlyArray<string>;
+  readonly urlChecked?: string | undefined;
+}
+
+export interface MergeGateResult {
+  readonly autoMerge: boolean;
+  /** Why it waits for the owner; empty when it may merge. */
+  readonly reasons: ReadonlyArray<string>;
+  /** Changed files that touch an area only the owner approves. */
+  readonly sensitive: ReadonlyArray<{ readonly path: string; readonly area: string }>;
+}
+
+type Area =
+  | "auth"
+  | "billing"
+  | "DNS"
+  | "database schema"
+  | "production config"
+  | "safety controls";
+
+// Explicit files first: CI, env files, unit files, deploy and app build settings, schema files.
+const AREA_FILES: ReadonlyArray<{ readonly area: Area; readonly pattern: RegExp }> = [
+  // CI and build automation run with the repository's secrets and publish its releases.
+  { area: "production config", pattern: /(^|\/)\.(github|circleci|buildkite|gitlab-ci)(\/|\.|$)/ },
+  { area: "production config", pattern: /(^|\/)\.env(\.|$)/ },
+  { area: "production config", pattern: /\.(service|timer|socket)$|(^|\/)render\.ya?ml$/ },
+  // An app's build, signing and update settings ship to every installed copy.
+  {
+    area: "production config",
+    pattern:
+      /(^|\/)(app\.config\.(ts|js|mjs|cjs|json)|app\.json|eas\.json|info\.plist|androidmanifest\.xml|[^/]*\.entitlements|[^/]*\.xcconfig|build\.gradle(\.kts)?)$/,
+  },
+  {
+    area: "production config",
+    pattern:
+      /(^|\/)(dockerfile(\.[^/]*)?|[^/]*\.dockerfile|(docker-)?compose(\.[^/]*)?\.ya?ml|fly\.toml|vercel\.json|netlify\.toml|railway\.(json|toml)|wrangler\.(toml|json|jsonc)|procfile)$|\.tf(vars)?$/,
+  },
+  {
+    area: "database schema",
+    pattern: /\.(sql|prisma)$|(^|\/)convex\/schema\.ts$|(^|\/)drizzle\.config\.[cm]?[jt]s$/,
+  },
+  { area: "DNS", pattern: /\.zone$/ },
+];
+
+// Directory names, and words of a file's own name (camelCase split, so "CodexChatGptAuth.ts"
+// holds "auth"). Only unambiguous words: common ones ("session", "domain", "policy", "env")
+// flagged ordinary code.
+const AREA_NAMES: ReadonlyArray<{
+  readonly area: Area;
+  readonly dirs: ReadonlySet<string>;
+  readonly words: ReadonlySet<string>;
+}> = [
+  {
+    area: "auth",
+    dirs: new Set(["auth", "oauth", "authentication", "authorization", "login", "sso", "secrets"]),
+    words: new Set([
+      "auth",
+      "oauth",
+      "authn",
+      "authz",
+      "authorize",
+      "authorization",
+      "authenticate",
+      "authentication",
+      "login",
+      "logout",
+      "signin",
+      "signup",
+      "password",
+      "passwd",
+      "credential",
+      "credentials",
+      "secret",
+      "secrets",
+      "keychain",
+      "sso",
+      "saml",
+      "jwt",
+      "rbac",
+      "acl",
+      // Pairing grants a device access; access files decide who may read or run what.
+      "pairing",
+      "access",
+    ]),
+  },
+  {
+    area: "billing",
+    dirs: new Set(["billing", "payment", "payments", "stripe", "revenuecat", "paddle", "storekit"]),
+    words: new Set([
+      "billing",
+      "payment",
+      "payments",
+      "stripe",
+      "invoice",
+      "invoices",
+      "revenuecat",
+      "paddle",
+      "storekit",
+      "entitlement",
+      "entitlements",
+      "purchase",
+      "purchases",
+    ]),
+  },
+  {
+    area: "DNS",
+    dirs: new Set(["dns"]),
+    words: new Set(["dns", "cname", "nameserver", "nameservers", "zonefile", "route53"]),
+  },
+  {
+    area: "database schema",
+    dirs: new Set(["migration", "migrations", "prisma", "drizzle"]),
+    words: new Set(["migration", "migrations"]),
+  },
+  {
+    area: "production config",
+    dirs: new Set([
+      "infra",
+      "deploy",
+      "deployment",
+      "deployments",
+      "terraform",
+      "k8s",
+      "kubernetes",
+      "helm",
+      "systemd",
+      "launchd",
+    ]),
+    words: new Set(),
+  },
+];
+
+const nameWords = (name: string) =>
+  name
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word !== "");
+
+export const nukoSensitiveArea = (path: string): Area | null => {
+  if (isProtectedRsiPath(path)) return "safety controls";
+  const lower = path.toLowerCase();
+  const file = AREA_FILES.find(({ pattern }) => pattern.test(lower));
+  if (file !== undefined) return file.area;
+  const segments = path.split("/");
+  const dirs = segments.slice(0, -1).map((dir) => dir.toLowerCase());
+  const words = nameWords(segments.at(-1) ?? "");
+  return (
+    AREA_NAMES.find(
+      (area) =>
+        dirs.some((dir) => area.dirs.has(dir)) || words.some((word) => area.words.has(word)),
+    )?.area ?? null
+  );
+};
+
+const PASSING = new Set(["success", "neutral", "skipped"]);
+// A link or an absolute path to an image or video, not a sentence about one.
+const MEDIA_PATH = /\.(png|jpe?g|gif|webp|mp4|mov|webm)$/i;
+const ATTACHMENT_PATH =
+  /^\/user-attachments\/assets\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A link to an image or video by its path, or an absolute path to one; not a sentence about one. */
+export const nukoIsVisualProof = (reference: string) => {
+  const text = reference.trim();
+  if (text.startsWith("/")) return !/\s/.test(text) && MEDIA_PATH.test(text);
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:" || url.hostname === "") return false;
+  return (
+    MEDIA_PATH.test(url.pathname) ||
+    (url.hostname === "github.com" && ATTACHMENT_PATH.test(url.pathname))
+  );
+};
+
+const TEST_ONLY_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/iu;
+const ACCEPTANCE_PROOF_SCRIPT = /^scripts\/nuko\/acceptance\/[a-z0-9_.-]+proof\.ts$/iu;
+const DOCS_ONLY_FILE = /\.(?:md|rst)$/iu;
+const CONVEX_SCHEMA_FILE = /(^|\/)convex\/schema\.ts$/iu;
+const ANCHORED_TEST_PROOF = /\b(?:test|tests|spec|vitest|check:changed|vp\s+test)\b/iu;
+const SKIPPED_TEST_PROOF =
+  /\b(?:skip(?:ped|ping)?|not\s+run|untested|n\/a|none|todo|collect(?:ed|-only)|dry[- ]?run|list[- ]?only|(?:0|no)\s+(?:tests?|specs?|files?|passed))\b/iu;
+const EXECUTED_TEST_COUNT =
+  /\b[1-9]\d*(?:,\d{3})*\s+(?:(?:[a-z]+\s+)?(?:tests?|specs?|files?)\s+)?(?:pass(?:ed|ing)|ran|executed)\b|\b(?:pass(?:ed|ing)|ran|executed)\s+[1-9]\d*(?:,\d{3})*\s+(?:[a-z]+\s+)?(?:tests?|specs?|files?)\b/iu;
+
+const isAnchoredTestCheck = (check: {
+  readonly name: string;
+  readonly result: "passed" | "failed";
+}): boolean =>
+  check.result === "passed" &&
+  ANCHORED_TEST_PROOF.test(check.name) &&
+  !SKIPPED_TEST_PROOF.test(check.name);
+
+const checkMentionsHeadSha = (name: string, fullHead: string): boolean => {
+  if (!/^[0-9a-f]{40}$/u.test(fullHead)) return false;
+  const hexTokens = [
+    ...name.toLowerCase().matchAll(/(?<![0-9a-f])([0-9a-f]{7,})(?![0-9a-f])/gu),
+  ].map((match) => match[1]!);
+  return hexTokens.length > 0 && hexTokens.every((token) => fullHead.startsWith(token));
+};
+
+const sensitiveAreasFor = (path: string): ReadonlyArray<Area> => {
+  const lower = path.toLowerCase();
+  const areas = new Set<Area>();
+  if (isProtectedRsiPath(path)) areas.add("safety controls");
+  for (const file of AREA_FILES) {
+    if (file.pattern.test(lower)) areas.add(file.area);
+  }
+  const segments = path.split("/");
+  const dirs = segments.slice(0, -1).map((dir) => dir.toLowerCase());
+  const words = nameWords(segments.at(-1) ?? "");
+  for (const area of AREA_NAMES) {
+    if (dirs.some((dir) => area.dirs.has(dir)) || words.some((word) => area.words.has(word))) {
+      areas.add(area.area);
+    }
+  }
+  return [...areas];
+};
+
+const isTestOnlyMigrationPath = (path: string): boolean => {
+  if (!TEST_ONLY_FILE.test(path) && !ACCEPTANCE_PROOF_SCRIPT.test(path)) return false;
+  if (isProtectedRsiPath(path)) return false;
+  const lower = path.toLowerCase();
+  if (AREA_FILES.some(({ pattern }) => pattern.test(lower))) return false;
+  return sensitiveAreasFor(path).every((area) => area === "database schema");
+};
+
+const isTestOnlyMigrationFile = (file: MergeGateFile): boolean => {
+  const paths = [file.path, file.previousPath].filter(
+    (value): value is string => value !== undefined && value !== "",
+  );
+  return paths.length > 0 && paths.every(isTestOnlyMigrationPath);
+};
+
+/**
+ * Exempts a test-only file outside sensitive directories whose ONLY sensitive match is the
+ * filename word `"access"` (e.g. `convex/crm/linksAccess.test.ts`). Tests inside `auth/`
+ * or naming `auth`/`oauth`/`login`/`secret`/etc. remain gated.
+ */
+const isTestOnlyAccessPath = (path: string): boolean => {
+  if (!TEST_ONLY_FILE.test(path)) return false;
+  if (isProtectedRsiPath(path)) return false;
+  const lower = path.toLowerCase();
+  if (AREA_FILES.some(({ pattern }) => pattern.test(lower))) return false;
+  const segments = path.split("/");
+  const dirs = segments.slice(0, -1).map((dir) => dir.toLowerCase());
+  if (AREA_NAMES.some((area) => dirs.some((dir) => area.dirs.has(dir)))) return false;
+  const words = nameWords(segments.at(-1) ?? "");
+  const matchedWords: Array<{ readonly area: Area; readonly word: string }> = [];
+  for (const area of AREA_NAMES) {
+    for (const word of words) {
+      if (area.words.has(word)) matchedWords.push({ area: area.area, word });
+    }
+  }
+  return (
+    matchedWords.length > 0 &&
+    matchedWords.every((match) => match.area === "auth" && match.word === "access")
+  );
+};
+
+const isTestOnlyAccessFile = (file: MergeGateFile): boolean => {
+  const paths = [file.path, file.previousPath].filter(
+    (value): value is string => value !== undefined && value !== "",
+  );
+  return paths.length > 0 && paths.every(isTestOnlyAccessPath);
+};
+
+const isDocsOnlyFile = (file: MergeGateFile): boolean => {
+  const paths = [file.path, file.previousPath].filter(
+    (value): value is string => value !== undefined && value !== "",
+  );
+  return (
+    paths.length > 0 &&
+    paths.every((path) => DOCS_ONLY_FILE.test(path) && nukoSensitiveArea(path) === null)
+  );
+};
+
+const UI_FILE = /\.(tsx|jsx|mdx|css|scss|sass|less|html|vue|svelte|swift|kt|storyboard)$/i;
+const TEST_UI_FILE = /(?:\.(?:test|spec)|(?:Test|Tests))\.(?:[cm]?[jt]sx?|swift|kt)$/u;
+const isUiFile = (path: string): boolean => UI_FILE.test(path) && !TEST_UI_FILE.test(path);
+
+const WAITING = new Set(["pending", "expected", "queued", "in_progress", "waiting", "requested"]);
+
+/** A required status on the head: success only when every check or status by that name succeeded. */
+const requiredStatusState = (checks: MergeGateInput["checks"], name: string): string => {
+  const outcomes = checks
+    .filter((check) => check.name === name)
+    .map((check) => check.outcome.toLowerCase());
+  if (outcomes.length === 0) return "missing";
+  if (outcomes.every((outcome) => outcome === "success")) return "success";
+  return outcomes.find((outcome) => outcome !== "success" && !WAITING.has(outcome)) ?? "pending";
+};
+
+const requiredStatusLabel = (name: string) =>
+  name === "nuko/regression-suite" ? "The regression suite" : "A required status";
+
+const requiredStatusFix = (name: string) =>
+  name === "nuko/regression-suite"
+    ? " Run `vp run nuko:regression -- --post-status <full head SHA>` on a clean checkout of the head, then check again."
+    : "";
+
+export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
+  const reasons: string[] = [];
+  if (input.state.toLowerCase() !== "open") {
+    reasons.push(`The pull request is ${input.state.toLowerCase()}.`);
+  }
+  if (input.isDraft) reasons.push("The pull request is a draft.");
+  if (input.mergeable.toUpperCase() !== "MERGEABLE") {
+    reasons.push(
+      input.mergeable.toUpperCase() === "CONFLICTING"
+        ? "It has merge conflicts."
+        : "GitHub has not confirmed it merges cleanly yet.",
+    );
+  }
+  if (input.taskGrant?.kind === "unrequested") {
+    reasons.push(
+      renderOwnerText(
+        "{{Owner}} did not ask for this work, so merging waits for {{their}} Yes / No.",
+      ),
+    );
+  }
+  if (input.taskGrant?.kind === "withheld") {
+    reasons.push(
+      renderOwnerText(
+        "{{Owner}} asked not to merge this automatically, so it waits for {{their}} Yes / No.",
+      ),
+    );
+  }
+  if (!input.codexApproved) reasons.push("The Codex review has not approved it.");
+  // A base moved since the review (a stacked pull request retargeted) brings changes nobody reviewed.
+  // GitHub's merge pins the head commit but not the base, so only the default branch—or a release/hotfix
+  // branch explicitly targeted in the owner's granted task lineage—qualifies.
+  const grantedBaseBranch =
+    input.taskGrant?.kind === "owner" &&
+    input.baseRef !== "" &&
+    (input.taskGrant.allowedBaseBranches ?? []).includes(input.baseRef);
+  if (!grantedBaseBranch && (input.defaultBranch === "" || input.baseRef !== input.defaultBranch)) {
+    reasons.push(
+      `It merges into ${input.baseRef || "an unknown branch"}, not the default branch${input.defaultBranch === "" ? "" : ` ${input.defaultBranch}`}.`,
+    );
+  }
+  if (input.mergeQueue !== false) {
+    reasons.push(
+      input.mergeQueue === true
+        ? "Its base branch merges through a merge queue, which merges later, past this check."
+        : "Whether its base branch uses a merge queue could not be read.",
+    );
+  }
+  if (!/^[0-9a-f]{40}$/i.test(input.baseSha)) {
+    reasons.push(
+      "Its base branch's current commit could not be read, so the merge could not be checked afterwards.",
+    );
+  }
+  if (input.reviewedBase !== input.baseRef) {
+    reasons.push(
+      `Codex reviewed it against ${input.reviewedBase || "no branch"}, but it now merges into ${input.baseRef || "an unknown branch"}.`,
+    );
+  }
+  if (input.headSha === "" || input.reviewedSha.toLowerCase() !== input.headSha.toLowerCase()) {
+    reasons.push(
+      `Codex reviewed ${input.reviewedSha.slice(0, 12) || "no commit"}, but the pull request is at ${input.headSha.slice(0, 12) || "an unknown commit"}.`,
+    );
+  }
+  if (input.openBlockers > 0) {
+    reasons.push(`${input.openBlockers} blocker finding(s) are still open.`);
+  }
+  // Should findings get one fix round; round 2 only verifies, so what it leaves open never holds a
+  // merge.
+  if (input.openShould > 0 && input.reviewRound < 2) {
+    reasons.push(
+      `${input.openShould} should finding(s) from round ${input.reviewRound} are still open: fix them once, then have round 2 verify the fixes.`,
+    );
+  }
+  // A policy's local checks are always required: a passing status can come from a review bot or
+  // a deploy, which runs no tests, and a deploy status on the base can even make it look like CI.
+  if (input.localChecksPolicy._tag === "unreadable") {
+    reasons.push("Nuko could not verify .github/nuko-merge.json at the base commit.");
+  } else if (input.localChecksPolicy._tag === "present") {
+    const passed = new Set(
+      input.proof.checks
+        .filter((check) => check.result === "passed")
+        .map((check) => check.name.trim()),
+    );
+    const missing = input.localChecksPolicy.value.localChecks.filter(
+      (name) => !passed.has(name.trim()),
+    );
+    if (missing.length > 0) {
+      reasons.push(`These required local checks did not pass: ${missing.join(", ")}.`);
+    }
+    // Only GitHub's own record of the head counts, with or without CI; the proof cannot stand in.
+    const head = input.headSha.slice(0, 12) || "an unknown commit";
+    for (const name of input.localChecksPolicy.value.requiredStatuses) {
+      const state = requiredStatusState(input.checks, name);
+      if (state !== "success")
+        reasons.push(
+          `${requiredStatusLabel(name)} has not passed on ${head}: ${name} is ${state}.${requiredStatusFix(name)}`,
+        );
+    }
+  }
+  const fullHead = input.headSha.trim().toLowerCase();
+  const hasAnchoredTestProof = input.proof.checks.some(isAnchoredTestCheck);
+  const hasHeadPinnedTestProof = input.proof.checks.some(
+    (check) =>
+      isAnchoredTestCheck(check) &&
+      EXECUTED_TEST_COUNT.test(check.name) &&
+      checkMentionsHeadSha(check.name, fullHead),
+  );
+  const allDocsOnly = input.files.length > 0 && input.files.every(isDocsOnlyFile);
+  if (input.repositoryHasCi === false) {
+    if (input.localChecksPolicy._tag === "absent") {
+      const grantedNoCiSafe =
+        input.taskGrant?.kind === "owner" && (allDocsOnly || hasHeadPinnedTestProof);
+      if (!grantedNoCiSafe) {
+        reasons.push(
+          "The repository has no CI and no .github/nuko-merge.json naming the local checks that stand in for it.",
+        );
+      }
+    }
+  } else if (!input.checks.some((check) => check.outcome.toLowerCase() === "success")) {
+    // A neutral or skipped check alone shows nothing ran, so it cannot stand in for CI.
+    reasons.push(
+      input.repositoryHasCi === true
+        ? "The repository runs CI, but no check has passed on this commit yet."
+        : "Whether the repository runs CI could not be read, and no check has reported.",
+    );
+  }
+  const TERMINAL_FLAKE_FAILURES = new Set(["failure", "timed_out"]);
+  const failing = input.checks.filter((check) => !PASSING.has(check.outcome.toLowerCase()));
+  const failed = input.proof.checks.filter((check) => check.result !== "passed");
+  const flake = input.verifiedFlake;
+  const flakeName = flake?.checkName.trim().toLowerCase() ?? "";
+  const hasPassingRerunProof =
+    flakeName !== "" &&
+    /^[0-9a-f]{40}$/u.test(fullHead) &&
+    input.proof.checks.some((check) => {
+      if (check.result !== "passed") return false;
+      const lower = check.name.trim().toLowerCase();
+      if (!lower.startsWith(flakeName)) return false;
+      const rest = lower.slice(flakeName.length);
+      if (
+        !/^(?:\s*[:–—-]\s*|\s+)(?:isolated\s+)?(?:reruns?|retries|retry|isolated\s+runs?)\b/iu.test(
+          rest,
+        )
+      ) {
+        return false;
+      }
+      const hexTokens = [...rest.matchAll(/(?<![0-9a-f])([0-9a-f]{7,})(?![0-9a-f])/gu)].map(
+        (match) => match[1]!,
+      );
+      return hexTokens.length > 0 && hexTokens.every((token) => fullHead.startsWith(token));
+    });
+  const flakeCleared =
+    flake !== undefined &&
+    flakeName !== "" &&
+    input.headSha !== "" &&
+    flake.headSha.toLowerCase() === input.headSha.toLowerCase() &&
+    flake.suiteFileCount >= 500 &&
+    flake.isolatedRerunsTotal >= 3 &&
+    flake.isolatedRerunsPassed === flake.isolatedRerunsTotal &&
+    failing.length === 1 &&
+    TERMINAL_FLAKE_FAILURES.has(failing[0]!.outcome.toLowerCase()) &&
+    failing[0]!.name.trim().toLowerCase() === flakeName &&
+    failed.length === 1 &&
+    failed[0]!.name.trim().toLowerCase() === flakeName &&
+    hasPassingRerunProof &&
+    input.checks.some(
+      (check) =>
+        check.outcome.toLowerCase() === "success" && check.name.trim().toLowerCase() !== flakeName,
+    );
+
+  if (failing.length > 0 && !flakeCleared) {
+    reasons.push(
+      `Checks not passed: ${failing.map((check) => `${check.name} (${check.outcome.toLowerCase()})`).join(", ")}.`,
+    );
+  }
+  if (input.changedFiles > input.files.length) {
+    reasons.push(`GitHub listed ${input.files.length} of its ${input.changedFiles} files.`);
+  }
+  // Executable `.github/workflows/*.yml` files always stay gated behind manual approval because
+  // GitHub's Pull Request merge API pins only expectedHeadOid and cannot pin baseRef/baseSha at merge time.
+  // A rename is checked at both ends, so moving a migration out of its folder still counts.
+  const sensitive = input.files.flatMap((file) => {
+    if (hasAnchoredTestProof && isTestOnlyMigrationFile(file)) return [];
+    if (hasAnchoredTestProof && input.taskGrant?.kind === "owner" && isTestOnlyAccessFile(file)) {
+      return [];
+    }
+    if (
+      file.previousPath === undefined &&
+      CONVEX_SCHEMA_FILE.test(file.path) &&
+      (input.convexSchemaSafety === "comment_only" ||
+        (input.convexSchemaSafety === "additive" && input.taskGrant?.kind === "owner"))
+    ) {
+      return [];
+    }
+    return [file.path, file.previousPath].flatMap((path) => {
+      if (path === undefined || path === "") return [];
+      const area = nukoSensitiveArea(path);
+      return area === null ? [] : [{ path, area }];
+    });
+  });
+  if (sensitive.length > 0) {
+    const areas = [...new Set(sensitive.map((file) => file.area))];
+    reasons.push(
+      `It touches ${areas.join(", ")}: ${sensitive.map((file) => file.path).join(", ")}.`,
+    );
+  }
+  if (input.proof.checks.length === 0) reasons.push("The proof lists no tests or checks that ran.");
+  if (failed.length > 0 && !flakeCleared) {
+    reasons.push(`The proof lists failed checks: ${failed.map((check) => check.name).join(", ")}.`);
+  }
+  const touchesMdx = input.files.some(
+    (file) =>
+      /\.mdx$/iu.test(file.path) ||
+      (file.previousPath !== undefined && /\.mdx$/iu.test(file.previousPath)),
+  );
+  if (touchesMdx && !hasAnchoredTestProof) {
+    reasons.push("It changes an executable MDX page, but the proof lists no passing test run.");
+  }
+  const visualProofs = [...input.proof.screenshots, ...(input.bodyVisualProofs ?? [])];
+  if (
+    input.files.some(
+      (file) =>
+        isUiFile(file.path) || (file.previousPath !== undefined && isUiFile(file.previousPath)),
+    ) &&
+    !visualProofs.some(nukoIsVisualProof)
+  ) {
+    reasons.push("It changes what people see, but the proof has no screenshot or recording.");
+  }
+  return { autoMerge: reasons.length === 0, reasons, sensitive };
+};

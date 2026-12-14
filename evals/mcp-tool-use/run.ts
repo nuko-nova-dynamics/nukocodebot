@@ -10,6 +10,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeUtil from "node:util";
 import * as NodeVM from "node:vm";
 import * as NodeZlib from "node:zlib";
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -17,6 +18,7 @@ import {
   ComposerContextRecord,
   DeviceOperationError,
   DeviceSummary,
+  NukoBotTools,
   OrchestratorMcpTaskRole,
   PreviewAutomationError,
   PreviewAutomationUnavailableError,
@@ -36,7 +38,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { Tool } from "effect/ai";
 import * as McpSchema from "effect/ai/McpSchema";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { HttpClient, HttpClientRequest } from "effect/http";
 
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
@@ -46,6 +48,7 @@ import {
   EnvironmentId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   PullRequestState,
+  StandbyHandBack, // nuko:
   ThreadId,
 } from "@t3tools/contracts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -56,6 +59,34 @@ import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
 import { withInlineContext } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
+import { BotToolkit } from "../../apps/server/src/mcp/toolkits/bot/tools.ts";
+import { NukoMaintenanceToolkit } from "../../apps/server/src/nuko/maintenanceStatus.ts";
+import { botMemoryEvalToolkits } from "../nuko/memory/fixtures.ts";
+import { appendRecall } from "../../apps/server/src/nuko/memory/turnMemory.ts"; // nuko:
+import { nukoSharedMemoryNotice } from "../../apps/server/src/nuko/memory/setupNudge.ts"; // nuko:
+import {
+  handBackContext,
+  handBackEntries,
+} from "../../apps/server/src/nuko/standby/handBackPrompt.ts"; // nuko:
+import { standbyReplyPrompt } from "../../apps/server/src/nuko/standby/replyPrompt.ts"; // nuko:
+import { standbySummaryPrompt } from "../../apps/server/src/nuko/standby/summaryPrompt.ts"; // nuko:
+import { RoutineToolkit } from "../../apps/server/src/nuko/routines/tools.ts"; // nuko: routines
+import { ThreadMoveToolkit } from "../../apps/server/src/nuko/threadProjectMove/tools.ts"; // nuko:
+import { heartbeatRunText } from "../../apps/server/src/nuko/routines/heartbeat.ts"; // nuko:
+import { routineRunText } from "../../apps/server/src/nuko/routines/routineRunText.ts"; // nuko:
+import { WorkflowToolkit } from "../../apps/server/src/mcp/toolkits/workflow/tools.ts";
+import { nukoWorkerTurnInstructions } from "../../packages/provider-core/src/nuko/workerInstructions.ts"; // nuko:
+import {
+  NukoBotTurn,
+  nukoRenderBotTurnNote,
+} from "../../packages/contracts/src/nuko/botTurnNote.ts"; // nuko:
+import { botSessionInstructions } from "../../apps/server/src/bots/botInstructions.ts";
+import { renderOwnerJson, setNukoOwner } from "../../apps/server/src/nuko/owner.ts"; // nuko:
+import { nukoCodexRuleEntries } from "../../apps/server/src/nuko/sessionRules.ts"; // nuko:
+import {
+  nukoCarriedSkillsNote,
+  nukoUnavailableToolsNote,
+} from "../../apps/server/src/nuko/botTools/resolve.ts"; // nuko:
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
 import { FeedbackToolkit } from "../../apps/server/src/mcp/toolkits/feedback/tools.ts";
 import {
@@ -107,6 +138,37 @@ import {
   SecretExpect,
   secretDiagnostics,
 } from "./secret-grading.ts";
+/** nuko: every regex a case's checks or mocks hold that JavaScript rejects, as "<id>: <pattern>". */
+const NUKO_REGEX_KEYS = new Set([
+  "textMust",
+  "textMustNot",
+  "finalTextMust",
+  "finalTextMustNot",
+  "shellMust",
+  "shellMustNot",
+  "match",
+]);
+function nukoInvalidPatterns(testCase: { readonly id: string }): Array<string> {
+  const invalid: Array<string> = [];
+  const check = (pattern: string) => {
+    try {
+      RegExp(pattern);
+    } catch {
+      invalid.push(`${testCase.id}: ${pattern}`);
+    }
+  };
+  const walk = (value: unknown, regexKey: boolean): void => {
+    if (typeof value === "string") {
+      if (value.startsWith("re:")) check(value.slice(3));
+      else if (regexKey) check(value);
+    } else if (Array.isArray(value)) for (const item of value) walk(item, regexKey);
+    else if (value !== null && typeof value === "object")
+      for (const [key, item] of Object.entries(value)) walk(item, NUKO_REGEX_KEYS.has(key));
+  };
+  walk(testCase, false);
+  return invalid;
+}
+
 /** Agent models by id, with the display name a harness gives them. */
 const MODELS = {
   "claude-sonnet-5-5": "Sonnet 5.5",
@@ -363,6 +425,12 @@ const McpToolUseWorld = Schema.StructWithRest(
   Rest,
 );
 
+const HeartbeatResult = Schema.Struct({
+  kind: Schema.String,
+  text: Schema.String,
+  at: Schema.String,
+}); // nuko:
+
 /** One fake thread, one JSON object per line in a case file. */
 export const McpToolUseCase = Schema.Struct({
   id: Schema.String,
@@ -381,6 +449,8 @@ export const McpToolUseCase = Schema.Struct({
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     context: Schema.optional(Schema.String),
+    nukoBotTurn: Schema.optional(NukoBotTurn), // nuko: The server's record on a Bot's message.
+    nukoWorkerInstructions: Schema.optional(Schema.Literal(true)), // nuko:
     priorTurns: Schema.optional(
       Schema.Array(
         Schema.Struct({
@@ -402,6 +472,12 @@ export const McpToolUseCase = Schema.Struct({
     shellMocks: Schema.optional(
       Schema.Array(Schema.Struct({ match: Schema.String, output: Schema.String })),
     ),
+    /** The thread is a Bot: T3 lists Bot tools and adds Bot instructions to each turn. */
+    bot: Schema.optional(Schema.Literal(true)),
+    /** nuko: no shared memory engine is set up, so T3 lists no memory tools. */
+    nukoMemoryOff: Schema.optional(Schema.Literal(true)),
+    /** nuko: with `nukoMemoryOff`, the server found the memory setup nudge due on this read. */
+    nukoMemoryNudge: Schema.optional(Schema.Literal(true)),
     /** The thread is a side chat's first turn: T3 puts the parent's digest ahead of `prompt`. */
     sideChat: Schema.optional(
       Schema.Struct({ parentThreadId: Schema.String, digest: Schema.Array(Schema.String) }),
@@ -409,6 +485,69 @@ export const McpToolUseCase = Schema.Struct({
   }),
   /** Empty to resume a top-level thread without side-chat context after its last tool result. */
   prompt: Schema.String,
+  /**
+   * nuko: the thread is a Bot's heartbeat run. `prompt` is its checklist; Nuko's heartbeat and
+   * routine run text, built from this snapshot, follow it, and T3 lists the Bot's read-only tools.
+   */
+  nukoHeartbeat: Schema.optional(
+    Schema.Struct({
+      botName: Schema.String,
+      snapshot: Schema.Struct({
+        at: Schema.String,
+        today: Schema.optional(Schema.String),
+        openWork: Schema.Array(Contracts.NukoOpenWorkItem),
+        openWorkHidden: Schema.Number,
+        goals: Schema.optional(Schema.Array(Contracts.NukoBotGoal)),
+        projects: Schema.Array(Schema.String),
+        routines: Schema.Array(
+          Schema.Struct({ title: Schema.String, result: Schema.NullOr(HeartbeatResult) }),
+        ),
+        lastHeartbeat: Schema.NullOr(HeartbeatResult),
+        lastReportedHeartbeat: Schema.optional(Schema.NullOr(HeartbeatResult)),
+        nuko: Schema.NullOr(Schema.Array(Schema.String)),
+      }),
+    }),
+  ),
+  nukoHandBack: Schema.optional(StandbyHandBack), // nuko: use the same historical context as a home turn
+  nukoStandbyReply: Schema.optional(
+    Schema.Struct({
+      name: Schema.String,
+      preferences: Schema.String,
+      summary: Schema.String,
+      memory: Schema.String,
+      tools: Schema.optional(NukoBotTools),
+    }),
+  ), // nuko: use the tool-free stand-in prompt
+  nukoSummary: Schema.optional(
+    Schema.Struct({
+      previous: Schema.String,
+      entries: Schema.Array(
+        Schema.Struct({ speaker: Schema.Literals(["user", "agent", "bot"]), text: Schema.String }),
+      ),
+    }),
+  ), // nuko:
+  /** A Bot's own names missing on this machine, listed in its turn as Nuko lists them. */
+  nukoMissingTools: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        kind: Schema.Literals(["skill", "mcpServer", "secret"]),
+        name: Schema.String,
+        detail: Schema.String,
+      }),
+    ),
+  ), // nuko:
+  /** A Bot's skills its provider can't load itself, listed in its turn as Nuko lists them. */
+  nukoCarriedSkills: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        description: Schema.optional(Schema.String),
+        path: Schema.String,
+      }),
+    ),
+  ), // nuko:
+  /** Lines a Bot's own memory recalled for this turn, added after its rules as Nuko adds them. */
+  nukoRecalled: Schema.optional(Schema.Array(Schema.String)), // nuko:
   /** Records for the context chips `prompt` links, projected as T3 sends them. */
   promptContext: Schema.optional(Schema.Struct({ records: Schema.Array(ComposerContextRecord) })),
   expect: McpToolUseExpect,
@@ -538,6 +677,12 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   DeviceToolkit,
   HtmlToolkit,
   MessageToolkit,
+  BotToolkit,
+  NukoMaintenanceToolkit, // nuko: include maintenance status in bot evals
+  ...botMemoryEvalToolkits(), // nuko: include memory tools in mocked bot evals
+  RoutineToolkit, // nuko: a Bot's routine tools
+  ThreadMoveToolkit, // nuko: moving threads between projects
+  WorkflowToolkit,
 ].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
 // McpHttpServer decodes arguments with each tool's JSON codec, which drops undeclared keys.
 const t3InputDecoders = new Map(
@@ -595,6 +740,26 @@ const hiddenFromSubagents = enabledWhen(McpInvocationContext.hiddenFromSubagents
 const hiddenWhileFeedbackOff = enabledWhen(McpInvocationContext.hiddenWhileFeedbackOff);
 // T3 lists PR and CI tools only to a thread whose project is on a forge it reads.
 const hiddenWithoutForge = enabledWhen(McpInvocationContext.hiddenWithoutForge);
+// nuko: T3 lists the memory tools only where a shared memory engine is set up.
+const memoryToolNames = new Set(
+  botMemoryEvalToolkits().flatMap((toolkit) =>
+    Object.values(toolkit.tools).map((tool: Tool.Any) => `${T3_PREFIX}${tool.name}`),
+  ),
+);
+// nuko: T3 keeps these in code but lists them to no thread, and these only to a routine that
+// opted in to its Bot's memory, which no eval case runs as.
+const hiddenFromAll = new Set([
+  ...enabledWhen(McpInvocationContext.hiddenFromAll),
+  ...enabledWhen(McpInvocationContext.memoryRoutineOnly),
+]);
+// T3 lists these only to a Bot thread.
+// nuko: and these to a Bot thread and its heartbeat run.
+const heartbeatReads = enabledWhen(McpInvocationContext.hiddenFromNonBotsExceptHeartbeats);
+const botOnly = new Set([
+  ...enabledWhen(McpInvocationContext.hiddenFromNonBots),
+  ...enabledWhen(McpInvocationContext.hiddenFromThreadsExceptBots),
+  ...heartbeatReads,
+]);
 /**
  * `tools` is T3 as shipped. `raw` takes away T3's PR, CI and issue tools and their instructions,
  * so the agent works the forge with CLIs alone, to measure what the tools save.
@@ -611,17 +776,27 @@ const forArm = (value: string, arm: Arm | undefined) =>
   arm === "raw" ? value.replace(`\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`, "") : value;
 const visibleT3Tools = (options: {
   readonly subagent?: boolean;
+  readonly bot?: boolean;
+  readonly heartbeat?: boolean; // nuko:
+  readonly memoryOff?: boolean; // nuko:
   readonly forge?: boolean;
   readonly agentFeedback?: Contracts.AgentFeedbackMode;
   readonly arm?: Arm;
 }) =>
-  t3Tools.filter(
-    (tool) =>
-      !(options.arm === "raw" && forgeToolNames.has(tool.name)) &&
-      ((options.agentFeedback ?? "off") !== "off" || !hiddenWhileFeedbackOff.has(tool.name)) &&
-      (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
-      !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
-  );
+  t3Tools
+    .filter(
+      (tool) =>
+        !(options.arm === "raw" && forgeToolNames.has(tool.name)) &&
+        !hiddenFromAll.has(tool.name) && // nuko:
+        !(options.memoryOff === true && memoryToolNames.has(tool.name)) && // nuko:
+        (options.bot === true ||
+          !botOnly.has(tool.name) ||
+          (options.heartbeat === true && heartbeatReads.has(tool.name))) && // nuko:
+        ((options.agentFeedback ?? "off") !== "off" || !hiddenWhileFeedbackOff.has(tool.name)) &&
+        (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
+        !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
+    )
+    .map((tool) => renderOwnerJson(tool)); // nuko: owner tokens, as McpHttpServer renders them
 
 /**
  * T3's Claude Code options for an eval thread: its system prompt append and its hooks. `device` and
@@ -633,6 +808,7 @@ const claudeQueryOptions = (
   device = true,
   browser = true,
   agentFeedback: Contracts.AgentFeedbackMode = "off",
+  bot = false,
 ) => {
   // Refs whose text follows a capability read its flag; older ones ignore it.
   const input: Parameters<typeof makeClaudeQueryOptions>[0] & {
@@ -647,6 +823,8 @@ const claudeQueryOptions = (
     agentFeedback,
     deviceToolsAvailable: device,
     browserToolsAvailable: browser,
+    // nuko: a Bot's rules ride its system prompt, as each Bot session's do.
+    ...(bot ? { nukoSessionInstructions: botSessionInstructions() } : {}),
   };
   return makeClaudeQueryOptions(input);
 };
@@ -657,8 +835,9 @@ export const t3SystemAppend = (
   device = true,
   browser = true,
   agentFeedback: Contracts.AgentFeedbackMode = "off",
+  bot = false,
 ) => {
-  const { systemPrompt } = claudeQueryOptions(model, device, browser, agentFeedback);
+  const { systemPrompt } = claudeQueryOptions(model, device, browser, agentFeedback, bot);
   if (isRecord(systemPrompt) && systemPrompt.type === "preset" && systemPrompt.append) {
     return systemPrompt.append;
   }
@@ -701,12 +880,13 @@ export const t3SubagentContext = async (model: Model, device = true, browser = t
  */
 const t3ContextReport = (model: Model) => {
   const size = (chars: number) => `${chars} chars (~${Math.round(chars / 4)} tokens)`;
-  const descriptions = t3Tools.reduce((sum, tool) => sum + valueText(tool.description).length, 0);
-  const schemas = JSON.stringify(t3Tools).length;
+  const tools = t3Tools.map((tool) => renderOwnerJson(tool)); // nuko: owner tokens rendered
+  const descriptions = tools.reduce((sum, tool) => sum + valueText(tool.description).length, 0);
+  const schemas = JSON.stringify(tools).length;
   return [
     `- T3 context: system text ${size((isCodex(model) ? JSON.stringify(buildCodexAdditionalContext({ model }, { browser: true, device: true })) : t3SystemAppend(model)).length)}`,
     `tool descriptions ${size(descriptions)}`,
-    `full tool schemas ${size(schemas)} across ${t3Tools.length} tools.`,
+    `full tool schemas ${size(schemas)} across ${tools.length} tools.`,
   ].join(", ");
 };
 
@@ -740,6 +920,9 @@ export const buildBase = (
     readonly model: Model;
     readonly keepUserInstructions: boolean;
     readonly subagent?: boolean;
+    readonly bot?: boolean;
+    readonly heartbeat?: boolean; // nuko:
+    readonly memoryOff?: boolean; // nuko:
     readonly forge?: boolean;
     /** A native subagent starts from its task: T3 appends nothing to its system prompt. */
     readonly nativeSubagent?: boolean;
@@ -776,7 +959,13 @@ export const buildBase = (
   const append = options.nativeSubagent
     ? ""
     : forArm(
-        t3SystemAppend(model, options.deviceAccess, options.browserAccess, options.agentFeedback),
+        t3SystemAppend(
+          model,
+          options.deviceAccess,
+          options.browserAccess,
+          options.agentFeedback,
+          options.bot === true,
+        ),
         options.arm,
       );
   const modelLine = `You are powered by the model named ${MODELS[model]}. The exact model ID is ${model}.`;
@@ -842,6 +1031,9 @@ const buildCodexBase = (
     readonly keepUserInstructions: boolean;
     readonly effort?: string | undefined;
     readonly subagent?: boolean;
+    readonly bot?: boolean;
+    readonly heartbeat?: boolean; // nuko:
+    readonly memoryOff?: boolean; // nuko:
     readonly forge?: boolean;
     /** false: the thread has no agent device access, so T3's text leaves devices out. */
     readonly deviceAccess?: boolean;
@@ -891,8 +1083,10 @@ const buildCodexBase = (
     },
     { browser: options.browserAccess ?? true, device: options.deviceAccess ?? true },
   );
+  // nuko: a Bot's rules go in Codex's additional context, as each Bot session's do.
+  const rules = options.bot === true ? nukoCodexRuleEntries(botSessionInstructions()) : {};
   input.push(
-    ...Object.entries(context).map(([key, entry]) =>
+    ...Object.entries({ ...context, ...rules }).map(([key, entry]) =>
       message(`<${key}>${forArm(entry.value, options.arm)}</${key}>`),
     ),
   );
@@ -1129,6 +1323,15 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
  * A `{"$byArgs": [{"args": {...}, "result": ...}]}` mock answers with the first entry whose `args`
  * match the call partially, as `expect` matches them; with none, the runner's default.
  */
+/**
+ * nuko: with shared memory off, a memory read says so in the server's own words. A mock's own
+ * `sharedMemory` wins, to replay an older text against this one.
+ */
+const nukoMemoryReadMock = (setup: McpToolUseCase["setup"], name: string, mock: unknown): unknown =>
+  name === "t3_bot_memory_read" && setup.nukoMemoryOff === true && isRecord(mock)
+    ? { ...nukoSharedMemoryNotice({}, setup.nukoMemoryNudge === true), ...mock }
+    : mock;
+
 const nextMock = (sample: Sample, name: string, mock: unknown, input: unknown) => {
   if (isRecord(mock) && Array.isArray(mock.$byArgs)) {
     const hit = mock.$byArgs.find((entry) => isRecord(entry) && matches(entry.args ?? {}, input));
@@ -1256,6 +1459,9 @@ export const buildMessages = (sample: Sample) => {
       ? "You are a subagent started by the parent agent's Agent tool. Your final message goes to the parent agent, not to the user."
       : undefined,
     context,
+    ...(testCase.setup.nukoBotTurn !== undefined || testCase.setup.nukoWorkerInstructions === true
+      ? nukoWorkerTurnInstructions()
+      : []), // nuko:
   ];
   const reminders = base.reminders.toSpliced(base.gitStatusAt, 0, reminder(gitStatus(testCase)));
   push("user", ...reminders, ...notes.flatMap((note) => (note ? [reminder(note)] : [])));
@@ -1299,15 +1505,86 @@ export const buildMessages = (sample: Sample) => {
     }
     if (turn.text) push(turn.role, text(turn.text));
   }
-  const userText =
-    testCase.promptContext === undefined
-      ? testCase.prompt
-      : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
+  const userText = testCase.nukoStandbyReply
+    ? standbyReplyPrompt(
+        {
+          ...testCase.nukoStandbyReply,
+          notes: [],
+          workers: [],
+          botConfig: { tools: testCase.nukoStandbyReply.tools },
+        },
+        [],
+        testCase.prompt,
+        [{ text: testCase.nukoStandbyReply.memory }],
+        false,
+      )
+    : testCase.nukoSummary
+      ? standbySummaryPrompt(testCase.nukoSummary.previous, testCase.nukoSummary.entries)
+      : testCase.nukoHeartbeat
+        ? routineRunText({
+            botName: testCase.nukoHeartbeat.botName,
+            title: "Heartbeat",
+            prompt: testCase.prompt,
+            builtIn: heartbeatRunText(testCase.nukoHeartbeat.snapshot),
+          }) // nuko:
+        : testCase.promptContext === undefined
+          ? testCase.prompt
+          : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
+  const carriedNote = [
+    testCase.nukoMissingTools === undefined
+      ? undefined
+      : nukoUnavailableToolsNote(
+          testCase.nukoMissingTools.map((check) => ({ ...check, status: "missing" as const })),
+          null,
+        ),
+    testCase.nukoCarriedSkills === undefined
+      ? undefined
+      : nukoCarriedSkillsNote(
+          testCase.nukoCarriedSkills.map((skill) => ({ ...skill, userInvokedOnly: false })),
+        ),
+  ]
+    .filter((note): note is string => note !== undefined)
+    .join("\n\n");
+  const botText =
+    testCase.setup.bot === undefined || carriedNote === ""
+      ? userText
+      : `${userText}\n\n${carriedNote}`; // nuko:
+  const standbyContext =
+    testCase.nukoHandBack === undefined
+      ? undefined
+      : handBackContext([...handBackEntries(testCase.nukoHandBack)]); // nuko:
+  const inlineHistory = sideChatContext ?? standbyContext;
+  const recalled =
+    testCase.nukoRecalled === undefined
+      ? botText
+      : appendRecall(
+          botText,
+          testCase.nukoRecalled.map((text) => ({ engine: "hindsight", memory: "own", text })),
+          [],
+        ); // nuko:
   const prompt =
-    sideChatContext === undefined ? userText : withInlineContext(sideChatContext, userText);
+    inlineHistory === undefined ? recalled : withInlineContext(inlineHistory, recalled);
   const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });
-  if (testCase.prompt !== "")
-    push("user", text(role === "delegated-child" ? childPrompt() : prompt));
+  if (testCase.prompt !== "") {
+    const message = role === "delegated-child" ? childPrompt() : prompt;
+    push(
+      "user",
+      text(
+        testCase.setup.nukoBotTurn === undefined
+          ? message
+          : (nukoRenderBotTurnNote(
+              {
+                nukoBotTurn: testCase.setup.nukoBotTurn,
+                linkedSender: { environmentId: "home", threadId: "bot:release" },
+              },
+              true,
+              '[T3 Code: the agent in T3 thread "bot:release" on linked environment "home" sent this message, not the user.]',
+              message,
+              false,
+            ) ?? message),
+      ),
+    ); // nuko:
+  }
   // Claude Code gives a subagent its SubagentStart hooks' context as a reminder after the task.
   if (native && base.subagentContext) {
     push("user", reminder(`SubagentStart hook additional context: ${base.subagentContext}`));
@@ -2228,6 +2505,8 @@ type Config = {
   readonly apiKey: string;
   readonly model: Model;
   readonly proxy?: { readonly url: string; readonly headers: Readonly<Record<string, string>> };
+  /** nuko: Claude requests go here instead of the paid API, from T3CODE_EVAL_ANTHROPIC_BASE_URL. */
+  readonly anthropic?: { readonly url: string; readonly headers: Readonly<Record<string, string>> };
   readonly effort: string;
   readonly maxSteps: number;
   readonly shellModel: ShellModel;
@@ -2253,7 +2532,11 @@ const simulate = Effect.fn("evaluateMcpToolUse.simulate")(function* (
   if (output === undefined) {
     const body = shellRequest(sample, call, config.shellModel);
     const response = isPricedModel(config.shellModel)
-      ? yield* callModel(config.apiKey, body, config.apiKey ? undefined : config.proxy)
+      ? yield* callModel(
+          config.apiKey,
+          body,
+          config.anthropic ?? (config.apiKey ? undefined : config.proxy), // nuko:
+        )
       : yield* callCodex(config, shellResponsesRequest(body));
     addUsage(sample.shellUsage, response.usage);
     output = shellOutput(response.content);
@@ -2506,7 +2789,11 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
   ) {
     return failed("Give `themeId`, `appearance`, or both. `theme` needs a `themeId`.");
   }
-  const mock = nextMock(sample, name, testCase.setup.mocks?.[name], input);
+  const mock = nukoMemoryReadMock(
+    testCase.setup,
+    name,
+    nextMock(sample, name, testCase.setup.mocks?.[name], input),
+  ); // nuko:
   if (isT3Name(call.name) && PREVIEW_TOOLS.has(name)) {
     if (testCase.setup.world?.browserAgentAccess === false)
       return failed(
@@ -3147,7 +3434,11 @@ const runSample = Effect.fn("evaluateMcpToolUse.runSample")(function* (
     modelCalls++;
     const response = input
       ? yield* callCodex(config, codexRequest(base, input))
-      : yield* callModel(config.apiKey, requestBody(sample, config.effort, messages));
+      : yield* callModel(
+          config.apiKey,
+          requestBody(sample, config.effort, messages),
+          config.anthropic, // nuko:
+        );
     addUsage(usage, response.usage);
     if ("raw" in response) {
       input?.push(...response.raw);
@@ -3400,6 +3691,8 @@ const Flags = Schema.Struct({
   "stop-on-regression": Schema.Boolean,
   "regression-budget": Schema.optional(PositiveIntOrZero),
   context: Schema.Boolean,
+  "owner-name": Contracts.NukoOwnerName, // nuko:
+  "owner-pronouns": Schema.optional(Contracts.NukoOwnerPronouns), // nuko:
 });
 const decodeFlags = Schema.decodeUnknownEffect(Flags);
 const decodeCapture = Schema.decodeUnknownEffect(Schema.fromJsonString(Capture));
@@ -3443,9 +3736,24 @@ const main = Effect.gen(function* () {
       "regression-budget": string,
       // Prints the size of T3's text and tool schemas, then exits. Needs no template or key.
       context: { type: "boolean", default: false },
+      // nuko: who the Bots work for, as Settings sets it. The default names no one ("the owner").
+      // Unset pronouns are they, as in Settings. An empty name is unset: the text says "the user".
+      "owner-name": { ...string, default: "the owner" },
+      "owner-pronouns": string,
+      // nuko: Prints the agent and proxy shell models this harness runs, as JSON, then exits.
+      models: { type: "boolean", default: false },
     },
   });
+  if (values.models) {
+    const models = { models: Object.keys(MODELS), proxyShellModels: PROXY_SHELL_MODELS };
+    process.stdout.write(`${yield* encodeJson(models)}\n`);
+    return;
+  }
   const flags = yield* decodeFlags({ template: "", ...values });
+  setNukoOwner({
+    name: flags["owner-name"],
+    pronouns: flags["owner-pronouns"] ?? Contracts.DEFAULT_NUKO_OWNER.pronouns,
+  }); // nuko:
   if (flags.context) {
     process.stdout.write(`${t3ContextReport(flags.model)}\n`);
     return;
@@ -3492,6 +3800,10 @@ const main = Effect.gen(function* () {
   const armCases = selectedCases.filter(({ id }) => !unreplayable.includes(id));
   if (armCases.length === 0)
     return yield* Effect.die(new Error("No selected case can run with --arm raw."));
+  // nuko: a pattern JavaScript rejects fails here, before any model call spends a sample.
+  const invalidPatterns = armCases.flatMap((testCase) => nukoInvalidPatterns(testCase));
+  if (invalidPatterns.length > 0)
+    return yield* Effect.die(new Error(`Invalid regexes:\n${invalidPatterns.join("\n")}`));
   const selected = yield* Effect.forEach(armCases, (testCase) =>
     Effect.gen(function* () {
       const priorTurns = yield* Effect.forEach(testCase.setup.priorTurns ?? [], (turn) =>
@@ -3531,7 +3843,10 @@ const main = Effect.gen(function* () {
     deviceAccess: boolean,
     browserAccess: boolean,
     forge: boolean,
+    bot: boolean,
     agentFeedback: Contracts.AgentFeedbackMode = "off",
+    heartbeat = false, // nuko:
+    memoryOff = false, // nuko:
   ): Effect.Effect<Base, Schema.SchemaError> =>
     codex
       ? decodeCodexCapture(template).pipe(
@@ -3541,6 +3856,9 @@ const main = Effect.gen(function* () {
               keepUserInstructions,
               effort: flags.effort,
               subagent: role === "delegated-child",
+              bot,
+              heartbeat,
+              memoryOff,
               forge,
               deviceAccess,
               browserAccess,
@@ -3556,6 +3874,9 @@ const main = Effect.gen(function* () {
               keepUserInstructions,
               subagent: role === "delegated-child",
               nativeSubagent: role === "native-subagent",
+              bot,
+              heartbeat,
+              memoryOff,
               forge,
               deviceAccess,
               browserAccess,
@@ -3570,15 +3891,18 @@ const main = Effect.gen(function* () {
           }),
         );
   // Codex has no native subagents; its cases with that role run as top-level threads.
-  const baseKey = ({ setup }: McpToolUseCase) =>
-    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? "off"}`;
-  const base = yield* buildFor("top", true, true, true);
-  const bases = new Map<string, Base>([["top:true:true:true:off", base]]);
+  const baseKey = ({ setup, nukoHeartbeat }: McpToolUseCase) =>
+    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.bot !== undefined}:${setup.world?.agentFeedback ?? "off"}:${nukoHeartbeat !== undefined}:${setup.nukoMemoryOff === true}`;
+  const base = yield* buildFor("top", true, true, true, false);
+  const bases = new Map<string, Base>([["top:true:true:true:false:off:false:false", base]]);
   for (const testCase of selected) {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;
-    const [role, device, browser, forge, feedback] = key.split(":") as [
+    const [role, device, browser, forge, bot, feedback, heartbeat, memoryOff] = key.split(":") as [
       McpToolUseCase["setup"]["role"],
+      string,
+      string,
+      string,
       string,
       string,
       string,
@@ -3591,7 +3915,10 @@ const main = Effect.gen(function* () {
         device === "true",
         browser === "true",
         forge === "true",
+        bot === "true",
         feedback as Contracts.AgentFeedbackMode,
+        heartbeat === "true", // nuko:
+        memoryOff === "true", // nuko:
       ),
     );
   }
@@ -3614,13 +3941,22 @@ const main = Effect.gen(function* () {
   // oxlint-disable-next-line t3code/prefer-redacted-config -- the runner strips this key from its own output through privateValues
   const apiKey = yield* Config.String("ANTHROPIC_API_KEY").pipe(Config.withDefault(""));
   const out = flags.out;
-  if ((!apiKey && !codex) || out === undefined) {
+  // nuko: an Anthropic-compatible proxy (such as the claude_px relay) instead of the paid API.
+  const anthropicBaseUrl = yield* Config.String("T3CODE_EVAL_ANTHROPIC_BASE_URL").pipe(
+    Config.withDefault(""),
+  );
+  const anthropic = anthropicBaseUrl
+    ? { url: `${anthropicBaseUrl.replace(/\/+$/, "")}/v1`, headers: {} }
+    : undefined;
+  if ((!apiKey && !codex && !anthropic) || out === undefined) {
     const message =
-      "Set ANTHROPIC_API_KEY and pass --out <directory>. ANTHROPIC_AUTH_TOKEN and ANTHROPIC_BASE_URL are never used; set T3CODE_EVAL_ANTHROPIC_URL to use another endpoint.";
+      "Set ANTHROPIC_API_KEY or T3CODE_EVAL_ANTHROPIC_BASE_URL, and pass --out <directory>. ANTHROPIC_AUTH_TOKEN and ANTHROPIC_BASE_URL are never used; set T3CODE_EVAL_ANTHROPIC_URL to use another endpoint.";
     return yield* Effect.die(new Error(message));
   }
   const config: Config = {
-    apiKey,
+    // nuko: on the proxy route the paid key is never sent, so it is not kept.
+    apiKey: anthropic ? "" : apiKey,
+    ...(anthropic ? { anthropic } : {}),
     model: flags.model,
     ...(codex || !isPricedModel(flags["shell-model"]) ? { proxy: proxyConfig() } : {}),
     effort,
@@ -3676,12 +4012,18 @@ const main = Effect.gen(function* () {
           ),
         }),
         onSuccess: (sample) => {
-          const checks = gradeSample(
-            testCase.expect,
-            sample,
-            pastedText(testCase),
-            worldFilePaths(testCase),
-          );
+          // nuko: a grader that throws errors this sample, not the run.
+          let checks: ReturnType<typeof gradeSample>;
+          try {
+            checks = gradeSample(
+              testCase.expect,
+              sample,
+              pastedText(testCase),
+              worldFilePaths(testCase),
+            );
+          } catch (cause) {
+            return { ...identity, ...usage, pass: false, error: `Grader: ${String(cause)}` };
+          }
           const { secret } = testCase.expect;
           return {
             ...identity,
@@ -3715,10 +4057,21 @@ const main = Effect.gen(function* () {
     : selected;
   const rows: Array<Effect.Success<ReturnType<typeof runOne>>> = [];
   const regressions: Array<string> = [];
+  // nuko: results are appended as each case finishes, so a crash keeps the samples spent so far.
+  yield* fs.makeDirectory(out, { recursive: true });
+  const resultsFile = path.join(out, "results.jsonl");
+  yield* fs.writeFileString(resultsFile, "");
   yield* Effect.forEach(
     ordered,
     (testCase) =>
       runCase(testCase).pipe(
+        Effect.tap((caseRows) =>
+          Effect.forEach(caseRows, (row) => encodeJson(row)).pipe(
+            Effect.flatMap((lines) =>
+              fs.writeFileString(resultsFile, `${lines.join("\n")}\n`, { flag: "a" }),
+            ),
+          ),
+        ),
         Effect.flatMap((caseRows) => {
           rows.push(...caseRows);
           // A case whose samples all errored has no rate, so it is no regression either.
@@ -3730,9 +4083,15 @@ const main = Effect.gen(function* () {
         }),
       ),
     { concurrency: flags.concurrency, discard: true },
-  ).pipe(Effect.ignore);
+    // nuko: only the regression stop (a case id) is expected; a failed results write fails the run.
+  ).pipe(
+    Effect.catchIf(
+      (error): error is string => typeof error === "string",
+      () => Effect.void,
+    ),
+  );
   const samples = flags.samples === undefined ? "2-3 (adaptive)" : flags.samples;
-  const header = `Commit \`${commit}\`, ${flags.model} at ${effort} effort, user instructions ${flags["user-instructions"]}, arm ${flags.arm}, ${samples} samples per case, template \`${path.basename(templatePath)}\``;
+  const header = `Commit \`${commit}\`, ${flags.model} at ${effort} effort, user instructions ${flags["user-instructions"]}, arm ${flags.arm}, ${samples} samples per case, template \`${path.basename(templatePath)}\`, owner ${flags["owner-name"] === "" ? "unset" : `${flags["owner-name"]} (${flags["owner-pronouns"] ?? Contracts.DEFAULT_NUKO_OWNER.pronouns})`}`; // nuko: owner
   const finished = new Set(rows.map((row) => row.id)).size;
   const stopped =
     regressions.length === 0
@@ -3749,7 +4108,6 @@ const main = Effect.gen(function* () {
     },
     flags.baseline === undefined ? undefined : baseline,
   );
-  yield* fs.makeDirectory(out, { recursive: true });
   const lines = yield* Effect.forEach(rows, (row) => encodeJson(row));
   yield* fs.writeFileString(path.join(out, "results.jsonl"), `${lines.join("\n")}\n`);
   yield* fs.writeFileString(path.join(out, "summary.md"), summary);
@@ -3759,7 +4117,8 @@ const main = Effect.gen(function* () {
 if (import.meta.main) {
   main.pipe(
     Effect.provide(
-      Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer, FetchHttpClient.layer),
+      // nuko: undici, not fetch: local relays refuse the Sec-Fetch-Mode header fetch always sends.
+      Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer, NodeHttpClient.layerUndici),
     ),
     NodeRuntime.runMain,
   );

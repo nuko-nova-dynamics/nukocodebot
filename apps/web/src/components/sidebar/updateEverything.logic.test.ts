@@ -8,6 +8,7 @@ import {
   describeUpdateCapsule,
   resolveFleetTargetVersion,
   resolveRestoredRetry,
+  resolveUpdateRunMachineStatus,
   runUpdateEverything,
   type UpdateEverythingMachine,
   type UpdateRunMachine,
@@ -110,7 +111,7 @@ describe("collectServerUpdateTargets", () => {
       ["no-scope", "no permission"],
       ["busy", "already updating"],
       ["manual", "needs a manual update"],
-      ["wsl-backend", "update T3 Code on that machine"],
+      ["wsl-backend", "update Nuko on that machine"],
     ]);
   });
 });
@@ -221,11 +222,8 @@ describe("collectChannelSwitchTargets", () => {
         `its database has changes ${NIGHTLY} does not support yet; stay on Stable until Nightly has them`,
       ],
       ["old-desktop", "change the update track on that machine"],
-      ["behind-desktop", "update T3 Code on that machine"],
-      [
-        "no-nightly",
-        "Example Corp manages T3 Code updates. Only stable releases can be installed.",
-      ],
+      ["behind-desktop", "update Nuko on that machine"],
+      ["no-nightly", "Example Corp manages Nuko updates. Only stable releases can be installed."],
     ]);
   });
 });
@@ -269,6 +267,31 @@ describe("localSwitchBlockReason", () => {
       "This app cannot switch: its server is not connected, so its database cannot be checked.",
     );
     expect(localSwitchBlockReason(nightly, stable, [], 0, false)).toBeNull();
+  });
+});
+
+describe("resolveUpdateRunMachineStatus", () => {
+  it("shows a handed-off Nuko server as installing until it really restarts", () => {
+    const handedOff: UpdateRunMachine = {
+      environmentId: EnvironmentId.make("home-server"),
+      label: "home-server",
+      updatesProviders: false,
+      server: null,
+      handedOffVersion: "a".repeat(40),
+      startedAt: 0,
+      result: null,
+      failure: null,
+      providerFailure: null,
+    };
+    const running = (stage: "installing" | "resuming") =>
+      ({ status: "running", stage, fromVersion: "b", targetVersion: "a" }) as const;
+
+    expect(resolveUpdateRunMachineStatus(handedOff, "servers", running("installing"))).toBe(
+      "installing",
+    );
+    expect(resolveUpdateRunMachineStatus(handedOff, "servers", running("resuming"))).toBe(
+      "restarting",
+    );
   });
 });
 

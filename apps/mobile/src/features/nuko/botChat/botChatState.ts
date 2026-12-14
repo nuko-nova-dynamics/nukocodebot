@@ -1,0 +1,24 @@
+import { nukoQuestionsWaitingOn } from "@t3tools/client-runtime/nuko/bot-chain";
+import { createBotChatEnvironmentAtoms } from "@t3tools/client-runtime/nuko/bot-chat";
+import type { EnvironmentId } from "@t3tools/contracts";
+import { AsyncResult, Atom } from "effect/reactivity";
+
+import { connectionAtomRuntime } from "../../../connection/runtime";
+
+export const botChatEnvironment = createBotChatEnvironmentAtoms(connectionAtomRuntime);
+
+/** Question cards that wait on the user, per Bot, on the environments in `key` (a JSON array). */
+export const questionsWaitingAtom = Atom.family((key: string) => {
+  const environmentIds = JSON.parse(key) as ReadonlyArray<EnvironmentId>;
+  return Atom.make((get) =>
+    environmentIds.flatMap((environmentId) =>
+      nukoQuestionsWaitingOn(
+        environmentId,
+        AsyncResult.getOrElse(
+          get(botChatEnvironment.questionsWaiting({ environmentId, input: {} })),
+          () => null,
+        ),
+      ),
+    ),
+  );
+});

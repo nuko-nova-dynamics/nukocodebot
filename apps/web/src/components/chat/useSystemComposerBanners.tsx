@@ -1,6 +1,7 @@
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { T, msg, useGT, useMessages } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { nukoUpdateProgressText } from "@t3tools/client-runtime/state/server";
 import { m } from "~/i18n/messages";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { type EnvironmentId } from "@t3tools/contracts";
@@ -155,7 +156,7 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
   const versionMismatchServerLabel =
     versionMismatchServerName !== null
       ? gt`${{ environment: versionMismatchServerName }} server`
-      : gt({ context: "noun, the T3 Code server" })`server`;
+      : gt({ context: "noun, the Nuko server" })`server`;
   const serverUpdateEnvironmentId = activeThreadEnvironmentId;
   const versionMismatchSelfUpdate = resolveServerSelfUpdateCapability(serverConfig);
   const versionMismatchInstallation = serverConfig?.environment.capabilities.serverInstallation;
@@ -248,23 +249,29 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
       !serverUpdateFailureDismissed
     ) {
       const updateFailed = serverUpdateState.status === "failed";
+      const nukoProgress =
+        serverUpdateState.status === "running"
+          ? nukoUpdateProgressText(serverUpdateState, messages)
+          : undefined;
       items.push({
         id: `server-version:${serverUpdateEnvironmentId}`,
         variant: updateFailed ? "error" : "default",
         group: "environment",
         icon: <ComposerServerUpdateIcon status={serverUpdateState.status} />,
         title:
-          versionMismatchServerName !== null
-            ? updateFailed
-              ? gt`Could not update ${{ environment: versionMismatchServerName }} server`
-              : gt`Updating ${{ environment: versionMismatchServerName }} server`
-            : updateFailed
-              ? gt`Could not update server`
-              : gt`Updating server`,
+          nukoProgress !== undefined
+            ? gt`Server update status`
+            : versionMismatchServerName !== null
+              ? updateFailed
+                ? gt`Could not update ${{ environment: versionMismatchServerName }} server`
+                : gt`Updating ${{ environment: versionMismatchServerName }} server`
+              : updateFailed
+                ? gt`Could not update server`
+                : gt`Updating server`,
         description:
           serverUpdateState.status === "failed"
             ? serverUpdateState.message
-            : serverUpdateStageLabel(serverUpdateState.stage, messages),
+            : (nukoProgress ?? serverUpdateStageLabel(serverUpdateState.stage, messages)),
         actions: !updateFailed ? (
           disconnectAction
         ) : !versionMismatch ||

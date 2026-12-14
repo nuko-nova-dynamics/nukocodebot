@@ -4,7 +4,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "./thread-undo-notice";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, nukoIsBot } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Haptics from "expo-haptics";
 import { msg, part, plural } from "gt-react-native";
@@ -15,7 +15,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { m } from "../../i18n/messages";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { refreshArchivedThreadsForEnvironment } from "../archive/useArchivedThreadSnapshots";
-import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
+import { endOfPinnedRunOrderKey, topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
@@ -630,15 +630,15 @@ export function useThreadListActions(): {
       return false;
     }
     selectionHaptic();
-    const shells = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
-    let firstKey: string | null = null;
-    for (const shell of shells) {
-      if (shell.pinnedAt == null || shell.pinOrderKey == null) continue;
-      if (firstKey === null || shell.pinOrderKey < firstKey) firstKey = shell.pinOrderKey;
-    }
+    const pinnedKeys = appAtomRegistry
+      .get(environmentThreadShells.threadShellsAtom)
+      .flatMap((shell) => (shell.pinnedAt == null ? [] : [shell.pinOrderKey]));
     const orderKey =
       restoreOrderKey === undefined
-        ? (pinOrderKeyBetween(null, firstKey) ?? undefined)
+        ? // A new pinned Bot joins the end of the pinned Bots' row, so earlier pins keep their places.
+          ((nukoIsBot(thread)
+            ? endOfPinnedRunOrderKey(pinnedKeys)
+            : topOfPinnedRunOrderKey(pinnedKeys)) ?? undefined)
         : (restoreOrderKey ?? undefined);
     ThreadUndo.invalidate("pin", scopedThreadKey(thread.environmentId, thread.id));
     // Pinning clears snooze, so older Settled or Snoozed undos would fight this pin.
@@ -1294,20 +1294,24 @@ export function useThreadListActions(): {
       eligible.push(thread);
     }
     if (eligible.length > 0) selectionHaptic();
-    const shells = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
-    let firstKey: string | null = null;
-    for (const shell of shells) {
-      if (shell.pinnedAt == null || shell.pinOrderKey == null) continue;
-      if (firstKey === null || shell.pinOrderKey < firstKey) firstKey = shell.pinOrderKey;
-    }
-    // Assign descending order keys from last to first so selected order is preserved at the top.
+    const pinnedKeys = appAtomRegistry
+      .get(environmentThreadShells.threadShellsAtom)
+      .flatMap((shell) => (shell.pinnedAt == null ? [] : [shell.pinOrderKey]));
     const orderKeys = new Map<string, string | undefined>();
-    let cursor = firstKey;
-    for (let index = eligible.length - 1; index >= 0; index -= 1) {
-      const thread = eligible[index]!;
-      const nextKey = pinOrderKeyBetween(null, cursor);
-      if (nextKey !== null) cursor = nextKey;
-      orderKeys.set(scopedThreadKey(thread.environmentId, thread.id), nextKey ?? undefined);
+    // Other threads go to the top: assign keys from last to first so the selected order is kept.
+    const others = eligible.filter((thread) => !nukoIsBot(thread));
+    let top = topOfPinnedRunOrderKey(pinnedKeys);
+    for (let index = others.length - 1; index >= 0; index -= 1) {
+      const thread = others[index]!;
+      orderKeys.set(scopedThreadKey(thread.environmentId, thread.id), top ?? undefined);
+      if (index > 0 && top !== null) top = topOfPinnedRunOrderKey([top]);
+    }
+    // nuko: new pinned Bots join the end of the pinned run, in the selected order, so earlier pins
+    // keep their places. The keys just given above count, so a Bot never ties an ordinary thread.
+    let end = endOfPinnedRunOrderKey([...pinnedKeys, ...orderKeys.values()]);
+    for (const thread of eligible.filter((candidate) => nukoIsBot(candidate))) {
+      orderKeys.set(scopedThreadKey(thread.environmentId, thread.id), end ?? undefined);
+      if (end !== null) end = endOfPinnedRunOrderKey([end]);
     }
     let succeededCount = 0;
     await Promise.all(

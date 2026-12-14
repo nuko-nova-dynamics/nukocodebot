@@ -46,6 +46,44 @@ export function keepIdleConnections<T extends NodeHttp.Server>(server: T): T {
   return server;
 }
 
+const REQUEST_BODY_TIMEOUT_MS = 5 * 60_000;
+
+/**
+ * Node's `requestTimeout` ends any body that takes over 5 minutes, which cuts off an attachment
+ * upload on a slow link, and it cannot exempt one route. So it is off, every other request keeps
+ * the same deadline here, and the upload route times out a stalled body itself.
+ */
+export function allowSlowRequestBodies<T extends NodeHttp.Server>(
+  server: T,
+  options: { readonly exemptPostPath: (pathname: string) => boolean; readonly timeoutMs?: number },
+): T {
+  server.requestTimeout = 0;
+  const armed = new WeakSet<NodeHttp.IncomingMessage>();
+  const arm = (request: NodeHttp.IncomingMessage) => {
+    if (armed.has(request)) return;
+    armed.add(request);
+    const pathname = URL.parse(request.url ?? "", "http://localhost")?.pathname ?? "";
+    if (request.method === "POST" && options.exemptPostPath(pathname)) return;
+    // oxlint-disable-next-line effecttsgo/global-timers -- runs on the raw Node server, before Effect handles the request.
+    const timer = setTimeout(() => {
+      if (!request.complete) request.socket.destroy();
+    }, options.timeoutMs ?? REQUEST_BODY_TIMEOUT_MS);
+    timer.unref();
+    // `close` waits for the whole body or a closed socket, even after an early response.
+    request.once("close", () => clearTimeout(timer));
+  };
+  server.on("request", arm);
+  server.on("checkContinue", (request, response) => {
+    arm(request);
+    // Node answers 100-continue itself only while nothing else listens for this event.
+    if (server.listenerCount("checkContinue") === 1) {
+      response.writeContinue();
+      server.emit("request", request, response);
+    }
+  });
+  return server;
+}
+
 const UPLOAD_STALL_TIMEOUT_MS = 5 * 60_000;
 const longUploadSockets = new WeakSet<object>();
 

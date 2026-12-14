@@ -241,6 +241,19 @@ function selectOpenCodeRuntimeTextGeneration(
         v1: v1.generateTranscriptionPostProcessing(input),
         v2: v2.generateTranscriptionPostProcessing(input),
       }),
+    // nuko: The day review's isolated JSON pass: v1 on a tool-free server of its own, v2 in a
+    // session whose rules deny every action.
+    ...(v1.generateDayReview !== undefined && v2.generateDayReview !== undefined
+      ? {
+          generateDayReview: (
+            input: Parameters<NonNullable<ProviderTextGeneration["generateDayReview"]>>[0],
+          ) =>
+            byOpenCodeRuntime(resolve, {
+              v1: v1.generateDayReview!(input),
+              v2: v2.generateDayReview!(input),
+            }),
+        }
+      : {}),
   };
 }
 
@@ -555,7 +568,7 @@ export const OpenCodeDriver: ProviderDriver<
     });
     const textGeneration = selectOpenCodeRuntimeTextGeneration(
       resolveRuntime,
-      yield* makeOpenCodeTextGeneration(effectiveConfig).pipe(
+      yield* makeOpenCodeTextGeneration(effectiveConfig, processEnv).pipe(
         Effect.provideService(OpenCodeServerOwner.OpenCodeServerOwner, serverOwner),
       ),
       yield* OpenCode2TextGeneration.make().pipe(

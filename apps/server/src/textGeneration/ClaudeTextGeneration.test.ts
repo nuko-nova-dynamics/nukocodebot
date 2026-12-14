@@ -9,13 +9,16 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { createModelSelection } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
-import { processProbeSource } from "../testUtils/processProbe.ts";
+import { makeProcessProbe, processProbeSource } from "../testUtils/processProbe.ts";
 import {
   SYNTHETIC_CLAUDE_CAPABLE_MODEL,
   SYNTHETIC_CLAUDE_MODEL_CATALOG,
@@ -334,33 +337,43 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
     }),
   );
 
-  it.effect("passes --settings from the instance launch args to Claude text generation", () =>
-    withFakeClaudeEnv(
-      {
-        output: JSON.stringify({
-          structured_output: {
-            title: "Use instance settings",
-          },
-        }),
-        argsMustContain: `"env":{"ANTHROPIC_VERTEX_PROJECT_ID":"vertex-project-a"}`,
-        claudeConfig: {
-          launchArgs: `--settings '{"env":{"ANTHROPIC_VERTEX_PROJECT_ID":"vertex-project-a"}}'`,
-        },
-      },
-      (textGeneration) =>
-        Effect.gen(function* () {
-          const generated = yield* textGeneration.generateThreadTitle({
-            cwd: process.cwd(),
-            message: "thread title",
-            modelSelection: {
-              instanceId: ProviderInstanceId.make("claudeAgent"),
-              model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+  it.effect("passes --settings from the instance launch args through a file, not argv", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const settingsLog = path.join(yield* fs.makeTempDirectoryScoped(), "settings.json");
+      yield* withFakeClaudeEnv(
+        {
+          output: JSON.stringify({
+            structured_output: {
+              title: "Use instance settings",
             },
-          });
+          }),
+          argsMustNotContain: "launch-token-value",
+          settingsLog,
+          claudeConfig: {
+            launchArgs: `--settings '{"env":{"ANTHROPIC_VERTEX_PROJECT_ID":"vertex-project-a","ANTHROPIC_AUTH_TOKEN":"launch-token-value"}}'`,
+          },
+        },
+        (textGeneration) =>
+          Effect.gen(function* () {
+            const generated = yield* textGeneration.generateThreadTitle({
+              cwd: process.cwd(),
+              message: "thread title",
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("claudeAgent"),
+                model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+              },
+            });
 
-          expect(generated.title).toBe(sanitizeThreadTitle("Use instance settings"));
-        }),
-    ),
+            expect(generated.title).toBe(sanitizeThreadTitle("Use instance settings"));
+          }),
+      );
+      expect(JSON.parse(yield* fs.readFileString(settingsLog)).env).toEqual({
+        ANTHROPIC_VERTEX_PROJECT_ID: "vertex-project-a",
+        ANTHROPIC_AUTH_TOKEN: "launch-token-value",
+      });
+    }),
   );
 
   it.effect.each([{ previousTitle: undefined, label: "generating" }])(
@@ -398,6 +411,30 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
       ),
   );
 
+  it.effect("fails a day review rather than save its transcript on a CLI without the flag", () =>
+    withFakeClaudeEnv(
+      {
+        output: JSON.stringify({ structured_output: { findings: [] } }),
+        rejectsNoSessionPersistence: true,
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const error = yield* Effect.flip(
+            textGeneration.generateDayReview!({
+              cwd: process.cwd(),
+              prompt: "Review the day.",
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("claudeAgent"),
+                model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+              },
+            }),
+          );
+
+          expect(error.detail).toContain("rejects --no-session-persistence");
+        }),
+    ),
+  );
+
   const apiError = "API Error: 400 Model blocked by guardrail: 4 endpoints excluded";
   const wrapperNotice = "Using the OpenRouter credential from the global credential file.";
   it.effect.each([
@@ -423,5 +460,45 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
         expect(error.detail).toBe(`Claude CLI command failed: ${expected}`);
       }),
     ),
+  );
+
+  it.effect("keeps a call with its own response timeout running past the 180 s default", () =>
+    Effect.gen(function* () {
+      const probe = yield* makeProcessProbe;
+      yield* withFakeClaudeEnv({ output: "", lifecyclePort: probe.port }, (textGeneration) =>
+        Effect.gen(function* () {
+          const fiber = yield* textGeneration.generateStandbySummary!({
+            cwd: process.cwd(),
+            prompt: "Summarize",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+            },
+            responseTimeout: "6 minutes",
+          }).pipe(Effect.forkScoped);
+          yield* probe.started;
+
+          // Past the default and the kill grace period: the CLI must still be running.
+          // Real pauses let the kill's own timer register before the clock moves past it.
+          const settle = Effect.sleep("200 millis").pipe(TestClock.withLive);
+          yield* TestClock.adjust("5 minutes");
+          yield* settle;
+          yield* TestClock.adjust("2 seconds");
+          yield* settle;
+          const early = yield* Fiber.await(fiber).pipe(
+            Effect.timeoutOption("3 seconds"),
+            TestClock.withLive,
+          );
+          expect(Option.isNone(early)).toBe(true);
+
+          yield* TestClock.adjust("1 minute");
+          yield* settle;
+          yield* TestClock.adjust("2 seconds");
+          const error = yield* Effect.flip(Fiber.join(fiber));
+          expect(error.detail).toMatch(/timed out/i);
+          yield* probe.exited;
+        }),
+      );
+    }),
   );
 });

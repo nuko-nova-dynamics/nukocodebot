@@ -19,6 +19,7 @@ import type {
 } from "./ProjectionStore.ts";
 
 import * as ServerSettings from "../serverSettings.ts";
+import { nukoSkipRestartContinuation } from "../nuko/memory/dream.ts"; // nuko:
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import {
@@ -317,6 +318,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     const sourceMessage = (yield* threads.getThreadRecords(input.threadId, ["messages"], {
       messageIds: [source.userMessageId],
     })).messages.find((message) => message.id === source.userMessageId);
+    if (yield* nukoSkipRestartContinuation(input.threadId, sourceMessage)) return; // nuko:
     if (sourceMessage !== undefined && isNativeMaintenanceCommand(sourceMessage)) return;
     const note = restartContinuationNote(
       source,
@@ -358,6 +360,9 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         createdBy: "agent",
         creationSource: "server",
         restartContinuationOfRunId: input.sourceRunId,
+        ...(noteText !== undefined && note.settled
+          ? { restartBackgroundWorkOnly: true as const }
+          : {}),
       })
       .pipe(
         // Disabled instances, and threads above a policy ceiling, cannot resume; still run success

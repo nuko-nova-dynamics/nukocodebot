@@ -113,10 +113,12 @@ export interface ProjectThreadAwarenessV2Input {
   readonly thread: Pick<
     OrchestrationV2ThreadShell,
     | "activityRunStatus"
+    | "botConfig"
     | "delegatedFrom"
     | "id"
     | "lineage"
     | "latestRunBackgroundWake"
+    | "latestRunCompletedAt"
     | "latestRunStopRequested"
     | "modelSelection"
     | "pendingBackgroundTasks"
@@ -130,6 +132,21 @@ export interface ProjectThreadAwarenessV2Input {
   readonly pendingSubagentRequest?: SubagentRequestAwareness | null;
 }
 
+/**
+ * A Bot works between messages; a card or alert for each turn would be noise. It surfaces when it
+ * waits on the user, fails, or told them something (`messagedAt` at or after the turn ended).
+ */
+function botTurnIsPrivate(
+  thread: Pick<OrchestrationV2ThreadShell, "botConfig" | "latestRunCompletedAt">,
+  phase: AgentAwarenessPhase,
+): boolean {
+  if (phase === "starting" || phase === "running") return true;
+  if (phase !== "completed") return false;
+  const messagedAt = thread.botConfig?.messagedAt;
+  if (messagedAt === undefined || thread.latestRunCompletedAt == null) return true;
+  return Date.parse(messagedAt) < DateTime.toEpochMillis(thread.latestRunCompletedAt);
+}
+
 export function projectThreadAwarenessV2(
   input: ProjectThreadAwarenessV2Input,
 ): AgentAwarenessState | null {
@@ -141,6 +158,7 @@ export function projectThreadAwarenessV2(
     return null;
   }
   if (phase === "completed" && thread.latestRunStopRequested === true) return null;
+  if (thread.botConfig != null && botTurnIsPrivate(thread, phase)) return null;
   // Like a local subagent's, a linked environment's task outcome reaches the user through its parent.
   if (thread.delegatedFrom != null && (phase === "completed" || phase === "failed")) {
     return null;

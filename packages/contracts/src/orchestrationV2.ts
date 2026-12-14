@@ -1,3 +1,14 @@
+import {
+  nukoBotLaunchOriginFields,
+  nukoBotTurnFields,
+  type NukoBotTurn,
+  nukoRenderBotTurnNote,
+} from "./nuko/botTurnNote.ts"; // nuko:
+import {
+  NukoBotGroupMeta,
+  NukoBotGroupMember,
+  NukoBotGroupNotificationSource,
+} from "./nuko/botGroupChat.ts"; // nuko:
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import { withCompactShellWire } from "./orchestrationV2ShellWire.ts";
@@ -52,6 +63,8 @@ import { AuthMcpClientAccess } from "./auth.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
+import { BotAvatarChoice, NukoLinkedBot, ThreadBotConfig } from "./bots.ts";
+import { NukoApprovalQuestionsUpdate, NukoBotChainUpdate } from "./nuko.ts"; // nuko:
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
 import {
@@ -128,6 +141,7 @@ export const OrchestrationV2LinkOrigin = Schema.Struct({
   sessionId: TrimmedNonEmptyString,
   label: Schema.String,
   access: Schema.optional(AuthMcpClientAccess),
+  ...nukoBotLaunchOriginFields, // nuko:
   adopted: Schema.optional(Schema.Literal(true)),
 });
 export type OrchestrationV2LinkOrigin = typeof OrchestrationV2LinkOrigin.Type;
@@ -163,6 +177,8 @@ export const OrchestrationV2LinkedSender = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
   title: Schema.String,
+  nukoBot: Schema.optional(NukoLinkedBot), // nuko:
+  ...nukoBotTurnFields, // nuko:
 });
 export type OrchestrationV2LinkedSender = typeof OrchestrationV2LinkedSender.Type;
 
@@ -636,6 +652,9 @@ export const OrchestrationV2AppThread = Schema.Struct({
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
+  /** The top-level thread this one works for. Groups are one level deep. */
+  groupedUnderThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  botConfig: Schema.optional(Schema.NullOr(ThreadBotConfig)),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
@@ -750,6 +769,8 @@ export function withMessageSenderNote(
     readonly scheduledTaskId?: ScheduledTaskId | undefined;
     readonly senderThreadId?: ThreadId | undefined;
     readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
+    readonly nukoBotTurn?: NukoBotTurn | undefined;
+    readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
   },
   text: string,
 ): string {
@@ -764,6 +785,8 @@ export function withMessageSenderNote(
           : agent && message.creationSource === "mcp"
             ? "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]"
             : undefined;
+  const nukoNote = nukoRenderBotTurnNote(message, agent, note, text, LEADING_COMMAND.test(text)); // nuko:
+  if (nukoNote !== undefined) return nukoNote; // nuko:
   if (note === undefined || LEADING_COMMAND.test(text)) return text;
   return text === "" ? note : `${note}\n\n${text}`;
 }
@@ -915,6 +938,7 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
 export const OrchestrationV2Run = Schema.Struct({
+  nukoStandbyThrough: Schema.optional(PositiveInt), // nuko: standby history received by this run
   id: RunId,
   threadId: ThreadId,
   ordinal: PositiveInt,
@@ -936,8 +960,12 @@ export const OrchestrationV2Run = Schema.Struct({
   checkpointId: Schema.NullOr(CheckpointId),
   contextHandoffId: Schema.NullOr(ContextHandoffId),
   restartContinuationOfRunId: Schema.optional(RunId),
+  restartBackgroundWorkOnly: Schema.optional(Schema.Literal(true)),
   manualContinuationOfRunId: Schema.optional(RunId),
   usageLimitContinuationOfRunId: Schema.optional(RunId),
+  backgroundContinuationOfRunId: Schema.optional(RunId),
+  backgroundContinuationLaunchItemId: Schema.optional(TurnItemId),
+  nukoBotChatOwned: Schema.optional(Schema.Literal(true)), // nuko:
   delegatedTaskId: Schema.optional(NodeId),
   workStartedAt: Schema.optional(Schema.DateTimeUtc),
   restartCancelledBackgroundWork: Schema.optional(
@@ -1634,6 +1662,7 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
     }),
     Schema.Struct({ kind: Schema.Literal("background_task") }),
     Schema.Struct({ kind: Schema.Literal("system") }),
+    NukoBotGroupNotificationSource, // nuko:
   ],
   (kind) => Schema.Struct({ kind }),
   () => ({ kind: "background_task" }),
@@ -1661,6 +1690,9 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   followsThreadSelection: Schema.optional(Schema.Literal(true)),
   senderThreadId: Schema.optional(ThreadId),
   linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+  ...nukoBotTurnFields, // nuko:
+  /** nuko: owning Bot re-verified before starting a queued thread reminder run. */
+  nukoReminderOwnerBotId: Schema.optional(ThreadId),
   idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
   /**
    * The message is the script a provider-native workflow run executes, not prose. Clients show
@@ -2135,6 +2167,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       scheduledTaskId: Schema.optional(ScheduledTaskId),
       senderThreadId: Schema.optional(ThreadId),
       linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+      ...nukoBotTurnFields, // nuko:
       idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
       workflowScript: OrchestrationV2ConversationMessage.fields.workflowScript,
       freshContext: OrchestrationV2Run.fields.freshContext,
@@ -2265,6 +2298,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       message: Schema.String,
       level: Schema.optional(OrchestrationV2SystemNoticeLevel),
       mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
+      /** nuko: about one of a Bot's own tools, so the Bot's chat shows it. */
+      nukoBotTool: Schema.optional(Schema.Literal(true)),
     }),
     Schema.Struct({
       ...base,
@@ -2592,6 +2627,16 @@ export const OrchestrationV2ThreadProjection = Schema.Struct({
   checkpoints: Schema.Array(OrchestrationV2Checkpoint),
   contextHandoffs: Schema.Array(OrchestrationV2ContextHandoff),
   contextTransfers: Schema.Array(OrchestrationV2ContextTransfer),
+  /**
+   * Set on a windowed snapshot: its runs that a chat message started or joined (see
+   * `botChatRunIds`), as the window can leave that message out.
+   */
+  nukoChatRunIds: Schema.optional(Schema.Array(RunId)), // nuko:
+  /**
+   * Set on a windowed Bot snapshot: question ids whose drawn `t3_bot_ask` card is outside the
+   * window, so clients fold their delivery answer messages in lockstep with Find and Search.
+   */
+  nukoFoldedQuestionIds: Schema.optional(Schema.Array(Schema.String)), // nuko:
   visibleTurnItems: projectedTurnItemArray(
     OrchestrationV2ProjectedTurnItem,
     OrchestrationV2ProjectedTurnItem.mapFields((fields) => ({
@@ -2715,6 +2760,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
+  groupedUnderThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  botConfig: Schema.optional(Schema.NullOr(ThreadBotConfig)),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
@@ -2804,6 +2851,8 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   activeOrderKey: OrchestrationV2ThreadShell.fields.activeOrderKey,
   activeOrderAt: OrchestrationV2ThreadShell.fields.activeOrderAt,
   tags: OrchestrationV2ThreadShell.fields.tags,
+  groupedUnderThreadId: OrchestrationV2ThreadShell.fields.groupedUnderThreadId, // nuko:
+  botConfig: OrchestrationV2ThreadShell.fields.botConfig, // nuko:
   group: OrchestrationV2ThreadShell.fields.group,
   toolOverrides: OrchestrationV2ThreadShell.fields.toolOverrides,
   lastVisitedAt: OrchestrationV2ThreadShell.fields.lastVisitedAt,
@@ -3487,6 +3536,10 @@ export const OrchestrationV2Command = Schema.Union([
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Only the server sets this, for a thread that is a workflow run's agent step. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+    /** Groups the new thread as a worker; a worker's leader is used instead. Dropped when invalid. */
+    groupedUnderThreadId: Schema.optional(ThreadId),
+    /** Only the server sets this, for a Bot it starts (Home, or Start a Bot from a thread). */
+    botConfig: Schema.optional(ThreadBotConfig),
     importedNativeThread: Schema.optional(
       Schema.Struct({
         ref: Schema.Struct({
@@ -3510,6 +3563,8 @@ export const OrchestrationV2Command = Schema.Union([
         titleSeed: Schema.optional(TrimmedNonEmptyString),
         scheduledTaskId: Schema.optional(ScheduledTaskId),
         senderThreadId: Schema.optional(ThreadId),
+        linkedSender: Schema.optional(OrchestrationV2LinkedSender), // nuko:
+        ...nukoBotTurnFields, // nuko:
         outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
         workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
       }),
@@ -3557,6 +3612,10 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     snapshotAt: Schema.DateTimeUtc,
     settledAt: Schema.optional(Schema.DateTimeUtc),
+    /** nuko: optional latest-run CAS guard checked under the dispatch lock. */
+    expectedLatestRunId: Schema.optional(RunId),
+    /** nuko: also enforce pin, snooze, auto-settle-disabled, guest-message and PR guards under lock. */
+    strictAutoSettle: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.unsettle"),
@@ -3661,6 +3720,16 @@ export const OrchestrationV2Command = Schema.Union([
     limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecoveryUpdate)),
     /** Link (object) or unlink (null) a pull request; absent leaves it unchanged. */
     linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
+    /** Group under a top-level thread, or ungroup (null); absent leaves it unchanged. */
+    groupedUnderThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+    /** Mutes or unmutes a Bot's workers; refused for a thread that is not a Bot. */
+    botMuteChildren: Schema.optional(Schema.Boolean),
+    /** Sets a Bot's avatar; refused for a thread that is not a Bot. */
+    botAvatar: Schema.optional(BotAvatarChoice),
+    /** Records that a Bot told the user something; refused for a thread that is not a Bot. */
+    botMessagedAt: Schema.optional(IsoDateTime),
+    nukoBotChain: Schema.optional(NukoBotChainUpdate), // nuko: reporting chain
+    nukoApprovalQuestions: Schema.optional(NukoApprovalQuestionsUpdate), // nuko:
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pull-request.link"),
@@ -3785,11 +3854,18 @@ export const OrchestrationV2Command = Schema.Union([
     scheduledTaskId: Schema.optional(ScheduledTaskId),
     senderThreadId: Schema.optional(ThreadId),
     linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+    ...nukoBotTurnFields, // nuko:
     idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
     /** Start a new provider session without the thread's earlier context. Never steers. */
     freshContext: Schema.optional(Schema.Boolean),
     /** Asks the run for a result as data matching this JSON Schema. Never steers. */
     outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
+    /** nuko: compare-and-swap precondition; rejects when the thread's latest message does not match. */
+    ifLatestMessageId: Schema.optional(TrimmedNonEmptyString),
+    /** nuko: ownership guard checked under the dispatch lock for Bot-owned thread reminders. */
+    requireOwnerBotThreadId: Schema.optional(ThreadId),
+    /** nuko: automatic Bot reply marker; refused under lock when target is settled/archived/owned. */
+    nukoAutoBotReply: Schema.optional(Schema.Boolean),
     commandId: CommandId,
     threadId: ThreadId,
     messageId: MessageId,
@@ -3800,8 +3876,12 @@ export const OrchestrationV2Command = Schema.Union([
     modelSelection: Schema.optional(ModelSelection),
     sourcePlanRef: Schema.optional(Schema.Struct({ threadId: ThreadId, planId: PlanId })),
     restartContinuationOfRunId: Schema.optional(RunId),
+    restartBackgroundWorkOnly: Schema.optional(Schema.Literal(true)),
     usageLimitContinuationOfRunId: Schema.optional(RunId),
     manualContinuationOfRunId: Schema.optional(RunId),
+    backgroundContinuationOfRunId: Schema.optional(RunId),
+    backgroundContinuationLaunchItemId: Schema.optional(TurnItemId),
+    nukoBotChatOwned: Schema.optional(Schema.Literal(true)), // nuko:
     steerFollowUpOfRunId: Schema.optional(RunId),
     steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
@@ -3963,6 +4043,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.request"),
+    ...nukoBotTurnFields, // nuko:
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
     parentThreadId: ThreadId,
@@ -4064,6 +4145,16 @@ const OrchestrationV2InternalCommand = Schema.Union([
   /** Moves a thread to a project rooted at the folder it already works in, so its cwd never changes. */
   Schema.Struct({
     type: Schema.Literal("thread.project.adopt-folder"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    projectId: ProjectId,
+  }),
+  /**
+   * nuko: moves a thread to another project on this server, with its side chats and subagents.
+   * Its folder, branch, archive state and history stay as they are.
+   */
+  Schema.Struct({
+    type: Schema.Literal("thread.project.move"),
     commandId: CommandId,
     threadId: ThreadId,
     projectId: ProjectId,
@@ -4216,6 +4307,16 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     requestId: RuntimeRequestId,
   }),
+  /**
+   * A Bot never blocks on the user: its provider's blocking question becomes a message
+   * question answered by the user's next message, and the provider is told to end its turn.
+   */
+  Schema.Struct({
+    type: Schema.Literal("runtime-request.release-to-message"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+  }),
   /** The provider did not confirm a Stop of this turn in time. */
   Schema.Struct({
     type: Schema.Literal("thread.interrupt.unresponsive"),
@@ -4326,6 +4427,21 @@ const OrchestrationV2InternalCommand = Schema.Union([
         notification: OrchestrationV2Notification,
       }),
     ),
+  }),
+  /** nuko: records a passive (non-waking) Bot group chat message in a member Bot's thread. */
+  Schema.Struct({
+    type: Schema.Literal("nuko.bot-group.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    turnItemId: TurnItemId,
+    groupId: TrimmedNonEmptyString,
+    groupName: TrimmedNonEmptyString,
+    sender: NukoBotGroupMember,
+    members: Schema.Array(NukoBotGroupMember),
+    text: Schema.String,
+    messageId: Schema.optional(TrimmedNonEmptyString),
+    conversationId: Schema.optional(TrimmedNonEmptyString),
+    authorityEnvironmentId: Schema.optional(EnvironmentId),
   }),
 ]);
 export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalCommand.Type;
@@ -4702,6 +4818,10 @@ export const OrchestrationV2ThreadHistoryPage = withRecordIdTable(
     hasMoreHistory: Schema.Boolean,
     /** Records of the page's subagent items, which a bounded snapshot can omit. */
     subagents: Schema.optionalKey(Schema.Array(OrchestrationV2Subagent)),
+    /** Bot chat run ids for rows on this page, so older continuation wakes stay visible after Load earlier. */
+    nukoChatRunIds: Schema.optionalKey(Schema.Array(RunId)), // nuko:
+    /** Bot question ids whose drawn card lies outside this page, for folding answer messages. */
+    nukoFoldedQuestionIds: Schema.optionalKey(Schema.Array(Schema.String)), // nuko:
     /** Records of the page's message items, which a bounded snapshot can omit. */
     messages: Schema.optionalKey(Schema.Array(OrchestrationV2ConversationMessage)),
     /** Present when a `view=work` page honored a deferred-turn (`dt`) cursor. */
@@ -5103,6 +5223,8 @@ export const OrchestrationV2SearchThreadInput = Schema.Struct({
       ),
     }),
   ),
+  /** nuko: when true on a Bot thread, include hidden system housekeeping prompts and replies. */
+  includeBotSystemActivity: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2SearchThreadInput = typeof OrchestrationV2SearchThreadInput.Type;
 

@@ -1,6 +1,13 @@
 /* Clerk injects its component styles into the clerk layer (clerkAppearance.cssLayerName). */
 @layer theme, base, clerk, components, utilities;
 @import "tailwindcss";
+/* nuko: shared spring and ease tokens (--nuko-spring-*, --nuko-ease-*). */
+@import "./nuko/motion/motion.generated.css";
+/* nuko: the opt-in Glass theme's skin, scoped to html[data-theme-id="glass"]. */
+@import "./nuko/glass/glass.css";
+/* nuko: the opt-in Conversations layout, in every theme and in Glass. */
+@import "./nuko/layout/conversations-layout.css";
+@import "./nuko/glass/conversations.css";
 
 /* Resizing changes this value every frame. Only width consumers opt into inheriting it. */
 @property --resizable-width {
@@ -398,6 +405,79 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
       opacity: 0;
       scale: 2;
     }
+  }
+}
+
+/* nuko: the step list under a working Bot's line eases in when opened. */
+@keyframes nuko-steps-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+}
+
+@utility nuko-steps-enter {
+  animation: nuko-steps-in var(--nuko-spring-snappy-duration) var(--nuko-spring-snappy);
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+/* nuko: the thinking badge's dots rise in turn, as a typing indicator's do. */
+@keyframes bot-thinking-dot {
+  0%,
+  55%,
+  100% {
+    opacity: 0.4;
+    transform: translateY(0);
+  }
+  25% {
+    opacity: 1;
+    transform: translateY(-40%);
+  }
+}
+
+@utility bot-thinking-dot {
+  opacity: 0.7;
+  animation: bot-thinking-dot 1.2s cubic-bezier(0.45, 0, 0.55, 1) infinite both;
+  animation-play-state: var(--visible-animation-state, running);
+  &:nth-child(2) {
+    animation-delay: 0.14s;
+  }
+  &:nth-child(3) {
+    animation-delay: 0.28s;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+/* nuko: a badge or dot arriving on a Bot's avatar grows out of its corner, and shrinks to leave. */
+@keyframes bot-mark-in {
+  from {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+}
+
+@keyframes bot-mark-out {
+  to {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+@utility bot-mark-enter {
+  animation: bot-mark-in 220ms cubic-bezier(0.25, 1, 0.5, 1) both;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+@utility bot-mark-exit {
+  animation: bot-mark-out 140ms cubic-bezier(0.5, 0, 0.75, 0) both;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
   }
 }
 

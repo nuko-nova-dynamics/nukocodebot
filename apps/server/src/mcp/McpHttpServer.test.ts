@@ -1,3 +1,7 @@
+import { PeerMcpClient } from "../peer/PeerMcpClient.ts"; // nuko:
+import * as PeerForwarding from "../peer/PeerForwarding.ts"; // nuko:
+import { OpenWork } from "../nuko/openWork/OpenWorkService.ts"; // nuko:
+import { nukoBindProviderTurn, nukoRunLive } from "../nuko/botCallsInFlight.ts"; // nuko:
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -13,6 +17,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   ProviderInteractionMode,
+  RunId,
   RuntimeMode,
   ThreadId,
 } from "@t3tools/contracts";
@@ -62,6 +67,7 @@ import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
+import * as BotService from "../bots/BotService.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
 import { FEEDBACK_CLI_CLIENT_LABEL } from "../feedback/FeedbackReport.ts";
@@ -73,6 +79,8 @@ import { PreviewToolkit } from "./toolkits/preview/tools.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
+import { nukoBotApprovalTestLayer } from "../nuko/botApprovalTool.testkit.ts"; // nuko:
+import { RoutineService } from "../nuko/routines/RoutineService.ts"; // nuko:
 
 const environmentId = EnvironmentId.make("environment-mcp-test");
 const threadId = ThreadId.make("thread-mcp-test");
@@ -1111,6 +1119,259 @@ it.effect("admits provider and OAuth client credentials and points only clients 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+// nuko: a Bot's call belongs to the run that was live when it reached /mcp, not when its tool ran.
+it.effect("credits a Bot's call only to a run live when the call reached /mcp", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const bot = ThreadId.make("thread-mcp-bot");
+      const earlier = RunId.make("run-mcp-bot-earlier");
+      const ownerRun = RunId.make("run-mcp-bot-ownerRun");
+      const token = "botProviderToken";
+      yield* nukoRunLive(bot, earlier);
+      const botScope: McpInvocationContext.McpInvocationScope = {
+        environmentId,
+        requestNamespace: "bot-session",
+        thread: {
+          threadId: bot,
+          providerSessionId: "bot-session",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          bot: true,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      };
+      let authentications = 0;
+      const stamped: Array<string | null> = [];
+      const ProbeToolkit = Toolkit.make(
+        Tool.make("probe", {
+          description: "Reports the run the call was credited to.",
+          success: Schema.Struct({ ok: Schema.Boolean }),
+          failure: OrchestratorMcpFailure,
+          failureMode: "return",
+          dependencies: [McpInvocationContext.McpInvocationContext],
+        }),
+      );
+      const serverLayer = McpHttpServer.layerMcpTransport(
+        McpHttpServer.toolkitRegistration(
+          ProbeToolkit,
+          McpToolAccess.toLayer(ProbeToolkit, {
+            probe: McpToolAccess.reads(() =>
+              McpInvocationContext.McpInvocationContext.pipe(
+                Effect.tap((scope) =>
+                  Effect.sync(() => stamped.push(scope.nukoCallerRun?.id ?? null)),
+                ),
+                Effect.as({ ok: true }),
+              ),
+            ),
+          }),
+        ),
+      ).pipe(
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadShell: () => Effect.succeed({ activeRunId: ownerRun } as never),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            // Alex's run goes live while the first tool call is still being authenticated.
+            resolve: (presented) =>
+              Effect.suspend(() =>
+                (authentications += 1) >= 2 ? nukoRunLive(bot, ownerRun) : Effect.void,
+              ).pipe(
+                Effect.as(
+                  presented === token
+                    ? (botScope as McpInvocationContext.McpThreadInvocationScope)
+                    : undefined,
+                ),
+              ),
+          }),
+        ),
+        Layer.provide(ServerHttp.layerBrowserApiCors),
+        Layer.provide(
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-bot-arrival-test-" }).pipe(
+            Layer.provide(NodeServices.layer),
+          ),
+        ),
+      );
+      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.build,
+      );
+      const httpClient = yield* HttpClient.HttpClient;
+      const headers = {
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${token}`,
+      };
+      const initialize = yield* httpClient.post("/mcp", {
+        headers,
+        body: HttpBody.text(
+          `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+          "application/json",
+        ),
+      });
+      expect(initialize.status).toBe(200);
+      const probe = httpClient.post("/mcp", {
+        headers: {
+          ...headers,
+          "mcp-session-id": initialize.headers["mcp-session-id"]!,
+          "mcp-protocol-version": "2025-06-18",
+        },
+        body: HttpBody.text(
+          `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"probe","arguments":{}}}`,
+          "application/json",
+        ),
+      });
+      expect((yield* probe).status).toBe(200);
+      expect((yield* probe).status).toBe(200);
+      expect(stamped).toEqual([null, ownerRun]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+// nuko: a Codex Bot's call names its own turn, which counts only if Codex gave it to the active run.
+it.effect("credits a Bot's stamped call only to the run whose turn it names", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const bot = ThreadId.make("thread-mcp-bot-stamped");
+      const ownerRun = RunId.make("run-mcp-bot-stamped-ownerRun");
+      const token = "botStampedProviderToken";
+      // The run is live, so only the stamp can tell the calls apart.
+      yield* nukoRunLive(bot, ownerRun);
+      yield* nukoBindProviderTurn(bot, ownerRun, "owner-turn");
+      const botScope: McpInvocationContext.McpInvocationScope = {
+        environmentId,
+        requestNamespace: "bot-stamped-session",
+        thread: {
+          threadId: bot,
+          providerSessionId: "bot-stamped-session",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          bot: true,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      };
+      const credited: Array<string | null> = [];
+      const ProbeToolkit = Toolkit.make(
+        Tool.make("probe", {
+          description: "Reports the run the call was credited to.",
+          success: Schema.Struct({ ok: Schema.Boolean }),
+          failure: OrchestratorMcpFailure,
+          failureMode: "return",
+          dependencies: [McpInvocationContext.McpInvocationContext],
+        }),
+      );
+      const serverLayer = McpHttpServer.layerMcpTransport(
+        McpHttpServer.toolkitRegistration(
+          ProbeToolkit,
+          McpToolAccess.toLayer(ProbeToolkit, {
+            probe: McpToolAccess.reads(() =>
+              McpInvocationContext.McpInvocationContext.pipe(
+                Effect.tap((scope) =>
+                  Effect.sync(() => credited.push(scope.nukoCallerRun?.id ?? null)),
+                ),
+                Effect.as({ ok: true }),
+              ),
+            ),
+          }),
+        ),
+      ).pipe(
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadShell: () => Effect.succeed({ activeRunId: ownerRun } as never),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            resolve: (presented) =>
+              Effect.succeed(
+                presented === token
+                  ? (botScope as McpInvocationContext.McpThreadInvocationScope)
+                  : undefined,
+              ),
+          }),
+        ),
+        Layer.provide(ServerHttp.layerBrowserApiCors),
+        Layer.provide(
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-bot-stamp-test-" }).pipe(
+            Layer.provide(NodeServices.layer),
+          ),
+        ),
+      );
+      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.build,
+      );
+      const httpClient = yield* HttpClient.HttpClient;
+      const headers = {
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${token}`,
+      };
+      const turnMeta = (turnId: string) => ({
+        "x-codex-turn-metadata": { session_id: "codex-session", turn_id: turnId },
+      });
+      const initialize = yield* httpClient.post("/mcp", {
+        headers,
+        body: HttpBody.text(
+          `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"codex","version":"1.0.0"}}}`,
+          "application/json",
+        ),
+      });
+      expect(initialize.status).toBe(200);
+      const sessionCall = (turnId: string) =>
+        httpClient.post("/mcp", {
+          headers: {
+            ...headers,
+            "mcp-session-id": initialize.headers["mcp-session-id"]!,
+            "mcp-protocol-version": "2025-06-18",
+          },
+          body: HttpBody.text(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 2,
+              method: "tools/call",
+              params: { name: "probe", arguments: {}, _meta: turnMeta(turnId) },
+            }),
+            "application/json",
+          ),
+        });
+      const statelessCall = (turnId: string) =>
+        httpClient.post("/mcp", {
+          headers: {
+            ...headers,
+            "mcp-method": "tools/call",
+            "mcp-name": "probe",
+            "mcp-protocol-version": "2026-07-28",
+          },
+          body: HttpBody.text(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 3,
+              method: "tools/call",
+              params: {
+                name: "probe",
+                arguments: {},
+                _meta: {
+                  "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                  "io.modelcontextprotocol/clientCapabilities": {},
+                  "io.modelcontextprotocol/clientInfo": { name: "codex", version: "1.0.0" },
+                  ...turnMeta(turnId),
+                },
+              },
+            }),
+            "application/json",
+          ),
+        });
+      for (const call of [sessionCall, statelessCall]) {
+        expect((yield* call("turn-before-the-stop")).status).toBe(200);
+        expect((yield* call("owner-turn")).status).toBe(200);
+      }
+      expect(credited).toEqual([null, ownerRun, null, ownerRun]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("accepts case-insensitive MCP bearer schemes and diagnoses rejected credentials", () => {
   const messages: Array<unknown> = [];
   const logger = Logger.make(({ message }) => messages.push(message));
@@ -1792,6 +2053,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
           threadId: ThreadId.make(`thread-${token}`),
           providerSessionId: token,
           providerInstanceId: ProviderInstanceId.make("copilot"),
+          bot: token.startsWith("bot"),
         },
         client: undefined,
         capabilities: new Set(["orchestration", "device"]),
@@ -2093,4 +2355,280 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       ]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "lists and runs Bot tools only for a Bot thread, deferred or not, and memory to its heartbeat",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const scopeFor = (token: string): McpInvocationContext.McpThreadInvocationScope => ({
+          environmentId,
+          requestNamespace: token,
+          thread: {
+            threadId: ThreadId.make(`thread-${token}`),
+            providerSessionId: token,
+            providerInstanceId: ProviderInstanceId.make("copilot"),
+            bot: token.startsWith("bot"),
+            // nuko: a heartbeat run reads its Bot's memory.
+            ...(token === "heartbeat" ? { heartbeatOf: ThreadId.make("thread-bot") } : {}),
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        });
+        const tokens = [
+          "bot",
+          "botDeferred",
+          "botProxy",
+          "plain",
+          "plainDeferred",
+          "plainProxy",
+          "heartbeat", // nuko:
+          "routine", // nuko:
+        ];
+        let memoryEnabled = true;
+        const scopes = new Map(tokens.map((token) => [token, scopeFor(token)]));
+        const serverLayer = McpHttpServer.layerMcpTransport(
+          Layer.mergeAll(McpHttpServer.layerBotTools, McpHttpServer.layerToolSearch),
+        ).pipe(
+          Layer.provide(Layer.mock(OrchestratorMcpService.OrchestratorMcpService)({})), // nuko:
+          Layer.provide(
+            Layer.mock(BotService.BotService)({
+              isBot: (threadId) => Effect.succeed(threadId.startsWith("thread-bot")),
+              readFiles: ({ threadId }) =>
+                Effect.succeed({
+                  preferences: threadId === "thread-bot" ? "" : "another Bot's", // nuko:
+                  notes: [
+                    {
+                      slug: "release",
+                      title: "Release",
+                      summary: "Ship on Fridays.",
+                      updatedAt: "2026-11-20T00:00:00.000Z",
+                    },
+                  ],
+                }),
+              watches: () => Effect.succeed([]),
+              otherBots: () =>
+                Effect.succeed([
+                  { threadId: ThreadId.make("thread-bot-2"), name: "Release captain" },
+                ]),
+            }),
+          ),
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.mock(OpenWork)({}),
+              Layer.mock(PeerForwarding.PeerForwarding)({}),
+              Layer.mock(PeerMcpClient)({}), // nuko:
+              Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+            ),
+          ), // nuko:
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(nukoBotApprovalTestLayer), // nuko:
+          Layer.provide(
+            Layer.mock(RoutineService)({
+              memoryOwner: (id) =>
+                Effect.succeed(
+                  memoryEnabled && id === "thread-routine"
+                    ? ThreadId.make("thread-bot")
+                    : undefined,
+                ),
+            }),
+          ),
+          Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+          Layer.provide(
+            Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+              resolve: (token) => Effect.succeed(scopes.get(token)),
+            }),
+          ),
+        );
+        yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.build,
+        );
+        const httpClient = yield* HttpClient.HttpClient;
+        const session = (token: string, exposure?: "deferred" | "deferred-proxy") =>
+          Effect.gen(function* () {
+            const headers = {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+              ...(exposure ? { "t3-tool-exposure": exposure } : {}),
+            };
+            const initialize = yield* httpClient.post("/mcp", {
+              headers,
+              body: HttpBody.text(
+                `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+                "application/json",
+              ),
+            });
+            const rpc = (method: string, params: object) =>
+              httpClient
+                .post("/mcp", {
+                  headers: {
+                    ...headers,
+                    "mcp-session-id": initialize.headers["mcp-session-id"]!,
+                    "mcp-protocol-version": "2025-06-18",
+                  },
+                  body: HttpBody.text(
+                    JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                    "application/json",
+                  ),
+                })
+                .pipe(
+                  Effect.flatMap((response) => response.text),
+                  Effect.map((text) =>
+                    text
+                      .split("\n")
+                      .filter((line) => line.startsWith("data: ") || line.startsWith("{"))
+                      .map(
+                        (line) =>
+                          JSON.parse(line.replace(/^data: /u, "")) as {
+                            id?: number;
+                            result?: {
+                              tools?: ReadonlyArray<{ name: string }>;
+                              structuredContent?: unknown;
+                            };
+                            error?: unknown;
+                          },
+                      )
+                      .find((message) => message.id === 2)!,
+                  ),
+                );
+            return {
+              listed: rpc("tools/list", {}).pipe(
+                Effect.map((body) => body.result!.tools!.map((listed) => listed.name).sort()),
+              ),
+              call: (name: string, args: object) => rpc("tools/call", { name, arguments: args }),
+            };
+          });
+
+        const botTools = [
+          "t3_bot_already_handled", // nuko: already-handled check before a duplicate launch
+          "t3_bot_approval", // nuko: P10 lets a Bot answer its workers' approvals
+          "t3_bot_ask", // nuko: a Bot asks Alex on a question card
+          "t3_bot_avatar_set",
+          "t3_bot_create", // nuko: P1 adds Bot creation to the Bot toolkit
+          "t3_bot_file_read", // nuko: P35 lets a Bot read a file here or on a linked machine
+          "t3_bot_file_write", // nuko: P38 lets a Bot change a file here or on a linked machine
+          "t3_bot_goals_update", // nuko: a Bot's standing goals
+          "t3_bot_group_message", // nuko: Bot-to-Bot group chats
+          "t3_bot_instructions", // nuko: Bots can manage their instructions
+          "t3_bot_list", // nuko: any thread reaches a Bot by name
+          "t3_bot_mcp_call", // nuko: a machine's own MCP servers, here or linked
+          "t3_bot_mcp_list", // nuko: a machine's own MCP servers, here or linked
+          "t3_bot_memory_read",
+          "t3_bot_merge_check", // nuko: a worker's pull request before it merges
+          "t3_bot_merge_recheck", // nuko: the base after an auto-merge
+          "t3_bot_message", // nuko: any thread reaches a Bot by name
+          "t3_bot_note_delete",
+          "t3_bot_note_read",
+          "t3_bot_note_search",
+          "t3_bot_note_write",
+          "t3_bot_notifications", // nuko: Bots can change notification settings
+          "t3_bot_open_prs", // nuko: Alex's open pull requests
+          "t3_bot_open_work_close", // nuko: a Bot's open work
+          "t3_bot_open_work_reported", // nuko: a Bot's open work
+          "t3_bot_open_work_task_claim", // nuko: ordered open-work tasks
+          "t3_bot_open_work_task_claim_update", // nuko: ordered open-work tasks
+          "t3_bot_open_work_task_create", // nuko: ordered open-work tasks
+          "t3_bot_open_work_task_manage", // nuko: ordered open-work tasks
+          "t3_bot_preferences_append",
+          "t3_bot_project_lookup", // nuko: P9 adds a Bot's projects
+          "t3_bot_projects_update", // nuko: P9 adds a Bot's projects
+          "t3_bot_promises", // nuko: Alex's promises for the morning brief
+          "t3_bot_question_answer", // nuko: chief-of-staff Bot answers reporting Bots' decision cards
+          "t3_bot_question_close", // nuko: close an open question card when answered in chat or obsolete
+          "t3_bot_run", // nuko: short commands on linked machines
+          "t3_bot_skill", // nuko: skills a Bot's provider can't load itself
+          "t3_bot_tools_update", // nuko: a Bot's own skills, MCP servers and secrets
+          "t3_bot_voice", // nuko: the voice profile every Bot uses
+          "t3_bot_watch_add",
+          "t3_bot_watch_batch", // nuko: one wake for a set of workers
+          "t3_bot_watch_remove",
+          "t3_bot_worker_move", // nuko:
+          "t3_box_switch", // nuko: the instabox switch, offered to every thread
+        ];
+        const bot = yield* session("bot");
+        const botDeferred = yield* session("botDeferred", "deferred");
+        const botProxy = yield* session("botProxy", "deferred-proxy");
+        const plain = yield* session("plain");
+        const plainDeferred = yield* session("plainDeferred", "deferred");
+        const plainProxy = yield* session("plainProxy", "deferred-proxy");
+        const coreEagerBotTools = [
+          "t3_bot_approval",
+          "t3_bot_ask",
+          "t3_bot_file_read",
+          "t3_bot_list",
+          "t3_bot_memory_read",
+          "t3_bot_message",
+          "t3_bot_note_read",
+          "t3_bot_note_search",
+          "t3_bot_note_write",
+          "t3_bot_open_work_close",
+          "t3_bot_open_work_reported",
+          "t3_bot_question_close",
+          "t3_bot_skill",
+        ];
+        expect(yield* bot.listed).toEqual(botTools);
+        expect(yield* botDeferred.listed).toEqual([...coreEagerBotTools, "tool_search"]);
+        expect(yield* botProxy.listed).toEqual([...coreEagerBotTools, "tool_call", "tool_search"]);
+        // Deferred Bot tools stay discoverable via tool_search and callable.
+        const botSearched = (yield* botDeferred.call("tool_search", { query: "note_delete" }))
+          .result?.structuredContent as { tools: ReadonlyArray<{ name: string }> };
+        expect(botSearched.tools.map((tool) => tool.name)).toContain("t3_bot_note_delete");
+        // nuko: any thread may reach a machine's MCP servers, and any of the user's Bots by name;
+        // deferred plain threads discover them via tool_search instead of paying eager schema tokens.
+        const anyThread = [
+          "t3_bot_list",
+          "t3_bot_mcp_call",
+          "t3_bot_mcp_list",
+          "t3_bot_message",
+          "t3_bot_open_work_task_claim",
+          "t3_bot_open_work_task_claim_update",
+          "t3_bot_open_work_task_create",
+          "t3_bot_open_work_task_manage",
+          "t3_box_switch",
+        ];
+        expect(yield* plain.listed).toEqual(anyThread);
+        expect(yield* plainDeferred.listed).toEqual(["tool_search"]);
+        expect(yield* plainProxy.listed).toEqual(["tool_call", "tool_search"]);
+        const searched = (yield* plainDeferred.call("tool_search", { query: "bot notes" })).result
+          ?.structuredContent as { tools: ReadonlyArray<{ name: string }> };
+        expect(searched.tools.filter((tool) => !anyThread.includes(tool.name))).toEqual([]);
+
+        expect((yield* bot.call("t3_bot_memory_read", {})).result?.structuredContent).toEqual({
+          instructions: "",
+          notes: [
+            {
+              slug: "release",
+              title: "Release",
+              summary: "Ship on Fridays.",
+              updatedAt: "2026-11-20T00:00:00.000Z",
+            },
+          ],
+          watches: [],
+          bots: [{ threadId: "thread-bot-2", name: "Release captain" }],
+        });
+        const refused = yield* plain.call("t3_bot_memory_read", {});
+        expect(refused.result?.structuredContent).toBeUndefined();
+        // nuko: a heartbeat run lists and reads only its Bot's memory, and writes nothing.
+        const heartbeat = yield* session("heartbeat");
+        expect(yield* heartbeat.listed).toEqual([...anyThread, "t3_bot_memory_read"].sort());
+        expect((yield* heartbeat.call("t3_bot_memory_read", {})).result?.structuredContent).toEqual(
+          (yield* bot.call("t3_bot_memory_read", {})).result?.structuredContent,
+        );
+        const write = yield* heartbeat.call("t3_bot_note_write", { title: "Sneaky", body: "x" });
+        expect(write.result?.structuredContent).toBeUndefined();
+
+        // nuko: the same open session loses memory when its routine opts out.
+        const routine = yield* session("routine", "deferred");
+        expect(yield* routine.listed).toEqual(["t3_bot_memory_read", "tool_search"]);
+        expect((yield* routine.call("t3_bot_memory_read", {})).result?.structuredContent).toEqual(
+          (yield* bot.call("t3_bot_memory_read", {})).result?.structuredContent,
+        );
+        memoryEnabled = false;
+        expect(
+          (yield* routine.call("t3_bot_memory_read", {})).result?.structuredContent,
+        ).toBeUndefined();
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

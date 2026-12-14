@@ -1,3 +1,9 @@
+import {
+  NUKO_NAME,
+  NUKO_APP_ID,
+  NUKO_SCHEME,
+  NUKO_DEVELOPMENT_SCHEME,
+} from "../../../packages/shared/src/nuko/identity.ts"; // nuko: install identity.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
@@ -13,19 +19,14 @@ const repoRoot = NodePath.resolve(desktopDir, "..", "..");
 const devBundleIdSuffix = NodePath.basename(repoRoot)
   .toLowerCase()
   .replaceAll(/[^a-z0-9]+/g, "");
-const APP_DISPLAY_NAME = isDevelopment ? "T3 Code (Dev)" : "T3 Code (Beta)";
+// nuko: keep the launcher's existing per-worktree dev identity and rebrand its bundle.
+const APP_DISPLAY_NAME = NUKO_NAME;
 const APP_BUNDLE_ID = isDevelopment
-  ? `com.t3tools.t3code.dev.${devBundleIdSuffix || "local"}`
-  : "com.t3tools.t3code";
-const APP_PROTOCOL_SCHEMES = isDevelopment ? ["t3code-dev"] : ["t3code"];
-const LAUNCHER_VERSION = 20;
-const developmentMacIconPngPath = NodePath.join(
-  repoRoot,
-  "assets",
-  "dev",
-  "blueprint-macos-1024.png",
-);
-const productionMacIconPngPath = NodePath.join(repoRoot, "assets", "prod", "black-macos-1024.png");
+  ? `${NUKO_APP_ID}.dev.${devBundleIdSuffix || "local"}`
+  : NUKO_APP_ID;
+const APP_PROTOCOL_SCHEMES = isDevelopment ? [NUKO_DEVELOPMENT_SCHEME] : [NUKO_SCHEME];
+const LAUNCHER_VERSION = 21;
+const macIconPngPath = NodePath.join(repoRoot, "assets", "nuko", "icon.png");
 // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher script has no Effect runtime.
 const hostPlatform = NodeOS.platform();
 
@@ -203,7 +204,7 @@ function registerMacLauncherBundle(appBundlePath) {
 // Bundle-internal paths are macOS paths whatever host builds them.
 function resolveMacLauncherIconPaths(runtimeDir, development = isDevelopment) {
   return {
-    sourceIconPath: development ? developmentMacIconPngPath : productionMacIconPngPath,
+    sourceIconPath: macIconPngPath,
     generatedIconPath: NodePath.posix.join(
       runtimeDir,
       development ? "icon-dev.icns" : "icon-prod.icns",
@@ -268,8 +269,8 @@ function resolveMacBundleInfoPlistStrings(executableName) {
     CFBundleExecutable: executableName,
     CFBundleIconFile: "icon.icns",
     NSScreenCaptureUsageDescription:
-      "T3 Code captures the active window when you use the snapshot shortcut.",
-    NSDocumentsFolderUsageDescription: "T3 Code reads project files you open in the desktop app.",
+      "Nuko captures the active window when you use the snapshot shortcut.",
+    NSDocumentsFolderUsageDescription: "Nuko reads project files you open in the desktop app.",
   };
 }
 

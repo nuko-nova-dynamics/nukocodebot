@@ -65,6 +65,7 @@ import {
   PI_T3_COMPACTION_POINT_STATUS,
   PI_T3_PREPARED_COMPACTION_COMMAND,
   PI_T3_SERVICE_TIER_COMMAND,
+  T3_PI_SESSION_INSTRUCTIONS_ENV,
 } from "./mcpExtensionSource.ts";
 import { turnItemOutputText } from "../../../client-runtime/src/work-log/itemDetail.ts";
 
@@ -675,6 +676,7 @@ const startTurn = Effect.fnUntraced(function* (
   threadId = THREAD_ID,
   continuation = false,
   policy = runtimePolicy,
+  nukoSessionInstructions?: string,
 ) {
   const appThread = yield* makeAppThread(model, threadId);
   const runId = RunId.make(`run:${threadId}:${runOrdinal}`);
@@ -696,6 +698,7 @@ const startTurn = Effect.fnUntraced(function* (
     },
     modelSelection: selection ?? modelSelection(model),
     runtimePolicy: policy,
+    ...(nukoSessionInstructions === undefined ? {} : { nukoSessionInstructions }),
   });
 });
 
@@ -844,6 +847,9 @@ describe("PiAdapterV2", () => {
         }
         const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
         assert.isTrue(terminal.type === "turn.terminal" && terminal.status === "failed");
+        if (terminal.type === "turn.terminal") {
+          assert.equal(terminal.promptDropped, failure === "rejected prompt" ? true : undefined);
+        }
         assert.deepInclude(runtime.providerSession, {
           status: "error",
           extensionStatuses: [{ key: "watch", text: "Watching 3 files" }],
@@ -6202,6 +6208,69 @@ describe("PiAdapterV2", () => {
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  // nuko: Pi takes no system prompt over RPC, so T3's extension adds a Bot's rules at each agent
+  // start. Pi reads APPEND_SYSTEM.md only when no --append-system-prompt is given, so T3 passes
+  // none and leaves PI_CODING_AGENT_DIR, in any form Pi accepts, to Pi.
+  it.effect.each(["unset", "path", "file-url"] as const)(
+    "launches a Bot's Pi with its rules in T3's extension, PI_CODING_AGENT_DIR=%s",
+    (agentDirForm) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fileSystem.makeTempDirectoryScoped({ prefix: "pi-profile-" });
+        yield* fileSystem.writeFileString(path.join(profile, "APPEND_SYSTEM.md"), "Mine.");
+        const agentDir =
+          agentDirForm === "unset"
+            ? undefined
+            : agentDirForm === "path"
+              ? profile
+              : (yield* path.toFileUrl(profile)).href;
+        const rules = "[Nuko Bot rules]\n- Ask Alex before you send anything.";
+        const fake = yield* makeFakePi;
+        const adapter = yield* makePiAdapterV2({
+          instanceId: PI_INSTANCE_ID,
+          settings: { enabled: true, binaryPath: "pi", launchArgs: "", customModels: [] },
+          environment: agentDir === undefined ? {} : { PI_CODING_AGENT_DIR: agentDir },
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fake.spawner));
+        const runtime = yield* adapter.openSession({
+          threadId: THREAD_ID,
+          providerSessionId: SESSION_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+          nukoSessionInstructions: rules,
+        });
+        yield* runtime.events.pipe(Stream.runDrain, Effect.forkScoped);
+        const providerThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        const { args, env } = fake.lastSpawn();
+        assert.notInclude(args, "--append-system-prompt");
+        assert.equal(env["PI_CODING_AGENT_DIR"], agentDir);
+        const rulesFile = env[T3_PI_SESSION_INSTRUCTIONS_ENV];
+        if (typeof rulesFile !== "string") return assert.fail("Pi started without the rules file.");
+        assert.equal(yield* fileSystem.readFileString(rulesFile), rules);
+
+        // A skill expands only when it leads the prompt, so the prompt stays as typed.
+        const text = "/skill:triage inbox";
+        yield* startTurn(
+          runtime,
+          providerThread,
+          "default",
+          [],
+          text,
+          undefined,
+          1,
+          THREAD_ID,
+          false,
+          runtimePolicy,
+          rules,
+        );
+        assert.equal((yield* fake.takeRequest("prompt"))["message"], text);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("delivers a steer sent during in-turn compaction once it ends", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
@@ -6328,6 +6397,116 @@ describe("PiAdapterV2", () => {
       }
       const settled = yield* takeEvent((event) => event.type === "steer.updated");
       assert.deepInclude(settled, { messageId, status });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("emits steer.updated for immediate, rejected, and failed-turn unread steers", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      const running = yield* takeEvent(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "running",
+      );
+      assert.equal(running.type, "provider_turn.updated");
+      const providerTurnId =
+        running.type === "provider_turn.updated" ? running.providerTurn.id : undefined;
+      assert.isDefined(providerTurnId);
+
+      // 1. Immediate (non-queued) steer emits `completed` without `unconfirmedCleanup`.
+      const immediateId = "message:pi-steer-immediate" as never;
+      fake.deferNextLifecycle("prompt");
+      yield* runtime.steerTurn({
+        threadId: THREAD_ID,
+        runId: RunId.make("run:thread-pi-test:1"),
+        providerThread,
+        providerTurnId: providerTurnId!,
+        message: {
+          messageId: immediateId,
+          text: "Immediate steer",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+      });
+      const immediateReq = yield* fake.takeRequest("prompt");
+      yield* fake.emit({
+        type: "response",
+        command: "prompt",
+        id: immediateReq.id,
+        success: true,
+        data: { disposition: "started" },
+      });
+      const immediateEvent = yield* takeEvent((event) => event.type === "steer.updated");
+      assert.deepInclude(immediateEvent, { messageId: immediateId, status: "completed" });
+      assert.isUndefined(
+        immediateEvent.type === "steer.updated" ? immediateEvent.unconfirmedCleanup : undefined,
+      );
+
+      // 2. Rejected steer emits `unconfirmedCleanup: true` so deferred reservations release.
+      const rejectedId = "message:pi-steer-rejected" as never;
+      fake.deferNextLifecycle("prompt");
+      yield* runtime.steerTurn({
+        threadId: THREAD_ID,
+        runId: RunId.make("run:thread-pi-test:1"),
+        providerThread,
+        providerTurnId: providerTurnId!,
+        message: {
+          messageId: rejectedId,
+          text: "Rejected steer",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+      });
+      const rejectedReq = yield* fake.takeRequest("prompt");
+      yield* fake.emit({
+        type: "response",
+        command: "prompt",
+        id: rejectedReq.id,
+        success: false,
+        error: "Busy",
+      });
+      const rejectedEvent = yield* takeEvent((event) => event.type === "steer.updated");
+      assert.deepInclude(rejectedEvent, {
+        messageId: rejectedId,
+        status: "completed",
+        unconfirmedCleanup: true,
+      });
+
+      // 3. Queued steer on a turn that exits with a failure emits `unconfirmedCleanup: true`.
+      const failedId = "message:pi-steer-failed-turn" as never;
+      fake.setStreaming(true);
+      yield* runtime.steerTurn({
+        threadId: THREAD_ID,
+        runId: RunId.make("run:thread-pi-test:1"),
+        providerThread,
+        providerTurnId: providerTurnId!,
+        message: {
+          messageId: failedId,
+          text: "Unread steer before crash",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+      });
+      const queuedEvent = yield* takeEvent((event) => event.type === "steer.updated");
+      assert.deepInclude(queuedEvent, { messageId: failedId, status: "pending" });
+
+      yield* fake.closeStdout;
+      const cleanupEvent = yield* takeEvent((event) => event.type === "steer.updated");
+      assert.deepInclude(cleanupEvent, {
+        messageId: failedId,
+        status: "completed",
+        unconfirmedCleanup: true,
+      });
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

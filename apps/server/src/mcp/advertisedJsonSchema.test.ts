@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import { Tool } from "effect/ai";
 
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
+import { BotToolkit } from "./toolkits/bot/tools.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
@@ -61,6 +62,12 @@ it("advertises only string enum values, which Gemini requires", () => {
   collect(advertisedJsonSchema(ThemeToolkit.tools.t3_theme_set));
 
   expect(enumValues.filter((value) => typeof value !== "string")).toEqual([]);
+});
+
+it("advertises Bot tool inputs as top-level objects, which MCP clients require", () => {
+  for (const tool of Object.values(BotToolkit.tools)) {
+    expect(advertisedJsonSchema(tool)).toMatchObject({ type: "object" });
+  }
 });
 
 const advertisedOptions = (

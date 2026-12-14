@@ -32,7 +32,10 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
+import { useBoxSummary } from "../../state/boxes"; // nuko:
 import { useEnvironments } from "../../state/environments";
+import { nukoBoxBadgeText } from "../nuko/boxes/boxes"; // nuko:
+import { useNukoBoxDetails } from "../nuko/boxes/NukoBoxBadge"; // nuko:
 import {
   buildThreadFeed,
   createThreadFeedCache,
@@ -405,6 +408,12 @@ export function LinkedThreadView(props: {
     [historyHasMore, historyLeadingItemId, historyLoading, linkedThreadKey, showHistoryError],
   );
   const working = projection !== null && isLinkedThreadWorking(projection);
+  // nuko: the instabox box the thread runs on, asked of the environment that links it, as on web.
+  const box = useBoxSummary([target.viaEnvironmentId], target.environmentId, useIsFocused());
+  const boxDetails = useNukoBoxDetails(box);
+  // nuko: the box's line goes in the header's subtitle and its details behind a cube, as on the
+  // thread screen, so both stay on screen however far the messages scroll.
+  const boxText = box === null ? null : nukoBoxBadgeText(box, m);
   const connection = useConnectLinkedEnvironment(target);
   const connectState = connection.state;
   const openThread = useOpenLinkedThread();
@@ -437,9 +446,23 @@ export function LinkedThreadView(props: {
   };
   return (
     <View collapsable={false} className={inInspector ? "flex-1 bg-screen" : "flex-1 bg-sheet"}>
+      {boxDetails.sheet /* nuko: */}
       <ThreadInspectorHeader
         {...presentation}
         title={projection?.thread.title || target.title || gt`Thread on ${{ label }}`}
+        {...(box === null || boxText === null
+          ? {}
+          : {
+              subtitle: boxText.line,
+              actions: [
+                {
+                  accessibilityLabel: boxText.details,
+                  icon: "cube",
+                  separateBackground: false,
+                  onPress: boxDetails.open,
+                },
+              ],
+            })}
       />
       <ScreenContent>
         <ScrollView

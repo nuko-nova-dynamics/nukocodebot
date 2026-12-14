@@ -509,6 +509,46 @@ it.effect("runs two history reads at a time, so a burst leaves SQLite readers fo
   ),
 );
 
+it.effect("history reads made as a thread share the same two-at-once limit", () =>
+  Effect.gen(function* () {
+    let running = 0;
+    let mostRunning = 0;
+    const counted = () =>
+      Effect.gen(function* () {
+        mostRunning = Math.max(mostRunning, ++running);
+        yield* Effect.yieldNow;
+        running--;
+        return { ran: "ran" };
+      });
+    const HistoryToolkit = Toolkit.make(
+      Tool.make("reads", probe),
+      Tool.make("reads_as_caller", probe).annotate(
+        McpSchema.EnabledWhen,
+        McpInvocationContext.hiddenFromOutsideClients,
+      ),
+    );
+    const built = yield* HistoryToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(
+          McpToolAccess.toLayer(HistoryToolkit, {
+            reads: McpToolAccess.readsHistory(counted),
+            reads_as_caller: McpToolAccess.readsHistoryAsCaller(counted),
+          }),
+        ),
+      ),
+    );
+    yield* Effect.forEach(
+      ["reads", "reads_as_caller", "reads", "reads_as_caller", "reads", "reads_as_caller"] as const,
+      (tool) => built.handle(tool, {}).pipe(Stream.unwrap, Stream.runDrain),
+      { concurrency: "unbounded", discard: true },
+    );
+    expect(mostRunning).toBe(2);
+  }).pipe(
+    Effect.provideService(McpInvocationContext.McpInvocationContext, fullAccess),
+    Effect.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
+  ),
+);
+
 // Discovery hides these tools. The handler must refuse on its own if that ever changes.
 it.effect.each(["reads_as_caller", "acts_as_caller"] as const)(
   "%s refuses an outside client behind discovery",

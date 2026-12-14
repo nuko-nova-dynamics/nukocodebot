@@ -20,7 +20,7 @@ import {
   parseThreadKey,
   threadKey,
 } from "@t3tools/client-runtime/state/entities";
-import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts";
+import { botChatRunIds, type ScopedProjectRef, type ScopedThreadRef } from "@t3tools/contracts";
 import type {
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
@@ -252,6 +252,30 @@ export function useThreadVisibleTurnItems(
       ? EMPTY_VISIBLE_TURN_ITEMS_ATOM
       : environmentThreadDetails.visibleTurnItemsAtom(ref),
   );
+}
+
+/**
+ * `botChatRunIds` of the thread. Read as a string key, so streamed text that rewrites
+ * the messages leaves the set and its readers unchanged.
+ */
+export function useBotChatRunIds(ref: ScopedThreadRef | null): ReadonlySet<string> {
+  const key = useAtomValue(
+    ref === null ? EMPTY_THREAD_PROJECTION_ATOM : environmentThreadDetails.quietThreadAtom(ref),
+    (thread) => [...botChatRunIds(thread?.projection ?? { messages: [] })].toSorted().join("\n"),
+  );
+  return new Set(key === "" ? [] : key.split("\n"));
+}
+
+/**
+ * Question ids whose drawn `t3_bot_ask` card lies outside the loaded history window. Read as a
+ * string key so streamed text leaves the set and its readers unchanged.
+ */
+export function useBotFoldedQuestionIds(ref: ScopedThreadRef | null): ReadonlySet<string> {
+  const key = useAtomValue(
+    ref === null ? EMPTY_THREAD_PROJECTION_ATOM : environmentThreadDetails.quietThreadAtom(ref),
+    (thread) => [...(thread?.projection.nukoFoldedQuestionIds ?? [])].toSorted().join("\n"),
+  );
+  return new Set(key === "" ? [] : key.split("\n"));
 }
 
 /** Visible turn items held through streamed assistant text; see useAssistantMessageText. */

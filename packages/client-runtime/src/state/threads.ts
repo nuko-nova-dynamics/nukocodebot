@@ -1,6 +1,7 @@
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 import {
+  botChatRunIds,
   isOrchestrationV2WorkActive,
   ORCHESTRATION_V2_WS_METHODS,
   type EnvironmentId as EnvironmentIdType,
@@ -56,6 +57,7 @@ import { THREAD_SNAPSHOT_IDLE_TTL_MS } from "./threadRetention.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
 import { fetchEnvironmentThreadHistoryPage } from "./threadHistoryHttp.ts";
+import { deriveThreadActivityRun } from "./threadExecution.ts";
 import {
   applyHistoryPageMeta,
   applyHistoryRangeMeta,
@@ -65,6 +67,8 @@ import {
   EMPTY_THREAD_HISTORY_META,
   holdsHistoryCursor,
   mergeOlderHistoryIntoProjection,
+  mergeOlderNukoChatRunIdsIntoProjection,
+  mergeOlderNukoFoldedQuestionIdsIntoProjection,
   mergeOlderMessagesIntoProjection,
   mergeOlderSubagentsIntoProjection,
   mergeRestoredHistoryMessagesIntoProjection,
@@ -1025,6 +1029,16 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     const reachesTarget = (item: OrchestrationV2TurnItem) =>
       item.id === throughEntryId || ("messageId" in item && item.messageId === throughEntryId);
     if (current.status === "deleted" || Option.isNone(current.data)) return { _tag: "noop" };
+    const isBotThread = current.data.value.thread.botConfig?.enabled === true;
+    const knownBotChatRunIds = isBotThread ? botChatRunIds(current.data.value) : undefined;
+    const initialBotVisibleItems = isBotThread ? current.data.value.visibleTurnItems : undefined;
+    const botActivityRun = isBotThread ? deriveThreadActivityRun(current.data.value) : null;
+    const botActiveRunId =
+      botActivityRun !== null &&
+      botActivityRun.completedAt === null &&
+      botActivityRun.turnEnded !== true
+        ? String(botActivityRun.runId)
+        : null;
     const alreadyLoaded =
       jumping && current.data.value.visibleTurnItems.some(({ item }) => reachesTarget(item));
     const targetRunId = range?.runId ?? null;
@@ -1254,10 +1268,26 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             (row) =>
               row.item.type !== "run_interrupt_request" && row.item.ordinal <= gap.afterOrdinal,
           );
+        if (knownBotChatRunIds !== undefined && page.nukoChatRunIds !== undefined) {
+          for (const runId of page.nukoChatRunIds) {
+            knownBotChatRunIds.add(runId);
+          }
+        }
+        const botExistingItems = isBotThread
+          ? [
+              ...[...held].reverse().flatMap((heldPage) => heldPage.items),
+              ...(initialBotVisibleItems ?? []),
+            ]
+          : undefined;
         const nextBudget =
           workAnchorId !== undefined || jumping || closesGap
             ? null
-            : nextEarlierHistoryContinuationBudget(page, continuationBudget);
+            : nextEarlierHistoryContinuationBudget(page, continuationBudget, {
+                botThread: isBotThread,
+                botChatRunIds: knownBotChatRunIds,
+                botExistingItems,
+                botActiveRunId,
+              });
         const keepPaging =
           workAnchorId !== undefined
             ? page.nextCursor !== null
@@ -1271,7 +1301,13 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               : "Work history did not advance.",
           );
         held.push(page);
-        if (jumping && keepPaging && page.nextCursor !== null) {
+        if (
+          (jumping || isBotThread) &&
+          workAnchorId === undefined &&
+          keepPaging &&
+          page.nextCursor !== null
+        ) {
+          if (nextBudget !== null) continuationBudget = nextBudget;
           fetchCursor = page.nextCursor;
           continue;
         }
@@ -1309,26 +1345,33 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                             loading: keepPaging,
                           }
                         : { ...applyHistoryPageMeta(history, entry), loading: keepPaging };
-                  projection = mergeRestoredHistoryMessagesIntoProjection(
-                    mergeOlderMessagesIntoProjection(
-                      mergeOlderSubagentsIntoProjection(
-                        mergeOlderHistoryIntoProjection(
-                          projection,
-                          entry.items,
-                          workAnchorId === undefined
-                            ? undefined
-                            : {
-                                anchorId: workAnchorId,
-                                nextCursor: entry.nextCursor,
-                                ...(entry.deferredTurn === true ? { deferredTurn: true } : {}),
-                              },
-                          placed,
+                  projection = mergeOlderNukoChatRunIdsIntoProjection(
+                    mergeOlderNukoFoldedQuestionIdsIntoProjection(
+                      // nuko:
+                      mergeRestoredHistoryMessagesIntoProjection(
+                        mergeOlderMessagesIntoProjection(
+                          mergeOlderSubagentsIntoProjection(
+                            mergeOlderHistoryIntoProjection(
+                              projection,
+                              entry.items,
+                              workAnchorId === undefined
+                                ? undefined
+                                : {
+                                    anchorId: workAnchorId,
+                                    nextCursor: entry.nextCursor,
+                                    ...(entry.deferredTurn === true ? { deferredTurn: true } : {}),
+                                  },
+                              placed,
+                            ),
+                            entry.subagents,
+                          ),
+                          entry.messages,
                         ),
-                        entry.subagents,
+                        entry.items,
                       ),
-                      entry.messages,
+                      entry.nukoFoldedQuestionIds,
                     ),
-                    entry.items,
+                    entry.nukoChatRunIds,
                   );
                   pageCursor = entry.nextCursor ?? pageCursor;
                 }

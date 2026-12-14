@@ -13,6 +13,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 
 import {
+  BOT_THREAD_INITIAL_VISIBLE_ITEMS,
   buildBoundedThreadProjection,
   deferWorkHistoryRows,
   boundedTimelineEncodedBytes,
@@ -537,6 +538,61 @@ describe("threadHistoryPaging", () => {
     expect(Buffer.byteLength(JSON.stringify(bounded.projection), "utf8")).toBeLessThan(
       THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes + 100_000,
     );
+  });
+
+  it("names the chat run of a turn the window starts inside, even when the window is full", () => {
+    // A private turn Alex's message joined, then 100 tool rows, then a later short wake.
+    const longRun = RunId.make("run-long");
+    const laterRun = RunId.make("run-later");
+    const inRun = (row: OrchestrationV2ProjectedTurnItem) =>
+      ({ ...row, item: { ...row.item, runId: longRun } }) as OrchestrationV2ProjectedTurnItem;
+    const joined = makeTurnStart(1, "user");
+    const rows = [
+      inRun(makeRow(0)),
+      inRun({ ...joined, item: { ...joined.item, inputIntent: "steer" } } as typeof joined),
+      ...Array.from({ length: 100 }, (_, index) =>
+        inRun(makeRow(index + 2, { outputBytes: 4_000 })),
+      ),
+    ];
+    const run = (id: RunId, ordinal: number) => ({
+      id,
+      ordinal,
+      status: "completed",
+      userMessageId: MessageId.make(`start-${ordinal}`),
+    });
+    const projection = {
+      ...makeProjection(rows),
+      runs: [run(longRun, 1), run(laterRun, 2)],
+      messages: [
+        {
+          id: MessageId.make("prompt-1"),
+          threadId: THREAD,
+          runId: longRun,
+          nodeId: null,
+          role: "user" as const,
+          text: "x".repeat(300_000),
+          attachments: [],
+          streaming: false,
+          createdBy: "user" as const,
+          creationSource: "web" as const,
+          createdAt: NOW,
+          updatedAt: NOW,
+        },
+      ],
+    } as unknown as ReturnType<typeof makeProjection>;
+
+    for (const maxEncodedBytes of [THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes, 100_000]) {
+      const bounded = buildBoundedThreadProjection({
+        projection,
+        snapshotSequence: 9,
+        policy: { ...THREAD_HISTORY_PAGE_POLICY, maxEncodedBytes },
+      });
+      expect(
+        bounded.projection.visibleTurnItems.some((row) => row.item.type === "user_message"),
+      ).toBe(false);
+      expect(bounded.projection.messages).toEqual([]);
+      expect(bounded.projection.nukoChatRunIds).toEqual([longRun]);
+    }
   });
 
   it("omits historical control details that remain available from history items", () => {
@@ -1830,5 +1886,315 @@ describe("threadHistoryPaging", () => {
         snapshotSequence: 9,
       }),
     ).toThrow("Invalid thread history cursor.");
+  });
+
+  it("bounds Bot thread snapshots by visible chat items instead of truncating routine tails to 75 raw rows", () => {
+    // 35 routine turns of 12 items each (420 raw items, 0 human user turns in tail).
+    // A regular thread with no user turns in the tail trims to 75 raw rows; a Bot thread keeps
+    // a full window of visible Bot items (routine runs + send_to_user) without collapsing.
+    const items: OrchestrationV2ProjectedTurnItem[] = [];
+    let ordinal = 0;
+    for (let turn = 0; turn < 35; turn += 1) {
+      const runId = RunId.make(`routine-${turn}`);
+      const base = makeRow(ordinal);
+      items.push({
+        ...base,
+        sourceItemId: TurnItemId.make(`routine-start-${turn}`),
+        item: {
+          ...base.item,
+          id: TurnItemId.make(`routine-start-${turn}`),
+          type: "user_message",
+          runId,
+          messageId: MessageId.make(`routine-msg-${turn}`),
+          createdBy: "system",
+          creationSource: "server",
+          scheduledTaskId: "routine-1",
+          inputIntent: "turn_start",
+          text: `Routine #${turn}`,
+          attachments: [],
+        } as unknown as OrchestrationV2TurnItem,
+      });
+      ordinal += 1;
+      for (let step = 0; step < 10; step += 1) {
+        const work = makeRow(ordinal);
+        items.push({ ...work, item: { ...work.item, runId } });
+        ordinal += 1;
+      }
+      const sentBase = makeRow(ordinal);
+      items.push({
+        ...sentBase,
+        sourceItemId: TurnItemId.make(`sent-${turn}`),
+        item: {
+          ...sentBase.item,
+          id: TurnItemId.make(`sent-${turn}`),
+          type: "dynamic_tool",
+          runId,
+          status: "completed",
+          toolName: "send_to_user",
+          input: { message: `Update #${turn}` },
+          output: { sentMessage: `Update #${turn}` },
+        } as unknown as OrchestrationV2TurnItem,
+      });
+      ordinal += 1;
+    }
+
+    const baseProjection = makeProjection(items);
+    const botProjection = {
+      ...baseProjection,
+      thread: {
+        ...baseProjection.thread,
+        botConfig: { enabled: true as const, muteChildren: true },
+      },
+    } as unknown as ReturnType<typeof makeProjection>;
+
+    const botBounded = buildBoundedThreadProjection({
+      projection: botProjection,
+      snapshotSequence: 50,
+    });
+    const visibleBotCount = botBounded.projection.visibleTurnItems.filter(
+      (row) => row.item.type === "user_message" || row.item.type === "dynamic_tool",
+    ).length;
+    expect(visibleBotCount).toBe(BOT_THREAD_INITIAL_VISIBLE_ITEMS);
+    expect(botBounded.projection.visibleTurnItems.length).toBeGreaterThan(
+      THREAD_HISTORY_PAGE_POLICY.maxItems,
+    );
+    expect(botBounded.hasMoreHistory).toBe(true);
+
+    // Regular threads keep the existing 75-row trim when no user turn appears in the tail.
+    const regularBounded = buildBoundedThreadProjection({
+      projection: baseProjection,
+      snapshotSequence: 50,
+    });
+    expect(regularBounded.projection.visibleTurnItems).toHaveLength(
+      THREAD_HISTORY_PAGE_POLICY.maxItems,
+    );
+  });
+
+  it("does not count hidden progress assistant messages toward a Bot snapshot's visible target", () => {
+    const items: OrchestrationV2ProjectedTurnItem[] = [];
+    let ordinal = 0;
+    // 24 chat turns (48 truly visible chat rows), each with 2 intermediate progress messages and tool work.
+    for (let turn = 0; turn < 24; turn += 1) {
+      const runId = RunId.make(`run-chat-${turn}`);
+      const uBase = makeRow(ordinal++);
+      items.push({
+        ...uBase,
+        sourceItemId: TurnItemId.make(`u-${turn}`),
+        item: {
+          ...uBase.item,
+          id: TurnItemId.make(`u-${turn}`),
+          type: "user_message",
+          runId,
+          createdBy: "user",
+          inputIntent: "turn_start",
+          messageId: MessageId.make(`msg-u-${turn}`),
+          text: `Question ${turn}`,
+          attachments: [],
+        } as unknown as OrchestrationV2TurnItem,
+      });
+      for (let p = 0; p < 2; p += 1) {
+        const progBase = makeRow(ordinal++);
+        items.push({
+          ...progBase,
+          sourceItemId: TurnItemId.make(`prog-${turn}-${p}`),
+          item: {
+            ...progBase.item,
+            id: TurnItemId.make(`prog-${turn}-${p}`),
+            type: "assistant_message",
+            runId,
+            status: "completed",
+            messageId: MessageId.make(`msg-prog-${turn}-${p}`),
+            text: `Working step ${p}...`,
+          } as unknown as OrchestrationV2TurnItem,
+        });
+        const cmdBase = makeRow(ordinal++);
+        items.push({
+          ...cmdBase,
+          sourceItemId: TurnItemId.make(`cmd-${turn}-${p}`),
+          item: {
+            ...cmdBase.item,
+            id: TurnItemId.make(`cmd-${turn}-${p}`),
+            runId,
+          } as unknown as OrchestrationV2TurnItem,
+        });
+      }
+      const finalBase = makeRow(ordinal++);
+      items.push({
+        ...finalBase,
+        sourceItemId: TurnItemId.make(`final-${turn}`),
+        item: {
+          ...finalBase.item,
+          id: TurnItemId.make(`final-${turn}`),
+          type: "assistant_message",
+          runId,
+          status: "completed",
+          messageId: MessageId.make(`msg-final-${turn}`),
+          text: `Final answer ${turn}`,
+        } as unknown as OrchestrationV2TurnItem,
+      });
+    }
+    const baseProjection = makeProjection(items);
+    const botProjection = {
+      ...baseProjection,
+      thread: {
+        ...baseProjection.thread,
+        botConfig: { enabled: true as const, muteChildren: true },
+      },
+      messages: items.flatMap(({ item }) =>
+        item.type === "user_message"
+          ? [
+              {
+                id: item.messageId,
+                role: "user",
+                runId: item.runId,
+                createdBy: "user",
+                text: item.text,
+              },
+            ]
+          : [],
+      ),
+    } as unknown as ReturnType<typeof makeProjection>;
+
+    const botBounded = buildBoundedThreadProjection({
+      projection: botProjection,
+      snapshotSequence: 60,
+    });
+    // 40 truly visible rows = 20 full turns (20 user + 20 final replies), not cut down to 20 rows by hidden progress text.
+    const visibleChatRows = botBounded.projection.visibleTurnItems.filter(
+      (row) =>
+        row.item.type === "user_message" ||
+        (row.item.type === "assistant_message" && String(row.sourceItemId).startsWith("final-")),
+    );
+    expect(visibleChatRows).toHaveLength(BOT_THREAD_INITIAL_VISIBLE_ITEMS);
+    expect(botBounded.hasMoreHistory).toBe(true);
+
+    // When the latest run is still active, its latest commentary is hidden and does not consume a slot.
+    const activeBotProjection = {
+      ...botProjection,
+      runs: [
+        {
+          id: RunId.make("run-chat-23"),
+          ordinal: 24,
+          status: "running",
+          activeAttemptId: null,
+        },
+      ],
+    } as unknown as ReturnType<typeof makeProjection>;
+    const activeBounded = buildBoundedThreadProjection({
+      projection: activeBotProjection,
+      snapshotSequence: 61,
+    });
+    const activeVisibleRows = activeBounded.projection.visibleTurnItems.filter(
+      (row) =>
+        row.item.type === "user_message" ||
+        (row.item.type === "assistant_message" &&
+          String(row.sourceItemId).startsWith("final-") &&
+          row.item.runId !== RunId.make("run-chat-23")),
+    );
+    expect(activeVisibleRows).toHaveLength(BOT_THREAD_INITIAL_VISIBLE_ITEMS);
+  });
+
+  it("does not count quiet memory saves from non-human background runs against the 40-row Bot window", () => {
+    const items: OrchestrationV2ProjectedTurnItem[] = [];
+    let ordinal = 0;
+
+    // Older human turn before a pre-compaction flush.
+    const olderRun = RunId.make("run-older-human");
+    const olderBase = makeRow(ordinal);
+    items.push({
+      ...olderBase,
+      sourceItemId: TurnItemId.make("older-human-u"),
+      item: {
+        ...olderBase.item,
+        id: TurnItemId.make("older-human-u"),
+        type: "user_message",
+        runId: olderRun,
+        messageId: MessageId.make("older-human-u"),
+        createdBy: "user",
+        creationSource: "web",
+        inputIntent: "turn_start",
+        text: "Earlier question",
+        attachments: [],
+      } as unknown as OrchestrationV2TurnItem,
+    });
+    ordinal += 1;
+
+    // Flush run with a quiet memory save (no saveId).
+    const flushRun = RunId.make("run-flush");
+    const flushStart = makeRow(ordinal);
+    items.push({
+      ...flushStart,
+      sourceItemId: TurnItemId.make("flush-u"),
+      item: {
+        ...flushStart.item,
+        id: TurnItemId.make("flush-u"),
+        type: "user_message",
+        runId: flushRun,
+        messageId: MessageId.make("pre-compact-flush:bot-1:run-0"),
+        createdBy: "agent",
+        creationSource: "server",
+        inputIntent: "turn_start",
+        text: "[Pre-compaction memory flush]",
+        attachments: [],
+      } as unknown as OrchestrationV2TurnItem,
+    });
+    ordinal += 1;
+    const flushMem = makeRow(ordinal);
+    items.push({
+      ...flushMem,
+      sourceItemId: TurnItemId.make("flush-mem"),
+      item: {
+        ...flushMem.item,
+        id: TurnItemId.make("flush-mem"),
+        type: "dynamic_tool",
+        runId: flushRun,
+        status: "completed",
+        toolName: "mcp__t3-code__t3_bot_remember",
+        input: {},
+        output: { nukoChat: { kind: "memory", memory: "own", text: "Saved fact" } },
+      } as unknown as OrchestrationV2TurnItem,
+    });
+    ordinal += 1;
+
+    // 39 newer visible human user messages.
+    for (let i = 0; i < BOT_THREAD_INITIAL_VISIBLE_ITEMS - 1; i += 1) {
+      const r = RunId.make(`run-new-${i}`);
+      const base = makeRow(ordinal);
+      items.push({
+        ...base,
+        sourceItemId: TurnItemId.make(`new-u-${i}`),
+        item: {
+          ...base.item,
+          id: TurnItemId.make(`new-u-${i}`),
+          type: "user_message",
+          runId: r,
+          messageId: MessageId.make(`new-u-${i}`),
+          createdBy: "user",
+          creationSource: "web",
+          inputIntent: "turn_start",
+          text: `Message ${i}`,
+          attachments: [],
+        } as unknown as OrchestrationV2TurnItem,
+      });
+      ordinal += 1;
+    }
+
+    const baseProjection = makeProjection(items);
+    const botProjection = {
+      ...baseProjection,
+      thread: {
+        ...baseProjection.thread,
+        botConfig: { enabled: true as const, muteChildren: true },
+      },
+    } as unknown as ReturnType<typeof makeProjection>;
+
+    const bounded = buildBoundedThreadProjection({
+      projection: botProjection,
+      snapshotSequence: 70,
+    });
+    // Because flush-mem is not counted as a visible row, the 40-row window reaches past it to older-human-u.
+    expect(
+      bounded.projection.visibleTurnItems.some((row) => row.sourceItemId === "older-human-u"),
+    ).toBe(true);
   });
 });

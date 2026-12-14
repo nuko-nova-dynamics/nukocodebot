@@ -869,6 +869,14 @@ export interface AcpAdapterV2Flavor {
   readonly restartRuntimeAfterInterrupt?: boolean;
   /** Prompt failures after which the agent process keeps failing until replaced. */
   readonly restartRuntimeAfterPromptError?: (error: unknown) => boolean;
+  /**
+   * Checked before starting or resuming a turn when no turn or background work is active.
+   * Returning true restarts the agent process so it picks up updated external credentials
+   * (such as an externally rewritten OAuth token file).
+   */
+  readonly shouldRestartRuntimeBeforeTurn?: (
+    runtime: AcpSessionRuntime.AcpSessionRuntime["Service"],
+  ) => Effect.Effect<boolean>;
   readonly restartRuntimeOnEveryInterrupt?: boolean;
   readonly terminateRuntimeProcessGroupOnInterrupt?: boolean;
   readonly preserveRuntimeOnSettledInterrupt?: boolean;
@@ -1289,13 +1297,14 @@ const writeAcpMcpCallLauncher = Effect.fn("AcpAdapterV2.writeAcpMcpCallLauncher"
   );
 });
 /**
- * The user's MCP servers as ACP entries. ACP wants an absolute command, so a bare name
- * like `npx` is looked up on the agent's PATH (sent as typed if not found). Http entries
- * are dropped later for agents that don't advertise http.
+ * The user's MCP servers as ACP entries; a bare command like `npx` is looked up on the agent's PATH.
+ * nuko: given `self`, an HTTP server runs through T3's stdio relay, its URL and headers in the
+ * relay's environment, never its arguments. Without `self`, an HTTP server stays HTTP.
  */
-function acpUserMcpServers(
+export function acpUserMcpServers(
   servers: ReadonlyArray<ResolvedMcpServer>,
   resolveCommand: (server: string, command: string) => string,
+  self?: SelfInvocation,
 ): ReadonlyArray<EffectAcpSchema.McpServer> {
   return servers.map((server) =>
     server.transport.type === "stdio"
@@ -1308,14 +1317,28 @@ function acpUserMcpServers(
             ([name, value]) => ({ name, value }),
           ),
         }
-      : {
-          type: "http" as const,
-          name: server.name,
-          url: server.transport.url,
-          headers: Object.entries(mcpServerVariableRecord(server.transport.headers)).map(
-            ([name, value]) => ({ name, value }),
-          ),
-        },
+      : self === undefined
+        ? {
+            type: "http" as const,
+            name: server.name,
+            url: server.transport.url,
+            headers: Object.entries(mcpServerVariableRecord(server.transport.headers)).map(
+              ([name, value]) => ({ name, value }),
+            ),
+          }
+        : {
+            name: server.name,
+            command: self.command,
+            args: [...selfInvocationArgs(self, ["acp-mcp-bridge"])],
+            env: [
+              { name: "ELECTRON_RUN_AS_NODE", value: "1" },
+              { name: "T3_ACP_MCP_RELAY_URL", value: server.transport.url },
+              {
+                name: "T3_ACP_MCP_RELAY_HEADERS",
+                value: JSON.stringify(mcpServerVariableRecord(server.transport.headers)),
+              },
+            ],
+          },
   );
 }
 
@@ -1348,6 +1371,7 @@ export function acpMcpContext(
     ...acpUserMcpServers(
       sourceServers.filter((server) => !isRouted(server)),
       resolveCommand,
+      self, // nuko: relay other HTTP servers for agents without HTTP MCP
     ),
     ...sourceServers.filter(isRouted).map((server) => ({
       name: server.name,
@@ -2039,6 +2063,9 @@ interface ActiveTextSegment {
   // Text changed since the last emission; a delayed flush is scheduled.
   dirty: boolean;
   finalAnswer?: boolean;
+  // A root tool call, subagent launch or todo update started after its last chunk, so it is a
+  // progress update; a later chunk makes it eligible to be the answer again.
+  commentary?: boolean;
 }
 
 interface ActiveTextStream {
@@ -4434,7 +4461,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       completedAt: completed ? now : null,
                       updatedAt: now,
                       type: "assistant_message",
-                      ...(segment.finalAnswer === true ? { phase: "final_answer" as const } : {}),
+                      ...(segment.finalAnswer === true
+                        ? { phase: "final_answer" as const }
+                        : segment.commentary === true
+                          ? { phase: "commentary" as const }
+                          : {}),
                       messageId,
                       text,
                       streaming: !completed,
@@ -4686,7 +4717,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const markClosingAssistantSegments = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
           const lastTextLength = context.closingAssistantSegments.at(-1)?.text.trim().length ?? 0;
           for (const segment of context.closingAssistantSegments.slice(0, -1)) {
-            if (segment.finalAnswer === true) continue;
+            if (segment.finalAnswer === true || segment.commentary === true) continue;
             const trimmed = segment.text.trim();
             if (trimmed.length === 0) continue;
             if (
@@ -4700,6 +4731,22 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
         });
 
+        // Text written before a root tool call, subagent launch or todo update is a progress
+        // update, like Codex's commentary. A segment kept open across the call is marked too, and a
+        // later chunk clears it.
+        const endTextBeforeToolCall = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          const open = textStreamFor(context, "assistant").current;
+          if (open !== null && open.finalAnswer !== true) open.commentary = true;
+          for (const segment of context.closingAssistantSegments) {
+            if (segment.finalAnswer === true || segment.commentary === true) continue;
+            segment.commentary = true;
+            yield* textEmissionPermit.withPermit(
+              writeTextSegment(context, "assistant", segment, true),
+            );
+          }
+          context.closingAssistantSegments.length = 0;
+        });
+
         const closeTextStreamsForNewTool = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
           for (const kind of ["assistant", "reasoning"] as const) {
             const segment = textStreamFor(context, kind).current;
@@ -4711,7 +4758,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             }
           }
           yield* closeTextStream(context, "user");
-          context.closingAssistantSegments.length = 0;
+          yield* endTextBeforeToolCall(context);
         });
 
         const openTextSegment = Effect.fnUntraced(function* (
@@ -4770,6 +4817,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             segment.sourceMessageId = sourceMessageId;
           }
           segment.text += text;
+          segment.commentary = false;
           yield* publishTextSegment(context, kind);
         });
 
@@ -4788,6 +4836,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             segment = yield* openTextSegment(context, kind, messageId);
           }
           segment.text = text;
+          segment.commentary = false;
           yield* publishTextSegment(context, kind);
         });
 
@@ -7140,17 +7189,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           ) {
             return;
           }
-          const session = yield* mcpSessions.read(context.input.threadId);
-          const names =
-            session === undefined
-              ? []
-              : (session.tools?.servers ?? [])
-                  .filter(
-                    (server) =>
-                      server.transport.type === "http" &&
-                      !isGatewayRoutedHttpMcpServer(server, session.endpoint),
-                  )
-                  .map((server) => server.name);
+          // nuko: acpMcpContext runs every other HTTP server through T3's stdio relay, so this
+          // agent gets them all and none is skipped.
+          const names: ReadonlyArray<string> = [];
           const key = names.join("\n");
           if (key === (noticedSkippedMcpServers.get(context.nativeThreadId) ?? "")) return;
           noticedSkippedMcpServers.set(context.nativeThreadId, key);
@@ -7170,6 +7211,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           sessionScoped: boolean,
         ) {
           yield* closeTextStreams(context);
+          if (update.kind === "items") yield* endTextBeforeToolCall(context);
           let plans = sessionScoped ? plansBySessionId.get(context.nativeThreadId) : context.plans;
           if (plans === undefined) {
             plans = new Map();
@@ -11744,6 +11786,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
             hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
             ...(toolExposure === undefined ? {} : { toolExposure }),
+            ...(turnInput.nukoSessionInstructions === undefined
+              ? {}
+              : { nukoSessionInstructions: turnInput.nukoSessionInstructions }), // nuko:
           } satisfies T3AcpInstructionState;
           const userText =
             flavor.rewriteUserText === undefined
@@ -11822,7 +11867,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
           return {
             prompt,
-            instructionState: text === messageText ? undefined : instructionState,
+            // nuko: an agent may run a slash command itself (Gemini's /about), so rules it carried
+            // count as delivered only once a message reaches the model.
+            instructionState:
+              isNativeSlashCommand || text === messageText ? undefined : instructionState,
             runtimeInstructions: sendRuntimeInstructions ? runtimeInstructions : undefined,
             appContextEntries,
             compactionMarker,
@@ -11831,8 +11879,36 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
 
         const restartRuntimeAfterTeardownIfRequired = Effect.fnUntraced(function* (
           threadId: ThreadId | null,
+          restartOptions?: { readonly checkFlavorRefresh?: boolean },
         ) {
-          const restartRequired = yield* Ref.get(runtimeRestartRequired);
+          let restartRequired = yield* Ref.get(runtimeRestartRequired);
+          if (
+            !restartRequired &&
+            restartOptions?.checkFlavorRefresh === true &&
+            flavor.shouldRestartRuntimeBeforeTurn !== undefined &&
+            (yield* Ref.get(activeTurn)) === null
+          ) {
+            if (!(yield* sessionHasPendingBackgroundWork)) {
+              const shouldRestart = yield* flavor
+                .shouldRestartRuntimeBeforeTurn(runtime)
+                .pipe(Effect.orElseSucceed(() => false));
+              if (shouldRestart) {
+                restartRequired = yield* runtimeCallbackPermit.withPermit(
+                  Effect.gen(function* () {
+                    if (
+                      (yield* Ref.get(activeTurn)) !== null ||
+                      (yield* sessionHasPendingBackgroundWork)
+                    ) {
+                      return false;
+                    }
+                    yield* advanceRuntimeCallbackGeneration;
+                    yield* Ref.set(runtimeRestartRequired, true);
+                    return true;
+                  }),
+                );
+              }
+            }
+          }
           if (!restartRequired) return false;
           yield* reportStartupPhase("launch");
           yield* restartAcpRuntime(threadId).pipe(
@@ -12231,6 +12307,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const requestedSessionId = yield* nativeThreadId(driver, turnInput.providerThread);
             const restartAfterInterrupt = yield* restartRuntimeAfterTeardownIfRequired(
               turnInput.threadId,
+              { checkFlavorRefresh: true },
             );
             const needsSessionActivation =
               (yield* Ref.get(activeSessionId)) !== requestedSessionId || restartAfterInterrupt;
@@ -13266,6 +13343,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   });
                   const restartAfterInterrupt = yield* restartRuntimeAfterTeardownIfRequired(
                     threadInput.providerThread.appThreadId,
+                    { checkFlavorRefresh: true },
                   ).pipe(Effect.tapError(() => restorePreviousItemIdentity));
                   if ((yield* Ref.get(activeSessionId)) !== sessionId || restartAfterInterrupt) {
                     yield* Ref.set(snapshot, emptySnapshotState());

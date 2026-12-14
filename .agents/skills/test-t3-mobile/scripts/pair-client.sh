@@ -35,16 +35,19 @@ if [[ -z "$pairing_url" ]]; then
   exit 1
 fi
 
-deep_link="$(PAIRING_URL="$pairing_url" node - <<'NODE'
+route="$(PAIRING_URL="$pairing_url" node --input-type=module - <<'NODE'
+import { nukoMobileVariants } from "./apps/mobile/src/features/nuko/appVariant.ts";
+const { iosBundleIdentifier, scheme } = nukoMobileVariants.development;
 const query = new URLSearchParams({
   pairingUrl: process.env.PAIRING_URL,
   autoConnect: "1",
 });
-process.stdout.write(`t3code-dev://connections/new?${query}`);
+process.stdout.write(`${iosBundleIdentifier} ${scheme}://connections/new?${query}`);
 NODE
 )"
 
-if ! "$agent_device_command" open com.t3tools.t3code.dev "$deep_link" "$@" \
+IFS=' ' read -r app_id deep_link <<< "$route"
+if ! "$agent_device_command" open "$app_id" "$deep_link" "$@" \
   >/dev/null 2>&1; then
   echo "AgentDevice could not open the pairing route. Check the Device panel and retry with a fresh credential." >&2
   exit 1

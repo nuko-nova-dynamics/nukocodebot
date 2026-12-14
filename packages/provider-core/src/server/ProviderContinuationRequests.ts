@@ -5,6 +5,7 @@ import {
   ProviderThreadId,
   RunId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import * as Context from "effect/Context";
@@ -13,12 +14,22 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 
+export interface ProviderBackgroundContinuationSource {
+  readonly runId: RunId;
+  /** The turn item that launched the background task in `runId`, when known. */
+  readonly itemId?: TurnItemId | undefined;
+}
+
 export interface ProviderContinuationRequest {
   readonly threadId: ThreadId;
   readonly providerThreadId: ProviderThreadId;
   readonly driver: ProviderDriverKind;
   readonly detail: string | null;
   readonly notification?: OrchestrationV2Notification;
+  /** The run that started the background work this wake reports, when unambiguous. */
+  readonly backgroundContinuationOfRunId?: RunId;
+  /** Every launch source represented by this wake (batched completions or active monitors). */
+  readonly backgroundContinuationSources?: ReadonlyArray<ProviderBackgroundContinuationSource>;
   readonly delegatedCompletion?: {
     readonly parentRunId: RunId;
     readonly generation: number;

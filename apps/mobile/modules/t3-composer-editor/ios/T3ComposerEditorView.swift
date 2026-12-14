@@ -552,6 +552,7 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
   private var nativeEventCount = 0
   // Count of the latest intercepted paste, so a flush can tell whether JS has received it.
   private var lastPasteEventCount = 0
+  private var lastChangeHistoryAction: String? = nil
   private var hasControlledDocument = false
   private var resetGeneration = 0
   private var lastContentSize = CGSize.zero
@@ -785,6 +786,7 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
       resetGeneration = document.resetGeneration
       // JS drops a paste from before the reset by generation, so the flush must not wait for it.
       lastPasteEventCount = 0
+      lastChangeHistoryAction = nil
       endComposition()
     }
     // iOS destroys this view under display: none and mounts a fresh one while JS keeps its
@@ -963,13 +965,17 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
 
   func readState() -> [String: Any] {
     let selection = sourceSelection()
-    return [
+    var state: [String: Any] = [
       "value": value,
       "selection": ["start": selection.start, "end": selection.end],
       "eventCount": nativeEventCount,
       "resetGeneration": resetGeneration,
       "pasteEventCount": lastPasteEventCount,
     ]
+    if let lastChangeHistoryAction {
+      state["historyAction"] = lastChangeHistoryAction
+    }
+    return state
   }
 
   func setSelection(start: Int, end: Int) {
@@ -1303,6 +1309,19 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
     tintColor = UIColor.systemBlue
   }
 
+  private func currentHistoryAction() -> String? {
+    guard let undoManager = textView.undoManager else {
+      return nil
+    }
+    if undoManager.isUndoing {
+      return "undo"
+    }
+    if undoManager.isRedoing {
+      return "redo"
+    }
+    return nil
+  }
+
   private func emitTextChange() {
     guard !isApplyingControlledValue else {
       return
@@ -1310,13 +1329,19 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
     value = textView.serializedText()
     revealSelectionAfterLayout()
     let selection = sourceSelection()
+    let historyAction = currentHistoryAction()
+    lastChangeHistoryAction = historyAction
     nativeEventCount += 1
-    onComposerChange([
+    var payload: [String: Any] = [
       "value": value,
       "selection": ["start": selection.start, "end": selection.end],
       "eventCount": nativeEventCount,
       "resetGeneration": resetGeneration,
-    ])
+    ]
+    if let historyAction {
+      payload["historyAction"] = historyAction
+    }
+    onComposerChange(payload)
     updatePlaceholderVisibility()
     emitContentSizeIfNeeded()
   }

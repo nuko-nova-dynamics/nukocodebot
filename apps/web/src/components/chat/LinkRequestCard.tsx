@@ -404,7 +404,7 @@ function LinkRequestDialog(props: {
                     <Input
                       value={address}
                       onChange={(event) => setAddress(event.target.value)}
-                      placeholder="https://machine.tailnet.ts.net"
+                      placeholder="https://host.example.ts.net"
                       disabled={busy}
                       nativeInput
                       spellCheck={false}

@@ -11,6 +11,7 @@ import {
   type ShownOrder,
 } from "@t3tools/client-runtime/state/thread-search";
 import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@t3tools/contracts";
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import {
   foldSearchQuery,
   PALETTE_MESSAGE_LIMIT,
@@ -465,6 +466,7 @@ export function CommandPalette(props: {
         canMoveWorkspace &&
         activeThread != null &&
         activeThread.lineage.relationshipToParent !== "subagent" &&
+        !nukoIsBot(activeThread, true) && // nuko: a Bot keeps its project
         threadCanStartHandoff(activeThread.handoff) &&
         threadRuntimeCanArchive(activeThread.runtime)
       ) {
@@ -481,6 +483,7 @@ export function CommandPalette(props: {
         canMoveThreads &&
         activeThread != null &&
         threadCanStartHandoff(activeThread.handoff) &&
+        !nukoIsBot(activeThread, true) && // nuko: a Bot stays on its machine
         threadRuntimeCanArchive(activeThread.runtime)
       ) {
         actions.push({

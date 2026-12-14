@@ -46,6 +46,10 @@ import {
 } from "./ThreadNotificationCoordinator.logic";
 import { isThreadPoppedOut, isThreadPopoutFocused, revealThreadPopout } from "../threadPopoutStore";
 import { toastManager } from "./ui/toast";
+import { isQuietRoutineRun } from "../nuko/routines/routineNotifications"; // nuko:
+import { nukoBotNotificationWords, nukoPresents } from "../nuko/notifications/threadNotifications"; // nuko:
+import { BotAvatar } from "./bot/BotAvatar"; // nuko:
+import { nukoBotNotificationIcon } from "../nuko/notifications/botNotificationIcon"; // nuko:
 import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import {
   buildSidebarProjectSnapshots,
@@ -189,10 +193,13 @@ export function startThreadNotifications(
         .has(threadKey({ environmentId, threadId: thread.id }))
     )
       return;
+    if (!nukoPresents(registry, environmentId, state.raw, kind, status)) return; // nuko:
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
     const active = activeThread();
+    const botWords = nukoBotNotificationWords(state.raw, kind, status); // nuko:
     const title =
-      kind === "completion"
+      botWords?.title ?? // nuko:
+      (kind === "completion"
         ? m(msg("Thread completed"))
         : status === "approval"
           ? m(msg("Approval needed"))
@@ -202,7 +209,8 @@ export function startThreadNotifications(
               ? m(msg("Thread failed"))
               : status === "request"
                 ? m(msg("Guest request"))
-                : m(msg("Input needed"));
+                : m(msg("Input needed")));
+    const body = botWords === null ? thread.title : (botWords.body ?? m(msg("Sent you a message"))); // nuko:
     if (hasNotificationSound(mode)) {
       void playNotificationSound(kind, () =>
         hasNotificationSound(getClientSettings().notificationMode),
@@ -225,11 +233,18 @@ export function startThreadNotifications(
         onRemove: (): void => forgetToast(toastKey, toastId),
         type: kind === "completion" ? "success" : status === "failed" ? "error" : "warning",
         title,
-        description: thread.title,
+        description: body,
         data: {
           hideCopyButton: true,
           leadingIcon:
-            kind === "completion" ? (
+            botWords !== null ? ( // nuko:
+              <BotAvatar
+                threadId={thread.id}
+                choice={state.raw.botConfig?.avatar}
+                state="idle"
+                size={16}
+              />
+            ) : kind === "completion" ? (
               <CircleCheckIcon aria-hidden className="size-4 text-success-foreground" />
             ) : status === "approval" ? (
               <ShieldQuestionIcon aria-hidden className="size-4 text-warning-foreground" />
@@ -265,30 +280,43 @@ export function startThreadNotifications(
       return;
     const windows = isWindowsPlatform(navigator.platform);
     const tag = threadNotificationTag(environmentId, thread.id);
-    try {
-      const notification = new Notification(title, {
-        body: thread.title,
-        // Windows closes a toast that reuses a tag as soon as it shows, so its click never fires;
-        // trackNotification closes the thread's previous one instead.
-        tag: windows ? `${tag}-${(notificationSequence += 1)}` : tag,
-        silent: true,
-        // Windows drops clicks after a toast moves into Notification Center.
-        requireInteraction: kind === "completion" && windows,
-      });
-      trackNotification(environmentId, thread, notification);
-      notification.addEventListener("click", () => {
-        notification.close();
-        if (revealThreadPopout(threadRef)) return;
-        window.focus();
-        void window.desktopBridge?.revealWindow().catch(() => undefined);
-        void router.navigate({
-          to: "/$environmentId/$threadId",
-          params: { environmentId, threadId: thread.id },
+    const show = (icon: string | undefined) => {
+      // The icon can take a moment; a window focused meanwhile already shows the thread.
+      if (document.visibilityState === "visible" && document.hasFocus()) return;
+      try {
+        const notification = new Notification(title, {
+          body,
+          ...(icon === undefined ? {} : { icon }),
+          // Windows closes a toast that reuses a tag as soon as it shows, so its click never fires;
+          // trackNotification closes the thread's previous one instead.
+          tag: windows ? `${tag}-${(notificationSequence += 1)}` : tag,
+          silent: true,
+          // Windows drops clicks after a toast moves into Notification Center.
+          requireInteraction: kind === "completion" && windows,
         });
+        trackNotification(environmentId, thread, notification);
+        notification.addEventListener("click", () => {
+          notification.close();
+          if (revealThreadPopout(threadRef)) return;
+          window.focus();
+          void window.desktopBridge?.revealWindow().catch(() => undefined);
+          void router.navigate({
+            to: "/$environmentId/$threadId",
+            params: { environmentId, threadId: thread.id },
+          });
+        });
+      } catch {
+        // Some browsers expose Notification but reject desktop presentation.
+      }
+    };
+    if (botWords === null) show(undefined);
+    else
+      void nukoBotNotificationIcon(thread.id, state.raw.botConfig?.avatar).then((icon) => {
+        // nuko: a visit while the avatar rendered means another client already read the thread.
+        const latest = watched.get(environmentId)?.previous.get(thread.id)?.thread;
+        if (latest !== undefined && visitedAtMs(latest) > visitedAtMs(thread)) return;
+        show(icon);
       });
-    } catch {
-      // Some browsers expose Notification but reject desktop presentation.
-    }
   };
 
   const observeThreads = (
@@ -304,6 +332,10 @@ export function startThreadNotifications(
     );
     const delegatedUnderParent = registry.get(environmentThreadShells.delegatedUnderParentAtom);
     const changed: Array<[NotificationState | undefined, NotificationState]> = [];
+    // A Bot that mutes its workers hears only what its workers ask, never that it finished.
+    const mutingBotIds = new Set(
+      threads.flatMap((thread) => (thread.botConfig?.muteChildren === true ? [thread.id] : [])),
+    );
     for (const rawThread of threads) {
       if (
         isShownUnderParent(
@@ -343,7 +375,12 @@ export function startThreadNotifications(
           : `${thread.latestRun?.runId ?? ""}:${status}`;
       const completed = status === "ready" && thread.latestRun?.status === "completed";
       const settled = completed && !monitorHoldsWakeCompletion(rawThread);
-      const parsedCompletedAt = Date.parse(thread.latestRun?.completedAt ?? "");
+      // A Bot's finished turn is news only when it told the user something.
+      const parsedCompletedAt = Date.parse(
+        (rawThread.botConfig == null
+          ? thread.latestRun?.completedAt
+          : rawThread.botConfig.messagedAt) ?? "",
+      );
       const completedAt = Number.isFinite(parsedCompletedAt) ? parsedCompletedAt : null;
       const state = {
         raw: rawThread,
@@ -368,7 +405,11 @@ export function startThreadNotifications(
       entry.gate.observe(state.thread.id, prior, state, {
         archived: state.thread.archivedAt !== null,
         quiet:
-          state.raw.latestRunStopRequested === true || !inProjectScope(environmentId, state.thread),
+          state.raw.latestRunStopRequested === true ||
+          !inProjectScope(environmentId, state.thread) ||
+          (state.raw.groupedUnderThreadId != null &&
+            mutingBotIds.has(state.raw.groupedUnderThreadId)) ||
+          isQuietRoutineRun(registry, environmentId, state.raw), // nuko:
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
       });
     }

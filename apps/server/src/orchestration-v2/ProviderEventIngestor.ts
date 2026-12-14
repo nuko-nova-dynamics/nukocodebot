@@ -43,6 +43,8 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import { makeProviderFailureTurnItem } from "@t3tools/provider-core/server/failure";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { stripUnservedToolOutputImageBytes } from "./toolOutputImageBytes.ts";
+import { nukoWithoutBotImageBytes } from "../nuko/fileRead/storedImage.ts"; // nuko:
+import { nukoSettleSteerCommit } from "../nuko/memory/turnMemory.ts"; // nuko:
 import { boundFileChangeForStorage } from "./WireProjection.ts";
 
 export class ProviderEventNormalizeError extends Schema.TaggedError<ProviderEventNormalizeError>()(
@@ -734,7 +736,9 @@ export const layer: Layer.Layer<
                   type: "turn-item.updated",
                   threadId: input.event.turnItem.threadId,
                   payload: boundFileChangeForStorage(
-                    stripUnservedToolOutputImageBytes(input.event.turnItem),
+                    nukoWithoutBotImageBytes(
+                      stripUnservedToolOutputImageBytes(input.event.turnItem),
+                    ), // nuko: no Bot screenshot bytes in the thread
                   ),
                   runId: input.event.turnItem.runId,
                   nodeId: input.event.turnItem.nodeId,
@@ -784,9 +788,17 @@ export const layer: Layer.Layer<
               if (
                 (item?.type !== "user_message" && item?.type !== "notification") ||
                 item.runId !== input.event.runId ||
-                item.status === input.event.status ||
                 (item.status !== "pending" && item.status !== "completed")
               ) {
+                return [];
+              }
+              yield* nukoSettleSteerCommit(
+                input.event.threadId,
+                input.event.messageId,
+                input.event.status,
+                input.event.unconfirmedCleanup === true,
+              ); // nuko:
+              if (item.status === input.event.status) {
                 return [];
               }
               const occurredAt = yield* DateTime.now;
@@ -811,6 +823,9 @@ export const layer: Layer.Layer<
             case "background_work.lost":
             case "command_output.delta":
             case "prompt_suggestion.updated":
+            case "mcp_server.status":
+            case "nuko.run_opened":
+            case "nuko.own_work":
               // The session manager handles these before ingestion.
               return [];
             case "turn.terminal":
@@ -934,17 +949,27 @@ export const layer: Layer.Layer<
             }
             if (input.writeIfRunCurrent === undefined) {
               const update = events[0];
+              const steerReposition =
+                input.event.type === "steer.updated" &&
+                input.event.status === "completed" &&
+                update?.type === "turn-item.updated" &&
+                update.payload.type === "user_message"
+                  ? input.event.beforeTurnItemId !== undefined
+                    ? {
+                        moveTurnItemBefore: {
+                          itemId: update.payload.id,
+                          beforeItemId: input.event.beforeTurnItemId,
+                        },
+                      }
+                    : input.event.atPromptStart
+                      ? { moveTurnItemToEnd: update.payload.id }
+                      : {}
+                  : {};
               return yield* eventSink
                 .write({
                   guardPendingRequestCancellations,
                   ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
-                  ...(input.event.type === "steer.updated" &&
-                  input.event.status === "completed" &&
-                  input.event.atPromptStart &&
-                  update?.type === "turn-item.updated" &&
-                  update.payload.type === "user_message"
-                    ? { moveTurnItemToEnd: update.payload.id }
-                    : {}),
+                  ...steerReposition,
                   events,
                 })
                 .pipe(retryLockTimeout, Effect.mapError(mapWriteError));

@@ -7,6 +7,7 @@ import {
   mcpToolResultOutput,
   SEND_TO_USER_MAX_LENGTH,
   sentMessageFromToolItem,
+  sentUrgentFromToolItem,
   toolOutputImages,
   toolOutputIndicatesFailure,
 } from "./toolOutput.ts";
@@ -48,6 +49,21 @@ describe("compactDynamicToolOutput", () => {
       compactT3McpToolOutput("t3-code.preview_recording_stop", { isError: true, id: "ignored" }),
     ).toEqual({ isError: true });
     expect(compactT3McpToolOutput("other.send_to_user", output)).toBeUndefined();
+  });
+
+  it("keeps a send_to_user message's urgent flag only with the message", () => {
+    const toolName = "t3-code.send_to_user";
+    const sent = (data: object) => ({ toolName, output: { structuredContent: data } });
+    expect(sentUrgentFromToolItem(sent({ sentMessage: "The deploy failed.", urgent: true }))).toBe(
+      true,
+    );
+    expect(sentUrgentFromToolItem(sent({ sentMessage: "Done." }))).toBe(false);
+    expect(sentUrgentFromToolItem(sent({ urgent: true }))).toBe(false);
+    // A stored compact result is read again later, and keeps the flag.
+    const compact = compactT3McpToolOutput(toolName, {
+      structuredContent: { sentMessage: "The deploy failed.", urgent: true },
+    });
+    expect(sentUrgentFromToolItem({ toolName, output: compact })).toBe(true);
   });
 
   it("keeps explicit envelope failure while dropping error text and arbitrary output", () => {

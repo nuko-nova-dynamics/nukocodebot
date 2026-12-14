@@ -1,3 +1,4 @@
+import { nukoAgentPrompt } from "../../../nuko/botTurnNote.ts"; // nuko:
 import { type ChatAttachment, MessageId, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as AssetSigner from "../../../assets/AssetSigner.ts";
@@ -111,7 +112,12 @@ export const layer = McpToolAccess.toLayer(
               commandId,
               messageId,
               ...(caller === undefined ? {} : { senderThreadId: caller.id }),
-              text: input.message ?? "",
+              ...(yield* nukoAgentPrompt(
+                caller,
+                undefined,
+                input.message ?? "",
+                projection.thread,
+              )), // nuko:
               attachments,
               mode: "auto",
               createdBy: "agent",

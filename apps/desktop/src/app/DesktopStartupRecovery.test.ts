@@ -2,6 +2,7 @@ import type { DesktopUpdateState } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -63,10 +64,14 @@ it.effect.each([false, true])("shows a refusal after a crash (started: %s)", (st
       yield* listen.pipe(
         Effect.provide(
           Layer.mergeAll(
+            // nuko: no build has started here before, so there is nothing to reinstall.
+            FileSystem.layerNoop({}),
             Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
               appVersion: "0.1.3",
+              stateDir: "/task/state",
               logDir: "/task/logs",
-            } as DesktopEnvironment.DesktopEnvironment["Service"]),
+              path: { join: (...parts: string[]) => parts.join("/") },
+            } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]),
             Layer.succeed(ElectronApp.ElectronApp, {
               on: () => Effect.void,
             } as unknown as ElectronApp.ElectronApp["Service"]),
@@ -88,6 +93,7 @@ it.effect.each([false, true])("shows a refusal after a crash (started: %s)", (st
                 changes: Stream.empty,
               }),
               check: () => Deferred.succeed(checked, undefined),
+              startupRecoverySource: Effect.succeed("github-feed"),
             } as unknown as DesktopUpdates.DesktopUpdates["Service"]),
           ),
         ),
@@ -121,6 +127,7 @@ it.effect("installs the build the update action downloaded, not the one it offer
     Effect.gen(function* () {
       const installed = yield* Deferred.make<string>();
       const shown = yield* Deferred.make<void>();
+      const externalCalls: unknown[] = [];
       let navigate: ((event: { preventDefault: () => void }, url: string) => void) | undefined;
       const recovery = {
         isDestroyed: () => false,
@@ -139,17 +146,24 @@ it.effect("installs the build the update action downloaded, not the one it offer
       yield* listen.pipe(
         Effect.provide(
           Layer.mergeAll(
+            // nuko: 0.1.3 is also the last build that started, so nothing to reinstall.
+            FileSystem.layerNoop({ readFileString: () => Effect.succeed("0.1.3") }),
             Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
               appVersion: "0.1.3",
+              stateDir: "/task/state",
               logDir: "/task/logs",
+              path: { join: (...parts: string[]) => parts.join("/") },
             } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]),
             Layer.succeed(ElectronApp.ElectronApp, {
               on: () => Effect.void,
             } as unknown as ElectronApp.ElectronApp["Service"]),
-            Layer.succeed(
-              ElectronShell.ElectronShell,
-              {} as ElectronShell.ElectronShell["Service"],
-            ),
+            Layer.succeed(ElectronShell.ElectronShell, {
+              openExternal: (url: unknown) =>
+                Effect.sync(() => {
+                  externalCalls.push(url);
+                  return true;
+                }),
+            } as ElectronShell.ElectronShell["Service"]),
             Layer.succeed(ElectronTheme.ElectronTheme, {
               shouldUseDarkColors: Effect.succeed(false),
             } as ElectronTheme.ElectronTheme["Service"]),
@@ -161,6 +175,7 @@ it.effect("installs the build the update action downloaded, not the one it offer
               subscribe: Effect.succeed({ latest: offered, changes: Stream.empty }),
               check: () => Effect.void,
               getState: Effect.succeed(offered),
+              startupRecoverySource: Effect.succeed("private-feed"),
               // A release published since the offer: the download fetches it instead.
               download: Effect.succeed({
                 accepted: true,
@@ -179,8 +194,120 @@ it.effect("installs the build the update action downloaded, not the one it offer
         output: "Failure details",
       });
       yield* Deferred.await(shown);
-      navigate!({ preventDefault: () => {} }, "https://startup-recovery.invalid/update");
+      for (const action of ["reinstall", "releases", "update"]) {
+        navigate!({ preventDefault: () => {} }, `https://startup-recovery.invalid/${action}`);
+      }
       expect(yield* Deferred.await(installed)).toBe("0.1.5");
+      expect(externalCalls).toEqual([]);
+    }),
+  ).pipe(Effect.provide(DesktopState.layer)),
+);
+
+it.effect.each([
+  {
+    name: "private feed",
+    recoverySource: "private-feed" as const,
+    unverified: false,
+    external: null,
+  },
+  {
+    name: "unknown recovery metadata",
+    recoverySource: "unknown" as const,
+    unverified: true,
+    external: null,
+  },
+  {
+    name: "explicitly configured GitHub feed",
+    recoverySource: "github-feed" as const,
+    unverified: false,
+    external: "https://github.com/nuko-nova-dynamics/nukocodebot/releases/tag/v0.1.2",
+  },
+])("uses an appropriate recovery action for $name", (scenario) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const loaded = yield* Deferred.make<string>();
+      const opened = yield* Deferred.make<string>();
+      const externalCalls: string[] = [];
+      let navigate: ((event: { preventDefault: () => void }, url: string) => void) | undefined;
+      const recovery = {
+        isDestroyed: () => false,
+        loadURL: (url: string) => {
+          Deferred.doneUnsafe(loaded, Effect.succeed(decodeURIComponent(url)));
+          return Promise.resolve();
+        },
+        once: () => {},
+        webContents: {
+          setWindowOpenHandler: () => {},
+          on: (_event: string, listener: typeof navigate) => {
+            navigate = listener;
+          },
+        },
+      } as unknown as Electron.BrowserWindow;
+      const state = yield* DesktopState.DesktopState;
+      yield* listen.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            FileSystem.layerNoop({ readFileString: () => Effect.succeed("0.1.2") }),
+            Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+              appVersion: "0.1.3",
+              platform: "darwin",
+              processArch: "arm64",
+              stateDir: "/task/state",
+              logDir: "/task/logs",
+              path: { join: (...parts: string[]) => parts.join("/") },
+            } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]),
+            Layer.succeed(ElectronApp.ElectronApp, {
+              on: () => Effect.void,
+            } as unknown as ElectronApp.ElectronApp["Service"]),
+            Layer.succeed(ElectronShell.ElectronShell, {
+              openExternal: (url: string) =>
+                Effect.sync(() => {
+                  externalCalls.push(url);
+                }).pipe(Effect.andThen(Deferred.succeed(opened, url))),
+            } as unknown as ElectronShell.ElectronShell["Service"]),
+            Layer.succeed(ElectronTheme.ElectronTheme, {
+              shouldUseDarkColors: Effect.succeed(false),
+            } as ElectronTheme.ElectronTheme["Service"]),
+            Layer.succeed(ElectronWindow.ElectronWindow, {
+              main: Effect.succeedNone,
+              create: () => Effect.succeed(recovery),
+            } as unknown as ElectronWindow.ElectronWindow["Service"]),
+            Layer.succeed(DesktopUpdates.DesktopUpdates, {
+              subscribe: Effect.succeed({
+                latest: updateState(
+                  scenario.unverified
+                    ? { status: "disabled", enabled: false }
+                    : { status: "up-to-date" },
+                ),
+                changes: Stream.empty,
+              }),
+              check: () => Effect.void,
+              startupRecoverySource: Effect.succeed(scenario.recoverySource),
+            } as unknown as DesktopUpdates.DesktopUpdates["Service"]),
+          ),
+        ),
+      );
+      yield* SubscriptionRef.set(state.primaryBackendStartup, {
+        _tag: "Failing",
+        reason: "Server failed before readiness",
+        kind: "generic",
+        output: "Failure details",
+      });
+      const html = yield* Deferred.await(loaded);
+      const origin = "https://startup-recovery.invalid";
+      const click = (action: string) =>
+        navigate!({ preventDefault: () => {} }, `${origin}/${action}`);
+      if (scenario.external !== null) {
+        expect(html).toContain(`${origin}/reinstall`);
+        click("reinstall");
+        expect(yield* Deferred.await(opened)).toBe(scenario.external);
+      } else {
+        expect(html).not.toContain(`${origin}/reinstall`);
+        expect(html).not.toContain(`${origin}/releases`);
+        click("reinstall");
+        click("releases");
+      }
+      expect(externalCalls).toEqual(scenario.external === null ? [] : [scenario.external]);
     }),
   ).pipe(Effect.provide(DesktopState.layer)),
 );

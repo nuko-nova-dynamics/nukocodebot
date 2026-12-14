@@ -21,6 +21,8 @@ export interface McpCredentialRequest {
   readonly browserToolsAvailable?: boolean;
   readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
   readonly subagent?: boolean;
+  readonly bot?: boolean;
+  readonly heartbeatOf?: ThreadId | undefined; // nuko:
 }
 
 export interface McpIssuedCredential {
@@ -134,6 +136,8 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           providerSessionId,
           providerInstanceId: ProviderInstanceId.make(request.providerInstanceId),
           subagent: request.subagent === true,
+          bot: request.bot === true,
+          ...(request.heartbeatOf === undefined ? {} : { heartbeatOf: request.heartbeatOf }), // nuko:
         },
         client: undefined,
         capabilities: new Set<McpInvocationContext.McpCapability>([

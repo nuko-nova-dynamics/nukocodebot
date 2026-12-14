@@ -9,6 +9,12 @@ import {
   type MobileThemeId,
   type MobileThemeVariables,
 } from "./mobileTheme";
+import { NUKO_GLASS_THEME_ID } from "@t3tools/shared/themePalettes";
+import type { GlassPresetId } from "@t3tools/shared/nukoGlass/glassPresets";
+import {
+  DEFAULT_GLASS_PRESET,
+  glassMobileThemeVariables,
+} from "../features/nuko/glass/glassMobileTheme";
 
 const defaults = defaultThemeVariables as Readonly<
   Record<MobileThemeAppearance, MobileThemeVariables>
@@ -46,12 +52,17 @@ export function getMobileThemeRuntimeVariables(
   themeId: MobileThemeId,
   appearance: MobileThemeAppearance,
   platform: string,
+  glassPreset: GlassPresetId = DEFAULT_GLASS_PRESET,
 ): MobileThemeVariables {
+  // nuko: Glass has its own surfaces on every platform.
+  if (themeId === NUKO_GLASS_THEME_ID) {
+    return withVisibleSelection(glassMobileThemeVariables(glassPreset, appearance));
+  }
   return withVisibleSelection(platformThemeVariables(themeId, appearance, platform));
 }
 
 function platformThemeVariables(
-  themeId: MobileThemeId,
+  themeId: Exclude<MobileThemeId, typeof NUKO_GLASS_THEME_ID>,
   appearance: MobileThemeAppearance,
   platform: string,
 ): MobileThemeVariables {

@@ -1,8 +1,10 @@
+import { NukoPushStatus } from "./nuko/pushStatus.ts"; // nuko:
 import * as Schema from "effect/Schema";
 import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
 
 import {
   AuthSessionId,
+  EnvironmentId, // nuko:
   ForwardCompatibleArray,
   ClientSurface,
   ClientWebDeployment,
@@ -399,6 +401,7 @@ export const AuthClientSession = Schema.Struct({
   lastConnectedAt: Schema.NullOr(Schema.DateTimeUtc),
   connected: Schema.Boolean,
   current: Schema.Boolean,
+  nukoPush: Schema.optionalKey(NukoPushStatus), // nuko:
 });
 export type AuthClientSession = typeof AuthClientSession.Type;
 
@@ -582,6 +585,9 @@ export const MCP_PEER_LINK_SOFTWARE_ID = "t3code-peer-link";
 export const AuthMcpClientRegistration = Schema.Struct({
   client_name: Schema.optionalKey(Schema.String),
   software_id: Schema.optionalKey(Schema.String),
+  nuko_environment_id: Schema.optionalKey(
+    EnvironmentId.check(Schema.isPattern(/^[A-Za-z0-9._:-]{1,128}$/u)),
+  ), // nuko:
   redirect_uris: Schema.optionalKey(Schema.Array(Schema.String)),
   token_endpoint_auth_method: Schema.optionalKey(Schema.String),
 });
@@ -689,7 +695,7 @@ export type AuthMcpRevokeRequest = typeof AuthMcpRevokeRequest.Type;
 export const AuthMcpTokenResult = Schema.Struct({
   access_token: Schema.String,
   token_type: Schema.Literal("Bearer"),
-  expires_in: Schema.Number,
+  expires_in: Schema.optionalKey(Schema.Number),
   scope: Schema.String,
 });
 export type AuthMcpTokenResult = typeof AuthMcpTokenResult.Type;

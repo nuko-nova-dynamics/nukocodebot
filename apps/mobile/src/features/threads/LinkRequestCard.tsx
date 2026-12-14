@@ -401,7 +401,7 @@ function LinkRequestSheet(props: {
           <View className="gap-2">
             <TextInput
               accessibilityLabel={gt`Address`}
-              placeholder="https://machine.tailnet.ts.net"
+              placeholder="https://host.example.ts.net"
               value={address}
               onChangeText={setAddress}
               editable={!busy}
@@ -609,7 +609,7 @@ function MachineRow(props: {
     : machine.connected
       ? null
       : machine.connectOnly
-        ? "T3 Connect"
+        ? "Nuko Connect"
         : gt`Not connected`;
   return (
     <Pressable

@@ -2283,7 +2283,7 @@ it("shows an approval's characters that a screen would not draw, and the beginni
   expect(cut!.textContent).not.toContain("Scroll to read");
 });
 
-it("shows T3 Code's push hooks approval as its own question and another server's as before", async () => {
+it("shows Nuko's push hooks approval as its own question and another server's as before", async () => {
   setup();
   const fixture = makeStreamingTimelineFixture();
   const sentence =
@@ -2686,4 +2686,82 @@ it("renders lone in-progress tools on settled failed turns in WorkGroupSection",
     expect(row).not.toBeNull();
     expect(row?.textContent).toContain("git status");
   });
+});
+
+it("does not mount phantom Bot greeting/presence rows while detail is loading and windows long Bot chats", async () => {
+  const onLoadEarlier = vi.fn();
+  const botProps = {
+    threadId: ThreadId.make("bot-scroll-test"),
+    name: "Atlas",
+    avatar: null,
+    greeting: { text: "Hi! What should I look after?", createdAt: CREATED_AT },
+  };
+  const base = baseProps();
+  const screen = await renderElement(
+    <MessagesTimeline
+      {...base}
+      routeThreadKey="environment-local:bot-scroll-test"
+      bot={botProps}
+      detailLoading={true}
+      hideEmptyPlaceholder={true}
+      timelineEntries={[]}
+    />,
+  );
+
+  // While detailLoading is true and no entries have arrived, do not render phantom greeting/presence rows.
+  expect(screen.container.querySelector('[data-timeline-loading="true"]')).not.toBeNull();
+  expect(screen.container.querySelector(".messages-timeline-scroll")).toBeNull();
+  expect(screen.text()).not.toContain("Hi! What should I look after?");
+
+  // Once a long Bot window loads (80 messages + hasMoreHistory), greeting is omitted and only the
+  // recent 40-row window renders until the user pages older rows.
+  const entries = Array.from({ length: 80 }, (_, index) => {
+    const run = RunId.make(`run-${Math.floor(index / 2)}`);
+    return message(
+      `Bot message #${index}`,
+      {
+        role: index % 2 === 0 ? "user" : "assistant",
+        runId: run,
+        createdBy: index % 2 === 0 ? "user" : "agent",
+      },
+      `msg-${index}`,
+    );
+  });
+
+  await screen.rerender(
+    <MessagesTimeline
+      {...base}
+      routeThreadKey="environment-local:bot-scroll-test"
+      bot={botProps}
+      detailLoading={false}
+      hideEmptyPlaceholder={false}
+      timelineEntries={entries}
+      historyControls={{
+        hasMoreHistory: true,
+        loading: false,
+        error: null,
+        onLoadEarlier,
+      }}
+    />,
+  );
+
+  await vi.waitFor(() => {
+    expect(screen.container.querySelector(".messages-timeline-scroll")).not.toBeNull();
+    expect(base.listRef.current?.getState().data.length).toBe(40);
+  });
+  const data = base.listRef.current?.getState().data as ReadonlyArray<{ readonly id: string }>;
+  expect(data[0]?.id).not.toContain("bot-greeting");
+  expect(data.at(-1)?.id).toBe("bot-presence:bot-scroll-test");
+
+  // Clicking "Load earlier turns" first reveals buffered older rows locally without calling the server.
+  await click(screen.button("Load earlier turns"));
+  await vi.waitFor(() => {
+    expect(base.listRef.current?.getState().data.length).toBe(80);
+  });
+  expect(onLoadEarlier).not.toHaveBeenCalled();
+
+  // Clicking again once buffered rows are exhausted delegates to the server.
+  await click(screen.button("Load earlier turns"));
+  await click(screen.button("Load earlier turns"));
+  expect(onLoadEarlier).toHaveBeenCalledTimes(1);
 });

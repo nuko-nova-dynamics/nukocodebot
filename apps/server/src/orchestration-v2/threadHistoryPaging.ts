@@ -7,6 +7,14 @@ import {
   type ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
+import { botChatRunIds, isBotChatReplyInput, isBotSystemMessage } from "@t3tools/contracts";
+import { nukoChatEventFromToolItem } from "@t3tools/shared/nuko/chatEvent"; // nuko:
+import {
+  htmlRenderFromToolItem,
+  mcpAppFromToolItem,
+  sentMessageFromToolItem,
+} from "@t3tools/shared/toolOutput"; // nuko:
+import { nukoDrawnQuestionIdOfTurnItem } from "./nukoQuestionCards.ts"; // nuko:
 import {
   findTerminalTurnFoldAssistantIndex,
   selectRetainedTurnFoldAssistantIds,
@@ -30,6 +38,9 @@ export const THREAD_HISTORY_PAGE_POLICY = {
   maxEncodedBytes: 1_048_576,
   trimUnmatchedTurn: true,
 } as const;
+
+/** Recent visible chat items a Bot thread's initial bounded snapshot targets. */
+export const BOT_THREAD_INITIAL_VISIBLE_ITEMS = 40;
 
 export const THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT = 150;
 
@@ -76,6 +87,8 @@ export type ThreadHistoryPagePolicy = {
   readonly maxEncodedBytes: number;
   /** Trim to `maxItems` when a turn-bounded window ends before reaching a user turn (cold open). */
   readonly trimUnmatchedTurn?: boolean | undefined;
+  /** Target visible Bot chat items for infinite Bot threads (replaces human-turn-only bounds). */
+  readonly maxBotVisibleItems?: number | undefined;
 };
 
 export type DeferredWorkMode = "work" | "turn";
@@ -120,6 +133,12 @@ type HistoryRow = Pick<
     readonly messageId?: string;
     readonly inputIntent?: string;
     readonly createdBy?: string;
+    readonly creationSource?: string | undefined;
+    readonly idleCompaction?: string | undefined;
+    readonly scheduledTaskId?: string | undefined;
+    readonly senderThreadId?: string | undefined;
+    readonly linkedSender?: unknown;
+    readonly nukoBotGroup?: unknown;
     readonly runId?: string | null;
     readonly status?: OrchestrationV2TurnItem["status"];
     readonly parentItemId?: string | null;
@@ -139,6 +158,8 @@ type HistoryRow = Pick<
     readonly hasQuestionAnswer?: boolean | undefined;
     readonly questionAnswer?: unknown;
     readonly input?: unknown;
+    readonly output?: unknown;
+    readonly nukoBotTool?: boolean | undefined;
     readonly isWorkspacePreparation?: boolean | undefined;
     readonly isWorkflowSubagent?: boolean | undefined;
   };
@@ -834,6 +855,140 @@ export function isThreadHistoryHumanUserMessage(item: HistoryRow["item"]): boole
   return item.type === "user_message" && item.createdBy === "user";
 }
 
+/** Mirrors `nukoBotReplies` + `botChatShowsReply` active-run rule for Bot window sizing. */
+function shownBotWindowAssistantIds<Row extends HistoryRow>(
+  candidates: ReadonlyArray<Row>,
+  chatRunIds?: ReadonlySet<string>,
+  activeRunId?: string | null,
+): ReadonlySet<string> {
+  const lastByRun = new Map<string, string>();
+  const answered = new Set<string>();
+  const seenRunIds = new Set<string>();
+  const chatStartedRunIds = new Set<string>();
+  let answer: { readonly id: string; readonly runId: string } | null = null;
+  for (const row of candidates) {
+    const item = row.item;
+    if (item.type === "reasoning" || item.type === "todo_list") continue;
+    if (item.type !== "user_message" && item.type !== "assistant_message") {
+      answer = null;
+      continue;
+    }
+    const runId = item.runId ?? null;
+    if (runId !== null && !seenRunIds.has(runId)) {
+      seenRunIds.add(runId);
+      const steer = item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer";
+      if (
+        item.type === "user_message" &&
+        !steer &&
+        isBotChatReplyInput({
+          id: item.messageId,
+          createdBy: item.createdBy ?? "user",
+          creationSource: item.creationSource,
+          idleCompaction: item.idleCompaction,
+          scheduledTaskId: item.scheduledTaskId,
+          senderThreadId: item.senderThreadId,
+          linkedSender: item.linkedSender,
+        })
+      ) {
+        chatStartedRunIds.add(runId);
+      }
+    }
+    if (item.type === "assistant_message") {
+      if (
+        runId === null ||
+        (chatRunIds !== undefined && !chatRunIds.has(runId)) ||
+        isWithdrawnAssistantItem(item) ||
+        isBlankSettledAssistantItem(item)
+      ) {
+        continue;
+      }
+      const key = String(row.sourceItemId);
+      lastByRun.set(runId, key);
+      const finished =
+        item.streaming !== true &&
+        (item.status === undefined || item.status === "completed") &&
+        item.phase !== "commentary" &&
+        item.delivery !== "async";
+      answer = finished && chatStartedRunIds.has(runId) ? { id: key, runId } : null;
+    } else {
+      if (answer !== null && runId === answer.runId) answered.add(answer.id);
+      answer = null;
+    }
+  }
+  const shown = new Set<string>(answered);
+  for (const [runId, id] of lastByRun) {
+    if (runId !== activeRunId) shown.add(id);
+  }
+  return shown;
+}
+
+/** Whether a turn item surfaces as a visible row in a Bot's chat timeline. */
+function isBotWindowVisibleItem<Row extends HistoryRow>(
+  row: Row,
+  shownAssistantIds: ReadonlySet<string>,
+  chatRunIds: ReadonlySet<string> | undefined,
+): boolean {
+  const item = row.item;
+  switch (item.type) {
+    case "user_message":
+      return !isBotSystemMessage({
+        id: item.messageId,
+        createdBy: item.createdBy,
+        creationSource: item.creationSource,
+        idleCompaction: item.idleCompaction,
+        scheduledTaskId: item.scheduledTaskId,
+        senderThreadId: item.senderThreadId,
+        linkedSender: item.linkedSender,
+        nukoBotGroup: item.nukoBotGroup,
+        text: item.text,
+        attachments: item.attachments,
+      });
+    case "thread_created":
+    case "proposed_plan":
+    case "approval_request":
+    case "subagent":
+    case "handoff":
+    case "secret_request":
+    case "link_request":
+    case "handoff_request":
+    case "feedback_request":
+      return true;
+    case "assistant_message":
+      return shownAssistantIds.has(String(row.sourceItemId));
+    case "dynamic_tool": {
+      const toolInput = { toolName: item.toolName, output: item.output };
+      if (mcpAppFromToolItem(toolInput) !== undefined) return true;
+      if (item.status !== "completed") return false;
+      if (
+        sentMessageFromToolItem(toolInput) !== undefined ||
+        htmlRenderFromToolItem(toolInput) !== undefined
+      ) {
+        return true;
+      }
+      const chatEvent = nukoChatEventFromToolItem(toolInput);
+      if (chatEvent === undefined) return false;
+      if (
+        chatEvent.kind === "memory" &&
+        chatEvent.saveId === undefined &&
+        item.runId != null &&
+        chatRunIds !== undefined &&
+        !chatRunIds.has(item.runId)
+      ) {
+        return false;
+      }
+      return true;
+    }
+    case "user_input_request":
+      return item.hasQuestionAnswer === true || item.questionAnswer !== undefined;
+    case "error":
+      return item.status === "failed";
+    case "system_notice":
+      return item.nukoBotTool === true;
+    default:
+      return false;
+  }
+}
+
 /**
  * Always admit at least one row so oversized items cannot deadlock paging.
  */
@@ -846,6 +1001,9 @@ function selectOlderTimelinePage<Row extends HistoryRow>(input: {
   readonly prefix?: ThreadHistoryPrefix | undefined;
   readonly deferredTurn?: boolean | undefined;
   readonly deferredSubagents?: boolean | undefined;
+  readonly botChatRunIds?: ReadonlySet<string> | undefined;
+  readonly botActiveRunId?: string | null | undefined;
+  readonly hasOlderRows?: boolean | undefined;
 }): SelectTimelinePageResult<Row> {
   const policy: ThreadHistoryPagePolicy = input.policy ?? THREAD_HISTORY_PAGE_POLICY;
   const rowCost = input.rowEncodedBytes ?? projectedRowEncodedBytes;
@@ -858,23 +1016,68 @@ function selectOlderTimelinePage<Row extends HistoryRow>(input: {
   let encodedBytes = 0;
   let userTurns = 0;
   let rawTurns = 0;
+  let botVisibleItems = 0;
+  const botVisibleLimit = policy.maxBotVisibleItems;
   const candidates = input.items.slice(0, end);
+  const botEffectiveChatRunIds =
+    botVisibleLimit === undefined
+      ? undefined
+      : (() => {
+          const runs = new Set<string>(input.botChatRunIds);
+          for (const row of candidates) {
+            const item = row.item;
+            if (
+              item.type === "user_message" &&
+              item.runId != null &&
+              isBotChatReplyInput({
+                id: item.messageId,
+                createdBy: item.createdBy ?? "user",
+                creationSource: item.creationSource,
+                idleCompaction: item.idleCompaction,
+                scheduledTaskId: item.scheduledTaskId,
+                senderThreadId: item.senderThreadId,
+                linkedSender: item.linkedSender,
+                nukoBotGroup: item.nukoBotGroup,
+              })
+            ) {
+              runs.add(item.runId);
+            } else if (
+              item.type === "user_input_request" &&
+              item.runId != null &&
+              (item.hasQuestionAnswer === true || item.questionAnswer !== undefined)
+            ) {
+              runs.add(item.runId);
+            }
+          }
+          return runs;
+        })();
+  const botShownAssistantIds =
+    botVisibleLimit !== undefined
+      ? shownBotWindowAssistantIds(candidates, input.botChatRunIds, input.botActiveRunId)
+      : undefined;
   const turnStarts = threadHistoryTurnStarts(
     candidates.map((row) => row.item),
     input.prefix?.startedRuns,
   );
   const turnLimit =
-    input.prefix?.hasUserTurn === true ||
-    candidates.some((row) => isThreadHistoryUserTurn(row.item))
-      ? policy.maxUserTurns
-      : undefined;
+    botVisibleLimit !== undefined
+      ? undefined
+      : input.prefix?.hasUserTurn === true ||
+          candidates.some((row) => isThreadHistoryUserTurn(row.item))
+        ? policy.maxUserTurns
+        : undefined;
   const maxItems =
-    turnLimit === undefined ? policy.maxItems : (policy.maxTurnItems ?? policy.maxItems);
+    botVisibleLimit !== undefined || turnLimit !== undefined
+      ? (policy.maxTurnItems ?? policy.maxItems)
+      : policy.maxItems;
   for (let index = end - 1; index >= 0; index -= 1) {
     const row = input.items[index]!;
     if (
       selected.length > 0 &&
       (selected.length >= maxItems ||
+        (botVisibleLimit !== undefined &&
+          (botVisibleItems >= botVisibleLimit ||
+            rawTurns >= (policy.maxRawTurns ?? THREAD_HISTORY_MAX_RAW_TURNS))) ||
         (turnLimit !== undefined &&
           (userTurns >= turnLimit ||
             rawTurns >= (policy.maxRawTurns ?? THREAD_HISTORY_MAX_RAW_TURNS))))
@@ -885,6 +1088,12 @@ function selectOlderTimelinePage<Row extends HistoryRow>(input: {
     if (selected.length > 0 && encodedBytes + rowBytes > policy.maxEncodedBytes) break;
     selected.push(row);
     encodedBytes += rowBytes;
+    if (
+      botShownAssistantIds !== undefined &&
+      isBotWindowVisibleItem(row, botShownAssistantIds, botEffectiveChatRunIds)
+    ) {
+      botVisibleItems += 1;
+    }
     if (isThreadHistoryUserTurn(row.item)) userTurns += 1;
     if (turnStarts[index]) rawTurns += 1;
   }
@@ -901,7 +1110,7 @@ function selectOlderTimelinePage<Row extends HistoryRow>(input: {
           row.sourceThreadId === oldest.sourceThreadId && row.sourceItemId === oldest.sourceItemId,
       )
     : -1;
-  const hasMoreHistory = oldestIndex > 0;
+  const hasMoreHistory = oldestIndex > 0 || input.hasOlderRows === true;
   const hasHumanSteer =
     hasMoreHistory &&
     userTurns === 0 &&
@@ -946,6 +1155,9 @@ export function selectRecentTimelineWindow(input: {
   readonly prefix?: ThreadHistoryPrefix | undefined;
   readonly deferredTurn?: boolean | undefined;
   readonly deferredSubagents?: boolean | undefined;
+  readonly botChatRunIds?: ReadonlySet<string> | undefined;
+  readonly botActiveRunId?: string | null | undefined;
+  readonly hasOlderRows?: boolean | undefined;
 }): SelectTimelinePageResult {
   return selectOlderTimelinePage({
     items: input.items,
@@ -957,6 +1169,9 @@ export function selectRecentTimelineWindow(input: {
     ...(input.deferredTurn === true
       ? { deferredTurn: true, deferredSubagents: input.deferredSubagents }
       : {}),
+    ...(input.botChatRunIds === undefined ? {} : { botChatRunIds: input.botChatRunIds }),
+    ...(input.botActiveRunId == null ? {} : { botActiveRunId: input.botActiveRunId }),
+    ...(input.hasOlderRows === true ? { hasOlderRows: true } : {}),
   });
 }
 
@@ -1342,8 +1557,18 @@ export function buildBoundedThreadProjection(input: {
   readonly snapshotSequence: number;
   readonly policy?: ThreadHistoryPagePolicy | undefined;
   readonly pruneOffWindowMessages?: boolean | undefined;
+  readonly hasOlderRows?: boolean | undefined;
 }): BoundedProjectionResult {
-  const policy = input.policy ?? THREAD_HISTORY_PAGE_POLICY;
+  const isBotThread = input.projection.thread.botConfig?.enabled === true;
+  const policy: ThreadHistoryPagePolicy =
+    input.policy ??
+    (isBotThread
+      ? {
+          ...THREAD_HISTORY_PAGE_POLICY,
+          maxBotVisibleItems: BOT_THREAD_INITIAL_VISIBLE_ITEMS,
+          trimUnmatchedTurn: false,
+        }
+      : THREAD_HISTORY_PAGE_POLICY);
   const threadId = input.projection.thread.id;
   const runOrdinals = new Map(input.projection.runs.map((run) => [run.id, run.ordinal]));
   let latestTodoList: (typeof input.projection.plans)[number] | undefined;
@@ -1360,8 +1585,22 @@ export function buildBoundedThreadProjection(input: {
       latestTodoListOrdinal = ordinal;
     }
   }
+  const chatRuns = botChatRunIds(input.projection);
+  const chatRunIds = input.projection.runs.flatMap((run) => (chatRuns.has(run.id) ? [run.id] : []));
+  const allDrawnQuestionIds = (() => {
+    if (input.projection.thread.botConfig?.enabled !== true) return [];
+    const ids = new Set<string>(input.projection.nukoFoldedQuestionIds ?? []);
+    for (const row of input.projection.visibleTurnItems) {
+      const drawn = nukoDrawnQuestionIdOfTurnItem(row.item);
+      if (drawn !== null) ids.add(drawn);
+    }
+    return [...ids].toSorted();
+  })();
   const controlProjection = {
     ...input.projection,
+    // Charged with the control state, before the window takes its rows.
+    nukoChatRunIds: chatRunIds,
+    ...(allDrawnQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds: allDrawnQuestionIds }),
     plans: input.projection.plans.filter(
       (plan) => plan.status === "active" || plan.id === latestTodoList?.id,
     ),
@@ -1394,11 +1633,38 @@ export function buildBoundedThreadProjection(input: {
   );
   const windowPolicy: ThreadHistoryPagePolicy = { ...policy, maxEncodedBytes: windowBudget };
 
+  const activeBotRunId = (() => {
+    if (windowPolicy.maxBotVisibleItems === undefined) return null;
+    const activeRun = controlProjection.runs.findLast(
+      (run) =>
+        run.status === "preparing" ||
+        run.status === "starting" ||
+        run.status === "running" ||
+        run.status === "waiting",
+    );
+    if (!activeRun) return null;
+    const latestTurn =
+      activeRun.activeAttemptId === null
+        ? undefined
+        : controlProjection.providerTurns.findLast(
+            (turn) => turn.runAttemptId === activeRun.activeAttemptId,
+          );
+    return latestTurn === undefined ||
+      latestTurn.status === "pending" ||
+      latestTurn.status === "running"
+      ? String(activeRun.id)
+      : null;
+  })();
+
   const window = selectRecentTimelineWindow({
     items: controlProjection.visibleTurnItems,
     snapshotSequence: input.snapshotSequence,
     policy: windowPolicy,
     rowEncodedBytes: (row) => projectedRowBoundedSnapshotEncodedBytes(row, threadId),
+    ...(windowPolicy.maxBotVisibleItems === undefined
+      ? {}
+      : { botChatRunIds: chatRuns, botActiveRunId: activeBotRunId }),
+    ...(input.hasOlderRows === true ? { hasOlderRows: true } : {}),
   });
   const visibleTurnItems = renumberPositions(window.items);
   const windowTurnItems = localTurnItemsForVisibleWindow(controlProjection, visibleTurnItems);
@@ -1450,17 +1716,40 @@ export function buildBoundedThreadProjection(input: {
         : { ...handoff, summaryText: "", detailInTurnItem: true as const },
     );
 
+  // nuko: computed once so the Bot chat run ids below see the same messages.
+  const messages = messagesForBoundedProjection(
+    controlProjection,
+    turnItems,
+    input.pruneOffWindowMessages === true,
+  );
+  // Only the window's runs whose chat message the window leaves out.
+  const windowRunIds = new Set(turnItems.map((item) => String(item.runId)));
+  const shownChatRunIds = botChatRunIds({ messages });
+  const { nukoChatRunIds: _all, ...control } = controlProjection;
+  const nukoChatRunIds = chatRunIds.filter(
+    (id) => windowRunIds.has(id) && !shownChatRunIds.has(id),
+  );
+  // nuko: keep every drawn question id whose card fell outside the bounded window so
+  // in-window answers, pending/requeued turns, and live retries fold in lockstep with Find.
+  const nukoFoldedQuestionIds = (() => {
+    if (allDrawnQuestionIds.length === 0) return [];
+    const drawnInWindow = new Set<string>();
+    for (const row of visibleTurnItems) {
+      const drawn = nukoDrawnQuestionIdOfTurnItem(row.item);
+      if (drawn !== null) drawnInWindow.add(drawn);
+    }
+    return allDrawnQuestionIds.filter((questionId) => !drawnInWindow.has(questionId));
+  })();
+  const { nukoFoldedQuestionIds: _allFolded, ...cleanControl } = control;
   const projection = {
-    ...controlProjection,
+    ...cleanControl,
     plans,
     contextHandoffs,
-    messages: messagesForBoundedProjection(
-      controlProjection,
-      turnItems,
-      input.pruneOffWindowMessages === true,
-    ),
+    messages,
     turnItems,
     visibleTurnItems,
+    ...(nukoChatRunIds.length === 0 ? {} : { nukoChatRunIds }),
+    ...(nukoFoldedQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds }),
   };
   return {
     projection,

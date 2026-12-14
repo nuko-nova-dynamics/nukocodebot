@@ -17,6 +17,7 @@ export function buildThreadFindInput({
   skills,
   serverSkills,
   providerInstanceId,
+  includeBotSystemActivity,
 }: {
   readonly threadId: ThreadId;
   readonly query: string;
@@ -29,11 +30,13 @@ export function buildThreadFindInput({
   }[];
   readonly serverSkills: boolean;
   readonly providerInstanceId?: ProviderInstanceId | null | undefined;
+  readonly includeBotSystemActivity?: boolean;
 }): OrchestrationV2SearchThreadInput {
   return {
     threadId,
     query,
     theme,
+    ...(includeBotSystemActivity ? { includeBotSystemActivity: true } : {}),
     ...(start ? { start } : {}),
     ...(offset !== 0 ? { offset } : {}),
     ...(serverSkills

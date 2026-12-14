@@ -1,3 +1,4 @@
+import { NUKO_SCHEME, NUKO_DEVELOPMENT_SCHEME } from "@t3tools/shared/nuko/identity"; // nuko: install identity.
 import { ORCHESTRATION_PROTOCOL_HEADER } from "@t3tools/contracts";
 
 export const browserApiCorsAllowedMethods = ["GET", "POST", "OPTIONS"] as const;
@@ -14,7 +15,10 @@ export const browserApiCorsAllowedHeaders = [
 ] as const;
 export const browserApiCorsExposedHeaders = ["etag"] as const;
 
-export const DESKTOP_RENDERER_ORIGINS = ["t3code://app", "t3code-dev://app"] as const;
+export const DESKTOP_RENDERER_ORIGINS = [
+  `${NUKO_SCHEME}://app`,
+  `${NUKO_DEVELOPMENT_SCHEME}://app`,
+] as const; // nuko: renderer origins.
 
 /** MCP refuses every browser Origin with 403, so the browser CORS layer must not answer for it. */
 export const MCP_HTTP_PATH = "/mcp";

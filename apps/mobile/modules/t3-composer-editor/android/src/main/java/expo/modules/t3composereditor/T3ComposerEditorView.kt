@@ -204,10 +204,13 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
           val selection = currentSelectionPayload()
           nativeEventCount += 1
           onComposerChange(
-            mapOf(
-              "value" to nextValue,
-              "selection" to selection,
-              "eventCount" to nativeEventCount,
+            withComposerHistoryAction(
+              mapOf(
+                "value" to nextValue,
+                "selection" to selection,
+                "eventCount" to nativeEventCount,
+              ),
+              editor.activeHistoryAction,
             ),
           )
           emitContentSizeIfNeeded()
@@ -460,10 +463,13 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
     // revision guard instead of yanking the caret back mid-typing.
     nativeEventCount += 1
     onComposerSelectionChange(
-      mapOf(
-        "value" to editor.text.toString(),
-        "selection" to currentSelectionPayload(start, end),
-        "eventCount" to nativeEventCount,
+      withComposerHistoryAction(
+        mapOf(
+          "value" to editor.text.toString(),
+          "selection" to currentSelectionPayload(start, end),
+          "eventCount" to nativeEventCount,
+        ),
+        editor.activeHistoryAction,
       ),
     )
   }
@@ -563,6 +569,12 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
 internal fun singleLineContentWidth(layout: Layout?): Int =
   if (layout?.lineCount == 1) ceil(layout.getLineMax(0)).toInt() else 0
 
+internal fun withComposerHistoryAction(
+  payload: Map<String, Any>,
+  historyAction: String?
+): Map<String, Any> =
+  if (historyAction == null) payload else payload + ("historyAction" to historyAction)
+
 private fun Int.withAlpha(alpha: Int): Int = (this and 0x00FFFFFF) or (alpha shl 24)
 
 private fun Context.resolveThemeColor(attribute: Int, fallback: Int): Int {
@@ -657,6 +669,8 @@ internal class SelectionAwareEditText(
   var textPasteThresholdBytes = 0
   var maxInputChars = Int.MAX_VALUE
   var clipboardFragment = ""
+  internal var activeHistoryAction: String? = null
+    private set
   private var touchDownScrollX = 0
   private var touchDownScrollY = 0
   private var touchDownCaret = -1
@@ -923,21 +937,39 @@ internal class SelectionAwareEditText(
     }
   }
 
+  private fun runHistoryAction(id: Int, historyAction: String): Boolean {
+    val previousAction = activeHistoryAction
+    activeHistoryAction = historyAction
+    return try {
+      super.onTextContextMenuItem(id)
+    } finally {
+      activeHistoryAction = previousAction
+    }
+  }
+
   override fun onTextContextMenuItem(id: Int): Boolean {
+    val historyAction = when (id) {
+      android.R.id.undo -> "undo"
+      android.R.id.redo -> "redo"
+      else -> null
+    }
     val pasting = id == android.R.id.paste || id == android.R.id.pasteAsPlainText
-    if (readOnly && (id == android.R.id.cut || pasting)) {
-      return false
-    }
-    val handled = when {
-      id == android.R.id.copy || id == android.R.id.cut -> copyContext(id == android.R.id.cut)
-      id == android.R.id.pasteAsPlainText -> {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        pasteInterceptedText(clipboard?.primaryClip, foldLargeText = false)
+    return when {
+      readOnly && (historyAction != null || id == android.R.id.cut || pasting) -> false
+      historyAction != null -> runHistoryAction(id, historyAction)
+      else -> {
+        val handled = when {
+          id == android.R.id.copy || id == android.R.id.cut -> copyContext(id == android.R.id.cut)
+          id == android.R.id.pasteAsPlainText -> {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            pasteInterceptedText(clipboard?.primaryClip, foldLargeText = false)
+          }
+          pasting -> pasteContextOrImages()
+          else -> false
+        }
+        handled || super.onTextContextMenuItem(id)
       }
-      pasting -> pasteContextOrImages()
-      else -> false
     }
-    return handled || super.onTextContextMenuItem(id)
   }
 
   private fun copyContext(cut: Boolean): Boolean {

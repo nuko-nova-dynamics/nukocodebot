@@ -8,6 +8,9 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { HttpClient } from "effect/http";
 
+import { registerRepositoryPushLookup } from "../nuko/repositoryPush.ts"; // nuko: reuse the driver’s REST client
+export { repositoryPushLookup } from "../nuko/repositoryPush.ts"; // nuko: listing permission lookup
+
 import { definition } from "../shared/definition.ts";
 
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
@@ -104,7 +107,7 @@ const makeInstance = Effect.gen(function* () {
     Effect.all({
       sourceControl: GitHubSourceControlProvider.make,
       discovery: GitHubSourceControlProvider.makeDiscovery,
-      pullRequests: GitHubPullRequestProvider.make,
+      pullRequests: GitHubPullRequestProvider.make.pipe(Effect.tap(registerRepositoryPushLookup)), // nuko: share the existing GitHub REST client
       issues: GitHubIssueTracker.make,
       fetchMedia: GitHubMediaFetch.make.pipe(
         Effect.provideService(HttpClient.HttpClient, mediaHttpClient),

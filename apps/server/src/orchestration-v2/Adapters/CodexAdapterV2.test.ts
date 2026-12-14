@@ -1,3 +1,4 @@
+import { nukoCallRun } from "../../nuko/botCallsInFlight.ts"; // nuko:
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { recordCodexSteers } from "./CodexSteerReceipts.ts";
 import {
@@ -415,6 +416,12 @@ describe("CodexAdapterV2 native protocol logging", () => {
               "X-Access-Key": "secret-access-key",
             },
             env: { AWS_ACCESS_KEY_ID: "secret-aws-key" },
+            config: {
+              mcp_servers: {
+                probe: { command: "srv", args: ["--key", "literal-token"] },
+                web: { url: "https://x.example/mcp?key=literal-token", http_headers: {} },
+              },
+            },
             usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 },
           },
         },
@@ -444,6 +451,13 @@ describe("CodexAdapterV2 native protocol logging", () => {
               // A user MCP server's variables are hidden whatever they're called.
               http_headers: { Authorization: "[REDACTED]", "X-Access-Key": "[REDACTED]" },
               env: { AWS_ACCESS_KEY_ID: "[REDACTED]" },
+              // A stdio server's arguments may hold a token copied from another provider's config.
+              config: {
+                mcp_servers: {
+                  probe: { command: "srv", args: "[REDACTED]" },
+                  web: { url: "https://x.example/[REDACTED]", http_headers: {} },
+                },
+              },
               usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 },
             },
           },
@@ -2171,6 +2185,40 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  // nuko: a Bot's call counts for its run only with the turn id Codex gave that run's turn/start.
+  it.effect("binds a Bot's run to the turn id Codex answered its turn/start with", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "bot-bound-thread";
+      const nativeTurnId = "bot-bound-turn";
+      const prompt = "Check the inbox.";
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "bot-bound-turn",
+          entries: codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+        }),
+      );
+      const turnInput = makeCodexTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("bot-bound-attempt"),
+        text: prompt,
+      });
+      const runId = turnInput.runId;
+      assert.isNull(nukoCallRun(harness.threadId, 0, runId, nativeTurnId));
+      yield* harness.runtime.startTurn({
+        ...turnInput,
+        appThread: {
+          ...turnInput.appThread,
+          botConfig: { enabled: true, muteChildren: false },
+        },
+      });
+      assert.equal(nukoCallRun(harness.threadId, 0, runId, nativeTurnId), runId);
+      // A turn Codex started for an earlier run, or by itself, carries another id.
+      assert.isNull(nukoCallRun(harness.threadId, 0, runId, "turn-before-the-stop"));
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect.each(["native"] as const)(
     "resumes Codex without a prompt only for an existing conversation (%s)",
     (mode) =>
@@ -3734,6 +3782,22 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             ],
           ],
         );
+        // nuko:
+        // One raw report per start, on the app thread, whether or not the turn existed yet.
+        const reports = harness.events.flatMap((event) =>
+          event.type === "mcp_server.status"
+            ? [[event.threadId, event.server, event.status, event.error ?? null]]
+            : [],
+        );
+        assert.deepEqual(reports, [
+          [harness.threadId, "example_mcp", "failed", startupError],
+          [
+            harness.threadId,
+            "login_mcp",
+            "needsSignIn",
+            "The login_mcp MCP server is not logged in. Run `codex mcp login login_mcp`.",
+          ],
+        ]);
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
@@ -4072,6 +4136,153 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           text: "work",
         }),
         modelSelection,
+      });
+      yield* harness.firstTerminal;
+      yield* Deferred.await(restoreRequested);
+      assert.equal(harness.terminalEvents()[0]?.status, "completed");
+      assert.deepEqual(
+        wireOrder,
+        ["item/completed", "turn/completed", "thread/inject_items"],
+        "restored T3 context while the compacting native turn was still running",
+      );
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  // nuko: a Bot's rules live in the additional context, so a compaction cannot drop them.
+  it.effect("restores a Bot's rules after compaction", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "bot-rules-thread";
+      const rules = "[Nuko Bot rules]\n- Ask Alex before you send anything.";
+      const nativeTurnId = "bot-rules-turn";
+      // An explicit Standard must reach Codex, or Codex falls back to Daybreak.
+      const modelSelection = {
+        ...CODEX_TEST_MODEL_SELECTION,
+        options: [{ id: "cyberAccessProgram", value: "standard" }],
+      };
+      const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        nativeThreadId,
+        codexInput: [{ type: "text", text: "work" }],
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        modelSelection,
+        hasT3Mcp: true,
+        cyberAccess: { defaultProgram: "daybreakBlue" },
+        nukoSessionInstructions: rules,
+      });
+      assert.equal(params.additionalContext?.nuko_bot_rules_01?.value, rules);
+      const entries = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "work" });
+      const transcript = makeCodexReplayTranscript({
+        scenario: "restore-bot-rules",
+        entries: [
+          ...entries.slice(0, 5),
+          {
+            type: "expect_outbound",
+            label: "context turn",
+            frame: { id: 3, method: "turn/start", params },
+          },
+          ...entries.slice(6),
+          {
+            type: "emit_inbound",
+            label: "compacted",
+            frame: {
+              method: "item/completed",
+              params: {
+                threadId: nativeThreadId,
+                turnId: nativeTurnId,
+                item: { type: "contextCompaction", id: "compact-context" },
+              },
+            },
+          },
+          {
+            type: "emit_inbound",
+            label: "done",
+            frame: {
+              method: "turn/completed",
+              params: {
+                threadId: nativeThreadId,
+                turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+              },
+            },
+          },
+          {
+            type: "expect_outbound",
+            label: "restore context",
+            frame: {
+              id: 4,
+              method: "thread/inject_items",
+              params: {
+                threadId: nativeThreadId,
+                items: Object.entries(params.additionalContext ?? {}).map(([key, entry]) => ({
+                  type: "message",
+                  role: "developer",
+                  content: [{ type: "input_text", text: `<${key}>${entry.value}</${key}>` }],
+                })),
+              },
+            },
+          },
+          { type: "emit_inbound", label: "restored", frame: { id: 4, result: {} } },
+        ],
+      });
+      // Codex queues items injected mid-turn as pending input and samples again.
+      const wireOrder: Array<string> = [];
+      const restoreRequested = yield* Deferred.make<void>();
+      const harness = yield* makeCodexReplayHarness(
+        transcript,
+        undefined,
+        (method) =>
+          method === "thread/inject_items"
+            ? Effect.sync(() => wireOrder.push(method)).pipe(
+                Effect.andThen(Deferred.succeed(restoreRequested, undefined)),
+              )
+            : Effect.void,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        (method) =>
+          Effect.sync(() => {
+            if (method === "item/completed" || method === "turn/completed") wireOrder.push(method);
+          }),
+        Effect.succeed<ReadonlyArray<ServerProviderModel>>([
+          {
+            slug: modelSelection.model,
+            name: modelSelection.model,
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "cyberAccessProgram",
+                  label: "Cyber Access",
+                  type: "select",
+                  options: [
+                    { id: "standard", label: "Standard" },
+                    { id: "daybreakBlue", label: "Daybreak Blue", isDefault: true },
+                  ],
+                  currentValue: "daybreakBlue",
+                },
+              ],
+            },
+          },
+        ]),
+      );
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make("test"),
+        threadId: harness.threadId,
+        providerSessionId: "bot-rules-session",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer test",
+        browserToolsAvailable: true,
+      });
+      yield* harness.runtime.startTurn({
+        ...makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("bot-rules-attempt"),
+          text: "work",
+        }),
+        modelSelection,
+        nukoSessionInstructions: rules,
       });
       yield* harness.firstTerminal;
       yield* Deferred.await(restoreRequested);
@@ -7435,6 +7646,24 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       );
       assert.isFalse(yield* harness.hasPendingBackgroundWork);
       assert.lengthOf(harness.continuationRequests, 1);
+      const completedCommandItem = harness.events.find(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "command_execution" &&
+          event.turnItem.status === "completed",
+      );
+      assert.ok(completedCommandItem?.type === "turn_item.updated");
+      assert.isNotNull(completedCommandItem.turnItem.runId);
+      assert.equal(
+        harness.continuationRequests[0]?.backgroundContinuationOfRunId,
+        completedCommandItem.turnItem.runId,
+      );
+      assert.deepEqual(harness.continuationRequests[0]?.backgroundContinuationSources, [
+        {
+          runId: completedCommandItem.turnItem.runId,
+          itemId: completedCommandItem.turnItem.id,
+        },
+      ]);
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 

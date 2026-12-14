@@ -146,6 +146,7 @@ vi.mock("expo-video", () => ({
   VideoView: () => null,
 }));
 vi.mock("../components/VideoThumbnailImage", () => ({ VideoThumbnailImage: () => null }));
+vi.mock("../features/nuko/rsi/NukoUsageReviewSheet", () => ({ NukoUsageReviewSheet: () => null }));
 vi.mock("../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
 vi.mock("../components/MediaActionsMenu", () => ({
   MediaActionsMenu: ({ children }: { children?: ReactNode }) => children,
@@ -198,6 +199,20 @@ vi.mock("../state/entities", () => ({
   useLiveThreadLinkLabels: (text: string) => text,
   useThreadChipIcons: () => new Map(),
   useEnvironmentPreviewTunnelOff: () => false,
+  useQuietThreadShell: () => null, // nuko: the Bots branch's ThreadFeed reads it; main's mock predates it
+}));
+// nuko: ThreadFeed's Bot rows build these atoms from the connection runtime, which loads expo-crypto.
+vi.mock("../features/nuko/botChat/botChatState", () => ({ botChatEnvironment: {} }));
+vi.mock("../features/nuko/routines/routinesState", () => ({ routineEnvironment: {} }));
+// nuko: NukoBotActionRow -> the auto-approved line, whose rule sheet and hook need native modules.
+vi.mock("../features/nuko/approvalRules/NukoApprovalRuleActions", () => ({
+  NukoAutoApprovedLine: () => null,
+}));
+// nuko: NukoBotActionRow -> the question card, whose draft fields load expo-paste-input (JSX build) and expo-crypto.
+vi.mock("../features/nuko/botChat/NukoQuestionCard", () => ({ NukoQuestionCard: () => null }));
+vi.mock("../features/bots/useBotChatRunIds", () => ({
+  useBotChatRunIds: () => new Set<string>(),
+  useBotFoldedQuestionIds: () => new Set<string>(),
 }));
 vi.mock("../state/peerLinks", () => ({ useLinkedEnvironments: () => new Map() }));
 vi.mock("../features/threads/useOpenThreadLink", () => ({ useOpenThreadLink: () => vi.fn() }));
@@ -252,18 +267,25 @@ vi.mock("@legendapp/list/react-native", () => ({
     useEffect(() => callback({ sizeVisible: 1 }), [callback]),
 }));
 vi.mock("react-native-reanimated", () => {
-  const transition = { delay: () => transition, duration: () => transition };
+  const transition = {
+    delay: () => transition,
+    duration: () => transition,
+    reduceMotion: () => transition, // nuko: NukoBotSteps on ThreadFeed's import path calls it.
+  };
   return {
     default: { View: ({ children }: { children?: ReactNode }) => children },
     FadeIn: transition,
     FadeInDown: transition,
     FadeInUp: transition,
+    ReduceMotion: { System: "system", Always: "always", Never: "never" }, // nuko: NukoBotSteps.
   };
 });
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
 }));
 vi.mock("expo-haptics", () => ({ selectionAsync: async () => {} }));
+// nuko: NukoMessageSeen reads the app version for its seen reports.
+vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.0.0" } } }));
 vi.mock("expo-image", () => ({ Image: () => null }));
 vi.mock("expo/fetch", () => ({}));
 vi.mock("react-native-svg", () => ({}));
@@ -297,6 +319,10 @@ vi.mock("../components/ui/FilePreviewModal", () => ({
       : null,
 }));
 vi.mock("../components/ui/Toast", () => ({ Toast: () => null }));
+// nuko: nukoBotRows -> NukoBotActionRow -> BotHeaderAvatar renders it, and expo-blur needs native views.
+vi.mock("../components/ui/GlassSurface", () => ({
+  GlassSurface: ({ children }: { children?: ReactNode }) => children,
+}));
 vi.mock("../components/ui/VideoPreviewModal", () => ({ VideoPreviewModal: () => null }));
 vi.mock("../components/ComposerContextSheet", () => ({}));
 vi.mock("../native/useOpenPullRequest", () => ({ useOpenPullRequest: () => vi.fn() }));

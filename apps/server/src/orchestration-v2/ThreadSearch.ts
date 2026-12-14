@@ -35,7 +35,9 @@ import {
   scoreThreadSearch,
   type ThreadSearchSubject,
 } from "@t3tools/shared/paletteSearch";
+import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { threadSearchPullRequests } from "@t3tools/shared/threadPullRequests";
+import { nukoDrawnQuestionIdFromPayloadJson } from "./nukoQuestionCards.ts"; // nuko:
 import {
   unaccentedMessageSearchText,
   indexedMessageCondition,
@@ -97,6 +99,8 @@ const SearchRequest = Schema.Struct({
   shortSpellings: Schema.fromJsonString(Schema.Array(Schema.Array(Schema.String))),
   /** How many of the newest hits to read. */
   hitLimit: Schema.Number,
+  /** Exclusive upper bound on message rowid when backfilling past folded Bot card answers. */
+  beforeRowid: Schema.optionalKey(Schema.NullOr(Schema.Number)), // nuko:
   projectIds: Schema.NullOr(TokenList),
   /** Threads the caller already lists, left out before the hit limit. */
   excludedThreadIds: TokenList,
@@ -108,6 +112,8 @@ const SearchRow = Schema.Struct({
   source: OrchestrationThreadSearchSource,
   text: Schema.String,
   messageCreatedAt: Schema.NullOr(IsoDateTime),
+  isBot: Schema.Number, // nuko:
+  messageRowid: Schema.Number, // nuko: backfill cursor past folded Bot card answers
 });
 
 const ThreadOpensRow = Schema.Struct({
@@ -199,7 +205,7 @@ function accentInsensitiveGlob(token: string): string {
 function buildMessageSearch(
   query: string,
   hasIndex: boolean,
-): Omit<typeof SearchRequest.Type, "projectIds" | "excludedThreadIds"> | null {
+): Omit<typeof SearchRequest.Type, "beforeRowid" | "projectIds" | "excludedThreadIds"> | null {
   const { long, short, words, exact } = messageSearchTokens(query);
   if (long.length === 0) return null;
   // Two-character CJK words are too short for trigrams.
@@ -372,12 +378,14 @@ export const messageHitsQuery = (
     substrings,
     shortSpellings,
     hitLimit,
+    beforeRowid = null,
     projectIds,
     excludedThreadIds,
   }: typeof SearchRequest.Encoded,
 ) => sql`
     WITH eligible AS MATERIALIZED (
-      SELECT threads.thread_id, threads.project_id
+      SELECT threads.thread_id, threads.project_id,
+        COALESCE(json_extract(threads.payload_json, '$.botConfig.enabled') = 1, 0) AS is_bot
       FROM orchestration_v2_projection_threads AS threads
       INNER JOIN projection_projects AS projects
         ON projects.project_id = threads.project_id
@@ -396,7 +404,9 @@ export const messageHitsQuery = (
             eligible.project_id AS "projectId",
             messages.role AS source,
             json_extract(messages.payload_json, '$.text') AS text,
-            messages.created_at AS "messageCreatedAt"
+            messages.created_at AS "messageCreatedAt",
+            eligible.is_bot AS "isBot",
+            messages.rowid AS "messageRowid"
           FROM orchestration_v2_projection_messages AS messages
           INNER JOIN eligible ON eligible.thread_id = messages.thread_id
           WHERE ${indexedMessageCondition(sql)}
@@ -404,6 +414,7 @@ export const messageHitsQuery = (
             AND messages.rowid > (
               SELECT coalesce(max(rowid), 0) FROM orchestration_v2_projection_messages
             ) - ${MESSAGE_SCAN_LIMIT}
+            AND (${beforeRowid} IS NULL OR messages.rowid < ${beforeRowid})
         `
         : sql`
           SELECT
@@ -412,7 +423,9 @@ export const messageHitsQuery = (
             eligible.project_id AS "projectId",
             messages.role AS source,
             json_extract(messages.payload_json, '$.text') AS text,
-            messages.created_at AS "messageCreatedAt"
+            messages.created_at AS "messageCreatedAt",
+            eligible.is_bot AS "isBot",
+            orchestration_v2_message_search.rowid AS "messageRowid"
           FROM orchestration_v2_message_search
           INNER JOIN orchestration_v2_projection_messages AS messages
             ON messages.rowid = orchestration_v2_message_search.rowid
@@ -424,6 +437,7 @@ export const messageHitsQuery = (
               ORDER BY orchestration_v2_message_search.rowid DESC
               LIMIT 1 OFFSET ${MESSAGE_CANDIDATE_LIMIT - 1}
             ), 0)
+            AND (${beforeRowid} IS NULL OR orchestration_v2_message_search.rowid < ${beforeRowid})
             AND ${nonPlaceholderMessageCondition(sql)}
         `
     }
@@ -729,11 +743,66 @@ export const make = Effect.gen(function* () {
         `;
         const messageSearch = buildMessageSearch(input.query, index.length > 0);
         if (messageSearch === null) return [];
-        return yield* searchRows({
-          ...messageSearch,
-          projectIds: input.projectIds,
-          excludedThreadIds: [...(input.excludedThreadIds ?? [])],
-        });
+        // nuko: Bot question-card answers fold into their drawn card, so drop hits whose
+        // decoded question event matches the answer's exact questionId and backfill any slots
+        // they took from hitLimit so folded answers never crowd out older real matches.
+        const drawnByThread = new Map<ThreadId, Set<string>>();
+        const kept: Array<typeof SearchRow.Type> = [];
+        let beforeRowid: number | null = null;
+        while (kept.length < messageSearch.hitLimit) {
+          const remaining = messageSearch.hitLimit - kept.length;
+          const candidates: ReadonlyArray<typeof SearchRow.Type> = yield* searchRows({
+            ...messageSearch,
+            hitLimit: remaining,
+            beforeRowid,
+            projectIds: input.projectIds,
+            excludedThreadIds: [...(input.excludedThreadIds ?? [])],
+          });
+          if (candidates.length === 0) break;
+          const uncachedThreads = new Set<ThreadId>();
+          for (const row of candidates) {
+            if (
+              row.isBot === 1 &&
+              nukoQuestionAnswerQuestionId(row.messageId) !== null &&
+              !drawnByThread.has(row.threadId)
+            ) {
+              uncachedThreads.add(row.threadId);
+            }
+          }
+          if (uncachedThreads.size > 0) {
+            for (const threadId of uncachedThreads) drawnByThread.set(threadId, new Set());
+            const cardRows = yield* sql<{
+              readonly thread_id: ThreadId;
+              readonly payload_json: string;
+            }>`
+              SELECT cards.thread_id, cards.payload_json
+              FROM orchestration_v2_projection_turn_items AS cards
+              LEFT JOIN orchestration_v2_projection_runs AS card_runs
+                ON card_runs.run_id = cards.run_id
+              WHERE cards.thread_id IN ${sql.in([...uncachedThreads])}
+                AND cards.type = 'dynamic_tool'
+                AND cards.status = 'completed'
+                AND cards.inline_work_output = 1
+                AND (card_runs.status IS NULL OR card_runs.status <> 'rolled_back')
+            `;
+            for (const cardRow of cardRows) {
+              const questionId = nukoDrawnQuestionIdFromPayloadJson(cardRow.payload_json);
+              if (questionId !== null) drawnByThread.get(cardRow.thread_id)?.add(questionId);
+            }
+          }
+          let dropped = 0;
+          for (const row of candidates) {
+            const questionId = row.isBot === 1 ? nukoQuestionAnswerQuestionId(row.messageId) : null;
+            if (questionId !== null && drawnByThread.get(row.threadId)?.has(questionId)) {
+              dropped += 1;
+              continue;
+            }
+            kept.push(row);
+          }
+          if (dropped === 0 || candidates.length < remaining) break;
+          beforeRowid = candidates.at(-1)!.messageRowid;
+        }
+        return kept;
       }),
     );
     const best = new Map<ThreadId, Hit>();

@@ -503,6 +503,7 @@ it.effect(
           url: "http://hub.test:8317",
           managementKey: "management-secret",
           enabled: true,
+          usageReader: true,
         },
       },
     };
@@ -548,7 +549,8 @@ it.effect(
       expect(initial[0]?.accounts[0]?.usageLimits.windows[0]?.usedPercent).toBe(35);
       const initialCheckedAt = initial[0]!.checkedAt;
       const peerCheckedAt = DateTime.formatIso(DateTime.makeUnsafe(NOW + 60_000));
-      const expectedRefreshedAt = DateTime.formatIso(DateTime.makeUnsafe(NOW + 120_000));
+      // The usage reader reads each account upstream at most once per 30 minutes.
+      const expectedRefreshedAt = DateTime.formatIso(DateTime.makeUnsafe(NOW + 30 * 60_000));
 
       const hubEnv = EnvironmentId.make("env-hub");
       const peerEnv = EnvironmentId.make("env-peer");
@@ -576,7 +578,7 @@ it.effect(
       expect(pooledFor(initial)[0]?.limits.windows[0]?.usedPercent).toBe(60);
 
       // A successful hub poll with unchanged quota advances checkedAt so the hub wins again.
-      yield* TestClock.adjust("2 minutes");
+      yield* TestClock.adjust("30 minutes");
       yield* sources.refresh;
       const refreshed = yield* Queue.take(emissions);
       const refreshedCheckedAt = refreshed[0]!.checkedAt;
@@ -609,7 +611,7 @@ it.effect(
 
       // A real quota change publishes immediately as the very next stream item.
       usedPercent = 52;
-      yield* TestClock.adjust("1 minute");
+      yield* TestClock.adjust("30 minutes");
       yield* sources.refresh;
       const updated = yield* Queue.take(emissions);
       expect(updated[0]?.accounts[0]?.usageLimits.windows[0]?.usedPercent).toBe(52);
@@ -811,3 +813,75 @@ it.effect(
     );
   },
 );
+
+// nuko: only the environment marked as usage reader reads the provider; a 429 keeps the last reading.
+it.effect("only the usage reader calls upstream, and a 429 keeps its last good reading", () => {
+  const upstream: Array<string> = [];
+  let status = 200;
+  const client = HttpClient.make((request) =>
+    Effect.sync(() => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/auth-files")) {
+        return HttpClientResponse.fromWeb(
+          request,
+          Response.json({
+            files: [{ id: "c.json", auth_index: "c", provider: "claude", email: "c@example.com" }],
+          }),
+        );
+      }
+      if (url.pathname.endsWith("/auth-files/models")) {
+        return HttpClientResponse.fromWeb(request, Response.json({}, { status: 404 }));
+      }
+      upstream.push(url.host);
+      return HttpClientResponse.fromWeb(
+        request,
+        Response.json({
+          status_code: status,
+          body: JSON.stringify({ five_hour: { utilization: 40, resets_at: null } }),
+        }),
+      );
+    }),
+  );
+  const hubConfig = (url: string, usageReader?: true) => ({
+    kind: "cliproxy" as const,
+    url,
+    managementKey: "management-secret",
+    enabled: true,
+    ...(usageReader ? { usageReader } : {}),
+  });
+  return Effect.gen(function* () {
+    yield* TestClock.setTime(NOW);
+    const sources = yield* UsageLimitSources.make;
+    yield* sources.refresh;
+    expect(upstream).toEqual(["reader.test"]);
+    status = 429;
+    yield* TestClock.adjust("30 minutes");
+    yield* sources.refresh;
+    expect(upstream).toEqual(["reader.test", "reader.test"]);
+    const reader = (yield* sources.current).find((source) => source.id === "reader");
+    expect(reader?.accounts[0]?.usageLimits).toMatchObject({
+      checkedAt: DateTime.formatIso(DateTime.makeUnsafe(NOW)),
+      windows: [{ id: "five_hour", usedPercent: 40 }],
+    });
+    expect(reader?.accounts[0]?.usageLimits.unavailable).toBeUndefined();
+  }).pipe(
+    Effect.provide([
+      ServerSettings.layerTest({
+        usageLimitSources: {
+          [UsageLimitSourceId.make("reader")]: hubConfig("http://reader.test", true),
+          [UsageLimitSourceId.make("other")]: hubConfig("http://other.test"),
+        },
+      }),
+      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+        shouldRunScopeWork: () => Effect.succeed(false),
+      }),
+      Layer.succeed(SecretResolver.SecretResolver, {
+        label: (provider) => Effect.succeed(provider),
+        read: (references) => Effect.succeed(references.map(() => undefined)),
+        invalidate: () => Effect.void,
+      }),
+      Layer.succeed(HttpClient.HttpClient, client),
+      NodeCrypto.layer,
+    ]),
+  );
+});

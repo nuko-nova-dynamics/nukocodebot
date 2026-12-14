@@ -1,4 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- nuko: reads free space before the suite.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import { expect, it } from "@effect/vitest";
@@ -19,6 +22,7 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
@@ -264,6 +268,12 @@ const expectPreviousRelease = Effect.fn("test.expectPreviousAntigravityRelease")
   expect(yield* fs.readFileString(resolved.executablePath)).toBe(serverContents);
   expect((yield* installation.state).installedVersion).toBe(previousVersion);
 });
+
+// nuko: the free space the install checks for before it downloads.
+const roomToInstall = () => {
+  const { bavail, bsize } = NodeFS.statfsSync(NodeOS.tmpdir(), { bigint: true });
+  return bavail * bsize >= 1280n * 1024n * 1024n;
+};
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity installation", (it) => {
   it.effect.each([...new Set(["win32", hostPlatform])] as NodeJS.Platform[])(
@@ -661,6 +671,51 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
         expect(
           yield* fs.readDirectory(path.join(installation.managedDirectory, "versions")),
         ).toEqual([previousReleaseId]);
+      }),
+  );
+
+  // nuko: pins the ACP write-failure path from d5a8a65b51 (upstream deleted this test).
+  // The runtime's own abort is a real process; Windows has no POSIX sh. The install first needs
+  // 1280 MiB free, or it fails before the abort; upstream's tests fail the same way there.
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || !roomToInstall())(
+    "explains that the linux-arm64 runtime needs 4 KiB pages when it aborts on a 16 KiB kernel",
+    () =>
+      Effect.gen(function* () {
+        const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        // Google's linux-arm64 build aborts like this on Asahi and Raspberry Pi 5 kernels, at
+        // startup. Hosts differ in whether stdout EOF or the EPIPE on writing `initialize`
+        // reaches T3 first; hiding EOF pins the write failure, the order that misreported.
+        const spawner = ChildProcessSpawner.make((command) =>
+          ChildProcess.isStandardCommand(command) &&
+          String(command.command).endsWith(executableName)
+            ? realSpawner
+                .spawn(
+                  ChildProcess.make(
+                    "sh",
+                    [
+                      "-c",
+                      "echo 'F1111 11:50:12.383176 page-size.cc:19] Check failed: sysconf(_SC_PAGE_SIZE) == kPageSize (16384 vs. 4096) Compile-time page size does not match runtime page size' >&2; kill -ABRT $$",
+                    ],
+                    { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
+                  ),
+                )
+                .pipe(
+                  Effect.tap((child) => Effect.exit(child.exitCode)),
+                  Effect.map((child) =>
+                    ChildProcessSpawner.makeHandle({ ...child, stdout: Stream.never }),
+                  ),
+                )
+            : realSpawner.spawn(command),
+        );
+        const { installation } = yield* makeHarness({
+          arch: "arm64",
+          useDefaultValidation: true,
+          spawner,
+        });
+        yield* installation.start;
+        const state = yield* terminalState(installation);
+        expect(state.phase).toBe("failed");
+        expect(state.message).toMatch(/page/i);
       }),
   );
 

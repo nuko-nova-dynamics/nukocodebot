@@ -5,10 +5,12 @@ import {
   type AuthCreatePairingCredentialInput,
   type EnvironmentCloudLinkStateResult,
   EnvironmentHttpApi,
+  EnvironmentId,
   MCP_PEER_LINK_SOFTWARE_ID,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -34,6 +36,8 @@ import * as McpOAuthHttp from "./mcpOAuthHttp.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import * as AuthHttp from "./http.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 
 class AuthTestApi extends HttpApi.make("environment")
   .add(EnvironmentHttpApi.groups.auth)
@@ -57,6 +61,7 @@ const notLinked: EnvironmentCloudLinkStateResult = {
 const makeLayerRoutes = (
   capture: (auth: EnvironmentAuth.EnvironmentAuth["Service"]) => void,
   linkState: EnvironmentCloudLinkStateResult,
+  env: Record<string, string>,
 ) =>
   Layer.mergeAll(
     Layer.effectDiscard(
@@ -71,10 +76,24 @@ const makeLayerRoutes = (
           Layer.provide(
             Layer.mock(CloudLink.CloudLink)({ linkState: () => Effect.succeed(linkState) }),
           ),
+          Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
         ),
       ),
       Layer.provide(AuthHttp.layerAuthenticatedAuth),
       Layer.provide(ServerHttp.layerApiBodyLimit),
+    ),
+    McpHttpServer.layerMcpTransport(Layer.empty).pipe(
+      Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(
+        Layer.mock(McpSessionRegistry.McpSessionRegistry)({ resolve: () => Effect.undefined }),
+      ),
+      Layer.provide(
+        Layer.mock(ServerEnvironment.ServerEnvironment)({
+          getEnvironmentId: Effect.succeed(EnvironmentId.make("environment-oauth-test")),
+        }),
+      ),
+      Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
     ),
   ).pipe(
     Layer.provideMerge(layerEnvironmentAuth),
@@ -110,14 +129,19 @@ type Handler = (request: Request) => Effect.Effect<Response>;
 const withRoutes = <A, E>(
   use: (handler: Handler, auth: EnvironmentAuth.EnvironmentAuth["Service"]) => Effect.Effect<A, E>,
   linkState = notLinked,
+  env: Record<string, string> = {},
 ) =>
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
     const context = Context.make(SecureRandom.SecureRandom, random);
     let routerAuth: EnvironmentAuth.EnvironmentAuth["Service"] | undefined;
-    const layerRoutes = makeLayerRoutes((auth) => {
-      routerAuth = auth;
-    }, linkState);
+    const layerRoutes = makeLayerRoutes(
+      (auth) => {
+        routerAuth = auth;
+      },
+      linkState,
+      env,
+    );
     return yield* Effect.acquireUseRelease(
       Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
       (web) =>
@@ -394,6 +418,7 @@ it.live("signs in with a pairing code and issues a token only /mcp accepts", () 
         scope: string;
       };
       expect(token.scope).toBe("orchestration:read orchestration:operate");
+      expect(token).not.toHaveProperty("expires_in");
 
       expect((yield* exchange(verifier)).status).toBe(400);
 
@@ -731,47 +756,147 @@ it.live("an app approval code approves only an app sign-in, at its own level", (
   ),
 );
 
+const TUNNEL_HOST = "prod-abc.t3coderelay.com";
+const TUNNEL_ORIGIN = `https://${TUNNEL_HOST}`;
+const linkedTunnel: EnvironmentCloudLinkStateResult = {
+  ...notLinked,
+  linked: true,
+  cloudUserId: "user_1",
+  tunnelHostname: TUNNEL_HOST,
+};
+/** A request as cloudflared forwards it from the T3 Connect hostname to the loopback origin. */
+const viaTunnel = (path: string, init?: RequestInit) =>
+  at(path, { ...init, headers: { ...init?.headers, host: TUNNEL_HOST } });
+
 it.effect(
-  "sends an app sign-in on the linked tunnel to the hosted app, and a link to its own page",
+  "sends an app sign-in on the tunnel to an HTTPS hosted app, and otherwise to its own page",
   () =>
     Effect.gen(function* () {
-      const handoff = (tunnelHostname: string, peerLink = false) =>
+      const handoff = (
+        tunnelHostname: string,
+        options: { readonly peerLink?: boolean; readonly env?: Record<string, string> } = {},
+      ) =>
         withRoutes(
           (handler) =>
             Effect.gen(function* () {
               const registered = yield* handler(
-                at("/oauth/mcp/register", {
+                viaTunnel("/oauth/mcp/register", {
                   method: "POST",
                   headers: { "content-type": "application/json" },
                   body: encodeJson({
                     client_name: "Agent",
                     redirect_uris: [REDIRECT],
                     token_endpoint_auth_method: "none",
-                    ...(peerLink ? { software_id: MCP_PEER_LINK_SOFTWARE_ID } : {}),
+                    ...(options.peerLink ? { software_id: MCP_PEER_LINK_SOFTWARE_ID } : {}),
                   }),
                 }),
               ).pipe(Effect.flatMap(json<{ client_id: string }>));
-              const query = new URLSearchParams(
-                authorizeParams(registered.client_id, "http://localhost:51234/callback"),
-              );
-              const response = yield* handler(at(`/oauth/mcp/authorize?${query}`));
+              const query = new URLSearchParams({
+                ...authorizeParams(registered.client_id, "http://localhost:51234/callback"),
+                resource: `${TUNNEL_ORIGIN}/mcp`,
+              });
+              const response = yield* handler(viaTunnel(`/oauth/mcp/authorize?${query}`));
               return { location: response.headers.get("location")!, query: query.toString() };
             }),
-          { ...notLinked, linked: true, cloudUserId: "user_1", tunnelHostname },
+          { ...linkedTunnel, tunnelHostname },
+          options.env,
         );
 
-      const onTunnel = yield* handoff("box.example.ts.net");
+      // With no hosted app configured, the app URL is loopback: the approver's own machine.
+      const loopback = yield* handoff(TUNNEL_HOST);
+      expect(loopback.location).toBe(`/connect-agent?${loopback.query}`);
+
+      const env = { T3CODE_HOSTED_APP_URL: "https://app.example.com" };
+      const onTunnel = yield* handoff(TUNNEL_HOST, { env });
       const hosted = new URL(onTunnel.location);
-      expect(`${hosted.origin}${hosted.pathname}`).toBe("https://app.t3.codes/approve-agent");
+      expect(`${hosted.origin}${hosted.pathname}`).toBe("https://app.example.com/approve-agent");
       expect(hosted.searchParams.get("environment")).toEqual(expect.any(String));
       hosted.searchParams.delete("environment");
       expect(hosted.searchParams.toString()).toBe(onTunnel.query);
 
-      const elsewhere = yield* handoff("other.t3coderelay.com");
+      const elsewhere = yield* handoff("other.t3coderelay.com", { env });
       expect(elsewhere.location).toBe(`/connect-agent?${elsewhere.query}`);
-      const peerLink = yield* handoff("box.example.ts.net", true);
+      const peerLink = yield* handoff(TUNNEL_HOST, { env, peerLink: true });
       expect(peerLink.location).toBe(`/connect-agent?${peerLink.query}`);
     }),
+);
+
+it.live("an outside agent signs in and calls /mcp through the T3 Connect tunnel", () =>
+  withRoutes(
+    (handler, auth) =>
+      Effect.gen(function* () {
+        const initialize = (authorization?: string) =>
+          handler(
+            viaTunnel("/mcp", {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                accept: "application/json, text/event-stream",
+                ...(authorization === undefined ? {} : { authorization }),
+              },
+              body: `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"tunnel-test","version":"1.0.0"}}}`,
+            }),
+          );
+
+        const anonymous = yield* initialize();
+        expect(anonymous.status).toBe(401);
+        expect(anonymous.headers.get("www-authenticate")).toBe(
+          `Bearer resource_metadata="${TUNNEL_ORIGIN}/.well-known/oauth-protected-resource/mcp"`,
+        );
+        const metadata = yield* handler(
+          viaTunnel("/.well-known/oauth-protected-resource/mcp"),
+        ).pipe(Effect.flatMap(json<{ resource: string; authorization_servers: string[] }>));
+        expect(metadata).toMatchObject({
+          resource: `${TUNNEL_ORIGIN}/mcp`,
+          authorization_servers: [TUNNEL_ORIGIN],
+        });
+
+        const { client_id: clientId } = yield* handler(
+          viaTunnel("/oauth/mcp/register", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: encodeJson({ client_name: "Claude Code", redirect_uris: [REDIRECT] }),
+          }),
+        ).pipe(Effect.flatMap(json<{ client_id: string }>));
+        const params = { ...authorizeParams(clientId), resource: `${TUNNEL_ORIGIN}/mcp` };
+        const query = new URLSearchParams(params).toString();
+        const handoff = yield* handler(viaTunnel(`/oauth/mcp/authorize?${query}`));
+        expect(handoff.headers.get("location")).toBe(`/connect-agent?${query}`);
+
+        const pairing = yield* auth.issuePairingCredential();
+        const approved = yield* handler(
+          viaTunnel("/oauth/mcp/decision", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: encodeJson({
+              authorization: params,
+              decision: { _tag: "pairing-code", access: "read-only", code: pairing.credential },
+            }),
+          }),
+        ).pipe(Effect.flatMap(json<{ redirectTo: string }>));
+        const callback = new URL(approved.redirectTo);
+        expect(callback.searchParams.get("iss")).toBe(TUNNEL_ORIGIN);
+        const token = yield* handler(
+          viaTunnel(
+            "/oauth/mcp/token",
+            form({
+              grant_type: "authorization_code",
+              code: callback.searchParams.get("code")!,
+              redirect_uri: params.redirect_uri,
+              client_id: clientId,
+              code_verifier: verifier,
+              resource: `${TUNNEL_ORIGIN}/mcp`,
+            }),
+          ),
+        ).pipe(Effect.flatMap(json<{ access_token: string }>));
+
+        expect((yield* initialize(`Bearer ${token.access_token}`)).status).toBe(200);
+        const forged = yield* initialize("Bearer forged-payload.forged-signature");
+        expect(forged.status).toBe(401);
+        expect(forged.headers.get("www-authenticate")).toContain('error="invalid_token"');
+      }),
+    linkedTunnel,
+  ),
 );
 
 it.live("one-click approves only access the browser session holds the scopes for", () =>

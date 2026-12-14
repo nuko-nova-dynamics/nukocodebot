@@ -5,10 +5,11 @@ import { AppActivityIndicator } from "./AppActivityIndicator";
 import type { HeaderBarButtonMailSearchToolbarItem, SearchBarCommands } from "react-native-screens";
 import { NavigationContext, NavigationRouteContext } from "@react-navigation/native";
 import { use, useId, useLayoutEffect, useRef, useSyncExternalStore } from "react";
-import { View } from "react-native";
+import { Pressable, View } from "react-native";
 import { createNativeHeaderMenu } from "./nativeHeaderMenu.ios";
 import { ScreenHeaderButton } from "./ScreenHeaderButton";
 import { NativeStackScreenOptions, useScreenOptionsWriter } from "../../native/StackHeader";
+import { nativeHeaderScrollEdgeEffects } from "../../native/scrollEdgeEffects";
 import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
 import { useDeviceType } from "../../native/native-layout-metrics";
 import { isDuoDevice } from "../../lib/device-type";
@@ -166,7 +167,30 @@ export function AppBar(props: AppBarProps) {
           // Header options merge, so a guard that ends must turn swipe-back on again.
           ...(props.guardBack !== undefined ? { gestureEnabled: !props.guardBack } : undefined),
           title: props.title,
+          // A custom title is centered, as in Messages, not led like an editor's.
+          ...(props.titleContent
+            ? {
+                headerTitle: () => props.titleContent,
+                unstable_navigationItemStyle: "navigator",
+              }
+            : undefined),
           unstable_headerSubtitle: props.subtitle || undefined,
+          ...(props.softScrollEdge
+            ? {
+                scrollEdgeEffects: {
+                  ...nativeHeaderScrollEdgeEffects("ios", 0),
+                  top: "soft" as const,
+                },
+              }
+            : undefined),
+          ...(props.nukoHardScrollEdge // nuko:
+            ? {
+                scrollEdgeEffects: {
+                  ...nativeHeaderScrollEdgeEffects("ios", 0),
+                  top: "hard" as const,
+                },
+              }
+            : undefined),
           // Always set, so a header that drops the accent goes back to the system style.
           headerSubtitleStyle: props.subtitleAccent
             ? { color: colors["--color-primary-text"], fontSize: 13 }
@@ -228,7 +252,7 @@ export function AppBar(props: AppBarProps) {
             onPress={props.onClose}
           />
         </Toolbar>
-      ) : rootBack || splitBack || sidebarToggle ? (
+      ) : rootBack || splitBack || sidebarToggle || props.titleAvatar ? (
         <Toolbar placement="left">
           {rootBack ? (
             <ScreenHeaderButton
@@ -247,6 +271,19 @@ export function AppBar(props: AppBarProps) {
               onPress={sidebarToggle.onPress}
               separateBackground={splitBack ? splitBack.separateBackground : true}
             />
+          ) : null}
+          {props.titleAvatar ? (
+            <Toolbar.Custom>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={props.titleAvatar.accessibilityLabel}
+                hitSlop={4}
+                onPress={props.titleAvatar.onPress}
+                className="size-9 items-center justify-center active:opacity-70"
+              >
+                {props.titleAvatar.content}
+              </Pressable>
+            </Toolbar.Custom>
           ) : null}
         </Toolbar>
       ) : null}

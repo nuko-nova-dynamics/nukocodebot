@@ -4,6 +4,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
+  type ServerProviderUsageWindow,
   UsageLimitSourceId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -215,6 +216,54 @@ describe("pools", () => {
     checkedAt,
   };
   const laptop = { entry: { target: { label: "Laptop" } } };
+
+  // nuko: the usage reader and another environment report the same hub record.
+  it.each([false, true])(
+    "keeps the fuller of two hub readings with the same time (reader first: %s)",
+    (readerFirst) => {
+      const hubOn = (windows: ReadonlyArray<ServerProviderUsageWindow>) => ({
+        ...laptop,
+        serverConfig: {
+          providers: [],
+          usageLimitSources: [
+            {
+              ...source,
+              origin: "http://hub:8317",
+              endpoint: "http://hub:8317",
+              accounts: [
+                {
+                  id: "c.json",
+                  driver: claude,
+                  email: "c@example.com",
+                  usageLimits: { checkedAt, windows },
+                },
+              ],
+            },
+          ],
+        },
+      });
+      const reader = hubOn([window, { ...weekly, id: "seven_day_fable", usedPercent: 100 }]);
+      const other = hubOn([window]);
+      const accounts = collectLimitAccounts(
+        new Map(
+          readerFirst
+            ? [
+                [EnvironmentId.make("env-reader"), reader],
+                [EnvironmentId.make("env-other"), other],
+              ]
+            : [
+                [EnvironmentId.make("env-other"), other],
+                [EnvironmentId.make("env-reader"), reader],
+              ],
+        ),
+      );
+      expect(accounts).toHaveLength(1);
+      expect(accounts[0]?.limits.windows.map((entry) => entry.id)).toEqual([
+        "five_hour",
+        "seven_day_fable",
+      ]);
+    },
+  );
 
   it("merges one account reported natively on two environments and by a hub into one entry", () => {
     const native = provider({

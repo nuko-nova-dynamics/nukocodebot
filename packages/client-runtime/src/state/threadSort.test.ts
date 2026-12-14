@@ -1,4 +1,5 @@
 import { RunId } from "@t3tools/contracts";
+import { endOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -147,6 +148,15 @@ describe("generateSpreadPinOrderKeys", () => {
       expect(between! < after).toBe(true);
       if (before !== null) expect(between! > before).toBe(true);
     }
+  });
+});
+
+describe("endOfPinnedRunOrderKey", () => {
+  it("sorts a new pin after every existing pin, so earlier pins keep their places", () => {
+    const keys = generateSpreadPinOrderKeys(3);
+    const key = endOfPinnedRunOrderKey([keys[1], null, keys[2], keys[0]])!;
+    expect(key > keys[2]!).toBe(true);
+    expect(endOfPinnedRunOrderKey([])).not.toBeNull();
   });
 });
 

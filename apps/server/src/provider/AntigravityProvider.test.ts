@@ -140,6 +140,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
     readonly enabled?: boolean;
     readonly safe?: boolean;
     readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
+    readonly clearUsage?: Effect.Effect<void>;
     readonly usageAccess?: Effect.Effect<boolean>;
     readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   } = {},
@@ -158,6 +159,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
       stampIdentity: (snapshot) => Effect.succeed({ ...snapshot, instanceId, driver }),
       ...(options.auth ? { auth: options.auth } : {}),
       ...(options.probeUsage ? { probeUsage: options.probeUsage } : {}),
+      ...(options.clearUsage ? { clearUsage: options.clearUsage } : {}),
       usageAccess: options.usageAccess ?? Effect.succeed(true),
       ...(options.rememberedRuntimeModes
         ? { rememberedRuntimeModes: options.rememberedRuntimeModes }
@@ -410,12 +412,37 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
     }),
   );
 
+  it.effect("leaves current usage and commands alone on an obsolete auth-required result", () =>
+    Effect.gen(function* () {
+      const clears = yield* Ref.make(0);
+      const harness = yield* makeHarness({
+        clearUsage: Ref.update(clears, (count) => count + 1),
+      });
+      yield* harness.initialize;
+      const stale = yield* harness.provider.authRevision;
+      yield* harness.provider.onSessionStarted(started, "/workspace");
+      yield* harness.provider.onAvailableCommands(commands, "/workspace");
+      const ready = yield* harness.provider.snapshot.getSnapshot;
+      yield* harness.provider.onAuthRequired(stale);
+      expect(yield* harness.provider.snapshot.getSnapshot).toEqual(ready);
+      expect(yield* Ref.get(clears)).toBe(0);
+
+      const current = yield* harness.provider.authRevision;
+      yield* harness.provider.onAuthRequired(current);
+      expect(yield* Ref.get(clears)).toBe(1);
+      expect((yield* harness.provider.snapshot.getSnapshot).auth.status).toBe("unauthenticated");
+    }),
+  );
+
   it.effect("clears all account metadata on sign-out and authentication failure", () =>
     Effect.gen(function* () {
       const auth = { type: "gemini-api-key", label: "Gemini API key" };
       const harness = yield* makeHarness({ auth });
       yield* harness.initialize;
-      for (const clear of [harness.provider.onSignedOut, harness.provider.onAuthRequired]) {
+      const authRequired = harness.provider.authRevision.pipe(
+        Effect.flatMap(harness.provider.onAuthRequired),
+      );
+      for (const clear of [harness.provider.onSignedOut, authRequired]) {
         yield* harness.provider.onSessionStarted(started, "/workspace");
         yield* harness.provider.onAvailableCommands(commands, "/workspace");
         yield* clear;

@@ -1,5 +1,14 @@
 import {
   CLIENT_GUARDED_RPC_SCOPES,
+  NUKO_ROUTINE_RPC_SCOPES,
+  NUKO_PUSH_RPC_SCOPES, // nuko:
+  NUKO_STANDBY_RPC_SCOPES, // nuko:
+  NUKO_THREAD_MOVE_RPC_SCOPES, // nuko:
+  NUKO_STANDBY_CHAT_RPC_SCOPES, // nuko:
+  NUKO_BOT_CHAT_RPC_SCOPES, // nuko:
+  NUKO_RSI_RPC_SCOPES, // nuko:
+  NUKO_BOX_RPC_SCOPES, // nuko:
+  NUKO_OPTIONAL_SERVICES_RPC_SCOPES, // nuko:
   type DeviceListInput,
   clientRpcRequiredScopes,
   containsSecretReference,
@@ -216,6 +225,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.attachmentsCreateUploadUrl]: AuthOrchestrationOperateScope,
   [WS_METHODS.attachmentsDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.providerUploadFeedback]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botFilesRead]: AuthOrchestrationReadScope,
+  [WS_METHODS.botNoteRead]: AuthOrchestrationReadScope,
   [WS_METHODS.mcpAppsCallTool]: AuthOrchestrationOperateScope,
   [WS_METHODS.mcpAppsToolInfo]: AuthOrchestrationReadScope,
   [WS_METHODS.mcpAppsReadResource]: AuthOrchestrationReadScope,
@@ -266,6 +277,16 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.subscribeServerConfig]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeServerLifecycle]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeAuthAccess]: AuthAccessReadScope,
+  // nuko: routine RPCs.
+  ...NUKO_ROUTINE_RPC_SCOPES,
+  ...NUKO_PUSH_RPC_SCOPES, // nuko:
+  ...NUKO_STANDBY_RPC_SCOPES, // nuko:
+  ...NUKO_STANDBY_CHAT_RPC_SCOPES, // nuko:
+  ...NUKO_BOT_CHAT_RPC_SCOPES, // nuko:
+  ...NUKO_THREAD_MOVE_RPC_SCOPES, // nuko:
+  ...NUKO_RSI_RPC_SCOPES, // nuko:
+  ...NUKO_BOX_RPC_SCOPES, // nuko:
+  ...NUKO_OPTIONAL_SERVICES_RPC_SCOPES, // nuko:
 } as const satisfies Readonly<Record<WsRpcMethod, AuthEnvironmentScope>>;
 
 export function requiredScopeForRpcMethod(method: string): AuthEnvironmentScope {

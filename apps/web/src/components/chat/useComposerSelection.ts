@@ -1,10 +1,13 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { nukoProviderName } from "@t3tools/client-runtime/nuko/backup-model";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { UnifiedSettings } from "@t3tools/contracts";
+import { nukoBotToolsEmpty, nukoIsBot, type UnifiedSettings } from "@t3tools/contracts";
 import { useMessages } from "gt-react";
 import type { Dispatch } from "react";
 import type { ComposerThreadTarget, DraftSessionState } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
+import { nukoDropBotSwitch, nukoHoldBotSwitch } from "../../nuko/botUi/useNukoBotSwitchPreview"; // nuko:
 import {
   type EnvironmentId,
   type ModelSelection,
@@ -131,12 +134,20 @@ export function useComposerSelection(input: ComposerSelectionInput) {
     messages,
   );
 
-  const onProviderModelSelect = (
+  const onProviderModelSelect = function select(
     instanceId: ProviderInstanceId,
     model: string,
-    options?: { focusComposer?: boolean },
-  ) => {
+    options?: { focusComposer?: boolean; botToolsChecked?: boolean },
+  ) {
     if (!activeThread) return;
+    // nuko: any other pick in this composer, a queued run's included, replaces its Bot's switch
+    // still waiting on a check.
+    if (options?.botToolsChecked !== true)
+      nukoDropBotSwitch(
+        typeof composerDraftTarget === "string"
+          ? scopeThreadRef(activeThread.environmentId, activeThread.id)
+          : composerDraftTarget,
+      );
     cancelHeldComposerSend(composerTargetKey(composerDraftTarget));
     const entry = providerStatuses.find((snapshot) => snapshot.instanceId === instanceId);
     const resolvedDriverKind = entry?.driver ?? null;
@@ -233,6 +244,27 @@ export function useComposerSelection(input: ComposerSelectionInput) {
         type: "warning",
         title: modelChangeBlockReason.title,
         description: modelChangeBlockReason.description,
+      });
+      if (options?.focusComposer !== false) scheduleComposerFocus();
+      return;
+    }
+    // nuko: a Bot's tools depend on the provider instance, not the model, so only a pick on
+    // another instance waits for the check there.
+    if (
+      options?.botToolsChecked !== true &&
+      typeof composerDraftTarget !== "string" &&
+      instanceId !== shownInstanceId &&
+      nukoIsBot(activeThread) &&
+      !nukoBotToolsEmpty(activeThread.botConfig.tools)
+    ) {
+      nukoHoldBotSwitch(composerDraftTarget, {
+        instanceId,
+        provider: nukoProviderName(providerStatuses, nextModelSelection),
+        apply: () =>
+          select(instanceId, model, {
+            focusComposer: false,
+            botToolsChecked: true,
+          }),
       });
       if (options?.focusComposer !== false) scheduleComposerFocus();
       return;

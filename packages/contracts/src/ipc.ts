@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import type { DatabaseMigrationProgress } from "./server.ts";
+import type { NukoMenuBarBridge } from "./nuko/menuBar.ts"; // nuko: menu-bar icon
 import type { PreviewCaptureFailureEncoded } from "./previewCapture.ts";
 
 import { SnapShotSource } from "./chatAttachment.ts";
@@ -1123,7 +1124,18 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
+/** nuko: what the desktop window paints behind the page: native macOS vibrancy, or a solid color. */
+export const DesktopWindowMaterialSchema = Schema.Literals(["vibrancy", "opaque"]);
+export type DesktopWindowMaterial = typeof DesktopWindowMaterialSchema.Type;
+
 export interface DesktopBridge {
+  /** nuko: the window's material now. Missing in older desktop builds. */
+  getWindowMaterial?: () => DesktopWindowMaterial;
+  /**
+   * nuko: asks for native vibrancy while the Glass theme is active (macOS only) and saves the
+   * choice for the next launch; resolves with the material the window now has.
+   */
+  setGlassWindow?: (glass: boolean) => Promise<DesktopWindowMaterial>;
   isCustomFrontend?: () => boolean;
   restoreBundledFrontend?: () => Promise<void>;
   chooseCustomFrontend?: () => Promise<void>;
@@ -1141,6 +1153,7 @@ export interface DesktopBridge {
   restartAudioService?: () => Promise<boolean>;
   setNotificationBadge: (badge: { count: number; image: string | null }) => Promise<void>;
   onNotificationBadgeClear: (listener: () => void) => () => void;
+  nukoMenuBar?: NukoMenuBarBridge | undefined; // nuko: menu-bar icon
   onTrackpadScrollBegin: (listener: () => void) => () => void;
   onTrackpadScrollEnd: (listener: () => void) => () => void;
   /**

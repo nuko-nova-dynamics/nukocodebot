@@ -2480,6 +2480,95 @@ describe("AcpAdapterV2", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  // nuko: a slash command must lead, so a Bot's unsent rules follow it. The agent may answer a
+  // command itself, so only a message that reaches the model marks the rules delivered.
+  it.live("keeps a Bot's rules on slash commands until a message delivers them", () =>
+    Effect.gen(function* () {
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const protocolEvents = yield* Queue.unbounded<EffectAcpProtocol.AcpProtocolLogEvent>();
+      const instanceId = ProviderInstanceId.make("acp-test-bot-rules");
+      const threadId = ThreadId.make("thread-acp-bot-rules");
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make("environment-acp-bot-rules"),
+        threadId,
+        providerSessionId: "mcp-session-acp-bot-rules",
+        providerInstanceId: instanceId,
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer bot-rules-token",
+        browserToolsAvailable: false,
+      });
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner,
+            mockAgentPath: yield* bundledMockAgentPath,
+            protocolEvents,
+            environment: {},
+          }),
+        },
+        selfInvocation: yield* resolveSelfInvocation(),
+      });
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const modelSelection = { instanceId, model: "default" } as const;
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-bot-rules"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const now = yield* DateTime.now;
+      const rules = "[Nuko Bot rules]\n- Ask Alex before you send anything.";
+      const sentPrompt = Effect.fnUntraced(function* (ordinal: number, messageText: string) {
+        yield* runtime.startTurn({
+          ...makeTurnInput({
+            threadId,
+            providerThread,
+            instanceId,
+            runtimePolicy,
+            now,
+            ordinal,
+            messageText,
+            modelSelection,
+          }),
+          nukoSessionInstructions: rules,
+        });
+        yield* runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runDrain,
+        );
+        while (true) {
+          const event = yield* Queue.take(protocolEvents);
+          if (event.direction === "outgoing" && rawProtocolMethod(event) === "session/prompt")
+            return rawProtocolPromptTextBlocks(event)
+              .map((block) => block.text)
+              .join("\n");
+        }
+      });
+
+      const review = yield* sentPrompt(0, "/about");
+      assert.isTrue(review.startsWith("/about"));
+      assert.include(review, rules);
+      assert.notInclude(review, "<t3_code_instructions>");
+      const message = yield* sentPrompt(1, "Check the inbox.");
+      assert.include(message, "T3 Code interaction mode: Default");
+      assert.include(message, rules);
+      assert.notInclude(yield* sentPrompt(2, "/review staged"), rules);
+      assert.equal(yield* sentPrompt(3, "And the calendar."), "And the calendar.");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.live.each(["cancelled", "error"] as const)(
     "reinjects ACP instructions after protocol compaction, during reinjection, prompt preparation, or while idle (%s)",
     (stopReason) =>
@@ -3054,7 +3143,10 @@ describe("AcpAdapterV2", () => {
   });
   type ScriptedTextStep = EffectAcpSchema.SessionUpdate | { readonly advance: Duration.Input };
 
-  const runScriptedTextTurn = Effect.fnUntraced(function* (steps: ReadonlyArray<ScriptedTextStep>) {
+  const runScriptedTextTurn = Effect.fnUntraced(function* (
+    steps: ReadonlyArray<ScriptedTextStep>,
+    subagents: Pick<Parameters<typeof makeAcpAdapterV2>[0]["flavor"], "extractSubagentUpdate"> = {},
+  ) {
     type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
     let handler: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
     const instanceId = ProviderInstanceId.make("acp-named-text-resume");
@@ -3064,6 +3156,7 @@ describe("AcpAdapterV2", () => {
       flavor: {
         driver: ACP_TEST_DRIVER,
         capabilities: AcpProviderCapabilitiesV2,
+        ...subagents,
         makeRuntime: makeMockRuntime({
           childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
           mockAgentPath: yield* bundledMockAgentPath,
@@ -3115,6 +3208,100 @@ describe("AcpAdapterV2", () => {
       Stream.runCollect,
     );
   });
+
+  const toolCall = (toolCallId: string) => ({
+    sessionUpdate: "tool_call" as const,
+    toolCallId,
+    title: "ls -la ./config",
+    kind: "execute" as const,
+    status: "completed" as const,
+    rawInput: { command: "ls -la ./config" },
+  });
+  // A Bot's answer goes back to the Bot that asked; an update written before a tool call must not.
+  it.effect.each([
+    {
+      label: "a named update a tool call follows, with nothing after it",
+      steps: [answer("update", "I'll check the routine."), toolCall("tool-1")],
+      expected: [["I'll check the routine.", "commentary"]],
+    },
+    {
+      label: "an update a tool call follows, then the answer",
+      steps: [
+        answer(undefined, "Checking the routine."),
+        toolCall("tool-1"),
+        answer(undefined, "The watch was refused."),
+      ],
+      expected: [
+        ["Checking the routine.", "commentary"],
+        ["The watch was refused.", undefined],
+      ],
+    },
+    {
+      label: "an answer a tool call interrupts inside code",
+      steps: [
+        answer(undefined, "Keep `umask 0"),
+        toolCall("tool-1"),
+        answer(undefined, "27` for the keyring."),
+      ],
+      expected: [["Keep `umask 027` for the keyring.", undefined]],
+    },
+    {
+      label: "a named answer that continues after a tool call",
+      steps: [answer("reply", "The watch "), toolCall("tool-1"), answer("reply", "was refused.")],
+      expected: [["The watch was refused.", undefined]],
+    },
+    {
+      label: "an update a subagent launch follows",
+      steps: [answer(undefined, "I'll ask a subagent."), toolCall("subagent-1")],
+      expected: [["I'll ask a subagent.", "commentary"]],
+    },
+    {
+      label: "an update a todo list follows",
+      steps: [
+        answer(undefined, "Planning the check."),
+        {
+          sessionUpdate: "plan" as const,
+          entries: [
+            {
+              content: "Check the routine",
+              priority: "medium" as const,
+              status: "pending" as const,
+            },
+          ],
+        },
+      ],
+      expected: [["Planning the check.", "commentary"]],
+    },
+  ] as ReadonlyArray<{
+    readonly label: string;
+    readonly steps: ReadonlyArray<ScriptedTextStep>;
+    readonly expected: ReadonlyArray<readonly [string, string | undefined]>;
+  }>)("marks the phase of $label", ({ steps, expected }) =>
+    Effect.gen(function* () {
+      const events = yield* runScriptedTextTurn(steps, {
+        extractSubagentUpdate: (tool) =>
+          tool.toolCallId === "subagent-1"
+            ? {
+                nativeTaskId: "task-subagent-1",
+                prompt: "Check the routine",
+                title: "Check the routine",
+                model: null,
+                status: "completed",
+                childSessionId: null,
+                result: null,
+                suppressNormalTool: true,
+              }
+            : undefined,
+      });
+      const assistants = new Map<string, readonly [string, string | undefined]>();
+      for (const event of events) {
+        if (event.type === "turn_item.updated" && event.turnItem.type === "assistant_message") {
+          assistants.set(event.turnItem.id, [event.turnItem.text, event.turnItem.phase]);
+        }
+      }
+      assert.deepEqual([...assistants.values()], expected);
+    }).pipe(Effect.provide(layerTest)),
+  );
 
   it.effect.each([
     {
@@ -4359,13 +4546,14 @@ describe("AcpAdapterV2", () => {
   );
 
   it.effect.each([
+    // nuko: HTTP servers an agent can't take run through T3's stdio relay, so none is skipped.
     {
-      name: "warns once per native session for unbridged HTTP servers while keeping gateway-bridged ones",
+      name: "relays unbridged HTTP servers over stdio instead of skipping them",
       environment: {},
       acceptsUnadvertisedHttpMcp: undefined,
       includeUnbridgedHttp: true,
-      sent: ["t3-code", "local", "notes"],
-      noticed: 2,
+      sent: ["t3-code", "linear", "local", "sentry", "notes"],
+      noticed: 0,
     },
     {
       name: "stays quiet when every HTTP server is bridged through the Labs MCP gateway",

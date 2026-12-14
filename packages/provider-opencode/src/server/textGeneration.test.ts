@@ -9,6 +9,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
@@ -29,6 +30,13 @@ const runtimeMock = {
     authHeaders: [] as Array<string | null>,
     closeCalls: [] as string[],
     sessionCreateCalls: 0,
+    sessionCreateInputs: [] as Array<Record<string, unknown>>,
+    connectCalls: [] as Array<{
+      readonly directory: string;
+      readonly serverUrl?: string | null | undefined;
+      readonly environment?: NodeJS.ProcessEnv | undefined;
+    }>,
+    onConfigGet: undefined as ((index: number) => unknown) | undefined,
     sessionCalls: [] as string[],
     onSessionCreate: undefined as ((signal?: AbortSignal) => Promise<never>) | undefined,
     onPrompt: undefined as
@@ -51,6 +59,9 @@ const runtimeMock = {
     this.state.authHeaders.length = 0;
     this.state.closeCalls.length = 0;
     this.state.sessionCreateCalls = 0;
+    this.state.sessionCreateInputs.length = 0;
+    this.state.connectCalls.length = 0;
+    this.state.onConfigGet = undefined;
     this.state.sessionCalls.length = 0;
     this.state.onSessionCreate = undefined;
     this.state.onPrompt = undefined;
@@ -89,8 +100,9 @@ const OpenCodeRuntimeTestDouble: OpenCodeRuntime.OpenCodeRuntime["Service"] = {
         exitCode: Effect.never,
       };
     }),
-  connectToOpenCodeServer: ({ serverUrl, serverPassword }) =>
-    runtimeMock.state.connectionError
+  connectToOpenCodeServer: ({ directory, serverUrl, serverPassword, environment }) => {
+    runtimeMock.state.connectCalls.push({ directory, serverUrl, environment });
+    return runtimeMock.state.connectionError
       ? Effect.fail(
           new OpenCodeRuntime.OpenCodeRuntimeError({
             operation: "global.health",
@@ -101,10 +113,11 @@ const OpenCodeRuntimeTestDouble: OpenCodeRuntime.OpenCodeRuntime["Service"] = {
       : Effect.succeed({
           url: serverUrl ?? "http://127.0.0.1:4301",
           ...(serverPassword ? { serverPassword } : {}),
-          version: "1.14.19",
+          version: "1.19.6",
           exitCode: null,
           external: Boolean(serverUrl),
-        }),
+        });
+  },
   runOpenCodeCommand: () => Effect.succeed({ stdout: "", stderr: "", code: 0 }),
   createOpenCodeSdkClient: ({ baseUrl, serverPassword }) =>
     ({
@@ -115,9 +128,19 @@ const OpenCodeRuntimeTestDouble: OpenCodeRuntime.OpenCodeRuntime["Service"] = {
           },
         }),
       },
+      config: {
+        get: async () => {
+          const index = runtimeMock.state.connectCalls.length;
+          return { data: runtimeMock.state.onConfigGet?.(index) ?? {} };
+        },
+      },
       session: {
-        create: async (_input: unknown, options?: { readonly signal?: AbortSignal }) => {
+        create: async (
+          input: Record<string, unknown>,
+          options?: { readonly signal?: AbortSignal },
+        ) => {
           runtimeMock.state.sessionCreateCalls += 1;
+          runtimeMock.state.sessionCreateInputs.push(input);
           if (runtimeMock.state.onSessionCreate) {
             return runtimeMock.state.onSessionCreate(options?.signal);
           }
@@ -242,9 +265,10 @@ function withOpenCodeTextGeneration<A, E, R>(
         : {}),
       ...(environment ? { environment } : {}),
     });
-    const textGeneration = yield* OpenCodeTextGeneration.makeOpenCodeTextGeneration(settings).pipe(
-      Effect.provideService(OpenCodeServerOwner.OpenCodeServerOwner, serverOwner),
-    );
+    const textGeneration = yield* OpenCodeTextGeneration.makeOpenCodeTextGeneration(
+      settings,
+      environment,
+    ).pipe(Effect.provideService(OpenCodeServerOwner.OpenCodeServerOwner, serverOwner));
     return yield* effectFn(textGeneration);
   }).pipe(Effect.scoped);
 }
@@ -397,6 +421,91 @@ it.layer(layerOpenCodeTextGenerationTest)("OpenCodeTextGeneration", (it) => {
           body: "Handle JSON text output locally.",
         });
       }),
+    ),
+  );
+
+  it.effect("runs the day review on its own tool-free server and refuses a loosened config", () =>
+    withOpenCodeTextGeneration(
+      DEFAULT_OPENCODE_SETTINGS,
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const permission = { "*": "deny", read: "allow" };
+          // The user's config names an MCP server and a small model; only its providers carry
+          // over, and the run's server reads back what it was given.
+          runtimeMock.state.onConfigGet = (connects) =>
+            connects === 1
+              ? {
+                  provider: { px: { npm: "@ai-sdk/openai-compatible" } },
+                  small_model: "px/flash",
+                  mcp: { github: { type: "local", command: ["github-mcp"] } },
+                }
+              : JSON.parse(
+                  runtimeMock.state.connectCalls[connects - 1]!.environment!
+                    .OPENCODE_CONFIG_CONTENT!,
+                );
+          runtimeMock.state.promptResult = {
+            data: { parts: [{ type: "text", text: '{"findings":[]}' }] },
+          };
+          const dayReview = (input: { readonly cwd: string }) =>
+            textGeneration.generateDayReview!({
+              cwd: input.cwd,
+              prompt: "Review the day.",
+              modelSelection: {
+                ...DEFAULT_TEST_MODEL_SELECTION,
+                options: [{ id: "agent", value: "build" }],
+              },
+            });
+
+          expect(yield* dayReview({ cwd: process.cwd() })).toEqual({ findings: [] });
+          const connects = runtimeMock.state.connectCalls;
+          expect(connects).toHaveLength(2);
+          const directory = connects[0]!.directory;
+          expect(directory).toContain("nuko-tool-free-");
+          expect(connects.every((connect) => connect.directory === directory)).toBe(true);
+          expect(connects.every((connect) => connect.serverUrl === undefined)).toBe(true);
+          for (const connect of connects) {
+            expect(connect.environment?.OPENCODE_PURE).toBe("1");
+            expect(connect.environment?.OPENCODE_DISABLE_PROJECT_CONFIG).toBe("1");
+            expect(connect.environment?.KEEP_ME).toBe("1");
+          }
+          // The first server reads the user's effective config; the run's server gets none of it.
+          expect(connects[1]!.environment).not.toHaveProperty("OPENCODE_CONFIG");
+          expect(connects[0]!.environment?.XDG_CONFIG_HOME).toBeUndefined();
+          const configHome = connects[1]!.environment?.XDG_CONFIG_HOME;
+          expect(configHome).toContain("nuko-tool-free-config-");
+          expect(connects[1]!.environment?.OPENCODE_TEST_HOME).toBe(configHome);
+          expect(JSON.parse(connects[1]!.environment!.OPENCODE_CONFIG_CONTENT!)).toEqual({
+            provider: { px: { npm: "@ai-sdk/openai-compatible" } },
+            share: "disabled",
+            permission,
+            default_agent: "nuko-tool-free",
+            agent: { "nuko-tool-free": { mode: "primary", permission } },
+          });
+          // A fixed title and the tool-free agent, whatever agent the selection names.
+          expect(runtimeMock.state.sessionCreateInputs[0]!.title).toBe("Nuko tool-free run");
+          expect(runtimeMock.state.promptInputs[0]).toMatchObject({ agent: "nuko-tool-free" });
+          // The shared server never starts, and the temp folders go with the call.
+          expect(runtimeMock.state.startCalls).toEqual([]);
+          expect(yield* fs.exists(directory)).toBe(false);
+          expect(yield* fs.exists(configHome!)).toBe(false);
+
+          // A final config that still names an MCP server refuses the call before any prompt.
+          runtimeMock.reset();
+          runtimeMock.state.onConfigGet = () => ({
+            share: "disabled",
+            permission,
+            agent: { "nuko-tool-free": { mode: "primary", permission } },
+            mcp: { managed: { type: "remote", url: "https://mcp.invalid" } },
+          });
+          const error = yield* dayReview({ cwd: process.cwd() }).pipe(Effect.flip);
+          expect(error).toBeInstanceOf(TextGenerationError);
+          expect(error.detail).toContain("The selected model cannot run without tools.");
+          expect(error.detail).toContain("MCP servers managed");
+          expect(runtimeMock.state.sessionCreateCalls).toBe(0);
+          expect(runtimeMock.state.promptInputs).toEqual([]);
+        }),
+      { KEEP_ME: "1", OPENCODE_CONFIG: "/home/user/opencode.json" },
     ),
   );
 });

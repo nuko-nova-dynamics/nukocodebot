@@ -59,6 +59,8 @@ import {
 } from "./usageAggregation.ts";
 import {
   createOverrideRateTable,
+  decodeRatesCache,
+  encodeRatesCache,
   isUnlistedModel,
   parseRateTable,
   type RateTable,
@@ -132,13 +134,6 @@ interface TranscriptSource {
   readonly physicalSourceId?: string;
   readonly fileName?: string;
 }
-
-const RatesCacheFile = Schema.Struct({
-  fetchedAtMs: Schema.Number,
-  document: Schema.Unknown,
-});
-const decodeRatesCache = Schema.decodeUnknownEffect(Schema.fromJsonString(RatesCacheFile));
-const encodeRatesCache = Schema.encodeEffect(Schema.fromJsonString(RatesCacheFile));
 
 const PersistedSummaryCacheFile = Schema.Struct({
   version: Schema.Literal(1),

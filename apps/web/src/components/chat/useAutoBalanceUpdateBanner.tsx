@@ -83,29 +83,34 @@ export function useAutoBalanceUpdateBanner(
   );
   const count = running || failed || machines.length;
   const status = running ? "running" : failed ? "failed" : "idle";
-  const title = running
-    ? gt`${plural(
-        { count },
-        {
-          one: part`Updating ${{ count }} machine`,
-          other: part`Updating ${{ count }} machines`,
-        },
-      )}`
-    : failed
+  const hasUnconfirmedNuko = machines.some(
+    ({ state }) => state.status === "running" && state.updateId?.startsWith("nuko-"),
+  );
+  const title = hasUnconfirmedNuko
+    ? gt`Server update status`
+    : running
       ? gt`${plural(
           { count },
           {
-            one: part`Could not update ${{ count }} machine`,
-            other: part`Could not update ${{ count }} machines`,
+            one: part`Updating ${{ count }} machine`,
+            other: part`Updating ${{ count }} machines`,
           },
         )}`
-      : gt`${plural(
-          { count },
-          {
-            one: part`Update available for ${{ count }} machine`,
-            other: part`Update available for ${{ count }} machines`,
-          },
-        )}`;
+      : failed
+        ? gt`${plural(
+            { count },
+            {
+              one: part`Could not update ${{ count }} machine`,
+              other: part`Could not update ${{ count }} machines`,
+            },
+          )}`
+        : gt`${plural(
+            { count },
+            {
+              one: part`Update available for ${{ count }} machine`,
+              other: part`Update available for ${{ count }} machines`,
+            },
+          )}`;
   return {
     id: `auto-balance-server-updates-${dismissedNotices.size}`,
     variant: failed ? "error" : "default",

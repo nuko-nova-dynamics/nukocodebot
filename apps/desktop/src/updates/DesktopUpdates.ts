@@ -1,4 +1,12 @@
 import {
+  canOfferNukoUpdate,
+  downloadNukoUpdate,
+  isAutomaticNukoUpdate,
+  isPackagedNukoUpdateFeed,
+  packagedMacRecoverySource,
+  type StartupRecoverySource,
+} from "../nuko/desktopUpdateFeed.ts"; // nuko: private desktop updates.
+import {
   DESKTOP_UPDATE_RESTART_MARKER_FILE,
   DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,
   DESKTOP_UPDATE_IN_PROGRESS_TTL_MS,
@@ -65,8 +73,11 @@ import {
 const CHANNEL_CHANGE_RETRY_DELAY = Duration.seconds(1);
 const CHANNEL_CHANGE_RETRIES = 30;
 const AUTO_UPDATE_STARTUP_DELAY = "15 seconds";
-const AUTO_UPDATE_POLL_INTERVAL = "1 hour";
+const AUTO_UPDATE_POLL_INTERVAL = "30 minutes"; // nuko: a merge reaches the app within the hour.
 const AUTO_UPDATE_RETRY_DELAY = "2 minutes";
+// nuko: a downloaded private update restarts the app once the user stops typing for a moment.
+const NUKO_AUTO_INSTALL_CHECK_INTERVAL = "10 seconds";
+const NUKO_AUTO_INSTALL_IDLE_SECONDS = 30;
 const UPDATE_CHECK_WAIT = Duration.seconds(90);
 // The Windows installer can take over a minute to replace the app (Defender scans the payload), and
 // an old-version launch in that window is not a failed install.
@@ -217,6 +228,8 @@ export class DesktopUpdates extends Context.Service<
     >;
     readonly emitState: Effect.Effect<void>;
     readonly disabledReason: Effect.Effect<Option.Option<string>>;
+    /** Embedded recovery destination for a packaged Mac, independent from updater transport. */
+    readonly startupRecoverySource: Effect.Effect<StartupRecoverySource>;
     readonly configure: Effect.Effect<void, never, Scope.Scope>;
     /** `minimumVersion` is a track switch's checked release; nothing older is offered after. */
     readonly setChannel: (
@@ -411,6 +424,10 @@ export const make = Effect.gen(function* () {
   const mockUpdates = config.mockUpdates && policy.message === null;
 
   const appUpdateYmlConfigRef = yield* Ref.make<Option.Option<AppUpdateYmlConfig>>(Option.none());
+  const isPackagedMac = environment.platform === "darwin" && environment.isPackaged;
+  const startupRecoverySourceRef = yield* Ref.make<StartupRecoverySource>(
+    isPackagedMac ? "unknown" : "legacy",
+  );
   const activeUpdateActionRef = yield* Ref.make<Option.Option<UpdateAction>>(Option.none());
   const installRunningBackendsRef = yield* Ref.make<
     ReadonlyArray<DesktopBackendPool.DesktopBackendInstance>
@@ -421,20 +438,32 @@ export const make = Effect.gen(function* () {
   const lastLoggedDownloadMilestoneRef = yield* Ref.make(-1);
   const notAppliedVersionRef = yield* Ref.make(Option.none<string>());
   const downloadedFileRef = yield* Ref.make(Option.none<string>());
+  // nuko: a version whose install failed here; only the user retries it.
+  const failedInstallVersionRef = yield* Ref.make(Option.none<string>());
   // The release a track switch's database check cleared. A build crosses to another track only
   // through such a switch, and never below that release: version order alone cannot tell whether
   // a Stable knows a Nightly's migrations.
   const releaseFloorRef = yield* Ref.make(Option.none<string>());
-  const offerable = (version: string, state: DesktopUpdateState) =>
-    Ref.get(releaseFloorRef).pipe(
-      Effect.map(
-        (floor) =>
-          desktopUpdateChannelOf(version) === state.channel &&
-          (Option.isSome(floor)
-            ? compareSemverVersions(version, floor.value) >= 0
-            : desktopUpdateChannelOf(environment.appVersion) === state.channel),
-      ),
+  const usesNukoFeed = Ref.get(appUpdateYmlConfigRef).pipe(
+    Effect.map((config) =>
+      isPackagedNukoUpdateFeed(Option.getOrUndefined(config), policy.feedUrl, mockUpdates),
+    ),
+  ); // nuko: both tracks use the private release stream.
+  const offerable = Effect.fn("desktop.updates.offerable")(function* (
+    version: string,
+    state: DesktopUpdateState,
+  ) {
+    const floor = yield* Ref.get(releaseFloorRef);
+    if (yield* usesNukoFeed) {
+      return canOfferNukoUpdate(version, environment.appVersion, Option.getOrUndefined(floor)); // nuko: one forward-only stream.
+    }
+    return (
+      desktopUpdateChannelOf(version) === state.channel &&
+      (Option.isSome(floor)
+        ? compareSemverVersions(version, floor.value) >= 0
+        : desktopUpdateChannelOf(environment.appVersion) === state.channel)
     );
+  });
   const updateStateRef = yield* Ref.make<DesktopUpdateState>(
     createInitialDesktopUpdateState(
       environment.appVersion,
@@ -468,15 +497,9 @@ export const make = Effect.gen(function* () {
       }),
     );
 
-  const readAppUpdateYml = fileSystem.readFileString(environment.appUpdateYmlPath, "utf-8").pipe(
-    Effect.option,
-    Effect.flatMap(
-      Option.match({
-        onNone: () => Effect.succeed(Option.none<AppUpdateYmlConfig>()),
-        onSome: parseAppUpdateYml,
-      }),
-    ),
-  );
+  const readAppUpdateYml = fileSystem
+    .readFileString(environment.appUpdateYmlPath, "utf-8")
+    .pipe(Effect.option);
 
   // electron-updater uses this marker to install .deb updates with dpkg.
   const isDebPackage =
@@ -607,7 +630,7 @@ export const make = Effect.gen(function* () {
     allowDowngrade: boolean,
   ) {
     const restoreDowngrade = yield* electronUpdater.allowDowngrade;
-    if (allowDowngrade) yield* electronUpdater.setAllowDowngrade(true);
+    if (allowDowngrade && !(yield* usesNukoFeed)) yield* electronUpdater.setAllowDowngrade(true); // nuko: one forward-only stream.
     return yield* electronUpdater.checkForUpdates.pipe(
       Effect.ensuring(electronUpdater.setAllowDowngrade(restoreDowngrade).pipe(Effect.ignore)),
     );
@@ -936,6 +959,10 @@ export const make = Effect.gen(function* () {
     );
     if (!ownsRecovery) return;
 
+    yield* Ref.set(
+      failedInstallVersionRef,
+      Option.fromNullishOr((yield* Ref.get(updateStateRef)).downloadedVersion),
+    );
     yield* Ref.set(desktopState.quitting, false);
     yield* removeUpdateRestartMarker;
     yield* removeUpdateInProgressMarker;
@@ -961,11 +988,15 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const installDownloadedUpdate = (expectedVersion?: string) =>
+  const installDownloadedUpdate = (
+    expectedVersion?: string,
+    stillWanted: Effect.Effect<boolean> = Effect.succeed(true),
+  ) =>
     Effect.scoped(
       Effect.gen(function* () {
         const admission = yield* admitAfterCheck(
           Effect.gen(function* () {
+            if (!(yield* stillWanted)) return "refused" as const;
             const state = yield* Ref.get(updateStateRef);
             const activeAction = yield* Ref.get(activeUpdateActionRef);
             const hasExpectedDownload =
@@ -1080,6 +1111,7 @@ export const make = Effect.gen(function* () {
 
   const installWithExpectedVersion = Effect.fn("desktop.updates.install")(function* (
     expectedVersion?: string,
+    stillWanted?: Effect.Effect<boolean>,
   ) {
     if (yield* Ref.get(desktopState.quitting)) {
       return {
@@ -1145,7 +1177,7 @@ export const make = Effect.gen(function* () {
         }
       }
     }
-    const result = yield* installDownloadedUpdate(installVersion);
+    const result = yield* installDownloadedUpdate(installVersion, stillWanted);
     return {
       accepted: result.accepted,
       completed: result.completed,
@@ -1153,6 +1185,33 @@ export const make = Effect.gen(function* () {
       state: yield* Ref.get(updateStateRef),
     };
   });
+
+  // Checked again when the install is admitted: the refresh before it can replace the download.
+  const mayAutoInstall = Effect.gen(function* () {
+    const { status, downloadedVersion } = yield* Ref.get(updateStateRef);
+    if (status !== "downloaded" || downloadedVersion === null) return false;
+    if (Option.getOrUndefined(yield* Ref.get(failedInstallVersionRef)) === downloadedVersion)
+      return false;
+    // An install of this version that did not apply would fail again on every relaunch.
+    if (Option.getOrUndefined(yield* Ref.get(notAppliedVersionRef)) === downloadedVersion)
+      return false;
+    return (yield* powerMonitor.getSystemIdleTime) >= NUKO_AUTO_INSTALL_IDLE_SECONDS;
+  });
+  // nuko: the local server's startup recovery resumes the threads this restart interrupts.
+  const autoInstallNukoUpdate = Effect.gen(function* () {
+    const { downloadedVersion } = yield* Ref.get(updateStateRef);
+    if (downloadedVersion === null || !(yield* mayAutoInstall)) return;
+    yield* logUpdaterInfo("installing the downloaded update", { version: downloadedVersion });
+    yield* installWithExpectedVersion(downloadedVersion, mayAutoInstall);
+  }).pipe(
+    Effect.catchCauseIf(
+      (cause) => !Cause.hasInterruptsOnly(cause),
+      (cause) =>
+        logUpdaterWarning("Could not install the downloaded update.", {
+          cause: describeUpdateErrorCause(Cause.squash(cause)),
+        }),
+    ),
+  );
 
   // A check can fire before the network is back, as right after a wake. It gets one retry.
   const pollForUpdates = Effect.fn("desktop.updates.pollForUpdates")(function* (
@@ -1183,7 +1242,16 @@ export const make = Effect.gen(function* () {
       Effect.forkScoped,
     );
 
-  const startUpdatePollers: Effect.Effect<void, never, Scope.Scope> = Effect.gen(function* () {
+  const startUpdatePollers = Effect.fn("desktop.updates.startPollers")(function* (
+    autoInstall: boolean,
+  ) {
+    if (autoInstall) {
+      yield* Effect.sleep(NUKO_AUTO_INSTALL_CHECK_INTERVAL).pipe(
+        Effect.andThen(autoInstallNukoUpdate),
+        Effect.forever,
+        Effect.forkScoped,
+      );
+    }
     yield* forkPoller("startup", (poll) =>
       Effect.sleep(AUTO_UPDATE_STARTUP_DELAY).pipe(Effect.andThen(poll)),
     );
@@ -1202,7 +1270,7 @@ export const make = Effect.gen(function* () {
         Effect.forever,
       ),
     );
-  }).pipe(Effect.withSpan("desktop.updates.startPollers"));
+  });
 
   const handleUpdateAvailable = Effect.fn("desktop.updates.handleUpdateAvailable")(function* (
     raw: unknown,
@@ -1401,6 +1469,7 @@ export const make = Effect.gen(function* () {
     disabledReason: Ref.get(updateStateRef).pipe(
       Effect.flatMap((state) => resolveStateDisabledReason(state.channel)),
     ),
+    startupRecoverySource: Ref.get(startupRecoverySourceRef),
     configure: Effect.gen(function* () {
       const context = yield* Effect.context<never>();
       // Runs synchronously up to the first await, so a check's outcome is applied before the
@@ -1409,8 +1478,22 @@ export const make = Effect.gen(function* () {
         void Effect.runPromiseWith(context)(effect);
       };
 
-      const appUpdateYmlConfig = yield* readAppUpdateYml;
+      const appUpdateYml = yield* readAppUpdateYml;
+      const appUpdateYmlConfig = yield* Option.match(appUpdateYml, {
+        onNone: () => Effect.succeed(Option.none<AppUpdateYmlConfig>()),
+        onSome: parseAppUpdateYml,
+      });
       yield* Ref.set(appUpdateYmlConfigRef, appUpdateYmlConfig);
+      if (isPackagedMac) {
+        // The update transport keeps its existing parse. Recovery requires positive provenance.
+        yield* Ref.set(
+          startupRecoverySourceRef,
+          Option.match(appUpdateYml, {
+            onNone: () => "unknown",
+            onSome: packagedMacRecoverySource,
+          }),
+        );
+      }
 
       const notAppliedInstall = yield* readNotAppliedInstall;
       if (Option.isSome(notAppliedInstall.version)) {
@@ -1483,7 +1566,18 @@ export const make = Effect.gen(function* () {
         );
       });
       yield* electronUpdater.on("update-available", (info: unknown) => {
-        runEffect(handleUpdateAvailable(info));
+        runEffect(
+          handleUpdateAvailable(info).pipe(
+            Effect.andThen(
+              downloadNukoUpdate(
+                Option.getOrUndefined(appUpdateYmlConfig),
+                policy.feedUrl,
+                !mockUpdates && policy.mode === "auto",
+                downloadAvailableUpdate(false),
+              ),
+            ), // nuko: download private updates before offering a restart.
+          ),
+        );
       });
       yield* electronUpdater.on("update-not-available", () => {
         runEffect(handleUpdateNotAvailable);
@@ -1498,7 +1592,13 @@ export const make = Effect.gen(function* () {
         runEffect(handleUpdateDownloaded(info));
       });
 
-      yield* startUpdatePollers;
+      yield* startUpdatePollers(
+        isAutomaticNukoUpdate(
+          Option.getOrUndefined(appUpdateYmlConfig),
+          policy.feedUrl,
+          !mockUpdates && policy.mode === "auto",
+        ),
+      );
     }).pipe(Effect.withSpan("desktop.updates.configure")),
     setChannel: Effect.fn("desktop.updates.setChannel")(function* (
       nextChannel: DesktopUpdateChannel,
@@ -1508,7 +1608,7 @@ export const make = Effect.gen(function* () {
       if (Option.isSome(channelBlockedReason(nextChannel))) {
         return yield* new DesktopUpdateChannelManagedError({
           channel: nextChannel,
-          policyMessage: policy.message ?? "Your administrator manages T3 Code updates.",
+          policyMessage: policy.message ?? "Your administrator manages Nuko updates.",
         });
       }
       // A background check holds the updater only briefly, so wait it out instead of refusing.

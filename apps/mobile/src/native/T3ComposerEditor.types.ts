@@ -7,6 +7,8 @@ import type { ComposerEnterBehavior } from "../lib/composerEnterBehavior";
 
 export type { ComposerEnterBehavior };
 
+export type ComposerHistoryAction = "undo" | "redo";
+
 export type ComposerEditorSelection = {
   readonly start: number;
   readonly end: number;
@@ -63,7 +65,10 @@ export interface ComposerEditorProps {
   readonly singleLineCentered?: boolean;
   readonly style?: StyleProp<ViewStyle>;
   readonly textStyle?: StyleProp<TextStyle>;
-  readonly onChangeText: (value: string) => void;
+  readonly onChangeText: (
+    value: string,
+    meta?: { readonly historyAction?: ComposerHistoryAction },
+  ) => void;
   /**
    * iOS: the owner's reset generation, raised synchronously when it replaces the text outright
    * (send, discard). Native edits the editor made before applying that reset are dropped.

@@ -68,8 +68,18 @@ describe("DesktopEnvironment", () => {
       );
       const production = yield* makeEnvironment();
 
-      assert.equal(development.stateDir, "/Users/alice/.t3/dev");
-      assert.equal(production.stateDir, "/Users/alice/.t3/userdata");
+      assert.equal(development.stateDir, "/Users/alice/.nuko/dev");
+      assert.equal(production.stateDir, "/Users/alice/.nuko/userdata");
     }),
   );
+
+  it.effect("isolates macOS app data under an explicit Nuko home", () =>
+    Effect.gen(function* () {
+      const isolated = yield* makeEnvironment({}, { T3CODE_HOME: "/tmp/isolated-nuko" });
+      const standard = yield* makeEnvironment();
+
+      assert.equal(isolated.appDataDirectory, "/tmp/isolated-nuko/app-data");
+      assert.equal(standard.appDataDirectory, "/Users/alice/Library/Application Support");
+    }),
+  ); // nuko: the real HOME is still needed for the macOS keychain.
 });

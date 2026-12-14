@@ -10,7 +10,11 @@ import {
   environmentThemeFileHasColors,
 } from "@t3tools/contracts";
 import { fromJsonStringPretty, fromLenientJson } from "@t3tools/shared/schemaJson";
-import { BUILT_IN_THEME_IDS, UNPUBLISHABLE_THEME_IDS } from "@t3tools/shared/themePalettes";
+import {
+  BUILT_IN_THEME_IDS,
+  NUKO_GLASS_THEME_ID,
+  UNPUBLISHABLE_THEME_IDS,
+} from "@t3tools/shared/themePalettes";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
 import * as DateTime from "effect/DateTime";
@@ -94,7 +98,7 @@ export class ThemeFileInvalidError extends Schema.TaggedError<ThemeFileInvalidEr
   { filePath: Schema.String, cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return `${this.filePath} is not a valid theme file. Use a theme exported from T3 Code, or a seeded file with name, appearance, canvas, and accent.`;
+    return `${this.filePath} is not a valid theme file. Use a theme exported from Nuko, or a seeded file with name, appearance, canvas, and accent.`;
   }
 }
 
@@ -527,6 +531,8 @@ const themeSetCommand = Command.make("set", {
         return yield* new ThemeFileUnreadableError({ filePath: target });
       } else if (Option.isSome(flags.id)) {
         return yield* new ThemeIdFlagUnusedError({ themeId: target });
+      } else if (target === NUKO_GLASS_THEME_ID) {
+        themeId = target; // nuko: Glass, by name only
       } else if (isEnvironmentThemeId(target)) {
         const known = yield* resolvableThemeIds(paths.themesDir);
         if (!known.includes(target)) {

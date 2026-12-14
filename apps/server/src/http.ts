@@ -1,6 +1,7 @@
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as Mime from "effect/http/Mime";
 import {
+  ATTACHMENT_UPLOAD_MAX_FILE_BYTES,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   EnvironmentHttpApi,
@@ -813,9 +814,10 @@ export const layerAttachmentUploadRoute = HttpRouter.add(
     }
 
     const large = claims.sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES;
-    // A relay or tunnel has its own body limit, and the bytes travel on this request.
-    if (large && !isDirectRouteRequest(request)) {
-      return HttpServerResponse.text("This connection accepts files up to 50 MB.", {
+    // A relay or tunnel has its own body limit, and the bytes travel on this request. Every route
+    // takes chat uploads up to ATTACHMENT_UPLOAD_MAX_FILE_BYTES; only a direct route takes more.
+    if (claims.sizeBytes > ATTACHMENT_UPLOAD_MAX_FILE_BYTES && !isDirectRouteRequest(request)) {
+      return HttpServerResponse.text("This connection accepts files up to 512 MB.", {
         status: 413,
       });
     }

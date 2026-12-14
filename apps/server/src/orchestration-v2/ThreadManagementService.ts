@@ -1,4 +1,9 @@
+import { promisesCheckBack, receivedLaunchCheck } from "../nuko/autoSettle/tier0.ts"; // nuko:
+import type { NukoBotGroupMeta, NukoBotTurn } from "@t3tools/contracts"; // nuko:
+import { nukoCopyBotTurn, nukoWithoutBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
+import { nukoWithoutServerOnlyFields } from "../nuko/promises/toolFree.ts"; // nuko:
 import type {
+  OrchestrationV2Notification,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
 } from "@t3tools/contracts";
@@ -112,7 +117,7 @@ export function withCreationProvenance(
     case "thread.fork":
     case "thread.merge_back":
     case "delegated_task.request":
-      return { ...command, ...provenance };
+      return { ...nukoWithoutBotTurn(nukoWithoutServerOnlyFields(command)), ...provenance }; // nuko:
     default:
       return command;
   }
@@ -167,15 +172,25 @@ export interface ThreadManagementSendInput {
   readonly messageId: MessageId;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
+  readonly nukoBotTurn?: NukoBotTurn;
+  readonly nukoBotGroup?: NukoBotGroupMeta;
   readonly linkedSender?: OrchestrationV2LinkedSender;
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
   readonly mode: ThreadManagementSendMode;
+  /** Shows the message as a notification row instead of a user message. */
+  readonly notification?: OrchestrationV2Notification;
   /** Start a new provider session; the orchestrator queues it instead of steering. */
   readonly freshContext?: boolean;
   /** Ask the run for a result as data matching this JSON Schema; it is queued, never steered. */
   readonly outputSchema?: Readonly<Record<string, Schema.Json>>;
+  /** nuko: compare-and-swap precondition; rejects when the thread's latest message does not match. */
+  readonly ifLatestMessageId?: string;
+  /** nuko: ownership guard checked under the dispatch lock for Bot-owned thread reminders. */
+  readonly requireOwnerBotThreadId?: ThreadId;
+  /** nuko: automatic Bot reply marker; refused under lock when target is settled/archived/owned. */
+  readonly nukoAutoBotReply?: boolean;
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
 }
@@ -543,6 +558,9 @@ export interface ThreadManagementServiceShape {
     readonly threadId: ThreadId;
     readonly commandId: CommandId;
     readonly byOwnAgent: boolean;
+    readonly expectedLatestRunId?: RunId | undefined;
+    readonly snapshotAt?: DateTime.Utc | undefined;
+    readonly strictAutoSettle?: boolean | undefined;
   }) => Effect.Effect<
     { readonly sequence: number } | { readonly settlesWhenTurnEnds: true },
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
@@ -580,6 +598,7 @@ export interface ThreadManagementServiceShape {
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
   >;
   readonly getThreadEventSequence: Orchestrator.OrchestratorV2["Service"]["getThreadEventSequence"];
+  readonly resumeQueuedRuns?: Orchestrator.OrchestratorV2["Service"]["resumeQueuedRuns"]; // nuko:
   readonly recoverDelegatedTask: Orchestrator.OrchestratorV2["Service"]["recoverDelegatedTask"];
   readonly cancelDelegatedTask: Orchestrator.OrchestratorV2["Service"]["cancelDelegatedTask"];
   readonly delegatedTaskResultPending: Orchestrator.OrchestratorV2["Service"]["delegatedTaskResultPending"];
@@ -993,11 +1012,20 @@ const make = Effect.gen(function* () {
       ...(input.scheduledTaskId === undefined ? {} : { scheduledTaskId: input.scheduledTaskId }),
       ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
       ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
+      ...nukoCopyBotTurn(input), // nuko:
       text: input.text,
       attachments: input.attachments,
+      ...(input.notification === undefined ? {} : { notification: input.notification }),
       ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
       ...(input.freshContext ? { freshContext: true } : {}),
       ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+      ...(input.ifLatestMessageId === undefined
+        ? {}
+        : { ifLatestMessageId: input.ifLatestMessageId }),
+      ...(input.requireOwnerBotThreadId === undefined
+        ? {}
+        : { requireOwnerBotThreadId: input.requireOwnerBotThreadId }),
+      ...(input.nukoAutoBotReply === true ? { nukoAutoBotReply: true } : {}),
       dispatchMode,
       ...(mode === "auto" ? { deliveryIntent: "auto" } : {}),
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),
@@ -1299,6 +1327,51 @@ const make = Effect.gen(function* () {
       // The thread-wide check would count the runs left out above, so check the kept runs from
       // the result on, as that check does.
       const resultRun = progress.resultRun;
+      // nuko: An ordinary follow-up can itself launch a worker. Exclude only
+      // claims belonging to the runs dropped from this particular wait.
+      if (
+        dropped.size > 0 &&
+        "hasOutstandingLaunch" in orchestrator &&
+        orchestrator.hasOutstandingLaunch !== undefined &&
+        (yield* orchestrator.hasOutstandingLaunch(
+          input.threadId,
+          records.runs.map((run) => run.id),
+        ))
+      )
+        return undefined;
+      // The destination sweep gives an unarmed promise one check-back. Keep
+      // run-scoped waits on the original assignment until its answer arrives.
+      // Downtime is not evidence of an answer. Only hold a promise while the
+      // destination can still check back on this assignment.
+      if (
+        all.thread.createdBy === "agent" &&
+        all.thread.creationSource === "mcp" &&
+        all.thread.botConfig == null &&
+        all.thread.delegatedFrom == null &&
+        all.thread.workflowRun == null &&
+        all.thread.linkOrigin?.nukoBotThreadId == null &&
+        all.thread.lineage.parentThreadId == null &&
+        resultRun.status === "completed" &&
+        resultRun.completedAt !== null &&
+        all.thread.pinnedAt == null &&
+        all.thread.archivedAt == null &&
+        all.thread.settledAt == null &&
+        all.thread.settledOverride == null &&
+        all.thread.autoSettleDisabledAt == null &&
+        !all.runs.some((run) => run.ordinal > resultRun.ordinal && run.startedAt != null)
+      ) {
+        const { messages } = yield* getProjectThreadRecords(input, ["messages"], {
+          messageRunIds: [resultRun.id],
+        });
+        const last = messages.at(-1);
+        if (
+          last?.role === "assistant" &&
+          promisesCheckBack(last.text) &&
+          !receivedLaunchCheck(messages, resultRun.id) &&
+          !messages.some((m) => m.nukoBotTurn !== undefined)
+        )
+          return undefined;
+      }
       const pending =
         dropped.size === 0
           ? yield* orchestrator
@@ -1528,7 +1601,23 @@ const make = Effect.gen(function* () {
   const settleThread: ThreadManagementServiceShape["settleThread"] = Effect.fn(
     "orchestrationV2.threadManagement.settleThread",
   )(function* (input) {
-    const shell = input.byOwnAgent ? yield* orchestrator.getThreadShell(input.threadId) : null;
+    if (input.snapshotAt !== undefined) {
+      const result = yield* dispatch({
+        type: "thread.auto-settle",
+        commandId: input.commandId,
+        threadId: input.threadId,
+        snapshotAt: input.snapshotAt,
+        ...(input.expectedLatestRunId === undefined
+          ? {}
+          : { expectedLatestRunId: input.expectedLatestRunId }),
+        ...(input.strictAutoSettle === true ? { strictAutoSettle: true } : {}),
+      });
+      return { sequence: result.sequence };
+    }
+    const shell =
+      input.byOwnAgent && input.expectedLatestRunId === undefined
+        ? yield* orchestrator.getThreadShell(input.threadId)
+        : null;
     if (shell != null && shell.activeRunId !== null) {
       yield* settleAfterRun({
         projectId: shell.projectId,
@@ -1541,6 +1630,9 @@ const make = Effect.gen(function* () {
       type: "thread.settle",
       commandId: input.commandId,
       threadId: input.threadId,
+      ...(input.expectedLatestRunId === undefined
+        ? {}
+        : { expectedLatestRunId: input.expectedLatestRunId }),
     });
     return { sequence: result.sequence };
   });
@@ -2233,6 +2325,7 @@ const make = Effect.gen(function* () {
     forceStopThread,
     awaitBackgroundTasks,
     getThreadEventSequence: orchestrator.getThreadEventSequence,
+    resumeQueuedRuns: orchestrator.resumeQueuedRuns, // nuko:
     recoverDelegatedTask: orchestrator.recoverDelegatedTask,
     cancelDelegatedTask: orchestrator.cancelDelegatedTask,
     delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
@@ -2243,7 +2336,7 @@ const make = Effect.gen(function* () {
   });
 });
 
-const layerThreadWorktreeRestoreNoop = Layer.succeed(ThreadWorktreeRestore, {
+const threadWorktreeRestoreNoop = {
   restore: Effect.fn("ThreadWorktreeRestore.restore")(function () {
     return Effect.void;
   }),
@@ -2266,7 +2359,13 @@ const layerThreadWorktreeRestoreNoop = Layer.succeed(ThreadWorktreeRestore, {
   ) {
     return yield* setup;
   }),
-});
+};
+
+// nuko: built lazily. Nuko modules under Orchestrator.ts import this file, so loading
+// restoreMissingWorktree.ts first reaches here before ThreadWorktreeRestore is defined.
+const layerThreadWorktreeRestoreNoop = Layer.suspend(() =>
+  Layer.succeed(ThreadWorktreeRestore, threadWorktreeRestoreNoop),
+);
 
 const layerLegacyV1ThreadImporterNoop = Layer.succeed(
   LegacyV1ThreadImporter.LegacyV1ThreadImporter,

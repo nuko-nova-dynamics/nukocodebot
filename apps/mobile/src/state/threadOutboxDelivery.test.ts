@@ -168,9 +168,16 @@ import { recoverFailedThreadDraft } from "./recover-failed-thread-draft";
 import { editingQueuedMessageIdsAtom } from "./use-thread-outbox";
 import {
   completeQueuedMessageDelivery,
+  handBackFailedQueuedMessage,
   prepareQueuedMessageAttachments,
+  reportCommandFailure,
   restoreRejectedQueuedMessage,
 } from "./threadOutboxDelivery";
+import { onNukoSendFailed } from "@t3tools/shared/nuko/sendFailures";
+import { nukoPruneSendShakes } from "./nukoSendFailureShake";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
+import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
 
 function queuedMessage(input: {
   readonly messageId: string;
@@ -451,4 +458,123 @@ describe("thread outbox recovery rollback", () => {
       expect(appAtomRegistry.get(threadComposerErrorsAtom)[draftKey]?.message).toBe("too large");
     }),
   );
+});
+
+describe("thread outbox send failures shake a Bot's avatar", () => {
+  const shakes: string[] = [];
+  let off: () => void = () => {};
+  beforeEach(() => {
+    shakes.length = 0;
+    off = onNukoSendFailed((threadId) => shakes.push(threadId));
+  });
+  afterEach(() => off());
+
+  it.effect("hands a send the host never answered back to the composer, and shakes once", () =>
+    Effect.gen(function* () {
+      const message = queuedMessage({ messageId: "message-timeout", text: "hello" });
+      const draftKey = `${message.environmentId}:${message.threadId}`;
+      yield* Effect.promise(() => harness.manager.enqueue(message));
+      // What dispatchMessage fails with once the 60 s send timeout passes on a live session.
+      const timedOut = AsyncResult.failure(
+        Cause.fail(
+          new EnvironmentRpcUnavailableError({
+            environmentId: message.environmentId,
+            message: "Home did not confirm the message within 60 seconds.",
+            reason: "timeout",
+          }),
+        ),
+      );
+
+      const failure = reportCommandFailure(message, timedOut, "start-turn");
+      expect(failure).toEqual({
+        action: "restore",
+        message: "Home did not confirm the message within 60 seconds.",
+      });
+      expect(yield* handBackFailedQueuedMessage(message, failure!.message, false)).toBe("restored");
+
+      expect(shakes).toEqual([message.threadId]);
+      expect(remainingMessages()).toEqual([]);
+      expect(composerDrafts.getComposerDraftSnapshot(draftKey).text).toBe("hello");
+      expect(appAtomRegistry.get(threadComposerErrorsAtom)[draftKey]?.message).toBe(
+        "Home did not confirm the message within 60 seconds.",
+      );
+      nukoPruneSendShakes(new Set());
+    }),
+  );
+
+  it.effect("hands a rejected send back to the composer, and shakes once", () =>
+    Effect.gen(function* () {
+      const message = queuedMessage({ messageId: "message-rejected", text: "hello" });
+      const draftKey = `${message.environmentId}:${message.threadId}`;
+      yield* Effect.promise(() => harness.manager.enqueue(message));
+      const rejected = AsyncResult.failure(
+        Cause.fail({ _tag: "OrchestrationDispatchCommandError", message: "rejected" }),
+      );
+
+      const failure = reportCommandFailure(message, rejected, "start-turn");
+      expect(failure?.action).toBe("restore");
+      expect(shakes).toEqual([]);
+      expect(yield* handBackFailedQueuedMessage(message, failure!.message, false)).toBe("restored");
+
+      expect(shakes).toEqual([message.threadId]);
+      expect(remainingMessages()).toEqual([]);
+      expect(composerDrafts.getComposerDraftSnapshot(draftKey).text).toBe("hello");
+      nukoPruneSendShakes(new Set());
+    }),
+  );
+
+  it.effect("does not shake twice for a send whose dropped connection already shook", () =>
+    Effect.gen(function* () {
+      const message = queuedMessage({ messageId: "message-dropped-then-rejected", text: "hi" });
+      yield* Effect.promise(() => harness.manager.enqueue(message));
+      const dropped = AsyncResult.failure(
+        Cause.fail({ _tag: "RpcClientError", message: "socket closed" }),
+      );
+
+      expect(reportCommandFailure(message, dropped, "start-turn")?.action).toBe("retry");
+      expect(yield* handBackFailedQueuedMessage(message, "rejected", false)).toBe("restored");
+
+      expect(shakes).toEqual([message.threadId]);
+      nukoPruneSendShakes(new Set());
+    }),
+  );
+
+  it("retries a dropped connection and shakes once, not again on each retry, and again once it leaves the queue", () => {
+    const message = queuedMessage({ messageId: "message-dropped", text: "hello" });
+    const dropped = AsyncResult.failure(
+      Cause.fail({ _tag: "RpcClientError", message: "socket closed" }),
+    );
+
+    expect(reportCommandFailure(message, dropped, "start-turn")?.action).toBe("retry");
+    expect(reportCommandFailure(message, dropped, "start-turn")?.action).toBe("retry");
+    expect(shakes).toEqual([message.threadId]);
+
+    nukoPruneSendShakes(new Set([message.messageId]));
+    reportCommandFailure(message, dropped, "start-turn");
+    expect(shakes).toEqual([message.threadId]);
+
+    nukoPruneSendShakes(new Set());
+    reportCommandFailure(message, dropped, "start-turn");
+    expect(shakes).toEqual([message.threadId, message.threadId]);
+    nukoPruneSendShakes(new Set());
+  });
+
+  it("does not shake for a send that never left: interrupted, no session, a settings sync, or a success", () => {
+    const message = queuedMessage({ messageId: "message-not-sent", text: "hello" });
+    const dropped = AsyncResult.failure(
+      Cause.fail({ _tag: "RpcClientError", message: "socket closed" }),
+    );
+
+    reportCommandFailure(message, AsyncResult.failure(Cause.interrupt()), "start-turn");
+    reportCommandFailure(
+      message,
+      AsyncResult.failure(
+        Cause.fail({ _tag: "EnvironmentRpcUnavailableError", message: "offline" }),
+      ),
+      "start-turn",
+    );
+    reportCommandFailure(message, dropped, "settings-sync");
+    reportCommandFailure(message, AsyncResult.success(undefined), "start-turn");
+    expect(shakes).toEqual([]);
+  });
 });

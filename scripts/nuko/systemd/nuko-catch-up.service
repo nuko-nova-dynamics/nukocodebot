@@ -1,0 +1,7 @@
+[Unit]
+Description=Nuko catch-up
+
+[Service]
+Type=oneshot
+ExecStart="%h/.nuko/maintenance/nightly.sh" --scheduled
+UMask=0077

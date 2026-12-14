@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess"; // nuko: simulate both installed homes with disposable data.
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -326,6 +327,40 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
         { sharedHome: sourceDir },
       ).pipe(Effect.flip);
       assert.equal(error._tag, "MigrateDevDbSharedHomeError");
+    }),
+  );
+
+  it.effect.each([".nuko", ".t3"])("refuses to modify the installed %s database", (directory) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-installed-" });
+      const baseDir = path.join(home, directory);
+      const stateDir = path.join(baseDir, "userdata");
+      const database = path.join(stateDir, "statev2.sqlite");
+      const source = path.join(home, "source.sqlite");
+      const alias = path.join(home, "dev");
+      yield* fs.makeDirectory(stateDir, { recursive: true });
+      yield* fs.makeDirectory(alias);
+      yield* fs.symlink(stateDir, path.join(alias, "userdata"));
+      yield* fs.writeFileString(database, "installed data");
+      yield* fs.writeFileString(source, "unused source");
+
+      for (const destination of [baseDir, alias]) {
+        const rebuild = yield* runMigrateDevDb({
+          baseDir: destination,
+          source,
+          projects: 5,
+          threadsPerProject: 10,
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, home), Effect.flip);
+        assert.equal(rebuild._tag, "MigrateDevDbSharedHomeError");
+      }
+      const drop = yield* dropResumableFamilies(database).pipe(
+        Effect.provideService(HostProcess.HomeDirectory, home),
+        Effect.flip,
+      );
+      assert.equal(drop._tag, "MigrateDevDbSharedHomeError");
+      assert.equal(yield* fs.readFileString(database), "installed data");
     }),
   );
 });

@@ -692,6 +692,14 @@ it.effect("offers a continuation for a later wake after a queued continuation is
       yield* Fiber.join(secondWaiting);
       yield* worker.drain();
       const settled = yield* orchestrator.getThreadProjection(threadId);
+      const firstUserRun = settled.runs.find(
+        (run) => run.userMessageId === MessageId.make("first"),
+      );
+      const secondUserRun = settled.runs.find(
+        (run) => run.userMessageId === MessageId.make("second"),
+      );
+      assert.equal(continuationRun.backgroundContinuationOfRunId, firstUserRun?.id);
+      assert.equal(secondContinuation.backgroundContinuationOfRunId, secondUserRun?.id);
       assert.equal(
         settled.runs.find((run) => run.id === secondContinuation.id)?.status,
         "completed",

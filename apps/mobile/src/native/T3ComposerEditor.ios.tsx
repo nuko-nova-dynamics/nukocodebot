@@ -42,7 +42,11 @@ import {
   type ComposerNativeEventSnapshot,
 } from "./composerEditorRevision";
 import { DEFAULT_COMPOSER_ENTER_BEHAVIOR } from "../lib/composerEnterBehavior";
-import type { ComposerEditorProps, ComposerEditorSelection } from "./T3ComposerEditor.types";
+import type {
+  ComposerEditorProps,
+  ComposerEditorSelection,
+  ComposerHistoryAction,
+} from "./T3ComposerEditor.types";
 
 const NATIVE_MODULE_NAME = "T3ComposerEditor";
 const EMPTY_SKILLS: NonNullable<ComposerEditorProps["skills"]> = [];
@@ -54,6 +58,7 @@ type NativeEditorEvent = NativeSyntheticEvent<{
   readonly selection: ComposerEditorSelection;
   readonly eventCount: number;
   readonly resetGeneration: number;
+  readonly historyAction?: ComposerHistoryAction;
 }>;
 
 type NativeSelectionEvent = NativeSyntheticEvent<{
@@ -87,6 +92,7 @@ interface NativeComposerEditorRef {
     readonly eventCount: number;
     readonly resetGeneration: number;
     readonly pasteEventCount: number;
+    readonly historyAction?: ComposerHistoryAction;
   }>;
 }
 
@@ -331,7 +337,10 @@ export function ComposerEditor({
   const applyNativeChange = (event: NativeEditorEvent["nativeEvent"]) => {
     const acknowledgedEventCount = acceptNativeEvent(event);
     if (acknowledgedEventCount === false) return;
-    onChangeText(event.value);
+    onChangeText(
+      event.value,
+      event.historyAction === undefined ? undefined : { historyAction: event.historyAction },
+    );
     onSelectionChange?.(event.selection);
     setMostRecentEventCount(acknowledgedEventCount);
     forceNativeEventRender((sequence) => sequence + 1);

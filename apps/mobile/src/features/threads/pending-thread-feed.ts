@@ -10,9 +10,11 @@ import {
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { threadHasCaughtUpTo } from "@t3tools/client-runtime/state/threads";
 import { resolveUserMessageGrouping } from "@t3tools/client-runtime/user-message";
+import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { msg } from "gt-react-native";
 
 import { m, type MessageResolver } from "../../i18n/messages";
+import { nukoSystemActivityOf, type BotPresenceFeedEntry } from "../bots/botFeed.logic";
 import type {
   AcknowledgedThreadMessage,
   QueuedThreadMessage,
@@ -69,7 +71,11 @@ export interface PendingFoldFeedEntry {
 }
 
 /** A row of the thread feed's list. */
-export type ThreadFeedRow = PendingThreadFeedEntry | GuestPendingFeedEntry | PendingFoldFeedEntry;
+export type ThreadFeedRow =
+  | PendingThreadFeedEntry
+  | GuestPendingFeedEntry
+  | PendingFoldFeedEntry
+  | BotPresenceFeedEntry;
 
 export type GroupedThreadFeedRow = ThreadFeedRow & {
   readonly userMessageGrouping: ReturnType<typeof resolveUserMessageGrouping>;
@@ -87,6 +93,8 @@ export function createThreadFeedGrouping() {
       return entry?.type === "message" &&
         entry.message.role === "user" &&
         !isCompactionCommandFeedEntry(entry) &&
+        !nukoIsFoldedCardAnswerMessage(entry.message) && // nuko: divider-only folded card answer
+        nukoSystemActivityOf(entry) === null && // nuko: developer-view system prompts stay standalone
         entry.message.id !== options.workflowOpeningMessageId
         ? entry.message
         : undefined;
@@ -117,7 +125,9 @@ export function createThreadFeedGrouping() {
 
 /** Waiting guest messages go after the transcript, oldest first. */
 export function appendGuestPendingMessages(
-  presentedFeed: ReadonlyArray<PendingThreadFeedEntry | PendingFoldFeedEntry>,
+  presentedFeed: ReadonlyArray<
+    PendingThreadFeedEntry | PendingFoldFeedEntry | BotPresenceFeedEntry
+  >,
   share: ThreadGuestShare | null,
   resolve: MessageResolver = m,
 ): ReadonlyArray<ThreadFeedRow> {

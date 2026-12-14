@@ -1178,10 +1178,21 @@ const make = Effect.fn("makeHostResources")(function* () {
       );
     }
     const { disk, disks } = yield* sampleDisks;
+    const rawLoad15m = platform === "win32" ? null : (NodeOS.loadavg()[2] ?? null);
+    const loadAverage15m =
+      rawLoad15m !== null && Number.isFinite(rawLoad15m) && rawLoad15m >= 0
+        ? Math.round(rawLoad15m * 100) / 100
+        : null;
+    // os.loadavg() is host-wide, so normalize by host online CPUs (`os.cpus().length`), not process-pinned affinity or cgroup quota.
+    const hostCpuCount = Math.max(1, NodeOS.cpus().length, NodeOS.availableParallelism());
+    const loadPerCpu15m =
+      loadAverage15m === null ? null : Math.round((loadAverage15m / hostCpuCount) * 100) / 100;
     return {
       sampledAt: DateTime.toEpochMillis(yield* DateTime.now),
       cpuUtilization,
       cpuCount,
+      loadAverage15m,
+      loadPerCpu15m,
       availableMemoryBytes: Math.min(totalMemoryBytes, Math.max(0, availableMemoryBytes)),
       totalMemoryBytes,
       diskFreeBytes: disk?.free ?? null,

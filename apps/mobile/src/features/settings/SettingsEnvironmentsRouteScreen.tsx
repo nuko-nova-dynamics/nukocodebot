@@ -1,3 +1,4 @@
+import { NukoUpdateAll } from "../nuko/updates/NukoUpdateAll"; // nuko:
 import { T, useGT } from "gt-react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useNavigation } from "@react-navigation/native";
@@ -144,6 +145,7 @@ export function SettingsEnvironmentsRouteScreen() {
           ) : undefined
         }
       >
+        <NukoUpdateAll environments={connectedEnvironments} /> {/* nuko: */}
         {pinnedEnvironments.length > 0 ? (
           <View collapsable={false} className="mb-5 gap-3">
             <View className="px-1">
@@ -164,7 +166,6 @@ export function SettingsEnvironmentsRouteScreen() {
             />
           </View>
         ) : null}
-
         {/* Its empty state would claim nothing is connected while saved T3 Connect rows are listed below. */}
         {unpinnedLocalEnvironments.length > 0 ||
         (pinnedEnvironments.length === 0 && connectedCloudEnvironments.length === 0) ? (
@@ -189,7 +190,6 @@ export function SettingsEnvironmentsRouteScreen() {
             />
           </View>
         ) : null}
-
         {/* Keep connected relays visible and removable without cloud config or sign-in; this component gates discovery. */}
         <CloudEnvironmentRows
           connectedCloudEnvironments={unpinnedCloudEnvironments}

@@ -107,6 +107,8 @@ import {
 } from "../../state/threads.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { vcsEnvironment } from "../../state/vcs.ts";
+import { createForegroundReturnTracker } from "../../connection/appStateWakeups.ts";
+import { currentAppState, onAppStateChange } from "../../platform/deviceSignals.ts";
 import { notifyClipboardWriteStart, subscribeClipboardWriteStart } from "../../platform/native.ts";
 import { KeyboardInset } from "../../ui/KeyboardInset.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
@@ -513,7 +515,14 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const workRowCopyRef = useRef<WorkRowCopyCoordinator | null>(null);
   useEffect(() => {
     void visitThread(threadRef);
+    const returned = createForegroundReturnTracker(currentAppState());
+    const stopAppState = onAppStateChange((state) => {
+      if (returned(state)) {
+        void visitThread(threadRef);
+      }
+    });
     return () => {
+      stopAppState();
       workRowCopyRef.current?.cancel();
     };
   }, [threadRef]);

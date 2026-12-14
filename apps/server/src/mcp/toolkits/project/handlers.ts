@@ -1,3 +1,13 @@
+import { deliverLaunchNotice, launchNoticeClaimed } from "../../../nuko/autoSettle/launchClaims.ts"; // nuko:
+import { nukoAgentPrompt } from "../../../nuko/botTurnNote.ts"; // nuko:
+import { nukoLinkedBotLaunch } from "../../../nuko/linkedBotLaunchMode.ts"; // nuko:
+import { nukoHandToolsAroundLaunch } from "../../../nuko/botTools/handTools.ts"; // nuko:
+import { nukoPropagateRuleBundleAroundLaunch } from "../../../nuko/constitution/propagate.ts"; // nuko:
+import { formatLaunchedAs, nukoGuardThreadLaunch } from "../../../nuko/constitution/preAction.ts"; // nuko:
+import { nukoGuardAlreadyHandledLaunch } from "../../../nuko/alreadyHandled/hooks.ts"; // nuko:
+import { nukoRegisterLaunchEffectProbe } from "../../../nuko/constitution/verifyEffect.ts"; // nuko:
+import { nukoBoxLaunch, nukoInheritBoxSwitch, nukoLaunchBox } from "../../../nuko/boxes/service.ts"; // nuko:
+import { latestProviderTurnForAttempt, nukoIsBoxLaunchPending } from "@t3tools/contracts"; // nuko:
 import {
   CommandId,
   type EnvironmentId,
@@ -50,6 +60,7 @@ import {
   providerOptionDescriptors,
   refuseAgentModePick,
   resolveRuntimeMode,
+  runtimeModeRank,
 } from "../../delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -254,6 +265,7 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
   function* (
     launched: {
       readonly callerId: ThreadId;
+      readonly ownerRun?: RunId | null;
       readonly threadId: ThreadId;
       readonly projectId: ProjectId;
       readonly runId: RunId;
@@ -303,29 +315,16 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
     // An archived or deleted caller is not woken; loadCaller refuses a deleted one.
     const { caller } = yield* loadCaller();
     if (status === undefined || caller === undefined || caller.archivedAt !== null) return;
-    const key = `${environmentId ?? "here"}:${launched.threadId}:${launched.runId}`;
-    const where = environmentId === undefined ? "" : ` environmentId ${environmentId}`;
-    yield* threads.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make(`server:launch-notice:${key}`),
-      threadId: launched.callerId,
-      messageId: MessageId.make(`message:launch-notice:${key}`),
-      text: `The thread you launched, ${launched.link ?? launched.threadId}, ended: ${status}. Read it with t3_thread_read threadId ${launched.threadId}${where}.`,
-      notification: {
-        source: { kind: "system" },
-        outcome:
-          status === "completed" || status === "failed"
-            ? status
-            : status === "cancelled" || status === "interrupted"
-              ? "cancelled"
-              : "unknown",
-        summary: `Launched thread ${status}`,
-      },
-      attachments: [],
-      dispatchMode: { type: "queue_after_active" },
-      createdBy: "agent",
-      creationSource: "server",
-    });
+    yield* deliverLaunchNotice(
+      threads,
+      launched.callerId,
+      launched.threadId,
+      launched.runId,
+      status,
+      environmentId,
+      launched.link,
+      launched.ownerRun,
+    );
   },
   (effect) => effect.pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
 );
@@ -335,6 +334,23 @@ const launchesThread = McpToolAccess.startsThreads(
   (input, { runtimeMode, interactionMode, linkOrigin }) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
+      // nuko: box, or the instabox switch. The completion notice waits on the box's environment.
+      const nukoBox = yield* nukoLaunchBox(input, linkOrigin);
+      if (nukoBox !== undefined) {
+        const callerId = scope.thread?.threadId;
+        const services =
+          yield* Effect.context<Effect.Services<ReturnType<typeof notifyWhenLaunchEnds>>>();
+        return yield* nukoBoxLaunch(
+          { ...input, box: nukoBox },
+          linkOrigin,
+          callerId === undefined
+            ? undefined
+            : (launched, environmentId) =>
+                notifyWhenLaunchEnds({ ...launched, callerId }, environmentId).pipe(
+                  Effect.provideContext(services),
+                ),
+        );
+      }
       const context = yield* readCaller();
       const { caller } = context;
       // A retry with the same key replays the first launch: the ids derive
@@ -570,20 +586,56 @@ const launchesThread = McpToolAccess.startsThreads(
           message:
             "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
         });
+      // A Bot's workers get its slack: they inherit its mode and never drop below auto.
+      const botLaunch = caller?.botConfig != null;
+      if (
+        botLaunch &&
+        input.runtimeMode !== undefined &&
+        runtimeModeRank(input.runtimeMode) < runtimeModeRank("auto")
+      )
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "A Bot's workers run in auto or full-access. Omit runtimeMode to inherit yours.",
+        });
       let startedRuntimeMode =
-        projectDefaults !== undefined && input.runtimeMode === undefined
+        projectDefaults !== undefined &&
+        input.runtimeMode === undefined &&
+        !botLaunch &&
+        !nukoLinkedBotLaunch(scope) // nuko:
           ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(
               Effect.orElseSucceed(() => runtimeMode),
             )
           : runtimeMode;
+      let matchedProviderDriverKind: string | undefined;
       if (!replaying) {
         const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+        const matchedProvider = providers.find(
+          (provider) => provider.instanceId === modelSelection.instanceId,
+        );
+        matchedProviderDriverKind = matchedProvider?.driver;
         startedRuntimeMode = yield* resolveRuntimeMode(startedRuntimeMode, input.runtimeMode, {
           modelSelection,
-          supportedRuntimeModes: providers.find(
-            (provider) => provider.instanceId === modelSelection.instanceId,
-          )?.supportedRuntimeModes,
+          supportedRuntimeModes: matchedProvider?.supportedRuntimeModes,
         });
+      }
+      if (!replaying) {
+        yield* nukoGuardThreadLaunch({
+          brief: input.message ?? "",
+          title: input.title,
+          callerIsBot: botLaunch || nukoLinkedBotLaunch(scope),
+          botThreadId: caller?.id,
+          requestedProviderInstanceId: modelSelection.instanceId,
+          requestedModel: modelSelection.model,
+          requestedDriverKind: matchedProviderDriverKind,
+        });
+        if (input.message?.trim()) {
+          yield* nukoGuardAlreadyHandledLaunch({
+            callerIsBot: botLaunch,
+            title: input.title,
+            brief: input.message,
+            overrideAlreadyHandled: input.overrideAlreadyHandled,
+          }); // nuko:
+        }
       }
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
@@ -605,13 +657,29 @@ const launchesThread = McpToolAccess.startsThreads(
               initialMessage: {
                 messageId,
                 ...(caller === undefined ? {} : { senderThreadId: caller.id }),
-                text: input.message ?? "",
+                // Preserve an ordinary launcher's identity separately from any Bot authority.
+                ...(scope.client?.linked === true &&
+                scope.client.senderThread !== undefined &&
+                scope.client.senderThread.environmentId === scope.client.peerEnvironmentId
+                  ? { linkedSender: scope.client.senderThread }
+                  : {}),
+                ...(yield* nukoAgentPrompt(
+                  caller,
+                  scope.client?.senderThread,
+                  input.message ?? "",
+                  undefined,
+                  { includeOwnerMessage: input.includeOwnerMessage },
+                )), // nuko:
                 attachments,
                 ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
               },
             }),
         createdBy: "agent",
         creationSource: "mcp",
+        // A thread an agent launches here joins the launcher's group as a worker.
+        ...(caller === undefined || linkOrigin !== undefined
+          ? {}
+          : { groupedUnderThreadId: caller.id }),
         ...(linkOrigin === undefined ? {} : { linkOrigin }),
         // Kept only alongside linkOrigin: thread.create drops it otherwise.
         ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
@@ -642,9 +710,50 @@ const launchesThread = McpToolAccess.startsThreads(
           }
           return unavailable();
         }),
+        // nuko: the worker is new only if its thread still doesn't exist once this Bot's turn comes.
+        nukoPropagateRuleBundleAroundLaunch(
+          caller,
+          threadId,
+          replaying,
+          context.threads.getThreadShell(threadId).pipe(
+            Effect.map((shell) => shell !== null && shell.deletedAt === null),
+            Effect.mapError(unavailable),
+          ),
+          {
+            launchBinding: {
+              tool: "t3_thread_launch",
+              clientRequestId: input.clientRequestId,
+            },
+          },
+        ),
+        nukoHandToolsAroundLaunch(
+          caller,
+          threadId,
+          input.botTools,
+          replaying,
+          context.threads.getThreadShell(threadId).pipe(
+            Effect.map((shell) => shell !== null && shell.deletedAt === null),
+            Effect.mapError(unavailable),
+          ),
+        ),
       );
       const thread = result.projection.thread;
+      if (input.message?.trim()) {
+        yield* nukoRegisterLaunchEffectProbe({
+          callerIsBot: botLaunch,
+          botThreadId: caller?.id,
+          workerThreadId: thread.id,
+          workerTitle: thread.title,
+          brief: input.message,
+        });
+      }
+      if (!replaying) yield* nukoInheritBoxSwitch(caller?.id, thread.id); // nuko: the child keeps its launcher's instabox switch
       const run = result.projection.runs.find((run) => run.userMessageId === messageId);
+      const executedModel =
+        run === undefined || result.projection.providerTurns === undefined
+          ? null
+          : (latestProviderTurnForAttempt(result.projection.providerTurns, run.activeAttemptId)
+              ?.model ?? null);
       // A retry leaves the thread's group to the user. One that raced the first call only
       // shows as resumed.
       if (caller !== undefined && !replaying && !result.resumed)
@@ -655,18 +764,47 @@ const launchesThread = McpToolAccess.startsThreads(
       if (input.notifyOnCompletion === true && caller !== undefined && run !== undefined)
         yield* notifyWhenLaunchEnds({
           callerId: caller.id,
+          ownerRun: caller.activeRunId,
           threadId: thread.id,
           projectId: thread.projectId,
           runId: run.id,
           link,
         });
+      // A standalone MCP client has no authenticated return address. When it asks
+      // for a notice, use the open request to return the outcome of a short job.
+      // Never turn a timeout or lost response into a second launch.
+      let status = run?.status ?? null;
+      if (
+        input.notifyOnCompletion === true &&
+        caller === undefined &&
+        scope.client?.linked !== true &&
+        run !== undefined
+      ) {
+        const result = yield* context.threads
+          .waitForThread({
+            threadId: thread.id,
+            projectId: thread.projectId,
+            runId: run.id,
+            timeoutMs: 30_000,
+            untilDelegatedWorkSettled: true,
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (result !== null && !result.timedOut)
+          status = (result.resultRun ?? result.run)?.status ?? status;
+      }
       return {
         threadId: thread.id,
         link,
         projectId: thread.projectId,
         modelSelection: thread.modelSelection,
+        executedModel,
+        launchedAs: formatLaunchedAs(
+          thread.modelSelection.instanceId,
+          thread.modelSelection.model,
+          executedModel,
+        ),
         runId: run?.id ?? null,
-        status: run?.status ?? null,
+        status,
       };
     }),
   // The launched thread carries the caller's link, if it has one.
@@ -678,12 +816,19 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
     launchesThread,
     (input, environmentId, launched) =>
       Effect.gen(function* () {
+        if (nukoIsBoxLaunchPending(launched)) return launched; // nuko: a box launch is never forwarded
         const { scope, threads, caller } = yield* loadCaller();
         const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
-        if (input.notifyOnCompletion === true && caller !== undefined && launched.runId !== null)
+        if (
+          input.notifyOnCompletion === true &&
+          caller !== undefined &&
+          launched.runId !== null &&
+          !(launchNoticeClaimed in launched)
+        )
           yield* notifyWhenLaunchEnds(
             {
               callerId: caller.id,
+              ownerRun: caller.activeRunId,
               threadId: launched.threadId,
               projectId: launched.projectId,
               runId: launched.runId,

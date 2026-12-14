@@ -23,6 +23,7 @@ import * as Project from "../../../project/ProjectService.ts";
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { NukoBotTools } from "../../../nuko/machineTools.ts"; // nuko:
 
 const PreferenceFields = {
   defaultThreadEnvMode: ServerSettings.fields.defaultThreadEnvMode,
@@ -61,9 +62,12 @@ const Machine = Schema.Struct({
   }),
   cpuCount: Schema.Number,
   cpuUsedPercent: Schema.NullOr(Schema.Number),
+  loadAverage15m: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  loadPerCpu15m: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   memoryAvailableGb: Schema.Number,
   memoryTotalGb: Schema.Number,
   diskFreeGb: Schema.NullOr(Schema.Number),
+  overloaded: Schema.optionalKey(Schema.Boolean),
 });
 const EnvironmentReadTool = Tool.make("t3_environment_read", {
   ...shared,
@@ -78,6 +82,7 @@ const EnvironmentReadTool = Tool.make("t3_environment_read", {
     preferences: Schema.Struct(PreferenceFields),
     /** Absent from older servers. */
     machine: Schema.optionalKey(Machine),
+    botTools: Schema.optionalKey(NukoBotTools), // nuko: a Bot's view of the tools here
   }),
 })
   .annotate(Tool.Readonly, true)

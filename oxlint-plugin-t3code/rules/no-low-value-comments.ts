@@ -8,6 +8,12 @@ const TEST_STEP_PATTERN = /^(?:arrange|act|assert|given|when|then)\s*[:.]?$/iu;
 const TASK_MARKER_PATTERN = /\b(?:TODO|FIXME|XXX|HACK)\b/u;
 // `regression: #123` and `quarantine: #123` test markers exist to carry the number.
 const TEST_MARKER_PATTERN = /^\s*(?:regression|quarantine):/u;
+// nuko: in *.regression.test.ts only, the two comments t3code/regression-test-conventions
+// requires: `Regression for #563` and `Known failure: ... originally fixed by #563`, each
+// optionally followed by a link.
+const REGRESSION_FILE_PATTERN = /\.regression\.test\.[cm]?[jt]sx?$/u;
+const REGRESSION_LINK_PATTERN =
+  /^\s*(?:Regression for (?:#\d+|[0-9a-f]{7,40})(?::\s*https?:\/\/\S+)?|Known failure:.*?originally fixed by (?:#\d+|[0-9a-f]{7,40})(?:\s+https?:\/\/\S+)?)\s*$/u;
 const TASK_LINK_PATTERN = /#\d+|https?:\/\//u;
 // `owner/repo#123` names an external tracker; a bare `#123` is our own history.
 const BARE_ISSUE_REF_PATTERN = /(?<![\w/&#-])#[1-9]\d{2,4}(?![\w-])/u;
@@ -53,6 +59,7 @@ export default defineRule({
   create(context) {
     const { sourceCode } = context;
     const isTypeScript = TS_FILE_PATTERN.test(context.filename);
+    const isRegressionFile = REGRESSION_FILE_PATTERN.test(context.filename); // nuko:
 
     // Consecutive `//` lines at one indent read as one comment.
     const groups: Array<{ comments: Array<ESTree.Comment>; lines: Array<string> }> = [];
@@ -96,10 +103,17 @@ export default defineRule({
       if (TASK_MARKER_PATTERN.test(text) && !TASK_LINK_PATTERN.test(text)) {
         return "Link the issue that tracks this, or drop the marker.";
       }
+      // nuko: the required regression link lines keep their number; any other line does not.
+      const numberedText = isRegressionFile
+        ? comments
+            .filter((comment) => !REGRESSION_LINK_PATTERN.test(comment.value))
+            .map((comment) => comment.value)
+            .join("\n")
+        : text;
       if (
         !TASK_MARKER_PATTERN.test(text) &&
         !TEST_MARKER_PATTERN.test(text) &&
-        BARE_ISSUE_REF_PATTERN.test(text.replace(CODE_SPAN_PATTERN, ""))
+        BARE_ISSUE_REF_PATTERN.test(numberedText.replace(CODE_SPAN_PATTERN, ""))
       ) {
         return "Drop the PR or issue number; git history records it. Keep the reason.";
       }

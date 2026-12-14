@@ -1,5 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { describe, expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
@@ -56,8 +58,13 @@ function fixture(
       disabled?: boolean;
       project_id?: string;
       id_token?: { chatgpt_account_id: string; plan_type?: string; chatgpt_plan_type?: string };
+      quota?: unknown;
     }>;
-    upstream?: (request: RequestBody) => { status: number; body: unknown };
+    upstream?: (request: RequestBody) => {
+      status: number;
+      body: unknown;
+      header?: Record<string, string[]>;
+    };
     cooldownStatus?: number;
     models?: (name: string) => Response;
   } = {},
@@ -116,7 +123,11 @@ function fixture(
       };
       return HttpClientResponse.fromWeb(
         request,
-        Response.json({ status_code: upstream.status, body: encodeJson(upstream.body) }),
+        Response.json({
+          status_code: upstream.status,
+          body: encodeJson(upstream.body),
+          ...(upstream.header ? { header: upstream.header } : {}),
+        }),
       );
     }),
   );
@@ -372,6 +383,186 @@ describe("CLIProxyAPI built-in management API", () => {
         unreadProviders: ["antigravity", "kimi-ai"],
       });
       expect(test.requests.every((request) => request.path.endsWith("/auth-files"))).toBe(true);
+    }),
+  );
+});
+
+// nuko: one environment reads usage upstream; 429s back off; the hub's recorded quota is used first.
+describe("CLIProxyAPI upstream usage reads", () => {
+  const START = Date.parse("2026-12-07T12:00:00.000Z");
+  const claude = { id: "claude.json", auth_index: "c", provider: "claude", email: "c@example.com" };
+  const claudeUsage = { five_hour: { utilization: 20, resets_at: null }, seven_day: null };
+  const recorded = (observedAt: number) => ({
+    observed_at: DateTime.formatIso(DateTime.makeUnsafe(observedAt)),
+    signals: {
+      "Anthropic-Ratelimit-Unified-5h-Utilization": "0.25",
+      "Anthropic-Ratelimit-Unified-5h-Reset": String(START / 1000 + 3600),
+      "Anthropic-Ratelimit-Unified-7d-Utilization": "0.5",
+      "Anthropic-Ratelimit-Unified-7d-Reset": String(START / 1000 - 60),
+    },
+  });
+  const upstreamCalls = (test: ReturnType<typeof fixture>) =>
+    test.requests.filter((request) => request.body?.url).length;
+
+  it.effect("an environment that is not the reader never calls upstream", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(START);
+      const test = fixture({
+        accounts: [
+          { ...claude, quota: recorded(START - 3 * 3_600_000) },
+          { ...accounts[0]!, id: "idle.json" },
+        ],
+      });
+      const { accounts: result } = yield* (yield* test.api).readAccounts(config, {
+        upstream: false,
+      });
+      expect(upstreamCalls(test)).toBe(0);
+      // The hub's three-hour-old record is shown with its own time; the elapsed weekly window is 0.
+      expect(result[0]?.usageLimits.checkedAt).toBe("2026-12-07T09:00:00.000Z");
+      expect(
+        result[0]?.usageLimits.windows.map((window) => [window.id, window.usedPercent]),
+      ).toEqual([
+        ["five_hour", 25],
+        ["seven_day", 0],
+      ]);
+      expect(result[1]?.usageLimits.unavailable?.reason).toBe("probeFailed");
+    }),
+  );
+
+  it.effect("the reader reads each account once per interval and shows newer records between", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(START);
+      const files: NonNullable<Parameters<typeof fixture>[0]>["accounts"] = [
+        { ...claude, quota: recorded(START - 60_000) },
+        { ...claude, id: "idle.json", email: "idle@example.com" },
+      ];
+      const test = fixture({
+        accounts: files,
+        upstream: () => ({ status: 200, body: claudeUsage }),
+      });
+      const api = yield* test.api;
+      yield* api.readAccounts(config);
+      expect(upstreamCalls(test)).toBe(2);
+      // Traffic after the read: the hub's newer record shows until the next read.
+      files[0] = { ...claude, quota: recorded(START + 10 * 60_000) };
+      yield* TestClock.adjust("29 minutes");
+      const { accounts: between } = yield* api.readAccounts(config);
+      expect(upstreamCalls(test)).toBe(2);
+      expect(between[0]?.usageLimits.checkedAt).toBe("2026-12-07T12:10:00.000Z");
+      expect(between[0]?.usageLimits.windows[0]).toMatchObject({
+        id: "five_hour",
+        usedPercent: 25,
+      });
+      // The idle account shows its last read, with that read's time.
+      expect(between[1]?.usageLimits.checkedAt).toBe("2026-12-07T12:00:00.000Z");
+      yield* TestClock.adjust("1 minute");
+      yield* api.readAccounts(config);
+      expect(upstreamCalls(test)).toBe(4);
+    }),
+  );
+
+  it.effect("a 429 waits for its Retry-After before the account is read again", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(START);
+      let status = 429;
+      const test = fixture({
+        accounts: [claude],
+        upstream: () => ({ status, body: claudeUsage, header: { "Retry-After": ["3600"] } }),
+      });
+      const api = yield* test.api;
+      const first = yield* api.readAccounts(config);
+      expect(first.accounts[0]?.usageLimits.unavailable).toEqual({
+        reason: "probeFailed",
+        message: "The provider refused the hub request (HTTP 429).",
+      });
+      status = 200;
+      yield* TestClock.adjust("59 minutes");
+      yield* api.readAccounts(config);
+      expect(upstreamCalls(test)).toBe(1);
+      yield* TestClock.adjust("1 minute");
+      const later = yield* api.readAccounts(config);
+      expect(upstreamCalls(test)).toBe(2);
+      expect(later.accounts[0]?.usageLimits.windows[0]?.usedPercent).toBe(20);
+    }),
+  );
+
+  it.effect(
+    "without Retry-After a 429 backs off from 30 minutes, doubling, and a success resets it",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(START);
+        let status = 429;
+        const test = fixture({
+          accounts: [claude],
+          upstream: () => ({ status, body: claudeUsage }),
+        });
+        const api = yield* test.api;
+        const readAfter = (wait: Duration.Input) =>
+          TestClock.adjust(wait).pipe(Effect.andThen(api.readAccounts(config)));
+        yield* api.readAccounts(config); // 429: 30 minutes
+        yield* readAfter("29 minutes");
+        expect(upstreamCalls(test)).toBe(1);
+        yield* readAfter("1 minute"); // 429: 60 minutes
+        expect(upstreamCalls(test)).toBe(2);
+        yield* readAfter("59 minutes");
+        expect(upstreamCalls(test)).toBe(2);
+        status = 200;
+        yield* readAfter("1 minute"); // success: next read in 30 minutes
+        expect(upstreamCalls(test)).toBe(3);
+        status = 429;
+        yield* readAfter("30 minutes"); // 429 again: back to 30 minutes, not 120
+        expect(upstreamCalls(test)).toBe(4);
+        yield* readAfter("30 minutes");
+        expect(upstreamCalls(test)).toBe(5);
+        // A refused read shows the last good reading, with its own time, instead of an error.
+        const { accounts: held } = yield* api.readAccounts(config);
+        expect(held[0]?.usageLimits).toMatchObject({
+          checkedAt: DateTime.formatIso(DateTime.makeUnsafe(START + 90 * 60_000)),
+          windows: [{ id: "five_hour", usedPercent: 20 }],
+        });
+      }),
+  );
+
+  it.effect("a failed read other than a 429 also waits a full interval", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(START);
+      const test = fixture({ accounts: [claude], upstream: () => ({ status: 503, body: {} }) });
+      const api = yield* test.api;
+      yield* api.readAccounts(config);
+      yield* TestClock.adjust("29 minutes");
+      yield* api.readAccounts(config);
+      expect(upstreamCalls(test)).toBe(1);
+      yield* TestClock.adjust("1 minute");
+      yield* api.readAccounts(config);
+      expect(upstreamCalls(test)).toBe(2);
+    }),
+  );
+
+  it.effect("a Codex reading from fresh traffic keeps the reset credits of the last read", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(START);
+      const codex: NonNullable<Parameters<typeof fixture>[0]>["accounts"] = [{ ...accounts[0]! }];
+      const test = fixture({ accounts: codex });
+      const api = yield* test.api;
+      yield* api.readAccounts(config);
+      expect(upstreamCalls(test)).toBe(2);
+      yield* TestClock.adjust("5 minutes");
+      codex[0] = {
+        ...accounts[0]!,
+        quota: {
+          observed_at: DateTime.formatIso(DateTime.makeUnsafe(START + 4 * 60_000)),
+          signals: {
+            "X-Codex-Active-Limit": "premium",
+            "X-Codex-Secondary-Used-Percent": "81",
+            "X-Codex-Secondary-Window-Minutes": "10080",
+            "X-Codex-Secondary-Reset-At": "4070908800",
+          },
+        },
+      };
+      const { accounts: result } = yield* api.readAccounts(config);
+      expect(upstreamCalls(test)).toBe(2);
+      expect(result[0]?.usageLimits.windows).toMatchObject([{ kind: "weekly", usedPercent: 81 }]);
+      expect(result[0]?.usageLimits.resetCredits?.availableCount).toBe(2);
     }),
   );
 });

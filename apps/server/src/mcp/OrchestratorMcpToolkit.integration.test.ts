@@ -23,6 +23,7 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import { NukoSpeculativeRepoContextEnabled } from "../nuko/speculativePrep.ts";
 import * as HandoffTestkit from "../peer/handoff/ThreadHandoff.testkit.ts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -234,7 +235,7 @@ describe("orchestrator MCP toolkit", () => {
             { offer: () => Effect.void, take: Effect.never },
           ),
         },
-      );
+      ).pipe(Layer.provide(Layer.succeed(NukoSpeculativeRepoContextEnabled, false)));
       // SQL spans carry no bound parameters, so this records which thread each tool read.
       const threadRecordReads: Array<{
         readonly threadId: ThreadId;

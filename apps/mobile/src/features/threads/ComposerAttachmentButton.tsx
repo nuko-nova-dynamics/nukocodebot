@@ -14,6 +14,12 @@ const MEDIA_MENU_ACTIONS: MenuAction[] = [
   { id: "photos", title: msg("Photo Library"), image: "photo" },
 ];
 const FILES_MENU_ACTION: MenuAction = { id: "files", title: msg("Choose Files"), image: "folder" };
+// nuko: a Bot's chat opens its model settings from "+", not from a control beside Send.
+const NUKO_MODEL_MENU_ACTION = {
+  id: "nuko-model",
+  title: msg({ context: "menu item that opens a Bot's model settings" })`Model`,
+  image: "slider.horizontal.3",
+} as const;
 
 export function ComposerAttachmentButton(props: {
   readonly disabled?: boolean;
@@ -22,6 +28,8 @@ export function ComposerAttachmentButton(props: {
   readonly children?: ReactNode;
   readonly onPickMedia: (source: ComposerMediaSource) => Promise<void>;
   readonly onPickFiles?: () => Promise<void>;
+  /** nuko: a Bot's chat keeps its model here instead of beside the send button. */
+  readonly nukoOnChooseModel?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -46,10 +54,13 @@ export function ComposerAttachmentButton(props: {
     </Pressable>
   );
 
-  const actions =
-    props.supportsFiles && props.onPickFiles
+  const nukoModel = props.nukoOnChooseModel; // nuko:
+  const actions = [
+    ...(props.supportsFiles && props.onPickFiles
       ? [...MEDIA_MENU_ACTIONS, FILES_MENU_ACTION]
-      : MEDIA_MENU_ACTIONS;
+      : MEDIA_MENU_ACTIONS),
+    ...(nukoModel === undefined ? [] : [NUKO_MODEL_MENU_ACTION]), // nuko:
+  ];
 
   return (
     <>
@@ -63,6 +74,7 @@ export function ComposerAttachmentButton(props: {
           accessibilityRole="button"
           actions={actions.map((action) => ({ ...action, title: m(action.title) }))}
           onPressAction={({ nativeEvent }) => {
+            if (nativeEvent.event === NUKO_MODEL_MENU_ACTION.id) nukoModel?.(); // nuko:
             if (nativeEvent.event === "camera") {
               void props.onPickMedia({ takePhoto });
             } else if (nativeEvent.event === "photos") {

@@ -1,3 +1,4 @@
+import { isManagedBox } from "../nuko/boxes/registry.ts"; // nuko:
 import {
   AuthMcpClientAccess,
   AuthMcpRegistrationError,
@@ -43,6 +44,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { isStandbyGatewayFailure, resolveStandbyRoute } from "../nuko/standby/peerRoute.ts"; // nuko:
 import * as PeerNameLookup from "./PeerNameLookup.ts";
 
 const PeerHttpApi = HttpApi.make(EnvironmentHttpApi.identifier)
@@ -62,7 +64,7 @@ export const probeTimeout = (origin: string) =>
 const LIST_PROBE_TIMEOUT = Duration.seconds(3);
 
 /** Node's TLS verification code in a failed request's cause chain, if any. */
-const certificateErrorCode = (error: unknown) => {
+export const certificateErrorCode = (error: unknown) => {
   let current = error;
   for (let depth = 0; depth < 6 && Predicate.isObject(current); depth++) {
     if (
@@ -84,6 +86,8 @@ export interface ResolvedPeerLink {
   /** The first address that answered as this peer. */
   readonly url: string;
   readonly token: string;
+  /** nuko: opaque pairing generation matching the resolved token's secret_name. */
+  readonly generation?: string;
   /** What the peer said it can do when it answered. */
   readonly capabilities: ExecutionEnvironmentCapabilities;
 }
@@ -117,6 +121,10 @@ export class PeerLinks extends Context.Service<
     readonly get: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<Option.Option<PeerLink>, PeerLinkError>;
+    /** nuko: opaque pairing generation that rotates on every link/re-pair. */
+    readonly generation?: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<Option.Option<string>, PeerLinkError>;
     /** Forgets the link here, then asks the peer to end the link's session. */
     readonly unlink: (
       environmentId: EnvironmentId,
@@ -124,6 +132,7 @@ export class PeerLinks extends Context.Service<
     /** An address that answers as the linked peer, with its token, ready to call. */
     readonly resolve: (
       environmentId: EnvironmentId,
+      route?: string, // nuko: authenticate an individual enrolled route
     ) => Effect.Effect<ResolvedPeerLink, PeerLinkError>;
     /** Records the outcome of a call, so listing shows whether the peer answered last time. */
     readonly recordOutcome: (
@@ -227,6 +236,7 @@ const probeFailure = (
       code === undefined ? `${origin} did not answer.` : `${origin} did not answer (${code}).`,
     );
   }
+  if (isStandbyGatewayFailure(error)) return unreachable(`${origin} did not answer.`); // nuko:
   return new PeerLinkError({
     reason: "not_a_t3_environment",
     message: `${origin} answered, but not as a T3 Code environment this version understands.`,
@@ -349,7 +359,12 @@ const make = Effect.gen(function* () {
 
   /** Signs in to the peer's `/mcp` with a pairing code: register, decide, exchange. */
   const signIn = Effect.fn("PeerLinks.signIn")(
-    function* (origin: string, input: PeerLinkCreateInput, clientName: string) {
+    function* (
+      origin: string,
+      input: PeerLinkCreateInput,
+      clientName: string,
+      selfId: EnvironmentId, // nuko:
+    ) {
       const client = yield* clientFor(origin);
       // Only the peer's own refusals are rejections. A dropped connection or
       // an answer this version cannot read is classified below.
@@ -359,6 +374,7 @@ const make = Effect.gen(function* () {
             client_name: clientName,
             redirect_uris: [LINK_REDIRECT_URI],
             software_id: MCP_PEER_LINK_SOFTWARE_ID,
+            nuko_environment_id: selfId, // nuko: Bind the source to the pairing session.
           },
         })
         .pipe(
@@ -577,7 +593,12 @@ const make = Effect.gen(function* () {
         message: `${peer.label} runs a T3 Code version that cannot keep a linked agent's limits. Update it, then link again.`,
       });
     }
-    const issued = yield* signIn(primary, input, `${LINK_CLIENT_NAME_PREFIX}${self.label}`);
+    const issued = yield* signIn(
+      primary,
+      input,
+      `${LINK_CLIENT_NAME_PREFIX}${self.label}`,
+      self.environmentId, // nuko:
+    );
     const now = yield* DateTime.now;
     const linked: PeerLink = {
       environmentId: peer.environmentId,
@@ -585,7 +606,8 @@ const make = Effect.gen(function* () {
       urls: origins,
       access: input.access,
       linkedAt: now,
-      expiresAt: DateTime.add(now, { seconds: issued.expires_in }),
+      // Targets send peer links an expiry; the fallback is their 30-day session lifetime.
+      expiresAt: DateTime.add(now, { seconds: issued.expires_in ?? 30 * 24 * 60 * 60 }),
       lastReachedAt: now,
       lastError: null,
     };
@@ -648,6 +670,7 @@ const make = Effect.gen(function* () {
     now: DateTime.Utc,
   ): Effect.fn.Return<PeerLinkSummary> {
     if (DateTime.isLessThanOrEqualTo(link.expiresAt, now)) return { ...link, status: "expired" };
+    if (isManagedBox(link.environmentId)) return { ...link, status: "reachable" }; // nuko: a probe would wake a paused box
     // A race over no addresses never settles.
     if (link.urls.length === 0) return { ...link, status: "unreachable" };
     const answered = yield* Effect.raceAll(
@@ -755,7 +778,7 @@ const make = Effect.gen(function* () {
   );
 
   const resolve: PeerLinks["Service"]["resolve"] = Effect.fn("PeerLinks.resolve")(
-    function* (environmentId) {
+    function* (environmentId, route) {
       if (disabled !== undefined) {
         return yield* new PeerLinkError({ reason: "disabled", message: disabled });
       }
@@ -799,17 +822,23 @@ const make = Effect.gen(function* () {
       // The token goes only to an address that still answers as this peer,
       // so one that now answers as another machine never receives it. The
       // addresses race, so a silent one never delays one that answers.
-      const answered =
+      const answered = yield* resolveStandbyRoute(
+        route,
+        link.urls,
+        environmentId,
+        probe,
+        notLinked, // nuko:
         link.urls.length === 0
-          ? Option.none()
-          : yield* Effect.raceAll(
+          ? Effect.succeedNone
+          : Effect.raceAll(
               link.urls.map((url) =>
                 answersAs(url, environmentId).pipe(
                   Effect.flatMap(Effect.fromOption),
                   Effect.map((peer) => ({ url, peer })),
                 ),
               ),
-            ).pipe(Effect.option);
+            ).pipe(Effect.option),
+      );
       if (Option.isNone(answered)) {
         return yield* new PeerLinkError({
           reason: "unreachable",
@@ -829,6 +858,7 @@ const make = Effect.gen(function* () {
         link: yield* withLabel(link, peer.label),
         url,
         token: new TextDecoder().decode(stored.value),
+        generation: row.value.secret_name, // nuko:
         capabilities: peer.capabilities,
       };
     },
@@ -858,6 +888,9 @@ const make = Effect.gen(function* () {
       WHERE environment_id = ${environmentId} AND expires_at < ${DateTime.formatIso(expiresAt)}
     `.pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
 
+  const generation: NonNullable<PeerLinks["Service"]["generation"]> = (environmentId) =>
+    readRow(environmentId).pipe(Effect.map(Option.map((row) => row.secret_name)));
+
   return PeerLinks.of({
     disabled,
     link,
@@ -865,6 +898,7 @@ const make = Effect.gen(function* () {
     list,
     names,
     get,
+    generation,
     unlink,
     resolve,
     recordOutcome,

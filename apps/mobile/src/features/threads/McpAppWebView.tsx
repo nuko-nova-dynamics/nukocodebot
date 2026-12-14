@@ -53,7 +53,7 @@ import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { MCP_APP_INLINE_MAX_HEIGHT, mcpAppInlineHeight } from "./mcpAppSizing";
 
 const ROW_BOTTOM_MARGIN = 8;
-const PRODUCT_NAME = "T3 Code";
+const PRODUCT_NAME = "Nuko";
 
 const commandFailure = (result: {
   readonly cause: Parameters<typeof squashAtomCommandFailure>[0]["cause"];
@@ -137,10 +137,11 @@ export function ThreadMcpApp(props: {
   const [closed, setClosed] = useState(false);
   const [presentedFullscreen, setPresentedFullscreen] = useState(false);
 
-  const { themeId, themeAppearance, themeVariables, systemColorsActive } =
+  const { themeId, themeAppearance, themeVariables, systemColorsActive, glassPreset } =
     useAppearancePreferences();
   const theme = mobileHtmlRenderTheme({
     themeId,
+    glassPreset,
     appearance: themeAppearance,
     variables: themeVariables,
     systemColors: systemColorsActive,

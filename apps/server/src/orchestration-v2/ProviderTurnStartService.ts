@@ -37,6 +37,7 @@ import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient"; // nuko:
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
@@ -82,6 +83,11 @@ import {
   isSlashCommandMessage,
   withInlineContext,
 } from "./ContextHandoffDelivery.ts";
+import { prepareStandbyDelivery } from "../nuko/standby/handBackDelivery.ts"; // nuko:
+import { recentMessagesBefore } from "../nuko/memory/recentMessages.ts"; // nuko:
+import { nukoPrepareTurnPrompt } from "../nuko/memory/turnMemory.ts"; // nuko:
+import { nukoDrainBotCalls } from "../nuko/botCallsInFlight.ts"; // nuko:
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -96,6 +102,8 @@ import {
 } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
+import { NukoBotToolsService, nukoBotToolsTurn } from "../nuko/botTools/tag.ts"; // nuko:
+import { nukoWithoutRefusedAnswers } from "../nuko/botChat/refusedAnswers.ts"; // nuko:
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
   isRestartNoteContinuation,
@@ -438,6 +446,7 @@ export class ProviderTurnStartServiceV2 extends Context.Service<
 export const layer: Layer.Layer<
   ProviderTurnStartServiceV2,
   never,
+  | SqlClient.SqlClient // nuko:
   | BackgroundCompactionService.BackgroundCompactions
   | EventSink.EventSinkV2
   | ContextHandoffService.ContextHandoffServiceV2
@@ -460,6 +469,7 @@ export const layer: Layer.Layer<
 > = Layer.effect(
   ProviderTurnStartServiceV2,
   Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient; // nuko:
     const eventSink = yield* EventSink.EventSinkV2;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
@@ -473,6 +483,7 @@ export const layer: Layer.Layer<
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
+    const nukoBotTools = yield* Effect.serviceOption(NukoBotToolsService); // nuko:
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree(
       worktreeRestore.markSetupPending,
@@ -935,6 +946,7 @@ export const layer: Layer.Layer<
     ) {
       const { runId, threadId } = input;
       const projection = yield* projectionStore.getTurnStartContext(input.threadId, runId);
+      if (projection.thread.botConfig?.standbyOf !== undefined) return; // nuko: standby uses the text-only runner
       const run = projection.runs.find((candidate) => candidate.id === runId);
       if (run === undefined) {
         return yield* new ProviderTurnStartError({ runId, cause: `Run ${runId} was not found.` });
@@ -1685,6 +1697,8 @@ export const layer: Layer.Layer<
         handoffs.length > 0 ||
         sideChatHandoff !== undefined ||
         manualResume ||
+        // nuko: a Bot compacts with its own summary instructions, which a prepared copy lacks.
+        nukoIsBot(projection.thread, true) ||
         run.freshContext === true ||
         run.restartContinuationOfRunId !== undefined ||
         attempt.reason === "steering_restart" ||
@@ -1755,10 +1769,54 @@ export const layer: Layer.Layer<
         supportsReceipts: session.supportsRestartSteerReceipts?.() === true,
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
-      const userText =
-        run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
+      const plainCommand = goalCommand || isProviderCommand(providerMessage);
+      const nukoPromptText =
+        run.outputSchema === undefined || plainCommand
           ? promptText
           : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
+      // nuko: calls the last run made finish first, so none straddles this run's start.
+      if (nukoIsBot(projection.thread, true))
+        yield* nukoDrainBotCalls(projection.thread.id, run.id);
+      // nuko: a Bot starts without names missing here; its turn says which, and lists the skills
+      // Nuko carries.
+      const nukoNativeThreadId = brokenNativeThread
+        ? null
+        : (providerThread.nativeThreadRef?.nativeId ?? null);
+      const {
+        note: nukoToolsNote,
+        fullNote: nukoToolsFullNote,
+        notices: nukoToolNotices,
+        noticesShown: nukoToolNoticesShown,
+        noteCommitted: nukoToolsNoteCommitted,
+      } = yield* nukoBotToolsTurn(
+        nukoBotTools,
+        projection.thread,
+        run.modelSelection,
+        providerSessions.isLive(providerSessionId),
+        providerMessage,
+        { providerSessionId, nativeThreadId: nukoNativeThreadId },
+      );
+      const {
+        text: userText,
+        fullText: nukoFullUserText,
+        onTurnAcceptedFor: nukoTurnAcceptedFor,
+      } = yield* nukoPrepareTurnPrompt(
+        projection.thread,
+        plainCommand,
+        providerMessage,
+        recentMessagesBefore(sql, projection.thread.id, providerMessage.id),
+        nukoPromptText,
+        nukoToolsNote,
+        sql,
+        session.driver,
+        {
+          providerSessionId,
+          nativeThreadId: nukoNativeThreadId,
+          isLive: providerSessions.isLive(providerSessionId),
+          fullSkillsNote: nukoToolsFullNote,
+          noteCommitted: nukoToolsNoteCommitted,
+        },
+      ); // nuko:
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(
         run,
@@ -1957,10 +2015,11 @@ export const layer: Layer.Layer<
           missedRuns,
           missedRunIds,
           budget: Effect.gen(function* () {
+            const budgetUserText = sameNativeThread ? userText : nukoFullUserText; // nuko: replacement native session carries full un-deduped prompt
             return handoffBudget({
               tokenCap,
               modelContextWindow,
-              userText: restartNote === "" ? userText : `${restartNote}\n\n${userText}`,
+              userText: restartNote === "" ? budgetUserText : `${restartNote}\n\n${budgetUserText}`,
               attachments: promptAttachments,
               providerThread: budgetProviderThread,
               nativeContextEstimate:
@@ -1977,9 +2036,12 @@ export const layer: Layer.Layer<
           const missedHistory =
             missedRunIds.size === 0
               ? []
-              : (yield* projectionStore.getTurnStartHistory(input.threadId, [
-                  ...missedRunIds,
-                ])).filter((item) => item.runId !== null && missedRunIds.has(item.runId));
+              : (yield* nukoWithoutRefusedAnswers(
+                  projectionStore,
+                  input.threadId,
+                  yield* projectionStore.getTurnStartHistory(input.threadId, [...missedRunIds]),
+                  { sameSession: true },
+                )).filter((item) => item.runId !== null && missedRunIds.has(item.runId)); // nuko:
           const missedItems = missedHistory.filter(
             (item) => !coveredItemIds.has(item.id) && historicalMessage(item) !== null,
           );
@@ -2042,6 +2104,11 @@ export const layer: Layer.Layer<
           const createdAt = yield* DateTime.now;
           const history = yield* projectionStore.getTurnStartHistory(input.threadId);
           const boundary = contextBoundaryOrdinal({ runs: projection.runs, turnItems: history });
+          const summarized = yield* nukoWithoutRefusedAnswers(
+            projectionStore,
+            input.threadId,
+            history,
+          ); // nuko:
           const from = Math.max(1, boundary);
           // One kept-run predicate feeds both the stored range and the item filter below, so
           // coverage cannot claim a run the filter excludes. Seeding at `from` preserves
@@ -2073,7 +2140,7 @@ export const layer: Layer.Layer<
                     projection.thread,
                   )
                 : []),
-              ...history.filter((item) =>
+              ...summarized.filter((item) =>
                 item.runId === null
                   ? boundary === 0
                   : projection.runs.some(
@@ -2736,6 +2803,14 @@ export const layer: Layer.Layer<
         budget,
       } = handoffContext;
       const retryHandoff = resumedRetryHandoff ?? (yield* prepareRetryHandoff(handoffContext));
+      const standbyDelivery = prepareStandbyDelivery({
+        sql,
+        threadId,
+        thread: projection.thread,
+        slashCommand,
+        plainCommand,
+        nativeResume: manualResume && unsentResumeMessage === undefined,
+      }); // nuko:
       const carriesPendingContext =
         effectiveHandoffs.length > 0 ||
         retryHandoff.handoffs.length > 0 ||
@@ -2803,6 +2878,50 @@ export const layer: Layer.Layer<
         status: "running",
         startedAt: now,
       };
+      // nuko: one chat line per new problem with the Bot's own tools, shown once the turn runs.
+      const nukoToolNoticeEvents = yield* Effect.forEach(nukoToolNotices, (check) =>
+        Effect.gen(function* () {
+          const label = check.kind === "secret" ? `secret ${check.name}` : check.name;
+          const turnItemId = idAllocator.derive.runSignalTurnItem({
+            runId,
+            signal: `nuko-tool:${check.kind}:${check.name}`,
+          });
+          return {
+            id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),
+            type: "turn-item.updated" as const,
+            threadId: projection.thread.id,
+            runId: run.id,
+            providerInstanceId: run.providerInstanceId,
+            occurredAt: now,
+            payload: {
+              id: turnItemId,
+              threadId: projection.thread.id,
+              runId,
+              nodeId: rootNode.id,
+              providerThreadId: runningProviderThread.id,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: yield* turnItemPositions.allocate({
+                threadId: projection.thread.id,
+                turnItemId,
+                runId,
+                runOrdinal: run.ordinal,
+              }),
+              status: "completed" as const,
+              title: `Started without ${label}`,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "system_notice" as const,
+              level: "warning" as const,
+              // Clients show the message alone, so it names the tool.
+              message: `Started without ${label}: ${check.detail} Fix it under Skills & tools on the Bot's page.`,
+              nukoBotTool: true as const,
+            },
+          };
+        }),
+      );
       const events: Array<OrchestrationV2DomainEvent> = [
         {
           id: yield* idAllocator.allocate.event({
@@ -2853,6 +2972,7 @@ export const layer: Layer.Layer<
                 },
               },
             ]),
+        ...nukoToolNoticeEvents,
         // Shown only once the replacement session commits with the running transition.
         ...(recoveryTurnItem === undefined
           ? []
@@ -2955,6 +3075,7 @@ export const layer: Layer.Layer<
       if (!runningWrite.committed) {
         return;
       }
+      yield* nukoToolNoticesShown; // nuko: the chat lines are written now
       // Delegated (app_owned) children run their own runs; getTurnStartContext selects only routable provider-native routes.
       const { routableSubagents } = projection;
       const persistHandoff = Effect.fn("ProviderTurnStartService.persist")(function* (
@@ -3025,9 +3146,16 @@ export const layer: Layer.Layer<
             ),
             ...(sideChatContext === "" || sideChatHandoff === undefined ? [] : [sideChatHandoff]),
           ];
-          const context = [delivery.context, sideChatContext, restartNote]
-            .filter((part) => part !== "")
-            .join("\n\n");
+          const effectiveUserText = resumeFellBack ? nukoFullUserText : userText; // nuko: replacement native session gets un-deduped skills note and recall
+          const context = yield* standbyDelivery.context(
+            [delivery.context, sideChatContext, restartNote],
+            {
+              compact,
+              resume: turnInput.resume,
+              userText: effectiveUserText,
+              budget: deliveryTarget.budget,
+            },
+          ); // nuko:
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
           const startInput = noteContinuation ? promptedInput : turnInput;
           const { resume: _resume, ...contextInput } = startInput;
@@ -3043,8 +3171,10 @@ export const layer: Layer.Layer<
           const prompted = context !== "" || missedAttachments.length > 0;
           // A resume that must be prompted still needs a request, or the agent has nothing to do.
           const requestText =
-            turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
-          const text = slashCommand ? userText : withInlineContext(context, requestText);
+            turnInput.resume && prompted && effectiveUserText === ""
+              ? RESUME_PROMPT
+              : effectiveUserText;
+          const text = slashCommand ? effectiveUserText : withInlineContext(context, requestText);
           const operation =
             turnInput.resume && !prompted
               ? (session.resumeTurn?.({ ...resumeInput, messageId: resumeMessage.messageId }) ??
@@ -3063,9 +3193,9 @@ export const layer: Layer.Layer<
                       ? {}
                       : { attachments: [...missedAttachments, ...turnInput.message.attachments] }),
                   },
-                  ...(text === userText
+                  ...(text === effectiveUserText
                     ? {}
-                    : { inlineContextLength: text.length - userText.length }),
+                    : { inlineContextLength: text.length - effectiveUserText.length }),
                 });
           yield* operation.pipe(
             // Clear pending handoff markers for refused prompts so the next turn retains the native session.
@@ -3090,6 +3220,9 @@ export const layer: Layer.Layer<
               yield* Effect.forEach(
                 [
                   delivery.delivered,
+                  ...(turnInput.resume && !prompted
+                    ? []
+                    : [nukoTurnAcceptedFor(nativeThreadId, resumeFellBack)]), // nuko: commit recall and carried-skills note only after provider accepts prompted turn
                   ...(sideChatContext === "" ||
                   sideChatHandoff === undefined ||
                   nativeThreadId == null
@@ -3246,14 +3379,15 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      const deliverySession = carriesPendingContext
-        ? makeDeliverySession(session, startWithHandoffs)
-        : session;
+      const deliverySession = standbyDelivery.session(session, carriesPendingContext, () =>
+        makeDeliverySession(session, startWithHandoffs),
+      ); // nuko:
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,
         providerSessionId,
         session: deliverySession,
+        standbyReceipt: standbyDelivery.receipt, // nuko:
         run: runningRun,
         rootNode: runningRootNode,
         checkpointScope,

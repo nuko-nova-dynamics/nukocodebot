@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   workflow: null as unknown,
   commandResult: undefined as unknown,
   commandCalls: 0,
+  botQuestions: [] as unknown[],
 }));
 
 vi.mock(import("@t3tools/client-runtime/state/thread-workflows"), async (importOriginal) => ({
@@ -37,7 +38,10 @@ vi.mock(import("../../state/environments"), async (importOriginal) => ({
 vi.mock(import("../../state/query"), async (importOriginal) => ({
   ...(await importOriginal()),
   useEnvironmentQuery: (() => ({
-    data: { tasks: [{ id: "task:webhook", title: "PR dispatcher" }] },
+    data: {
+      tasks: [{ id: "task:webhook", title: "PR dispatcher" }],
+      questions: state.botQuestions,
+    },
   })) as never,
 }));
 
@@ -85,6 +89,7 @@ function setup() {
   state.workflow = null;
   state.commandResult = undefined;
   state.commandCalls = 0;
+  state.botQuestions = [];
 }
 
 const baseProps = {
@@ -202,6 +207,58 @@ it("keeps the send shortcut without sending while editing the first queued messa
   await expect.element(moveDown).toBeEnabled();
   await screen.rerender(<QueuedRunsControl {...baseProps} canOperateThread={false} />);
   await expect.element(moveDown).not.toBeInTheDocument();
+});
+
+it("strips the quoted question from queued question-card answers while keeping option and free-text answers visible", async () => {
+  setup();
+  state.botQuestions = [
+    {
+      questionId: "q-1",
+      createdAt: "2026-12-06T00:00:00.000Z",
+      question: "Instabox: laptop and box-2 cannot reach your Pro workspace.",
+      options: [
+        { label: "API token on each" },
+        { label: "Full sign-in on each", detail: "Run instabox login on both" },
+      ],
+      status: "answered",
+      answer: { option: 1 },
+      picked: [1],
+      answeredAt: "2026-12-06T00:01:00.000Z",
+      delivery: "sent",
+      unanchored: false,
+    },
+  ];
+  state.workflow = {
+    activeRun: { id: "run:active" },
+    canPromoteToSteer: true,
+    queuedRuns: [
+      {
+        run: { id: "run:queued-opt", userMessageId: "nuko-question-answer:q-1" },
+        text: "> Instabox: laptop and box-2 cannot reach your Pro workspace.\n>\n> B. Full sign-in on each\n> Run instabox login on both\n\nB",
+        attachments: [],
+      },
+      {
+        run: { id: "run:queued-free", userMessageId: "nuko-question-answer:q-2" },
+        text: "> Enable nightly checks?\n\nOnly on weekdays, skip weekends.",
+        attachments: [],
+      },
+      {
+        run: { id: "run:queued-typed-letter", userMessageId: "nuko-question-answer:q-3" },
+        text: "> Context.\n>\n> B. Apply to prod\n\nB",
+        attachments: [],
+      },
+    ],
+  };
+  await using _screen = await renderQueue();
+
+  await expect.element(page.getByText("B. Full sign-in on each", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText("Only on weekdays, skip weekends.", { exact: true }))
+    .toBeVisible();
+  await expect.element(page.getByText("B", { exact: true })).toBeVisible();
+  expect(page.getByText(/Instabox: laptop and box-2/).query()).toBeNull();
+  expect(page.getByText(/Enable nightly checks\?/).query()).toBeNull();
+  expect(page.getByText(/Apply to prod/).query()).toBeNull();
 });
 
 it("shows a queued code fragment with its first line's indentation", async () => {

@@ -20,6 +20,8 @@ import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as ThreadTitleLinks from "./ThreadTitleLinks.ts";
 import * as TextGenerators from "./TextGenerators.ts";
+import { standbyTextGenerator } from "../nuko/standby/generation.ts";
+import { dayReviewTextGenerator } from "../nuko/dayReview/generation.ts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 
 export type {
@@ -87,7 +89,7 @@ export const make = Effect.gen(function* () {
     const rejectedId = selection.instanceId;
     if (textGenerator !== undefined && operation !== "generateReviewGuide") {
       return yield* invoke(
-        TextGenerationOperations.fromRunner("TextGenerator", textGenerator),
+        TextGenerationOperations.fromRunner("TextGenerator", textGenerator, { toolFree: true }), // nuko:
         selection,
       );
     }
@@ -174,6 +176,8 @@ export const make = Effect.gen(function* () {
     );
   });
   return TextGeneration.of({
+    generateStandbySummary: standbyTextGenerator(registry, installationGate, textGenerators), // nuko:
+    generateDayReview: dayReviewTextGenerator(registry, installationGate, textGenerators), // nuko:
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
       return generate(
         "generateCommitMessage",
