@@ -552,7 +552,7 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
   private var nativeEventCount = 0
   // Count of the latest intercepted paste, so a flush can tell whether JS has received it.
   private var lastPasteEventCount = 0
-  private var lastChangeHistoryAction: String? = nil
+  private var lastChangeHistoryAction: String?
   private var hasControlledDocument = false
   private var resetGeneration = 0
   private var lastContentSize = CGSize.zero

@@ -545,10 +545,15 @@ jobs:
           T3CODE_WIRE_BENCHMARK_REPORT_PATH: ${{ runner.temp }}/t3code-wire-benchmark.md
           T3CODE_WIRE_BENCHMARK_RESULT_PATH: ${{ runner.temp }}/wire-transfer-benchmark.json
         # One process per file spends ~2s starting before its tests run; one file per vCPU overlaps that.
+        # nuko: NukoScript's worker runs under an address-space cap that Vite+'s file-tracing preload
+        # cannot allocate in, so the tests that start one run uncached, without the preload.
         run: >-
           vp run test:cached -- --shard ${{ matrix.shard }}/${{ strategy.job-total }} --concurrency 4
           --uncached apps/server/integration/transferBudgetV2.integration.test.ts
           --uncached apps/server/integration/wireTransferBenchmark.integration.test.ts
+          --uncached apps/server/src/nuko/script/sandbox.test.ts
+          --uncached apps/server/src/nuko/script/heartbeatTick.test.ts
+          --uncached apps/server/src/nuko/script/tool.test.ts
           --verify-hits 1 apps/server
 
       - name: Save Vitest module cache

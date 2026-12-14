@@ -19,6 +19,11 @@ import {
 
 export { shouldBundleCliDependency };
 
+// nuko: zod stays external for Cursor's SDK, but the MCP client imports zod/v4 from inside the
+// bundle, where a single executable cannot resolve it, so the MCP client's zod is bundled.
+const isZodForMcpClient = (id: string, importer: string | undefined) =>
+  /^zod(?:\/|$)/u.test(id) && importer?.includes("@modelcontextprotocol") === true;
+
 const repoEnv = loadRepoEnv();
 const serverManifestPath = NodePath.join(import.meta.dirname, "package.json");
 // The desktop packager passes APP_VERSION; it can equal the manifest at a commit tagged otherwise.
@@ -140,9 +145,11 @@ export default mergeConfig(
       alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
       deps: {
         // alwaysBundle=false has no opinion; neverBundle must retain transitive native acceleration.
-        alwaysBundle: shouldBundleCliDependency,
-        neverBundle: (id: string) =>
-          (packBootstrap && id === "./binMain.ts") || isExternalCliDependency(id),
+        alwaysBundle: (id: string, importer: string | undefined) =>
+          shouldBundleCliDependency(id) || isZodForMcpClient(id, importer),
+        neverBundle: (id: string, importer: string | undefined) =>
+          (packBootstrap && id === "./binMain.ts") ||
+          (isExternalCliDependency(id) && !isZodForMcpClient(id, importer)),
         onlyBundle: false,
       },
       banner: {

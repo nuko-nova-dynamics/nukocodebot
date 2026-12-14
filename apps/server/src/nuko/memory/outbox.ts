@@ -256,7 +256,9 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
     let total = 0;
     for (const box of outboxes.values()) total += box.entries.length;
     while (total > totalLimit) {
-      let oldest: { readonly key: K; readonly box: Outbox; readonly idx: number; readonly seq: number } | undefined;
+      let oldest:
+        | { readonly key: K; readonly box: Outbox; readonly idx: number; readonly seq: number }
+        | undefined;
       for (const [boxKey, box] of outboxes) {
         const idx = box.entries.findIndex((entry) => entry.durable !== true);
         if (idx === -1) continue;

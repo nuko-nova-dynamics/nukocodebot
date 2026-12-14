@@ -180,27 +180,29 @@ it.effect("holds writes during restart attach and lifts the hold when recovered 
   }),
 );
 
-it.effect("stage protects acknowledged durable entries from eviction and applies backpressure when full", () =>
-  Effect.gen(function* () {
-    const store = yield* makeOutboxStore();
-    const send = makeOutboxes({ ...downOptions, limit: 2, totalLimit: 3 });
-    yield* send.attach(store);
+it.effect(
+  "stage protects acknowledged durable entries from eviction and applies backpressure when full",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* makeOutboxStore();
+      const send = makeOutboxes({ ...downOptions, limit: 2, totalLimit: 3 });
+      yield* send.attach(store);
 
-    expect(yield* send.stage("g1", [{ id: "d1" }])).toBe(true);
-    expect(yield* send.stage("g1", [{ id: "d2" }])).toBe(true);
-    // Queue for g1 is full of acknowledged durable entries: 3rd stage applies backpressure and keeps d1.
-    expect(yield* send.stage("g1", [{ id: "d3" }])).toBe(false);
-    expect(yield* stored).toEqual(["g1/d1", "g1/d2"]);
+      expect(yield* send.stage("g1", [{ id: "d1" }])).toBe(true);
+      expect(yield* send.stage("g1", [{ id: "d2" }])).toBe(true);
+      // Queue for g1 is full of acknowledged durable entries: 3rd stage applies backpressure and keeps d1.
+      expect(yield* send.stage("g1", [{ id: "d3" }])).toBe(false);
+      expect(yield* stored).toEqual(["g1/d1", "g1/d2"]);
 
-    // Non-durable enqueue past the cap must NOT evict acknowledged durable entries either.
-    yield* send("g1", [{ id: "ephemeral" }]);
-    expect(yield* stored).toEqual(["g1/d1", "g1/d2"]);
+      // Non-durable enqueue past the cap must NOT evict acknowledged durable entries either.
+      yield* send("g1", [{ id: "ephemeral" }]);
+      expect(yield* stored).toEqual(["g1/d1", "g1/d2"]);
 
-    // After a restart, restored durable entries remain protected from eviction under queue pressure.
-    const restarted = makeOutboxes({ ...downOptions, limit: 2, totalLimit: 3 });
-    yield* restarted.attach(store);
-    expect(yield* restarted.stage("g1", [{ id: "d4" }])).toBe(false);
-    yield* restarted("g1", [{ id: "ephemeral-after-restart" }]);
-    expect(yield* stored).toEqual(["g1/d1", "g1/d2"]);
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+      // After a restart, restored durable entries remain protected from eviction under queue pressure.
+      const restarted = makeOutboxes({ ...downOptions, limit: 2, totalLimit: 3 });
+      yield* restarted.attach(store);
+      expect(yield* restarted.stage("g1", [{ id: "d4" }])).toBe(false);
+      yield* restarted("g1", [{ id: "ephemeral-after-restart" }]);
+      expect(yield* stored).toEqual(["g1/d1", "g1/d2"]);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

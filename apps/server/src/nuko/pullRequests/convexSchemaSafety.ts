@@ -279,7 +279,10 @@ const isPrimitiveLiteral = (tokens: ReadonlyArray<Token>): boolean => {
   if (tokens.length === 1) {
     const tok = tokens[0]!;
     if (tok.kind === "string" || tok.kind === "number") return true;
-    return tok.kind === "ident" && (tok.value === "true" || tok.value === "false" || tok.value === "null");
+    return (
+      tok.kind === "ident" &&
+      (tok.value === "true" || tok.value === "false" || tok.value === "null")
+    );
   }
   if (
     tokens.length === 2 &&
@@ -348,7 +351,8 @@ const isPureValidator = (tokens: ReadonlyArray<Token>): boolean => {
   const args = splitTopLevelArgs(tokens, 3, close);
   if (args === null) return false;
   if (ZERO_ARG_VALIDATORS.has(method)) return args.length === 0;
-  if (method === "id") return args.length === 1 && args[0]!.length === 1 && args[0]![0]?.kind === "string";
+  if (method === "id")
+    return args.length === 1 && args[0]!.length === 1 && args[0]![0]?.kind === "string";
   if (method === "literal") return args.length === 1 && isPrimitiveLiteral(args[0]!);
   if (SINGLE_VALIDATOR_WRAPPERS.has(method)) return args.length === 1 && isPureValidator(args[0]!);
   if (method === "record") {
@@ -483,7 +487,9 @@ export const classifyConvexSchemaDiff = (
   for (const [tableName, baseTableTokens] of baseSchema.tables) {
     const headTableTokens = headSchema.tables.get(tableName);
     if (headTableTokens === undefined) return "unsafe";
-    if (normalizePreservingNewlines(baseTableTokens) === normalizePreservingNewlines(headTableTokens)) {
+    if (
+      normalizePreservingNewlines(baseTableTokens) === normalizePreservingNewlines(headTableTokens)
+    ) {
       continue;
     }
 
@@ -506,7 +512,8 @@ export const classifyConvexSchemaDiff = (
       const headFieldTokens = headTable.fields.get(fieldName);
       if (headFieldTokens === undefined) return "unsafe";
       if (
-        normalizePreservingNewlines(baseFieldTokens) !== normalizePreservingNewlines(headFieldTokens)
+        normalizePreservingNewlines(baseFieldTokens) !==
+        normalizePreservingNewlines(headFieldTokens)
       ) {
         return "unsafe";
       }
