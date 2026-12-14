@@ -419,6 +419,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
               ...state,
               // An older health check or session must not relabel these windows.
               authRevision: cliRead ? state.authRevision + 1 : state.authRevision,
+              signInRevision:
+                cliRead && isOtherAccount(draft.auth.email, cliEmail)
+                  ? state.signInRevision + 1
+                  : state.signInRevision,
               draft: {
                 ...draft,
                 auth: cliRead ? { ...draft.auth, email: cliEmail } : draft.auth,

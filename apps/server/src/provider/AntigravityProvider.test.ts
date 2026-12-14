@@ -142,6 +142,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
     readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
     readonly clearUsage?: Effect.Effect<void>;
     readonly usageAccess?: Effect.Effect<boolean>;
+    readonly readAccountEmail?: Effect.Effect<string | undefined>;
     readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   } = {},
 ) {
@@ -161,6 +162,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
       ...(options.probeUsage ? { probeUsage: options.probeUsage } : {}),
       ...(options.clearUsage ? { clearUsage: options.clearUsage } : {}),
       usageAccess: options.usageAccess ?? Effect.succeed(true),
+      ...(options.readAccountEmail ? { readAccountEmail: options.readAccountEmail } : {}),
       ...(options.rememberedRuntimeModes
         ? { rememberedRuntimeModes: options.rememberedRuntimeModes }
         : {}),
@@ -438,32 +440,40 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
     }),
   );
 
-  it.effect("applies a sign-in rejection after a CLI quota read finishes", () =>
-    Effect.gen(function* () {
-      const readStarted = yield* Deferred.make<void>();
-      const read = yield* Ref.make<Effect.Effect<ServerProviderUsageLimits>>(
-        Effect.succeed({ checkedAt: "2026-10-09T12:00:00.000Z", windows: [] }),
-      );
-      const harness = yield* makeHarness({ probeUsage: Ref.get(read).pipe(Effect.flatten) });
-      yield* harness.initialize;
-      yield* harness.provider.onSessionStarted(started, "/workspace");
-      const opening = yield* harness.provider.authRevision;
-      yield* Ref.set(
-        read,
-        Deferred.succeed(readStarted, undefined).pipe(
-          Effect.as({
-            checkedAt: "2026-10-09T12:05:00.000Z",
-            windows: [],
-            cliEmail: "person@example.com",
-          } as ServerProviderUsageLimits),
-        ),
-      );
-      yield* harness.provider.snapshot.refreshUsage!({ fresh: true });
-      yield* Deferred.await(readStarted);
-      yield* Effect.yieldNow;
-      yield* harness.provider.onAuthRequired(opening);
-      expect((yield* harness.provider.snapshot.getSnapshot).auth.status).toBe("unauthenticated");
-    }),
+  it.effect.each([
+    { cliEmail: "person@example.com", status: "unauthenticated" },
+    { cliEmail: "other@example.com", status: "authenticated" },
+  ] as const)(
+    "after a CLI quota read finds $cliEmail, an opening session's sign-in rejection leaves auth $status",
+    ({ cliEmail, status }) =>
+      Effect.gen(function* () {
+        const readStarted = yield* Deferred.make<void>();
+        const read = yield* Ref.make<Effect.Effect<ServerProviderUsageLimits>>(
+          Effect.succeed({ checkedAt: "2026-10-09T12:00:00.000Z", windows: [] }),
+        );
+        const harness = yield* makeHarness({
+          probeUsage: Ref.get(read).pipe(Effect.flatten),
+          readAccountEmail: Effect.succeed("person@example.com"),
+        });
+        yield* harness.initialize;
+        yield* harness.provider.onSessionStarted(started, "/workspace");
+        const opening = yield* harness.provider.authRevision;
+        yield* Ref.set(
+          read,
+          Deferred.succeed(readStarted, undefined).pipe(
+            Effect.as({
+              checkedAt: "2026-10-09T12:05:00.000Z",
+              windows: [],
+              cliEmail,
+            } as ServerProviderUsageLimits),
+          ),
+        );
+        yield* harness.provider.snapshot.refreshUsage!({ fresh: true });
+        yield* Deferred.await(readStarted);
+        yield* Effect.yieldNow;
+        yield* harness.provider.onAuthRequired(opening);
+        expect((yield* harness.provider.snapshot.getSnapshot).auth.status).toBe(status);
+      }),
   );
 
   it.effect("clears all account metadata on sign-out and authentication failure", () =>
