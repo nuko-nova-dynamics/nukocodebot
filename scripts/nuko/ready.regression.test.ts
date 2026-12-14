@@ -58,8 +58,8 @@ async function silentPort() {
   return port;
 }
 
-// Regression for #0
-it("#0 waits for a server that reports migrations for longer than the idle window", async () => {
+// Regression for #110
+it("#110 waits for a server that reports migrations for longer than the idle window", async () => {
   const root = home();
   const port = await migratingServer(root, 1_500);
   const begun = Date.now();
@@ -67,8 +67,8 @@ it("#0 waits for a server that reports migrations for longer than the idle windo
   expect(Date.now() - begun).toBeGreaterThanOrEqual(1_500);
 });
 
-// Regression for #0
-it("#0 fails a server that never answers once the idle window passes", async () => {
+// Regression for #110
+it("#110 fails a server that never answers once the idle window passes", async () => {
   const root = home();
   const port = await silentPort();
   const begun = Date.now();
@@ -78,8 +78,8 @@ it("#0 fails a server that never answers once the idle window passes", async () 
   expect(Date.now() - begun).toBeLessThan(5_000);
 });
 
-// Regression for #0
-it("#0 fails a server that keeps reporting progress past the hard ceiling", async () => {
+// Regression for #110
+it("#110 fails a server that keeps reporting progress past the hard ceiling", async () => {
   const root = home();
   const port = await migratingServer(root, 60_000);
   const begun = Date.now();
