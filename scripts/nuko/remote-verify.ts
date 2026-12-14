@@ -657,7 +657,10 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       const job = await boxJob(
         box,
         "build",
-        buildScript(umask, base, rollback),
+        // CI's umask, not the service's 077: under a umask that drops a read bit of 0644, pnpm
+        // copies every package of the base checkout instead of hard-linking the box's store
+        // (about 5 GB), and the data disk fills before the base build ends.
+        buildScript(0o022, base, rollback),
         scratch,
         timeoutSeconds,
         node,
