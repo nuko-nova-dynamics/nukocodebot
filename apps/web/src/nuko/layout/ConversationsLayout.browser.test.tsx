@@ -17,7 +17,7 @@ import {
   DEFAULT_CLIENT_SETTINGS,
   type NukoLayout,
 } from "@t3tools/contracts/settings";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
+import { DEFAULT_RESOLVED_KEYBINDINGS, isMacPlatform } from "@t3tools/shared/keybindings";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -254,6 +254,11 @@ const modeSwitch = () => document.querySelector("[data-nuko-mode-switch]");
 const segment = (name: RegExp) =>
   page.getByRole("radiogroup", { name: "Show" }).getByRole("radio", { name });
 
+/** ⌘N on a Mac, Ctrl+N elsewhere: the switch's own shortcut for this platform. */
+const isMac = isMacPlatform(navigator.platform);
+const navKey = (digit: 1 | 2) =>
+  isMac ? `{Meta>}${digit}{/Meta}` : `{Control>}${digit}{/Control}`;
+
 describe("Bots-first layout", () => {
   it("leaves Classic stock: no switch, no Bot home from home", async () => {
     using _style = useStylesheet();
@@ -303,10 +308,10 @@ describe("Bots-first layout", () => {
     await expect.element(botRow).not.toBeInTheDocument();
 
     // Ctrl+1 (⌘1 on a Mac) goes back to where Bots was; Ctrl+2 to the thread Threads was on.
-    await userEvent.keyboard("{Control>}1{/Control}");
+    await userEvent.keyboard(navKey(1));
     await vi.waitFor(() => expect(router.state.location.pathname).toBe("/bots"));
     await expect.element(segment(/^Bots/)).toHaveAttribute("aria-checked", "true");
-    await userEvent.keyboard("{Control>}2{/Control}");
+    await userEvent.keyboard(navKey(2));
     await vi.waitFor(() => expect(router.state.location.pathname).toContain("plain-layout"));
 
     // Take 4's Desk leads to Bot home.
@@ -787,12 +792,13 @@ describe("Bots-first layout", () => {
     await using _screen = screen;
     await expect.element(segment(/^Bots/)).toHaveAttribute("aria-checked", "true");
 
-    // A field of its own that picks with Ctrl+2, as the SSH host suggestions pick with ⌘N.
+    // A field of its own that picks with ⌘2 (Ctrl+2 off a Mac), as the SSH host suggestions pick
+    // with ⌘N.
     const field = document.createElement("input");
     field.setAttribute("aria-label", "Pick a host");
     const picked: Array<string> = [];
     field.addEventListener("keydown", (event) => {
-      if (event.ctrlKey && event.key === "2") {
+      if ((isMac ? event.metaKey : event.ctrlKey) && event.key === "2") {
         event.preventDefault();
         picked.push("second");
       }
@@ -800,7 +806,7 @@ describe("Bots-first layout", () => {
     document.body.append(field);
     try {
       field.focus();
-      await userEvent.keyboard("{Control>}2{/Control}");
+      await userEvent.keyboard(navKey(2));
       expect(picked).toEqual(["second"]);
     } finally {
       field.remove();
@@ -813,7 +819,7 @@ describe("Bots-first layout", () => {
     openNewBotDialog(ENVIRONMENT_ID);
     const dialog = page.getByRole("dialog");
     await expect.element(dialog).toBeVisible();
-    await userEvent.keyboard("{Control>}2{/Control}");
+    await userEvent.keyboard(navKey(2));
     expect(router.history.location.pathname).toBe("/bots");
     // The rest of the page is hidden from the dialog's accessibility tree, so read the switch.
     expect(document.querySelector('[data-nav-mode="bots"]')?.getAttribute("aria-checked")).toBe(
@@ -846,8 +852,8 @@ describe("Bots-first layout", () => {
     const dialog = page.getByRole("dialog");
     await expect.element(dialog).toBeVisible();
     // One of the two keys would jump to the other thread in Classic's list.
-    await userEvent.keyboard("{Control>}1{/Control}");
-    await userEvent.keyboard("{Control>}2{/Control}");
+    await userEvent.keyboard(navKey(1));
+    await userEvent.keyboard(navKey(2));
     expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/plain-layout`);
     await userEvent.keyboard("{Escape}");
     await expect.element(dialog).not.toBeInTheDocument();
