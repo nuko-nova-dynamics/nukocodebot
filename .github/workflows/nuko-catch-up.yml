@@ -36,6 +36,9 @@ on:
         description: Review model; empty takes the newest gpt-*-sol the proxy lists
         type: string
         default: ""
+  # TEMPORARY: development runs on this branch, always dry-run. Removed before merge.
+  push:
+    branches: [ci/catch-up-actions]
 
 permissions:
   contents: read
@@ -59,7 +62,8 @@ env:
 jobs:
   merge:
     name: merge
-    if: ${{ github.ref == 'refs/heads/main' }}
+    # TEMPORARY: `|| github.event_name == 'push'` for development runs.
+    if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -84,7 +88,10 @@ jobs:
       - name: Resolve Nuko main, upstream and the acceptance record
         id: refs
         env:
-          UPSTREAM_REF: ${{ inputs.upstream-ref || 'main' }}
+          # TEMPORARY: development runs merge an upstream commit that merges without conflicts.
+          UPSTREAM_REF: ${{ inputs.upstream-ref || (github.event_name == 'push' && '512367af8de5009d2a991c9b9af59f45a44c5de0') || 'main' }}
+          # TEMPORARY: development runs merge this branch's head as Nuko main.
+          DEV_MAIN: ${{ github.event_name == 'push' && github.sha || '' }}
         run: |
           git fetch -q --no-tags https://github.com/pingdotgg/t3code.git +refs/heads/main:refs/remotes/upstream/main
           if [[ $UPSTREAM_REF == main ]]; then
@@ -98,7 +105,7 @@ jobs:
             echo "::error::upstream-ref must be main or a full commit ID."; exit 1
           fi
           {
-            echo "main=$(git rev-parse refs/remotes/origin/main)"
+            echo "main=${DEV_MAIN:-$(git rev-parse refs/remotes/origin/main)}"
             echo "upstream=$upstream"
             echo "accepted=$(git rev-parse --verify -q refs/remotes/origin/nuko-catch-up-accepted || true)"
           } | tee -a "$GITHUB_OUTPUT"
@@ -310,13 +317,13 @@ jobs:
     needs: [merge, resolve, verify]
     if: ${{ !cancelled() && needs.verify.result == 'success' }}
     runs-on: ubuntu-latest
-    # A dry run gets no environment, so no App token can push.
-    environment: ${{ !inputs.dry-run && 'catch-up' || '' }}
+    # A dry run gets no environment, so no App token can push. TEMPORARY: development runs (push).
+    environment: ${{ (!inputs.dry-run && github.event_name != 'push') && 'catch-up' || '' }}
     timeout-minutes: 15
     permissions:
       contents: read
     env:
-      DRY_RUN: ${{ inputs.dry-run && 'true' || 'false' }}
+      DRY_RUN: ${{ (inputs.dry-run || github.event_name == 'push') && 'true' || 'false' }}
     steps:
       - name: Check the environment's secrets
         if: ${{ env.DRY_RUN != 'true' }}
@@ -367,6 +374,20 @@ jobs:
         with:
           pattern: catch-up-*
           path: ${{ runner.temp }}/artifacts
+
+      # TEMPORARY: development runs push (dry) to a copy of origin whose main is this branch's head.
+      - name: Development origin
+        if: ${{ github.event_name == 'push' }}
+        env:
+          MAIN: ${{ needs.merge.outputs.main }}
+          ACCEPTED: ${{ needs.merge.outputs.accepted }}
+        run: |
+          origin=$RUNNER_TEMP/origin.git
+          git init -q --bare "$origin"
+          echo "$PWD/.git/objects" > "$origin/objects/info/alternates"
+          git -C "$origin" update-ref refs/heads/main "$MAIN"
+          git -C "$origin" update-ref refs/heads/nuko-catch-up-accepted "$ACCEPTED"
+          git remote set-url origin "$origin"
 
       - name: Check and push
         env:
