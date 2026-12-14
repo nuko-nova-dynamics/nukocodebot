@@ -1233,11 +1233,20 @@ export async function ready(
     port,
     idleMs = 45_000,
     limitMs = 30 * 60_000,
-  }: { signal?: AbortSignal; port?: number; idleMs?: number; limitMs?: number } = {},
+    now = Date.now,
+    sleep = (ms: number) => NodeTimersPromises.setTimeout(ms),
+  }: {
+    signal?: AbortSignal;
+    port?: number;
+    idleMs?: number;
+    limitMs?: number;
+    now?: () => number;
+    sleep?: (ms: number) => Promise<unknown>;
+  } = {},
 ) {
-  const started = Date.now();
+  const started = now();
   let active = started;
-  while (Date.now() - active < idleMs && Date.now() - started < limitMs) {
+  while (now() - active < idleMs && now() - started < limitMs) {
     if (signal?.aborted) break;
     let target = port;
     let accepted = false;
@@ -1254,9 +1263,9 @@ export async function ready(
       }).catch(() => undefined);
       if (accepted && response?.ok) return;
       const status = response?.status === 503 ? await response.json().catch(() => null) : null;
-      if (status?.status === "starting") active = Date.now();
+      if (status?.status === "starting") active = now();
     }
-    await NodeTimersPromises.setTimeout(250);
+    await sleep(250);
   }
   throw new Error("The Nuko server did not become ready.");
 }

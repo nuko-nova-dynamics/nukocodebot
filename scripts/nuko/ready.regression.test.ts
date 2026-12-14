@@ -13,78 +13,71 @@ afterEach(() => {
   for (const step of cleanup.splice(0)) step();
 });
 
-function home() {
+type Phase = "starting" | "ready" | "gone";
+
+async function startingServer(phase: (time: number) => Phase) {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-ready-"));
   NodeFS.mkdirSync(NodePath.join(root, "userdata"));
   cleanup.push(() => NodeFS.rmSync(root, { recursive: true, force: true }));
-  return root;
-}
-
-async function migratingServer(root: string, migrateMs: number) {
-  const begun = Date.now();
-  const server = NodeHttp.createServer((_request, response) => {
-    const elapsed = Date.now() - begun;
-    if (elapsed >= migrateMs) {
+  let time = 0;
+  const server = NodeHttp.createServer((request, response) => {
+    const now = phase(time);
+    if (now === "gone") {
+      request.socket.destroy();
+      return;
+    }
+    if (now === "ready") {
       response.writeHead(200, { "content-type": "application/json" }).end("{}");
       return;
     }
-    const current = Math.min(5, 1 + Math.floor(elapsed / (migrateMs / 5)));
     response
       .writeHead(503, { "content-type": "application/json" })
-      .end(JSON.stringify({ status: "starting", migration: { current, total: 5 } }));
+      .end(JSON.stringify({ status: "starting", migration: { current: 1, total: 5 } }));
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  cleanup.push(() => server.close());
   const port = (server.address() as { port: number }).port;
-  const publish = setTimeout(
-    () =>
-      NodeFS.writeFileSync(
-        NodePath.join(root, "userdata", "server-runtime.json"),
-        JSON.stringify({ pid: 4242, port, startedAt: new Date().toISOString() }),
-      ),
-    migrateMs,
-  );
-  cleanup.push(() => {
-    clearTimeout(publish);
-    server.close();
-  });
-  return port;
-}
-
-async function silentPort() {
-  const server = NodeHttp.createServer();
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  const port = (server.address() as { port: number }).port;
-  await new Promise<void>((done) => server.close(() => done()));
-  return port;
+  const runtime = NodePath.join(root, "userdata", "server-runtime.json");
+  const clock = {
+    now: () => time,
+    sleep: async (ms: number) => {
+      time += ms;
+      if (phase(time) === "ready" && !NodeFS.existsSync(runtime))
+        NodeFS.writeFileSync(
+          runtime,
+          JSON.stringify({ pid: 4242, port, startedAt: "2026-12-14T00:00:00.000Z" }),
+        );
+    },
+  };
+  return { root, port, clock, elapsed: () => time };
 }
 
 // Regression for #110
 it("#110 waits for a server that reports migrations for longer than the idle window", async () => {
-  const root = home();
-  const port = await migratingServer(root, 1_500);
-  const begun = Date.now();
-  await ready(root, (runtime) => runtime.pid === 4242, { port, idleMs: 600, limitMs: 10_000 });
-  expect(Date.now() - begun).toBeGreaterThanOrEqual(1_500);
+  const server = await startingServer((time) => (time < 120_000 ? "starting" : "ready"));
+  await ready(server.root, (runtime) => runtime.pid === 4242, {
+    port: server.port,
+    ...server.clock,
+  });
+  expect(server.elapsed()).toBeGreaterThanOrEqual(120_000);
 });
 
 // Regression for #110
-it("#110 fails a server that never answers once the idle window passes", async () => {
-  const root = home();
-  const port = await silentPort();
-  const begun = Date.now();
-  await expect(ready(root, () => true, { port, idleMs: 600, limitMs: 10_000 })).rejects.toThrow(
-    "The Nuko server did not become ready.",
-  );
-  expect(Date.now() - begun).toBeLessThan(5_000);
+it("#110 fails a server that stops answering once the idle window passes", async () => {
+  const server = await startingServer((time) => (time < 60_000 ? "starting" : "gone"));
+  await expect(
+    ready(server.root, () => true, { port: server.port, ...server.clock }),
+  ).rejects.toThrow("The Nuko server did not become ready.");
+  expect(server.elapsed()).toBeGreaterThan(60_000 + 44_000);
+  expect(server.elapsed()).toBeLessThan(60_000 + 46_000);
 });
 
 // Regression for #110
-it("#110 fails a server that keeps reporting progress past the hard ceiling", async () => {
-  const root = home();
-  const port = await migratingServer(root, 60_000);
-  const begun = Date.now();
-  await expect(ready(root, () => true, { port, idleMs: 600, limitMs: 1_500 })).rejects.toThrow(
-    "The Nuko server did not become ready.",
-  );
-  expect(Date.now() - begun).toBeLessThan(5_000);
+it("#110 fails a server that keeps reporting progress past the hard limit", async () => {
+  const server = await startingServer(() => "starting");
+  await expect(
+    ready(server.root, () => true, { port: server.port, limitMs: 180_000, ...server.clock }),
+  ).rejects.toThrow("The Nuko server did not become ready.");
+  expect(server.elapsed()).toBeGreaterThanOrEqual(180_000);
+  expect(server.elapsed()).toBeLessThan(181_000);
 });
