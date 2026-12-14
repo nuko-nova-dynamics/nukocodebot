@@ -1,0 +1,15 @@
+# Regression suite: RSI (self-improvement)
+
+Protected regression tests for the RSI loop: `apps/server/src/nuko/regression/rsi/`.
+
+Each test title starts with the fix it guards, and the line above it links that fix. Base: `772115097e`.
+
+## Known failures
+
+None.
+
+## Verification of candidates
+
+| Fix  | Bug it fixed                                                                                                                                                                                         | Tests (`regression/rsi/…`)                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| #683 | Production RSI never ran a verifier, so every candidate that passed its holdout sat until the 2-hour pending timeout rejected it as "Verifier timed out", with no verifier thread or model recorded. | `autoVerifier`: 11 tests prefixed "#683" (approve, reject, a candidate evaluated before a restart, no self-verification of an auto-safe policy, never a Claude model, never a stale dream model, skipping a disabled fallback, yielding to a reviewer bound during the call, no call while autonomy is paused, no call once the daily experiment budget is spent, and the prompt carrying the exact change and the policy it replaces) |

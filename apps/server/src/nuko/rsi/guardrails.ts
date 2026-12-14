@@ -27,7 +27,7 @@ import {
 
 export const PROTECTED_RSI_PATH_PATTERNS: ReadonlyArray<RegExp> = [
   /(?:^|\/)apps\/server\/src\/nuko\/constitution(?:\/|$)/i,
-  /(?:^|\/)apps\/server\/src\/nuko\/rsi\/(?:guardrails|holdoutCases|evaluator|liveReplay|behaviorCurator|RsiService|rpc|tools|store|experimentLedger|hillclimb|hillclimbRunner|promiseStoppingCases)\.ts$/i,
+  /(?:^|\/)apps\/server\/src\/nuko\/rsi\/(?:guardrails|holdoutCases|evaluator|liveReplay|behaviorCurator|RsiService|autoVerifier|rpc|tools|store|experimentLedger|hillclimb|hillclimbRunner|promiseStoppingCases)\.ts$/i,
   /(?:^|\/)apps\/server\/src\/nuko\/rsi\/fixtures(?:\/|$)/i,
   /(?:^|\/)apps\/server\/src\/nuko\/memory\/dreamFactCheck\.ts$/i,
   /(?:^|\/)apps\/server\/src\/nuko\/memory\/dec7MemoryCorrectionsReplay\.test\.ts$/i,
@@ -199,28 +199,16 @@ export const assertIndependentVerifier = (input: {
   return { ok: true };
 };
 
-export const checkRsiExperimentBudget = Effect.fn("NukoRsi.checkExperimentBudget")(function* (
+/** Whether RSI autonomy is on and the last 24 hours of experiment spend leave room for a paid call. */
+export const checkRsiSpendBudget = Effect.fn("NukoRsi.checkSpendBudget")(function* (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
-  targetArtifact: string,
-  options?: {
-    readonly recursionDepth?: number | undefined;
-    readonly excludeImprovementId?: string | undefined;
-  },
 ) {
   const budget = yield* getRsiBudget(sql, botThreadId);
   const experimentSpend = yield* readRsiExperimentTelemetry24h(sql, botThreadId);
 
   if (!budget.autonomousEnabled) {
     return { allowed: false as const, reason: "Autonomous RSI is disabled for this bot." };
-  }
-
-  const recursionDepth = options?.recursionDepth ?? 0;
-  if (!Number.isFinite(recursionDepth) || recursionDepth > budget.maxRecursionDepth) {
-    return {
-      allowed: false as const,
-      reason: `Recursion depth ${recursionDepth} exceeds maxRecursionDepth (${budget.maxRecursionDepth}).`,
-    };
   }
 
   if (experimentSpend.todayTokens >= budget.dailyTokenBudget) {
@@ -241,6 +229,30 @@ export const checkRsiExperimentBudget = Effect.fn("NukoRsi.checkExperimentBudget
     return {
       allowed: false as const,
       reason: `Daily USD budget exhausted ($${experimentSpend.todayUsdCost.toFixed(4)}/$${budget.dailyUsdBudget.toFixed(2)}).`,
+    };
+  }
+
+  return { allowed: true as const, budget };
+});
+
+export const checkRsiExperimentBudget = Effect.fn("NukoRsi.checkExperimentBudget")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  targetArtifact: string,
+  options?: {
+    readonly recursionDepth?: number | undefined;
+    readonly excludeImprovementId?: string | undefined;
+  },
+) {
+  const spend = yield* checkRsiSpendBudget(sql, botThreadId);
+  if (!spend.allowed) return spend;
+  const { budget } = spend;
+
+  const recursionDepth = options?.recursionDepth ?? 0;
+  if (!Number.isFinite(recursionDepth) || recursionDepth > budget.maxRecursionDepth) {
+    return {
+      allowed: false as const,
+      reason: `Recursion depth ${recursionDepth} exceeds maxRecursionDepth (${budget.maxRecursionDepth}).`,
     };
   }
 
