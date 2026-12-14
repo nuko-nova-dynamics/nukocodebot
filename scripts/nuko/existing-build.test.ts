@@ -10,7 +10,7 @@ import { existingBuild } from "./maintenance.ts";
 it.skipIf(process.platform === "win32")(
   "a pointer whose build was deleted is no build when asked, and an error otherwise",
   () => {
-    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-home-"));
+    const root = NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-home-")));
     NodeFS.mkdirSync(NodePath.join(root, "builds", "kept"), { recursive: true });
     NodeFS.symlinkSync(NodePath.join(root, "builds", "kept"), NodePath.join(root, "current"));
     NodeFS.symlinkSync(NodePath.join(root, "builds", "deleted"), NodePath.join(root, "previous"));
