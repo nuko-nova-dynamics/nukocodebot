@@ -33,7 +33,7 @@ import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
 import { agentTools } from "../../mcp/resolveAgentTools.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
-import { nukoBotTurnOwnerMessage } from "../botTurnNote.ts";
+import { nukoBotTurnCarriedOwnerAnswer, nukoBotTurnOwnerMessage } from "../botTurnNote.ts";
 import {
   nukoBeginBotCall,
   nukoCallArrival,
@@ -159,7 +159,9 @@ const behestAgentId = Effect.fn("BehestMcpProxy.agentId")(function* (
 
 /**
  * An owner instruction for this call, or undefined: only for a Bot whose run the call arrived in
- * the owner's own message started, by the same attestation as the Bot's turn note.
+ * the owner's own message started, by the same attestation as the Bot's turn note, or for a later
+ * run of the Bot's that his card answer still carries into (see nukoBotTurnCarriedOwnerAnswer),
+ * such as the run a finished subagent wakes to act on what he picked.
  */
 const ownerInstructionFor = Effect.fn("BehestMcpProxy.ownerInstruction")(function* (
   threads: Pick<
@@ -172,7 +174,9 @@ const ownerInstructionFor = Effect.fn("BehestMcpProxy.ownerInstruction")(functio
 ) {
   if (run === null) return undefined;
   const now = run.enteredAt;
-  const message = yield* nukoBotTurnOwnerMessage(threads, threadId, run.id, now);
+  const message =
+    (yield* nukoBotTurnOwnerMessage(threads, threadId, run.id, now)) ??
+    (yield* nukoBotTurnCarriedOwnerAnswer(threads, threadId, run.id, now));
   if (message === undefined) return undefined;
   // A provider's own subagent shares the Bot's MCP connection, and a reopened one takes this run's
   // id and start time, so none can be told apart from the owner's: sign nothing while any is live.

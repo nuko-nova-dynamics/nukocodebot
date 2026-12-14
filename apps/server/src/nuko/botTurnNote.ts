@@ -183,7 +183,7 @@ const carriedOwnerQuote = Effect.fn("Nuko.carriedOwnerQuote")(function* (
   const answeredAt = yield* cardAnsweredAt(threadId, starter);
   if (answeredAt === undefined || answeredAt < call.enteredAt - NUKO_OWNER_CARRY_WINDOW_MS)
     return undefined;
-  return ownerQuote(
+  const quote = ownerQuote(
     messages
       .filter((message) => nukoIsOwnerMessage(message) && before(message, call.enteredAt))
       .toSorted(
@@ -191,6 +191,7 @@ const carriedOwnerQuote = Effect.fn("Nuko.carriedOwnerQuote")(function* (
           DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
       ),
   );
+  return quote === undefined ? undefined : { ...quote, answer: starter };
 });
 
 const ownerFields = (quote: { readonly text: string; readonly cardAnswer: boolean }) => ({
@@ -575,6 +576,23 @@ const isServerNoticeMessage = (
   !message.id.startsWith("nuko-bot-reply:") &&
   (message.delegatedCompletion !== undefined || message.notification !== undefined);
 
+/** A message Nuko or the provider wrote to wake the Bot, never one a person, routine or other Bot sent. */
+const isWakeMessage = (message: OrchestrationV2ConversationMessage) =>
+  (message.creationSource === "server" || message.creationSource === "provider") &&
+  message.createdBy !== "user" &&
+  message.scheduledTaskId === undefined &&
+  message.senderThreadId === undefined &&
+  message.linkedSender === undefined &&
+  message.nukoBotGroup === undefined &&
+  message.context?.guest === undefined;
+
+/** The run that launched the app-owned tasks whose completions are every message here. */
+const delegatedFrom = (messages: ReadonlyArray<OrchestrationV2ConversationMessage>) => {
+  const runs = new Set(messages.map((message) => message.delegatedCompletion?.parentRunId));
+  const [only] = runs;
+  return runs.size === 1 ? only : undefined;
+};
+
 const MAX_ATTESTED_CONTINUATION_HOPS = 20;
 
 const trustedContinuationSourceRunId = (
@@ -811,6 +829,10 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
     ownerMessageId: byOwner ? (ownerMessages.at(-1)?.id ?? null) : null,
     /** Sender of an attested the owner-turn Bot message that started and solely drove this run. */
     attestedBotSender,
+    /** The run whose background work woke this one, when only wake messages are in it. */
+    wokenByWorkOf: effectiveUserMessages.every(isWakeMessage)
+      ? (run.backgroundContinuationOfRunId ?? delegatedFrom(effectiveUserMessages))
+      : undefined,
   };
 });
 
@@ -875,6 +897,23 @@ export const nukoBotTurnOwnerMessage = (
       turn?.starter === undefined ? undefined : (turn.steers.at(-1) ?? turn.starter),
     ),
   );
+
+/**
+ * For a Bot run that background work launched in the run of the owner's card answer woke: that
+ * answer itself, by the rule that quotes it to a worker (his latest word, in the last 30 minutes).
+ */
+export const nukoBotTurnCarriedOwnerAnswer = Effect.fn("Nuko.botTurnCarriedOwnerAnswer")(function* (
+  threads: BotTurnThreads,
+  threadId: ThreadId,
+  runId: RunId,
+  enteredAt: number,
+) {
+  const call = { id: runId, enteredAt };
+  const turn = yield* nukoAttestedTurn(threads, threadId, call);
+  if (turn?.wokenByWorkOf === undefined) return undefined;
+  const carried = yield* carriedOwnerQuote(threads, threadId, call);
+  return carried?.answer.runId === turn.wokenByWorkOf ? carried.answer : undefined;
+});
 
 // The call's own `_meta`: a stateful session's client carries it, while a stateless request's
 // context does. A stateful request context holds the initialize request's instead.

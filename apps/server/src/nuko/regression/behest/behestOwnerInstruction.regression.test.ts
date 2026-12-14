@@ -21,7 +21,7 @@ import * as Layer from "effect/Layer";
 import * as Fiber from "effect/Fiber";
 import { HttpClient, HttpClientResponse, HttpRouter } from "effect/http";
 import { it as effectIt } from "@effect/vitest";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 
@@ -35,6 +35,7 @@ import {
   nukoProxyBehest,
   routeLayer,
 } from "../../behest/mcpProxy.ts";
+import { nukoQuestionAnswerMessageId } from "../../botChat/answerMessage.ts";
 import {
   OWNER_INSTRUCTION_LIFETIME_MS,
   ownerInstructionKeyFromSeed,
@@ -151,11 +152,20 @@ const fixture = (input: {
   readonly thread?: ThreadId;
   /** The test marks the run live through the adapter's own signals instead. */
   readonly liveByAdapter?: boolean;
+  /** The thread's user messages and runs, in place of a run Alex's starter began. */
+  readonly messages?: ReadonlyArray<OrchestrationV2ConversationMessage>;
+  readonly runs?: ReadonlyArray<{
+    id: RunId;
+    startedAt: DateTime.Utc;
+    ordinal: number;
+    userMessageId: MessageId;
+  }>;
 }) => {
   const thread = input.thread ?? bot;
   let activeRunId = runId;
   const starter = input.starter ?? alex;
-  const messages = input.steer === undefined ? [starter] : [starter, input.steer];
+  const messages =
+    input.messages ?? (input.steer === undefined ? [starter] : [starter, input.steer]);
   const session = nukoProxyBehest(
     true,
     behestToolsAt(input.upstreamUrl ?? "https://atmybehest.com/mcp"),
@@ -234,7 +244,7 @@ const fixture = (input: {
                 ordinal,
                 inputIntent: ordinal === 0 ? "turn_start" : "steer",
               })),
-              runs: [{ id: runId, startedAt: at, ordinal: 1 }],
+              runs: input.runs ?? [{ id: runId, startedAt: at, ordinal: 1 }],
               subagents: (input.subagents ?? []).map((subagent) => ({
                 ...subagent,
                 origin: "provider_native",
@@ -426,6 +436,107 @@ describe("Behest owner instruction through Nuko's proxy", () => {
     expect((await call()).status).toBe(200);
     expect(mcpCall()!.headers["x-postmaster-owner-instruction"]).toBeUndefined();
     expect(mcpCall()!.headers.authorization).toBe(`Bearer ${AGENT_TOKEN}`);
+  });
+
+  // The owner picked "Delete the 16 empty folders" on a Bot's card; the Bot acted on it in the run
+  // that a subagent it launched in his answer's run woke, which his message did not start.
+  const cardRun = RunId.make("card-run");
+  const wokenAfter = (
+    earlierWords: ReadonlyArray<OrchestrationV2ConversationMessage>,
+    minutesAgo: number,
+    woke: Partial<OrchestrationV2ConversationMessage> = {},
+    wokenByWorkOf: RunId | null = cardRun,
+  ) => {
+    // The Bot's call arrives at a fixed time, a minute into the woken run.
+    const callAt = DateTime.toEpochMillis(at) + 60 * 60_000;
+    vi.useFakeTimers({ toFake: ["Date"], now: callAt });
+    disposers.push(async () => {
+      vi.useRealTimers();
+    });
+    const answered = DateTime.makeUnsafe(callAt - minutesAgo * 60_000);
+    const wokeAt = DateTime.makeUnsafe(callAt - 60_000);
+    const words = earlierWords.map((word, index) => {
+      const time = DateTime.add(answered, { seconds: index });
+      return { ...word, runId: cardRun, createdAt: time, updatedAt: time };
+    });
+    // Claude's buffered wake, as the continuation service stores it.
+    const wake: OrchestrationV2ConversationMessage = {
+      ...alex,
+      id: MessageId.make("subagent-finished"),
+      createdBy: "agent",
+      creationSource: "provider",
+      notification: { source: { kind: "subagent" }, outcome: "completed", summary: "Done" },
+      text: "Background activity updated",
+      createdAt: wokeAt,
+      updatedAt: wokeAt,
+      ...woke,
+    };
+    return fixture({
+      messages: [wake, ...words],
+      runs: [
+        { id: cardRun, startedAt: answered, ordinal: 1, userMessageId: words[0]!.id },
+        {
+          id: runId,
+          startedAt: wokeAt,
+          ordinal: 2,
+          userMessageId: wake.id,
+          ...(wokenByWorkOf === null ? {} : { backgroundContinuationOfRunId: wokenByWorkOf }),
+        },
+      ],
+    });
+  };
+  const cardAnswer: OrchestrationV2ConversationMessage = {
+    ...alex,
+    id: nukoQuestionAnswerMessageId("cleanup-card", 0),
+    text: "> Email cleanup: which of these should I do?\n>\n> D. Delete the 16 empty folders\n\nD",
+  };
+  const steer = { ...alex, id: MessageId.make("alex-steer"), text: "Also forward my bank mail." };
+
+  // Regression for #732
+  it("#732 a card answer of Alex's, alone, is signed in the run its own subagent woke", async () => {
+    const { call, mcpCall } = wokenAfter([cardAnswer, steer], 10);
+    await call();
+    const token = mcpCall()!.headers["x-postmaster-owner-instruction"]!;
+    expect(behestVerify(token, issuedAtOf(token))).toMatchObject({
+      ok: true,
+      claims: { messageId: cardAnswer.id, text: cardAnswer.text },
+    });
+  });
+
+  // Regression for #732
+  it("#732 the card answer is signed in the run an app-owned task it launched woke", async () => {
+    const { call, mcpCall } = wokenAfter(
+      [cardAnswer],
+      10,
+      {
+        createdBy: "agent",
+        creationSource: "server",
+        notification: undefined,
+        delegatedCompletion: { parentRunId: cardRun, generation: 1, taskIds: [] },
+      },
+      null,
+    );
+    await call();
+    expect(mcpCall()!.headers["x-postmaster-owner-instruction"]).toBeDefined();
+  });
+
+  // Regression for #732
+  it.each([
+    ["a card answer older than half an hour", [cardAnswer], 45, {}, cardRun],
+    ["a chat message from an earlier run", [alex], 10, {}, cardRun],
+    ["a wake no work of that run caused, such as a link card's answer", [cardAnswer], 10, {}, null],
+    ["work an earlier run launched", [cardAnswer], 10, {}, RunId.make("older-run")],
+    [
+      "a run another Bot's message woke",
+      [cardAnswer],
+      10,
+      { senderThreadId: ThreadId.make("remi") },
+      cardRun,
+    ],
+  ])("#732 nothing is signed for %s", async (_label, words, minutesAgo, woke, workOf) => {
+    const { call, mcpCall } = wokenAfter(words, minutesAgo, woke, workOf);
+    await call();
+    expect(mcpCall()!.headers["x-postmaster-owner-instruction"]).toBeUndefined();
   });
 
   // Regression for #256
