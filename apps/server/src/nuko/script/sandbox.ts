@@ -341,6 +341,7 @@ const runScriptNow = Effect.fn("NukoScript.run")(function* <R = never>(input: Sc
   const attempt = Effect.fn("NukoScript.attempt")(function* () {
     const events = yield* Queue.unbounded<Event>();
     let stderrTail = "";
+    let heapOutOfMemory = false;
     const child = yield* Effect.acquireRelease(
       Effect.sync(() =>
         NodeChildProcess.spawn(
@@ -386,7 +387,11 @@ const runScriptNow = Effect.fn("NukoScript.run")(function* <R = never>(input: Sc
     );
     child.stderr?.setEncoding("utf8");
     child.stderr?.on("data", (chunk: string) => {
-      stderrTail = (stderrTail + chunk).slice(-STDERR_TAIL_BYTES);
+      const joined = stderrTail + chunk;
+      // V8 reports the heap limit before its native stack trace, which can outrun the tail
+      // (about 7 KB on macOS), so the report is caught as it arrives.
+      if (/heap out of memory/u.test(joined)) heapOutOfMemory = true;
+      stderrTail = joined.slice(-STDERR_TAIL_BYTES);
     });
     // The worker sends one measured JSON string per message; anything else, or a string over
     // the largest message the worker may send, ends the run before it is decoded.
@@ -466,7 +471,7 @@ const runScriptNow = Effect.fn("NukoScript.run")(function* <R = never>(input: Sc
           return failed("too-large", "The worker sent a message over its cap.");
         if (event._tag === "exit") {
           // Before ready the program has not run yet: a kill then is the host's, not the program's.
-          if (memoryKilled || /heap out of memory/u.test(stderrTail))
+          if (memoryKilled || heapOutOfMemory)
             return failed(
               workerReady ? "memory" : "unavailable",
               "The program used more memory than it may.",
