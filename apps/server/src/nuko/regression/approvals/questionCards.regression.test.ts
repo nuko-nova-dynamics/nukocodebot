@@ -566,7 +566,7 @@ it.effect(
     Effect.gen(function* () {
       const chat = yield* NukoBotChat.NukoBotChat;
       const sql = yield* SqlClient.SqlClient;
-      const chiefId = ThreadId.make("bot-chief-nico");
+      const chiefId = ThreadId.make("bot-chief-sam");
       const managerId = ThreadId.make("bot-agency");
       const subBotId = ThreadId.make("bot-client-site");
       const peerId = ThreadId.make("bot-independent");
@@ -581,7 +581,7 @@ it.effect(
       const bots: Record<string, BotEntry> = {
         [chiefId]: {
           id: chiefId,
-          title: "Nico",
+          title: "Sam",
           archivedAt: null,
           deletedAt: null,
           botConfig: { enabled: true, muteChildren: false, chief: true, actsForMe: true },
@@ -747,7 +747,6 @@ it.effect(
           ),
         );
 
-      // 1. Transitive reporting Bot (Client Bot -> Agency Bot -> Nico) posts a decision card.
       const ask1 = yield* runWith(
         subBotId,
         nukoBotAskAction({
@@ -757,15 +756,13 @@ it.effect(
       );
       const q1Id = ask1.nukoChat?.questionId;
       assert.isDefined(q1Id);
-      assert.include(ask1.next, "Nico (chief of staff) sees this card first");
+      assert.include(ask1.next, "Sam (chief of staff) sees this card first");
       yield* Effect.yieldNow;
 
-      // Held under Nico: Alex gets no outbox push, no askedHub event, and no Needs You entry.
       assert.deepStrictEqual(yield* outboxIds(), []);
       assert.deepStrictEqual(ownerAskedEvents, []);
       assert.deepStrictEqual(yield* waitingBotIds(), []);
 
-      // Reconcile wakes Nico privately with the card details.
       yield* delivery.reconcile;
       const wake1Id = nukoChiefQuestionWakeMessageId(q1Id!);
       const wake1Cmd = dispatched.find(
@@ -788,7 +785,6 @@ it.effect(
       assert.include(String(wake1Cmd?.text), "0. Yes, merge #740");
       assert.include(String(wake1Cmd?.text), "escalate: true");
 
-      // While Nico is actively working on another turn (even 4 minutes later), the card stays with Nico.
       yield* TestClock.adjust("4 minutes");
       yield* delivery.reconcile;
       assert.deepStrictEqual(yield* outboxIds(), []);
@@ -796,7 +792,6 @@ it.effect(
       assert.deepStrictEqual(yield* waitingBotIds(), []);
       assert.strictEqual(dispatched.filter((cmd) => cmd.messageId === wake1Id).length, 1);
 
-      // Nico answers under standing rules -> Client Bot gets attested chief answer, Alex is never notified.
       const answered1 = yield* runWith(
         chiefId,
         nukoBotQuestionAnswerAction({ questionId: q1Id!, option: 0 }),
@@ -809,12 +804,11 @@ it.effect(
         (cmd) => cmd.type === "message.dispatch" && cmd.threadId === subBotId,
       );
       assert.isDefined(subBotMsg);
-      assert.deepStrictEqual(subBotMsg?.nukoBotTurn, { bot: "Nico", actsForMe: true });
+      assert.deepStrictEqual(subBotMsg?.nukoBotTurn, { bot: "Sam", actsForMe: true });
       assert.deepStrictEqual(yield* outboxIds(), []);
       assert.deepStrictEqual(ownerAskedEvents, []);
       assert.deepStrictEqual(yield* waitingBotIds(), []);
 
-      // 2. Decision outside standing rules (with subject): held for Nico, then escalated to Alex.
       const ask2 = yield* runWith(
         subBotId,
         nukoBotAskAction({
@@ -827,19 +821,16 @@ it.effect(
       assert.isDefined(q2Id);
       yield* Effect.yieldNow;
 
-      // Held under Nico before escalation.
       assert.deepStrictEqual(yield* outboxIds(), []);
       assert.deepStrictEqual(ownerAskedEvents, []);
       assert.deepStrictEqual(yield* waitingBotIds(), []);
 
-      // Escalate rejects mixed answer params.
       const mixedErr = yield* runWith(
         chiefId,
         nukoBotQuestionAnswerAction({ questionId: q2Id!, option: 0, escalate: true }),
       ).pipe(Effect.flip);
       assert.include(mixedErr.message, "Pass escalate alone");
 
-      // Nico escalates -> Alex immediately gets outbox push, askedHub event, and Needs You entry.
       yield* TestClock.adjust("2 minutes");
       const escalated2 = yield* runWith(
         chiefId,
@@ -856,7 +847,6 @@ it.effect(
       );
       assert.deepStrictEqual(yield* waitingBotIds(), [subBotId]);
 
-      // Second escalate is idempotent: no duplicate outbox or askedHub event.
       const escalatedAgain = yield* runWith(
         chiefId,
         nukoBotQuestionAnswerAction({ questionId: q2Id!, escalate: true }),
@@ -865,7 +855,6 @@ it.effect(
       yield* Effect.yieldNow;
       assert.strictEqual(ownerAskedEvents.length, 1);
 
-      // Once escalated, the chief can no longer answer the card and sees it marked ownerOnly.
       const lateChiefAnswer = yield* runWith(
         chiefId,
         nukoBotQuestionAnswerAction({ questionId: q2Id!, option: 0 }),
@@ -877,7 +866,7 @@ it.effect(
           questionId: q2Id!,
           answer: { option: 0 },
           source: "web",
-          answeredBy: { botThreadId: chiefId, name: "Nico" },
+          answeredBy: { botThreadId: chiefId, name: "Sam" },
         })
         .pipe(Effect.flip);
       assert.include(directLateAnswer.message, "Only Alex");
@@ -890,10 +879,8 @@ it.effect(
         true,
       );
 
-      // Clean up q2 so waiting list assertions below stay sharp.
       yield* chat.dismissQuestion({ threadId: subBotId, questionId: q2Id! });
 
-      // 3. Owner-only (draft, RSI, held box) and secret-bearing cards bypass chief review immediately.
       const draftAsk = yield* runWith(
         subBotId,
         nukoBotAskAction({
@@ -914,7 +901,6 @@ it.effect(
         }),
       );
       const secretId = secretAsk.nukoChat!.questionId;
-      // Service-level defense in depth: even if chiefReviewBotId is passed on an RSI card, it goes straight to Alex.
       const { questionId: rsiId } = yield* chat.ask({
         botThreadId: subBotId,
         question: "Approve RSI policy change?",
@@ -934,7 +920,6 @@ it.effect(
           directId,
         );
       }
-      // Chief cannot escalate owner-only or secret cards.
       const draftEscErr = yield* runWith(
         chiefId,
         nukoBotQuestionAnswerAction({ questionId: draftId, escalate: true }),
@@ -957,11 +942,10 @@ it.effect(
         dispatched.find((cmd) => cmd.messageId === nukoChiefQuestionWakeMessageId(rsiId)),
       );
 
-      // 4. Chief's own card and independent Bot's card go straight to Alex.
       const chiefOwnAsk = yield* runWith(
         chiefId,
         nukoBotAskAction({
-          question: "Approve Nico's own plan?",
+          question: "Approve Sam's own plan?",
           options: [{ label: "Yes" }, { label: "No" }],
         }),
       );
@@ -976,8 +960,6 @@ it.effect(
       assert.include(yield* outboxIds(), chiefOwnAsk.nukoChat!.questionId);
       assert.include(yield* outboxIds(), peerAsk.nukoChat!.questionId);
 
-      // 5a. Automatic fallback: chief wake completes without settling the card -> escalates immediately.
-      // Create it before a newer owner-only card so Needs You must pick the escalated card by escalation time.
       const ask3 = yield* runWith(
         subBotId,
         nukoBotAskAction({
@@ -1000,7 +982,6 @@ it.effect(
       yield* delivery.reconcile;
       const wake3Msg = storedMessages.get(`${chiefId}:${nukoChiefQuestionWakeMessageId(q3Id)}`);
       assert.isDefined(wake3Msg);
-      // If a server restart interrupts the wake and dispatches a continuation run, stay with the chief while it runs.
       const wake3RunId = wake3Msg!.runId!;
       runs.get(`${chiefId}:${wake3RunId}`)!.status = "interrupted";
       const contRunId = RunId.make(`run-${++runSeq}`);
@@ -1014,7 +995,6 @@ it.effect(
       yield* delivery.reconcile;
       yield* Effect.yieldNow;
       assert.notInclude(yield* outboxIds(), q3Id);
-      // Once the recovered continuation completes without settling the card, escalate immediately.
       runs.get(`${chiefId}:${contRunId}`)!.status = "completed";
       yield* delivery.reconcile;
       yield* Effect.yieldNow;
@@ -1029,7 +1009,6 @@ it.effect(
       assert.strictEqual(subBotWaiting?.newest?.questionId, q3Id);
       assert.isTrue((subBotWaiting?.newest?.createdAt ?? "") > (newerDraftStored?.createdAt ?? ""));
 
-      // 5b. Automatic fallback: chief stalls past safety ceiling -> escalates to Alex.
       const ask4 = yield* runWith(
         subBotId,
         nukoBotAskAction({
@@ -1045,7 +1024,6 @@ it.effect(
       yield* Effect.yieldNow;
       assert.include(yield* outboxIds(), q4Id);
 
-      // 5c. Automatic fallback: chief is archived while holding a card -> escalates immediately.
       const ask5 = yield* runWith(
         subBotId,
         nukoBotAskAction({

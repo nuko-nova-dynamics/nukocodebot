@@ -410,14 +410,8 @@ export interface QuestionRow {
   readonly answered_by_bot_id: string | null;
   /** Chief-of-staff Bot display name when the chief answered this card; null when the owner answered. */
   readonly answered_by_name: string | null;
-  /**
-   * Chief-of-staff Bot currently holding this open card for triage before it reaches the owner;
-   * null once surfaced to the owner or settled.
-   */
   readonly chief_review_bot_id: string | null;
-  /** ISO deadline after which an unresolved chief-held card escalates to the owner. */
   readonly chief_review_until: string | null;
-  /** ISO time when a chief-held card escalated to the owner; null when never escalated. */
   readonly escalated_at: string | null;
 }
 
@@ -591,7 +585,6 @@ export const clearAnnounceRow = (
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
 
-/** Moves a chief-held open card to the owner; returns the updated row once, or null if already moved. */
 export const escalateQuestionRow = (sql: SqlClient.SqlClient, questionId: string, at: string) =>
   sql<QuestionRow>`
     UPDATE nuko_bot_questions
@@ -603,7 +596,6 @@ export const escalateQuestionRow = (sql: SqlClient.SqlClient, questionId: string
     RETURNING *
   `.pipe(Effect.map((rows) => rows[0] ?? null));
 
-/** Open cards currently held for chief-of-staff review, oldest first. */
 export const listChiefReviewQuestions = (sql: SqlClient.SqlClient) =>
   sql<QuestionRow>`
     SELECT * FROM nuko_bot_questions

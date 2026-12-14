@@ -160,7 +160,6 @@ export interface NukoAskedQuestion {
   readonly status: NukoBotQuestion["status"];
   /** Asked in a list-only turn (a nightly dream's wake): its notification only lists it. */
   readonly listOnly: boolean;
-  /** True while the card is held for chief-of-staff review before surfacing to the owner. */
   readonly chiefReviewPending?: true;
 }
 
@@ -196,11 +195,8 @@ export interface NukoStoredQuestion extends NukoAskedQuestion {
   readonly ownerOnly: boolean;
   /** True while the card is still waiting on linked-machine subject deduplication. */
   readonly announcePending: boolean;
-  /** Chief-of-staff Bot currently holding this card for review, or null when surfaced to the owner. */
   readonly chiefReviewBotId: ThreadId | null;
-  /** ISO safety ceiling after which an unresolved chief-held card escalates to the owner. */
   readonly chiefReviewUntil: string | null;
-  /** ISO time when a chief-held card escalated to the owner; null when never escalated. */
   readonly escalatedAt: string | null;
 }
 
@@ -263,10 +259,6 @@ export class NukoBotChat extends Context.Service<
       readonly subject?: string;
       /** No notification yet: the caller calls `announce` once the card is known to stand. */
       readonly holdAnnounce?: boolean;
-      /**
-       * Live chief-of-staff Bot that holds this card for triage before it reaches the owner.
-       * Ignored for owner-only or secret-bearing cards.
-       */
       readonly chiefReviewBotId?: ThreadId;
     }) => Effect.Effect<
       {
@@ -290,16 +282,11 @@ export class NukoBotChat extends Context.Service<
       NukoBotChatError
     >;
     readonly asked: Stream.Stream<NukoAskedQuestion>;
-    /** Each reporting Bot's question entering chief-of-staff review, as it stands. */
     readonly chiefReview: Stream.Stream<NukoStoredQuestion>;
     /** Notifies the owner (or chief) of a card asked with `holdAnnounce`, if it is still open, once. */
     readonly announce: (questionId: string) => Effect.Effect<void, NukoBotChatError>;
     /** Announces cards held longer than two minutes, such as by an ask that was cut off. */
     readonly announceStale: Effect.Effect<void, NukoBotChatError>;
-    /**
-     * Releases a chief-held open card to the owner: clears its chief hold, stages durable user
-     * push delivery, and notifies owner surfaces once. False when already surfaced or settled.
-     */
     readonly escalateToOwner: (questionId: string) => Effect.Effect<boolean, NukoBotChatError>;
     readonly findQuestion: (
       questionId: string,
