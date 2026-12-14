@@ -155,9 +155,10 @@ jobs:
           node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
 
       # On a PR the lint job runs the guard. On main it compares with the commit before the push
-      # and takes the waiver from the merged PR, if the push came from one.
+      # and takes the waiver from the merged PR, if the push came from one. A push that creates
+      # main (the first push to a new copy) has no commit before it, so there is nothing to compare.
       - name: Regression deletion guard
-        if: ${{ github.event_name == 'push' }}
+        if: ${{ github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' }}
         env:
           GH_TOKEN: ${{ github.token }}
           API: ${{ github.api_url }}/repos/${{ github.repository }}/commits/${{ github.sha }}/pulls
