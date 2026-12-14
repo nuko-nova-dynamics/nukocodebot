@@ -956,7 +956,14 @@ internal class SelectionAwareEditText(
 
   override fun onTextContextMenuItem(id: Int): Boolean {
     val historyAction = historyActionFor(id)
-    if (historyAction != null) return !readOnly && runHistoryAction(id, historyAction)
+    return if (historyAction != null) {
+      !readOnly && runHistoryAction(id, historyAction)
+    } else {
+      handleContextMenuItem(id)
+    }
+  }
+
+  private fun handleContextMenuItem(id: Int): Boolean {
     val pasting = id == android.R.id.paste || id == android.R.id.pasteAsPlainText
     if (readOnly && (id == android.R.id.cut || pasting)) {
       return false
