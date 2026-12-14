@@ -1,14 +1,4 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date, effecttsgo/global-fetch -- Standalone CI entry point that runs with Node built-ins only.
-/**
- * The GitHub Actions catch-up (`.github/workflows/nuko-catch-up.yml`) around `catch-up.ts`.
- *
- * - `sandbox`: a catch-up sandbox (bare origin and upstream clones) on the runner's checkout.
- * - `status`: whether `catch-up.ts prepare` found nothing to merge, a clean merge, or conflicts.
- * - `bundle`: a git bundle of the prepared merge, or of the commit `verify` passed.
- * - `resolve`: the conflict agent and its Codex review, through the model proxy. No shell.
- * - `push`: checks the verified commit against the trusted merge, then pushes it with its
- *   acceptance record (`publishCatchUp`), or prints that push with `--dry-run`.
- */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -38,7 +28,6 @@ type Prepared = HandState & {
   } | null;
 };
 
-/** What the conflict job hands the push job: the merge it made and the review of its hand edits. */
 type Resolution = {
   commit: string;
   hand: HandResolved | null;
@@ -47,7 +36,6 @@ type Resolution = {
 };
 
 const { values, positionals } = NodeUtil.parseArgs({
-  // Tests import the checks; only the entry point reads the command line.
   args: import.meta.main ? undefined : [],
   allowPositionals: true,
   options: {
@@ -87,10 +75,6 @@ const pendingMerge = (cwd: string) =>
   run(cwd, "git", ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).status === 0;
 const catalog = /^apps\/(?:web|mobile|desktop)\/src\/i18n\/translations\/[^/]+\.json$/;
 
-/**
- * Bare origin and upstream clones inside the sandbox, which `catch-up.ts --sandbox` requires,
- * that borrow the checkout's objects instead of copying them.
- */
 function sandbox() {
   const dir = NodePath.resolve(need("sandbox"));
   const source = NodeFS.realpathSync(need("source"));
@@ -117,12 +101,10 @@ function sandbox() {
   const repo = NodePath.join(dir, "repo");
   git(dir, "clone", "--quiet", "--shared", "--no-checkout", origin, repo);
   git(repo, "remote", "add", "upstream", upstream);
-  // The agent reads each conflict with the merge base's version between the two sides.
   git(repo, "config", "merge.conflictStyle", "zdiff3");
   console.log(repo);
 }
 
-/** `prepare`'s outcome as `key=value` lines for `$GITHUB_OUTPUT`. */
 function status() {
   const file = stateFile();
   if (!NodeFS.existsSync(file)) {
@@ -135,7 +117,6 @@ function status() {
   if (conflicted) console.log(`unresolved=${unstaged(cwd).length}`);
 }
 
-/** Bundles the worktree's commit under `--ref`: the prepared clean merge, or the verified commit. */
 function bundle() {
   const state = json<Prepared>(stateFile());
   const { cwd, base, tips, verdict } = state;
@@ -157,9 +138,6 @@ function bundle() {
   console.log(`tree=${treeOf(cwd, head)}`);
 }
 
-// ---------------------------------------------------------------------------------------------
-// The conflict agent and its review. Only this command talks to the model proxy.
-
 function proxy() {
   const url = process.env.CATCHUP_PROXY_URL?.replace(/\/+$/, "");
   const key = process.env.CATCHUP_PROXY_KEY;
@@ -168,7 +146,6 @@ function proxy() {
   return { url, key };
 }
 
-/** Numeric parts of a model ID, newest first when compared; an 8-digit date part is ignored. */
 const versionOf = (id: string) =>
   (id.match(/\d+/g) ?? []).filter((part) => part.length < 8).map(Number);
 const newer = (a: string, b: string) => {
@@ -180,7 +157,6 @@ const newer = (a: string, b: string) => {
   return a < b ? -1 : 1;
 };
 
-/** The override if the proxy lists it, else the newest listed model of `family`. */
 export function pickModel(ids: readonly string[], family: RegExp, override?: string) {
   if (override) {
     if (!ids.includes(override)) throw new Error(`The model proxy does not list ${override}.`);
@@ -220,10 +196,6 @@ function spawn(
   return result.stdout;
 }
 
-/**
- * Runs Claude Code headless in the worktree with file tools only: no shell, no web, no hooks,
- * project settings or MCP servers from the merge. Returns its last message.
- */
 function agent(cwd: string, model: string, prompt: string) {
   const { url, key } = proxy();
   const output = spawn(
@@ -266,7 +238,6 @@ function agent(cwd: string, model: string, prompt: string) {
   return reply.result ?? "";
 }
 
-/** Runs Codex read-only in the worktree at high effort. Returns its last message. */
 function codex(cwd: string, model: string, prompt: string) {
   const { url } = proxy();
   const home = NodeFS.mkdtempSync(NodePath.join(process.env.RUNNER_TEMP ?? "/tmp", "codex-"));
@@ -309,7 +280,6 @@ function codex(cwd: string, model: string, prompt: string) {
   return NodeFS.readFileSync(last, "utf8");
 }
 
-/** The "Resolving a merge" rules from this checkout's (Nuko main's) CATCHING-UP.md. */
 function mergeRules() {
   const doc = NodeFS.readFileSync(
     NodePath.join(import.meta.dirname, "../../docs/nuko/CATCHING-UP.md"),
@@ -321,7 +291,6 @@ function mergeRules() {
 const noShell =
   "You have file tools only: no shell, so do not try to run git, installs, builds or tests. A later job regenerates the lockfile, branding and translation catalogs and runs every check. If a path should be deleted, end your reply with one line per path: `DELETE <path>`.";
 
-/** Deletes the conflicted paths the agent named, and refuses any other. */
 function applyDeletions(cwd: string, reply: string, allowed: ReadonlySet<string>) {
   for (const [, path] of reply.matchAll(/^DELETE (.+)$/gm)) {
     if (!path || !allowed.has(path.trim()))
@@ -330,7 +299,6 @@ function applyDeletions(cwd: string, reply: string, allowed: ReadonlySet<string>
   }
 }
 
-/** Stages the agent's work and commits the merge, or amends it after a review round. */
 function commitMerge(state: Prepared, amend: boolean) {
   const { cwd, base, tips } = state;
   git(cwd, "add", "-A");
@@ -348,7 +316,6 @@ function commitMerge(state: Prepared, amend: boolean) {
   const commit = git(cwd, "rev-parse", "HEAD");
   if (parents(cwd, commit).join(" ") !== `${base} ${tips.main}`)
     throw new Error("The merge commit does not have Nuko main and upstream main as its parents.");
-  // A fresh copy of the prepared state, so each round classifies the current merge commit.
   const fresh = json<Prepared>(stateFile());
   classifyResolutions(fresh);
   return { commit, hand: handResolvedAt(fresh, commit), paths: fresh.handResolved ?? [] };
@@ -381,10 +348,6 @@ function parseVerdict(reply: string) {
   return { verdict, blockers: count("blocker"), shoulds: count("should") };
 }
 
-/**
- * Resolves the prepared merge's conflicts with the agent, then has Codex review the paths the
- * agent resolved by hand, at most three rounds, as the local catch-up routine does.
- */
 async function resolve() {
   const state = json<Prepared>(stateFile());
   const { cwd, base, tips } = state;
@@ -399,7 +362,6 @@ async function resolve() {
   };
   console.log(`Agent model ${models.agent}, review model ${models.review} (high effort).`);
 
-  // Translation catalogs are never resolved by hand: upstream's version, and verify regenerates.
   for (const file of unstaged(cwd).filter((path) => catalog.test(path))) {
     git(cwd, "checkout", "--theirs", "--", file);
     git(cwd, "add", "--", file);
@@ -487,14 +449,6 @@ ${noShell}`,
   console.log(JSON.stringify(resolution, null, 2));
 }
 
-// ---------------------------------------------------------------------------------------------
-// The push. Runs in the checkout of Nuko main, after every check passed.
-
-/**
- * The checks on what the push job pushes. `merge` comes from a job that ran no upstream code; the
- * verified commit comes from a job that did, so it may only be that merge, or one commit on top
- * of a merge with the same tree (the regeneration), and must match what macOS verified.
- */
 export function checkCandidate(options: {
   cwd: string;
   base: string;
@@ -531,7 +485,6 @@ export function checkCandidate(options: {
       )?.fingerprint;
     if (at(merge) !== hand.fingerprint)
       throw new Error("The reviewed paths' contents in the merge differ from the review record.");
-    // The regeneration must not change what Codex reviewed.
     const refusal = reviewRefusal(
       { ...hand, fingerprint: at(verified)! },
       resolution?.review ?? undefined,
@@ -540,7 +493,6 @@ export function checkCandidate(options: {
   }
 }
 
-/** Checks the acceptance commit a push would create, in acceptance.ts's record format. */
 export function checkAcceptance(
   cwd: string,
   accepted: string,
@@ -575,7 +527,6 @@ async function push() {
   const resolution = values.resolution ? json<Resolution>(values.resolution) : undefined;
   checkCandidate({ cwd, base, upstream, merge, verified, macTree: need("mac-tree"), resolution });
 
-  // Upstream's own main still contains the commit, and it continues the last accepted one.
   gitFetch(cwd, "--no-tags", upstreamUrl, "+refs/heads/main:refs/remotes/upstream/main");
   if (!ancestor(cwd, upstream, "refs/remotes/upstream/main"))
     throw new Error(`Upstream main no longer contains ${upstream}.`);
@@ -594,7 +545,6 @@ async function push() {
     upstreamMain: upstream,
     acceptance: previous,
     moves: 0,
-    // A main that moved needs a new merge and new checks: the next run starts over.
     maxMoves: 0,
     beforePush: () => {},
     absorb: () => Promise.reject(new Error("Nuko main moved during the run.")),

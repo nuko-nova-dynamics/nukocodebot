@@ -287,7 +287,7 @@ jobs:
         run: |
           export VITE_PLUS_BIN_DIR=$HOME/.vite-plus/bin
           mkdir -p "$RUNNER_TEMP/verified"
-          node scripts/nuko/catch-up.ts verify --sandbox "$SANDBOX" --repo "$SANDBOX/repo"
+          NUKO_INSTALL_BROWSERS=1 node scripts/nuko/catch-up.ts verify --sandbox "$SANDBOX" --repo "$SANDBOX/repo"
           node scripts/nuko/catch-up.ts review --sandbox "$SANDBOX" --repo "$SANDBOX/repo"
           node scripts/nuko/catch-up-ci.ts bundle --sandbox "$SANDBOX" --verified \
             --ref refs/catch-up/verified --out "$RUNNER_TEMP/verified/verified.bundle" \

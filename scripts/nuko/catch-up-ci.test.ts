@@ -16,7 +16,6 @@ const git = (cwd: string, ...args: ReadonlyArray<string>) =>
     { cwd, encoding: "utf8" },
   ).trim();
 
-/** Nuko main and upstream main from one root, and their merge. */
 function fixture() {
   const cwd = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-catch-up-ci-"));
   const write = (file: string, text: string) => {

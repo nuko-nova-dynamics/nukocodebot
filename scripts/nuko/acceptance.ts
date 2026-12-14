@@ -80,7 +80,6 @@ export async function publishCatchUp(options: {
     main: string,
     moves: number,
   ) => Promise<{ commit: string } | { conflicts: readonly string[] }>;
-  /** Stops before the push and returns its arguments instead. */
   dryRun?: boolean;
 }): Promise<
   | { commit: string; tree: string; base: string; push?: string[] }
