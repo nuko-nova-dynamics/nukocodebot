@@ -45,7 +45,14 @@ import {
 } from "./maintenance.ts";
 import { startCatchUpAgent } from "./install-routine.ts";
 import { NoBuildHost, remoteRegenerate } from "./remote-build.ts";
-import { ancestor, preserveOwnedBots, resolveMerge, unstaged, verifyMigrations } from "./merge.ts";
+import {
+  ancestor,
+  dropDeletedUpstreamDocs,
+  preserveOwnedBots,
+  resolveMerge,
+  unstaged,
+  verifyMigrations,
+} from "./merge.ts";
 import { verifyOnMac } from "./mac-verify.ts";
 import {
   classifyResolutions,
@@ -461,6 +468,9 @@ await job(
               note(message);
               console.log(message);
             }
+            const droppedDocs = dropDeletedUpstreamDocs(cwd, tip);
+            if (droppedDocs.length > 0)
+              note(`Kept deleted upstream docs deleted: ${JSON.stringify(droppedDocs)}`);
           }
           // A host that runs Bots rebrands with its installed build instead of installing.
           const tools = hosts.length > 0 ? (existingBuild(root, "current") ?? null) : undefined;

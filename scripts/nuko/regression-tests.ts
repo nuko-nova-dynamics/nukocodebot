@@ -1,5 +1,5 @@
 // Shared parsing for regression test files (`*.regression.test.ts`), used by the
-// deletion guard and the suite runner. See docs/nuko/regression-suite.md.
+// deletion guard and the suite runner.
 
 export const REGRESSION_FILE = /\.regression\.test\.[cm]?[jt]sx?$/;
 

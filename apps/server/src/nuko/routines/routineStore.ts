@@ -40,11 +40,8 @@ const ROUTINE_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["paused_with_bot", "INTEGER NOT NULL DEFAULT 0"],
   ["kind", "TEXT"],
   ["approval_json", "TEXT"],
-  // Null on routines made before this column: `settleRoutineModels` decides them once.
   ["own_model", "INTEGER"],
-  // JSON ModelSelection: the model a run takes when the routine's own model is no longer offered.
   ["fallback_model_json", "TEXT"],
-  // A webhook routine's runs get the Bot's MCP servers and secrets only when this is on.
   ["bot_servers", "INTEGER NOT NULL DEFAULT 0"],
   ["memory_tools", "INTEGER NOT NULL DEFAULT 0"],
   ["consecutive_failures", "INTEGER NOT NULL DEFAULT 0"],
@@ -55,11 +52,8 @@ const ROUTINE_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["last_heartbeat_hash", "TEXT"],
   ["last_attention_sig", "TEXT"],
   ["last_attention_at", "TEXT"],
-  // Null: follow defaultPauseWhenAway; 0: keep running while away; 1: pause while away.
   ["pause_when_away", "INTEGER"],
-  // Paused automatically by Nuko because the user was away; cleared on resume or keep-paused.
   ["paused_while_away", "INTEGER NOT NULL DEFAULT 0"],
-  // The last wake for failed launches in a row: when, and for which error. Cleared by a launch.
   ["launch_wake_at", "TEXT"],
   ["launch_wake_sig", "TEXT"],
 ];
@@ -72,7 +66,6 @@ const RUN_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["failure_sig", "TEXT"],
   ["failure_epoch", "INTEGER"],
   ["heartbeat_hash", "TEXT"],
-  // 1: the result's first line was a needs-now marker for the owner at settlement. Null before.
   ["needs_owner_now", "INTEGER"],
 ];
 
@@ -89,7 +82,6 @@ export const ensureRoutineTables = Effect.fn("RoutineStore.ensureTables")(functi
       last_result_thread_id TEXT
     )
   `;
-  // Columns added after the table first shipped on a dev build.
   const present = new Set(
     (yield* sql<{ name: string }>`PRAGMA table_info(nuko_routines)`).map((column) => column.name),
   );
@@ -125,14 +117,12 @@ export const ensureRoutineTables = Effect.fn("RoutineStore.ensureTables")(functi
       yield* sql.unsafe(`ALTER TABLE nuko_routine_runs ADD COLUMN ${name} ${type}`);
     }
   }
-  // Built-in routines the server set up once on its own, so one the user deleted stays deleted.
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_routine_defaults (
       name TEXT PRIMARY KEY,
       created_at TEXT NOT NULL
     )
   `;
-  // Singleton state for away-pause tracking across restarts.
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_away_state (
       id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -198,23 +188,15 @@ export interface RoutineOwnerRow {
   /** A webhook routine's runs may use the Bot's MCP servers and secrets. */
   readonly botServers: boolean;
   readonly memoryTools: boolean;
-  /** Count of consecutive identical failures on this routine. */
   readonly consecutiveFailures: number;
-  /** Normalized signature of the last failure, used to detect repeating identical failures. */
   readonly lastFailureSig: string | null;
-  /** Monotonic streak epoch incremented whenever failures are reset on edit or re-enable. */
   readonly failureEpoch: number;
-  /** Occurrence awaiting task disable before its auto-pause wake is queued. */
   readonly autoPauseOccurrenceId: string | null;
-  /** Snapshot fingerprint of the last non-failed settled heartbeat; skips unchanged ticks. */
   readonly lastHeartbeatHash: string | null;
-  /** Normalized signature of the last delivered attention wake, for duplicate-wake suppression. */
   readonly lastAttentionSig: string | null;
-  /** ISO timestamp of the last delivered attention wake. */
   readonly lastAttentionAt: string | null;
   /** Explicit per-routine override for pausing while away; null uses the safe default. */
   readonly pauseWhenAway: boolean | null;
-  /** True while this routine is paused automatically because the user was away. */
   readonly pausedWhileAway: boolean;
 }
 
@@ -295,13 +277,11 @@ export const insertRoutineOwner = (
     ON CONFLICT (task_id) DO NOTHING
   `.pipe(Effect.asVoid);
 
-/** Whether the server already set up the built-in routine `name` once. */
 export const routineDefaultDone = (sql: SqlClient.SqlClient, name: string) =>
   sql<{ name: string }>`SELECT name FROM nuko_routine_defaults WHERE name = ${name}`.pipe(
     Effect.map((rows) => rows.length > 0),
   );
 
-/** Records that `name` is set up, once it exists, so a deleted one is not made again. */
 export const markRoutineDefaultDone = (sql: SqlClient.SqlClient, name: string, at: string) =>
   sql`
     INSERT INTO nuko_routine_defaults (name, created_at) VALUES (${name}, ${at})
@@ -407,7 +387,6 @@ export const resetRoutineFailures = Effect.fn("RoutineStore.resetFailures")(func
   yield* clearRoutinePreCheckBaseline(sql, taskId).pipe(Effect.ignore);
 });
 
-/** Routines whose auto-pause disable still needs to be completed before announcing the pause. */
 export const pendingAutoPauses = (sql: SqlClient.SqlClient) =>
   sql<{ task_id: string; auto_pause_occurrence_id: string }>`
     SELECT task_id, auto_pause_occurrence_id FROM nuko_routines
@@ -469,7 +448,6 @@ export const commitAutoPauseWake = Effect.fn("RoutineStore.commitAutoPauseWake")
   );
 });
 
-/** Rows whose scheduled task was deleted, from Settings or the tab. */
 export const pruneRoutineOwners = Effect.fn("RoutineStore.prune")(function* (
   sql: SqlClient.SqlClient,
 ) {
@@ -478,7 +456,6 @@ export const pruneRoutineOwners = Effect.fn("RoutineStore.prune")(function* (
   yield* pruneDreamRuns(sql);
 });
 
-/** Deletes routine owner, occurrence, and dream snapshot rows for one deleted task only. */
 export const deleteRoutineOwner = Effect.fn("RoutineStore.deleteOwner")(function* (
   sql: SqlClient.SqlClient,
   taskId: ScheduledTaskId,
@@ -491,12 +468,8 @@ export const deleteRoutineOwner = Effect.fn("RoutineStore.deleteOwner")(function
   );
 });
 
-// One row per time a routine came due, written before its worker launches.
-
-/** Why a run ends without a result when someone else continues its worker first. */
 export const HANDED_OFF_REASON = "Someone else continued this run before it had a result.";
 
-/** Occurrences whose worker started, including one handed off before its result. */
 const startedWorker = (sql: SqlClient.SqlClient) => sql`(
   state IN ('launching', 'running', 'settled')
   OR (state = 'abandoned' AND skip_reason = ${HANDED_OFF_REASON})
@@ -595,16 +568,8 @@ export const insertOccurrence = (
   `.pipe(Effect.andThen(pruneOccurrences(sql, occurrence.taskId)));
 };
 
-/**
- * How many finished occurrences a routine keeps. Far more than the run list shows, and more than
- * any replayed delivery reaches back, so the insert's occurrence-id check still holds.
- */
 const ROUTINE_RUNS_KEPT = 100;
 
-/**
- * Deletes a routine's oldest finished occurrences beyond `keep`. An occurrence still launching or
- * running, whose wake has not reached the Bot, or that is the newest started run, is never deleted.
- */
 const pruneOccurrences = (
   sql: SqlClient.SqlClient,
   taskId: ScheduledTaskId,
@@ -622,7 +587,6 @@ const pruneOccurrences = (
         AND state IN ('settled', 'skipped', 'abandoned')
         AND wake_state <> 'pending'
     )
-    -- The newest started run sets the hourly limit for webhook routines (lastStartedAt).
     AND occurrence_id NOT IN (
       SELECT occurrence_id FROM nuko_routine_runs
       WHERE task_id = ${taskId} AND ${startedWorker(sql)}
@@ -640,7 +604,6 @@ export const findOccurrenceByThread = (sql: SqlClient.SqlClient, threadId: Threa
     Effect.map((rows) => (rows[0] === undefined ? null : occurrenceFromRow(rows[0]))),
   );
 
-/** Occurrences of a routine still launching or running, newest first. */
 export const activeOccurrences = (sql: SqlClient.SqlClient, taskId: ScheduledTaskId) =>
   sql<OccurrenceRow>`
     SELECT * FROM nuko_routine_runs
@@ -648,7 +611,6 @@ export const activeOccurrences = (sql: SqlClient.SqlClient, taskId: ScheduledTas
     ORDER BY started_at DESC
   `.pipe(Effect.map((rows) => rows.map(occurrenceFromRow)));
 
-/** When the routine last started a worker, for the hourly limit on webhooks. */
 export const lastStartedAt = (sql: SqlClient.SqlClient, taskId: ScheduledTaskId) =>
   sql<{ started_at: string | null }>`
     SELECT MAX(started_at) AS started_at FROM nuko_routine_runs
@@ -670,7 +632,6 @@ export const previousRunFailed = (
     ORDER BY started_at DESC LIMIT 1
   `.pipe(Effect.map((rows) => rows[0]?.result_kind === "failed"));
 
-/** Every occurrence that still owes something: a launch, a result or a wake. */
 export const unfinishedOccurrences = (sql: SqlClient.SqlClient) =>
   sql<OccurrenceRow>`
     SELECT * FROM nuko_routine_runs
@@ -678,7 +639,6 @@ export const unfinishedOccurrences = (sql: SqlClient.SqlClient) =>
     ORDER BY started_at ASC
   `.pipe(Effect.map((rows) => rows.map(occurrenceFromRow)));
 
-/** Updates the checklist parts recorded for an occurrence (e.g. when a lost one-time launch recovers). */
 export const updateOccurrenceChecklistParts = (
   sql: SqlClient.SqlClient,
   occurrenceId: string,
@@ -706,8 +666,6 @@ export const markOccurrence = (
       `;
       const row = marked[0];
       if (row === undefined) return;
-      // A run that started or was dropped after the last launch-failure wake ends that row of
-      // failed launches (recorded by `recordLaunchFailure`), so the next row wakes the Bot again.
       yield* sql`
         UPDATE nuko_routines SET launch_wake_at = NULL, launch_wake_sig = NULL
         WHERE task_id = ${row.task_id} AND launch_wake_at IS NOT NULL
@@ -716,11 +674,8 @@ export const markOccurrence = (
     }),
   );
 
-/** Starts the skip reason of a run that could not start its worker thread. */
 const LAUNCH_FAILED_PREFIX = "Could not start: ";
-/** The Bot hears about a routine that cannot start from this many failed launches in a row. */
 const LAUNCH_FAILURE_WAKE_STREAK = 2;
-/** While the same launch error repeats, the Bot hears about it again after this long. */
 const LAUNCH_FAILURE_REWAKE_MS = 6 * 60 * 60 * 1_000;
 const LAUNCH_FAILURE_REASON_MAX_CHARS = 1_000;
 
@@ -746,14 +701,12 @@ export const launchFailureReason = (error: unknown): string => {
         ? (current as { readonly cause?: unknown }).cause
         : undefined;
   }
-  // The reason goes to the Bot and the Routines tab, so a secret in a nested error stays out.
   const joined = maskSecretsIn(parts.join(" ")).text || "The launch failed.";
   return joined.length <= LAUNCH_FAILURE_REASON_MAX_CHARS
     ? joined
     : `${joined.slice(0, LAUNCH_FAILURE_REASON_MAX_CHARS - 1)}…`;
 };
 
-/** The wake a Bot gets when its routine keeps failing to start; it has no run thread to link. */
 const launchFailureWake = (input: {
   readonly title: string;
   readonly taskId: string;
@@ -782,7 +735,6 @@ export const recordLaunchFailure = (
   sql: SqlClient.SqlClient,
   input: {
     readonly occurrenceId: string;
-    /** The routine's title, for the wake. */
     readonly title: string;
     readonly reason: string;
     readonly at: string;
@@ -791,7 +743,6 @@ export const recordLaunchFailure = (
   sql.withTransaction(
     Effect.gen(function* () {
       const skipReason = `${LAUNCH_FAILED_PREFIX}${input.reason}`;
-      // Run ids, times and sizes differ on every run, so they are left out of what "same error" means.
       const sig = failureSignature(
         input.reason
           .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu, "<id>")
@@ -805,7 +756,6 @@ export const recordLaunchFailure = (
       `;
       const taskId = marked[0]?.task_id;
       if (taskId === undefined) return { streak: 0, wake: false };
-      // A routine edited or turned back on starts a new count, as its run failures do.
       const recent = yield* sql<{
         occurrence_id: string;
         state: OccurrenceState;
@@ -820,7 +770,6 @@ export const recordLaunchFailure = (
         ORDER BY started_at DESC, rowid DESC
         LIMIT 50
       `;
-      // Count from this run back: an older run that started fine, or a newer one in flight, ends it.
       const self = recent.findIndex((row) => row.occurrence_id === input.occurrenceId);
       if (self === -1) return { streak: 0, wake: false };
       const streakRows: Array<(typeof recent)[number]> = [];
@@ -947,13 +896,11 @@ export const settleOccurrence = (
             wake_state = ${effectiveWakeText === null ? "none" : "pending"},
             wake_text = ${effectiveWakeText}, wake_summary = ${effectiveWakeSummary},
             handled_at = NULL,
-            -- A replaced result's wake is a new message; the first one's id is already used.
             wake_id = CASE WHEN state = 'settled'
               THEN ${replacedWakeId}
               ELSE COALESCE(${explicitWakeId}, wake_id) END
         WHERE occurrence_id = ${occurrence.occurrenceId}
           AND (state IN ('launching', 'running')
-            -- A result recorded before turns were numbered came from the first turn.
             OR (state = 'settled' AND COALESCE(result_run_ordinal, 1) < ${result.runOrdinal}))
         RETURNING occurrence_id
       `;
@@ -965,7 +912,6 @@ export const settleOccurrence = (
           autoPauseOccurrenceId: null as string | null,
         };
       }
-      // Only the latest occurrence's result shows; an older run finishing late leaves it alone.
       yield* sql`
         UPDATE nuko_routines
         SET last_result_kind = ${result.kind}, last_result_text = ${result.text},
@@ -1015,7 +961,6 @@ export const settleOccurrence = (
       const epoch = ownersBefore[0]?.failure_epoch ?? 0;
       const existingPendingId = ownersBefore[0]?.auto_pause_occurrence_id ?? null;
       const lastAutoPausedId = ownersBefore[0]?.last_auto_paused_occurrence_id ?? null;
-      // Include unsettled started runs so an in-flight run blocks bridging older and newer failures.
       const recent = yield* sql<{
         occurrence_id: string;
         state: OccurrenceState;
@@ -1051,8 +996,6 @@ export const settleOccurrence = (
           streak += 1;
         }
       }
-      // Pin auto-pause to an existing pending occurrence or the newest failing occurrence (never
-      // an older one), and allow an interrupted run revealing a streak of 5 to trigger it too.
       const targetPauseId =
         result.autoPauseAt != null && streak >= result.autoPauseAt && newest !== undefined
           ? existingPendingId !== null
@@ -1063,9 +1006,6 @@ export const settleOccurrence = (
           : null;
       const autoPausePending = targetPauseId !== null;
       if (autoPausePending) {
-        // Hold this occurrence's wake only when it is the occurrence carrying the pause notice.
-        // Leave `pending_json` unchanged until `commitAutoPauseWake` confirms the disable write
-        // succeeded, so a recovered routine's pending schedule approval is never flipped to paused.
         if (targetPauseId === occurrence.occurrenceId) {
           yield* sql`
             UPDATE nuko_routine_runs
@@ -1095,9 +1035,6 @@ export const settleOccurrence = (
             WHERE occurrence_id = ${occurrence.occurrenceId}
           `;
         }
-        // Preserve a pending auto-pause independently of transient streak changes, and never
-        // discard its notice once the task is already disabled; cancel only if the task is still
-        // enabled and the pending occurrence itself or a newer occurrence completed cleanly.
         let clearPendingPause = false;
         if (existingPendingId !== null && result.kind !== "failed") {
           const taskRows = yield* sql<{ enabled: number }>`
@@ -1144,7 +1081,6 @@ export const markWake = (
       AND COALESCE(wake_id, 'routine-wake:' || occurrence_id) = ${occurrence.wakeId}
   `.pipe(Effect.asVoid);
 
-/** Per routine: the latest occurrence that did not run, and the run in progress. */
 export const occurrenceSummaries = Effect.fn("RoutineStore.occurrenceSummaries")(function* (
   sql: SqlClient.SqlClient,
 ) {
@@ -1162,7 +1098,6 @@ export const occurrenceSummaries = Effect.fn("RoutineStore.occurrenceSummaries")
   return { skips, active };
 });
 
-// A run's result or reason, clipped like the routine's last result.
 const RUN_TEXT_MAX_CHARS = 1_000;
 
 /** Every routine's latest `perRoutine` occurrences and any still running, newest first. */
@@ -1190,7 +1125,6 @@ export const recentOccurrences = Effect.fn("RoutineStore.recentOccurrences")(fun
       SELECT *, ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY started_at DESC) AS position
       FROM nuko_routine_runs
     )
-    -- A run still in progress stays listed, even behind many skips it caused.
     WHERE position <= ${perRoutine} OR state IN ('launching', 'running')
     ORDER BY task_id, started_at DESC
   `;
@@ -1208,9 +1142,7 @@ export const recentOccurrences = Effect.fn("RoutineStore.recentOccurrences")(fun
       resultKind: row.result_kind,
       text,
       threadId: row.thread_id === null ? null : ThreadId.make(row.thread_id),
-      // A result with no wake never waited on the Bot: it found nothing, or went to the owner directly.
       handled: row.handled_at !== null || (row.state === "settled" && row.wake_state === "none"),
-      // A run settled before this was recorded is read with the owner's name, which clients lack.
       needsOwnerNow:
         row.needs_owner_now === null
           ? routineNeedsOwnerNow(text, nukoOwner().name)
@@ -1254,7 +1186,6 @@ export const markHandled = (
       AND COALESCE(wake_id, 'routine-wake:' || occurrence_id) = ${wake.wakeId}
   `.pipe(Effect.asVoid);
 
-/** Worker threads of runs that started since `since`, for clients to keep quiet. */
 export const recentRunThreadIds = (sql: SqlClient.SqlClient, since: string) =>
   sql<{ thread_id: string }>`
     SELECT thread_id FROM nuko_routine_runs
@@ -1283,8 +1214,6 @@ export const routineRunOwner = (sql: SqlClient.SqlClient, threadId: string) =>
         ? null
         : {
             botThreadId: ThreadId.make(rows[0].bot_thread_id),
-            // Morning brief, voice check, and nightly dream runs are read-only reflections from
-            // server-assembled snapshots and need no MCP server.
             servers:
               rows[0].brief !== 1 &&
               (!rows[0].occurrence_id.includes(":webhook:") || rows[0].bot_servers === 1),
@@ -1292,10 +1221,6 @@ export const routineRunOwner = (sql: SqlClient.SqlClient, threadId: string) =>
     ),
   );
 
-/**
- * A morning-brief, voice-check, or nightly-dream run's worker thread: it reads a server-assembled
- * snapshot and gets no MCP server at all.
- */
 export const isMorningBriefRun = (sql: SqlClient.SqlClient, threadId: string) =>
   sql<{ brief: number }>`
     SELECT 1 AS brief
@@ -1338,7 +1263,6 @@ export const isRoutineRunThread = (sql: SqlClient.SqlClient, threadId: string) =
     Effect.map((rows) => rows.length > 0),
   );
 
-/** Whether `threadId` is a nightly dream's worker. */
 export const isDreamRunThread = (sql: SqlClient.SqlClient, threadId: string) =>
   sql<{ one: number }>`
     SELECT 1 AS one FROM nuko_routine_runs r

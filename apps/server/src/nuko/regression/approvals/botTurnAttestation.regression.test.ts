@@ -1,7 +1,6 @@
 /**
  * Protected regression tests: a worker trusts only Nuko's record of a Bot's turn. The
  * status-notice case lives in regression/bot-messaging/botTurnAttestation.regression.test.ts.
- * See docs/nuko/regression-suite/approvals-behest-merge-gate.md.
  */
 import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";

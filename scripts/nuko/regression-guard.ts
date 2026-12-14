@@ -1,6 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- Standalone maintenance tooling that runs with Node built-ins only.
 // Fails when a branch removes, disables or renames away a regression test that its base has,
-// unless the PR body waives that test's tag. See docs/nuko/regression-suite.md.
+// unless the PR body waives that test's tag.
 //
 //   node scripts/nuko/regression-guard.ts --base <ref> [--pr-body-file <file>]
 //

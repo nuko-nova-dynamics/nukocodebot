@@ -86,7 +86,6 @@ export interface NukoToolInventory {
   readonly nukoServers: Readonly<Record<string, McpServerConfig>>;
   /** Keyed by `environmentId/projectId`. Absent: not on this machine. Null: gone or unreadable. */
   readonly projects: ReadonlyMap<string, NukoProjectInventory | null>;
-  /** The Bot's secrets as this machine's secret store answered. */
   readonly secrets: ReadonlyMap<string, { readonly value: string } | { readonly error: string }>;
   /** The server process's own environment, which T3 also reads for `${NAME}`. */
   readonly environment: (name: string) => string | undefined;
@@ -96,7 +95,6 @@ export interface NukoToolInventory {
   readonly disabledSkills?: ReadonlyArray<string> | undefined;
 }
 
-/** A source of skills or of servers that Nuko could not read here, and what it could not read. */
 export interface NukoUnreadableSource {
   readonly kind: "skill" | "mcpServer";
   readonly from: NukoBotToolSource;
@@ -116,7 +114,6 @@ export interface NukoServerReport {
 
 export const NUKO_SERVER_FAILED_STARTS_MAX = 3;
 
-/** A server only another provider's config defines, and that provider's name. */
 export interface NukoOtherServer {
   readonly provider: string;
   readonly transport: McpServerTransport | { readonly unsupported: string };
@@ -133,7 +130,6 @@ export interface NukoSkillLink {
 }
 
 export interface NukoResolvedBotTools {
-  /** The provider the checks were made for, as the inventory named it. */
   readonly driver: string | null;
   /** The checks before the provider's reports, which change while a session stays open. */
   readonly unreported: ReadonlyArray<NukoBotToolCheck>;
@@ -175,7 +171,6 @@ export const nukoProjectKey = (project: {
 export const nukoSkillLinkFolderKey = (folder: string) =>
   folder.normalize("NFC").toLowerCase().normalize("NFC");
 
-/** Key for a provider server report scoped to a specific source. */
 export const nukoServerReportKey = (name: string, from: NukoBotToolSource | undefined): string =>
   from === undefined
     ? name
@@ -216,7 +211,6 @@ export const nukoLoadsAddedSkillFolders = (driver: string | null): boolean =>
  */
 const PERSONAL_SKILLS_WIN = new Set(["claudeAgent"]);
 
-/** A project's skill folders each provider reads by itself when the project is its working folder. */
 const NATIVE_PROJECT_SKILL_FOLDERS: Readonly<Record<string, ReadonlyArray<string>>> = {
   claudeAgent: [".claude"],
   codex: [".agents"],
@@ -380,15 +374,12 @@ export function nukoResolveBotTools(
     ready("skill", ref, "session", `Loaded from ${where}.`);
   };
 
-  /** The provider runs its own machine skill over a home skill of the same name. */
   const personalWins = (name: string) =>
     PERSONAL_SKILLS_WIN.has(inventory.driver ?? "") &&
     inventory.machineSkills.some((skill) => skill.name.toLowerCase() === name.toLowerCase());
   for (const ref of tools.skills ?? []) {
     const same = (skill: { readonly name: string }) =>
       skill.name.toLowerCase() === ref.name.toLowerCase();
-    // Saves refuse these; one the project gained since resolves to the home copy, unless the
-    // provider's own precedence runs the pick.
     if (!(ref.from.kind === "machine" && personalWins(ref.name)) && home?.skills.some(same)) {
       missing("skill", ref, "cantRun", nukoHomeSkillClashMessage(ref.name));
       continue;
@@ -432,8 +423,6 @@ export function nukoResolveBotTools(
     deliverSkill(ref, skill, `project ${lookup.project.title}`);
   }
 
-  // The home project's skills come along with nothing picked, and follow the project as it
-  // changes.
   if (home != null && inventory.homeProjectId !== undefined) {
     const from = {
       kind: "project",
@@ -442,7 +431,6 @@ export function nukoResolveBotTools(
     const seen = new Set<string>();
     const cantRun = (name: string, detail: string) =>
       checks.push({ kind: "skill", name, from, status: "missing", state: "cantRun", detail });
-    // Only what Nuko itself delivers counts; the provider loads its own folder however large.
     let delivered = 0;
     for (const skill of home.skills) {
       if (seen.has(skill.name.toLowerCase())) continue;
@@ -451,7 +439,6 @@ export function nukoResolveBotTools(
       const native = copies.find(isNative);
       const ref = { name: skill.name, from };
       const before = checks.length;
-      // The provider already leaves these off; Nuko must not carry or link them either.
       if (isSkillDisabled(inventory.disabledSkills ?? [], skill.name))
         cantRun(
           skill.name,
@@ -470,7 +457,6 @@ export function nukoResolveBotTools(
         deliverSkill(ref, skill, "its home project");
         if (checks.at(-1)?.status === "ready") delivered += 1;
       }
-      // Only the home project changes these, so none gets a fix button or a Needs you item.
       for (let index = before; index < checks.length; index += 1) {
         const { fix: _fix, ...check } = checks[index]!;
         checks[index] = { ...check, homeProject: true };
@@ -501,7 +487,6 @@ export function nukoResolveBotTools(
     picked.push({ name: ref.name as McpServerName, transport });
     pickedRefs.push(ref);
   };
-  /** Picked machine names another provider's config defines, by that provider's name. */
   const carriedFrom = new Map<NukoBotToolRef, string>();
   for (const ref of tools.mcpServers ?? []) {
     if (ref.from.kind === "machine") {
@@ -579,7 +564,6 @@ export function nukoResolveBotTools(
       );
     else if ("unsupported" in server) missing("mcpServer", ref, "cantRun", server.unsupported);
     else if (inventory.nukoServers[ref.name]?.enabled === true)
-      // Every session already gets that one under this name, so the project's would not run.
       missing(
         "mcpServer",
         ref,
@@ -607,7 +591,6 @@ export function nukoResolveBotTools(
             status: "missing",
             detail: answer?.error ?? "Not found in this machine's secret store.",
             state: "needsSecret",
-            // A machine without 1Password access can't take a secret from the page.
             ...(answer?.error.startsWith("This machine") === true ? {} : { fix: "addSecret" }),
           },
     );
@@ -619,8 +602,6 @@ export function nukoResolveBotTools(
       ? secret.value
       : undefined;
   };
-  // A project's file is repo content, so its `${NAME}` takes only the Bot's own secrets; Nuko's
-  // servers also read the server's environment, as T3 does for every session.
   const lookupFor = (ref: NukoBotToolRef) => {
     if (ref.from.kind === "project") return botSecret;
     const source = carriedFrom.has(ref)
@@ -647,8 +628,6 @@ export function nukoResolveBotTools(
       );
       return;
     }
-    // Protocol logs redact env and header values only, so a secret may go nowhere else. A
-    // project's file and another provider's config may name any variable, so all are checked.
     const exposed = nukoPlainFieldReferences(server.transport).filter(
       (name) =>
         ref.from.kind === "project" || carriedFrom.has(ref) || (tools.secrets ?? []).includes(name),
@@ -664,13 +643,10 @@ export function nukoResolveBotTools(
     }
     const expanded = expandEnvironmentReferences([server], lookupFor(ref));
     if (expanded.missing.length > 0) {
-      // The helper reports each as "<server> <NAME>".
       const unset = [...new Set(expanded.missing.map((entry) => entry.split(" ").at(-1)!))];
-      // A name the Bot already has is only missing from this machine's vault.
       const named = unset.filter((name) => (tools.secrets ?? []).includes(name));
       const unnamed = unset.filter((name) => !named.includes(name));
       const it = (list: ReadonlyArray<string>) => (list.length === 1 ? "it" : "them");
-      // As on the secret's own row: a machine without 1Password access can't take one.
       const addable = named.find((name) => {
         const answer = inventory.secrets.get(name);
         return !(
@@ -722,7 +698,6 @@ export function nukoResolveBotTools(
       : (check.kind === "skill" ? (tools.skills ?? []) : (tools.mcpServers ?? [])).findIndex(
           (ref) => ref.name === check.name && ref.from === check.from,
         );
-  // The home project's group comes last, as the page shows it.
   const rank = (check: NukoBotToolCheck) => (check.homeProject === true ? 3 : kindRank[check.kind]);
   checks.sort((left, right) => rank(left) - rank(right) || position(left) - position(right));
   const reported = nukoApplyServerReports(checks, inventory.serverReports, inventory.driver);
@@ -751,7 +726,6 @@ export function nukoResolveBotTools(
   };
 }
 
-/** Why a Bot can't have a skill its home project already has: the home copy comes by itself. */
 const nukoHomeSkillClashMessage = (name: string) =>
   `The home project already has a skill named ${name}, and the Bot gets it automatically.`;
 
@@ -762,7 +736,6 @@ export function nukoHomeSkillClash(
   after: NukoBotTools | null | undefined,
 ): string | null {
   const home = new Set(homeSkills.map((name) => name.toLowerCase()));
-  // Only the exact pick saved before the project gained the name stays; another source is new.
   const added = (after?.skills ?? []).find(
     (ref) =>
       home.has(ref.name.toLowerCase()) &&
@@ -858,7 +831,6 @@ const FIX_FOR: Readonly<Record<string, NukoBotToolFix>> = {
 
 const ERROR_EXCERPT_MAX_CHARS = 300;
 
-/** A provider error's first line, short enough for the inspection and the turn's note. */
 export const nukoErrorExcerpt = (text: string | undefined): string | undefined => {
   const line = text
     ?.split("\n")
@@ -895,7 +867,6 @@ export function nukoApplyServerReports(
       check.kind === "mcpServer" && check.status === "ready"
         ? (reports?.get(nukoServerReportKey(check.name, check.from)) ?? reports?.get(check.name))
         : undefined;
-    // A report about a same-named server from another source says nothing about this one.
     const report =
       named?.from === undefined ||
       check.from === undefined ||
@@ -976,8 +947,6 @@ export function nukoUnavailableToolsNote(
       .filter((check) => check.kind === "skill" && check.homeProject === true)
       .map((check) => check.name.toLowerCase()),
   );
-  // A pick named like a home skill stays on the page, but the Bot has the home copy, so listing
-  // it here would make the model avoid a skill it can use.
   const missing = checks.filter(
     (check) =>
       nukoNeedsYou(check) && !(check.kind === "skill" && homeSkills.has(check.name.toLowerCase())),
@@ -1006,7 +975,6 @@ export function nukoCarriedSkillsNote(
   /** A routine run, which has no t3_bot_skill and reads each SKILL.md itself. */
   byPath = false,
 ): string | undefined {
-  // A run has no t3_bot_skill to fetch the rest, so it gets every path.
   const listed = byPath ? skills : skills.filter((skill) => !skill.userInvokedOnly);
   if (listed.length === 0) return undefined;
   return [
@@ -1056,7 +1024,6 @@ export function nukoMergeBotSessionTools<
   resolved: Pick<NukoResolvedBotTools, "servers" | "checks" | "leftOut" | "disabledSkills">,
 ) {
   const own = new Set([...resolved.servers.map((server) => server.name), ...resolved.leftOut]);
-  // A home project skill the user switched off for every session stays off.
   const picked = new Set(
     resolved.checks
       .filter(
@@ -1075,10 +1042,8 @@ export function nukoMergeBotSessionTools<
   };
 }
 
-// The limit McpServerName checks (packages/contracts/src/agentTools.ts).
 const MCP_SERVER_NAME_MAX_CHARS = 48;
 
-/** Why a picked server's name can't be passed to a session, in the words that fix it. */
 function serverNameProblem(name: string): string {
   if (name.length > MCP_SERVER_NAME_MAX_CHARS)
     return `Its name has ${name.length} characters, and Nuko allows at most ${MCP_SERVER_NAME_MAX_CHARS}. Rename it where it is defined.`;
@@ -1182,7 +1147,6 @@ export function nukoPlaceBotTools(
           kind: "project",
           project: { environmentId: inventory.environmentId, projectId: inventory.homeProjectId },
         } as NukoBotToolSource);
-  // Skills found only in the home project, left to it rather than saved as picks.
   const leftToHome: string[] = [];
   const projects = [...inventory.projects].flatMap(([key, project]) => {
     if (project == null) return [];
@@ -1226,7 +1190,6 @@ export function nukoPlaceBotTools(
       ];
     };
     const what = kind === "skill" ? "skill" : "MCP server";
-    // Any of these may hold a name no lookup sees, so a name missing from its source stays unplaced.
     const unreadable = (inventory.unreadable ?? [])
       .filter((source) => source.kind === kind)
       .map((source) => source.what);
@@ -1273,7 +1236,6 @@ export function nukoPlaceBotTools(
           ref.from.kind === "project" &&
           inventory.projects.get(nukoProjectKey(ref.from.project)) === null
         ) {
-          // Not unreadable (that blocks above), so the project itself is gone from this machine.
           refusals.push(
             `The ${what} ${ref.name} is named from projectId ${ref.from.project.projectId}, which is no longer on this machine, and no other place here has it. Name the place that has it, or leave it out.`,
           );
@@ -1288,8 +1250,6 @@ export function nukoPlaceBotTools(
   const skills = place("skill", tools.skills);
   const mcpServers = place("mcpServer", tools.mcpServers);
   if (homeFrom !== undefined && (skills ?? []).length > 0) {
-    // The home's skills load only when no pick takes their name or link folder, so compare how
-    // they load with the Bot's skills as saved and as they will be.
     const homeChecks = (picks: ReadonlyArray<NukoBotToolRef>) =>
       nukoResolveBotTools({ skills: picks }, inventory).checks.filter(
         (check) => check.homeProject === true && check.kind === "skill",

@@ -68,22 +68,12 @@ import { RsiService } from "../rsi/RsiService.ts";
  * message on an idle Bot to start) before its card says it did not arrive.
  */
 export const NUKO_ANSWER_DELIVERY_WAIT_MS = 15 * 60_000;
-/** How often stored answers are looked at again; an event of their Bot's thread looks sooner. */
 const SCAN_EVERY_MS = 30_000;
-/** Bursts of events from one running turn become one look. */
 const LOOK_SPACING_MS = 250;
-/**
- * How long the owner's answer tries to reach a relayed worker question before the Bot answers it:
- * room for a machine that wakes up, inside the Bot's own wait for the answer.
- */
 const NUKO_SOURCE_ANSWER_WAIT_MS = 10 * 60_000;
-/** One read or answer of a worker question on another machine. */
 const SOURCE_CALL_TIMEOUT = "15 seconds";
-/** How long an approved email keeps trying to reach Behest before it fails without going out. */
 const NUKO_MAIL_SEND_WAIT_MS = 10 * 60_000;
-/** A Bot stops following another Bot's card that no look could read for this long. */
 const SHARED_FOLLOW_MAX_MS = 7 * 24 * 60 * 60_000;
-/** A card whose asking turn is unknown is drawn above the composer after this long. */
 const PLACE_WITHOUT_RUN_AFTER_MS = 2 * 60_000;
 
 const quote = (text: string) =>
@@ -92,10 +82,6 @@ const quote = (text: string) =>
     .map((line) => `> ${line}`.trimEnd())
     .join("\n");
 
-/**
- * The draft the owner sent from a card, quoted after his answer: the Bot wrote most of it, so none of
- * it may read as his words, and the Bot sends it as written.
- */
 function nukoSentDraftText(
   sent: NukoBotDraft,
   asked: NukoBotDraft | null,
@@ -108,8 +94,6 @@ function nukoSentDraftText(
     (asked.subject !== sent.subject ||
       asked.body !== sent.body ||
       JSON.stringify(asked.mail ?? null) !== JSON.stringify(sent.mail ?? null));
-  // Only the Bot whose card drew the draft sends it; a Bot that followed that card does not. An
-  // email with mail fields goes out from Nuko itself, so no Bot sends it.
   const act =
     mail !== null
       ? nukoMailOutcomeText(mail, edited)
@@ -133,9 +117,6 @@ function nukoSentDraftText(
             : [`Files: ${sent.mail.attachments!.map((file) => file.name).join(", ")}`]),
         ].join("\n");
   const subject = sent.subject === undefined ? "" : `\nSubject: ${sent.subject}`;
-  // Nuko's line picks the form before any of the draft, so nothing in the draft can change it. A
-  // body with only "\n" breaks is quoted line by line, trailing spaces too; quoting would turn
-  // other breaks into "\n", so such a body goes once, as a JSON string that keeps them.
   const asJson = /\r|[\u0085\u2028\u2029]/u.test(sent.body);
   const how = !asJson
     ? ""
@@ -179,7 +160,6 @@ function nukoMailOutcomeText(mail: NukoMailOutcome, edited: boolean): string {
   }
 }
 
-/** The outcome of the email a card's Send asked Nuko to send, once it settled; null for none. */
 const nukoMailOutcome = (question: NukoStoredQuestion): NukoMailOutcome | null => {
   const state = question.mailState;
   if (state !== "sent" && state !== "held" && state !== "failed" && state !== "unsure") {
@@ -209,7 +189,6 @@ export function nukoQuestionAnswerText(
     return `${quote(question)}\n\n${answer.text.trim()}${noted}`;
   }
   const indexes = "option" in answer ? [answer.option] : answer.options;
-  // The detail is part of what the owner chose, such as "Staging only".
   const picked = indexes.map((index) => {
     const letter = nukoOptionLetter(index);
     const option = options[index];
@@ -227,7 +206,6 @@ export function nukoQuestionAnswerText(
   return `${quote(question)}\n>\n${quote(picked.join("\n"))}\n\n${own}${sent}${noted}`;
 }
 
-/** What became of the worker question a card relays, for the Bot that hears the owner's answer. */
 function nukoSourceNote(question: NukoStoredQuestion): string | undefined {
   const { shared } = question;
   if (shared !== null) {
@@ -274,16 +252,11 @@ interface Deps {
   readonly chat: NukoBotChat["Service"];
   readonly projections: Projections;
   readonly dispatch: ThreadManagementService.ThreadManagementServiceShape["dispatch"];
-  /** Restart recovery still plans to continue this run, so nothing else should start first. */
   readonly continuationPending: (runId: RunId) => Effect.Effect<boolean>;
   readonly stopRequestedSince: ReturnType<typeof nukoStopRequestedSince>;
-  /** Reads and answers the worker questions cards relay; absent where nothing can reach them. */
   readonly sources?: () => NukoAskSourcePort | undefined;
-  /** A Bot's name, for its cards offered to linked machines. */
   readonly titleOf?: (botThreadId: ThreadId) => Effect.Effect<string>;
-  /** Sends the emails the owner approves on draft cards through Behest; absent without it. */
   readonly mail?: () => NukoDraftMailPort | undefined;
-  /** Applies or rejects/rolls back an RSI approval or rollback card answer before informing the Bot. */
   readonly rsiApproval?: (input: {
     readonly kind: RsiCardKind;
     readonly botThreadId: ThreadId;
@@ -292,7 +265,6 @@ interface Deps {
     readonly revision: number;
     readonly answer: NukoBotQuestionAnswer;
   }) => Effect.Effect<string | undefined>;
-  /** Settles a pending RSI approval card when the owner dismisses it. */
   readonly rsiDismiss?: (input: {
     readonly kind: RsiCardKind;
     readonly botThreadId: ThreadId;
@@ -302,7 +274,6 @@ interface Deps {
   }) => Effect.Effect<void>;
 }
 
-/** What the Bot's thread holds of one attempt to deliver an answer. */
 type Seen =
   | { readonly kind: "missing" }
   | { readonly kind: "queued"; readonly run: OrchestrationV2Run }
@@ -323,11 +294,9 @@ const cannotAnswer = () =>
  */
 export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(function* (deps: Deps) {
   const { chat, projections, dispatch } = deps;
-  // What was due while the server was down gets its time again from this start.
   const since = yield* Clock.currentTimeMillis;
   const lock = yield* Semaphore.make(1);
   const looks = yield* Queue.sliding<void>(1);
-  // Threads with an undelivered answer or an unplaced card; their events look sooner.
   let watched: ReadonlySet<ThreadId> = new Set();
 
   const see = Effect.fn("Nuko.questionDelivery.see")(function* (question: NukoStoredQuestion) {
@@ -345,7 +314,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     const item = turnItems.find(
       (candidate) => candidate.type === "user_message" && candidate.messageId === messageId,
     );
-    // Promoted to steer a running turn.
     if (item?.type === "user_message" && nukoIsSteer(item)) {
       if (yield* nukoAnswerTaken(projections, threadId, item, run)) {
         return { kind: "delivered" } satisfies Seen;
@@ -356,7 +324,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     return yield* seeRun(threadId, run);
   });
 
-  /** Whether a started run, or a run continuing it, carried the answer to the Bot. */
   const seeRun = Effect.fnUntraced(function* (threadId: ThreadId, run: OrchestrationV2Run) {
     const fate = yield* nukoRunPromptFate(projections, threadId, run);
     if (fate === "taken") return { kind: "delivered" } satisfies Seen;
@@ -393,17 +360,14 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         nukoMailOutcome(question),
       ),
       attachments: [],
-      // Behind a running turn; an idle Bot starts it at once.
       dispatchMode: { type: "queue_after_active" },
       explicitQueue: true,
       ...(question.answeredBy === null
         ? {
-            // His own message from the app he used, so the Bot's rules read it as his words.
             createdBy: "user" as const,
             creationSource: question.answerSource,
           }
         : {
-            // Delivered as a server-attested chief-of-staff Bot turn, never as the owner's own message.
             createdBy: "agent" as const,
             creationSource: "server" as const,
             senderThreadId: question.answeredBy.botThreadId,
@@ -412,7 +376,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     });
   };
 
-  /** The Bot's running turn, if any, and the turn that ran last. */
   const turns = Effect.fn("Nuko.questionDelivery.turns")(function* (threadId: ThreadId) {
     const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
       runStatuses: NUKO_ACTIVE_RUN_STATUSES,
@@ -422,27 +385,19 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     return {
       busy: runs.some((run) => NUKO_ACTIVE_RUN_STATUSES.includes(run.status)),
       latest,
-      // Restart recovery runs the cut turn first; an answer started before it would make the
-      // continuation see a newer turn and skip the cut work.
       continuing: latest !== null && (yield* deps.continuationPending(latest.id)),
     };
   });
 
-  /** A held message on an idle Bot starts, unless the Bot's backup model or the owner has the queue. */
   const mayStart = Effect.fn("Nuko.questionDelivery.mayStart")(function* (
     threadId: ThreadId,
     latest: OrchestrationV2Run | null,
   ) {
     if (latest === null) return true;
-    // A failed turn holds the queue for the Bot's backup model or for the owner.
     if (latest.status === "failed") return false;
     return !(yield* projections.hasRunInterruptRequest(threadId, latest.id));
   });
 
-  /**
-   * Claude refused the answer because starting it would end background work the Bot runs. It
-   * waits while that work runs; null: it was refused for another reason.
-   */
   const refusedForBackgroundWork = Effect.fn("Nuko.questionDelivery.refusedForBackgroundWork")(
     function* (threadId: ThreadId, run: OrchestrationV2Run) {
       if (run.status !== "failed") return null;
@@ -452,28 +407,23 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       });
       const failure = latestRootProviderFailure(run, failed.turnItems ?? []);
       if (failure?.message !== NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE) return null;
-      // Claude's roster, and the commands and native subagents still running after their turn.
       const work = yield* projections.getThreadRecords(
         threadId,
         ["turnItems", "providerThreads", "runs"],
         {
           turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
           turnItemStatuses: ["pending", "running", "waiting"],
-          // A rewind leaves its runs' items behind; they are not running.
           runStatuses: ["rolled_back"],
-          // Only the process that refused it: a delegated child's work never blocks it.
           ...(run.providerThreadId === null ? {} : { providerThreadIds: [run.providerThreadId] }),
         },
       );
       return {
         working:
-          // A PR watch stays listed after Claude's own work ends, and never blocks a new process.
           (work.providerThreads ?? []).some((providerThread) =>
             (providerThread.pendingBackgroundTasks ?? []).some(
               (task) => !isPullRequestWatchTask(task),
             ),
           ) ||
-          // A delegated task runs in its own thread, so it never blocks this one's process.
           pendingBackgroundTurnItems({
             turnItems: work.turnItems ?? [],
             runs: work.runs ?? [],
@@ -482,14 +432,9 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     },
   );
 
-  /** The owner pressed Stop after he answered or pressed Send again: Stop held this answer too. */
   const stoppedSince = (question: NukoStoredQuestion) =>
     deps.stopRequestedSince(question.botThreadId, question.deliverySince);
 
-  /**
-   * the owner's answer to a card that relays a worker question goes to that worker first, so the Bot
-   * hears what became of it. Null: the worker's machine did not answer yet; the next look tries.
-   */
   const forward = Effect.fn("Nuko.questionDelivery.forward")(function* (
     question: NukoStoredQuestion,
   ) {
@@ -501,7 +446,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       question.answer,
     );
     let to: "sent" | "settled" | "unsure" | "manual" | undefined;
-    // A send already went out with no known result: a settled question may be this answer's doing.
     const triedBefore = question.sourceState === "tried";
     if (port === undefined || "reason" in mapped) {
       to = "manual";
@@ -530,8 +474,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
           reason === "unreachable" &&
           now - Math.max(question.deliverySince, since) < NUKO_SOURCE_ANSWER_WAIT_MS
             ? undefined
-            : // After a send with no known result, any end leaves it unknown whether it arrived.
-              triedBefore
+            : triedBefore
               ? "unsure"
               : reason === "settled"
                 ? "settled"
@@ -543,11 +486,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     return (yield* chat.delivery.find(question.questionId)) ?? question;
   });
 
-  /**
-   * The email the owner approved goes out through Behest before the Bot hears of it, one step per
-   * look: saved as a draft, then that draft sent. A step with no answer is never repeated once it
-   * may have sent mail. Null: not settled yet; the next look tries again.
-   */
   const sendMail = Effect.fn("Nuko.questionDelivery.sendMail")(function* (
     question: NukoStoredQuestion,
   ) {
@@ -559,7 +497,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       to: QuestionMailState,
       next: QuestionMailRecord,
     ) => chat.delivery.mailMove(question, from, to, next);
-    /** Where a send that went out ended; it moves on only from `sending`. */
     const settled = (step: NukoMailStep, sent: QuestionMailRecord) =>
       step.kind === "done"
         ? move(["sending"], "sent", {
@@ -588,14 +525,12 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     } else if (question.mailState === "pending") {
       const prepared = yield* port.prepare(question.botThreadId, question.questionId, draft);
       if (prepared.kind === "ready") {
-        // Stored before the send goes, so a send cut off by a restart is never sent again.
         if (!(yield* move(["pending"], "sending", record))) return null;
         yield* settled(
           yield* port.send(question.botThreadId, question.questionId, draft, prepared.files),
           record,
         );
       } else if (prepared.kind === "unreachable") {
-        // Nothing went out yet, so a later look may try again.
         if (!(yield* waited)) return null;
         yield* move(["pending"], "failed", { ...record, reason: prepared.reason });
       } else {
@@ -615,7 +550,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
   const deliver = Effect.fn("Nuko.questionDelivery.deliver")(function* (asked: NukoStoredQuestion) {
     if (asked.delivery === null || asked.delivery === "delivered") return;
     let question = asked;
-    // Each pass moves the email one step on, or stops this look. Only owner answers send mail.
     while (
       question.answeredBy === null &&
       (question.mailState === "pending" || question.mailState === "sending")
@@ -662,12 +596,9 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       }
       const bot = yield* turns(question.botThreadId);
       if (bot.continuing) return overdue ? yield* fail : undefined;
-      // Sent now, it would start on the Bot he stopped; Send again is his to press.
       if (yield* stoppedSince(question)) return yield* fail;
       const sent = yield* Effect.exit(send(question, question.answer, rsiNote));
       seen = yield* see(question);
-      // Refused: the same command would be refused again. Unknown (the send died): the next look
-      // repeats it, until the wait is over.
       if (seen.kind === "missing") {
         if (overdue || (Exit.isFailure(sent) && Cause.hasFails(sent.cause))) yield* fail;
         return;
@@ -675,7 +606,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     }
     switch (seen.kind) {
       case "missing":
-        // The message was there and is gone, for example rolled back with its turn.
         return yield* fail;
       case "delivered":
         return yield* chat.delivery.move(question, ["pending", "sent", "failed"], "delivered");
@@ -685,35 +615,27 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
             ? yield* refusedForBackgroundWork(question.botThreadId, seen.run)
             : null;
         if (refused === null) return yield* fail;
-        // Held, not failed, so the card shows no Send again while the work runs.
         if (refused.working || (yield* turns(question.botThreadId)).busy) return;
-        // Once: an attempt Send again or this retry started ends at Send again, as other failures do.
-        // A Stop since the answer holds it for Send again too.
         if (question.startRequested || (yield* stoppedSince(question))) return yield* fail;
-        // The work ended: the answer goes again as its next attempt, as Send again sends it.
         yield* chat.delivery.rearm(question, question.attempt + 1, ["pending", "sent"]);
         return yield* lookSoon;
       }
       case "starting":
-        // A failed card's message runs after all, for example once the owner resumed the queue.
         return yield* chat.delivery.move(question, ["pending", "failed"], "sent");
       case "queued": {
         if (!live) return;
         yield* chat.delivery.move(question, ["pending"], "sent");
         const bot = yield* turns(question.botThreadId);
-        // Behind a running turn: its end, or the restart that cuts it, is the next look.
         if (bot.busy) return;
         if (bot.continuing) return overdue ? yield* fail : undefined;
         const start =
           seen.run.queueHeld === true &&
           !(yield* stoppedSince(question)) &&
-          // Send again asks for the held answer whatever ran before it.
           (question.startRequested || (yield* mayStart(question.botThreadId, bot.latest)));
         if (!start) return overdue ? yield* fail : undefined;
         const started = yield* Effect.exit(
           dispatch({
             type: "queued-run.start",
-            // A refused start is kept by its id, so each try is its own command.
             commandId: CommandId.make(`nuko-question-start:${seen.run.id}:${now}`),
             threadId: question.botThreadId,
             runId: seen.run.id,
@@ -729,7 +651,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     }
   });
 
-  /** Where the card draws: at its asking turn's tool result, or above the composer without one. */
   const place = Effect.fn("Nuko.questionDelivery.place")(function* (question: NukoStoredQuestion) {
     const threadId = question.botThreadId;
     if ((yield* projections.findThread(threadId)) === null) {
@@ -745,9 +666,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       return;
     }
     const runId = RunId.make(question.askedRunId);
-    // The run first: once it ended, a result it saved is already there to find.
     const run = yield* projections.getRun(threadId, runId);
-    // A rewind past the asking turn hides its result, so an open card moves above the composer.
     if (question.anchor === "timeline") {
       if (run === undefined || run.status === "rolled_back") {
         yield* chat.delivery.place(question, "composer");
@@ -761,7 +680,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     });
     const drawn = turnItems.some((item) => {
       if (item.type !== "dynamic_tool") return false;
-      // Stored results are raw MCP results; clients read the compacted copy, and so does this.
       const event = nukoChatEventFromToolItem({
         toolName: item.toolName,
         output: compactDynamicToolOutput(item.output, item.toolName),
@@ -784,11 +702,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       ),
     );
 
-  /**
-   * A Bot whose card about a subject was refused for another Bot's card follows that card: once
-   * The owner answers it, his answer goes to this Bot too; once it ends unanswered, nothing does.
-   * `here` follows cards on this server; otherwise those on linked machines, which may sleep.
-   */
   const followShared = Effect.fn("Nuko.questionDelivery.followShared")(function* (here: boolean) {
     const port = deps.sources?.();
     const waiting = (yield* chat.subjects.waiting).filter(
@@ -802,7 +715,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
           let card: NukoSubjectCard | null;
           if (shared.environmentId === undefined) {
             let followed = yield* chat.subjects.cardById(shared.questionId);
-            // Its Bot was archived or removed: the card can never be answered.
             if (
               followed?.status === "open" &&
               gone(yield* projections.findThread(followed.botThreadId))
@@ -820,10 +732,8 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
                     .pipe(Effect.option);
             if (Option.isSome(read)) card = read.value;
             else {
-              // No link there: the card as its machine last offered it here.
               card = yield* chat.subjects.remoteById(shared.environmentId, shared.questionId);
               if (card === null) {
-                // Its machine was unlinked or never woke up: nothing will ever come.
                 const age = (yield* Clock.currentTimeMillis) - Date.parse(row.createdAt);
                 if (age > SHARED_FOLLOW_MAX_MS) yield* chat.subjects.end(row);
                 return;
@@ -831,7 +741,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
             }
           }
           if (card?.status === "closed" && card.movedTo !== undefined) {
-            // It gave way to another Bot's card about the subject: follow that one.
             yield* chat.subjects.refollow(
               row,
               nukoSharedSeenFrom(card.movedTo, shared, port?.environmentId),
@@ -858,7 +767,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     );
   });
 
-  /** One look at every stored answer that has not arrived and every card without a place. */
   const reconcile = Effect.gen(function* () {
     yield* followShared(true).pipe(
       Effect.andThen(chat.announceStale),
@@ -873,16 +781,10 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     Effect.catchCause((cause) => Effect.logWarning("Could not look at question cards.", { cause })),
   );
 
-  /**
-   * Closes each open card whose worker question was answered or closed where it was asked, such as
-   * in the worker's own thread or on another server's card. Outside the lock: it reads other
-   * machines, and closing an open card races nothing the lock guards.
-   */
   const settleSources = Effect.gen(function* () {
     const port = deps.sources?.();
     if (port === undefined) return;
     const open = yield* chat.delivery.openSourced;
-    // A few at once, so one sleeping machine does not hold up the others.
     yield* Effect.forEach(
       open,
       Effect.fnUntraced(function* (question) {
@@ -915,12 +817,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
 
   const lookSoon = Queue.offer(looks, undefined).pipe(Effect.asVoid);
 
-  /** Cards on linked machines that Bots here follow; an answer found there is delivered now. */
-  /**
-   * Offers this server's cards about a subject to every linked machine, so their Bots follow them
-   * and get the owner's answer with no link back here; a card a machine there answers with comes
-   * first, and this one gives way to it.
-   */
   const offerSubjects = Effect.gen(function* () {
     const port = deps.sources?.();
     if (port?.offerSubject === undefined) return;
@@ -938,7 +834,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
           );
           const [first] = standing;
           if (first === undefined || question.status !== "open") return;
-          // Kept here first, so its answer arrives even if its machine cannot be reached later.
           yield* chat.subjects.mirror(first, question.subjectKey);
           yield* chat.subjects.yieldTo(question.questionId, {
             environmentId: first.environmentId,
@@ -974,12 +869,10 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       answer: input.answer,
       source: input.client === "ios" || input.client === "android" ? "mobile" : "web",
     });
-    // The row now owns the delivery; this only makes the next look happen now.
     yield* lookSoon;
     return recorded;
   });
 
-  /** Chief-of-staff Bot answers an eligible open card for a reporting Bot. */
   const answerAsBot = Effect.fn("Nuko.questionDelivery.answerAsBot")(function* (input: {
     readonly threadId: ThreadId;
     readonly questionId: string;
@@ -1001,7 +894,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     return recorded;
   });
 
-  /** Send again on a card whose answer did not arrive: the stored answer, never a new one. */
   const retry = Effect.fn("Nuko.questionDelivery.retry")(
     function* (input: NukoQuestionRetryInput) {
       const question = yield* chat.delivery.find(input.questionId);
@@ -1019,7 +911,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
             () => new NukoBotChatError({ message: "Could not check your answer. Try again." }),
           ),
         );
-        // A message still in the Bot's thread is sent, not copied; one that is gone gets a new one.
         const next =
           seen.kind === "missing" || seen.kind === "dead" ? question.attempt + 1 : question.attempt;
         yield* chat.delivery.rearm(question, next);
@@ -1035,7 +926,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     Effect.uninterruptible,
   );
 
-  /** The owner dismisses an open or failed card; cancels a still-queued failed answer before closing. */
   const dismiss = Effect.fn("Nuko.questionDelivery.dismiss")(
     function* (input: NukoQuestionDismissInput) {
       const question = yield* chat.delivery.find(input.questionId);
@@ -1109,7 +999,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     Effect.uninterruptible,
   );
 
-  // Untraced: runs for every domain event, and nearly all return at the type check.
   const onDomainEvent = (event: OrchestrationV2DomainEvent) =>
     (event.type === "run.updated" ||
       event.type === "run.created" ||
@@ -1118,7 +1007,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       ? lookSoon
       : Effect.void;
 
-  /** Startup's look, then one per change or timer tick, for as long as the server runs. */
   const follow = Effect.gen(function* () {
     yield* Effect.forkScoped(
       Stream.runForEach(chat.asked, (asked) => {
@@ -1126,7 +1014,6 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         return Effect.void;
       }),
     );
-    // Its own loop: reads of other machines never hold up delivering answers to Bots.
     yield* Effect.forkScoped(
       Effect.forever(
         settleSources.pipe(
@@ -1156,13 +1043,11 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
   };
 });
 
-/** the owner's answers to question cards, and their delivery to the Bots that asked. */
 export class NukoQuestionDelivery extends Context.Service<
   NukoQuestionDelivery,
   Effect.Success<ReturnType<typeof makeNukoQuestionDelivery>>
 >()("t3/nuko/botChat/questions/NukoQuestionDelivery") {}
 
-/** Whether restart recovery still plans to continue a run, read from its stored effect. */
 export const nukoContinuationPending =
   (outbox: Pick<EffectOutbox.EffectOutboxV2Shape, "get">) => (runId: RunId) =>
     outbox.get(`effect:restart-continuation:${runId}`).pipe(
@@ -1172,7 +1057,6 @@ export const nukoContinuationPending =
           onSome: ({ status }) => status === "pending" || status === "running",
         }),
       ),
-      // Unknown: wait, and read again at the next look.
       Effect.orElseSucceed(() => true),
     );
 

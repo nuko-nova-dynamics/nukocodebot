@@ -46,7 +46,7 @@ Create an ad hoc (`IOS_APP_ADHOC`, with `--device "$DEVICE_RESOURCE_IDS"`) or Te
 
 ```sh
 export PATH="$HOME/.local/share/vite-plus/bin:$PATH"
-mise exec node@26.13.1 -- vp install --frozen-lockfile
+mise exec node@26.14.0 -- vp install --frozen-lockfile
 scripts/nuko/build-ios.sh \
   --profile "$NUKO_IOS_PROFILE_PATH" \
   --identity "$NUKO_IOS_DISTRIBUTION_KEY" \

@@ -2,7 +2,6 @@
 /**
  * Protected regression tests: Alex can turn on a Bot's nightly dream in a turn his own message or card answer
  * started.
- * See docs/nuko/regression-suite/approvals-behest-merge-gate.md.
  */
 import { assert, it } from "@effect/vitest";
 import {

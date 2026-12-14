@@ -1,15 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date, effecttsgo/global-timers -- Standalone maintenance tooling that runs with Node built-ins only.
-// Runs `vp test run` split across instabox boxes and merges their Vitest JSON reports; it exits
-// as one host's run would. Without instabox it runs on this host and says why.
-//   node scripts/nuko/shard-tests.ts [--shards N] [--report FILE] -- test run [flags] [files...]
-// See "Sharded test runs" in scripts/nuko/README.md.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-/** Bump when the box setup below changes, so the next run builds a new snapshot. */
 const recipe = "2";
 const snapshotPrefix = "nuko-test-base-";
 const upstreamUrl = "https://github.com/pingdotgg/t3code.git";
@@ -19,7 +14,6 @@ const vpBin = "/data/home/.local/share/vite-plus/bin";
 /** Forks per `instabox fork` call; the CLI allows 5. */
 const forkBatch = 5;
 const testFile = /\.test\.[cm]?[jt]sx?$/;
-/** Environment the tests see on the boxes, copied from this host. */
 const passedEnv = ["CI", "LANG", "LC_ALL", "NODE_OPTIONS", "NUKO_VERIFIED_UPSTREAM_FAILURES"];
 
 type Log = (line: string) => void;
@@ -54,7 +48,6 @@ export type ShardRunOptions = {
   readonly vpArgs: readonly string[];
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly shards?: number | undefined;
-  /** Writes the merged Vitest JSON report here. */
   readonly reportPath?: string | undefined;
   readonly log?: Log | undefined;
 };
@@ -250,7 +243,6 @@ export function extractVitePlusPin(workspaceYaml: string): string | undefined {
   return undefined;
 }
 
-/** Pins that need a new snapshot when they change, and the lockfile, hashed separately. */
 function snapshotKey(root: string) {
   const read = (file: string) => NodeFS.readFileSync(NodePath.join(root, file), "utf8");
   const manifest = JSON.parse(read("package.json")) as {
@@ -266,7 +258,6 @@ function snapshotKey(root: string) {
   return { node, vitePlus, toolchain, lock, name: `${snapshotPrefix}${toolchain}-${lock}` };
 }
 
-/** Formats validated toolchain pins as line-oriented data for `baseSetupScript`. */
 export function formatBasePins(node: unknown, vitePlus: unknown) {
   return `${assertNodeVersion(node)}\n${assertVitePlusVersion(vitePlus)}\n`;
 }
@@ -288,7 +279,6 @@ test -x "${nodeRuntimes}/$NODE_VERSION/bin/node"
 git clone -q --no-tags ${upstreamUrl} ${boxRepo}
 `;
 
-/** Formats validated checkout metadata as line-oriented data for `checkoutSetupScript`. */
 export function formatCheckoutPins(node: unknown, commit: unknown, tree: unknown) {
   const validNode = assertNodeVersion(node);
   if (typeof commit !== "string" || !shaPattern.test(commit))
@@ -322,7 +312,6 @@ node apps/web/node_modules/playwright/cli.js install --only-shell chromium >/tmp
 node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium >>/tmp/nuko-chromium.log 2>&1
 `;
 
-/** Refuses to snapshot a box holding credentials; the box had no Vault or Secrets selected. */
 const credentialCheck = `set -uo pipefail
 cd /data/home
 found=$(ls -d .git-credentials .netrc .npmrc .yarnrc.yml .config/gh/hosts.yml .docker/config.json \\
@@ -335,7 +324,6 @@ git -C ${boxRepo} config --get-regexp '^(credential|http\\..*extraheader)' && fo
 if [ -n "$found$tokens" ]; then echo "credentials on disk: $found $tokens"; exit 1; fi
 `;
 
-/** Runs one shard on a box. Its input names the arguments, files, environment and umask. */
 const shardRunner = `import * as fs from "node:fs";
 import { spawnSync } from "node:child_process";
 const input = JSON.parse(fs.readFileSync("/tmp/nuko-shard.json", "utf8"));
@@ -363,7 +351,6 @@ function readDurations(env: NodeJS.ProcessEnv): Record<string, number> {
   }
 }
 
-/** A suite's path from the repo root, whether it ran on a box or on this host. */
 export const repoPath = (name: string, root: string) =>
   name.startsWith(`${boxRepo}/`)
     ? NodePath.posix.relative(boxRepo, name)
@@ -402,7 +389,6 @@ export function planShards(
   return shards.map((shard) => shard.files.sort());
 }
 
-/** Splits `test run [flags] [files]` into flags and the test files that exist under cwd. */
 function splitArgs(cwd: string, vpArgs: readonly string[]) {
   if (vpArgs[0] !== "test" || vpArgs[1] !== "run")
     throw new Error("shard-tests runs `vp test run [flags] [files]` only.");
@@ -478,17 +464,14 @@ async function unavailable(root: string, shards: number) {
   return undefined;
 }
 
-/** The snapshot of the seed a run creates boxes from once the seed's host refuses a fork. */
 const forkSnapshotName = (runId: string) => `${runId}-fork`;
 
 class Boxes {
   readonly all = new Map<string, Box>();
   readonly runId: string;
   readonly log: Log;
-  /** Boxes this run started (or may have started), counted against `maxStarts`. */
   starts = 0;
   readonly maxStarts: number;
-  /** Set once the seed's host refused a fork: later boxes come from the run's snapshot. */
   forkRefused = false;
   /** The run's snapshot of the seed, saved at most once; undefined when the save failed. */
   forkSnapshot: Promise<string | undefined> | undefined;
@@ -537,18 +520,15 @@ class Boxes {
     const refused = await sweepRun(this.runId, this.log);
     const snapshotLeft = this.forkSnapshot !== undefined && !(await removeForkSnapshot(this.runId));
     if (snapshotLeft) this.log(`could not delete snapshot ${forkSnapshotName(this.runId)}`);
-    // A delete instabox refused is tried again for four minutes after this process ends.
     if (this.all.size > 0 || refused > 0 || snapshotLeft) cleanupLater(this.runId);
   }
 }
 
-/** Deletes the run's snapshot of the seed; true once it is gone or never existed. */
 async function removeForkSnapshot(runId: string) {
   const removed = await instabox(["snapshot", "rm", "--yes", forkSnapshotName(runId)], 120_000);
   return removed.code === 0 || removed.code === 4;
 }
 
-/** Starts a process of its own that keeps deleting a run's boxes after this one has ended. */
 function cleanupLater(runId: string) {
   NodeChildProcess.spawn(process.execPath, [import.meta.filename, "cleanup", runId], {
     detached: true,
@@ -604,7 +584,6 @@ async function createBox(
   deleteAfter: string,
   failFast = false,
 ) {
-  // A create that failed may still have made a box, so it stays counted.
   if (boxes.reserve(1) === 0) throw new Error(`create ${name}: the run's box start cap is reached`);
   const org = env.NUKO_TEST_SHARDS_ORG ? ["--org", env.NUKO_TEST_SHARDS_ORG] : [];
   const size =
@@ -670,7 +649,6 @@ async function findSnapshot(key: ReturnType<typeof snapshotKey>) {
   return {
     exact,
     usable,
-    // Older candidates (an open PR, the last accepted main) keep the newest few in use.
     stale: all
       .filter((snapshot) => snapshot.name !== key.name)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -679,7 +657,6 @@ async function findSnapshot(key: ReturnType<typeof snapshotKey>) {
   };
 }
 
-/** Commits a box's checkout already has, so a bundle carries only the rest. */
 async function boxCommits(box: Box, root: string) {
   const refs = await boxScript(
     box,
@@ -804,7 +781,6 @@ async function settleRefusedGroup(boxes: Boxes, name: string, keep: number, rese
     boxes.log(`could not list the boxes the refused fork ${name} left: ${String(error)}`);
     return { kept: [] as Box[], cleared: false };
   }
-  // The fork's reservation stays counted until the list shows how many boxes it started.
   boxes.starts += left.length - reserved;
   const running = left.filter((box) => box.state === "running").slice(0, keep);
   const kept = running.map((box) => boxes.add({ id: box.id, name: box.name }));
@@ -817,7 +793,6 @@ async function settleRefusedGroup(boxes: Boxes, name: string, keep: number, rese
   return { kept, cleared: removed.every(Boolean) };
 }
 
-/** The run's snapshot of the seed, saved once; creates from it start on any host with room. */
 function seedSnapshot(boxes: Boxes, seed: Box) {
   boxes.forkSnapshot ??= (async () => {
     const name = forkSnapshotName(boxes.runId);
@@ -940,7 +915,6 @@ async function runShardOnBox(
     files: shard.files,
     cwd: NodePath.posix.join(boxRepo, relative),
     env,
-    // As check:changed does: nightly test runs use CI's umask, not the service's 077.
     umask: env.CI?.startsWith("nuko-nightly-") ? 0o022 : process.umask(),
   });
   const write = await instaboxRetry(
@@ -1006,7 +980,6 @@ export async function runShard(box: Box, shard: Shard, context: ShardContext) {
   );
   // An error outside any test (Vitest leaves it out of its report) is never retried away.
   const timedOut =
-    // Without the log there is no telling whether an error outside any test also failed it.
     result.code === 1 && result.report && result.log !== undefined && !hasUnhandledError(result.log)
       ? timedOutFiles(result.report, boxRepo, result.log)
       : undefined;
@@ -1026,15 +999,12 @@ export async function runShard(box: Box, shard: Shard, context: ShardContext) {
     2,
   );
   if (retry.code !== 0 && retry.code !== 1) {
-    // A retry that lost its box reruns the whole shard on a new one, as any lost box does, unless
-    // another file failed too: that failure stands, so the first result does.
     const failed = result.report!.testResults.filter(
       (suite) => suite.status !== "passed" && suite.status !== "skipped",
     );
     return failed.length > timedOut.length ? result : retry;
   }
   const report = withRetry(result.report!, retry.report!);
-  // Other files' failures and any error the retry hit still fail the shard.
   const code =
     retry.code === 0 && report.success && retry.log !== undefined && !hasUnhandledError(retry.log)
       ? 0
@@ -1044,7 +1014,6 @@ export async function runShard(box: Box, shard: Shard, context: ShardContext) {
     ...result,
     code,
     report,
-    // Without either log, the verdict cannot rule out an error outside any test.
     log:
       result.log === undefined || retry.log === undefined
         ? undefined
@@ -1266,17 +1235,14 @@ export async function runShardedTests(options: ShardRunOptions): Promise<number>
   }
 
   const runId = `nts-${new Date().toISOString().replace(/\D/g, "").slice(2, 12)}-${NodeCrypto.randomBytes(3).toString("hex")}`;
-  // The seed and each shard's box, with room for the boxes a refused fork leaves.
   const boxes = new Boxes(runId, log, 1 + 2 * shards);
   const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-shards-"));
   const timeoutSeconds = Number(env.CHECK_CHANGED_TIMEOUT ?? 7200);
-  // A backstop for a run killed before it could delete its boxes.
   const deleteAfter = `${Math.min(24 * 60, Math.ceil(timeoutSeconds / 60) + 30)}m`;
   let cleaning: Promise<void> | undefined;
   const cleanUp = () => (cleaning ??= boxes.removeAll());
   const onSignal = (signal: NodeJS.Signals) => {
     log(`${signal}: deleting ${boxes.all.size} boxes`);
-    // A detached process finishes the deletes if this one is killed first.
     cleanupLater(runId);
     void cleanUp().finally(() => process.exit(signal === "SIGINT" ? 130 : 143));
   };
@@ -1354,7 +1320,6 @@ export async function runShardedTests(options: ShardRunOptions): Promise<number>
     }
     log(`${boxes.starts} box starts this run`);
 
-    // A new lockfile or toolchain gets a new snapshot, saved live before its box runs tests.
     let saving: Promise<boolean> | undefined;
     if (!snapshots.exact && saveFrom) {
       const check = await boxScript(saveFrom, credentialCheck, 120_000);
@@ -1378,7 +1343,6 @@ export async function runShardedTests(options: ShardRunOptions): Promise<number>
         if (removed.code !== 0) log(`could not delete old snapshot ${id}: ${lastLine(removed)}`);
       }
     })();
-    // The seed only seeds; it is deleted once its snapshot is saved.
     if (provision === "fork" && saveFrom) {
       const seed = saveFrom;
       void (saving ?? Promise.resolve()).then(() => boxes.remove(seed));
@@ -1389,7 +1353,6 @@ export async function runShardedTests(options: ShardRunOptions): Promise<number>
       log("running on this host: no shard box started");
       return localRun(options.cwd, options.vpArgs, env, options.reportPath);
     }
-    // Fewer boxes than planned: spread the files over the boxes that started.
     const shardsToRun =
       shardBoxes.length === planned.length
         ? planned
@@ -1421,7 +1384,6 @@ export async function runShardedTests(options: ShardRunOptions): Promise<number>
           node: key.node,
           log,
         });
-        // The box a snapshot is saved from stays until the save ends.
         if (box !== saveFrom || provision === "fork") void boxes.remove(box);
         if (final.code !== -1) return final;
         log(

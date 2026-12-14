@@ -3,7 +3,6 @@ import * as Option from "effect/Option";
 
 import { getPropertyName, unwrapExpression } from "../utils.ts";
 
-// See docs/nuko/regression-suite.md for the conventions this rule enforces.
 const REGRESSION_FILE_PATTERN = /\.regression\.test\.[cm]?[jt]sx?$/u;
 const TAG_SOURCE = String.raw`#\d+|[0-9a-f]{7,40}`;
 const TITLE_TAG = new RegExp(String.raw`^(${TAG_SOURCE})(?![0-9A-Za-z])`, "u");

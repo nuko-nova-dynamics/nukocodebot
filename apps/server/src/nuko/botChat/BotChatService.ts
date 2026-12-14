@@ -146,7 +146,6 @@ import {
   updateSave,
 } from "./store.ts";
 
-/** A Bot's question card, as the answer flow and notifications read it. */
 export interface NukoAskedQuestion {
   readonly questionId: string;
   readonly botThreadId: ThreadId;
@@ -161,7 +160,6 @@ export interface NukoAskedQuestion {
   readonly listOnly: boolean;
 }
 
-/** A question card as stored, for the code that delivers its answer. */
 export interface NukoStoredQuestion extends NukoAskedQuestion {
   readonly answer: NukoBotQuestionAnswer | null;
   readonly answerSource: "web" | "mobile";
@@ -173,14 +171,11 @@ export interface NukoStoredQuestion extends NukoAskedQuestion {
   readonly anchor: "timeline" | "composer" | null;
   /** The owner pressed Send again: a held answer starts whatever ran before it. */
   readonly startRequested: boolean;
-  /** The worker question this card relays, if any. */
   readonly source: NukoStoredAskSource | null;
-  /** Raw dedup/source key stored on the row (worker relay, subject, or internal server key). */
   readonly sourceKey: string | null;
   /** True when the underlying row has status `'closed'` (dismissed or closed without an answer). */
   readonly closed: boolean;
   readonly sourceState: QuestionSourceState | null;
-  /** The subject the card is about (`nukoSubjectKey`), if any. */
   readonly subjectKey: string | null;
   /** No card: the row carries the owner's answer on this other Bot's card about the same subject. */
   readonly shared: NukoSharedCard | null;
@@ -199,16 +194,10 @@ export interface NukoStoredQuestion extends NukoAskedQuestion {
   readonly announcePending: boolean;
 }
 
-/** A Bot keeps at most this many question cards open; the owner answers before it asks more. */
 const NUKO_OPEN_QUESTIONS_MAX = 20;
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const isBotChatError = Schema.is(NukoBotChatError);
 
-/**
- * The cards in a Bot's chat that wait on the owner: a change to its instructions it proposed, and
- * what it saved to memory in a turn he started. Only the owner's clients decide them, through RPCs;
- * no Bot tool can apply a proposal or undo a save.
- */
 export class NukoBotChat extends Context.Service<
   NukoBotChat,
   {
@@ -238,7 +227,6 @@ export class NukoBotChat extends Context.Service<
       readonly botThreadId: ThreadId;
       readonly question: string;
       readonly options: ReadonlyArray<NukoBotQuestionOption>;
-      /** The owner may pick several options. */
       readonly multiSelect?: boolean;
       /** An email or message to send; the options must then be Send and Discard. */
       readonly draft?: NukoBotDraft;
@@ -276,7 +264,6 @@ export class NukoBotChat extends Context.Service<
       },
       NukoBotChatError
     >;
-    /** Each question a Bot asks, as it is stored; for notifications. */
     readonly asked: Stream.Stream<NukoAskedQuestion>;
     /** Notifies the owner of a card asked with `holdAnnounce`, if it is still open, once. */
     readonly announce: (questionId: string) => Effect.Effect<void, NukoBotChatError>;
@@ -374,7 +361,6 @@ export class NukoBotChat extends Context.Service<
         question: NukoStoredQuestion,
         anchor: "timeline" | "composer",
       ) => Effect.Effect<void, NukoBotChatError>;
-      /** Open cards that relay a worker question. */
       readonly openSourced: Effect.Effect<ReadonlyArray<NukoStoredQuestion>, NukoBotChatError>;
       /** the owner's answer moved on with the worker; false when it had already moved. */
       readonly sourceMove: (
@@ -580,17 +566,12 @@ export const nukoReadOpenQuestions = Effect.fn("NukoBotChat.readOpenQuestions")(
   };
 });
 
-// What a decided card lists; the proposal itself keeps every line.
 const MAX_CARD_LINES = 10;
 const MAX_CARD_LINE_CHARS = 300;
 
 const clipLines = (entries: ReadonlyArray<string>) =>
   entries.slice(0, MAX_CARD_LINES).map((line) => nukoClip(line, MAX_CARD_LINE_CHARS));
 
-/**
- * An open proposal carries every changed line in full, so the owner reads all of what Update would
- * write. A decided one can no longer change anything; its card shows the start of the change.
- */
 const proposalOf = (row: ProposalRow): NukoInstructionsProposal => {
   const removed = parseList<string>(row.removed_json);
   const added = parseList<string>(row.added_json);
@@ -632,7 +613,6 @@ const parseShared = (json: string | null): NukoInstructionsProposal["shared"] =>
   }
 };
 
-/** What a card for every Bot saves to shared memory: the lines its change adds. */
 export const nukoSharedRuleText = (added: ReadonlyArray<string>) =>
   added
     .map((line) => line.trim())
@@ -714,18 +694,12 @@ const sameAnswer = (left: NukoBotQuestionAnswer, right: NukoBotQuestionAnswer) =
   return !("option" in right) && !("options" in right) && left.text === right.text;
 };
 
-/**
- * the owner's answer to a card, checked against the draft it asks to send. Send carries the draft as
- * he left it; Send from an app that cannot edit drafts carries the Bot's draft unchanged. Only
- * the subject and body change: the recipient stays. Returns why an answer is refused.
- */
 const draftAnswer = (
   draft: NukoBotDraft | null,
   answer: NukoBotQuestionAnswer,
 ): NukoBotQuestionAnswer | string => {
   const sent = "option" in answer ? (answer.draft ?? null) : null;
   if (draft === null) return sent === null ? answer : "That question has no draft to send.";
-  // Only Send approves it: typed words on the card could read as a go-ahead without the click.
   if (!("option" in answer)) return "Answer a draft card with Send or Discard.";
   if (answer.option !== NUKO_DRAFT_SEND_OPTION) {
     return sent === null ? answer : "Only Send carries the draft.";
@@ -753,18 +727,12 @@ const draftAnswer = (
   const edit = nukoDraftEditOf(sent);
   const blocked = nukoDraftSendBlock(draft, edit);
   if (blocked !== null) return `The draft cannot go: ${blocked}.`;
-  // The one-line recipient is the server's, written from the recipients he left.
   return { option: answer.option, draft: nukoDraftWithEdit(draft, edit) };
 };
 
-/** A file the owner added on the card: an upload this server holds and no thread has claimed. */
 const nukoIsPendingAttachmentId = (attachmentId: string) =>
   parseThreadSegmentFromAttachmentId(attachmentId) === PENDING_ATTACHMENT_THREAD_SEGMENT;
 
-/**
- * Why the mail fields the owner sent are refused: what it replies to stays, and the only files it
- * may carry are the Bot's own and ones he added on the card.
- */
 const nukoDraftMailRefusal = (asked: NukoBotDraftMail, sent: NukoBotDraftMail): string | null => {
   if (JSON.stringify(asked.context ?? null) !== JSON.stringify(sent.context ?? null)) {
     return "What the email replies to cannot change.";
@@ -786,14 +754,12 @@ const nukoDraftMailRefusal = (asked: NukoBotDraftMail, sent: NukoBotDraftMail): 
   return null;
 };
 
-/** Ticked options in card order, each once, so the same picks always store the same answer. */
 const normalAnswer = (answer: NukoBotQuestionAnswer): NukoBotQuestionAnswer => {
   if (!("options" in answer)) return answer;
   const options = [...new Set(answer.options)].sort((left, right) => left - right);
   return answer.text === undefined ? { options } : { options, text: answer.text };
 };
 
-/** The draft the owner sent with Send, or null. */
 const sentDraftOf = (answer: NukoBotQuestionAnswer | null): NukoBotDraft | null =>
   answer !== null && "option" in answer ? (answer.draft ?? null) : null;
 
@@ -851,7 +817,6 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
         }
       : {}),
     answeredAt: row.status === "open" ? null : row.answered_at,
-    // A row an earlier build answered has no delivery: its answer was sent before it was recorded.
     delivery: row.status === "open" ? null : (row.delivery ?? "delivered"),
     ...(row.status === "closed"
       ? {
@@ -928,7 +893,6 @@ const parseMailRecord = (json: string | null): QuestionMailRecord => {
   }
 };
 
-/** What the owner's app shows of a Send's email in Behest. */
 const mailStateOf = (row: QuestionRow): NukoBotDraftMailState | null => {
   if (row.mail_state === null) return null;
   const reason = parseMailRecord(row.mail_json).reason;
@@ -936,7 +900,6 @@ const mailStateOf = (row: QuestionRow): NukoBotDraftMailState | null => {
   return reason === undefined ? { state } : { state, reason: nukoClip(reason, 500) };
 };
 
-/** A card here about a subject as a linked machine sees it, or as a `shared` row copies it. */
 export const nukoSubjectCardOf = (
   question: NukoStoredQuestion,
   owner: string,
@@ -944,7 +907,6 @@ export const nukoSubjectCardOf = (
   questionId: question.questionId,
   owner,
   createdAt: question.createdAt,
-  // A closed card keeps no answer.
   status: question.status === "open" ? "open" : question.answer === null ? "closed" : "answered",
   question: question.question,
   options: question.options,
@@ -962,7 +924,6 @@ export const nukoSubjectCardOf = (
   ...(question.movedTo === null ? {} : { movedTo: question.movedTo }),
 });
 
-/** A linked machine's card as a `remote` row keeps it. */
 const remoteOf = (row: QuestionRow): NukoSubjectCardThere | null => {
   try {
     return JSON.parse(row.shared_json ?? "") as NukoSubjectCardThere;
@@ -994,7 +955,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   const askedHub = yield* PubSub.unbounded<NukoAskedQuestion>();
   const layoutChanged = yield* PubSub.unbounded<NukoSidebarLayout>();
   const layoutLock = yield* Semaphore.make(1);
-  // Present when memory is configured on this server; a card for every Bot shares through it.
   const memory = yield* Effect.serviceOption(BotMemory.BotMemory);
   yield* ensureBotChatTables(sql);
   yield* ensureUserDeliveryOutboxTable(sql).pipe(Effect.ignore);
@@ -1024,9 +984,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   const subscribe: NukoBotChat["Service"]["subscribe"] = (threadId) =>
     Stream.unwrap(
       Effect.gen(function* () {
-        // Subscribe before the first read so a change in between is not lost.
         const subscription = yield* PubSub.subscribe(changed);
-        // Catches saves made where no hook runs, such as the owner's own editor or an older server.
         yield* instructionsChanged(threadId).pipe(Effect.ignore);
         return Stream.concat(
           Stream.make(threadId),
@@ -1035,8 +993,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       }),
     );
 
-  // One Bot's proposals and decisions run one at a time, so a card decided on two devices, or a
-  // newer proposal filed while the owner decides, cannot write instructions its row no longer allows.
   const botLocks = new Map<ThreadId, Semaphore.Semaphore>();
   const oneAtATime =
     (botThreadId: ThreadId) =>
@@ -1055,7 +1011,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   const proposeUnlocked = Effect.fn("NukoBotChat.propose")(function* (
     input: Parameters<NukoBotChat["Service"]["propose"]>[0],
   ) {
-    // Under the Bot's lock, so a save and its sweep cannot land between this check and the insert.
     const target = input.target ?? "instructions";
     if ((yield* readTarget(input.botThreadId, target)) !== input.base) {
       return yield* failure(
@@ -1100,8 +1055,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   const targetPath = (botThreadId: ThreadId, target: NukoProposalTarget) =>
     target === "voice" ? nukoVoicePath(path, baseDir) : preferencesPath(botThreadId);
 
-  // A voice profile never saved reads as the starting one (the same one every Bot reads), which
-  // a first card is built on.
   const startingVoice = nukoStartingVoice(sql);
   const readTarget = (botThreadId: ThreadId, target: NukoProposalTarget) =>
     fileSystem.readFileString(targetPath(botThreadId, target)).pipe(
@@ -1144,7 +1097,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       Effect.flatMap((settled) => (settled ? notify(botThreadId) : Effect.void)),
     );
 
-  // A closed connection must not cut Update short between the instructions and shared memory.
   const decide: NukoBotChat["Service"]["decide"] = (input) =>
     decideUnlocked(input).pipe(oneAtATime(input.threadId), Effect.uninterruptible);
 
@@ -1166,7 +1118,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     let status: Exclude<NukoInstructionsProposal["status"], "open"> = "dismissed";
     let writtenBase = row.base_text;
     if (input.decision === "update") {
-      // A voice profile never saved is written from the starting text its card was built on.
       const base =
         row.target === "voice" &&
         row.base_text === (yield* startingVoice) &&
@@ -1176,8 +1127,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
           ? ""
           : row.base_text;
       writtenBase = base;
-      // Freeze the pre-approval snapshot before touching disk so a concurrent turn starting
-      // before SQLite commits can never read uncommitted proposed_text as owner-attested.
       if (row.target === "instructions") {
         yield* activeConstitutionStore()
           .freezeAttestedPreferencesIfUnset(input.threadId, base)
@@ -1258,7 +1207,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     const sourceKey =
       input.source !== undefined ? nukoAskSourceKey(input.source) : (input.subject ?? null);
     const answeredSince = input.subject === undefined ? "" : yield* subjectHeldSince;
-    /** The card that already relays this worker question or asks about this subject, if one does. */
     const relayedCard = Effect.fnUntraced(function* (key: string) {
       const relayed = yield* findQuestionForSource(sql, key, answeredSince).pipe(
         Effect.mapError(unreadable),
@@ -1339,8 +1287,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       )
       .pipe(Effect.mapError(() => failure("The question could not be saved.")));
     if (!inserted) {
-      // Another Bot relayed the same worker question or subject at the same moment: its card
-      // stands.
       const relayed = sourceKey === null ? undefined : yield* relayedCard(sourceKey);
       if (relayed !== undefined) return relayed;
       return yield* failure("The question could not be saved.");
@@ -1360,13 +1306,11 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     });
     return { questionId, drawn: false };
   });
-  /** The Bot asks its open card again: no second card, but a card with no place draws here. */
   const reask = Effect.fn("NukoBotChat.reask")(function* (
     asked: QuestionRow,
     input: Parameters<NukoBotChat["Service"]["ask"]>[0],
   ) {
     const draft = parseDraft(asked.draft_json);
-    // Shown above the composer for want of a tool result: this ask's result draws it instead.
     const redraw = asked.anchor === "composer" && input.runId !== null;
     if (redraw) {
       yield* reaskQuestionRow(sql, asked.question_id, input.runId!).pipe(
@@ -1377,7 +1321,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     return {
       questionId: asked.question_id,
       drawn: !redraw,
-      // A redrawn card shows what was stored, which a relayed card's new ask may word differently.
       card: {
         question: asked.question,
         options: parseList<NukoBotQuestionOption>(asked.options_json),
@@ -1410,7 +1353,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     yield* PubSub.publish(askedHub, askedOf(announced));
   });
 
-  /** An answered card holds its subject when the owner answered it at or after this time. */
   const subjectHeldSince = DateTime.now.pipe(
     Effect.map((at) =>
       DateTime.formatIso(DateTime.subtract(at, { milliseconds: NUKO_SUBJECT_ANSWER_HOLD_MS })),
@@ -1429,7 +1371,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       shared,
     }).pipe(Effect.mapError(() => failure("Could not record that this Bot shares the card.")));
     if (row === null) return yield* failure("Could not record that this Bot shares the card.");
-    // Still waiting on a card that has since been replaced: follow the new one.
     const following = parseSharedCard(row.shared_json);
     if (
       row.source_state === "open" &&
@@ -1450,7 +1391,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       : storedOf(row);
   const remoteId = (environmentId: EnvironmentId, questionId: string) =>
     `remote:${environmentId}:${questionId}`;
-  /** Machines that stop offering a card were unlinked or are gone. */
   const remoteSince = DateTime.now.pipe(
     Effect.map((at) => DateTime.formatIso(DateTime.subtract(at, { days: 7 }))),
   );
@@ -1471,7 +1411,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       const botThreadId = ThreadId.make(row.bot_thread_id);
       const where = shared.machine === undefined ? "" : ` on ${shared.machine}`;
       return yield* Effect.gen(function* () {
-        // One transaction: a card never closes without its Bot following the card that stands.
         const closed = yield* sql
           .withTransaction(
             Effect.gen(function* () {
@@ -1554,10 +1493,8 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       const held_: Array<NukoSubjectCardThere> = [];
       for (const row of rows) {
         const there = remoteOf(row);
-        // Offered within the hold: an older offer may describe a card since closed there.
         if (there === null || row.answered_at === null || row.answered_at < held) continue;
         if (there.card.status === "closed") continue;
-        // Answered there before the hold: it holds the subject no longer.
         if (there.card.status === "answered" && (there.card.answeredAt ?? "") < held) continue;
         held_.push(there);
       }
@@ -1599,7 +1536,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     const drafted = draftAnswer(parseDraft(row.draft_json), answer);
     if (typeof drafted === "string") return yield* failure(drafted);
     answer = drafted;
-    // The statement itself decides who answered first; no lock, and nothing to undo.
     const won = yield* recordAnswerRow(
       sql,
       row.question_id,
@@ -1614,7 +1550,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     const sameAnswerer =
       (after.answered_by_bot_id ?? null) === (input.answeredBy?.botThreadId ?? null);
     return {
-      // The same answer again, such as a retry whose first reply was lost, is still accepted.
       accepted: won || (sameAnswerer && stored !== null && sameAnswer(stored, answer)),
       question: questionOf(after),
     };
@@ -1730,7 +1665,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   );
   const questionsWaiting: NukoBotChat["Service"]["questionsWaiting"] = Stream.unwrap(
     Effect.gen(function* () {
-      // Subscribe before the first read so a change in between is not lost.
       const subscription = yield* PubSub.subscribe(changed);
       return Stream.concat(Stream.make(null), Stream.fromSubscription(subscription)).pipe(
         Stream.mapEffect(() => readWaiting),
@@ -1741,7 +1675,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
 
   const proposalsWaiting: NukoBotChat["Service"]["proposalsWaiting"] = Stream.unwrap(
     Effect.gen(function* () {
-      // Subscribe before the first read so a change in between is not lost.
       const subscription = yield* PubSub.subscribe(changed);
       return Stream.concat(Stream.make(null), Stream.fromSubscription(subscription)).pipe(
         Stream.mapEffect(() =>
@@ -1864,7 +1797,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       text: row.text,
       hindsightBank: row.hindsight_bank ?? undefined,
     };
-    // Every engine the save went to answers for itself; one no longer configured here is kept.
     const already = new Set(parseList<EngineName>(row.removed_json));
     const destinations = parseList<EngineName>(row.destinations_json).filter(
       (name) => !already.has(name),
@@ -1898,8 +1830,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       removed,
       kept,
     };
-    // The save's copy in local knowledge is not an engine, so Undo withdraws it here, before the
-    // receipt: a failure leaves the save undoable, and a retry withdraws it again.
     yield* withdrawKnowledgeEvidence(sql, {
       evidenceRef: row.save_id,
       knowledgeId: row.knowledge_id ?? undefined,
@@ -1932,14 +1862,12 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
 
   const sidebarLayout: NukoBotChat["Service"]["sidebarLayout"] = Stream.unwrap(
     Effect.gen(function* () {
-      // Subscribe before the first read so a change in between is not lost.
       const subscription = yield* PubSub.subscribe(layoutChanged);
       const current = yield* readLayout;
       return Stream.concat(Stream.make(current), Stream.fromSubscription(subscription));
     }),
   );
 
-  // Two clients saving at once must not both win: the read and the write run as one.
   const setSidebarLayout = Effect.fn("NukoBotChat.setSidebarLayout")(function* (
     layout: NukoSidebarLayout,
   ) {

@@ -127,13 +127,34 @@ const ownedBotPaths = [
   "evals/mcp-tool-use/cases/bots.ndjson",
 ];
 
+export const isNukoOwnedBotPath = (file: string) =>
+  ownedBotPaths.some((path) => (path.endsWith("/") ? file.startsWith(path) : file === path));
+
+const splitNul = (output: string) => output.split("\0").filter(Boolean);
+
+export function dropDeletedUpstreamDocs(cwd: string, main: string) {
+  const listing = (commit: string) =>
+    new Set(splitNul(git(cwd, "ls-tree", "-r", "--name-only", "-z", commit, "docs/internals/")));
+  const tracked = listing("HEAD");
+  const atBase = listing(git(cwd, "merge-base", "HEAD", main).trim());
+  const deletedHere = (file: string) => atBase.has(file) && !tracked.has(file);
+  const entries = splitNul(git(cwd, "diff", "--name-status", "-M", "-z", `HEAD...${main}`));
+  const dropped: Array<string> = [];
+  for (let index = 0; index < entries.length;) {
+    const status = entries[index]!;
+    const paths = entries.slice(index + 1, index + (/^[RC]/u.test(status) ? 3 : 2));
+    index += paths.length + 1;
+    if (deletedHere(paths[0]!)) dropped.push(...paths.filter((path) => !tracked.has(path)));
+  }
+  if (dropped.length > 0)
+    git(cwd, "--literal-pathspecs", "rm", "-f", "--ignore-unmatch", "--", ...dropped);
+  return dropped;
+}
+
 export function preserveOwnedBots(cwd: string, main: string) {
-  const split = (output: string) => output.split("\0").filter(Boolean);
-  const tracked = new Set(split(git(cwd, "ls-tree", "-r", "--name-only", "-z", "HEAD")));
-  const changed = split(git(cwd, "diff", "--name-only", "--no-renames", "-z", `HEAD...${main}`));
-  const collisions = changed.filter((file) =>
-    ownedBotPaths.some((path) => (path.endsWith("/") ? file.startsWith(path) : file === path)),
-  );
+  const tracked = new Set(splitNul(git(cwd, "ls-tree", "-r", "--name-only", "-z", "HEAD")));
+  const changed = splitNul(git(cwd, "diff", "--name-only", "--no-renames", "-z", `HEAD...${main}`));
+  const collisions = changed.filter(isNukoOwnedBotPath);
   const kept = collisions.filter((file) => tracked.has(file));
   const dropped = collisions.filter((file) => !tracked.has(file));
   if (kept.length > 0)

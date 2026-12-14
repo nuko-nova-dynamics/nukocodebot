@@ -43,32 +43,21 @@ import { readBoxUsage, recordGone, windowUsage } from "./usage.ts";
 import { boxesIn, type BoxRow, readBox, updateBox } from "./store.ts";
 import { renderOwnerText } from "../owner.ts";
 
-/** A box thread is read this often while a turn runs there; never while idle. */
 export const WATCH_EVERY_MS = 60_000;
-/** Pull request state comes from GitHub on the owner this often, waking no box. */
 export const PR_CHECK_EVERY_MS = 10 * 60_000;
-/** A box with no ledger row is left alone this long after it was made. */
 const ORPHAN_MIN_AGE_MS = 15 * 60_000;
 const ARCHIVE_PAGES_MAX = 200;
 const GIT_CHECK_TIMEOUT_MS = 2 * 60_000;
 const BOX_SSH_TIMEOUT_MS = 60_000;
-/** How long a delete waits for calls already on their way to a box. */
 const DRAIN_MAX_MS = 60_000;
-/** A nested box whose delete had to try again waits this long before the next try. */
 const NESTED_RETRY_MS = 60 * 60_000;
-/**
- * A box kept for its work is its Bot's to sort out this long (it ran the box and knows whether the
- * work matters); only a box that still holds work after it reaches the owner, on one card.
- */
 export const BOT_DECIDES_MS = 60 * 60_000;
-/** While its Bot decides, a kept box is checked again this often (each check wakes it). */
 const HELD_CHECK_EVERY_MS = 10 * 60_000;
 
 interface Failure {
   readonly message: string;
 }
 
-/** Everything the lifetime touches, so tests swap each part. */
 export interface BoxLifetimeDeps {
   readonly sql: SqlClient.SqlClient;
   readonly instabox: InstaboxClientShape;
@@ -145,7 +134,6 @@ export interface BoxLifetimeDeps {
   readonly fork: (effect: Effect.Effect<void>) => Effect.Effect<void>;
 }
 
-/** One thread on a box, as the delete compares it before and after it closes the box. */
 export interface BoxThreadState {
   readonly threadId: string;
   readonly updatedAt: string;
@@ -160,18 +148,15 @@ export const NEEDS_OWNER_OPTIONS = [
 
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
-/** Archive files are plain JSON of ledger rows and a thread read, which always serialize. */
 const prettyJson = (value: unknown) => JSON.stringify(value, null, 2);
 
 const decodeGhState = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ state: Schema.String })),
 );
 
-/** A turn runs there, or background work that can start one. */
 const threadBusy = (thread: OrchestratorMcpThreadReadResult["thread"]) =>
   thread.activeRunId !== null || (thread.pendingBackgroundTasks ?? []).length > 0;
 
-/** The card the owner gets for a box kept because deleting it would lose work. */
 const keptQuestion = (
   row: Pick<BoxRow, "box_name">,
   lost: string,
@@ -190,17 +175,13 @@ type Outcome = "deleted" | "held" | "changed" | "retry" | "gone" | "skipped";
 
 export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
   const { sql, instabox } = deps;
-  // One lifetime step at a time: the watch, the GitHub check, the sweep and the hooks share rows.
   const lock = Semaphore.makeUnsafe(1);
-  /** When a kept box was last checked while its Bot decides; a restart checks it once at once. */
   const heldCheckedAt = new Map<string, number>();
-  /** Kept boxes whose thread a settle just reached: the next pass looks at them at once. */
   const lookNow = new Set<string>();
 
   const now = Clock.currentTimeMillis;
   const env = (row: BoxRow) => row.environment_id as EnvironmentId;
 
-  /** The box's card, when it has one, leaves the owner's list: there is nothing left to decide. */
   const closeCard = Effect.fn("Nuko.boxCloseCard")(function* (row: BoxRow, reason: string) {
     heldCheckedAt.delete(row.id);
     const questionId = (yield* readLifetime(sql, row.id)).held_question_id;
@@ -208,17 +189,10 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     yield* deps.closeNeedsOwner({ questionId, callerThreadId: row.caller_thread_id, reason });
   });
 
-  // A nested box is linked to its parent box, not here: the deps reach it through that box, and
-  // it joins once the reader learned its thread (reader.ts). The reader also retires it with its
-  // parent box, which these reads can no longer reach then.
   const ready = boxesIn(sql, "ready").pipe(
     Effect.map((rows) => rows.filter((row) => row.kind !== "nested" || row.thread_id !== null)),
   );
 
-  /**
-   * What the box cost: its recorded running time where the usage looks saw it (the badge's
-   * figure), else every hour it existed priced as running.
-   */
   const finalCostUsd = (row: BoxRow, nowMs: number) =>
     (row.box_id === null ? Effect.succeed(null) : readBoxUsage(sql, row.box_id)).pipe(
       Effect.map((recorded) =>
@@ -232,16 +206,11 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       Effect.orElseSucceed(() => upperBoundCostUsd(row, nowMs)),
     );
 
-  /**
-   * The row as it is now, or null once it is no longer ready: a pass works from a list read before
-   * it, and a parent's delete may have removed a child box on that list already.
-   */
   const stillReady = (row: BoxRow) =>
     readBox(sql, row.id).pipe(
       Effect.map((current) => (current?.state === "ready" ? current : null)),
     );
 
-  /** The box is gone (deleted by hand, or its delete finished elsewhere): stop costing. */
   const markGone = Effect.fn("Nuko.boxMarkGone")(function* (stale: BoxRow, detail: string) {
     const row = yield* stillReady(stale);
     if (row === null) return;
@@ -259,11 +228,9 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       final_cost_usd: yield* finalCostUsd(row, nowMs),
       last_error: detail,
     });
-    // Its child boxes are checked at the next rule tick, under the lock.
     yield* Effect.logInfo("A Nuko box is gone.", { box: row.box_name, detail });
   });
 
-  /** After a failed read: the box gone means the row is done; anything else is tried again. */
   const afterReadFailure = Effect.fn("Nuko.boxAfterReadFailure")(function* (
     row: BoxRow,
     message: string,
@@ -278,7 +245,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     return "retry" as const;
   });
 
-  /** Records the box thread's pull requests; false when the list could not be read. */
   const recordPullRequests = Effect.fn("Nuko.boxRecordPullRequests")(function* (row: BoxRow) {
     if (row.thread_id === null || row.environment_id === null) return false;
     const answer = yield* deps.listPullRequests(env(row), row.thread_id).pipe(Effect.result);
@@ -299,7 +265,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     return true;
   });
 
-  /** What one read of the box thread shows: running or not, settled or not, its `updatedAt`. */
   const applyRead = Effect.fn("Nuko.boxApplyRead")(function* (
     row: BoxRow,
     life: BoxLifetimeRow,
@@ -315,8 +280,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       thread_updated_at: thread.updatedAt,
       settled_at: settledAt,
       last_error: null,
-      // A nested box is never watched, and its task's end comes only from its parent box's
-      // ledger (reader.ts): a read here can stop its delete, never start its clock.
       ...(row.kind === "nested"
         ? { watching: 0, tail_read: 0, ...(running ? { turn_ended_at: null } : {}) }
         : running
@@ -330,14 +293,11 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
   const readOnce = (row: BoxRow) =>
     deps.readThread(env(row), { threadId: row.thread_id!, view: "messages", limit: 1 });
 
-  /** Reads a watched box thread once and records what it shows. */
   const watchRow = Effect.fn("Nuko.boxWatchRow")(function* (stale: BoxRow) {
     const row = yield* stillReady(stale);
     if (row === null || row.thread_id === null || row.environment_id === null) return;
     const life = yield* readLifetime(sql, row.id);
     if (life.watching === 0 && life.tail_read === 0) return;
-    // A nested box is read through its parent box, which would wake that box every minute, and
-    // its end comes from that box's ledger. A row an older Nuko made as watching stops here.
     if (row.kind === "nested") {
       yield* updateLifetime(sql, row.id, { watching: 0, tail_read: 0 });
       return;
@@ -348,11 +308,9 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       return;
     }
     yield* applyRead(row, life, read.success);
-    // A pull request list that failed leaves the rules waiting for one more read.
     if (!(yield* recordPullRequests(row))) yield* updateLifetime(sql, row.id, { tail_read: 1 });
   });
 
-  /** Whether a child box's parent thread settled: a box thread here, or a thread on this server. */
   const parentSettled = Effect.fn("Nuko.boxParentSettled")(function* (row: BoxRow) {
     const parent = row.parent_thread_id;
     if (parent === null) return false;
@@ -362,18 +320,10 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       if (parentRow.state === "deleted" || parentRow.state === "failed") return true;
       return (yield* readLifetime(sql, parentRow.id)).settled_at !== null;
     }
-    // A nested box's parent thread is on its parent box, not here; reading it there would wake
-    // that box at every rule pass. Its task's end, and its parent box's delete, cover it.
     if (row.kind === "nested") return false;
     return yield* deps.localThreadSettled(parent);
   });
 
-  /**
-   * The delete found work it would lose. The first time, the box is kept and its Bot (the thread
-   * that asked for it) is told to sort the work out itself; the rules look again every ten minutes
-   * and delete the box once nothing would be lost. Only a box that still holds work an hour later
-   * reaches the owner, on one card for its life: no later look raises another.
-   */
   const hold = Effect.fn("Nuko.boxHold")(function* (
     row: BoxRow,
     lost: string,
@@ -417,7 +367,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     yield* updateLifetime(sql, row.id, { held_question_id: questionId });
   });
 
-  /** Every item of the box thread, oldest first, for the archive. */
   const fullRead = Effect.fn("Nuko.boxFullRead")(function* (row: BoxRow) {
     const pages: Array<OrchestratorMcpThreadReadResult> = [];
     let after = -1;
@@ -443,15 +392,11 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     };
   });
 
-  /** Unlinks and removes the box, and closes its row. Shared by the delete and its resume. */
   const finish = Effect.fn("Nuko.boxFinish")(function* (
     row: BoxRow,
     reason: DeleteReason,
     archivePath: string,
   ) {
-    // Saved before the unlink, so a failed unlink or a restart leaves a resume that removes the box
-    // by id. A kept box whose card waits goes only by its Bot's settle; the same write marks that
-    // delete to be finished, so a stop anywhere past here leaves it in the ledger.
     const before = yield* readLifetime(sql, row.id);
     const finishing =
       reason !== "owner" && before.held_reason !== null && before.held_question_id !== null ? 1 : 0;
@@ -467,12 +412,10 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
         const error = `unlink: ${unlinked.failure.message}`;
         const linked = yield* deps.isLinked(env(row)).pipe(Effect.result);
         if (linked._tag === "Failure") {
-          // Unknown: the checkpoint stays, and the resume asks again.
           yield* updateLifetime(sql, row.id, { last_error: error });
           return "retry" as const;
         }
         if (linked.success) {
-          // The link is still there, so the box can still take work: no checkpoint.
           if (row.box_url !== null) managedBoxes.set(row.environment_id, row.box_url);
           yield* updateLifetime(sql, row.id, {
             delete_reason: null,
@@ -482,12 +425,10 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
           });
           return "retry" as const;
         }
-        // The link is gone: nothing here can reach the box, so its removal goes on.
         yield* updateLifetime(sql, row.id, { last_error: error });
       }
     }
     if (row.box_id !== null) {
-      // One try: an automatic delete's next pass checks git again before it tries once more.
       const removed = yield* instabox.remove(row.box_id).pipe(Effect.result);
       if (removed._tag === "Failure") {
         yield* updateLifetime(sql, row.id, {
@@ -520,14 +461,8 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     return "deleted" as const;
   });
 
-  /** When GitHub last failed to answer for a box's pull requests; such boxes wait ten minutes. */
   const ghFailedAt = new Map<string, number>();
 
-  /**
-   * For a rule that rests on pull requests: their list as it is now (from the box when `fromBox`,
-   * which needs it awake) and GitHub's state for each one not merged. Null when the rule still
-   * holds, else what the delete should answer.
-   */
   const pullRequestRule = Effect.fn("Nuko.boxPullRequestRule")(function* (
     row: BoxRow,
     reason: DeleteReason,
@@ -551,7 +486,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     return still === reason ? null : ("changed" as Outcome);
   });
 
-  /** Runs a command on the box over ssh; true when its output carries `marker`. */
   const onBox = (boxId: string, command: string, marker: string) =>
     runOnBox(instabox, boxId, command, BOX_SSH_TIMEOUT_MS).pipe(
       Effect.map((result) => result.stdout.includes(marker)),
@@ -560,7 +494,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
 
   const settle = makeBoxSettle(instabox);
 
-  /** Every thread on the box, side chats included, from its own projection over ssh. */
   const boxThreads = Effect.fn("Nuko.boxThreads")(function* (boxId: string) {
     const read = yield* runOnBox(instabox, boxId, boxThreadsCommand, BOX_SSH_TIMEOUT_MS).pipe(
       Effect.mapError((error): Failure => ({ message: `thread list: ${error.message}` })),
@@ -571,11 +504,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     return threads;
   });
 
-  /**
-   * Closes the box to forwarded work, drains, takes the last look (`check`), then closes it to
-   * every client and lists its threads once more. A change since `before`, or a stop before the
-   * checkpoint, opens it again; after the checkpoint it stays closed through the retries.
-   */
   const closeAndFinish = (
     row: BoxRow & { readonly environment_id: string; readonly box_id: string },
     reason: DeleteReason,
@@ -613,7 +541,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
         yield* reopen;
         return after._tag === "Failure" ? ("retry" as Outcome) : ("changed" as Outcome);
       }
-      // A file saved through a terminal already open there leaves the threads as they were.
       const changed = yield* gitAgain;
       if (changed !== null) {
         yield* reopen;
@@ -626,28 +553,18 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     }).pipe(Effect.ensuring(Effect.sync(() => boxClosing.end(boxEnv))));
   };
 
-  /**
-   * The delete sequence: re-read the thread and stop if it changed since the read the decision
-   * came from; check git on the box and keep it, with a card for the owner, if work would be lost;
-   * archive on the owner; unlink; `instabox rm` by id; mark the row deleted with its cost.
-   */
   const deleteBox = Effect.fn("Nuko.boxDelete")(
     function* (stale: BoxRow, reason: DeleteReason) {
       const row = yield* stillReady(stale);
       if (row === null) return "skipped" as Outcome;
       const life = yield* readLifetime(sql, row.id);
-      // A delete cut short at its last steps (an unlink or instabox rm that failed, a restart).
       if (life.delete_reason !== null && life.archive_path !== null) {
         const linked =
           row.environment_id === null
             ? false
             : yield* deps.isLinked(env(row)).pipe(Effect.orElseSucceed(() => null));
         if (linked === null) return "retry" as Outcome;
-        // The link is gone: nothing here can reach the box, so only its removal is left. It may
-        // have restarted since, and a client paired there may have worked on it: it is closed
-        // again first and every check runs again.
         if (!linked) {
-          // the owner's Delete, given on a card for this box, is what the removal goes on with.
           const resumed = reason === "owner" ? reason : (life.delete_reason as DeleteReason);
           if (resumed === "owner") {
             yield* updateLifetime(sql, row.id, { delete_reason: resumed });
@@ -661,8 +578,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
                 yield* updateLifetime(sql, row.id, { last_error: settled.reason });
                 return "retry" as Outcome;
               }
-              // New work there: the box opens again and is held, its caller told once, until
-              // The owner decides.
               yield* onBox(row.box_id, openBoxCommand, "@@OPENED");
               yield* hold(
                 row,
@@ -675,8 +590,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
           }
           return yield* finish(row, resumed, life.archive_path);
         }
-        // It stopped before the unlink: the box opens again, and the next pass decides from the
-        // rules as they are now and runs every check again.
         if (row.box_id !== null && !(yield* onBox(row.box_id, openBoxCommand, "@@OPENED")))
           return "retry" as Outcome;
         yield* updateLifetime(sql, row.id, { delete_reason: null, archive_path: null });
@@ -684,7 +597,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       }
       if (row.thread_id === null || row.environment_id === null || row.box_id === null)
         return "skipped" as Outcome;
-      // GitHub first: a pull request rule that no longer holds needs no word with the box.
       const early = yield* pullRequestRule(row, reason, false);
       if (early !== null) return early;
 
@@ -692,14 +604,11 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       if (reread._tag === "Failure") return yield* afterReadFailure(row, reread.failure.message);
       const thread = reread.success.thread;
       if (thread.updatedAt !== life.thread_updated_at || threadBusy(thread)) {
-        // Something happened since the decision, or a turn runs: look again at the next tick.
         yield* applyRead(row, life, reread.success);
         return "changed" as Outcome;
       }
-      // A rule that rests on pull requests needs the box's list as it is now.
       const listed = yield* pullRequestRule(row, reason, true);
       if (listed !== null) return listed;
-      // Every thread on the box, not only its own: another one or a side chat there may run.
       const threadsBefore = yield* boxThreads(row.box_id).pipe(Effect.result);
       if (threadsBefore._tag === "Failure") {
         yield* updateLifetime(sql, row.id, {
@@ -733,7 +642,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
         });
         return "retry" as Outcome;
       }
-      // This delete archives git.txt, harness churn and its diff included.
       const lost = lostWork(git, true);
       if (lost !== null && reason !== "owner") {
         yield* hold(row, lost, git.repositories, thread.link);
@@ -760,8 +668,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
         yield* updateLifetime(sql, row.id, { last_error: `archive: ${archived.failure.message}` });
         return "retry" as Outcome;
       }
-      // From here the box takes no new work until it is gone or the delete stops; one last look
-      // at the thread and its pull requests, which may have changed during the check and archive.
       const lastLook = Effect.gen(function* () {
         const last = yield* readOnce(row).pipe(Effect.result);
         if (last._tag === "Failure") return yield* afterReadFailure(row, last.failure.message);
@@ -772,7 +678,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
         return yield* pullRequestRule(row, reason, true);
       });
       const boxId = row.box_id;
-      // An automatic delete checks git once more with the box closed; the owner's Delete does not.
       const gitAgain = Effect.gen(function* () {
         if (reason === "owner") return null;
         const again = yield* runOnBox(
@@ -809,11 +714,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     ),
   );
 
-  /**
-   * When a nested box's delete last had to stop and try again. Its reads go through its parent
-   * box and wake it, so a parent box or child link that cannot answer is asked once an hour, not
-   * at every rule pass.
-   */
   const nestedRetryAt = new Map<string, number>();
 
   const deleteNestedAware = Effect.fn("Nuko.boxDeleteNestedAware")(function* (
@@ -830,11 +730,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     return outcome;
   });
 
-  /** Applies the rules to one idle box, and the owner's answer to one he was asked about. */
-  /**
-   * Why a kept box would go now: a delete past its checkpoint goes on from there; else the rules
-   * as they are now, its expiry included.
-   */
   const heldReason = Effect.fn("Nuko.boxHeldReason")(function* (
     row: BoxRow,
     life: BoxLifetimeRow,
@@ -860,8 +755,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     if (life.kept_by_owner === 1) return "skipped" as const;
     if (life.held_reason !== null) {
       if (life.held_question_id === null) {
-        // Its Bot decides: the guarded delete runs again every ten minutes from the rules as they
-        // are now. Nothing lost now deletes the box; past the hour, the look raises the card.
         const nowMs = yield* now;
         const checked = heldCheckedAt.get(row.id);
         if (checked !== undefined && nowMs - checked < HELD_CHECK_EVERY_MS)
@@ -870,8 +763,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
         heldCheckedAt.set(row.id, nowMs);
         const reason = yield* heldReason(row, life, nowMs);
         if (reason === null) {
-          // The rules no longer delete it (its thread unsettled, a pull request reopened): there
-          // is nothing to keep it against, and a later delete checks its work again.
           yield* updateLifetime(sql, row.id, { held_reason: null, held_at: null });
           heldCheckedAt.delete(row.id);
           return "skipped" as const;
@@ -884,9 +775,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
         yield* updateLifetime(sql, row.id, { kept_by_owner: 1 });
         return "skipped" as const;
       }
-      // While the card waits the box is not woken, except when its Bot settles the thread again
-      // (that says the work is sorted out, so the guarded delete runs once more and its card
-      // closes if the box goes), and to finish such a delete that stopped past its checkpoint.
       if (life.finishing === 1 || lookNow.delete(row.id)) {
         const reason = yield* heldReason(row, life, yield* now);
         if (reason === null) {
@@ -895,7 +783,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
         }
         const outcome = yield* deleteNestedAware(row, reason);
         const after = yield* readLifetime(sql, row.id);
-        // Held again (new work found) or gone: no more tries until the next settle or answer.
         const finishing =
           outcome === "retry" && after.delete_reason !== null && after.archive_path !== null
             ? 1
@@ -926,7 +813,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     return yield* deleteNestedAware(row, reason);
   });
 
-  /** Child boxes of a box that just went: their parent thread is gone with it. */
   const evaluateChildren = (row: BoxRow): Effect.Effect<void> =>
     row.thread_id === null
       ? Effect.void
@@ -951,11 +837,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       { discard: true },
     );
 
-  /**
-   * Every minute: reads each box thread with a running turn (that read also keeps the box awake),
-   * then applies the rules to the idle ones from the ledger alone.
-   */
-  /** Outside the lock: a slow sweep or delete must not stop the reads that keep a turn awake. */
   const readTick = Effect.fn("Nuko.boxReadTick")(function* () {
     yield* each(yield* ready, watchRow);
   });
@@ -964,7 +845,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     yield* each(yield* ready, evaluate);
   }, lock.withPermits(1));
 
-  /** One read pass, then one rule pass; the layer runs the two on their own schedules. */
   const watchTick = Effect.fn("Nuko.boxWatchTick")(function* () {
     yield* readTick();
     yield* ruleTick();
@@ -983,11 +863,8 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     return true;
   });
 
-  /** Boxes past `expires-at`, and this server's boxes with no ledger row; never another's. */
   const sweepInstabox = Effect.fn("Nuko.boxSweepInstabox")(function* () {
-    // Read before the listing, so a box made while it runs is never taken for a missing one.
     const rows = yield* sql<BoxRow>`SELECT * FROM nuko_boxes`;
-    // A row is written before its box and never removed: none means this server made no box.
     if (rows.length === 0) return;
     const listed = yield* instabox
       .list({ "managed-by": "nuko", "owner-env": deps.ownerEnvironmentId })
@@ -1012,7 +889,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
 
     for (const row of rows) {
       if (row.state !== "ready" || row.box_id === null || listedIds.has(row.box_id)) continue;
-      // Only instabox's own "no such box" counts; a failed lookup leaves the row for next time.
       const box = yield* instabox.get(row.box_id).pipe(Effect.orElseSucceed(() => undefined));
       if (box === null) yield* markGone(row, "the box is no longer on instabox");
     }
@@ -1022,13 +898,11 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       const expires = Date.parse(row.expires_at);
       if (!Number.isFinite(expires) || expires > nowMs) continue;
       const life = yield* readLifetime(sql, row.id);
-      // A box the owner keeps, or one waiting on his answer, stays his call.
       if (life.kept_by_owner === 1 || life.held_reason !== null) continue;
       const current = yield* readBox(sql, row.id);
       if (current?.state === "ready") yield* deleteNestedAware(current, "expired");
     }
 
-    // An orphan's card leaves the list once its box is gone, deleted here or by hand.
     for (const card of yield* orphanCards(sql)) {
       if (listedIds.has(card.box_id)) continue;
       const gone = yield* instabox.get(card.box_id).pipe(Effect.orElseSucceed(() => undefined));
@@ -1044,7 +918,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     for (const box of mine) {
       const request = box.metadata["nuko-request"];
       if (byBox.has(box.id) || (request !== undefined && byRequest.has(request))) continue;
-      // A box of unknown age may be one a launch is still making.
       const created = box.createdAt === null ? Number.NaN : Date.parse(box.createdAt);
       if (!Number.isFinite(created) || nowMs - created < ORPHAN_MIN_AGE_MS) continue;
       const tracked = yield* sql<{ id: string }>`
@@ -1054,14 +927,11 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     }
   });
 
-  /** A box this server made with no ledger row: the same guard as every delete, then delete. */
   const deleteOrphan = Effect.fn("Nuko.boxDeleteOrphan")(function* (box: InstaboxBox) {
     const request = box.metadata["nuko-request"] ?? "none";
-    // Its git state goes in the archive before removal, harness churn and its diff included.
     const settled = yield* settle(request, box.id, false, true);
     if (settled._tag === "later") return;
     if (settled._tag === "keep") {
-      // One card for the box's life, kept in the ledger: a restart or a later pass never asks again.
       if (!settled.lost || (yield* readOrphanCard(sql, box.id)) !== null) return;
       const callerThreadId = box.metadata.thread ?? null;
       const questionId = yield* deps.raiseNeedsOwner({
@@ -1101,16 +971,11 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     yield* Effect.logInfo("Deleted a Nuko box with no ledger row.", { box: box.name, id: box.id });
   });
 
-  /**
-   * Every ten minutes: pull request state from GitHub for idle boxes (waking none), the rules
-   * again, and the instabox sweep.
-   */
   const prTick = Effect.fn("Nuko.boxPrTick")(function* () {
     const nowMs = yield* now;
     for (const row of yield* ready) {
       const life = yield* readLifetime(sql, row.id);
       if (life.watching === 1) continue;
-      // One backoff for GitHub, shared with the delete rules.
       const failedAt = ghFailedAt.get(row.id);
       if (failedAt !== undefined && nowMs - failedAt < PR_CHECK_EVERY_MS) continue;
       for (const pr of yield* pullRequestsOf(sql, row.id))
@@ -1136,7 +1001,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     );
   });
 
-  /** A turn started on a box thread (a message sent there, a task handed to it): watch it. */
   const noteTurnStarted = Effect.fn("Nuko.boxNoteTurnStarted")(function* (
     environmentId: string,
     threadId?: string,
@@ -1146,7 +1010,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     yield* updateLifetime(sql, row.id, { watching: 1, tail_read: 0, turn_ended_at: null });
   });
 
-  /** Reads one box thread now and applies the rules: a settle the owner forwarded is seen at once. */
   const checkNow = Effect.fn("Nuko.boxCheckNow")(function* (
     environmentId: string,
     threadId: string | undefined,
@@ -1160,19 +1023,13 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       return;
     }
     yield* applyRead(row, life, read.success);
-    // A settle forwarded from its Bot is how it says it sorted a kept box out: look now.
     heldCheckedAt.delete(row.id);
     lookNow.add(row.id);
-    // Not a turn end: the tail read is for a watch that saw one.
     yield* updateLifetime(sql, row.id, { tail_read: 0 });
     yield* recordPullRequests(row);
     yield* evaluate((yield* readBox(sql, row.id)) ?? row);
   }, lock.withPermits(1));
 
-  /**
-   * A T3 tool this server forwarded to a box succeeded. A send starts a turn there; a settle is
-   * checked at once (or watched to its turn end when it applies then); an unsettle clears it.
-   */
   const noteForwarded = (
     environmentId: string,
     tool: string,
@@ -1210,7 +1067,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     return Effect.void;
   };
 
-  /** For delegation on boxes: a parent thread settled, so its child boxes are checked now. */
   const onParentSettled = Effect.fn("Nuko.boxOnParentSettled")(function* (parentThreadId: string) {
     const children = yield* sql<BoxRow>`
       SELECT * FROM nuko_boxes WHERE parent_thread_id = ${parentThreadId} AND state = 'ready'
@@ -1218,7 +1074,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     yield* each(children, evaluate);
   }, lock.withPermits(1));
 
-  /** The ledger rows of a parent thread's child boxes, any state. */
   const childBoxesOf = (parentThreadId: string) =>
     sql<BoxRow>`SELECT * FROM nuko_boxes WHERE parent_thread_id = ${parentThreadId}`;
 
@@ -1233,7 +1088,6 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     checkNow,
     onParentSettled,
     childBoxesOf,
-    /** Exposed for tests and a hand-run delete; takes the lifetime lock. */
     deleteBox: (row: BoxRow, reason: DeleteReason) => lock.withPermits(1)(deleteBox(row, reason)),
     /**
      * Runs another step on box rows (the parent-gone fallback) only while no lifetime step runs,

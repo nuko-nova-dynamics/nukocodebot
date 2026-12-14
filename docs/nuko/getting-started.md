@@ -43,7 +43,7 @@ node "$HOME/.nuko/current/apps/server/dist/bin.mjs" pair --base-dir "$HOME/.nuko
 
 Open **Settings → Threads → Bots** and set **Your name** and **Your pronouns**. Your Bots use them in their instructions, tool descriptions, approval questions, cards and notifications. With no name set, they say "the user". The setting is per machine: set it on every machine you run Nuko on (in **All environments**, one edit sets it on each linked machine).
 
-A fresh install starts with no name. An install whose owner name is blank and that has threads created before December 10, 2026 (the owner's installs) was set once, automatically, to a fixed legacy name (the name those installs already used).
+A fresh install starts with no name.
 
 ## 4. Create a Bot
 
