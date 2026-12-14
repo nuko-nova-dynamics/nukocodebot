@@ -1,5 +1,5 @@
 import { beforeEach } from "vite-plus/test";
-import { commands } from "vite-plus/test/browser";
+import { cdp, commands } from "vite-plus/test/browser";
 
 import { initializeI18n } from "../src/i18n/initializeI18n";
 
@@ -37,6 +37,11 @@ await Promise.all(
 // running and can move the mouse after its own afterEach.
 beforeEach(async () => {
   await commands.resetPointer();
+  // Chromium follows the host's Reduce Transparency setting, which macOS CI runners turn on.
+  // Tests see the default; a test of the reduced look emulates it itself.
+  await cdp().send("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-reduced-transparency", value: "no-preference" }],
+  });
 });
 
 // The app initializes GT at startup; components using its hooks need the same here.
