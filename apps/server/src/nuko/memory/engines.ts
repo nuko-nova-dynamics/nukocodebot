@@ -436,7 +436,9 @@ export function buildEndedSuppressor(
 
 const UTC_DAY_MS = 86_400_000;
 
-const matchTimestampMs = (match: EngineMemoryMatch): number | undefined => {
+export const matchTimestampMs = (
+  match: Pick<EngineMemoryMatch, "observedAt" | "reportedAt" | "validFrom">,
+): number | undefined => {
   const observed =
     match.observedAt !== undefined && Number.isFinite(match.observedAt)
       ? match.observedAt

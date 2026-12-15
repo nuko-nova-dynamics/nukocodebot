@@ -8,6 +8,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { mirrorStructuredFactToKnowledge } from "../memory/modalityRouter.ts";
 import {
   detectClaimRelationship,
   findKnowledgeGaps,
@@ -317,6 +318,111 @@ describe("RSI Continuous Knowledge Engine", () => {
           expect(priorVersions[0]?.status).toBe("contradicted");
         }),
       ),
+  );
+
+  it.effect("replaying a save or copying it to a new note cannot renew an expired fact", () =>
+    runWithSql((sql) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-06-01T00:00Z"));
+        const note = {
+          botThreadId: botA,
+          memory: "own",
+          text: "[Scope: service=Reports] Weekly reports go out on the 7th.",
+          evidenceRef: "save-1",
+          untilIso: "2026-06-02T00:00:00Z",
+        } as const;
+        const initial = yield* mirrorStructuredFactToKnowledge(sql, note);
+        expect(initial?.action).toBe("created");
+        yield* TestClock.setTime(Date.parse("2026-06-04T00:00Z"));
+        for (const evidenceRef of ["save-1", "save-2"]) {
+          const copy = yield* mirrorStructuredFactToKnowledge(sql, {
+            ...note,
+            evidenceRef,
+            untilIso: null,
+          });
+          expect(copy?.entry.verifiedAt).toBe(initial?.entry.verifiedAt);
+          expect(copy?.entry.confidence).toBe(initial?.entry.confidence);
+          expect(copy?.entry.expiresAt).toBe(note.untilIso);
+        }
+        expect(
+          yield* searchKnowledge(sql, {
+            botThreadId: botA,
+            allowedProjectIds: [],
+            query: "weekly reports",
+          }),
+        ).toHaveLength(0);
+      }),
+    ),
+  );
+
+  it.effect("a Bot cannot undo a confirmed owner correction by echoing an old value", () =>
+    runWithSql((sql) =>
+      Effect.gen(function* () {
+        const note = {
+          botThreadId: botA,
+          memory: "own",
+          text: "[Scope: service=Reports] Weekly reports go out on the 5th.",
+        } as const;
+        const earlier = yield* mirrorStructuredFactToKnowledge(sql, {
+          ...note,
+          evidenceRef: "save-a",
+          originClass: "external_untrusted",
+        });
+        expect(earlier?.entry.sourceType).toBe("experience");
+        const owner = yield* mirrorStructuredFactToKnowledge(sql, {
+          ...note,
+          isOwnerCorrection: true,
+          evidenceRef: "owner-correction:1",
+        });
+        expect(owner?.entry.sourceType).toBe("owner");
+        expect(owner?.entry.evidence).toEqual(["owner-correction:1"]);
+        const copy = yield* mirrorStructuredFactToKnowledge(sql, {
+          ...note,
+          evidenceRef: "copy",
+          untilIso: "2026-06-05T00:00:00Z",
+        });
+        expect(copy?.entry).toEqual(owner?.entry);
+        const old = { ...note, text: "[Scope: service=Reports] Weekly reports go out on the 7th." };
+        const echoed = yield* mirrorStructuredFactToKnowledge(sql, {
+          ...old,
+          evidenceRef: "save-b",
+        });
+        expect(echoed?.action).toBe("minority_retained");
+        expect(echoed?.entry.claim).toBe(note.text);
+        const status = () => sql<{
+          observation_count: number;
+          status: string;
+          confidence: number;
+          updated_at: string;
+        }>`
+          SELECT observation_count, status, confidence, updated_at FROM nuko_rsi_minority_hypotheses
+          WHERE knowledge_id = ${owner!.entry.id}`;
+        const first = yield* status();
+        expect(first[0]?.observation_count).toBe(1);
+        yield* TestClock.adjust(Duration.minutes(10));
+        yield* mirrorStructuredFactToKnowledge(sql, { ...old, evidenceRef: "save-c" });
+        expect(yield* status()).toEqual(first);
+        const labeled = yield* recordKnowledge(sql, {
+          botThreadId: botA,
+          scope: "private",
+          topic: "Reports",
+          claim: old.text,
+          sourceType: "owner",
+          originClass: "bot_derived",
+          evidence: ["copy-b"],
+          confidence: 1,
+        });
+        expect(labeled.action).toBe("minority_retained");
+        expect(yield* status()).toEqual(first);
+        const correction = yield* mirrorStructuredFactToKnowledge(sql, {
+          ...old,
+          isOwnerCorrection: true,
+          evidenceRef: "owner-correction:2",
+        });
+        expect(correction?.action).toBe("contradicted_prior");
+        expect(correction?.entry.claim).toBe(old.text);
+      }),
+    ),
   );
 
   it.effect(

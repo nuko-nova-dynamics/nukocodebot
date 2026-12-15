@@ -627,49 +627,51 @@ export function listActiveControlRules(
  * `HistorySearchService`). Reads `nuko_memory_control_rules` if present and merges any active
  * in-memory rules so both SQLite-backed and in-memory-only unit tests stay consistent.
  */
-export const loadActiveControlRulesReadOnly = Effect.fn("MemoryControl.loadActiveReadOnly")(
-  function* (
-    sql: SqlClient.SqlClient | undefined,
-    botThreadId: ThreadId,
-    options?: {
-      readonly modes?: ReadonlyArray<MemoryControlMode> | undefined;
-      readonly nowMs?: number | undefined;
-    },
-  ) {
-    const nowMs = options?.nowMs ?? (yield* Clock.currentTimeMillis);
-    const allowed = options?.modes === undefined ? undefined : new Set(options.modes);
-    const merged = new Map<string, MemoryControlRule>();
-    for (const rule of listActiveControlRules(botThreadId, { modes: options?.modes, nowMs })) {
-      merged.set(rule.id, rule);
-    }
-    if (sql !== undefined) {
-      const hasTable = yield* sql<{ readonly present: number }>`
+export const readActiveControlRules = Effect.fn("MemoryControl.readActive")(function* (
+  sql: SqlClient.SqlClient | undefined,
+  botThreadId: ThreadId,
+  options?: {
+    readonly modes?: ReadonlyArray<MemoryControlMode> | undefined;
+    readonly nowMs?: number | undefined;
+  },
+) {
+  const nowMs = options?.nowMs ?? (yield* Clock.currentTimeMillis);
+  const allowed = options?.modes === undefined ? undefined : new Set(options.modes);
+  const merged = new Map<string, MemoryControlRule>();
+  for (const rule of listActiveControlRules(botThreadId, { modes: options?.modes, nowMs })) {
+    merged.set(rule.id, rule);
+  }
+  if (sql !== undefined) {
+    const hasTable = yield* sql<{ readonly present: number }>`
         SELECT 1 AS present FROM sqlite_master
         WHERE type = 'table' AND name = 'nuko_memory_control_rules'
         LIMIT 1
-      `.pipe(
-        Effect.map((rows) => rows.length > 0),
-        Effect.orElseSucceed(() => false),
-      );
-      if (hasTable) {
-        const rows = yield* sql<ControlRuleRow>`
+      `.pipe(Effect.map((rows) => rows.length > 0));
+    if (hasTable) {
+      const rows = yield* sql<ControlRuleRow>`
           SELECT * FROM nuko_memory_control_rules
           WHERE bot_thread_id = ${botThreadId}
             AND active = 1
             AND (expires_at_ms IS NULL OR expires_at_ms > ${nowMs})
           ORDER BY created_at_ms DESC
-        `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ControlRuleRow>));
-        for (const row of rows) {
-          const parsed = ruleFromRow(row);
-          if (parsed === null) continue;
-          if (allowed !== undefined && !allowed.has(parsed.mode)) continue;
-          merged.set(parsed.id, parsed);
-        }
+        `;
+      for (const row of rows) {
+        const parsed = ruleFromRow(row);
+        if (parsed === null) continue;
+        if (allowed !== undefined && !allowed.has(parsed.mode)) continue;
+        merged.set(parsed.id, parsed);
       }
     }
-    return [...merged.values()];
-  },
-);
+  }
+  return [...merged.values()];
+});
+
+export const loadActiveControlRulesReadOnly = (
+  ...args: Parameters<typeof readActiveControlRules>
+) =>
+  readActiveControlRules(...args).pipe(
+    Effect.orElseSucceed(() => listActiveControlRules(args[1], args[2])),
+  );
 
 /**
  * Deterministically tests whether `candidateText` (and/or `candidateMessageId`) matches a control

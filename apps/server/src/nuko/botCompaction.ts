@@ -41,9 +41,9 @@ export const nukoBotCompactionInstructions = (botThreadId?: ThreadId): string =>
     renderOwnerText(`This chat belongs to a Bot that keeps its lasting knowledge in notes and memory. In the summary, keep, verbatim where short:
 - Every question you asked {{owner}} that {{they}} {{verb:has|have}} not answered yet, with its Yes / No wording.
 - Every open item of work: its thread id, machine, state, and who started it ({{owner}} or routine).
-- Approvals waiting on {{owner}}, and what each one is for.
+- Approvals waiting on {{owner}} or already given, and exactly what each one covers.
 - Every commitment you made to {{owner}}, such as "I'll tell you when it finishes".
-- What {{owner}} last asked for, in {{their}} words.
+- What {{owner}} asked for that is not done yet, in {{their}} words, and who {{they}} said should do it.
 - Exact identifiers still needed (PR numbers, commit SHAs, branch names, file paths, URLs).
 - Active rule changes.
 - Uncertain claims or working hypotheses under "## Unverified / Working Hypotheses" as "UNVERIFIED: <claim> (basis: <basis>)" (never state them as fact).

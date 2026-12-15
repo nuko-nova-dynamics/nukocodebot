@@ -242,7 +242,12 @@ describe("Nuko Bot compaction", () => {
     expect(nukoBotCompactionInstructions()).toContain(
       "- Every question you asked Alex that he has not answered yet, with its Yes / No wording.",
     );
-    expect(nukoBotCompactionInstructions()).toContain("- What Alex last asked for, in his words.");
+    expect(nukoBotCompactionInstructions()).toContain(
+      "- What Alex asked for that is not done yet, in his words, and who he said should do it.",
+    );
+    expect(nukoBotCompactionInstructions()).toContain(
+      "- Approvals waiting on Alex or already given, and exactly what each one covers.",
+    );
     expect(nukoBotCompactionInstructions()).toContain("- Active rule changes.");
     expect(nukoBotCompactionInstructions()).not.toMatch(/retired|tombstone/iu);
     expect(nukoBotCompactionInstructions()).toContain(
@@ -258,8 +263,12 @@ describe("Nuko Bot compaction", () => {
     expect(sam).toContain(
       "- Every open item of work: its thread id, machine, state, and who started it (Sam or routine).",
     );
-    expect(sam).toContain("- Approvals waiting on Sam, and what each one is for.");
-    expect(sam).toContain("- What Sam last asked for, in their words.");
+    expect(sam).toContain(
+      "- Approvals waiting on Sam or already given, and exactly what each one covers.",
+    );
+    expect(sam).toContain(
+      "- What Sam asked for that is not done yet, in their words, and who they said should do it.",
+    );
     expect(sam).not.toContain("Alex");
     expect(new TextEncoder().encode(sam).length).toBeLessThanOrEqual(NUKO_BOT_COMPACTION_MAX_BYTES);
   });

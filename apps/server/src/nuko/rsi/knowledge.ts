@@ -878,12 +878,21 @@ export interface RecordKnowledgeResult {
   readonly minorityHypothesisId?: string | undefined;
 }
 
-export const recordKnowledge = Effect.fn("NukoRsi.recordKnowledge")(function* (
+const isOwnerFact = (row: KnowledgeRow): boolean =>
+  row.source_type === "owner" &&
+  row.origin_class === "owner" &&
+  row.session_kind === "interactive" &&
+  row.tainted_by_external === 0;
+
+export const recordKnowledge = (sql: SqlClient.SqlClient, input: RecordKnowledgeInput) =>
+  sql.withTransaction(recordKnowledgeInTransaction(sql, input));
+
+const recordKnowledgeInTransaction = Effect.fn("NukoRsi.recordKnowledge")(function* (
   sql: SqlClient.SqlClient,
   input: RecordKnowledgeInput,
 ) {
   const topic = input.topic.trim().slice(0, 320);
-  const claim = input.claim.trim().slice(0, 4_000);
+  let claim = input.claim.trim().slice(0, 4_000);
   const sourceRef =
     input.sourceRef === undefined || input.sourceRef === null
       ? null
@@ -930,6 +939,20 @@ export const recordKnowledge = Effect.fn("NukoRsi.recordKnowledge")(function* (
 
   const confidence = clampConfidence(input.confidence);
   const freshnessDays = clampFreshnessDays(input.freshnessDays, 30);
+  const resolvedOriginClass: MemoryOriginClass =
+    input.taintedByExternal === true
+      ? "external_untrusted"
+      : (input.originClass ?? (input.sourceType === "owner" ? "owner" : "bot_derived"));
+  const resolvedSessionKind: MemorySessionKind = input.sessionKind ?? "interactive";
+  const ownerWrite =
+    input.sourceType === "owner" &&
+    resolvedOriginClass === "owner" &&
+    resolvedSessionKind === "interactive";
+  const independentObservation =
+    input.originClass === undefined &&
+    !input.taintedByExternal &&
+    resolvedSessionKind === "interactive" &&
+    (input.sourceType === "experience" || input.sourceType === "research");
   const now = yield* DateTime.now;
   const nowIso = DateTime.formatIso(now);
   const nowMs = DateTime.toEpochMillis(now);
@@ -976,6 +999,15 @@ export const recordKnowledge = Effect.fn("NukoRsi.recordKnowledge")(function* (
       stripMemoryEnvelope(claim),
     );
     if (relationship === "duplicate") {
+      if (ownerWrite && !isOwnerFact(row)) {
+        claim = withStricterPrivacy(claim, row.claim);
+        yield* retractKnowledge(sql, {
+          knowledgeId: row.id,
+          botThreadId: input.botThreadId,
+          reason: "Owner confirmed the fact independently",
+        });
+        continue;
+      }
       duplicateRow = row;
       break;
     }
@@ -985,25 +1017,62 @@ export const recordKnowledge = Effect.fn("NukoRsi.recordKnowledge")(function* (
   }
 
   if (duplicateRow !== undefined) {
-    const mergedEvidence = mergeUniqueEvidence(parseEvidence(duplicateRow.evidence_json), evidence);
+    const wasOwner = isOwnerFact(duplicateRow);
+    const previousEvidence = parseEvidence(duplicateRow.evidence_json);
+    const mergedEvidence =
+      wasOwner && !ownerWrite ? previousEvidence : mergeUniqueEvidence(previousEvidence, evidence);
+    const newEvidence = mergedEvidence.filter((ref) => !previousEvidence.includes(ref));
+    const confirmedByOwner = ownerWrite && newEvidence.length > 0;
+    const corroborated =
+      confirmedByOwner ||
+      (!wasOwner && independentObservation && newEvidence.some((ref) => ref !== sourceRef));
     const mergedEvidenceJson = encodeRsiJson(mergedEvidence);
-    const boostedConfidence = clampConfidence(Math.max(duplicateRow.confidence, confidence) + 0.05);
+    const nextConfidence = corroborated
+      ? clampConfidence(Math.max(duplicateRow.confidence, confidence) + 0.05)
+      : duplicateRow.confidence;
     const nextVersion = duplicateRow.version + 1;
+    const nextVerifiedAt = corroborated ? nowIso : duplicateRow.verified_at;
     const nextFreshness =
-      input.freshnessDays === undefined ? duplicateRow.freshness_days : freshnessDays;
-    const nextExpiresAt = input.expiresAt === undefined ? duplicateRow.expires_at : expiresAt;
-    const nextSourceRef = sourceRef ?? duplicateRow.source_ref;
+      corroborated && input.freshnessDays !== undefined
+        ? freshnessDays
+        : duplicateRow.freshness_days;
+    const earlierExpiry =
+      (!wasOwner || ownerWrite) &&
+      expiresAt !== null &&
+      (duplicateRow.expires_at === null ||
+        Date.parse(expiresAt) < Date.parse(duplicateRow.expires_at));
+    const nextExpiresAt =
+      (corroborated && input.expiresAt !== undefined) || earlierExpiry
+        ? expiresAt
+        : duplicateRow.expires_at;
+    const nextSourceRef = corroborated
+      ? (sourceRef ?? duplicateRow.source_ref)
+      : duplicateRow.source_ref;
     // A re-save that tightens privacy tightens the kept claim too; recall reads it from the claim.
-    const nextClaim = withStricterPrivacy(duplicateRow.claim, claim);
+    const nextClaim = confirmedByOwner
+      ? withStricterPrivacy(claim, duplicateRow.claim)
+      : withStricterPrivacy(duplicateRow.claim, claim);
+    if (
+      !corroborated &&
+      newEvidence.length === 0 &&
+      nextExpiresAt === duplicateRow.expires_at &&
+      nextClaim === duplicateRow.claim
+    ) {
+      return {
+        entry: knowledgeFromRow(duplicateRow, nowMs),
+        action: "consolidated",
+        contradictedId: null,
+      } satisfies RecordKnowledgeResult;
+    }
 
     yield* sql`
       UPDATE nuko_rsi_knowledge
       SET claim = ${nextClaim},
           evidence_json = ${mergedEvidenceJson},
           source_ref = ${nextSourceRef},
-          confidence = ${boostedConfidence},
+          confidence = ${nextConfidence},
           freshness_days = ${nextFreshness},
-          verified_at = ${nowIso},
+          verified_at = ${nextVerifiedAt},
           expires_at = ${nextExpiresAt},
           version = ${nextVersion},
           updated_at = ${nowIso}
@@ -1015,7 +1084,7 @@ export const recordKnowledge = Effect.fn("NukoRsi.recordKnowledge")(function* (
       version: nextVersion,
       claim: nextClaim,
       evidenceJson: mergedEvidenceJson,
-      confidence: boostedConfidence,
+      confidence: nextConfidence,
       status: "active",
       reason: "consolidated duplicate claim",
       createdAt: nowIso,
@@ -1026,9 +1095,9 @@ export const recordKnowledge = Effect.fn("NukoRsi.recordKnowledge")(function* (
       claim: nextClaim,
       evidence_json: mergedEvidenceJson,
       source_ref: nextSourceRef,
-      confidence: boostedConfidence,
+      confidence: nextConfidence,
       freshness_days: nextFreshness,
-      verified_at: nowIso,
+      verified_at: nextVerifiedAt,
       expires_at: nextExpiresAt,
       version: nextVersion,
       updated_at: nowIso,
@@ -1046,23 +1115,26 @@ export const recordKnowledge = Effect.fn("NukoRsi.recordKnowledge")(function* (
   const evidenceJson = encodeRsiJson(evidence);
   const contradictsId = contradictedRow?.id ?? null;
 
-  // Minority-Hypothesis Retention Buffer (Meta Memory as Metabolism):
-  // When a single low-confidence non-owner observation contradicts an entrenched (>=0.85) active
-  // entry, keep the entrenched belief active while preserving the competing evidence until >=2
-  // independent observations trigger a dream revisit.
+  // A Bot can label a save "owner". Only an authenticated owner correction can
+  // overrule an unexpired owner fact, regardless of the Bot's confidence.
   const shouldRetainMinority =
     contradictedRow !== undefined &&
-    input.sourceType !== "owner" &&
-    contradictedRow.confidence >= 0.85 &&
-    (input.retainMinorityOnEntrenchedConflict === true ||
-      confidence <= contradictedRow.confidence - 0.2);
+    !ownerWrite &&
+    (contradictedRow.expires_at === null || Date.parse(contradictedRow.expires_at) > nowMs) &&
+    (isOwnerFact(contradictedRow) ||
+      (contradictedRow.confidence >= 0.85 &&
+        (input.retainMinorityOnEntrenchedConflict === true ||
+          confidence <= contradictedRow.confidence - 0.2)));
   if (shouldRetainMinority && contradictedRow !== undefined) {
-    const hypothesis = yield* recordMinorityHypothesis(sql, {
+    const minorityHypothesisId = yield* recordMinorityHypothesis(sql, {
       knowledgeId: contradictedRow.id,
       botThreadId: input.botThreadId,
       topic,
       competingClaim: claim,
       evidence,
+      independentEvidence: independentObservation
+        ? evidence.filter((ref) => ref !== sourceRef)
+        : [],
       confidence,
       nowIso,
     });
@@ -1070,7 +1142,7 @@ export const recordKnowledge = Effect.fn("NukoRsi.recordKnowledge")(function* (
       entry: knowledgeFromRow(contradictedRow, nowMs),
       action: "minority_retained",
       contradictedId: contradictedRow.id,
-      minorityHypothesisId: hypothesis.hypothesisId,
+      minorityHypothesisId,
     } satisfies RecordKnowledgeResult;
   }
 
@@ -1109,11 +1181,6 @@ export const recordKnowledge = Effect.fn("NukoRsi.recordKnowledge")(function* (
     )
   `;
 
-  const resolvedOriginClass: MemoryOriginClass =
-    input.taintedByExternal === true
-      ? "external_untrusted"
-      : (input.originClass ?? (input.sourceType === "owner" ? "owner" : "bot_derived"));
-  const resolvedSessionKind: MemorySessionKind = input.sessionKind ?? "interactive";
   const resolvedTainted =
     input.taintedByExternal === true || resolvedOriginClass === "external_untrusted" ? 1 : 0;
   const resolvedAliases = [
@@ -2183,6 +2250,7 @@ const recordMinorityHypothesis = Effect.fn("NukoRsi.recordMinorityHypothesis")(f
     readonly topic: string;
     readonly competingClaim: string;
     readonly evidence: ReadonlyArray<string>;
+    readonly independentEvidence: ReadonlyArray<string>;
     readonly confidence: number;
     readonly nowIso?: string | undefined;
   },
@@ -2196,9 +2264,8 @@ const recordMinorityHypothesis = Effect.fn("NukoRsi.recordMinorityHypothesis")(f
     readonly observation_count: number;
     readonly confidence: number;
     readonly status: string;
-    readonly created_at: string;
   }>`
-    SELECT hypothesis_id, competing_claim, evidence_json, observation_count, confidence, status, created_at
+    SELECT hypothesis_id, competing_claim, evidence_json, observation_count, confidence, status
     FROM nuko_rsi_minority_hypotheses
     WHERE knowledge_id = ${input.knowledgeId}
       AND bot_thread_id = ${input.botThreadId}
@@ -2212,13 +2279,11 @@ const recordMinorityHypothesis = Effect.fn("NukoRsi.recordMinorityHypothesis")(f
   );
   if (match !== undefined) {
     const priorEvidence = parseEvidence(match.evidence_json);
-    const mergedEvidence = mergeUniqueEvidence(priorEvidence, input.evidence);
+    const mergedEvidence = mergeUniqueEvidence(priorEvidence, input.independentEvidence);
     // Only new evidence counts as another observation; replaying one source is not corroboration.
-    const addsEvidence = mergedEvidence.length > priorEvidence.length;
-    const nextCount = match.observation_count + (addsEvidence ? 1 : 0);
-    const nextConf = addsEvidence
-      ? Math.min(0.89, Math.max(match.confidence, input.confidence) + 0.08)
-      : match.confidence;
+    if (mergedEvidence.length <= priorEvidence.length) return match.hypothesis_id;
+    const nextCount = match.observation_count + 1;
+    const nextConf = Math.min(0.89, Math.max(match.confidence, input.confidence) + 0.08);
     const nextStatus =
       match.status === "revisit_triggered" || nextCount >= MINORITY_REVISIT_THRESHOLD
         ? "revisit_triggered"
@@ -2232,19 +2297,7 @@ const recordMinorityHypothesis = Effect.fn("NukoRsi.recordMinorityHypothesis")(f
           updated_at = ${nowIso}
       WHERE hypothesis_id = ${match.hypothesis_id}
     `;
-    return {
-      hypothesisId: match.hypothesis_id,
-      knowledgeId: input.knowledgeId,
-      botThreadId: input.botThreadId,
-      topic: input.topic,
-      competingClaim: match.competing_claim,
-      evidence: mergedEvidence,
-      observationCount: nextCount,
-      confidence: nextConf,
-      status: nextStatus,
-      createdAt: match.created_at,
-      updatedAt: nowIso,
-    };
+    return match.hypothesis_id;
   }
 
   const hypothesisId = `mh_${yield* nextId()}`;
@@ -2259,19 +2312,7 @@ const recordMinorityHypothesis = Effect.fn("NukoRsi.recordMinorityHypothesis")(f
       ${Math.max(0.1, Math.min(0.95, input.confidence))}, 'retained', ${nowIso}, ${nowIso}
     )
   `;
-  return {
-    hypothesisId,
-    knowledgeId: input.knowledgeId,
-    botThreadId: input.botThreadId,
-    topic: input.topic,
-    competingClaim: input.competingClaim,
-    evidence,
-    observationCount: 1,
-    confidence: Math.max(0.1, Math.min(0.95, input.confidence)),
-    status: "retained",
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  };
+  return hypothesisId;
 });
 
 /** Lists minority hypotheses that reached >=2 independent observations (read-only safe). */

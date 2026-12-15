@@ -79,28 +79,24 @@ const milestonesSupersede = (
   return true;
 };
 
-const SCOPE_QUALIFIERS = new Set([
-  "production",
-  "prod",
-  "staging",
-  "stage",
-  "dev",
-  "development",
-  "local",
-  "qa",
-  "canary",
-  "sandbox",
-  "preview",
-  "ios",
-  "android",
-  "web",
-  "desktop",
-  "macos",
-  "linux",
-  "windows",
-  "personal",
-  "work",
-]);
+const QUALIFIER_GROUPS = [
+  [
+    "production",
+    "prod",
+    "staging",
+    "stage",
+    "dev",
+    "development",
+    "local",
+    "qa",
+    "canary",
+    "sandbox",
+    "preview",
+  ],
+  ["ios", "android", "web", "desktop", "macos", "linux", "windows"],
+  ["personal", "work"],
+];
+const SCOPE_QUALIFIERS = new Set(QUALIFIER_GROUPS.flat());
 
 const NON_ANCHOR_TOKENS = new Set([
   // Stopwords & filler
@@ -556,6 +552,34 @@ export function hasDomainSubject(text: string): boolean {
   const body = normalizeClauseBody(text);
   if (body === "") return false;
   return extractDomainAnchors(body).size > 0;
+}
+
+export function compareSubjects(a: string, b: string): "same" | "different" | "unknown" {
+  if (!scopesEqualForRetire(parseScopedMemory(a).scope, parseScopedMemory(b).scope))
+    return "different";
+  const left = normalizeClauseBody(a);
+  const right = normalizeClauseBody(b);
+  if (hasConflictingExplicitId(extractExplicitIds(left), extractExplicitIds(right)))
+    return "different";
+  const qa = extractQualifiers(left);
+  const qb = extractQualifiers(right);
+  if (hasConflictingQualifier(qa, qb)) {
+    const conflict = QUALIFIER_GROUPS.some(
+      (group) =>
+        group.some((q) => qa.has(q) && !qb.has(q)) && group.some((q) => qb.has(q) && !qa.has(q)),
+    );
+    return conflict ? "different" : "unknown";
+  }
+  const anchorsA = extractDomainAnchors(left);
+  const anchorsB = extractDomainAnchors(right);
+  const shared = sharedAnchorCount(anchorsA, anchorsB);
+  if (
+    shared >= 2 ||
+    (shared === 1 &&
+      (singleSubjectAnchor(anchorsA) !== null || singleSubjectAnchor(anchorsB) !== null))
+  )
+    return "same";
+  return "unknown";
 }
 
 /** True when `text` contains a pending, uncompleted, waiting, or pre-enablement state claim. */
