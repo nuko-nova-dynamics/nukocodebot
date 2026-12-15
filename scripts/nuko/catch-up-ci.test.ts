@@ -150,11 +150,12 @@ it("picks the newest model of a family unless one is named", () => {
     "claude-opus-4-1-20250805",
     "claude-opus-5-5",
     "claude-opus-latest",
-    "gpt-6-sol",
+    "gpt-6.2-astra",
+    "gpt-6.3-astra",
     "gpt-6.2-sol",
   ];
   expect(pickModel(ids, /^claude-opus-\d/)).toBe("claude-opus-5-5");
-  expect(pickModel(ids, /^gpt-\d[\d.]*-sol$/)).toBe("gpt-6.2-sol");
-  expect(pickModel(ids, /^gpt-\d[\d.]*-sol$/, "gpt-6-sol")).toBe("gpt-6-sol");
+  expect(pickModel(ids, /^gpt-\d[\d.]*-astra$/)).toBe("gpt-6.3-astra");
+  expect(pickModel(ids, /^gpt-\d[\d.]*-astra$/, "gpt-6.2-astra")).toBe("gpt-6.2-astra");
   expect(() => pickModel(ids, /^claude-opus-\d/, "claude-opus-9")).toThrow(/does not list/);
 });
