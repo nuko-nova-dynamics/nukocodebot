@@ -458,6 +458,14 @@ export const NukoQuestionAnswerInput = Schema.Struct({
 });
 export type NukoQuestionAnswerInput = typeof NukoQuestionAnswerInput.Type;
 
+export const NukoQuestionReplyInput = Schema.Struct({
+  threadId: ThreadId,
+  questionId: NukoBotQuestionId,
+  text: AnswerText,
+  client: NukoQuestionAnswerInput.fields.client,
+});
+export type NukoQuestionReplyInput = typeof NukoQuestionReplyInput.Type;
+
 /** One card, for a card the chat shows that the live state no longer lists. */
 export const NukoQuestionStateInput = Schema.Struct({
   threadId: ThreadId,
@@ -649,6 +657,7 @@ export const NUKO_BOT_CHAT_WS_METHODS = {
   answerQuestion: "nuko.botChat.answerQuestion",
   retryAnswer: "nuko.botChat.retryAnswer",
   dismissQuestion: "nuko.botChat.dismissQuestion",
+  replyToQuestion: "nuko.botChat.replyToQuestion",
   questionsWaiting: "nuko.botChat.questionsWaiting",
   proposalsWaiting: "nuko.botChat.proposalsWaiting",
   undoMemory: "nuko.botChat.undoMemory",
@@ -695,6 +704,11 @@ export const NUKO_BOT_CHAT_RPCS = [
   }),
   Rpc.make(NUKO_BOT_CHAT_WS_METHODS.dismissQuestion, {
     payload: NukoQuestionDismissInput,
+    success: NukoBotQuestion,
+    error,
+  }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.replyToQuestion, {
+    payload: NukoQuestionReplyInput,
     success: NukoBotQuestion,
     error,
   }),
@@ -802,6 +816,7 @@ export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.answerQuestion]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.retryAnswer]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.dismissQuestion]: AuthOrchestrationOperateScope,
+  [NUKO_BOT_CHAT_WS_METHODS.replyToQuestion]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.dismissListedOpenWork]: AuthOrchestrationOperateScope,
@@ -833,6 +848,7 @@ export const NUKO_BOT_CHAT_RPC_AGGREGATES = {
   [NUKO_BOT_CHAT_WS_METHODS.answerQuestion]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.retryAnswer]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.dismissQuestion]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.replyToQuestion]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.dismissListedOpenWork]: "nukoBotChat",
