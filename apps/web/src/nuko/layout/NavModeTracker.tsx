@@ -102,8 +102,10 @@ export function useSwitchNavMode(): (mode: NavMode) => void {
   };
 }
 
-const OPEN_MODAL =
-  '[aria-modal="true"], :is([data-slot="dialog-popup"], [data-slot="alert-dialog-popup"])[data-open]';
+const OPEN_MODAL = [
+  '[aria-modal="true"]',
+  ':is([data-slot$="dialog-popup"], [data-slot="sheet-popup"], [data-slot="sidebar"][data-mobile="true"])[data-open]',
+].join(", ");
 
 /** A key that something else owns: a dialog, the palette, a shortcut being recorded. */
 function shortcutBlocked(event: KeyboardEvent, pathname: string): boolean {
