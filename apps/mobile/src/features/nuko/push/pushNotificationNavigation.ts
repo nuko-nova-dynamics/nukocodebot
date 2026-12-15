@@ -52,7 +52,7 @@ const waitForActive = Effect.callback<void>((resume) => {
   return Effect.sync(() => subscription.remove());
 }).pipe(Effect.timeoutOption("7 seconds"));
 
-const NOTICES: Partial<Record<PushOutcome, Msg>> = {
+const NOTICES: Partial<Record<PushOutcome, string | Msg>> = {
   offline: msg("Nuko couldn’t reach this environment."),
   permissions: msg("This connection cannot respond to approvals."),
   resolved: msg("This item is no longer waiting for you."),
