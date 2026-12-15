@@ -102,7 +102,7 @@ export class NukoRoutineModelUnavailableError extends Schema.TaggedError<NukoRou
 
 export const isNukoRoutineModelUnavailable = Schema.is(NukoRoutineModelUnavailableError);
 
-export const nukoRoutineModelFallback = (
+const nukoRoutineModelFallback = (
   providers: ReadonlyArray<ServerProvider>,
   routineModel: ModelSelection,
   routineFallback?: ModelSelection | null,
