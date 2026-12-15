@@ -189,7 +189,7 @@ function DismissMessageAction(props: {
   return (
     <View
       className={cn(
-        THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME,
+        THREAD_LIST_ROW_CONTENT_CLASS_NAME,
         "flex-row gap-2 pb-2 ps-[38px]",
         props.pane === "sidebar" && "px-3 ps-[50px]",
       )}
