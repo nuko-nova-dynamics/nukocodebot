@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   createNukoBotsWorkerRequestsAtom,
+  nukoDismissMessageVisit,
   nukoNeedsYou,
   nukoLinkedWorkerApprovalItems,
   type NukoNeedsYouItem,
@@ -176,6 +177,37 @@ function DismissQuestionAction(props: {
   );
 }
 
+function DismissMessageAction(props: {
+  readonly item: NukoNeedsYouItem<EnvironmentThreadShell>;
+  readonly pane: Pane;
+}) {
+  const gt = useGT();
+  const visit = useAtomCommand(threadEnvironment.visit, { label: "dismiss message" });
+  const [busy, setBusy] = useState(false);
+  const dismissal = nukoDismissMessageVisit(props.item);
+  if (dismissal === null) return null;
+  return (
+    <View
+      className={cn(
+        THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME,
+        "flex-row gap-2 pb-2 ps-[38px]",
+        props.pane === "sidebar" && "px-3 ps-[50px]",
+      )}
+    >
+      <Button
+        size="compact"
+        tone="secondary"
+        label={gt({ context: "button: remove an item from the Needs you list" })`Dismiss`}
+        loading={busy}
+        onPress={() => {
+          setBusy(true);
+          void visit(dismissal).finally(() => setBusy(false));
+        }}
+      />
+    </View>
+  );
+}
+
 export function NeedsYouRow(props: {
   readonly item: NukoNeedsYouItem<EnvironmentThreadShell>;
   readonly pane: Pane;
@@ -253,6 +285,7 @@ export function NeedsYouRow(props: {
       {props.item.questionId === undefined ? null : (
         <DismissQuestionAction bot={bot} questionId={props.item.questionId} pane={props.pane} />
       )}
+      <DismissMessageAction item={props.item} pane={props.pane} />
     </View>
   );
 }

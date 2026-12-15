@@ -307,23 +307,24 @@ describe("AgentScope service", () => {
     ),
   );
 
-  it.effect.each([
-    { percent: undefined, limit: Math.floor(16 * GiB * 0.4) },
-    { percent: "25", limit: 4 * GiB },
-    { percent: "200", limit: Math.floor(16 * GiB * 0.4) },
-  ])("caps each agent scope at a share of RAM (percent $percent)", ({ percent, limit }) =>
-    withFakeSystemd(
-      ({ scope }) =>
-        Effect.gen(function* () {
-          const own = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
-          const shared = yield* launchCodex(scope, "b");
-          for (const launch of [own, shared]) {
-            expect(launch.args).toContain(`--property=MemoryHigh=${limit}`);
-            expect(launch.args).toContain(`--property=MemoryMax=${limit}`);
-          }
-        }),
-      { environment: percent === undefined ? {} : { T3CODE_AGENT_SCOPE_MEMORY_PERCENT: percent } },
-    ),
+  // A 40% cap per scope OOM-killed single agents (vitest plus Playwright) on 16 GB hosts with
+  // 8 GB still free. The old T3CODE_AGENT_SCOPE_MEMORY_PERCENT left in service.env changes nothing.
+  it.effect.each([{ percent: undefined }, { percent: "40" }])(
+    "bounds an agent scope only by the agents slice (percent $percent)",
+    ({ percent }) =>
+      withFakeSystemd(
+        ({ scope }) =>
+          Effect.gen(function* () {
+            const own = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+            const shared = yield* launchCodex(scope, "b");
+            for (const launch of [own, shared]) {
+              expect(launch.args).not.toContainEqual(expect.stringMatching(/^--property=Memory/));
+            }
+          }),
+        {
+          environment: percent === undefined ? {} : { T3CODE_AGENT_SCOPE_MEMORY_PERCENT: percent },
+        },
+      ),
   );
 
   it.effect("stops agents a killed server left before startup completes", () =>

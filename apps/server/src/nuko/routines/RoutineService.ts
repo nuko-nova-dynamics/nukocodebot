@@ -65,7 +65,7 @@ import * as ProjectService from "../../project/ProjectService.ts";
 import { isSameSchedule } from "../../scheduledTasks/Schedule.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import { forkParked } from "../../serverActivation.ts";
-import { nukoRoutineModelFallback } from "../backupModel.ts";
+import { isNukoRoutineModelUnavailable, nukoResolveRoutineModel } from "../backupModel.ts";
 import { nukoBotRoster } from "../botRoster.ts";
 import { catchUpRoutinePrompt } from "../catchUpRoutinePrompt.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
@@ -1802,8 +1802,23 @@ const make = Effect.gen(function* () {
                       ? null
                       : { builtIn: res.builtIn, modelSelection: res.modelSelection },
                   ),
+                  Effect.catchTags({
+                    NukoRoutineModelUnavailableError: (error) =>
+                      Effect.succeed({ modelUnavailable: error }),
+                  }),
                 )
               : null;
+          if (heartbeat !== null && "modelUnavailable" in heartbeat) {
+            const recorded = yield* recordLaunchFailure(sql, {
+              occurrenceId: occurrence.occurrenceId,
+              title: task.title,
+              reason: heartbeat.modelUnavailable.message,
+              at: DateTime.formatIso(yield* DateTime.now),
+              wakeAtOnce: true,
+            });
+            if (recorded.wake) yield* notify;
+            continue;
+          }
           let dreamRecovery:
             | { readonly builtIn: string; readonly modelSelection: ModelSelection }
             | { readonly abandonReason: string }
@@ -1867,6 +1882,7 @@ const make = Effect.gen(function* () {
           }
           const builtInLaunch =
             dreamRecovery !== null && "builtIn" in dreamRecovery ? dreamRecovery : heartbeat;
+          const { threadId: workerThreadId, messageId: workerMessageId } = occurrence;
           const relaunched =
             dreamRecovery !== null && "abandonReason" in dreamRecovery
               ? yield* markOccurrence(
@@ -1877,31 +1893,31 @@ const make = Effect.gen(function* () {
                 ).pipe(Effect.as(false))
               : owner === null || bot === null
                 ? false
-                : yield* launches
-                    .launch(
+                : yield* Effect.gen(function* () {
+                    const modelSelection =
+                      builtInLaunch?.modelSelection ??
+                      (owner.ownModel === false && nukoIsBot(bot)
+                        ? bot.modelSelection
+                        : ((Option.isSome(providers)
+                            ? (yield* nukoResolveRoutineModel(
+                                yield* providers.value.getProviders,
+                                task.modelSelection,
+                                owner.fallbackModel,
+                              ))?.modelSelection
+                            : undefined) ?? task.modelSelection));
+                    return yield* launches.launch(
                       routineLaunchInput(
                         {
                           commandId: CommandId.make(occurrence.occurrenceId),
                           projectId: task.projectId,
                           title: task.title,
                           titleRenamed: true,
-                          modelSelection:
-                            builtInLaunch?.modelSelection ??
-                            (owner.ownModel === false && nukoIsBot(bot)
-                              ? bot.modelSelection
-                              : ((Option.isSome(providers)
-                                  ? nukoRoutineModelFallback(
-                                      yield* providers.value.getProviders,
-                                      task.modelSelection,
-                                      bot.modelSelection,
-                                      owner.fallbackModel,
-                                    )?.modelSelection
-                                  : undefined) ?? task.modelSelection)),
+                          modelSelection,
                           runtimeMode: task.runtimeMode,
                           interactionMode: task.interactionMode,
                           workspaceStrategy: task.workspaceStrategy,
                           initialMessage: {
-                            messageId: MessageId.make(occurrence.messageId),
+                            messageId: MessageId.make(workerMessageId),
                             scheduledTaskId: task.id,
                             text: task.prompt,
                             attachments: [],
@@ -1910,7 +1926,7 @@ const make = Effect.gen(function* () {
                           creationSource: task.creationSource,
                         },
                         {
-                          threadId: occurrence.threadId,
+                          threadId: workerThreadId,
                           botThreadId: owner.botThreadId,
                           botName: bot.title,
                           builtIn: builtInLaunch?.builtIn,
@@ -1918,22 +1934,24 @@ const make = Effect.gen(function* () {
                           structuredJsonOnly: owner.kind === "dream",
                         },
                       ),
-                    )
-                    .pipe(
-                      Effect.as(true),
-                      Effect.catchCause((cause) =>
-                        Effect.gen(function* () {
-                          const recorded = yield* recordLaunchFailure(sql, {
-                            occurrenceId: occurrence.occurrenceId,
-                            title: task.title,
-                            reason: launchFailureReason(Cause.squash(cause)),
-                            at: DateTime.formatIso(yield* DateTime.now),
-                          });
-                          if (recorded.wake) yield* notify;
-                          return false;
-                        }),
-                      ),
                     );
+                  }).pipe(
+                    Effect.as(true),
+                    Effect.catchCause((cause) =>
+                      Effect.gen(function* () {
+                        const failure = Cause.squash(cause);
+                        const recorded = yield* recordLaunchFailure(sql, {
+                          occurrenceId: occurrence.occurrenceId,
+                          title: task.title,
+                          reason: launchFailureReason(failure),
+                          at: DateTime.formatIso(yield* DateTime.now),
+                          wakeAtOnce: isNukoRoutineModelUnavailable(failure),
+                        });
+                        if (recorded.wake) yield* notify;
+                        return false;
+                      }),
+                    ),
+                  );
           if (relaunched) yield* markOccurrence(sql, occurrence.occurrenceId, "running");
         } else if (shell === null) {
           yield* markOccurrence(

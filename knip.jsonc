@@ -38,7 +38,7 @@
         "mobile-behavior/fake-fx.ts",
         "mobile-behavior/run.ts",
         "mobile-native-client.ts",
-        "nuko/{catch-up,service,windows-serve}.ts", // nuko: maintenance entry points
+        "nuko/{catch-up,catch-up-ci,service,windows-serve}.ts", // nuko: maintenance entry points
         "nuko/{test-maintenance,windows-shutdown}.mjs",
         "nuko/acceptance/rollbackReadinessProof.mjs", // nuko: invoked by maintenance test command
         "nuko/acceptance/migrationBridgeProof.ts", // nuko: two-build migration rollback proof

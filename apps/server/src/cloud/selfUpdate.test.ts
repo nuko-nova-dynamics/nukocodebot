@@ -1,6 +1,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import type { ManagedPolicyDocument } from "@t3tools/contracts";
+import {
+  DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,
+  type ManagedPolicyDocument,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -404,16 +407,32 @@ it.layer(NodeServices.layer)("server self update", (it) => {
 
   it.effect("keeps preparing after the progress stream closes", () =>
     Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
       const releaseDownload = yield* Deferred.make<void>();
       const sawDownloading = yield* Deferred.make<void>();
-      const accepted = yield* Deferred.make<void>();
+      const handedOff = yield* Deferred.make<void>();
       const { selfUpdate, order } = yield* makeHarness({
         beforeDownload: Deferred.await(releaseDownload),
-        requestUpdate: () =>
-          Effect.sync(() => {
-            order.push("accept");
-          }).pipe(Effect.andThen(Deferred.succeed(accepted, undefined)), Effect.as("launcher-id")),
-      });
+      }).pipe(
+        // The update writes its handoff marker after the launcher accepts; the test's folder
+        // must outlive that write.
+        Effect.provideService(
+          FileSystem.FileSystem,
+          FileSystem.FileSystem.of({
+            ...fs,
+            rename: (from, to) =>
+              fs
+                .rename(from, to)
+                .pipe(
+                  Effect.ensuring(
+                    to.endsWith(DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE)
+                      ? Deferred.succeed(handedOff, undefined)
+                      : Effect.void,
+                  ),
+                ),
+          }),
+        ),
+      );
 
       const consumed = yield* ServerSelfUpdate.updateProgressStream(selfUpdate, {
         targetVersion: "1.1.0",
@@ -434,7 +453,7 @@ it.layer(NodeServices.layer)("server self update", (it) => {
       );
 
       yield* Deferred.succeed(releaseDownload, undefined);
-      yield* Deferred.await(accepted);
+      yield* Deferred.await(handedOff);
       expect(order).toEqual(["download", "extract", "preflight", "accept"]);
       expect((yield* selfUpdate.update({ targetVersion: "1.1.0" }).pipe(Effect.flip)).reason).toBe(
         "A server update is already in progress.",

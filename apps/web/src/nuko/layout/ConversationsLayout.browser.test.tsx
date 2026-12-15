@@ -858,6 +858,34 @@ describe("Bots-first layout", () => {
     await expect.element(dialog).not.toBeInTheDocument();
   });
 
+  it("leaves ⌘1 to a dialog that focus has not reached yet", async () => {
+    using _style = useStylesheet();
+    using _env = installFakeEnvironment([botThread(), plainThread()], { acceptCommands: true });
+    using _layout = useLayout("conversations");
+    await page.viewport(1280, 760);
+    const { router, screen } = await openApp(`/${ENVIRONMENT_ID}/plain-layout`);
+    await using _screen = screen;
+    await expect.element(segment(/^Threads/)).toHaveAttribute("aria-checked", "true");
+
+    openNewBotDialog(ENVIRONMENT_ID);
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog).toBeVisible();
+    const key = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: "1",
+      code: "Digit1",
+      metaKey: isMac,
+      ctrlKey: !isMac,
+    });
+    const leftAlone = document.body.dispatchEvent(key);
+    const pathname = router.history.location.pathname;
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(leftAlone).toBe(true);
+    expect(pathname).toBe(`/${ENVIRONMENT_ID}/plain-layout`);
+  });
+
   it("says a different Bot with the same name now gets a Home draft", async () => {
     using _style = useStylesheet();
     const standIn = { ...threadWithHistory("bot-stand-in", 1), title: "New Bot", botConfig: BOT };
@@ -1011,6 +1039,35 @@ describe("Bots-first layout", () => {
     // The sheet stays mounted while closed; it is no longer open.
     const sheet = document.querySelector('[data-mobile="true"][data-sidebar="sidebar"]');
     await vi.waitFor(() => expect(sheet?.hasAttribute("data-open")).toBe(false));
+  });
+
+  it("dismisses a Bot's message from Needs you, with one Open chat on its card", async () => {
+    using _style = useStylesheet();
+    const messagedAt = "2026-03-17T19:30:00.000Z";
+    const news = {
+      ...threadWithHistory("bot-news", 1),
+      title: "Remi",
+      botConfig: { ...BOT, messagedAt, messagePreview: "Two npm emails came in." },
+    };
+    using _env = installFakeEnvironment([botThread(), news], { acceptCommands: true });
+    using _layout = useLayout("conversations");
+    await page.viewport(1280, 760);
+    const { screen } = await openApp("/bots");
+    await using _screen = screen;
+
+    const card = page.getByRole("list", { name: "Needs you" });
+    await expect.element(card.getByText("Two npm emails came in.")).toBeVisible();
+    await userEvent.click(card.getByRole("button", { name: "Details" }));
+    expect(card.getByRole("button", { name: "Open chat" }).elements()).toHaveLength(1);
+    await userEvent.click(card.getByRole("button", { name: "Dismiss" }));
+    await vi.waitFor(() =>
+      expect(
+        dispatchedCommands().find(
+          (command) => command.type === "thread.visit" && command.threadId === "bot-news",
+        ),
+      ).toMatchObject({ visitedAt: messagedAt }),
+    );
+    await expect.element(card.getByText("Dismissed")).toBeVisible();
   });
 
   it("keeps an answer on its way busy everywhere, so Bot home cannot send it again", async () => {

@@ -56,7 +56,7 @@ import { markToolFreeThread } from "../promises/toolFree.ts";
 import { behestAccess, findBehestServer, hasBehestServer } from "../watchers/sources.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
-import { nukoRoutineModelFallback } from "../backupModel.ts";
+import { NukoRoutineModelUnavailableError, nukoResolveRoutineModel } from "../backupModel.ts";
 import { resolveAdaptiveInferencePolicy } from "../inferenceRouter.ts";
 import { searchKnowledge } from "../rsi/knowledge.ts";
 import {
@@ -604,17 +604,15 @@ export const routineLaunches = Layer.effect(
                   ),
                 )
               : null;
-        // A routine's own model that its provider no longer offers runs on the Bot's instead.
         const fallback =
           parts === null &&
           preloadedVoice === undefined &&
           owner.ownModel !== false &&
           bot !== null &&
           Option.isSome(providers)
-            ? nukoRoutineModelFallback(
+            ? yield* nukoResolveRoutineModel(
                 yield* providers.value.getProviders,
                 input.modelSelection,
-                bot.modelSelection,
                 owner.fallbackModel,
               )
             : null;
@@ -664,7 +662,7 @@ export const routineLaunches = Layer.effect(
           return { ...launch, modelSelection: preloadedVoice.modelSelection };
         }
         if (fallback !== null) {
-          yield* Effect.logInfo("A routine's model is gone; it runs on its Bot's model.", {
+          yield* Effect.logInfo("A routine's model is gone; it runs on its fallback model.", {
             taskId,
           });
           return { ...launch, modelSelection: fallback.modelSelection };
@@ -686,10 +684,9 @@ export const routineLaunches = Layer.effect(
         const providerList = Option.isNone(providers) ? [] : yield* providers.value.getProviders;
         const fallback =
           owner.ownModel !== false && bot !== null && Option.isSome(providers)
-            ? nukoRoutineModelFallback(
+            ? yield* nukoResolveRoutineModel(
                 providerList,
                 input.modelSelection,
-                bot.modelSelection,
                 owner.fallbackModel,
               )
             : null;
@@ -867,10 +864,9 @@ export const routineLaunches = Layer.effect(
         const providerList = Option.isNone(providers) ? [] : yield* providers.value.getProviders;
         const voiceFallback =
           owner.ownModel !== false && bot !== null && Option.isSome(providers)
-            ? nukoRoutineModelFallback(
+            ? yield* nukoResolveRoutineModel(
                 providerList,
                 input.modelSelection,
-                bot.modelSelection,
                 owner.fallbackModel,
               )
             : null;
@@ -1085,6 +1081,37 @@ export const routineLaunches = Layer.effect(
       );
     });
 
+    const modelUnavailable = Effect.fn("RoutineLaunch.modelUnavailable")(function* (
+      input: ThreadLaunchService.ThreadLaunchInput,
+      error: NukoRoutineModelUnavailableError,
+    ) {
+      const taskId = input.initialMessage?.scheduledTaskId;
+      yield* Effect.gen(function* () {
+        if (taskId === undefined) return;
+        const at = DateTime.formatIso(yield* DateTime.now);
+        if ((yield* findOccurrence(sql, input.commandId)) === null) {
+          yield* insertOccurrence(sql, {
+            occurrenceId: input.commandId,
+            taskId,
+            threadId: null,
+            messageId: null,
+            state: "launching",
+            startedAt: at,
+          });
+        }
+        const recorded = yield* recordLaunchFailure(sql, {
+          occurrenceId: input.commandId,
+          title: input.title,
+          reason: error.message,
+          at,
+          wakeAtOnce: true,
+        });
+        if (recorded.wake) yield* PubSub.publish(events.launchFailureWakes, input.commandId);
+        yield* PubSub.publish(events.changed, undefined);
+      }).pipe(Effect.ignoreCause({ log: true }));
+      return yield* refused(input, error.message);
+    });
+
     return ThreadLaunchService.ThreadLaunchService.of({
       ...base,
       launch: Effect.fn("RoutineLaunch.launch")(function* (input) {
@@ -1092,6 +1119,7 @@ export const routineLaunches = Layer.effect(
           Effect.catchTags({
             SqlError: (cause) =>
               Effect.fail(refused(input, `Could not record the routine run: ${cause.message}`)),
+            NukoRoutineModelUnavailableError: (error) => modelUnavailable(input, error),
           }),
         );
         if (prepared === null) return yield* base.launch(input);

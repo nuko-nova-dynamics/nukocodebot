@@ -109,6 +109,8 @@ const workerAttempt = (worker: string) => {
   );
 };
 const threadId = process.env.T3CODE_THREAD_ID;
+const installBrowsers = process.env.NUKO_INSTALL_BROWSERS === "1";
+delete process.env.NUKO_INSTALL_BROWSERS;
 const rebrandTest = "scripts/lib/nuko/rebrand.test.ts";
 const testFile = /\.test\.[cm]?[jt]sx?$/;
 /** The t3 package's tests, matching the root Vitest include (`test`, `spec` and `story` files). */
@@ -274,6 +276,26 @@ await job(
       if (options.install) {
         step("Install dependencies");
         vp(["i", "--frozen-lockfile"]);
+      }
+      if (installBrowsers) {
+        step("Install Chromium for browser tests");
+        checked(
+          cwd,
+          node,
+          ["apps/web/node_modules/playwright/cli.js", "install", "--only-shell", "chromium"],
+          env,
+        );
+        checked(
+          cwd,
+          node,
+          [
+            "apps/server/node_modules/playwright-core/cli.js",
+            "install",
+            "--only-shell",
+            "chromium",
+          ],
+          env,
+        );
       }
       vp(["run", "i18n:check"]);
       vp(["test", "run", rebrandTest]);
@@ -473,7 +495,10 @@ await job(
               note(`Kept deleted upstream docs deleted: ${JSON.stringify(droppedDocs)}`);
           }
           // A host that runs Bots rebrands with its installed build instead of installing.
-          const tools = hosts.length > 0 ? (existingBuild(root, "current") ?? null) : undefined;
+          const tools =
+            hosts.length > 0 || values["no-install"]
+              ? (existingBuild(root, "current") ?? null)
+              : undefined;
           await resolveMerge(cwd, tip, note, tools);
         }
         const conflicts = unstaged(cwd);

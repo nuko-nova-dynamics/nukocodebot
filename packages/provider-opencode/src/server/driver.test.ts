@@ -672,6 +672,45 @@ const resolveUpdate = (generation: "v1" | "v2", binaryPath: string) =>
     Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 
+it.live("proves no model gone from the first catalog it reads from a server", () =>
+  Effect.gen(function* () {
+    const replay = replayOpenCodeServer(OPENCODE_2_RESPONSES, "secret");
+    const server = HttpClient.make((request) =>
+      new URL(request.url).pathname === "/api/model"
+        ? Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                location: { directory: "/work" },
+                data: [openCode2Model("opencode", "big-pickle", "Big Pickle")],
+              }),
+            ),
+          )
+        : replay.execute(request),
+    );
+    const instance = yield* create(
+      { serverUrl: "http://127.0.0.1:4096", serverPassword: "secret" },
+      server,
+    );
+    const ready = yield* instance.snapshot.streamChanges.pipe(
+      Stream.filter((snapshot) => snapshot.status === "ready"),
+      Stream.take(1),
+      Stream.runCollect,
+      Effect.forkChild,
+    );
+    const [first] = Array.from(yield* Fiber.join(ready));
+    // OpenCode can still be listing its startup snapshot, before the config's providers load.
+    assert.strictEqual(first?.modelsIncomplete, true);
+
+    const second = yield* instance.snapshot.refresh;
+    assert.deepStrictEqual(
+      second.models.map((model) => model.slug),
+      ["opencode/big-pickle"],
+    );
+    assert.isUndefined(second.modelsIncomplete);
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
 it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   "updates npm-global OpenCode by generation and runs upgrade only for its own installer's path",
   () =>
