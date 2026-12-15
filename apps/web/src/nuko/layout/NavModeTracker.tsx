@@ -102,6 +102,9 @@ export function useSwitchNavMode(): (mode: NavMode) => void {
   };
 }
 
+const OPEN_MODAL =
+  '[aria-modal="true"], :is([data-slot="dialog-popup"], [data-slot="alert-dialog-popup"])[data-open]';
+
 /** A key that something else owns: a dialog, the palette, a shortcut being recorded. */
 function shortcutBlocked(event: KeyboardEvent, pathname: string): boolean {
   if (event.repeat || event.isComposing) return true;
@@ -110,7 +113,7 @@ function shortcutBlocked(event: KeyboardEvent, pathname: string): boolean {
   const inDialog =
     event.target instanceof Element &&
     event.target.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"]') !== null;
-  return inDialog || document.querySelector('[aria-modal="true"]') !== null;
+  return inDialog || document.querySelector(OPEN_MODAL) !== null;
 }
 
 /**
