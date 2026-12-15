@@ -402,9 +402,22 @@ export function isBotRestartBackgroundWorkNoticeMessage(message: {
 }
 
 /**
- * Runs whose final reply a Bot's main chat shows: human-started/joined runs and interrupted-turn
- * continuations (mid-turn restart, usage-limit, or backup). Background wakes and settled-turn
- * cancelled-work restart notices stay private; windowed snapshots also carry `nukoChatRunIds`.
+ * Whether a background-continuation run's starting message reports background work that ended
+ * (finished, failed or stopped), not a progress update such as a Monitor's new output.
+ */
+export function isEndedBackgroundWorkWake(
+  starter:
+    | { readonly notification?: { readonly outcome?: string | undefined } | undefined }
+    | undefined,
+): boolean {
+  const outcome = starter?.notification?.outcome;
+  return outcome !== undefined && outcome !== "updated";
+}
+
+/**
+ * Runs whose final reply a Bot's main chat shows: human-started/joined runs, their interrupted-turn
+ * continuations, and wakes reporting that background work they launched ended. Progress wakes, wakes
+ * of private runs and cancelled-work restart notices stay private; windowed snapshots carry `nukoChatRunIds`.
  */
 export function botChatRunIds(projection: {
   readonly messages: ReadonlyArray<
@@ -412,7 +425,9 @@ export function botChatRunIds(projection: {
       readonly role: string;
       readonly runId: string | null;
       readonly text?: string | undefined;
-      readonly notification?: { readonly summary?: string | undefined } | undefined;
+      readonly notification?:
+        | { readonly summary?: string | undefined; readonly outcome?: string | undefined }
+        | undefined;
     }
   >;
   readonly runs?:
@@ -435,7 +450,9 @@ export function botChatRunIds(projection: {
     {
       readonly id?: string | undefined;
       readonly text?: string | undefined;
-      readonly notification?: { readonly summary?: string | undefined } | undefined;
+      readonly notification?:
+        | { readonly summary?: string | undefined; readonly outcome?: string | undefined }
+        | undefined;
     }
   >();
   for (const message of projection.messages) {
@@ -464,8 +481,17 @@ export function botChatRunIds(projection: {
           }
           return run.restartContinuationOfRunId;
         })();
+        const backgroundParentId =
+          run.backgroundContinuationOfRunId !== undefined &&
+          run.userMessageId !== undefined &&
+          isEndedBackgroundWorkWake(userMessageById.get(run.userMessageId))
+            ? run.backgroundContinuationOfRunId
+            : undefined;
         const parentId =
-          restartParentId ?? run.usageLimitContinuationOfRunId ?? run.manualContinuationOfRunId;
+          restartParentId ??
+          run.usageLimitContinuationOfRunId ??
+          run.manualContinuationOfRunId ??
+          backgroundParentId;
         if (parentId !== undefined && runIds.has(parentId)) {
           runIds.add(run.id);
           added = true;
