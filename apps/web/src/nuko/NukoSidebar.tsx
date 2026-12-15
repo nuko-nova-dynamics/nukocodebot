@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   createNukoBotsWorkerRequestsAtom,
+  nukoDismissMessageVisit,
   nukoNeedsYou,
   nukoLinkedWorkerApprovalItems,
   type NukoBotQuestionsWaiting,
@@ -257,6 +258,33 @@ function DismissQuestionButton(props: { bot: EnvironmentThreadShell; questionId:
   );
 }
 
+function DismissMessageButton(props: { item: NukoNeedsYouItem<EnvironmentThreadShell> }) {
+  const gt = useGT();
+  const { bot } = props.item;
+  const visit = useAtomCommand(threadEnvironment.visit, { label: "dismiss message" });
+  const [busy, setBusy] = useState(false);
+  const dismissal = nukoDismissMessageVisit(props.item);
+  if (dismissal === null) return null;
+  return (
+    <Button
+      size="icon-xs"
+      variant="ghost-muted"
+      aria-label={gt({
+        context: "button: dismiss a Bot's message from the Needs you list",
+      })`Dismiss message from ${{ name: bot.title }}`}
+      title={gt({ context: "button: remove an item from the Needs you list" })`Dismiss`}
+      disabled={busy}
+      onClick={() => {
+        setBusy(true);
+        void visit(dismissal).finally(() => setBusy(false));
+      }}
+      className="mt-1 me-1 shrink-0"
+    >
+      <XIcon className="size-3.5" />
+    </Button>
+  );
+}
+
 function NeedsYouRow(props: {
   item: NukoNeedsYouItem<EnvironmentThreadShell>;
   onNavigate: (threadRef: ScopedThreadRef) => void;
@@ -327,6 +355,7 @@ function NeedsYouRow(props: {
         {props.item.questionId === undefined ? null : (
           <DismissQuestionButton bot={bot} questionId={props.item.questionId} />
         )}
+        <DismissMessageButton item={props.item} />
       </div>
       {props.item.approval === undefined ||
       (!props.item.approval.yes && !props.item.approval.no) ? null : (

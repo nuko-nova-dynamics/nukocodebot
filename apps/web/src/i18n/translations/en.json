@@ -10020,6 +10020,7 @@
   "c71f548f3b6fcd7c": "Open Bot",
   "59dce404b5b4ac88": "Dismiss",
   "75762a3908234155": ["Dismiss question from ", ["name"]],
+  "0ac5026ccde9518a": ["Dismiss message from ", ["name"]],
   "23ad65e11896afa1": "Your answer did not reach it",
   "c007307739d2a086": ["Answer did not reach it: ", ["question"]],
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],

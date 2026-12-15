@@ -792,7 +792,7 @@
   "apps/web/src/nuko/desk/BotHomePage.tsx": 15,
   "apps/web/src/nuko/desk/desk.logic.test.ts": 17,
   "apps/web/src/nuko/desk/desk.logic.ts": 52,
-  "apps/web/src/nuko/desk/DeskCard.tsx": 34,
+  "apps/web/src/nuko/desk/DeskCard.tsx": 33,
   "apps/web/src/nuko/desk/deskDecisions.ts": 8,
   "apps/web/src/nuko/desk/deskParts.tsx": 7,
   "apps/web/src/nuko/desk/DeskQuestion.tsx": 10,

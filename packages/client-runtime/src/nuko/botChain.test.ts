@@ -14,6 +14,7 @@ import {
   NUKO_BOT_APPROVAL_GRACE_MS,
   type NukoBotWorkerRequest,
   nukoBotTreeOf,
+  nukoDismissMessageVisit,
   nukoMachineToolsState,
   nukoNeedsYou,
   nukoQuestionsWaitingOn,
@@ -204,6 +205,29 @@ describe("nukoNeedsYou", () => {
         groupBots([child, { ...chief, pendingSubagentRequest: "user_input" as const }]),
       ).map(({ bot, kind }) => [bot.id, kind]),
     ).toEqual([[chief.id, "question"]]);
+  });
+
+  it("dismisses a Bot's message by reading its chat up to it, and lists a newer message again", () => {
+    const bea = shell("bea", {
+      bot: {},
+      messagedAt: "2026-11-05T00:00:00.000Z",
+      lastVisitedAt: null,
+    });
+    const [message] = nukoNeedsYou(groupBots([bea]));
+    const visit = nukoDismissMessageVisit(message!);
+    expect(visit).toEqual({
+      environmentId: bea.environmentId,
+      input: { threadId: bea.id, visitedAt: "2026-11-05T00:00:00.000Z" },
+    });
+    const read = { ...bea, lastVisitedAt: visit!.input.visitedAt };
+    expect(nukoNeedsYou(groupBots([read]))).toEqual([]);
+    const newer = {
+      ...read,
+      botConfig: { ...read.botConfig!, messagedAt: "2026-11-05T00:00:01.000Z" },
+    };
+    expect(nukoNeedsYou(groupBots([newer])).map(({ kind }) => kind)).toEqual(["message"]);
+    const asks = shell("asks", { bot: {}, question: true });
+    expect(nukoDismissMessageVisit(nukoNeedsYou(groupBots([asks]))[0]!)).toBeNull();
   });
 
   it("includes toolsNeedYou counts and per-machine question cards (including failed delivery)", () => {

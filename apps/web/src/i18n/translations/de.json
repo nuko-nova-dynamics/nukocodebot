@@ -10249,6 +10249,7 @@
   "c71f548f3b6fcd7c": "Bot öffnen",
   "59dce404b5b4ac88": "Verwerfen",
   "75762a3908234155": ["Frage von ", ["name"], " verwerfen"],
+  "0ac5026ccde9518a": ["Nachricht von ", ["name"], " verwerfen"],
   "23ad65e11896afa1": "Deine Antwort hat ihn nicht erreicht",
   "c007307739d2a086": ["Antwort nicht angekommen: ", ["question"]],
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],

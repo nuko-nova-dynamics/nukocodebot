@@ -15,6 +15,7 @@ import {
   type NukoQuestionsWaiting,
   type RuntimeRequestId,
   type ScopedThreadRef,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
@@ -300,6 +301,21 @@ function nukoUnreadBotMessage(
   if (!bot.lastVisitedAt) return messagedAt;
   const visitedAt = Date.parse(bot.lastVisitedAt);
   return Number.isNaN(visitedAt) || Date.parse(messagedAt) > visitedAt ? messagedAt : null;
+}
+
+export function nukoDismissMessageVisit(item: {
+  readonly kind: string;
+  readonly since: string;
+  readonly bot: Pick<EnvironmentThreadShell, "environmentId" | "id">;
+}): {
+  readonly environmentId: EnvironmentId;
+  readonly input: { readonly threadId: ThreadId; readonly visitedAt: string };
+} | null {
+  if (item.kind !== "message") return null;
+  return {
+    environmentId: item.bot.environmentId,
+    input: { threadId: item.bot.id, visitedAt: item.since },
+  };
 }
 
 /**

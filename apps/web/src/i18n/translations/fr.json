@@ -10221,6 +10221,7 @@
   "c71f548f3b6fcd7c": "Ouvrir le Bot",
   "59dce404b5b4ac88": "Ignorer",
   "75762a3908234155": ["Ignorer la question de ", ["name"]],
+  "0ac5026ccde9518a": ["Ignorer le message de ", ["name"]],
   "23ad65e11896afa1": "Votre réponse ne lui est pas parvenue",
   "c007307739d2a086": ["Réponse non transmise : ", ["question"]],
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
