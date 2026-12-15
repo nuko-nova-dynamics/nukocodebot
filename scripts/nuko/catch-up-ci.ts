@@ -259,7 +259,7 @@ async function review(model: string, prompt: string) {
       instructions:
         "You review a merge resolution. You have no tools: answer from the diffs given.",
       input: prompt,
-      reasoning: { effort: "high" },
+      reasoning: { effort: "medium" },
       store: false,
       stream: true,
     }),
@@ -372,9 +372,9 @@ async function resolve() {
   const ids = await liveModels(url, key);
   const models = {
     agent: pickModel(ids, /^claude-opus-\d/, process.env.CATCHUP_AGENT_MODEL || undefined),
-    review: pickModel(ids, /^gpt-\d[\d.]*-sol$/, process.env.CATCHUP_REVIEW_MODEL || undefined),
+    review: pickModel(ids, /^gpt-\d[\d.]*-astra$/, process.env.CATCHUP_REVIEW_MODEL || undefined),
   };
-  console.log(`Agent model ${models.agent}, review model ${models.review} (high effort).`);
+  console.log(`Agent model ${models.agent}, review model ${models.review} (medium effort).`);
 
   for (const file of unstaged(cwd).filter((path) => catalog.test(path))) {
     git(cwd, "checkout", "--theirs", "--", file);
@@ -425,7 +425,7 @@ ${noShell}`,
         shoulds: String(shoulds),
         provider: "catch-up-proxy",
         model: models.review,
-        effort: "high",
+        effort: "medium",
       },
       merged.hand.fingerprint,
       new Date().toISOString(),

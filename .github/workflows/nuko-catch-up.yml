@@ -33,7 +33,7 @@ on:
         type: string
         default: ""
       review-model:
-        description: Review model; empty takes the newest gpt-*-sol the proxy lists
+        description: Review model; empty takes the newest gpt-*-astra the proxy lists
         type: string
         default: ""
 
