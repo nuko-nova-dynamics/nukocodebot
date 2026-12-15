@@ -319,9 +319,9 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
 
   const channel = cliReleaseChannelOf(packageJson.version);
   if (
-    // nuko: source builds update through the maintenance job, and updates need a mirror.
+    // nuko: source builds update through the maintenance job; staging needs a managed mirror's index.
     nuko === null &&
-    !!releaseBaseUrl?.trim() &&
+    mirror !== undefined &&
     capability === "boot-service" &&
     launcher.protocol !== undefined &&
     serverConfig.devUrl === undefined &&

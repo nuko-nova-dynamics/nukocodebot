@@ -1191,6 +1191,7 @@ export const make = Effect.gen(function* () {
     }
     const retained = yield* Ref.get(updateStateRef);
     const retainedVersion = retained.downloadedVersion;
+    let installVersion = expectedVersion ?? retainedVersion ?? undefined;
     const retainsExpectedDownload =
       retainedVersion !== null &&
       (expectedVersion === undefined || retainedVersion === expectedVersion);
@@ -1209,11 +1210,10 @@ export const make = Effect.gen(function* () {
           state: yield* Ref.get(updateStateRef),
         };
       }
+      installVersion =
+        expectedVersion ?? (yield* Ref.get(updateStateRef)).downloadedVersion ?? undefined;
     }
-    const result = yield* installDownloadedUpdate(
-      expectedVersion ?? retainedVersion ?? undefined,
-      stillWanted,
-    );
+    const result = yield* installDownloadedUpdate(installVersion, stillWanted);
     return {
       accepted: result.accepted,
       completed: result.completed,

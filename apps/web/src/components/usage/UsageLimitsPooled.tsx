@@ -37,6 +37,7 @@ import { providerClients } from "../settings/providerDriverMeta";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
 import { OpenAI } from "../Icons";
+import { RelativeTime } from "../RelativeTime"; // nuko:
 import { Alert, AlertTitle } from "../ui/alert";
 import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { PaceIcon, ResetCreditDialog, barColor, usePaceMark, useResetCredit } from "./UsageLimits";
@@ -200,6 +201,10 @@ function SegmentPopover({
             {where}
           </Row>
         ) : null}
+        {/* nuko: a kept or hub-recorded reading can be old, so its age shows. */}
+        <Row label={gt({ context: "when the usage reading was taken" })`Updated`}>
+          <RelativeTime timestamp={account.limits.checkedAt} />
+        </Row>
       </div>
       <div className="flex flex-col gap-1 border-t border-border/60 pt-2.5">
         <Row
