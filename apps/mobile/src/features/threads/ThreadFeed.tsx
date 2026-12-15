@@ -3390,7 +3390,7 @@ function useThreadFeedPresentation(
   const messages = useMessages();
   const locale = useLocale();
   if (bot !== null) {
-    const { rows, presence } = deriveBotFeed(props.feed, bot);
+    const { rows, presence } = deriveBotFeed(props.feed, bot, messages);
     const chat = appendPendingThreadMessages(rows, props.feed, props.queuedMessages);
     return { bot: true as const, rows: [...chat, presence] };
   }

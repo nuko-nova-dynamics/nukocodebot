@@ -179,11 +179,7 @@ export function useThreadGroupingActions() {
       case "unmute-workers":
         return setMuteWorkers(threadRef, false);
       case "remove-from-group":
-        return reportFailure(
-          m(msg("Failed to update group")),
-          await group(threadRef, null),
-          m,
-        );
+        return reportFailure(m(msg("Failed to update group")), await group(threadRef, null), m);
       case "ungroup": {
         const workers = workersOf(
           { environmentId: threadRef.environmentId, id: threadRef.threadId },

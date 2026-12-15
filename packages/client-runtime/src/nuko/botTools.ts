@@ -9,7 +9,7 @@ import {
   nukoBotToolsEmpty,
   nukoBotToolsRefusal,
 } from "@t3tools/contracts";
-import { mFallback, msg, part, plural } from "gt-i18n";
+import { mSource, msg, part, plural } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import { type NukoBotToolFixButton, nukoBotToolFixButton } from "./botChain.ts";
@@ -239,7 +239,7 @@ export function nukoBotToolSecretCandidate(query: string, tools: NukoBotTools): 
 export function nukoBotToolsSwitchLine(
   checks: ReadonlyArray<NukoBotToolCheck>,
   provider: string,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): { readonly allReady: boolean; readonly text: string } | null {
   if (checks.length === 0) return null;
   const blocked = checks.filter((check) => check.status !== "ready");

@@ -14,7 +14,6 @@ import { View } from "react-native";
 
 import { Button } from "../../../components/ui/Button";
 import { Notice } from "../../../components/ui/Notice";
-import { m } from "../../../i18n/messages";
 import { uuidv4 } from "../../../lib/uuid";
 import { useEnvironmentServerConfig } from "../../../state/entities";
 import { useEnvironmentScope } from "../../../state/session";
@@ -81,7 +80,7 @@ export function NukoBackupNotice(props: { readonly threadRef: ScopedThreadRef })
     setSwitchingRunId(null);
     // No resend: a second start could run the Bot twice.
     alertNukoBotFailure({
-      title: m(msg("Could not switch the Bot's model")),
+      title: messages(msg("Could not switch the Bot's model")),
       environmentId: props.threadRef.environmentId,
       result,
     });

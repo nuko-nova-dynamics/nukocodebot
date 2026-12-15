@@ -1,4 +1,4 @@
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import { dynamicToolSurface } from "../toolActivity.ts";
@@ -875,7 +875,7 @@ function resolveToolCall(
  */
 export function nukoBotToolStatus(
   input: NukoBotToolStatusInput,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): NukoBotToolStatus | null {
   const candidateTool =
     input.toolName?.trim() ||

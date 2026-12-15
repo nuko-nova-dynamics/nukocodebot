@@ -19,7 +19,7 @@ import {
   latestRootProviderFailure,
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 /** What a Bot's chat says about its model: it is on its backup, or its last turn needs a switch. */
@@ -140,7 +140,7 @@ export const nukoModelName = (
 export function nukoTroubleText(
   trouble: NukoProviderTrouble,
   names: { readonly provider: string; readonly model: string },
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   switch (trouble) {
     case "signed_out":
@@ -158,7 +158,7 @@ export function nukoTroubleText(
 export function nukoOnBackupText(
   notice: Extract<NukoBackupNotice, { kind: "onBackup" }>,
   providers: ReadonlyArray<NamedProvider>,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   const backup = nukoModelName(providers, notice.backup);
   const main = nukoModelName(providers, notice.main);
@@ -180,14 +180,14 @@ export function nukoOnBackupText(
 }
 
 /** The short line a Bot on its backup shows, which fits beside the composer at any width. */
-export const nukoOnBackupTitle = (backup: string, resolve: M = mFallback): string =>
+export const nukoOnBackupTitle = (backup: string, resolve: M = mSource): string =>
   resolve(msg({ context: "a Bot replies using this model" })`Answering on ${{ backup }}`);
 
 /** Why a Bot is on its backup, and that it goes back when its main model can answer. */
 export function nukoOnBackupReason(
   notice: Extract<NukoBackupNotice, { kind: "onBackup" }>,
   providers: ReadonlyArray<NamedProvider>,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   const main = nukoModelName(providers, notice.main);
   const why = nukoTroubleText(
@@ -198,5 +198,5 @@ export function nukoOnBackupReason(
   return `${why} ${resolve(msg`Back to ${{ main }} once it answers.`)}`;
 }
 
-export const nukoSwitchLabel = (model: string, resolve: M = mFallback): string =>
+export const nukoSwitchLabel = (model: string, resolve: M = mSource): string =>
   resolve(msg({ context: "button: move a Bot to another model" })`Switch to ${{ model }}`);

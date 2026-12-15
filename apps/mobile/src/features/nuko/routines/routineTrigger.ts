@@ -1,8 +1,8 @@
 import type { ScheduledTaskSchedule, ScheduledTaskUpsertSchedule } from "@t3tools/contracts";
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
-import { msg, part, plural, type Msg } from "gt-react-native";
+import { mSource, msg, part, plural, type Msg } from "gt-react-native";
 
-import { m, type MessageResolver } from "../../../i18n/messages";
+import type { MessageResolver } from "../../../i18n/messages";
 import { formatScheduledTaskInterval } from "../../settings/scheduledTaskPresentation";
 
 export type TriggerKind = "hours" | "minutes" | "daily" | "once" | "webhook";
@@ -111,7 +111,7 @@ function weekdayNames(weekdays: ReadonlyArray<number>, locale: string): string {
 }
 
 /** How often a webhook routine may start, from its limit in ms. */
-export function webhookRateLabel(everyMs: number, resolve: MessageResolver = m): string {
+export function webhookRateLabel(everyMs: number, resolve: MessageResolver = mSource): string {
   if (everyMs >= HOUR_MS) return resolve(msg("Starts at most once an hour"));
   const count = Math.max(1, Math.round(everyMs / MINUTE_MS));
   return resolve(
@@ -127,7 +127,7 @@ export function describeTrigger(
     readonly nextRunAt?: string | null;
     readonly locale?: string;
   } = {},
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string {
   switch (schedule.type) {
     case "interval":

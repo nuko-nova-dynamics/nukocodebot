@@ -920,30 +920,32 @@ it.effect("only the usage reader calls upstream, and a 429 keeps its last good r
   });
   return Effect.gen(function* () {
     yield* TestClock.setTime(NOW);
-    const sources = yield* UsageLimitSources.make;
-    yield* sources.refresh;
-    expect(upstream).toEqual(["reader.test"]);
-    status = 429;
-    yield* TestClock.adjust("30 minutes");
-    yield* sources.refresh;
-    expect(upstream).toEqual(["reader.test", "reader.test"]);
-    const reader = (yield* sources.current).find((source) => source.id === "reader");
-    expect(reader?.accounts[0]?.usageLimits).toMatchObject({
-      checkedAt: DateTime.formatIso(DateTime.makeUnsafe(NOW)),
-      windows: [{ id: "five_hour", usedPercent: 40 }],
-    });
-    expect(reader?.accounts[0]?.usageLimits.unavailable).toBeUndefined();
-  }).pipe(
-    Effect.provide(
-      layerUsageTestEnv(
-        {
-          usageLimitSources: {
-            [UsageLimitSourceId.make("reader")]: hubConfig("http://reader.test", true),
-            [UsageLimitSourceId.make("other")]: hubConfig("http://other.test"),
+    yield* Effect.gen(function* () {
+      const sources = yield* UsageLimitSources.make;
+      yield* sources.refresh;
+      expect(upstream).toEqual(["reader.test"]);
+      status = 429;
+      yield* TestClock.adjust("30 minutes");
+      yield* sources.refresh;
+      expect(upstream).toEqual(["reader.test", "reader.test"]);
+      const reader = (yield* sources.current).find((source) => source.id === "reader");
+      expect(reader?.accounts[0]?.usageLimits).toMatchObject({
+        checkedAt: DateTime.formatIso(DateTime.makeUnsafe(NOW)),
+        windows: [{ id: "five_hour", usedPercent: 40 }],
+      });
+      expect(reader?.accounts[0]?.usageLimits.unavailable).toBeUndefined();
+    }).pipe(
+      Effect.provide(
+        layerUsageTestEnv(
+          {
+            usageLimitSources: {
+              [UsageLimitSourceId.make("reader")]: hubConfig("http://reader.test", true),
+              [UsageLimitSourceId.make("other")]: hubConfig("http://other.test"),
+            },
           },
-        },
-        client,
+          client,
+        ),
       ),
-    ),
-  );
+    );
+  });
 });

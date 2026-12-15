@@ -4,7 +4,7 @@ import {
   type BotAvatarChoice,
   type BotAvatarShape,
 } from "@t3tools/contracts";
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M, Msg } from "gt-i18n";
 import {
   createAnimator,
@@ -196,7 +196,7 @@ const COLOR_NAMES: Readonly<Record<string, string | Msg>> = {
 };
 
 /** A picker color's name for screen readers; the hex code for a color outside the gallery. */
-export function botAvatarColorName(color: string, resolve: M = mFallback): string {
+export function botAvatarColorName(color: string, resolve: M = mSource): string {
   const name = COLOR_NAMES[color.toLowerCase()];
   return name === undefined ? color : resolve(name);
 }

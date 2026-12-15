@@ -75,7 +75,7 @@ export function settleUpdateRunMachine(
   );
 }
 
-function runsVersion(config: ServerConfig | null, targetVersion: string): boolean {
+function runsVersion(config: ServerConfig | null, targetVersion: string, m: M): boolean {
   const nuko = nukoServerUpdate(config, m, targetVersion); // nuko:
   if (nuko !== undefined) return nuko.status === "current"; // nuko:
   return (
@@ -115,6 +115,7 @@ export function retryFailedUpdateRunServers(
       runsVersion(
         appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId)),
         targetVersion,
+        m,
       )
     ) {
       settleUpdateRunMachine(environmentId, providerFailure, { serverUpdated: true });
@@ -411,7 +412,7 @@ function followHandedOffServers(
     const unsubscribe = appAtomRegistry.subscribe(
       serverEnvironment.configValueAtom(server.environmentId),
       (config) => {
-        if (runsVersion(config, server.targetVersion)) settle(null);
+        if (runsVersion(config, server.targetVersion, m)) settle(null);
       },
       { immediate: true },
     );

@@ -29,7 +29,7 @@ import {
   type RsiWeaknessSource,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { msg, T, useGT } from "gt-react-native";
+import { getMessages, msg, T, useGT } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 
@@ -42,7 +42,6 @@ import { ListRow } from "../../../components/ui/ListRow";
 import { ListRowLayout } from "../../../components/ui/ListRowLayout";
 import { ListSection } from "../../../components/ui/ListSection";
 import { ListToggleRow } from "../../../components/ui/ListToggleRow";
-import { m } from "../../../i18n/messages";
 import { cn } from "../../../lib/cn";
 import { useEnvironmentQuery } from "../../../state/query";
 import { readEnvironmentScope } from "../../../state/session";
@@ -75,7 +74,9 @@ export function Badge(props: { readonly label: string; readonly tone?: BadgeTone
 export function alertOnFailure(title: string, result: AtomCommandResult<unknown, unknown>): void {
   if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
   const error = squashAtomCommandFailure(result);
-  Dialog.alert(title, errorDisplayMessage(error, m) ?? m(msg("An error occurred.")));
+  void getMessages().then((m) =>
+    Dialog.alert(title, errorDisplayMessage(error, m) ?? m(msg("An error occurred."))),
+  );
 }
 
 function formatTokens(tokens: number): string {

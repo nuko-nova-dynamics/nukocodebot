@@ -118,9 +118,9 @@ it.layer(layer)("OpenCode2TextGeneration", (it) => {
         }
         return entry;
       });
-      const server = yield* OpenCode2AdapterV2Testkit.replayServer({
+      const server = yield* OpenCode2AdapterTestkit.replayServer({
         provider: "opencode",
-        protocol: OpenCode2AdapterV2Testkit.OPENCODE2_HTTP_PROTOCOL,
+        protocol: OpenCode2AdapterTestkit.OPENCODE2_HTTP_PROTOCOL,
         version: "2.5.1",
         scenario: "opencode2_day_review_tool_free",
         entries: [...entries, { type: "runtime_exit", status: "success" }],

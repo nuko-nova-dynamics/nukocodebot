@@ -724,16 +724,10 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       pendingSubagentRequest: yield* currentSubagentRequestFor(threadId),
     });
     // Use one scoped Bot-config read for both the projected state and any held replay.
-    const botShell = Option.isSome(thread)
-      ? yield* readNukoRelayShell(threads, threadId)
-      : null;
-    const snapshot = yield* nukoRelaySnapshot(
-      threads,
-      thread,
-      resolved,
-      enqueueTopLevelPublish,
-      { shell: botShell },
-    ); // nuko:
+    const botShell = Option.isSome(thread) ? yield* readNukoRelayShell(threads, threadId) : null;
+    const snapshot = yield* nukoRelaySnapshot(threads, thread, resolved, enqueueTopLevelPublish, {
+      shell: botShell,
+    }); // nuko:
     const publishIdentity = agentAwarenessPublishIdentity(
       snapshot.state,
       snapshot.waitRequestId,

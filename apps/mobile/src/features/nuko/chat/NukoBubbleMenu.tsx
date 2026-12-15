@@ -9,7 +9,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { hasThreadLinks, threadLinkRefs } from "@t3tools/shared/threadLinks";
 import { useMemo, useState, type ReactElement } from "react";
@@ -287,6 +287,7 @@ function BubbleMenu(props: {
  * null when there is nothing to quote or the composer cannot take a quote now.
  */
 function useQuote(quote: NukoMessageQuote | undefined, environmentId: EnvironmentId) {
+  const m = useMessages();
   const markdown = quote?.markdown ?? "";
   const links = hasThreadLinks(markdown);
   const linked = useLinkedEnvironments(
@@ -303,11 +304,11 @@ function useQuote(quote: NukoMessageQuote | undefined, environmentId: Environmen
   // Keyed by its text, so a bubble re-rendering with the same message does not parse it again.
   const insert = useMemo(() => {
     if (kind === "plain") {
-      const plain = nukoPlainQuote(live);
+      const plain = nukoPlainQuote(live, m);
       return plain === null ? null : { text: plain.text, block: true, truncated: plain.truncated };
     }
     if (kind === null || threadId === null || messageId === null) return null;
-    const whole = nukoWholeMessageCitation(live, { environmentId, threadId, messageId });
+    const whole = nukoWholeMessageCitation(live, { environmentId, threadId, messageId }, m);
     return whole === null
       ? null
       : {
@@ -315,6 +316,6 @@ function useQuote(quote: NukoMessageQuote | undefined, environmentId: Environmen
           block: false,
           truncated: whole.truncated,
         };
-  }, [kind, live, environmentId, threadId, messageId]);
+  }, [kind, live, environmentId, threadId, messageId, m]);
   return target === null || insert === null ? null : { target, insert };
 }

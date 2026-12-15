@@ -385,7 +385,7 @@ export function DraftMailEditorFields(props: {
   const gt = useGT();
   const m = useMessages();
   const labels = useRecipientLabels();
-  const { camera, takePhoto } = useComposerCamera();
+  const { camera, captureMedia } = useComposerCamera();
   const [copies, setCopies] = useState(props.mail.cc.length > 0 || props.mail.bcc.length > 0);
   const mailboxes =
     useEnvironmentQuery(
@@ -414,7 +414,7 @@ export function DraftMailEditorFields(props: {
           }).then((result) => ({ attachments: result.files, error: result.error }))
         : await pickComposerMedia({
             existingCount: 0,
-            source: source === "camera" ? { takePhoto } : "library",
+            source: source === "camera" ? { captureMedia } : "library",
             resizeImages,
           });
     if (picked.attachments.length > 0 || picked.error !== null) {

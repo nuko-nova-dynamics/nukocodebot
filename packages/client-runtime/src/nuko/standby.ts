@@ -11,7 +11,7 @@ import {
 import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type { Atom } from "effect/reactivity";
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
@@ -144,10 +144,7 @@ export function homeName(
 }
 
 /** The status line for a standby; `none` means no standby is chosen. */
-export function standbyStatusLabel(
-  status: StandbyStatus["status"],
-  resolve: M = mFallback,
-): string {
+export function standbyStatusLabel(status: StandbyStatus["status"], resolve: M = mSource): string {
   switch (status) {
     case "none":
       return resolve(msg("No standby"));
@@ -223,7 +220,7 @@ export function standbyStatusLine(
     readonly own?: StandbyOwnView | undefined;
     readonly now: number;
   },
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): StandbyStatusLine {
   const { status, reason, approval: reported, approvalCheckedAt } = input.status;
   const name = input.standbyName;

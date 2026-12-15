@@ -1,6 +1,6 @@
 import { EnvironmentAuthorizationError } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import {
@@ -84,7 +84,7 @@ function isConnectionError(error: unknown): boolean {
  * Names why a change to a Bot failed, from the error and the host's connection state only. A cause
  * the data does not show is never guessed: an unknown error keeps its own text.
  */
-export function nukoBotFailure(input: NukoBotFailureInput, resolve: M = mFallback): NukoBotFailure {
+export function nukoBotFailure(input: NukoBotFailureInput, resolve: M = mSource): NukoBotFailure {
   const { error, hostLabel: host } = input;
   const state = input.connection?.state ?? null;
   const connected = state === null || state.phase === "connected";
@@ -129,7 +129,7 @@ export function nukoBotFailure(input: NukoBotFailureInput, resolve: M = mFallbac
  */
 export function nukoBotHostUnreachable(
   input: Pick<NukoBotFailureInput, "hostLabel" | "connection">,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): NukoBotFailure | null {
   const state = input.connection?.state;
   if (state === undefined || state.phase === "connected") return null;

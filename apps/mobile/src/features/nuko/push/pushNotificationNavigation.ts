@@ -1,11 +1,10 @@
 import { StackActions } from "@react-navigation/native";
 import * as Effect from "effect/Effect";
 import * as Notifications from "expo-notifications";
-import { msg } from "gt-react-native";
+import { getMessages, type M, msg, type Msg } from "gt-react-native";
 import { AppState, Platform } from "react-native";
 
 import * as Dialog from "../../../components/ui/Dialog";
-import { m } from "../../../i18n/messages";
 import { rootNavigationRef, whenRootNavigationReady } from "../../../lib/rootNavigation";
 import {
   PUSH_APPROVAL_CATEGORY,
@@ -21,18 +20,22 @@ const FOREGROUND_ACTION = { isAuthenticationRequired: true, opensAppToForeground
 
 export function registerNukoPushApprovalCategory(): void {
   if (Platform.OS !== "ios") return;
-  void Notifications.setNotificationCategoryAsync(PUSH_APPROVAL_CATEGORY, [
-    {
-      identifier: PUSH_APPROVAL_YES,
-      buttonTitle: m(msg({ context: "answer to a yes or no question" })`Yes`),
-      options: FOREGROUND_ACTION,
-    },
-    {
-      identifier: PUSH_APPROVAL_NO,
-      buttonTitle: m(msg({ context: "answer to a yes or no question" })`No`),
-      options: FOREGROUND_ACTION,
-    },
-  ]).catch(() => console.warn("Could not register iOS approval actions."));
+  void getMessages()
+    .then((m) =>
+      Notifications.setNotificationCategoryAsync(PUSH_APPROVAL_CATEGORY, [
+        {
+          identifier: PUSH_APPROVAL_YES,
+          buttonTitle: m(msg({ context: "answer to a yes or no question" })`Yes`),
+          options: FOREGROUND_ACTION,
+        },
+        {
+          identifier: PUSH_APPROVAL_NO,
+          buttonTitle: m(msg({ context: "answer to a yes or no question" })`No`),
+          options: FOREGROUND_ACTION,
+        },
+      ]),
+    )
+    .catch(() => console.warn("Could not register iOS approval actions."));
 }
 
 const waitForActive = Effect.callback<void>((resume) => {
@@ -49,18 +52,19 @@ const waitForActive = Effect.callback<void>((resume) => {
   return Effect.sync(() => subscription.remove());
 }).pipe(Effect.timeoutOption("7 seconds"));
 
-const NOTICES: Partial<Record<PushOutcome, () => string>> = {
-  offline: () => m(msg("Nuko couldn’t reach this environment.")),
-  permissions: () => m(msg("This connection cannot respond to approvals.")),
-  resolved: () => m(msg("This item is no longer waiting for you.")),
-  "reply-unconfirmed": () => m(msg("Nuko couldn’t confirm your answer. Check the chat.")),
-  unknown: () => m(msg("This environment is no longer saved on this iPhone.")),
+const NOTICES: Partial<Record<PushOutcome, Msg>> = {
+  offline: msg("Nuko couldn’t reach this environment."),
+  permissions: msg("This connection cannot respond to approvals."),
+  resolved: msg("This item is no longer waiting for you."),
+  "reply-unconfirmed": msg("Nuko couldn’t confirm your answer. Check the chat."),
+  unknown: msg("This environment is no longer saved on this iPhone."),
 };
 
 function presentPushOutcome(
   response: PushResponse,
   result: PushOutcome,
   navigate: (path: string) => void,
+  m: M,
 ): void {
   if (result === "review" && response.target.kind !== "chat") {
     rootNavigationRef.dispatch(StackActions.push("NukoPushNeedsYou", { target: response.target }));
@@ -68,7 +72,7 @@ function presentPushOutcome(
   }
   if (result !== "unknown") navigate(pushChatPath(response.target));
   const notice = NOTICES[result];
-  if (notice) Dialog.alert(notice());
+  if (notice) Dialog.alert(m(notice));
 }
 
 export function installNukoPushNavigation(navigate: (path: string) => void): {
@@ -91,10 +95,11 @@ export function installNukoPushNavigation(navigate: (path: string) => void): {
     });
     try {
       const result = await resolvePushResponse(response, request.signal);
+      const m = await getMessages();
       if (request.signal.aborted) return;
       whenRootNavigationReady(() => {
         if (!lifetime.signal.aborted && AppState.currentState === "active")
-          presentPushOutcome(response, result, navigate);
+          presentPushOutcome(response, result, navigate, m);
       });
     } finally {
       appState.remove();

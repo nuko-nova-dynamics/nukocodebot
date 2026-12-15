@@ -1,5 +1,6 @@
 import { ASSISTANT_CITATION_MAX_TEXT_LENGTH, type AssistantCitation } from "@t3tools/contracts";
 import { createAssistantTextSelector } from "@t3tools/shared/assistantCitations";
+import { type M, mSource } from "gt-react-native";
 
 import { nukoCitationSegments } from "../../../lib/assistantCitationSelection";
 
@@ -83,8 +84,8 @@ export function nukoClusterBoundary(text: string, cut: number, floor = 0): numbe
 }
 
 /** The message's text as its bubble shows it, cut to the citation limit. */
-function quotedText(markdown: string) {
-  const text = nukoCitationSegments(markdown)
+function quotedText(markdown: string, m: M) {
+  const text = nukoCitationSegments(markdown, undefined, undefined, m)
     .map((segment) => segment.text)
     .filter((segment) => segment.trim().length > 0)
     .join("\n");
@@ -106,8 +107,9 @@ function quotedText(markdown: string) {
 export function nukoWholeMessageCitation(
   markdown: string,
   source: Pick<AssistantCitation, "environmentId" | "threadId" | "messageId">,
+  m: M = mSource,
 ): { readonly citation: AssistantCitation; readonly truncated: boolean } | null {
-  const quoted = quotedText(markdown);
+  const quoted = quotedText(markdown, m);
   if (quoted === null) return null;
   const selector = createAssistantTextSelector(quoted.text, quoted.start, quoted.cut);
   if (selector === null) return null;
@@ -117,8 +119,9 @@ export function nukoWholeMessageCitation(
 /** The same text as a Markdown block quote, for a message no viewer can open a citation of. */
 export function nukoPlainQuote(
   markdown: string,
+  m: M = mSource,
 ): { readonly text: string; readonly truncated: boolean } | null {
-  const quoted = quotedText(markdown);
+  const quoted = quotedText(markdown, m);
   if (quoted === null) return null;
   const lines = quoted.text.slice(quoted.start, quoted.cut).trimEnd().split("\n");
   return {

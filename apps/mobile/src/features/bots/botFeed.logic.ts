@@ -40,6 +40,7 @@ import {
   nukoQuestionAnswerQuestionId,
 } from "@t3tools/shared/nuko/chatCards";
 import { nukoBotActionOf, type NukoBotAction } from "@t3tools/shared/nuko/chatEvent";
+import { mSource, type M } from "gt-react-native";
 
 import {
   threadFeedRunIsUnsettled,
@@ -47,7 +48,6 @@ import {
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
 } from "@t3tools/client-runtime/work-log/thread-feed";
-import { m } from "../../i18n/messages";
 import { nukoMarkSentMessage, nukoSentMessageItemId } from "../nuko/chat/sentMessageId";
 
 /**
@@ -244,6 +244,7 @@ function progressLine(
 function runSteps(
   feed: ReadonlyArray<ThreadFeedEntry>,
   activeRunId: string,
+  resolve: M,
   withActions = false,
 ): ReadonlyArray<NukoBotStep> {
   const steps: NukoBotStep[] = [];
@@ -252,7 +253,7 @@ function runSteps(
     for (const activity of entry.activities) {
       if (activity.runId !== activeRunId) continue;
       if (!withActions && nukoBotActionOf(activity.projectedItem.item) !== null) continue;
-      const step = nukoBotStepOf(activity.id, activity.workEntry, m);
+      const step = nukoBotStepOf(activity.id, activity.workEntry, resolve);
       if (step !== null) steps.push(step);
     }
   }
@@ -639,6 +640,7 @@ export function createBotFeedDeriver() {
   return (
     feed: ReadonlyArray<ThreadFeedEntry>,
     input: BotFeedInput,
+    resolve: M = mSource,
   ): {
     readonly rows: ReadonlyArray<ThreadFeedEntry>;
     readonly presence: BotPresenceFeedEntry;
@@ -848,14 +850,14 @@ export function createBotFeedDeriver() {
     markTimeGroups(rows); // nuko: the chat's time separators
     // A private turn tells the user nothing, so its row stays idle; the header shows it busy.
     const chatRunId = activeRunId !== null && chatRunIds.has(activeRunId) ? activeRunId : null;
-    const steps = chatRunId === null ? [] : runSteps(feed, chatRunId); // nuko: the step list
+    const steps = chatRunId === null ? [] : runSteps(feed, chatRunId, resolve); // nuko: the step list
     const presence = nukoBotPresence({
       running: chatRunId !== null,
       failed: !running && input.latestRun?.status === "failed",
       awaitingUser: input.awaitingUser,
       replying: chatRunId !== null && replyIsStreaming(feed, chatRunId),
       progressLine: chatRunId === null ? undefined : progressLine(feed, chatRunId),
-      tools: chatRunId === null ? [] : runSteps(feed, chatRunId, true),
+      tools: chatRunId === null ? [] : runSteps(feed, chatRunId, resolve, true),
       sentToUser: feed.some(
         (entry) =>
           (entry.type === "sent-message" || entry.type === "html-render") &&

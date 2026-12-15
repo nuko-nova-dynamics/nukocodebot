@@ -1,4 +1,5 @@
 import {
+  type BotSystemActivityKind,
   type EnvironmentId,
   type MessageId,
   type OrchestrationV2ProjectedTurnItem,
@@ -14,12 +15,12 @@ import {
   type ReactNode,
 } from "react";
 import { View } from "react-native";
+import { useMessages } from "gt-react-native";
 
 import { nukoBotSystemActivityLabel } from "@t3tools/client-runtime/nuko/bot-transcript";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
 import { AppText as Text } from "../../../components/ui/AppText";
-import { m } from "../../../i18n/messages";
 import { writeComposerContextClipboard } from "../../../lib/composerContextClipboard";
 import { BotNameLine } from "../../bots/BotFeedRows";
 import {
@@ -215,6 +216,15 @@ function nukoBotRow(bot: BotIdentity, row: FeedRow, rendered: ReactNode, props: 
   );
 }
 
+function SystemActivityLabel(props: { readonly kind: BotSystemActivityKind }) {
+  const m = useMessages();
+  return (
+    <Text className="font-t3-medium text-2xs text-foreground-muted">
+      {nukoBotSystemActivityLabel(props.kind, m)}
+    </Text>
+  );
+}
+
 /** Wraps the feed's row renderer: rows of a Bot's chat go through `nukoBotRow`, others not. */
 export function nukoBotRows<
   Info extends { readonly item: { readonly type: string; readonly id: string } },
@@ -267,9 +277,7 @@ export function nukoBotRows<
       <View className="my-1.5 rounded-2xl border border-dashed border-border bg-surface-muted/50 px-3 py-2">
         <View className="mb-1 flex-row items-center gap-1.5">
           <View className="size-1.5 rounded-full bg-foreground-muted opacity-60" />
-          <Text className="font-t3-medium text-2xs text-foreground-muted">
-            {nukoBotSystemActivityLabel(systemActivity, m)}
-          </Text>
+          <SystemActivityLabel kind={systemActivity} />
         </View>
         {body}
       </View>

@@ -5,7 +5,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import type { Atom } from "effect/reactivity";
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
@@ -93,7 +93,7 @@ export function sortEnrollments(
 
 export function enrollmentStatusLabel(
   status: StandbyEnrollment["status"],
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   switch (status) {
     case "pending":
@@ -105,7 +105,7 @@ export function enrollmentStatusLabel(
   }
 }
 
-export function enrollmentActionLabel(action: EnrollmentAction, resolve: M = mFallback): string {
+export function enrollmentActionLabel(action: EnrollmentAction, resolve: M = mSource): string {
   switch (action) {
     case "approve":
       return resolve(msg("Approve"));

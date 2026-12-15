@@ -1041,109 +1041,114 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
     }),
   );
 
-  it.effect("readThread does not attribute the /compact T3 Code sends before a stale send to the user", () =>
-    Effect.gen(function* () {
-      const compactRunId = RunId.make("run-mcp-compact-on-return");
-      const sendRunId = RunId.make("run-mcp-held-send");
-      const compactMessageId = MessageId.make("message-mcp-compact-on-return");
-      const sendMessageId = MessageId.make("message-mcp-held-send");
-      const projection = {
-        thread: makeShell({ threadId: parentThreadId, title: "Parent" }),
-        runs: [
-          makeRun({ id: compactRunId, ordinal: 1, status: "completed" }),
-          makeRun({ id: sendRunId, ordinal: 2, status: "completed" }),
-        ],
-        visibleTurnItems: [],
-        providerTurns: [],
-        runtimeRequests: [],
-        messages: [
-          {
-            id: compactMessageId,
-            threadId: parentThreadId,
-            runId: compactRunId,
-            role: "user",
-            text: "/compact",
-            attachments: [],
-            createdBy: "user",
-            creationSource: "web",
-            idleCompaction: "onReturn",
-          },
-          {
-            id: sendMessageId,
-            threadId: parentThreadId,
-            runId: sendRunId,
-            role: "user",
-            text: "use webgpu",
-            attachments: [],
-            createdBy: "user",
-            creationSource: "web",
-          },
-        ],
-        contextTransfers: [],
-        subagents: [],
-        updatedAt: now,
-      } as unknown as OrchestrationV2ThreadProjection;
-      const userRow = (position: number, runId: RunId, messageId: MessageId, text: string) => ({
-        position,
-        visibility: "visible",
-        sourceThreadId: parentThreadId,
-        sourceItemId: TurnItemId.make(`turn-item-mcp-user-${position}`),
-        item: {
-          type: "user_message",
-          runId,
-          messageId,
-          status: "completed",
-          title: null,
-          text,
-          attachments: [],
+  it.effect(
+    "readThread does not attribute the /compact T3 Code sends before a stale send to the user",
+    () =>
+      Effect.gen(function* () {
+        const compactRunId = RunId.make("run-mcp-compact-on-return");
+        const sendRunId = RunId.make("run-mcp-held-send");
+        const compactMessageId = MessageId.make("message-mcp-compact-on-return");
+        const sendMessageId = MessageId.make("message-mcp-held-send");
+        const projection = {
+          thread: makeShell({ threadId: parentThreadId, title: "Parent" }),
+          runs: [
+            makeRun({ id: compactRunId, ordinal: 1, status: "completed" }),
+            makeRun({ id: sendRunId, ordinal: 2, status: "completed" }),
+          ],
+          visibleTurnItems: [],
+          providerTurns: [],
+          runtimeRequests: [],
+          messages: [
+            {
+              id: compactMessageId,
+              threadId: parentThreadId,
+              runId: compactRunId,
+              role: "user",
+              text: "/compact",
+              attachments: [],
+              createdBy: "user",
+              creationSource: "web",
+              idleCompaction: "onReturn",
+            },
+            {
+              id: sendMessageId,
+              threadId: parentThreadId,
+              runId: sendRunId,
+              role: "user",
+              text: "use webgpu",
+              attachments: [],
+              createdBy: "user",
+              creationSource: "web",
+            },
+          ],
+          contextTransfers: [],
+          subagents: [],
           updatedAt: now,
-        },
-      });
-      const rows = [
-        userRow(0, compactRunId, compactMessageId, "/compact"),
-        {
-          position: 1,
+        } as unknown as OrchestrationV2ThreadProjection;
+        const userRow = (position: number, runId: RunId, messageId: MessageId, text: string) => ({
+          position,
           visibility: "visible",
           sourceThreadId: parentThreadId,
-          sourceItemId: TurnItemId.make("turn-item-mcp-compaction"),
+          sourceItemId: TurnItemId.make(`turn-item-mcp-user-${position}`),
           item: {
-            type: "compaction",
-            runId: compactRunId,
+            type: "user_message",
+            runId,
+            messageId,
             status: "completed",
             title: null,
-            summary: "Context compacted",
+            text,
+            attachments: [],
             updatedAt: now,
           },
-        },
-        userRow(2, sendRunId, sendMessageId, "use webgpu"),
-      ];
+        });
+        const rows = [
+          userRow(0, compactRunId, compactMessageId, "/compact"),
+          {
+            position: 1,
+            visibility: "visible",
+            sourceThreadId: parentThreadId,
+            sourceItemId: TurnItemId.make("turn-item-mcp-compaction"),
+            item: {
+              type: "compaction",
+              runId: compactRunId,
+              status: "completed",
+              title: null,
+              summary: "Context compacted",
+              updatedAt: now,
+            },
+          },
+          userRow(2, sendRunId, sendMessageId, "use webgpu"),
+        ];
 
-      const layer = layerService({
-        getTimelinePage: () =>
-          Effect.succeed({
-            items: rows as unknown as OrchestrationV2ThreadProjection["visibleTurnItems"],
-            totalItems: rows.length,
-            hasMore: false,
-            hasEarlier: false,
-          }),
-        getThreadRecords: () => Effect.succeed(projection),
-        getProjectThreadRecords: () => Effect.succeed(projection),
-        getRunCount: () => Effect.succeed(projection.runs.length),
-        getThreadShell: () =>
-          Effect.succeed(projection.thread as unknown as OrchestrationV2ThreadShell),
-      });
+        const layer = layerService({
+          getTimelinePage: () =>
+            Effect.succeed({
+              items: rows as unknown as OrchestrationV2ThreadProjection["visibleTurnItems"],
+              totalItems: rows.length,
+              hasMore: false,
+              hasEarlier: false,
+            }),
+          getThreadRecords: () => Effect.succeed(projection),
+          getProjectThreadRecords: () => Effect.succeed(projection),
+          getRunCount: () => Effect.succeed(projection.runs.length),
+          getThreadShell: () =>
+            Effect.succeed(projection.thread as unknown as OrchestrationV2ThreadShell),
+        });
 
-      yield* Effect.gen(function* () {
-        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        for (const view of ["activity", "messages"] as const) {
-          const result = yield* service.readThread(makeScope(), { threadId: parentThreadId, view });
-          const fromUser = result.items.filter(
-            (item) => item.type === "user_message" && item.createdBy === "user",
-          );
-          expect(fromUser.map((item) => item.text)).toEqual(["use webgpu"]);
-        }
-      }).pipe(Effect.provide(layer));
-    }),
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          for (const view of ["activity", "messages"] as const) {
+            const result = yield* service.readThread(makeScope(), {
+              threadId: parentThreadId,
+              view,
+            });
+            const fromUser = result.items.filter(
+              (item) => item.type === "user_message" && item.createdBy === "user",
+            );
+            expect(fromUser.map((item) => item.text)).toEqual(["use webgpu"]);
+          }
+        }).pipe(Effect.provide(layer));
+      }),
   );
 
   it.effect("readThread returns the newest items that fit the response budget", () =>

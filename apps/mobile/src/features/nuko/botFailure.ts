@@ -13,17 +13,20 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { msg } from "gt-react-native";
+import { getMessages, type M, msg } from "gt-react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { environmentCatalog } from "../../connection/catalog";
-import { m } from "../../i18n/messages";
 import { appAtomRegistry } from "../../state/atom-registry";
 
 type Failure = Extract<AtomCommandResult<unknown, unknown>, { readonly _tag: "Failure" }>;
 
 /** Why a Bot command failed, read from its error and its host's connection right now. */
-export function nukoBotFailureOf(environmentId: EnvironmentId, result: Failure): NukoBotFailure {
+export function nukoBotFailureOf(
+  environmentId: EnvironmentId,
+  result: Failure,
+  m: M,
+): NukoBotFailure {
   const entry = appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries.get(environmentId);
   const state = AsyncResult.getOrElse(
     appAtomRegistry.get(environmentCatalog.stateAtom(environmentId)),
@@ -63,9 +66,18 @@ export function alertNukoBotFailure(input: {
   readonly result: AtomCommandResult<unknown, unknown>;
   readonly resend?: () => void;
 }): void {
-  const { result, environmentId } = input;
+  const { result } = input;
   if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-  const failure = nukoBotFailureOf(environmentId, result);
+  void getMessages().then((m) => showNukoBotFailure(input, result, m));
+}
+
+function showNukoBotFailure(
+  input: Parameters<typeof alertNukoBotFailure>[0],
+  result: Failure,
+  m: M,
+): void {
+  const { environmentId } = input;
+  const failure = nukoBotFailureOf(environmentId, result, m);
   const action =
     failure.retry === "reconnect"
       ? { label: m(msg("Reconnect")), run: () => reconnectNukoBotHost(environmentId) }

@@ -46,7 +46,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import * as Redacted from "effect/Redacted";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { use, useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 
@@ -87,6 +87,7 @@ function NukoBotToolFix(props: {
   readonly onChanged: () => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const { environmentId, threadId } = props.threadRef;
   const addSecret = useAtomCommand(botChatEnvironment.addToolSecret, {
     label: "add a Bot's secret",
@@ -103,7 +104,7 @@ function NukoBotToolFix(props: {
   const { check } = props;
   const failed = (result: AtomCommandResult<unknown, unknown> & { readonly _tag: "Failure" }) => {
     if (isAtomCommandInterrupted(result)) return;
-    setError(nukoBotFailureOf(props.threadRef.environmentId, result).description);
+    setError(nukoBotFailureOf(props.threadRef.environmentId, result, m).description);
   };
   const errorLine =
     error === null ? null : (

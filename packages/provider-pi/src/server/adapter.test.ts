@@ -3877,7 +3877,7 @@ describe("PiAdapter", () => {
         { messageId: rejectedId, status: "completed", unconfirmedCleanup: true },
       );
 
-      // 3. Queued steer on a turn that exits with a failure emits `unconfirmedCleanup: true`.
+      // 3. Pi exiting drops its queue, so an unread steer is cancelled, which also releases it.
       fake.setStreaming(true);
       const failedId = yield* turn.steer("Unread steer before crash");
       assert.deepInclude(
@@ -3889,7 +3889,7 @@ describe("PiAdapter", () => {
       yield* fake.closeStdout;
       assert.deepInclude(
         yield* harness.awaitEventOf("steer.updated", (e) => fresh(e) && e.messageId === failedId),
-        { messageId: failedId, status: "completed", unconfirmedCleanup: true },
+        { messageId: failedId, status: "cancelled" },
       );
     }),
   );

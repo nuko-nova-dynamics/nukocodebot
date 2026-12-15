@@ -714,15 +714,15 @@ it.layer(NodeServices.layer)("t3 update checks the database before switching", (
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-404-" });
-      const service = Layer.mock(BootService.BootService, {
-        status: Effect.succeed<BootService.BootServiceStatus>({
+      const service = makeBootServiceLayer(
+        Effect.succeed<BootService.BootServiceStatus>({
           supported: true,
           installed: false,
           current: false,
           unitPath: path.join(baseDir, "t3code.service"),
           logPath: path.join(baseDir, "boot-service.log"),
         }),
-      });
+      );
 
       const error = yield* runUpdate({
         baseDir,
@@ -769,15 +769,15 @@ it.layer(NodeServices.layer)("t3 update checks the database before switching", (
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-source-404-" });
-      const service = Layer.mock(BootService.BootService, {
-        status: Effect.succeed<BootService.BootServiceStatus>({
+      const service = makeBootServiceLayer(
+        Effect.succeed<BootService.BootServiceStatus>({
           supported: true,
           installed: false,
           current: false,
           unitPath: path.join(baseDir, "t3code.service"),
           logPath: path.join(baseDir, "boot-service.log"),
         }),
-      });
+      );
 
       const error = yield* runUpdate({
         baseDir,

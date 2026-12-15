@@ -10,7 +10,7 @@ import {
   type ScheduledTaskId,
 } from "@t3tools/contracts";
 import { nukoBotToolStatus, type NukoBotStatusIcon } from "@t3tools/shared/nuko/botToolStatus";
-import { mFallback, msg, type M } from "gt-i18n";
+import { mSource, msg, type M } from "gt-i18n";
 
 export type { NukoBotStatusIcon };
 
@@ -31,7 +31,7 @@ export function nukoMaybeSetupPrompt(first: {
 /** Label shown above hidden background items when Bot developer view is turned on. */
 export function nukoBotSystemActivityLabel(
   kind: BotSystemActivityKind,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   switch (kind) {
     case "pre-compact-flush":
@@ -102,7 +102,7 @@ function stepToolInput(work: WorkLogPresentationEntry): unknown {
 export function nukoBotStepOf(
   id: string,
   work: WorkLogPresentationEntry & { readonly sourceActivityKind?: string },
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): NukoBotStep | null {
   // A provider failure projects as `info`; the chat shows the same entries as failures.
   const providerFailed =

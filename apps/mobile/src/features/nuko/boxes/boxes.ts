@@ -2,9 +2,9 @@ import type { MenuAction } from "@react-native-menu/menu";
 import type { NukoBoxBadgeState, NukoBoxSummary } from "@t3tools/contracts";
 import { nukoBoxMemoryGib, nukoBoxUsd } from "@t3tools/shared/nuko/boxBadge";
 import { AsyncResult } from "effect/reactivity";
-import { msg } from "gt-react-native";
+import { mSource, msg } from "gt-react-native";
 
-import { m, type MessageResolver } from "../../../i18n/messages";
+import type { MessageResolver } from "../../../i18n/messages";
 
 /** The first owner's answer that names a box; null while none has, or when none owns it. */
 export function firstBoxSummary(
@@ -26,7 +26,7 @@ export type NukoBoxSwitchState = "on" | "off" | "unset";
  */
 export function buildNukoBoxMenuItems(
   input: { readonly canSwitch: boolean; readonly state: NukoBoxSwitchState | null },
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): MenuAction[] {
   if (!input.canSwitch) return [];
   return [
@@ -75,7 +75,7 @@ export function nukoBoxStateLabel(state: NukoBoxBadgeState, resolve: MessageReso
 /** The badge's line and its details, in web's wording. */
 export function nukoBoxBadgeText(
   summary: NukoBoxSummary,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): { readonly line: string; readonly details: string } {
   const state = nukoBoxStateLabel(summary.state, resolve);
   const cost = nukoBoxUsd(summary.costUsd);

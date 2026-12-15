@@ -23,11 +23,10 @@ import {
   type NukoSidebarLayout,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { msg } from "gt-react-native";
+import { msg, useMessages } from "gt-react-native";
 import { useContext, useEffect } from "react";
 
 import * as Dialog from "../../../components/ui/Dialog";
-import { m } from "../../../i18n/messages";
 import { useStableCallback } from "../../../lib/useStableCallback";
 import { environmentCatalog } from "../../../connection/catalog";
 import { environmentPresentations } from "../../../state/presentation";
@@ -155,6 +154,7 @@ const sortPinnedRows = (rows: ReadonlyArray<HomeBotRow>) => {
  * Every machine keeps a copy of the layout, so an edit goes to each of them.
  */
 export function useNukoBotRoster(rows: ReadonlyArray<HomeBotRow>): NukoBotRosterView {
+  const m = useMessages();
   const registry = useContext(RegistryContext);
   // Every machine this phone uses keeps a copy; one still listing its Bots may hold the newest.
   const catalog = useAtomValue(environmentCatalog.catalogValueAtom);

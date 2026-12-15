@@ -181,10 +181,8 @@ function uploadBytes(input: {
     });
     // Every byte is sent; a proxy may still be forwarding them, so wait longer for the answer.
     xhr.upload.addEventListener("load", () =>
-      abortAfter(
-        UPLOAD_RESPONSE_TIMEOUT_MS,
-        () =>
-          translatableError(msg("The server did not confirm the upload. Retry to send it again.")),
+      abortAfter(UPLOAD_RESPONSE_TIMEOUT_MS, () =>
+        translatableError(msg("The server did not confirm the upload. Retry to send it again.")),
       ),
     );
     xhr.addEventListener("load", () => {

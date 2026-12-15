@@ -1764,7 +1764,7 @@ describe("AcpAdapter", () => {
         );
         const assistants = latest.flatMap((i) => (i.type === "assistant_message" ? [i] : []));
         assert.equal(assistants.length, 2);
-        assert.equal(assistants[0]?.phase, undefined);
+        assert.equal(assistants[0]?.phase, "commentary");
       }).pipe(Effect.provide(layerTest)),
   );
 

@@ -19,7 +19,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import type { Atom } from "effect/reactivity";
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M, Msg } from "gt-i18n";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
@@ -402,12 +402,12 @@ const RUN_STATUS_LABELS: Record<RoutineRunStatus, string | Msg> = {
   finished: msg({ context: "routine run result" })`Finished`,
 };
 
-export function routineRunLabel(status: RoutineRunStatus, resolve: M = mFallback): string {
+export function routineRunLabel(status: RoutineRunStatus, resolve: M = mSource): string {
   return resolve(RUN_STATUS_LABELS[status]);
 }
 
 /** One plain sentence on what a run's status means and whether the owner has anything to do. */
-export function routineRunHelp(view: RoutineRunView, resolve: M = mFallback): string {
+export function routineRunHelp(view: RoutineRunView, resolve: M = mSource): string {
   switch (view.status) {
     case "running":
       return resolve(msg("This run is still going."));

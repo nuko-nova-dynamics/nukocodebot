@@ -27,6 +27,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -638,6 +639,7 @@ describe("Nuko zero-side-effect speculative repo context prefetch", () => {
           const runLayer = RunExecutionService.layer.pipe(
             Layer.provide(
               Layer.mergeAll(
+                NodeServices.layer,
                 McpAppModelContext.layerEmpty,
                 PreviewAgentActivity.layer,
                 Layer.mock(CheckpointService.CheckpointServiceV2)({

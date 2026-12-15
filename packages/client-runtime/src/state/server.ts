@@ -612,7 +612,7 @@ export function localizeServerSelfUpdateError<E>(error: E): E {
 /** A Nuko request or saved step is not evidence that its updater is still running. */
 export function nukoUpdateProgressText(
   state: Extract<ServerUpdateState, { status: "running" }>,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string | undefined {
   if (!state.updateId?.startsWith("nuko-")) return undefined;
   return state.nukoStep === undefined

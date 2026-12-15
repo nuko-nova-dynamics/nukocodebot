@@ -2321,8 +2321,8 @@ function ThreadDetailBody(
                                 ? gt`Send feedback to decline this request`
                                 : gt`Send a message to decline and redirect the agent`
                               : nukoAnswerTarget?.kind === "answering"
-                                ? nukoQuestionPlaceholder() // nuko: a question card waits
-                                : (nukoComposerPlaceholder(props.selectedThread) ??
+                                ? nukoQuestionPlaceholder(messages) // nuko: a question card waits
+                                : (nukoComposerPlaceholder(props.selectedThread, messages) ??
                                   gt`Ask anything`) // nuko:
                           }
                           contentMaxWidth={contentMaxWidth}

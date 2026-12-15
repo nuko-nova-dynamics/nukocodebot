@@ -2758,7 +2758,14 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                   Effect.succeed(
                     threadId === parentThreadId
                       ? parentProjection(commands.length > 0 ? [task] : [])
-                      : childProjection,
+                      : {
+                          ...childProjection,
+                          thread: {
+                            ...childProjection.thread,
+                            providerInstanceId: opencodeInstanceId,
+                            modelSelection: { instanceId: opencodeInstanceId, model },
+                          },
+                        },
                   ),
                 dispatch: (command) =>
                   Effect.sync(() => {

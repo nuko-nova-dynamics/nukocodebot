@@ -205,7 +205,7 @@ vi.mock("../../../components/ui/AppText", () => ({
 vi.mock("gt-react-native", async (orig) => {
   const gt = await orig<typeof import("gt-react-native")>();
   const sourceGT = await gt.getGT();
-  return { ...gt, useGT: () => sourceGT, useMessages: () => gt.mFallback };
+  return { ...gt, useGT: () => sourceGT, useMessages: () => gt.mSource };
 });
 vi.mock("../../../state/query", () => ({
   useEnvironmentQuery: () => ({

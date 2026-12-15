@@ -1474,7 +1474,11 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           const azureHarness = yield* makeHarness({
             thread: makeThread([]),
             project: noRemoteProject,
-            projects: [noRemoteProject, azureProject("az-1", "org-a"), azureProject("az-2", "org-b")],
+            projects: [
+              noRemoteProject,
+              azureProject("az-1", "org-a"),
+              azureProject("az-2", "org-b"),
+            ],
             pullRequests: {
               runAction: (input) => Effect.sync(() => void actions.push(input)),
               summary: () => Effect.succeed({ state: "merged" } as never),

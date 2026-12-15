@@ -23,7 +23,7 @@ import {
   nukoWorkerToolsBatches,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { msg, T, useGT } from "gt-react-native";
+import { type M, msg, T, useGT, useMessages } from "gt-react-native";
 import { type Ref, useEffect, useState, type ReactNode } from "react";
 import { type ScrollViewInstance, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -40,7 +40,6 @@ import { ListSection } from "../../components/ui/ListSection";
 import { ListToggleRow } from "../../components/ui/ListToggleRow";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetPane } from "../../components/ui/SheetPane";
-import { m } from "../../i18n/messages";
 import { cn } from "../../lib/cn";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { botFilesEnvironment } from "../../state/botFiles";
@@ -72,13 +71,13 @@ import { useNukoWorkerTools } from "../nuko/workers/workerTools"; // nuko: the t
 
 type OpenNote = { readonly kind: "new" } | { readonly kind: "note"; readonly slug: string };
 
-function failureMessage(result: AtomCommandResult<unknown, unknown>): string | null {
+function failureMessage(result: AtomCommandResult<unknown, unknown>, m: M): string | null {
   if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return null;
   return errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred."));
 }
 
-function alertOnFailure(title: string, result: AtomCommandResult<unknown, unknown>) {
-  const message = failureMessage(result);
+function alertOnFailure(title: string, result: AtomCommandResult<unknown, unknown>, m: M) {
+  const message = failureMessage(result, m);
   if (message !== null) Dialog.alert(title, message);
 }
 
@@ -189,6 +188,7 @@ function BotOverview(props: {
   readonly onOpenThread: (threadRef: ScopedThreadRef) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const [page, setPage] = useState<DetailsPage | null>(null);
   // nuko: a routine being edited takes Back first, so a draft is not dropped silently.
   const backGuardRef = useNukoBackGuardHolder();
@@ -347,7 +347,7 @@ function BotOverview(props: {
                       void setMuteChildren({
                         environmentId: props.threadRef.environmentId,
                         input: { threadId: props.threadRef.threadId, botMuteChildren: muted },
-                      }).then((result) => alertOnFailure(gt`Failed to update Bot`, result))
+                      }).then((result) => alertOnFailure(gt`Failed to update Bot`, result, m))
                     }
                   />
                 </ListSection>
@@ -486,6 +486,7 @@ function AvatarPicker(props: {
   readonly canWrite: boolean;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const setAvatar = useAtomCommand(threadEnvironment.setBotAvatar, { reportFailure: false });
   return (
     <ListSection title={gt`Avatar`}>
@@ -497,7 +498,7 @@ function AvatarPicker(props: {
           void setAvatar({
             environmentId: props.threadRef.environmentId,
             input: { threadId: props.threadRef.threadId, botAvatar: avatar },
-          }).then((result) => alertOnFailure(gt`Failed to update Bot`, result))
+          }).then((result) => alertOnFailure(gt`Failed to update Bot`, result, m))
         }
       />
     </ListSection>
@@ -510,6 +511,7 @@ function InstructionsSection(props: {
   readonly canWrite: boolean;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const write = useAtomCommand(botFilesEnvironment.writePreferences, { reportFailure: false });
   const [text, setText] = useState(props.preferences);
   const [saving, setSaving] = useState(false);
@@ -520,7 +522,7 @@ function InstructionsSection(props: {
       input: { threadId: props.threadRef.threadId, contents: text },
     });
     setSaving(false);
-    alertOnFailure(gt`Failed to save Bot instructions`, result);
+    alertOnFailure(gt`Failed to save Bot instructions`, result, m);
   };
   return (
     <ListSection
@@ -747,6 +749,7 @@ function NoteEditor(props: {
   readonly onClose: () => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const writeNote = useAtomCommand(botFilesEnvironment.writeNote, { reportFailure: false });
   const deleteNote = useAtomCommand(botFilesEnvironment.deleteNote, { reportFailure: false });
   const [busy, setBusy] = useState(false);
@@ -757,7 +760,7 @@ function NoteEditor(props: {
   const readOnly = !props.canWrite;
   const finish = (result: AtomCommandResult<unknown, unknown>) => {
     setBusy(false);
-    const message = failureMessage(result);
+    const message = failureMessage(result, m);
     setError(message);
     if (message === null) props.onClose();
   };

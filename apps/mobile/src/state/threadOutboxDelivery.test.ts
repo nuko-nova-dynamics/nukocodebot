@@ -177,6 +177,7 @@ import { onNukoSendFailed } from "@t3tools/shared/nuko/sendFailures";
 import { nukoPruneSendShakes } from "./nukoSendFailureShake";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
+import { mSource } from "gt-react-native";
 import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
 
 function queuedMessage(input: {
@@ -485,7 +486,7 @@ describe("thread outbox send failures shake a Bot's avatar", () => {
         ),
       );
 
-      const failure = reportCommandFailure(message, timedOut, "start-turn");
+      const failure = reportCommandFailure(message, timedOut, "start-turn", mSource);
       expect(failure).toEqual({
         action: "restore",
         message: "Home did not confirm the message within 60 seconds.",
@@ -511,7 +512,7 @@ describe("thread outbox send failures shake a Bot's avatar", () => {
         Cause.fail({ _tag: "OrchestrationDispatchCommandError", message: "rejected" }),
       );
 
-      const failure = reportCommandFailure(message, rejected, "start-turn");
+      const failure = reportCommandFailure(message, rejected, "start-turn", mSource);
       expect(failure?.action).toBe("restore");
       expect(shakes).toEqual([]);
       expect(yield* handBackFailedQueuedMessage(message, failure!.message, false)).toBe("restored");
@@ -531,7 +532,7 @@ describe("thread outbox send failures shake a Bot's avatar", () => {
         Cause.fail({ _tag: "RpcClientError", message: "socket closed" }),
       );
 
-      expect(reportCommandFailure(message, dropped, "start-turn")?.action).toBe("retry");
+      expect(reportCommandFailure(message, dropped, "start-turn", mSource)?.action).toBe("retry");
       expect(yield* handBackFailedQueuedMessage(message, "rejected", false)).toBe("restored");
 
       expect(shakes).toEqual([message.threadId]);
@@ -545,16 +546,16 @@ describe("thread outbox send failures shake a Bot's avatar", () => {
       Cause.fail({ _tag: "RpcClientError", message: "socket closed" }),
     );
 
-    expect(reportCommandFailure(message, dropped, "start-turn")?.action).toBe("retry");
-    expect(reportCommandFailure(message, dropped, "start-turn")?.action).toBe("retry");
+    expect(reportCommandFailure(message, dropped, "start-turn", mSource)?.action).toBe("retry");
+    expect(reportCommandFailure(message, dropped, "start-turn", mSource)?.action).toBe("retry");
     expect(shakes).toEqual([message.threadId]);
 
     nukoPruneSendShakes(new Set([message.messageId]));
-    reportCommandFailure(message, dropped, "start-turn");
+    reportCommandFailure(message, dropped, "start-turn", mSource);
     expect(shakes).toEqual([message.threadId]);
 
     nukoPruneSendShakes(new Set());
-    reportCommandFailure(message, dropped, "start-turn");
+    reportCommandFailure(message, dropped, "start-turn", mSource);
     expect(shakes).toEqual([message.threadId, message.threadId]);
     nukoPruneSendShakes(new Set());
   });
@@ -565,16 +566,17 @@ describe("thread outbox send failures shake a Bot's avatar", () => {
       Cause.fail({ _tag: "RpcClientError", message: "socket closed" }),
     );
 
-    reportCommandFailure(message, AsyncResult.failure(Cause.interrupt()), "start-turn");
+    reportCommandFailure(message, AsyncResult.failure(Cause.interrupt()), "start-turn", mSource);
     reportCommandFailure(
       message,
       AsyncResult.failure(
         Cause.fail({ _tag: "EnvironmentRpcUnavailableError", message: "offline" }),
       ),
       "start-turn",
+      mSource,
     );
-    reportCommandFailure(message, dropped, "settings-sync");
-    reportCommandFailure(message, AsyncResult.success(undefined), "start-turn");
+    reportCommandFailure(message, dropped, "settings-sync", mSource);
+    reportCommandFailure(message, AsyncResult.success(undefined), "start-turn", mSource);
     expect(shakes).toEqual([]);
   });
 });

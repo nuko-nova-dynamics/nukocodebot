@@ -441,8 +441,7 @@ it.effect("a T3 sign-in clears the report on the Bot's checked provider", () =>
     ] as const) {
       yield* withHarness({ enabled: true }, ({ service, calls }) =>
         Effect.gen(function* () {
-          const request =
-            checkedInstanceId === undefined ? input : { ...input, checkedInstanceId };
+          const request = checkedInstanceId === undefined ? input : { ...input, checkedInstanceId };
           yield* service.start(request);
           yield* service.complete({ ...request, callbackUrl });
           assert.deepStrictEqual(calls.t3Completed, [callbackUrl]);

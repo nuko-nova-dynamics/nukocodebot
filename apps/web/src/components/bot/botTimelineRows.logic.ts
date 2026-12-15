@@ -445,7 +445,6 @@ export function deriveBotTimelineRows(
   developerView = false,
   /** The Conversations layout: settled turns fold their work into one line, and replies group. */
   foldTurns = false,
-  /** Resolves the Bot's step labels in the language on screen. */
   resolve: MessageResolver = mSource,
 ): MessagesTimelineRow[] {
   const running = input.isWorking && input.latestRun?.turnEnded !== true;
@@ -700,7 +699,9 @@ export function deriveBotTimelineRows(
     }
   }
   flushPeerMarkers();
-  const chatLines = foldTurns ? nukoFoldBotTurns(rows, input, activeRunId, chatRunIds, resolve) : rows;
+  const chatLines = foldTurns
+    ? nukoFoldBotTurns(rows, input, activeRunId, chatRunIds, resolve)
+    : rows;
   // nuko: the Bot's presence row sits under its latest message whether it runs or not. A private
   // turn tells the user nothing, so its row stays idle; the header avatar still shows it busy.
   const chatRunId =
@@ -722,9 +723,7 @@ export function deriveBotTimelineRows(
       replying: chatRunId !== null && replyIsStreaming(input.timelineEntries, chatRunId),
       progressLine: chatRunId === null ? undefined : progressLine(input.timelineEntries, chatRunId),
       tools:
-        chatRunId === null
-          ? []
-          : nukoBotRunSteps(input.timelineEntries, chatRunId, true, resolve),
+        chatRunId === null ? [] : nukoBotRunSteps(input.timelineEntries, chatRunId, true, resolve),
       sentToUser: input.timelineEntries.some(
         (entry) =>
           (entry.kind === "sent-message" || entry.kind === "html-render") &&

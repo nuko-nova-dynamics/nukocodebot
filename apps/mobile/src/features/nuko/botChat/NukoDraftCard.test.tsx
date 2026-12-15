@@ -148,7 +148,7 @@ vi.mock("../../../lib/composerImages", () => ({
   removePersistedComposerAttachmentFile: async () => undefined,
 }));
 vi.mock("../../threads/ComposerCamera", () => ({
-  useComposerCamera: () => ({ camera: null, takePhoto: async () => null }),
+  useComposerCamera: () => ({ camera: null, captureMedia: async () => null }),
 }));
 vi.mock("../../../state/preferences", () => ({
   loadResizeImageAttachments: async () => true,

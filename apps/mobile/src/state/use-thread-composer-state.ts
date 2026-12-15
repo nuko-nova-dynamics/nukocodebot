@@ -985,7 +985,10 @@ export function useThreadComposerState(input: {
         // nuko: each @mentioned Bot also gets the person's words from this phone, as their own.
         void enqueueBotMentionCopies(queuedMessage, selectedThreadShell.title).then((failed) => {
           for (const bot of failed)
-            setThreadComposerError(threadKey, m(msg`Could not send this message to ${{ bot }}.`));
+            setThreadComposerError(
+              threadKey,
+              resolve(msg`Could not send this message to ${{ bot }}.`),
+            );
         });
       },
       (error: unknown) => {
