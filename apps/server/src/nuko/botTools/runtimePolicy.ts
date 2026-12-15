@@ -24,7 +24,7 @@ export const nukoLayerBotTools = Layer.effect(
         const prepared = yield* tools.value.prepare(input.thread, input.modelSelection);
         if (prepared.skillsRoot === undefined) return policy;
         const workspace = policy.workspace ?? { folders: [], extraRoots: [] };
-        return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        return ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           ...policy,
           workspace: {
             folders: workspace.folders,

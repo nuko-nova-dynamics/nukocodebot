@@ -27,14 +27,14 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../../config.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
 import * as NukoBotChat from "./BotChatService.ts";
@@ -77,7 +77,7 @@ export const makeCardProvider = (): CardProvider => ({
 });
 
 interface ActiveTurn {
-  readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
+  readonly input: ProviderAdapter.ProviderAdapterTurnInput;
   readonly providerTurnId: ProviderTurnId;
 }
 
@@ -87,15 +87,15 @@ let nativeSessions = 0;
 
 function makeAdapter(provider: CardProvider) {
   let finish: Effect.Effect<void> = Effect.void;
-  const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+  const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
     instanceId: providerInstanceId,
     driver,
-    getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" } as const),
     openSession: (sessionInput) =>
       Effect.gen(function* () {
         if (!provider.opens) return yield* Effect.never;
-        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         const now = yield* DateTime.now;
         const providerSession: OrchestrationV2ProviderSession = {
           id: sessionInput.providerSessionId,
@@ -104,7 +104,7 @@ function makeAdapter(provider: CardProvider) {
           status: "ready",
           cwd: sessionInput.runtimePolicy.cwd ?? "/fallback",
           model: sessionInput.modelSelection.model,
-          capabilities: CodexProviderCapabilitiesV2,
+          capabilities: CodexProviderCapabilities,
           createdAt: now,
           updatedAt: now,
           lastError: null,

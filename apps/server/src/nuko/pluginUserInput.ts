@@ -113,7 +113,7 @@ export function nukoRestoreRawQuestionKeys<T extends Record<string, unknown>>(
 }
 
 /**
- * Single hook for `ClaudeAdapterV2.canUseTool`: skips phantom tool-call creation for plugin
+ * Single hook for `ClaudeAdapter.canUseTool`: skips phantom tool-call creation for plugin
  * `$.ui.ask(...)` prompts and restores raw question keys on `AskUserQuestion` allow results.
  */
 export function nukoClaudeCanUseTool<

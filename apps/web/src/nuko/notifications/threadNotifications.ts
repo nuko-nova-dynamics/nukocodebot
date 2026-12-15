@@ -3,7 +3,7 @@ import * as Option from "effect/Option";
 import type { AtomRegistry } from "effect/reactivity";
 import { msg } from "gt-react";
 
-import { m } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 import { environmentShell } from "~/state/shell";
 import { nukoBotMessageWords, nukoPresentsWith } from "./threadNotifications.logic";
 
@@ -37,6 +37,7 @@ export function nukoBotNotificationWords(
   thread: OrchestrationV2ThreadShell,
   notification: "input" | "completion",
   status: string,
+  m: MessageResolver,
 ): { readonly title: string; readonly body: string | null } | null {
   const words = nukoBotMessageWords(thread, notification, status);
   if (words === null) return null;

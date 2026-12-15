@@ -118,6 +118,7 @@ function createRowsProjector() {
               bot.environmentId,
               developerView,
               foldTurns,
+              resolve,
             ),
           }
         : deriveMessagesTimelineRowsWithState(input, previous, resolve);

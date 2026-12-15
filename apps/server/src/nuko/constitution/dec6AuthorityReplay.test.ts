@@ -9,7 +9,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { describe, expect, it } from "@effect/vitest";
 
 import { botSessionInstructions } from "../../bots/botInstructions.ts";
-import { makeClaudeQueryOptions } from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { makeClaudeQueryOptions } from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import { appendRecall, TURN_RECALL_FRAME } from "../memory/turnMemory.ts";
 import { nukoSessionRulesFor, nukoWithSessionRules } from "../sessionRules.ts";
 import { botAuthorityHeader, verifyLineageBundle } from "./lineage.ts";

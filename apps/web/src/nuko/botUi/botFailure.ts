@@ -14,11 +14,11 @@ import {
 import { EnvironmentAuthorizationError, type EnvironmentId } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
-import { msg } from "gt-react";
+import { getMessages, msg } from "gt-react";
 
 import { toastManager } from "~/components/ui/toast";
 import { environmentCatalog } from "~/connection/catalog";
-import { m } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { readEnvironmentScopeDenied } from "~/state/session";
 
@@ -29,7 +29,11 @@ const isEnvironmentAuthorizationError = Schema.is(EnvironmentAuthorizationError)
 type Failure = Extract<AtomCommandResult<unknown, unknown>, { readonly _tag: "Failure" }>;
 
 /** Why a Bot command failed, read from its error and its host's connection right now. */
-export function nukoBotFailureOf(environmentId: EnvironmentId, result: Failure): NukoBotFailure {
+export function nukoBotFailureOf(
+  environmentId: EnvironmentId,
+  result: Failure,
+  m: MessageResolver,
+): NukoBotFailure {
   const entry = appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries.get(environmentId);
   const state = AsyncResult.getOrElse(
     appAtomRegistry.get(environmentCatalog.stateAtom(environmentId)),
@@ -70,6 +74,7 @@ export function nukoBotFailureAction(
   environmentId: EnvironmentId,
   failure: NukoBotFailure,
   resend: (() => void) | undefined,
+  m: MessageResolver,
 ): { readonly label: string; readonly run: () => void } | null {
   if (failure.retry === "reconnect") {
     return { label: m(msg("Reconnect")), run: () => reconnectNukoBotHost(environmentId) };
@@ -92,12 +97,14 @@ export function toastNukoBotFailure(input: {
 }): void {
   const { result } = input;
   if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-  const failure = nukoBotFailureOf(input.environmentId, result);
-  const action = nukoBotFailureAction(input.environmentId, failure, input.resend);
-  toastManager.add({
-    type: "error",
-    title: input.title,
-    description: failure.description,
-    ...(action === null ? {} : { actionProps: { children: action.label, onClick: action.run } }),
+  void getMessages().then((m) => {
+    const failure = nukoBotFailureOf(input.environmentId, result, m);
+    const action = nukoBotFailureAction(input.environmentId, failure, input.resend, m);
+    toastManager.add({
+      type: "error",
+      title: input.title,
+      description: failure.description,
+      ...(action === null ? {} : { actionProps: { children: action.label, onClick: action.run } }),
+    });
   });
 }

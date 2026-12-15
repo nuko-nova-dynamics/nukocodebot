@@ -1,6 +1,6 @@
 import { DirectPushSettings, usesDirectPushSettings } from "../nuko/push/DirectPushSettings"; // nuko:
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { msg, useGT, useMessages } from "gt-react-native";
+import { getMessages, msg, useGT, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import {
@@ -23,7 +23,6 @@ import { AsyncResult } from "effect/reactivity";
 import { useRef, useState, useSyncExternalStore } from "react";
 import { Linking, Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { m as resolveMessage } from "../../i18n/messages";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import {
@@ -94,6 +93,7 @@ const updateEnvironmentPreference = Effect.fn("updateEnvironmentPreference")(fun
   environmentId: EnvironmentId,
   enabled: boolean,
 ) {
+  const resolveMessage = yield* Effect.promise(() => getMessages());
   const exit = yield* Effect.exit(
     updateLiveActivityPreference.run(appAtomRegistry, { environmentId, input: enabled }),
   );
@@ -111,6 +111,7 @@ const linkEnvironmentWithPreference = Effect.fn("linkEnvironmentWithPreference")
   environmentId: EnvironmentId,
   input: { readonly clerkToken: string; readonly liveActivitiesEnabled: boolean },
 ) {
+  const resolveMessage = yield* Effect.promise(() => getMessages());
   const exit = yield* Effect.exit(
     linkLiveActivityEnvironment.run(appAtomRegistry, { environmentId, input }),
   );
@@ -277,7 +278,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
         Dialog.alert(
           gt`Notifications unavailable`,
           error instanceof Error
-            ? (errorDisplayMessage(error, resolveMessage) ?? error.message)
+            ? (errorDisplayMessage(error, m) ?? error.message)
             : gt`Could not request notification permission.`,
         );
       }
@@ -364,7 +365,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
         Dialog.alert(
           gt`Ongoing activity unavailable`,
           error instanceof Error
-            ? (errorDisplayMessage(error, resolveMessage) ?? error.message)
+            ? (errorDisplayMessage(error, m) ?? error.message)
             : gt`Could not enable agent notifications.`,
         );
         return;
@@ -392,7 +393,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
           ? gt`Ongoing activity unavailable`
           : gt`Live Activities unavailable`,
         error instanceof Error
-          ? (errorDisplayMessage(error, resolveMessage) ?? error.message)
+          ? (errorDisplayMessage(error, m) ?? error.message)
           : gt`Could not enable agent activity updates.`,
       );
       return;
@@ -430,7 +431,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
             ? gt`Ongoing activity unavailable`
             : gt`Live Activities unavailable`,
           error instanceof Error
-            ? (errorDisplayMessage(error, resolveMessage) ?? error.message)
+            ? (errorDisplayMessage(error, m) ?? error.message)
             : gt`Could not enable agent activity updates.`,
         );
       }
@@ -522,7 +523,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
           ? gt`Ongoing activity unavailable`
           : gt`Live Activities unavailable`,
         error instanceof Error
-          ? (errorDisplayMessage(error, resolveMessage) ?? error.message)
+          ? (errorDisplayMessage(error, m) ?? error.message)
           : gt`Could not turn off agent activity updates.`,
       );
       return;

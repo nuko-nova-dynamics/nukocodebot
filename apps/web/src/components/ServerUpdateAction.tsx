@@ -29,8 +29,8 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { CircleArrowUpIcon } from "lucide-react";
 import { type ComponentProps, useRef, useState } from "react";
-import { msg, T, useGT, useMessages } from "gt-react";
-import { m, type MessageResolver } from "../i18n/messages";
+import { type M, mSource, msg, T, useGT, useMessages } from "gt-react";
+import type { MessageResolver } from "../i18n/messages";
 
 import { requestConfirmDialog } from "~/confirmDialog";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
@@ -57,13 +57,13 @@ const pendingUpdateEnvironmentIds = new Set<EnvironmentId>();
 
 export function serverUpdateStageLabel(
   stage: ServerUpdateStage,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string {
   return resolve(UPDATE_STAGE_LABELS[stage]);
 }
 
 /** Why the environment's policy refuses server updates, read outside render. */
-function readUpdatesDenial(environmentId: EnvironmentId): string | undefined {
+function readUpdatesDenial(environmentId: EnvironmentId, m: M): string | undefined {
   return managedUpdatesDenial(
     appAtomRegistry.get(environmentPresentations.serverConfigsAtom).get(environmentId)
       ?.managedPolicy,
@@ -97,7 +97,7 @@ function CrossTrackNote() {
   );
 }
 
-function updateFailureMessage(error: unknown): string {
+function updateFailureMessage(error: unknown, m: M): string {
   return thrownErrorMessage(error, m) ?? m(msg("Server update failed."));
 }
 
@@ -127,13 +127,14 @@ export type ServerUpdateOutcome =
 
 /** Toasts its success or failure unless `quiet`; never rejects. */
 export function useServerUpdate() {
+  const m = useMessages();
   const updateServer = useAtomCommand(serverEnvironment.updateServer, { reportFailure: false });
   return async (
     target: ServerUpdateTarget,
     { quiet = false }: { readonly quiet?: boolean } = {},
   ): Promise<ServerUpdateOutcome> => {
     const { environmentId, serverLabel, selfUpdate, targetVersion } = target;
-    const denial = readUpdatesDenial(environmentId);
+    const denial = readUpdatesDenial(environmentId, m);
     if (denial !== undefined) {
       if (!quiet) {
         toastManager.add({
@@ -164,7 +165,7 @@ export function useServerUpdate() {
     if (result._tag === "Failure") {
       if (isAtomCommandInterrupted(result)) return { status: "skipped" };
       const failure = squashAtomCommandFailure(result);
-      const message = updateFailureMessage(failure);
+      const message = updateFailureMessage(failure, m);
       // nuko: an active thread postpones the update.
       if (isTerminalUpdateError(failure) && failure.status === "skipped") {
         if (!quiet) toastManager.add({ type: "info", title: serverLabel, description: message });
@@ -240,7 +241,7 @@ export function ServerUpdatesAction({
       for (const row of omitted)
         toastManager.add({ type: "info", title: row.label, description: row.reason }); // nuko:
       for (const target of targets) {
-        const denial = readUpdatesDenial(target.environmentId);
+        const denial = readUpdatesDenial(target.environmentId, messages);
         if (denial !== undefined) {
           toastManager.add({ type: "info", title: target.serverLabel, description: denial });
         }
@@ -373,7 +374,7 @@ export function ServerUpdateAction({
       toastManager.add({
         type: "error",
         title: gt`Could not copy update command`,
-        description: error.message,
+        description: thrownErrorMessage(error, messages) ?? error.message,
       });
     },
   });
@@ -491,6 +492,7 @@ export function OutdatedServerUpdateAction({
   readonly switchedOn: boolean;
   readonly label?: string;
 }) {
+  const m = useMessages();
   const gt = useGT();
   const update = useAtomCommand(updateOutdatedServer, { reportFailure: false });
   const handleUpdate = async () => {
@@ -507,7 +509,7 @@ export function OutdatedServerUpdateAction({
       toastManager.add({
         type: "error",
         title: m(msg`${{ serverLabel }} update failed`),
-        description: updateFailureMessage(squashAtomCommandFailure(result)),
+        description: updateFailureMessage(squashAtomCommandFailure(result), m),
       });
       return;
     }

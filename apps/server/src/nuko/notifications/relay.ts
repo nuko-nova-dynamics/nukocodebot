@@ -24,7 +24,10 @@ import type * as ThreadManagementService from "../../orchestration-v2/ThreadMana
 import { RoutineEvents } from "../routines/RoutineEvents.ts";
 import { listRoutineOwners } from "../routines/routineStore.ts";
 
-type Threads = ThreadManagementService.ThreadManagementService["Service"];
+type Threads = Pick<
+  ThreadManagementService.ThreadManagementService["Service"],
+  "getThreadShell" | "getThreadRecords"
+>;
 
 interface RelayBotConfig extends NukoNotifyBotConfig {
   readonly standbyOf?: unknown;

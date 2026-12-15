@@ -14,11 +14,11 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { PlusIcon } from "lucide-react";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useThreadGroupingActions } from "~/hooks/useThreadGroupingActions";
-import { m } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 import { readLocalApi } from "~/localApi";
 import { botFilesEnvironment } from "~/state/botFiles";
 import { useQuietThreadShell } from "~/state/entities";
@@ -48,6 +48,7 @@ type OpenNote = { readonly kind: "new" } | { readonly kind: "note"; readonly slu
 function failureMessage(
   result: AtomCommandResult<unknown, unknown>,
   fallback: string,
+  m: MessageResolver,
 ): string | null {
   if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return null;
   return thrownErrorMessage(squashAtomCommandFailure(result), m) ?? fallback;
@@ -59,6 +60,7 @@ function PreferencesForm(props: {
   canWrite: boolean;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const write = useAtomCommand(botFilesEnvironment.writePreferences, { reportFailure: false });
   const [saving, setSaving] = useState(false);
   const [text, setText] = useState(props.preferences);
@@ -84,7 +86,7 @@ function PreferencesForm(props: {
       input: { threadId: props.threadRef.threadId, contents },
     }).then((result) => {
       setSaving(false);
-      const message = failureMessage(result, gt`An error occurred.`);
+      const message = failureMessage(result, gt`An error occurred.`, m);
       if (message !== null) {
         toastManager.add({
           type: "error",
@@ -152,6 +154,7 @@ function NoteEditor(props: {
   onClose: () => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const writeNote = useAtomCommand(botFilesEnvironment.writeNote, { reportFailure: false });
   const deleteNote = useAtomCommand(botFilesEnvironment.deleteNote, { reportFailure: false });
   const [busy, setBusy] = useState(false);
@@ -195,6 +198,7 @@ function NoteEditor(props: {
         },
       }),
       gt`An error occurred.`,
+      m,
     );
     setBusy(false);
     setError(message);
@@ -216,6 +220,7 @@ function NoteEditor(props: {
         input: { threadId: props.threadRef.threadId, slug: note.slug },
       }),
       gt`An error occurred.`,
+      m,
     );
     setBusy(false);
     setError(message);

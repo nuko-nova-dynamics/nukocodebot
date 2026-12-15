@@ -6,7 +6,7 @@ import {
 } from "@t3tools/contracts";
 import { beforeEach, expect, it } from "vite-plus/test";
 
-import { makeClaudeUserMessage } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { makeClaudeUserMessage } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import { setNukoOwner } from "./owner.ts";
 
 // These tests assert the text Alex's installs get.

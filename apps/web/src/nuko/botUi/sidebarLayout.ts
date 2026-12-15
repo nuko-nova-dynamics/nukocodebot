@@ -12,12 +12,11 @@ import {
   type NukoSidebarLayout,
 } from "@t3tools/contracts";
 import { Atom, AsyncResult } from "effect/reactivity";
-import { msg } from "gt-react";
+import { getMessages, msg } from "gt-react";
 import { useEffect } from "react";
 
 import { toastManager } from "~/components/ui/toast";
 import { contextMenuSourceOf } from "~/contextMenuSource";
-import { m } from "~/i18n/messages";
 import { readLocalApi } from "~/localApi";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentAtomList, environmentIdsKey } from "~/state/environmentAtomList";
@@ -147,7 +146,9 @@ export function nukoEditSidebarLayout(
   const key = layoutEnvironmentsKey();
   const environmentIds = layoutEnvironmentIds(key);
   if (!appAtomRegistry.get(readyAtom(key))) {
-    toastManager.add({ type: "error", title: m(msg("The Bot sidebar is still loading")) });
+    void getMessages().then((m) =>
+      toastManager.add({ type: "error", title: m(msg("The Bot sidebar is still loading")) }),
+    );
     return Promise.resolve(false);
   }
   const current = appAtomRegistry.get(layoutAtom(key));
@@ -165,7 +166,7 @@ export function nukoEditSidebarLayout(
         { label: "save sidebar layout", reportFailure: false },
       ),
     ),
-  ).then((results) => {
+  ).then(async (results) => {
     // A newer layout from another device wins on the server; this edit did not land then.
     if (
       results.some((r) => r._tag === "Success" && compareNukoSidebarLayouts(r.value, next) === 0)
@@ -173,6 +174,7 @@ export function nukoEditSidebarLayout(
       return true;
     }
     if (appAtomRegistry.get(pendingAtom) === next) appAtomRegistry.set(pendingAtom, null);
+    const m = await getMessages();
     toastManager.add({ type: "error", title: m(msg("Could not save the Bot sidebar")) });
     return false;
   });
@@ -192,6 +194,7 @@ export async function nukoSidebarBlankContextMenu(event: React.MouseEvent): Prom
   event.preventDefault();
   const api = readLocalApi();
   if (!api) return;
+  const m = await getMessages();
   const picked = await api.contextMenu.show(
     [{ id: "create-section", label: m(msg("Create section")), icon: "folder-plus" }],
     { x: event.clientX, y: event.clientY },

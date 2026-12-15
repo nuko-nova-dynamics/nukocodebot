@@ -9,7 +9,7 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import { writeAgentMcpServerOff } from "@t3tools/client-runtime/state/server";
 import { isAgentMcpServerOff, isT3McpServer } from "@t3tools/shared/agentTools";
-import { T, useGT } from "gt-react";
+import { getMessages, T, useGT } from "gt-react";
 import { type KeyboardEvent } from "react";
 
 import { formatEnvironmentQueryError } from "../../state/query";
@@ -150,7 +150,10 @@ export function McpSessionSignIn({
           start: async () => {
             const result = await start({ environmentId, input });
             if (result._tag === "Failure") {
-              return { ok: false, message: formatEnvironmentQueryError(result.cause) };
+              return {
+                ok: false,
+                message: formatEnvironmentQueryError(result.cause, await getMessages()),
+              };
             }
             if (result.value.authorizationUrl === null) onSignedIn?.(); // nuko:
             return { ok: true, value: result.value.authorizationUrl };
@@ -158,7 +161,10 @@ export function McpSessionSignIn({
           complete: async (callbackUrl) => {
             const result = await complete({ environmentId, input: { ...input, callbackUrl } });
             if (result._tag === "Failure") {
-              return { ok: false, message: formatEnvironmentQueryError(result.cause) };
+              return {
+                ok: false,
+                message: formatEnvironmentQueryError(result.cause, await getMessages()),
+              };
             }
             onSignedIn?.(); // nuko:
             return { ok: true, value: result.value };

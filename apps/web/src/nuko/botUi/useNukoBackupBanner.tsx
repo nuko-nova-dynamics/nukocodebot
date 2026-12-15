@@ -19,7 +19,6 @@ import { useState } from "react";
 
 import type { ComposerBannerStackItem } from "~/components/chat/ComposerBannerStack";
 import { Button } from "~/components/ui/button";
-import { m } from "~/i18n/messages";
 import { toastNukoBotFailure } from "~/nuko/botUi/botFailure";
 import { newMessageId } from "~/lib/utils";
 import { useEnvironmentProviders } from "~/state/environments";
@@ -99,7 +98,7 @@ export function useNukoBackupBanner(
     setSwitchingRunId(null);
     // No resend: a second start could run the Bot twice.
     toastNukoBotFailure({
-      title: m(msg("Could not switch the Bot's model")),
+      title: messages(msg("Could not switch the Bot's model")),
       environmentId,
       result,
     });

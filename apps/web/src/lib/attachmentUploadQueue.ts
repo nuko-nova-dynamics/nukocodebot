@@ -1,4 +1,4 @@
-import { msg, type Msg } from "gt-react";
+import { mSource, getMessages, msg, type Msg } from "gt-react";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
@@ -7,7 +7,7 @@ import {
   type EnvironmentId,
 } from "@t3tools/contracts";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { translatableError, errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import {
   attachmentUploadError,
@@ -39,7 +39,6 @@ import { assetEnvironment } from "../state/assets";
 import { attachmentEnvironment } from "../state/attachments";
 import { readEnvironmentScope, readPreparedConnection } from "../state/session";
 import type { AttachmentUploadState, ReadyAttachmentUpload } from "./attachmentUploadState";
-import { m } from "../i18n/messages";
 
 const MAX_UPLOADS_PER_ENVIRONMENT = 3;
 /** Longer than the server's own stall limit, so its answer usually arrives first. */
@@ -156,7 +155,7 @@ function uploadBytes(input: {
   const xhr = new XMLHttpRequest();
   return new Promise<void>((resolve, reject) => {
     const stalledError = () =>
-      new Error(m(msg("The upload stalled. Check the connection and retry.")));
+      translatableError(msg("The upload stalled. Check the connection and retry."));
     let abortError: Error | undefined;
     let stallTimer: ReturnType<typeof setTimeout> | undefined;
     const abortAfter = (ms: number, error: () => Error) => {
@@ -184,7 +183,8 @@ function uploadBytes(input: {
     xhr.upload.addEventListener("load", () =>
       abortAfter(
         UPLOAD_RESPONSE_TIMEOUT_MS,
-        () => new Error(m(msg("The server did not confirm the upload. Retry to send it again."))),
+        () =>
+          translatableError(msg("The server did not confirm the upload. Retry to send it again.")),
       ),
     );
     xhr.addEventListener("load", () => {
@@ -192,21 +192,23 @@ function uploadBytes(input: {
         clearTimeout(stallTimer);
         resolve();
       } else if (xhr.status === 413) {
-        fail(new Error(m(msg("The server or a proxy in front of it refused a file this large."))));
+        fail(
+          translatableError(msg("The server or a proxy in front of it refused a file this large.")),
+        );
       } else if (xhr.status === 408) {
         fail(stalledError());
       } else {
-        fail(new Error(m(msg`Upload rejected (${{ status: xhr.status }})`)));
+        fail(translatableError(msg`Upload rejected (${{ status: xhr.status }})`));
       }
     });
     xhr.addEventListener("error", () => {
       input.onTransportFailure();
-      fail(new Error(m(msg("Upload failed"))));
+      fail(translatableError(msg("Upload failed")));
     });
     xhr.addEventListener("abort", () => {
       // A stalled or unconfirmed upload is a connection problem, not a cancel.
       if (abortError !== undefined) input.onTransportFailure();
-      fail(abortError ?? new Error(m(msg("Upload cancelled"))));
+      fail(abortError ?? translatableError(msg("Upload cancelled")));
     });
     input.signal.addEventListener("abort", () => xhr.abort(), { once: true });
     watchForStall();
@@ -218,7 +220,7 @@ const canOperate = (environmentId: EnvironmentId) =>
   readEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
 
 const uploadFailureReason = (reasonMessage: string) => ({
-  reason: m(reasonMessage),
+  reason: reasonMessage,
   reasonMessage,
 });
 
@@ -228,12 +230,12 @@ const failUpload = (job: UploadJob, reasonMessage: string | Msg, attachmentId?: 
     setUploadState(job.image.id, {
       status: "failed",
       environmentId: job.environmentId,
-      reason: m(reasonMessage),
+      reason: mSource(reasonMessage),
       reasonMessage,
       ...(attachmentId ? { attachmentId } : {}),
       ...(job.previous ? { previous: job.previous } : {}),
     }),
-  ).pipe(Effect.andThen(Effect.fail(attachmentUploadError(new Error(m(reasonMessage))))));
+  ).pipe(Effect.andThen(Effect.fail(attachmentUploadError(translatableError(reasonMessage)))));
 
 /** Uploads one composer attachment, writing the state its composer shows as it goes. */
 const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: UploadJob) {
@@ -271,7 +273,7 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
       ) {
         // The draft now shows the file as missing, so the composer has no upload to show.
         clearUploadState(job.image.id);
-        return yield* attachmentUploadError(new Error(m(msg("Uploaded file expired."))));
+        return yield* attachmentUploadError(translatableError(msg("Uploaded file expired.")));
       }
     }
     if (verification.status === "failed" || !job.image.file) {
@@ -355,6 +357,7 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
     }
     return result.attachmentId;
   }
+  const m = yield* Effect.promise(() => getMessages());
   return yield* failUpload(
     job,
     result.step === "mint"

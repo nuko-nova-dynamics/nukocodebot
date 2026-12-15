@@ -1,148 +1,207 @@
 {
-  "7318f81c2e3778f8": "Nie udało się uruchomić Nuko",
   "eb7a98801da6a8d7": "Ten katalog domowy T3 jest niedostępny",
-  "a296e790f9a214aa": ["Przełączyć na ", ["requestedApp"], "?"],
+  "a296e790f9a214aa": [
+    "Przełączyć na ",
+    [
+      "requestedApp"
+    ],
+    "?"
+  ],
   "0ce4afa127b42905": [
     "Przełączenie zamknie ",
-    ["runningApp"],
+    [
+      "runningApp"
+    ],
     ". Polecenia w lokalnych terminalach zostaną zatrzymane, a uruchomieni agenci mogą zostać przerwani."
   ],
-  "ca6445ddae9080f7": ["Przełącz na ", ["requestedApp"]],
-  "744985ab3a0d1e4e": "Anuluj",
-  "a1f25b9eb19f653d": ["Nie można przełączyć na ", ["requestedApp"]],
+  "ca6445ddae9080f7": [
+    "Przełącz na ",
+    [
+      "requestedApp"
+    ]
+  ],
+  "a1f25b9eb19f653d": [
+    "Nie można przełączyć na ",
+    [
+      "requestedApp"
+    ]
+  ],
   "e596d72661bcd5cc": "Sprawdź, czy aplikacja jest nadal zainstalowana i czy masz uprawnienia do jej otwarcia.",
   "bc6141a0927f0417": [
     "Po tym komunikacie nastąpi zamknięcie ",
-    ["runningApp"],
+    [
+      "runningApp"
+    ],
     ". Aby kontynuować, otwórz ",
-    ["requestedApp"],
+    [
+      "requestedApp"
+    ],
     " samodzielnie."
   ],
-  "fe89439994c21007": "Enter the root URL of a running Nuko development server on this device, your LAN or your tailnet.",
   "be9c862bf6362cf6": "Podaj pełną ścieżkę do folderu kompilacji z plikiem index.html.",
   "2fcf62b16083c240": "Nie udało się zapisać wyboru interfejsu",
   "e65bbe9fcd576a10": "OK",
   "0d4569fb5cff90e0": "Sprawdzanie, czy jest nowsza wersja…",
-  "be924a534cb8ecc5": ["Wersja ", ["version"], " jest dostępna. Może zawierać poprawkę."],
-  "72dea87608e4858d": ["Zaktualizuj do wersji ", ["version"]],
-  "c606457b6604a4d9": [
-    "Pobieranie wersji ",
-    ["version"],
-    ". Nuko uruchomi się ponownie po zakończeniu pobierania."
+  "be924a534cb8ecc5": [
+    "Wersja ",
+    [
+      "version"
+    ],
+    " jest dostępna. Może zawierać poprawkę."
   ],
-  "a6df9d2a466b8cb9": [
+  "72dea87608e4858d": [
+    "Zaktualizuj do wersji ",
+    [
+      "version"
+    ]
+  ],
+  "6c20f0e321c37953": [
     "Pobieranie wersji ",
-    ["version"],
+    [
+      "version"
+    ],
+    "."
+  ],
+  "c94fd55a1205c79a": [
+    "Pobieranie wersji ",
+    [
+      "version"
+    ],
     " (",
-    ["percent"],
-    "%). Nuko uruchomi się ponownie po zakończeniu pobierania."
+    [
+      "percent"
+    ],
+    "%)."
   ],
-  "bf2b26aeee1552f1": [
-    "Version ",
-    ["version"],
-    " started correctly on this computer. Download it and install it to go back."
-  ],
-  "518893f91e445430": ["Download ", ["version"]],
   "542df728e6d87def": "Sprawdź dostępne aktualizacje na stronie wydań.",
   "c53bda742e62e95f": "Otwórz stronę wydań",
-  "c820db6953d5a7a0": "W tym prywatnym kanale aktualizacji nie ma zweryfikowanego pakietu do odzyskiwania.",
-  "b361e713c066dfcd": "Dla tej instalacji nie ma zweryfikowanego pliku do pobrania w celu odzyskania.",
-  "fdbbcfc567834af1": "Zarządzana zasada Twojej organizacji zablokowała uruchomienie Nuko. Przekaż poniższe szczegóły administratorowi IT.",
-  "4b99117c06a10209": ["Wersja ", ["version"], ". Dzienniki: ", ["logDir"]],
-  "a46ebca2afed4d46": [
-    "Wersja ",
-    ["version"],
-    ". Nuko spróbuje ponownie w tle. Dzienniki: ",
-    ["logDir"]
-  ],
-  "8f3deb4fc7eac029": "Nie udało się uruchomić Nuko",
   "2a1bb6d6e945a5e9": "Skopiuj szczegóły",
   "36376190a4b2e0fa": "Zakończ",
   "8ac85f6f6b935f15": "Serwer nie zwrócił żadnych komunikatów.",
-  "8194523b2104f3d2": "This version of Nuko does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
+  "4b99117c06a10209": [
+    "Wersja ",
+    [
+      "version"
+    ],
+    ". Dzienniki: ",
+    [
+      "logDir"
+    ]
+  ],
   "4f12f349194f1c68": "Backend WSL nadal jest niedostępny",
-  "754f62e6118fd8ca": "Przy tym uruchomieniu Nuko użyje backendu Windows i spróbuje ponownie z WSL przy następnym starcie aplikacji.",
   "1d2cdba7f33a334f": "Nie udało się uruchomić backendu WSL",
-  "6f9ac6a923072b4d": "Przechodzimy na backend Windows, aby Nuko mógł się otworzyć. Po naprawieniu dystrybucji WSL włącz ponownie backend WSL w Ustawienia > Udostępnianie i dostęp.",
-  "629a806efc94fc95": "Inny serwer Nuko, na przykład usługa w tle, korzysta z tego katalogu danych albo jest dla niego skonfigurowana starsza usługa w tle. Zatrzymaj ten serwer lub wykonaj `t3 update`. Jeśli starszy program uruchamiający nie może się zaktualizować, wykonaj `t3 service uninstall`, a opcjonalnie zainstaluj ponownie poleceniem `t3 service install` z aktualnego interfejsu CLI. Użyj `npx t3@latest`, jeśli polecenie `t3` nie istnieje lub jest nieaktualne, i do każdego polecenia przekaż `--base-dir` z katalogiem domowym T3 usługi. Następnie otwórz Nuko ponownie. Możesz też ustawić oddzielne T3CODE_HOME i sparować się z uruchomionym serwerem.",
-  "9f082d65fdfb1ba9": [
-    "Usługa w tle Nuko korzysta z tego katalogu domowego T3 (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    ", wersja ",
-    ["version"],
-    "). Zatrzymaj ją poleceniem `t3 service uninstall`, przekazując `--base-dir` z tym katalogiem domowym T3, a następnie otwórz Nuko ponownie. Możesz też ustawić oddzielne T3CODE_HOME i sparować się z uruchomionym serwerem."
-  ],
-  "5dbe48bc5202e64f": [
-    "Usługa w tle Nuko korzysta z tego katalogu domowego T3 (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    "). Zatrzymaj ją poleceniem `t3 service uninstall`, przekazując `--base-dir` z tym katalogiem domowym T3, a następnie otwórz Nuko ponownie. Możesz też ustawić oddzielne T3CODE_HOME i sparować się z uruchomionym serwerem."
-  ],
-  "772adc9c73e53c6c": [
-    "Inny serwer Nuko (na przykład `t3 serve` albo serwer uruchomiony przez SSH) korzysta z tego katalogu domowego T3 (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    ", wersja ",
-    ["version"],
-    "). Jeśli aplikacja Nuko na innym komputerze uruchomiła go przez SSH, ta aplikacja zrestartuje go ponownie: usuń lub rozłącz tam to środowisko SSH albo zamknij tę aplikację. Następnie zatrzymaj serwer i otwórz Nuko ponownie. Możesz też ustawić oddzielne T3CODE_HOME i sparować się z uruchomionym serwerem."
-  ],
-  "896a26d8277d67b4": [
-    "Inny serwer Nuko (na przykład `t3 serve` albo serwer uruchomiony przez SSH) korzysta z tego katalogu domowego T3 (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    "). Jeśli aplikacja Nuko na innym komputerze uruchomiła go przez SSH, ta aplikacja zrestartuje go ponownie: usuń lub rozłącz tam to środowisko SSH albo zamknij tę aplikację. Następnie zatrzymaj serwer i otwórz Nuko ponownie. Możesz też ustawić oddzielne T3CODE_HOME i sparować się z uruchomionym serwerem."
-  ],
-  "f4c62060b9a87499": "Potrzebuje cię",
-  "536f22b18be19223": [["count"], " potrzebuje cię"],
-  "b8cd77d9d98473be": "Zatrzymany",
-  "a110ec436b920de7": "Pracuje",
-  "2de844833451d70b": "Otwórz Nuko, aby zobaczyć swoje Boty",
-  "cd4a01d0a17cc044": "Nie ma jeszcze Botów",
-  "d640f9fecf892c19": "Otwórz Nuko",
-  "be2b13454d8bc770": "Nuko: Bot cię potrzebuje",
-  "7175f098ca82ae57": "Nuko: Boty pracują",
+  "8d0e24a49eef1cd1": "Sprawdź serwer deweloperski i spróbuj ponownie.",
+  "84da4a267b180590": "Zbuduj aplikację webową do tego folderu. Okno przeładuje się, gdy pojawi się index.html.",
+  "248cca9d2ff58753": "Własny frontend jest niedostępny",
+  "54aa046892677e0e": "Spróbuj ponownie",
+  "986a47a9a75b3176": "Użyj wbudowanego frontendu",
   "90ccaf218f2b1927": "Skonfiguruj nagrywanie ekranu",
   "bec9cd92b8557fb9": "Skonfiguruj dostępność",
   "b4083a48aa3b4572": "Skonfiguruj pełny dostęp do dysku",
   "399c67c8d01fcfa7": "Zamknij pomocnika uprawnień",
-  "c547eefa9b94ea92": "↑ Przeciągnij Nuko na powyższą listę",
-  "8bb7547fbef5ef10": "Przeciągnij Nuko do Ustawień systemowych albo kliknij, aby pokazać go w Finderze",
   "8930286b4c6e67d8": "Tego certyfikatu nie wydał żaden zaufany urząd.",
   "fafa28a9a0c86ad8": "Ten certyfikat nie jest przeznaczony dla tego adresu.",
   "534feb3050ddeb82": "Ten certyfikat wygasł albo jeszcze nie obowiązuje.",
-  "b5c3a0e2519a5be0": [["origin"], " chce korzystać z Twojej kamery i mikrofonu"],
-  "b1ae3d5ae4066f18": [["origin"], " chce korzystać z Twojego mikrofonu"],
-  "fae6dfa023d0a4a4": [["origin"], " chce korzystać z Twojej kamery"],
-  "5490b5800e846233": "macOS zablokował Nuko możliwość korzystania z kamery i mikrofonu",
-  "c6843519bc2ace40": "macOS zablokował Nuko możliwość korzystania z mikrofonu",
-  "61e38f691e648ee0": "macOS zablokował Nuko możliwość korzystania z kamery",
+  "b5c3a0e2519a5be0": [
+    [
+      "origin"
+    ],
+    " chce korzystać z Twojej kamery i mikrofonu"
+  ],
+  "b1ae3d5ae4066f18": [
+    [
+      "origin"
+    ],
+    " chce korzystać z Twojego mikrofonu"
+  ],
+  "fae6dfa023d0a4a4": [
+    [
+      "origin"
+    ],
+    " chce korzystać z Twojej kamery"
+  ],
   "c345d00924a92be1": "Otwórz",
-  "7fbe6d61df6b59b8": ["Otworzyć ten link ", ["protocol"], "?"],
-  "e2bde7802b0fb8b2": ["Strona w przeglądarce chce otworzyć inną aplikację:\n\n", ["url"]],
+  "744985ab3a0d1e4e": "Anuluj",
+  "7fbe6d61df6b59b8": [
+    "Otworzyć ten link ",
+    [
+      "protocol"
+    ],
+    "?"
+  ],
+  "e2bde7802b0fb8b2": [
+    "Strona w przeglądarce chce otworzyć inną aplikację:\n\n",
+    [
+      "url"
+    ]
+  ],
   "c4e4ae0b8fe1b147": "Zaufaj i zapamiętaj",
-  "1c99bdb4ea717497": [["host"], " używa niezaufanego certyfikatu"],
-  "cf80c5ce72c27154": ["Wydany dla: ", ["name"]],
-  "b6276c40af82225c": ["Wydany przez: ", ["name"]],
-  "d6aea91e5a2a33c0": ["Ważność: ", ["start"], " – ", ["end"]],
-  "b6885e2f5a4dda1a": ["Odcisk: ", ["fingerprint"]],
+  "1c99bdb4ea717497": [
+    [
+      "host"
+    ],
+    " używa niezaufanego certyfikatu"
+  ],
+  "cf80c5ce72c27154": [
+    "Wydany dla: ",
+    [
+      "name"
+    ]
+  ],
+  "b6276c40af82225c": [
+    "Wydany przez: ",
+    [
+      "name"
+    ]
+  ],
+  "d6aea91e5a2a33c0": [
+    "Ważność: ",
+    [
+      "start"
+    ],
+    " – ",
+    [
+      "end"
+    ]
+  ],
+  "b6885e2f5a4dda1a": [
+    "Odcisk: ",
+    [
+      "fingerprint"
+    ]
+  ],
   "adb80c5e0028772a": "Zaufaj, tylko jeśli wiesz, że ten certyfikat należy do tej witryny. Wyczyszczenie plików cookie tego profilu przeglądarki spowoduje utratę zaufania.",
-  "08b5d738539b7463": ["Nie udało się oznaczyć certyfikatu dla ", ["host"], " jako zaufanego"],
-  "5015ce75a6c894a0": "Nuko nie mógł zapisać tej zgody, więc strona pozostaje zablokowana. Sprawdź, czy dysk nie jest pełny i czy folder danych umożliwia zapis, a następnie spróbuj ponownie.",
+  "08b5d738539b7463": [
+    "Nie udało się oznaczyć certyfikatu dla ",
+    [
+      "host"
+    ],
+    " jako zaufanego"
+  ],
   "68efd8afc5acda41": "Zezwól",
   "b99b41c2bbd45a69": "Zablokuj",
-  "50f30c68d9047924": [["origin"], " chce poznać Twoją lokalizację"],
-  "d2531b5fc19c58b3": [["origin"], " chce zobaczyć tekst i obrazy skopiowane do schowka"],
-  "a5db7e048158cc5f": "Zezwól Nuko w Ustawieniach systemowych › Prywatność i ochrona, a następnie uruchom Nuko ponownie.",
+  "50f30c68d9047924": [
+    [
+      "origin"
+    ],
+    " chce poznać Twoją lokalizację"
+  ],
+  "d2531b5fc19c58b3": [
+    [
+      "origin"
+    ],
+    " chce zobaczyć tekst i obrazy skopiowane do schowka"
+  ],
   "3dc72d36f773ee32": "Opuść",
   "21da1557b49dac2b": "Zostań",
   "91e43e48467582a4": "Opuścić tę stronę?",
   "024cc23f99870bbd": "Wprowadzone zmiany mogą nie zostać zapisane.",
-  "2605288cfd106cc8": ["Podgląd · ", ["title"]],
+  "2605288cfd106cc8": [
+    "Podgląd · ",
+    [
+      "title"
+    ]
+  ],
   "5fc83e63e028cfed": "Podgląd w przeglądarce",
   "9a977b37cce7d9ea": "Klucz dostępu bez nazwy",
   "8cfcc2b2943aae3e": "Wybierz klucz dostępu",
@@ -150,45 +209,59 @@
   "936b24e87270b744": "Nightly",
   "e0b83984bb26f730": "Stabilna",
   "401d077e95c45668": "Masz najnowszą wersję!",
-  "a3b05ba311290793": ["Nuko ", ["version"], " to obecnie najnowsza dostępna wersja."],
   "bc180ba81f137d59": "Dostępna aktualizacja",
-  "fa0ffb8c5b33b023": "Dostępna jest nowa wersja Nuko.",
-  "9ba891a8eb63a524": ["Dostępny jest Nuko ", ["version"], "."],
-  "9c8f970756a75c35": ["Korzystasz z Nuko ", ["version"], "."],
   "716c7a6c7bba40ad": "Pobierz",
   "e821adbeb7085e2f": "Później",
   "6b1b0f96f8c91702": "Pobieranie aktualizacji",
-  "2e22b61a158bd46e": "Nowa wersja Nuko już się pobiera.",
-  "c66d103dcf8a3800": ["Nuko ", ["version"], " już się pobiera."],
   "e53efea34895f488": "Aktualizacja gotowa",
-  "abe19edc51fc5281": "Nowa wersja Nuko jest gotowa do instalacji.",
-  "2bfca8f8f7f518a9": ["Nuko ", ["version"], " jest gotowy do instalacji."],
-  "c6fa00d4ba2f499a": "Nuko uruchomi się ponownie, aby ją zainstalować. Wszystkie uruchomione zadania zostaną przerwane.",
   "2a756fa33474e953": "Uruchom ponownie",
   "ff98238d55935e08": "Nie udało się sprawdzić aktualizacji",
   "fd5639b545281ae6": "Nie można sprawdzić aktualizacji.",
   "e370358afa225f8f": [
     "Ta kompilacja ",
-    ["build"],
+    [
+      "build"
+    ],
     " nie może samodzielnie zaktualizować się z kanału ",
-    ["saved"],
+    [
+      "saved"
+    ],
     ". Przełącz kanał aktualizacji z powrotem na ",
-    ["build"],
+    [
+      "build"
+    ],
     " albo użyj opcji Przejrzyj obok ustawienia Kanał aktualizacji, aby ponowić przełączenie na ",
-    ["saved"],
+    [
+      "saved"
+    ],
     "."
   ],
   "1f5f812f6dfbddce": "Wystąpił nieznany błąd. Spróbuj ponownie później.",
   "21f3082feec7a4a3": "Aktualizacje niedostępne",
   "f50c240922fc42a6": "Automatyczne aktualizacje są obecnie niedostępne.",
-  "461d2709ee66419a": ["O aplikacji ", ["appName"]],
+  "461d2709ee66419a": [
+    "O aplikacji ",
+    [
+      "appName"
+    ]
+  ],
   "7899be6b2ab267c9": "Sprawdź aktualizacje...",
   "87111169e6f002e4": "Ustawienia...",
   "4a68edd86ac8138e": "Usługi",
-  "ea5807311cde5ccb": ["Ukryj ", ["appName"]],
+  "ea5807311cde5ccb": [
+    "Ukryj ",
+    [
+      "appName"
+    ]
+  ],
   "ed6261c81e85b1be": "Ukryj pozostałe",
   "683ee862a8f20cb3": "Pokaż wszystkie",
-  "3b81d07d6c446645": ["Zakończ ", ["appName"]],
+  "3b81d07d6c446645": [
+    "Zakończ ",
+    [
+      "appName"
+    ]
+  ],
   "0d91c5bf1f88e860": "Plik",
   "3d4f5cfdfbc1ee83": "Zamknij narzędzia deweloperskie",
   "2fc9e196cf9b50a6": "Zamknij okno",
@@ -224,7 +297,6 @@
   "212f81a832f97856": "Umieść wszystkie na wierzchu",
   "b6cdad5a66a21f36": "Pomoc",
   "cfbdf75fdb0c8102": "Własny interfejs",
-  "3bcee15832cf949b": "Nuko will load this frontend at startup. Switch back anytime from View.",
   "8186594f19285dea": "Adres URL serwera deweloperskiego lub folder kompilacji",
   "d0e24bc088b596e9": "Przeglądaj…",
   "823f1de841139edb": "Używaj tylko zaufanego kodu.",
@@ -233,15 +305,10 @@
   "5b9857a9cd0e7a6f": "Warunki korzystania z usługi",
   "da5fddb339325f89": "Przewodnik po własnych interfejsach",
   "cb27bf7770f47446": "Zaufaj i użyj",
-  "248cca9d2ff58753": "Własny frontend jest niedostępny",
-  "8d0e24a49eef1cd1": "Sprawdź serwer deweloperski i spróbuj ponownie.",
-  "84da4a267b180590": "Zbuduj aplikację webową do tego folderu. Okno przeładuje się, gdy pojawi się index.html.",
-  "54aa046892677e0e": "Spróbuj ponownie",
-  "986a47a9a75b3176": "Użyj wbudowanego frontendu",
-  "b98a6454af6f04d4": "Nieszyfrowany protokół HTTP może ujawnić Twój kod i ruch związany z przeładowywaniem na żywo. W sieciach współdzielonych korzystaj z HTTPS lub Tailscale.",
-  "4a406815f8830c75": "Porównaj ten odcisk klucza z widocznym w terminalu serwera. Kontynuuj tylko wtedy, gdy są zgodne i ufasz sieci.",
   "0b5b18ce5695dd0c": "Zmieniła się tożsamość serwera interfejsu",
   "15966797423d9820": "Ufać temu serwerowi interfejsu?",
+  "b98a6454af6f04d4": "Nieszyfrowany protokół HTTP może ujawnić Twój kod i ruch związany z przeładowywaniem na żywo. W sieciach współdzielonych korzystaj z HTTPS lub Tailscale.",
+  "4a406815f8830c75": "Porównaj ten odcisk klucza z widocznym w terminalu serwera. Kontynuuj tylko wtedy, gdy są zgodne i ufasz sieci.",
   "45e4a6de6b15817b": "Brak podpowiedzi",
   "65f3b974446a77d7": "Kopiuj link",
   "699e785bd8e7ccee": "Kopiuj adres e-mail",
@@ -250,5 +317,169 @@
   "4188ef53a7b02ef1": "Obrazy",
   "c38ec1ad5100c82e": "Wymagana ręczna aktualizacja",
   "50423d47fe8e463f": "Ta kopia nie może instalować aktualizacji. Uruchom plik AppImage bezpośrednio lub zainstaluj pakiet .deb w Ubuntu lub Debianie.",
-  "9836bb67559ddebc": "Otwórz stronę pobierania"
+  "9836bb67559ddebc": "Otwórz stronę pobierania",
+  "7318f81c2e3778f8": "Nie udało się uruchomić Nuko",
+  "fe89439994c21007": "Enter the root URL of a running Nuko development server on this device, your LAN or your tailnet.",
+  "c606457b6604a4d9": [
+    "Pobieranie wersji ",
+    [
+      "version"
+    ],
+    ". Nuko uruchomi się ponownie po zakończeniu pobierania."
+  ],
+  "a6df9d2a466b8cb9": [
+    "Pobieranie wersji ",
+    [
+      "version"
+    ],
+    " (",
+    [
+      "percent"
+    ],
+    "%). Nuko uruchomi się ponownie po zakończeniu pobierania."
+  ],
+  "bf2b26aeee1552f1": [
+    "Version ",
+    [
+      "version"
+    ],
+    " started correctly on this computer. Download it and install it to go back."
+  ],
+  "518893f91e445430": [
+    "Download ",
+    [
+      "version"
+    ]
+  ],
+  "c820db6953d5a7a0": "W tym prywatnym kanale aktualizacji nie ma zweryfikowanego pakietu do odzyskiwania.",
+  "b361e713c066dfcd": "Dla tej instalacji nie ma zweryfikowanego pliku do pobrania w celu odzyskania.",
+  "fdbbcfc567834af1": "Zarządzana zasada Twojej organizacji zablokowała uruchomienie Nuko. Przekaż poniższe szczegóły administratorowi IT.",
+  "a46ebca2afed4d46": [
+    "Wersja ",
+    [
+      "version"
+    ],
+    ". Nuko spróbuje ponownie w tle. Dzienniki: ",
+    [
+      "logDir"
+    ]
+  ],
+  "8f3deb4fc7eac029": "Nie udało się uruchomić Nuko",
+  "8194523b2104f3d2": "This version of Nuko does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
+  "754f62e6118fd8ca": "Przy tym uruchomieniu Nuko użyje backendu Windows i spróbuje ponownie z WSL przy następnym starcie aplikacji.",
+  "6f9ac6a923072b4d": "Przechodzimy na backend Windows, aby Nuko mógł się otworzyć. Po naprawieniu dystrybucji WSL włącz ponownie backend WSL w Ustawienia > Udostępnianie i dostęp.",
+  "629a806efc94fc95": "Inny serwer Nuko, na przykład usługa w tle, korzysta z tego katalogu danych albo jest dla niego skonfigurowana starsza usługa w tle. Zatrzymaj ten serwer lub wykonaj `t3 update`. Jeśli starszy program uruchamiający nie może się zaktualizować, wykonaj `t3 service uninstall`, a opcjonalnie zainstaluj ponownie poleceniem `t3 service install` z aktualnego interfejsu CLI. Użyj `npx t3@latest`, jeśli polecenie `t3` nie istnieje lub jest nieaktualne, i do każdego polecenia przekaż `--base-dir` z katalogiem domowym T3 usługi. Następnie otwórz Nuko ponownie. Możesz też ustawić oddzielne T3CODE_HOME i sparować się z uruchomionym serwerem.",
+  "9f082d65fdfb1ba9": [
+    "Usługa w tle Nuko korzysta z tego katalogu domowego T3 (PID ",
+    [
+      "pid"
+    ],
+    ", port ",
+    [
+      "port"
+    ],
+    ", wersja ",
+    [
+      "version"
+    ],
+    "). Zatrzymaj ją poleceniem `t3 service uninstall`, przekazując `--base-dir` z tym katalogiem domowym T3, a następnie otwórz Nuko ponownie. Możesz też ustawić oddzielne T3CODE_HOME i sparować się z uruchomionym serwerem."
+  ],
+  "5dbe48bc5202e64f": [
+    "Usługa w tle Nuko korzysta z tego katalogu domowego T3 (PID ",
+    [
+      "pid"
+    ],
+    ", port ",
+    [
+      "port"
+    ],
+    "). Zatrzymaj ją poleceniem `t3 service uninstall`, przekazując `--base-dir` z tym katalogiem domowym T3, a następnie otwórz Nuko ponownie. Możesz też ustawić oddzielne T3CODE_HOME i sparować się z uruchomionym serwerem."
+  ],
+  "772adc9c73e53c6c": [
+    "Inny serwer Nuko (na przykład `t3 serve` albo serwer uruchomiony przez SSH) korzysta z tego katalogu domowego T3 (PID ",
+    [
+      "pid"
+    ],
+    ", port ",
+    [
+      "port"
+    ],
+    ", wersja ",
+    [
+      "version"
+    ],
+    "). Jeśli aplikacja Nuko na innym komputerze uruchomiła go przez SSH, ta aplikacja zrestartuje go ponownie: usuń lub rozłącz tam to środowisko SSH albo zamknij tę aplikację. Następnie zatrzymaj serwer i otwórz Nuko ponownie. Możesz też ustawić oddzielne T3CODE_HOME i sparować się z uruchomionym serwerem."
+  ],
+  "896a26d8277d67b4": [
+    "Inny serwer Nuko (na przykład `t3 serve` albo serwer uruchomiony przez SSH) korzysta z tego katalogu domowego T3 (PID ",
+    [
+      "pid"
+    ],
+    ", port ",
+    [
+      "port"
+    ],
+    "). Jeśli aplikacja Nuko na innym komputerze uruchomiła go przez SSH, ta aplikacja zrestartuje go ponownie: usuń lub rozłącz tam to środowisko SSH albo zamknij tę aplikację. Następnie zatrzymaj serwer i otwórz Nuko ponownie. Możesz też ustawić oddzielne T3CODE_HOME i sparować się z uruchomionym serwerem."
+  ],
+  "f4c62060b9a87499": "Potrzebuje cię",
+  "536f22b18be19223": [
+    [
+      "count"
+    ],
+    " potrzebuje cię"
+  ],
+  "b8cd77d9d98473be": "Zatrzymany",
+  "a110ec436b920de7": "Pracuje",
+  "2de844833451d70b": "Otwórz Nuko, aby zobaczyć swoje Boty",
+  "cd4a01d0a17cc044": "Nie ma jeszcze Botów",
+  "d640f9fecf892c19": "Otwórz Nuko",
+  "be2b13454d8bc770": "Nuko: Bot cię potrzebuje",
+  "7175f098ca82ae57": "Nuko: Boty pracują",
+  "c547eefa9b94ea92": "↑ Przeciągnij Nuko na powyższą listę",
+  "8bb7547fbef5ef10": "Przeciągnij Nuko do Ustawień systemowych albo kliknij, aby pokazać go w Finderze",
+  "5490b5800e846233": "macOS zablokował Nuko możliwość korzystania z kamery i mikrofonu",
+  "c6843519bc2ace40": "macOS zablokował Nuko możliwość korzystania z mikrofonu",
+  "61e38f691e648ee0": "macOS zablokował Nuko możliwość korzystania z kamery",
+  "5015ce75a6c894a0": "Nuko nie mógł zapisać tej zgody, więc strona pozostaje zablokowana. Sprawdź, czy dysk nie jest pełny i czy folder danych umożliwia zapis, a następnie spróbuj ponownie.",
+  "a5db7e048158cc5f": "Zezwól Nuko w Ustawieniach systemowych › Prywatność i ochrona, a następnie uruchom Nuko ponownie.",
+  "a3b05ba311290793": [
+    "Nuko ",
+    [
+      "version"
+    ],
+    " to obecnie najnowsza dostępna wersja."
+  ],
+  "fa0ffb8c5b33b023": "Dostępna jest nowa wersja Nuko.",
+  "9ba891a8eb63a524": [
+    "Dostępny jest Nuko ",
+    [
+      "version"
+    ],
+    "."
+  ],
+  "9c8f970756a75c35": [
+    "Korzystasz z Nuko ",
+    [
+      "version"
+    ],
+    "."
+  ],
+  "2e22b61a158bd46e": "Nowa wersja Nuko już się pobiera.",
+  "c66d103dcf8a3800": [
+    "Nuko ",
+    [
+      "version"
+    ],
+    " już się pobiera."
+  ],
+  "abe19edc51fc5281": "Nowa wersja Nuko jest gotowa do instalacji.",
+  "2bfca8f8f7f518a9": [
+    "Nuko ",
+    [
+      "version"
+    ],
+    " jest gotowy do instalacji."
+  ],
+  "c6fa00d4ba2f499a": "Nuko uruchomi się ponownie, aby ją zainstalować. Wszystkie uruchomione zadania zostaną przerwane.",
+  "3bcee15832cf949b": "Nuko will load this frontend at startup. Switch back anytime from View."
 }

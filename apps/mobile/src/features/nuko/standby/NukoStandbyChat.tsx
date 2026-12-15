@@ -43,7 +43,7 @@ import { useAtomCommand } from "../../../state/use-atom-command";
 import { BotAvatar } from "../../bots/BotAvatar";
 import { botRowAppearance } from "../../bots/bot-row-appearance";
 import { useSelectWorkspaceDetail } from "../../layout/workspace/useSelectWorkspaceDetail";
-import { THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME } from "../../threads/thread-list-v2-row-appearance";
+import { THREAD_LIST_ROW_CONTENT_CLASS_NAME } from "../../threads/thread-list-row-appearance";
 import { botRefOf, standbyChatEnvironment, useStandbyCopies, useStandbyRoute } from "./chatState";
 
 function Exchange(props: {
@@ -393,7 +393,7 @@ export function NukoStandbyOnlyRows(props: {
       >
         <View
           className={cn(
-            THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME,
+            THREAD_LIST_ROW_CONTENT_CLASS_NAME,
             "min-h-[44px] flex-row items-center gap-3 py-2",
             props.pane === "sidebar" && "px-3",
           )}

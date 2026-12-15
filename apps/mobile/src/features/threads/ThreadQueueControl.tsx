@@ -47,10 +47,11 @@ import { Menu } from "../../components/ui/Menu";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useAssetUrl } from "../../state/assets";
+import { armAgentAwarenessLiveActivityForLocalWork } from "../agent-awareness/remoteRegistration";
 import { useMissingWorkspace } from "./useThreadWorkspace";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
-import { serverEnvironment } from "../../state/server";
+import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -330,13 +331,23 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
               busyRef.current = false;
               setResuming(false);
               // A usage limit holds the queue until the composer's Resume thread continues the run.
-              if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-                const error = squashAtomCommandFailure(result);
-                Dialog.alert(
-                  gt`Could not resume queue`,
-                  errorDisplayMessage(error, m) ?? gt`Try again.`,
-                );
+              if (result._tag === "Failure") {
+                if (!isAtomCommandInterrupted(result)) {
+                  const error = squashAtomCommandFailure(result);
+                  Dialog.alert(
+                    gt`Could not resume queue`,
+                    errorDisplayMessage(error, m) ?? gt`Try again.`,
+                  );
+                }
+                return;
               }
+              armAgentAwarenessLiveActivityForLocalWork({
+                environmentId: target.environmentId,
+                threadTitle: threadShell?.title ?? "",
+                projectTitle:
+                  appAtomRegistry.get(environmentServerConfigsAtom).get(target.environmentId)
+                    ?.environment.label ?? "T3 Code",
+              });
             }}
           />
         </View>

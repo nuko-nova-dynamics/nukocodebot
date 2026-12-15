@@ -7,14 +7,14 @@ import {
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isListedThreadLineage, type ScopedThreadRef, type ThreadId } from "@t3tools/contracts";
 import { useRouter } from "@tanstack/react-router";
-import { msg } from "gt-react";
+import { msg, useMessages } from "gt-react";
 
 import type {
   ThreadActionMenuId,
   ThreadActionMenuState,
 } from "../components/threadActionMenu.logic";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
-import { m } from "../i18n/messages";
+import type { MessageResolver } from "../i18n/messages";
 import { botFilesEnvironment } from "../state/botFiles";
 import { readLocalApi } from "../localApi";
 import { readThreadShells } from "../state/entities";
@@ -94,7 +94,11 @@ export function isThreadGroupingAction(action: ThreadActionMenuId): action is Th
   );
 }
 
-function reportFailure(title: string, result: Parameters<typeof isAtomCommandInterrupted>[0]) {
+function reportFailure(
+  title: string,
+  result: Parameters<typeof isAtomCommandInterrupted>[0],
+  m: MessageResolver,
+) {
   if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
   toastManager.add(
     stackedThreadToast({
@@ -107,6 +111,7 @@ function reportFailure(title: string, result: Parameters<typeof isAtomCommandInt
 }
 
 export function useThreadGroupingActions() {
+  const m = useMessages();
   const setGroup = useOrchestrationCommand(threadEnvironment.setGroupedUnder, {
     reportFailure: false,
   });
@@ -127,7 +132,7 @@ export function useThreadGroupingActions() {
       environmentId: threadRef.environmentId,
       input: { threadId: threadRef.threadId, botMuteChildren: muted },
     });
-    reportFailure(m(msg("Failed to update Bot")), result);
+    reportFailure(m(msg("Failed to update Bot")), result, m);
   };
 
   /** A new Bot that takes this thread as its first worker; opens the Bot. */
@@ -155,7 +160,7 @@ export function useThreadGroupingActions() {
       environmentId: threadRef.environmentId,
       input: { threadId: threadRef.threadId },
     });
-    reportFailure(m(msg("Failed to start a Bot")), result);
+    reportFailure(m(msg("Failed to start a Bot")), result, m);
     if (result._tag !== "Success") return;
     await router.navigate({
       to: "/$environmentId/$threadId",
@@ -174,7 +179,11 @@ export function useThreadGroupingActions() {
       case "unmute-workers":
         return setMuteWorkers(threadRef, false);
       case "remove-from-group":
-        return reportFailure(m(msg("Failed to update group")), await group(threadRef, null));
+        return reportFailure(
+          m(msg("Failed to update group")),
+          await group(threadRef, null),
+          m,
+        );
       case "ungroup": {
         const workers = workersOf(
           { environmentId: threadRef.environmentId, id: threadRef.threadId },
@@ -185,7 +194,7 @@ export function useThreadGroupingActions() {
             { environmentId: member.environmentId, threadId: member.id },
             null,
           );
-          reportFailure(m(msg("Failed to update group")), result);
+          reportFailure(m(msg("Failed to update group")), result, m);
         }
         return;
       }
@@ -201,7 +210,7 @@ export function useThreadGroupingActions() {
       if (member.environmentId !== leader.environmentId || member.threadId === leader.threadId) {
         continue;
       }
-      reportFailure(m(msg("Failed to update group")), await group(member, leader.threadId));
+      reportFailure(m(msg("Failed to update group")), await group(member, leader.threadId), m);
     }
   };
 

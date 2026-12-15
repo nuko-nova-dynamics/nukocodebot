@@ -8,7 +8,8 @@ import { render } from "../../../test/render";
 
 const state = vi.hoisted(() => ({ respond: vi.fn(), approvalsAtom: null as unknown }));
 
-vi.mock("../../state/session", () => ({
+vi.mock("../../state/session", async (original) => ({
+  ...(await original<typeof import("../../state/session")>()),
   useEnvironmentScope: () => true,
   usePreparedConnection: () => ({ _tag: "Some" }),
 }));

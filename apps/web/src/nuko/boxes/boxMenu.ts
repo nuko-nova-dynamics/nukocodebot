@@ -16,7 +16,7 @@ import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 
 import { connectionAtomRuntime } from "~/connection/runtime";
 import { readEnvironmentScope } from "~/state/session";
-import { m } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 
 const boxSwitchEnvironment = createBoxSwitchEnvironmentAtoms(connectionAtomRuntime);
@@ -56,6 +56,7 @@ export function nukoBoxMenuItems<T extends string>(
   target: BoxTarget,
   items: ReadonlyArray<ContextMenuItem<T>>,
   canOperate: boolean,
+  m: MessageResolver,
 ): ReadonlyArray<ContextMenuItem<T | NukoBoxMenuId>> {
   if (!canOperate) return items;
   const state = boxSwitchState(knownSwitches(target.environmentId), target.scope, target.id);
@@ -86,14 +87,18 @@ export function nukoBoxMenuItems<T extends string>(
 }
 
 /** A project's menu items for the switch, when this session may change it. */
-export function nukoProjectBoxMenuItems(project: {
-  readonly environmentId: EnvironmentId;
-  readonly id: string;
-}): ReadonlyArray<ContextMenuItem<NukoBoxMenuId>> {
+export function nukoProjectBoxMenuItems(
+  project: {
+    readonly environmentId: EnvironmentId;
+    readonly id: string;
+  },
+  m: MessageResolver,
+): ReadonlyArray<ContextMenuItem<NukoBoxMenuId>> {
   return nukoBoxMenuItems(
     { environmentId: project.environmentId, scope: "project", id: project.id },
     [],
     readEnvironmentScope(project.environmentId, AuthOrchestrationOperateScope),
+    m,
   );
 }
 

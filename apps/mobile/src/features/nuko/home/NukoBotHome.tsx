@@ -23,7 +23,7 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import { useEnvironmentScope } from "../../../state/session";
 import { threadEnvironment } from "../../../state/threads";
 import { useAtomCommand } from "../../../state/use-atom-command";
-import { THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME } from "../../threads/thread-list-v2-row-appearance";
+import { THREAD_LIST_ROW_CONTENT_CLASS_NAME } from "../../threads/thread-list-row-appearance";
 import { BotAvatar } from "../../bots/BotAvatar";
 import { botRowAppearance } from "../../bots/bot-row-appearance";
 import type { HomeBotRow } from "../../bots/homeBots";
@@ -359,7 +359,7 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
       >
         <View
           className={cn(
-            THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME,
+            THREAD_LIST_ROW_CONTENT_CLASS_NAME,
             "min-h-[68px] flex-row items-center gap-3 py-2.5",
             sidebar && "px-3",
           )}

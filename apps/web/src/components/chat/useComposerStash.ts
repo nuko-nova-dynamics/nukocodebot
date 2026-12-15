@@ -1,5 +1,5 @@
-import { msg, plural, part } from "gt-react";
-import { m } from "~/i18n/messages";
+import { useMessages, msg, plural, part } from "gt-react";
+
 import type { ChatComposerProps } from "./ChatComposer";
 import { clearNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing"; // nuko:
 import { nukoNormalizeDraftAnswerBinding } from "@t3tools/shared/nuko/chatCards"; // nuko:
@@ -140,6 +140,7 @@ export function useComposerStash(input: {
     readonly onMovedToStash: (move: QueuedMessageStashMove) => Promise<boolean>;
   } | null;
 }) {
+  const m = useMessages();
   const {
     environmentId,
     linkedEnvironments,
@@ -884,6 +885,7 @@ export function useComposerStash(input: {
       const { kept, droppedNames } = partitionStashAttachments(candidateAttachments);
 
       const { attached, durable: imagesDurable } = finalizeStashEntryImages(entryId, {
+        sourceImageIds: images.map((image) => image.id),
         attachments: kept,
         droppedImageNames: [...oversizedImageNames, ...droppedNames],
         unreadableImageNames,

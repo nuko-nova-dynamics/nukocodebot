@@ -12,6 +12,16 @@ Mechanical test hygiene (no jsdom, no real-time waits/polling/wall-clock deltas,
 - Write `*.browser.test.tsx` only when the behavior clears the keep bar and needs a real browser (real workers or a critical component wired to its hooks). Put logic a component calls in `*.logic.test.ts` (milliseconds vs seconds). Visual, layout, threshold, scroll-hide, or focus polish gets before/after captures and no test.
 - In review, a request for a test must name the realistic regression and why existing checks miss it; never request tests for exotic edges, cosmetic tweaks, or optional nits. Flag new tests that fail these rules with a concrete fix (delete, fold into an existing case or table, keep one layer, or move pure logic out of a browser test).
 
+## Server test layout
+
+Keep `apps/server/` tests grouped by kind and named in `PascalCase` so duplicates are easy to spot before adding a case:
+
+- **Domain behavior & regressions (`apps/server/stories/<Domain>.story.ts`):** One flat folder; specs and `[#NNNN]` regressions live together in the same domain file instead of separate `specs/` and `regressions/` trees.
+- **Recorded provider replays (`apps/server/replays/<Provider>.replay.test.ts`):** Transcript replay suites live here, not inside `testkit/`.
+- **Wire & SQL transfer budgets (`apps/server/benchmarks/`):** Real HTTP/WS/SQLite payload and query-count benchmarks gated by `thread-transfer-report.yml` and `vp run report:wire`.
+- **Colocated unit & boundary tests (`apps/server/src/**/<SourceFile>.test.ts`):** Placed beside the source module with exact matching casing. Prefer `Story` in `apps/server/stories/` for multi-step domain behavior rather than adding standalone `*.integration.test.ts` files.
+- **Test infrastructure (`apps/server/testkit/`):** Reusable harnesses, `PascalCase` fixtures, recorded transcript data (`testkit/fixtures/`), and the Story DSL engine (`testkit/story/`). Never put `*.test.ts` files inside `testkit/`.
+
 ## Async work & browser tests
 
 - Drain server side effects with `OrchestrationEffectWorkerV2.drain` or await the specific persisted event / `Deferred` / `Queue`. Use `it.effect` (`TestClock`); reserve `it.live` for subprocess or network fixtures.

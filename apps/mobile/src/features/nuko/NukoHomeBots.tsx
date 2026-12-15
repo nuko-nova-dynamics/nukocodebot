@@ -20,8 +20,8 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { cn } from "../../lib/cn";
-import { ThreadListV2SectionDivider } from "../threads/thread-list-v2-items";
-import { THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME } from "../threads/thread-list-v2-row-appearance";
+import { ThreadListSectionDivider } from "../threads/thread-list-items";
+import { THREAD_LIST_ROW_CONTENT_CLASS_NAME } from "../threads/thread-list-row-appearance";
 import { BotAvatar } from "../bots/BotAvatar";
 import { botRowAppearance } from "../bots/bot-row-appearance";
 import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
@@ -88,7 +88,7 @@ function AnswerApproval(props: {
   return (
     <View
       className={cn(
-        THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME,
+        THREAD_LIST_ROW_CONTENT_CLASS_NAME,
         "flex-row flex-wrap gap-2 pb-2 ps-[38px]",
         props.pane === "sidebar" && "px-3 ps-[50px]",
       )}
@@ -147,7 +147,7 @@ function DismissQuestionAction(props: {
   return (
     <View
       className={cn(
-        THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME,
+        THREAD_LIST_ROW_CONTENT_CLASS_NAME,
         "flex-row gap-2 pb-2 ps-[38px]",
         props.pane === "sidebar" && "px-3 ps-[50px]",
       )}
@@ -220,7 +220,7 @@ export function NeedsYouRow(props: {
       >
         <View
           className={cn(
-            THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME,
+            THREAD_LIST_ROW_CONTENT_CLASS_NAME,
             "min-h-[44px] flex-row items-center gap-3 py-2",
             props.pane === "sidebar" && "px-3",
           )}
@@ -307,7 +307,7 @@ export function NukoNeedsYou(props: {
   if (items.length === 0) return null;
   return (
     <View>
-      <ThreadListV2SectionDivider label={gt`Needs you`} pane={props.pane} />
+      <ThreadListSectionDivider label={gt`Needs you`} pane={props.pane} />
       {items.map((item) => (
         <NeedsYouRow key={item.key} item={item} pane={props.pane} onSelect={props.onSelect} />
       ))}

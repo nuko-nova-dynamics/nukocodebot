@@ -4,7 +4,7 @@ import { useGT } from "gt-react-native";
 import { type ReactNode, useState } from "react";
 import { View } from "react-native";
 
-import { ThreadListV2SectionDivider } from "../threads/thread-list-v2-items";
+import { ThreadListSectionDivider } from "../threads/thread-list-items";
 import type { HomeBotRow } from "./homeBots";
 import { useBotMachines } from "./new-bot";
 import { NukoNeedsYou } from "../nuko/NukoHomeBots"; // nuko:
@@ -65,7 +65,7 @@ function NukoBotRoster(props: {
       />
       {props.belowPinned}
       {sections.length === 0 && rest.length > 0 ? (
-        <ThreadListV2SectionDivider label={gt`Bots`} pane={props.pane} />
+        <ThreadListSectionDivider label={gt`Bots`} pane={props.pane} />
       ) : null}
       {sections.map((section, index) => (
         <View key={section.id}>
@@ -92,7 +92,7 @@ function NukoBotRoster(props: {
         </View>
       ))}
       {sections.length > 0 && rest.length > 0 ? (
-        <ThreadListV2SectionDivider
+        <ThreadListSectionDivider
           label={gt({ context: "Bots outside any section" })`Unassigned`}
           pane={props.pane}
         />

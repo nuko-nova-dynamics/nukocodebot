@@ -24,7 +24,7 @@ import { msg } from "gt-react";
 import { BotAvatar } from "~/components/bot/BotAvatar";
 import { toastManager } from "~/components/ui/toast";
 import { getClientSettings, subscribeClientSettings } from "~/hooks/useSettings";
-import { m } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 import { randomUUID } from "~/lib/utils";
 import { environmentSummaries } from "~/state/presentation";
 import { environmentShell } from "~/state/shell";
@@ -72,9 +72,10 @@ interface NotifyingBot {
 export function startNukoNeedsYouNotifications(
   registry: AtomRegistry.AtomRegistry,
   router: AnyRouter,
+  m: MessageResolver,
 ): () => void {
   const stopSound = startAlertSound();
-  const presenter = createPresenter(router);
+  const presenter = createPresenter(router, m);
   const stopApprovals = watchWorkerApprovals(registry, presenter);
   const watched = new Map<EnvironmentId, () => void>();
   const sync = () => {
@@ -361,7 +362,7 @@ interface Presenter {
 }
 
 /** This window's side of `createNukoAlertPresenter`: its stores, focus, settings and outputs. */
-function createPresenter(router: AnyRouter): Presenter {
+function createPresenter(router: AnyRouter, m: MessageResolver): Presenter {
   const focused = () => document.visibilityState === "visible" && document.hasFocus();
   const active = () =>
     (router.state.matches.at(-1)?.params ?? {}) as {

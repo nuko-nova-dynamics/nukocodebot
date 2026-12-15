@@ -6,7 +6,7 @@ import { AppText as Text } from "../../../components/ui/AppText";
 import { HomeBotSection } from "../../bots/HomeBotSection";
 import type { HomeBots } from "../../bots/homeBots";
 import { ThreadListFilters } from "../../home/ThreadListFilters";
-import { ThreadListV2SectionDivider } from "../../threads/thread-list-v2-items";
+import { ThreadListSectionDivider } from "../../threads/thread-list-items";
 import { SegmentedControl } from "../../../components/ui/SegmentedControl";
 import type { NukoHomeMode, NukoHomeModeState } from "../layout/nukoLayout";
 
@@ -20,7 +20,7 @@ const NO_ITEMS: ReadonlyArray<never> = [];
 function NukoThreadsHeading(props: { readonly pane: Pane }) {
   const gt = useGT();
   return (
-    <ThreadListV2SectionDivider
+    <ThreadListSectionDivider
       label={gt({ context: "home section of coding threads" })`Threads`}
       pane={props.pane}
     />

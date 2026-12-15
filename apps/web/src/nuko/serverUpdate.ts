@@ -1,6 +1,6 @@
 import type { ExecutionEnvironmentCapabilities, ServerConfig } from "@t3tools/contracts";
-import { msg } from "gt-react";
-import { m, type MessageResolver } from "../i18n/messages";
+import { msg, mSource } from "gt-react";
+import type { MessageResolver } from "../i18n/messages";
 
 export function nukoVersionMismatch(
   source: NonNullable<ExecutionEnvironmentCapabilities["nukoUpdate"]>,
@@ -25,7 +25,7 @@ export type NukoServerUpdate =
  * commit it was sent or a tip it has confirmed. Undefined for servers without `nukoUpdate`. */
 export function nukoServerUpdate(
   config: NukoServerConfig,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
   sentVersion?: string,
 ): NukoServerUpdate | undefined {
   const source = config?.environment.capabilities.nukoUpdate;

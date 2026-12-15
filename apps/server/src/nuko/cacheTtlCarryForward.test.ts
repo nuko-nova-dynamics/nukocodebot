@@ -487,7 +487,7 @@ describe("cacheTtlCarryForward", () => {
     });
     expect(idleCompactionWindow(partialHit, NOW_MS + MINUTE_MS)).toBeNull();
 
-    // Compaction boundary notification (from ClaudeAdapterV2 compact_boundary, even in "When you
+    // Compaction boundary notification (from ClaudeAdapter compact_boundary, even in "When you
     // return" mode) clears carried TTL and stamps completedAtMs immediately.
     nukoClearCarriedPromptCacheTtl(
       threadId,

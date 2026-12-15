@@ -119,6 +119,7 @@ function NukoBotToolFix(props: {
   readonly onChanged: () => void;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const { environmentId, threadId } = props.threadRef;
   const addSecret = useAtomCommand(botChatEnvironment.addToolSecret, { reportFailure: false });
   const tryAgain = useAtomCommand(botChatEnvironment.tryToolAgain, { reportFailure: false });
@@ -128,7 +129,7 @@ function NukoBotToolFix(props: {
   const { check } = props;
   const failed = (result: AtomCommandResult<unknown, unknown> & { readonly _tag: "Failure" }) => {
     if (isAtomCommandInterrupted(result)) return;
-    setError(nukoBotFailureOf(environmentId, result).description);
+    setError(nukoBotFailureOf(environmentId, result, messages).description);
   };
 
   const { button } = props;

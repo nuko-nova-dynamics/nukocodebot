@@ -1,4 +1,8 @@
 import { ComposerContextRecord, ForwardCompatibleArray } from "@t3tools/contracts";
+import {
+  collectComposerContextReferences,
+  toKindScopedComposerContextId,
+} from "@t3tools/shared/composerContextReferences";
 import * as Schema from "effect/Schema";
 import { create } from "zustand";
 
@@ -7,6 +11,7 @@ import {
   PersistedComposerImageAttachment,
   PersistedNukoDraftAnswerBinding,
 } from "./composerDraftStore";
+import { removeInlineContextReference } from "./lib/composerContextReferences";
 import { createMemoryStorage, type StateStorage } from "./lib/storage";
 
 export const PROMPT_STASH_STORAGE_KEY = "t3code:prompt-stash:v2";
@@ -43,8 +48,13 @@ const decodePersistedPromptStashState = Schema.decodeUnknownSync(PersistedPrompt
 // Encoders cannot survive reload; clear orphaned counts so entries remain restorable.
 function clearOrphanedPendingImages(entry: PromptStashEntry): PromptStashEntry {
   if (!entry.pendingImageCount) return entry;
+  let prompt = entry.prompt;
+  for (const { kind, contextId } of collectComposerContextReferences(entry.prompt)) {
+    if (kind === "image") prompt = removeInlineContextReference(prompt, contextId).prompt;
+  }
   return {
     ...entry,
+    prompt,
     pendingImageCount: 0,
     unreadableImageNames: [
       ...(entry.unreadableImageNames ?? []),
@@ -171,6 +181,7 @@ interface PromptStashStoreState {
   finalizeEntryImages: (
     entryId: string,
     images: {
+      sourceImageIds: ReadonlyArray<string>;
       attachments: ReadonlyArray<PersistedComposerImageAttachment>;
       droppedImageNames: ReadonlyArray<string>;
       unreadableImageNames: ReadonlyArray<string>;
@@ -210,9 +221,19 @@ export const usePromptStashStore = create<PromptStashStoreState>()((set, get) =>
     const index = entries.findIndex((candidate) => candidate.id === entryId);
     const existing = index === -1 ? undefined : entries[index];
     if (!existing) return { attached: false, durable: true };
+    const keptImageIds = new Set(images.attachments.map((image) => image.id));
+    let prompt = existing.prompt;
+    for (const id of images.sourceImageIds) {
+      if (keptImageIds.has(id)) continue;
+      prompt = removeInlineContextReference(
+        prompt,
+        toKindScopedComposerContextId("image", id),
+      ).prompt;
+    }
     const nextEntries = [...entries];
     nextEntries[index] = {
       ...existing,
+      prompt,
       attachments: images.attachments,
       droppedImageNames: images.droppedImageNames,
       unreadableImageNames: images.unreadableImageNames,

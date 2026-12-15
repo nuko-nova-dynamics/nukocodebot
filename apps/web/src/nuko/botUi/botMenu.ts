@@ -11,10 +11,10 @@ import {
   nukoIsBot,
   type ThreadId,
 } from "@t3tools/contracts";
-import { msg } from "gt-react";
+import { getMessages, msg } from "gt-react";
 
 import type { ThreadActionMenuId } from "~/components/threadActionMenu.logic";
-import { m } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { threadEnvironment } from "~/state/threads";
 import {
@@ -70,11 +70,13 @@ export function nukoBotMenuItems(
     /** Whether this session may set the thread's instabox switch, which ends every thread's menu. */
     readonly canSwitchBoxes?: boolean;
   },
+  m: MessageResolver,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId | NukoBotMenuId>> {
   return nukoBoxMenuItems(
     { environmentId: thread.environmentId, scope: "thread", id: thread.id },
-    botMenuItems(thread, items, options),
+    botMenuItems(thread, items, options, m),
     options.canSwitchBoxes === true,
+    m,
   );
 }
 
@@ -82,6 +84,7 @@ function botMenuItems(
   thread: BotShell,
   items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>,
   options: { readonly isPinned: boolean; readonly canPin: boolean },
+  m: MessageResolver,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId | NukoBotMenuId>> {
   if (!nukoIsBot(thread)) return items;
   const key = keyOf(thread);
@@ -227,15 +230,19 @@ export function nukoBotMenuAction(thread: BotShell, id: NukoBotMenuId): void {
     // One write makes the section with the Bot in it, so a failed save leaves no empty section.
     const sectionId = nukoNewSectionId();
     const key = keyOf(thread);
-    void nukoMoveBotThenUnpin(thread, (current, now) =>
-      nukoMoveBot(
-        nukoCreateSection(current, { id: sectionId, name: m(msg("New section")) }, now),
-        { key, to: { kind: "section", id: sectionId }, index: 0, shown: [] },
-        now,
-      ),
-    ).then((saved) => {
-      if (saved) nukoStartSectionRename(sectionId);
-    });
+    void getMessages()
+      .then((m) =>
+        nukoMoveBotThenUnpin(thread, (current, now) =>
+          nukoMoveBot(
+            nukoCreateSection(current, { id: sectionId, name: m(msg("New section")) }, now),
+            { key, to: { kind: "section", id: sectionId }, index: 0, shown: [] },
+            now,
+          ),
+        ),
+      )
+      .then((saved) => {
+        if (saved) nukoStartSectionRename(sectionId);
+      });
     return;
   }
   moveToSection(thread, id.slice("nuko-bot:section:".length));

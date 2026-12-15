@@ -700,7 +700,7 @@ describe("Nuko zero-side-effect speculative repo context prefetch", () => {
               },
             } as unknown as OrchestrationV2AppThread;
 
-            const session: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
+            const session: ProviderAdapter.ProviderAdapterSessionRuntime = {
               driver,
               instanceId,
               providerSession: {
@@ -711,10 +711,10 @@ describe("Nuko zero-side-effect speculative repo context prefetch", () => {
                 capabilities: {
                   sessions: { supportsMultipleProviderThreadsPerSession: true },
                 },
-              } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime["providerSession"],
+              } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime["providerSession"],
               events: Stream.never,
               ensureThread: () => Effect.die("unused"),
-              startTurn: (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+              startTurn: (turnInput: ProviderAdapter.ProviderAdapterTurnInput) =>
                 Effect.sync(() => {
                   capturedTexts.push(turnInput.message.text);
                   return {
@@ -724,7 +724,7 @@ describe("Nuko zero-side-effect speculative repo context prefetch", () => {
                 }),
               interruptTurn: () => Effect.void,
               respondToRuntimeRequest: () => Effect.void,
-            } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+            } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
 
             return {
               commandId: CommandId.make(`cmd-${opts.runOrdinal}-${opts.cwd}`),

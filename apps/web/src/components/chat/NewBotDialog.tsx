@@ -180,10 +180,10 @@ function NewBotDialog({ initialEnvironmentId }: { readonly initialEnvironmentId:
       return;
     }
     if (!isAtomCommandInterrupted(result)) {
-      const failure = nukoBotFailureOf(environmentId, result);
+      const failure = nukoBotFailureOf(environmentId, result, messages);
       setError(failure.description);
       // No resend: a create whose reply was lost may have made the Bot already.
-      setErrorAction(nukoBotFailureAction(environmentId, failure, undefined));
+      setErrorAction(nukoBotFailureAction(environmentId, failure, undefined, messages));
     }
   };
 

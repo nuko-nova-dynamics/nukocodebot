@@ -10,7 +10,7 @@ import * as Effect from "effect/Effect";
 import { describe, expect, it } from "@effect/vitest";
 
 import { botSessionInstructions } from "../bots/botInstructions.ts";
-import { makeClaudeQueryOptions } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { makeClaudeQueryOptions } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import { createConstitutionStore } from "./constitution/store.ts";
 import { nukoTurnPrompt } from "./memory/turnMemory.ts";
 import { renderActiveBehaviorRulesText } from "./rsi/behaviorCurator.ts";

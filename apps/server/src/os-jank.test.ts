@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { it as effectIt } from "@effect/vitest";
+import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { CommandAvailability, WindowsShellEnvironment } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
@@ -8,18 +8,14 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import type * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Observe the existing synchronous shell probe without launching the user's login shell.
-import * as NodeChildProcess from "node:child_process";
-import { assert, vi } from "vite-plus/test";
 
 import {
   fixPath,
+  PosixShellProbeExecFile,
   readLoginShellVariables,
   refreshPathFromLoginShell,
   refreshWindowsPath,
 } from "./os-jank.ts";
-
-vi.mock("node:child_process", { spy: true });
 
 const bootstrapEnvironment = {
   HOME: "/fixture/home",
@@ -41,34 +37,34 @@ const fixturePath = "/opt/tools/bin";
 const fixturePathOutput = `__T3CODE_ENV_PATH_START__\n${fixturePath}\n__T3CODE_ENV_PATH_END__\n`;
 const mergedFixturePath = `${fixturePath}:${bootstrapEnvironment.PATH}`;
 
-effectIt.effect("hydrates PATH when the desktop handoff is absent without inheriting secrets", () =>
-  Effect.acquireUseRelease(
-    Effect.sync(() =>
-      vi.spyOn(NodeChildProcess, "execFileSync").mockReturnValue(fixturePathOutput),
-    ),
-    (probe) =>
-      Effect.gen(function* () {
-        const env: NodeJS.ProcessEnv = inheritedEnvironment();
+it.effect("hydrates PATH when the desktop handoff is absent without inheriting secrets", () =>
+  Effect.gen(function* () {
+    const calls: Array<{
+      readonly args: ReadonlyArray<string>;
+      readonly env: NodeJS.ProcessEnv | undefined;
+    }> = [];
+    const env: NodeJS.ProcessEnv = inheritedEnvironment();
 
-        yield* fixPath().pipe(
-          Effect.provideService(HostProcess.Platform, "linux"),
-          Effect.provideService(HostProcess.Environment, env),
-          Effect.provide(NodeServices.layer),
-        );
-
-        assert.equal(probe.mock.calls.length, 1);
-        const [, args, options] = probe.mock.calls[0]!;
-        assert.deepEqual(options?.env, bootstrapEnvironment);
-        assert.include(args?.[1], bootstrapEnvironment.PATH);
-        assert.deepEqual(env, { ...inheritedEnvironment(), PATH: mergedFixturePath });
+    yield* fixPath().pipe(
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(HostProcess.Environment, env),
+      Effect.provideService(PosixShellProbeExecFile, (_file, args, options) => {
+        calls.push({ args, env: options.env });
+        return fixturePathOutput;
       }),
-    (probe) => Effect.sync(() => probe.mockRestore()),
-  ),
+      Effect.provide(NodeServices.layer),
+    );
+
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0]?.env, bootstrapEnvironment);
+    assert.include(calls[0]?.args[1], bootstrapEnvironment.PATH);
+    assert.deepEqual(env, { ...inheritedEnvironment(), PATH: mergedFixturePath });
+  }),
 );
 
 // The inherited PATH already holds the absolute fallback dirs, so each case only
 // depends on whether the fixture HOME has ~/.local/bin, not on this host.
-effectIt.effect("falls back to existing CLI dirs when probes return no PATH", () =>
+it.effect("falls back to existing CLI dirs when probes return no PATH", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const cases = [
@@ -105,59 +101,45 @@ effectIt.effect("falls back to existing CLI dirs when probes return no PATH", ()
         PATH: testCase.inherited(home),
       };
 
-      yield* Effect.acquireUseRelease(
-        Effect.sync(() =>
-          vi.spyOn(NodeChildProcess, "execFileSync").mockReturnValue(testCase.probe),
-        ),
-        () =>
-          fixPath().pipe(
-            Effect.provideService(HostProcess.Platform, "darwin"),
-            Effect.provideService(HostProcess.Environment, env),
-          ),
-        (probe) => Effect.sync(() => probe.mockRestore()),
+      yield* fixPath().pipe(
+        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.provideService(HostProcess.Environment, env),
+        Effect.provideService(PosixShellProbeExecFile, () => testCase.probe),
       );
 
       assert.equal(env.PATH, testCase.expected(home));
     }
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-const timedOut = (file: string) =>
-  Object.assign(new Error(`spawnSync ${file} ETIMEDOUT`), { code: "ETIMEDOUT" });
+it.effect("waits longer for a login shell at startup without expanding its environment", () =>
+  Effect.gen(function* () {
+    const calls: Array<readonly [number, NodeJS.ProcessEnv | undefined]> = [];
+    const env: NodeJS.ProcessEnv = inheritedEnvironment();
 
-effectIt.effect("waits longer for a login shell at startup without expanding its environment", () =>
-  Effect.acquireUseRelease(
-    Effect.sync(() =>
-      vi.spyOn(NodeChildProcess, "execFileSync").mockImplementation((file, _args, options) => {
+    yield* fixPath().pipe(
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(HostProcess.Environment, env),
+      Effect.provideService(PosixShellProbeExecFile, (file, _args, options) => {
+        calls.push([options.timeout, options.env]);
         // This profile takes 8 seconds while the machine is under load.
-        if ((options?.timeout ?? 0) < 8_000) throw timedOut(String(file));
+        if (options.timeout < 8_000) {
+          throw Object.assign(new Error(`spawnSync ${file} ETIMEDOUT`), { code: "ETIMEDOUT" });
+        }
         return fixturePathOutput;
       }),
-    ),
-    (probe) =>
-      Effect.gen(function* () {
-        const env: NodeJS.ProcessEnv = inheritedEnvironment();
+      Effect.provide(NodeServices.layer),
+    );
 
-        yield* fixPath().pipe(
-          Effect.provideService(HostProcess.Platform, "linux"),
-          Effect.provideService(HostProcess.Environment, env),
-          Effect.provide(NodeServices.layer),
-        );
-
-        assert.deepEqual(
-          probe.mock.calls.map(([, , options]) => [options?.timeout, options?.env]),
-          [
-            [5_000, bootstrapEnvironment],
-            [20_000, bootstrapEnvironment],
-          ],
-        );
-        assert.deepEqual(env, { ...inheritedEnvironment(), PATH: mergedFixturePath });
-      }),
-    (probe) => Effect.sync(() => probe.mockRestore()),
-  ),
+    assert.deepEqual(calls, [
+      [5_000, bootstrapEnvironment],
+      [20_000, bootstrapEnvironment],
+    ]);
+    assert.deepEqual(env, { ...inheritedEnvironment(), PATH: mergedFixturePath });
+  }),
 );
 
-effectIt.effect("refreshes and reads POSIX login variables without seeding unlisted names", () =>
+it.effect("refreshes and reads POSIX login variables without seeding unlisted names", () =>
   Effect.gen(function* () {
     const env: NodeJS.ProcessEnv = inheritedEnvironment();
     const captured: Array<ChildProcess.StandardCommand> = [];
@@ -208,7 +190,7 @@ effectIt.effect("refreshes and reads POSIX login variables without seeding unlis
   }),
 );
 
-effectIt.effect("replaces a Path-spelled Windows PATH instead of adding a second key", () =>
+it.effect("replaces a Path-spelled Windows PATH instead of adding a second key", () =>
   Effect.gen(function* () {
     const env: NodeJS.ProcessEnv = { Path: "C:\\Windows" };
 
@@ -224,7 +206,7 @@ effectIt.effect("replaces a Path-spelled Windows PATH instead of adding a second
   }),
 );
 
-effectIt.effect("adds a directory an installer wrote to the registry after launch", () =>
+it.effect("adds a directory an installer wrote to the registry after launch", () =>
   Effect.gen(function* () {
     const env: NodeJS.ProcessEnv = { Path: "C:\\Tools;C:\\Windows" };
     const installed = "C:\\Users\\me\\AppData\\Local\\cursor-agent";

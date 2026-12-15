@@ -14,7 +14,7 @@ import {
   workerStatus,
 } from "@t3tools/client-runtime/state/thread-grouping";
 
-import { resolveThreadListV2RowStatus } from "../threads/threadListV2";
+import { resolveThreadListRowStatus } from "../threads/threadList";
 import { type NukoHomeBotInfo, nukoHomeBots } from "../nuko/nukoHomeRows"; // nuko:
 
 export interface HomeBotRow {
@@ -39,7 +39,7 @@ export function resolveHomeBotStatus(
   bot: EnvironmentThreadShell,
   board: BotWorkersBoard<EnvironmentThreadShell>,
 ): BotAvatarStatus {
-  const status = resolveThreadListV2RowStatus(bot);
+  const status = resolveThreadListRowStatus(bot);
   return resolveBotAvatarStatus({
     failed: status === "failed" || status === "limited",
     botNeedsInput: workerStatus(bot) === "needs-input",

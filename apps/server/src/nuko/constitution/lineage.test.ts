@@ -12,7 +12,7 @@ import { describe, expect, it } from "@effect/vitest";
 
 import { botSessionInstructions } from "../../bots/botInstructions.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
-import { makeClaudeQueryOptions } from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { makeClaudeQueryOptions } from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import { nukoBotCompactionInstructions, NUKO_BOT_COMPACTION_MAX_BYTES } from "../botCompaction.ts";
 import { appendRecall, TURN_RECALL_FRAME } from "../memory/turnMemory.ts";
 import { nukoOwner, setNukoOwner } from "../owner.ts";

@@ -12,10 +12,9 @@ import {
   type RuntimeRequestId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 
 import { toastManager } from "~/components/ui/toast";
-import { m } from "~/i18n/messages";
 import { randomUUID } from "~/lib/utils";
 import { useEnvironmentScope } from "~/state/session";
 import { useQuietThreadShell } from "~/state/entities";
@@ -30,6 +29,7 @@ const EMPTY: ReadonlyArray<NukoApprovalRule> = [];
  */
 export function useNukoApprovalRules(botRef: ScopedThreadRef | null) {
   const gt = useGT();
+  const m = useMessages();
   const bot = useQuietThreadShell(botRef);
   const canEdit = useEnvironmentScope(botRef?.environmentId ?? null, AuthSettingsWriteScope);
   const setChain = useOrchestrationCommand(threadEnvironment.setNukoBotChain, {

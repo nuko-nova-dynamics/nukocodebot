@@ -27,6 +27,9 @@ import {
   type NukoPeerScanEntry,
 } from "@t3tools/client-runtime/nuko/bot-peer-chat"; // nuko:
 
+import { mSource } from "gt-react";
+
+import type { MessageResolver } from "~/i18n/messages";
 import type { TimelineEntry } from "../../session-logic";
 import {
   deriveUnsettledRunId,
@@ -442,6 +445,8 @@ export function deriveBotTimelineRows(
   developerView = false,
   /** The Conversations layout: settled turns fold their work into one line, and replies group. */
   foldTurns = false,
+  /** Resolves the Bot's step labels in the language on screen. */
+  resolve: MessageResolver = mSource,
 ): MessagesTimelineRow[] {
   const running = input.isWorking && input.latestRun?.turnEnded !== true;
   const activeRunId = running
@@ -695,12 +700,13 @@ export function deriveBotTimelineRows(
     }
   }
   flushPeerMarkers();
-  const chatLines = foldTurns ? nukoFoldBotTurns(rows, input, activeRunId, chatRunIds) : rows;
+  const chatLines = foldTurns ? nukoFoldBotTurns(rows, input, activeRunId, chatRunIds, resolve) : rows;
   // nuko: the Bot's presence row sits under its latest message whether it runs or not. A private
   // turn tells the user nothing, so its row stays idle; the header avatar still shows it busy.
   const chatRunId =
     running && activeRunId !== null && chatRunIds.has(activeRunId) ? activeRunId : null;
-  const steps = chatRunId === null ? [] : nukoBotRunSteps(input.timelineEntries, chatRunId);
+  const steps =
+    chatRunId === null ? [] : nukoBotRunSteps(input.timelineEntries, chatRunId, false, resolve);
   const turnStart =
     chatRunId === null
       ? null
@@ -715,7 +721,10 @@ export function deriveBotTimelineRows(
       awaitingUser: (input.pendingApprovalRequestIds?.size ?? 0) > 0,
       replying: chatRunId !== null && replyIsStreaming(input.timelineEntries, chatRunId),
       progressLine: chatRunId === null ? undefined : progressLine(input.timelineEntries, chatRunId),
-      tools: chatRunId === null ? [] : nukoBotRunSteps(input.timelineEntries, chatRunId, true),
+      tools:
+        chatRunId === null
+          ? []
+          : nukoBotRunSteps(input.timelineEntries, chatRunId, true, resolve),
       sentToUser: input.timelineEntries.some(
         (entry) =>
           (entry.kind === "sent-message" || entry.kind === "html-render") &&

@@ -18,7 +18,7 @@ import {
 import type { ScopedThreadRef } from "@t3tools/contracts";
 
 import { environmentThreadShells } from "../../state/threads";
-import { resolveThreadListV2RowStatus } from "../threads/threadListV2";
+import { resolveThreadListRowStatus } from "../threads/threadList";
 
 /** A Bot's workers by what each needs, from the quiet shells so streaming doesn't re-render. */
 export function useBotBoard(botRef: ScopedThreadRef): BotWorkersBoard<EnvironmentThreadShell> {
@@ -30,7 +30,7 @@ export function resolveBotStatus(
   bot: EnvironmentThreadShell,
   board: BotWorkersBoard<EnvironmentThreadShell>,
 ): BotAvatarStatus {
-  const status = resolveThreadListV2RowStatus(bot);
+  const status = resolveThreadListRowStatus(bot);
   return resolveBotAvatarStatus({
     failed: status === "failed" || status === "limited",
     botNeedsInput: workerStatus(bot) === "needs-input",

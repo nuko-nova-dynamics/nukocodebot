@@ -1,12 +1,12 @@
 import type { ScheduledTaskSchedule, ScheduledTaskUpsertSchedule } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
-import { msg, part, plural } from "gt-react";
+import { msg, mSource, part, plural } from "gt-react";
 
 import {
   scheduleLabel,
   toDateTimeLocalValue,
 } from "~/components/settings/scheduledTasksSettings.logic";
-import { m, type MessageResolver } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 
 export type TriggerKind = "hours" | "minutes" | "daily" | "once" | "webhook";
 
@@ -90,7 +90,7 @@ export function scheduleFromTrigger(
 }
 
 /** How often an interval runs, in words: "Every 5 minutes", "Every hour". */
-export function intervalLabel(everyMs: number, resolve: MessageResolver = m): string {
+export function intervalLabel(everyMs: number, resolve: MessageResolver = mSource): string {
   if (everyMs % HOUR_MS === 0) {
     const count = everyMs / HOUR_MS;
     return resolve(
@@ -110,7 +110,7 @@ export function intervalLabel(everyMs: number, resolve: MessageResolver = m): st
 }
 
 /** How often a webhook routine may start, from its limit in ms. */
-export function webhookRateLabel(everyMs: number, resolve: MessageResolver = m): string {
+export function webhookRateLabel(everyMs: number, resolve: MessageResolver = mSource): string {
   if (everyMs >= HOUR_MS) return resolve(msg("Starts at most once an hour"));
   const count = Math.max(1, Math.round(everyMs / MINUTE_MS));
   return resolve(
@@ -123,7 +123,7 @@ export function pendingTriggerLabel(
   schedule: ScheduledTaskUpsertSchedule,
   timestampFormat: TimestampFormat,
   timeZone: string | undefined,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
   webhookEveryMs?: number,
 ): string {
   if (schedule.type === "interval") return intervalLabel(schedule.everyMs, resolve);

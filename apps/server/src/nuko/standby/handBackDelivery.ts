@@ -4,13 +4,13 @@ import type {
   OrchestrationV2ThreadProjection,
   ThreadId,
 } from "@t3tools/contracts";
-import type { ProviderAdapterV2SessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import type { SqlClient } from "effect/sql/SqlClient";
 
 import { acknowledgeStandbyContext, hasPendingHandBack, readHandBackPrompt } from "./handBack.ts";
 
-type Session = ProviderAdapterV2SessionRuntime;
+type Session = ProviderAdapterSessionRuntime;
 
 export interface StandbyRunReceipt {
   readonly readThrough: () => number | undefined;

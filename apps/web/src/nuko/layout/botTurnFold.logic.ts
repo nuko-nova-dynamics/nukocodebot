@@ -1,7 +1,7 @@
 import { RunId } from "@t3tools/contracts";
-import { msg, part, plural } from "gt-react";
+import { msg, mSource, part, plural } from "gt-react";
 
-import { m, type MessageResolver } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 import type { TimelineEntry } from "~/session-logic";
 import type {
   MessagesTimelineRow,
@@ -133,6 +133,7 @@ export function nukoFoldBotTurns(
   input: BotTurnFoldInput,
   activeRunId: string | null,
   chatRunIds: ReadonlySet<string>,
+  resolve: MessageResolver = mSource,
 ): MessagesTimelineRow[] {
   const folds = new Map<string, { readonly members: Set<number>; fold: BotTurnFoldRow }>();
   const foldFor = (runId: string, createdAt: string) => {
@@ -210,7 +211,7 @@ export function nukoFoldBotTurns(
     }),
   );
   for (const runId of toolRuns) {
-    const steps = nukoBotRunSteps(input.timelineEntries, runId).filter(
+    const steps = nukoBotRunSteps(input.timelineEntries, runId, false, resolve).filter(
       (step) => !decisions.has(step.id),
     );
     if (steps.length === 0) continue;
@@ -282,7 +283,7 @@ function botTurnDurationText(durationMs: number, resolve: MessageResolver): stri
 /** "Worked 6 min, 3 workers": the fold line's label, without the workers part when it has none. */
 export function nukoBotTurnFoldLabel(
   fold: Pick<BotTurnFoldRow, "durationMs" | "workers">,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string {
   const count = fold.workers.length;
   const workers =

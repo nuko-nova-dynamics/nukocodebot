@@ -44,7 +44,7 @@ import * as ServerConfig from "../../../config.ts";
 import * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
 import * as MilestoneHub from "../../../milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "../../../milestones/OrchestrationMilestones.ts";
-import { ClaudeProviderCapabilitiesV2 } from "../../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { ClaudeProviderCapabilities } from "../../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import * as CommandReceiptStore from "../../../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectOutbox from "../../../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
@@ -54,7 +54,7 @@ import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdap
 import * as ProviderSessionManager from "../../../orchestration-v2/ProviderSessionManager.ts";
 import * as RuntimeRequestService from "../../../orchestration-v2/RuntimeRequestService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
-import * as ProviderReplayHarness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../../testkit/ProviderReplayHarness.ts";
 import { PeerForwarding } from "../../../peer/PeerForwarding.ts";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
 import * as Project from "../../../project/ProjectService.ts";
@@ -101,10 +101,10 @@ interface RecordedProviderResponse {
 const adapter = {
   instanceId: INSTANCE_ID,
   driver: ProviderDriverKind.make("claudeAgent"),
-  getCapabilities: () => Effect.succeed(ClaudeProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(ClaudeProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("No provider process needed for approval regression checks"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+} as ProviderAdapter.ProviderAdapter["Service"];
 
 const makeLayer = (
   projectSecrets: ReadonlyMap<string, ReadonlySet<string>>,
@@ -374,7 +374,7 @@ const emitPluginPrompt = (input: {
           status: "running",
           cwd: TrimmedNonEmptyString.make("/code/example-church"),
           model: TrimmedNonEmptyString.make(MODEL_SELECTION.model),
-          capabilities: ClaudeProviderCapabilitiesV2,
+          capabilities: ClaudeProviderCapabilities,
           createdAt: now,
           updatedAt: now,
           lastError: null,
