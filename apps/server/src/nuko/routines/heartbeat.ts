@@ -31,7 +31,7 @@ import type * as ProjectService from "../../project/ProjectService.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
-import { nukoRoutineModelFallback } from "../backupModel.ts";
+import { nukoResolveRoutineModel } from "../backupModel.ts";
 import { resolveAdaptiveInferencePolicy } from "../inferenceRouter.ts";
 import { heartbeatMaintenanceResults, type NukoMaintenanceResult } from "../maintenanceStatus.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
@@ -1334,7 +1334,7 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
   const ownModelFallback =
     input.ownModel === undefined || providerList === undefined
       ? null
-      : nukoRoutineModelFallback(providerList, input.ownModel, input.botModel, input.fallbackModel);
+      : yield* nukoResolveRoutineModel(providerList, input.ownModel, input.fallbackModel);
   // No notice in the run's text: a heartbeat's first line is kept for the needs-now marker.
   if (ownModelFallback !== null)
     yield* Effect.logInfo("A heartbeat's own model is gone; it runs on its fallback.", {

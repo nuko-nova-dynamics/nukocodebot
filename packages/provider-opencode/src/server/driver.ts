@@ -76,6 +76,7 @@ import {
   type ProviderInstance,
 } from "@t3tools/provider-core/server/driver";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
+import { makeNukoFirstCatalog } from "./nukoFirstCatalog.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { providerProbeEnvironment } from "@t3tools/provider-core/server/snapshotProbe";
 import {
@@ -505,9 +506,11 @@ export const OpenCodeDriver: ProviderDriver<
     yield* Stream.runForEach(openCode2Server.connections, (connection) =>
       followScans(connection).pipe(Effect.andThen(followMachineCatalog(connection))),
     ).pipe(Effect.forkScoped);
+    const nukoFirstCatalog = makeNukoFirstCatalog(); // nuko:
     const loadOpenCode2Models = yield* makeOpenCode2ModelLoader(
       openCode2Server.withConnection((connection) =>
         followMachineCatalog(connection).pipe(
+          Effect.andThen(nukoFirstCatalog.read(connection.client)), // nuko:
           Effect.andThen(loadOpenCode2Catalog(connection.client, machineDirectory(connection))),
         ),
       ),
@@ -662,6 +665,7 @@ export const OpenCodeDriver: ProviderDriver<
         usageLimits,
         ...(installedVersion === undefined ? {} : { installedVersion }),
       })),
+      Effect.flatMap(nukoFirstCatalog.mark), // nuko:
       Effect.map(stampIdentity),
       Effect.provideService(OpenCodeServerOwner.OpenCodeServerOwner, serverOwner),
       Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCodeRuntime),
