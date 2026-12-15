@@ -948,10 +948,12 @@ const recordKnowledgeInTransaction = Effect.fn("NukoRsi.recordKnowledge")(functi
     input.sourceType === "owner" &&
     resolvedOriginClass === "owner" &&
     resolvedSessionKind === "interactive";
-  const independentObservation =
+  const eligibleObservation =
     isPromotionEligibleOrigin({ originClass: resolvedOriginClass }) &&
-    resolvedSessionKind === "interactive" &&
-    (input.sourceType === "experience" || input.sourceType === "research");
+    resolvedSessionKind === "interactive";
+  const canCorroborate = (ref: string) =>
+    eligibleObservation &&
+    (input.sourceType === "research" || (input.sourceType === "experience" && ref !== sourceRef));
   const now = yield* DateTime.now;
   const nowIso = DateTime.formatIso(now);
   const nowMs = DateTime.toEpochMillis(now);
@@ -1022,9 +1024,7 @@ const recordKnowledgeInTransaction = Effect.fn("NukoRsi.recordKnowledge")(functi
       wasOwner && !ownerWrite ? previousEvidence : mergeUniqueEvidence(previousEvidence, evidence);
     const newEvidence = mergedEvidence.filter((ref) => !previousEvidence.includes(ref));
     const confirmedByOwner = ownerWrite && newEvidence.length > 0;
-    const corroborated =
-      confirmedByOwner ||
-      (!wasOwner && independentObservation && newEvidence.some((ref) => ref !== sourceRef));
+    const corroborated = confirmedByOwner || (!wasOwner && newEvidence.some(canCorroborate));
     const mergedEvidenceJson = encodeRsiJson(mergedEvidence);
     const nextConfidence = corroborated
       ? clampConfidence(Math.max(duplicateRow.confidence, confidence) + 0.05)
@@ -1131,9 +1131,7 @@ const recordKnowledgeInTransaction = Effect.fn("NukoRsi.recordKnowledge")(functi
       topic,
       competingClaim: claim,
       evidence,
-      independentEvidence: independentObservation
-        ? evidence.filter((ref) => ref !== sourceRef)
-        : [],
+      independentEvidence: evidence.filter(canCorroborate),
       confidence,
       nowIso,
     });

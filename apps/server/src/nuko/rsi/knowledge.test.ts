@@ -271,6 +271,7 @@ describe("RSI Continuous Knowledge Engine", () => {
             claim: "API server listens on port 3000",
             evidence: ["server.ts:12"],
             sourceType: "research",
+            sourceRef: "server.ts:12",
             confidence: 0.8,
           });
           expect(first.action).toBe("created");
@@ -279,16 +280,18 @@ describe("RSI Continuous Knowledge Engine", () => {
 
           // Near-duplicate consolidates in place, merges evidence, boosts confidence, bumps version.
           yield* TestClock.adjust(Duration.minutes(10));
-          const dup = yield* recordKnowledge(sql, {
+          const secondSource = {
             ...resolveWriteProvenance({ botThreadId: botA }),
             botThreadId: botA,
             scope: "private",
             topic: "API Server",
             claim: "The API server currently listens on port 3000.",
-            evidence: ["server.ts:12", "docker-compose.yml:8"],
+            evidence: ["docker-compose.yml:8"],
             sourceType: "research",
+            sourceRef: "docker-compose.yml:8",
             confidence: 0.82,
-          });
+          } as const;
+          const dup = yield* recordKnowledge(sql, secondSource);
           expect(dup.action).toBe("consolidated");
           expect(dup.contradictedId).toBeNull();
           expect(dup.entry.id).toBe(first.entry.id);
@@ -296,6 +299,10 @@ describe("RSI Continuous Knowledge Engine", () => {
           expect(dup.entry.verifiedAt).not.toBe(first.entry.verifiedAt);
           expect(dup.entry.confidence).toBeGreaterThan(0.82);
           expect(dup.entry.evidence).toEqual(["server.ts:12", "docker-compose.yml:8"]);
+          yield* TestClock.adjust(Duration.minutes(10));
+          const replay = yield* recordKnowledge(sql, secondSource);
+          expect(replay.entry.verifiedAt).toBe(dup.entry.verifiedAt);
+          expect(replay.entry.confidence).toBe(dup.entry.confidence);
 
           // Contradiction inserts new active entry and marks prior contradicted.
           const contra = yield* recordKnowledge(sql, {
@@ -1049,7 +1056,7 @@ describe("RSI Continuous Knowledge Engine", () => {
     ),
   );
 
-  it.effect("Undo removes the save from a minority hypothesis it supported", () =>
+  it.effect("distinct research sources trigger review and undo removes their support", () =>
     runWithSql((sql) =>
       Effect.gen(function* () {
         yield* recordKnowledge(sql, {
@@ -1079,7 +1086,8 @@ describe("RSI Continuous Knowledge Engine", () => {
             topic: "invoice day minority",
             claim: "Invoices go out on the 5th.",
             evidence: [ref],
-            sourceType: "experience",
+            sourceType: "research",
+            sourceRef: ref,
             confidence: 0.5,
           });
           expect(kept.action).toBe("minority_retained");
