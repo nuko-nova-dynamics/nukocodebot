@@ -2014,12 +2014,22 @@ export const updateActivePolicyJson = Effect.fn("NukoRsi.updateActivePolicyJson"
   `;
 });
 
-export const hasTelemetryRow = Effect.fn("NukoRsi.hasTelemetryRow")(function* (
+export const recordCorrectionOnce = Effect.fn("NukoRsi.recordCorrectionOnce")(function* (
   sql: SqlClient.SqlClient,
-  id: string,
+  botThreadId: ThreadId,
+  messageId: string,
+  nowIso: string,
 ) {
+  const id = /^[a-zA-Z0-9:_-]{1,80}$/u.test(messageId)
+    ? `corr-${messageId}`
+    : `corr-sha256.${NodeCrypto.createHash("sha256").update(messageId).digest("hex")}`;
   const rows = yield* sql<{ readonly id: string }>`
-    SELECT id FROM nuko_rsi_telemetry WHERE id = ${id} LIMIT 1
+    INSERT INTO nuko_rsi_telemetry (
+      id, bot_thread_id, thread_id, category, correction_occurred, usd_pricing_available, started_at, created_at
+    ) VALUES (
+      ${id}, ${botThreadId}, ${botThreadId}, 'chat', 1, 1, ${nowIso}, ${nowIso}
+    )
+    ON CONFLICT (id) DO NOTHING RETURNING id
   `;
   return rows.length > 0;
 });

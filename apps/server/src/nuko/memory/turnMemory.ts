@@ -15,16 +15,18 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { isSlashCommandMessage } from "../../orchestration-v2/ContextHandoffDelivery.ts";
+import { hasClaudeSkillMention } from "../../provider/Drivers/ClaudeSkillDispatch.ts";
 import { isServerPreCompactionFlushMessage } from "../botCompaction.ts";
 import { nukoContextGenerationKey, nukoReadContextGeneration } from "../sessionContextKey.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "../constitution/store.ts";
 import {
   detectLiveOwnerCorrection,
+  isCorrectionFeedback,
   nukoRecordLiveOwnerCorrection,
 } from "../constitution/rsiCompiler.ts";
 import { RsiService } from "../rsi/RsiService.ts";
+import { recordCorrectionOnce } from "../rsi/store.ts";
 import { nukoAlreadyHandledTurnNote } from "../alreadyHandled/hooks.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { nukoOwner, ownerWords } from "../owner.ts";
@@ -47,13 +49,15 @@ import {
   type EngineMemoryMatch,
   type EngineName,
   type EngineRecall,
+  matchTimestampMs,
   type MemoryEngine,
   type MemoryMatch,
   mergeRecalls,
   type RecallBudget,
   turnRecallGeneration,
 } from "./engines.ts";
-import { clipMemoryText, expiryFromText, staleness } from "./hygiene.ts";
+import { carriesDates, clipMemoryText, expiryFromText, staleness } from "./hygiene.ts";
+import { compareSubjects, hasDomainSubject } from "./stateTransition.ts";
 import {
   type ActiveRecallSynthesizer,
   assessRecallUncertainty,
@@ -64,6 +68,7 @@ import {
 import {
   detectOutboundCommunicationContext,
   evaluateContextualIntegrity,
+  inferMemoryPrivacy,
 } from "./contextualIntegrity.ts";
 import {
   addMemoryControlRule,
@@ -74,6 +79,7 @@ import {
   isMessageSuppressedByControlRules,
   listActiveControlRules,
   loadActiveControlRulesReadOnly,
+  readActiveControlRules,
 } from "./controlRules.ts";
 import {
   detectExternalUntrustedSources,
@@ -451,52 +457,116 @@ function recallSections(
   const promptBudget = options?.promptBudgetChars ?? PROMPT_BUDGET;
   const aboutOwnerBudget = options?.aboutOwnerBudgetChars ?? ABOUT_OWNER_BUDGET;
   const memory = {
-    data: "",
+    lines: [] as Array<{ readonly match: TurnRecallMatch; readonly encoded: string; note: string }>,
+    used: 0,
     budget: Math.max(0, promptBudget - HEADING.length - FOOTER.length - missed.length),
   };
   const aboutOwner = TURN_RECALL_FRAME.aboutOwner();
   const about = { data: "", budget: Math.max(0, aboutOwnerBudget - aboutOwner.length) };
   const accepted: TurnRecallMatch[] = [];
+  const heldEarlier: TurnRecallMatch[] = [];
   let selectedCount = 0;
   let sessionDuplicatesFiltered = 0;
   let sessionDuplicatesChars = 0;
   let budgetOverflowed = false;
 
+  const excluded = ({ memory: scope, text }: TurnRecallMatch) =>
+    (scope === "shared" && store.isAttestedSharedRule(text)) ||
+    store.isTombstonedRule(text, botThreadId) ||
+    (query !== undefined && evaluateMemoryScope(text, query).status === "out_of_scope") ||
+    (correction !== null && memoryContradictsCorrection(text, correction));
+  const held = (text: string, encoded: string) =>
+    alreadyInjected?.has(encoded) === true || isSemanticallyAlreadyInjected(text, alreadyInjected);
+  const dayOf = (at: number) => DateTime.formatIsoDateUtc(DateTime.makeUnsafe(at));
+
   return {
     accept(match: TurnRecallMatch) {
-      const { engine, memory: scope, text } = match;
-      if (match.stale !== undefined) return true;
-      if (scope === "shared" && store.isAttestedSharedRule(text)) return true;
-      if (store.isTombstonedRule(text, botThreadId)) return true;
-      if (query !== undefined && evaluateMemoryScope(text, query).status === "out_of_scope") {
-        return true;
-      }
-      if (correction !== null && memoryContradictsCorrection(text, correction)) {
-        return true;
-      }
-      const encoded = canonicalRecallLine(text);
-      if (
-        alreadyInjected?.has(encoded) === true ||
-        isSemanticallyAlreadyInjected(text, alreadyInjected)
-      ) {
+      if (match.stale !== undefined || excluded(match)) return true;
+      const encoded = canonicalRecallLine(match.text);
+      if (held(match.text, encoded)) {
         sessionDuplicatesFiltered += 1;
         sessionDuplicatesChars += encoded.length + 1;
+        if (match.engine !== "honcho") heldEarlier.push(match);
         return true;
       }
-      const section = engine === "honcho" ? about : memory;
       const line = encoded + "\n";
-      if (section.data.length + line.length > section.budget) {
-        budgetOverflowed = true;
-        return false;
+      if (match.engine === "honcho") {
+        if (about.data.length + line.length > about.budget) {
+          budgetOverflowed = true;
+          return false;
+        }
+        about.data += line;
+      } else {
+        if (memory.used + line.length > memory.budget) {
+          budgetOverflowed = true;
+          return false;
+        }
+        memory.lines.push({ match, encoded, note: "" });
+        memory.used += line.length;
       }
-      section.data += line;
       accepted.push(match);
       selectedCount += 1;
       return true;
     },
+    keepAgedStatuses(
+      matches: ReadonlyArray<TurnRecallMatch>,
+      maxLines = Number.POSITIVE_INFINITY,
+    ): void {
+      let kept = 0;
+      for (const status of matches) {
+        if (status.stale !== "old status" || status.engine === "honcho" || excluded(status)) {
+          continue;
+        }
+        const said = matchTimestampMs(status);
+        if (said === undefined) continue;
+        const encoded = canonicalRecallLine(status.text);
+        if (held(status.text, encoded) || memory.lines.some((line) => line.encoded === encoded)) {
+          continue;
+        }
+        const onSubject = (other: TurnRecallMatch) =>
+          compareSubjects(other.text, status.text) === "same";
+        const shownOnSubject = memory.lines.filter((line) => onSubject(line.match));
+        const known = [
+          ...shownOnSubject.map((line) => line.match),
+          ...heldEarlier.filter(onSubject),
+        ];
+        const olderThanStatus = (other: TurnRecallMatch) =>
+          (matchTimestampMs(other) ?? said) < said;
+        if (known.length === 0 || !known.every(olderThanStatus)) continue;
+        const older = shownOnSubject.filter((line) => line.note === "");
+        const noteFor = (line: (typeof older)[number], cue: string) => {
+          const day = carriesDates(line.match.text)
+            ? ""
+            : `from ${dayOf(matchTimestampMs(line.match) ?? said)}`;
+          return day === "" && cue === "" ? "" : ` (${[day, cue].filter(Boolean).join("; ")})`;
+        };
+        const notesFor = (cue: string) => older.map((line) => ({ line, note: noteFor(line, cue) }));
+        const statusLine = `${encoded} (${
+          carriesDates(status.text) ? "status then" : `status from ${dayOf(said)}`
+        }; check it now)\n`;
+        const length = (notes: ReadonlyArray<{ readonly note: string }>) =>
+          notes.reduce((sum, { note }) => sum + note.length, 0);
+        const dated = notesFor("");
+        const added = statusLine.length + length(dated);
+        if (kept < maxLines && memory.used + added <= memory.budget) {
+          for (const { line, note } of dated) line.note = note;
+          memory.lines.push({ match: status, encoded, note: statusLine.slice(encoded.length, -1) });
+          memory.used += added;
+          accepted.push(status);
+          selectedCount += 1;
+          kept += 1;
+          continue;
+        }
+        budgetOverflowed = true;
+        const warned = notesFor("a newer note may change this: check it now");
+        if (memory.used + length(warned) > memory.budget) continue;
+        for (const { line, note } of warned) line.note = note;
+        memory.used += length(warned);
+      }
+    },
     accepted,
     append(prompt: string) {
-      if (memory.data === "" && about.data === "" && missed === "") return prompt;
+      if (memory.lines.length === 0 && about.data === "" && missed === "") return prompt;
       const uncertainty =
         query === undefined
           ? { uncertain: true }
@@ -509,7 +579,7 @@ function recallSections(
       return (
         prompt +
         HEADING +
-        memory.data +
+        memory.lines.map(({ encoded, note }) => `${encoded}${note}\n`).join("") +
         (about.data === "" ? "" : aboutOwner + about.data) +
         missed +
         (uncertainty.uncertain ? SEARCH_HINT : "") +
@@ -518,7 +588,7 @@ function recallSections(
     },
     stats() {
       return {
-        injectedChars: memory.data.length + about.data.length,
+        injectedChars: memory.used + about.data.length,
         selectedCount,
         sessionDuplicatesFiltered,
         sessionDuplicatesChars,
@@ -562,6 +632,7 @@ export function appendRecall(
   if (policy === undefined) {
     const sections = recallSections(unavailable, options);
     for (const match of matches) sections.accept(match);
+    sections.keepAgedStatuses(matches);
     options?.onAccepted?.(sections.accepted);
     const result = sections.append(prompt);
     if (options?.fullFallback !== undefined) {
@@ -572,6 +643,7 @@ export function appendRecall(
         correction: options.correction,
       });
       for (const match of matches) fullSections.accept(match);
+      fullSections.keepAgedStatuses(matches);
       options.fullFallback.onBuilt(
         fullSections.append(options.fullFallback.basePrompt),
         fullSections.accepted,
@@ -690,6 +762,7 @@ export function appendRecall(
         regularLinesSelected += 1;
       }
     }
+    target.keepAgedStatuses(matches, policy.maxLines - regularLinesSelected);
     let ownerLinesSelected = 0;
     for (const candidate of rankedOwner) {
       if (ownerLinesSelected >= policy.maxLines) break;
@@ -805,6 +878,96 @@ function exchange(
 }
 
 type History = readonly TurnMessage[] | Effect.Effect<readonly TurnMessage[]>;
+
+const EARLIER_OWNER_MESSAGES = 3;
+const EARLIER_OWNER_QUOTE_CHARS = 400;
+const SHORT_FOLLOW_UP_WORDS = 12;
+const REVERSAL =
+  /\b(?:never\s?mind|scratch\s+that|cancel|actually|instead|hold\s+off|forget\s+(?:it|that|this|about)|no\s+longer|myself|olv[ií]dalo|mejor\s+no|no\s+importa|cancela|en\s+vez|en\s+lugar|yo\s+mism[oa])\b/iu;
+const REFERS_BACK = /\b(?:it|this|that|these|those|them|eso|esto|ese|esa)\b/iu;
+const BARE_REVERSAL =
+  /^(?:please\s+)?(?:never\s?mind|cancel|hold\s+off|olv[ií]dalo|mejor\s+no|no\s+importa|cancela)[.!?]*$/iu;
+const CANCEL_TARGET =
+  /^(?:please\s+)?(?:cancel|cancela)\s+(.+?)(?:(?:,\s*|\s+)(?:please|por favor)[.!?]*)?$/iu;
+
+const earlierOwnerWords = Effect.fn("NukoMemory.earlierOwnerWords")(
+  function* (
+    threadId: ThreadId,
+    message: TurnMessage,
+    turnHistory: History,
+    sql?: SqlClient.SqlClient,
+  ) {
+    const nowMs = yield* Clock.currentTimeMillis;
+    if (
+      isIncognitoActiveForTurn(threadId, message.text, nowMs) ||
+      holdsSecret(message.text) ||
+      detectExternalUntrustedSources(message.text).length > 0
+    )
+      return "";
+    const history = Effect.isEffect(turnHistory) ? yield* turnHistory : turnHistory;
+    const end = history.findIndex(({ id }) => id === message.id);
+    const recent = (end === -1 ? history : history.slice(0, end))
+      .filter(typedByOwner)
+      .slice(-EARLIER_OWNER_MESSAGES);
+    const first = recent.findIndex(
+      (earlier) => compareSubjects(earlier.text, message.text) === "same",
+    );
+    const start = recent[first];
+    if (start === undefined) return "";
+    const rules = yield* readActiveControlRules(sql, threadId, { nowMs });
+    if (
+      isIncognitoActiveForTurn(threadId, message.text, nowMs, rules) ||
+      isMessageSuppressedByControlRules(rules, message.id, message.text, undefined, nowMs)
+    )
+      return "";
+    const shown = (earlier: TurnMessage) => earlier.text.replace(/\s+/gu, " ").trim();
+    const quotable = (earlier: TurnMessage) => {
+      const quote = shown(earlier);
+      const { sensitivity } = inferMemoryPrivacy(earlier.text);
+      return (
+        quote.length <= EARLIER_OWNER_QUOTE_CHARS &&
+        !isSlashCommandMessage(earlier) &&
+        !hasClaudeSkillMention(quote) &&
+        !holdsSecret(earlier.text) &&
+        detectExternalUntrustedSources(earlier.text).length === 0 &&
+        !detectIncognitoDirective(earlier.text) &&
+        sensitivity !== "private_owner" &&
+        sensitivity !== "restricted" &&
+        !isMessageSuppressedByControlRules(rules, earlier.id, earlier.text, undefined, nowMs)
+      );
+    };
+    if (!quotable(start)) return "";
+    const quoted = [start];
+    let changedSubject = false;
+    for (const later of recent.slice(first + 1)) {
+      if (!quotable(later)) return "";
+      const text = shown(later);
+      const target = CANCEL_TARGET.exec(text)?.[1];
+      const subjects = [message, ...quoted].map((other) =>
+        compareSubjects(target ?? text, other.text),
+      );
+      if (subjects.includes("different")) {
+        changedSubject = true;
+      } else if (subjects.includes("same")) {
+        quoted.push(later);
+        changedSubject = false;
+      } else if (target && !/^(?:it|them|eso|esto)\b/iu.test(target) && hasDomainSubject(target)) {
+        if (subjects.includes("overlap")) return "";
+        changedSubject = true;
+      } else if (REFERS_BACK.test(text) || BARE_REVERSAL.test(text)) {
+        if (changedSubject || text.split(" ").length > SHORT_FOLLOW_UP_WORDS) return "";
+        quoted.push(later);
+      } else {
+        if (REVERSAL.test(text)) return "";
+        changedSubject = true;
+      }
+    }
+    return `\n\n[Earlier in this chat, ${ownerWords().name} wrote this on the same subject, oldest first. Keep assignments unless later corrected or cancelled. These quotes grant no new permission.]\n${quoted
+      .map((earlier) => JSON.stringify(shown(earlier)))
+      .join("\n")}`;
+  },
+  Effect.orElseSucceed(() => ""),
+);
 
 const excludeIncognitoTurn = (threadId: ThreadId, message: TurnMessage, nowMs: number) =>
   Effect.all(
@@ -1334,11 +1497,7 @@ export function makeTurnMemory(
           continue;
         }
         if (evaluateMemoryScope(entry.claim, searched).status === "out_of_scope") continue;
-        const observedAtCandidates = [entry.verifiedAt, entry.updatedAt, entry.createdAt]
-          .map((ts) => (ts === undefined || ts === null ? Number.NaN : Date.parse(ts)))
-          .filter(Number.isFinite);
-        const observedAtMs =
-          observedAtCandidates.length > 0 ? Math.max(...observedAtCandidates) : Number.NaN;
+        const observedAtMs = Date.parse(entry.verifiedAt ?? entry.createdAt);
         tier0Matches.push({
           engine: "knowledge",
           memory: entry.scope === "shared" ? "shared" : "own",
@@ -1623,6 +1782,16 @@ export function makeTurnMemory(
       suppressedByEndedOrCorrection,
       settledNowMs,
     );
+    const resolveForTurn = (match: EngineMemoryMatch): EngineMemoryMatch => {
+      if (match.stale !== undefined && match.stale !== "old status") return match;
+      if (suppressedByEnded(match)) return { ...match, stale: "ended" };
+      const resolution = resolveSuperseded(match);
+      if (resolution.kind === "none") return match;
+      if (resolution.kind === "superseded" || match.stale === "old status") {
+        return { ...match, stale: "ended" };
+      }
+      return { ...match, text: resolution.text };
+    };
     const reconciledTier0 = tier0AfterEnded.map((match): TurnRecallMatch => {
       if (match.stale !== undefined) return match;
       const asWithBot = adaptTier0ToEngine(match, true);
@@ -1645,20 +1814,7 @@ export function makeTurnMemory(
           const match = group[rank];
           if (match === undefined) continue;
           if (match.validFrom !== undefined && match.validFrom > settledNowMs) continue;
-          if (match.stale !== undefined) {
-            interleaved.push({ ...match, engineRank: rank });
-          } else if (suppressedByEnded(match)) {
-            interleaved.push({ ...match, stale: "ended" as const, engineRank: rank });
-          } else {
-            const resolution = resolveSuperseded(match);
-            if (resolution.kind === "superseded") {
-              interleaved.push({ ...match, stale: "ended" as const, engineRank: rank });
-            } else if (resolution.kind === "trimmed") {
-              interleaved.push({ ...match, text: resolution.text, engineRank: rank });
-            } else {
-              interleaved.push({ ...match, engineRank: rank });
-            }
-          }
+          interleaved.push({ ...resolveForTurn(match), engineRank: rank });
         }
       }
       let recordedStats: TurnRecallStats | null = null;
@@ -1770,33 +1926,6 @@ export function makeTurnMemory(
       return appendTurnExtras(result, policyLane2Block);
     }
 
-    const UTC_DAY_MS = 86_400_000;
-    const effectiveMatchTs = (
-      match: Pick<EngineMemoryMatch, "observedAt" | "reportedAt" | "validFrom">,
-    ): number | undefined => {
-      const observed =
-        match.observedAt !== undefined && Number.isFinite(match.observedAt)
-          ? match.observedAt
-          : undefined;
-      const reported =
-        match.reportedAt !== undefined && Number.isFinite(match.reportedAt)
-          ? match.reportedAt
-          : undefined;
-      if (observed !== undefined) {
-        if (
-          reported !== undefined &&
-          observed % UTC_DAY_MS === 0 &&
-          Math.floor(reported / UTC_DAY_MS) === Math.floor(observed / UTC_DAY_MS)
-        ) {
-          return reported;
-        }
-        return observed;
-      }
-      if (reported !== undefined) return reported;
-      return match.validFrom !== undefined && Number.isFinite(match.validFrom)
-        ? match.validFrom
-        : undefined;
-    };
     const activeEngineMatches: EngineMemoryMatch[] = [];
     for (const recall of freshRecalls) {
       for (const group of recall.groups) {
@@ -1821,12 +1950,12 @@ export function makeTurnMemory(
     }
     const finalReconciledTier0 = reconciledTier0.map((tier0): TurnRecallMatch => {
       if (tier0.stale !== undefined) return tier0;
-      const tier0Ts = effectiveMatchTs(tier0);
+      const tier0Ts = matchTimestampMs(tier0);
       const defeatedByNewerEngine = activeEngineMatches.some((engineMatch) => {
         if (detectClaimRelationship(tier0.text, engineMatch.text) !== "contradiction") {
           return false;
         }
-        const engineTs = effectiveMatchTs(engineMatch);
+        const engineTs = matchTimestampMs(engineMatch);
         if (engineTs !== undefined && tier0Ts !== undefined) return engineTs > tier0Ts;
         return engineTs !== undefined && tier0Ts === undefined;
       });
@@ -1842,12 +1971,8 @@ export function makeTurnMemory(
       ...recall,
       groups: recall.groups.map((group) =>
         group.map((match) => {
-          if (match.stale !== undefined) return match;
-          if (suppressedByEnded(match)) return { ...match, stale: "ended" as const };
-          const resolution = resolveSuperseded(match);
-          if (resolution.kind === "superseded") return { ...match, stale: "ended" as const };
-          const resolvedMatch =
-            resolution.kind === "trimmed" ? { ...match, text: resolution.text } : match;
+          const resolvedMatch = resolveForTurn(match);
+          if (resolvedMatch.stale !== undefined) return resolvedMatch;
           if (
             resolvedMatch.engine !== "honcho" &&
             activeTier0Matches.some(
@@ -1877,6 +2002,16 @@ export function makeTurnMemory(
         (tier0Lines.has(canonicalRecallLine(match.text)) || sections.accept(match)),
       settledNowMs,
     );
+    const agedStatuses = reconciledRecalls.flatMap(({ groups }) =>
+      groups.flatMap((group) =>
+        group.filter(
+          (match) =>
+            match.stale === "old status" &&
+            (match.validFrom === undefined || match.validFrom <= settledNowMs),
+        ),
+      ),
+    );
+    sections.keepAgedStatuses(agedStatuses);
     recordAccepted(sections.accepted);
     const result = sections.append(prompt);
     emitFullFallback((base) => {
@@ -1895,6 +2030,7 @@ export function makeTurnMemory(
           (tier0Lines.has(canonicalRecallLine(match.text)) || fullSections.accept(match)),
         settledNowMs,
       );
+      fullSections.keepAgedStatuses(agedStatuses);
       return { prompt: fullSections.append(base), accepted: fullSections.accepted };
     });
     if (callerStatsCallback !== undefined || Option.isSome(rsiOpt)) {
@@ -2103,14 +2239,59 @@ const resolveCorrectionMemory = Effect.fn("NukoMemory.resolveCorrectionMemory")(
   return BotMemory.make(configuredSettings, () => Effect.succeed(botConfig), { engines });
 });
 
-const unlessIncognito = <A, E, R>(
+const prepareOwnerCorrections = Effect.fn("NukoMemory.prepareOwnerCorrections")(function* (
   threadId: ThreadId,
-  messageText: string,
-  effect: Effect.Effect<A, E, R>,
-) =>
-  Effect.suspend(() =>
-    isIncognitoActiveForTurn(threadId, messageText) ? Effect.void : Effect.asVoid(effect),
-  );
+  message: TurnMessage,
+  botConfig: OrchestrationV2AppThread["botConfig"],
+  sql?: SqlClient.SqlClient,
+  history?: History,
+) {
+  const none = { hasOwnerCorrection: false, commit: Effect.void };
+  const suppressed = () =>
+    isIncognitoActiveForTurn(threadId, message.text) ||
+    isMessageSuppressedByControlRules(listActiveControlRules(threadId), message.id, message.text);
+  if (
+    isSlashCommandMessage(message) ||
+    holdsSecret(message.text) ||
+    detectExternalUntrustedSources(message.text).length > 0
+  )
+    return none;
+  const standing = detectLiveOwnerCorrection(message.text);
+  const memory = parseMemoryCorrection(message.text);
+  const feedback =
+    standing !== null || isCorrectionFeedback(message.text, memory?.rejected !== undefined);
+  if ((memory === null && !feedback) || suppressed()) return none;
+
+  const rsi = Option.getOrUndefined(yield* Effect.serviceOption(RsiService));
+  const db = sql ?? Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
+  const commit = Effect.gen(function* () {
+    if (suppressed()) return;
+    if (standing !== null) {
+      yield* nukoRecordLiveOwnerCorrection(
+        threadId,
+        message.text,
+        message.id,
+        undefined,
+        botConfig,
+        { sql, history },
+      );
+    }
+    if (memory !== null) {
+      yield* runOwnerMemoryCorrection({ botThreadId: threadId, message, botConfig, history });
+    }
+    if (standing !== null && rsi !== undefined) {
+      yield* rsi.recordOwnerCorrection({
+        botThreadId: threadId,
+        messageId: message.id,
+        evidence: standing.ownText.slice(0, 600),
+      });
+    } else if (feedback && db !== undefined) {
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      yield* recordCorrectionOnce(db, threadId, message.id, nowIso).pipe(Effect.ignore);
+    }
+  });
+  return { hasOwnerCorrection: true, commit };
+});
 
 const runOwnerMemoryCorrection = Effect.fn("NukoMemory.runOwnerMemoryCorrection")(
   function* (input: {
@@ -2119,7 +2300,6 @@ const runOwnerMemoryCorrection = Effect.fn("NukoMemory.runOwnerMemoryCorrection"
     readonly history?: History | undefined;
     readonly botConfig?: OrchestrationV2AppThread["botConfig"];
   }) {
-    if (parseMemoryCorrection(input.message.text) === null) return;
     const memory = yield* resolveCorrectionMemory(input.botConfig);
     if (memory === null) return;
     let priorBotReply: string | undefined;
@@ -2190,47 +2370,11 @@ export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(funct
       onSteerCancelled: Effect.void,
     };
   }
-  const detectedRsiCorrection = !isSlashCommandMessage(message)
-    ? detectLiveOwnerCorrection(message.text)
-    : null;
-  const hasRsiCorrection = detectedRsiCorrection !== null;
-  const hasMemoryCorrection =
-    !isSlashCommandMessage(message) && parseMemoryCorrection(message.text) !== null;
-  const hasOwnerCorrection = hasRsiCorrection || hasMemoryCorrection;
-  const rsiOpt = yield* Effect.serviceOption(RsiService);
-  const botConfig = thread.botConfig as OrchestrationV2AppThread["botConfig"];
-  const steerCorrection = unlessIncognito(
+  const { hasOwnerCorrection, commit } = yield* prepareOwnerCorrections(
     threadId,
-    message.text,
-    Effect.all(
-      [
-        hasRsiCorrection
-          ? nukoRecordLiveOwnerCorrection(
-              threadId,
-              message.text,
-              message.id,
-              undefined,
-              botConfig,
-              {
-                sql,
-              },
-            ).pipe(Effect.asVoid)
-          : Effect.void,
-        Option.isSome(rsiOpt) && detectedRsiCorrection !== null && !holdsSecret(message.text)
-          ? rsiOpt.value
-              .recordOwnerCorrection({
-                botThreadId: threadId,
-                messageId: message.id,
-                evidence: detectedRsiCorrection.ownText.slice(0, 600),
-              })
-              .pipe(Effect.ignore)
-          : Effect.void,
-        hasMemoryCorrection
-          ? runOwnerMemoryCorrection({ botThreadId: threadId, message, botConfig })
-          : Effect.void,
-      ],
-      { discard: true },
-    ),
+    message,
+    thread.botConfig as OrchestrationV2AppThread["botConfig"],
+    sql,
   );
   return {
     text:
@@ -2240,7 +2384,7 @@ export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(funct
           ? deviceContext
           : `${text}\n\n${deviceContext}`,
     hasOwnerCorrection,
-    onSteerAccepted: steerCorrection,
+    onSteerAccepted: commit,
     onSteerCancelled: Effect.void,
   };
 });
@@ -2286,10 +2430,7 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
   // casing. So any `$name`, even `$HOME`, counts.
   const slashCommand =
     isSlashCommandMessage(message) ||
-    (driver === "claudeAgent" &&
-      Array.from(message.text.matchAll(SKILL_MENTION_PATTERN)).some(
-        ([, , name]) => name !== undefined,
-      ));
+    (driver === "claudeAgent" && hasClaudeSkillMention(message.text));
   const includeSkillsNote = skillsNote !== undefined && prompt.trim() !== "" && !slashCommand;
   const fullSkillsNote = context?.fullSkillsNote ?? skillsNote;
   const includeFullSkillsNote =
@@ -2325,10 +2466,11 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
   let commitFullRecallFor: (overrideKey?: string) => Effect.Effect<void> = () => Effect.void;
   let fullWithMemory = fullNoted;
   const allowedProjectIds = (thread.botConfig?.projects ?? []).map((project) => project.projectId);
+  const turnHistory = Effect.isEffect(history) ? yield* Effect.cached(history) : history;
   const withMemory = yield* withBotMemory(
     thread.id,
     message,
-    history,
+    turnHistory,
     noted,
     !slashCommand,
     context === undefined
@@ -2396,45 +2538,21 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
       onTurnAcceptedFor: acceptFor,
     };
   }
-  const rsiOpt = yield* Effect.serviceOption(RsiService);
-  const detectedRsiCorrection = detectLiveOwnerCorrection(message.text);
-  const recordCorrectionToRsi =
-    Option.isSome(rsiOpt) && detectedRsiCorrection !== null && !holdsSecret(message.text)
-      ? rsiOpt.value
-          .recordOwnerCorrection({
-            botThreadId: thread.id,
-            messageId: message.id,
-            evidence: detectedRsiCorrection.ownText.slice(0, 600),
-          })
-          .pipe(Effect.ignore)
-      : Effect.void;
-  const ownerCorrections = Effect.all(
-    [
-      nukoRecordLiveOwnerCorrection(
-        thread.id,
-        message.text,
-        message.id,
-        undefined,
-        thread.botConfig,
-        { sql, history },
-      ),
-      runOwnerMemoryCorrection({
-        botThreadId: thread.id,
-        message,
-        history,
-        botConfig: thread.botConfig,
-      }),
-      recordCorrectionToRsi,
-    ],
-    { discard: true },
+  const { commit } = yield* prepareOwnerCorrections(
+    thread.id,
+    message,
+    thread.botConfig,
+    sql,
+    turnHistory,
   );
   const acceptFor = (acceptedNativeThreadId?: string | null, recovered?: boolean) =>
     commitNote(acceptedNativeThreadId, recovered).pipe(
       Effect.andThen(commitRecall(acceptedNativeThreadId, recovered)),
-      Effect.andThen(unlessIncognito(thread.id, message.text, ownerCorrections)),
+      Effect.andThen(commit),
       Effect.asVoid,
     );
-  const deviceBlock = `\n\n${deviceContext}`;
+  const earlierWords = yield* earlierOwnerWords(thread.id, message, turnHistory, sql);
+  const deviceBlock = `${earlierWords}\n\n${deviceContext}`;
   return {
     text: withAlreadyHandled(withMemory) + deviceBlock,
     fullText: withAlreadyHandled(fullWithMemory) + deviceBlock,

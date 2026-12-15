@@ -736,6 +736,22 @@ const splitClauses = (ownText: string): ReadonlyArray<string> =>
     .map((part) => part.trim())
     .filter((part) => part !== "");
 
+export function isCorrectionFeedback(messageText: string, rejectedChoice: boolean): boolean {
+  const ownText = extractOwnerOwnText(messageText);
+  if (ownText === null || CONDITIONAL_OR_TEMPORARY_RE.test(ownText)) return false;
+  const text = ownText.replace(QUOTED_SPEECH_SPAN_RE, " ").trim();
+  return (
+    (rejectedChoice &&
+      /^(?:no[,! ]+)?(?:use|open|switch to|not|why|stop|don't|do not|never)\b/iu.test(text)) ||
+    /^i already (?:told|asked) you (?:not )?to \S/iu.test(text) ||
+    /^you(?:'re| are| keep) (?:still )?using (?:old|stale|outdated) (?:information|info|facts|data)\b/iu.test(
+      text,
+    ) ||
+    /^why are you asking (?:me )?[^?]{0,100}\?\s*i already approved\b/iu.test(text) ||
+    /^stop asking (?:me )?for approval[.!]*$/iu.test(text)
+  );
+}
+
 const matchGeneralStandingCorrection = (
   clause: string,
   ownText: string,

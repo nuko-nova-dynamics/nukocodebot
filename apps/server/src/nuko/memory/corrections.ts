@@ -4,7 +4,12 @@ import * as Effect from "effect/Effect";
 
 import { ownerWords } from "../owner.ts";
 import { cachedServiceAccountMappings, type ServiceAccountMapping } from "../serviceAccounts.ts";
-import { getAttachedMemoryControlSql, resetMemoryControlStoreForTest } from "./controlRules.ts";
+import {
+  getAttachedMemoryControlSql,
+  isMessageSuppressedByControlRules,
+  listActiveControlRules,
+  resetMemoryControlStoreForTest,
+} from "./controlRules.ts";
 import { type MemoryMatch, invalidateTurnRecallCache } from "./engines.ts";
 import { nearDuplicate, stripRecallMetaSuffix } from "./hygiene.ts";
 import { mirrorStructuredFactToKnowledge } from "./modalityRouter.ts";
@@ -1043,18 +1048,29 @@ export const reconcileOwnerMemoryCorrection = Effect.fn("NukoMemory.reconcileOwn
         scope: replacementScope,
         source: ownerWords().name,
       });
-      if (!holdsSecret(scopedFact) && !alreadyHeld("own", scopedFact)) {
-        const ok = yield* input.memory.remember(input.botThreadId, scopedFact).pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => {
-            hadFailure = true;
-            return false;
-          }),
-        );
+      if (!holdsSecret(scopedFact)) {
+        const held = alreadyHeld("own", scopedFact);
+        const ok =
+          held ||
+          (yield* input.memory.remember(input.botThreadId, scopedFact).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => {
+              hadFailure = true;
+              return false;
+            }),
+          ));
         if (ok) {
-          saved.push(scopedFact);
+          if (!held) saved.push(scopedFact);
           const attachedSql = getAttachedMemoryControlSql();
-          if (attachedSql !== undefined) {
+          if (
+            attachedSql !== undefined &&
+            !isMessageSuppressedByControlRules(
+              listActiveControlRules(input.botThreadId),
+              input.messageId,
+              scopedFact,
+              replacementScope,
+            )
+          ) {
             yield* mirrorStructuredFactToKnowledge(attachedSql, {
               botThreadId: input.botThreadId,
               memory: "own",

@@ -1571,7 +1571,17 @@ describe("RsiService persistent lifecycle", () => {
           messageId: "owner-corr-1",
           evidence: "Never run heavy builds on the local MacBook; always use instabox.",
         });
-        const afterFirstCorr = (yield* rsi.getBotSnapshot(BOT_A)).behaviorPolicy.strategies.find(
+        const afterRetry = yield* rsi.getBotSnapshot(BOT_A);
+        const corrections = yield* rsi.listLiveEvalCases({ botThreadId: BOT_A });
+        assert.strictEqual(
+          afterRetry.weaknesses.find((w) => w.source === "correction")?.frequency,
+          1,
+        );
+        assert.strictEqual(
+          corrections.find((c) => c.source === "owner_correction")?.occurrences,
+          1,
+        );
+        const afterFirstCorr = afterRetry.behaviorPolicy.strategies.find(
           (s) => s.id === "strat-hurting",
         )!;
         assert.strictEqual(afterFirstCorr.harmfulCount, 1);

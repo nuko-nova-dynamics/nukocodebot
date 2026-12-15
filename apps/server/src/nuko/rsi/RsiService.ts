@@ -150,7 +150,6 @@ import {
   getImprovement,
   getImprovementApprovalMeta,
   getRsiBudget,
-  hasTelemetryRow,
   insertEvaluationRun,
   insertImprovement,
   listActiveImprovementsAllBots,
@@ -167,7 +166,7 @@ import {
   readTelemetrySummary,
   readTelemetryWindowMetrics,
   recordAvoidedWorkRow,
-  recordTelemetryRow,
+  recordCorrectionOnce,
   saveImprovement,
   savePolicyCheckpoint,
   setImprovementApprovalQuestionId,
@@ -1544,40 +1543,22 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
     if (cleanEvidence === null) return;
     const nowIso = DateTime.formatIso(yield* DateTime.now);
 
-    yield* upsertWeakness(sql, {
-      id: yield* makeId("wk"),
-      botThreadId: input.botThreadId,
-      domain: "behavior",
-      source: "correction",
-      title: "Owner correction captured in live chat",
-      evidence: cleanEvidence,
-      fingerprint: normalizeFingerprint("behavior", "Owner correction captured in live chat"),
-      severity: 4,
-      nowIso,
-    }).pipe(Effect.ignore);
-
-    // Deduplicate correction telemetry AND behavior strategy scoring in a single transaction so
-    // concurrent deliveries cannot double-increment harmfulCount and a scoring failure rolls back
-    // the telemetry row so retries still score cleanly.
-    const dedupId = `corr-${input.messageId.replace(/[^a-zA-Z0-9:_-]/gu, "").slice(0, 80) || (yield* makeId("msg"))}`;
-    yield* sql
+    // Retrying a delivery must not teach the Bot that the owner corrected it twice.
+    const recorded = yield* sql
       .withTransaction(
         Effect.gen(function* () {
-          const alreadyRecorded = yield* hasTelemetryRow(sql, dedupId);
-          if (alreadyRecorded) return;
-          yield* recordTelemetryRow(sql, {
-            id: dedupId,
+          if (!(yield* recordCorrectionOnce(sql, input.botThreadId, input.messageId, nowIso)))
+            return false;
+          yield* upsertWeakness(sql, {
+            id: yield* makeId("wk"),
             botThreadId: input.botThreadId,
-            threadId: input.botThreadId,
-            category: "chat",
-            inputTokens: 0,
-            outputTokens: 0,
-            usdCost: 0,
-            correctionOccurred: true,
-            outcome: "completed",
-            startedAt: nowIso,
-            ignoreOnConflict: false,
-            createdAt: nowIso,
+            domain: "behavior",
+            source: "correction",
+            title: "Owner correction captured in live chat",
+            evidence: cleanEvidence,
+            fingerprint: normalizeFingerprint("behavior", "Owner correction captured in live chat"),
+            severity: 4,
+            nowIso,
           });
           yield* applyBehaviorStrategyFeedbackTx({
             botThreadId: input.botThreadId,
@@ -1587,27 +1568,26 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
             reason: "Contradicted authenticated owner correction",
             nowIso,
           });
+          const topicTokens = [...new Set(tokenizeForMatching(cleanEvidence))].slice(0, 12);
+          yield* upsertLiveEvalCase(sql, {
+            id: yield* makeId("lec"),
+            botThreadId: input.botThreadId,
+            domain: "behavior",
+            source: "owner_correction",
+            fingerprint: normalizeLiveEvalFingerprint("owner_correction", cleanEvidence),
+            summary: `Owner correction: ${cleanEvidence.slice(0, 240)}`,
+            payload: {
+              kind: "owner_correction",
+              correctionText: cleanEvidence,
+              topicTokens,
+            },
+            nowIso,
+          });
+          return true;
         }),
       )
-      .pipe(Effect.ignore);
-
-    const topicTokens = [...new Set(tokenizeForMatching(cleanEvidence))].slice(0, 12);
-    yield* upsertLiveEvalCase(sql, {
-      id: yield* makeId("lec"),
-      botThreadId: input.botThreadId,
-      domain: "behavior",
-      source: "owner_correction",
-      fingerprint: normalizeLiveEvalFingerprint("owner_correction", cleanEvidence),
-      summary: `Owner correction: ${cleanEvidence.slice(0, 240)}`,
-      payload: {
-        kind: "owner_correction",
-        correctionText: cleanEvidence,
-        topicTokens,
-      },
-      nowIso,
-    }).pipe(Effect.ignore);
-
-    yield* notify(input.botThreadId);
+      .pipe(Effect.orElseSucceed(() => false));
+    if (recorded) yield* notify(input.botThreadId);
   });
 
   const dismissWeakness = Effect.fn("NukoRsi.dismissWeakness")(function* (
