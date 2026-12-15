@@ -505,14 +505,29 @@ export const OpenCodeDriver: ProviderDriver<
     yield* Stream.runForEach(openCode2Server.connections, (connection) =>
       followScans(connection).pipe(Effect.andThen(followMachineCatalog(connection))),
     ).pipe(Effect.forkScoped);
+    // A server's first catalog can be its startup snapshot: OpenCode lists its built-in models
+    // before it loads the config's providers, and nothing marks the moment it is done. So only a
+    // check that reads a server an earlier check read too can show a model is gone.
+    let catalogServer: number | undefined;
+    let checkedCatalogServer: number | undefined;
     const loadOpenCode2Models = yield* makeOpenCode2ModelLoader(
       openCode2Server.withConnection((connection) =>
         followMachineCatalog(connection).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              catalogServer = connection.verifiedAt;
+            }),
+          ),
           Effect.andThen(loadOpenCode2Catalog(connection.client, machineDirectory(connection))),
         ),
       ),
       processEnv,
     );
+    const catalogFromNewServer = Effect.sync(() => {
+      const fresh = catalogServer !== checkedCatalogServer;
+      checkedCatalogServer = catalogServer;
+      return fresh;
+    });
     const listOpenCode2Workspace = (cwd: string) =>
       openCode2Server.withConnection((connection) =>
         Effect.gen(function* () {
@@ -657,11 +672,15 @@ export const OpenCodeDriver: ProviderDriver<
       },
       { concurrency: "unbounded" },
     ).pipe(
-      Effect.map(({ provider, usageLimits, installedVersion }) => ({
-        ...provider,
-        usageLimits,
-        ...(installedVersion === undefined ? {} : { installedVersion }),
-      })),
+      Effect.zipWith(
+        catalogFromNewServer,
+        ({ provider, usageLimits, installedVersion }, fresh) => ({
+          ...provider,
+          usageLimits,
+          ...(installedVersion === undefined ? {} : { installedVersion }),
+          ...(fresh ? { modelsIncomplete: true } : {}),
+        }),
+      ),
       Effect.map(stampIdentity),
       Effect.provideService(OpenCodeServerOwner.OpenCodeServerOwner, serverOwner),
       Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCodeRuntime),

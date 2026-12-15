@@ -38,7 +38,8 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import {
   makeNukoBackupModel,
   nukoBackupStarterOrigin,
-  nukoRoutineModelFallback,
+  nukoResolveRoutineModel,
+  NukoRoutineModelUnavailableError,
 } from "./backupModel.ts";
 import { nukoQuestionAnswerMessageId } from "./botChat/answerMessage.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
@@ -330,36 +331,66 @@ it.effect("leaves a Bot without a backup, a failed backup turn, or a stopped tur
   }).pipe(Effect.provide(layerTest)),
 );
 
-it("runs a routine whose model is gone on its Bot's model, and says so", () => {
-  const routineModel = { instanceId: claude, model: "claude-sonnet-4-5" } satisfies ModelSelection;
-  const providers = [provider(claude, [main.model]), provider(codex, [backup.model])];
-  const fallback = nukoRoutineModelFallback(providers, routineModel, main);
-  assert.deepEqual(fallback?.modelSelection, main);
-  assert.include(fallback?.note ?? "", "claude-sonnet-4-5");
-  assert.isNull(
-    nukoRoutineModelFallback(
-      [provider(claude, [main.model], "unauthenticated"), provider(codex, [backup.model])],
-      routineModel,
-      backup,
-    ),
-  );
-  assert.isNull(nukoRoutineModelFallback(providers, main, backup));
+const routineModel = { instanceId: claude, model: "claude-sonnet-4-5" } satisfies ModelSelection;
+const probedRegistry = (probed: ReadonlyArray<ServerProvider>, probes: Array<string>) =>
+  Layer.mock(ProviderRegistry)({
+    getProviders: Effect.succeed(probed),
+    refreshInstance: (instanceId) =>
+      Effect.sync(() => probes.push(instanceId)).pipe(Effect.as(probed)),
+    streamChanges: Stream.empty,
+  });
+const stale = [provider(claude, [main.model]), provider(codex, [backup.model])];
 
-  // A routine's own fallback wins over the Bot's model while it can answer.
-  const ownFallback = nukoRoutineModelFallback(providers, routineModel, main, backup);
-  assert.deepEqual(ownFallback?.modelSelection, backup);
-  assert.include(ownFallback?.note ?? "", "fallback model");
-  assert.deepEqual(
-    nukoRoutineModelFallback(
-      [provider(claude, [main.model]), provider(codex, [backup.model], "unauthenticated")],
-      routineModel,
-      main,
-      backup,
-    )?.modelSelection,
-    main,
-  );
-  assert.isNull(nukoRoutineModelFallback(providers, main, main, backup));
-});
+it.effect("runs a routine on its own model when probing again finds it", () =>
+  Effect.gen(function* () {
+    const probes: Array<string> = [];
+    const resolved = yield* nukoResolveRoutineModel(stale, routineModel, null).pipe(
+      Effect.provide(
+        probedRegistry(
+          [provider(claude, [main.model, routineModel.model]), provider(codex, [backup.model])],
+          probes,
+        ),
+      ),
+    );
+    assert.isNull(resolved);
+    assert.deepEqual(probes, [claude]);
+  }),
+);
+
+it.effect(
+  "fails a routine whose model is gone and that has no fallback, never using the Bot's",
+  () =>
+    Effect.gen(function* () {
+      const probes: Array<string> = [];
+      const error = yield* nukoResolveRoutineModel(stale, routineModel, null).pipe(
+        Effect.provide(probedRegistry(stale, probes)),
+        Effect.flip,
+      );
+      assert.instanceOf(error, NukoRoutineModelUnavailableError);
+      assert.include(error.message, "The routine's model claude-sonnet-4-5 isn't available");
+      assert.deepEqual(probes, [claude]);
+      const fallbackDown = yield* nukoResolveRoutineModel(stale, routineModel, backup).pipe(
+        Effect.provide(
+          probedRegistry(
+            [provider(claude, [main.model]), provider(codex, [backup.model], "unauthenticated")],
+            [],
+          ),
+        ),
+        Effect.flip,
+      );
+      assert.instanceOf(fallbackDown, NukoRoutineModelUnavailableError);
+    }),
+);
+
+it.effect("runs a routine whose model is gone on the fallback its owner set", () =>
+  Effect.gen(function* () {
+    const resolved = yield* nukoResolveRoutineModel(stale, routineModel, backup).pipe(
+      Effect.provide(probedRegistry(stale, [])),
+    );
+    assert.deepEqual(resolved?.modelSelection, backup);
+    assert.include(resolved?.note ?? "", "its fallback model, gpt-6.2-sol");
+  }),
+);
 
 it.effect("moves the queue on once the backup's turn finishes", () =>
   Effect.gen(function* () {

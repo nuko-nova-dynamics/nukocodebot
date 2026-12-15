@@ -24,6 +24,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
@@ -71,36 +72,81 @@ const modelName = (providers: ReadonlyArray<ServerProvider>, selection: ModelSel
   find(providers, selection)?.models.find((model) => model.slug === selection.model)?.name ??
   selection.model;
 
-/**
- * The model a routine with its own model runs on when the routine's provider no longer offers
- * that model: the routine's fallback when it can answer, else the Bot's when it can. Null: the
- * routine's model stands.
- */
+const unavailableReason = (
+  providers: ReadonlyArray<ServerProvider>,
+  selection: ModelSelection,
+): string | null => {
+  const provider = providers.find((candidate) => candidate.instanceId === selection.instanceId);
+  switch (nukoProviderTrouble(provider, selection.model)) {
+    case null:
+      return null;
+    case "model_removed":
+      return `${provider?.displayName ?? selection.instanceId} does not list it`;
+    case "signed_out":
+      return `${provider?.displayName ?? selection.instanceId} is signed out`;
+    default:
+      return provider === undefined
+        ? `this machine has no ${selection.instanceId} provider`
+        : `${provider.displayName ?? selection.instanceId} is down`;
+  }
+};
+
+export class NukoRoutineModelUnavailableError extends Schema.TaggedError<NukoRoutineModelUnavailableError>()(
+  "NukoRoutineModelUnavailableError",
+  { model: Schema.String, reason: Schema.String },
+) {
+  override get message(): string {
+    return `The routine's model ${this.model} isn't available: ${this.reason}.`;
+  }
+}
+
+export const isNukoRoutineModelUnavailable = Schema.is(NukoRoutineModelUnavailableError);
+
 export const nukoRoutineModelFallback = (
   providers: ReadonlyArray<ServerProvider>,
   routineModel: ModelSelection,
-  botModel: ModelSelection,
   routineFallback?: ModelSelection | null,
-): { readonly modelSelection: ModelSelection; readonly note: string } | null => {
+):
+  | { readonly modelSelection: ModelSelection; readonly note: string }
+  | NukoRoutineModelUnavailableError
+  | null => {
   if (nukoProviderTrouble(find(providers, routineModel), routineModel.model) !== "model_removed")
     return null;
-  if (
-    routineFallback != null &&
-    !modelSelectionsEqual(routineModel, routineFallback) &&
-    nukoProviderTrouble(find(providers, routineFallback), routineFallback.model) === null
-  ) {
-    return {
-      modelSelection: routineFallback,
-      note: `This routine's model, ${routineModel.model}, is no longer offered, so this run used its fallback model, ${modelName(providers, routineFallback)}.`,
-    };
-  }
-  if (modelSelectionsEqual(routineModel, botModel)) return null;
-  if (nukoProviderTrouble(find(providers, botModel), botModel.model) !== null) return null;
+  const reason = unavailableReason(providers, routineModel) ?? "its provider does not list it";
+  if (routineFallback == null || modelSelectionsEqual(routineModel, routineFallback))
+    return new NukoRoutineModelUnavailableError({
+      model: routineModel.model,
+      reason: `${reason}, and the routine has no fallback model`,
+    });
+  const fallbackTrouble = unavailableReason(providers, routineFallback);
+  if (fallbackTrouble !== null)
+    return new NukoRoutineModelUnavailableError({
+      model: routineModel.model,
+      reason: `${reason}, and its fallback model ${routineFallback.model} cannot answer either (${fallbackTrouble})`,
+    });
   return {
-    modelSelection: botModel,
-    note: `This routine's model, ${routineModel.model}, is no longer offered, so this run used the Bot's model, ${modelName(providers, botModel)}.`,
+    modelSelection: routineFallback,
+    note: `This routine's model, ${routineModel.model}, is no longer offered, so this run used its fallback model, ${modelName(providers, routineFallback)}.`,
   };
 };
+
+export const nukoResolveRoutineModel = Effect.fn("Nuko.resolveRoutineModel")(function* (
+  providers: ReadonlyArray<ServerProvider>,
+  routineModel: ModelSelection,
+  routineFallback?: ModelSelection | null,
+) {
+  let decision = nukoRoutineModelFallback(providers, routineModel, routineFallback);
+  if (decision === null) return null;
+  const registry = yield* Effect.serviceOption(ProviderRegistry);
+  if (Option.isSome(registry)) {
+    const refreshed = yield* registry.value
+      .refreshInstance(routineModel.instanceId)
+      .pipe(Effect.orElseSucceed(() => providers));
+    decision = nukoRoutineModelFallback(refreshed, routineModel, routineFallback);
+  }
+  if (isNukoRoutineModelUnavailable(decision)) return yield* decision;
+  return decision;
+});
 
 const BACKUP_MESSAGE_PREFIX = "nuko-backup:";
 
