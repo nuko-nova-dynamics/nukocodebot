@@ -858,6 +858,34 @@ describe("Bots-first layout", () => {
     await expect.element(dialog).not.toBeInTheDocument();
   });
 
+  it("leaves ⌘1 to a dialog that focus has not reached yet", async () => {
+    using _style = useStylesheet();
+    using _env = installFakeEnvironment([botThread(), plainThread()], { acceptCommands: true });
+    using _layout = useLayout("conversations");
+    await page.viewport(1280, 760);
+    const { router, screen } = await openApp(`/${ENVIRONMENT_ID}/plain-layout`);
+    await using _screen = screen;
+    await expect.element(segment(/^Threads/)).toHaveAttribute("aria-checked", "true");
+
+    openNewBotDialog(ENVIRONMENT_ID);
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog).toBeVisible();
+    const key = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: "1",
+      code: "Digit1",
+      metaKey: isMac,
+      ctrlKey: !isMac,
+    });
+    const leftAlone = document.body.dispatchEvent(key);
+    const pathname = router.history.location.pathname;
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(leftAlone).toBe(true);
+    expect(pathname).toBe(`/${ENVIRONMENT_ID}/plain-layout`);
+  });
+
   it("says a different Bot with the same name now gets a Home draft", async () => {
     using _style = useStylesheet();
     const standIn = { ...threadWithHistory("bot-stand-in", 1), title: "New Bot", botConfig: BOT };

@@ -80,8 +80,10 @@ export async function publishCatchUp(options: {
     main: string,
     moves: number,
   ) => Promise<{ commit: string } | { conflicts: readonly string[] }>;
+  dryRun?: boolean;
 }): Promise<
-  { commit: string; tree: string; base: string } | { conflicts: readonly string[]; base: string }
+  | { commit: string; tree: string; base: string; push?: string[] }
+  | { conflicts: readonly string[]; base: string }
 > {
   const { cwd, upstreamMain, maxMoves, beforePush, absorb } = options;
   let { commit, base, moves, acceptance } = options;
@@ -138,6 +140,7 @@ export async function publishCatchUp(options: {
       `${commit}:refs/heads/main`,
       `${accepted}:${acceptanceRef}`,
     ];
+    if (options.dryRun) return { commit, tree, base, push: args };
     const pushed = run(cwd, "git", args);
     if (pushed.status === 0) return { commit, tree, base };
     // A lease goes stale when main or the acceptance ref moves between the fetch and the push.

@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Standalone maintenance tooling.
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import {
   commandError,
@@ -22,6 +23,24 @@ type Suite = {
 type Report = { success: boolean; numFailedTests: number; testResults: Suite[] };
 type Side = "upstream" | "candidate";
 
+export const normalizeFailure = (message: string, repo: string) =>
+  [...new Set([NodeFS.realpathSync(NodeOS.tmpdir()), NodeOS.tmpdir()])]
+    .reduce(
+      (text, folder) =>
+        text
+          .replace(
+            new RegExp(
+              `${RegExp.escape(folder)}/([^/\\s'"]*[-_.])[A-Za-z0-9]{6}(?=[/\\s'"]|$)`,
+              "g",
+            ),
+            "<temp>/$1XXXXXX",
+          )
+          .replaceAll(folder, "<temp>"),
+      message.replaceAll(repo, "<checkout>"),
+    )
+    .replace(/^\s+at .+$/gm, "")
+    .trim();
+
 function failures(repo: string, files: string[], reportPath: string, side: Side) {
   const { env } = toolchain(repo);
   const args = ["test", "run", ...files, "--reporter=json", "--outputFile", reportPath];
@@ -40,11 +59,7 @@ function failures(repo: string, files: string[], reportPath: string, side: Side)
       throw new Error(
         `Vitest returned a test file outside the comparison list on the ${side} side.`,
       );
-    const normalize = (message: string) =>
-      message
-        .replaceAll(repo, "<checkout>")
-        .replace(/^\s+at .+$/gm, "")
-        .trim();
+    const normalize = (message: string) => normalizeFailure(message, repo);
     const failed = suite.assertionResults
       .filter((test) => test.status === "failed")
       .map((test) => JSON.stringify([test.fullName, test.failureMessages.map(normalize)]));
@@ -171,8 +186,17 @@ export function verifyBaseline(
       const failed = proposed.get(file) ?? [];
       const known = upstream.get(file) ?? [];
       if (failed.length === 0) return false;
-      if (failed.some((test) => !known.includes(test)))
-        throw new Error(`New test failure in ${file}.`);
+      const added = failed.filter((test) => !known.includes(test));
+      if (added.length > 0)
+        throw new Error(`New test failure in ${file}.`, {
+          cause: {
+            commandLog: maskSecrets(
+              [`${file} on the candidate side:`, ...added, "On the upstream side:", ...known].join(
+                "\n",
+              ),
+            ).slice(0, 8000),
+          },
+        });
       note(
         `Confirmed the same failure upstream at ${main} in ${file} (first listed at ${observed[file]}).`,
       );
