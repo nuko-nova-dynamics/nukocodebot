@@ -51,19 +51,6 @@ function agentSliceMemoryLimits(totalBytes: number, hasSwap: boolean) {
   };
 }
 
-const DEFAULT_SCOPE_MEMORY_PERCENT = 40;
-
-/**
- * A share of RAM per agent scope (T3CODE_AGENT_SCOPE_MEMORY_PERCENT, default 40), so the kernel
- * kills a runaway in its own scope before systemd-oomd kills across sessions. MemoryHigh must equal
- * MemoryMax: a lower MemoryHigh stalls the runaway, and that stall is the user manager's pressure.
- */
-function agentScopeMemoryLimit(totalBytes: number, percent: string | undefined): number {
-  const share = Number(percent?.trim() || DEFAULT_SCOPE_MEMORY_PERCENT);
-  const valid = Number.isFinite(share) && share > 0 && share <= 100;
-  return Math.floor((totalBytes * (valid ? share : DEFAULT_SCOPE_MEMORY_PERCENT)) / 100);
-}
-
 export interface ScopeState {
   readonly loadState: string;
   readonly activeState: string;
@@ -171,7 +158,6 @@ export const make = Effect.gen(function* () {
   const { hasOtherLiveOwner } = yield* ProviderProcesses.ProviderProcesses;
   const ownedSlice = ownedAgentSlice(stateDir);
   const layerScope = yield* Effect.scope;
-  const scopeMemoryPercent = hostEnvironment.T3CODE_AGENT_SCOPE_MEMORY_PERCENT;
 
   const resolve = (command: string, env: NodeJS.ProcessEnv) =>
     resolveCommandPath(command, { env }).pipe(
@@ -318,7 +304,6 @@ export const make = Effect.gen(function* () {
       yield* Effect.logInfo("Agent scopes are on", {
         slice: AGENT_SLICE,
         ...agentSliceMemoryLimits(NodeOS.totalmem(), yield* readHasSwap),
-        scopeMemoryMax: agentScopeMemoryLimit(NodeOS.totalmem(), scopeMemoryPercent),
         oomPolicy: supportsOomPolicy,
       });
       return {
@@ -562,7 +547,6 @@ export const make = Effect.gen(function* () {
       if (scope === undefined) return agentScopeCommand({ command: resolved, args, shell });
       yield* scope.applyMemoryLimits;
       const unit = unitName(name, "scope");
-      const memoryLimit = agentScopeMemoryLimit(NodeOS.totalmem(), scopeMemoryPercent);
       // A continuing shared scope cannot attribute a tool's OOM to one thread.
       // Clear the launch thread's previous scope instead.
       const continuing = shared === true && scope.supportsOomPolicy;
@@ -578,8 +562,6 @@ export const make = Effect.gen(function* () {
         // unload the unit even when it fails.
         options: [
           ...SCOPE_OPTIONS,
-          `--property=MemoryHigh=${memoryLimit}`,
-          `--property=MemoryMax=${memoryLimit}`,
           ...(scope.supportsOomPolicy
             ? [`--property=OOMPolicy=${continuing ? "continue" : "stop"}`]
             : []),
