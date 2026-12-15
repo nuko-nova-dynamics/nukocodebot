@@ -1802,8 +1802,23 @@ const make = Effect.gen(function* () {
                       ? null
                       : { builtIn: res.builtIn, modelSelection: res.modelSelection },
                   ),
+                  Effect.catchTags({
+                    NukoRoutineModelUnavailableError: (error) =>
+                      Effect.succeed({ modelUnavailable: error }),
+                  }),
                 )
               : null;
+          if (heartbeat !== null && "modelUnavailable" in heartbeat) {
+            const recorded = yield* recordLaunchFailure(sql, {
+              occurrenceId: occurrence.occurrenceId,
+              title: task.title,
+              reason: heartbeat.modelUnavailable.message,
+              at: DateTime.formatIso(yield* DateTime.now),
+              wakeAtOnce: true,
+            });
+            if (recorded.wake) yield* notify;
+            continue;
+          }
           let dreamRecovery:
             | { readonly builtIn: string; readonly modelSelection: ModelSelection }
             | { readonly abandonReason: string }
