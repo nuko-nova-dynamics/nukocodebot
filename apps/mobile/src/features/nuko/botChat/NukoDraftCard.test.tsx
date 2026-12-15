@@ -166,6 +166,7 @@ vi.mock("./botChatState", () => ({
     live: () => Symbol("live"),
     answerQuestion: { kind: "answer", permissionAtom: () => Symbol("perm") },
     retryAnswer: { kind: "retry" },
+    replyToQuestion: { kind: "reply" },
     questionState: () => Symbol("question-state"),
   },
 }));
@@ -280,6 +281,25 @@ describe("NukoDraftCard (mobile)", () => {
       answer: { option: 0, draft: { kind: "email", to: "dana@acme.example", ...edit } },
       client: "ios",
     });
+    ui.unmount();
+  });
+
+  it("sends Alex's reply to the Bot and keeps the draft open", async () => {
+    const ui = mount(card());
+    await ui.press("Reply");
+    ui.type("Reply to the Bot", "Too long. Say only that the booth works.");
+    await ui.press("Send to Bot");
+    expect(mocks.answers).toEqual([
+      {
+        threadId,
+        questionId: "draft-1",
+        text: "Too long. Say only that the booth works.",
+        client: "ios",
+      },
+    ]);
+    expect(ui.container.textContent).toContain("Your reply went to the Bot.");
+    expect(ui.button("Send")!.disabled).toBe(false);
+    expect(ui.button("Discard")).toBeDefined();
     ui.unmount();
   });
 

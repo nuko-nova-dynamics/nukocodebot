@@ -75,6 +75,16 @@ export function createBotChatEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.questionId]),
       },
     }),
+    replyToQuestion: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:nuko:bot-chat:reply-to-question",
+      tag: NUKO_BOT_CHAT_WS_METHODS.replyToQuestion,
+      scheduler,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.questionId, input.text]),
+      },
+    }),
     /** One card, for a card the chat shows that the live state no longer lists. */
     questionState: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:nuko:bot-chat:question-state",

@@ -7,10 +7,12 @@ import {
   type NukoBotQuestionOption,
   type NukoQuestionAnswerInput,
   type NukoQuestionDismissInput,
+  type NukoQuestionReplyInput,
   type NukoQuestionRetryInput,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
+  MessageId,
   RunId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -210,6 +212,12 @@ export function nukoQuestionAnswerText(
       ? `\n\n${nukoSentDraftText(answer.draft, draft, mail)}`
       : "";
   return `${quote(question)}\n>\n${quote(picked.join("\n"))}\n\n${own}${sent}${noted}`;
+}
+
+function nukoDraftReplyText(question: string, questionId: string, text: string): string {
+  const owner = ownerWords();
+  const note = `Nuko: ${owner.Name} replied to this draft card (questionId ${questionId}) without pressing Send. Nothing went out, and the card is still open. Do what ${owner.they} ${owner.verb("asks", "ask")}. To show ${owner.them} a revised draft, close this card with t3_bot_question_close, then post the new draft with t3_bot_ask. Send nothing until ${owner.they} ${owner.verb("presses", "press")} Send on a card.`;
+  return `${quote(question)}\n\n${text.trim()}\n\n${quote(note)}`;
 }
 
 function nukoChiefQuestionWakeText(
@@ -1147,6 +1155,46 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     Effect.uninterruptible,
   );
 
+  const reply = Effect.fn("Nuko.questionDelivery.reply")(function* (input: NukoQuestionReplyInput) {
+    const question = yield* chat.delivery.find(input.questionId);
+    if (question === null || question.botThreadId !== input.threadId) {
+      return yield* new NukoBotChatError({ message: "That question is not this Bot's." });
+    }
+    if (question.draft === null) {
+      return yield* new NukoBotChatError({ message: "Only a draft card takes a reply." });
+    }
+    if (question.answer !== null || question.closed) {
+      return yield* new NukoBotChatError({ message: "That draft card is no longer open." });
+    }
+    const thread = yield* projections
+      .findThread(input.threadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (gone(thread)) return yield* cannotAnswer();
+    const messageId = MessageId.make(
+      `nuko-draft-reply:${question.questionId}:${yield* Clock.currentTimeMillis}`,
+    );
+    yield* dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(messageId),
+      threadId: question.botThreadId,
+      messageId,
+      text: nukoDraftReplyText(question.question, question.questionId, input.text),
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      explicitQueue: true,
+      createdBy: "user",
+      creationSource: input.client === "ios" || input.client === "android" ? "mobile" : "web",
+    }).pipe(
+      Effect.mapError(
+        // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this message
+        () => new NukoBotChatError({ message: "Your reply did not go through. Try again." }),
+      ),
+    );
+    const state = yield* chat.questionState(input.questionId);
+    if (state === null) return yield* new NukoBotChatError({ message: "That question is gone." });
+    return state;
+  });
+
   const onDomainEvent = (event: OrchestrationV2DomainEvent) =>
     (event.type === "run.updated" ||
       event.type === "run.created" ||
@@ -1193,6 +1241,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     answerAsBot,
     retry,
     dismiss,
+    reply,
     reconcile,
     settleSources,
     followLinkedShared,

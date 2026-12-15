@@ -1,12 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { clearNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing";
-import type {
-  EnvironmentId,
-  NukoBotDraft,
-  NukoBotDraftMail,
-  NukoBotQuestionAnswer,
-  ThreadId,
+import {
+  NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
+  type EnvironmentId,
+  type NukoBotDraft,
+  type NukoBotDraftMail,
+  type NukoBotQuestionAnswer,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { MailIcon, MessageSquareIcon } from "lucide-react";
@@ -251,6 +252,7 @@ export function NukoDraftCard(props: {
   const view = nukoDraftCardView(question, draft);
   const answer = useAtomCommand(botChatEnvironment.answerQuestion, { label: "draft answer" });
   const retry = useAtomCommand(botChatEnvironment.retryAnswer, { label: "draft answer retry" });
+  const sendReply = useAtomCommand(botChatEnvironment.replyToQuestion, { label: "draft reply" });
   const canOperate = useAtomValue(
     botChatEnvironment.answerQuestion.permissionAtom(props.environmentId),
   );
@@ -262,6 +264,9 @@ export function NukoDraftCard(props: {
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [replying, setReplying] = useState(false);
+  const [replyText, setReplyText] = useState("");
+  const [replied, setReplied] = useState(false);
   const previews = useRef<string[]>([]);
   const added = useRef(0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- frees the image previews' object URLs on unmount
@@ -303,6 +308,30 @@ export function NukoDraftCard(props: {
             gt({
               context: "a Bot's draft card: Send or Discard failed",
             })`That did not go through. Try again.`,
+          );
+        }
+      })
+      .finally(() => setBusy(false));
+  };
+  const submitReply = () => {
+    const text = replyText.trim();
+    if (text === "" || busy) return;
+    setBusy(true);
+    setError(null);
+    void sendReply({
+      environmentId: props.environmentId,
+      input: { threadId: props.botThreadId, questionId: props.questionId, text, client: CLIENT },
+    })
+      .then((result) => {
+        if (result._tag === "Success") {
+          setReplying(false);
+          setReplyText("");
+          setReplied(true);
+        } else {
+          setError(
+            gt({
+              context: "a Bot's draft card: the owner's reply to the Bot did not go through",
+            })`Your reply did not reach the Bot. Try again.`,
           );
         }
       })
@@ -637,15 +666,94 @@ export function NukoDraftCard(props: {
           </T>
         </div>
       ) : null}
-      {open ? (
+      {open && replying ? (
+        <label className="flex flex-col gap-1 pt-1">
+          <span className="px-1 text-xs font-medium text-muted-foreground">
+            {gt({
+              context: "a Bot's draft card: field for the owner's reply to the Bot about the draft",
+            })`Reply to the Bot`}
+          </span>
+          <Textarea
+            size="sm"
+            autoFocus
+            placeholder={gt({
+              context:
+                "a Bot's draft card: placeholder of the owner's reply to the Bot; the draft is not sent",
+            })`Tell the Bot what to change. Nothing is sent yet.`}
+            value={replyText}
+            disabled={!canOperate || busy}
+            maxLength={NUKO_BOT_QUESTION_ANSWER_MAX_CHARS}
+            onChange={(event) => setReplyText(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setReplying(false);
+              } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault();
+                submitReply();
+              }
+            }}
+          />
+        </label>
+      ) : null}
+      {open && replying ? (
+        <div className="flex items-center justify-end gap-2 pt-0.5">
+          {error === null ? null : (
+            <span className="me-auto text-2xs text-warning-foreground">{error}</span>
+          )}
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            disabled={busy}
+            onClick={() => {
+              setReplying(false);
+              setError(null);
+            }}
+          >
+            <T context="button on a Bot's draft card: close the reply field without sending it">
+              Cancel
+            </T>
+          </Button>
+          <Button
+            size="xs"
+            disabled={!canOperate || busy || replyText.trim() === ""}
+            onClick={submitReply}
+          >
+            <T context="button on a Bot's draft card: send the owner's reply to the Bot, not to the draft's recipient">
+              Send to Bot
+            </T>
+          </Button>
+        </div>
+      ) : open ? (
         <div className="flex items-center justify-end gap-2 pt-0.5">
           {error === null ? (
-            blockText === null ? null : (
+            blockText === null ? (
+              replied ? (
+                <span className="me-auto text-2xs text-muted-foreground">
+                  <T context="a Bot's draft card: the owner's reply reached the Bot; the draft is still open">
+                    Your reply went to the Bot.
+                  </T>
+                </span>
+              ) : null
+            ) : (
               <span className="me-auto text-2xs text-warning-foreground">{blockText}</span>
             )
           ) : (
             <span className="me-auto text-2xs text-warning-foreground">{error}</span>
           )}
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            disabled={!canOperate || busy}
+            onClick={() => {
+              setReplying(true);
+              setError(null);
+            }}
+          >
+            <T context="button on a Bot's email or message draft card: reply to the Bot about the draft without sending it">
+              Reply
+            </T>
+          </Button>
           <Button
             size="xs"
             variant="ghost-muted"

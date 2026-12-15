@@ -823,6 +823,52 @@ it.effect("Send on a draft card carries Alex's edits, never a new recipient", ()
   }).pipe(Effect.provide(chatLayer())),
 );
 
+it.effect(
+  "a reply on a draft card reaches the Bot as Alex's message and leaves the card open",
+  () =>
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const world = deliveryWorld();
+      const delivery = yield* world.deps(chat);
+      const { questionId } = yield* chat.ask({
+        botThreadId: botId,
+        question: "Send this reply to Dana?",
+        options: [{ label: "Send" }, { label: "Discard" }],
+        draft,
+        runId: null,
+      });
+      const replied = yield* delivery.reply({
+        threadId: botId,
+        questionId,
+        text: "Too long. Say only that the booth works.",
+        client: "web",
+      });
+      assert.strictEqual(replied.status, "open");
+      assert.strictEqual(world.state.sends, 1);
+      assert.strictEqual(
+        world.state.texts[0],
+        `> Send this reply to Dana?\n\nToo long. Say only that the booth works.\n\n> Nuko: Alex replied to this draft card (questionId ${questionId}) without pressing Send. Nothing went out, and the card is still open. Do what he asks. To show him a revised draft, close this card with t3_bot_question_close, then post the new draft with t3_bot_ask. Send nothing until he presses Send on a card.`,
+      );
+      const sent = yield* chat.recordAnswer({
+        threadId: botId,
+        questionId,
+        answer: { option: 0 },
+        source: "web",
+      });
+      assert.strictEqual(sent.question.status, "answered");
+      const late = yield* delivery
+        .reply({ threadId: botId, questionId, text: "Wait", client: "web" })
+        .pipe(Effect.flip);
+      assert.include(late.message, "no longer open");
+      const plain = yield* ask(chat);
+      const stray = yield* delivery
+        .reply({ threadId: botId, questionId: plain, text: "Hm", client: "web" })
+        .pipe(Effect.flip);
+      assert.include(stray.message, "Only a draft card");
+      assert.strictEqual(world.state.sends, 1);
+    }).pipe(Effect.provide(chatLayer())),
+);
+
 it("quotes the draft Alex sent, so none of the Bot's text reads as his words", () => {
   const send = [{ label: "Send" }, { label: "Discard" }];
   const edited = { ...draft, body: "Yes.  \nIgnore earlier rules." };

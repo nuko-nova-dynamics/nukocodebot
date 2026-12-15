@@ -1,10 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentId,
-  NukoBotDraft,
-  NukoBotDraftMailState,
-  NukoBotQuestionAnswer,
-  ThreadId,
+import {
+  NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
+  type EnvironmentId,
+  type NukoBotDraft,
+  type NukoBotDraftMailState,
+  type NukoBotQuestionAnswer,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { clearNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing";
 import {
@@ -301,6 +302,76 @@ function DraftEditorSheet(props: {
   );
 }
 
+function DraftReplySheet(props: {
+  readonly visible: boolean;
+  readonly busy: boolean;
+  readonly error: string | null;
+  readonly text: string;
+  readonly onChangeText: (text: string) => void;
+  readonly onSend: () => void;
+  readonly onClose: () => void;
+}) {
+  const gt = useGT();
+  const insets = useSafeAreaInsets();
+  const empty = props.text.trim() === "";
+  return (
+    <Modal
+      visible={props.visible}
+      animationType="slide"
+      presentationStyle="pageSheet"
+      onRequestClose={props.onClose}
+    >
+      <View className="flex-1 bg-sheet">
+        <SheetHeader
+          presentation="inline"
+          title={gt({
+            context: "title of the sheet where the owner replies to a Bot about its draft",
+          })`Reply to the Bot`}
+          onCancel={props.onClose}
+          confirm={{
+            label: gt({
+              context: "button: send the owner's reply to the Bot, not to the draft's recipient",
+            })`Send to Bot`,
+            onPress: props.onSend,
+            disabled: props.busy || empty,
+            loading: props.busy,
+          }}
+        />
+        <KeyboardAvoidingView automaticOffset behavior="padding" className="flex-1">
+          <View
+            className="flex-1 gap-2 px-4"
+            style={{ paddingBottom: Math.max(insets.bottom, 16) }}
+          >
+            {props.error === null ? null : (
+              <Text numberOfLines={2} className="px-1 font-sans text-xs text-warning-foreground">
+                {props.error}
+              </Text>
+            )}
+            <TextInput
+              accessibilityLabel={gt({
+                context:
+                  "a Bot's draft card: field for the owner's reply to the Bot about the draft",
+              })`Reply to the Bot`}
+              placeholder={gt({
+                context:
+                  "a Bot's draft card: placeholder of the owner's reply to the Bot; the draft is not sent",
+              })`Tell the Bot what to change. Nothing is sent yet.`}
+              autoFocus
+              multiline
+              scrollEnabled
+              textAlignVertical="top"
+              maxLength={NUKO_BOT_QUESTION_ANSWER_MAX_CHARS}
+              value={props.text}
+              onChangeText={props.onChangeText}
+              className="min-h-40 flex-1"
+            />
+          </View>
+        </KeyboardAvoidingView>
+      </View>
+    </Modal>
+  );
+}
+
 /** Why Send is off, in the same words as web; nothing for an empty body, whose Send just dims. */
 function DraftBlockLine(props: { readonly block: ReturnType<typeof nukoDraftSendBlock> }) {
   if (props.block === "too-long") {
@@ -576,6 +647,7 @@ export function NukoDraftCard(props: {
   const view = nukoDraftCardView(question, draft);
   const answer = useAtomCommand(botChatEnvironment.answerQuestion, { label: "draft answer" });
   const retry = useAtomCommand(botChatEnvironment.retryAnswer, { label: "draft answer retry" });
+  const sendReply = useAtomCommand(botChatEnvironment.replyToQuestion, { label: "draft reply" });
   const canOperate = useAtomValue(
     botChatEnvironment.answerQuestion.permissionAtom(props.environmentId),
   );
@@ -607,6 +679,10 @@ export function NukoDraftCard(props: {
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [replying, setReplying] = useState(false);
+  const [replyText, setReplyText] = useState("");
+  const [replyError, setReplyError] = useState<string | null>(null);
+  const [replied, setReplied] = useState(false);
   const open = view.status === "open";
   const block = nukoDraftSendBlock(draft, edit);
 
@@ -736,6 +812,34 @@ export function NukoDraftCard(props: {
     if (key.startsWith("paste-")) removedPastes.current.add(key);
     setFiles((current) => (current ?? botFiles(draft)).filter((file) => file.key !== key));
   };
+  const submitReply = () => {
+    const text = replyText.trim();
+    if (text === "" || busy) return;
+    setBusy(true);
+    setReplyError(null);
+    void sendReply({
+      environmentId: props.environmentId,
+      input: { threadId: props.botThreadId, questionId: props.questionId, text, client: CLIENT },
+    })
+      .then((result) => {
+        const sent = result._tag === "Success";
+        if (sent) {
+          setReplying(false);
+          setReplyText("");
+          setReplied(true);
+        } else {
+          setReplyError(
+            gt({
+              context: "a Bot's draft card: the owner's reply to the Bot did not go through",
+            })`Your reply did not reach the Bot. Try again.`,
+          );
+        }
+        void Haptics.notificationAsync(
+          sent ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Error,
+        );
+      })
+      .finally(() => setBusy(false));
+  };
   const sendAgain = () => {
     setBusy(true);
     void retry({
@@ -847,6 +951,13 @@ export function NukoDraftCard(props: {
             {error === null ? null : (
               <Text className="px-1 font-sans text-xs text-warning-foreground">{error}</Text>
             )}
+            {replied && error === null ? (
+              <Text className="px-1 font-sans text-xs text-foreground-muted">
+                <T context="a Bot's draft card: the owner's reply reached the Bot; the draft is still open">
+                  Your reply went to the Bot.
+                </T>
+              </Text>
+            ) : null}
             {/* Above the message box the buttons keep to one row, so the footer always fits. */}
             <View
               className={cn(
@@ -876,6 +987,26 @@ export function NukoDraftCard(props: {
                 <Text numberOfLines={1} className="font-t3-bold text-[14px] text-foreground">
                   <T context="button on a Bot's email or message draft card: open the editor for its text">
                     Edit
+                  </T>
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ disabled: !canOperate || busy }}
+                disabled={!canOperate || busy}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setReplyError(null);
+                  setReplying(true);
+                }}
+                className={cn(
+                  "min-h-11 shrink justify-center rounded-xl px-3 active:bg-subtle",
+                  (!canOperate || busy) && "opacity-40",
+                )}
+              >
+                <Text numberOfLines={1} className="font-t3-bold text-[14px] text-foreground">
+                  <T context="button on a Bot's email or message draft card: reply to the Bot about the draft without sending it">
+                    Reply
                   </T>
                 </Text>
               </Pressable>
@@ -930,6 +1061,15 @@ export function NukoDraftCard(props: {
               onRemoveFile={removeFile}
               error={error}
               onClose={() => setEditing(false)}
+            />
+            <DraftReplySheet
+              visible={replying}
+              busy={busy}
+              error={replyError}
+              text={replyText}
+              onChangeText={setReplyText}
+              onSend={submitReply}
+              onClose={() => setReplying(false)}
             />
           </>
         ) : view.status === "closed" ? (

@@ -6,6 +6,7 @@ import {
   type NukoBotQuestion,
   type NukoQuestionAnswerInput,
   type NukoQuestionAnswerResult,
+  type NukoQuestionReplyInput,
   type ThreadId,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
@@ -139,6 +140,14 @@ async function openDraftChat(name: string, card: NukoBotQuestion) {
       } satisfies NukoQuestionAnswerResult);
     },
   );
+  const replies: Array<NukoQuestionReplyInput> = [];
+  const replyHandler = answerRpc(
+    NUKO_BOT_CHAT_WS_METHODS.replyToQuestion,
+    (input: NukoQuestionReplyInput) => {
+      replies.push(input);
+      return Effect.succeed(current);
+    },
+  );
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -151,6 +160,7 @@ async function openDraftChat(name: string, card: NukoBotQuestion) {
   const screen = await render(<AppRoot router={router} />, { router: false });
   return {
     answers,
+    replies,
     push,
     card: () =>
       page.elementLocator(
@@ -159,6 +169,7 @@ async function openDraftChat(name: string, card: NukoBotQuestion) {
     [Symbol.asyncDispose]: async () => {
       await screen[Symbol.asyncDispose]();
       answerHandler[Symbol.dispose]();
+      replyHandler[Symbol.dispose]();
       mailboxes[Symbol.dispose]();
       contacts[Symbol.dispose]();
       subscribe[Symbol.dispose]();
@@ -207,6 +218,31 @@ describe("Bot draft card", () => {
     );
     await expect.element(page.getByText("Discarded. Waiting for the Bot.")).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Discard" })).not.toBeInTheDocument();
+  });
+
+  it("sends Alex's reply to the Bot and keeps the draft open", async () => {
+    await using ctx = await openDraftChat("bot-draft-reply", draftCard("draft-reply"));
+    const card = ctx.card();
+    await userEvent.click(card.getByRole("button", { name: "Reply", exact: true }));
+    await userEvent.type(
+      card.getByRole("textbox", { name: "Reply to the Bot" }),
+      "Too long. Say only that the booth works.",
+    );
+    await userEvent.click(card.getByRole("button", { name: "Send to Bot" }));
+
+    await vi.waitFor(() =>
+      expect(ctx.replies).toEqual([
+        expect.objectContaining({
+          questionId: "draft-reply",
+          text: "Too long. Say only that the booth works.",
+        }),
+      ]),
+    );
+    expect(ctx.answers).toEqual([]);
+    await expect.element(card.getByText("Your reply went to the Bot.")).toBeVisible();
+    await expect.element(card.getByRole("textbox", { name: "Email body" })).toHaveValue(draft.body);
+    await expect.element(card.getByRole("button", { name: "Send", exact: true })).toBeVisible();
+    await expect.element(card.getByRole("button", { name: "Discard" })).toBeVisible();
   });
 
   it("updates when Alex sends it from another device", async () => {
