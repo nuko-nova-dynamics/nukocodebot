@@ -91,8 +91,9 @@ jobs:
           # TEMPORARY: development runs merge an upstream commit that merges without conflicts.
           UPSTREAM_REF: ${{ inputs.upstream-ref || (github.event_name == 'push' && '512367af8de5009d2a991c9b9af59f45a44c5de0') || 'main' }}
           # TEMPORARY: development runs replay run 49364903360's merge: this branch before it took
-          # origin/main's newer catch-up, with the acceptance record that branch descends from.
-          DEV_MAIN: ${{ github.event_name == 'push' && 'ea2eedc1b1459963e901c667202c9792c5f083a5' || '' }}
+          # origin/main's newer catch-up, plus the layout fix (tmp/catch-up-dev-main), with the
+          # acceptance record that branch descends from.
+          DEV_MAIN: ${{ github.event_name == 'push' && 'ee34bfec27fed9ce26e522393348cae809d795e2' || '' }}
           DEV_ACCEPTED: ${{ github.event_name == 'push' && '45c83b481ad3d6945db4a42bb96ed425849da44e' || '' }}
         run: |
           git fetch -q --no-tags https://github.com/pingdotgg/t3code.git +refs/heads/main:refs/remotes/upstream/main
