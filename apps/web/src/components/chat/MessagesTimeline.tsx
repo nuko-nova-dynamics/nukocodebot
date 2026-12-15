@@ -874,6 +874,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
       : (() => {
           const ids = new Set<string>();
           if (rememberedPosition?.atEnd === false) ids.add(rememberedPosition.rowId);
+          else if (openAtLastUserMessage) {
+            const lastUserRow = allRows[lastUserMessageRowIndex(allRows)]; // nuko:
+            if (lastUserRow) ids.add(lastUserRow.id);
+          }
           if (activeFindMatch !== null) ids.add(activeFindMatch.entryId);
           if (revealedMessageId !== null) ids.add(revealedMessageId);
           if (fullscreenAppRowId !== null) ids.add(fullscreenAppRowId);
