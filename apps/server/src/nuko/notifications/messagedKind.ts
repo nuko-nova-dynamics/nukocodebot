@@ -4,6 +4,7 @@ import {
   isBotLinkedWorkerMessage,
   isBotPeerMessage,
   isBotRestartBackgroundWorkNoticeMessage,
+  isEndedBackgroundWorkWake,
   isRestartContinuationTurnItemId,
   nukoBotMessagePlainText,
   nukoBotMessagePreview,
@@ -508,13 +509,29 @@ const isSettledRestartBackgroundWorkRun = Effect.fnUntraced(function* <E>(
   );
 });
 
+const endedBackgroundWorkParent = Effect.fnUntraced(function* <E>(
+  projectionStore: ContinuationRecordsReader<E>,
+  threadId: ThreadId,
+  run: OrchestrationV2Run,
+) {
+  if (run.backgroundContinuationOfRunId === undefined) return undefined;
+  const starter = (
+    (yield* projectionStore.getThreadRecords(threadId, ["messages"], {
+      messageIds: [run.userMessageId],
+    })).messages ?? []
+  ).find((candidate) => candidate.id === run.userMessageId);
+  return isEndedBackgroundWorkWake(starter) ? run.backgroundContinuationOfRunId : undefined;
+});
+
 const loadChatContinuationChain = Effect.fnUntraced(function* <E>(
   projectionStore: ContinuationRecordsReader<E>,
   threadId: ThreadId,
   runId: RunId,
+  followBackgroundWork: boolean,
 ) {
   const chain: Array<OrchestrationV2Run> = [];
   const visited = new Set<RunId>();
+  let crossedBackgroundWork = false;
   let currentId: RunId | undefined = runId;
   while (
     currentId !== undefined &&
@@ -534,17 +551,27 @@ const loadChatContinuationChain = Effect.fnUntraced(function* <E>(
       !(yield* isSettledRestartBackgroundWorkRun(projectionStore, threadId, run))
         ? run.restartContinuationOfRunId
         : undefined;
+    const backgroundParentId =
+      followBackgroundWork &&
+      restartParentId === undefined &&
+      run.usageLimitContinuationOfRunId === undefined &&
+      run.manualContinuationOfRunId === undefined
+        ? yield* endedBackgroundWorkParent(projectionStore, threadId, run)
+        : undefined;
+    if (backgroundParentId !== undefined) crossedBackgroundWork = true;
     currentId =
-      restartParentId ?? run.usageLimitContinuationOfRunId ?? run.manualContinuationOfRunId;
+      restartParentId ??
+      run.usageLimitContinuationOfRunId ??
+      run.manualContinuationOfRunId ??
+      backgroundParentId;
   }
-  return chain;
+  return { chain, crossedBackgroundWork };
 });
 
 /**
- * Resolves the effective starter message and inherited reply owner for a run that continues an
- * interrupted turn (after a mid-turn server restart, usage limit, or manual/backup retry).
- * Background-task wakes and settled-turn cancelled-background-work restart notices do not inherit
- * human chat ownership; they remain private unless a human message or card answer joins them.
+ * Resolves the starter and inherited reply owner for a run that continues an interrupted turn, or
+ * that reports the end of background work the owner's turn launched. Progress wakes, wakes of any
+ * other turn's work, and cancelled-work restart notices stay private unless a human joins them.
  */
 export const nukoResolveRunContinuationContext = Effect.fnUntraced(function* <E>(
   projectionStore: ContinuationRecordsReader<E>,
@@ -552,7 +579,24 @@ export const nukoResolveRunContinuationContext = Effect.fnUntraced(function* <E>
   runId: RunId,
   startedBy?: OrchestrationV2ConversationMessage | undefined,
 ) {
-  const chain = yield* loadChatContinuationChain(projectionStore, threadId, runId);
+  const followed = yield* loadChatContinuationChain(projectionStore, threadId, runId, true);
+  const context = yield* continuationContextOf(
+    projectionStore,
+    threadId,
+    followed.chain,
+    startedBy,
+  );
+  if (!followed.crossedBackgroundWork || context.inheritedOwner === "human") return context;
+  const { chain } = yield* loadChatContinuationChain(projectionStore, threadId, runId, false);
+  return yield* continuationContextOf(projectionStore, threadId, chain, startedBy);
+});
+
+const continuationContextOf = Effect.fnUntraced(function* <E>(
+  projectionStore: ContinuationRecordsReader<E>,
+  threadId: ThreadId,
+  chain: Array<OrchestrationV2Run>,
+  startedBy: OrchestrationV2ConversationMessage | undefined,
+) {
   if (chain.length <= 1) {
     return {
       chain,

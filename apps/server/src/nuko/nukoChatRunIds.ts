@@ -6,9 +6,9 @@ const MAX_CONTINUATION_HOPS = 20;
 const encodeRunIds = (runIds: ReadonlyArray<RunId>): string => JSON.stringify(runIds);
 
 /**
- * Runs whose final reply belongs in a Bot's main chat: human-started/joined runs and interrupted-turn
- * continuations (mid-turn restart, usage-limit, or backup). Background wakes and settled-turn
- * cancelled-work restart notices stay private unless a human joins them. Mirrors `botChatRunIds`.
+ * Runs whose final reply belongs in a Bot's main chat: human-started/joined runs, their interrupted-
+ * turn continuations, and wakes reporting that background work they launched ended. Progress wakes,
+ * wakes of private runs and cancelled-work restart notices stay private. Mirrors `botChatRunIds`.
  */
 export const readNukoChatRunIds = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
@@ -49,7 +49,19 @@ export const readNukoChatRunIds = Effect.fnUntraced(function* (
             ELSE NULL
           END,
           json_extract(r.payload_json, '$.usageLimitContinuationOfRunId'),
-          json_extract(r.payload_json, '$.manualContinuationOfRunId')
+          json_extract(r.payload_json, '$.manualContinuationOfRunId'),
+          CASE
+            WHEN json_extract(r.payload_json, '$.backgroundContinuationOfRunId') IS NOT NULL
+              AND EXISTS (
+                SELECT 1
+                FROM orchestration_v2_projection_messages AS wake
+                WHERE wake.thread_id = ${threadId}
+                  AND wake.message_id = json_extract(r.payload_json, '$.userMessageId')
+                  AND COALESCE(json_extract(wake.payload_json, '$.notification.outcome'), 'updated') != 'updated'
+              )
+            THEN json_extract(r.payload_json, '$.backgroundContinuationOfRunId')
+            ELSE NULL
+          END
         ),
         ca.depth + 1
       FROM continuation_ancestors AS ca
@@ -81,7 +93,19 @@ export const readNukoChatRunIds = Effect.fnUntraced(function* (
             ELSE NULL
           END,
           json_extract(r.payload_json, '$.usageLimitContinuationOfRunId'),
-          json_extract(r.payload_json, '$.manualContinuationOfRunId')
+          json_extract(r.payload_json, '$.manualContinuationOfRunId'),
+          CASE
+            WHEN json_extract(r.payload_json, '$.backgroundContinuationOfRunId') IS NOT NULL
+              AND EXISTS (
+                SELECT 1
+                FROM orchestration_v2_projection_messages AS wake
+                WHERE wake.thread_id = ${threadId}
+                  AND wake.message_id = json_extract(r.payload_json, '$.userMessageId')
+                  AND COALESCE(json_extract(wake.payload_json, '$.notification.outcome'), 'updated') != 'updated'
+              )
+            THEN json_extract(r.payload_json, '$.backgroundContinuationOfRunId')
+            ELSE NULL
+          END
         ) IS NOT NULL
     )
     SELECT DISTINCT ca.target_run_id AS run_id
