@@ -15,8 +15,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { isSlashCommandMessage } from "../../orchestration-v2/ContextHandoffDelivery.ts";
+import { hasClaudeSkillMention } from "../../provider/Drivers/ClaudeSkillDispatch.ts";
 import { isServerPreCompactionFlushMessage } from "../botCompaction.ts";
 import { nukoContextGenerationKey, nukoReadContextGeneration } from "../sessionContextKey.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "../constitution/store.ts";
@@ -887,7 +887,8 @@ const REVERSAL =
 const REFERS_BACK = /\b(?:it|this|that|these|those|them|eso|esto|ese|esa)\b/iu;
 const BARE_REVERSAL =
   /^(?:please\s+)?(?:never\s?mind|cancel|hold\s+off|olv[ií]dalo|mejor\s+no|no\s+importa|cancela)[.!?]*$/iu;
-const CANCEL_TARGET = /^(?:please\s+)?(?:cancel|cancela)\s+(.+)$/iu;
+const CANCEL_TARGET =
+  /^(?:please\s+)?(?:cancel|cancela)\s+(.+?)(?:(?:,\s*|\s+)(?:please|por favor)[.!?]*)?$/iu;
 
 const earlierOwnerWords = Effect.fn("NukoMemory.earlierOwnerWords")(
   function* (
@@ -921,10 +922,12 @@ const earlierOwnerWords = Effect.fn("NukoMemory.earlierOwnerWords")(
       return "";
     const shown = (earlier: TurnMessage) => earlier.text.replace(/\s+/gu, " ").trim();
     const quotable = (earlier: TurnMessage) => {
+      const quote = shown(earlier);
       const { sensitivity } = inferMemoryPrivacy(earlier.text);
       return (
-        shown(earlier).length <= EARLIER_OWNER_QUOTE_CHARS &&
+        quote.length <= EARLIER_OWNER_QUOTE_CHARS &&
         !isSlashCommandMessage(earlier) &&
+        !hasClaudeSkillMention(quote) &&
         !holdsSecret(earlier.text) &&
         detectExternalUntrustedSources(earlier.text).length === 0 &&
         !detectIncognitoDirective(earlier.text) &&
@@ -949,6 +952,7 @@ const earlierOwnerWords = Effect.fn("NukoMemory.earlierOwnerWords")(
         quoted.push(later);
         changedSubject = false;
       } else if (target && !/^(?:it|them|eso|esto)\b/iu.test(target) && hasDomainSubject(target)) {
+        if (subjects.includes("overlap")) return "";
         changedSubject = true;
       } else if (REFERS_BACK.test(text) || BARE_REVERSAL.test(text)) {
         if (changedSubject || text.split(" ").length > SHORT_FOLLOW_UP_WORDS) return "";
@@ -2426,10 +2430,7 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
   // casing. So any `$name`, even `$HOME`, counts.
   const slashCommand =
     isSlashCommandMessage(message) ||
-    (driver === "claudeAgent" &&
-      Array.from(message.text.matchAll(SKILL_MENTION_PATTERN)).some(
-        ([, , name]) => name !== undefined,
-      ));
+    (driver === "claudeAgent" && hasClaudeSkillMention(message.text));
   const includeSkillsNote = skillsNote !== undefined && prompt.trim() !== "" && !slashCommand;
   const fullSkillsNote = context?.fullSkillsNote ?? skillsNote;
   const includeFullSkillsNote =

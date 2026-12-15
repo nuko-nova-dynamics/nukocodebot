@@ -5,6 +5,7 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { planClaudeSkillDispatch } from "../../provider/Drivers/ClaudeSkillDispatch.ts";
 import { swapNukoOwner } from "../owner.ts";
 import { TEST_OWNER } from "../testOwner.ts";
 import {
@@ -88,6 +89,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("earlier owner words in a B
         "Actually, I'll work on it myself.",
         "Never mind.",
         "Cancel the draft.",
+        "Cancel the draft please.",
         "Cancel it now.",
         "Cancel it please.",
       ]) {
@@ -104,6 +106,24 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("earlier owner words in a B
     Effect.gen(function* () {
       swapNukoOwner(TEST_OWNER);
       resetMemoryControlStoreForTest();
+      const historical = owner("prior", "Use $review on the launch draft.");
+      const current = owner("current", DETAILS);
+      const prepared = yield* nukoPrepareTurnPrompt(
+        botThread,
+        false,
+        current,
+        [historical, current],
+        DETAILS,
+        undefined,
+        undefined,
+        "claudeAgent",
+      );
+      const skills = new Map([
+        ["review", { path: "/skills/review/SKILL.md", userInvocationOnly: true }],
+      ]);
+      for (const text of [prepared.text, prepared.fullText]) {
+        assert.isUndefined(planClaudeSkillDispatch(text, skills));
+      }
       yield* addMemoryControlRule({
         botThreadId,
         mode: "withhold",
@@ -161,6 +181,11 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("earlier owner words in a B
       );
       assert.include(separate.text, quoted(assign));
       assert.notInclude(separate.text, "personal appointment");
+      const ambiguous = yield* turn(
+        [owner("earlier", assign), owner("cancel", "Cancel the original draft for review.")],
+        "Add pricing to the iOS launch draft.",
+      );
+      assert.notInclude(ambiguous.text, NOTE);
     }),
   );
 

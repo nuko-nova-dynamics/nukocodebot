@@ -9,6 +9,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { mirrorStructuredFactToKnowledge } from "../memory/modalityRouter.ts";
+import { resolveWriteProvenance } from "../memory/provenance.ts";
 import {
   detectClaimRelationship,
   findKnowledgeGaps,
@@ -277,19 +278,22 @@ describe("RSI Continuous Knowledge Engine", () => {
           expect(first.entry.version).toBe(1);
 
           // Near-duplicate consolidates in place, merges evidence, boosts confidence, bumps version.
+          yield* TestClock.adjust(Duration.minutes(10));
           const dup = yield* recordKnowledge(sql, {
+            ...resolveWriteProvenance({ botThreadId: botA }),
             botThreadId: botA,
             scope: "private",
             topic: "API Server",
             claim: "The API server currently listens on port 3000.",
             evidence: ["server.ts:12", "docker-compose.yml:8"],
-            sourceType: "experience",
+            sourceType: "research",
             confidence: 0.82,
           });
           expect(dup.action).toBe("consolidated");
           expect(dup.contradictedId).toBeNull();
           expect(dup.entry.id).toBe(first.entry.id);
           expect(dup.entry.version).toBe(2);
+          expect(dup.entry.verifiedAt).not.toBe(first.entry.verifiedAt);
           expect(dup.entry.confidence).toBeGreaterThan(0.82);
           expect(dup.entry.evidence).toEqual(["server.ts:12", "docker-compose.yml:8"]);
 
@@ -1057,8 +1061,19 @@ describe("RSI Continuous Knowledge Engine", () => {
           sourceType: "owner",
           confidence: 0.95,
         });
-        for (const ref of ["save-m1", "save-m2"]) {
+        const status = () =>
+          sql<{ status: string; observation_count: number }>`
+            SELECT status, observation_count FROM nuko_rsi_minority_hypotheses
+          `;
+        for (const [ref, provenance] of [
+          ["save-m1", {}],
+          ["save-m1", {}],
+          ["external", { explicitOriginClass: "external_untrusted" }],
+          ["routine", { sessionKind: "routine" }],
+          ["save-m2", {}],
+        ] as const) {
           const kept = yield* recordKnowledge(sql, {
+            ...resolveWriteProvenance({ botThreadId: botA, ...provenance }),
             botThreadId: botA,
             scope: "private",
             topic: "invoice day minority",
@@ -1068,12 +1083,11 @@ describe("RSI Continuous Knowledge Engine", () => {
             confidence: 0.5,
           });
           expect(kept.action).toBe("minority_retained");
+          if (ref !== "save-m2") {
+            expect(yield* status()).toEqual([{ status: "retained", observation_count: 1 }]);
+          }
         }
-        const status = () =>
-          sql<{ status: string; observation_count: number }>`
-            SELECT status, observation_count FROM nuko_rsi_minority_hypotheses
-          `;
-        expect((yield* status())[0]?.status).toBe("revisit_triggered");
+        expect(yield* status()).toEqual([{ status: "revisit_triggered", observation_count: 2 }]);
         yield* withdrawKnowledgeEvidence(sql, { evidenceRef: "save-m1", reason: "undone" });
         expect(yield* status()).toEqual([{ status: "retained", observation_count: 1 }]);
         yield* withdrawKnowledgeEvidence(sql, { evidenceRef: "save-m2", reason: "undone" });

@@ -949,8 +949,7 @@ const recordKnowledgeInTransaction = Effect.fn("NukoRsi.recordKnowledge")(functi
     resolvedOriginClass === "owner" &&
     resolvedSessionKind === "interactive";
   const independentObservation =
-    input.originClass === undefined &&
-    !input.taintedByExternal &&
+    isPromotionEligibleOrigin({ originClass: resolvedOriginClass }) &&
     resolvedSessionKind === "interactive" &&
     (input.sourceType === "experience" || input.sourceType === "research");
   const now = yield* DateTime.now;

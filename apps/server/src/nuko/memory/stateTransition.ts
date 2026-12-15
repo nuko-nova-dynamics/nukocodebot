@@ -554,7 +554,10 @@ export function hasDomainSubject(text: string): boolean {
   return extractDomainAnchors(body).size > 0;
 }
 
-export function compareSubjects(a: string, b: string): "same" | "different" | "unknown" {
+export function compareSubjects(
+  a: string,
+  b: string,
+): "same" | "different" | "overlap" | "unknown" {
   if (!scopesEqualForRetire(parseScopedMemory(a).scope, parseScopedMemory(b).scope))
     return "different";
   const left = normalizeClauseBody(a);
@@ -579,7 +582,7 @@ export function compareSubjects(a: string, b: string): "same" | "different" | "u
       (singleSubjectAnchor(anchorsA) !== null || singleSubjectAnchor(anchorsB) !== null))
   )
     return "same";
-  return "unknown";
+  return shared > 0 ? "overlap" : "unknown";
 }
 
 /** True when `text` contains a pending, uncompleted, waiting, or pre-enablement state claim. */
