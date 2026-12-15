@@ -1013,6 +1013,35 @@ describe("Bots-first layout", () => {
     await vi.waitFor(() => expect(sheet?.hasAttribute("data-open")).toBe(false));
   });
 
+  it("dismisses a Bot's message from Needs you, with one Open chat on its card", async () => {
+    using _style = useStylesheet();
+    const messagedAt = "2026-03-17T19:30:00.000Z";
+    const news = {
+      ...threadWithHistory("bot-news", 1),
+      title: "Remi",
+      botConfig: { ...BOT, messagedAt, messagePreview: "Two npm emails came in." },
+    };
+    using _env = installFakeEnvironment([botThread(), news], { acceptCommands: true });
+    using _layout = useLayout("conversations");
+    await page.viewport(1280, 760);
+    const { screen } = await openApp("/bots");
+    await using _screen = screen;
+
+    const card = page.getByRole("list", { name: "Needs you" });
+    await expect.element(card.getByText("Two npm emails came in.")).toBeVisible();
+    await userEvent.click(card.getByRole("button", { name: "Details" }));
+    expect(card.getByRole("button", { name: "Open chat" }).elements()).toHaveLength(1);
+    await userEvent.click(card.getByRole("button", { name: "Dismiss" }));
+    await vi.waitFor(() =>
+      expect(
+        dispatchedCommands().find(
+          (command) => command.type === "thread.visit" && command.threadId === "bot-news",
+        ),
+      ).toMatchObject({ visitedAt: messagedAt }),
+    );
+    await expect.element(card.getByText("Dismissed")).toBeVisible();
+  });
+
   it("keeps an answer on its way busy everywhere, so Bot home cannot send it again", async () => {
     using _style = useStylesheet();
     const asking = { ...botAskingThread("twice-asking"), title: "Scout" };

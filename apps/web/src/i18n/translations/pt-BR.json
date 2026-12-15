@@ -10202,6 +10202,7 @@
   "c71f548f3b6fcd7c": "Abrir Bot",
   "59dce404b5b4ac88": "Dispensar",
   "75762a3908234155": ["Dispensar pergunta de ", ["name"]],
+  "0ac5026ccde9518a": ["Dispensar mensagem de ", ["name"]],
   "23ad65e11896afa1": "Sua resposta não chegou",
   "c007307739d2a086": ["A resposta não chegou: ", ["question"]],
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],

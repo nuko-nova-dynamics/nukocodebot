@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { nukoDismissMessageVisit } from "@t3tools/client-runtime/nuko/bot-chain";
 import { clearNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing";
 import type { ThreadPendingApproval } from "@t3tools/client-runtime/state/thread-requests";
 import {
@@ -663,17 +664,52 @@ function UnreportedActions(props: ActionsProps) {
   );
 }
 
+function MessageActions(props: ActionsProps) {
+  const gt = useGT();
+  const { bot } = props.item;
+  const visit = useAtomCommand(threadEnvironment.visit, { label: "dismiss message" });
+  const { busy, run } = useDeskDecision();
+  const dismissal = nukoDismissMessageVisit(props.item)!;
+  return (
+    <ActionRow
+      details={props.details}
+      primary={
+        <DeskButton variant="ghost" onClick={() => props.onOpen(botRefOf(props.item), bot)}>
+          <T>Open chat</T>
+        </DeskButton>
+      }
+      secondary={
+        <DeskButton
+          variant="ghost-muted"
+          disabled={busy}
+          onClick={() => {
+            void run(() => visit(dismissal))?.then((result) => {
+              if (result._tag === "Success")
+                props.onResolved(gt({ context: "a card was removed from the Desk" })`Dismissed`);
+            });
+          }}
+        >
+          {gt({ context: "button: remove an item from the Desk" })`Dismiss`}
+        </DeskButton>
+      }
+    />
+  );
+}
+
+function openChatTarget(item: Item): ScopedThreadRef {
+  return (
+    item.work?.thread ??
+    item.approval?.thread ??
+    (item.worker !== null && (item.kind === "approval" || item.kind === "question")
+      ? scopeThreadRef(item.worker.environmentId, item.worker.id)
+      : botRefOf(item))
+  );
+}
+
 /** Everything answered in its chat: the card opens it, quietly when it is only news. */
 function OpenChatActions(props: ActionsProps) {
   const { item } = props;
   const isQuestion = item.kind === "question";
-  // A worker's approval opens the worker, where every choice the request offers is shown.
-  const target =
-    item.work?.thread ??
-    item.approval?.thread ??
-    (item.worker !== null && (item.kind === "approval" || isQuestion)
-      ? scopeThreadRef(item.worker.environmentId, item.worker.id)
-      : botRefOf(item));
   return (
     <ActionRow
       details={props.details}
@@ -681,7 +717,7 @@ function OpenChatActions(props: ActionsProps) {
         <DeskButton
           // An approval whose request has not loaded is answered in its chat: no accent for that.
           variant={isInformational(item) || item.kind === "approval" ? "ghost" : "default"}
-          onClick={() => props.onOpen(target, item.bot)}
+          onClick={() => props.onOpen(openChatTarget(item), item.bot)}
         >
           {isQuestion ? <T>Answer</T> : <T>Open chat</T>}
         </DeskButton>
@@ -691,7 +727,12 @@ function OpenChatActions(props: ActionsProps) {
 }
 
 /** "Details": opens the card's text in full and the evidence under it, in place. */
-function useDetails(item: Item, onOpen: DeskOpenThread, approvalPending: boolean): DeskDetails {
+function useDetails(
+  item: Item,
+  onOpen: DeskOpenThread,
+  approvalPending: boolean,
+  rowOpen: ScopedThreadRef | null,
+): DeskDetails {
   const gt = useGT();
   const [open, setOpen] = useState(false);
   const panelId = useId();
@@ -752,11 +793,17 @@ function useDetails(item: Item, onOpen: DeskOpenThread, approvalPending: boolean
               </fieldset>
             </DeskControls>
           ) : null}
-          <InlineButton tone="default" touchTarget="padded" onClick={() => onOpen(exact, item.bot)}>
-            {opensBot
-              ? gt({ context: "link: open the Bot's chat from a Desk card" })`Open chat`
-              : gt({ context: "link: open the thread a Desk card is about" })`Open thread`}
-          </InlineButton>
+          {rowOpen !== null && scopedThreadKey(rowOpen) === scopedThreadKey(exact) ? null : (
+            <InlineButton
+              tone="default"
+              touchTarget="padded"
+              onClick={() => onOpen(exact, item.bot)}
+            >
+              {opensBot
+                ? gt({ context: "link: open the Bot's chat from a Desk card" })`Open chat`
+                : gt({ context: "link: open the thread a Desk card is about" })`Open thread`}
+            </InlineButton>
+          )}
         </div>
       </div>
     </div>
@@ -796,21 +843,46 @@ function DeskCardMeta(props: { item: Item; machine: string | undefined }) {
   );
 }
 
+function deskActionsOf(item: Item) {
+  if (item.approval !== undefined && (item.approval.yes || item.approval.no)) return "approval";
+  if (item.proposal !== undefined) return "proposal";
+  if (item.kind === "question" && item.questionId !== undefined)
+    return item.answerFailed === true ? "failed-answer" : "question";
+  if (item.kind === "unreported" && item.openWork !== undefined) return "unreported";
+  if (item.kind === "message") return "message";
+  return "open-chat";
+}
+
+function rowOpens(item: Item): ScopedThreadRef | null {
+  switch (deskActionsOf(item)) {
+    case "unreported":
+    case "message":
+      return botRefOf(item);
+    case "open-chat":
+      return openChatTarget(item);
+    default:
+      return null;
+  }
+}
+
 function DeskActions(props: ActionsProps & { approvalLoaded: boolean }) {
   const { approvalLoaded, ...actions } = props;
-  const { item } = actions;
-  if (item.approval !== undefined && (item.approval.yes || item.approval.no))
-    return <ApprovalActions {...actions} loaded={approvalLoaded} />;
-  if (item.proposal !== undefined) return <ProposalActions {...actions} />;
-  if (item.kind === "question" && item.questionId !== undefined)
-    return item.answerFailed === true ? (
-      <FailedAnswerActions {...actions} />
-    ) : (
-      <QuestionActions {...actions} />
-    );
-  if (item.kind === "unreported" && item.openWork !== undefined)
-    return <UnreportedActions {...actions} />;
-  return <OpenChatActions {...actions} />;
+  switch (deskActionsOf(actions.item)) {
+    case "approval":
+      return <ApprovalActions {...actions} loaded={approvalLoaded} />;
+    case "proposal":
+      return <ProposalActions {...actions} />;
+    case "failed-answer":
+      return <FailedAnswerActions {...actions} />;
+    case "question":
+      return <QuestionActions {...actions} />;
+    case "unreported":
+      return <UnreportedActions {...actions} />;
+    case "message":
+      return <MessageActions {...actions} />;
+    case "open-chat":
+      return <OpenChatActions {...actions} />;
+  }
 }
 
 /**
@@ -851,7 +923,12 @@ function DeskCardBody(props: {
   const { item, approval, question } = props;
   // Always allow waits while Approve or Decline is on its way, from any surface.
   const { busy: approvalPending } = useDeskDecision();
-  const details = useDetails(item, props.onOpen, approvalPending);
+  const details = useDetails(
+    item,
+    props.onOpen,
+    approvalPending,
+    question === null ? rowOpens(item) : null,
+  );
   const resolved = props.resolvedLabel !== null;
   const compact = useDeskDensity() === "compact";
   return (

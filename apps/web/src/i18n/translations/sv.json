@@ -10121,6 +10121,7 @@
   "c71f548f3b6fcd7c": "Öppna Bot",
   "59dce404b5b4ac88": "Avfärda",
   "75762a3908234155": ["Avfärda fråga från ", ["name"]],
+  "0ac5026ccde9518a": ["Avfärda meddelande från ", ["name"]],
   "23ad65e11896afa1": "Ditt svar nådde inte fram",
   "c007307739d2a086": ["Svaret kom inte fram: ", ["question"]],
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],

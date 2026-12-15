@@ -10162,6 +10162,7 @@
   "c71f548f3b6fcd7c": "Abrir Bot",
   "59dce404b5b4ac88": "Descartar",
   "75762a3908234155": ["Descartar pregunta de ", ["name"]],
+  "0ac5026ccde9518a": ["Descartar mensaje de ", ["name"]],
   "23ad65e11896afa1": "Tu respuesta no le llegó",
   "c007307739d2a086": ["Tu respuesta no llegó: ", ["question"]],
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
