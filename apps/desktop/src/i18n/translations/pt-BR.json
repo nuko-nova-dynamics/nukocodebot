@@ -1,93 +1,35 @@
 {
   "eb7a98801da6a8d7": "Este T3 home não está disponível",
-  "a296e790f9a214aa": [
-    "Mudar para ",
-    [
-      "requestedApp"
-    ],
-    "?"
-  ],
+  "a296e790f9a214aa": ["Mudar para ", ["requestedApp"], "?"],
   "0ce4afa127b42905": [
     "Ao mudar, ",
-    [
-      "runningApp"
-    ],
+    ["runningApp"],
     " será fechado. Os comandos nos terminais locais vão parar, e os agentes em execução podem ser interrompidos."
   ],
-  "ca6445ddae9080f7": [
-    "Mudar para ",
-    [
-      "requestedApp"
-    ]
-  ],
-  "a1f25b9eb19f653d": [
-    "Não é possível mudar para ",
-    [
-      "requestedApp"
-    ]
-  ],
+  "ca6445ddae9080f7": ["Mudar para ", ["requestedApp"]],
+  "a1f25b9eb19f653d": ["Não é possível mudar para ", ["requestedApp"]],
   "e596d72661bcd5cc": "Verifique se o aplicativo ainda está instalado e se você tem permissão para abri-lo.",
   "bc6141a0927f0417": [
     "Depois desta mensagem, ",
-    [
-      "runningApp"
-    ],
+    ["runningApp"],
     " será fechado. Abra ",
-    [
-      "requestedApp"
-    ],
+    ["requestedApp"],
     " manualmente para continuar."
   ],
   "be9c862bf6362cf6": "Digite o caminho completo de uma pasta de compilação com index.html.",
   "2fcf62b16083c240": "Não foi possível salvar a preferência da interface",
   "e65bbe9fcd576a10": "OK",
   "0d4569fb5cff90e0": "Verificando se há uma versão mais recente…",
-  "be924a534cb8ecc5": [
-    "A versão ",
-    [
-      "version"
-    ],
-    " está disponível. Ela pode conter uma correção."
-  ],
-  "72dea87608e4858d": [
-    "Atualizar para ",
-    [
-      "version"
-    ]
-  ],
-  "6c20f0e321c37953": [
-    "Baixando ",
-    [
-      "version"
-    ],
-    "."
-  ],
-  "c94fd55a1205c79a": [
-    "Baixando ",
-    [
-      "version"
-    ],
-    " (",
-    [
-      "percent"
-    ],
-    "%)."
-  ],
+  "be924a534cb8ecc5": ["A versão ", ["version"], " está disponível. Ela pode conter uma correção."],
+  "72dea87608e4858d": ["Atualizar para ", ["version"]],
+  "6c20f0e321c37953": ["Baixando ", ["version"], "."],
+  "c94fd55a1205c79a": ["Baixando ", ["version"], " (", ["percent"], "%)."],
   "542df728e6d87def": "Confira se há atualizações na página de versões.",
   "c53bda742e62e95f": "Abrir versões",
   "2a1bb6d6e945a5e9": "Copiar detalhes",
   "36376190a4b2e0fa": "Sair",
   "8ac85f6f6b935f15": "O servidor não gerou saída.",
-  "4b99117c06a10209": [
-    "Versão ",
-    [
-      "version"
-    ],
-    ". Logs: ",
-    [
-      "logDir"
-    ]
-  ],
+  "4b99117c06a10209": ["Versão ", ["version"], ". Logs: ", ["logDir"]],
   "4f12f349194f1c68": "O backend do WSL continua indisponível",
   "1d2cdba7f33a334f": "O backend do WSL não pôde iniciar",
   "8d0e24a49eef1cd1": "Verifique o servidor de desenvolvimento e tente novamente.",
@@ -102,105 +44,33 @@
   "8930286b4c6e67d8": "Nenhuma autoridade confiável emitiu este certificado.",
   "fafa28a9a0c86ad8": "Este certificado não é para este endereço.",
   "534feb3050ddeb82": "Este certificado expirou ou ainda não é válido.",
-  "b5c3a0e2519a5be0": [
-    [
-      "origin"
-    ],
-    " quer usar sua câmera e seu microfone"
-  ],
-  "b1ae3d5ae4066f18": [
-    [
-      "origin"
-    ],
-    " quer usar seu microfone"
-  ],
-  "fae6dfa023d0a4a4": [
-    [
-      "origin"
-    ],
-    " quer usar sua câmera"
-  ],
+  "b5c3a0e2519a5be0": [["origin"], " quer usar sua câmera e seu microfone"],
+  "b1ae3d5ae4066f18": [["origin"], " quer usar seu microfone"],
+  "fae6dfa023d0a4a4": [["origin"], " quer usar sua câmera"],
   "c345d00924a92be1": "Abrir",
   "744985ab3a0d1e4e": "Cancelar",
-  "7fbe6d61df6b59b8": [
-    "Abrir este link ",
-    [
-      "protocol"
-    ],
-    "?"
-  ],
-  "e2bde7802b0fb8b2": [
-    "Uma página no navegador quer abrir outro aplicativo:\n\n",
-    [
-      "url"
-    ]
-  ],
+  "7fbe6d61df6b59b8": ["Abrir este link ", ["protocol"], "?"],
+  "e2bde7802b0fb8b2": ["Uma página no navegador quer abrir outro aplicativo:\n\n", ["url"]],
   "c4e4ae0b8fe1b147": "Confiar e lembrar",
-  "1c99bdb4ea717497": [
-    [
-      "host"
-    ],
-    " tem um certificado não confiável"
-  ],
-  "cf80c5ce72c27154": [
-    "Emitido para: ",
-    [
-      "name"
-    ]
-  ],
-  "b6276c40af82225c": [
-    "Emitido por: ",
-    [
-      "name"
-    ]
-  ],
-  "d6aea91e5a2a33c0": [
-    "Válido: ",
-    [
-      "start"
-    ],
-    " – ",
-    [
-      "end"
-    ]
-  ],
-  "b6885e2f5a4dda1a": [
-    "Impressão digital: ",
-    [
-      "fingerprint"
-    ]
-  ],
+  "1c99bdb4ea717497": [["host"], " tem um certificado não confiável"],
+  "cf80c5ce72c27154": ["Emitido para: ", ["name"]],
+  "b6276c40af82225c": ["Emitido por: ", ["name"]],
+  "d6aea91e5a2a33c0": ["Válido: ", ["start"], " – ", ["end"]],
+  "b6885e2f5a4dda1a": ["Impressão digital: ", ["fingerprint"]],
   "adb80c5e0028772a": "Confie nele só se você souber que este certificado pertence ao site. Limpar os cookies deste perfil do navegador faz com que ele seja esquecido.",
-  "08b5d738539b7463": [
-    "Não foi possível confiar no certificado de ",
-    [
-      "host"
-    ]
-  ],
+  "08b5d738539b7463": ["Não foi possível confiar no certificado de ", ["host"]],
   "68efd8afc5acda41": "Permitir",
   "b99b41c2bbd45a69": "Bloquear",
-  "50f30c68d9047924": [
-    [
-      "origin"
-    ],
-    " quer saber sua localização"
-  ],
+  "50f30c68d9047924": [["origin"], " quer saber sua localização"],
   "d2531b5fc19c58b3": [
-    [
-      "origin"
-    ],
+    ["origin"],
     " quer ver textos e imagens copiados para a área de transferência"
   ],
   "3dc72d36f773ee32": "Sair",
   "21da1557b49dac2b": "Permanecer",
   "91e43e48467582a4": "Sair desta página?",
   "024cc23f99870bbd": "As alterações feitas talvez não sejam salvas.",
-  "2605288cfd106cc8": [
-    "Pré-visualização · ",
-    [
-      "title"
-    ]
-  ],
+  "2605288cfd106cc8": ["Pré-visualização · ", ["title"]],
   "5fc83e63e028cfed": "Pré-visualização do navegador",
   "9a977b37cce7d9ea": "Chave de acesso sem nome",
   "8cfcc2b2943aae3e": "Escolha uma chave de acesso",
@@ -218,49 +88,26 @@
   "fd5639b545281ae6": "Não foi possível verificar atualizações.",
   "e370358afa225f8f": [
     "Esta build ",
-    [
-      "build"
-    ],
+    ["build"],
     " não consegue se atualizar sozinha pelo canal ",
-    [
-      "saved"
-    ],
+    ["saved"],
     ". Volte o canal de atualização para ",
-    [
-      "build"
-    ],
+    ["build"],
     " ou use Revisar ao lado de Canal de atualização para tentar de novo a mudança para ",
-    [
-      "saved"
-    ],
+    ["saved"],
     "."
   ],
   "1f5f812f6dfbddce": "Ocorreu um erro desconhecido. Tente novamente mais tarde.",
   "21f3082feec7a4a3": "Atualizações indisponíveis",
   "f50c240922fc42a6": "As atualizações automáticas não estão disponíveis no momento.",
-  "461d2709ee66419a": [
-    "Sobre o ",
-    [
-      "appName"
-    ]
-  ],
+  "461d2709ee66419a": ["Sobre o ", ["appName"]],
   "7899be6b2ab267c9": "Verificar atualizações...",
   "87111169e6f002e4": "Configurações...",
   "4a68edd86ac8138e": "Serviços",
-  "ea5807311cde5ccb": [
-    "Ocultar ",
-    [
-      "appName"
-    ]
-  ],
+  "ea5807311cde5ccb": ["Ocultar ", ["appName"]],
   "ed6261c81e85b1be": "Ocultar outros",
   "683ee862a8f20cb3": "Mostrar tudo",
-  "3b81d07d6c446645": [
-    "Sair do ",
-    [
-      "appName"
-    ]
-  ],
+  "3b81d07d6c446645": ["Sair do ", ["appName"]],
   "0d91c5bf1f88e860": "Arquivo",
   "3d4f5cfdfbc1ee83": "Fechar ferramentas do desenvolvedor",
   "2fc9e196cf9b50a6": "Fechar janela",
@@ -319,49 +166,20 @@
   "9836bb67559ddebc": "Abrir página de downloads",
   "7318f81c2e3778f8": "O Nuko não conseguiu iniciar",
   "fe89439994c21007": "Enter the root URL of a running Nuko development server on this device, your LAN or your tailnet.",
-  "c606457b6604a4d9": [
-    "Baixando ",
-    [
-      "version"
-    ],
-    ". O Nuko reinicia quando o download terminar."
-  ],
-  "a6df9d2a466b8cb9": [
-    "Baixando ",
-    [
-      "version"
-    ],
-    " (",
-    [
-      "percent"
-    ],
-    "%). O Nuko reinicia quando o download terminar."
-  ],
   "bf2b26aeee1552f1": [
     "Version ",
-    [
-      "version"
-    ],
+    ["version"],
     " started correctly on this computer. Download it and install it to go back."
   ],
-  "518893f91e445430": [
-    "Download ",
-    [
-      "version"
-    ]
-  ],
+  "518893f91e445430": ["Download ", ["version"]],
   "c820db6953d5a7a0": "Não há um download de recuperação verificado disponível neste canal privado de atualizações.",
   "b361e713c066dfcd": "Não há um download de recuperação verificado para esta instalação.",
   "fdbbcfc567834af1": "A política gerenciada da sua organização impediu o Nuko de iniciar. Envie os detalhes abaixo para o administrador de TI.",
   "a46ebca2afed4d46": [
     "Versão ",
-    [
-      "version"
-    ],
+    ["version"],
     ". O Nuko tenta novamente em segundo plano. Logs: ",
-    [
-      "logDir"
-    ]
+    ["logDir"]
   ],
   "8f3deb4fc7eac029": "O Nuko não pôde iniciar",
   "8194523b2104f3d2": "This version of Nuko does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
@@ -370,63 +188,38 @@
   "629a806efc94fc95": "Outro servidor do Nuko, como o serviço em segundo plano, está usando este diretório de dados, ou um serviço em segundo plano mais antigo está configurado para ele. Pare esse servidor ou tente `t3 update`. Se o inicializador mais antigo não conseguir atualizar, execute `t3 service uninstall` e, se quiser, reinstale com `t3 service install` a partir de uma CLI atual. Use `npx t3@latest` se o `t3` estiver ausente ou desatualizado e passe `--base-dir` com o T3 home do serviço em cada comando. Depois, reabra o Nuko. Você também pode definir um T3CODE_HOME separado e parear com o servidor em execução.",
   "9f082d65fdfb1ba9": [
     "O serviço em segundo plano do Nuko está usando este T3 home (PID ",
-    [
-      "pid"
-    ],
+    ["pid"],
     ", porta ",
-    [
-      "port"
-    ],
+    ["port"],
     ", versão ",
-    [
-      "version"
-    ],
+    ["version"],
     "). Pare-o com `t3 service uninstall`, passando `--base-dir` com este T3 home, e reabra o Nuko. Você também pode definir um T3CODE_HOME separado e parear com o servidor em execução."
   ],
   "5dbe48bc5202e64f": [
     "O serviço em segundo plano do Nuko está usando este T3 home (PID ",
-    [
-      "pid"
-    ],
+    ["pid"],
     ", porta ",
-    [
-      "port"
-    ],
+    ["port"],
     "). Pare-o com `t3 service uninstall`, passando `--base-dir` com este T3 home, e reabra o Nuko. Você também pode definir um T3CODE_HOME separado e parear com o servidor em execução."
   ],
   "772adc9c73e53c6c": [
     "Outro servidor do Nuko (por exemplo, `t3 serve` ou um iniciado por SSH) está usando este T3 home (PID ",
-    [
-      "pid"
-    ],
+    ["pid"],
     ", porta ",
-    [
-      "port"
-    ],
+    ["port"],
     ", versão ",
-    [
-      "version"
-    ],
+    ["version"],
     "). Se um app do Nuko em outra máquina o iniciou por SSH, esse app o reinicia: remova ou desconecte esse ambiente SSH lá ou feche esse app. Depois, pare o servidor e reabra o Nuko. Você também pode definir um T3CODE_HOME separado e parear com o servidor em execução."
   ],
   "896a26d8277d67b4": [
     "Outro servidor do Nuko (por exemplo, `t3 serve` ou um iniciado por SSH) está usando este T3 home (PID ",
-    [
-      "pid"
-    ],
+    ["pid"],
     ", porta ",
-    [
-      "port"
-    ],
+    ["port"],
     "). Se um app do Nuko em outra máquina o iniciou por SSH, esse app o reinicia: remova ou desconecte esse ambiente SSH lá ou feche esse app. Depois, pare o servidor e reabra o Nuko. Você também pode definir um T3CODE_HOME separado e parear com o servidor em execução."
   ],
   "f4c62060b9a87499": "Precisa de você",
-  "536f22b18be19223": [
-    [
-      "count"
-    ],
-    " precisam de você"
-  ],
+  "536f22b18be19223": [["count"], " precisam de você"],
   "b8cd77d9d98473be": "Parado",
   "a110ec436b920de7": "Trabalhando",
   "2de844833451d70b": "Abra o Nuko para ver seus Bots",
@@ -441,44 +234,14 @@
   "61e38f691e648ee0": "O macOS impediu o Nuko de usar sua câmera",
   "5015ce75a6c894a0": "O Nuko não conseguiu salvar esta aprovação, então a página continua bloqueada. Verifique se o disco não está cheio e se a pasta de dados permite gravação e tente novamente.",
   "a5db7e048158cc5f": "Permita o Nuko em Ajustes do Sistema › Privacidade e Segurança e reinicie o Nuko.",
-  "a3b05ba311290793": [
-    "O Nuko ",
-    [
-      "version"
-    ],
-    " é a versão mais recente disponível."
-  ],
+  "a3b05ba311290793": ["O Nuko ", ["version"], " é a versão mais recente disponível."],
   "fa0ffb8c5b33b023": "Há uma nova versão do Nuko disponível.",
-  "9ba891a8eb63a524": [
-    "O Nuko ",
-    [
-      "version"
-    ],
-    " está disponível."
-  ],
-  "9c8f970756a75c35": [
-    "Você está usando o Nuko ",
-    [
-      "version"
-    ],
-    "."
-  ],
+  "9ba891a8eb63a524": ["O Nuko ", ["version"], " está disponível."],
+  "9c8f970756a75c35": ["Você está usando o Nuko ", ["version"], "."],
   "2e22b61a158bd46e": "Uma nova versão do Nuko já está sendo baixada.",
-  "c66d103dcf8a3800": [
-    "O Nuko ",
-    [
-      "version"
-    ],
-    " já está sendo baixado."
-  ],
+  "c66d103dcf8a3800": ["O Nuko ", ["version"], " já está sendo baixado."],
   "abe19edc51fc5281": "Uma nova versão do Nuko está pronta para instalar.",
-  "2bfca8f8f7f518a9": [
-    "O Nuko ",
-    [
-      "version"
-    ],
-    " está pronto para instalar."
-  ],
+  "2bfca8f8f7f518a9": ["O Nuko ", ["version"], " está pronto para instalar."],
   "c6fa00d4ba2f499a": "O Nuko será reiniciado para instalá-la. As tarefas em execução serão interrompidas.",
   "3bcee15832cf949b": "Nuko will load this frontend at startup. Switch back anytime from View."
 }
