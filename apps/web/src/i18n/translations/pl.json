@@ -9228,6 +9228,8 @@
   "455a49ba1fb24aef": "Nowy terminal",
   "cbbd08753f9cc234": ["Zamknij terminal (", ["shortcut"], ")"],
   "c058cbab7f260701": "Zamknij terminal",
+  "f438fadd0a448d3c": ["Ukryj terminal (", ["shortcut"], ")"],
+  "e78f574e0e98f656": "Ukryj terminal",
   "9b1326a11cfe3308": "Nie ma jeszcze sesji terminala dla tego wątku.",
   "f49a87f1d9610d58": "Uruchamia się podczas uruchamiania wątku worktree i przy przywracaniu jego folderu",
   "98afc858aabb8604": "Uruchamia się podczas usuwania worktree wątku",
@@ -11742,6 +11744,8 @@
   "92347683e33e9f02": "Przekieruj na ten komputer, dla dowolnej aplikacji tutaj",
   "3c7763243445b28d": "Zatrzymaj serwer",
   "98221e86b713e652": "Sprawdzanie…",
+  "ff976e49bb9e1b0c": "Ten wątek opuścił swoją grupę.",
+  "50cf25ab931ae0ef": "Jego workery zostały w starym projekcie i zostały rozgrupowane.",
   "82bae19370780d87": "Sprawdź ponownie",
   "16a8dea865f34121": "Projekt docelowy",
   "0ee67c40e79362f8": "Brak folderu roboczego",
@@ -18485,6 +18489,8 @@
   "7e162f5e585f704e": "Wątek: Zatrzymaj",
   "fc6b079f314157b8": "Wątek: Poprzedni",
   "1c49865d3474a6fc": "Wątek: Następny",
+  "b81f5fc9003057ee": "Wątek: Poprzednia tura",
+  "173fd40dfa216f55": "Wątek: Następna tura",
   "30d79ff11cedf981": "Wątek: Przełącz stan przeczytania",
   "f3d8f81de0f3f663": "Wątek: Dokończ",
   "81af34b9e2bb4ed7": "Wątek: Przypnij",
@@ -24754,7 +24760,6 @@
     ]
   ],
   "c9dfe145a351c5d0": "Widżet ekranu głównego",
-  "c815855843a80f39": "Home Screen widgets aren't supported on this platform. The next version of the Nuko phone app can add this widget.",
   "a0a40e4f3b7652dd": [["label"], ": wpisy"],
   "6bfbb7478e35f0f6": "słownik",
   "08af79b31299d04c": [
@@ -24774,6 +24779,10 @@
       ]
     }
   ],
+  "1d39176684bf17b3": "Nie udało się wstawić instrukcji umiejętności. Wybierz kompletny, czytelny lokalny plik umiejętności.",
+  "215ec8bfe5df602c": "Nadal trwa wstawianie instrukcji umiejętności do tej wiadomości.",
+  "3f03e263cdc77407": "Wyślij ponownie, gdy pojawią się w wersji roboczej.",
+  "c815855843a80f39": "Home Screen widgets aren't supported on this platform. The next version of the Nuko phone app can add this widget.",
   "2e02617bdccc0442": [["organization"], " zarządza aktualizacjami Nuko."],
   "e7888d932bf9926f": [
     ["organization"],
