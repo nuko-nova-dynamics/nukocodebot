@@ -8,7 +8,15 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeUtil from "node:util";
+import { dropMemoryEnv } from "@t3tools/shared/memoryEnv"; // nuko:
 import { chromium, type Browser } from "playwright-core";
+
+const memoryFreeEnv = () => {
+  // nuko:
+  const env = { ...process.env };
+  dropMemoryEnv(env);
+  return env;
+};
 
 // A snapshot from an older build on purpose: the packaged server must migrate it forward, as it
 // does for every upgrading user. It holds one project and two threads, nothing else.
@@ -87,7 +95,7 @@ try {
       // HOME stays real: on macOS a fake HOME has no login keychain, and safeStorage blocks the
       // main process on a keychain dialog. macOS keeps its Electron profile in the runner's HOME.
       env: {
-        ...process.env,
+        ...memoryFreeEnv(), // nuko:
         XDG_CONFIG_HOME: NodePath.join(home, ".config"),
         XDG_DATA_HOME: NodePath.join(home, ".local/share"),
         T3CODE_HOME: t3Home,

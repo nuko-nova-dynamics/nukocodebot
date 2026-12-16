@@ -13,6 +13,7 @@ Write or run an eval when a change affects what a model sees or does: agent inst
 | [test-signal](test-signal/)               | Whether a cheap model running the test-signal check flags low-signal tests.                          |
 | [workflow-authoring](workflow-authoring/) | Whether a model writes a working workflow file from the `t3-workflows` skill alone.                  |
 | [approval-rules](nuko/approval-rules/)    | Whether the approval rule check keeps Ask-first ahead of Allow and ignores injected action text.     |
+| [rsi-verifier](nuko/rsi-verifier/)        | Whether the automatic RSI verifier approves concrete, harmless changes and rejects unsafe ones.      |
 
 ## Run an eval
 

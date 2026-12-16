@@ -46,7 +46,12 @@ export function ListRowLayout({
       )}
     >
       {icon ? (
-        <View className="size-6 items-center justify-center">
+        // nuko: The label says what the row is; VoiceOver would read the symbol's own name ("selected").
+        <View
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          className="size-6 items-center justify-center"
+        >
           <SymbolView
             name={icon}
             size={Platform.OS === "android" ? 24 : 22}

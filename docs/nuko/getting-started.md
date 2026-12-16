@@ -68,7 +68,7 @@ docker run -d --pull always --name hindsight --restart unless-stopped --shm-size
   images.hindsight.ai/hindsight:latest
 ```
 
-Then add these lines to `~/.nuko/service.env` and restart the service (for `vp run dev`, export them first):
+Then add these lines to `~/.nuko/service.env` and restart the service. For `vp run dev`, export them and pass `--memory` (or set `T3CODE_DEV_MEMORY=1`), and use a stand-in or separate workspace or bank so dev chats never touch live memory:
 
 ```sh
 NUKO_HINDSIGHT_URL=http://127.0.0.1:8888
@@ -96,7 +96,7 @@ Without it, Bots can't read or save secrets by name and say so. To turn it on, p
 
 ### instabox worker boxes
 
-Without it, box tools say "instabox is not set up on this machine" and nothing polls instabox. Worker boxes need the `instabox` CLI signed in and a `nuko-worker` snapshot in your instabox org. There is no member-ready recipe for that snapshot yet, so treat boxes as not available for now. Workers on your own machine work without them.
+Without it, box tools say "instabox is not set up on this machine" and nothing polls instabox. Worker boxes need the `instabox` CLI signed in and a `nuko-worker` snapshot in your instabox org, or set `NUKO_BOX_SNAPSHOT` to another snapshot name. The snapshot must have the Node version in its checkout's `package.json` `engines.node` installed through fnm, mise, vite-plus, nvm or asdf, or on `PATH`; box commands resolve it from that pin rather than a fixed version path. There is no recipe in this repo for building a worker snapshot: the snapshot must hold a checkout at `~/.nuko/current` with its dependencies installed and a built `apps/server/dist/bin.mjs`. Do not include `~/.nuko/worker-boot.json` in the snapshot: the fleet removes it before capturing the snapshot, and the box writes it itself at boot. On the box, nginx listens on port 4774 and forwards it to the Nuko service on port 4773. The test snapshots built by `scripts/nuko/shard-tests.ts` do not set that up, so treat worker boxes as not available for now. Workers on your own machine work without them.
 
 ### Machine names in memory scope
 

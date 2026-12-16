@@ -17,6 +17,8 @@ export const InspectorSheetContext = createContext<((then?: () => void) => void)
 /** The inspector where the window has no column for it. Its panes draw their own bars. */
 export function WorkspaceInspectorSheet(props: {
   readonly open: boolean;
+  /** nuko: Opens at full height, for a page too tall for the first height. Read when it opens. */
+  readonly expanded?: boolean;
   readonly onClose: () => void;
   readonly content: InspectorContent | undefined;
 }) {
@@ -27,12 +29,14 @@ export function WorkspaceInspectorSheet(props: {
     open: props.open,
     mounted: props.open,
     session: 0,
+    expanded: props.open && props.expanded === true, // nuko:
   });
   if (presented.open !== props.open) {
     setPresented({
       open: props.open,
       mounted: presented.mounted || props.open,
       session: props.open ? presented.session + 1 : presented.session,
+      expanded: props.open ? props.expanded === true : presented.expanded, // nuko:
     });
   }
   const afterClose = useRef<(() => void) | null>(null);
@@ -52,6 +56,7 @@ export function WorkspaceInspectorSheet(props: {
       key={presented.session}
       isOpen={props.open}
       detents={formSheetDetents(0.6, 0.95)}
+      initialDetentIndex={presented.expanded ? 1 : 0} // nuko:
       // The inspector's bar holds its actions, so the Duo needs no rail inside this sheet.
       prefersHorizontalBars
       onDismiss={closed}

@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 import { expect, it } from "vite-plus/test";
 
 import { rebrandSource } from "../lib/nuko/rebrand.ts";
+import { nightAlreadyAccepted } from "./acceptance.ts";
 import { checkAcceptance, checkCandidate, pickModel } from "./catch-up-ci.ts";
 import { handResolvedAt } from "./resolution-review.ts";
 
@@ -129,8 +130,12 @@ it("checks the acceptance record's format, parents and tree", () => {
       "-m",
       JSON.stringify(body),
     );
-  const good = { commit: merge, upstream: { main: upstream, bots: upstream } };
-  checkAcceptance(cwd, record(good, merge, previous), merge, upstream, previous);
+  const good = {
+    commit: merge,
+    upstream: { main: upstream, bots: upstream },
+    night: "2026-12-15",
+  };
+  checkAcceptance(cwd, record(good, merge, previous), merge, upstream, previous, good.night);
   expect(() =>
     checkAcceptance(
       cwd,
@@ -138,11 +143,61 @@ it("checks the acceptance record's format, parents and tree", () => {
       merge,
       upstream,
       previous,
+      good.night,
     ),
   ).toThrow(/acceptance record is/);
-  expect(() => checkAcceptance(cwd, record(good, merge), merge, upstream, previous)).toThrow(
-    /parents/,
+  expect(() =>
+    checkAcceptance(
+      cwd,
+      record({ ...good, night: "2026-12-16" }, merge, previous),
+      merge,
+      upstream,
+      previous,
+      good.night,
+    ),
+  ).toThrow(/acceptance record is/);
+  expect(() =>
+    checkAcceptance(cwd, record(good, merge), merge, upstream, previous, good.night),
+  ).toThrow(/parents/);
+});
+
+it("skips a scheduled backstop whose night was already accepted, even with newer upstream", () => {
+  const record = {
+    commit: "a".repeat(40),
+    upstream: { main: "b".repeat(40) },
+    night: "2026-12-16",
+  };
+  expect(nightAlreadyAccepted({ event: "schedule", night: "2026-12-16", record })).toBe(true);
+  expect(
+    nightAlreadyAccepted({
+      event: "schedule",
+      night: "2026-12-16",
+      record: { ...record, upstream: { main: "c".repeat(40) } },
+    }),
+  ).toBe(true);
+});
+
+it("does not skip the backstop when the local run failed or never ran that night", () => {
+  expect(
+    nightAlreadyAccepted({
+      event: "schedule",
+      night: "2026-12-16",
+      record: { night: "2026-12-15" },
+    }),
+  ).toBe(false);
+  expect(nightAlreadyAccepted({ event: "schedule", night: "2026-12-16", record: undefined })).toBe(
+    false,
   );
+});
+
+it("does not skip a manual workflow_dispatch run", () => {
+  expect(
+    nightAlreadyAccepted({
+      event: "workflow_dispatch",
+      night: "2026-12-16",
+      record: { night: "2026-12-16" },
+    }),
+  ).toBe(false);
 });
 
 it("picks the newest model of a family unless one is named", () => {
@@ -160,5 +215,39 @@ it("picks the newest model of a family unless one is named", () => {
   expect(() => pickModel(ids, /^claude-opus-\d/, "claude-opus-9")).toThrow(/does not list/);
   expect(() => pickModel(["claude-opus-5-5", "gpt-6.2-sol"], /^gpt-\d[\d.]*-astra$/)).toThrow(
     /only claude-opus-5-5, gpt-6\.2-sol/,
+  );
+});
+
+it("runs the Actions catch-up as a backstop after the local timer's night", () => {
+  const root = NodePath.join(import.meta.dirname, "../..");
+  const workflow = NodeFS.readFileSync(
+    NodePath.join(root, ".github/workflows/nuko-catch-up.yml"),
+    "utf8",
+  );
+  const schedule = /- cron: "(\d+) (\d+) \* \* \*"\n\s+timezone: "America\/New_York"/.exec(
+    workflow,
+  );
+  expect(schedule).not.toBeNull();
+  expect(Number(schedule![2]) * 60 + Number(schedule![1])).toBeGreaterThanOrEqual(8 * 60);
+});
+
+it("schedules the local catch-up timer from 1 AM to 7 AM every night", () => {
+  const timer = NodeFS.readFileSync(
+    NodePath.join(import.meta.dirname, "systemd", "nuko-catch-up.timer"),
+    "utf8",
+  );
+  expect(timer).toMatch(/^OnCalendar=\*-\*-\* 01\.\.06:00,30:00$/m);
+  expect(timer).toMatch(/^OnCalendar=\*-\*-\* 07:00:00$/m);
+  expect(timer).toMatch(/^Persistent=true$/m);
+  const plist = NodeFS.readFileSync(
+    NodePath.join(import.meta.dirname, "launchd", "com.nukonova.nuko.catch-up.plist"),
+    "utf8",
+  );
+  for (const hour of [1, 2, 3, 4, 5, 6, 7])
+    expect(plist).toContain(
+      `<key>Hour</key><integer>${hour}</integer><key>Minute</key><integer>0</integer>`,
+    );
+  expect(plist).toContain(
+    "<key>Hour</key><integer>6</integer><key>Minute</key><integer>30</integer>",
   );
 });
