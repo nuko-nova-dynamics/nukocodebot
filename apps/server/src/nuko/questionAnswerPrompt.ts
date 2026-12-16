@@ -12,6 +12,7 @@ export interface AnswerSender {
   readonly senderThreadId?: ThreadId;
   readonly linkedSender?: OrchestrationV2LinkedSender;
   readonly nukoBotTurn: NukoBotTurn;
+  readonly annotateAnswers?: boolean;
 }
 
 export const AnswerSender = Context.Service<AnswerSender>("Nuko/BotQuestionAnswerSender");
@@ -22,18 +23,27 @@ export const nukoQuestionAnswerContext = (
 ) =>
   Effect.serviceOption(AnswerSender).pipe(
     Effect.map((source) => {
+      const origin = source._tag === "None" ? undefined : source.value;
       const sender =
-        source._tag === "None"
+        origin === undefined
           ? undefined
           : {
-              ...source.value,
+              ...(origin.senderThreadId === undefined
+                ? {}
+                : { senderThreadId: origin.senderThreadId }),
+              ...(origin.linkedSender === undefined ? {} : { linkedSender: origin.linkedSender }),
+              nukoBotTurn: origin.nukoBotTurn,
               createdBy: "agent" as const,
               creationSource: "mcp" as const,
             };
       return {
+        sender,
         message: (text: string) => (sender === undefined ? {} : { text, ...sender }),
         live:
-          sender === undefined || answers === undefined || !nukoAnswerAllowsText(driver)
+          sender === undefined ||
+          answers === undefined ||
+          origin?.annotateAnswers === false ||
+          !nukoAnswerAllowsText(driver)
             ? answers
             : annotateAnswer(answers, sender),
       };

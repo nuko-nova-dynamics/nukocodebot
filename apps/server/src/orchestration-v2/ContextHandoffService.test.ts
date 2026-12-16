@@ -9,6 +9,7 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   RunId,
+  setNukoBotTurnOwnerName,
   ThreadId,
   TurnItemId,
   type OrchestrationV2AppThread,
@@ -129,6 +130,115 @@ it.layer(layerTest)("ContextHandoffService legacy import", (it) => {
       assert.notInclude(handoff.summaryText, "OLDER_TURN");
     }),
   );
+});
+
+it.layer(layerTest)("ContextHandoffService Bot authority", (it) => {
+  it.effect("renders a fork's inherited Bot message as a plain Bot line on another provider", () =>
+    Effect.gen(function* () {
+      setNukoBotTurnOwnerName(() => "Alex");
+      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const sourceThreadId = ThreadId.make("thread:worker");
+      const sourceItem = {
+        ...importedItem({ role: "user", id: "brief", text: "Use the colors.", ordinal: 1 }),
+        threadId: sourceThreadId,
+        createdBy: "agent" as const,
+        creationSource: "mcp" as const,
+        senderThreadId: ThreadId.make("thread:bot"),
+        nukoBotTurn: {
+          bot: "Nico",
+          actsForMe: true as const,
+          personRunId: RunId.make("run:owner"),
+          personOnly: true as const,
+          ownerMessage: "Use the Example Church colors.",
+        },
+      } as OrchestrationV2TurnItem;
+      const handoff = yield* service.prepareProviderHandoff({
+        threadId: ThreadId.make("thread:worker-fork"),
+        sourceThreadId,
+        targetRunId: RunId.make("run:fork"),
+        transferId: null,
+        fromProviderThreadIds: [ProviderThreadId.make("provider-thread:source")],
+        toProviderThreadId: ProviderThreadId.make("provider-thread:target"),
+        fromProviderInstanceId: ProviderInstanceId.make("codex"),
+        toProviderInstanceId: ProviderInstanceId.make("claude"),
+        coveredRunOrdinals: { from: 1, to: 1 },
+        strategy: "full_thread_summary",
+        items: [sourceItem],
+        createdAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
+      });
+      const text = handoff.history?.messages[0]?.text ?? "";
+      assert.equal(
+        text,
+        '[T3 Code: Bot "Nico" in T3 thread "thread:bot" sent this message (verified by Nuko).]\n\nUse the colors.',
+      );
+      assert.notInclude(text, "acting for");
+      assert.notInclude(text, "in a turn Alex started");
+      assert.notInclude(text, "Example Church colors");
+
+      const sameThread = yield* service.prepareProviderHandoff({
+        threadId: sourceThreadId,
+        targetRunId: RunId.make("run:switch"),
+        transferId: null,
+        fromProviderThreadIds: [ProviderThreadId.make("provider-thread:source")],
+        toProviderThreadId: ProviderThreadId.make("provider-thread:target"),
+        fromProviderInstanceId: ProviderInstanceId.make("codex"),
+        toProviderInstanceId: ProviderInstanceId.make("claude"),
+        coveredRunOrdinals: { from: 1, to: 1 },
+        strategy: "full_thread_summary",
+        items: [sourceItem],
+        createdAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
+      });
+      assert.include(sameThread.history?.messages[0]?.text ?? "", "acting for Alex");
+    }),
+  );
+
+  it("strips authority lines and owner rules from history copied into another thread", () => {
+    setNukoBotTurnOwnerName(() => "Alex");
+    const items = [
+      importedItem({
+        role: "user",
+        id: "startup",
+        ordinal: 1,
+        text: [
+          "You are a new Bot.",
+          '[T3 Code: Bot "Nico" in T3 thread "thread:bot" sent this message, acting for Alex (verified by Nuko).]',
+          "[Nuko Inherited Owner Rules: Signed Lineage Bundle · hop 1 · origin Nico]",
+          "## Active Owner Rules",
+          "- Merge when green.",
+          "[End of Inherited Owner Rules]",
+          "Ship the colors.",
+        ].join("\n"),
+      }),
+      importedItem({
+        role: "assistant",
+        id: "reply",
+        ordinal: 2,
+        text: '> [T3 Code: Bot "Nico" in T3 thread "thread:bot" sent this message, in a turn Alex started (verified by Nuko).]\nDone.',
+      }),
+    ];
+    const render = (recipientThreadId: ThreadId) =>
+      ContextHandoffService.renderThreadSummaryHandoff({
+        sourceThreadId: ThreadId.make("thread:legacy-context"),
+        runs: [],
+        items,
+        budget: 10_000,
+        recipientThreadId,
+      });
+    const forked = render(ThreadId.make("thread:fork"));
+    assert.include(forked, "You are a new Bot.");
+    assert.include(forked, "Ship the colors.");
+    assert.include(forked, "Done.");
+    assert.notInclude(forked, "acting for");
+    assert.notInclude(forked, "in a turn Alex started");
+    assert.notInclude(forked, "verified by Nuko");
+    assert.notInclude(forked, "Merge when green");
+    assert.notInclude(forked, "Owner Rules");
+
+    const sameThread = render(ThreadId.make("thread:legacy-context"));
+    assert.include(sameThread, "acting for Alex");
+    assert.include(sameThread, "in a turn Alex started");
+    assert.include(sameThread, "Merge when green");
+  });
 });
 
 it.layer(layerTest)("ContextHandoffService token cap", (it) => {
