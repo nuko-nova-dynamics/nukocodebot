@@ -9,6 +9,8 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as References from "effect/References";
 import * as Scope from "effect/Scope";
+import * as Sink from "effect/Sink";
+import * as Stdio from "effect/Stdio";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -209,6 +211,70 @@ it.layer(NodeServices.layer)("effect-codex-app-server client", (it) => {
         issueKinds: expect.arrayContaining(["MissingKey"]),
       });
       assert.notInclude(JSON.stringify(warnings), secret);
+    }),
+  );
+
+  const makeGatedStdout = Effect.gen(function* () {
+    const { stdio, input, output } = yield* makeInMemoryStdio();
+    const writeStarted = yield* Deferred.make<void>();
+    const gate = yield* Deferred.make<void>();
+    const gatedStdio = Stdio.make({
+      ...stdio,
+      stdout: () =>
+        Sink.forEach((chunk: string | Uint8Array) =>
+          Deferred.succeed(writeStarted, undefined).pipe(
+            Effect.andThen(Deferred.await(gate)),
+            Effect.andThen(
+              Queue.offer(
+                output,
+                typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk),
+              ),
+            ),
+          ),
+        ),
+    });
+    const client = yield* CodexClient.make(gatedStdio);
+    const replied = yield* Deferred.make<Deferred.Deferred<void, CodexError.CodexAppServerError>>();
+    yield* client.handleServerRequest("item/tool/requestUserInput", (_payload, reply) =>
+      Deferred.succeed(replied, reply).pipe(Effect.as({ answers: {} })),
+    );
+    yield* Queue.offer(
+      input,
+      new TextEncoder().encode(
+        `${JSON.stringify({
+          id: 7,
+          method: "item/tool/requestUserInput",
+          params: {
+            isBlocking: true,
+            itemId: "item-1",
+            threadId: "thread-1",
+            turnId: "turn-1",
+            questions: [],
+          },
+        })}\n`,
+      ),
+    );
+    const reply = yield* Deferred.await(replied);
+    yield* Deferred.await(writeStarted);
+    return { input, output, gate, reply };
+  });
+
+  it.effect("settles a server request reply only after stdout takes the response", () =>
+    Effect.gen(function* () {
+      const { output, gate, reply } = yield* makeGatedStdout;
+      assert.isFalse(yield* Deferred.isDone(reply));
+      yield* Deferred.succeed(gate, undefined);
+      yield* Deferred.await(reply);
+      assert.deepEqual(JSON.parse(yield* Queue.take(output)), { id: 7, result: { answers: {} } });
+    }),
+  );
+
+  it.effect("fails a server request reply when the app-server disconnects before the write", () =>
+    Effect.gen(function* () {
+      const { input, reply } = yield* makeGatedStdout;
+      yield* Queue.end(input);
+      const exit = yield* Deferred.await(reply).pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(exit));
     }),
   );
 

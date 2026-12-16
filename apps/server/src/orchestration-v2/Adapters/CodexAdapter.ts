@@ -10846,7 +10846,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 }
                 yield* Deferred.succeed(pending.answers, requestInput.answers);
                 yield* Deferred.await(pending.replied); // nuko: wait for the reply write
-                return;
+                return ProviderAdapter.RuntimeRequestDelivered; // nuko:
               }
               if (requestInput.decision === undefined) {
                 return yield* new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
@@ -10859,6 +10859,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               }
               yield* Deferred.succeed(pending.decision, requestInput.decision);
               yield* Deferred.await(pending.replied); // nuko: wait for the reply write
+              return ProviderAdapter.RuntimeRequestDelivered; // nuko:
             },
             (effect, requestInput) =>
               effect.pipe(

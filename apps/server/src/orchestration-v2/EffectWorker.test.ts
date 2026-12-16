@@ -22,6 +22,7 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as SqlError from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -186,7 +187,10 @@ it.effect("records answer delivery confirmation only after the provider takes it
     const released = yield* Deferred.make<void>();
     const layer = makeExecutorLayer({
       respond: () =>
-        Deferred.succeed(responding, undefined).pipe(Effect.andThen(Deferred.await(released))),
+        Deferred.succeed(responding, undefined).pipe(
+          Effect.andThen(Deferred.await(released)),
+          Effect.as(ProviderAdapter.RuntimeRequestDelivered),
+        ),
       decorateThreads: (threads) => ({
         ...threads,
         dispatch: (command) =>
@@ -228,6 +232,49 @@ it.effect("records answer delivery confirmation only after the provider takes it
     assert.deepEqual(yield* Ref.get(dispatched), [
       "runtime-request.delivery.confirm:request:respond-delivered",
     ]);
+  }),
+);
+
+it.effect("records no delivery confirmation when the adapter cannot observe its write", () =>
+  Effect.gen(function* () {
+    const timestamp = DateTime.formatIso(yield* DateTime.now);
+    const dispatched = yield* Ref.make<ReadonlyArray<string>>([]);
+    const layer = makeExecutorLayer({
+      respond: () => Effect.void,
+      decorateThreads: (threads) => ({
+        ...threads,
+        dispatch: (command) =>
+          Ref.update(dispatched, (types) => [...types, command.type]).pipe(
+            Effect.as({ sequence: 1, storedEvents: [] }),
+          ),
+      }),
+    });
+    yield* Effect.gen(function* () {
+      const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+      yield* executor.execute(
+        {
+          id: "effect:respond:unobserved",
+          commandId: CommandId.make("command:respond:unobserved"),
+          threadId,
+          request: {
+            type: "runtime-request.respond",
+            providerSessionId: ProviderSessionId.make("provider-session:respond-unobserved"),
+            requestId: RuntimeRequestId.make("request:respond-unobserved"),
+            decision: "acceptForSession",
+          },
+          status: "running",
+          attemptCount: 1,
+          availableAt: timestamp,
+          leaseOwner: "test-worker",
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          completedAt: null,
+          lastError: null,
+        },
+        { willRetry: false },
+      );
+    }).pipe(Effect.provide(layer));
+    assert.deepEqual(yield* Ref.get(dispatched), []);
   }),
 );
 

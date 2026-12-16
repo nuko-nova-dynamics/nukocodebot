@@ -124,6 +124,10 @@ import {
   mcpAppToolResourceUri,
 } from "@t3tools/shared/mcpApp";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import {
+  type ClaudeControlResponseWriteError,
+  makeClaudeControlResponseWrites,
+} from "../../nuko/claudeControlResponseWrites.ts"; // nuko:
 import * as LaunchedChild from "../../process/launchedChild.ts";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
@@ -2026,6 +2030,7 @@ export const makeClaudeQueryRunner = (
           return child;
         });
       let spawnedProcess: ClaudeSpawnedProcess | undefined;
+      const nukoControlResponseWrites = makeClaudeControlResponseWrites(); // nuko:
       let processExited = false;
       let processExit: Promise<void> | undefined;
       const spawnClaudeCodeProcess = (spawnOptions: ClaudeSpawnOptions) => {
@@ -2040,6 +2045,7 @@ export const makeClaudeQueryRunner = (
           ),
         });
         spawnedProcess = child;
+        nukoControlResponseWrites.watch(child); // nuko:
         // A spawn that fails emits only "error".
         const releaseAgent = portDiscovery.trackAgent();
         child.once("exit", releaseAgent);
@@ -2451,6 +2457,7 @@ export const makeClaudeQueryRunner = (
           ),
         ),
         nukoProcessExited: Effect.promise(() => processExit ?? Promise.resolve()),
+        nukoControlResponseWritten: nukoControlResponseWrites.written, // nuko:
         // A job started since the last poll is recorded before the CLI is told to exit.
         close: Effect.suspend(() =>
           processExited || descendants === undefined ? Effect.void : descendants.refresh,
@@ -6361,41 +6368,21 @@ type PendingClaudeRuntimeRequest =
       readonly type: "approval";
       readonly requestKind: ProviderRequestKind;
       readonly decision: Deferred.Deferred<ClaudeApprovalResponse, never>;
-      readonly replied: Deferred.Deferred<boolean>;
+      readonly nukoWritten: NukoClaudeAnswerWritten; // nuko:
     }
   | {
       readonly type: "user_input";
       readonly answers: Deferred.Deferred<ProviderUserInputAnswers, never>;
-      readonly replied: Deferred.Deferred<boolean>;
+      readonly nukoWritten: NukoClaudeAnswerWritten; // nuko:
     };
 
-// nuko: delivery settles only after the SDK callback reply promise settles or the session closes.
-const settleClaudeRuntimeReply = <A>(
-  replied: Deferred.Deferred<boolean>,
-  signal: AbortSignal,
-  promise: Promise<A>,
-): Promise<A> => {
-  const fail = () => {
-    if (Deferred.isDoneUnsafe(replied)) return;
-    Deferred.doneUnsafe(replied, Exit.succeed(false));
-  };
-  const onAbort = () => fail();
-  if (signal.aborted) onAbort();
-  else signal.addEventListener("abort", onAbort, { once: true });
-  return promise.then(
-    (value) => {
-      signal.removeEventListener("abort", onAbort);
-      if (signal.aborted) onAbort();
-      else if (!Deferred.isDoneUnsafe(replied)) Deferred.doneUnsafe(replied, Exit.succeed(true));
-      return value;
-    },
-    (cause) => {
-      signal.removeEventListener("abort", onAbort);
-      fail();
-      throw cause;
-    },
-  );
-};
+// nuko: registers for the CLI's stdin write of this answer; undefined when it cannot be observed.
+type NukoClaudeAnswerWritten = () =>
+  | Effect.Effect<
+      void,
+      ClaudeControlResponseWriteError | ProviderAdapter.ProviderAdapterProtocolError
+    >
+  | undefined;
 
 function claudeUserInputQuestions(input: unknown): ReadonlyArray<OrchestrationV2UserInputQuestion> {
   const value =
@@ -15298,16 +15285,39 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           yield* handleRoutedSdkMessage(input);
         });
 
+        // nuko: the CLI process that asked observes its own answer's stdin write.
+        const nukoAnswerWritten = Effect.fnUntraced(function* (
+          requestId: string,
+          signal: AbortSignal,
+        ) {
+          const written = (yield* Ref.get(queryContext))?.query.nukoControlResponseWritten;
+          const live = Effect.suspend(() =>
+            signal.aborted
+              ? Effect.fail(
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CLAUDE_PROVIDER,
+                    detail: `Claude cancelled control request ${requestId} before its answer was written`,
+                  }),
+                )
+              : Effect.void,
+          );
+          const answerWritten: NukoClaudeAnswerWritten = () =>
+            written === undefined
+              ? undefined
+              : live.pipe(Effect.andThen(written(requestId)), Effect.andThen(live));
+          return answerWritten;
+        });
+
         const canUseToolEffect = Effect.fn("ClaudeAdapter.canUseTool")(function* (
           toolName: Parameters<CanUseTool>[0],
           toolInput: Parameters<CanUseTool>[1],
           callbackOptions: Parameters<CanUseTool>[2],
-          options?: {
-            readonly startToolCall?: boolean;
-            readonly replied?: Deferred.Deferred<boolean>; // nuko:
-          },
+          options?: { readonly startToolCall?: boolean },
         ) {
-          const replied = options?.replied ?? Deferred.makeUnsafe<boolean>();
+          const nukoWritten = yield* nukoAnswerWritten(
+            callbackOptions.requestId,
+            callbackOptions.signal,
+          ); // nuko:
           const context = yield* Ref.get(activeTurn);
           if (context === null) {
             return {
@@ -15377,7 +15387,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               updated.set(String(artifacts.request.id), {
                 type: "user_input",
                 answers,
-                replied, // nuko:
+                nukoWritten, // nuko:
               });
               return updated;
             });
@@ -15519,7 +15529,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               type: "approval",
               requestKind,
               decision,
-              replied, // nuko:
+              nukoWritten, // nuko:
             });
             return updated;
           });
@@ -15570,28 +15580,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           });
         });
 
-        const canUseTool: CanUseTool = (toolName, toolInput, callbackOptions) => {
-          const replied = Deferred.makeUnsafe<boolean>();
-          const result = runPromise(
-            nukoClaudeCanUseTool(
-              (nextToolName, nextToolInput, nextCallbackOptions, options) =>
-                canUseToolEffect(nextToolName, nextToolInput, nextCallbackOptions, {
-                  ...options,
-                  replied,
-                }),
-              toolName,
-              toolInput,
-              callbackOptions,
-            ), // nuko:
+        const canUseTool: CanUseTool = (toolName, toolInput, callbackOptions) =>
+          runPromise(
+            nukoClaudeCanUseTool(canUseToolEffect, toolName, toolInput, callbackOptions), // nuko:
           );
-          return settleClaudeRuntimeReply(replied, callbackOptions.signal, result);
-        };
 
         const onElicitationEffect = Effect.fn("ClaudeAdapter.onElicitation")(function* (
           request: ElicitationRequest,
           callbackOptions: Parameters<NonNullable<ClaudeQueryOptions["onElicitation"]>>[1],
-          replied: Deferred.Deferred<boolean> = Deferred.makeUnsafe<boolean>(),
         ) {
+          const nukoWritten = yield* nukoAnswerWritten(
+            callbackOptions.requestId,
+            callbackOptions.signal,
+          ); // nuko:
           if (callbackOptions.signal.aborted)
             return { action: "cancel" } satisfies ElicitationResult;
           const acceptance = claudeMcpElicitationAcceptance(request);
@@ -15658,7 +15659,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               type: "approval",
               requestKind: "mcp-elicitation",
               decision,
-              replied, // nuko:
+              nukoWritten, // nuko:
             });
             return updated;
           });
@@ -15749,23 +15750,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const onElicitation: NonNullable<ClaudeQueryOptions["onElicitation"]> = (
           request,
           callbackOptions,
-        ) => {
-          // nuko: wait for this elicitation reply to settle before reporting delivery.
-          const replied = Deferred.makeUnsafe<boolean>();
-          return settleClaudeRuntimeReply(
-            replied,
-            callbackOptions.signal,
-            runPromise(onElicitationEffect(request, callbackOptions, replied)),
-          );
-        };
+        ) => runPromise(onElicitationEffect(request, callbackOptions));
 
         const onUserDialog: NonNullable<ClaudeQueryOptions["onUserDialog"]> = (
           request,
           callbackOptions,
-        ) => {
-          // nuko: wait for this dialog reply to settle before reporting delivery.
-          const replied = Deferred.makeUnsafe<boolean>();
-          const promised = runPromise(
+        ) =>
+          runPromise(
             Effect.gen(function* () {
               if (request.dialogKind !== "resume_return") {
                 return { behavior: "cancelled" as const };
@@ -15827,7 +15818,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 },
                 // The dialog is a control request, not a tool call, so no
                 // tool_result would ever settle a tool row started for it.
-                { startToolCall: false, replied }, // nuko:
+                { startToolCall: false },
               );
               if (result.behavior !== "allow") return { behavior: "cancelled" as const };
               const answers =
@@ -15849,8 +15840,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               };
             }),
           );
-          return settleClaudeRuntimeReply(replied, callbackOptions.signal, promised); // nuko:
-        };
 
         const liveProcessRunsBackgroundWork = Effect.fnUntraced(function* (
           live: ClaudeLiveQueryContext,
@@ -18824,14 +18813,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               if (pending.type === "user_input") {
                 const currentTurn = yield* Ref.get(activeTurn);
                 yield* recordMultiSegmentRun(currentTurn?.input.runId);
+                const written = pending.nukoWritten(); // nuko:
                 yield* Deferred.succeed(pending.answers, requestInput.answers ?? {});
-                if (!(yield* Deferred.await(pending.replied)))
-                  // nuko:
-                  return yield* new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
-                    driver: CLAUDE_PROVIDER,
-                    requestId: requestInput.requestId,
-                  });
-                return;
+                if (written === undefined) return; // nuko: unobserved, so not acknowledged
+                yield* written;
+                return ProviderAdapter.RuntimeRequestDelivered;
               }
               if (requestInput.decision === undefined) {
                 return yield* new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
@@ -18843,16 +18829,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   }),
                 });
               }
+              const written = pending.nukoWritten(); // nuko:
               yield* Deferred.succeed(pending.decision, {
                 decision: requestInput.decision,
                 ...(requestInput.feedback === undefined ? {} : { feedback: requestInput.feedback }),
               });
-              if (!(yield* Deferred.await(pending.replied)))
-                // nuko:
-                return yield* new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
-                  driver: CLAUDE_PROVIDER,
-                  requestId: requestInput.requestId,
-                });
+              if (written === undefined) return; // nuko: unobserved, so not acknowledged
+              yield* written;
+              return ProviderAdapter.RuntimeRequestDelivered;
             },
             (effect, requestInput) =>
               effect.pipe(

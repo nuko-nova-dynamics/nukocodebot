@@ -22,6 +22,7 @@ const MAX_BUFFERED_RAW_MESSAGES = 32;
 const MAX_INCOMING_MESSAGE_BYTES = 128 * 1024 * 1024;
 export const MAX_CONSECUTIVE_STRAY_LINES = 100;
 const EXIT_STATUS_GRACE = "250 millis";
+const RESPONSE_WRITE_TIMEOUT = "5 seconds"; // nuko: bound on a response reaching stdout
 
 export interface CodexAppServerProtocolLogEvent {
   readonly direction: "incoming" | "outgoing";
@@ -81,6 +82,12 @@ export interface CodexAppServerPatchedProtocol {
     requestId: string | number,
     error: CodexError.CodexAppServerRequestError,
   ) => Effect.Effect<void, CodexError.CodexAppServerError>;
+}
+
+interface CodexAppServerOutgoingWrite {
+  // nuko: settled once stdout takes the payload
+  readonly payload: string;
+  readonly written?: Deferred.Deferred<void, CodexError.CodexAppServerError>;
 }
 
 interface CodexAppServerPendingRequest {
@@ -170,7 +177,8 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
   ): Effect.fn.Return<CodexAppServerPatchedProtocol, never, Scope.Scope> {
     const protocolScope = yield* Scope.Scope;
     const requestHandlerScope = yield* Scope.fork(protocolScope, "parallel");
-    const outgoing = yield* Queue.unbounded<string, Cause.Done<void>>();
+    const outgoing = yield* Queue.unbounded<CodexAppServerOutgoingWrite, Cause.Done<void>>();
+    const outstandingWrites = new Set<Deferred.Deferred<void, CodexError.CodexAppServerError>>(); // nuko:
     const incomingNotifications =
       yield* Queue.sliding<CodexAppServerIncomingNotification>(MAX_BUFFERED_RAW_MESSAGES);
     const incomingRequests =
@@ -212,6 +220,17 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
         Effect.andThen(Ref.set(pending, new Map())),
       );
 
+    // nuko: termination fails every response still waiting for stdout
+    const failOutstandingWrites = (error: CodexError.CodexAppServerError) =>
+      Effect.forEach(
+        [...outstandingWrites],
+        (written) => {
+          outstandingWrites.delete(written);
+          return Deferred.fail(written, error);
+        },
+        { discard: true },
+      );
+
     const handleTermination = (classify: () => Effect.Effect<CodexError.CodexAppServerError>) =>
       Ref.modify(terminationHandled, (handled) => {
         if (handled) {
@@ -222,6 +241,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
             const error = yield* classify();
             yield* Ref.set(terminationFailure, Option.some(error));
             yield* failAllPending(error);
+            yield* failOutstandingWrites(error); // nuko:
             yield* Queue.end(outgoing);
             yield* Deferred.succeed(terminationSignal, undefined);
             yield* Scope.close(requestHandlerScope, Exit.void).pipe(
@@ -258,7 +278,10 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
 
     const offerOutgoing =
       /* Every protocol write reaches this helper; request spans cover the operation. */
-      Effect.fnUntraced(function* (message: Record<string, unknown>) {
+      Effect.fnUntraced(function* (
+        message: Record<string, unknown>,
+        awaitWrite = false, // nuko: wait until stdout takes the message
+      ) {
         const failure = yield* Ref.get(terminationFailure);
         if (Option.isSome(failure)) return yield* failure.value;
 
@@ -273,14 +296,41 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
           stage: "raw",
           payload: encoded,
         });
-        const accepted = yield* Queue.offer(outgoing, encoded);
+        const written = awaitWrite // nuko:
+          ? yield* Deferred.make<void, CodexError.CodexAppServerError>()
+          : undefined;
+        if (written !== undefined) outstandingWrites.add(written);
+        const accepted = yield* Queue.offer(outgoing, {
+          payload: encoded,
+          ...(written === undefined ? {} : { written }),
+        });
         if (!accepted) {
+          if (written !== undefined) outstandingWrites.delete(written);
           const closed = yield* Ref.get(terminationFailure);
           return yield* Option.getOrElse(
             closed,
             () => new CodexError.CodexAppServerInputStreamEndedError({}),
           );
         }
+        if (written === undefined) return;
+        yield* Deferred.await(written).pipe(
+          Effect.timeoutOrElse({
+            duration: RESPONSE_WRITE_TIMEOUT,
+            orElse: () =>
+              Effect.sync(() => outstandingWrites.delete(written)).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    new CodexError.CodexAppServerTransportError({
+                      operation: "write-output-stream",
+                      cause: new Error(
+                        `Codex stdout did not take a response within ${RESPONSE_WRITE_TIMEOUT}.`,
+                      ),
+                    }),
+                  ),
+                ),
+              ),
+          }),
+        );
       });
 
     const removePending = (requestId: string) =>
@@ -308,12 +358,12 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
       }).pipe(Effect.flatten);
 
     const respond = (requestId: string | number, result: unknown) =>
-      offerOutgoing(toProtocolMessage(requestId, { result }));
+      offerOutgoing(toProtocolMessage(requestId, { result }), true); // nuko:
 
     const respondError = (
       requestId: string | number,
       error: CodexError.CodexAppServerRequestError,
-    ) => offerOutgoing(toProtocolMessage(requestId, { error: error.toProtocolError() }));
+    ) => offerOutgoing(toProtocolMessage(requestId, { error: error.toProtocolError() }), true);
 
     const handleResponse = (response: typeof JsonRpcResponseEnvelope.Type) => {
       const requestId = String(response.id);
@@ -578,6 +628,20 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
     );
 
     yield* Stream.fromQueue(outgoing).pipe(
+      // nuko: the sink pulls the drained acknowledgment only after it wrote the payload.
+      Stream.flatMap(({ payload, written }) =>
+        written === undefined
+          ? Stream.make(payload)
+          : Stream.make(payload).pipe(
+              Stream.concat(
+                Stream.fromEffect(
+                  Effect.sync(() => outstandingWrites.delete(written)).pipe(
+                    Effect.andThen(Deferred.succeed(written, undefined)),
+                  ),
+                ).pipe(Stream.drain),
+              ),
+            ),
+      ),
       Stream.run(options.stdio.stdout()),
       Effect.catchCause((cause) =>
         handleTermination(() =>

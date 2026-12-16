@@ -4634,7 +4634,8 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               ]);
               response = { value: route.sentinel };
             }
-            yield* connection.send({
+            yield* connection.sendWritten({
+              // nuko: wait until pi's stdin takes the answer
               type: "extension_ui_response",
               id: pending.nativeRequestId,
               ...response,
@@ -4671,6 +4672,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 updatedAt: resolvedAt,
               },
             });
+            return ProviderAdapter.RuntimeRequestDelivered; // nuko:
           },
           (effect, requestInput) =>
             effect.pipe(

@@ -2496,6 +2496,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                 answers,
               }).pipe(Effect.tapError(() => Effect.sync(() => delete entry.response)));
             }
+            return ProviderAdapter.RuntimeRequestDelivered; // nuko: Muse answered the command
           },
           (effect, args) =>
             effect.pipe(

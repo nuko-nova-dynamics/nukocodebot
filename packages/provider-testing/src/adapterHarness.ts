@@ -248,7 +248,10 @@ export interface TurnHandle {
   ) => Effect.Effect<OrchestrationV2RuntimeRequest, AdapterHarnessWaitError>;
   readonly respond: (
     response: ProviderAdapter.ProviderAdapterRuntimeRequestResponseInput,
-  ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterError>;
+  ) => Effect.Effect<
+    ProviderAdapter.RuntimeRequestDelivered | void,
+    ProviderAdapter.ProviderAdapterError
+  >; // nuko:
 }
 
 export interface ThreadHandle {

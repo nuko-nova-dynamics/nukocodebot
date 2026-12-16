@@ -2528,7 +2528,13 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         runtimePolicy: { runtimeMode: "approval-required" },
       });
       const request = yield* turn.awaitRequest();
-      yield* harness.session.respondToRuntimeRequest({ requestId: request.id, decision: "accept" });
+      assert.equal(
+        yield* harness.session.respondToRuntimeRequest({
+          requestId: request.id,
+          decision: "accept",
+        }),
+        ProviderAdapter.RuntimeRequestDelivered,
+      );
       assert.equal(replies, 1);
       assert.equal((yield* turn.awaitTerminal()).status, "completed");
       assert.equal(replies, 1);

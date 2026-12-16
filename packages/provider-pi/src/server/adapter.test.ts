@@ -324,6 +324,47 @@ describe("PiAdapter", () => {
     }),
   );
 
+  const openHeldAnswer = Effect.gen(function* () {
+    const writeStarted = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const fake = yield* makeFakePi({
+      beforeStdinChunk: (chunk) =>
+        new TextDecoder().decode(chunk).includes("extension_ui_response")
+          ? Deferred.succeed(writeStarted, undefined).pipe(Effect.andThen(Deferred.await(release)))
+          : Effect.void,
+    });
+    const { harness } = yield* openPiSession({ fake });
+    yield* fake.emit(pi.confirm("held-dialog", "Run it?"));
+    const dialog = yield* harness.awaitRequest();
+    const responding = yield* harness.session
+      .respondToRuntimeRequest({ requestId: dialog.id, decision: "acceptForSession" })
+      .pipe(Effect.exit, Effect.forkScoped);
+    yield* Deferred.await(writeStarted);
+    return { fake, release, responding };
+  });
+
+  piTest(
+    "reports an answer delivered only after pi's stdin takes it",
+    Effect.gen(function* () {
+      const { fake, release, responding } = yield* openHeldAnswer;
+      assert.isUndefined(responding.pollUnsafe());
+      yield* Deferred.succeed(release, undefined);
+      const exit = yield* Fiber.join(responding);
+      assert.deepEqual(exit, Exit.succeed(ProviderAdapter.RuntimeRequestDelivered));
+      assert.isTrue((yield* fake.takeRequest("extension_ui_response"))["confirmed"]);
+    }),
+  );
+
+  piTest(
+    "fails an answer when pi disconnects before its stdin takes it",
+    Effect.gen(function* () {
+      const { fake, responding } = yield* openHeldAnswer;
+      yield* fake.closeStdout;
+      const exit = yield* Fiber.join(responding);
+      assert.isTrue(Exit.isFailure(exit));
+    }),
+  );
+
   piTest(
     "replaces keyed extension statuses while idle without producing conversation items",
     Effect.gen(function* () {
@@ -2916,6 +2957,12 @@ describe("PiAdapter", () => {
         assert.equal(
           (yield* fake.takeRequest("extension_ui_response"))["value"],
           "3. Type something.",
+        );
+        yield* awaitItem(
+          harness,
+          "user_input_request",
+          (i) => i.requestId === req.requestId && i.status === "completed",
+          fresh,
         );
       });
 

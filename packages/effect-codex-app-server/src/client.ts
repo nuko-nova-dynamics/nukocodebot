@@ -16,6 +16,7 @@ import {
   decodeNotificationPayload,
   decodeOptionalPayload,
   encodeOptionalPayload,
+  runHandler,
 } from "./_internal/shared.ts";
 import { makeChildStdio, makeStderrTail, makeTerminationError } from "./_internal/stdio.ts";
 
@@ -242,16 +243,13 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
         const handler = requestHandlers.get(method);
 
         return decodeOptionalPayload(method, payloadSchema, request.params).pipe(
-          Effect.flatMap((decoded) => {
-            if (!handler) {
-              return Effect.fail(CodexError.CodexAppServerRequestError.methodNotFound(method));
-            }
-            return handler(decoded, replied).pipe(
-              Effect.mapError((error) =>
-                CodexError.CodexAppServerRequestError.fromAppServerError(error, method),
-              ),
-            );
-          }),
+          Effect.flatMap((decoded) =>
+            runHandler(
+              handler && ((payload: unknown) => handler(payload, replied)), // nuko:
+              decoded,
+              method,
+            ),
+          ),
           Effect.flatMap((result) => encodeOptionalPayload(method, responseSchema, result)),
         );
       }
