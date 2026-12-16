@@ -771,6 +771,25 @@ describe("Nuko pre-action checks & verifyEffect", () => {
         }).ok,
       ).toBe(true);
     }
+
+    for (const ownerMessage of [
+      "Use sol for sun and luna for moon in the Spanish flashcards.",
+      "Use Astra DB for storage.",
+      "Run terra on the old maps.",
+    ]) {
+      expect(
+        evaluateThreadLaunchPreAction({
+          title: "Review the implementation",
+          brief: "Review the implementation and report findings.",
+          ownerMessage,
+          requestedProviderInstanceId: "antigravity",
+          requestedModel: "gemini-4-neon",
+          requestedDriverKind: "antigravity",
+          constitution,
+          worldFacts,
+        }).ok,
+      ).toBe(true);
+    }
   });
 
   it("blocks named-model mismatches (claude_deepseek/Opus for DeepSeek, Opus for Muse Ember) and allows matching or code-topic briefs", () => {

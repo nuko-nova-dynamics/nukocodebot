@@ -308,6 +308,16 @@ const MODEL_DEPENDENCY_SUFFIX_RE =
 const EXPLICIT_DELEGATE_LEAD_RE =
   /^(?:(?:run|launch|start|do)\s+(?:a\s+|an\s+|the\s+)?(?:panel|comparison|review|pass|check|eval)\b|(?:ask|have|delegate|assign)\b|(?:run|launch|send)\s+(?:this|it)\s+(?:on|to)\b|(?:run|launch)\s+(?:the\s+)?(?:model\s+)?)/iu;
 
+const AMBIGUOUS_MODEL_NICKNAME_RE = /\b(?:astra|sol|terra|luna)\b/giu;
+
+const AMBIGUOUS_NICKNAME_LEAD_RE =
+  /^(?:ask|have|delegate|assign|send\s+(?:this|it)\s+to|(?:run|launch|start|do)\s+(?:a\s+|an\s+|the\s+)?(?:panel|comparison|review|pass|check|eval)\b)/iu;
+
+function namesOnlyAmbiguousNicknames(listText: string): boolean {
+  const withoutNicknames = listText.replace(AMBIGUOUS_MODEL_NICKNAME_RE, " ");
+  return withoutNicknames !== listText && matchFamiliesInListText(withoutNicknames).size === 0;
+}
+
 function explicitRequestedFamiliesInOwnerMessage(ownerMessage: string): Set<NamedModelFamily> {
   const cleaned = stripQuotedCodeSpans(ownerMessage);
   const found = new Set<NamedModelFamily>();
@@ -332,6 +342,9 @@ function explicitRequestedFamiliesInOwnerMessage(ownerMessage: string): Set<Name
       continue;
     }
     const listText = match[1] ?? "";
+    if (namesOnlyAmbiguousNicknames(listText) && !AMBIGUOUS_NICKNAME_LEAD_RE.test(match[0])) {
+      continue;
+    }
     for (const family of matchFamiliesInListText(listText)) {
       found.add(family);
     }
