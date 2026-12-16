@@ -3905,6 +3905,7 @@ describe("settled worktree build cache cleanup", () => {
     ["branch", 2],
     ["tracked", 2],
     ["unsettled", 2],
+    ["case-insensitive tracked", 2],
   ] as const)("keeps a cache directory when %s changes during walk %d", ([change, walk]) =>
     runCleanupTest(
       Effect.gen(function* () {
@@ -3929,13 +3930,19 @@ describe("settled worktree build cache cleanup", () => {
             settledThread(fixture.worktree, { settledAt: null, updatedAt: at(0) }),
           ]);
         else {
+          const caseInsensitive = change === "case-insensitive tracked";
+          if (caseInsensitive)
+            yield* fixture.command(fixture.worktree, ["config", "core.ignorecase", "true"]);
+          const blob = yield* fixture.command(fixture.worktree, [
+            "hash-object",
+            "-w",
+            "tracked.txt",
+          ]);
           yield* fixture.command(fixture.worktree, [
-            "add",
-            "-f",
-            "--",
-            ...(yield* fs.readDirectory(fixture.worktree))
-              .filter((name) => name === "node_modules" || name.startsWith(".nuko-prune-"))
-              .map((name) => `${name}/pkg/index.js`),
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            `100644,${blob.stdout.trim()},${caseInsensitive ? "Node_Modules" : "node_modules"}/pkg/index.js`,
           ]);
         }
         yield* Deferred.succeed(fixture.resume, undefined);
@@ -3946,13 +3953,127 @@ describe("settled worktree build cache cleanup", () => {
         expect(
           yield* fixture.fs.readFileString(`${fixture.worktree}/node_modules/pkg/index.js`),
         ).toBe("x\n");
+        const config = yield* ServerConfig.ServerConfig;
         expect(
-          (yield* fs.readDirectory(fixture.worktree)).filter((name) =>
-            name.startsWith(".nuko-prune-"),
-          ),
+          yield* fs
+            .readDirectory(`${config.stateDir}/storage-cleanup-trash`)
+            .pipe(Effect.orElseSucceed(() => [])),
         ).toEqual([]);
+        expect(yield* fs.exists(`${config.stateDir}/storage-cleanup-staged.json`)).toBe(false);
       }),
     ),
+  );
+
+  it.effect("keeps a node_modules file untracked with git rm --cached and edited locally", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const { service, fs, worktree, command, setThreads } = yield* cleanupFixture(
+          DEFAULT_SERVER_SETTINGS.storageCleanup,
+        );
+        yield* fs.makeDirectory(`${worktree}/node_modules/pkg`, { recursive: true });
+        yield* fs.writeFileString(`${worktree}/node_modules/pkg/patched.js`, "vendored\n");
+        yield* command(worktree, ["add", "-f", "node_modules/pkg/patched.js"]);
+        yield* command(worktree, ["commit", "-m", "vendor a patched package"]);
+        yield* command(worktree, ["rm", "--cached", "node_modules/pkg/patched.js"]);
+        yield* fs.writeFileString(`${worktree}/node_modules/pkg/patched.js`, "local edit\n");
+        setThreads([settledThread(worktree)]);
+
+        const report = yield* service.runNow;
+
+        expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
+          outcome: "kept",
+          reason: "Build cache contains tracked files",
+        });
+        expect(yield* fs.readFileString(`${worktree}/node_modules/pkg/patched.js`)).toBe(
+          "local edit\n",
+        );
+      }),
+    ),
+  );
+
+  it.effect("never exposes a cache being removed to git add inside the worktree", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* pausedMeasurementFixture(
+          DEFAULT_SERVER_SETTINGS.storageCleanup,
+          "pkg",
+          2,
+        );
+        yield* fixture.fs.makeDirectory(`${fixture.worktree}/node_modules/pkg`, {
+          recursive: true,
+        });
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/node_modules/pkg/index.js`, "x\n");
+        fixture.setThreads([settledThread(fixture.worktree)]);
+        const run = yield* fixture.service.runNow.pipe(Effect.forkChild);
+        yield* Deferred.await(fixture.measuring);
+        yield* fixture.command(fixture.worktree, ["add", "-A", "."]);
+        const staged = yield* fixture.command(fixture.worktree, ["ls-files"]);
+        yield* Deferred.succeed(fixture.resume, undefined);
+        const report = yield* Fiber.join(run);
+
+        expect(staged.stdout.trim().split("\n")).toEqual([".gitignore", "tracked.txt"]);
+        expect(report.entries.find((entry) => entry.path === fixture.worktree)).toMatchObject({
+          outcome: "removed",
+          reason: "Removed build caches (node_modules)",
+        });
+        expect(yield* fixture.fs.readDirectory(fixture.worktree)).not.toContain("node_modules");
+      }),
+    ),
+  );
+
+  it.effect.each(["still settled", "active again"] as const)(
+    "recovers a cache staged by a run that crashed before deleting it (%s)",
+    (state) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const fs = yield* FileSystem.FileSystem;
+          const config = yield* ServerConfig.ServerConfig;
+          const trash = `${config.stateDir}/storage-cleanup-trash`;
+          let crash = true;
+          const { service, worktree, setThreads } = yield* cleanupFixture(
+            DEFAULT_SERVER_SETTINGS.storageCleanup,
+          ).pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              remove: (target, options) =>
+                crash && target.startsWith(`${trash}/`)
+                  ? fs
+                      .remove(`${target}/pkg/a.js`)
+                      .pipe(Effect.andThen(Effect.die("crashed while deleting")))
+                  : fs.remove(target, options),
+            }),
+          );
+          yield* fs.makeDirectory(`${worktree}/node_modules/pkg`, { recursive: true });
+          yield* fs.writeFileString(`${worktree}/node_modules/pkg/a.js`, "a\n");
+          yield* fs.writeFileString(`${worktree}/node_modules/pkg/b.js`, "b\n");
+          setThreads([settledThread(worktree)]);
+
+          const crashed = yield* service.runNow.pipe(Effect.exit);
+          expect(crashed._tag).toBe("Failure");
+          expect(yield* fs.exists(`${worktree}/node_modules`)).toBe(false);
+          expect(yield* fs.readDirectory(trash)).toHaveLength(1);
+
+          crash = false;
+          if (state === "active again")
+            setThreads([settledThread(worktree, { settledAt: null, updatedAt: at(0) })]);
+          const report = yield* service.runNow;
+
+          if (state === "still settled") {
+            expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
+              outcome: "removed",
+              reason: "Removed build caches (node_modules)",
+            });
+            expect(yield* fs.exists(`${worktree}/node_modules`)).toBe(false);
+          } else {
+            expect(yield* fs.readFileString(`${worktree}/node_modules/pkg/b.js`)).toBe("b\n");
+          }
+          expect(yield* fs.readDirectory(trash)).toEqual([]);
+          expect(yield* fs.exists(`${config.stateDir}/storage-cleanup-staged.json`)).toBe(false);
+        }),
+      ),
   );
 
   it.effect("keeps caches of a worktree switched to another branch before cleanup", () =>

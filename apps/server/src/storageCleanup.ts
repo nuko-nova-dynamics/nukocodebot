@@ -88,6 +88,17 @@ const decodeWorktreeLeftovers = Schema.decodeUnknownEffect(
     Schema.Array(Schema.Struct({ adminDir: Schema.String, entry: StorageCleanupReportEntry })),
   ),
 );
+const StagedBuildCache = Schema.Struct({
+  id: Schema.String,
+  worktree: Schema.String,
+  relative: Schema.String,
+  threadId: Schema.String,
+  movedAt: Schema.String,
+}); // nuko:
+type StagedBuildCache = typeof StagedBuildCache.Type; // nuko:
+const decodeStagedBuildCaches = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Array(StagedBuildCache)),
+); // nuko:
 // pnpm 11 writes this file as JSON, older versions as YAML.
 const decodePnpmModulesManifest = Schema.decodeUnknownEffect(
   Schema.Struct({
@@ -1402,17 +1413,101 @@ const make = Effect.gen(function* () {
       );
   });
 
+  // nuko: build caches staged for deletion outside every worktree
+  const stagedBuildCachesPath = path.join(config.stateDir, "storage-cleanup-staged.json");
+  const stagedBuildCachesRoot = path.join(config.stateDir, "storage-cleanup-trash");
+  const stagedBuildCachePath = (id: string) => path.join(stagedBuildCachesRoot, id);
+  const readStagedBuildCaches = fs.readFileString(stagedBuildCachesPath).pipe(
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("[]")),
+    Effect.flatMap(decodeStagedBuildCaches),
+    Effect.map((records) => [...records]),
+  );
+  const writeStagedBuildCaches = (records: ReadonlyArray<StagedBuildCache>) =>
+    records.length === 0
+      ? fs.remove(stagedBuildCachesPath, { force: true })
+      : writeFileStringAtomically({
+          filePath: stagedBuildCachesPath,
+          contents: `${JSON.stringify(records, null, 2)}\n`,
+        });
+  const buildCacheSegments = (relative: string) => {
+    const segments = relative.split("/");
+    return relative === "" ||
+      relative.includes("\uFFFD") ||
+      segments.some((segment) => segment === "" || segment === "." || segment === "..")
+      ? null
+      : segments;
+  };
+  const forgetStagedBuildCache = (records: StagedBuildCache[], record: StagedBuildCache) =>
+    Effect.suspend(() => {
+      const index = records.indexOf(record);
+      if (index !== -1) records.splice(index, 1);
+      return writeStagedBuildCaches(records);
+    });
+  const restoreStagedBuildCache = Effect.fn("StorageCleanup.restoreStagedBuildCache")(
+    function* (records: StagedBuildCache[], record: StagedBuildCache) {
+      if (!(yield* fs.exists(stagedBuildCachePath(record.id)))) {
+        yield* forgetStagedBuildCache(records, record);
+        return true;
+      }
+      const segments = buildCacheSegments(record.relative);
+      const origin = segments === null ? null : path.resolve(record.worktree, ...segments);
+      if (origin === null || !inside(record.worktree, origin) || (yield* fs.exists(origin)))
+        return false;
+      yield* fs.rename(stagedBuildCachePath(record.id), origin);
+      yield* forgetStagedBuildCache(records, record);
+      return true;
+    },
+    (effect, _records, record) =>
+      effect.pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("storage cleanup could not restore a build cache", {
+            error,
+            record,
+          }).pipe(Effect.as(false)),
+        ),
+        Effect.tap((restored) =>
+          restored
+            ? Effect.void
+            : Effect.logWarning("storage cleanup kept a staged build cache", {
+                record,
+                path: stagedBuildCachePath(record.id),
+              }),
+        ),
+      ),
+  );
+
   const cleanWorktrees = Effect.fn("StorageCleanup.cleanWorktrees")(function* (
     serverSettings: ServerSettings,
     now: number,
     entries: StorageCleanupReportEntry[],
     trigger: StorageCleanupReport["trigger"],
   ) {
+    const stagedBuildCaches = yield* readStagedBuildCaches.pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("storage cleanup could not read staged build caches", { error }).pipe(
+          Effect.as(null),
+        ),
+      ),
+    ); // nuko:
+    const settledStagedIds = new Set<string>(); // nuko:
+    const restoreUnsettledStaged = Effect.suspend(() =>
+      Effect.forEach(
+        (stagedBuildCaches ?? []).filter((record) => !settledStagedIds.has(record.id)),
+        (record) =>
+          withWorkspaceLease(
+            record.worktree,
+            restoreStagedBuildCache(stagedBuildCaches ?? [], record),
+          ),
+        { discard: true },
+      ),
+    ); // nuko:
     if (
       !anyWorktreePolicy(serverSettings, worktreeCleanupEnabled) &&
       serverSettings.storageCleanup.worktreeBuildCachesAfterDays === null // nuko:
-    )
+    ) {
+      yield* restoreUnsettledStaged; // nuko:
       return { waiting: false, kept: [] };
+    }
     let waiting = false;
     const kept: string[] = [];
     const roots: Array<string> = [];
@@ -1477,56 +1572,45 @@ const make = Effect.gen(function* () {
       return null;
     });
     // nuko: settled worktree build cache cleanup
-    const checkBuildCacheTarget = Effect.fn("StorageCleanup.checkBuildCacheTarget")(function* (
+    const buildCacheGitReason = Effect.fn("StorageCleanup.buildCacheGitReason")(function* (
       worktreePath: string,
-      root: string,
       relative: string,
-      movedName?: string,
     ) {
-      const segments = relative.split("/");
-      if (
-        relative === "" ||
-        relative.includes("\uFFFD") ||
-        segments.some((segment) => segment === "" || segment === "." || segment === "..")
-      )
-        return { ok: false as const, reason: null };
-      const target = path.resolve(root, ...segments);
-      const location =
-        movedName === undefined ? target : path.join(path.dirname(target), movedName);
-      if (!inside(root, target) || !inside(root, location))
-        return { ok: false as const, reason: null };
-      const info = yield* fs.lstat(location).pipe(Effect.option);
-      if (Option.isNone(info) || info.value.type !== "Directory")
-        return { ok: false as const, reason: null };
-      const real = yield* fs.realPath(location).pipe(Effect.orElseSucceed(() => null));
-      if (real === null || !inside(root, real) || pathKey(real) !== pathKey(location))
-        return { ok: false as const, reason: "build cache path changed" };
       const ignored = yield* git.execute({
         operation: "StorageCleanup.buildCacheCheckIgnored",
         cwd: worktreePath,
         args: ["check-ignore", "--quiet", "--", `${relative}/`],
         allowNonZeroExit: true,
       });
-      if (ignored.exitCode !== 0)
-        return { ok: false as const, reason: "build cache is no longer ignored" };
+      if (ignored.exitCode !== 0) return "build cache is no longer ignored";
       const tracked = yield* git.execute({
         operation: "StorageCleanup.buildCacheTrackedFiles",
         cwd: worktreePath,
-        args: [
-          "ls-files",
-          "-z",
-          "--",
-          relative,
-          ...(movedName === undefined ? [] : [[...segments.slice(0, -1), movedName].join("/")]),
-        ],
-        env: { GIT_LITERAL_PATHSPECS: "1" },
+        args: ["ls-files", "-z", "--with-tree=HEAD", "--", `:(literal,icase)${relative}`],
         maxOutputBytes: 1024 * 1024,
         appendTruncationMarker: true,
       });
-      if (tracked.stdoutTruncated)
-        return { ok: false as const, reason: "build cache tracking check exceeded the limit" };
-      if (tracked.stdout !== "")
-        return { ok: false as const, reason: "build cache contains tracked files" };
+      if (tracked.stdoutTruncated) return "build cache tracking check exceeded the limit";
+      if (tracked.stdout !== "") return "build cache contains tracked files";
+      return null;
+    });
+    const checkBuildCacheTarget = Effect.fn("StorageCleanup.checkBuildCacheTarget")(function* (
+      worktreePath: string,
+      root: string,
+      relative: string,
+    ) {
+      const segments = buildCacheSegments(relative);
+      if (segments === null) return { ok: false as const, reason: null };
+      const target = path.resolve(root, ...segments);
+      if (!inside(root, target)) return { ok: false as const, reason: null };
+      const info = yield* fs.lstat(target).pipe(Effect.option);
+      if (Option.isNone(info) || info.value.type !== "Directory")
+        return { ok: false as const, reason: null };
+      const real = yield* fs.realPath(target).pipe(Effect.orElseSucceed(() => null));
+      if (real === null || !inside(root, real) || pathKey(real) !== pathKey(target))
+        return { ok: false as const, reason: "build cache path changed" };
+      const gitReason = yield* buildCacheGitReason(worktreePath, relative);
+      if (gitReason !== null) return { ok: false as const, reason: gitReason };
       return { ok: true as const, target };
     });
     const readBuildCacheHead = Effect.fn("StorageCleanup.readBuildCacheHead")(function* (
@@ -2059,6 +2143,7 @@ const make = Effect.gen(function* () {
           fallbackReason: string,
         ) {
           if (!cacheDue) return keep(fallbackReason);
+          if (stagedBuildCaches === null) return keep("staged build caches could not be read");
           const blockedBeforeCache = yield* blockedSinceCheck();
           if (blockedBeforeCache !== null) return keep(blockedBeforeCache);
           const cachePathReason = yield* worktreePathReason(worktreePath);
@@ -2076,15 +2161,14 @@ const make = Effect.gen(function* () {
           if (listing.stdoutTruncated) return keep("build cache listing exceeded the limit");
           const root = yield* fs.realPath(worktreePath);
           const outputCachesEnabled = serverSettings.storageCleanup.worktreeBuildOutputs;
+          const prunable = (relative: string) =>
+            isDefaultBuildCachePath(relative) ||
+            (outputCachesEnabled && isBuildOutputPath(relative));
           const relativeSet = new Set<string>();
           for (const entry of listing.stdout.split("\0")) {
             if (!entry.endsWith("/")) continue;
             const relative = entry.slice(0, -1);
-            if (
-              isDefaultBuildCachePath(relative) ||
-              (outputCachesEnabled && isBuildOutputPath(relative))
-            )
-              relativeSet.add(relative);
+            if (prunable(relative)) relativeSet.add(relative);
             else if (!outputCachesEnabled && (relative === ".next" || relative.endsWith("/.next")))
               relativeSet.add(`${relative}/cache`);
           }
@@ -2096,7 +2180,10 @@ const make = Effect.gen(function* () {
           for (const relative of relativeCandidates) {
             if (candidates.some((candidate) => relative.startsWith(`${candidate}/`))) continue;
             const checked = yield* checkBuildCacheTarget(worktreePath, root, relative);
-            if (!checked.ok) continue;
+            if (!checked.ok) {
+              cacheInspectionReason ??= checked.reason;
+              continue;
+            }
             const inspection = yield* measureWorktreeBounded(checked.target, "plain-folder");
             if (inspection.reason !== null) {
               cacheInspectionReason ??= inspection.reason;
@@ -2104,7 +2191,13 @@ const make = Effect.gen(function* () {
             }
             candidates.push(relative);
           }
-          if (candidates.length === 0) return keep(cacheInspectionReason ?? fallbackReason);
+          const earlierStaged = stagedBuildCaches.filter(
+            (record) =>
+              !settledStagedIds.has(record.id) &&
+              pathKey(record.worktree) === pathKey(worktreePath),
+          );
+          if (candidates.length === 0 && earlierStaged.length === 0)
+            return keep(cacheInspectionReason ?? fallbackReason);
           const changedReason = Effect.gen(function* () {
             const blocked = yield* blockedSinceCheck();
             if (blocked !== null) return blocked;
@@ -2121,6 +2214,46 @@ const make = Effect.gen(function* () {
           type CacheRemoval =
             | { readonly bytes: number }
             | { readonly reason: string; readonly stop: boolean };
+          const settleStaged = Effect.fnUntraced(function* (
+            record: StagedBuildCache,
+            restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
+          ) {
+            settledStagedIds.add(record.id);
+            const staged = stagedBuildCachePath(record.id);
+            const verdict = yield* restore(
+              Effect.gen(function* () {
+                const info = yield* fs.lstat(staged).pipe(Effect.option);
+                if (
+                  Option.isNone(info) ||
+                  info.value.type !== "Directory" ||
+                  buildCacheSegments(record.relative) === null ||
+                  !prunable(record.relative)
+                )
+                  return { reason: "build cache changed since check", stop: false } as CacheRemoval;
+                const inspection = yield* measureWorktreeBounded(staged, "plain-folder");
+                if (inspection.reason !== null)
+                  return { reason: inspection.reason, stop: false } as CacheRemoval;
+                const after = yield* changedReason;
+                if (after !== null) return { reason: after, stop: true } as CacheRemoval;
+                const gitReason = yield* buildCacheGitReason(worktreePath, record.relative);
+                if (gitReason !== null) return { reason: gitReason, stop: false } as CacheRemoval;
+                return { bytes: inspection.bytes ?? 0 } as CacheRemoval;
+              }),
+            ).pipe(Effect.exit);
+            if (Exit.isSuccess(verdict) && "bytes" in verdict.value) {
+              yield* fs.remove(staged, { recursive: true });
+              yield* forgetStagedBuildCache(stagedBuildCaches, record);
+              return verdict.value;
+            }
+            const restored = yield* restoreStagedBuildCache(stagedBuildCaches, record);
+            if (Exit.isFailure(verdict)) return yield* Effect.failCause(verdict.cause);
+            return restored
+              ? verdict.value
+              : ({
+                  reason: "build cache was recreated; the old copy waits for a later cleanup",
+                  stop: false,
+                } as CacheRemoval);
+          });
           const removeBuildCache = Effect.fnUntraced(function* (relative: string) {
             const before = yield* changedReason;
             if (before !== null) return { reason: before, stop: true } as CacheRemoval;
@@ -2130,58 +2263,27 @@ const make = Effect.gen(function* () {
                 reason: checked.reason ?? "build cache changed since check",
                 stop: false,
               } as CacheRemoval;
-            const movedName = `.nuko-prune-${(yield* Random.nextIntBetween(0, 2 ** 31)).toString(36)}-${path.basename(checked.target)}`;
-            const movedPath = path.join(path.dirname(checked.target), movedName);
+            const record: StagedBuildCache = {
+              id: `${now.toString(36)}-${(yield* Random.nextIntBetween(0, 2 ** 31)).toString(36)}`,
+              worktree: worktreePath,
+              relative,
+              threadId: thread.id,
+              movedAt: DateTime.formatIso(yield* DateTime.now),
+            };
             return yield* Effect.uninterruptibleMask((restore) =>
               Effect.gen(function* () {
-                const moved = yield* fs.rename(checked.target, movedPath).pipe(Effect.exit);
-                if (Exit.isFailure(moved))
+                yield* fs.makeDirectory(stagedBuildCachesRoot, { recursive: true });
+                stagedBuildCaches.push(record);
+                yield* writeStagedBuildCaches(stagedBuildCaches);
+                const moved = yield* fs
+                  .rename(checked.target, stagedBuildCachePath(record.id))
+                  .pipe(Effect.exit);
+                if (Exit.isFailure(moved)) {
+                  settledStagedIds.add(record.id);
+                  yield* forgetStagedBuildCache(stagedBuildCaches, record);
                   return { reason: "build cache could not be moved", stop: false } as CacheRemoval;
-                const verdict = yield* restore(
-                  Effect.gen(function* () {
-                    const inspection = yield* measureWorktreeBounded(movedPath, "plain-folder");
-                    if (inspection.reason !== null)
-                      return { reason: inspection.reason, stop: false } as CacheRemoval;
-                    const after = yield* changedReason;
-                    if (after !== null) return { reason: after, stop: true } as CacheRemoval;
-                    const movedCheck = yield* checkBuildCacheTarget(
-                      worktreePath,
-                      root,
-                      relative,
-                      movedName,
-                    );
-                    if (!movedCheck.ok)
-                      return {
-                        reason: movedCheck.reason ?? "build cache changed since check",
-                        stop: false,
-                      } as CacheRemoval;
-                    return { bytes: inspection.bytes ?? 0 } as CacheRemoval;
-                  }),
-                ).pipe(Effect.exit);
-                if (Exit.isSuccess(verdict) && "bytes" in verdict.value) {
-                  yield* fs.remove(movedPath, { recursive: true });
-                  return verdict.value;
                 }
-                const restored = yield* fs.exists(checked.target).pipe(
-                  Effect.flatMap((exists) =>
-                    exists
-                      ? Effect.succeed(false)
-                      : fs.rename(movedPath, checked.target).pipe(Effect.as(true)),
-                  ),
-                  Effect.orElseSucceed(() => false),
-                );
-                if (!restored)
-                  yield* Effect.logWarning("storage cleanup could not restore a build cache", {
-                    threadId: thread.id,
-                    path: movedPath,
-                  });
-                if (Exit.isFailure(verdict)) return yield* Effect.failCause(verdict.cause);
-                return restored
-                  ? verdict.value
-                  : ({
-                      reason: `build cache was recreated; the old one is at ${movedName}`,
-                      stop: false,
-                    } as CacheRemoval);
+                return yield* settleStaged(record, restore);
               }),
             );
           });
@@ -2191,10 +2293,17 @@ const make = Effect.gen(function* () {
               const removedNames: string[] = [];
               let removedBytes = 0;
               let skippedReason: string | null = null;
-              for (const relative of candidates) {
-                const result = yield* removeBuildCache(relative);
+              const steps = [
+                ...earlierStaged.map((record) => ({
+                  relative: record.relative,
+                  run: settleStaged(record, (effect) => effect),
+                })),
+                ...candidates.map((relative) => ({ relative, run: removeBuildCache(relative) })),
+              ];
+              for (const step of steps) {
+                const result = yield* step.run;
                 if ("bytes" in result) {
-                  removedNames.push(relative);
+                  if (!removedNames.includes(step.relative)) removedNames.push(step.relative);
                   removedBytes += result.bytes;
                   continue;
                 }
@@ -2684,6 +2793,7 @@ const make = Effect.gen(function* () {
       scratchRoot,
       trigger,
     );
+    yield* restoreUnsettledStaged; // nuko:
     return { waiting, kept };
   });
 
