@@ -113,7 +113,9 @@ main() {
 # Applies the caller's catch-up change (the binary diff from `base` it sent in `patch_file`) in a
 # checkout here, runs the regeneration commands it sent as `regenerate_commands`, and prints
 #   nuko-regenerated
-# followed by the binary diff they made. Exit 1: the change does not apply or a command failed.
+# followed by the binary diff they made, in base64: a text file can hold bytes (NUL, invalid
+# UTF-8) that a string on either side would change. Exit 1: the change does not apply or a command
+# failed.
 regenerate() {
   local base=$1 origin=$2 platform=$3 node_version=$4 patch=$patch_file here node cache repo work
   local before
@@ -136,7 +138,7 @@ regenerate() {
   regenerate_commands >&2
   command git add -A
   echo nuko-regenerated
-  command git diff --cached --binary "$before"
+  command git diff --cached --binary "$before" | base64
 }
 
 # The script arrives on stdin, so bash reads all of it before it runs anything that could read
