@@ -59,17 +59,17 @@ const budgetFor = Effect.fn(function* (
 const decodeServerSettings = Schema.decodeSync(ServerSettings);
 
 describe("Bot skill listing budget", () => {
-  it("defaults to 0.03 in server settings", () => {
+  it("defaults to 0.026 in server settings", () => {
     const settings = decodeServerSettings({});
-    expect(settings.nukoBotSkillListingBudgetFraction).toBe(0.03);
-    expect(DEFAULT_NUKO_BOT_SKILL_LISTING_BUDGET_FRACTION).toBe(0.03);
+    expect(settings.nukoBotSkillListingBudgetFraction).toBe(0.026);
+    expect(DEFAULT_NUKO_BOT_SKILL_LISTING_BUDGET_FRACTION).toBe(0.026);
   });
 
   it.effect("applies to Bots, their workers, and routine runs, not to other threads", () =>
     Effect.gen(function* () {
-      expect(yield* budgetFor(threads.bot)).toBe(0.03);
-      expect(yield* budgetFor(threads.worker)).toBe(0.03);
-      expect(yield* budgetFor(threads.routine)).toBe(0.03);
+      expect(yield* budgetFor(threads.bot)).toBe(0.026);
+      expect(yield* budgetFor(threads.worker)).toBe(0.026);
+      expect(yield* budgetFor(threads.routine)).toBe(0.026);
       expect(yield* budgetFor(threads.plain)).toBeUndefined();
     }),
   );
@@ -95,7 +95,7 @@ describe("Bot skill listing budget", () => {
         cwd: null,
         ...(budget === undefined ? {} : { nukoSkillListingBudgetFraction: budget }),
       }).settings;
-    expect(options(0.03)).toMatchObject({ skillListingBudgetFraction: 0.03 });
+    expect(options(0.026)).toMatchObject({ skillListingBudgetFraction: 0.026 });
     expect(options()).not.toHaveProperty("skillListingBudgetFraction");
   });
 });
