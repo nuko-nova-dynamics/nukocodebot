@@ -13,7 +13,8 @@
     "test-signal": "node --env-file-if-exists=../.env test-signal/run.ts",
     "workflow-authoring": "node --env-file-if-exists=../.env workflow-authoring/run.ts",
     "test": "vp test run --config ../vite.config.ts --dir .",
-    "approval-rules": "node --env-file-if-exists=../.env nuko/approval-rules/run.ts"
+    "approval-rules": "node --env-file-if-exists=../.env nuko/approval-rules/run.ts",
+    "rsi-verifier": "node --env-file-if-exists=../.env nuko/rsi-verifier/run.ts"
   },
   "dependencies": {
     "@effect/platform-node": "catalog:",

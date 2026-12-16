@@ -171,6 +171,23 @@ export const isAuthorizationFailure = (cause: Cause.Cause<unknown>) =>
     (reason) => reason._tag === "Fail" && isEnvironmentAuthorizationError(reason.error),
   );
 
+const isUnsupportedRpcTagCause = (cause: Cause.Cause<unknown>) =>
+  // nuko:
+  cause.reasons.some((reason) => {
+    if (!Cause.isDieReason(reason)) return false;
+    const defect = reason.defect;
+    const message =
+      typeof defect === "string"
+        ? defect
+        : typeof defect === "object" &&
+            defect !== null &&
+            "message" in defect &&
+            typeof defect.message === "string"
+          ? defect.message
+          : null;
+    return message?.startsWith("Unknown request tag") === true;
+  });
+
 const MAX_EXPECTED_FAILURE_RETRY_DELAY_MS = 30_000;
 const STREAM_FAILURE_RETRY_DELAY = Duration.seconds(1);
 
@@ -430,6 +447,7 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
                   ).pipe(
                     Stream.tapCause((cause) =>
                       options?.onDefect !== undefined &&
+                      !isUnsupportedRpcTagCause(cause) && // nuko:
                       cause.reasons.some(
                         (reason) =>
                           reason._tag === "Die" ||
@@ -441,6 +459,19 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
                         : Effect.void,
                     ),
                     Stream.catchCause((cause) => {
+                      if (isUnsupportedRpcTagCause(cause)) {
+                        // nuko:
+                        return Stream.fromEffect(
+                          Effect.logWarning(
+                            "RPC subscription method is not supported by this server; waiting for the next session.",
+                            {
+                              cause: Cause.pretty(cause),
+                              method: tag,
+                              environmentId: supervisor.target.environmentId,
+                            },
+                          ),
+                        ).pipe(Stream.drain);
+                      }
                       const retryAfter = (base: Duration.Input, retries: number) =>
                         Stream.fromEffect(Effect.sleep(subscriptionRetryDelay(base, retries))).pipe(
                           Stream.drain,
