@@ -1033,14 +1033,19 @@ const make = Effect.gen(function* () {
         keys.map((key) => (key === input.key ? messageId : MessageId.make(`bot-wake:${key}`))),
       )
       .pipe(Effect.mapError(ioError(input.botThreadId)));
-    if (saved.size > 0) return;
+    if (saved.size > 0 && input.urgent !== true) return;
     // nuko: a wake waits briefly for others, so a burst of them starts one Bot turn. The wake, its
     // batch watch's change and any release commit together, so a crash strands no held end.
     yield* Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       const queued = yield* sql.withTransaction(
         Effect.gen(function* () {
-          if (yield* wakeBatch.hasAny(keys)) return undefined;
+          if (saved.size > 0 || (yield* wakeBatch.hasAny(keys))) {
+            if (input.urgent !== true) return undefined;
+            yield* wakeBatch.releaseHolding(keys);
+            if (input.releaseBatchWatches !== false) yield* wakeBatch.releaseBot(input.botThreadId);
+            return { urgent: true };
+          }
           const { hold, urgent } = yield* holdFor(input, now);
           yield* wakeBatch.queue(
             input.botThreadId,

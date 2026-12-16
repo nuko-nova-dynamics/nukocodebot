@@ -1592,3 +1592,99 @@ it.effect(
     }).pipe(provideBots(orchestration), Effect.ensuring(resetBoxRuntime));
   },
 );
+
+it.effect.each(["notice", "watch"])(
+  "a batch-watched box worker that ends on a question wakes its Bot once when the %s arrives first",
+  (first: string) => {
+    const orchestration = makeOrchestration();
+    const leader = orchestration.addThread(botThreadId, {
+      botConfig: { enabled: true, muteChildren: false },
+    });
+    return Effect.gen(function* () {
+      const bots = yield* BotService;
+      const threads = yield* ThreadManagementService;
+      const asking = {
+        ...target,
+        threadId: ThreadId.make("batch-question-worker-1"),
+        runId: RunId.make("batch-question-run-1"),
+      };
+      const other = {
+        ...target,
+        threadId: ThreadId.make("batch-question-worker-2"),
+        runId: RunId.make("batch-question-run-2"),
+      };
+      yield* bots.watchBatch(leader.id, [
+        { environmentId: asking.environmentId, threadId: asking.threadId },
+        { environmentId: other.environmentId, threadId: other.threadId },
+      ]);
+      yield* bots.addWatch(leader.id, { ...asking, reason: "launched" });
+      yield* bots.addWatch(leader.id, { ...other, reason: "launched" });
+      const registered = yield* registerBotBoxNotice(leader.id, (launched, environmentId) =>
+        deliverLaunchNotice(
+          threads,
+          leader.id,
+          launched.threadId,
+          launched.runId,
+          "completed",
+          environmentId,
+          launched.link,
+          undefined,
+          bots,
+        ).pipe(Effect.orDie),
+      );
+      expect(registered).toBeDefined();
+      const notice = registered!(
+        {
+          threadId: asking.threadId,
+          projectId: ProjectId.make("project:a"),
+          runId: asking.runId,
+          link: "t3-thread://batch-question-worker-1",
+        },
+        asking.environmentId,
+      );
+      const askingRun = {
+        ...run(asking.runId, 1, "completed", "2026-12-14T08:00:00.000Z"),
+        nukoReplyOrigin: "watcher" as const,
+        nukoReplyAsks: true,
+      };
+      const question = worker([askingRun], {
+        latestRunId: asking.runId,
+        activeRunId: null,
+        pendingBackgroundTasks: [],
+      });
+      const watch = followLinkedWorker(
+        { readThread: () => Effect.succeed(question) },
+        bots,
+        scope,
+        leader.id,
+        asking,
+      );
+      if (first === "notice") {
+        yield* notice;
+        yield* watch;
+      } else {
+        yield* watch;
+        yield* notice;
+      }
+      expect(orchestration.sent).toHaveLength(1);
+      expect(orchestration.dispatched).toEqual([]);
+      expect(yield* bots.watches(leader.id)).toHaveLength(1);
+
+      const done = worker([run(other.runId, 1, "completed", "2026-12-14T08:00:01.000Z")], {
+        latestRunId: other.runId,
+        activeRunId: null,
+        pendingBackgroundTasks: [],
+      });
+      yield* followLinkedWorker(
+        { readThread: () => Effect.succeed(done) },
+        bots,
+        scope,
+        leader.id,
+        other,
+      );
+      expect(orchestration.sent).toHaveLength(2);
+      expect(orchestration.sent[1]?.text).toContain("Linked worker's turn completed");
+      expect(yield* bots.watches(leader.id)).toEqual([]);
+    }).pipe(provideBots(orchestration), Effect.ensuring(resetBoxRuntime));
+  },
+);

@@ -524,6 +524,14 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
     yield* sql`UPDATE nuko_bot_wakes SET hold_group = NULL WHERE hold_group = ${groupId}`;
     return held[0]?.n ?? 0;
   }),
+  releaseHolding: (keys: ReadonlyArray<string>) =>
+    sql`
+      UPDATE nuko_bot_wakes SET hold_group = NULL
+      WHERE hold_group IN (
+        SELECT hold_group FROM nuko_bot_wakes
+        WHERE ${sql.in("wake_key", keys)} AND hold_group IS NOT NULL
+      )
+    `.pipe(Effect.asVoid),
   /** Lets every held end of the Bot go out, as a question does. */
   releaseBot: (botThreadId: ThreadId) =>
     sql`
