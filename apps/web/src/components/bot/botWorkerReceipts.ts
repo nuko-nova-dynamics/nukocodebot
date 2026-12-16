@@ -1,10 +1,16 @@
 import type { BotWorkerRequest } from "@t3tools/client-runtime/state/thread-requests";
-import type {
-  ProviderApprovalDecision,
-  RuntimeRequestId,
-  ScopedThreadRef,
+import type { EnvironmentThreadStructure } from "@t3tools/client-runtime/state/shell";
+import {
+  type NukoApprovalRule,
+  type ProviderApprovalDecision,
+  nukoAlwaysAllowRuleText,
+  type RuntimeRequestId,
+  type ScopedThreadRef,
 } from "@t3tools/contracts";
+import { useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
 import { useState, useSyncExternalStore } from "react";
+import { environmentThreadDetails, environmentThreadShells } from "~/state/threads";
 
 export type NukoWorkerReceiptOutcome =
   | "approved"
@@ -20,6 +26,7 @@ export interface NukoWorkerApprovalReceipt {
   readonly title: string;
   readonly outcome: NukoWorkerReceiptOutcome;
   readonly settledAt: number;
+  readonly ruleText?: string;
 }
 
 const STORAGE_PREFIX = "t3code:nuko-worker-approval-receipts:v1";
@@ -185,11 +192,114 @@ interface TrackedReceipts {
   readonly botKey: string | null;
   readonly signature: string;
   readonly version: number;
+  readonly resolutionSignature: string;
   readonly open: ReadonlyArray<BotWorkerRequest>;
+  readonly pending: ReadonlyArray<BotWorkerRequest>;
   readonly receipts: ReadonlyArray<NukoWorkerApprovalReceipt>;
 }
 
+type NukoWorkerRequestResolution = NukoWorkerReceiptOutcome | "pending";
+
+interface WorkerResolutionWatch {
+  readonly key: string;
+  readonly thread: ScopedThreadRef;
+  readonly requestId: RuntimeRequestId;
+  readonly ruleText: string | null;
+}
+
+interface NukoWorkerResolution {
+  readonly outcomes: Readonly<Record<string, NukoWorkerRequestResolution>>;
+  readonly rules: ReadonlyArray<NukoApprovalRule>;
+  readonly signature: string;
+}
+
 const EMPTY: ReadonlyArray<NukoWorkerApprovalReceipt> = [];
+const EMPTY_RESOLUTION: NukoWorkerResolution = {
+  outcomes: {},
+  rules: [],
+  signature: "",
+};
+const EMPTY_RESOLUTION_ATOM = Atom.make(EMPTY_RESOLUTION);
+
+const ruleTextOf = (approval: BotWorkerRequest["approval"]) =>
+  nukoAlwaysAllowRuleText({
+    requestKind: approval.requestKind,
+    detail: approval.detail,
+  });
+
+function resolveWorkerOutcome(
+  structure: EnvironmentThreadStructure | null,
+  entry: WorkerResolutionWatch,
+  rules: ReadonlyArray<NukoApprovalRule>,
+): NukoWorkerRequestResolution {
+  if (structure === null) return "pending";
+  const request = structure.projection.runtimeRequests.find(
+    (candidate) => candidate.id === entry.requestId,
+  );
+  if (request === undefined) return "closed";
+  if (request.status === "pending") return "pending";
+  if (
+    request.decision === "accept" &&
+    entry.ruleText !== null &&
+    rules.some((rule) => rule.kind === "allow" && rule.text === entry.ruleText)
+  ) {
+    return "allowed-always";
+  }
+  return nukoDecisionReceiptOutcome(request.decision);
+}
+
+const resolutionAtomFamily = Atom.family((key: string) => {
+  const input = JSON.parse(key) as {
+    readonly bot: ScopedThreadRef;
+    readonly entries: ReadonlyArray<WorkerResolutionWatch>;
+  };
+  return Atom.make((get): NukoWorkerResolution => {
+    const rules =
+      get(environmentThreadShells.quietThreadShellAtom(input.bot))?.botConfig?.approvalRules ?? [];
+    const outcomes: Record<string, NukoWorkerRequestResolution> = {};
+    const parts: Array<string> = [];
+    for (const entry of input.entries) {
+      const outcome = resolveWorkerOutcome(
+        get(environmentThreadDetails.quietThreadAtom(entry.thread)),
+        entry,
+        rules,
+      );
+      outcomes[entry.key] = outcome;
+      parts.push(`${entry.key}=${outcome}`);
+    }
+    const rulesKey = rules.map((rule) => `${rule.id}:${rule.kind}:${rule.text}`).join("|");
+    return { outcomes, rules, signature: `${rulesKey}\n${parts.join("\n")}` };
+  });
+});
+
+function upgradeReceipt(
+  receipt: NukoWorkerApprovalReceipt,
+  rules: ReadonlyArray<NukoApprovalRule>,
+): NukoWorkerApprovalReceipt {
+  if (receipt.outcome !== "approved" || receipt.ruleText === undefined) return receipt;
+  return rules.some((rule) => rule.kind === "allow" && rule.text === receipt.ruleText)
+    ? { ...receipt, outcome: "allowed-always" }
+    : receipt;
+}
+
+const resolutionWatchOf = (
+  bot: ScopedThreadRef | null,
+  tracked: TrackedReceipts,
+  requests: ReadonlyArray<BotWorkerRequest>,
+) => {
+  const byKey = new Map<string, BotWorkerRequest>();
+  if (bot !== null && tracked.botKey === botKeyOf(bot)) {
+    for (const request of tracked.open) byKey.set(requestKey(request), request);
+    for (const request of tracked.pending) byKey.set(requestKey(request), request);
+  }
+  for (const request of requests) byKey.set(requestKey(request), request);
+  return [...byKey.values()].map((request): WorkerResolutionWatch => ({
+    key: requestKey(request),
+    thread: request.thread,
+    requestId: request.approval.requestId,
+    ruleText: ruleTextOf(request.approval),
+  }));
+};
 
 const botKeyOf = (bot: ScopedThreadRef | null) =>
   bot === null ? null : `${bot.environmentId}:${bot.threadId}`;
@@ -205,15 +315,26 @@ function initialTracked(
   requests: ReadonlyArray<BotWorkerRequest>,
   signature: string,
   version: number,
+  resolutionSignature = "",
 ): TrackedReceipts {
   if (bot === null) {
-    return { botKey: null, signature, version, open: requests, receipts: [] };
+    return {
+      botKey: null,
+      signature,
+      version,
+      resolutionSignature,
+      open: requests,
+      pending: [],
+      receipts: [],
+    };
   }
   return {
     botKey: botKeyOf(bot),
     signature,
     version,
+    resolutionSignature,
     open: requests,
+    pending: [],
     receipts: readNukoWorkerReceipts(bot),
   };
 }
@@ -224,6 +345,7 @@ function advanceTracked(
   requests: ReadonlyArray<BotWorkerRequest>,
   signature: string,
   version: number,
+  resolution: NukoWorkerResolution,
 ): TrackedReceipts {
   const currentKeys = new Set(requests.map(requestKey));
   const previousKeys = new Set(tracked.open.map(requestKey));
@@ -235,22 +357,50 @@ function advanceTracked(
   for (const receipt of readNukoWorkerReceipts(bot)) {
     if (!newlyOpen.has(receiptKey(receipt))) byKey.set(receiptKey(receipt), receipt);
   }
+  for (const [key, receipt] of byKey) {
+    byKey.set(key, upgradeReceipt(receipt, resolution.rules));
+  }
+  const candidates = new Map<string, BotWorkerRequest>();
   for (const request of tracked.open) {
     const key = requestKey(request);
-    if (currentKeys.has(key) || byKey.has(key)) continue;
+    if (!currentKeys.has(key)) candidates.set(key, request);
+  }
+  for (const request of tracked.pending) {
+    const key = requestKey(request);
+    if (!currentKeys.has(key)) candidates.set(key, request);
+  }
+  const pending: Array<BotWorkerRequest> = [];
+  for (const [key, request] of candidates) {
+    if (byKey.has(key)) continue;
+    const outcome = resolution.outcomes[key];
+    if (outcome === undefined || outcome === "pending") {
+      pending.push(request);
+      continue;
+    }
     byKey.set(key, {
       thread: request.thread,
       requestId: request.approval.requestId,
       title: request.title,
-      outcome: "closed",
+      outcome,
       settledAt: Date.now(),
+      ...(outcome === "approved" || outcome === "allowed-always"
+        ? { ruleText: ruleTextOf(request.approval) }
+        : {}),
     });
   }
   const receipts = [...byKey.values()]
     .sort((left, right) => left.settledAt - right.settledAt)
     .slice(-NUKO_WORKER_RECEIPTS_MAX);
   writeNukoWorkerReceipts(bot, receipts);
-  return { botKey: botKeyOf(bot), signature, version, open: requests, receipts };
+  return {
+    botKey: botKeyOf(bot),
+    signature,
+    version,
+    resolutionSignature: resolution.signature,
+    open: requests,
+    pending,
+    receipts,
+  };
 }
 
 export function useNukoWorkerReceipts(
@@ -267,10 +417,21 @@ export function useNukoWorkerReceipts(
   const [tracked, setTracked] = useState<TrackedReceipts>(() =>
     initialTracked(bot, requests, signature, version),
   );
+  const watch = resolutionWatchOf(bot, tracked, requests);
+  const resolution = useAtomValue(
+    bot === null
+      ? EMPTY_RESOLUTION_ATOM
+      : resolutionAtomFamily(JSON.stringify({ bot, entries: watch })),
+  );
   if (tracked.botKey !== botKey) {
-    setTracked(initialTracked(bot, requests, signature, version));
-  } else if (bot !== null && (tracked.signature !== signature || tracked.version !== version)) {
-    setTracked(advanceTracked(bot, tracked, requests, signature, version));
+    setTracked(initialTracked(bot, requests, signature, version, resolution.signature));
+  } else if (
+    bot !== null &&
+    (tracked.signature !== signature ||
+      tracked.version !== version ||
+      tracked.resolutionSignature !== resolution.signature)
+  ) {
+    setTracked(advanceTracked(bot, tracked, requests, signature, version, resolution));
   }
   if (bot === null || tracked.botKey !== botKey) return EMPTY;
   const openKeys = new Set(requests.map(requestKey));

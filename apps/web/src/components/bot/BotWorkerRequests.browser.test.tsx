@@ -84,6 +84,105 @@ it("keeps an answered worker approval's receipt across a reload", async () => {
   await expect.element(page.getByText("You approved: Fix the build")).toBeVisible();
 });
 
+it("records the decision another client made instead of closing the receipt", async () => {
+  localStorage.clear();
+  using _settings = useSettings();
+  const bot = { ...threadWithHistory("bot-other-decision", 1), title: "Acme Ops", botConfig: BOT };
+  const pending = {
+    ...threadWithApproval("worker-other-decision", {
+      requestKind: "command",
+      prompt: "pnpm test",
+    }),
+    title: "Fix the build",
+    workerOf: bot.id,
+  };
+  using _env = installFakeEnvironment([bot, pending], { acceptCommands: true });
+  await page.viewport(1280, 760);
+  const botRef: ScopedThreadRef = { environmentId: ENVIRONMENT_ID, threadId: bot.id };
+
+  const { screen } = await openApp(`/${ENVIRONMENT_ID}/bot-other-decision`);
+  await using _screen = screen;
+  await expect
+    .element(page.getByRole("region", { name: "Request from Fix the build" }))
+    .toBeVisible();
+  const { pendingInShell: _pending, ...settled } = pending;
+  replaceFakeThread({
+    ...settled,
+    runtimeRequests: [
+      {
+        ...pending.runtimeRequests![0]!,
+        status: "resolved",
+        resolvedAt: pending.runtimeRequests![0]!.createdAt,
+        decision: "acceptForSession",
+      },
+    ],
+  });
+  await expect
+    .element(page.getByText("You allowed it for this session: Fix the build"))
+    .toBeVisible();
+  await expect
+    .element(page.getByText("Closed without an answer: Fix the build"))
+    .not.toBeInTheDocument();
+  await vi.waitFor(() =>
+    expect(readNukoWorkerReceipts(botRef)).toMatchObject([
+      { requestId: "worker-other-decision-request", outcome: "allowed-session" },
+    ]),
+  );
+});
+
+it("upgrades an approval to allowed from now on when another client saves the rule", async () => {
+  localStorage.clear();
+  using _settings = useSettings();
+  const bot = { ...threadWithHistory("bot-other-rule", 1), title: "Acme Ops", botConfig: BOT };
+  const pending = {
+    ...threadWithApproval("worker-other-rule", { requestKind: "command", prompt: "pnpm test" }),
+    title: "Fix the build",
+    workerOf: bot.id,
+  };
+  using _env = installFakeEnvironment([bot, pending], { acceptCommands: true });
+  await page.viewport(1280, 760);
+  const botRef: ScopedThreadRef = { environmentId: ENVIRONMENT_ID, threadId: bot.id };
+
+  const { screen } = await openApp(`/${ENVIRONMENT_ID}/bot-other-rule`);
+  await using _screen = screen;
+  await expect
+    .element(page.getByRole("region", { name: "Request from Fix the build" }))
+    .toBeVisible();
+  const { pendingInShell: _pending, ...settled } = pending;
+  replaceFakeThread({
+    ...settled,
+    runtimeRequests: [
+      {
+        ...pending.runtimeRequests![0]!,
+        status: "resolved",
+        resolvedAt: pending.runtimeRequests![0]!.createdAt,
+        decision: "accept",
+      },
+    ],
+  });
+  await expect.element(page.getByText("You approved: Fix the build")).toBeVisible();
+  replaceFakeThread({
+    ...bot,
+    botConfig: {
+      ...BOT,
+      approvalRules: [
+        {
+          id: "rule-tests",
+          kind: "allow",
+          text: "Allow running pnpm test commands inside the worker's own workspace.",
+          createdAt: "2026-12-01T10:00:00.000Z",
+        },
+      ],
+    },
+  });
+  await expect.element(page.getByText("You allowed it from now on: Fix the build")).toBeVisible();
+  await vi.waitFor(() =>
+    expect(readNukoWorkerReceipts(botRef)).toMatchObject([
+      { requestId: "worker-other-rule-request", outcome: "allowed-always" },
+    ]),
+  );
+});
+
 it("says a worker approval allowed from now on after a reload", async () => {
   localStorage.clear();
   using _settings = useSettings();

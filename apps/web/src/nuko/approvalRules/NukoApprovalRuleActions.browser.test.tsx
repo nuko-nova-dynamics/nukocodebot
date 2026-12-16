@@ -115,3 +115,58 @@ it("Always allow next time approves the request, then saves the rule it shows", 
     ]),
   );
 });
+
+it("records approved before the rule save finishes, then upgrades to allowed-always", async () => {
+  localStorage.clear();
+  mocks.rules = [];
+  mocks.respond.mockResolvedValue({ _tag: "Success" });
+  let resolveRule: (value: typeof rule) => void = () => {};
+  mocks.add.mockReturnValue(
+    new Promise((resolve) => {
+      resolveRule = resolve;
+    }),
+  );
+  const props = {
+    botRef,
+    worker,
+    title: "Run the tests",
+    approval: {
+      requestId: RuntimeRequestId.make("req-slow-rule"),
+      requestKind: "command",
+      detail: "pnpm test --filter web",
+      live: true,
+    },
+  };
+  const first = await render(
+    <AppAtomRegistryProvider>
+      <NukoAlwaysAllowButton {...props} />
+    </AppAtomRegistryProvider>,
+  );
+  await first.getByRole("button", { name: "Always allow next time" }).click();
+  await vi.waitFor(() =>
+    expect(readNukoWorkerReceipts(botRef)).toMatchObject([
+      { requestId: "req-slow-rule", title: "Run the tests", outcome: "approved" },
+    ]),
+  );
+  await first.unmount();
+  await first[Symbol.asyncDispose]();
+
+  const reopened = await render(
+    <AppAtomRegistryProvider>
+      <NukoAlwaysAllowButton {...props} />
+    </AppAtomRegistryProvider>,
+  );
+  try {
+    expect(readNukoWorkerReceipts(botRef)).toMatchObject([
+      { requestId: "req-slow-rule", title: "Run the tests", outcome: "approved" },
+    ]);
+    resolveRule(rule);
+    await vi.waitFor(() =>
+      expect(readNukoWorkerReceipts(botRef)).toMatchObject([
+        { requestId: "req-slow-rule", title: "Run the tests", outcome: "allowed-always" },
+      ]),
+    );
+  } finally {
+    await reopened[Symbol.asyncDispose]();
+  }
+});

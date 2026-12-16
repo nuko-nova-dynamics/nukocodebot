@@ -65,15 +65,25 @@ export function NukoAlwaysAllowButton(props: {
     if (busy) return;
     setBusy(true);
     const outcome = await nukoAlwaysAllow(offer, {
-      approve: () =>
-        respond({
+      approve: async () => {
+        const approved = await respond({
           environmentId: props.worker.environmentId,
           input: {
             threadId: props.worker.threadId,
             requestId: props.approval.requestId,
             decision: "accept",
           },
-        }).then((answered) => answered._tag !== "Failure"),
+        }).then((answered) => answered._tag !== "Failure");
+        if (approved) {
+          nukoRecordWorkerApprovalReceipt(botRef, {
+            thread: props.worker,
+            requestId: props.approval.requestId,
+            title: props.title,
+            outcome: "approved",
+          });
+        }
+        return approved;
+      },
       addRule: (text) => editor.add("allow", text),
     });
     setBusy(false);
