@@ -4,6 +4,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import {
   type ContinuationRecordsReader,
+  nukoResolveRunContinuationContext,
   nukoRunEndReplyOwner,
 } from "./notifications/messagedKind.ts";
 
@@ -182,4 +183,29 @@ export const nukoChatOwnedSources = Effect.fnUntraced(function* <
     }
   }
   return { sources, mixedOriginWake: false };
+});
+
+export const readNukoFinalAnswerOnlyRunIds = Effect.fnUntraced(function* <E>(
+  sql: SqlClient.SqlClient,
+  records: ContinuationRecordsReader<E>,
+  threadId: ThreadId,
+  chatRunIds: ReadonlyArray<RunId>,
+) {
+  if (chatRunIds.length === 0) return [] as ReadonlyArray<RunId>;
+  const mixed = yield* sql<{ readonly ok: number }>`
+    SELECT 1 AS ok
+    FROM orchestration_v2_projection_runs
+    WHERE thread_id = ${threadId}
+      AND json_extract(payload_json, '$.nukoMixedOriginWake') = 1
+    LIMIT 1
+  `;
+  if (mixed.length === 0) return [] as ReadonlyArray<RunId>;
+  const finalAnswerOnly: Array<RunId> = [];
+  for (const runId of chatRunIds) {
+    const context = yield* nukoResolveRunContinuationContext(records, threadId, runId).pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (context?.finalAnswerOnly === true) finalAnswerOnly.push(runId);
+  }
+  return finalAnswerOnly;
 });

@@ -10064,9 +10064,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ...(command.nukoMixedOriginWake === true // nuko:
                 ? { nukoMixedOriginWake: true as const }
                 : {}),
-              ...(command.nukoMixedOriginWake === true // nuko:
-                ? { nukoMixedOriginWake: true as const }
-                : {}),
             }
           : {}),
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
@@ -10506,9 +10503,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     backgroundContinuationLaunchItemId: command.backgroundContinuationLaunchItemId,
                   }),
               ...(command.nukoBotChatOwned === true ? { nukoBotChatOwned: true as const } : {}),
-              ...(command.nukoMixedOriginWake === true // nuko:
-                ? { nukoMixedOriginWake: true as const }
-                : {}),
               ...(command.nukoMixedOriginWake === true // nuko:
                 ? { nukoMixedOriginWake: true as const }
                 : {}),

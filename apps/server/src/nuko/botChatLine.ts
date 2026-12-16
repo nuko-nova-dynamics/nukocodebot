@@ -20,7 +20,6 @@ import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import {
   NUKO_TOOL_CALL_TYPES,
   nukoMessaged,
-  nukoRepliesFinalAnswerOnly,
   nukoResolveRunContinuationContext,
   nukoRunHumanReplies,
   nukoRunHumanRepliesFromTurnItems,
@@ -180,6 +179,7 @@ export const makeNukoBotChatLine = (
             effectiveStartedBy: undefined,
             inheritedOwner: undefined,
             inheritedHumanUnanswered: undefined,
+            finalAnswerOnly: false,
           })),
         )
       : {
@@ -187,6 +187,7 @@ export const makeNukoBotChatLine = (
           effectiveStartedBy: undefined,
           inheritedOwner: undefined,
           inheritedHumanUnanswered: undefined,
+          finalAnswerOnly: false,
         };
     const chatRun = localChatRun || continuation.inheritedOwner === "human";
     let reply: ShownLine | null = null;
@@ -213,10 +214,7 @@ export const makeNukoBotChatLine = (
                   message.text,
                 ]),
               );
-        const finalAnswerOnly = nukoRepliesFinalAnswerOnly(
-          continuation.chain,
-          continuation.inheritedOwner,
-        );
+        const { finalAnswerOnly } = continuation;
         const toolCalls = finalAnswerOnly
           ? (yield* projections.getThreadRecords(threadId, ["turnItems"], {
               turnItemRunId: runId,

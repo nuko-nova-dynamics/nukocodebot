@@ -7,7 +7,12 @@ import {
   type ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
-import { botChatRunIds, isBotChatReplyInput, isBotSystemMessage } from "@t3tools/contracts";
+import {
+  botChatRunIds,
+  botFinalAnswerOnlyRunIds, // nuko:
+  isBotChatReplyInput,
+  isBotSystemMessage,
+} from "@t3tools/contracts";
 import { nukoChatEventFromToolItem } from "@t3tools/shared/nuko/chatEvent"; // nuko:
 import {
   htmlRenderFromToolItem,
@@ -1602,6 +1607,8 @@ export function buildBoundedThreadProjection(input: {
   }
   const chatRuns = botChatRunIds(input.projection);
   const chatRunIds = input.projection.runs.flatMap((run) => (chatRuns.has(run.id) ? [run.id] : []));
+  const finalAnswerOnlyRuns = botFinalAnswerOnlyRunIds(input.projection); // nuko:
+  const finalAnswerOnlyRunIds = chatRunIds.filter((id) => finalAnswerOnlyRuns.has(id)); // nuko:
   const allDrawnQuestionIds = (() => {
     if (input.projection.thread.botConfig?.enabled !== true) return [];
     const ids = new Set<string>(input.projection.nukoFoldedQuestionIds ?? []);
@@ -1783,7 +1790,12 @@ export function buildBoundedThreadProjection(input: {
     }
     return allDrawnQuestionIds.filter((questionId) => !drawnInWindow.has(questionId));
   })();
-  const { nukoFoldedQuestionIds: _allFolded, ...cleanControl } = control;
+  const {
+    nukoFoldedQuestionIds: _allFolded,
+    nukoFinalAnswerOnlyRunIds: _allFinalAnswerOnly,
+    ...cleanControl
+  } = control; // nuko:
+  const nukoFinalAnswerOnlyRunIds = finalAnswerOnlyRunIds.filter((id) => windowRunIds.has(id)); // nuko:
   const projection = {
     ...cleanControl,
     plans,
@@ -1793,6 +1805,7 @@ export function buildBoundedThreadProjection(input: {
     visibleTurnItems,
     ...(nukoChatRunIds.length === 0 ? {} : { nukoChatRunIds }),
     ...(nukoFoldedQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds }),
+    ...(nukoFinalAnswerOnlyRunIds.length === 0 ? {} : { nukoFinalAnswerOnlyRunIds }), // nuko:
   };
   return {
     projection,

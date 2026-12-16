@@ -630,6 +630,20 @@ export function mergeOlderNukoChatRunIdsIntoProjection(
   };
 }
 
+export function mergeOlderNukoFinalAnswerOnlyRunIdsIntoProjection(
+  projection: OrchestrationV2ThreadProjection,
+  olderRunIds: ReadonlyArray<RunId> | undefined,
+): OrchestrationV2ThreadProjection {
+  if (olderRunIds === undefined || olderRunIds.length === 0) return projection;
+  const held = new Set(projection.nukoFinalAnswerOnlyRunIds ?? []);
+  const added = olderRunIds.filter((id) => !held.has(id));
+  if (added.length === 0) return projection;
+  return {
+    ...projection,
+    nukoFinalAnswerOnlyRunIds: [...(projection.nukoFinalAnswerOnlyRunIds ?? []), ...added],
+  }; // nuko:
+}
+
 /** Merges older pages' folded Bot question ids so clients keep folding answers across history pages. */
 export function mergeOlderNukoFoldedQuestionIdsIntoProjection(
   projection: OrchestrationV2ThreadProjection,
