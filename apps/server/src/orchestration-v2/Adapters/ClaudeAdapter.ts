@@ -4470,6 +4470,7 @@ export function claudeEffectiveQueryPolicyKey(
   },
   // Folders are fixed when a query starts, so a changed list needs a new one.
   workspace?: ProviderAdapter.ProviderAdapterRuntimePolicy["workspace"],
+  nukoSkillListingBudgetFraction?: number, // nuko:
 ): string {
   return JSON.stringify({
     workspace,
@@ -4484,6 +4485,7 @@ export function claudeEffectiveQueryPolicyKey(
     sdkSettings: mcpOverrides.sdkSettings,
     strictMcpConfig: mcpOverrides.strictMcpConfig,
     tools: mcpOverrides.tools,
+    nukoSkillListingBudgetFraction, // nuko:
   });
 }
 
@@ -16121,10 +16123,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             queryPolicy,
             mcpOverridesWith(),
             turnInput.runtimePolicy.workspace,
+            turnInput.nukoSkillListingBudgetFraction, // nuko:
           ); // nuko:
           const queryPolicyKeyWithoutWorkspace = claudeEffectiveQueryPolicyKey(
             queryPolicy,
             mcpOverridesWith(),
+            undefined,
+            turnInput.nukoSkillListingBudgetFraction, // nuko:
           );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
