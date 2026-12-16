@@ -2550,6 +2550,59 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
+  it.effect("records whether an answer was delivered to its provider", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      for (const outcome of ["delivered", "failed"] as const) {
+        const name = `runtime-answer-delivery-status-${outcome}`;
+        const threadId = ThreadId.make(name);
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`${name}-create`),
+          createdBy: "user",
+          creationSource: "web",
+          threadId,
+          projectId: ProjectId.make(`${name}-project`),
+          title: "Answer delivery",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+        });
+        const { requestId } = yield* seedPendingQuestion(threadId, null, { type: "message" });
+        yield* orchestrator.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make(`${name}-answer`),
+          threadId,
+          requestId,
+          answers: { color: "Blue", sizes: [], note: "" },
+        });
+        const deliveryStatus = () =>
+          orchestrator
+            .getThreadProjection(threadId)
+            .pipe(
+              Effect.map(
+                (projection) =>
+                  projection.runtimeRequests.find((request) => request.id === requestId)
+                    ?.deliveryStatus,
+              ),
+            );
+        assert.isUndefined(yield* deliveryStatus());
+        yield* orchestrator.dispatch({
+          type:
+            outcome === "delivered"
+              ? "runtime-request.delivery.confirm"
+              : "runtime-request.delivery.fail",
+          commandId: CommandId.make(`${name}-${outcome}`),
+          threadId,
+          requestId,
+        });
+        assert.equal(yield* deliveryStatus(), outcome);
+      }
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
   it.effect("sends an idle thread's async answer and its files to the selected provider", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

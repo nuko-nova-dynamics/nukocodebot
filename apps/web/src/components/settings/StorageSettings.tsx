@@ -475,6 +475,7 @@ function CleanupSection() {
     return (
       settings.storageCleanup.browserArtifactsAfterDays !== null ||
       settings.storageCleanup.logsAfterDays !== null ||
+      settings.storageCleanup.worktreeBuildCachesAfterDays !== null || // nuko:
       enabled(resolveWorktreeCleanup(settings, null)) ||
       Object.values(settings.projectSettingsOverrides).some(
         (override) =>
@@ -887,6 +888,41 @@ export function WorktreeCleanupSection() {
                 />
               )}
             </AdvancedSettings>
+          </>
+        )}
+        {!isProjectScope && ( // nuko:
+          <>
+            <SettingsRow
+              title={gt`Delete build caches in settled worktrees`}
+              status={ruleStatus("worktreeBuildCachesAfterDays")}
+              managedPaths={["storageCleanup.worktreeBuildCachesAfterDays"]}
+              description={gt`Remove ignored dependency and tool caches such as node_modules, .turbo, .vite, .next/cache and .parcel-cache from worktrees this many days after their thread settles or is archived. Local files, build output, uncommitted changes and branches are kept. Set 0 days to remove them at the next cleanup.`}
+              serverScoped
+              control={
+                <RetentionControl
+                  label={gt`Delete build caches in settled worktrees`}
+                  value={settings.worktreeBuildCachesAfterDays}
+                  minimum={0}
+                  onChange={(worktreeBuildCachesAfterDays, onFailed) =>
+                    update({ worktreeBuildCachesAfterDays }, { onFailed })
+                  }
+                />
+              }
+            />
+            <SettingsRow
+              title={gt`Also delete build output folders in settled worktrees`}
+              status={ruleStatus("worktreeBuildOutputs")}
+              managedPaths={["storageCleanup.worktreeBuildOutputs"]}
+              description={gt`Also remove ignored output folders such as dist, out, build, .next, coverage and .cache when build caches are cleaned. Folders containing tracked files or a nested Git repository are kept.`}
+              serverScoped
+              control={
+                <Switch
+                  aria-label={gt`Also delete build output folders in settled worktrees`}
+                  checked={settings.worktreeBuildOutputs}
+                  onCheckedChange={(worktreeBuildOutputs) => update({ worktreeBuildOutputs })}
+                />
+              }
+            />
           </>
         )}
       </>

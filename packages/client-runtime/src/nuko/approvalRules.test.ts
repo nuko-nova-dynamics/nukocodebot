@@ -1,7 +1,17 @@
-import { NUKO_APPROVAL_RULES_MAX, type NukoApprovalRule } from "@t3tools/contracts";
+import {
+  NUKO_APPROVAL_RULES_MAX,
+  type NukoApprovalRule,
+  RuntimeRequestId,
+} from "@t3tools/contracts";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { nukoAlwaysAllow, nukoAlwaysAllowOffer } from "./approvalRules.ts";
+import {
+  nukoAlwaysAllow,
+  nukoAlwaysAllowOffer,
+  nukoApprovalDeliveryStatus,
+  nukoWaitForApprovalDelivery,
+} from "./approvalRules.ts";
 
 const text = "Allow running pnpm test commands inside the worker's own workspace.";
 const rule = (id: string, ruleText: string, kind: "allow" | "ask" = "allow"): NukoApprovalRule => ({
@@ -40,12 +50,30 @@ describe("nukoAlwaysAllowOffer", () => {
 });
 
 describe("nukoAlwaysAllow", () => {
-  it("approves before it saves the rule", async () => {
+  it("waits for delivery before it saves the rule", async () => {
     const approve = vi.fn(async () => true);
+    const awaitDelivery = vi.fn(async () => true);
     const addRule = vi.fn(async (ruleText: string) => rule("new", ruleText));
-    const outcome = await nukoAlwaysAllow({ ruleText: text, exists: false }, { approve, addRule });
+    const outcome = await nukoAlwaysAllow(
+      { ruleText: text, exists: false },
+      { approve, awaitDelivery, addRule },
+    );
     expect(outcome).toEqual({ kind: "saved", rule: rule("new", text) });
     expect(approve.mock.invocationCallOrder[0]).toBeLessThan(addRule.mock.invocationCallOrder[0]!);
+    expect(awaitDelivery.mock.invocationCallOrder[0]).toBeLessThan(
+      addRule.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("saves no rule when the answer was queued but not delivered", async () => {
+    const addRule = vi.fn(async () => rule("new", text));
+    expect(
+      await nukoAlwaysAllow(
+        { ruleText: text, exists: false },
+        { approve: async () => true, awaitDelivery: async () => false, addRule },
+      ),
+    ).toEqual({ kind: "not-delivered" });
+    expect(addRule).not.toHaveBeenCalled();
   });
 
   it("saves nothing when the approval is refused or the rule exists", async () => {
@@ -53,13 +81,13 @@ describe("nukoAlwaysAllow", () => {
     expect(
       await nukoAlwaysAllow(
         { ruleText: text, exists: false },
-        { approve: async () => false, addRule },
+        { approve: async () => false, awaitDelivery: async () => true, addRule },
       ),
     ).toEqual({ kind: "not-approved" });
     expect(
       await nukoAlwaysAllow(
         { ruleText: text, exists: true },
-        { approve: async () => true, addRule },
+        { approve: async () => true, awaitDelivery: async () => true, addRule },
       ),
     ).toEqual({ kind: "existing" });
     expect(addRule).not.toHaveBeenCalled();
@@ -69,8 +97,69 @@ describe("nukoAlwaysAllow", () => {
     expect(
       await nukoAlwaysAllow(
         { ruleText: text, exists: false },
-        { approve: async () => true, addRule: async () => null },
+        {
+          approve: async () => true,
+          awaitDelivery: async () => true,
+          addRule: async () => null,
+        },
       ),
     ).toEqual({ kind: "unsaved" });
+  });
+});
+
+describe("nukoApprovalDeliveryStatus", () => {
+  const requestId = RuntimeRequestId.make("req-delivery");
+  const thread = (deliveryStatus?: "delivered" | "failed") => ({
+    projection: {
+      runtimeRequests: [{ id: requestId, ...(deliveryStatus ? { deliveryStatus } : {}) }],
+    },
+  });
+
+  it("reads queued, delivered, and failed delivery outcomes from the thread projection", () => {
+    expect(nukoApprovalDeliveryStatus(null, requestId)).toBe("queued");
+    expect(nukoApprovalDeliveryStatus(thread(), requestId)).toBe("queued");
+    expect(nukoApprovalDeliveryStatus(thread("delivered"), requestId)).toBe("delivered");
+    expect(nukoApprovalDeliveryStatus(thread("failed"), requestId)).toBe("failed");
+  });
+
+  it("resolves only once the request is recorded as delivered", async () => {
+    const requestId = RuntimeRequestId.make("req-wait");
+    const atom = Atom.make<{
+      readonly projection: {
+        readonly runtimeRequests: ReadonlyArray<{
+          readonly id: RuntimeRequestId;
+          readonly deliveryStatus?: "delivered" | "failed";
+        }>;
+      };
+    } | null>({
+      projection: { runtimeRequests: [{ id: requestId }] },
+    });
+    const registry = AtomRegistry.make();
+    const waiting = nukoWaitForApprovalDelivery({
+      registry,
+      atom,
+      requestId,
+      timeoutMs: 5_000,
+    });
+    await Promise.resolve();
+    registry.set(atom, {
+      projection: { runtimeRequests: [{ id: requestId, deliveryStatus: "failed" }] },
+    });
+    expect(await waiting).toBe(false);
+    registry.dispose();
+
+    const deliveredAtom = Atom.make({
+      projection: { runtimeRequests: [{ id: requestId, deliveryStatus: "delivered" as const }] },
+    });
+    const deliveredRegistry = AtomRegistry.make();
+    expect(
+      await nukoWaitForApprovalDelivery({
+        registry: deliveredRegistry,
+        atom: deliveredAtom,
+        requestId,
+        timeoutMs: 5_000,
+      }),
+    ).toBe(true);
+    deliveredRegistry.dispose();
   });
 });

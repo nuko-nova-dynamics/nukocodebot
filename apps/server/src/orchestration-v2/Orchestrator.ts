@@ -7,6 +7,7 @@ import {
 } from "../nuko/restartQueuedMessages.ts"; // nuko:
 import { nukoQuestionAnswerContext } from "../nuko/questionAnswerPrompt.ts"; // nuko:
 import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
+import { nukoForcePortableFork } from "../nuko/forkAuthority.ts"; // nuko:
 import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
@@ -891,6 +892,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "queued-run.edit":
     case "runtime-request.respond":
     case "runtime-request.delivery.fail":
+    case "runtime-request.delivery.confirm": // nuko:
     case "runtime-request.release-to-message":
     case "thread.user-input.dismiss":
     case "checkpoint.rollback":
@@ -10934,8 +10936,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               sourceBusy: sourceRunsAfterFork.some(isActiveRun),
             }),
           );
-    const canResolveForkNatively = forkExecution === "native_fork";
-    const requiresPortableFork = forkExecution === "portable_context";
+    const nativeForkHistoryItems =
+      forkExecution !== "native_fork" || sourceProjection === null || sourceRun === null
+        ? []
+        : yield* readForkHistoryItems(
+            projectionStore,
+            sourceProjection,
+            sourceRun,
+            projection.thread,
+          ).pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestratorProjectionError({ threadId: sourceProjection.thread.id, cause }),
+            ),
+          );
+    // nuko: a native fork inherits the provider session's raw Bot authority lines.
+    const forcedPortableFork = nukoForcePortableFork({
+      execution: forkExecution,
+      history: nativeForkHistoryItems,
+    });
+    if (forcedPortableFork) {
+      yield* mapDispatchError(command)(
+        commandPolicy.ensureContextHandoff({
+          commandId: command.commandId,
+          threadId: command.threadId,
+          providerInstanceId: modelSelection.instanceId,
+          capabilities,
+          strategy: "full_thread_summary",
+        }),
+      );
+    }
+    const canResolveForkNatively = forkExecution === "native_fork" && !forcedPortableFork;
+    const requiresPortableFork = forkExecution === "portable_context" || forcedPortableFork;
 
     if (canResolveForkNatively) {
       yield* mapDispatchError(command)(
@@ -14133,6 +14165,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       };
       const emitEvent = emit(events, command);
       const requestNode = context.node;
+      const answerSender = (yield* nukoQuestionAnswerContext(answers, providerSession?.driver))
+        .sender; // nuko:
       // A live answer already reached the agent; clients fold its record into the question card.
       // Without a stamped responder the answer stays only on the question, not as anyone's message.
       const userReply =
@@ -14142,15 +14176,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               text: command.feedback,
               createdBy: "user" as const,
               creationSource: "server" as const,
+              ...answerSender, // nuko:
             }
           : runtimeRequest.responseCapability.type === "live" &&
               replies.length > 0 &&
-              command.createdBy !== undefined
+              (command.createdBy !== undefined || answerSender !== undefined) // nuko:
             ? {
                 messageId: MessageId.make(`async-answer:${command.requestId}`),
                 text: replies.join("\n\n"),
-                createdBy: command.createdBy,
+                createdBy: command.createdBy ?? ("user" as const), // nuko:
                 creationSource: command.creationSource ?? "server",
+                ...answerSender, // nuko:
               }
             : undefined;
       if (userReply !== undefined) {
@@ -14173,6 +14209,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             streaming: false,
             createdBy: userReply.createdBy,
             creationSource: userReply.creationSource,
+            ...(userReply.senderThreadId === undefined
+              ? {}
+              : { senderThreadId: userReply.senderThreadId }), // nuko:
+            ...(userReply.linkedSender === undefined
+              ? {}
+              : { linkedSender: userReply.linkedSender }), // nuko:
+            ...(userReply.nukoBotTurn === undefined ? {} : { nukoBotTurn: userReply.nukoBotTurn }), // nuko:
             createdAt: now,
             updatedAt: now,
           },
@@ -14212,6 +14255,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             attachments: [],
             createdBy: userReply.createdBy,
             creationSource: userReply.creationSource,
+            ...(userReply.senderThreadId === undefined
+              ? {}
+              : { senderThreadId: userReply.senderThreadId }), // nuko:
+            ...(userReply.linkedSender === undefined
+              ? {}
+              : { linkedSender: userReply.linkedSender }), // nuko:
+            ...(userReply.nukoBotTurn === undefined ? {} : { nukoBotTurn: userReply.nukoBotTurn }), // nuko:
           },
         });
       }
@@ -14373,6 +14423,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  // nuko: record that the provider confirmed taking the recorded answer.
+  const dispatchRuntimeRequestDeliveryConfirm = Effect.fn(
+    "Orchestrator.dispatchRuntimeRequestDeliveryConfirm",
+  )(function* (
+    command: Extract<
+      OrchestrationV2InternalCommand,
+      { readonly type: "runtime-request.delivery.confirm" }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const thread = yield* projectionStore
+      .getThread(command.threadId)
+      .pipe(mapDispatchError(command));
+    if (thread.deletedAt !== null) return;
+    const request = yield* projectionStore
+      .getRuntimeRequest(command.threadId, command.requestId)
+      .pipe(mapDispatchError(command));
+    if (request === undefined || request.deliveryStatus === "delivered") return;
+    const now = yield* DateTime.now;
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "runtime-request.updated",
+      threadId: command.threadId,
+      nodeId: request.nodeId,
+      providerInstanceId: thread.providerInstanceId,
+      occurredAt: now,
+      payload: { ...request, deliveryStatus: "delivered" },
+    });
+  });
+
   /**
    * Respond resolves the request before delivery, and a failed delivery cannot
    * tell whether the provider is still waiting, so the answer stays recorded and
@@ -14391,15 +14473,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .getThread(command.threadId)
       .pipe(mapDispatchError(command));
     if (thread.deletedAt !== null) return;
-    const node = (yield* projectionStore
+    const context = yield* projectionStore
       .getRuntimeResponseContext(command.threadId, command.requestId)
-      .pipe(mapDispatchError(command))).node;
+      .pipe(mapDispatchError(command));
+    const { node, request } = context;
     if (node === undefined) return;
     const now = yield* DateTime.now;
-    yield* emit(
-      events,
-      command,
-    )({
+    const emitEvent = emit(events, command);
+    if (request !== undefined && request.deliveryStatus !== "delivered") {
+      // nuko: keep delivered answers
+      yield* emitEvent({
+        type: "runtime-request.updated",
+        threadId: command.threadId,
+        ...(node.runId === null ? {} : { runId: node.runId }),
+        nodeId: node.id,
+        providerInstanceId: thread.providerInstanceId,
+        occurredAt: now,
+        payload: { ...request, deliveryStatus: "failed" },
+      });
+    }
+    yield* emitEvent({
       type: "turn-item.updated",
       threadId: command.threadId,
       ...(node.runId === null ? {} : { runId: node.runId }),
@@ -19729,6 +19822,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "runtime-request.delivery.fail":
         yield* dispatchRuntimeRequestDeliveryFail(command, events);
+        break;
+      case "runtime-request.delivery.confirm": // nuko:
+        yield* dispatchRuntimeRequestDeliveryConfirm(command, events);
         break;
       case "runtime-request.release-to-message":
         yield* dispatchRuntimeRequestReleaseToMessage(command, events, effects);
