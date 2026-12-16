@@ -1,3 +1,6 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- the timeout test serves responses from a real loopback socket
+import * as NodeHttp from "node:http";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
@@ -11,6 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as Undici from "undici";
 import { expect, vi } from "vite-plus/test";
 
 import * as ServerSettings from "../serverSettings.ts";
@@ -98,31 +102,51 @@ it.effect.each([
     kind: "anthropic",
     reply: { content: [{ type: "text", text: '{"title":"Fix login"}' }] },
   },
-] as const)("$kind follows the caller's response timeout in the HTTP dispatcher", (api) =>
-  Effect.gen(function* () {
-    let dispatcher: object | undefined;
-    const upstream = vi.fn<typeof fetch>(async (_url, init) => {
-      dispatcher = (init as { dispatcher?: object }).dispatcher;
-      return Response.json(api.reply);
+] as const)("$kind waits for headers past the default timeout", (api) => {
+  const originalDispatcher = Undici.getGlobalDispatcher();
+  return Effect.gen(function* () {
+    yield* Effect.sync(() => {
+      Undici.setGlobalDispatcher(new Undici.Agent({ headersTimeout: 1_000, bodyTimeout: 1_000 }));
     });
+    const server = yield* Effect.acquireRelease(
+      Effect.promise(
+        () =>
+          new Promise<{ readonly baseUrl: string; readonly close: () => Promise<void> }>(
+            (resolve) => {
+              const server = NodeHttp.createServer((_request, response) => {
+                // oxlint-disable-next-line effecttsgo/global-timers -- the loopback server delays headers past undici's default timeout
+                setTimeout(() => {
+                  response.writeHead(200, { "content-type": "application/json" });
+                  response.end(JSON.stringify(api.reply));
+                }, 2_000);
+              });
+              server.listen(0, "127.0.0.1", () => {
+                const { port } = server.address() as { readonly port: number };
+                resolve({
+                  baseUrl: `http://127.0.0.1:${port}/v1`,
+                  close: () => new Promise<void>((done) => server.close(() => done())),
+                });
+              });
+            },
+          ),
+      ),
+      (server) => Effect.promise(server.close),
+    );
     const generators = yield* TextGenerators.TextGenerators.pipe(
-      Effect.provide(layer({ kind: api.kind, apiKey: "secret" })),
+      Effect.provide(layer({ kind: api.kind, apiKey: "secret", baseUrl: server.baseUrl })),
     );
     const run = yield* generators.runner(ID);
-    yield* run!({ ...request, responseTimeout: "6 minutes" }).pipe(
-      Effect.provideService(FetchHttpClient.Fetch, upstream),
-    );
-    expect(dispatcher).toBeDefined();
-    const optionsSymbol = Object.getOwnPropertySymbols(dispatcher!).find(
-      (symbol) => String(symbol) === "Symbol(options)",
-    );
-    const options = (
-      dispatcher as Record<symbol, { headersTimeout?: number; bodyTimeout?: number }>
-    )[optionsSymbol!];
-    expect(options?.headersTimeout).toBe(360_000);
-    expect(options?.bodyTimeout).toBe(360_000);
-  }),
-);
+    const result = yield* run!({ ...request, responseTimeout: "3 seconds" });
+    expect(result).toEqual({ title: "Fix login" });
+  }).pipe(
+    Effect.scoped,
+    Effect.ensuring(
+      Effect.sync(() => {
+        Undici.setGlobalDispatcher(originalDispatcher);
+      }),
+    ),
+  );
+});
 
 it.effect("a turned-off text generator fails instead of calling its API", () =>
   Effect.gen(function* () {
