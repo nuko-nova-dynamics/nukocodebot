@@ -3,6 +3,7 @@ import {
   MessageId,
   nukoBotGroupKey,
   nukoBotGroupMemberKey,
+  nukoFinalAnswerOnlyRunKey,
   RunId,
   ScheduledTaskId,
   ThreadId,
@@ -344,6 +345,36 @@ describe("createBotFeedDeriver", () => {
       derive(progressFeed, { ...settled, latestRun: running, awaitingUser: true }).presence
         .presence,
     ).toEqual({ kind: "waiting" });
+  });
+
+  it("#178 keeps a mixed-origin wake's progress text out of the status line", () => {
+    const wake = message("wake", "user", 0, "Commands finished");
+    if (wake.type !== "message") throw new Error("expected a message");
+    const feed = [
+      { ...wake, message: { ...wake.message, createdBy: "agent" as const } },
+      message("checking", "assistant", 1, "Checking the mail routine's inbox first."),
+      group("tools", 2, [
+        {
+          ...(activity(
+            "mail-check",
+            2,
+            { type: "dynamic_tool" },
+            { toolLifecycleStatus: "completed" },
+          ) as object),
+          runId,
+        } as never,
+      ]),
+    ];
+    const presence = (chatRunIds: ReadonlySet<string>) =>
+      createBotFeedDeriver()(feed, { ...settled, latestRun: running, chatRunIds }).presence
+        .presence;
+    expect(presence(new Set([runId]))).toEqual({
+      kind: "working",
+      action: "Checking the mail routine's inbox first.",
+    });
+    expect(presence(new Set([runId, nukoFinalAnswerOnlyRunKey(runId)]))).toEqual({
+      kind: "idle",
+    });
   });
 
   it("merges consecutive routine runs, keeps memo identity, strips freshContext, and handles paged routine start", () => {

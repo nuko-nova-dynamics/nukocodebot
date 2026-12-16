@@ -553,6 +553,96 @@ describe("nukoExtractPeerChat", () => {
     expect(chatRunIds.has(rRoutineSubagentWake)).toBe(false);
   });
 
+  describe("a wake that reports the owner's work together with a private turn's", () => {
+    const rOwner = RunId.make("run-owner-eval");
+    const rWake = RunId.make("run-mixed-wake");
+    const chatRuns = botChatRunIds({
+      messages: [
+        { id: "owner-ask", role: "user", runId: rOwner, createdBy: "user" },
+        {
+          id: "wake",
+          role: "user",
+          runId: rWake,
+          createdBy: "agent",
+          creationSource: "server",
+          notification: { summary: "Commands finished", outcome: "completed" },
+        },
+      ],
+      runs: [
+        { id: rOwner, userMessageId: "owner-ask" },
+        {
+          id: rWake,
+          userMessageId: "wake",
+          backgroundContinuationOfRunId: rOwner,
+          nukoMixedOriginWake: true,
+        },
+      ],
+    });
+    const wakeStart: NukoPeerScanEntry = {
+      kind: "user",
+      id: "wake",
+      messageId: "wake",
+      runId: rWake,
+      text: "Commands finished",
+      createdAt: at(1),
+      createdBy: "agent",
+      creationSource: "server",
+    };
+    const reply = (
+      id: string,
+      minute: number,
+      text: string,
+      phase?: "commentary" | "final_answer",
+    ): NukoPeerScanEntry => ({
+      kind: "assistant",
+      id,
+      runId: rWake,
+      text,
+      createdAt: at(minute),
+      ...(phase === undefined ? {} : { phase }),
+    });
+    const shown = (entries: NukoPeerScanEntry[]) =>
+      nukoExtractPeerChat([wakeStart, ...entries], {
+        activeRunId: null,
+        knownHumanChatRunIds: chatRuns,
+      }).humanFinalReplyIds;
+
+    it("#178 shows only its final answer, never the progress text around it", () => {
+      expect(chatRuns.has(rWake)).toBe(true);
+      expect(
+        shown([
+          reply("checking", 2, "Checking the mail routine's inbox first.", "commentary"),
+          { kind: "work", runId: rWake },
+          reply("answer", 3, "Stay on Opus 5.5.", "final_answer"),
+          reply("noting", 4, "Saving a note about the mail.", "commentary"),
+        ]),
+      ).toEqual(new Set(["answer"]));
+      expect(
+        shown([
+          reply("checking", 2, "Checking the mail routine's inbox first."),
+          { kind: "work", runId: rWake },
+          reply("answer", 3, "Stay on Opus 5.5."),
+        ]),
+      ).toEqual(new Set(["answer"]));
+    });
+
+    it("#178 shows nothing when it ends without a final answer", () => {
+      expect(
+        shown([
+          reply("checking", 2, "Checking the mail routine's inbox first.", "commentary"),
+          { kind: "work", runId: rWake },
+          reply("still", 3, "Still waiting on the mail check.", "commentary"),
+        ]),
+      ).toEqual(new Set());
+      expect(
+        shown([
+          reply("checking", 2, "Checking the mail routine's inbox first."),
+          { kind: "work", runId: rWake },
+        ]),
+      ).toEqual(new Set());
+    });
+  });
+
   it("does not label peer-run commentary or tool-followed narration as a sent peer reply", () => {
     const rLabelled = RunId.make("run-commentary-labelled");
     const rUnlabelled = RunId.make("run-commentary-unlabelled");

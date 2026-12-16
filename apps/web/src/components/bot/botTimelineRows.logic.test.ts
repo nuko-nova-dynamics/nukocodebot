@@ -3,6 +3,7 @@ import {
   MessageId,
   nukoBotGroupKey,
   nukoBotGroupMemberKey,
+  nukoFinalAnswerOnlyRunKey,
   RunId,
   ScheduledTaskId,
   ThreadId,
@@ -358,6 +359,26 @@ describe("deriveBotTimelineRows", () => {
     });
     expect(rows.map((row) => row.id)).toEqual(["ask", "tool-missing", "reply"]);
     expect(rows[1]).toMatchObject({ kind: "work", groupedEntries: [{ id: "tool-missing" }] });
+  });
+
+  it("#178 keeps a mixed-origin wake's progress text out of the status line", () => {
+    const wake = message("wake", "user", 0, "Commands finished");
+    if (wake.kind !== "message") throw new Error("expected a message");
+    const timelineEntries = [
+      { ...wake, message: { ...wake.message, createdBy: "agent" as const } },
+      message("checking", "assistant", 1, "Checking the mail routine's inbox first."),
+      work("mail-check", 2, { itemType: "command_execution", toolLifecycleStatus: "completed" }),
+    ];
+    const presence = (chatRunIds: ReadonlySet<string>) =>
+      presenceOf(deriveBotTimelineRows({ timelineEntries, ...running }, null, chatRunIds))
+        ?.presence;
+    expect(presence(new Set([runId]))).toEqual({
+      kind: "working",
+      action: "Checking the mail routine's inbox first.",
+    });
+    expect(presence(new Set([runId, nukoFinalAnswerOnlyRunKey(runId)]))).toEqual({
+      kind: "idle",
+    });
   });
 
   it("tracks unloaded vs loaded turn starts across chatRunIds, steers, wake notifications, and ordinals", () => {
