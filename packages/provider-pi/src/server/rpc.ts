@@ -20,6 +20,7 @@ import {
 } from "@t3tools/shared/toolOutput";
 
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
+import { type AcknowledgedWrite, makeAcknowledgedWrites } from "./nukoAcknowledgedWrites.ts"; // nuko:
 
 export class PiRpcError extends Schema.TaggedError<PiRpcError>()("PiRpcError", {
   operation: Schema.String,
@@ -97,6 +98,11 @@ export interface PiRpcSpawnOptions {
 
 export interface PiRpcConnection {
   readonly send: (record: PiRpcRecord) => Effect.Effect<void, PiRpcError>;
+  readonly sendWritten: (
+    // nuko: settles after pi's stdin write callback; a timed-out record still queued is never written
+    record: PiRpcRecord,
+    onTaken?: () => void,
+  ) => Effect.Effect<void, PiRpcError>;
   readonly request: (
     record: PiRpcRecord,
     timeoutMs?: number,
@@ -107,6 +113,7 @@ export interface PiRpcConnection {
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const WRITE_TIMEOUT = Duration.seconds(5); // nuko:
 const TERMINATION_GRACE = Duration.seconds(1);
 const TERMINATION_POLL_INTERVAL = Duration.millis(20);
 
@@ -296,7 +303,18 @@ export const makePiRpcConnection = Effect.fnUntraced(function* (options: PiRpcSp
 
   const pendingRequests = new Map<string, PendingPiRequest>();
   const events = yield* Queue.unbounded<PiRpcRecord, PiRpcError>();
-  const outgoing = yield* Queue.unbounded<Uint8Array, PiRpcError>();
+  const outgoing = yield* Queue.unbounded<Uint8Array | AcknowledgedWrite<PiRpcError>, PiRpcError>(); // nuko: a write can carry an acknowledgment
+  const acknowledged = makeAcknowledgedWrites<PiRpcError>(WRITE_TIMEOUT, {
+    // nuko:
+    writeFailed: (cause) => new PiRpcError({ operation: "write", cause }),
+    timedOut: () =>
+      new PiRpcError({ operation: "write", detail: "pi stdin did not take the record" }),
+    conflicting: () =>
+      new PiRpcError({
+        operation: "write",
+        detail: "an earlier answer to this request is still being written",
+      }),
+  });
   const transportDown = yield* Deferred.make<never, PiRpcError>();
   const exitDeferred = yield* Deferred.make<number, PiRpcError>();
   let nextRequestId = 0;
@@ -308,6 +326,7 @@ export const makePiRpcConnection = Effect.fnUntraced(function* (options: PiRpcSp
       pendingRequests.delete(key);
       yield* Deferred.fail(pending.deferred, error);
     }
+    yield* acknowledged.failAll(error); // nuko:
     yield* Queue.fail(outgoing, error);
     yield* Queue.fail(events, error);
   });
@@ -424,6 +443,9 @@ export const makePiRpcConnection = Effect.fnUntraced(function* (options: PiRpcSp
 
   // Start the reader first so stdout-close diagnosis can win over broken-pipe stdin.
   yield* Stream.fromQueue(outgoing).pipe(
+    Stream.flatMap((item) =>
+      item instanceof Uint8Array ? Stream.make(item) : acknowledged.toStream(item),
+    ), // nuko:
     Stream.run(child.stdin),
     Effect.catchCause((cause) =>
       diagnosingStdoutClose
@@ -444,6 +466,14 @@ export const makePiRpcConnection = Effect.fnUntraced(function* (options: PiRpcSp
         return yield* Deferred.await(transportDown);
       }
     });
+
+  // nuko: one write per request id; a retry while it is in flight waits for that write
+  const sendWritten = (record: PiRpcRecord, onTaken: () => void = () => {}) =>
+    acknowledged.send(String(record["id"]), `${encodeJsonLine(record)}\n`, onTaken, (write) =>
+      Queue.offer(outgoing, write).pipe(
+        Effect.flatMap((accepted) => (accepted ? Effect.void : Deferred.await(transportDown))),
+      ),
+    );
 
   const request = Effect.fn("PiRpc.request")(function* (
     record: PiRpcRecord,
@@ -473,6 +503,7 @@ export const makePiRpcConnection = Effect.fnUntraced(function* (options: PiRpcSp
 
   return {
     send,
+    sendWritten, // nuko:
     request,
     events,
     exited: Deferred.await(exitDeferred),

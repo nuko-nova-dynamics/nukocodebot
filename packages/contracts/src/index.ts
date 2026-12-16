@@ -105,6 +105,8 @@ export {
   NukoBotTurn,
   nukoAgentText,
   nukoBotTurnMarkers,
+  nukoPlainBotTurn,
+  nukoStripOwnerAuthority,
   setNukoBotTurnOwnerName,
 } from "./nuko/botTurnNote.ts"; // nuko:
 export * from "./readAloud.ts";

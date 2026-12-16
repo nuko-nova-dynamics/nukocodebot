@@ -324,6 +324,132 @@ describe("PiAdapter", () => {
     }),
   );
 
+  const openHeldAnswer = Effect.gen(function* () {
+    const writeStarted = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const fake = yield* makeFakePi({
+      beforeStdinChunk: (chunk) =>
+        new TextDecoder().decode(chunk).includes("extension_ui_response")
+          ? Deferred.succeed(writeStarted, undefined).pipe(Effect.andThen(Deferred.await(release)))
+          : Effect.void,
+    });
+    const { harness } = yield* openPiSession({ fake });
+    yield* fake.emit(pi.confirm("held-dialog", "Run it?"));
+    const dialog = yield* harness.awaitRequest();
+    const responding = yield* harness.session
+      .respondToRuntimeRequest({ requestId: dialog.id, decision: "acceptForSession" })
+      .pipe(Effect.exit, Effect.forkScoped);
+    yield* Deferred.await(writeStarted);
+    return { fake, release, responding };
+  });
+
+  piTest(
+    "reports an answer delivered only after pi's stdin takes it",
+    Effect.gen(function* () {
+      const { fake, release, responding } = yield* openHeldAnswer;
+      assert.isUndefined(responding.pollUnsafe());
+      yield* Deferred.succeed(release, undefined);
+      const exit = yield* Fiber.join(responding);
+      assert.deepEqual(exit, Exit.succeed(ProviderAdapter.RuntimeRequestDelivered));
+      assert.isTrue((yield* fake.takeRequest("extension_ui_response"))["confirmed"]);
+    }),
+  );
+
+  piTest(
+    "fails an answer when pi disconnects before its stdin takes it",
+    Effect.gen(function* () {
+      const { fake, responding } = yield* openHeldAnswer;
+      yield* fake.closeStdout;
+      const exit = yield* Fiber.join(responding);
+      assert.isTrue(Exit.isFailure(exit));
+    }),
+  );
+
+  piTest(
+    "a custom answer that timed out before pi's stdin took it leaves no stale follow-up text",
+    Effect.gen(function* () {
+      const holding = yield* Deferred.make<void>();
+      const released = yield* Deferred.make<void>();
+      const fake = yield* makeFakePi({
+        beforeStdinChunk: (chunk) =>
+          new TextDecoder().decode(chunk).includes('"id":"ui-custom"')
+            ? Deferred.succeed(holding, undefined).pipe(Effect.andThen(Deferred.await(released)))
+            : Effect.void,
+      });
+      const { harness, thread } = yield* openPi({ fake });
+      yield* thread.startTurn("Hello pi");
+      yield* fake.takeRequest("prompt");
+      const lines = ["1. One — Single instance", "2. Three — High availability"];
+      const followUpTitle = `How many replicas?\n\n${lines.join("\n")}\n\nType your answer:`;
+      yield* fake.emit(
+        pi.toolStart("ask-call", "ask_user_question", {
+          questions: [
+            {
+              question: "How many replicas?",
+              options: [
+                { label: "One", description: "Single instance" },
+                { label: "Three", description: "High availability" },
+              ],
+            },
+          ],
+        }),
+      );
+      const ask = Effect.fn("PiTest.askCustom")(function* (id: string) {
+        const fresh = afterEvents(harness);
+        yield* fake.emit(pi.select(id, "How many replicas?", [...lines, "3. Type something."]));
+        return yield* awaitItem(
+          harness,
+          "user_input_request",
+          (i) => i.status === "waiting",
+          fresh,
+        );
+      });
+      const answer = (item: Effect.Success<ReturnType<typeof ask>>, text: string) =>
+        harness.session
+          .respondToRuntimeRequest({
+            requestId: item.requestId,
+            answers: { [decodeQuestions(item.questions)[0]!.id]: text },
+          })
+          .pipe(Effect.exit, Effect.forkScoped);
+      const uiResponse = fake
+        .takeRequest("extension_ui_response")
+        .pipe(Effect.map((record) => ({ id: record["id"], value: record["value"] })));
+
+      yield* Fiber.join(yield* answer(yield* ask("ui-ask"), "5"));
+      assert.deepEqual(yield* uiResponse, { id: "ui-ask", value: "3. Type something." });
+      yield* fake.emit(pi.input("ui-custom", followUpTitle, ""));
+      yield* Deferred.await(holding);
+
+      const second = yield* ask("ui-ask-2");
+      const timedOut = yield* answer(second, "9");
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust(Duration.seconds(5));
+      assert.isTrue(Exit.isFailure(yield* Fiber.join(timedOut)));
+      const retried = yield* answer(second, "9");
+      yield* Deferred.succeed(released, undefined);
+      assert.deepEqual(
+        yield* Fiber.join(retried),
+        Exit.succeed(ProviderAdapter.RuntimeRequestDelivered),
+      );
+      assert.deepEqual(yield* uiResponse, { id: "ui-custom", value: "5" });
+      assert.deepEqual(yield* uiResponse, { id: "ui-ask-2", value: "3. Type something." });
+
+      const fresh = afterEvents(harness);
+      yield* fake.emitAll(
+        pi.input("ui-custom-2", followUpTitle, ""),
+        pi.input("ui-custom-3", followUpTitle, ""),
+      );
+      assert.deepEqual(yield* uiResponse, { id: "ui-custom-2", value: "9" });
+      const asked = yield* awaitItem(
+        harness,
+        "user_input_request",
+        (i) => i.status === "waiting",
+        fresh,
+      );
+      assert.equal(asked.title, followUpTitle);
+    }),
+  );
+
   piTest(
     "replaces keyed extension statuses while idle without producing conversation items",
     Effect.gen(function* () {
@@ -2916,6 +3042,12 @@ describe("PiAdapter", () => {
         assert.equal(
           (yield* fake.takeRequest("extension_ui_response"))["value"],
           "3. Type something.",
+        );
+        yield* awaitItem(
+          harness,
+          "user_input_request",
+          (i) => i.requestId === req.requestId && i.status === "completed",
+          fresh,
         );
       });
 

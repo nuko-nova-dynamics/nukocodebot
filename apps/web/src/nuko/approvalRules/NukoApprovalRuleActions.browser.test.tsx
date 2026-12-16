@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   change: vi.fn(),
   remove: vi.fn(),
   respond: vi.fn(),
+  waitForDelivery: vi.fn(),
   rules: [] as Array<unknown>,
 }));
 
@@ -46,7 +47,12 @@ vi.mock(import("~/state/session"), async (original) => ({
   ...(await original()),
   useEnvironmentScope: () => true,
 }));
+vi.mock(import("@t3tools/client-runtime/nuko/approval-rules"), async (original) => ({
+  ...(await original()),
+  nukoWaitForApprovalDelivery: mocks.waitForDelivery,
+}));
 
+import { toastManager } from "~/components/ui/toast";
 import { NukoAlwaysAllowButton, NukoAutoApprovedLine } from "./NukoApprovalRuleActions";
 
 const botRef: ScopedThreadRef = {
@@ -56,6 +62,7 @@ const botRef: ScopedThreadRef = {
 const worker: ScopedThreadRef = { ...botRef, threadId: ThreadId.make("worker-tests") };
 
 it("shows the auto-approved line, and Edit rule opens that rule", async () => {
+  vi.clearAllMocks();
   mocks.rules = [rule];
   const openWorker = vi.fn();
   await using screen = await render(
@@ -76,9 +83,12 @@ it("shows the auto-approved line, and Edit rule opens that rule", async () => {
   await expect.element(page.getByRole("textbox", { name: "Rule" })).toHaveValue(rule.text);
 });
 
-it("Always allow next time approves the request, then saves the rule it shows", async () => {
+it("Always allow next time approves the request, waits for delivery, then saves the rule it shows", async () => {
+  vi.clearAllMocks();
   mocks.rules = [];
+  using toast = vi.spyOn(toastManager, "add");
   mocks.respond.mockResolvedValue({ _tag: "Success" });
+  mocks.waitForDelivery.mockResolvedValue(true);
   mocks.add.mockResolvedValue(rule);
   await using screen = await render(
     <AppAtomRegistryProvider>
@@ -104,6 +114,41 @@ it("Always allow next time approves the request, then saves the rule it shows", 
     input: { threadId: worker.threadId, requestId: "req-tests", decision: "accept" },
   });
   expect(mocks.respond.mock.invocationCallOrder[0]).toBeLessThan(
+    mocks.waitForDelivery.mock.invocationCallOrder[0]!,
+  );
+  expect(mocks.waitForDelivery.mock.invocationCallOrder[0]).toBeLessThan(
     mocks.add.mock.invocationCallOrder[0]!,
   );
+  await vi.waitFor(() =>
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ type: "success" })),
+  );
+});
+
+it("Always allow next time saves no rule and reports no approval when delivery fails", async () => {
+  vi.clearAllMocks();
+  mocks.rules = [];
+  using toast = vi.spyOn(toastManager, "add");
+  mocks.respond.mockResolvedValue({ _tag: "Success" });
+  mocks.waitForDelivery.mockResolvedValue(false);
+  mocks.add.mockResolvedValue(rule);
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <NukoAlwaysAllowButton
+        botRef={botRef}
+        worker={worker}
+        approval={{
+          requestId: RuntimeRequestId.make("req-undelivered"),
+          requestKind: "command",
+          detail: "pnpm test --filter web",
+          live: true,
+        }}
+      />
+    </AppAtomRegistryProvider>,
+  );
+  await screen.getByRole("button", { name: "Always allow next time" }).click();
+  await vi.waitFor(() =>
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ type: "error" })),
+  );
+  expect(mocks.add).not.toHaveBeenCalled();
+  expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ type: "success" }));
 });
