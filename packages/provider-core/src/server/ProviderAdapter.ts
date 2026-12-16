@@ -678,6 +678,7 @@ export interface ProviderAdapterTurnInput {
    * the prompt only on a conversation's first turn and after compaction.
    */
   readonly nukoSessionInstructions?: string;
+  readonly nukoSkillListingBudgetFraction?: number; // nuko:
   /** The highest stored turn ordinal of a provider thread in an app thread, or 0. */
   readonly readLatestProviderTurnOrdinal?: (input: {
     readonly threadId: ThreadId;

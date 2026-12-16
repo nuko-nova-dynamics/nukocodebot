@@ -63,6 +63,7 @@ export * from "./nuko/botChat.ts"; // nuko:
 export * from "./nuko/botGroupChat.ts"; // nuko:
 export * from "./nuko/relayHealth.ts"; // nuko:
 export * from "./nuko/optionalServices.ts"; // nuko:
+export * from "./nuko/skillListingBudget.ts"; // nuko:
 export * from "./nuko/threadMove.ts"; // nuko:
 export * from "./nuko/rsi.ts"; // nuko:
 export * from "./nuko/boxes.ts"; // nuko:

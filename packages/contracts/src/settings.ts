@@ -1,4 +1,8 @@
 import { ReadAloudPreference } from "./readAloud.ts";
+import {
+  DEFAULT_NUKO_BOT_SKILL_LISTING_BUDGET_FRACTION,
+  NukoBotSkillListingBudgetFraction,
+} from "./nuko/skillListingBudget.ts"; // nuko:
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
 import {
   AuthOrchestrationOperateScope,
@@ -1621,6 +1625,9 @@ export const ServerSettings = Schema.Struct({
   ),
   /** nuko: an install from before nukoOwner got the owner's service-accounts note once. */
   nukoLegacyInfraMigrated: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  nukoBotSkillListingBudgetFraction: NukoBotSkillListingBudgetFraction.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_NUKO_BOT_SKILL_LISTING_BUDGET_FRACTION)),
+  ),
 
   enableAgentDeviceAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Enabling the Device panel must not grant providers device control. */
@@ -2336,6 +2343,7 @@ export const ServerSettingsPatch = Schema.Struct({
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
   nukoKnownMachines: Schema.optionalKey(Schema.Array(TrimmedString)), // nuko:
   autoUpdateProviders: Schema.optionalKey(Schema.Boolean),
+  nukoBotSkillListingBudgetFraction: Schema.optionalKey(NukoBotSkillListingBudgetFraction), // nuko:
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
   requireConnectDeviceApproval: Schema.optionalKey(Schema.Boolean),
