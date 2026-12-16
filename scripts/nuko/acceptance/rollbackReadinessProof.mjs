@@ -34,6 +34,7 @@ for (const mode of [
     );
     t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
     NodeFS.mkdirSync(NodePath.join(root, "userdata"));
+    NodeFS.mkdirSync(NodePath.join(root, "update"));
     for (const sha of [original, candidate])
       NodeFS.mkdirSync(NodePath.join(root, "builds", sha), { recursive: true });
     const current = NodePath.join(root, "current");
@@ -74,6 +75,7 @@ for (const mode of [
         args: () => ({ root, repo: root, values: {}, dryRun: false }),
         nukoPort: maintenance.nukoPort,
         json: maintenance.json,
+        atomicJson: maintenance.atomicJson,
         releaseFile: maintenance.releaseFile,
         releaseWindow: maintenance.releaseWindow,
         // The fixture's fresh `current` link would otherwise read as a release moments ago.
@@ -216,4 +218,135 @@ for (const mode of [
       [7003, true],
     ]);
   });
+}
+
+for (const mode of ["already-ready", "ready-after-restart", "never-ready"]) {
+  NodeTest.test(
+    `the next run finishes a switch whose run died before readiness: ${mode}`,
+    async (t) => {
+      const root = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-interrupted-switch-")),
+      );
+      t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+      const [from, to, older] = ["a", "b", "c"].map((letter) => {
+        const build = NodePath.join(root, "builds", letter.repeat(40));
+        NodeFS.mkdirSync(build, { recursive: true });
+        return build;
+      });
+      NodeFS.mkdirSync(NodePath.join(root, "userdata"));
+      NodeFS.mkdirSync(NodePath.join(root, "update"));
+      const stateFile = NodePath.join(root, "userdata", "server-runtime.json");
+      const writeRuntime = (pid, startedAt) =>
+        maintenance.atomicJson(stateFile, {
+          pid,
+          port: maintenance.nukoPort,
+          startedAt: startedAt.toISOString(),
+        });
+      const later = new Date(Date.now() + 60_000);
+      maintenance.pointLink(NodePath.join(root, "previous"), older, true);
+      maintenance.pointLink(NodePath.join(root, "current"), to, true);
+      maintenance.atomicJson(NodePath.join(root, "update", "switch.json"), {
+        from,
+        to,
+        older,
+        release: { at: "2026-12-16T12:00:00.000Z", clearCompleted: false },
+      });
+      writeRuntime(1, mode === "already-ready" ? later : new Date(0));
+      const build = (name) => maintenance.existingBuild(root, name, true);
+      const removed = [];
+      let restarts = 0;
+      let idle;
+      const blocked = (name) => () => {
+        throw new Error(`unexpected maintenance call: ${name}`);
+      };
+      t.mock.module(new URL("../maintenance.ts", import.meta.url), {
+        exports: {
+          ...Object.fromEntries(Object.keys(maintenance).map((name) => [name, blocked(name)])),
+          args: () => ({ root, repo: root, values: {}, dryRun: false }),
+          nukoPort: maintenance.nukoPort,
+          json: maintenance.json,
+          atomicJson: maintenance.atomicJson,
+          job: maintenance.job,
+          releaseFile: maintenance.releaseFile,
+          existingBuild: (folder, name) => maintenance.existingBuild(folder, name, true),
+          pointLink: (file, target) => maintenance.pointLink(file, target, true),
+          refreshUserUnit: noop,
+          refreshMaintenance: noop,
+          buildHosts: () => [],
+          stopWaitingForBuildHost: noop,
+          assertRemote: noop,
+          gitFetch: noop,
+          refspec: noop,
+          git: (folder) => (folder === root ? NodePath.basename(to) : NodePath.basename(folder)),
+          run: () => ({ status: 0 }),
+          waitForIdle: (_root, _step, options) => {
+            idle = options;
+          },
+          waitingRequestTarget: maintenance.waitingRequestTarget,
+          resumeLaunches: noop,
+          removeWorktree: (_repo, target) => {
+            removed.push(target);
+            NodeFS.rmSync(target, { recursive: true });
+          },
+          checked: () => {
+            restarts++;
+            if (mode === "ready-after-restart" || restarts === 2) writeRuntime(1 + restarts, later);
+          },
+          ready: async (_root, accepts) => {
+            if (!accepts(maintenance.json(stateFile))) throw new Error("fixture: not ready");
+          },
+        },
+      });
+      t.mock.module(new URL("../acceptance.ts", import.meta.url), {
+        exports: {
+          acceptanceRefspec: "",
+          firstAccepted: {},
+          upstreamUrl: "",
+          fetchUpstream: noop,
+          readAcceptance: () => ({}),
+          verifyUpdate: noop,
+        },
+      });
+      t.mock.module(new URL("../install-routine.ts", import.meta.url), {
+        exports: { installCatchUpRoutine: blocked("install") },
+      });
+      const argv = process.argv;
+      const exitCode = process.exitCode;
+      t.after(() => {
+        process.argv = argv;
+        process.exitCode = exitCode;
+      });
+      process.argv = [argv[0], argv[1], "update"];
+      await import(`../service.ts?interrupted-switch=${mode}`);
+      const result = maintenance.json(NodePath.join(root, "update", "last.json"));
+      NodeAssert.equal(NodeFS.existsSync(NodePath.join(root, "update", "switch.json")), false);
+      if (mode !== "already-ready") {
+        NodeAssert.equal(idle.requested(), false);
+        NodeFS.writeFileSync(
+          NodePath.join(root, "update", "request"),
+          `nuko-00000000-0000-0000-0000-000000000000\n${"d".repeat(40)}\n`,
+        );
+        NodeAssert.equal(idle.requested(), true);
+      }
+      if (mode === "never-ready") {
+        NodeAssert.equal(result.status, "failed");
+        NodeAssert.equal(result.reason, "fixture: not ready");
+        NodeAssert.equal(build("current"), from);
+        NodeAssert.equal(build("previous"), older);
+        NodeAssert.deepEqual(removed, [to]);
+        NodeAssert.equal(restarts, 2);
+        return;
+      }
+      NodeAssert.equal(result.status, "ok", result.reason);
+      NodeAssert.equal(build("current"), to);
+      NodeAssert.equal(build("previous"), from);
+      NodeAssert.deepEqual(removed, [older]);
+      NodeAssert.equal(restarts, mode === "already-ready" ? 0 : 1);
+      NodeAssert.match(NodeFS.readFileSync(result.logPath, "utf8"), /already installed/);
+      NodeAssert.equal(
+        NodeFS.readFileSync(maintenance.releaseFile(root), "utf8"),
+        "2026-12-16T12:00:00.000Z\n",
+      );
+    },
+  );
 }
