@@ -60,6 +60,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
@@ -99,6 +100,10 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import {
+  createHydratedLaunchEffectProbeStore,
+  nukoLaunchEffectProbesLayer,
+} from "../nuko/constitution/verifyEffect.ts";
 import { nukoIsOwnerMessage } from "../nuko/ownerMessage.ts";
 import { resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -508,6 +513,7 @@ const layerIsolatedMcpEnvironment = (options: {
     real: RemoteDelegation.RemoteDelegation["Service"],
     orchestrator: Orchestrator.OrchestratorV2["Service"],
   ) => RemoteDelegation.RemoteDelegation["Service"];
+  readonly withLaunchEffectProbes?: boolean;
 }) => {
   const layerConfig = ServerConfig.layerTest(process.cwd(), {
     prefix: `t3-${options.name}-`,
@@ -583,7 +589,11 @@ const layerIsolatedMcpEnvironment = (options: {
             return options.wrapRemoteDelegation!(real, orchestrator);
           }),
         );
-  return OrchestratorMcpService.layer.pipe(
+  return (
+    options.withLaunchEffectProbes === true
+      ? Layer.merge(OrchestratorMcpService.layer, nukoLaunchEffectProbesLayer)
+      : OrchestratorMcpService.layer
+  ).pipe(
     Layer.provide(layerProviders),
     Layer.provide(layerAdapters),
     Layer.provide(layerThreads),
@@ -3430,6 +3440,106 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
   );
 
+  it.effect("registers a verifyEffect probe for a Bot remote delegation", () =>
+    Effect.gen(function* () {
+      const driver = ProviderDriverKind.make("codex");
+      const remoteChild = {
+        environmentId: EnvironmentId.make("environment:mcp-providers-box"),
+        threadId: ThreadId.make("thread:mcp-providers-on-the-box"),
+        label: "Box",
+      };
+      const layerTest = layerIsolatedMcpEnvironment({
+        name: "mcp-remote-probe",
+        adapters: [makeStubAdapter(codexInstanceId, driver)],
+        settings: {
+          providerInstances: { [codexInstanceId]: { driver: "codex", enabled: true } },
+        },
+        providers: [providerSnapshot({ instanceId: codexInstanceId, driver, model: "gpt-5.4" })],
+        withLaunchEffectProbes: true,
+        wrapRemoteDelegation: (real, orchestrator) =>
+          RemoteDelegation.RemoteDelegation.of({
+            ...real,
+            delegate: (_scope, input) =>
+              Effect.gen(function* () {
+                const run = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
+                yield* orchestrator.dispatch({
+                  type: "delegated_task.remote.request",
+                  commandId: CommandId.make("command:remote-delegate:verify-probe"),
+                  parentThreadId,
+                  parentRunId: run.id,
+                  parentNodeId: run.rootNodeId!,
+                  task: input.task,
+                  ...(input.title === undefined ? {} : { title: input.title }),
+                  driver: ProviderDriverKind.make("remote"),
+                  modelSelection: run.modelSelection,
+                  remoteChild: { ...remoteChild, title: input.title ?? "MCP parent" },
+                  completionWake: "settled_only",
+                });
+                const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+                return {
+                  taskId: parent.subagents[0]!.id,
+                  remoteChild: {
+                    environmentId: remoteChild.environmentId,
+                    threadId: remoteChild.threadId,
+                  },
+                };
+              }).pipe(Effect.orDie),
+            runStatus: () => Effect.succeed(null),
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("parent:create:verify-probe"),
+          threadId: parentThreadId,
+          projectId,
+          title: "MCP parent",
+          modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("parent:start:verify-probe"),
+          threadId: parentThreadId,
+          messageId: MessageId.make("parent:message:verify-probe"),
+          text: "Delegate the suite to the box.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        const botScope: McpInvocationScope = {
+          ...scope,
+          thread: { ...scope.thread!, bot: true },
+        };
+        const result = yield* service.delegateTask(botScope, {
+          task: "Run the full suite on 4 instabox boxes.",
+          title: "Full suite on instabox",
+          target: { environmentId: remoteChild.environmentId },
+          mode: "async",
+          clientRequestId: "delegate-remote-probe",
+        });
+        assert.equal(result.status, "running");
+        const sql = yield* SqlClient.SqlClient;
+        const reloaded = yield* createHydratedLaunchEffectProbeStore(sql);
+        const probe = reloaded
+          .listPending()
+          .find((candidate) => candidate.workerThreadId === remoteChild.threadId);
+        assert.equal(probe?.botThreadId, parentThreadId);
+        assert.equal(probe?.workerEnvironmentId, remoteChild.environmentId);
+        assert.equal(probe?.workerTitle, "Full suite on instabox");
+        assert.deepEqual(probe?.expectation, { kind: "instabox", expectedBoxCount: 4 });
+      }).pipe(Effect.provide(layerTest));
+    }),
+  );
+
   it.effect.each(["local", "remote"] as const)(
     "a blocking %s delegation cancelled mid-wait wakes its parent like an async task",
     (placement) =>
@@ -3480,7 +3590,13 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                     completionWake: "settled_only",
                   });
                   const parent = yield* orchestrator.getThreadProjection(parentThreadId);
-                  return { taskId: parent.subagents[0]!.id };
+                  return {
+                    taskId: parent.subagents[0]!.id,
+                    remoteChild: {
+                      environmentId: remoteChild.environmentId,
+                      threadId: remoteChild.threadId,
+                    },
+                  };
                 }).pipe(Effect.orDie),
               runStatus: () => Effect.succeed(null),
             }),

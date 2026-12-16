@@ -27,6 +27,7 @@ import {
   evaluateWorkerEffectItems,
   extractLaunchEffectExpectation,
   makeLaunchEffectWatcher,
+  nukoRegisterLaunchEffectProbe,
 } from "./verifyEffect.ts";
 import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "../owner.ts";
@@ -728,6 +729,163 @@ describe("Nuko pre-action checks & verifyEffect", () => {
         expectation: expected!,
       });
       expect(reloadedAgain.listPending()).toHaveLength(0);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("persists a remote launch effect probe and verifies its remote turn items", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        CREATE TABLE nuko_launch_effect_probes (
+          worker_thread_id TEXT PRIMARY KEY,
+          bot_thread_id TEXT NOT NULL,
+          worker_title TEXT NOT NULL,
+          expectation_kind TEXT NOT NULL,
+          expected_box_count INTEGER,
+          launched_at_ms INTEGER NOT NULL,
+          status TEXT NOT NULL
+        )
+      `;
+      yield* sql`
+        INSERT INTO nuko_launch_effect_probes (
+          worker_thread_id, bot_thread_id, worker_title, expectation_kind, expected_box_count, launched_at_ms, status
+        ) VALUES ('worker-legacy', 'bot-legacy', 'Legacy', 'instabox', 4, 100, 'pending')
+      `;
+      const migrated = yield* createHydratedLaunchEffectProbeStore(sql);
+      expect(migrated.listPending()[0]?.workerEnvironmentId).toBeUndefined();
+      yield* sql`UPDATE nuko_launch_effect_probes SET status = 'verified' WHERE worker_thread_id = 'worker-legacy'`;
+
+      const botId = ThreadId.make("bot-nico");
+      const workerId = ThreadId.make("worker-remote");
+      const remoteEnvironmentId = EnvironmentId.make("env-box");
+      const expected = extractLaunchEffectExpectation(
+        "Run the full suite on instabox in the linked box.",
+      );
+      expect(expected).toEqual({ kind: "instabox", expectedBoxCount: null });
+      yield* TestClock.setTime(7_000);
+      yield* nukoRegisterLaunchEffectProbe({
+        callerIsBot: true,
+        botThreadId: botId,
+        workerThreadId: workerId,
+        workerEnvironmentId: remoteEnvironmentId,
+        workerTitle: "Remote suite",
+        brief: "Run the full suite on instabox in the linked box.",
+        store: migrated,
+      });
+      const reloaded = yield* createHydratedLaunchEffectProbeStore(sql);
+      const saved = reloaded.listPending().find((probe) => probe.workerThreadId === workerId);
+      expect(saved?.workerEnvironmentId).toBe(remoteEnvironmentId);
+      expect(saved?.launchedAtMs).toBe(7_000);
+
+      const seenReads: Array<{ readonly environmentId: string; readonly threadId: string }> = [];
+      const wakes: Array<{ readonly text: string; readonly subjectEnvironmentId: string }> = [];
+      let remoteItems: ReadonlyArray<Record<string, unknown>> = [];
+      let remoteActiveRunId: string | null = null;
+      const watcher = makeLaunchEffectWatcher({
+        store: reloaded,
+        homeEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
+        bots: {
+          wakeLinkedLaunch: (wake) =>
+            Effect.sync(() => {
+              wakes.push({
+                text: wake.text,
+                subjectEnvironmentId: String(wake.subject?.environmentId ?? ""),
+              });
+              return true;
+            }),
+        },
+        threads: {
+          getThreadShell: () => Effect.die("remote probe must not read local threads"),
+        },
+        projections: {
+          getThreadRecords: () => Effect.die("remote probe must not read local projections"),
+        },
+        forwarding: {
+          readThread: (
+            _scope: unknown,
+            environmentId: EnvironmentId,
+            input: { readonly threadId: ThreadId },
+          ) =>
+            Effect.sync(() => {
+              seenReads.push({ environmentId, threadId: input.threadId });
+              return {
+                thread: { activeRunId: remoteActiveRunId },
+                items: remoteItems,
+                recentRuns: [],
+                nextPosition: null,
+                hasMore: false,
+              };
+            }),
+        } as never,
+      });
+
+      remoteActiveRunId = "run-remote";
+      remoteItems = [
+        {
+          type: "command_execution",
+          status: "completed",
+          title: null,
+          text: "$ instabox exec box -- vp test run\nPASS all tests",
+        },
+      ];
+      yield* watcher.check();
+      expect(seenReads).toEqual([{ environmentId: remoteEnvironmentId, threadId: workerId }]);
+      expect(wakes).toHaveLength(0);
+      const verified = yield* createHydratedLaunchEffectProbeStore(sql);
+      expect(
+        verified.listPending().find((probe) => probe.workerThreadId === workerId),
+      ).toBeUndefined();
+
+      yield* TestClock.setTime(10_000);
+      yield* nukoRegisterLaunchEffectProbe({
+        callerIsBot: true,
+        botThreadId: botId,
+        workerThreadId: ThreadId.make("worker-remote-fallback"),
+        workerEnvironmentId: remoteEnvironmentId,
+        workerTitle: "Remote suite",
+        brief: "Run the full suite on instabox in the linked box.",
+        store: reloaded,
+      });
+      remoteActiveRunId = null;
+      remoteItems = [
+        {
+          type: "command_execution",
+          status: "completed",
+          title: null,
+          text: "$ vp test run --filter t3\nPASS all tests",
+        },
+      ];
+      yield* watcher.check();
+      expect(wakes).toHaveLength(1);
+      expect(wakes[0]?.subjectEnvironmentId).toBe(remoteEnvironmentId);
+      expect(wakes[0]?.text).toContain("verifyEffect mismatch");
+      expect(wakes[0]?.text).toContain('threadId "worker-remote-fallback"');
+      expect(wakes[0]?.text).toContain(`environmentId "${remoteEnvironmentId}"`);
+      expect(wakes[0]?.text).toContain(`environmentId ${remoteEnvironmentId}`);
+
+      yield* TestClock.setTime(20_000);
+      yield* nukoRegisterLaunchEffectProbe({
+        callerIsBot: true,
+        botThreadId: botId,
+        workerThreadId: ThreadId.make("worker-remote-silent"),
+        workerEnvironmentId: remoteEnvironmentId,
+        workerTitle: "Remote suite",
+        brief: "Run the full suite on instabox in the linked box.",
+        store: reloaded,
+      });
+      remoteItems = [
+        {
+          type: "assistant_message",
+          status: "completed",
+          title: null,
+          text: "I ran the tests locally.",
+        },
+      ];
+      yield* watcher.check();
+      expect(wakes).toHaveLength(2);
+      expect(wakes[1]?.text).toContain("verifyEffect mismatch");
+      expect(wakes[1]?.text).toContain('threadId "worker-remote-silent"');
+      expect(wakes[1]?.text).toContain(`environmentId "${remoteEnvironmentId}"`);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

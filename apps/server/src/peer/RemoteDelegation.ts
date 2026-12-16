@@ -105,7 +105,16 @@ export class RemoteDelegation extends Context.Service<
           readonly environmentId: EnvironmentId;
         };
       },
-    ) => Effect.Effect<{ readonly taskId: NodeId }, OrchestratorMcpFailure>;
+    ) => Effect.Effect<
+      {
+        readonly taskId: NodeId;
+        readonly remoteChild: {
+          readonly environmentId: EnvironmentId;
+          readonly threadId: ThreadId;
+        };
+      },
+      OrchestratorMcpFailure
+    >;
     /**
      * A `t3_thread_send` there that started or queued a run on the thread of
      * one of this thread's tasks that has its result: like a follow-up to a
@@ -490,7 +499,10 @@ const make = Effect.gen(function* () {
         });
       }
       yield* followOne(scope.thread.threadId, taskId).pipe(Effect.forkIn(followers));
-      return { taskId };
+      return {
+        taskId,
+        remoteChild: { environmentId: remoteChild.environmentId, threadId: remoteChild.threadId },
+      };
     },
   );
 

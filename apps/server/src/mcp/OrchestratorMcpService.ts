@@ -3337,11 +3337,21 @@ const make = Effect.gen(function* () {
           });
         }
         // The task's child runs as an ordinary thread there; this thread keeps the task.
-        const { taskId } = yield* remoteDelegation.delegate(scope, {
+        const { taskId, remoteChild } = yield* remoteDelegation.delegate(scope, {
           ...forwarded,
           ...(title === undefined ? {} : { title }),
           target: { ...input.target, environmentId },
         });
+        if (scope.thread.bot === true) {
+          yield* nukoRegisterLaunchEffectProbe({
+            callerIsBot: true,
+            botThreadId: scope.thread.threadId,
+            workerEnvironmentId: remoteChild.environmentId,
+            workerThreadId: remoteChild.threadId,
+            workerTitle: title ?? "Delegated task",
+            brief: taskPrompt(input),
+          });
+        }
         return yield* input.mode === "wait"
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
           : readTask(scope, taskId, false, true);
