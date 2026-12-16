@@ -17,6 +17,7 @@ const { Children, mocks } = vi.hoisted(() => ({
     upsert: vi.fn(),
     alert: vi.fn(),
     tasks: [] as ScheduledTask[],
+    environments: [] as Array<Record<string, unknown>>,
     timePicker: null as {
       value: Date;
       onValueChange: (event: unknown, selected: Date) => void;
@@ -64,6 +65,35 @@ vi.mock("../../components/ui/Menu", () => ({
     )),
 }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
+vi.mock("../../components/ui/RefreshControl", () => ({ RefreshControl: () => null }));
+vi.mock("../nuko/updates/NukoUpdateAll", () => ({
+  NukoUpdateAll: () => <div data-nuko-update-all />,
+}));
+vi.mock("../connection/LocalEnvironmentList", () => ({
+  LocalEnvironmentList: (p: { environments: unknown[] }) => (
+    <div data-local-environments={p.environments.length} />
+  ),
+}));
+vi.mock("../connection/CloudEnvironmentRows", () => ({ CloudEnvironmentRows: () => null }));
+vi.mock("../connection/PullRequestRoutingSettings", () => ({
+  PullRequestRoutingSettings: () => null,
+}));
+vi.mock("../../lib/useUniwindTheme", () => ({
+  useUniwindTheme: () => ({ "--color-icon": "#000000" }),
+}));
+vi.mock("../../state/relay", () => ({
+  relayEnvironmentDiscovery: { refresh: { kind: "relay-refresh" } },
+}));
+vi.mock("../../state/use-remote-environment-registry", () => ({
+  useRemoteConnections: () => ({
+    connectedEnvironments: mocks.environments,
+    onReconnectEnvironment: vi.fn(),
+    onRemoveEnvironmentPress: vi.fn(),
+    onSetEnvironmentEnabled: vi.fn(),
+    onSetEnvironmentPinned: vi.fn(),
+    onUpdateEnvironment: vi.fn(),
+  }),
+}));
 vi.mock("./components/SettingsScreen", () => ({ SettingsScreen: Children }));
 vi.mock("./components/SettingsSection", () => ({ SettingsSection: Children }));
 vi.mock("./components/SettingsEnvironmentFilterHeader", () => ({
@@ -160,6 +190,7 @@ import {
   scheduledTaskEditorSessionAtom,
   startScheduledTaskEditor,
 } from "./scheduled-task-editor-state";
+import { SettingsEnvironmentsRouteScreen } from "./SettingsEnvironmentsRouteScreen";
 import { SettingsScheduledTaskEditRouteScreen } from "./SettingsScheduledTasksRouteScreen";
 
 let root: Root;
@@ -286,5 +317,53 @@ describe("scheduled task batched edits", () => {
       if (previousZone === undefined) delete process.env.TZ;
       else process.env.TZ = previousZone;
     }
+  });
+});
+
+describe("environments screen", () => {
+  it("renders the updater and list with no raw whitespace text child", () => {
+    act(() => root.unmount());
+    mocks.environments = [];
+    container = document.createElement("div");
+    root = createRoot(container);
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsEnvironmentsRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+    expect(container.querySelector("[data-nuko-update-all]")).not.toBeNull();
+    expect(container.querySelector('[data-local-environments="0"]')).not.toBeNull();
+    const whitespaceOnly = (root: Node) => {
+      const nodes: Node[] = [];
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) nodes.push(walker.currentNode);
+      return nodes.filter((node) => (node.textContent ?? "").trim() === "");
+    };
+    expect(whitespaceOnly(container)).toEqual([]);
+
+    act(() => root.unmount());
+    mocks.environments = [
+      {
+        environmentId: EnvironmentId.make("environment"),
+        environmentLabel: "Mac",
+        isPinned: false,
+        isRelayManaged: false,
+        connectionState: "connected",
+        isEnabled: true,
+      },
+    ];
+    container = document.createElement("div");
+    root = createRoot(container);
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsEnvironmentsRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+    expect(container.querySelector('[data-local-environments="1"]')).not.toBeNull();
+    expect(whitespaceOnly(container)).toEqual([]);
   });
 });
