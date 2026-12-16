@@ -170,6 +170,7 @@ export interface BoxControllerDeps {
   /** Runs provisioning past the call that started it. */
   readonly fork: (effect: Effect.Effect<void>) => Effect.Effect<void>;
   readonly spendStopUsd: number;
+  readonly maxLiveBoxes: number;
   /** The daily stop counts every worker box in the org: the spend watcher runs here. */
   readonly orgWideSpend?: boolean;
   /**
@@ -964,6 +965,7 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
     const spend = yield* todaySpendUsd(sql, nowMs, deps.orgWideSpend === true);
     const refused = limitRefusal({
       liveBoxes: liveBoxCount(workers) + inFlight,
+      maxLiveBoxes: deps.maxLiveBoxes,
       depth: input.depth,
       spendTodayUsd: spend,
       spendStopUsd: deps.spendStopUsd,

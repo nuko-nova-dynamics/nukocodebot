@@ -7,6 +7,11 @@ import type { BoxRow } from "./store.ts";
 
 /** Live worker boxes in the org, from every device and Executor (one `ls --meta role=nuko-worker`). */
 export const MAX_LIVE_BOXES = 12;
+
+export const maxLiveBoxes = (env: Readonly<Record<string, string | undefined>>) => {
+  const value = Number(env.NUKO_BOX_MAX_LIVE);
+  return Number.isInteger(value) && value > 0 ? value : MAX_LIVE_BOXES;
+};
 /** A box thread's box thread may have one; no deeper. */
 export const MAX_BOX_DEPTH = 2;
 /** New boxes stop once the day's box spend passes this; running boxes go on. */
@@ -66,14 +71,15 @@ export const liveBoxCount = (boxes: ReadonlyArray<Pick<InstaboxBox, "state">>) =
 /** Why a new box is refused, or null when the limits allow it. */
 export const limitRefusal = (input: {
   readonly liveBoxes: number;
+  readonly maxLiveBoxes: number;
   readonly depth: number;
   readonly spendTodayUsd: number;
   readonly spendStopUsd: number;
 }): string | null => {
   if (input.depth > MAX_BOX_DEPTH)
     return `A box thread can start boxes only ${MAX_BOX_DEPTH} levels deep.`;
-  if (input.liveBoxes >= MAX_LIVE_BOXES)
-    return `The org already has ${input.liveBoxes} worker boxes (limit ${MAX_LIVE_BOXES}). Delete one first, or launch without a box.`;
+  if (input.liveBoxes >= input.maxLiveBoxes)
+    return `The org already has ${input.liveBoxes} worker boxes (limit ${input.maxLiveBoxes}). Delete one first, or launch without a box.`;
   if (input.spendTodayUsd >= input.spendStopUsd)
     return `Today's box spend is $${input.spendTodayUsd.toFixed(2)}, at the $${input.spendStopUsd.toFixed(2)} daily stop. Ask ${ownerWords().name} to raise NUKO_BOX_DAILY_SPEND_USD, or launch without a box.`;
   return null;

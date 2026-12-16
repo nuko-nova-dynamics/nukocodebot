@@ -61,7 +61,7 @@ import {
   WATCH_EVERY_MS,
 } from "./lifetime.ts";
 import { boxCardAnswer } from "./lifetimeRules.ts";
-import { dailySpendStopUsd } from "./limits.ts";
+import { dailySpendStopUsd, maxLiveBoxes } from "./limits.ts";
 import { managedBoxes, setBoxForwardedListener } from "./registry.ts";
 import { NukoGh } from "../pullRequests/github.ts";
 import { BoxPairingCode } from "./pairing.ts";
@@ -539,6 +539,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
       wake,
       fork,
       spendStopUsd: dailySpendStopUsd(process.env),
+      maxLiveBoxes: maxLiveBoxes(process.env),
       orgWideSpend,
       identify: (environmentId, self) =>
         callAsServer(environmentId, NukoPeerBoxRequests, { identify: self }).pipe(Effect.asVoid),
