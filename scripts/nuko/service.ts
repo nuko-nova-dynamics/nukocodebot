@@ -44,6 +44,7 @@ import {
   returnRequest,
   run,
   requestWatch,
+  waitingRequestTarget,
   worktree,
   upgradeProbe,
   waitForIdle,
@@ -387,7 +388,10 @@ async function finishInterruptedSwitch(
       const switching = { kept: true, restoreUnconfirmed: false };
       try {
         await waitForIdle(root, step, {
-          requested: () => request !== undefined || pinned !== undefined,
+          requested: () =>
+            request !== undefined ||
+            pinned !== undefined ||
+            waitingRequestTarget(root) !== undefined,
         });
         step("Restarting Nuko on the new build");
         await restartOn(to, from, older ?? undefined, release, step, switching);

@@ -255,6 +255,7 @@ for (const mode of ["already-ready", "ready-after-restart", "never-ready"]) {
       const build = (name) => maintenance.existingBuild(root, name, true);
       const removed = [];
       let restarts = 0;
+      let idle;
       const blocked = (name) => () => {
         throw new Error(`unexpected maintenance call: ${name}`);
       };
@@ -278,7 +279,10 @@ for (const mode of ["already-ready", "ready-after-restart", "never-ready"]) {
           refspec: noop,
           git: (folder) => (folder === root ? NodePath.basename(to) : NodePath.basename(folder)),
           run: () => ({ status: 0 }),
-          waitForIdle: noop,
+          waitForIdle: (_root, _step, options) => {
+            idle = options;
+          },
+          waitingRequestTarget: maintenance.waitingRequestTarget,
           resumeLaunches: noop,
           removeWorktree: (_repo, target) => {
             removed.push(target);
@@ -316,6 +320,14 @@ for (const mode of ["already-ready", "ready-after-restart", "never-ready"]) {
       await import(`../service.ts?interrupted-switch=${mode}`);
       const result = maintenance.json(NodePath.join(root, "update", "last.json"));
       NodeAssert.equal(NodeFS.existsSync(NodePath.join(root, "update", "switch.json")), false);
+      if (mode !== "already-ready") {
+        NodeAssert.equal(idle.requested(), false);
+        NodeFS.writeFileSync(
+          NodePath.join(root, "update", "request"),
+          `nuko-00000000-0000-0000-0000-000000000000\n${"d".repeat(40)}\n`,
+        );
+        NodeAssert.equal(idle.requested(), true);
+      }
       if (mode === "never-ready") {
         NodeAssert.equal(result.status, "failed");
         NodeAssert.equal(result.reason, "fixture: not ready");
