@@ -10,12 +10,14 @@ import {
   PeerLinkError,
   ProjectId,
   RunId,
+  ServerSettings,
   ThreadId,
 } from "@t3tools/contracts";
 import { assert, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -32,6 +34,9 @@ import { boxThreadsCommand, closeBoxCommand, openBoxCommand } from "./boxThreads
 import { ensureLifetimeTables, updateLifetime } from "./lifetimeStore.ts";
 import { type InstaboxBox, type InstaboxClientShape, InstaboxError, redact } from "./instabox.ts";
 import {
+  type BoxLimits,
+  boxLimits,
+  dailySpendStopUsd,
   daySpendUsd,
   hourlyCostUsd,
   limitRefusal,
@@ -40,6 +45,8 @@ import {
 } from "./limits.ts";
 import { isManagedBox, managedBoxes } from "./registry.ts";
 import { boxStore, insertBox, readBox } from "./store.ts";
+
+const decodeServerSettings = Schema.decodeSync(ServerSettings);
 
 const caller = ThreadId.make("caller-thread");
 const owner = EnvironmentId.make("owner-env");
@@ -91,7 +98,7 @@ const box = (overrides: Partial<InstaboxBox> = {}): InstaboxBox => ({
 /** An instabox that makes one box and records every call. */
 const fakeInstabox = (
   options: {
-    readonly workers?: number;
+    readonly workers?: number | ReadonlyArray<InstaboxBox>;
     readonly createFails?: boolean;
     readonly createFailure?: InstaboxError;
     readonly lookupFails?: boolean;
@@ -120,7 +127,9 @@ const fakeInstabox = (
           return Effect.fail(new InstaboxError({ op: "ls", message: "instabox ls failed" }));
         if (meta.role === "nuko-worker")
           return Effect.succeed([
-            ...Array.from({ length: options.workers ?? 0 }, (_, i) => box({ id: `m_${i}` })),
+            ...(typeof options.workers === "number"
+              ? Array.from({ length: options.workers }, (_, i) => box({ id: `m_${i}` }))
+              : (options.workers ?? [])),
             ...listed.filter((entry) => entry.metadata.role === "nuko-worker"),
           ]);
         return Effect.succeed(
@@ -187,6 +196,8 @@ const harness = Effect.fn(function* (
     readonly runId?: RunId;
     readonly spendStopUsd?: number;
     readonly maxLiveBoxes?: number;
+    readonly limits?: Effect.Effect<BoxLimits, OrchestratorMcpFailure>;
+    readonly orgWideSpend?: boolean;
     readonly snapshot?: string;
     readonly fork?: BoxControllerDeps["fork"];
   } = {},
@@ -252,9 +263,14 @@ const harness = Effect.fn(function* (
     wake: (input) => Effect.sync(() => void wakes.push(input)),
     // Inline, so a test sees provisioning finish before launch answers.
     fork: options.fork ?? ((effect) => effect),
-    spendStopUsd: options.spendStopUsd ?? 5,
-    maxLiveBoxes: options.maxLiveBoxes ?? MAX_LIVE_BOXES,
+    limits:
+      options.limits ??
+      Effect.succeed({
+        spendStopUsd: options.spendStopUsd ?? 5,
+        maxLiveBoxes: options.maxLiveBoxes ?? MAX_LIVE_BOXES,
+      }),
     snapshot: options.snapshot ?? "nuko-worker",
+    ...(options.orgWideSpend === undefined ? {} : { orgWideSpend: options.orgWideSpend }),
     identify: (environmentId, self) =>
       Effect.sync(() => void identified.push({ environmentId, ...self })),
     deliver: (_request, place) =>
@@ -891,12 +907,83 @@ it("prices boxes and the day's spend from the ledger, and orders the limits", ()
   );
 });
 
-it("reads the live box limit from NUKO_BOX_MAX_LIVE, else 12", () => {
-  expect(maxLiveBoxes({ NUKO_BOX_MAX_LIVE: "50" })).toBe(50);
-  expect(maxLiveBoxes({})).toBe(12);
-  expect(maxLiveBoxes({ NUKO_BOX_MAX_LIVE: "0" })).toBe(12);
-  expect(maxLiveBoxes({ NUKO_BOX_MAX_LIVE: "lots" })).toBe(12);
+it("prefers a valid env var over the setting, then the setting, then the default", () => {
+  expect(maxLiveBoxes({ NUKO_BOX_MAX_LIVE: "50" }, 3)).toBe(50);
+  expect(maxLiveBoxes({}, 3)).toBe(3);
+  expect(maxLiveBoxes({}, undefined)).toBe(12);
+  for (const invalid of ["", "  ", "0", "-1", "1.5", "lots"])
+    expect(maxLiveBoxes({ NUKO_BOX_MAX_LIVE: invalid }, 3)).toBe(3);
+  expect(maxLiveBoxes({}, 0)).toBe(12);
+
+  expect(dailySpendStopUsd({ NUKO_BOX_DAILY_SPEND_USD: "2.5" }, 9)).toBe(2.5);
+  expect(dailySpendStopUsd({}, 9)).toBe(9);
+  expect(dailySpendStopUsd({}, undefined)).toBe(5);
+  for (const invalid of ["", "  ", "0", "-1", "Infinity", "lots"])
+    expect(dailySpendStopUsd({ NUKO_BOX_DAILY_SPEND_USD: invalid }, 9)).toBe(9);
+  expect(dailySpendStopUsd({}, 0)).toBe(5);
+
+  const settings = { nukoBoxMaxLive: 3, nukoBoxDailySpendStopUsd: 9 };
+  expect(boxLimits(settings, {})).toEqual({ maxLiveBoxes: 3, spendStopUsd: 9 });
+  expect(boxLimits(settings, { NUKO_BOX_MAX_LIVE: "50", NUKO_BOX_DAILY_SPEND_USD: "2.5" })).toEqual(
+    { maxLiveBoxes: 50, spendStopUsd: 2.5 },
+  );
+  const defaults = decodeServerSettings({});
+  expect(defaults.nukoBoxMaxLive).toBe(12);
+  expect(defaults.nukoBoxDailySpendStopUsd).toBe(5);
 });
+
+it.effect("refuses a launch at the setting's limit and reads the next launch's change", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox({ workers: 1 });
+    let limits: BoxLimits = { maxLiveBoxes: 1, spendStopUsd: 5 };
+    const { controller } = yield* harness(instabox.client, {
+      limits: Effect.sync(() => limits),
+    });
+    const refused = yield* Effect.flip(controller.launch(request()));
+    assert.include(refused.message, "limit 1");
+    assert.notInclude(instabox.ops(), "create");
+
+    limits = { maxLiveBoxes: 2, spendStopUsd: 5 };
+    const pending = yield* controller.launch(request());
+    assert.equal(pending.status, "provisioning");
+    assert.include(instabox.ops(), "create");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("refuses a launch when the limits cannot be read from settings", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { controller } = yield* harness(instabox.client, {
+      limits: Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: "The box limits could not be read from server settings, so no box was made.",
+        }),
+      ),
+    });
+    const refused = yield* Effect.flip(controller.launch(request()));
+    assert.equal(refused._tag, "OrchestratorMcpFailure");
+    assert.include(refused.message, "box limits could not be read");
+    assert.notInclude(instabox.ops(), "create");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("counts a freshly listed org-wide worker toward the spend stop", () =>
+  Effect.gen(function* () {
+    const now = Date.parse("2026-12-09T18:00:00.000Z");
+    const instabox = fakeInstabox({
+      workers: [box({ id: "m_other", createdAt: "2026-12-09T17:00:00.000Z" })],
+    });
+    const { controller } = yield* harness(instabox.client, {
+      spendStopUsd: 0.02,
+      orgWideSpend: true,
+    });
+    yield* TestClock.setTime(now);
+    const refused = yield* Effect.flip(controller.launch(request()));
+    assert.include(refused.message, "daily stop");
+    assert.notInclude(instabox.ops(), "create");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
 
 it.effect("deletes the box, unlinks it and names the step when the launch there fails", () =>
   Effect.gen(function* () {
@@ -1372,8 +1459,7 @@ it.effect("link failures are retried, then the box is deleted", () =>
       answersAs: () => Effect.succeed(boxEnv),
       wake: () => Effect.void,
       fork: (effect) => effect,
-      spendStopUsd: 5,
-      maxLiveBoxes: MAX_LIVE_BOXES,
+      limits: Effect.succeed({ spendStopUsd: 5, maxLiveBoxes: MAX_LIVE_BOXES }),
       identify: () => Effect.void,
       deliver: () => Effect.succeed(true),
       attach: () => Effect.void,

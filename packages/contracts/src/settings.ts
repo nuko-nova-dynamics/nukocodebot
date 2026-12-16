@@ -1,5 +1,11 @@
 import { ReadAloudPreference } from "./readAloud.ts";
 import {
+  DEFAULT_NUKO_BOX_DAILY_SPEND_STOP_USD,
+  DEFAULT_NUKO_BOX_MAX_LIVE,
+  NukoBoxDailySpendStopUsd,
+  NukoBoxMaxLive,
+} from "./nuko/boxLimits.ts"; // nuko:
+import {
   DEFAULT_NUKO_BOT_SKILL_LISTING_BUDGET_FRACTION,
   NukoBotSkillListingBudgetFraction,
 } from "./nuko/skillListingBudget.ts"; // nuko:
@@ -1633,6 +1639,13 @@ export const ServerSettings = Schema.Struct({
   nukoBotSkillListingBudgetFraction: NukoBotSkillListingBudgetFraction.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_NUKO_BOT_SKILL_LISTING_BUDGET_FRACTION)),
   ),
+  // nuko: worker box launch limits, kept in server settings.
+  nukoBoxMaxLive: NukoBoxMaxLive.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_NUKO_BOX_MAX_LIVE)),
+  ),
+  nukoBoxDailySpendStopUsd: NukoBoxDailySpendStopUsd.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_NUKO_BOX_DAILY_SPEND_STOP_USD)),
+  ),
 
   enableAgentDeviceAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Enabling the Device panel must not grant providers device control. */
@@ -2351,6 +2364,9 @@ export const ServerSettingsPatch = Schema.Struct({
   nukoKnownMachines: Schema.optionalKey(Schema.Array(TrimmedString)), // nuko:
   autoUpdateProviders: Schema.optionalKey(Schema.Boolean),
   nukoBotSkillListingBudgetFraction: Schema.optionalKey(NukoBotSkillListingBudgetFraction), // nuko:
+  // nuko: worker box launch limits, patched from owner settings.
+  nukoBoxMaxLive: Schema.optionalKey(NukoBoxMaxLive),
+  nukoBoxDailySpendStopUsd: Schema.optionalKey(NukoBoxDailySpendStopUsd),
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
   requireConnectDeviceApproval: Schema.optionalKey(Schema.Boolean),

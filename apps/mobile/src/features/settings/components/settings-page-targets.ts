@@ -15,6 +15,8 @@ export const SETTINGS_PAGE_TARGETS = [
   "SettingsWorktrees",
   "SettingsLabs",
   "SettingsEnvironmentMaintenance",
+  // nuko: worker box settings page target.
+  "SettingsWorkerBoxes",
   "SettingsProviderAccounts",
   "SettingsKeyboard",
   "SettingsVoice",
