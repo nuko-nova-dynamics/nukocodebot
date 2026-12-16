@@ -1569,7 +1569,7 @@ export const renamedMigration = (id: number, retired: string, replacement: strin
 };
 export function migrations(text: string): Array<[number, string]> {
   const entries = Array.from(
-    text.matchAll(/^\s*\[(\d+),\s*"([^"]+)"/gm),
+    text.matchAll(/^\s*\[\s*(\d+),\s*"([^"]+)"/gm),
     ([, id, name]) => [Number(id), name!] as [number, string],
   );
   if (
