@@ -1743,6 +1743,8 @@ const make = Effect.gen(function* () {
             lineage: { ...thread.lineage, sideChat: true },
           }).pipe(Effect.mapError(ioError(threadId)));
     const environmentId = yield* environment.getEnvironmentId;
+    const id = yield* newId;
+    const botThreadId = ThreadId.make(id);
     const text = [
       `You are a new Bot, just started from the user's thread ${formatThreadLink({ environmentId, threadId }, thread.title)} (threadId ${threadId}). That thread is now your first worker: it keeps its work, and you are woken when it finishes or needs input. The user does not see this message, only your reply.`,
       "Set yourself up from the handoff below: save the job you are taking on with t3_bot_preferences_append and anything worth keeping with t3_bot_note_write, rename yourself to a short name for that job with t3_thread_update (action rename), and pick a fitting avatar with t3_bot_avatar_set.",
@@ -1753,10 +1755,9 @@ const make = Effect.gen(function* () {
         runs: source.runs,
         items,
         budget: START_HANDOFF_TOKEN_BUDGET,
+        recipientThreadId: botThreadId,
       }),
     ].join("\n");
-    const id = yield* newId;
-    const botThreadId = ThreadId.make(id);
     const launchFailed = (cause: unknown) =>
       new BotError({ threadId, reason: "launch_failed", cause });
     const { projectId } = yield* managedFolders.ensureScratchProject.pipe(
