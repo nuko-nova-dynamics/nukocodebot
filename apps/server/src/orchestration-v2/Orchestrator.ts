@@ -289,6 +289,7 @@ import {
   nukoWithChainLock,
 } from "../nuko/botChain.ts"; // nuko:
 import { nukoHomeSessionsEnd } from "../nuko/botHome.ts"; // nuko:
+import { nukoQueuedStartSessions } from "../nuko/queuedStartSessions.ts"; // nuko:
 import { nukoMachineSkillInventory, nukoProjectSkills } from "../nuko/botTools/inventory.ts"; // nuko:
 import {
   type NukoFoundSkill,
@@ -3357,29 +3358,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 ),
               )
           : null;
-      const mapQueuedStartError = Effect.mapError(
-        (cause: unknown) =>
+      const nukoQueuedStart = yield* nukoQueuedStartSessions({
+        // nuko:
+        thread: projection.thread,
+        storedCheckpointScope,
+        providerSessions: projection.providerSessions,
+        resolveCwd: resolveCheckpointCwd(projection.thread, queuedRun.modelSelection),
+        mapError: (cause) =>
           new OrchestratorDispatchError({
             commandId,
             commandType: "message.dispatch",
             cause,
           }),
-      );
-      const executionCwd =
-        storedCheckpointScope !== undefined &&
-        storedCheckpointScope.cwd === projection.thread.worktreePath
-          ? storedCheckpointScope.cwd
-          : yield* resolveCheckpointCwd(projection.thread, queuedRun.modelSelection).pipe(
-              Effect.map((cwd) => cwd ?? projection.thread.worktreePath ?? process.cwd()),
-              mapQueuedStartError,
-            );
-      const staleSessions = projection.providerSessions.filter(
-        (session) =>
-          session.status !== "stopped" &&
-          session.status !== "error" &&
-          session.cwd !== executionCwd,
-      );
-      const staleSessionIds = new Set(staleSessions.map((session) => session.id));
+      });
       const releasableSessions = uniqueSessions([
         ...projection.providerSessions.filter(
           (session) =>
@@ -3387,7 +3378,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             session.status !== "stopped" &&
             session.status !== "error",
         ),
-        ...staleSessions,
+        ...nukoQueuedStart.staleSessions(), // nuko:
         ...(freshContext ? sessionsReleasedByFreshContext(projection, activeProviderThread) : []),
       ]);
       // A busy session left behind by a user's fresh run would wake on its background work and
@@ -3601,6 +3592,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               )
           : null;
       const activeHandoff = handoff ?? legacyImportRecoveryHandoff;
+      const mapQueuedStartError = Effect.mapError(
+        (cause: unknown) =>
+          new OrchestratorDispatchError({
+            commandId,
+            commandType: "message.dispatch",
+            cause,
+          }),
+      );
+      const executionCwd = nukoQueuedStart.executionCwd(); // nuko:
       // The thread may have moved between worktree and checkout while this message waited.
       const reusableCheckpointScope =
         storedCheckpointScope?.cwd === executionCwd ? storedCheckpointScope : undefined;
@@ -3617,12 +3617,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           })
           .pipe(mapQueuedStartError));
       const providerSessionId =
-        (!canResumeAcrossInstances &&
-        queuedProviderThread.providerSessionId !== null &&
-        !switchPlan?.releaseProviderSessionIds.includes(queuedProviderThread.providerSessionId) &&
-        !staleSessionIds.has(queuedProviderThread.providerSessionId)
-          ? queuedProviderThread.providerSessionId
-          : null) ??
+        nukoQueuedStart.reuseProviderSessionId(
+          // nuko:
+          !canResumeAcrossInstances &&
+            queuedProviderThread.providerSessionId !== null &&
+            !switchPlan?.releaseProviderSessionIds.includes(queuedProviderThread.providerSessionId)
+            ? queuedProviderThread.providerSessionId
+            : null,
+        ) ??
         (yield* providerAdapters.get(queuedRun.providerInstanceId).pipe(
           Effect.flatMap((adapter) =>
             providerSessionIdFor({
@@ -3937,7 +3939,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             payload: {
               providerSessionId: session.id,
               detachedAt: now,
-              reason: staleSessionIds.has(session.id) ? "Workspace changed." : detachReason,
+              reason: nukoQueuedStart.detachReason(session.id, detachReason), // nuko:
             },
           })),
           ...executionIdentityEvents,
@@ -3979,7 +3981,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             request: {
               type: "provider-session.detach" as const,
               providerSessionId: session.id,
-              detail: staleSessionIds.has(session.id) ? "Workspace changed." : detachReason,
+              detail: nukoQueuedStart.detachReason(session.id, detachReason), // nuko:
               ...(canResumeAcrossInstances && activeProviderThread.providerSessionId === session.id
                 ? { handoffProviderThread: activeProviderThread, handoffRunId: queuedRun.id }
                 : {}),
