@@ -9,6 +9,7 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   RunId,
+  setNukoBotTurnOwnerName,
   ThreadId,
   TurnItemId,
   type OrchestrationV2AppThread,
@@ -127,6 +128,67 @@ it.layer(layerTest)("ContextHandoffService legacy import", (it) => {
 
       assert.include(handoff.summaryText, "Assistant:\n... final words");
       assert.notInclude(handoff.summaryText, "OLDER_TURN");
+    }),
+  );
+});
+
+it.layer(layerTest)("ContextHandoffService Bot authority", (it) => {
+  it.effect("renders a fork's inherited Bot message as a plain Bot line on another provider", () =>
+    Effect.gen(function* () {
+      setNukoBotTurnOwnerName(() => "Alex");
+      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const sourceThreadId = ThreadId.make("thread:worker");
+      const sourceItem = {
+        ...importedItem({ role: "user", id: "brief", text: "Use the colors.", ordinal: 1 }),
+        threadId: sourceThreadId,
+        createdBy: "agent" as const,
+        creationSource: "mcp" as const,
+        senderThreadId: ThreadId.make("thread:bot"),
+        nukoBotTurn: {
+          bot: "Nico",
+          actsForMe: true as const,
+          personRunId: RunId.make("run:owner"),
+          personOnly: true as const,
+          ownerMessage: "Use the Example Church colors.",
+        },
+      } as OrchestrationV2TurnItem;
+      const handoff = yield* service.prepareProviderHandoff({
+        threadId: ThreadId.make("thread:worker-fork"),
+        sourceThreadId,
+        targetRunId: RunId.make("run:fork"),
+        transferId: null,
+        fromProviderThreadIds: [ProviderThreadId.make("provider-thread:source")],
+        toProviderThreadId: ProviderThreadId.make("provider-thread:target"),
+        fromProviderInstanceId: ProviderInstanceId.make("codex"),
+        toProviderInstanceId: ProviderInstanceId.make("claude"),
+        coveredRunOrdinals: { from: 1, to: 1 },
+        strategy: "full_thread_summary",
+        items: [sourceItem],
+        createdAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
+      });
+      const text = handoff.history?.messages[0]?.text ?? "";
+      assert.equal(
+        text,
+        '[T3 Code: Bot "Nico" in T3 thread "thread:bot" sent this message (verified by Nuko).]\n\nUse the colors.',
+      );
+      assert.notInclude(text, "acting for");
+      assert.notInclude(text, "in a turn Alex started");
+      assert.notInclude(text, "Example Church colors");
+
+      const sameThread = yield* service.prepareProviderHandoff({
+        threadId: sourceThreadId,
+        targetRunId: RunId.make("run:switch"),
+        transferId: null,
+        fromProviderThreadIds: [ProviderThreadId.make("provider-thread:source")],
+        toProviderThreadId: ProviderThreadId.make("provider-thread:target"),
+        fromProviderInstanceId: ProviderInstanceId.make("codex"),
+        toProviderInstanceId: ProviderInstanceId.make("claude"),
+        coveredRunOrdinals: { from: 1, to: 1 },
+        strategy: "full_thread_summary",
+        items: [sourceItem],
+        createdAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
+      });
+      assert.include(sameThread.history?.messages[0]?.text ?? "", "acting for Alex");
     }),
   );
 });

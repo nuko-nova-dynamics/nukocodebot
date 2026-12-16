@@ -272,11 +272,14 @@ function makeForkDeltaSummary(input: {
 function historicalMessages(
   items: ReadonlyArray<ProviderSwitchHistoryItem>, // nuko: accepts upstream's skipped history rows
   runs: ReadonlyArray<Pick<OrchestrationV2Run, "id" | "status">> | undefined,
+  recipientThreadId?: ThreadId,
 ) {
   const runStatuses = new Map(runs?.map((run) => [run.id, run.status]));
   return items.flatMap((item) => {
     if ("skipped" in item) return [];
-    const message = historicalMessage(limitCommandOutput(withReplySources(item)));
+    const message = historicalMessage(limitCommandOutput(withReplySources(item)), {
+      recipientThreadId,
+    });
     return message === null
       ? []
       : [
@@ -294,9 +297,10 @@ export function renderThreadSummaryHandoff(input: {
   readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "id" | "ordinal" | "status">>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly budget: number;
+  readonly recipientThreadId?: ThreadId | undefined;
 }): string {
   const selected = selectHistory({
-    messages: historicalMessages(input.items, input.runs),
+    messages: historicalMessages(input.items, input.runs, input.recipientThreadId),
     coverage: handoffCoverage({
       threadId: input.sourceThreadId,
       coveredRunOrdinals: visibleDeltaRunOrdinals(input, input.items),
@@ -526,7 +530,9 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         const coverage = handoffCoverage({ ...input, coveredRunOrdinals: { from: 1, to: 1 } });
         const selected = selectHistory({
           messages: input.items.flatMap((item) => {
-            const message = historicalMessage(limitCommandOutput(item));
+            const message = historicalMessage(limitCommandOutput(item), {
+              recipientThreadId: input.threadId,
+            });
             return message === null ? [] : [message];
           }),
           coverage,
@@ -597,7 +603,9 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         });
         const selected = selectHistory({
           messages: input.deltaItems.flatMap((item) => {
-            const message = historicalMessage(limitCommandOutput(withReplySources(item)));
+            const message = historicalMessage(limitCommandOutput(withReplySources(item)), {
+              recipientThreadId: input.targetThreadId,
+            });
             return message === null ? [] : [message];
           }),
           coverage,
@@ -672,7 +680,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         threadId: input.sourceThreadId ?? input.threadId,
       });
       const selected = selectHistory({
-        messages: historicalMessages(input.items, input.runs),
+        messages: historicalMessages(input.items, input.runs, input.threadId),
         coverage,
         budget: historyBudget,
       });

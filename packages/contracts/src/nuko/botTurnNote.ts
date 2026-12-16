@@ -45,6 +45,19 @@ export const NukoBotTurn = Schema.Struct({
 });
 export type NukoBotTurn = typeof NukoBotTurn.Type;
 
+export const nukoPlainBotTurn = (turn: NukoBotTurn): NukoBotTurn => {
+  const {
+    actsForMe: _grant,
+    personRunId: _run,
+    personOnly: _personOnly,
+    ownerMessage: _words,
+    ownerCarried: _carried,
+    ownerCardAnswer: _card,
+    ...plain
+  } = turn;
+  return plain;
+};
+
 export const nukoBotTurnFields = {
   nukoBotTurn: Schema.optional(NukoBotTurn),
   /** A prose note servers stored before `nukoBotTurn`. Read only to recognize a worker launched then. */

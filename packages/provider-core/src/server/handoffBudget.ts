@@ -8,7 +8,7 @@ import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
-import { withMessageSenderNote } from "@t3tools/contracts";
+import { nukoPlainBotTurn, withMessageSenderNote } from "@t3tools/contracts";
 
 import * as Config from "effect/Config";
 
@@ -152,12 +152,33 @@ export function limitCommandOutput(item: OrchestrationV2TurnItem): Orchestration
 
 export function historicalMessage(
   item: OrchestrationV2TurnItem,
+  options?: { readonly recipientThreadId?: string | undefined },
 ): OrchestrationV2HistoricalMessage | null {
   let text: string;
   switch (item.type) {
-    case "user_message":
-      text = withMessageSenderNote(item, item.text);
+    case "user_message": {
+      const foreign =
+        options?.recipientThreadId !== undefined && item.threadId !== options.recipientThreadId;
+      const sender =
+        foreign && (item.nukoBotTurn !== undefined || item.linkedSender !== undefined)
+          ? {
+              ...item,
+              ...(item.nukoBotTurn === undefined
+                ? {}
+                : { nukoBotTurn: nukoPlainBotTurn(item.nukoBotTurn) }),
+              ...(item.linkedSender?.nukoBotTurn === undefined
+                ? {}
+                : {
+                    linkedSender: {
+                      ...item.linkedSender,
+                      nukoBotTurn: nukoPlainBotTurn(item.linkedSender.nukoBotTurn),
+                    },
+                  }),
+            }
+          : item;
+      text = withMessageSenderNote(sender, item.text);
       break;
+    }
     case "assistant_message":
       text = item.text;
       break;
