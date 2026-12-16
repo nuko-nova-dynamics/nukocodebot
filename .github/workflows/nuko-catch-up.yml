@@ -1,7 +1,8 @@
 # Nuko's nightly upstream catch-up on GitHub-hosted runners: merge upstream T3 Code main into
 # Nuko main, resolve conflicts with an agent, verify on Linux and macOS, push main and the
 # acceptance record together. It runs `scripts/nuko/catch-up.ts` in a sandbox on each runner
-# (scripts/nuko/catch-up-ci.ts wraps it); docs/nuko/CATCHING-UP.md describes the steps.
+# (scripts/nuko/catch-up-ci.ts wraps it); docs/nuko/CATCHING-UP.md describes the steps. The local
+# catch-up timer on the catch-up host is the primary trigger; this workflow is the backstop.
 #
 # Trust: each job holds only what it needs.
 # - merge: git and Nuko main's scripts only, no install; no secrets.
@@ -15,8 +16,9 @@ name: Nuko catch-up
 
 on:
   schedule:
-    # Ahead of the local catch-up timer (1 AM to 7 AM on the catch-up host).
-    - cron: "15 0 * * *"
+    # Backstop after the local catch-up timer's night window (1 AM to 7 AM on the catch-up host);
+    # the local timer is the primary trigger. A night the local run already accepted skips below.
+    - cron: "15 9 * * *"
       timezone: "America/New_York"
   workflow_dispatch:
     inputs:
@@ -103,6 +105,8 @@ jobs:
             echo "accepted=$(git rev-parse --verify -q refs/remotes/origin/nuko-catch-up-accepted || true)"
           } | tee -a "$GITHUB_OUTPUT"
 
+      # When the local run already accepted upstream main, prepare leaves no state and status=none,
+      # so resolve, verify and push are skipped.
       - name: Merge upstream main
         id: prepare
         env:

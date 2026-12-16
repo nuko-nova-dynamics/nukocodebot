@@ -162,3 +162,37 @@ it("picks the newest model of a family unless one is named", () => {
     /only claude-opus-5-5, gpt-6\.2-sol/,
   );
 });
+
+it("runs the Actions catch-up as a backstop after the local timer's night", () => {
+  const root = NodePath.join(import.meta.dirname, "../..");
+  const workflow = NodeFS.readFileSync(
+    NodePath.join(root, ".github/workflows/nuko-catch-up.yml"),
+    "utf8",
+  );
+  const schedule = /- cron: "(\d+) (\d+) \* \* \*"\n\s+timezone: "America\/New_York"/.exec(
+    workflow,
+  );
+  expect(schedule).not.toBeNull();
+  expect(Number(schedule![2]) * 60 + Number(schedule![1])).toBeGreaterThanOrEqual(8 * 60);
+});
+
+it("schedules the local catch-up timer from 1 AM to 7 AM every night", () => {
+  const timer = NodeFS.readFileSync(
+    NodePath.join(import.meta.dirname, "systemd", "nuko-catch-up.timer"),
+    "utf8",
+  );
+  expect(timer).toMatch(/^OnCalendar=\*-\*-\* 01\.\.06:00,30:00$/m);
+  expect(timer).toMatch(/^OnCalendar=\*-\*-\* 07:00:00$/m);
+  expect(timer).toMatch(/^Persistent=true$/m);
+  const plist = NodeFS.readFileSync(
+    NodePath.join(import.meta.dirname, "launchd", "com.nukonova.nuko.catch-up.plist"),
+    "utf8",
+  );
+  for (const hour of [1, 2, 3, 4, 5, 6, 7])
+    expect(plist).toContain(
+      `<key>Hour</key><integer>${hour}</integer><key>Minute</key><integer>0</integer>`,
+    );
+  expect(plist).toContain(
+    "<key>Hour</key><integer>6</integer><key>Minute</key><integer>30</integer>",
+  );
+});
