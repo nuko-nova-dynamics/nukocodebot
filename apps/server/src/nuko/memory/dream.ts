@@ -573,15 +573,34 @@ const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
     LIMIT ${DREAM_MAX_EXCHANGES * 4}
   `.pipe(Effect.orElseSucceed(() => []));
 
-  // A card answer counts once it reached the Bot. One that did not waits on Send again, and the
-  // dream reads each message once, so an answer still on its way is left to the Bot's own turn.
+  // A card answer counts once it reached the Bot, in the window it reached the Bot: its message
+  // keeps the time it was queued, which an earlier dream may have covered before it was delivered.
+  // One delivered before that time was recorded counts in its queued window.
+  const deliveredAnswers = yield* deliveredAnswerMessageIds(sql, botThreadId).pipe(
+    Effect.orElseSucceed((): ReadonlyMap<string, string | null> => new Map()),
+  );
+  const deliveredIn = (deliveredAt: string) =>
+    deliveredAt > window.since && deliveredAt <= window.until;
+  const inWindow = new Set(userRows.map((row) => row.message_id));
+  const queuedEarlier = [...deliveredAnswers].flatMap(([id, deliveredAt]) =>
+    deliveredAt !== null && deliveredIn(deliveredAt) && !inWindow.has(id) ? [id] : [],
+  );
+  const lateRows =
+    queuedEarlier.length === 0
+      ? []
+      : yield* sql<{
+          readonly payload_json: string;
+          readonly created_at: string;
+          readonly message_id: string;
+        }>`
+          SELECT payload_json, created_at, message_id FROM orchestration_v2_projection_messages
+          WHERE ${sql.in("message_id", queuedEarlier)}
+            AND thread_id = ${botThreadId}
+            AND role = 'user'
+            AND json_extract(payload_json, '$.createdBy') = 'user'
+            AND json_extract(payload_json, '$.creationSource') NOT IN ('server', 'mcp')
+        `.pipe(Effect.orElseSucceed(() => []));
   const cardMessageIds = userRows.map((row) => row.message_id).filter(nukoIsQuestionAnswerMessage);
-  const deliveredAnswers =
-    cardMessageIds.length > 0
-      ? yield* deliveredAnswerMessageIds(sql, botThreadId).pipe(
-          Effect.orElseSucceed(() => new Set<string>()),
-        )
-      : new Set<string>();
   const legacyAnswers = yield* readLegacyTypedAnswers(
     sql,
     botThreadId,
@@ -598,9 +617,11 @@ const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
     Effect.orElseSucceed(() => []),
   );
 
-  for (const row of [...userRows].reverse()) {
+  for (const row of [...userRows].reverse().concat(lateRows)) {
     const decoded = decodeMessage(row.payload_json);
     if (Option.isNone(decoded)) continue;
+    const deliveredAt = deliveredAnswers.get(row.message_id) ?? null;
+    if (deliveredAt !== null && !deliveredIn(deliveredAt)) continue;
     const legacy =
       nukoIsQuestionAnswerMessage(row.message_id) && !deliveredAnswers.has(row.message_id);
     const typed = legacy ? legacyAnswers.get(row.message_id) : undefined;
@@ -617,7 +638,7 @@ const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
     }
     const text = cleanLine(message.text, DREAM_OWNER_LINE_MAX_CHARS);
     if (text === "") continue;
-    attestedUsers.push({ at: row.created_at, messageId: row.message_id, text });
+    attestedUsers.push({ at: deliveredAt ?? row.created_at, messageId: row.message_id, text });
   }
 
   const finalAssistants = (yield* readDreamReplies(

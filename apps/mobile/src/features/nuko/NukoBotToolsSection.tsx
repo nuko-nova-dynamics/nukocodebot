@@ -502,31 +502,37 @@ export function NukoBotToolsSection(props: {
             canEdit: canWrite && own,
           })
         : NO_ROW_ACTIONS;
+    const status = row.check === undefined ? null : stateLabel(row.check);
+    const details = [
+      kindLabel(row.kind),
+      row.kind === "secret" && row.check?.status === "missing" ? null : sourceLabel(row.from),
+      row.check === undefined
+        ? null
+        : row.check.status === "missing"
+          ? row.check.detail
+          : arrivalLabel(row.check),
+    ].filter((part) => part);
     return (
       <View key={`${row.kind}:${row.name}:${sourceLabel(row.from)}`} className="bg-grouped-card">
-        <ListRowLayout
-          iconTone={row.check?.status === "missing" ? "danger" : "default"}
-          icon={
-            row.check?.status === "missing"
-              ? "exclamationmark.triangle"
-              : row.check?.status === "ready"
-                ? "checkmark.circle.fill"
-                : "wrench.and.screwdriver"
-          }
-          label={row.name}
-          description={[
-            kindLabel(row.kind),
-            row.check === undefined ? null : stateLabel(row.check),
-            row.kind === "secret" && row.check?.status === "missing" ? null : sourceLabel(row.from),
-            row.check === undefined
-              ? null
-              : row.check.status === "missing"
-                ? row.check.detail
-                : arrivalLabel(row.check),
-          ]
-            .filter((part) => part)
-            .join(" · ")}
-        />
+        <View
+          accessible
+          accessibilityLabel={[row.name, status, ...details].filter((part) => part).join(", ")}
+        >
+          <ListRowLayout
+            iconTone={row.check?.status === "missing" ? "danger" : "default"}
+            icon={
+              row.check?.status === "missing"
+                ? "exclamationmark.triangle"
+                : row.check?.status === "ready"
+                  ? "checkmark.circle.fill"
+                  : "wrench.and.screwdriver"
+            }
+            label={row.name}
+            description={[details[0], status, ...details.slice(1)]
+              .filter((part) => part)
+              .join(" · ")}
+          />
+        </View>
         {row.check === undefined || fix === null ? null : (
           <View className="items-start gap-2 px-4 pb-2">
             <NukoBotToolFix
