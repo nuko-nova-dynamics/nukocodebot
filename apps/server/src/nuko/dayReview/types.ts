@@ -100,6 +100,8 @@ export interface DayReviewFinding {
   readonly source: "mechanical" | "model";
   /** Stable per (kind, machine, thread): the RSI dedupe key within one occurrence. */
   readonly fingerprint: string;
+  readonly threadIds?: ReadonlyArray<string | null> | undefined;
+  readonly threadTitles?: ReadonlyArray<string | null> | undefined;
 }
 
 export interface DayReviewCall {
