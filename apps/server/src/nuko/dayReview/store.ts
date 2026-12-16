@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
+import { ownerDayKey } from "./time.ts";
 import type {
   DayReviewCall,
   DayReviewFinding,
@@ -33,7 +34,8 @@ export const ensureDayReviewTable = Effect.fn("DayReview.ensureTable")(function*
       input_tokens INTEGER NOT NULL DEFAULT 0,
       output_tokens INTEGER NOT NULL DEFAULT 0,
       cost_usd REAL NOT NULL DEFAULT 0,
-      rsi_sent_json TEXT NOT NULL DEFAULT '[]'
+      rsi_sent_json TEXT NOT NULL DEFAULT '[]',
+      night_key TEXT NOT NULL DEFAULT ''
     )
   `;
   yield* sql`
@@ -47,6 +49,13 @@ export const ensureDayReviewTable = Effect.fn("DayReview.ensureTable")(function*
       "ALTER TABLE nuko_day_reviews ADD COLUMN resolved_json TEXT NOT NULL DEFAULT '[]'",
     );
   }
+  if (!columns.some((column) => column.name === "night_key")) {
+    yield* sql.unsafe("ALTER TABLE nuko_day_reviews ADD COLUMN night_key TEXT NOT NULL DEFAULT ''");
+  }
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_day_reviews_night_idx
+    ON nuko_day_reviews (night_key, started_at)
+  `;
 });
 
 interface DayReviewRow {
@@ -100,6 +109,18 @@ export const findDayReview = (sql: SqlClient.SqlClient, occurrenceId: string) =>
     SELECT * FROM nuko_day_reviews WHERE occurrence_id = ${occurrenceId}
   `.pipe(Effect.map((rows) => (rows[0] === undefined ? null : fromRow(rows[0]))));
 
+export const findDayReviewForNight = (
+  sql: SqlClient.SqlClient,
+  nightKey: string,
+  occurrenceId: string,
+) =>
+  sql<DayReviewRow>`
+    SELECT * FROM nuko_day_reviews
+    WHERE night_key = ${nightKey} AND occurrence_id <> ${occurrenceId}
+    ORDER BY started_at ASC
+    LIMIT 1
+  `.pipe(Effect.map((rows) => (rows[0] === undefined ? null : fromRow(rows[0]))));
+
 /** The latest earlier review of this routine: its start opens the next window. */
 export const previousDayReview = (sql: SqlClient.SqlClient, taskId: string, occurrenceId: string) =>
   sql<DayReviewRow>`
@@ -135,7 +156,7 @@ export const saveDayReview = Effect.fn("DayReview.save")(function* (
     INSERT INTO nuko_day_reviews (
       occurrence_id, task_id, bot_thread_id, window_start, window_end, started_at, finished_at,
       status, error, findings_json, calls_json, machines_json, not_checked_json,
-      input_tokens, output_tokens, cost_usd, resolved_json
+      input_tokens, output_tokens, cost_usd, resolved_json, night_key
     ) VALUES (
       ${record.occurrenceId}, ${record.taskId}, ${record.botThreadId}, ${record.windowStart},
       ${record.windowEnd}, ${record.startedAt}, ${record.finishedAt}, ${record.status},
@@ -144,7 +165,7 @@ export const saveDayReview = Effect.fn("DayReview.save")(function* (
       ${sum(record.calls.map((call) => call.inputTokens))},
       ${sum(record.calls.map((call) => call.outputTokens))},
       ${sum(record.calls.map((call) => call.costUsd))},
-      ${encodeJson(record.resolved ?? [])}
+      ${encodeJson(record.resolved ?? [])}, ${ownerDayKey(record.startedAt)}
     )
     ON CONFLICT (occurrence_id) DO NOTHING
   `;

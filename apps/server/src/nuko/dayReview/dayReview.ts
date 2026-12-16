@@ -30,13 +30,14 @@ import {
 import {
   ensureDayReviewTable,
   findDayReview,
+  findDayReviewForNight,
   previousDayReview,
   readRsiSent,
   recentDayReviews,
   saveDayReview,
   writeRsiSent,
 } from "./store.ts";
-import { formatMiamiTime, formatOwnerTime } from "./time.ts";
+import { formatMiamiTime, formatOwnerTime, ownerDayKey } from "./time.ts";
 import type {
   DayReviewCall,
   DayReviewCollection,
@@ -864,6 +865,22 @@ const reviewStage = Effect.fn("DayReview.stage")(function* (input: DayReviewInpu
   if (existing !== null) {
     yield* deliverToRsi(input.sql, existing);
     return dayReviewSection(existing);
+  }
+  const shared = yield* findDayReviewForNight(
+    input.sql,
+    ownerDayKey(input.startedAt),
+    input.occurrenceId,
+  ).pipe(Effect.orElseSucceed(() => null));
+  if (shared !== null) {
+    const reused = yield* saveDayReview(input.sql, {
+      ...shared,
+      occurrenceId: input.occurrenceId,
+      taskId: input.taskId,
+      botThreadId: input.botThreadId,
+      calls: [],
+    });
+    yield* deliverToRsi(input.sql, reused);
+    return dayReviewSection(reused);
   }
   const previous = yield* previousDayReview(input.sql, input.taskId, input.occurrenceId).pipe(
     Effect.orElseSucceed(() => null),

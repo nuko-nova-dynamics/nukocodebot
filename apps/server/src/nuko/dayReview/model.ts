@@ -800,7 +800,12 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
     const findings: Array<DayReviewFinding> =
       result._tag === "Success"
         ? result.success.findings.flatMap((raw) => {
-            const kind = MODEL_KINDS.has(raw.kind) ? raw.kind : "other";
+            const kind =
+              raw.kind === "rule_broken"
+                ? "standing_rule_broken"
+                : MODEL_KINDS.has(raw.kind)
+                  ? raw.kind
+                  : "other";
             const thread = inChunk.has(raw.threadId)
               ? threads.get(`${chunk.machine}\n${raw.threadId}`)
               : undefined;
@@ -865,27 +870,159 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
   );
 });
 
+const CROSS_THREAD_MODEL_KINDS = new Set([
+  "repeated_correction",
+  "standing_rule_broken",
+  "rule_broken",
+]);
+
+interface FindingThread {
+  readonly threadId: string | null;
+  readonly threadTitle: string | null;
+}
+
+const normalizeMatchEvidence = (text: string) =>
+  text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, " ")
+    .trim();
+
+const matchTokens = (normalized: string) =>
+  new Set(normalized.split(" ").filter((token) => token.length > 0));
+
+const evidenceMatches = (left: string, right: string) => {
+  const a = normalizeMatchEvidence(left);
+  const b = normalizeMatchEvidence(right);
+  if (a === "" || b === "") return false;
+  if (a === b) return true;
+  const [shorter, longer] = a.length <= b.length ? [a, b] : [b, a];
+  if (shorter.length >= 12 && longer.includes(shorter)) return true;
+  const ta = matchTokens(a);
+  const tb = matchTokens(b);
+  if (ta.size < 2 || tb.size < 2) return false;
+  let common = 0;
+  for (const token of ta) if (tb.has(token)) common += 1;
+  if (common < 2) return false;
+  const minSize = Math.min(ta.size, tb.size);
+  const union = ta.size + tb.size - common;
+  return common / minSize >= 0.75 && common / union >= 0.5;
+};
+
+const findingThreads = (finding: DayReviewFinding): ReadonlyArray<FindingThread> => {
+  const ids = finding.threadIds ?? [];
+  const titles = finding.threadTitles ?? [];
+  const length = Math.max(ids.length, titles.length);
+  if (length > 0) {
+    const out: Array<FindingThread> = [];
+    for (let index = 0; index < length; index += 1) {
+      const threadId = ids[index] ?? (index === 0 ? finding.threadId : null);
+      const threadTitle = titles[index] ?? (index === 0 ? finding.threadTitle : null);
+      if (threadId !== null || threadTitle !== null) out.push({ threadId, threadTitle });
+    }
+    if (out.length > 0) return out;
+  }
+  return finding.threadId === null && finding.threadTitle === null
+    ? []
+    : [{ threadId: finding.threadId, threadTitle: finding.threadTitle }];
+};
+
+const mergeFindingThreads = (
+  left: ReadonlyArray<FindingThread>,
+  right: ReadonlyArray<FindingThread>,
+): ReadonlyArray<FindingThread> => {
+  const out: Array<FindingThread> = [];
+  const seen = new Map<string, number>();
+  for (const ref of [...left, ...right]) {
+    if (ref.threadId === null && ref.threadTitle === null) continue;
+    const key = ref.threadId !== null ? `id:${ref.threadId}` : `title:${ref.threadTitle ?? ""}`;
+    const existingIndex = seen.get(key);
+    if (existingIndex === undefined) {
+      seen.set(key, out.length);
+      out.push(ref);
+    } else if (out[existingIndex]!.threadTitle === null && ref.threadTitle !== null) {
+      out[existingIndex] = { ...out[existingIndex]!, threadTitle: ref.threadTitle };
+    }
+  }
+  return out;
+};
+
+const withFindingThreads = (
+  base: DayReviewFinding,
+  threads: ReadonlyArray<FindingThread>,
+): DayReviewFinding => {
+  if (threads.length === 0) return base;
+  if (threads.length === 1) {
+    const only = threads[0]!;
+    return { ...base, threadId: only.threadId, threadTitle: only.threadTitle };
+  }
+  const titles = threads
+    .map((thread) => thread.threadTitle)
+    .filter((title): title is string => title !== null && title !== "");
+  return {
+    ...base,
+    threadId: threads.find((thread) => thread.threadId !== null)?.threadId ?? null,
+    threadTitle: titles.length === 0 ? null : titles.join(", "),
+    threadIds: threads.map((thread) => thread.threadId),
+    threadTitles: threads.map((thread) => thread.threadTitle),
+  };
+};
+
+const keepNewFinding = (existing: DayReviewFinding, incoming: DayReviewFinding) =>
+  incoming.severity > existing.severity ||
+  (incoming.severity === existing.severity &&
+    incoming.source === "mechanical" &&
+    existing.source === "model");
+
 /** One finding per (kind, machine, thread): the highest severity wins, mechanical first. */
 export const mergeDayReviewFindings = (
   findings: ReadonlyArray<DayReviewFinding>,
 ): ReadonlyArray<DayReviewFinding> => {
-  const merged = new Map<string, DayReviewFinding>();
+  const entries: Array<{
+    finding: DayReviewFinding;
+    threads: ReadonlyArray<FindingThread>;
+  }> = [];
   for (const finding of findings) {
-    const existing = merged.get(finding.fingerprint);
-    if (
-      existing === undefined ||
-      finding.severity > existing.severity ||
-      (finding.severity === existing.severity &&
-        finding.source === "mechanical" &&
-        existing.source === "model")
-    ) {
-      merged.set(finding.fingerprint, finding);
+    const threads = findingThreads(finding);
+    const sameFingerprint = entries.find(
+      (entry) => entry.finding.fingerprint === finding.fingerprint,
+    );
+    if (sameFingerprint !== undefined) {
+      const primary = keepNewFinding(sameFingerprint.finding, finding)
+        ? finding
+        : sameFingerprint.finding;
+      const combined = mergeFindingThreads(sameFingerprint.threads, threads);
+      sameFingerprint.finding = withFindingThreads(primary, combined);
+      sameFingerprint.threads = combined;
+      continue;
     }
+    const matchingCorrection =
+      finding.source === "model" && CROSS_THREAD_MODEL_KINDS.has(finding.kind)
+        ? entries.find(
+            (entry) =>
+              entry.finding.source === "model" &&
+              CROSS_THREAD_MODEL_KINDS.has(entry.finding.kind) &&
+              entry.finding.kind === finding.kind &&
+              evidenceMatches(entry.finding.evidence, finding.evidence),
+          )
+        : undefined;
+    if (matchingCorrection !== undefined) {
+      const primary = keepNewFinding(matchingCorrection.finding, finding)
+        ? finding
+        : matchingCorrection.finding;
+      const combined = mergeFindingThreads(matchingCorrection.threads, threads);
+      matchingCorrection.finding = withFindingThreads(primary, combined);
+      matchingCorrection.threads = combined;
+      continue;
+    }
+    entries.push({ finding: withFindingThreads(finding, threads), threads });
   }
-  return [...merged.values()].toSorted(
-    (left, right) =>
-      right.severity - left.severity ||
-      left.machine.localeCompare(right.machine) ||
-      left.kind.localeCompare(right.kind),
-  );
+  return entries
+    .map((entry) => entry.finding)
+    .toSorted(
+      (left, right) =>
+        right.severity - left.severity ||
+        left.machine.localeCompare(right.machine) ||
+        left.kind.localeCompare(right.kind),
+    );
 };
