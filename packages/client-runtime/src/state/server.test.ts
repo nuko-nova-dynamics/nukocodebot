@@ -358,7 +358,6 @@ describe("server state projection", () => {
     }),
   );
 
-
   it("prefers an active session config over cache until a live event arrives", () => {
     const config = (source: string, serverVersion: string) =>
       ({

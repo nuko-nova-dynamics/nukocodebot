@@ -368,7 +368,11 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       // nuko: a link names only a sender on its own peer environment.
       const delegating = {
         ...laptop,
-        client: { ...laptop.client!, senderThread: sender, peerEnvironmentId: sender.environmentId },
+        client: {
+          ...laptop.client!,
+          senderThread: sender,
+          peerEnvironmentId: sender.environmentId,
+        },
       };
       const task = yield* launch(delegating, "Delegated with a brief", {
         delegatedFrom: sender,

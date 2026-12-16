@@ -58,7 +58,9 @@ ${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
 ];
 
 // nuko: a function, not a constant, so the Bot messages section names the owner at each use.
-export const t3CodeOrchestrationInstructions = (options: T3CodeOrchestrationOptions = {}): string => `
+export const t3CodeOrchestrationInstructions = (
+  options: T3CodeOrchestrationOptions = {},
+): string => `
 
 ${t3CodeOrchestrationSections(true, options).join("\n\n")}
 `;

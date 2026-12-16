@@ -16,12 +16,8 @@ import { NukoApprovalDetails, useNukoApprovalAsk } from "./NukoApprovalDetails";
  */
 export function NukoBotApprovalCard(props: { approval: PendingApproval }) {
   const { approval } = props;
-  const {
-    respondingRequestIds,
-    canOperateThread,
-    onRespondToApproval,
-    activeThreadEnvironmentId,
-  } = use(TimelineRowCtx);
+  const { respondingRequestIds, canOperateThread, onRespondToApproval, activeThreadEnvironmentId } =
+    use(TimelineRowCtx);
   const ask = useNukoApprovalAsk(approval);
   const canRespond = approval.responseCapability === "live";
   return (
