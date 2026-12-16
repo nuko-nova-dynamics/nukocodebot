@@ -271,12 +271,13 @@ const pairCommand = (label: string) =>
   [
     "cd ~/.nuko/current",
     `pin=$(sed -n 's/.*"node": *"\\([^"]*\\)".*/\\1/p' package.json | head -n 1)`,
-    `want=`,
-    `case "$pin" in ""|*[!0-9.]*) ;; *) want="v$pin";; esac`,
+    `case "$pin" in ""|*[!0-9.]*) echo "Nuko cannot read engines.node from package.json in ~/.nuko/current (got '$pin')" >&2; exit 1;; esac`,
+    `want="v$pin"`,
+    `searched="$HOME/.local/share/fnm/node-versions/v$pin/installation/bin/node, $HOME/.local/share/mise/installs/node/$pin/bin/node, $HOME/.local/share/vite-plus/js_runtime/node/$pin/bin/node, $HOME/.nvm/versions/node/v$pin/bin/node, $HOME/.asdf/installs/nodejs/$pin/bin/node, $HOME/.local/share/fnm/aliases/default/bin/node, and node on PATH"`,
     "node_bin=",
-    `for candidate in "$HOME/.local/share/fnm/node-versions/v$pin/installation/bin/node" "$HOME/.local/share/mise/installs/node/$pin/bin/node" "$HOME/.local/share/vite-plus/js_runtime/node/$pin/bin/node" "$HOME/.nvm/versions/node/v$pin/bin/node" "$HOME/.asdf/installs/nodejs/$pin/bin/node" "$HOME/.local/share/fnm/aliases/default/bin/node" "$(command -v node 2>/dev/null)"; do if [ -z "$node_bin" ] && [ -n "$candidate" ] && [ -x "$candidate" ] && { [ -z "$want" ] || [ "$("$candidate" -v 2>/dev/null)" = "$want" ]; }; then node_bin="$candidate"; fi; done`,
-    `[ -n "$node_bin" ] || node_bin=$(command -v node 2>/dev/null)`,
-    `[ -n "$node_bin" ] && "$node_bin" apps/server/dist/bin.mjs pair --base-dir ${BOX_HOME}/.nuko --label ${label} --ttl 10m ${PAIR_SCOPES.map((scope) => `--scope ${scope}`).join(" ")} 2>/dev/null | sed -n 's/^Pairing URL: //p' | head -1`,
+    `for candidate in "$HOME/.local/share/fnm/node-versions/v$pin/installation/bin/node" "$HOME/.local/share/mise/installs/node/$pin/bin/node" "$HOME/.local/share/vite-plus/js_runtime/node/$pin/bin/node" "$HOME/.nvm/versions/node/v$pin/bin/node" "$HOME/.asdf/installs/nodejs/$pin/bin/node" "$HOME/.local/share/fnm/aliases/default/bin/node" "$(command -v node 2>/dev/null)"; do if [ -z "$node_bin" ] && [ -n "$candidate" ] && [ -x "$candidate" ] && [ "$("$candidate" -v 2>/dev/null)" = "$want" ]; then node_bin="$candidate"; fi; done`,
+    `if [ -z "$node_bin" ]; then echo "Nuko needs Node $pin (package.json engines.node) on the box, but no matching Node was found in: $searched" >&2; exit 1; fi`,
+    `"$node_bin" apps/server/dist/bin.mjs pair --base-dir ${BOX_HOME}/.nuko --label ${label} --ttl 10m ${PAIR_SCOPES.map((scope) => `--scope ${scope}`).join(" ")} 2>/dev/null | sed -n 's/^Pairing URL: //p' | head -1`,
   ].join("\n");
 
 /**
@@ -599,10 +600,17 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
   });
 
   const pairingCode = Effect.fn("Nuko.boxPairingCode")(function* (boxId: string) {
-    const code = pairingCodeFrom(
-      (yield* instaboxStep("link", runOnBox(instabox, boxId, pairCommand(deps.ownerLabel)))).stdout,
+    const result = yield* instaboxStep(
+      "link",
+      runOnBox(instabox, boxId, pairCommand(deps.ownerLabel)),
     );
-    if (code === null) return yield* failAt("link", "the box gave no pairing code");
+    const code = pairingCodeFrom(result.stdout);
+    if (code === null)
+      return yield* failAt(
+        "link",
+        redact(result.stderr.trim()) ||
+          (result.exitCode === 0 ? "the box gave no pairing code" : commandFailure(result)),
+      );
     return code;
   });
 
