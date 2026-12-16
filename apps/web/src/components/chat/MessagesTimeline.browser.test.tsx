@@ -2897,7 +2897,11 @@ it("opens a Bot chat at an old last user message, then keeps its window from gro
   const rowIds = () =>
     (base.listRef.current?.getState().data ?? []).map((row) => (row as { id: string }).id);
   const screen = await renderElement(
-    <MessagesTimeline {...props} timelineEntries={[...history, question, ...replies(0, 50)]} />,
+    <MessagesTimeline
+      {...props}
+      timelineEntries={[...history, question, ...replies(0, 50)]}
+      liveFollowEnabled={false}
+    />,
   );
 
   // The question sits 50 replies back, older than the 40-row window, and the thread opens on it.
