@@ -731,6 +731,48 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it("reads Codex model nicknames in the owner's message: Neon and Astra both launch, Opus does not", () => {
+    const constitution = createConstitutionStore();
+    const worldFacts = createWorldFactStore();
+    const launch = (
+      requestedProviderInstanceId: string,
+      requestedModel: string,
+      requestedDriverKind: string,
+    ) =>
+      evaluateThreadLaunchPreAction({
+        title: "Review the implementation",
+        brief: "Review the implementation and report findings.",
+        ownerMessage:
+          "ask neon and astra (after that worker is done) to check review the implementation",
+        requestedProviderInstanceId,
+        requestedModel,
+        requestedDriverKind,
+        constitution,
+        worldFacts,
+      });
+
+    expect(launch("antigravity", "gemini-4-neon", "antigravity").ok).toBe(true);
+    expect(launch("codex_px", "gpt-6.3-astra", "codex").ok).toBe(true);
+    const opus = launch("claude_px", "claude-opus-5-5", "claudeAgent");
+    expect(opus.ok).toBe(false);
+    if (!opus.ok) expect(opus.code).toBe("named_model_mismatch");
+
+    for (const name of ["Sol", "Terra", "Luna"]) {
+      expect(
+        evaluateThreadLaunchPreAction({
+          title: "Review the implementation",
+          brief: "Review the implementation and report findings.",
+          ownerMessage: `Ask ${name} to review this design.`,
+          requestedProviderInstanceId: "codex_px",
+          requestedModel: `gpt-6.2-${name.toLowerCase()}`,
+          requestedDriverKind: "codex",
+          constitution,
+          worldFacts,
+        }).ok,
+      ).toBe(true);
+    }
+  });
+
   it("blocks named-model mismatches (claude_deepseek/Opus for DeepSeek, Opus for Muse Ember) and allows matching or code-topic briefs", () => {
     const constitution = createConstitutionStore();
     const worldFacts = createWorldFactStore();

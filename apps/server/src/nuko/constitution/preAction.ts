@@ -132,9 +132,10 @@ const MODEL_FAMILY_SPECS: ReadonlyArray<{
   {
     family: "codex-gpt",
     label: "Codex/GPT",
-    modelIdRe: /(?:^|[-_/])(?:gpt|codex|o[134])(?:[-_.\d]|$)|-sol\b|-luna\b/iu,
-    instanceHintRe: /\bgpt\b|\bsol\b|\bluna\b/iu,
-    textTokenPattern: "(?:codex|gpt(?:[-\\s.]?\\d+(?:\\.\\d+)*(?:[-\\s]?(?:sol|luna|codex))?)?)",
+    modelIdRe: /(?:^|[-_/])(?:gpt|codex|o[134])(?:[-_.\d]|$)|-(?:sol|luna|astra|terra)\b/iu,
+    instanceHintRe: /\bgpt\b|\b(?:sol|luna|astra|terra)\b/iu,
+    textTokenPattern:
+      "(?:codex|gpt(?:[-\\s.]?\\d+(?:\\.\\d+)*(?:[-\\s]?(?:sol|luna|astra|terra|codex))?)?|astra|sol|terra|luna)",
   },
   {
     family: "gemini",
