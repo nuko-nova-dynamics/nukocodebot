@@ -110,6 +110,21 @@ export function resolveChatCanvasLayout({
         minimumPreviewX,
       ),
     };
+    // A short canvas has no room beside Find for a default-sized player; it fits below Find.
+    if (
+      !explicitlySized &&
+      findBar &&
+      frame.y < findBar.bottom &&
+      frame.x < findBar.right &&
+      frame.x + frame.width > findBar.left
+    ) {
+      const below = resolvePreviewMiniPlayerFrame({
+        ...preview,
+        position: preview.position && { x: frame.x, y: 0 },
+        container: { width: container.width, height: container.height - findBar.bottom },
+      });
+      frame = { ...below, y: below.y + findBar.bottom };
+    }
     const laneAt = (left: number, width: number) => ({
       left,
       width,

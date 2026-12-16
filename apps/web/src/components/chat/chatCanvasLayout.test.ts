@@ -140,3 +140,33 @@ describe("workspace card beside chat", () => {
     });
   });
 });
+
+describe("a short canvas with Find open", () => {
+  // Find sits at the top right, 36px tall, 12px from the edges.
+  const width = 1200;
+  const height = 340;
+  const findBar = { left: width - 364, right: width - 12, bottom: 48 };
+  const iphone = { ...preview, key: "device:iphone", source: { width: 390, height: 844 } };
+  it.each([
+    { name: "where it opens", position: null },
+    { name: "dragged to the top right", position: { x: 1000, y: 12 } },
+    { name: "dragged to the top left", position: { x: 12, y: 12 } },
+  ])("keeps the iPhone player off Find $name", ({ position }) => {
+    const { frame, chat, overlapsChat } = resolveChatCanvasLayout({
+      container: { width, height },
+      preview: { ...iphone, position },
+      composerHeight: 120,
+      findBar,
+    });
+    const coversFind =
+      frame!.x < findBar.right &&
+      frame!.x + frame!.width > findBar.left &&
+      frame!.y < findBar.bottom;
+    expect(coversFind).toBe(false);
+    expect(frame!.y + frame!.height).toBeLessThanOrEqual(height - 12);
+    expect(overlapsChat).toBe(false);
+    expect(
+      frame!.x >= chat.left + chat.width + 12 || frame!.x + frame!.width <= chat.left - 12,
+    ).toBe(true);
+  });
+});
