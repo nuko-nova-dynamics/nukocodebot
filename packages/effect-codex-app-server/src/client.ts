@@ -1,6 +1,7 @@
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -53,6 +54,7 @@ export class CodexAppServerClient extends Context.Service<
       method: M,
       handler: (
         payload: CodexRpc.ServerRequestParamsByMethod[M],
+        replied: Deferred.Deferred<void, CodexError.CodexAppServerError>, // nuko: awaited reply write
       ) => Effect.Effect<
         CodexRpc.ServerRequestResponsesByMethod[M],
         CodexError.CodexAppServerError
@@ -81,6 +83,7 @@ export class CodexAppServerClient extends Context.Service<
 
 type ServerRequestHandler = (
   payload: unknown,
+  replied: Deferred.Deferred<void, CodexError.CodexAppServerError>, // nuko: awaited reply write
 ) => Effect.Effect<unknown, CodexError.CodexAppServerError>;
 type ServerNotificationHandler = (
   payload: unknown,
@@ -103,6 +106,28 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
   terminationError?: Effect.Effect<CodexError.CodexAppServerError>,
 ): Effect.fn.Return<CodexAppServerClient["Service"], never, Scope.Scope> {
   const requestHandlers = new Map<string, ServerRequestHandler>();
+  // nuko: incoming requests awaiting response write confirmation.
+  const pendingResponses = new Map<
+    string,
+    Deferred.Deferred<void, CodexError.CodexAppServerError>
+  >();
+  const settlePendingResponse = (
+    requestId: string,
+    error: CodexError.CodexAppServerError | undefined,
+  ) =>
+    Effect.sync(() => {
+      const replied = pendingResponses.get(requestId);
+      if (replied === undefined) return;
+      pendingResponses.delete(requestId);
+      Deferred.doneUnsafe(replied, error === undefined ? Exit.void : Exit.fail(error));
+    });
+  const failPendingResponses = (error: CodexError.CodexAppServerError) =>
+    Effect.sync(() => {
+      for (const [requestId, replied] of pendingResponses) {
+        pendingResponses.delete(requestId);
+        Deferred.doneUnsafe(replied, Exit.fail(error));
+      }
+    });
   const termination = yield* Deferred.make<never, CodexError.CodexAppServerError>();
   const notificationHandlers = new Map<string, Array<ServerNotificationHandler>>();
   let unknownRequestHandler:
@@ -203,25 +228,41 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
       : Effect.void;
   };
 
-  const dispatchRequest = (
+  // nuko: track each incoming request's response write so adapters await real delivery.
+  const dispatchRequest = Effect.fn("CodexAppServerClient.dispatchRequest")(function* (
     request: CodexProtocol.CodexAppServerIncomingRequest,
-  ): Effect.Effect<unknown, CodexError.CodexAppServerError> => {
-    if (request.method in CodexRpc.SERVER_REQUEST_PARAMS) {
-      const method = request.method as CodexRpc.ServerRequestMethod;
-      const payloadSchema = getServerRequestParamSchema(method);
-      const responseSchema = getServerRequestResponseSchema(method);
-      const handler = requestHandlers.get(method);
+  ) {
+    const requestId = String(request.id);
+    const replied = yield* Deferred.make<void, CodexError.CodexAppServerError>();
+    pendingResponses.set(requestId, replied);
+    return yield* Effect.suspend(() => {
+      if (request.method in CodexRpc.SERVER_REQUEST_PARAMS) {
+        const method = request.method as CodexRpc.ServerRequestMethod;
+        const payloadSchema = getServerRequestParamSchema(method);
+        const responseSchema = getServerRequestResponseSchema(method);
+        const handler = requestHandlers.get(method);
 
-      return decodeOptionalPayload(method, payloadSchema, request.params).pipe(
-        Effect.flatMap((decoded) => runHandler(handler, decoded, method)),
-        Effect.flatMap((result) => encodeOptionalPayload(method, responseSchema, result)),
-      );
-    }
+        return decodeOptionalPayload(method, payloadSchema, request.params).pipe(
+          Effect.flatMap((decoded) =>
+            runHandler(
+              handler && ((payload: unknown) => handler(payload, replied)), // nuko:
+              decoded,
+              method,
+            ),
+          ),
+          Effect.flatMap((result) => encodeOptionalPayload(method, responseSchema, result)),
+        );
+      }
 
-    return unknownRequestHandler
-      ? unknownRequestHandler(request.method, request.params)
-      : Effect.fail(CodexError.CodexAppServerRequestError.methodNotFound(request.method));
-  };
+      return unknownRequestHandler
+        ? unknownRequestHandler(request.method, request.params)
+        : Effect.fail(CodexError.CodexAppServerRequestError.methodNotFound(request.method));
+    }).pipe(
+      Effect.onInterrupt(() =>
+        settlePendingResponse(requestId, new CodexError.CodexAppServerInputStreamEndedError({})),
+      ),
+    );
+  });
 
   const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
     stdio,
@@ -231,7 +272,12 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
     ...(options.logger ? { logger: options.logger } : {}),
     onNotification: dispatchNotification,
     onRequest: dispatchRequest,
-    onTermination: (error) => Deferred.fail(termination, error).pipe(Effect.asVoid),
+    onRequestResponse: (request, error) => settlePendingResponse(String(request.id), error), // nuko:
+    onTermination: (error) =>
+      failPendingResponses(error).pipe(
+        Effect.andThen(Deferred.fail(termination, error)),
+        Effect.asVoid,
+      ), // nuko:
   });
 
   const request = <M extends CodexRpc.ClientRequestMethod>(

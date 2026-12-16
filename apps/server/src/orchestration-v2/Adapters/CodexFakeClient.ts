@@ -3,6 +3,7 @@ import * as CodexError from "effect-codex-app-server/errors";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -49,6 +50,13 @@ export interface FakeCodexClientOptions {
     controller: FakeCodexClientController,
     defaultHandle: () => Effect.Effect<unknown, CodexError.CodexAppServerError>,
   ) => Effect.Effect<unknown, CodexError.CodexAppServerError>;
+  // nuko: tests can hold or fail the server request reply write.
+  readonly onServerRequestReply?: (input: {
+    readonly method: string;
+    readonly params: unknown;
+    readonly result: unknown;
+    readonly replied: Deferred.Deferred<void, CodexError.CodexAppServerError>;
+  }) => Effect.Effect<void, CodexError.CodexAppServerError>;
   readonly onNotify?: (
     method: string,
     params: unknown,
@@ -180,6 +188,15 @@ export const makeFakeCodexClient = Effect.fn("CodexFakeClient.make")(function* (
   Scope.Scope
 > {
   const termination = yield* Deferred.make<never, CodexError.CodexAppServerError>();
+  // nuko: fail pending reply writes when the fake provider disconnects.
+  const pendingServerReplies = new Set<Deferred.Deferred<void, CodexError.CodexAppServerError>>();
+  const failTermination = (error: CodexError.CodexAppServerError) =>
+    Effect.sync(() => {
+      for (const replied of pendingServerReplies) {
+        Deferred.doneUnsafe(replied, Exit.fail(error));
+      }
+      pendingServerReplies.clear();
+    }).pipe(Effect.andThen(Deferred.fail(termination, error)), Effect.asVoid);
   const fibers = yield* FiberSet.make();
   const recordedRequests: Array<RecordedCodexRequest> = [];
   const recordedNotifications: Array<RecordedCodexRequest> = [];
@@ -189,7 +206,10 @@ export const makeFakeCodexClient = Effect.fn("CodexFakeClient.make")(function* (
   >();
   const requestHandlers = new Map<
     string,
-    (params: unknown) => Effect.Effect<unknown, CodexError.CodexAppServerError>
+    (
+      params: unknown,
+      replied: Deferred.Deferred<void, CodexError.CodexAppServerError>, // nuko:
+    ) => Effect.Effect<unknown, CodexError.CodexAppServerError>
   >();
   let unknownNotificationHandler:
     | ((method: string, params: unknown) => Effect.Effect<void, CodexError.CodexAppServerError>)
@@ -220,14 +240,41 @@ export const makeFakeCodexClient = Effect.fn("CodexFakeClient.make")(function* (
       method: string,
       params: unknown,
     ) {
-      const handler = requestHandlers.get(method);
-      if (handler !== undefined) {
-        return yield* handler(params);
+      // nuko: settle the reply only after the adapter handler returns.
+      const replied = yield* Deferred.make<void, CodexError.CodexAppServerError>();
+      pendingServerReplies.add(replied);
+      const outcome = yield* Effect.gen(function* () {
+        const handler = requestHandlers.get(method);
+        if (handler !== undefined) {
+          return yield* handler(params, replied);
+        }
+        if (unknownRequestHandler !== undefined) {
+          return yield* unknownRequestHandler(method, params);
+        }
+        return yield* Effect.die(`CodexFakeClient: no server request handler for ${method}`);
+      }).pipe(Effect.exit);
+      if (Exit.isFailure(outcome)) {
+        pendingServerReplies.delete(replied);
+        const squashed = Cause.squash(outcome.cause);
+        const error = isCodexAppServerError(squashed)
+          ? squashed
+          : codexTransportError(
+              `CodexFakeClient server request failed: ${Cause.pretty(outcome.cause)}`,
+            );
+        Deferred.doneUnsafe(replied, Exit.fail(error));
+        return yield* outcome;
       }
-      if (unknownRequestHandler !== undefined) {
-        return yield* unknownRequestHandler(method, params);
-      }
-      return yield* Effect.die(`CodexFakeClient: no server request handler for ${method}`);
+      yield* (
+        options.onServerRequestReply?.({
+          method,
+          params,
+          result: outcome.value,
+          replied,
+        }) ?? Effect.void
+      );
+      pendingServerReplies.delete(replied);
+      yield* Deferred.succeed(replied, undefined);
+      return outcome.value;
     }),
     schedule: (effect) =>
       FiberSet.run(fibers)(
@@ -239,7 +286,7 @@ export const makeFakeCodexClient = Effect.fn("CodexFakeClient.make")(function* (
             const error = isCodexAppServerError(squashed)
               ? squashed
               : codexTransportError(`CodexFakeClient scheduled failure: ${Cause.pretty(cause)}`);
-            return Deferred.fail(termination, error).pipe(Effect.asVoid);
+            return failTermination(error); // nuko:
           }),
         ),
       ).pipe(Effect.asVoid),
@@ -385,7 +432,7 @@ export const makeFakeCodexClient = Effect.fn("CodexFakeClient.make")(function* (
         status: "completed",
       });
     }),
-    crash: (error) => Deferred.fail(termination, error).pipe(Effect.asVoid),
+    crash: (error) => failTermination(error), // nuko:
     requests: () => recordedRequests.slice(),
     notifications: () => recordedNotifications.slice(),
   };
@@ -620,7 +667,10 @@ export const makeFakeCodexClient = Effect.fn("CodexFakeClient.make")(function* (
       Effect.sync(() => {
         requestHandlers.set(
           method,
-          handler as (params: unknown) => Effect.Effect<unknown, CodexError.CodexAppServerError>,
+          handler as (
+            params: unknown,
+            replied: Deferred.Deferred<void, CodexError.CodexAppServerError>, // nuko:
+          ) => Effect.Effect<unknown, CodexError.CodexAppServerError>,
         );
       }),
     handleServerNotification: (method, handler) =>

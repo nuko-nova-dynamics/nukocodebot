@@ -23,6 +23,7 @@ import {
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import {
@@ -1933,6 +1934,10 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  const permissionGone = {
+    status: 404,
+    body: { _tag: "PermissionNotFoundError", requestID: shellAsk.id, message: "gone" },
+  };
   it.effect.each([
     {
       name: "approval",
@@ -1940,7 +1945,17 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       method: "permission.reply",
       body: { sessionID: SESSION, requestID: shellAsk.id, decision: "once" },
       response: { decision: "accept" as const },
-      outcome: "Success",
+      fail: { status: 500, body: { _tag: "UnknownError", message: "reply failed" } },
+      outcome: "Failure",
+    },
+    {
+      name: "missing approval",
+      request: ev("permission.asked", shellAsk),
+      method: "permission.reply",
+      body: { sessionID: SESSION, requestID: shellAsk.id, decision: "once" },
+      response: { decision: "accept" as const },
+      fail: permissionGone,
+      outcome: "Failure",
     },
     {
       name: "form",
@@ -1948,11 +1963,12 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       method: "session.form.reply",
       body: { sessionID: SESSION, formID: colorForm.id, answer: { q0: "Red" } },
       response: { answers: { q0: "Red" } },
+      fail: { status: 500, body: { _tag: "UnknownError", message: "reply failed" } },
       outcome: "Failure",
     },
   ] as const)("ends the turn when the $name response cannot be delivered", (s) =>
     Effect.gen(function* () {
-      const fail = { status: 500, body: { _tag: "UnknownError", message: "reply failed" } };
+      const fail = s.fail;
       const { thread } = yield* openResumed(
         [
           ...promptSeq(),
@@ -2025,10 +2041,11 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         const r1 = yield* turn.awaitRequest();
         assert.equal(r1.nativeRequestRef?.nativeId, shellAsk.id);
         yield* turn.respond({ requestId: r1.id, decision: "accept" });
-        yield* turn.respond({
+        const delivery = yield* turn.respond({
           requestId: (yield* turn.awaitRequest((r) => r.id !== r1.id)).id,
           decision: "acceptForSession",
         });
+        assert.equal(delivery, ProviderAdapter.RuntimeRequestDelivered);
         const term = yield* turn.awaitTerminal();
         assert.equal(term.status, "failed");
         assert.include(term.failure?.message ?? "", "asked for a link to open");

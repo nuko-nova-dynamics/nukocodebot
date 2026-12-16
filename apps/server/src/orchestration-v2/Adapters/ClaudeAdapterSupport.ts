@@ -38,6 +38,7 @@ import * as Schema from "effect/Schema";
 import type * as Stream from "effect/Stream";
 
 import type * as ServerConfig from "../../config.ts";
+import type { ClaudeControlResponseWriteError } from "../../nuko/claudeControlResponseWrites.ts"; // nuko:
 import type * as PortScanner from "../../preview/PortScanner.ts";
 import { claudeLaunchArgParseOptions } from "../../provider/Drivers/ClaudeSkills.ts";
 import type * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
@@ -189,6 +190,10 @@ export interface ClaudeAgentSdkQueryOpenInput {
 export interface ClaudeAgentSdkQuerySession {
   readonly messages: Stream.Stream<SDKMessage, ClaudeAgentSdkQueryRunnerError>;
   readonly nukoProcessExited?: Effect.Effect<void>;
+  /** nuko: registers on call; succeeds once the CLI's stdin took the answer to control request `requestId`. */
+  readonly nukoControlResponseWritten?: (
+    requestId: string,
+  ) => Effect.Effect<void, ClaudeControlResponseWriteError>;
   readonly offer: (
     message: SDKUserMessage,
     onQueued?: () => void,
