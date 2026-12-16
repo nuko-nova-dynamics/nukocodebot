@@ -485,6 +485,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       }),
     ).pipe(Effect.catch((error) => Effect.succeed({ ok: false, output: error.message })));
   const command = (name: string, args: ReadonlyArray<string>) => ({ name, run: vp(args) });
+  // nuko: fmt ignores .repos/** (vite.config.ts), and a vendored tree swap there lists tens of
+  // thousands of paths, past the OS argument limit for one spawn.
+  const formattable = (paths: ReadonlyArray<string>) =>
+    paths.filter((file) => !file.startsWith(".repos/"));
 
   // Format changed files before taking the cache baseline and building the check plan so any
   // concurrent edit during formatting is still checked by every step before caching.
@@ -495,9 +499,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   }> = [];
   if (input.format) {
     const initialPresent = yield* Effect.filter(files, (file) => fs.exists(inRoot(file)));
-    if (initialPresent.length > 0) {
+    const fixPaths = formattable(initialPresent);
+    if (fixPaths.length > 0) {
       const formatted = yield* runSteps(
-        [command("format", ["fmt", "--no-error-on-unmatched-pattern", ...initialPresent])],
+        [command("format", ["fmt", "--no-error-on-unmatched-pattern", ...fixPaths])],
         { concurrency: 1, timeoutSeconds, compact: input.compact },
       );
       if (formatted.every((result) => result.outcome === "pass")) {
@@ -514,6 +519,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   }
 
   const present = yield* Effect.filter(files, (file) => fs.exists(inRoot(file)));
+  const checkFormat = formattable(present);
   const code = present.filter((file) => CODE.test(file));
   const packages = readWorkspace();
   const { affected, outputs } = decide(files, packages, false);
@@ -680,8 +686,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         ]
       : []), // nuko: regression guard
     ...(runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
-    ...(preResults.length === 0 && present.length > 0
-      ? [command("format", ["fmt", "--check", "--no-error-on-unmatched-pattern", ...present])]
+    ...(preResults.length === 0 && checkFormat.length > 0
+      ? [command("format", ["fmt", "--check", "--no-error-on-unmatched-pattern", ...checkFormat])]
       : []),
     ...(code.length > 0 || affected.length > 0
       ? [

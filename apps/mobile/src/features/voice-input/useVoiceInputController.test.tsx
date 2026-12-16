@@ -127,5 +127,5 @@ it("commits transcription through the latest mounted draft writer rather than th
   await vi.waitFor(() => expect(voice.session.getSnapshot().state.phase).toBe("idle"));
 
   expect(initialWriter).not.toHaveBeenCalled();
-  expect(updatedWriter).toHaveBeenCalledWith("What is the bridge");
+  expect(updatedWriter).toHaveBeenCalledWith("What is the bridge", { start: 18, end: 18 });
 });

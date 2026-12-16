@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AuthStandardClientScopes,
@@ -51,23 +52,6 @@ const notLinked: McpOAuthHttp.McpOAuthCloudLinkState = {
   linked: false,
 };
 
-// nuko: /mcp behind the OAuth routes knows no thread tokens, so only OAuth tokens get in.
-const layerNoThreadSessions = (() => {
-  const unused = (method: string) =>
-    Effect.die(`McpSessionRegistry.${method} is not used in McpOAuth tests`);
-  return Layer.succeed(
-    McpSessionRegistry.McpSessionRegistry,
-    McpSessionRegistry.McpSessionRegistry.of({
-      issue: () => unused("issue"),
-      resolve: () => Effect.undefined,
-      touch: () => unused("touch"),
-      revokeProviderSession: () => unused("revokeProviderSession"),
-      revokeThread: () => unused("revokeThread"),
-      revokeAll: unused("revokeAll"),
-    }),
-  );
-})();
-
 // nuko:
 const layerOAuthTestEnvironment = Layer.succeed(
   ServerEnvironment.ServerEnvironment,
@@ -75,6 +59,13 @@ const layerOAuthTestEnvironment = Layer.succeed(
     getEnvironmentId: Effect.succeed(EnvironmentId.make("environment-oauth-test")),
     getDescriptor: Effect.die("ServerEnvironment.getDescriptor is not used in McpOAuth tests"),
   }),
+);
+
+// nuko: /mcp behind the OAuth routes knows no thread tokens, so only OAuth tokens get in.
+const layerNoThreadSessions = McpSessionRegistry.layer.pipe(
+  Layer.provide(layerOAuthTestEnvironment),
+  Layer.provide(NodeCrypto.layer),
+  Layer.provide(NodeHttpServer.layerTest),
 );
 
 const makeLayerRoutes = (

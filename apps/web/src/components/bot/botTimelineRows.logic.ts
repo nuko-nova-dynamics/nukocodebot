@@ -1012,6 +1012,13 @@ function botRow(
         createdAt: entry.createdAt,
         htmlRender: entry.htmlRender,
       };
+    case "home-widget":
+      return {
+        kind: "home-widget",
+        id: entry.id,
+        createdAt: entry.createdAt,
+        widgetId: entry.widgetId,
+      };
     case "sent-message":
       return nukoMarkSentMessageRow(
         botMessageRow(MessageId.make(entry.id), entry.text, entry.createdAt, entry.runId, true),

@@ -1444,7 +1444,7 @@ const make = Effect.gen(function* () {
           records.runs.map((run) => run.id),
         ))
       )
-        return undefined;
+        return { resultRun: undefined, runs: records.runs };
       // The destination sweep gives an unarmed promise one check-back. Keep
       // run-scoped waits on the original assignment until its answer arrives.
       // Downtime is not evidence of an answer. Only hold a promise while the
@@ -1476,7 +1476,7 @@ const make = Effect.gen(function* () {
           !receivedLaunchCheck(messages, resultRun.id) &&
           !messages.some((m) => m.nukoBotTurn !== undefined)
         )
-          return undefined;
+          return { resultRun: undefined, runs: records.runs };
       }
       const pending =
         dropped.size === 0

@@ -16,7 +16,12 @@ import { NukoApprovalDetails, useNukoApprovalAsk } from "./NukoApprovalDetails";
  */
 export function NukoBotApprovalCard(props: { approval: PendingApproval }) {
   const { approval } = props;
-  const { respondingRequestIds, canOperateThread, onRespondToApproval } = use(TimelineRowCtx);
+  const {
+    respondingRequestIds,
+    canOperateThread,
+    onRespondToApproval,
+    activeThreadEnvironmentId,
+  } = use(TimelineRowCtx);
   const ask = useNukoApprovalAsk(approval);
   const canRespond = approval.responseCapability === "live";
   return (
@@ -36,6 +41,7 @@ export function NukoBotApprovalCard(props: { approval: PendingApproval }) {
         onRespondToApproval ? (
           <div data-nuko-controls="" className="flex flex-wrap items-center gap-2">
             <ComposerPendingApprovalActions
+              environmentId={activeThreadEnvironmentId}
               requestId={approval.requestId}
               disabled={!canOperateThread}
               isResponding={respondingRequestIds.includes(approval.requestId)}
