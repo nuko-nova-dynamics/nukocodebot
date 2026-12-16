@@ -7,6 +7,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@t3tools/shared/Net";
 import { resolveGitWorktreePath, resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { dropMemoryEnv } from "@t3tools/shared/memoryEnv";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
@@ -307,6 +308,7 @@ interface CreateDevRunnerEnvInput {
   readonly host: string | undefined;
   readonly port: number | undefined;
   readonly devUrl: URL | undefined;
+  readonly memory?: boolean | undefined;
 }
 
 export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(function* ({
@@ -321,6 +323,7 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   host,
   port,
   devUrl,
+  memory,
 }: CreateDevRunnerEnvInput): Effect.fn.Return<NodeJS.ProcessEnv, never, Path.Path> {
   const serverPort = port ?? BASE_SERVER_PORT + serverOffset;
   const webPort = BASE_WEB_PORT + webOffset;
@@ -359,6 +362,10 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   // Each worktree has its own state, so a dev server would count as a new
   // install of the developer's real accounts. Set it explicitly to opt in.
   output.T3CODE_TELEMETRY_ENABLED = baseEnv.T3CODE_TELEMETRY_ENABLED ?? "false";
+
+  if (memory !== true) {
+    dropMemoryEnv(output);
+  }
 
   if (!isDesktopMode) {
     output.T3CODE_PORT = String(serverPort);
@@ -768,6 +775,7 @@ interface DevRunnerCliInput {
   readonly share: boolean;
   readonly seed?: boolean | undefined;
   readonly built: boolean;
+  readonly memory?: boolean | undefined;
   readonly memoryLimitGb?: number | undefined;
   readonly runArgs: ReadonlyArray<string>;
 }
@@ -837,6 +845,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
     host: input.host,
     port: input.port,
     devUrl: input.devUrl,
+    memory: input.memory,
   });
 
   const selectionSuffix =
@@ -1084,6 +1093,12 @@ const devRunnerCli = Command.make("dev-runner", {
       "With --share: serve a production web build from the backend instead of the Vite dev server. Rebuilds on change, no HMR, much smaller remote loads.",
     ),
     Flag.withDefault(false),
+  ),
+  memory: Flag.Boolean("memory").pipe(
+    Flag.withDescription(
+      "Keep inherited NUKO_HINDSIGHT_*, NUKO_HONCHO_* and NUKO_GRAPHITI_* settings (equivalent to T3CODE_DEV_MEMORY=1). Off by default so dev chats never reach live memory; point those variables at a stand-in before enabling.",
+    ),
+    Flag.withFallbackConfig(optionalBooleanConfig("T3CODE_DEV_MEMORY")),
   ),
   memoryLimitGb: Flag.Int("memory-limit-gb").pipe(
     Flag.withSchema(NonNegativeInt),

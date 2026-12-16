@@ -68,7 +68,7 @@ docker run -d --pull always --name hindsight --restart unless-stopped --shm-size
   images.hindsight.ai/hindsight:latest
 ```
 
-Then add these lines to `~/.nuko/service.env` and restart the service (for `vp run dev`, export them first):
+Then add these lines to `~/.nuko/service.env` and restart the service. For `vp run dev`, export them and pass `--memory` (or set `T3CODE_DEV_MEMORY=1`), and use a stand-in or separate workspace or bank so dev chats never touch live memory:
 
 ```sh
 NUKO_HINDSIGHT_URL=http://127.0.0.1:8888
