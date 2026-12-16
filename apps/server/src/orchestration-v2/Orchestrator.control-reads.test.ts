@@ -72,13 +72,14 @@ const makeTestLayer = (
   wrapProjectionStore?: (
     store: ProjectionStore.ProjectionStoreV2Shape,
   ) => ProjectionStore.ProjectionStoreV2Shape,
+  runtimePolicyOverride?: { readonly cwd?: string },
 ) =>
   Layer.mergeAll(
     layerDatabase,
     ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
     EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
     ProviderReplayHarness.layerWithRegistry(
-      { name: "control-reads" },
+      { name: "control-reads", ...(runtimePolicyOverride ? { runtimePolicyOverride } : {}) },
       ProviderAdapterRegistry.layerFromAdapters([adapter]),
       {
         databaseLayer: layerDatabase,
@@ -1130,6 +1131,150 @@ it.effect("ends a Bot's provider session only when its home project changes", ()
     assert.include(String(refused.cause ?? refused.message), "Stop the Bot's current turn");
     assert.isUndefined((yield* projections.getThread(threadId)).botConfig?.homeProject);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "starts a Bot's queued turn in scratch from a fresh session after its home project is deleted mid-turn",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("thread:home-deleted-queued");
+      const now = yield* DateTime.now;
+      const homeProjectId = ProjectId.make("project:deleted-home");
+      const oldSessionId = ProviderSessionId.make("session:deleted-home");
+      const providerThreadId = ProviderThreadId.make("provider-thread:deleted-home");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-home-deleted-queued"),
+        threadId,
+        projectId: ProjectId.make("project:scratch"),
+        title: "Studio Bot",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "server",
+        botConfig: { enabled: true, muteChildren: false },
+      });
+      const created = yield* projections.getThread(threadId);
+      yield* projections.apply({
+        id: EventId.make("deleted-home:home"),
+        type: "thread.metadata-updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          ...created,
+          botConfig: {
+            ...created.botConfig!,
+            homeProject: {
+              environmentId: EnvironmentId.make("env:local"),
+              projectId: homeProjectId,
+            },
+          },
+        },
+      });
+      yield* projections.apply({
+        id: EventId.make("deleted-home:session"),
+        type: "provider-session.attached",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: oldSessionId,
+          driver: adapter.driver,
+          providerInstanceId: instanceId,
+          status: "ready",
+          cwd: "/deleted/home",
+          model: modelSelection.model,
+          capabilities: CodexProviderCapabilities,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+      });
+      yield* projections.apply({
+        id: EventId.make("deleted-home:provider-thread"),
+        type: "provider-thread.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: providerThreadId,
+          driver: adapter.driver,
+          providerInstanceId: instanceId,
+          providerSessionId: oldSessionId,
+          appThreadId: threadId,
+          ownerNodeId: null,
+          nativeThreadRef: {
+            driver: adapter.driver,
+            nativeId: "native:deleted-home",
+            strength: "strong",
+          },
+          nativeConversationHeadRef: null,
+          status: "idle",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 1,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("deleted-home:first"),
+        threadId,
+        messageId: MessageId.make("message:deleted-home:first"),
+        text: "First turn",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("deleted-home:queued"),
+        threadId,
+        messageId: MessageId.make("message:deleted-home:queued"),
+        text: "Queued turn",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const before = (yield* projections.getThreadRecords(threadId, ["runs"])).runs;
+      const first = before.find((run) => run.status !== "queued")!;
+      const queued = before.find((run) => run.status === "queued")!;
+      yield* projections.apply({
+        id: EventId.make("deleted-home:first-completed"),
+        type: "run.updated",
+        threadId,
+        runId: first.id,
+        occurredAt: now,
+        payload: { ...first, status: "completed", completedAt: now },
+      });
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make("deleted-home:resume"),
+        threadId,
+      });
+      const after = yield* projections.getThreadRecords(threadId, [
+        "runs",
+        "providerSessions",
+        "providerThreads",
+        "checkpointScopes",
+      ]);
+      assert.equal(after.runs.find((run) => run.id === queued.id)?.status, "starting");
+      assert.isFalse(after.providerSessions.some((session) => session.id === oldSessionId));
+      const providerThread = after.providerThreads.find((thread) => thread.id === providerThreadId);
+      assert.isDefined(providerThread?.providerSessionId);
+      assert.notEqual(providerThread?.providerSessionId, oldSessionId);
+      assert.include(
+        after.checkpointScopes.map((scope) => scope.cwd),
+        "/scratch",
+      );
+    }).pipe(Effect.provide(makeTestLayer(undefined, { cwd: "/scratch" }))),
 );
 
 it.effect("implements a proposed plan that the command projection leaves out", () =>
