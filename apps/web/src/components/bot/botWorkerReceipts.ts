@@ -4,7 +4,7 @@ import type {
   RuntimeRequestId,
   ScopedThreadRef,
 } from "@t3tools/contracts";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 
 export type NukoWorkerReceiptOutcome =
   | "approved"
@@ -78,6 +78,39 @@ export function readNukoWorkerReceipts(
   }
 }
 
+type NukoWorkerReceiptListener = () => void;
+const nukoWorkerReceiptListeners = new Map<string, Set<NukoWorkerReceiptListener>>();
+const nukoWorkerReceiptVersions = new Map<string, number>();
+
+function nukoWorkerReceiptVersion(bot: ScopedThreadRef): number {
+  return nukoWorkerReceiptVersions.get(storageKey(bot)) ?? 0;
+}
+
+export function subscribeNukoWorkerReceipts(
+  bot: ScopedThreadRef,
+  listener: NukoWorkerReceiptListener,
+): () => void {
+  const key = storageKey(bot);
+  let listeners = nukoWorkerReceiptListeners.get(key);
+  if (listeners === undefined) {
+    listeners = new Set();
+    nukoWorkerReceiptListeners.set(key, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) nukoWorkerReceiptListeners.delete(key);
+  };
+}
+
+function notifyNukoWorkerReceipts(bot: ScopedThreadRef): void {
+  const key = storageKey(bot);
+  nukoWorkerReceiptVersions.set(key, (nukoWorkerReceiptVersions.get(key) ?? 0) + 1);
+  const listeners = nukoWorkerReceiptListeners.get(key);
+  if (listeners === undefined) return;
+  for (const listener of listeners) listener();
+}
+
 export function writeNukoWorkerReceipts(
   bot: ScopedThreadRef,
   receipts: ReadonlyArray<NukoWorkerApprovalReceipt>,
@@ -132,6 +165,7 @@ export function nukoRecordWorkerApprovalReceipt(
       settledAt: Date.now(),
     },
   ]);
+  notifyNukoWorkerReceipts(bot);
 }
 
 export function nukoRecordWorkerRequestReceipt(
@@ -150,6 +184,7 @@ export function nukoRecordWorkerRequestReceipt(
 interface TrackedReceipts {
   readonly botKey: string | null;
   readonly signature: string;
+  readonly version: number;
   readonly open: ReadonlyArray<BotWorkerRequest>;
   readonly receipts: ReadonlyArray<NukoWorkerApprovalReceipt>;
 }
@@ -169,13 +204,15 @@ function initialTracked(
   bot: ScopedThreadRef | null,
   requests: ReadonlyArray<BotWorkerRequest>,
   signature: string,
+  version: number,
 ): TrackedReceipts {
   if (bot === null) {
-    return { botKey: null, signature, open: requests, receipts: [] };
+    return { botKey: null, signature, version, open: requests, receipts: [] };
   }
   return {
     botKey: botKeyOf(bot),
     signature,
+    version,
     open: requests,
     receipts: readNukoWorkerReceipts(bot),
   };
@@ -186,6 +223,7 @@ function advanceTracked(
   tracked: TrackedReceipts,
   requests: ReadonlyArray<BotWorkerRequest>,
   signature: string,
+  version: number,
 ): TrackedReceipts {
   const currentKeys = new Set(requests.map(requestKey));
   const previousKeys = new Set(tracked.open.map(requestKey));
@@ -210,7 +248,7 @@ function advanceTracked(
   }
   const receipts = [...byKey.values()].slice(-NUKO_WORKER_RECEIPTS_MAX);
   writeNukoWorkerReceipts(bot, receipts);
-  return { botKey: botKeyOf(bot), signature, open: requests, receipts };
+  return { botKey: botKeyOf(bot), signature, version, open: requests, receipts };
 }
 
 export function useNukoWorkerReceipts(
@@ -219,13 +257,18 @@ export function useNukoWorkerReceipts(
 ): ReadonlyArray<NukoWorkerApprovalReceipt> {
   const botKey = botKeyOf(bot);
   const signature = signatureOf(requests);
+  const version = useSyncExternalStore(
+    (onStoreChange) => (bot === null ? () => {} : subscribeNukoWorkerReceipts(bot, onStoreChange)),
+    () => (bot === null ? 0 : nukoWorkerReceiptVersion(bot)),
+    () => 0,
+  );
   const [tracked, setTracked] = useState<TrackedReceipts>(() =>
-    initialTracked(bot, requests, signature),
+    initialTracked(bot, requests, signature, version),
   );
   if (tracked.botKey !== botKey) {
-    setTracked(initialTracked(bot, requests, signature));
-  } else if (tracked.signature !== signature && bot !== null) {
-    setTracked(advanceTracked(bot, tracked, requests, signature));
+    setTracked(initialTracked(bot, requests, signature, version));
+  } else if (bot !== null && (tracked.signature !== signature || tracked.version !== version)) {
+    setTracked(advanceTracked(bot, tracked, requests, signature, version));
   }
   if (bot === null || tracked.botKey !== botKey) return EMPTY;
   const openKeys = new Set(requests.map(requestKey));

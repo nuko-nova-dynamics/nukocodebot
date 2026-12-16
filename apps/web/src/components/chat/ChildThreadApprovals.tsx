@@ -44,6 +44,7 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
 }
 
 /** Another thread's pending approval, answered on that thread. */
+// nuko: optional receipt callback
 export function OtherThreadApproval({
   thread,
   approval,
@@ -100,6 +101,7 @@ export function OtherThreadApproval({
               environmentId: thread.environmentId,
               input: { threadId: thread.threadId, requestId, decision },
             });
+            // nuko: record the answered decision
             if (result._tag === "Failure") {
               if (!isAtomCommandInterrupted(result)) {
                 const failure = squashAtomCommandFailure(result);

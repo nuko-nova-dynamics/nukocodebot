@@ -118,7 +118,10 @@ export function NukoTreeGuides(props: { guide: NukoTreeGuide | undefined; avatar
 }
 
 /** Yes and No for the one request the Bot asked about, answered on the worker's own thread. */
-function AnswerApproval(props: { approval: NonNullable<NukoNeedsYouItem<unknown>["approval"]> }) {
+function AnswerApproval(props: {
+  approval: NonNullable<NukoNeedsYouItem<unknown>["approval"]>;
+  title: string;
+}) {
   const gt = useGT();
   const { thread, requestId } = props.approval;
   const botRef = useNukoWorkerBot(thread);
@@ -163,6 +166,7 @@ function AnswerApproval(props: { approval: NonNullable<NukoNeedsYouItem<unknown>
         <NukoAlwaysAllowButton
           botRef={botRef}
           worker={thread}
+          title={props.title}
           approval={{
             requestId,
             requestKind: props.approval.requestKind,
@@ -359,7 +363,7 @@ function NeedsYouRow(props: {
       </div>
       {props.item.approval === undefined ||
       (!props.item.approval.yes && !props.item.approval.no) ? null : (
-        <AnswerApproval approval={props.item.approval} />
+        <AnswerApproval approval={props.item.approval} title={worker?.title ?? bot.title} />
       )}
       {props.item.openWork === undefined ? null : (
         <UnreportedActions

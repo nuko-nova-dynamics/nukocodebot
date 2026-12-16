@@ -782,6 +782,7 @@ function useDetails(
                 <NukoAlwaysAllowButton
                   botRef={botRef}
                   worker={item.approval.thread}
+                  title={item.worker?.title ?? item.bot.title}
                   approval={{
                     requestId: item.approval.requestId,
                     requestKind: item.approval.requestKind,

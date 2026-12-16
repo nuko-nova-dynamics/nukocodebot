@@ -1349,6 +1349,7 @@ export default function ChatView(props: ChatViewProps) {
   const botWorkerRequests = useAtomValue(
     botWorkerRequestsAtom(isBotThread ? activeThreadRef : null),
   );
+  // nuko: worker approval receipts
   const botWorkerReceipts = useNukoWorkerReceipts(
     isBotThread ? activeThreadRef : null,
     botWorkerRequests,

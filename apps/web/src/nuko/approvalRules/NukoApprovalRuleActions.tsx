@@ -45,7 +45,7 @@ export function NukoAlwaysAllowButton(props: {
   botRef: ScopedThreadRef | null;
   worker: ScopedThreadRef;
   approval: NukoAlwaysAllowApproval;
-  title?: string | undefined;
+  title: string;
   className?: string;
 }) {
   const gt = useGT();
@@ -81,14 +81,14 @@ export function NukoAlwaysAllowButton(props: {
       nukoRecordWorkerApprovalReceipt(botRef, {
         thread: props.worker,
         requestId: props.approval.requestId,
-        title: props.title ?? "",
+        title: props.title,
         outcome: "allowed-always",
       });
     } else if (outcome.kind === "unsaved") {
       nukoRecordWorkerApprovalReceipt(botRef, {
         thread: props.worker,
         requestId: props.approval.requestId,
-        title: props.title ?? "",
+        title: props.title,
         outcome: "approved",
       });
     }
@@ -134,7 +134,7 @@ export function NukoAlwaysAllowButton(props: {
 export function NukoWorkerAlwaysAllow(props: {
   request: {
     readonly thread: ScopedThreadRef;
-    readonly title?: string | undefined;
+    readonly title: string;
     readonly approval: {
       readonly requestId: RuntimeRequestId;
       readonly requestKind: string;

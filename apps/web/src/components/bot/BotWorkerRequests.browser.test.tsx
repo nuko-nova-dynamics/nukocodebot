@@ -116,3 +116,42 @@ it("says a worker approval allowed from now on after a reload", async () => {
   await using _screen = screen;
   await expect.element(page.getByText("You allowed it from now on: Fix the build")).toBeVisible();
 });
+
+it("updates a closed receipt when its outcome is recorded afterwards", async () => {
+  localStorage.clear();
+  using _settings = useSettings();
+  const bot = { ...threadWithHistory("bot-receipt-refresh", 1), title: "Acme Ops", botConfig: BOT };
+  const pending = {
+    ...threadWithApproval("worker-receipt-refresh", {
+      requestKind: "command",
+      prompt: "pnpm test",
+    }),
+    title: "Fix the build",
+    workerOf: bot.id,
+  };
+  using _env = installFakeEnvironment([bot, pending], { acceptCommands: true });
+  await page.viewport(1280, 760);
+  const botRef: ScopedThreadRef = { environmentId: ENVIRONMENT_ID, threadId: bot.id };
+  const workerRef: ScopedThreadRef = { environmentId: ENVIRONMENT_ID, threadId: pending.id };
+
+  const { screen } = await openApp(`/${ENVIRONMENT_ID}/bot-receipt-refresh`);
+  await using _screen = screen;
+  await expect
+    .element(page.getByRole("region", { name: "Request from Fix the build" }))
+    .toBeVisible();
+  const { pendingInShell: _pending, ...settled } = pending;
+  replaceFakeThread({ ...settled, runtimeRequests: [] });
+  await expect.element(page.getByText("Closed without an answer: Fix the build")).toBeVisible();
+
+  nukoRecordWorkerApprovalReceipt(botRef, {
+    thread: workerRef,
+    requestId: RuntimeRequestId.make(`${pending.id}-request`),
+    title: pending.title,
+    outcome: "allowed-always",
+  });
+
+  await expect.element(page.getByText("You allowed it from now on: Fix the build")).toBeVisible();
+  await expect
+    .element(page.getByText("Closed without an answer: Fix the build"))
+    .not.toBeInTheDocument();
+});
