@@ -571,6 +571,23 @@ export const layerExecutor: Layer.Layer<
                           ),
                         ),
                 ),
+                Effect.tap(() =>
+                  threads
+                    .dispatch({
+                      type: "runtime-request.delivery.confirm",
+                      commandId: CommandId.make(`${effect.commandId}:delivered`),
+                      threadId: effect.threadId,
+                      requestId,
+                    })
+                    .pipe(
+                      Effect.catchCause((recordCause) =>
+                        Effect.logWarning("Failed to record answer delivery confirmation", {
+                          effectId: effect.id,
+                          cause: recordCause,
+                        }),
+                      ),
+                    ),
+                ),
                 Effect.mapError(
                   (cause) =>
                     new OrchestrationEffectExecutionError({

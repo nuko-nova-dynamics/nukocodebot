@@ -880,6 +880,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "queued-run.edit":
     case "runtime-request.respond":
     case "runtime-request.delivery.fail":
+    case "runtime-request.delivery.confirm":
     case "runtime-request.release-to-message":
     case "thread.user-input.dismiss":
     case "checkpoint.rollback":
@@ -14170,6 +14171,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  const dispatchRuntimeRequestDeliveryConfirm = Effect.fn(
+    "Orchestrator.dispatchRuntimeRequestDeliveryConfirm",
+  )(function* (
+    command: Extract<
+      OrchestrationV2InternalCommand,
+      { readonly type: "runtime-request.delivery.confirm" }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const thread = yield* projectionStore
+      .getThread(command.threadId)
+      .pipe(mapDispatchError(command));
+    if (thread.deletedAt !== null) return;
+    const request = yield* projectionStore
+      .getRuntimeRequest(command.threadId, command.requestId)
+      .pipe(mapDispatchError(command));
+    if (request === undefined || request.deliveryStatus === "delivered") return;
+    const now = yield* DateTime.now;
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "runtime-request.updated",
+      threadId: command.threadId,
+      nodeId: request.nodeId,
+      providerInstanceId: thread.providerInstanceId,
+      occurredAt: now,
+      payload: { ...request, deliveryStatus: "delivered" },
+    });
+  });
+
   /**
    * Respond resolves the request before delivery, and a failed delivery cannot
    * tell whether the provider is still waiting, so the answer stays recorded and
@@ -14188,15 +14220,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .getThread(command.threadId)
       .pipe(mapDispatchError(command));
     if (thread.deletedAt !== null) return;
-    const node = (yield* projectionStore
+    const context = yield* projectionStore
       .getRuntimeResponseContext(command.threadId, command.requestId)
-      .pipe(mapDispatchError(command))).node;
+      .pipe(mapDispatchError(command));
+    const { node, request } = context;
     if (node === undefined) return;
     const now = yield* DateTime.now;
-    yield* emit(
-      events,
-      command,
-    )({
+    const emitEvent = emit(events, command);
+    if (request !== undefined && request.deliveryStatus !== "delivered") {
+      yield* emitEvent({
+        type: "runtime-request.updated",
+        threadId: command.threadId,
+        ...(node.runId === null ? {} : { runId: node.runId }),
+        nodeId: node.id,
+        providerInstanceId: thread.providerInstanceId,
+        occurredAt: now,
+        payload: { ...request, deliveryStatus: "failed" },
+      });
+    }
+    yield* emitEvent({
       type: "turn-item.updated",
       threadId: command.threadId,
       ...(node.runId === null ? {} : { runId: node.runId }),
@@ -19526,6 +19568,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "runtime-request.delivery.fail":
         yield* dispatchRuntimeRequestDeliveryFail(command, events);
+        break;
+      case "runtime-request.delivery.confirm":
+        yield* dispatchRuntimeRequestDeliveryConfirm(command, events);
         break;
       case "runtime-request.release-to-message":
         yield* dispatchRuntimeRequestReleaseToMessage(command, events, effects);

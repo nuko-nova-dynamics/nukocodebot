@@ -1609,6 +1609,8 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
   ]),
   createdAt: Schema.DateTimeUtc,
   resolvedAt: Schema.NullOr(Schema.DateTimeUtc),
+  /** Whether the provider confirmed taking the recorded answer; absent while delivery is in flight. */
+  deliveryStatus: Schema.optional(Schema.Literals(["delivered", "failed"])),
   decision: Schema.optional(ProviderApprovalDecision),
   feedback: Schema.optional(Schema.String),
   answers: Schema.optional(ProviderUserInputAnswers),
@@ -4363,6 +4365,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
   /** Delivering the answer to request `requestId` failed on its last attempt. */
   Schema.Struct({
     type: Schema.Literal("runtime-request.delivery.fail"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+  }),
+  /** The provider confirmed taking the answer to request `requestId`. */
+  Schema.Struct({
+    type: Schema.Literal("runtime-request.delivery.confirm"),
     commandId: CommandId,
     threadId: ThreadId,
     requestId: RuntimeRequestId,

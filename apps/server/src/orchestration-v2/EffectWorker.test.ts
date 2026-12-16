@@ -3,8 +3,10 @@ import {
   CheckpointId,
   CheckpointScopeId,
   CommandId,
+  ProviderSessionId,
   ProviderThreadId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   VcsProcessExitError,
 } from "@t3tools/contracts";
@@ -45,6 +47,7 @@ const { layerAll: layerPersistence } = makePersistenceLayers();
 function makeExecutorLayer(input: {
   readonly continueAfterRestart?: boolean;
   readonly rollback?: CheckpointRollbackService.CheckpointRollbackServiceV2Shape["execute"];
+  readonly respond?: RuntimeRequestService.RuntimeRequestServiceV2["Service"]["respond"];
   readonly decorateThreads: (
     threads: ThreadManagementService.ThreadManagementService["Service"],
   ) => ThreadManagementService.ThreadManagementService["Service"];
@@ -89,7 +92,9 @@ function makeExecutorLayer(input: {
     ),
     Layer.succeed(
       RuntimeRequestService.RuntimeRequestServiceV2,
-      RuntimeRequestService.RuntimeRequestServiceV2.of({ respond: () => Effect.void }),
+      RuntimeRequestService.RuntimeRequestServiceV2.of({
+        respond: input.respond ?? (() => Effect.void),
+      }),
     ),
     Layer.succeed(
       CheckpointRollbackService.CheckpointRollbackServiceV2,
@@ -170,6 +175,103 @@ it.effect("reports a rollback blocked by a held Git index lock only after the la
       yield* Effect.flip(executor.execute(rollback, { willRetry: false }));
     }).pipe(Effect.provide(layer));
     assert.deepEqual(yield* Ref.get(failures), [lockedIndexMessage]);
+  }),
+);
+
+it.effect("records answer delivery confirmation only after the provider takes it", () =>
+  Effect.gen(function* () {
+    const timestamp = DateTime.formatIso(yield* DateTime.now);
+    const dispatched = yield* Ref.make<ReadonlyArray<string>>([]);
+    const layer = makeExecutorLayer({
+      decorateThreads: (threads) => ({
+        ...threads,
+        dispatch: (command) =>
+          Ref.update(dispatched, (types) => [
+            ...types,
+            `${command.type}:${"requestId" in command ? command.requestId : ""}`,
+          ]).pipe(Effect.as({ sequence: 1, storedEvents: [] })),
+      }),
+    });
+    const respondEffect: EffectOutbox.OrchestrationEffectV2 = {
+      id: "effect:respond:delivered",
+      commandId: CommandId.make("command:respond:delivered"),
+      threadId,
+      request: {
+        type: "runtime-request.respond",
+        providerSessionId: ProviderSessionId.make("provider-session:respond-delivered"),
+        requestId: RuntimeRequestId.make("request:respond-delivered"),
+        decision: "accept",
+      },
+      status: "running",
+      attemptCount: 1,
+      availableAt: timestamp,
+      leaseOwner: "test-worker",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      completedAt: null,
+      lastError: null,
+    };
+    yield* Effect.gen(function* () {
+      const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+      yield* executor.execute(respondEffect, { willRetry: false });
+    }).pipe(Effect.provide(layer));
+    assert.deepEqual(yield* Ref.get(dispatched), [
+      "runtime-request.delivery.confirm:request:respond-delivered",
+    ]);
+  }),
+);
+
+it.effect("records answer delivery failure only on its last attempt", () =>
+  Effect.gen(function* () {
+    const timestamp = DateTime.formatIso(yield* DateTime.now);
+    const dispatched = yield* Ref.make<ReadonlyArray<string>>([]);
+    const layers = [
+      makeExecutorLayer({
+        respond: () =>
+          Effect.fail(
+            new RuntimeRequestService.RuntimeRequestResponseExecutionError({
+              reason: "provider-session-not-active",
+              threadId,
+              providerSessionId: ProviderSessionId.make("provider-session:respond-failed"),
+              requestId: RuntimeRequestId.make("request:respond-failed"),
+            }),
+          ),
+        decorateThreads: (threads) => ({
+          ...threads,
+          dispatch: (command) =>
+            Ref.update(dispatched, (types) => [...types, command.type]).pipe(
+              Effect.as({ sequence: 1, storedEvents: [] }),
+            ),
+        }),
+      }),
+    ];
+    const respondEffect: EffectOutbox.OrchestrationEffectV2 = {
+      id: "effect:respond:failed",
+      commandId: CommandId.make("command:respond:failed"),
+      threadId,
+      request: {
+        type: "runtime-request.respond",
+        providerSessionId: ProviderSessionId.make("provider-session:respond-failed"),
+        requestId: RuntimeRequestId.make("request:respond-failed"),
+        decision: "accept",
+      },
+      status: "running",
+      attemptCount: 1,
+      availableAt: timestamp,
+      leaseOwner: "test-worker",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      completedAt: null,
+      lastError: null,
+    };
+    for (const layer of layers) {
+      yield* Effect.gen(function* () {
+        const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+        yield* Effect.exit(executor.execute(respondEffect, { willRetry: true }));
+        yield* Effect.exit(executor.execute(respondEffect, { willRetry: false }));
+      }).pipe(Effect.provide(layer));
+    }
+    assert.deepEqual(yield* Ref.get(dispatched), ["runtime-request.delivery.fail"]);
   }),
 );
 
