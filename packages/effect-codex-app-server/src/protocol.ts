@@ -14,6 +14,7 @@ import * as Stream from "effect/Stream";
 import * as CodexRpc from "./_generated/meta.gen.ts";
 import * as CodexError from "./errors.ts";
 import { JsonRpcId, JsonRpcResponseEnvelope } from "./_internal/shared.ts";
+import { acknowledgedWrite } from "./_internal/writeCallback.ts"; // nuko:
 const isJsonRpcId = Schema.is(JsonRpcId);
 const isJsonRpcResponseEnvelope = Schema.is(JsonRpcResponseEnvelope);
 const isCodexAppServerError = Schema.is(CodexError.CodexAppServerError);
@@ -628,19 +629,24 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
     );
 
     yield* Stream.fromQueue(outgoing).pipe(
-      // nuko: the sink pulls the drained acknowledgment only after it wrote the payload.
-      Stream.flatMap(({ payload, written }) =>
+      // nuko: a response is acknowledged by its write callback, not by the sink taking it.
+      Stream.flatMap(({ payload, written }): Stream.Stream<string | Uint8Array> =>
         written === undefined
           ? Stream.make(payload)
-          : Stream.make(payload).pipe(
-              Stream.concat(
-                Stream.fromEffect(
-                  Effect.sync(() => outstandingWrites.delete(written)).pipe(
-                    Effect.andThen(Deferred.succeed(written, undefined)),
-                  ),
-                ).pipe(Stream.drain),
-              ),
-            ),
+          : acknowledgedWrite(new TextEncoder().encode(payload), (error) => {
+              outstandingWrites.delete(written);
+              Deferred.doneUnsafe(
+                written,
+                error === undefined
+                  ? Exit.void
+                  : Exit.fail(
+                      new CodexError.CodexAppServerTransportError({
+                        operation: "write-output-stream",
+                        cause: error,
+                      }),
+                    ),
+              );
+            }),
       ),
       Stream.run(options.stdio.stdout()),
       Effect.catchCause((cause) =>

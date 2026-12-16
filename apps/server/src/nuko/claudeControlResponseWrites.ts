@@ -9,7 +9,7 @@ export class ClaudeControlResponseWriteError extends Schema.TaggedError<ClaudeCo
   "ClaudeControlResponseWriteError",
   {
     requestId: Schema.String,
-    reason: Schema.Literals(["write-failed", "process-closed", "timeout"]),
+    reason: Schema.Literals(["write-failed", "process-closed", "timeout", "error-response"]),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -20,17 +20,22 @@ export class ClaudeControlResponseWriteError extends Schema.TaggedError<ClaudeCo
 
 const CONTROL_RESPONSE_PREFIX = '{"type":"control_response"';
 
-const controlResponseRequestId = (chunk: unknown): string | undefined => {
+interface ControlResponse {
+  readonly requestId: string;
+  readonly succeeded: boolean;
+}
+
+const controlResponse = (chunk: unknown): ControlResponse | undefined => {
   if (typeof chunk !== "string" || !chunk.startsWith(CONTROL_RESPONSE_PREFIX)) return undefined;
   try {
     const parsed: unknown = JSON.parse(chunk);
     const response =
       typeof parsed === "object" && parsed !== null ? Reflect.get(parsed, "response") : undefined;
-    const requestId =
-      typeof response === "object" && response !== null
-        ? Reflect.get(response, "request_id")
-        : undefined;
-    return typeof requestId === "string" ? requestId : undefined;
+    if (typeof response !== "object" || response === null) return undefined;
+    const requestId = Reflect.get(response, "request_id");
+    return typeof requestId === "string"
+      ? { requestId, succeeded: Reflect.get(response, "subtype") === "success" }
+      : undefined;
   } catch {
     return undefined;
   }
@@ -80,8 +85,16 @@ export const makeClaudeControlResponseWrites = (
         const callback =
           typeof encodingOrCallback === "function" ? encodingOrCallback : maybeCallback;
         const encoding = typeof encodingOrCallback === "function" ? undefined : encodingOrCallback;
-        const requestId = controlResponseRequestId(chunk);
-        if (requestId === undefined) return write(chunk, encoding, callback);
+        const response = controlResponse(chunk);
+        if (response === undefined) return write(chunk, encoding, callback);
+        const { requestId } = response;
+        if (!response.succeeded) {
+          settle(
+            requestId,
+            Exit.fail(new ClaudeControlResponseWriteError({ requestId, reason: "error-response" })),
+          );
+          return write(chunk, encoding, callback);
+        }
         return write(chunk, encoding, (error) => {
           settle(
             requestId,
