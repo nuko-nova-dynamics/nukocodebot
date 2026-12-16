@@ -635,7 +635,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       const job = await boxJob(
         box,
         "baseline",
-        baselineScript(umask, upstreamMain),
+        baselineScript(umaskThatLetsPnpmHardLinkTheStore, upstreamMain),
         scratch,
         timeoutSeconds,
         node,
