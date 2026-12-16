@@ -1,7 +1,9 @@
 # Security
 
-Report vulnerabilities to [security@t3.codes](mailto:security@t3.codes). The
-[security policy](.github/SECURITY.md) covers disclosure and safe harbor.
+Report vulnerabilities in Nuko through this repository's private vulnerability
+reporting, and ones that also affect upstream T3 Code to
+[security@t3.codes](mailto:security@t3.codes). The
+[security policy](.github/SECURITY.md) covers both.
 
 The rest of this file is for agents and maintainers auditing T3 Code or triaging
 reports. It defines who is trusted with what, which boundaries a real finding
