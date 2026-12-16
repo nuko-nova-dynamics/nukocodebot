@@ -4622,23 +4622,26 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             }
             let response = piUiResponse(pending, requestInput.decision, requestInput.answers);
             const route = pending.customAnswerRoute;
+            let queueFollowUp = () => {}; // nuko: queued only when pi's stdin takes the sentinel
             if (
               route !== undefined &&
               typeof response["value"] === "string" &&
               response["value"].trim().length > 0 &&
               !route.optionLines.includes(response["value"])
             ) {
-              customAnswerFollowUps.set(route.followUpTitlePrefix, [
-                ...(customAnswerFollowUps.get(route.followUpTitlePrefix) ?? []),
-                response["value"],
-              ]);
+              const followUp = response["value"];
+              queueFollowUp = () =>
+                customAnswerFollowUps.set(route.followUpTitlePrefix, [
+                  ...(customAnswerFollowUps.get(route.followUpTitlePrefix) ?? []),
+                  followUp,
+                ]);
               response = { value: route.sentinel };
             }
-            yield* connection.send({
-              type: "extension_ui_response",
-              id: pending.nativeRequestId,
-              ...response,
-            });
+            yield* connection.sendWritten(
+              // nuko: wait until pi's stdin takes the answer
+              { type: "extension_ui_response", id: pending.nativeRequestId, ...response },
+              queueFollowUp,
+            );
             pendingPrompts.delete(String(requestInput.requestId));
             if (pending.expirationFiber !== null) yield* Fiber.interrupt(pending.expirationFiber);
             if (pending.method === "confirm" && requestInput.decision === "acceptForSession") {
@@ -4671,6 +4674,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 updatedAt: resolvedAt,
               },
             });
+            return ProviderAdapter.RuntimeRequestDelivered; // nuko:
           },
           (effect, requestInput) =>
             effect.pipe(

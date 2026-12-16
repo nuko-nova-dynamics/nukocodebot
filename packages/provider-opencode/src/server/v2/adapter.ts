@@ -6184,14 +6184,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             answers !== undefined && decision !== "decline" && decision !== "cancel";
           const delivered = yield* native.type === "permission"
             ? deliver(
-                client.permission
-                  .reply({
-                    sessionID,
-                    requestID: Permission.ID.make(native.id),
-                    decision: decision !== undefined && approves(decision) ? "once" : "reject",
-                    ...(decision === "decline" ? { message: DECLINED } : {}),
-                  })
-                  .pipe(Effect.catchTags(permissionGone)),
+                // nuko: a missing permission or session is not a delivery
+                client.permission.reply({
+                  sessionID,
+                  requestID: Permission.ID.make(native.id),
+                  decision: decision !== undefined && approves(decision) ? "once" : "reject",
+                  ...(decision === "decline" ? { message: DECLINED } : {}),
+                }),
               )
             : deliver(
                 (!hasFormAnswer
@@ -6211,13 +6210,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           yield* forgetRequest(entry);
           if (!delivered) {
             yield* abandonRequest(asker, "answer not delivered");
-            if (native.type === "form" && hasFormAnswer) {
+            if (native.type === "permission" || hasFormAnswer) {
+              // nuko: a permission reply that failed or timed out is a failed delivery
               return yield* new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
                 driver,
                 requestId: requestInput.requestId,
               });
             }
+            return;
           }
+          return ProviderAdapter.RuntimeRequestDelivered; // nuko:
         },
         (effect, requestInput) =>
           effect.pipe(

@@ -5244,7 +5244,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                       { signal },
                     ),
                 ).pipe(Effect.timeout("10 seconds"));
-                return;
+                return ProviderAdapter.RuntimeRequestDelivered; // nuko:
               }
               if (requestInput.decision === undefined) {
                 return yield* protocolError(
@@ -5264,6 +5264,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                     { signal },
                   ),
               ).pipe(Effect.timeout("10 seconds"));
+              return ProviderAdapter.RuntimeRequestDelivered; // nuko:
             },
             (effect, requestInput) =>
               effect.pipe(
