@@ -1,19 +1,26 @@
 import type {
   OrchestrationV2AppThread,
-  OrchestrationV2CheckpointScope,
   OrchestrationV2ProviderSession,
+  OrchestrationV2Run,
   ProviderSessionId,
-  ProviderThreadId,
-  RunId,
 } from "@t3tools/contracts";
-import * as DateTime from "effect/DateTime";
+import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Effect from "effect/Effect";
 
-type NukoCheckpointScope = Pick<
-  OrchestrationV2CheckpointScope,
-  "createdAt" | "cwd" | "kind" | "providerThreadId" | "runId"
+type NukoRun = Pick<
+  OrchestrationV2Run,
+  "completedAt" | "nukoExecutionCwd" | "ordinal" | "startedAt" | "status"
 >;
 type NukoStoredCheckpointScope = { readonly cwd: string };
+
+const nukoLastExecutedWorkspace = (runs: ReadonlyArray<NukoRun>): string | undefined => {
+  let latest: NukoRun | undefined;
+  for (const run of runs) {
+    if (run.status === "queued" || run.startedAt === null) continue;
+    if (latest === undefined || runRanAfter(run, latest)) latest = run;
+  }
+  return latest?.nukoExecutionCwd;
+};
 
 export const nukoQueuedStartSessions = Effect.fn("Nuko.queuedStartSessions")(function* <
   E,
@@ -22,9 +29,7 @@ export const nukoQueuedStartSessions = Effect.fn("Nuko.queuedStartSessions")(fun
 >(input: {
   readonly thread: Pick<OrchestrationV2AppThread, "worktreePath">;
   readonly storedCheckpointScope: NukoStoredCheckpointScope | undefined;
-  readonly providerThreadId: ProviderThreadId;
-  readonly queuedRunId: RunId;
-  readonly checkpointScopes: ReadonlyArray<NukoCheckpointScope>;
+  readonly runs: ReadonlyArray<NukoRun>;
   readonly providerSessions: ReadonlyArray<OrchestrationV2ProviderSession>;
   readonly resolveCwd: Effect.Effect<string | null | undefined, E, R>;
   readonly mapError: (cause: E) => F;
@@ -37,20 +42,7 @@ export const nukoQueuedStartSessions = Effect.fn("Nuko.queuedStartSessions")(fun
           Effect.map((cwd) => cwd ?? input.thread.worktreePath ?? process.cwd()),
           Effect.mapError(input.mapError),
         );
-  const priorScopes = input.checkpointScopes.filter(
-    (scope) =>
-      scope.providerThreadId === input.providerThreadId &&
-      scope.kind === "root_run" &&
-      scope.runId !== input.queuedRunId,
-  );
-  const recordedWorkspace =
-    priorScopes.length > 0
-      ? priorScopes.reduce((latest, scope) =>
-          DateTime.toEpochMillis(scope.createdAt) > DateTime.toEpochMillis(latest.createdAt)
-            ? scope
-            : latest,
-        ).cwd
-      : input.storedCheckpointScope?.cwd;
+  const recordedWorkspace = nukoLastExecutedWorkspace(input.runs);
   const staleSessions = input.providerSessions.filter((session) => {
     if (session.status === "stopped" || session.status === "error") return false;
     if (recordedWorkspace !== undefined) return recordedWorkspace !== executionCwd;

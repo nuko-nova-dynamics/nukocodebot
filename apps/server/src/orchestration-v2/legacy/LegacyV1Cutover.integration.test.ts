@@ -959,6 +959,7 @@ describe("orchestration v2 legacy v1 cutover", () => {
 
             const runs = continued.runs.filter((run) => run.ordinal >= 1);
             assert.equal(runs.at(-1)?.status, "completed");
+            assert.equal(runs.at(-1)?.nukoExecutionCwd, workspace); // nuko:
             assert.equal(continued.providerThreads.length, 1);
             assert.isNotNull(continued.providerThreads[0]?.nativeThreadRef);
             assert.equal(continued.contextHandoffs.length, 1);

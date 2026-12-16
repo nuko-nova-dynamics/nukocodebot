@@ -3417,9 +3417,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         // nuko:
         thread: projection.thread,
         storedCheckpointScope,
-        providerThreadId: storedProviderThread.id,
-        queuedRunId: queuedRun.id,
-        checkpointScopes: projection.checkpointScopes,
+        runs: projection.runs,
         providerSessions: projection.providerSessions,
         resolveCwd: resolveCheckpointCwd(projection.thread, queuedRun.modelSelection),
         mapError: (cause) =>

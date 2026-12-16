@@ -1315,7 +1315,13 @@ it.effect(
         threadId,
         runId: first.id,
         occurredAt: now,
-        payload: { ...first, status: "completed", completedAt: now },
+        payload: {
+          ...first,
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+          nukoExecutionCwd: "/deleted/home",
+        },
       });
       yield* orchestrator.dispatch({
         type: "queue.resume",
@@ -1329,6 +1335,174 @@ it.effect(
         "checkpointScopes",
       ]);
       assert.equal(after.runs.find((run) => run.id === queued.id)?.status, "starting");
+      assert.isFalse(after.providerSessions.some((session) => session.id === oldSessionId));
+      const providerThread = after.providerThreads.find((thread) => thread.id === providerThreadId);
+      assert.isDefined(providerThread?.providerSessionId);
+      assert.notEqual(providerThread?.providerSessionId, oldSessionId);
+      assert.include(
+        after.checkpointScopes.map((scope) => scope.cwd),
+        "/scratch",
+      );
+    }).pipe(Effect.provide(makeTestLayer(undefined, runtimePolicy)));
+  },
+);
+
+it.effect(
+  "replaces the old home's session for a queued turn when a later turn queued after the home was deleted",
+  () => {
+    const runtimePolicy: { cwd?: string } = { cwd: "/deleted/home" };
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("thread:home-deleted-two-queued");
+      const now = yield* DateTime.now;
+      const homeProjectId = ProjectId.make("project:deleted-home");
+      const oldSessionId = ProviderSessionId.make("session:deleted-home-two");
+      const providerThreadId = ProviderThreadId.make("provider-thread:deleted-home-two");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-home-deleted-two-queued"),
+        threadId,
+        projectId: ProjectId.make("project:scratch"),
+        title: "Studio Bot",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "server",
+        botConfig: { enabled: true, muteChildren: false },
+      });
+      const created = yield* projections.getThread(threadId);
+      yield* projections.apply({
+        id: EventId.make("deleted-home-two:home"),
+        type: "thread.metadata-updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          ...created,
+          botConfig: {
+            ...created.botConfig!,
+            homeProject: {
+              environmentId: EnvironmentId.make("env:local"),
+              projectId: homeProjectId,
+            },
+          },
+        },
+      });
+      yield* projections.apply({
+        id: EventId.make("deleted-home-two:session"),
+        type: "provider-session.attached",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: oldSessionId,
+          driver: adapter.driver,
+          providerInstanceId: instanceId,
+          status: "ready",
+          cwd: "/deleted/home",
+          model: modelSelection.model,
+          capabilities: CodexProviderCapabilities,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+      });
+      yield* projections.apply({
+        id: EventId.make("deleted-home-two:provider-thread"),
+        type: "provider-thread.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: providerThreadId,
+          driver: adapter.driver,
+          providerInstanceId: instanceId,
+          providerSessionId: oldSessionId,
+          appThreadId: threadId,
+          ownerNodeId: null,
+          nativeThreadRef: {
+            driver: adapter.driver,
+            nativeId: "native:deleted-home-two",
+            strength: "strong",
+          },
+          nativeConversationHeadRef: null,
+          status: "idle",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 1,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("deleted-home-two:first"),
+        threadId,
+        messageId: MessageId.make("message:deleted-home-two:first"),
+        text: "First turn",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("deleted-home-two:queued"),
+        threadId,
+        messageId: MessageId.make("message:deleted-home-two:queued"),
+        text: "Queued turn",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const before = (yield* projections.getThreadRecords(threadId, ["runs"])).runs;
+      const first = before.find((run) => run.status !== "queued")!;
+      const queued = before.find((run) => run.status === "queued")!;
+      runtimePolicy.cwd = "/scratch";
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("deleted-home-two:queued-later"),
+        threadId,
+        messageId: MessageId.make("message:deleted-home-two:queued-later"),
+        text: "Queued after the home was deleted",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const later = (yield* projections.getThreadRecords(threadId, ["runs"])).runs.find(
+        (run) => run.status === "queued" && run.id !== queued.id,
+      )!;
+      yield* projections.apply({
+        id: EventId.make("deleted-home-two:first-completed"),
+        type: "run.updated",
+        threadId,
+        runId: first.id,
+        occurredAt: now,
+        payload: {
+          ...first,
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+          nukoExecutionCwd: "/deleted/home",
+        },
+      });
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make("deleted-home-two:resume"),
+        threadId,
+      });
+      const after = yield* projections.getThreadRecords(threadId, [
+        "runs",
+        "providerSessions",
+        "providerThreads",
+        "checkpointScopes",
+      ]);
+      assert.equal(after.runs.find((run) => run.id === queued.id)?.status, "starting");
+      assert.equal(after.runs.find((run) => run.id === later.id)?.status, "queued");
       assert.isFalse(after.providerSessions.some((session) => session.id === oldSessionId));
       const providerThread = after.providerThreads.find((thread) => thread.id === providerThreadId);
       assert.isDefined(providerThread?.providerSessionId);
@@ -1474,7 +1648,13 @@ it.effect(
             threadId,
             runId: first.id,
             occurredAt: now,
-            payload: { ...first, status: "completed", completedAt: now },
+            payload: {
+              ...first,
+              status: "completed",
+              startedAt: now,
+              completedAt: now,
+              nukoExecutionCwd: process.cwd(),
+            },
           },
         ],
       });
@@ -1639,7 +1819,13 @@ it.effect("keeps a user's queue hold after moved-workspace background work drain
       threadId,
       runId: first.id,
       occurredAt: now,
-      payload: { ...first, status: "completed", completedAt: now },
+      payload: {
+        ...first,
+        status: "completed",
+        startedAt: now,
+        completedAt: now,
+        nukoExecutionCwd: process.cwd(),
+      },
     });
     yield* orchestrator.dispatch({
       type: "queue.resume",
@@ -1944,7 +2130,13 @@ it.effect(
             threadId: threadB,
             runId: first.id,
             occurredAt: now,
-            payload: { ...first, status: "completed", completedAt: now },
+            payload: {
+              ...first,
+              status: "completed",
+              startedAt: now,
+              completedAt: now,
+              nukoExecutionCwd: folderB,
+            },
           },
         ],
       });
@@ -2096,7 +2288,13 @@ it.effect(
             threadId,
             runId: first.id,
             occurredAt: now,
-            payload: { ...first, status: "completed", completedAt: now },
+            payload: {
+              ...first,
+              status: "completed",
+              startedAt: now,
+              completedAt: now,
+              nukoExecutionCwd: process.cwd(),
+            },
           },
         ],
       });
@@ -2137,6 +2335,305 @@ it.effect(
       const startIndex = effects.findIndex((request) => request.type === "provider-turn.start");
       assert.isAtLeast(detachIndex, 0);
       assert.isBelow(detachIndex, startIndex);
+    }).pipe(
+      Effect.provide(makeTestLayer(undefined, runtimePolicy, backgroundWork, resumableInstanceId)),
+    );
+  },
+);
+
+it.effect("bounds the hold of a provider switch queued after the Bot's home moved", () => {
+  const backgroundWork = { pending: true };
+  const runtimePolicy: { cwd?: string } = { cwd: process.cwd() };
+  const resumableInstanceId = ProviderInstanceId.make("codex-resumable");
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const threadId = ThreadId.make("thread:home-moved-then-switch");
+    const now = yield* DateTime.now;
+    const oldSessionId = ProviderSessionId.make("session:moved-then-switch-old");
+    const providerThreadId = ProviderThreadId.make("provider-thread:moved-then-switch-old");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-home-moved-then-switch"),
+      threadId,
+      projectId: ProjectId.make("project:scratch"),
+      title: "Studio Bot",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "server",
+      botConfig: { enabled: true, muteChildren: false },
+    });
+    yield* providerSessions.open({
+      threadId,
+      providerSessionId: oldSessionId,
+      modelSelection,
+      runtimePolicy: {
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      },
+    });
+    yield* projections.apply({
+      id: EventId.make("moved-then-switch:provider-thread"),
+      type: "provider-thread.updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: providerThreadId,
+        driver: adapter.driver,
+        providerInstanceId: instanceId,
+        providerSessionId: oldSessionId,
+        appThreadId: threadId,
+        ownerNodeId: null,
+        nativeThreadRef: {
+          driver: adapter.driver,
+          nativeId: "native:moved-then-switch",
+          strength: "strong",
+        },
+        nativeConversationHeadRef: null,
+        status: "idle",
+        firstRunOrdinal: 1,
+        lastRunOrdinal: 1,
+        handoffIds: [],
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("moved-then-switch:first"),
+      threadId,
+      messageId: MessageId.make("message:moved-then-switch:first"),
+      text: "First turn",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    runtimePolicy.cwd = "/new-home";
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("moved-then-switch:queued"),
+      threadId,
+      messageId: MessageId.make("message:moved-then-switch:queued"),
+      text: "Queued turn",
+      attachments: [],
+      modelSelection: { ...modelSelection, instanceId: resumableInstanceId },
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const before = (yield* projections.getThreadRecords(threadId, ["runs"])).runs;
+    const first = before.find((run) => run.status !== "queued")!;
+    const queued = before.find((run) => run.status === "queued")!;
+    const heldEvent = yield* awaitEvent(
+      (event) =>
+        event.type === "run.updated" &&
+        event.threadId === threadId &&
+        event.payload.id === queued.id &&
+        (event.payload.queueHeld === true || event.payload.status === "starting"),
+    );
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("moved-then-switch:first-completed"),
+          type: "run.updated",
+          threadId,
+          runId: first.id,
+          occurredAt: now,
+          payload: {
+            ...first,
+            status: "completed",
+            startedAt: now,
+            completedAt: now,
+            nukoExecutionCwd: process.cwd(),
+          },
+        },
+      ],
+    });
+    yield* Fiber.join(heldEvent);
+    const held = (yield* projections.getThreadRecords(threadId, ["runs"])).runs.find(
+      (run) => run.id === queued.id,
+    );
+    assert.equal(held?.status, "queued");
+    assert.isTrue(held?.nukoWorkspaceHeld);
+    const starts: Array<string> = [];
+    yield* orchestrator.streamDomainEvents.pipe(
+      Stream.filter(
+        (event) =>
+          event.type === "run.updated" &&
+          event.threadId === threadId &&
+          event.payload.id === queued.id &&
+          event.payload.status === "starting",
+      ),
+      Stream.runForEach((event) => Effect.sync(() => starts.push(event.id))),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* TestClock.adjust(ProviderSessionManager.DEFAULT_MAX_IDLE_PIN_MS);
+    yield* TestClock.adjust(ProviderSessionManager.DEFAULT_MAX_IDLE_PIN_MS);
+    yield* Effect.yieldNow;
+    const after = yield* projections.getThreadRecords(threadId, ["runs", "providerSessions"]);
+    const started = after.runs.find((run) => run.id === queued.id);
+    assert.equal(started?.status, "starting");
+    assert.isNotTrue(started?.queueHeld);
+    assert.isFalse(after.providerSessions.some((session) => session.id === oldSessionId));
+    assert.lengthOf(starts, 1);
+    const effects = (yield* outbox.listByCommandId(
+      CommandId.make(`command:system:start-queued:${queued.id}`),
+    )).map((effect) => effect.request);
+    const detachIndex = effects.findIndex(
+      (request) =>
+        request.type === "provider-session.detach" && request.providerSessionId === oldSessionId,
+    );
+    const startIndex = effects.findIndex((request) => request.type === "provider-turn.start");
+    assert.isAtLeast(detachIndex, 0);
+    assert.isBelow(detachIndex, startIndex);
+  }).pipe(
+    Effect.provide(makeTestLayer(undefined, runtimePolicy, backgroundWork, resumableInstanceId)),
+  );
+});
+
+it.effect(
+  "keeps a provider-only switch held while the replaced session runs background work",
+  () => {
+    const backgroundWork = { pending: true };
+    const runtimePolicy: { cwd?: string } = { cwd: process.cwd() };
+    const resumableInstanceId = ProviderInstanceId.make("codex-resumable");
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("thread:provider-only-switch");
+      const now = yield* DateTime.now;
+      const oldSessionId = ProviderSessionId.make("session:provider-only-switch-old");
+      const providerThreadId = ProviderThreadId.make("provider-thread:provider-only-switch-old");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-provider-only-switch"),
+        threadId,
+        projectId: ProjectId.make("project:scratch"),
+        title: "Studio Bot",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "server",
+        botConfig: { enabled: true, muteChildren: false },
+      });
+      yield* providerSessions.open({
+        threadId,
+        providerSessionId: oldSessionId,
+        modelSelection,
+        runtimePolicy: {
+          cwd: process.cwd(),
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        },
+      });
+      yield* projections.apply({
+        id: EventId.make("provider-only-switch:provider-thread"),
+        type: "provider-thread.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: providerThreadId,
+          driver: adapter.driver,
+          providerInstanceId: instanceId,
+          providerSessionId: oldSessionId,
+          appThreadId: threadId,
+          ownerNodeId: null,
+          nativeThreadRef: {
+            driver: adapter.driver,
+            nativeId: "native:provider-only-switch",
+            strength: "strong",
+          },
+          nativeConversationHeadRef: null,
+          status: "idle",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 1,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("provider-only-switch:first"),
+        threadId,
+        messageId: MessageId.make("message:provider-only-switch:first"),
+        text: "First turn",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("provider-only-switch:queued"),
+        threadId,
+        messageId: MessageId.make("message:provider-only-switch:queued"),
+        text: "Queued turn",
+        attachments: [],
+        modelSelection: { ...modelSelection, instanceId: resumableInstanceId },
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const before = (yield* projections.getThreadRecords(threadId, ["runs"])).runs;
+      const first = before.find((run) => run.status !== "queued")!;
+      const queued = before.find((run) => run.status === "queued")!;
+      const heldEvent = yield* awaitEvent(
+        (event) =>
+          event.type === "run.updated" &&
+          event.threadId === threadId &&
+          event.payload.id === queued.id &&
+          (event.payload.queueHeld === true || event.payload.status === "starting"),
+      );
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("provider-only-switch:first-completed"),
+            type: "run.updated",
+            threadId,
+            runId: first.id,
+            occurredAt: now,
+            payload: {
+              ...first,
+              status: "completed",
+              startedAt: now,
+              completedAt: now,
+              nukoExecutionCwd: process.cwd(),
+            },
+          },
+        ],
+      });
+      yield* Fiber.join(heldEvent);
+      const held = (yield* projections.getThreadRecords(threadId, ["runs"])).runs.find(
+        (run) => run.id === queued.id,
+      );
+      assert.equal(held?.status, "queued");
+      assert.isTrue(held?.queueHeld);
+      assert.isUndefined(held?.nukoWorkspaceHeld);
+      yield* TestClock.adjust(ProviderSessionManager.DEFAULT_MAX_IDLE_PIN_MS);
+      yield* TestClock.adjust(ProviderSessionManager.DEFAULT_MAX_IDLE_PIN_MS);
+      yield* Effect.yieldNow;
+      const after = yield* projections.getThreadRecords(threadId, ["runs", "providerSessions"]);
+      const stillHeld = after.runs.find((run) => run.id === queued.id);
+      assert.equal(stillHeld?.status, "queued");
+      assert.isTrue(stillHeld?.queueHeld);
+      assert.isTrue(after.providerSessions.some((session) => session.id === oldSessionId));
     }).pipe(
       Effect.provide(makeTestLayer(undefined, runtimePolicy, backgroundWork, resumableInstanceId)),
     );

@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { CheckpointScopeId, ProviderSessionId, ProviderThreadId, RunId } from "@t3tools/contracts";
+import { ProviderSessionId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
@@ -15,29 +15,24 @@ const session = (id: string, cwd: string, shared: boolean) =>
     },
   }) as never;
 
-const scope = (id: string, providerThreadId: ProviderThreadId, runId: RunId, cwd: string) => ({
-  id: CheckpointScopeId.make(id),
-  providerThreadId,
-  runId,
-  kind: "root_run" as const,
-  cwd,
-  createdAt: DateTime.makeUnsafe(0),
+const run = (ordinal: number, cwd?: string) => ({
+  ordinal,
+  status: cwd === undefined ? ("queued" as const) : ("completed" as const),
+  startedAt: cwd === undefined ? null : DateTime.makeUnsafe(ordinal * 1000),
+  completedAt: cwd === undefined ? null : DateTime.makeUnsafe(ordinal * 1000 + 500),
+  ...(cwd === undefined ? {} : { nukoExecutionCwd: cwd }),
 });
 
 const start = (input: {
   readonly sessions: ReadonlyArray<ReturnType<typeof session>>;
-  readonly scopes?: ReadonlyArray<ReturnType<typeof scope>>;
+  readonly runs?: ReadonlyArray<ReturnType<typeof run>>;
   readonly storedCwd?: string;
   readonly executionCwd: string;
-  readonly providerThreadId?: ProviderThreadId;
-  readonly queuedRunId?: RunId;
 }) =>
   nukoQueuedStartSessions({
     thread: { worktreePath: null },
     storedCheckpointScope: input.storedCwd === undefined ? undefined : { cwd: input.storedCwd },
-    providerThreadId: input.providerThreadId ?? ProviderThreadId.make("provider-thread:b"),
-    queuedRunId: input.queuedRunId ?? RunId.make("run:queued"),
-    checkpointScopes: input.scopes ?? [],
+    runs: input.runs ?? [],
     providerSessions: input.sessions as never,
     resolveCwd: Effect.succeed(input.executionCwd),
     mapError: () => "map-error" as const,
@@ -45,15 +40,11 @@ const start = (input: {
 
 it.effect("does not treat a shared session in another thread's folder as a workspace move", () =>
   Effect.gen(function* () {
-    const providerThreadId = ProviderThreadId.make("provider-thread:b");
-    const queuedRunId = RunId.make("run:b:queued");
     const result = yield* start({
       sessions: [session("session:shared", "/folder-a", true)],
-      scopes: [scope("scope:b", providerThreadId, RunId.make("run:b:first"), "/folder-b")],
+      runs: [run(1, "/folder-b"), run(2)],
       storedCwd: "/folder-b",
       executionCwd: "/folder-b",
-      providerThreadId,
-      queuedRunId,
     });
     assert.deepEqual(result.staleSessions(), []);
     assert.equal(
@@ -63,17 +54,13 @@ it.effect("does not treat a shared session in another thread's folder as a works
   }),
 );
 
-it.effect("finds a moved workspace from the thread's recorded checkpoint workspace", () =>
+it.effect("finds a moved workspace from the workspace of the thread's last executed run", () =>
   Effect.gen(function* () {
-    const providerThreadId = ProviderThreadId.make("provider-thread:moved");
-    const queuedRunId = RunId.make("run:moved:queued");
     const result = yield* start({
       sessions: [session("session:old", "/old-home", true)],
-      scopes: [scope("scope:moved", providerThreadId, RunId.make("run:moved:first"), "/old-home")],
+      runs: [run(1, "/old-home"), run(2)],
       storedCwd: "/old-home",
       executionCwd: "/new-home",
-      providerThreadId,
-      queuedRunId,
     });
     assert.deepEqual(
       result.staleSessions().map((candidate) => candidate.id),
@@ -87,13 +74,23 @@ it.effect("finds a moved workspace from the thread's recorded checkpoint workspa
   }),
 );
 
+it.effect("compares against the workspace the latest started run ran in", () =>
+  Effect.gen(function* () {
+    const result = yield* start({
+      sessions: [session("session:new", "/new-home", true)],
+      runs: [run(1, "/old-home"), run(2, "/new-home"), run(3)],
+      storedCwd: "/scratch",
+      executionCwd: "/new-home",
+    });
+    assert.deepEqual(result.staleSessions(), []);
+  }),
+);
+
 it.effect("keeps the session cwd comparison for a session only one thread can use", () =>
   Effect.gen(function* () {
     const result = yield* start({
       sessions: [session("session:exclusive", "/old-home", false)],
       executionCwd: "/new-home",
-      providerThreadId: ProviderThreadId.make("provider-thread:exclusive"),
-      queuedRunId: RunId.make("run:exclusive:queued"),
     });
     assert.deepEqual(
       result.staleSessions().map((candidate) => candidate.id),
@@ -104,16 +101,11 @@ it.effect("keeps the session cwd comparison for a session only one thread can us
 
 it.effect("replaces a shared session in the destination folder when the thread moves into it", () =>
   Effect.gen(function* () {
-    const providerThreadId = ProviderThreadId.make("provider-thread:b-to-a");
     const result = yield* start({
       sessions: [session("session:shared-a", "/folder-a", true)],
-      scopes: [
-        scope("scope:b-to-a", providerThreadId, RunId.make("run:b-to-a:first"), "/folder-b"),
-      ],
+      runs: [run(1, "/folder-b"), run(2)],
       storedCwd: "/folder-b",
       executionCwd: "/folder-a",
-      providerThreadId,
-      queuedRunId: RunId.make("run:b-to-a:queued"),
     });
     assert.deepEqual(
       result.staleSessions().map((candidate) => candidate.id),
