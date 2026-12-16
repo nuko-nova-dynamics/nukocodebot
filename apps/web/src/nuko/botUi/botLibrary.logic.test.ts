@@ -71,11 +71,18 @@ describe("nukoBotLibrarySources", () => {
     completedAt: at,
     updatedAt: at,
   };
-  const user = (id: string, runId: string, createdBy: "user" | "system", scheduled = false) => ({
+  const user = (
+    id: string,
+    runId: string,
+    createdBy: "user" | "system",
+    scheduled = false,
+    ordinal?: number,
+  ) => ({
     item: {
       ...base,
       id: TurnItemId.make(`item-${id}`),
       runId: RunId.make(runId),
+      ordinal: ordinal ?? base.ordinal,
       type: "user_message" as const,
       messageId: MessageId.make(id),
       createdBy,
@@ -86,11 +93,12 @@ describe("nukoBotLibrarySources", () => {
       ...(scheduled ? { scheduledTaskId: ScheduledTaskId.make("routine") } : {}),
     },
   });
-  const reply = (id: string, runId: string, text: string) => ({
+  const reply = (id: string, runId: string, text: string, ordinal?: number) => ({
     item: {
       ...base,
       id: TurnItemId.make(`item-${id}`),
       runId: RunId.make(runId),
+      ordinal: ordinal ?? base.ordinal,
       type: "assistant_message" as const,
       messageId: MessageId.make(id),
       text,
@@ -132,6 +140,70 @@ describe("nukoBotLibrarySources", () => {
       true,
       null,
     );
-    expect(nukoBotLibraryItems(folded).map((e) => e.label)).toEqual(["the notes"]);
+    expect(nukoBotLibraryItems(folded).map((e) => e.label)).toEqual(["the plan", "the notes"]);
+  });
+
+  it("hides a wake turn's private text before the owner's steer and keeps the reply after", () => {
+    const steer = (id: string, ordinal: number) => {
+      const entry = user(id, "wake", "user", false, ordinal);
+      return {
+        item: { ...entry.item, inputIntent: "steer" as const },
+      };
+    };
+    const hidden = nukoBotLibrarySources(
+      [
+        reply("private", "wake", "Private https://private.example/note", 1),
+        steer("steer", 2),
+      ] as never,
+      true,
+      null,
+    );
+    expect(nukoBotLibraryItems(hidden)).toEqual([]);
+    const shown = nukoBotLibrarySources(
+      [
+        reply("private", "wake", "Private https://private.example/note", 1),
+        steer("steer", 2),
+        reply("after", "wake", "Reply https://public.example/plan", 3),
+      ] as never,
+      true,
+      null,
+    );
+    expect(nukoBotLibraryItems(shown).map((e) => e.label)).toEqual(["public.example/plan"]);
+  });
+
+  it("hides a wake turn's private text before a folded card answer and keeps the reply after", () => {
+    const card = {
+      item: {
+        ...base,
+        id: TurnItemId.make("item-card"),
+        runId: RunId.make("wake"),
+        ordinal: 1,
+        type: "user_input_request" as const,
+        requestId: "req-w",
+        questions: [],
+        questionAnswer: { requestId: "req-w", answers: {}, attachmentsByQuestionId: {} },
+      },
+    };
+    const hidden = nukoBotLibrarySources(
+      [
+        card as never,
+        reply("private", "wake", "Private https://private.example/note", 2),
+        user("async-answer:req-w", "wake", "user", false, 3),
+      ] as never,
+      true,
+      null,
+    );
+    expect(nukoBotLibraryItems(hidden)).toEqual([]);
+    const shown = nukoBotLibrarySources(
+      [
+        card as never,
+        reply("private", "wake", "Private https://private.example/note", 2),
+        user("async-answer:req-w", "wake", "user", false, 3),
+        reply("after", "wake", "Reply https://public.example/plan", 4),
+      ] as never,
+      true,
+      null,
+    );
+    expect(nukoBotLibraryItems(shown).map((e) => e.label)).toEqual(["public.example/plan"]);
   });
 });

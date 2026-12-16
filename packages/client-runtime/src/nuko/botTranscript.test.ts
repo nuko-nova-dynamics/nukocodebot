@@ -158,10 +158,16 @@ describe("nukoBotPresence", () => {
 });
 
 describe("nukoBotReplies", () => {
-  const user = (id: string, runId: string, inputIntent?: string): NukoBotReplyLine => ({
+  const user = (
+    id: string,
+    runId: string,
+    inputIntent?: string,
+    ordinal?: number,
+  ): NukoBotReplyLine => ({
     role: "user",
     id,
     runId,
+    ordinal,
     text: id,
     inputIntent,
   });
@@ -203,14 +209,42 @@ describe("nukoBotReplies", () => {
     }
   });
 
-  it("finds answers only in a turn that a loaded chat message started (#318)", () => {
+  it("hides text before the owner's join in a wake turn and keeps replies after it", () => {
+    const steer = user("steer", "wake", "steer", 2);
+    expect(
+      replies([{ role: "work", ordinal: 0 }, bot("private", "wake", { ordinal: 1 }), steer]),
+    ).toEqual({ last: [], answered: [] });
+    expect(
+      replies([
+        { role: "work", ordinal: 0 },
+        bot("private", "wake", { ordinal: 1 }),
+        steer,
+        bot("reply", "wake", { ordinal: 3 }),
+      ]),
+    ).toEqual({ last: ["reply"], answered: [] });
+    expect(
+      replies([
+        bot("private", "wake", { ordinal: 1 }),
+        steer,
+        bot("answer", "wake", { ordinal: 3 }),
+        user("steer-again", "wake", "steer", 4),
+      ]).answered,
+    ).toEqual(["answer"]);
+    expect(replies([bot("private", "wake", { ordinal: 1 })])).toEqual({
+      last: ["private"],
+      answered: [],
+    });
+  });
+
+  it("finds answers only after a loaded chat input has joined the turn", () => {
     const steer = user("steer", "chat", "steer");
-    // A wake turn the user joined, and turns whose start is above the loaded lines.
     expect(
       replies([work, bot("note", "wake"), user("join", "wake"), bot("wake-reply", "wake")])
         .answered,
     ).toEqual([]);
     expect(replies([bot("answer", "chat"), steer, bot("reply", "chat")]).answered).toEqual([]);
-    expect(replies([steer, bot("answer", "chat"), user("join", "chat")]).answered).toEqual([]);
+    expect(replies([steer, bot("answer", "chat"), user("join", "chat")]).answered).toEqual([
+      "answer",
+    ]);
   });
 });

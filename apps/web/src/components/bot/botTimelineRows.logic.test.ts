@@ -6,11 +6,15 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  TurnItemId,
+  type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { TimelineEntry } from "../../session-logic";
+import { deriveTimelineEntriesFromVisibleTurnItems, type TimelineEntry } from "../../session-logic";
 import { computeStableMessagesTimelineRows } from "../chat/MessagesTimeline.logic";
 import {
   BOT_TIMELINE_WINDOW_SIZE,
@@ -589,6 +593,88 @@ describe("deriveBotTimelineRows", () => {
       new Set(["q-aged-out"]),
     );
     expect(agedOutRows.map((row) => row.id)).toEqual(["nuko-question-answer:q-truly-unanchored"]);
+  });
+
+  it("hides a wake turn's text before the owner's steer or folded card answer and keeps replies after", () => {
+    const timestamp = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
+    const wake = RunId.make("wake-turn");
+    const base = {
+      threadId: ThreadId.make("bot"),
+      runId: wake,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      status: "completed" as const,
+      title: null,
+      startedAt: timestamp,
+      completedAt: timestamp,
+      updatedAt: timestamp,
+    };
+    const visible = (
+      item: OrchestrationV2TurnItem,
+      position: number,
+    ): OrchestrationV2ProjectedTurnItem => ({
+      position,
+      visibility: "local",
+      sourceThreadId: ThreadId.make("bot"),
+      sourceItemId: item.id,
+      item,
+    });
+    const assistant = (id: string, ordinal: number, text: string): OrchestrationV2TurnItem => ({
+      ...base,
+      id: TurnItemId.make(id),
+      ordinal,
+      type: "assistant_message",
+      messageId: MessageId.make(id),
+      text,
+      streaming: false,
+    });
+    const user = (
+      id: string,
+      ordinal: number,
+      inputIntent: "turn_start" | "steer",
+    ): OrchestrationV2TurnItem => ({
+      ...base,
+      id: TurnItemId.make(id),
+      ordinal,
+      type: "user_message",
+      messageId: MessageId.make(id),
+      createdBy: "user",
+      creationSource: "web",
+      inputIntent,
+      text: id,
+      attachments: [],
+    });
+    const rows = (items: ReadonlyArray<OrchestrationV2TurnItem>) => {
+      const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: items.map((item, position) => visible(item, position)),
+        optimisticMessages: [],
+      });
+      return chatRows({ timelineEntries, isWorking: false }).map((row) => row.id);
+    };
+
+    const steer = user("steer", 2, "steer");
+    expect(rows([assistant("private", 1, "Private note"), steer])).toEqual(["steer"]);
+    expect(
+      rows([assistant("private", 1, "Private note"), steer, assistant("after", 3, "Reply")]),
+    ).toEqual(["steer", "after"]);
+
+    const card: OrchestrationV2TurnItem = {
+      ...base,
+      id: TurnItemId.make("card"),
+      ordinal: 1,
+      type: "user_input_request",
+      requestId: "req-w",
+      questions: [],
+      questionAnswer: { requestId: "req-w", answers: {}, attachmentsByQuestionId: {} },
+    } as unknown as OrchestrationV2TurnItem;
+    const answer = user("async-answer:req-w", 3, "steer");
+    expect(rows([card, assistant("private", 2, "Private note"), answer])).toEqual(["card"]);
+    expect(
+      rows([card, assistant("private", 2, "Private note"), answer, assistant("after", 4, "Reply")]),
+    ).toEqual(["card", "after"]);
   });
 
   it("scopes synthetic Bot greeting and presence row ids per threadId", () => {

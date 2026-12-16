@@ -166,6 +166,14 @@ export type TimelineEntry = (
 ) & {
   readonly attempt?: TimelineAttempt;
   readonly historyOrdinal?: number;
+  readonly nukoCardAnswer?:
+    | {
+        readonly folded: true;
+        readonly id: string;
+        readonly runId: RunId | null;
+        readonly ordinal: number;
+      }
+    | { readonly folded: false };
 };
 
 export function workLogEntryIsToolLike(entry: WorkLogEntry): boolean {
@@ -658,6 +666,21 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         : [],
     ),
   );
+  const answerItemByKey = new Map<string, OrchestrationV2TurnItem>();
+  for (const { item } of input.visibleTurnItems) {
+    if (item.type === "user_message") answerItemByKey.set(item.messageId, item);
+  }
+  const cardAnswerMetaFor = (item: OrchestrationV2TurnItem): TimelineEntry["nukoCardAnswer"] => {
+    if (item.type !== "user_input_request" || !item.questionAnswer) return undefined;
+    const answer = answerItemByKey.get(`async-answer:${item.questionAnswer.requestId}`);
+    if (answer === undefined || answer.type !== "user_message") return undefined;
+    if (
+      foldedAnswerRunIdByMessageId.get(answer.messageId) === answer.runId &&
+      answer.runId === item.runId
+    )
+      return { folded: true, id: answer.messageId, runId: answer.runId, ordinal: answer.ordinal };
+    return { folded: false };
+  };
   for (const row of input.visibleTurnItems) {
     const { item } = row;
     if (turnItemIsWorkspacePreparation(item) && !item.deferredWork) continue;
@@ -826,11 +849,13 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       continue;
     }
 
+    const cardAnswer = cardAnswerMetaFor(item);
     entries.push({
       id: item.id,
       kind: "work",
       createdAt,
       entry: projectedWorkEntry(row, input.resolve ?? mSource, input.locale),
+      ...(cardAnswer === undefined ? {} : { nukoCardAnswer: cardAnswer }),
       ...attemptMetadata,
     });
 

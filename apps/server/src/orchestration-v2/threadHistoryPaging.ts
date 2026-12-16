@@ -874,10 +874,43 @@ function shownBotWindowAssistantIds<Row extends HistoryRow>(
   chatRunIds?: ReadonlySet<string>,
   activeRunId?: string | null,
 ): ReadonlySet<string> {
+  const firstChatPositionByRun = new Map<string, number>();
+  for (const row of candidates) {
+    const item = row.item;
+    if (
+      item.type !== "user_message" ||
+      item.runId == null ||
+      !isBotChatReplyInput({
+        id: item.messageId,
+        createdBy: item.createdBy ?? "user",
+        creationSource: item.creationSource,
+        idleCompaction: item.idleCompaction,
+        scheduledTaskId: item.scheduledTaskId,
+        senderThreadId: item.senderThreadId,
+        linkedSender: item.linkedSender,
+      })
+    )
+      continue;
+    const ordinal = item.ordinal;
+    if (ordinal === undefined) continue;
+    const current = firstChatPositionByRun.get(item.runId);
+    if (current === undefined || ordinal < current) firstChatPositionByRun.set(item.runId, ordinal);
+  }
+  for (const row of candidates) {
+    const item = row.item;
+    if (
+      item.type !== "user_input_request" ||
+      item.runId == null ||
+      !(item.hasQuestionAnswer === true || item.questionAnswer !== undefined) ||
+      firstChatPositionByRun.has(item.runId)
+    )
+      continue;
+    const ordinal = item.ordinal;
+    if (ordinal === undefined) continue;
+    firstChatPositionByRun.set(item.runId, ordinal);
+  }
   const lastByRun = new Map<string, string>();
   const answered = new Set<string>();
-  const seenRunIds = new Set<string>();
-  const chatStartedRunIds = new Set<string>();
   let answer: { readonly id: string; readonly runId: string } | null = null;
   for (const row of candidates) {
     const item = row.item;
@@ -887,26 +920,13 @@ function shownBotWindowAssistantIds<Row extends HistoryRow>(
       continue;
     }
     const runId = item.runId ?? null;
-    if (runId !== null && !seenRunIds.has(runId)) {
-      seenRunIds.add(runId);
-      const steer = item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer";
-      if (
-        item.type === "user_message" &&
-        !steer &&
-        isBotChatReplyInput({
-          id: item.messageId,
-          createdBy: item.createdBy ?? "user",
-          creationSource: item.creationSource,
-          idleCompaction: item.idleCompaction,
-          scheduledTaskId: item.scheduledTaskId,
-          senderThreadId: item.senderThreadId,
-          linkedSender: item.linkedSender,
-        })
-      ) {
-        chatStartedRunIds.add(runId);
-      }
-    }
     if (item.type === "assistant_message") {
+      const joinedAt = runId === null ? undefined : firstChatPositionByRun.get(runId);
+      const ordinal = item.ordinal;
+      if (joinedAt !== undefined && ordinal !== undefined && ordinal < joinedAt) {
+        answer = null;
+        continue;
+      }
       if (
         runId === null ||
         (chatRunIds !== undefined && !chatRunIds.has(runId)) ||
@@ -922,7 +942,10 @@ function shownBotWindowAssistantIds<Row extends HistoryRow>(
         (item.status === undefined || item.status === "completed") &&
         item.phase !== "commentary" &&
         item.delivery !== "async";
-      answer = finished && chatStartedRunIds.has(runId) ? { id: key, runId } : null;
+      answer =
+        finished && joinedAt !== undefined && ordinal !== undefined && ordinal > joinedAt
+          ? { id: key, runId }
+          : null;
     } else {
       if (answer !== null && runId === answer.runId) answered.add(answer.id);
       answer = null;

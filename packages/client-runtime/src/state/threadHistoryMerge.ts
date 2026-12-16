@@ -906,6 +906,7 @@ function collectShownBotReplies(
         role: "user",
         id,
         runId: item.runId,
+        ordinal: item.ordinal,
         text: item.text,
         inputIntent: item.inputIntent,
       });
@@ -915,6 +916,7 @@ function collectShownBotReplies(
         role: "assistant",
         id: String(item.id),
         runId: item.runId,
+        ordinal: item.ordinal,
         text: item.text,
         streaming: item.streaming,
         status: item.status,
@@ -922,7 +924,7 @@ function collectShownBotReplies(
         delivery: item.delivery,
       });
     } else if (item.type !== "reasoning" && item.type !== "todo_list") {
-      lines.push({ role: "work" });
+      lines.push({ role: "work", ordinal: item.ordinal });
     }
   }
   return nukoBotReplies(lines, chatInputIds);

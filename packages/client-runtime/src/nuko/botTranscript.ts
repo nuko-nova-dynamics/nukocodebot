@@ -161,6 +161,7 @@ export type NukoBotReplyLine =
       readonly id: string;
       readonly runId: string | null;
       readonly text: string;
+      readonly ordinal?: number | undefined;
       /** How a user message entered its turn: a steer joins a running one. */
       readonly inputIntent?: string | undefined;
       readonly streaming?: boolean;
@@ -171,11 +172,11 @@ export type NukoBotReplyLine =
       /** `async`: an alert the provider sent mid-turn, apart from the turn's answer. */
       readonly delivery?: string | undefined;
     }
-  | { readonly role: "work" };
+  | { readonly role: "work"; readonly ordinal?: number | undefined };
 
 /**
- * The Bot's replies: each turn's last message with text (`last`), and, in a turn a loaded chat
- * input started, completed text that the turn's next message directly follows (`answered`). A
+ * The Bot's replies: each turn's last message with text (`last`), and completed text that the
+ * loaded chat input's turn's next message directly follows after the owner joined (`answered`). A
  * tool call between them, or the provider calling it commentary, makes the text narration.
  */
 export function nukoBotReplies(
@@ -183,34 +184,41 @@ export function nukoBotReplies(
   /** The user's or another agent's chat messages (`isBotChatMessage`). */
   chatInputIds: ReadonlySet<string>,
 ): { readonly last: ReadonlySet<string>; readonly answered: ReadonlySet<string> } {
+  const ordered = [...lines]
+    .map((line, index) => ({ line, index, position: line.ordinal ?? index }))
+    .sort((left, right) => left.position - right.position || left.index - right.index);
+  const firstChatPositionByRun = new Map<string, number>();
+  for (const { line, position } of ordered) {
+    if (line.role !== "user" || line.runId === null || !chatInputIds.has(line.id)) continue;
+    const current = firstChatPositionByRun.get(line.runId);
+    if (current === undefined || position < current)
+      firstChatPositionByRun.set(line.runId, position);
+  }
   const lastByRun = new Map<string, string>();
   const answered = new Set<string>();
-  // A wake or routine turn's text before a chat message joined it is private, and the clients
-  // cannot place every join yet, so only turns a loaded chat message started have answers.
-  const seenRunIds = new Set<string>();
-  const chatStartedRunIds = new Set<string>();
   let answer: { readonly id: string; readonly runId: string | null } | null = null;
-  for (const line of lines) {
+  for (const { line, position } of ordered) {
     if (line.role === "work") {
       answer = null;
       continue;
     }
-    if (line.runId !== null && !seenRunIds.has(line.runId)) {
-      seenRunIds.add(line.runId);
-      const steer = line.inputIntent === "steer" || line.inputIntent === "promoted_queued_to_steer";
-      if (line.role === "user" && chatInputIds.has(line.id) && !steer) {
-        chatStartedRunIds.add(line.runId);
-      }
-    }
     if (line.role === "assistant") {
       if (line.text.trim() === "") continue;
+      const joinedAt = line.runId === null ? undefined : firstChatPositionByRun.get(line.runId);
+      if (joinedAt !== undefined && position < joinedAt) {
+        answer = null;
+        continue;
+      }
       lastByRun.set(line.runId ?? line.id, line.id);
       const finished =
         line.streaming !== true &&
         (line.status === undefined || line.status === "completed") &&
         line.phase !== "commentary" &&
         line.delivery !== "async";
-      answer = finished && line.runId !== null && chatStartedRunIds.has(line.runId) ? line : null;
+      answer =
+        finished && line.runId !== null && joinedAt !== undefined && position > joinedAt
+          ? line
+          : null;
     } else if (line.role === "user") {
       if (answer !== null && line.runId === answer.runId) answered.add(answer.id);
       answer = null;
