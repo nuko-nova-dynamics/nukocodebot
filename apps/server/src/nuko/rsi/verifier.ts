@@ -180,7 +180,7 @@ export interface RsiVerifierUsage {
   readonly model?: string | undefined;
   readonly inputTokens?: number | undefined;
   readonly outputTokens?: number | undefined;
-  readonly usdCost?: number | undefined;
+  readonly usdCost?: number | null | undefined;
 }
 
 export interface RunRsiVerifierStepInput {

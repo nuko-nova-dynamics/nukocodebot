@@ -41,6 +41,13 @@ const clip = (text: string | null | undefined, max = FIELD_MAX_CHARS) => {
   return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 };
 
+const usdCostOf = (usage: TextGenerationUsage) =>
+  usage.costUsd !== undefined
+    ? usage.costUsd
+    : (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0) > 0
+      ? undefined
+      : null;
+
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
 export const rsiAutoVerifierPrompt = (
@@ -140,6 +147,7 @@ export const makeRsiAutoVerifier =
         });
       }
       let usage: TextGenerationUsage = {};
+      onUsage?.({ model: selection.model, usdCost: null });
       const answer = yield* deps
         .generate({
           modelSelection: selection,
@@ -151,7 +159,7 @@ export const makeRsiAutoVerifier =
               model: selection.model,
               inputTokens: reported.inputTokens,
               outputTokens: reported.outputTokens,
-              usdCost: reported.costUsd,
+              usdCost: usdCostOf(reported),
             });
           },
         })
@@ -178,6 +186,6 @@ export const makeRsiAutoVerifier =
         inputTokens: usage.inputTokens ?? 0,
         outputTokens: usage.outputTokens ?? 0,
         cachedTokens: 0,
-        ...(usage.costUsd === undefined ? {} : { usdCost: usage.costUsd }),
+        usdCost: usdCostOf(usage),
       } satisfies RsiVerifierRunResult;
     });

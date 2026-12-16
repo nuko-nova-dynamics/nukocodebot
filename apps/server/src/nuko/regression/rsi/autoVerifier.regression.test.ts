@@ -16,8 +16,10 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import ScheduledTasksMigration from "../../../persistence/Migrations/OrchestrationV2/ScheduledTasks.ts";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
+import { ProviderInstanceRegistry } from "../../../provider/ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "../../../provider/ProviderRegistry.ts";
 import { TextGeneration } from "../../../textGeneration/TextGeneration.ts";
+import { TextGenerators } from "../../../textGeneration/TextGenerators.ts";
 import { ensureRoutineTables } from "../../routines/routineStore.ts";
 import * as RsiService from "../../rsi/RsiService.ts";
 import {
@@ -36,6 +38,11 @@ const BOT_MODEL: ModelSelection = {
 const CLAUDE_MODEL: ModelSelection = {
   instanceId: ProviderInstanceId.make("claude_sec"),
   model: "claude-model",
+};
+
+const CODEX_MODEL: ModelSelection = {
+  instanceId: ProviderInstanceId.make("codex"),
+  model: "codex-model",
 };
 
 const DISABLED_MODEL: ModelSelection = {
@@ -83,6 +90,7 @@ const saveDream = (input: {
   });
 
 let duringCall: Effect.Effect<void> = Effect.void;
+let reportsUsage = true;
 
 const productionLayer = (
   verdict: "approve" | "reject" | "unsure",
@@ -114,7 +122,7 @@ const productionLayer = (
       Layer.succeed(TextGeneration, {
         generateDayReview: (input: DayReviewGenerationInput) => {
           calls.push(input);
-          input.onUsage?.({ inputTokens: 900, outputTokens: 40, costUsd: 0 });
+          if (reportsUsage) input.onUsage?.({ inputTokens: 900, outputTokens: 40, costUsd: 0 });
           return duringCall.pipe(
             Effect.as({
               findings: [
@@ -141,9 +149,21 @@ const productionLayer = (
           provider("opencode", "opencode"),
           provider("opencode_off", "opencode", false),
           provider("claude_sec", "claudeAgent"),
+          provider("codex", "codex"),
         ] as never),
       } as never),
     ),
+    Layer.provide(
+      Layer.succeed(ProviderInstanceRegistry, {
+        getInstance: (instanceId: string) =>
+          Effect.succeed({
+            enabled: true,
+            textGeneration:
+              instanceId === "codex" ? {} : { generateDayReview: () => Effect.die("unused") },
+          }),
+      } as never),
+    ),
+    Layer.provide(Layer.succeed(TextGenerators, { runner: () => Effect.undefined } as never)),
     Layer.provide(NodeServices.layer),
   );
 
@@ -491,5 +511,40 @@ it.effect("#683 recovery leaves a software change for a reviewer who can read it
     assert.strictEqual(item?.holdoutPassed, true);
     assert.lengthOf(calls, 0);
     assert.strictEqual(item?.verifierVerdict, "pending");
+  }).pipe(Effect.provide(productionLayer("approve", calls)));
+});
+
+// Regression for #683
+it.effect("#683 a Bot whose model cannot run without tools verifies on its dream's model", () => {
+  const calls: Array<DayReviewGenerationInput> = [];
+  return Effect.gen(function* () {
+    const rsi = yield* RsiService.RsiService;
+    yield* saveDream({ ownModel: true, model: BOT_MODEL });
+    const proposal = yield* proposeSafeDreamHypothesis;
+
+    yield* rsi.reconcile();
+
+    const item = (yield* rsi.getBotSnapshot(BOT)).improvements.find((i) => i.id === proposal.id);
+    assert.strictEqual(item?.stage, "verified");
+    assert.lengthOf(calls, 1);
+    assert.deepStrictEqual(calls[0]?.modelSelection, BOT_MODEL);
+  }).pipe(Effect.provide(productionLayer("approve", calls, CODEX_MODEL)));
+});
+
+// Regression for #683
+it.effect("#683 a verifier call that reports no usage blocks further spend as unpriced", () => {
+  const calls: Array<DayReviewGenerationInput> = [];
+  return Effect.gen(function* () {
+    const rsi = yield* RsiService.RsiService;
+    const sql = yield* SqlClient.SqlClient;
+    reportsUsage = false;
+    const proposal = yield* proposeSafeDreamHypothesis;
+
+    yield* rsi.reconcile().pipe(Effect.ensuring(Effect.sync(() => (reportsUsage = true))));
+
+    const item = (yield* rsi.getBotSnapshot(BOT)).improvements.find((i) => i.id === proposal.id);
+    assert.strictEqual(item?.stage, "verified");
+    const spend = yield* readRsiExperimentTelemetry24h(sql, BOT);
+    assert.strictEqual(spend.todayUnpricedTurns, 1);
   }).pipe(Effect.provide(productionLayer("approve", calls)));
 });

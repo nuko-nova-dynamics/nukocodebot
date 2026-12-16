@@ -51,11 +51,14 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../../config.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { forkParkedFiber } from "../../serverActivation.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
+import { TextGenerators } from "../../textGeneration/TextGenerators.ts";
 import { NukoBotChat } from "../botChat/BotChatService.ts";
+import { canGenerateDayReview } from "../dayReview/generation.ts";
 import { NukoRestartPause } from "../restartPause.ts";
 import { makeRsiAutoVerifier, type RsiAutoVerifierDeps } from "./autoVerifier.ts";
 import {
@@ -893,10 +896,14 @@ const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* 
   const generation = yield* Effect.serviceOption(TextGeneration);
   const providers = yield* Effect.serviceOption(ProviderRegistry);
   const fs = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const instances = yield* Effect.serviceOption(ProviderInstanceRegistry);
+  const textGenerators = yield* Effect.serviceOption(TextGenerators);
   if (
     Option.isNone(generation) ||
     generation.value.generateDayReview === undefined ||
     Option.isNone(providers) ||
+    Option.isNone(instances) ||
+    Option.isNone(textGenerators) ||
     Option.isNone(projectionsOpt) ||
     Option.isNone(fs)
   ) {
@@ -940,15 +947,18 @@ const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* 
       const own = yield* botModel(item.botThreadId);
       if (own === null) return null;
       const list = yield* providers.value.getProviders;
-      const usable = (selection: ModelSelection) => {
+      for (const selection of [own, ...(yield* dreamModels(item.botThreadId))]) {
         const provider = list.find((entry) => entry.instanceId === selection.instanceId);
-        return (
+        if (
           provider !== undefined &&
           provider.driver !== "claudeAgent" &&
-          nukoProviderTrouble(provider, selection.model) === null
-        );
-      };
-      return [own, ...(yield* dreamModels(item.botThreadId))].find(usable) ?? null;
+          nukoProviderTrouble(provider, selection.model) === null &&
+          (yield* canGenerateDayReview(instances.value, textGenerators.value, selection.instanceId))
+        ) {
+          return selection;
+        }
+      }
+      return null;
     }),
     generate: (input) =>
       fs.value.makeTempDirectoryScoped({ prefix: "nuko-rsi-verifier-" }).pipe(
@@ -2778,6 +2788,11 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
   const runImprovementVerification: RsiServiceShape["runImprovementVerification"] = Effect.fn(
     "NukoRsi.runImprovementVerification",
   )(function* (input: RsiRunVerificationInput) {
+    const startMeta = yield* getImprovementApprovalMeta(
+      sql,
+      input.botThreadId,
+      input.improvementId,
+    ).pipe(Effect.orElseSucceed(() => null));
     const item = yield* getImprovement(sql, input.botThreadId, input.improvementId).pipe(
       Effect.mapError(sqlErr),
     );
@@ -2797,9 +2812,6 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       });
     }
 
-    const startMeta = yield* getImprovementApprovalMeta(sql, input.botThreadId, item.id).pipe(
-      Effect.orElseSucceed(() => null),
-    );
     const evaluatedRevision = startMeta?.approvalRevision;
     if (input.automatic === true) {
       if (
