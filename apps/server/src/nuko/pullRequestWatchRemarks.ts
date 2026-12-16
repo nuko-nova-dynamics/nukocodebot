@@ -12,7 +12,7 @@ const FINDING_MARKERS: ReadonlyArray<RegExp> = [
   /<!-- (?:severity:|cr-comment:v1:|actionable-inline:)/u,
   /Outside diff range (?:and nitpick )?comments/iu,
   /Actionable comments posted:\D{0,8}[1-9]/iu,
-  /Potential issue/iu,
+  /(?<!\b(?:no|0|zero)\s+)Potential issue/iu,
   /^\s*\d+[.)]\s.*?[\w-]+\.[a-z][\w]*(?::\d+|#L\d+)/mu,
 ];
 
@@ -20,6 +20,7 @@ const NO_FINDING_MARKERS: ReadonlyArray<RegExp> = [
   /^<!-- codex-pull-request-review-summary -->/u,
   /Didn't find any major issues/iu,
   /\bNo (?:issues|problems|findings) (?:were )?(?:found|detected)/iu,
+  /\b(?:no|0|zero)\s+potential issues?\b/iu,
   /No actionable comments/iu,
   /Actionable comments posted:\D{0,8}0\b/iu,
   /generated no (?:new )?comments/iu,

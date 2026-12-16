@@ -170,6 +170,8 @@ describe("pull request watch wakes", () => {
       "No issues found.",
       "LGTM 👍",
       "Copilot reviewed 3 out of 3 changed files in this pull request and generated no comments.",
+      "No potential issues found.",
+      "Found 0 potential issues in this change.",
     ];
     const reviews = bodies.map((body, index) =>
       remark("coderabbitai[bot]", {
@@ -180,6 +182,11 @@ describe("pull request watch wakes", () => {
       }),
     );
     assert.deepEqual(evaluate(reviews), []);
+    const issueComment = remark("coderabbitai[bot]", {
+      id: "quiet-issue-comment",
+      body: "No potential issues found.",
+    });
+    assert.deepEqual(evaluate([issueComment]), []);
   });
 
   it("wakes for a bot review body it cannot classify", () => {
