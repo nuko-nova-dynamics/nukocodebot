@@ -91,27 +91,32 @@ function OptionRow(props: {
     <>
       <View
         className={cn(
-          "mt-px size-6 items-center justify-center rounded-md border",
+          "mt-px min-h-6 min-w-6 items-center justify-center rounded-md border px-1",
           filled ? "border-primary bg-primary" : "border-border",
         )}
       >
+        <Text
+          className={cn(
+            "font-sans text-xs",
+            checkbox && filled
+              ? "text-transparent"
+              : filled
+                ? "text-primary-foreground"
+                : "text-foreground-muted",
+          )}
+        >
+          {props.letter}
+        </Text>
         {checkbox && filled ? (
-          <SymbolView
-            name="checkmark"
-            size={Platform.OS === "android" ? 16 : 12}
-            tintColorClassName="accent-primary-foreground"
-            type="monochrome"
-          />
-        ) : (
-          <Text
-            className={cn(
-              "font-sans text-xs",
-              filled ? "text-primary-foreground" : "text-foreground-muted",
-            )}
-          >
-            {props.letter}
-          </Text>
-        )}
+          <View className="absolute inset-0 items-center justify-center">
+            <SymbolView
+              name="checkmark"
+              size={Platform.OS === "android" ? 16 : 12}
+              tintColorClassName="accent-primary-foreground"
+              type="monochrome"
+            />
+          </View>
+        ) : null}
       </View>
       <View className="min-w-0 flex-1">{props.children}</View>
     </>

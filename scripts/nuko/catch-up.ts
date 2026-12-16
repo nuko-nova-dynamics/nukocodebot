@@ -9,6 +9,7 @@ import {
   fetchUpstream,
   firstAccepted,
   hasUnacceptedUpstream,
+  nightAlreadyAccepted,
   publishAcceptance,
   publishCatchUp,
   readAcceptance,
@@ -26,6 +27,7 @@ import {
   beginCatchUpLease,
   buildHosts,
   catchUpCycle,
+  easternNight,
   checked,
   commandError,
   commandLog,
@@ -400,10 +402,12 @@ await job(
         const beforePushMain = git(cwd, "rev-parse", "refs/remotes/origin/main");
         if (!ancestor(cwd, commit, beforePushMain))
           throw new Error(`Nuko main moved away from ${commit} while verification ran.`);
-        publishAcceptance(cwd, commit, upstreamMain, ref);
+        const acceptedNight = easternNight(new Date(result.at));
+        publishAcceptance(cwd, commit, upstreamMain, ref, acceptedNight);
         atomicJson(NodePath.join(folder, "accepted.json"), {
           commit,
           upstream: { main: upstreamMain },
+          night: acceptedNight,
         });
         gitFetch(cwd, "--no-tags", "origin", refspec("main"));
         const currentMain = git(cwd, "rev-parse", "refs/remotes/origin/main");
@@ -558,6 +562,19 @@ await job(
         const previous = record?.upstream.main ?? firstAccepted.main;
         if (!ancestor(repo, previous, base) || !ancestor(repo, previous, tips.main))
           throw new Error(`Upstream main no longer includes the last accepted commit ${previous}.`);
+        if (
+          values.night !== undefined &&
+          nightAlreadyAccepted({
+            event: process.env.GITHUB_EVENT_NAME,
+            night: values.night,
+            record,
+          })
+        ) {
+          const message = `Night ${values.night} was already accepted (${record!.commit}). Nothing to merge.`;
+          note(message);
+          console.log(message);
+          return undefined;
+        }
         if (ancestor(repo, tips.main, previous)) {
           const message = `Nuko main already includes upstream main ${tips.main}. Nothing to merge.`;
           note(message);
@@ -571,7 +588,7 @@ await job(
           : base;
         state = {
           cycle,
-          night: result.night,
+          night: values.night ?? easternNight(new Date(result.at)),
           repo,
           base,
           checkBase,
@@ -813,6 +830,7 @@ await job(
         commit,
         base,
         upstreamMain: tips.main,
+        night: prepared.night,
         acceptance: prepared.acceptance,
         moves: prepared.mainMoves ?? 0,
         maxMoves: maxMainMoves,
@@ -833,6 +851,7 @@ await job(
       atomicJson(NodePath.join(folder, "accepted.json"), {
         commit: published.commit,
         upstream: { main: tips.main },
+        night: prepared.night,
       });
       note(`Published ${published.commit} (tree ${published.tree}).`);
       console.log(`Published ${published.commit}.`);

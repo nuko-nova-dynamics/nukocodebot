@@ -8,7 +8,11 @@ import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
-import { withMessageSenderNote } from "@t3tools/contracts";
+import {
+  nukoPlainBotTurn,
+  nukoStripOwnerAuthority,
+  withMessageSenderNote,
+} from "@t3tools/contracts"; // nuko:
 
 import * as Config from "effect/Config";
 
@@ -152,12 +156,34 @@ export function limitCommandOutput(item: OrchestrationV2TurnItem): Orchestration
 
 export function historicalMessage(
   item: OrchestrationV2TurnItem,
+  options?: { readonly recipientThreadId?: string | undefined }, // nuko:
 ): OrchestrationV2HistoricalMessage | null {
+  const foreign =
+    options?.recipientThreadId !== undefined && item.threadId !== options.recipientThreadId; // nuko:
+  const carried = (value: string) => (foreign ? nukoStripOwnerAuthority(value) : value); // nuko:
   let text: string;
   switch (item.type) {
-    case "user_message":
-      text = withMessageSenderNote(item, item.text);
+    case "user_message": {
+      const sender =
+        foreign && (item.nukoBotTurn !== undefined || item.linkedSender !== undefined)
+          ? {
+              ...item,
+              ...(item.nukoBotTurn === undefined
+                ? {}
+                : { nukoBotTurn: nukoPlainBotTurn(item.nukoBotTurn) }),
+              ...(item.linkedSender?.nukoBotTurn === undefined
+                ? {}
+                : {
+                    linkedSender: {
+                      ...item.linkedSender,
+                      nukoBotTurn: nukoPlainBotTurn(item.linkedSender.nukoBotTurn),
+                    },
+                  }),
+            }
+          : item;
+      text = withMessageSenderNote(sender, carried(item.text)); // nuko:
       break;
+    }
     case "assistant_message":
       text = item.text;
       break;
@@ -185,7 +211,7 @@ export function historicalMessage(
   }
   return {
     role: item.type === "user_message" ? "user" : "assistant",
-    text,
+    text: item.type === "user_message" ? text : carried(text), // nuko:
     threadId: item.threadId,
     runId: item.runId,
     itemId: item.id,
@@ -310,9 +336,12 @@ export function selectHistory(input: {
   // tool activity, except the latest activity item (the newest outcome) and the latest file change.
   const isTurn = (message: OrchestrationV2HistoricalMessage) =>
     CONVERSATION_KINDS.has(message.kind);
-  tryAdd(messages.findLastIndex((message) => message.kind === "user_message"));
+  // A usage-limit resume is still history, but it carries no new user instruction.
+  const isInstruction = (message: OrchestrationV2HistoricalMessage) =>
+    message.kind === "user_message" && !message.usageLimitResume;
+  tryAdd(messages.findLastIndex(isInstruction));
   tryAdd(messages.findLastIndex((message) => message.kind === "assistant_message"));
-  tryAdd(messages.findIndex((message) => message.kind === "user_message"));
+  tryAdd(messages.findIndex(isInstruction));
   tryAdd(messages.findLastIndex((message) => !isTurn(message)));
   tryAdd(messages.findLastIndex((message) => message.kind === "file_change"));
   for (let index = messages.length - 1; index >= 0; index--) {

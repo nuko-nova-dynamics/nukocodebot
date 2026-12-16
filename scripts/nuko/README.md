@@ -2,7 +2,7 @@
 
 ## Linux / macOS service install
 
-Run `scripts/nuko/install-service.sh` from a permanent Nuko checkout (add `--catch-up` on the single host that publishes nightly upstream catch-ups). A Linux host that runs `nightly.sh accept` needs `pkg-config` and `libsecret-1-dev` (Debian and Ubuntu), as CI does: the desktop tests compile the browser secret helper against libsecret. The server binds loopback `:4773`. On Linux, enable user lingering so the service survives sign-out. Mark an active Bot as chief before setting up the catch-up routine (`node scripts/nuko/install-routine.ts` sets up only the routine).
+Run `scripts/nuko/install-service.sh` from a permanent Nuko checkout (add `--catch-up` on the single host that publishes nightly upstream catch-ups; it installs and enables the local catch-up timer, the primary nightly trigger, while the GitHub Actions schedule is only a backstop). A Linux host that runs `nightly.sh accept` needs `pkg-config` and `libsecret-1-dev` (Debian and Ubuntu), as CI does: the desktop tests compile the browser secret helper against libsecret. The server binds loopback `:4773`. On Linux, enable user lingering so the service survives sign-out. Mark an active Bot as chief before setting up the catch-up routine (`node scripts/nuko/install-routine.ts` sets up only the routine).
 
 Configuration lives in `~/.nuko/service.env` (mode `600`, literal `KEY=value` per line; see [`service.env.example`](service.env.example)):
 

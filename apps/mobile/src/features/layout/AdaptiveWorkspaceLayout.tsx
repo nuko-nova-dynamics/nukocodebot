@@ -234,7 +234,7 @@ function useStableActions(actions: Required<AdaptiveWorkspaceActions>): Adaptive
     registerWorkspaceInspector: (content, routeKey, revealKey) =>
       latest.current.registerWorkspaceInspector(content, routeKey, revealKey),
     setPrimarySidebarSearchQuery: (query) => latest.current.setPrimarySidebarSearchQuery(query),
-    showInspector: () => latest.current.showInspector(),
+    showInspector: (options) => latest.current.showInspector(options), // nuko: optional expanded height
     toggleAuxiliaryPane: () => latest.current.toggleAuxiliaryPane(),
     togglePrimarySidebar: () => latest.current.togglePrimarySidebar(),
     revealPrimarySidebar: () => latest.current.revealPrimarySidebar(),
@@ -419,6 +419,7 @@ function AdaptiveWorkspaceLayoutContent(
   // Without a column the inspector is a sheet, opened only on request for the route on top, and
   // shown again when that route returns to the top.
   const [inspectorSheetRoute, setInspectorSheetRoute] = useState<string | null>(null);
+  const [inspectorSheetExpanded, setInspectorSheetExpanded] = useState(false); // nuko: open the sheet tall when a page asks
   const inspectorSheetOpen =
     !fileInspector.supported &&
     !workspacePage &&
@@ -527,7 +528,8 @@ function AdaptiveWorkspaceLayoutContent(
     setFileInspectorPreferredVisible(false);
     setInspectorSheetRoute(null);
   };
-  const showInspector = () => {
+  const showInspector = (options?: { readonly expanded?: boolean }) => {
+    // nuko:
     setFileInspectorPreferredVisible(true);
     if (fileInspector.supported) {
       setInspectorSheetRoute(null);
@@ -536,6 +538,7 @@ function AdaptiveWorkspaceLayoutContent(
     const state = rootStackState(navigation);
     const top = workspaceRoutesOf(state?.routes.slice(0, state.index + 1) ?? []).workspace.at(-1);
     setInspectorSheetRoute(top?.key ?? null);
+    setInspectorSheetExpanded(options?.expanded === true); // nuko:
   };
   const handleOpenFilesCommand = () => {
     const activeThread = parseActiveThreadPath(pathname);
@@ -994,6 +997,7 @@ function AdaptiveWorkspaceLayoutContent(
   const inspectorSheet = (
     <WorkspaceInspectorSheet
       open={inspectorSheetOpen}
+      expanded={inspectorSheetExpanded} // nuko:
       onClose={dismissInspectorSheet}
       content={workspaceInspector?.content}
     />

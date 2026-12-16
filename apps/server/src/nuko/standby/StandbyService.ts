@@ -49,6 +49,7 @@ import { homeStandbyStatus } from "./homeStatus.ts";
 import { checkStandbyReadiness } from "./readiness.ts";
 import { buildStandbySnapshot, StandbySnapshot } from "./snapshot.ts";
 import { assembleCopy, stageChunk, type StagedCopy } from "./stagedCopy.ts";
+import { clearSummaryBackoff } from "./summary.ts";
 
 export class StandbyService extends Context.Service<
   StandbyService,
@@ -272,6 +273,7 @@ const make = Effect.gen(function* () {
         if (input.standbyEnvironmentId === home)
           return yield* standbyError("Choose a different machine as standby.");
         yield* requireLinks;
+        yield* clearSummaryBackoff(input.botThreadId);
         const json = yield* prepare(input.botThreadId, old?.snapshot_json);
         const enrollmentId = yield* random.uuidV4().pipe(Effect.mapError(storageFailed));
         const request = {
@@ -554,17 +556,31 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const REFRESH_CONCURRENCY = 4;
+  const refreshSlots = yield* Semaphore.make(REFRESH_CONCURRENCY);
+  const activeRefreshes = new Set<ThreadId>();
   const refreshAll = Effect.gen(function* () {
     const now = (yield* DateTime.now).epochMilliseconds;
     for (const [id, staged] of staging) {
       if (staged.expiresAt < now) staging.delete(id);
     }
     const rows = yield* sql<HomeCopyRow>`SELECT * FROM nuko_standby_home`;
-    yield* Effect.forEach(rows, (row) =>
-      find(ThreadId.make(row.bot)).pipe(
-        Effect.flatMap((current) => (current === undefined ? Effect.void : refresh(current))),
-      ),
-    );
+    for (const row of rows) {
+      const bot = ThreadId.make(row.bot);
+      if (activeRefreshes.has(bot)) continue;
+      activeRefreshes.add(bot);
+      yield* refreshSlots
+        .withPermit(
+          find(bot).pipe(
+            Effect.flatMap((current) => (current === undefined ? Effect.void : refresh(current))),
+            Effect.catchCause(() => Effect.logWarning("Could not refresh Nuko standby copy.")),
+            Effect.ensuring(Effect.sync(() => activeRefreshes.delete(bot))),
+          ),
+        )
+        .pipe(Effect.forkChild({ startImmediately: true }));
+    }
+  });
+  const retireAll = Effect.gen(function* () {
     const retired = yield* sql<{
       enrollment_id: string;
       home: string;
@@ -573,19 +589,28 @@ const make = Effect.gen(function* () {
     }>`
       SELECT * FROM nuko_standby_retire
     `;
-    yield* Effect.forEach(retired, (row) =>
-      retire({
-        home: EnvironmentId.make(row.home),
-        standby: EnvironmentId.make(row.standby),
-        bot: ThreadId.make(row.bot),
-        enrollmentId: row.enrollment_id,
-      }).pipe(Effect.ignore),
+    yield* Effect.forEach(
+      retired,
+      (row) =>
+        retire({
+          home: EnvironmentId.make(row.home),
+          standby: EnvironmentId.make(row.standby),
+          bot: ThreadId.make(row.bot),
+          enrollmentId: row.enrollment_id,
+        }).pipe(Effect.ignore),
+      { concurrency: REFRESH_CONCURRENCY },
     );
   });
 
   yield* forkParked(
     refreshAll.pipe(
       Effect.catch(() => Effect.logWarning("Could not refresh Nuko standby copies.")),
+      Effect.repeat(Schedule.spaced("1 minute")),
+    ),
+  );
+  yield* forkParked(
+    retireAll.pipe(
+      Effect.catch(() => Effect.logWarning("Could not retry Nuko standby retirements.")),
       Effect.repeat(Schedule.spaced("1 minute")),
     ),
   );
