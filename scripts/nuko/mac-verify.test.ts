@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Tests standalone maintenance tooling that runs with Node built-ins only.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -16,7 +17,7 @@ import {
 } from "./mac-verify.ts";
 import {
   baseUserSetupScript,
-  failureExcerpt,
+  failureDetail,
   nodeArch,
   rootDepsScript,
   rootNode,
@@ -25,6 +26,7 @@ import {
   type Config,
   type Probe,
   type Step,
+  type VitestReport,
 } from "./mac-worker.ts";
 import { extractVitePlusPin, snapshotKey } from "./shard-tests.ts";
 
@@ -103,119 +105,107 @@ describe("lastJson", () => {
   });
 });
 
-describe("failureExcerpt", () => {
-  it("names each failed test and its error when the output ends in a long summary", () => {
-    const output = [
-      " \u001b[31mFAIL\u001b[39m   t3  src/nuko/script/sandbox.test.ts > NukoScript sandbox > returns a value",
-      "AssertionError: expected 'Failed' to equal 'Returned'",
-      "",
-      " FAIL  src/web/a.browser.test.tsx > opens",
-      " FAIL  src/web/b.browser.test.tsx > closes",
-      "HookTimeoutError: Hook timed out in 15000ms.",
-      " FAIL  src/web/broken.test.tsx [ src/web/broken.test.tsx ]",
-      "Error: Failed to load url ./missing",
+describe("failureDetail", () => {
+  const file = "apps/server/src/nuko/constitution/dec6AuthorityReplay.test.ts";
+  const secrets = [
+    '{"provider":{"auth":{"apiKey":"nested-json-fixture-a1b2c3"}}}',
+    '"Authorization: Bearer quoted-bearer-fixture-d4e5f6"',
+    "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nprivate-key-body-fixture-g7h8\n-----END PRIVATE KEY-----",
+    "token: wrapped-secret-fixture-\n  i9j0k1-continued",
+    'DEPLOY_PASSPHRASE="correct horse battery fixture"',
+  ];
+  const leaked = [
+    "nested-json-fixture-a1b2c3",
+    "quoted-bearer-fixture-d4e5f6",
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
+    "private-key-body-fixture-g7h8",
+    "wrapped-secret-fixture",
+    "i9j0k1-continued",
+    "correct horse battery fixture",
+    "AssertionError",
+  ];
+  const report = (
+    tests: Array<{ fullName: string; status: string; failureMessages: string[] }>,
+  ): VitestReport => ({
+    testResults: [
+      {
+        name: `/data/home/nuko/${file}`,
+        status: tests.some((test) => test.status === "failed") ? "failed" : "passed",
+        assertionResults: tests,
+      },
+    ],
+  });
+
+  it("names each failing file and test and leaves out their error text", () => {
+    const failureMessages = secrets.map((secret) => `AssertionError: expected ${secret}`);
+    const log = [
+      ` FAIL  ${file} > replay > rejects a forged grant`,
+      ...failureMessages,
       ...Array.from({ length: 200 }, (_, index) => `react compiler coverage line ${index}`),
       "check:changed summary",
       "  FAIL  test (342 files)  1224.6s",
     ].join("\n");
-    const excerpt = failureExcerpt(output, 10);
-    expect(excerpt).toContain(
-      "FAIL   t3  src/nuko/script/sandbox.test.ts > NukoScript sandbox > returns a value\n  AssertionError: expected 'Failed' to equal 'Returned'",
+    const detail = failureDetail(
+      "1",
+      [
+        report([
+          { fullName: "replay > rejects a forged grant", status: "failed", failureMessages },
+          { fullName: "replay > accepts a signed grant", status: "passed", failureMessages: [] },
+        ]),
+        {
+          testResults: [
+            {
+              name: "/data/home/nuko/apps/web/src/broken.test.tsx",
+              status: "failed",
+              assertionResults: [],
+            },
+          ],
+        },
+      ],
+      log,
     );
-    expect(excerpt).toContain(
-      "FAIL  src/web/broken.test.tsx [ src/web/broken.test.tsx ]\n  Error: Failed to load url ./missing",
+    expect(detail).toBe(
+      [
+        "exit 1",
+        "2 failed tests:",
+        `FAIL ${file} > replay > rejects a forged grant`,
+        "FAIL apps/web/src/broken.test.tsx > (the file failed outside its tests)",
+      ].join("\n"),
     );
-    for (const test of ["a.browser.test.tsx > opens", "b.browser.test.tsx > closes"])
-      expect(excerpt).toContain(`${test}\n  HookTimeoutError: Hook timed out in 15000ms.`);
-    expect(excerpt).not.toContain("coverage line 189");
-    expect(excerpt.endsWith("  FAIL  test (342 files)  1224.6s")).toBe(true);
+    for (const secret of leaked) expect(detail).not.toContain(secret);
   });
 
-  it("masks credentials in the failures it lifts from earlier output", () => {
-    const output = [
-      " FAIL  src/a.test.ts > fetches",
-      "Error: authorization: Bearer fixture-token rejected",
-      " FAIL  src/b.test.ts > clones",
-      `Error: cannot clone ${"x".repeat(254)} https://nuko:hunter2-secret@example.test/repo.git`,
-      ...Array.from({ length: 20 }, (_, index) => `line ${index}`),
-    ].join("\n");
-    const excerpt = failureExcerpt(output, 5);
-    expect(excerpt).toContain("authorization: Bearer ***");
-    expect(excerpt).not.toContain("fixture-token");
-    expect(excerpt).not.toContain("hunter2");
-  });
-
-  it("masks credentials in lifted assertions across env assignments, fields, tokens and URLs", () => {
-    const previous = process.env.NUKO_TEST_DEPLOY_TARGET;
-    process.env.NUKO_TEST_DEPLOY_TARGET = "env-known-fixture-0123456789";
-    try {
-      const hex = "deadbeef".repeat(8);
-      const base64 = Buffer.from("synthetic-secret-value-0123456789abcdef").toString("base64");
-      const output = [
-        " FAIL  src/nuko/script/sandbox.test.ts > NukoScript sandbox > returns a value",
-        [
-          "AssertionError: expected 'Failed' to equal 'Returned'",
-          "OPENAI_API_KEY=sk-live-fixture1234567890",
-          "password=plain-password-123456",
-          '{"apiKey":"json-secret-123456","normal":"keep"}',
-          "clientSecret: yaml-secret-123456",
-          "upstream rejected sk-proj-fixture12345678 ghp_fixture1234567890",
-          `and tokens ${hex} ${base64}`,
-          "callback https://auth.example.test/oauth?code=oauth-code-123456&access_token=access-token-123456&state=keep",
-          "known env-known-fixture-0123456789",
-        ].join(" "),
-        ...Array.from({ length: 20 }, (_, index) => `line ${index}`),
-      ].join("\n");
-      const excerpt = failureExcerpt(output, 5);
-      for (const secret of [
-        "sk-live-fixture1234567890",
-        "plain-password-123456",
-        "json-secret-123456",
-        "yaml-secret-123456",
-        "sk-proj-fixture12345678",
-        "ghp_fixture1234567890",
-        hex,
-        base64,
-        "oauth-code-123456",
-        "access-token-123456",
-        "env-known-fixture-0123456789",
-      ])
-        expect(excerpt).not.toContain(secret);
-      expect(excerpt).toContain("OPENAI_API_KEY=***");
-      expect(excerpt).toContain("password=***");
-      expect(excerpt).toContain('{"apiKey":"***","normal":"keep"}');
-      expect(excerpt).toContain("clientSecret: ***");
-      expect(excerpt).toContain("code=***&access_token=***&state=keep");
-      expect(excerpt).toContain(
-        "FAIL  src/nuko/script/sandbox.test.ts > NukoScript sandbox > returns a value",
-      );
-      expect(excerpt).toContain("expected 'Failed' to equal 'Returned'");
-      expect(excerpt).toContain("line 19");
-    } finally {
-      if (previous === undefined) delete process.env.NUKO_TEST_DEPLOY_TARGET;
-      else process.env.NUKO_TEST_DEPLOY_TARGET = previous;
-    }
-  });
-
-  it("keeps every failed test name when there are more than thirty", () => {
-    const names = Array.from(
-      { length: 31 },
-      (_, index) => ` FAIL  src/file${index}.test.ts > suite > test ${index + 1}`,
+  it("lists every failing test when 101 differ only by commit SHA", () => {
+    const shas = Array.from({ length: 101 }, (_, index) =>
+      NodeCrypto.createHash("sha1").update(String(index)).digest("hex"),
     );
-    const output = [
-      ...names.flatMap((line, index) => [line, `Error: failure ${index + 1}`]),
-      ...Array.from({ length: 100 }, (_, index) => `summary line ${index}`),
-    ].join("\n");
-    const excerpt = failureExcerpt(output, 5);
-    expect(excerpt).toContain("31 failed tests:");
-    for (let index = 1; index <= 31; index += 1) {
-      expect(excerpt).toContain(`src/file${index - 1}.test.ts > suite > test ${index}`);
-    }
-    expect(excerpt).not.toContain("more");
+    const detail = failureDetail(
+      "1",
+      [
+        report(
+          shas.map((sha) => ({
+            fullName: `replay > replays commit ${sha}`,
+            status: "failed",
+            failureMessages: [`AssertionError: ${sha} diverged`],
+          })),
+        ),
+      ],
+      "",
+    );
+    expect(detail.split("\n")).toEqual([
+      "exit 1",
+      "101 failed tests:",
+      ...shas.map((sha) => `FAIL ${file} > replay > replays commit ${sha}`),
+    ]);
   });
 
-  it("is the plain tail when no test failed", () => {
-    expect(failureExcerpt("a\nb\nc\n", 2)).toBe("b\nc");
+  it("is the step's last lines when Vitest reported no failing test", () => {
+    const log = Array.from({ length: 80 }, (_, index) => `lint line ${index}`).join("\n");
+    const detail = failureDetail("2", [report([])], log);
+    expect(detail.split("\n")).toEqual([
+      "exit 2",
+      ...Array.from({ length: 60 }, (_, index) => `lint line ${index + 20}`),
+    ]);
   });
 });
 

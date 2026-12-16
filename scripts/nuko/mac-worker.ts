@@ -378,132 +378,73 @@ function stop(run: string) {
 }
 
 // The rules of maintenance.ts maskSecrets; this file imports nothing so it runs on its own.
-const secretName =
-  /^(?:key|keys|apikey|token|tokens|secret|secrets|password|passwords|passwd|pwd|auth|authorization|cookie|cookies|credential|credentials|private|signature|sig)$/;
-const safeEnvNames = new Set([
-  "HOME",
-  "PWD",
-  "OLDPWD",
-  "PATH",
-  "TMPDIR",
-  "TMP",
-  "TEMP",
-  "SHELL",
-  "USER",
-  "LOGNAME",
-  "LANG",
-  "TERM",
-  "TZ",
-  "HOSTNAME",
-  "NODE_ENV",
-  "NODE_OPTIONS",
-  "NODE_PATH",
-  "INIT_CWD",
-  "SHLVL",
-  "_",
-  "CI",
-]);
-
-function isSecretName(name: string, anyPart: boolean) {
-  const parts = name
-    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean);
-  if (parts.length === 0) return false;
-  if (anyPart) return parts.some((part) => secretName.test(part));
-  return secretName.test(parts[0]!) || secretName.test(parts.at(-1)!);
-}
-
-function knownEnvSecrets() {
-  const values = new Set<string>();
-  for (const [name, value] of Object.entries(process.env)) {
-    if (!value || value === "***") continue;
-    const upper = name.toUpperCase();
-    if (safeEnvNames.has(upper) || upper.startsWith("LC_")) continue;
-    const named = isSecretName(name, true);
-    if (value.length < (named ? 4 : 12)) continue;
-    if (!named && /^(?:~|\.{1,2}[\\/]|[\\/]|[A-Za-z]:[\\/])/.test(value)) continue;
-    values.add(value);
-  }
-  return [...values].sort((one, other) => other.length - one.length);
-}
-
-function maskFieldValue(value: string) {
-  const quote = value[0];
-  if ((quote === '"' || quote === "'") && value.endsWith(quote)) return `${quote}***${quote}`;
-  return "***";
-}
-
-function looksToken(value: string) {
-  if (/^[0-9a-fA-F]{32,}$/.test(value)) return true;
-  if (!/[A-Za-z]/.test(value) || value.length < 32) return false;
-  const upper = /[A-Z]/.test(value);
-  const lower = /[a-z]/.test(value);
-  const digit = /[0-9]/.test(value);
-  return (upper && lower && (digit || /[+/=]/.test(value))) || (value.length >= 40 && digit);
-}
-
 function maskSecrets(text: string) {
-  let masked = text;
-  for (const value of knownEnvSecrets())
-    masked = masked.replace(new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g"), "***");
-  return masked
+  return text
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1***@")
     .replace(/\b(?:gh[pousr]_|github_pat_|glpat-)[A-Za-z0-9_-]{8,}/g, "***")
-    .replace(/\b(?:sk|pk|rk)[-_](?:live_|test_|proj-|ant-)?[A-Za-z0-9_-]{8,}/g, "***")
-    .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "***")
-    .replace(/\bxox[baprs]-[A-Za-z0-9-]{8,}/g, "***")
-    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, "***")
-    .replace(
-      /("authorization"\s*:\s*"(?:bearer|basic|token)[ \t]+)(?:[^"\\\r\n]|\\[^\r\n])+/gi,
-      "$1***",
-    )
     .replace(/(\bauthorization:\s*(?:bearer|basic|token)\s+)\S+/gi, "$1***")
-    .replace(
-      /((?:"[^"\n]*"|'[^'\n]*'|[A-Za-z_][A-Za-z0-9_.-]*)\s*:\s*)("[^"\n]*"|'[^'\n]*'|[^\s,;}\]\r\n]+)/g,
-      (match, prefix: string, value: string) => {
-        const name = /^\s*["']?([A-Za-z0-9_.-]+)["']?\s*:/.exec(prefix)?.[1];
-        if (!name || !isSecretName(name, false) || name.toLowerCase() === "authorization")
-          return match;
-        return `${prefix}${maskFieldValue(value)}`;
-      },
-    )
-    .replace(
-      /(^|[\s(,;])((?:export\s+)?[A-Za-z_][A-Za-z0-9_]*)(\s*=\s*)("[^"\n]*"|'[^'\n]*'|[^\s,;)]+)/g,
-      (match, lead: string, name: string, equals: string, value: string) => {
-        if (!isSecretName(name.replace(/^export\s+/, ""), true)) return match;
-        return `${lead}${name}${equals}${maskFieldValue(value)}`;
-      },
-    )
-    .replace(
-      /([?&#][^=&\s]*(?:token|key|secret|pass|auth|sig|code|cookie|credential|session)[^=&\s]*=)[^&\s'"#]+/gi,
-      "$1***",
-    )
-    .replace(/[A-Za-z0-9+/=_-]{32,}/g, (value) => (looksToken(value) ? "***" : value));
+    .replace(/([?&][^=&\s]*(?:token|key|secret|pass|auth|sig)[^=&\s]*=)[^&\s'"#]+/gi, "$1***");
 }
 
 const tail = (text: string, lines: number) => text.trimEnd().split("\n").slice(-lines).join("\n");
 
-const failedTest = /^\s*FAIL\s.*\.(?:test|spec)\.[cm]?[jt]sx?\b/;
-export function failureExcerpt(output: string, lines: number) {
-  const plain = maskSecrets(output.replace(/\u001b\[[0-9;]*m/g, ""))
-    .trimEnd()
-    .split("\n");
-  const failures = new Set<string>();
-  for (const [index, line] of plain.entries()) {
-    if (!failedTest.test(line)) continue;
-    let next = index + 1;
-    while (next < plain.length && (plain[next]!.trim() === "" || failedTest.test(plain[next]!)))
-      next += 1;
-    const error = / > |\[ /.test(line) ? (plain[next]?.trim().slice(0, 300) ?? "") : "";
-    failures.add(`${line.trim()}${error ? `\n  ${error}` : ""}`);
+export type VitestReport = {
+  testResults: Array<{
+    name: string;
+    status: string;
+    assertionResults: Array<{ fullName: string; status: string }>;
+  }>;
+};
+
+export function failedTests(
+  reports: readonly (VitestReport | undefined)[],
+  relative: (name: string) => string,
+) {
+  const failed = new Map<string, { file: string; name: string }>();
+  for (const suite of reports.flatMap((report) => report?.testResults ?? [])) {
+    if (suite.status === "passed" || suite.status === "skipped") continue;
+    const file = relative(suite.name);
+    const names = suite.assertionResults
+      .filter((test) => test.status === "failed")
+      .map((test) => test.fullName);
+    for (const name of names.length > 0 ? names : ["(the file failed outside its tests)"])
+      failed.set(JSON.stringify([file, name]), { file, name });
   }
-  const listed = [...failures];
-  if (listed.length === 0) return plain.slice(-lines).join("\n");
-  return [`${listed.length} failed tests:`, ...listed, "Last lines:", ...plain.slice(-lines)].join(
-    "\n",
+  return [...failed.values()];
+}
+
+export function failureDetail(exit: string, reports: readonly VitestReport[], log: string) {
+  const failed = failedTests(reports, (name) => NodePath.posix.relative(boxRepo, name));
+  if (failed.length === 0) return maskSecrets([`exit ${exit}`, tail(log, 60)].join("\n"));
+  return [
+    maskSecrets(`exit ${exit}`),
+    `${failed.length} failed tests:`,
+    ...failed.map(({ file, name }) => `FAIL ${file} > ${name}`),
+  ].join("\n");
+}
+
+function vitestReports(container: string, dir: string, env: NodeJS.ProcessEnv) {
+  const read = sh(
+    "docker",
+    [
+      "exec",
+      container,
+      "sh",
+      "-c",
+      `for file in ${dir}/*.json; do [ -f "$file" ] && cat "$file" && printf '\\0'; done`,
+    ],
+    { env },
   );
+  return read.stdout
+    .split("\0")
+    .filter((text) => text.trim() !== "")
+    .flatMap((text) => {
+      try {
+        return [JSON.parse(text) as VitestReport];
+      } catch {
+        return [];
+      }
+    });
 }
 
 /**
@@ -883,7 +824,9 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
     }
     writeStatus(dir, state);
     const began = Date.now();
-    const log = NodePath.join(dir, `${check.name.replace(/\W+/g, "-")}.log`);
+    const slug = check.name.replace(/\W+/g, "-");
+    const log = NodePath.join(dir, `${slug}.log`);
+    const reports = `/tmp/nuko-vitest/${slug}`;
     const out = NodeFS.openSync(log, "w");
     const result = NodeChildProcess.spawnSync(
       "docker",
@@ -895,6 +838,8 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
         `TZ=${config.tz ?? "UTC"}`,
         "-e",
         `NODE_VERSION=${config.node}`,
+        "-e",
+        `NUKO_VITEST_REPORTS=${reports}`,
         container,
         "bash",
         "-c",
@@ -908,11 +853,10 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
     else {
       record.status = "failed";
       failed = check.name;
-      record.detail = maskSecrets(
-        [
-          `exit ${result.error ? String(result.error) : (result.status ?? result.signal)}`,
-          failureExcerpt(NodeFS.readFileSync(log, "utf8"), 60),
-        ].join("\n"),
+      record.detail = failureDetail(
+        result.error ? String(result.error) : String(result.status ?? result.signal),
+        vitestReports(container, reports, env),
+        NodeFS.readFileSync(log, "utf8"),
       );
     }
     if (check.name === "upstream baseline" && record.status === "passed") {

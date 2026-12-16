@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Reads the temporary folder the compared tests use.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 
@@ -28,35 +29,48 @@ it("keeps short folder names directly under the temporary folder apart", () => {
   expect(failure(NodeOS.tmpdir(), "export")).not.toBe(failure(NodeOS.tmpdir(), "import"));
 });
 
-it("names the new failing tests, not only their file", () => {
-  const entry = (name: string) => JSON.stringify([name, [`AssertionError: ${name}`]]);
-  expect(newFailureMessage("a.test.ts", [entry("suite > adds"), entry("suite > removes")])).toBe(
-    "New test failure in a.test.ts: suite > adds; suite > removes.",
-  );
-});
+const file = "apps/server/src/nuko/constitution/dec6AuthorityReplay.test.ts";
+const entry = (name: string, messages: string[]) => JSON.stringify([name, messages]);
 
-it("masks credentials in the names of new failing tests", () => {
-  const entry = (name: string) => JSON.stringify([name, ["AssertionError"]]);
-  const hex = "deadbeef".repeat(8);
-  const message = newFailureMessage("src/nuko/a.test.ts", [
-    entry("suite > rejects OPENAI_API_KEY=sk-live-fixture1234567890"),
-    entry('suite > parses {"apiKey":"json-secret-123456"}'),
-    entry("suite > follows https://auth.example.test/oauth?code=oauth-code-123456"),
-    entry("suite > rejects ghp_fixture1234567890"),
-    entry(`suite > rejects ${hex}`),
-    entry("suite > keeps normal test names"),
-  ]);
+it("names the new failing tests and file and leaves out their error text", () => {
+  const messages = [
+    'AssertionError: {"provider":{"auth":{"apiKey":"nested-json-fixture-a1b2c3"}}}',
+    'AssertionError: "Authorization: Bearer quoted-bearer-fixture-d4e5f6"',
+    "AssertionError: -----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nprivate-key-body-fixture-g7h8\n-----END PRIVATE KEY-----",
+    "AssertionError: token: wrapped-secret-fixture-\n  i9j0k1-continued",
+    'AssertionError: DEPLOY_PASSPHRASE="correct horse battery fixture"',
+  ];
+  const message = newFailureMessage(
+    file,
+    [entry("replay > rejects a forged grant", messages), entry("replay > signs", messages)],
+    [entry("replay > signs", ["AssertionError: an older error"])],
+  );
+  expect(message).toBe(
+    `New test failure in ${file}: replay > rejects a forged grant; replay > signs (upstream fails it with a different error).`,
+  );
   for (const secret of [
-    "sk-live-fixture1234567890",
-    "json-secret-123456",
-    "oauth-code-123456",
-    "ghp_fixture1234567890",
-    hex,
+    "nested-json-fixture-a1b2c3",
+    "quoted-bearer-fixture-d4e5f6",
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
+    "private-key-body-fixture-g7h8",
+    "wrapped-secret-fixture",
+    "i9j0k1-continued",
+    "correct horse battery fixture",
+    "AssertionError",
   ])
     expect(message).not.toContain(secret);
-  expect(message).toContain("OPENAI_API_KEY=***");
-  expect(message).toContain('{"apiKey":"***"}');
-  expect(message).toContain("code=***");
-  expect(message).toContain("src/nuko/a.test.ts");
-  expect(message).toContain("suite > keeps normal test names");
+});
+
+it("names every new failing test when 101 differ only by commit SHA", () => {
+  const shas = Array.from({ length: 101 }, (_, index) =>
+    NodeCrypto.createHash("sha1").update(String(index)).digest("hex"),
+  );
+  const message = newFailureMessage(
+    file,
+    shas.map((sha) => entry(`replay > replays commit ${sha}`, [`AssertionError: ${sha}`])),
+    [],
+  );
+  expect(message).toBe(
+    `New test failure in ${file}: ${shas.map((sha) => `replay > replays commit ${sha}`).join("; ")}.`,
+  );
 });
