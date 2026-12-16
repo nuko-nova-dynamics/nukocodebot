@@ -1,11 +1,19 @@
 import type {
   OrchestrationV2AppThread,
+  OrchestrationV2CheckpointScope,
   OrchestrationV2ProviderSession,
   ProviderSessionId,
+  ProviderThreadId,
+  RunId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
-type NukoCheckpointScope = { readonly cwd: string };
+type NukoCheckpointScope = Pick<
+  OrchestrationV2CheckpointScope,
+  "createdAt" | "cwd" | "kind" | "providerThreadId" | "runId"
+>;
+type NukoStoredCheckpointScope = { readonly cwd: string };
 
 export const nukoQueuedStartSessions = Effect.fn("Nuko.queuedStartSessions")(function* <
   E,
@@ -13,7 +21,10 @@ export const nukoQueuedStartSessions = Effect.fn("Nuko.queuedStartSessions")(fun
   F,
 >(input: {
   readonly thread: Pick<OrchestrationV2AppThread, "worktreePath">;
-  readonly storedCheckpointScope: NukoCheckpointScope | undefined;
+  readonly storedCheckpointScope: NukoStoredCheckpointScope | undefined;
+  readonly providerThreadId: ProviderThreadId;
+  readonly queuedRunId: RunId;
+  readonly checkpointScopes: ReadonlyArray<NukoCheckpointScope>;
   readonly providerSessions: ReadonlyArray<OrchestrationV2ProviderSession>;
   readonly resolveCwd: Effect.Effect<string | null | undefined, E, R>;
   readonly mapError: (cause: E) => F;
@@ -26,10 +37,28 @@ export const nukoQueuedStartSessions = Effect.fn("Nuko.queuedStartSessions")(fun
           Effect.map((cwd) => cwd ?? input.thread.worktreePath ?? process.cwd()),
           Effect.mapError(input.mapError),
         );
-  const staleSessions = input.providerSessions.filter(
-    (session) =>
-      session.status !== "stopped" && session.status !== "error" && session.cwd !== executionCwd,
+  const priorScopes = input.checkpointScopes.filter(
+    (scope) =>
+      scope.providerThreadId === input.providerThreadId &&
+      scope.kind === "root_run" &&
+      scope.runId !== input.queuedRunId,
   );
+  const recordedWorkspace =
+    priorScopes.length > 0
+      ? priorScopes.reduce((latest, scope) =>
+          DateTime.toEpochMillis(scope.createdAt) > DateTime.toEpochMillis(latest.createdAt)
+            ? scope
+            : latest,
+        ).cwd
+      : input.storedCheckpointScope?.cwd;
+  const workspaceMoved = recordedWorkspace !== undefined && recordedWorkspace !== executionCwd;
+  const staleSessions = input.providerSessions.filter((session) => {
+    if (session.status === "stopped" || session.status === "error") return false;
+    if (session.cwd === executionCwd) return false;
+    return recordedWorkspace !== undefined
+      ? workspaceMoved
+      : !session.capabilities.sessions.supportsMultipleProviderThreadsPerSession;
+  });
   const staleSessionIds = new Set(staleSessions.map((session) => session.id));
   return {
     executionCwd: () => executionCwd,
