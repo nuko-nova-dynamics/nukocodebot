@@ -120,6 +120,28 @@ const formatDays = (count: number | null) => (count === 1 ? "1 day" : `${count} 
 const SETTLE_SCRIPT_GRACE_MS = 60_000;
 // Worktree creation can precede its thread row, including review-guide checkouts.
 const ORPHAN_WORKTREE_GRACE_MS = 60 * 60 * 1_000;
+// nuko: settled worktree build cache cleanup
+const WORKTREE_BUILD_CACHE_NAMES = new Set([
+  "node_modules",
+  "dist",
+  "build",
+  "out",
+  "coverage",
+  ".turbo",
+  ".vite",
+  ".next",
+  ".nuxt",
+  ".output",
+  ".svelte-kit",
+  ".cache",
+  ".parcel-cache",
+  ".venv",
+  "__pycache__",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+  "target",
+]);
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const REPORT_ENTRY_LIMIT = 200;
@@ -1382,7 +1404,10 @@ const make = Effect.gen(function* () {
     entries: StorageCleanupReportEntry[],
     trigger: StorageCleanupReport["trigger"],
   ) {
-    if (!anyWorktreePolicy(serverSettings, worktreeCleanupEnabled))
+    if (
+      !anyWorktreePolicy(serverSettings, worktreeCleanupEnabled) &&
+      serverSettings.storageCleanup.worktreeBuildCachesAfterDays === null // nuko:
+    )
       return { waiting: false, kept: [] };
     let waiting = false;
     const kept: string[] = [];
@@ -1624,9 +1649,10 @@ const make = Effect.gen(function* () {
       ),
       ...deletedThreads.filter((_thread, index) => !groups.has(deletedKeys[index]!)),
     ];
+    const buildCachesEnabled = serverSettings.storageCleanup.worktreeBuildCachesAfterDays !== null; // nuko:
     for (const thread of candidates) {
       const settings = resolveWorktreeCleanup(serverSettings, thread.projectId);
-      if (!worktreeCleanupEnabled(settings) || isWslSharePath(thread.worktreePath!)) continue;
+      if (isWslSharePath(thread.worktreePath!)) continue;
       const worktreePath = path.resolve(thread.worktreePath!);
       const worktreeKey = yield* canonical(worktreePath);
       const worktreePaths = [worktreePath, worktreeKey];
@@ -1638,6 +1664,8 @@ const make = Effect.gen(function* () {
         pathKey(path.dirname(worktreeKey)) === pathKey(scratchRoot);
       const activityAt = Math.max(...group.map(storageCleanupActivityAt));
       const deleted = "workspaceRoot" in thread;
+      if (!worktreeCleanupEnabled(settings) && (!buildCachesEnabled || deleted || scratch))
+        continue; // nuko:
       const settlementChain = deleted
         ? []
         : worktreeSettlementChain(thread, threadsById, now, serverSettings);
@@ -1668,6 +1696,7 @@ const make = Effect.gen(function* () {
       };
       yield* Effect.gen(function* () {
         const taskFolder = yield* taskFolders.find(worktreePath);
+        if (!worktreeCleanupEnabled(settings) && taskFolder !== null) return; // nuko:
         // Terminals, sessions and project folders anywhere in a task folder protect all of it.
         const guardedPath = taskFolder?.root ?? worktreePath;
         const guardedPaths =
@@ -1723,6 +1752,20 @@ const make = Effect.gen(function* () {
           settledFor !== null &&
           settings.worktreeSettledAfterDays !== null &&
           settledFor >= settings.worktreeSettledAfterDays * DAY_MS;
+        // nuko: cache cleanup after the settle delay
+        const cacheAfterDays = serverSettings.storageCleanup.worktreeBuildCachesAfterDays;
+        const cacheSettledAt = settledThread?.settledAt ?? thread.archivedAt;
+        const cacheSettledFor =
+          cacheSettledAt === null
+            ? null
+            : now - Math.max(DateTime.toEpochMillis(cacheSettledAt), activityAt);
+        const cacheDue =
+          !deleted &&
+          taskFolder === null &&
+          !scratch &&
+          cacheAfterDays !== null &&
+          cacheSettledFor !== null &&
+          cacheSettledFor >= cacheAfterDays * DAY_MS;
         // A worktree is unchanged before its first commit, so only finished threads qualify.
         const unchangedApplies =
           settings.worktreeUnchanged && (settledThread !== undefined || thread.archivedAt !== null);
@@ -1754,7 +1797,8 @@ const make = Effect.gen(function* () {
               : "no rules apply",
           );
         // Only Git-based rules can make a not-yet-due worktree eligible, so skip Git otherwise.
-        if (!eligible && !unchangedApplies && !settings.worktreeOnMerge) return keep(notDueReason);
+        if (!eligible && !unchangedApplies && !settings.worktreeOnMerge && !cacheDue)
+          return keep(notDueReason); // nuko:
         // Re-read this path's threads and sessions so new activity cancels removal; full per-worktree snapshots take seconds.
         const blockedSinceCheck = Effect.fnUntraced(function* () {
           const latestProjects = yield* projectStore.listShells();
@@ -1857,12 +1901,122 @@ const make = Effect.gen(function* () {
           return (
             currentSettings.autoResumeLimitedThreads !== serverSettings.autoResumeLimitedThreads ||
             currentSettings.snoozeLimitedThreads !== serverSettings.snoozeLimitedThreads ||
+            currentSettings.storageCleanup.worktreeBuildCachesAfterDays !== // nuko:
+              serverSettings.storageCleanup.worktreeBuildCachesAfterDays ||
             Object.keys(settings).some(
               (key) =>
                 current[key as keyof typeof settings] !== settings[key as keyof typeof settings],
             )
           );
         });
+        if (cacheDue && !eligible) {
+          // nuko:
+          const blockedBeforeCache = yield* blockedSinceCheck();
+          if (blockedBeforeCache !== null) return keep(blockedBeforeCache);
+          const cachePathReason = yield* worktreePathReason(worktreePath);
+          if (cachePathReason !== null) return keep(cachePathReason);
+          const listing = yield* git.execute({
+            operation: "StorageCleanup.buildCacheList",
+            cwd: worktreePath,
+            args: ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
+            maxOutputBytes: 16 * 1024 * 1024,
+            appendTruncationMarker: true,
+          });
+          if (listing.stdoutTruncated) return keep("build cache listing exceeded the limit");
+          const root = yield* fs.realPath(worktreePath);
+          const relativeCandidates = listing.stdout
+            .split("\0")
+            .filter((entry) => entry.endsWith("/"))
+            .map((entry) => entry.slice(0, -1))
+            .filter((relative) => {
+              if (
+                relative === "" ||
+                relative.includes("\uFFFD") ||
+                relative
+                  .split("/")
+                  .some((segment) => segment === "" || segment === "." || segment === "..")
+              )
+                return false;
+              return WORKTREE_BUILD_CACHE_NAMES.has(relative.split("/").at(-1)!);
+            })
+            .sort((left, right) => left.length - right.length);
+          const candidates: Array<{ readonly relative: string; readonly target: string }> = [];
+          for (const relative of relativeCandidates) {
+            if (candidates.some((candidate) => relative.startsWith(`${candidate.relative}/`)))
+              continue;
+            const target = path.resolve(root, ...relative.split("/"));
+            if (!inside(root, target)) continue;
+            const info = yield* fs.lstat(target).pipe(Effect.option);
+            if (Option.isNone(info) || info.value.type !== "Directory") continue;
+            const real = yield* fs.realPath(target).pipe(Effect.orElseSucceed(() => null));
+            if (real === null || !inside(root, real) || pathKey(real) !== pathKey(target)) continue;
+            const ignored = yield* git.execute({
+              operation: "StorageCleanup.buildCacheCheckIgnored",
+              cwd: worktreePath,
+              args: ["check-ignore", "--quiet", "--", `${relative}/`],
+              allowNonZeroExit: true,
+            });
+            if (ignored.exitCode !== 0) continue;
+            const tracked = yield* git.execute({
+              operation: "StorageCleanup.buildCacheTrackedFiles",
+              cwd: worktreePath,
+              args: ["ls-files", "-z", "--", relative],
+              maxOutputBytes: 1024 * 1024,
+              appendTruncationMarker: true,
+            });
+            if (tracked.stdoutTruncated || tracked.stdout !== "") continue;
+            candidates.push({ relative, target });
+          }
+          if (candidates.length > 0) {
+            let bytes = 0;
+            for (const candidate of candidates) {
+              const measured = yield* measureWorktreeBounded(candidate.target, false);
+              if (measured.bytes !== null) bytes += measured.bytes;
+            }
+            const removed = yield* withWorkspaceLease(
+              worktreePath,
+              Effect.gen(function* () {
+                const blocked = yield* blockedSinceCheck();
+                if (blocked !== null) return { blocked, removed: [] as string[] };
+                if (yield* settingsChangedSinceCheck)
+                  return { blocked: "settings changed since check", removed: [] as string[] };
+                const removedNames: string[] = [];
+                for (const candidate of candidates) {
+                  const info = yield* fs.lstat(candidate.target).pipe(Effect.option);
+                  if (Option.isNone(info) || info.value.type !== "Directory") continue;
+                  const real = yield* fs
+                    .realPath(candidate.target)
+                    .pipe(Effect.orElseSucceed(() => null));
+                  if (
+                    real === null ||
+                    !inside(root, real) ||
+                    pathKey(real) !== pathKey(candidate.target)
+                  )
+                    continue;
+                  yield* fs.remove(candidate.target, { recursive: true });
+                  removedNames.push(candidate.relative);
+                }
+                return { blocked: null, removed: removedNames };
+              }),
+            );
+            if (removed.blocked !== null) return keep(removed.blocked);
+            if (removed.removed.length > 0) {
+              entries.push({
+                ...entry,
+                outcome: "removed",
+                reason: sentence(`removed build caches (${removed.removed.join(", ")})`),
+                bytes,
+              });
+              yield* Effect.logInfo("storage cleanup removed worktree build caches", {
+                threadId: thread.id,
+                removed: removed.removed,
+              });
+              return;
+            }
+          }
+          if (!eligible && !unchangedApplies && !settings.worktreeOnMerge)
+            return keep(notDueReason);
+        }
         if (scratch) {
           const threadIds = group.map((member) => member.id);
           const blocked =

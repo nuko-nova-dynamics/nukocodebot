@@ -19752,6 +19752,8 @@
   "57b6da999c6ba69d": "Exclui arquivos não rastreados e ignorados, incluindo .env.",
   "1076a32182269155": "Mantém edições e arquivos não rastreados. Exclui arquivos ignorados, incluindo .env.",
   "574584b1cd0a6a88": "Manter worktrees com alterações locais",
+  "40afddaccb0d20ae": "Excluir caches de compilação em worktrees finalizadas",
+  "6ed03fe363700410": "Remove a saída de compilação ignorada, como node_modules e dist, das worktrees após esse número de dias desde que a thread foi concluída ou arquivada. Arquivos locais, alterações não confirmadas e branches são mantidos. Defina 0 dias para removê-los na próxima limpeza.",
   "4c9d23857ae8ff93": "Artefatos e logs",
   "e065d797ff57c64b": "Excluir artefatos antigos do navegador",
   "bd4222786f070821": "Exclui as capturas do navegador salvas após esta quantidade de dias. Links de capturas mais antigas deixarão de abrir.",

@@ -19503,6 +19503,8 @@
   "57b6da999c6ba69d": "Deletes untracked and ignored files, including .env.",
   "1076a32182269155": "Keeps edits and untracked files. Deletes ignored files, including .env.",
   "574584b1cd0a6a88": "Keep worktrees with local changes",
+  "40afddaccb0d20ae": "Delete build caches in settled worktrees",
+  "6ed03fe363700410": "Remove ignored build output such as node_modules and dist from worktrees this many days after their thread settles or is archived. Local files, uncommitted changes and branches are kept. Set 0 days to remove them at the next cleanup.",
   "4c9d23857ae8ff93": "Artifacts and logs",
   "e065d797ff57c64b": "Delete old browser artifacts",
   "bd4222786f070821": "Delete saved browser captures after this many days. Older capture links will no longer open.",

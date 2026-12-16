@@ -107,6 +107,7 @@ describe("serverSettings helpers", () => {
     ).toEqual({
       worktreeAfterDays: null,
       worktreeSettledAfterDays: null,
+      worktreeBuildCachesAfterDays: 2,
       worktreeOnMerge: true,
       worktreeOnDelete: false,
       worktreeUnchanged: false,

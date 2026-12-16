@@ -3580,6 +3580,140 @@ describe("storage cleanup reports and local file policies", () => {
   );
 });
 
+describe("settled worktree build cache cleanup", () => {
+  const settledThread = (worktree: string, overrides: Partial<OrchestrationV2ThreadShell> = {}) =>
+    shell({
+      branch: "feature",
+      worktreePath: worktree,
+      status: "completed",
+      settledAt: at(-3 * DAY_MS),
+      updatedAt: at(-3 * DAY_MS),
+      ...overrides,
+    });
+
+  it.effect("removes ignored build caches from a settled worktree and keeps other files", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const { service, fs, worktree, setThreads } = yield* cleanupFixture(
+          DEFAULT_SERVER_SETTINGS.storageCleanup,
+        );
+        yield* fs.makeDirectory(`${worktree}/node_modules/pkg`, { recursive: true });
+        yield* fs.writeFileString(`${worktree}/node_modules/pkg/index.js`, "built\n");
+        yield* fs.writeFileString(`${worktree}/untracked.txt`, "local work\n");
+        yield* fs.writeFileString(`${worktree}/.env`, "SECRET=kept\n");
+        setThreads([settledThread(worktree)]);
+
+        const report = yield* service.runNow;
+
+        expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
+          outcome: "removed",
+          reason: "Removed build caches (node_modules)",
+        });
+        expect(yield* fs.exists(worktree)).toBe(true);
+        expect(yield* fs.exists(`${worktree}/node_modules`)).toBe(false);
+        expect(yield* fs.readFileString(`${worktree}/tracked.txt`)).toBe("original\n");
+        expect(yield* fs.readFileString(`${worktree}/untracked.txt`)).toBe("local work\n");
+        expect(yield* fs.readFileString(`${worktree}/.env`)).toBe("SECRET=kept\n");
+      }),
+    ),
+  );
+
+  it.effect("removes ignored build caches from an archived worktree", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const { service, fs, worktree, setThreads } = yield* cleanupFixture(
+          DEFAULT_SERVER_SETTINGS.storageCleanup,
+        );
+        yield* fs.makeDirectory(`${worktree}/dist`, { recursive: true });
+        yield* fs.writeFileString(`${worktree}/dist/bundle.js`, "built\n");
+        setThreads([
+          shell({
+            branch: "feature",
+            worktreePath: worktree,
+            archivedAt: at(-3 * DAY_MS),
+          }),
+        ]);
+
+        yield* service.runNow;
+
+        expect(yield* fs.exists(`${worktree}/dist`)).toBe(false);
+        expect(yield* fs.readFileString(`${worktree}/tracked.txt`)).toBe("original\n");
+      }),
+    ),
+  );
+
+  it.effect.each(["running", "terminal", "session"] as const)(
+    "leaves an active thread's worktree untouched (%s)",
+    (activity) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const { service, fs, worktree, setThreads, openTerminal, setOpenSessionCwd } =
+            yield* cleanupFixture(DEFAULT_SERVER_SETTINGS.storageCleanup);
+          yield* fs.makeDirectory(`${worktree}/node_modules`, { recursive: true });
+          yield* fs.writeFileString(`${worktree}/node_modules/index.js`, "built\n");
+          if (activity === "terminal")
+            yield* openTerminal({ cwd: worktree, worktreePath: worktree });
+          if (activity === "session") setOpenSessionCwd(worktree);
+          setThreads([
+            settledThread(worktree, { status: activity === "running" ? "running" : "completed" }),
+          ]);
+
+          const report = yield* service.runNow;
+
+          expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
+            outcome: "kept",
+          });
+          expect(yield* fs.exists(`${worktree}/node_modules`)).toBe(true);
+        }),
+      ),
+  );
+
+  it.effect("removes nothing when build cache cleanup is off", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const { service, fs, worktree, setThreads } = yield* cleanupFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          worktreeBuildCachesAfterDays: null,
+        });
+        yield* fs.makeDirectory(`${worktree}/node_modules`, { recursive: true });
+        yield* fs.writeFileString(`${worktree}/node_modules/index.js`, "built\n");
+        setThreads([settledThread(worktree)]);
+
+        const report = yield* service.runNow;
+
+        expect(report.entries.filter((entry) => entry.outcome === "removed")).toEqual([]);
+        expect(yield* fs.exists(`${worktree}/node_modules`)).toBe(true);
+        expect(yield* fs.exists(worktree)).toBe(true);
+      }),
+    ),
+  );
+
+  it.effect("keeps whole-worktree removal off by default", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        expect(DEFAULT_SERVER_SETTINGS.storageCleanup.worktreeSettledAfterDays).toBeNull();
+        expect(DEFAULT_SERVER_SETTINGS.storageCleanup.worktreeOnMerge).toBe(false);
+        const { service, fs, worktree, setThreads } = yield* cleanupFixture(
+          DEFAULT_SERVER_SETTINGS.storageCleanup,
+        );
+        setThreads([settledThread(worktree)]);
+
+        const report = yield* service.runNow;
+
+        expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
+          outcome: "kept",
+        });
+        expect(yield* fs.exists(worktree)).toBe(true);
+      }),
+    ),
+  );
+});
+
 describe("settled worktree rechecks", () => {
   it.effect.each(["autoResumeLimitedThreads"] as const)(
     "keeps a usage-limited checkout when %s is enabled during measurement",

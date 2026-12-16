@@ -21228,6 +21228,8 @@
   "57b6da999c6ba69d": "Usuwa pliki nieśledzone i ignorowane, w tym .env.",
   "1076a32182269155": "Zachowuje edycje i pliki nieśledzone. Usuwa pliki ignorowane, w tym .env.",
   "574584b1cd0a6a88": "Zachowuj worktree z lokalnymi zmianami",
+  "40afddaccb0d20ae": "Usuwaj cache kompilacji w zakończonych worktree",
+  "6ed03fe363700410": "Usuwa ignorowane wyniki kompilacji, takie jak node_modules i dist, z worktree po tylu dniach od zakończenia lub zarchiwizowania wątku. Pliki lokalne, niezatwierdzone zmiany i gałęzie są zachowywane. Ustaw 0 dni, aby usunąć je przy następnym czyszczeniu.",
   "4c9d23857ae8ff93": "Artefakty i logi",
   "e065d797ff57c64b": "Usuwaj stare artefakty przeglądarki",
   "bd4222786f070821": "Usuwaj zapisane przechwyty przeglądarki po tylu dniach. Starsze linki do przechwytów już się nie otworzą.",

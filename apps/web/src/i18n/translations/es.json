@@ -19731,6 +19731,8 @@
   "57b6da999c6ba69d": "Elimina los archivos sin seguimiento e ignorados, incluido .env.",
   "1076a32182269155": "Conserva las ediciones y los archivos sin seguimiento. Elimina los archivos ignorados, incluido .env.",
   "574584b1cd0a6a88": "Conservar los worktrees con cambios locales",
+  "40afddaccb0d20ae": "Eliminar cachés de compilación en worktrees finalizados",
+  "6ed03fe363700410": "Elimina la salida de compilación ignorada, como node_modules y dist, de los worktrees tras este número de días desde que su hilo finaliza o se archiva. Se conservan los archivos locales, los cambios sin confirmar y las ramas. Establece 0 días para eliminarlos en la próxima limpieza.",
   "4c9d23857ae8ff93": "Artefactos y registros",
   "e065d797ff57c64b": "Eliminar artefactos antiguos del navegador",
   "bd4222786f070821": "Elimina las capturas del navegador guardadas tras este número de días. Los enlaces a capturas antiguas dejarán de abrirse.",

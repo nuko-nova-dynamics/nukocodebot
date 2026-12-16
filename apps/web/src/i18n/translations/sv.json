@@ -19629,6 +19629,8 @@
   "57b6da999c6ba69d": "Tar bort ospårade och ignorerade filer, inklusive .env.",
   "1076a32182269155": "Behåller redigeringar och ospårade filer. Tar bort ignorerade filer, inklusive .env.",
   "574584b1cd0a6a88": "Behåll worktrees med lokala ändringar",
+  "40afddaccb0d20ae": "Ta bort byggcachar i avslutade worktrees",
+  "6ed03fe363700410": "Tar bort ignorerad byggutdata som node_modules och dist från worktrees så många dagar efter att deras tråd har avslutats eller arkiverats. Lokala filer, ej incheckade ändringar och grenar behålls. Ange 0 dagar för att ta bort dem vid nästa städning.",
   "4c9d23857ae8ff93": "Artefakter och loggar",
   "e065d797ff57c64b": "Ta bort gamla webbläsarartefakter",
   "bd4222786f070821": "Ta bort sparade webbläsarfångster efter så här många dagar. Äldre länkar till fångster öppnas inte längre.",
