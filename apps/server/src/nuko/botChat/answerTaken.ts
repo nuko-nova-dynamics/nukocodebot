@@ -1,7 +1,9 @@
 import {
   isDeliveredProviderTurn,
   type OrchestrationV2Run,
+  type OrchestrationV2RunAttempt,
   type OrchestrationV2TurnItem,
+  type ProviderThreadId,
   type RunAttemptId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -24,6 +26,11 @@ export const NUKO_ACTIVE_RUN_STATUSES: ReadonlyArray<OrchestrationV2Run["status"
   "waiting",
 ];
 type UserMessage = Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>;
+
+export interface NukoHistorySession {
+  readonly providerThreadId?: ProviderThreadId | undefined;
+  readonly nativeThreadId?: string | undefined;
+}
 
 /** Sent into a running turn rather than as a turn's own prompt. */
 export const nukoIsSteer = (item: UserMessage) =>
@@ -78,6 +85,110 @@ const nukoRunPromptTaken = Effect.fn("Nuko.runPromptTaken")(function* (
   );
 });
 
+const nukoSessionMatches = (session: NukoHistorySession, target: NukoHistorySession) => {
+  if (target.nativeThreadId !== undefined && session.nativeThreadId !== undefined) {
+    return target.nativeThreadId === session.nativeThreadId;
+  }
+  if (target.providerThreadId !== undefined && session.providerThreadId !== undefined) {
+    return target.providerThreadId === session.providerThreadId;
+  }
+  return false;
+};
+
+const nukoRunPromptTakerSessions = Effect.fn("Nuko.answerTaken.promptTakerSessions")(function* (
+  records: Records,
+  threadId: ThreadId,
+  run: OrchestrationV2Run,
+) {
+  if (run.activeAttemptId === null) return [] as ReadonlyArray<NukoHistorySession>;
+  const { attempts } = yield* records.getThreadRecords(threadId, ["attempts"], {
+    attemptRunIds: [run.id],
+  });
+  const activeOrdinal =
+    attempts.find((attempt) => attempt.id === run.activeAttemptId)?.attemptOrdinal ??
+    Math.max(0, ...attempts.map((attempt) => attempt.attemptOrdinal)) ??
+    1;
+  const candidates = attempts.filter(
+    (attempt) =>
+      (attempt.runId === undefined || attempt.runId === run.id) &&
+      attempt.attemptOrdinal <= activeOrdinal &&
+      (attempt as Partial<OrchestrationV2RunAttempt>).reason !== "steering_restart",
+  );
+  if (candidates.length === 0) return [] as ReadonlyArray<NukoHistorySession>;
+  const { providerTurns } = yield* records.getThreadRecords(threadId, ["providerTurns"], {
+    providerTurnAttemptIds: candidates.map((attempt) => attempt.id),
+  });
+  const deliveredTurns = providerTurns.filter(isDeliveredProviderTurn);
+  const deliveredAttemptIds = new Set(
+    deliveredTurns.flatMap((turn) => (turn.runAttemptId === null ? [] : [turn.runAttemptId])),
+  );
+  const deliveredTakers = candidates.filter((attempt) => deliveredAttemptIds.has(attempt.id));
+  const takers =
+    deliveredTakers.length > 0
+      ? deliveredTakers
+      : nukoCompletedRunTookPrompt(run)
+        ? candidates.filter((attempt) => attempt.id === run.activeAttemptId)
+        : [];
+  const sessions: Array<NukoHistorySession> = [];
+  for (const attempt of takers) {
+    const stored = attempt as Partial<OrchestrationV2RunAttempt>;
+    if (stored.providerThreadId !== undefined || stored.nativeThreadId !== undefined) {
+      sessions.push({
+        ...(stored.providerThreadId === undefined
+          ? {}
+          : { providerThreadId: stored.providerThreadId }),
+        ...(stored.nativeThreadId === undefined ? {} : { nativeThreadId: stored.nativeThreadId }),
+      });
+    }
+    for (const turn of deliveredTurns.filter(
+      (candidate) => candidate.runAttemptId === attempt.id,
+    )) {
+      if (turn.providerThreadId !== undefined || turn.nativeThreadRef !== undefined) {
+        sessions.push({
+          ...(turn.providerThreadId === undefined
+            ? {}
+            : { providerThreadId: turn.providerThreadId }),
+          ...(turn.nativeThreadRef?.nativeId == null
+            ? {}
+            : { nativeThreadId: turn.nativeThreadRef.nativeId }),
+        });
+      }
+    }
+  }
+  if (sessions.length === 0 && run.providerThreadId != null) {
+    sessions.push({ providerThreadId: run.providerThreadId });
+  }
+  return sessions as ReadonlyArray<NukoHistorySession>;
+});
+
+export const nukoCarriedAnswerTakenBySession = Effect.fnUntraced(function* (
+  records: ContinuationRecords,
+  threadId: ThreadId,
+  run: OrchestrationV2Run,
+  target: NukoHistorySession,
+  followed: ReadonlySet<string> = new Set([run.id]),
+): Effect.fn.Return<boolean, ProjectionStoreV2Error> {
+  if (run.status !== "failed" && run.status !== "interrupted") return false;
+  const next = yield* records.findFirstManualContinuation(threadId, run.id);
+  if (next === undefined || followed.has(next.id)) return false;
+  const taken =
+    nukoCompletedRunTookPrompt(next) || (yield* nukoRunPromptTaken(records, threadId, next));
+  if (taken) {
+    const sessions = yield* nukoRunPromptTakerSessions(records, threadId, next);
+    return sessions.some((session) => nukoSessionMatches(session, target));
+  }
+  if (next.status === "failed" || next.status === "interrupted") {
+    return yield* nukoCarriedAnswerTakenBySession(
+      records,
+      threadId,
+      next,
+      target,
+      new Set([...followed, next.id]),
+    );
+  }
+  return false;
+});
+
 /**
  * Whether a provider took a card answer, for the card and for every history a turn rebuilds alike.
  * A steer counts once the provider read it, which marks its item completed. A prompt counts once
@@ -98,28 +209,49 @@ export const nukoAnswerTaken = Effect.fn("Nuko.answerTaken")(function* (
 export const nukoCompletedRunTookPrompt = (run: Pick<OrchestrationV2Run, "status">) =>
   run.status === "completed";
 
+export interface NukoRunPromptFateDetail {
+  readonly fate: "taken" | "waiting" | "lost";
+  readonly waitingRun?: OrchestrationV2Run | undefined;
+}
+
 /**
  * Where a run's prompt went: `taken` once this run, or a run continuing it after a cut (the backup
  * model, a model switch, Resume), ended after a provider took it; `waiting` while one of them still
  * may; `lost` once the chain ended without one. Only an ended run says: a provider can still drop
  * a prompt it reported taking until the turn ends (Codex, on Stop).
  */
+export const nukoRunPromptFateDetail = Effect.fnUntraced(function* (
+  records: ContinuationRecords,
+  threadId: ThreadId,
+  run: OrchestrationV2Run,
+  followed: ReadonlySet<string> = new Set([run.id]),
+): Effect.fn.Return<NukoRunPromptFateDetail, ProjectionStoreV2Error> {
+  if (run.status === "queued" || NUKO_ACTIVE_RUN_STATUSES.includes(run.status)) {
+    return { fate: "waiting", waitingRun: run };
+  }
+  if (nukoCompletedRunTookPrompt(run)) return { fate: "taken" };
+  if (yield* nukoRunPromptTaken(records, threadId, run)) return { fate: "taken" };
+  // The continuation carries the prompt the provider never took; its own message text is empty.
+  if (run.status === "failed" || run.status === "interrupted") {
+    // Match the first direct child, not a recent sibling, independently of unrelated later runs.
+    const next = yield* records.findFirstManualContinuation(threadId, run.id);
+    if (next !== undefined && !followed.has(next.id)) {
+      return yield* nukoRunPromptFateDetail(
+        records,
+        threadId,
+        next,
+        new Set([...followed, next.id]),
+      );
+    }
+  }
+  return { fate: "lost" };
+});
+
 export const nukoRunPromptFate = Effect.fnUntraced(function* (
   records: ContinuationRecords,
   threadId: ThreadId,
   run: OrchestrationV2Run,
   followed: ReadonlySet<string> = new Set([run.id]),
 ): Effect.fn.Return<"taken" | "waiting" | "lost", ProjectionStoreV2Error> {
-  if (run.status === "queued" || NUKO_ACTIVE_RUN_STATUSES.includes(run.status)) return "waiting";
-  if (nukoCompletedRunTookPrompt(run)) return "taken";
-  if (yield* nukoRunPromptTaken(records, threadId, run)) return "taken";
-  // The continuation carries the prompt the provider never took; its own message text is empty.
-  if (run.status === "failed" || run.status === "interrupted") {
-    // Match the first direct child, not a recent sibling, independently of unrelated later runs.
-    const next = yield* records.findFirstManualContinuation(threadId, run.id);
-    if (next !== undefined && !followed.has(next.id)) {
-      return yield* nukoRunPromptFate(records, threadId, next, new Set([...followed, next.id]));
-    }
-  }
-  return "lost";
+  return (yield* nukoRunPromptFateDetail(records, threadId, run, followed)).fate;
 });

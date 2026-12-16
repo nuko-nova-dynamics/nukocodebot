@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import {
   MessageId,
   type OrchestrationV2TurnItem,
+  ProviderThreadId,
   RunAttemptId,
   RunId,
   ThreadId,
@@ -20,6 +21,10 @@ const attempt = (runId: string, attemptOrdinal: number) =>
 const legacyAttempt = (runId: string, attemptOrdinal: number) =>
   RunAttemptId.make(`run-attempt:run:${runId}:attempt:${attemptOrdinal}`);
 
+type AttemptMeta = Pick<AttemptSpec, "providerThreadId" | "nativeThreadId" | "reason"> & {
+  readonly ordinal?: number;
+};
+
 interface Run {
   readonly id: string;
   readonly status: string;
@@ -28,24 +33,63 @@ interface Run {
   readonly continues?: string;
   /** Its attempts were stored before upstream's attempt ID change. */
   readonly legacyAttempts?: true;
+  readonly providerThreadId?: string;
+  readonly attempts?: ReadonlyArray<AttemptMeta>;
+}
+
+interface AttemptSpec {
+  readonly id: RunAttemptId;
+  readonly providerThreadId?: string;
+  readonly nativeThreadId?: string;
+  readonly reason?: string;
+  readonly promptDropped?: true;
 }
 
 /** History and the records behind it: runs, their attempts and the provider turns that kept one. */
-const world = (runs: ReadonlyArray<Run>, keptAttempts: ReadonlyArray<RunAttemptId>) => {
+const world = (
+  runs: ReadonlyArray<Run>,
+  keptAttempts: ReadonlyArray<RunAttemptId | AttemptSpec>,
+) => {
+  const keptSpecs = keptAttempts.map((candidate): AttemptSpec =>
+    typeof candidate === "string" ? { id: candidate } : candidate,
+  );
+  const specById = new Map(keptSpecs.map((spec) => [String(spec.id), spec]));
   const attemptOf = (run: Run, ordinal: number) =>
     run.legacyAttempts ? legacyAttempt(run.id, ordinal) : attempt(run.id, ordinal);
   const stored = runs.flatMap((run) =>
-    Array.from({ length: run.activeAttempt ?? 0 }, (_, index) => ({
-      id: attemptOf(run, index + 1),
-      runId: RunId.make(run.id),
-      attemptOrdinal: index + 1,
-    })),
+    Array.from({ length: run.activeAttempt ?? 0 }, (_, index) => {
+      const ordinal = index + 1;
+      const id = attemptOf(run, ordinal);
+      const spec = specById.get(String(id));
+      const runAttempt = run.attempts?.find((attempt) => (attempt.ordinal ?? 1) === ordinal);
+      return {
+        id,
+        runId: RunId.make(run.id),
+        attemptOrdinal: ordinal,
+        ...((spec?.providerThreadId ?? runAttempt?.providerThreadId) === undefined
+          ? {}
+          : {
+              providerThreadId: ProviderThreadId.make(
+                (spec?.providerThreadId ?? runAttempt?.providerThreadId)!,
+              ),
+            }),
+        ...((spec?.nativeThreadId ?? runAttempt?.nativeThreadId) === undefined
+          ? {}
+          : { nativeThreadId: spec?.nativeThreadId ?? runAttempt?.nativeThreadId }),
+        ...((spec?.reason ?? runAttempt?.reason) === undefined
+          ? {}
+          : { reason: spec?.reason ?? runAttempt?.reason }),
+      };
+    }),
   );
   const projected = runs.map((run) => ({
     id: RunId.make(run.id),
     status: run.status,
     activeAttemptId: run.activeAttempt === null ? null : attemptOf(run, run.activeAttempt),
     manualContinuationOfRunId: run.continues === undefined ? undefined : RunId.make(run.continues),
+    ...(run.providerThreadId === undefined
+      ? {}
+      : { providerThreadId: ProviderThreadId.make(run.providerThreadId) }),
   }));
   const projectionStore: Pick<
     ProjectionStoreV2Shape,
@@ -61,9 +105,24 @@ const world = (runs: ReadonlyArray<Run>, keptAttempts: ReadonlyArray<RunAttemptI
             (filter?.attemptIds?.includes(row.id) ?? true) &&
             (filter?.attemptRunIds?.includes(row.runId) ?? true),
         ),
-        providerTurns: keptAttempts
-          .filter((id) => filter?.providerTurnAttemptIds?.includes(id) ?? true)
-          .map((runAttemptId) => ({ runAttemptId })),
+        providerTurns: keptSpecs
+          .filter((spec) => filter?.providerTurnAttemptIds?.includes(spec.id) ?? true)
+          .map((spec) => ({
+            runAttemptId: spec.id,
+            ...(spec.providerThreadId === undefined
+              ? {}
+              : { providerThreadId: ProviderThreadId.make(spec.providerThreadId) }),
+            ...(spec.nativeThreadId === undefined
+              ? {}
+              : {
+                  nativeThreadRef: {
+                    driver: "codex",
+                    nativeId: spec.nativeThreadId,
+                    strength: "strong",
+                  },
+                }),
+            ...(spec.promptDropped === true ? { promptDropped: true } : {}),
+          })),
       } as never),
   };
   return projectionStore;
@@ -228,5 +287,80 @@ it.effect("leaves a carried answer out of the missed input of the session that r
       sameSession: true,
     });
     assert.deepStrictEqual(kept, []);
+  }),
+);
+
+it.effect("keeps a waiting answer when the run carrying it restarts on another provider", () =>
+  Effect.gen(function* () {
+    const records = world(
+      [
+        { id: "run-cut", status: "interrupted", activeAttempt: 1 },
+        { id: "run-continue", status: "running", activeAttempt: 1, continues: "run-cut" },
+      ],
+      [],
+    );
+    const items = [message("item-waiting", "run-cut", answer("waiting"))];
+    const dropped = yield* nukoWithoutRefusedAnswers(records, threadId, items);
+    assert.deepStrictEqual(dropped, []);
+    const kept = yield* nukoWithoutRefusedAnswers(records, threadId, items, {
+      restartedRunId: RunId.make("run-continue"),
+      targetSession: { providerThreadId: ProviderThreadId.make("other-provider-thread") },
+    });
+    assert.deepStrictEqual(
+      kept.map((item) => item.id),
+      ["item-waiting"],
+    );
+  }),
+);
+
+it.effect("leaves a carried answer out of history for the provider session that took it", () =>
+  Effect.gen(function* () {
+    const claude = {
+      providerThreadId: ProviderThreadId.make("thread-claude"),
+      nativeThreadId: "native-claude",
+    };
+    const codex = {
+      providerThreadId: ProviderThreadId.make("thread-codex"),
+      nativeThreadId: "native-codex",
+    };
+    const records = world(
+      [
+        { id: "run-cut", status: "failed", activeAttempt: 1 },
+        {
+          id: "run-continue",
+          status: "completed",
+          activeAttempt: 2,
+          continues: "run-cut",
+          providerThreadId: String(codex.providerThreadId),
+          attempts: [
+            { ordinal: 1, ...claude, reason: "initial" },
+            { ordinal: 2, ...codex, reason: "steering_restart" },
+          ],
+        },
+      ],
+      [
+        { id: attempt("run-continue", 1), ...claude, reason: "initial" },
+        { id: attempt("run-continue", 2), ...codex, reason: "steering_restart" },
+      ],
+    );
+    const items = [message("item-carried", "run-cut", answer("carried"))];
+    const repeated = yield* nukoWithoutRefusedAnswers(records, threadId, items, {
+      targetSession: claude,
+    });
+    assert.deepStrictEqual(repeated, []);
+    const fresh = yield* nukoWithoutRefusedAnswers(records, threadId, items, {
+      targetSession: { ...claude, nativeThreadId: "native-claude-fresh" },
+    });
+    assert.deepStrictEqual(
+      fresh.map((item) => item.id),
+      ["item-carried"],
+    );
+    const other = yield* nukoWithoutRefusedAnswers(records, threadId, items, {
+      targetSession: codex,
+    });
+    assert.deepStrictEqual(
+      other.map((item) => item.id),
+      ["item-carried"],
+    );
   }),
 );

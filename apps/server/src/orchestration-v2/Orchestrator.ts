@@ -11,7 +11,10 @@ import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
 import { nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
-import { nukoWithoutRefusedAnswers } from "../nuko/botChat/refusedAnswers.ts"; // nuko:
+import {
+  nukoWithoutRefusedAnswers,
+  type NukoAnswerHistoryOptions,
+} from "../nuko/botChat/refusedAnswers.ts"; // nuko:
 import { nukoAnswersHeldByStop } from "../nuko/botChat/stopHeld.ts"; // nuko:
 import { nukoShouldDropMaintenanceDispatch } from "../nuko/botCompaction.ts"; // nuko:
 import { nukoDropPendingSteerCommit } from "../nuko/memory/turnMemory.ts"; // nuko:
@@ -2358,12 +2361,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
           );
 
-  const readProviderSwitchItems = (threadId: ThreadId, runIds: ReadonlyArray<RunId>) =>
-    projectionStore
-      .getProviderSwitchHistory(threadId, runIds)
-      .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+  const readProviderSwitchItems = (
+    threadId: ThreadId,
+    runIds: ReadonlyArray<RunId>,
+    options?: NukoAnswerHistoryOptions,
+  ) =>
+    projectionStore.getProviderSwitchHistory(threadId, runIds).pipe(
+      Effect.flatMap((items) =>
+        nukoWithoutRefusedAnswers(projectionStore, threadId, items, options),
+      ),
+      Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+    );
 
-  const readHandoffItems = (threadId: ThreadId, runIds?: ReadonlyArray<RunId | null>) =>
+  const readHandoffItems = (
+    threadId: ThreadId,
+    runIds?: ReadonlyArray<RunId | null>,
+    options?: NukoAnswerHistoryOptions,
+  ) =>
     projectionStore
       .getThreadRecords(
         threadId,
@@ -2372,7 +2386,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       )
       .pipe(
         Effect.flatMap((records) =>
-          nukoWithoutRefusedAnswers(projectionStore, threadId, records.turnItems),
+          nukoWithoutRefusedAnswers(projectionStore, threadId, records.turnItems, options),
         ), // nuko:
         Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
       );
@@ -3540,6 +3554,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     : yield* readProviderSwitchItems(
                         threadId,
                         coveredRuns.map((run) => run.id),
+                        {
+                          targetSession: {
+                            providerThreadId: queuedProviderThread.id,
+                            ...(queuedProviderThread.nativeThreadRef?.nativeId == null
+                              ? {}
+                              : {
+                                  nativeThreadId: queuedProviderThread.nativeThreadRef.nativeId,
+                                }),
+                          },
+                        },
                       )),
                 ],
                 createdAt: now,
@@ -8229,6 +8253,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : input.projection.runs
                   .filter((run) => run.ordinal >= contextBoundary)
                   .map((run) => run.id),
+            {
+              restartedRunId: targetRun.id,
+              targetSession: {
+                providerThreadId: targetProviderThreadBase.id,
+                ...(targetProviderThreadBase.nativeThreadRef?.nativeId == null
+                  ? {}
+                  : { nativeThreadId: targetProviderThreadBase.nativeThreadRef.nativeId }),
+              },
+            },
           ),
           runs: input.projection.runs,
           createdAt: now,
@@ -10924,6 +10957,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : yield* readProviderSwitchItems(
                 command.threadId,
                 providerSwitchCoveredRuns.map((run) => run.id),
+                {
+                  targetSession: {
+                    providerThreadId: ensuredProviderThread.id,
+                    ...(ensuredProviderThread.nativeThreadRef?.nativeId == null
+                      ? {}
+                      : { nativeThreadId: ensuredProviderThread.nativeThreadRef.nativeId }),
+                  },
+                },
               )),
         ];
     const providerSwitchTransferId =
@@ -11092,6 +11133,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const rawItems = yield* readHandoffItems(
         mergeBackSourceProjection.thread.id,
         sourceRuns.map((run) => run.id),
+        {
+          targetSession: {
+            providerThreadId: providerThread.id,
+            ...(providerThread.nativeThreadRef?.nativeId == null
+              ? {}
+              : { nativeThreadId: providerThread.nativeThreadRef.nativeId }),
+          },
+        },
       );
       const { turnItems } = turnItemsSinceContextBoundary({
         runs: sourceRuns,
