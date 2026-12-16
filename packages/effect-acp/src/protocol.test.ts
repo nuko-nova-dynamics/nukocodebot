@@ -1,7 +1,11 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- the production NodeSink writes to a Node Writable
+import * as NodeStream from "node:stream";
+
 import * as PlatformError from "effect/PlatformError";
 import * as AcpError from "./errors.ts";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
@@ -14,6 +18,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { it, assert, expect } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeSink from "@effect/platform-node/NodeSink";
 
 import * as AcpSchema from "./schema.ts";
 import * as AcpProtocol from "./protocol.ts";
@@ -674,6 +679,79 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
         new Set(yield* Queue.takeN(failures, 3)),
         new Set(["current", "queued", "future"]),
       );
+    }),
+  );
+
+  const makeNodeSinkResponse = Effect.gen(function* () {
+    const callbacks: Array<(error?: Error | null) => void> = [];
+    const writeStarted = yield* Deferred.make<void>();
+    const acknowledged = yield* Deferred.make<string>();
+    const failed = yield* Deferred.make<string>();
+    const stdin = new NodeStream.Writable({
+      write(_chunk, _encoding, callback) {
+        callbacks.push(callback);
+        Deferred.doneUnsafe(writeStarted, Exit.void);
+      },
+    });
+    const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+      stdio: Stdio.make({
+        args: Effect.succeed([]),
+        stdin: Stream.never,
+        stdout: () =>
+          Sink.mapInput(
+            NodeSink.fromWritable({
+              evaluate: () => stdin,
+              onError: (cause) =>
+                PlatformError.systemError({
+                  _tag: "Unknown",
+                  module: "test",
+                  method: "write",
+                  cause,
+                }),
+            }),
+            (chunk: string | Uint8Array) =>
+              typeof chunk === "string" ? new TextEncoder().encode(chunk) : chunk,
+          ),
+        stderr: () => Sink.drain,
+      }),
+      serverRequestMethods: new Set(),
+      onOutgoingResponse: (requestId) =>
+        Deferred.succeed(acknowledged, requestId).pipe(Effect.asVoid),
+      onOutgoingResponseFailure: (requestId) =>
+        Deferred.succeed(failed, requestId).pipe(Effect.asVoid),
+    });
+    const sent = yield* transport.serverProtocol
+      .send(0, { _tag: "Exit", requestId: "node-write", exit: { _tag: "Success", value: {} } })
+      .pipe(Effect.exit, Effect.forkScoped);
+    yield* Deferred.await(writeStarted);
+    yield* Effect.yieldNow;
+    return {
+      sent,
+      acknowledged,
+      failed,
+      finishWrite: (error?: Error) => callbacks.shift()?.(error),
+    };
+  });
+
+  it.effect("acknowledges a response only when the Node stdin write callback succeeds", () =>
+    Effect.gen(function* () {
+      const { sent, acknowledged, finishWrite } = yield* makeNodeSinkResponse;
+      assert.isUndefined(sent.pollUnsafe());
+      assert.isFalse(yield* Deferred.isDone(acknowledged));
+      finishWrite();
+      assert.isTrue(Exit.isSuccess(yield* Fiber.join(sent)));
+      assert.equal(yield* Deferred.await(acknowledged), "node-write");
+    }),
+  );
+
+  it.effect("fails a response whose Node stdin write callback fails after write() returned", () =>
+    Effect.gen(function* () {
+      const { sent, acknowledged, failed, finishWrite } = yield* makeNodeSinkResponse;
+      assert.isUndefined(sent.pollUnsafe());
+      finishWrite(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+      assert.isTrue(Exit.isFailure(yield* Fiber.join(sent)));
+      assert.equal(yield* Deferred.await(failed), "node-write");
+      assert.isFalse(yield* Deferred.isDone(acknowledged));
     }),
   );
 

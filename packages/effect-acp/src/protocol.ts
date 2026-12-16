@@ -24,6 +24,7 @@ import * as AcpSchemaV1 from "./_generated/schema-v1.gen.ts";
 import { CLIENT_METHODS } from "./_generated/meta.gen.ts";
 import * as AcpError from "./errors.ts";
 import { isolateNotificationHandler } from "./_internal/shared.ts";
+import { acknowledgedWrite } from "./_internal/writeCallback.ts"; // nuko:
 const isAcpError = Schema.is(AcpError.AcpError);
 
 export interface AcpProtocolLogEvent {
@@ -491,7 +492,16 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
         yield* Deferred.succeed(queued, undefined);
       }
       if (acknowledgement !== undefined) {
-        yield* Deferred.await(acknowledgement);
+        yield* Deferred.await(acknowledgement).pipe(
+          Effect.ensuring(
+            // nuko: the waiter forgets its acknowledgement once the write callback settled it
+            Ref.update(outgoingWriterState, (state) => {
+              const updated = new Set(state.outstandingAcknowledgements);
+              updated.delete(acknowledgement);
+              return { ...state, outstandingAcknowledgements: updated };
+            }),
+          ),
+        );
       }
       if (message._tag === "Exit" && options.onOutgoingResponse !== undefined) {
         yield* options.onOutgoingResponse(acpRequestIdentity(message.requestId));
@@ -976,20 +986,29 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       ),
       Effect.asVoid,
     );
-  const acknowledgeOutgoingWrite = (acknowledgement: Deferred.Deferred<void, AcpError.AcpError>) =>
-    Ref.update(outgoingWriterState, (state) => {
-      const updated = new Set(state.outstandingAcknowledgements);
-      updated.delete(acknowledgement);
-      return { ...state, outstandingAcknowledgements: updated };
-    }).pipe(Effect.andThen(Deferred.succeed(acknowledgement, undefined)), Effect.asVoid);
   yield* Stream.fromQueue(outgoing).pipe(
-    Stream.flatMap((write) => {
+    Stream.flatMap((write): Stream.Stream<string | Uint8Array> => {
       const acknowledgement = write.acknowledgement;
-      const completion =
-        acknowledgement === undefined
-          ? Stream.empty
-          : Stream.fromEffect(acknowledgeOutgoingWrite(acknowledgement)).pipe(Stream.drain);
-      return Stream.make(write.payload).pipe(Stream.concat(completion));
+      // nuko: a response is acknowledged by its write callback, not by the sink taking it.
+      return acknowledgement === undefined
+        ? Stream.make(write.payload)
+        : acknowledgedWrite(
+            typeof write.payload === "string"
+              ? new TextEncoder().encode(write.payload)
+              : write.payload,
+            (error) =>
+              Deferred.doneUnsafe(
+                acknowledgement,
+                error === undefined
+                  ? Exit.void
+                  : Exit.fail(
+                      new AcpError.AcpTransportError({
+                        detail: "Failed to write an outgoing ACP message",
+                        cause: error,
+                      }),
+                    ),
+              ),
+          );
     }),
     Stream.run(options.stdio.stdout()),
     Effect.onExit((exit) =>

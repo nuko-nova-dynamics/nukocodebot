@@ -726,6 +726,13 @@ export interface ProviderAdapterRuntimeRequestResponseInput {
   readonly answers?: ProviderUserInputAnswers;
 }
 
+/**
+ * nuko: returned only once the answer's transport write succeeded or the provider acknowledged it.
+ * A response that returns nothing was not observed, so no "Always allow" rule is saved for it.
+ */
+export const RuntimeRequestDelivered = "delivered" as const;
+export type RuntimeRequestDelivered = typeof RuntimeRequestDelivered;
+
 export interface ProviderAdapterThreadSnapshot {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
@@ -1047,7 +1054,7 @@ export interface ProviderAdapterSessionRuntime {
   readonly isThreadArchived?: (providerThread: OrchestrationV2ProviderThread) => boolean;
   readonly respondToRuntimeRequest: (
     input: ProviderAdapterRuntimeRequestResponseInput,
-  ) => Effect.Effect<void, ProviderAdapterError>;
+  ) => Effect.Effect<RuntimeRequestDelivered | void, ProviderAdapterError>; // nuko:
   readonly readThreadSnapshot: (
     input: ProviderAdapterReadThreadSnapshotInput,
   ) => Effect.Effect<ProviderAdapterThreadSnapshot, ProviderAdapterError>;

@@ -14349,6 +14349,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     [pending.transportRequestId, pending.nativeResponseAcknowledgement],
                   ]);
                   yield* Deferred.await(pending.nativeResponseAcknowledgement);
+                  return ProviderAdapter.RuntimeRequestDelivered; // nuko:
                 }).pipe(Effect.ensuring(runtimeTransitionPermit.release(1)));
               }),
             ).pipe(
