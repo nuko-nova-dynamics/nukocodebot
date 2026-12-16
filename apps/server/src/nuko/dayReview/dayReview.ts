@@ -260,6 +260,7 @@ const reviewOwnPreferences = Effect.fn("DayReview.ownPreferences")(function* (
   const findings: Array<DayReviewFinding> = [];
   const calls: Array<DayReviewCall> = [];
   const notChecked: Array<string> = [];
+  const plannedChunkIds: Array<number> = [];
   if (rules.trim() === "") return { findings, calls, notChecked } satisfies OwnReview;
   const machine = machineLabel(input.machine);
   const run = Effect.gen(function* () {
@@ -294,6 +295,7 @@ const reviewOwnPreferences = Effect.fn("DayReview.ownPreferences")(function* (
       windowStart: shared.windowStart,
       windowEnd: shared.windowEnd,
     });
+    plannedChunkIds.push(...plan.chunks.map((chunk) => chunk.index));
     if (plan.omittedThreads > 0) {
       notChecked.push(
         `not model-reviewed for this Bot's preferences: ${plan.omittedThreads} threads over the call budget`,
@@ -308,6 +310,7 @@ const reviewOwnPreferences = Effect.fn("DayReview.ownPreferences")(function* (
       primary: input.primary,
       fallback: input.fallback,
       generate: input.generate,
+      maxCalls: OWN_REVIEW_MAX_CHUNKS,
       onCall: (call, found) => {
         calls.push(call);
         findings.push(...found);
@@ -329,11 +332,20 @@ const reviewOwnPreferences = Effect.fn("DayReview.ownPreferences")(function* (
   } else if (Option.isNone(outcome.value)) {
     notChecked.push("not checked: this Bot's preferences: the review deadline was reached");
   }
-  const failed = calls.filter((call) => call.error !== null).length;
-  if (failed > 0 && failed === calls.length) {
-    notChecked.push(
-      `not checked: this Bot's preferences: ${calls.findLast((call) => call.error !== null)?.error ?? "the model calls failed"}`,
+  if (outcome._tag === "Success" && Option.isSome(outcome.value)) {
+    const successfulChunks = new Set(
+      calls.filter((call) => call.error === null).map((call) => call.chunk),
     );
+    const unresolvedChunks = plannedChunkIds.filter((chunk) => !successfulChunks.has(chunk));
+    if (unresolvedChunks.length > 0) {
+      const lastError =
+        calls.findLast((call) => call.error !== null)?.error ?? "the model calls failed";
+      notChecked.push(
+        unresolvedChunks.length === plannedChunkIds.length
+          ? `not checked: this Bot's preferences: ${lastError}`
+          : `not checked: this Bot's preferences: ${unresolvedChunks.length} of ${plannedChunkIds.length} chunks not reviewed: ${lastError}`,
+      );
+    }
   }
   return { findings: withoutSecrets(findings), calls, notChecked } satisfies OwnReview;
 });
@@ -356,7 +368,7 @@ const botRecord = (
       ...machine,
       findings: findings.filter((finding) => finding.machine === machine.machine).length,
     })),
-    notChecked: [...shared.notChecked, ...own.notChecked],
+    notChecked: [...own.notChecked, ...shared.notChecked],
   };
 };
 

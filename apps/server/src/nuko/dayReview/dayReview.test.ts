@@ -43,6 +43,7 @@ import {
   clampDayReviewModel,
   dayReviewPrompt,
   type DayReviewGenerate,
+  findingFingerprint,
   hasDayReviewThreadSignal,
   mergeDayReviewFindings,
   planDayReviewChunks,
@@ -200,6 +201,43 @@ const seedDay = Effect.fn("DayReviewTest.seedDay")(function* (sql: SqlClient.Sql
     updatedAt: IN_WINDOW,
     payload: { botConfig: {}, lineage: { parentThreadId: null } },
   });
+});
+
+const seedBotThreads = Effect.fn("DayReviewTest.seedBotThreads")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: string,
+  workers: ReadonlyArray<{
+    readonly id: string;
+    readonly title: string;
+    readonly text: string;
+  }>,
+) {
+  for (const worker of workers) {
+    yield* insertThread(sql, {
+      id: worker.id,
+      title: worker.title,
+      updatedAt: IN_WINDOW,
+      payload: {
+        createdBy: "agent",
+        creationSource: "mcp",
+        groupedUnderThreadId: botThreadId,
+      },
+    });
+    yield* insertRun(sql, {
+      id: `run:${worker.id}`,
+      threadId: worker.id,
+      status: "completed",
+      at: IN_WINDOW,
+    });
+    yield* insertMessage(sql, {
+      id: `m:${worker.id}`,
+      threadId: worker.id,
+      runId: `run:${worker.id}`,
+      role: "user",
+      text: worker.text,
+      at: IN_WINDOW,
+    });
+  }
 });
 
 const baseInput = (
@@ -1498,6 +1536,195 @@ describe("day review stage", () => {
         assert.isTrue(rowsFor("thread:bot-a").some((row) => row.evidence.includes(sharedQuote)));
         assert.isFalse(rows.some((row) => row.bot_thread_id === ""));
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect(
+    "keeps shared and private findings of the same kind on the same thread in the record and RSI",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedDay(sql);
+        yield* insertThread(sql, {
+          id: "thread:bot-a",
+          title: "Alpha",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+          payload: { botConfig: {}, lineage: { parentThreadId: null } },
+        });
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads
+          SET payload_json = json_set(payload_json, '$.groupedUnderThreadId', 'thread:bot-a')
+          WHERE thread_id = 'thread:worker'
+        `;
+        const sharedRules = "Shared owner rule: keep staging deploys at noon.";
+        const preference = "Alpha preference: never use max effort; suites run only on instabox.";
+        const sharedQuote = "Done at 2026-12-09T20:10:00Z, PR open.";
+        const privateQuote = "Again: run the suite on instabox, not here.";
+        const finding = (evidence: string, severity: 2 | 3) => ({
+          kind: "standing_rule_broken",
+          severity,
+          machine: "laptop",
+          threadId: "thread:worker",
+          evidence,
+          suggestedAction: "Follow the rule.",
+        });
+        const generate: DayReviewGenerate = ({ prompt }) =>
+          Effect.succeed({
+            findings: [
+              prompt.includes(preference) ? finding(privateQuote, 2) : finding(sharedQuote, 3),
+            ],
+          });
+        yield* runDayReviewStage(
+          baseInput(sql, {
+            occurrenceId: "occ:same-kind",
+            taskId: "task:same-kind",
+            botThreadId: "thread:bot-a",
+            standingRules: sharedRules,
+            botStandingRules: preference,
+            generate,
+          }),
+        );
+        const record = yield* findDayReview(sql, "occ:same-kind");
+        const kept = record!.findings.filter(
+          (entry) =>
+            entry.kind === "standing_rule_broken" &&
+            entry.threadId === "thread:worker" &&
+            (entry.evidence === sharedQuote || entry.evidence === privateQuote),
+        );
+        assert.deepStrictEqual(
+          kept.map((entry) => entry.evidence).toSorted(),
+          [privateQuote, sharedQuote].toSorted(),
+        );
+        assert.notStrictEqual(kept[0]!.fingerprint, kept[1]!.fingerprint);
+        const rows = yield* sql<{ readonly evidence: string }>`
+          SELECT evidence FROM nuko_rsi_weaknesses WHERE bot_thread_id = 'thread:bot-a'
+        `;
+        const rsiEvidence = rows.map((row) => row.evidence).join("\n");
+        assert.include(rsiEvidence, sharedQuote);
+        assert.include(rsiEvidence, privateQuote);
+        const sharedFinding = kept.find((entry) => entry.evidence === sharedQuote)!;
+        const privateFinding = kept.find((entry) => entry.evidence === privateQuote)!;
+        for (const pair of [
+          [
+            { ...sharedFinding, severity: 3 as const },
+            { ...privateFinding, severity: 2 as const },
+          ],
+          [
+            { ...sharedFinding, severity: 2 as const },
+            { ...privateFinding, severity: 3 as const },
+          ],
+        ]) {
+          const merged = mergeDayReviewFindings(pair).filter(
+            (entry) =>
+              entry.kind === "standing_rule_broken" &&
+              entry.threadId === "thread:worker" &&
+              (entry.evidence === sharedQuote || entry.evidence === privateQuote),
+          );
+          assert.strictEqual(merged.length, 2);
+        }
+        assert.notStrictEqual(
+          findingFingerprint("standing_rule_broken", "laptop", "thread:worker", "Only when a > b"),
+          findingFingerprint("standing_rule_broken", "laptop", "thread:worker", "Only when a < b"),
+        );
+        assert.strictEqual(
+          findingFingerprint("standing_rule_broken", "laptop", "thread:worker", '"Again:   run"'),
+          findingFingerprint("standing_rule_broken", "laptop", "thread:worker", "again: run"),
+        );
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect("counts retries against the Bot preference review call budget", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedDay(sql);
+      yield* insertThread(sql, {
+        id: "thread:bot-a",
+        title: "Alpha",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        payload: { botConfig: {}, lineage: { parentThreadId: null } },
+      });
+      yield* seedBotThreads(
+        sql,
+        "thread:bot-a",
+        Array.from({ length: 12 }, (_, index) => ({
+          id: `thread:budget-${index}`,
+          title: `Budget worker ${index}`,
+          text: "z".repeat(3_000),
+        })),
+      );
+      const preference = "Alpha preference: never use max effort.";
+      let ownCalls = 0;
+      const generate: DayReviewGenerate = ({ prompt }) => {
+        if (!prompt.includes(preference)) return Effect.succeed({ findings: [] });
+        ownCalls += 1;
+        return Effect.fail(
+          new TextGenerationError({
+            operation: "generateDayReview",
+            detail: "provider down",
+          }),
+        );
+      };
+      yield* runDayReviewStage(
+        baseInput(sql, {
+          occurrenceId: "occ:own-budget",
+          taskId: "task:own-budget",
+          botThreadId: "thread:bot-a",
+          botStandingRules: preference,
+          chunkChars: 6_000,
+          generate,
+        }),
+      );
+      assert.strictEqual(ownCalls, 3);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect("reports unresolved preference chunks after a partial review", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedDay(sql);
+      yield* insertThread(sql, {
+        id: "thread:bot-a",
+        title: "Alpha",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        payload: { botConfig: {}, lineage: { parentThreadId: null } },
+      });
+      yield* seedBotThreads(
+        sql,
+        "thread:bot-a",
+        Array.from({ length: 8 }, (_, index) => ({
+          id: `thread:partial-${index}`,
+          title: `Partial worker ${index}`,
+          text: index === 0 ? `CHUNK_OK ${"z".repeat(3_000)}` : "z".repeat(3_000),
+        })),
+      );
+      const preference = "Alpha preference: never use max effort.";
+      const generate: DayReviewGenerate = ({ prompt }) => {
+        if (!prompt.includes(preference)) return Effect.succeed({ findings: [] });
+        if (prompt.includes("CHUNK_OK")) return Effect.succeed({ findings: [] });
+        return Effect.fail(
+          new TextGenerationError({
+            operation: "generateDayReview",
+            detail: "provider down",
+          }),
+        );
+      };
+      const section = yield* runDayReviewStage(
+        baseInput(sql, {
+          occurrenceId: "occ:own-partial",
+          taskId: "task:own-partial",
+          botThreadId: "thread:bot-a",
+          botStandingRules: preference,
+          chunkChars: 12_000,
+          generate,
+        }),
+      );
+      const record = yield* findDayReview(sql, "occ:own-partial");
+      const warning = record!.notChecked.find((line) =>
+        line.includes("not checked: this Bot's preferences:"),
+      );
+      assert.isDefined(warning);
+      assert.include(warning!, "not reviewed");
+      assert.include(section, "not checked: this Bot's preferences:");
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 
   it.effect("writes nothing but its own record and RSI observations", () =>

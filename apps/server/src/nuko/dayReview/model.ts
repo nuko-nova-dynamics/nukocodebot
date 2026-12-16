@@ -739,8 +739,19 @@ const quotesOneExcerpt = (excerpts: ReadonlyArray<string>, evidence: string) => 
 
 const toSeverity = (value: number): DayReviewSeverity => (value >= 3 ? 3 : value >= 2 ? 2 : 1);
 
-export const findingFingerprint = (kind: string, machine: string, threadId: string | null) =>
-  `${kind}:${machine}:${threadId ?? "-"}`.toLowerCase();
+export const normalizeFindingEvidence = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/^["'“”‘’«»「」『』\s]+|["'“”‘’«»「」『』\s]+$/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+
+export const findingFingerprint = (
+  kind: string,
+  machine: string,
+  threadId: string | null,
+  evidence: string,
+) => `${kind}:${machine}:${threadId ?? "-"}:${normalizeFindingEvidence(evidence)}`.toLowerCase();
 
 /** Errors from providers can echo their input: one that holds a secret is withheld, others masked. */
 const errorText = (error: TextGenerationError) =>
@@ -760,6 +771,7 @@ export interface DayReviewModelPassInput {
   /** Receives each finished call and its findings as they land, so a timeout keeps them. */
   readonly onCall: (call: DayReviewCall, findings: ReadonlyArray<DayReviewFinding>) => void;
   readonly concurrency?: number;
+  readonly maxCalls?: number | undefined;
 }
 
 /**
@@ -777,12 +789,15 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
   const primary = clampDayReviewModel(input.primary);
   const fallback = input.fallback === null ? null : clampDayReviewModel(input.fallback);
   const calls = yield* Semaphore.make(input.concurrency ?? DAY_REVIEW_MODEL_CONCURRENCY);
+  let usedCalls = 0;
 
   const attempt = Effect.fn("DayReview.modelCall")(function* (
     chunk: DayReviewChunk,
     selection: ModelSelection,
     isFallback: boolean,
   ) {
+    if (input.maxCalls !== undefined && usedCalls >= input.maxCalls) return "skipped" as const;
+    usedCalls += 1;
     const prompt = dayReviewPrompt({
       chunk,
       standingRules: input.standingRules,
@@ -828,7 +843,7 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
                 evidence,
                 suggestedAction: clip(maskSecretsIn(raw.suggestedAction).text.trim(), 200),
                 source: "model" as const,
-                fingerprint: findingFingerprint(kind, chunk.machine, threadId),
+                fingerprint: findingFingerprint(kind, chunk.machine, threadId, evidence),
               },
             ];
           })
@@ -850,7 +865,7 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
       error: result._tag === "Failure" ? errorText(result.failure) : null,
     };
     input.onCall(call, findings);
-    return call.error === null;
+    return call.error === null ? ("ok" as const) : ("failed" as const);
   });
 
   yield* Effect.forEach(
@@ -859,8 +874,8 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
       calls
         .withPermit(attempt(chunk, primary, false))
         .pipe(
-          Effect.flatMap((ok) =>
-            ok || fallback === null || sameSelection(fallback, primary)
+          Effect.flatMap((outcome) =>
+            outcome !== "failed" || fallback === null || sameSelection(fallback, primary)
               ? Effect.void
               : calls.withPermit(attempt(chunk, fallback, true)).pipe(Effect.asVoid),
           ),
@@ -881,16 +896,9 @@ interface FindingThread {
   readonly threadTitle: string | null;
 }
 
-const normalizeMatchEvidence = (text: string) =>
-  text
-    .toLowerCase()
-    .replace(/^["'“”‘’«»「」『』\s]+|["'“”‘’«»「」『』\s]+$/gu, "")
-    .replace(/\s+/gu, " ")
-    .trim();
-
 const evidenceMatches = (left: string, right: string) => {
-  const a = normalizeMatchEvidence(left);
-  const b = normalizeMatchEvidence(right);
+  const a = normalizeFindingEvidence(left);
+  const b = normalizeFindingEvidence(right);
   return a !== "" && a === b;
 };
 
