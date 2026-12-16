@@ -51,6 +51,7 @@ import {
   services,
   routineOf,
   catchUpCycleAfterSkip,
+  catchUpFailureSettledByBothPaths,
 } from "./RoutineService.testkit.ts";
 
 it.effect("runs each time in a fresh worker under its Bot, told how to report", () => {
@@ -979,6 +980,19 @@ it.effect("keeps the catch-up cycle open when a restart cuts its agent after a s
       },
     );
   }),
+);
+
+it.effect(
+  "settles a failed catch-up continuation once when startup reconciliation and the event handler race",
+  () =>
+    Effect.gen(function* () {
+      const result = yield* catchUpFailureSettledByBothPaths();
+      assert.strictEqual(result.state, "settled");
+      assert.strictEqual(result.resultKind, "failed");
+      assert.strictEqual(result.lastStatus, "failed");
+      assert.strictEqual(result.settledRows, 1);
+      assert.strictEqual(result.notices, 1);
+    }),
 );
 
 it.effect("settles a restart continuation failure with its reason unless a retry is due", () => {

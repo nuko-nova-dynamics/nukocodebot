@@ -1380,43 +1380,6 @@ const make = Effect.gen(function* () {
           ? ("now" as const)
           : ("listOnly" as const);
     const environmentId = yield* environment.getEnvironmentId;
-    const reported =
-      result.kind !== "nothing" &&
-      occurrence.state !== "settled" &&
-      Option.isSome(maintenance) &&
-      isCatchUp &&
-      (yield* recordCatchUpRoutineFailure(
-        threadId,
-        occurrence.startedAt,
-        result.text || "The routine ended without a catch-up result.",
-        cutByRestart ||
-          outcome === "interrupted" ||
-          outcome === "cancelled" ||
-          (outcome === "completed" &&
-            (run.restartContinuationOfRunId !== undefined ||
-              (run.restartCancelledBackgroundWork?.length ?? 0) > 0)),
-      ).pipe(
-        Effect.provideService(ServerConfig.ServerConfig, maintenance.value.config),
-        Effect.provideService(FileSystem.FileSystem, maintenance.value.fs),
-        Effect.provideService(Path.Path, maintenance.value.path),
-        Effect.provideService(SecureRandom.SecureRandom, random),
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
-      ));
-    const link = formatThreadLink({ environmentId, threadId }, title);
-    const text =
-      result.kind === "nothing" || reported
-        ? null
-        : brief
-          ? morningBriefWakeText({ link, runThreadId: threadId, brief: result.text })
-          : wakeText({
-              link,
-              runThreadId: threadId,
-              title,
-              taskId: occurrence.taskId,
-              outcome: result,
-              heartbeat,
-            });
     const unclippedAttention = (finalReply ?? "").trim();
     const dedupAttentionSig =
       result.kind === "attention" && !brief && owner?.kind !== "dream" && !needsOwnerNow
@@ -1425,6 +1388,49 @@ const make = Effect.gen(function* () {
     const settledAt = DateTime.formatIso(yield* DateTime.now);
     const settlement = yield* saveLock.withPermit(
       Effect.gen(function* () {
+        const fresh = yield* findOccurrence(sql, occurrence.occurrenceId).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (fresh === null) {
+          return { settled: false as const, completedPauseId: null as string | null };
+        }
+        const reported =
+          result.kind !== "nothing" &&
+          (fresh.state === "launching" || fresh.state === "running") &&
+          Option.isSome(maintenance) &&
+          isCatchUp &&
+          (yield* recordCatchUpRoutineFailure(
+            threadId,
+            occurrence.startedAt,
+            result.text || "The routine ended without a catch-up result.",
+            cutByRestart ||
+              outcome === "interrupted" ||
+              outcome === "cancelled" ||
+              (outcome === "completed" &&
+                (run.restartContinuationOfRunId !== undefined ||
+                  (run.restartCancelledBackgroundWork?.length ?? 0) > 0)),
+          ).pipe(
+            Effect.provideService(ServerConfig.ServerConfig, maintenance.value.config),
+            Effect.provideService(FileSystem.FileSystem, maintenance.value.fs),
+            Effect.provideService(Path.Path, maintenance.value.path),
+            Effect.provideService(SecureRandom.SecureRandom, random),
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          ));
+        const link = formatThreadLink({ environmentId, threadId }, title);
+        const text =
+          result.kind === "nothing" || reported
+            ? null
+            : brief
+              ? morningBriefWakeText({ link, runThreadId: threadId, brief: result.text })
+              : wakeText({
+                  link,
+                  runThreadId: threadId,
+                  title,
+                  taskId: occurrence.taskId,
+                  outcome: result,
+                  heartbeat,
+                });
         const outcomeRow = yield* settleOccurrence(sql, occurrence, {
           runOrdinal: run.ordinal,
           kind: result.kind,

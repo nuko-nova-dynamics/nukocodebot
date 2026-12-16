@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert } from "@effect/vitest";
 import { ScheduledTaskId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -162,6 +163,102 @@ export const catchUpCycleAfterSkip = (
           ? yield* fs.readDirectory(path.join(home, "maintenance-failures"))
           : [];
         return { status: last.status, notices: notices.length };
+      }),
+    ).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+
+export const catchUpFailureSettledByBothPaths = () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-routine-restart-" });
+    const directory = path.join(home, "catch-up");
+    yield* fs.makeDirectory(directory);
+    const world = makeRoutineWorld();
+    return yield* run(
+      world,
+      Effect.gen(function* () {
+        const { routines, scheduled } = yield* services;
+        const sql = yield* SqlClient.SqlClient;
+        const routine = yield* routines.save(
+          { botThreadId: botId, title: "Nuko nightly catch-up", prompt: catchUpRoutinePrompt },
+          { kind: "user" },
+        );
+        yield* scheduled.runNow({ id: routine.task.id });
+        const worker = world.launched.at(-1)!.threadId!;
+        const startedAt = (yield* findOccurrenceByThread(sql, worker))!.startedAt;
+        const cycle = `${DateTime.formatIsoDate(
+          DateTime.makeZonedUnsafe(startedAt, { timeZone: DateTime.zoneMakeLocal() }),
+        )}T01`;
+        yield* fs.writeFileString(
+          path.join(directory, "attempt.json"),
+          encodeJson({
+            id: "1d0f6ab4-2a43-4c8e-9a51-1e0f6b3c2d11",
+            night: cycle.slice(0, 10),
+            cycle,
+            at: startedAt,
+            threadId: worker,
+            status: "skipped",
+            step: null,
+            reason: "Another maintenance job is running.",
+            logPath: path.join(directory, "verify.log"),
+            commit: null,
+            upstream: { main: null },
+          }),
+        );
+        const cut = world.finishRun(worker, "completed", "Retrying verify in the background.");
+        const resumed = world.startReportRun(worker, { kind: "system" });
+        resumed.restartContinuationOfRunId = cut.id;
+        (resumed as { startedAt: DateTime.Utc | null }).startedAt = null;
+        world.finishRun(worker, "failed", null);
+        const bothChecked = yield* Deferred.make<void>();
+        let arrived = 0;
+        world.gateThreadRecords((threadId, fields, filter) => {
+          const options = filter as { messageRoles?: ReadonlyArray<string>; messageIds?: unknown };
+          if (
+            threadId !== worker ||
+            !fields.includes("messages") ||
+            options.messageRoles?.includes("user") !== true ||
+            options.messageIds !== undefined
+          ) {
+            return Effect.void;
+          }
+          arrived += 1;
+          if (arrived === 2) {
+            return Deferred.succeed(bothChecked, undefined).pipe(Effect.asVoid);
+          }
+          return Deferred.await(bothChecked);
+        });
+        yield* Effect.all(
+          [
+            routines.reconcile(),
+            routines.handleRunSettled({
+              threadId: worker,
+              runId: resumed.id,
+              outcome: "failed",
+            }),
+          ],
+          { concurrency: "unbounded" },
+        );
+        world.gateThreadRecords(undefined);
+        const occurrence = yield* findOccurrenceByThread(sql, worker);
+        const settledRows = yield* sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS count FROM nuko_routine_runs
+          WHERE thread_id = ${worker} AND state = 'settled'
+        `;
+        const last = decodeJson(yield* fs.readFileString(path.join(directory, "last.json"))) as {
+          readonly cycle: string;
+          readonly status: string;
+        };
+        const notices = yield* fs.readDirectory(path.join(home, "maintenance-failures"));
+        return {
+          state: occurrence?.state ?? null,
+          resultKind: occurrence?.resultKind ?? null,
+          lastCycle: last.cycle,
+          lastStatus: last.status,
+          settledRows: settledRows[0]?.count ?? 0,
+          notices: notices.length,
+        };
       }),
     ).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
