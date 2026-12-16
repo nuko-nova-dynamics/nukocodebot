@@ -14,7 +14,7 @@ import {
 } from "@t3tools/client-runtime/nuko/composer-typing";
 import { nukoAnswerOnDraftStart } from "@t3tools/shared/nuko/chatCards";
 import { RegistryContext } from "@effect/atom-react";
-import { act, useRef, type ReactNode } from "react";
+import { act, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -111,7 +111,24 @@ const mocks = vi.hoisted(() => {
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   useWindowDimensions: () => ({ width: 320, height: 600, fontScale: 1 }),
-  View: (p: { children?: ReactNode }) => <div>{p.children}</div>,
+  View: (p: {
+    children?: ReactNode;
+    className?: string;
+    accessible?: boolean;
+    accessibilityLabel?: string;
+    accessibilityElementsHidden?: boolean;
+    importantForAccessibility?: string;
+  }) => (
+    <div
+      className={p.className}
+      data-accessible={p.accessible ? "true" : undefined}
+      aria-label={p.accessibilityLabel}
+      aria-hidden={p.accessibilityElementsHidden ? "true" : undefined}
+      data-important-for-accessibility={p.importantForAccessibility}
+    >
+      {p.children}
+    </div>
+  ),
   ScrollView: (p: { children?: ReactNode }) => <div>{p.children}</div>,
   Pressable: (p: {
     children?: ReactNode;
@@ -133,12 +150,46 @@ vi.mock("react-native", () => ({
     </button>
   ),
 }));
-vi.mock("react-native-reanimated", () => ({
-  default: { View: (p: { children?: ReactNode }) => <div>{p.children}</div> },
-  useAnimatedStyle: () => ({}),
-  useDerivedValue: () => ({ value: 0 }),
-  useSharedValue: <T,>(initial: T) => ({ value: initial, set: () => {} }),
-}));
+vi.mock("react-native-reanimated", async () => {
+  const React = await import("react");
+  return {
+    default: { View: (p: { children?: ReactNode }) => <div>{p.children}</div> },
+    runOnJS: <T extends (...args: never[]) => unknown>(fn: T) => fn,
+    useAnimatedReaction: (
+      prepare: () => unknown,
+      react: (next: unknown, previous: unknown) => void,
+    ) => {
+      const next = prepare();
+      const previous = React.useRef<unknown>(null);
+      React.useEffect(() => {
+        const value = previous.current;
+        if (value !== next) {
+          previous.current = next;
+          if (value !== null) react(next, value);
+        }
+      });
+    },
+    useAnimatedStyle: <T,>(style: () => T) => style(),
+    useDerivedValue: <T,>(derive: () => T) => ({
+      get value() {
+        return derive();
+      },
+    }),
+    useSharedValue: <T,>(initial: T) => {
+      const ref = React.useRef<{ value: T; set: (next: T) => void } | null>(null);
+      if (ref.current === null) {
+        const value = {
+          value: initial,
+          set: (next: T) => {
+            value.value = next;
+          },
+        };
+        ref.current = value;
+      }
+      return ref.current;
+    },
+  };
+});
 vi.mock("expo-file-system", () => ({
   Paths: { document: "/tmp/t3-mobile-test-docs" },
   Directory: class {
@@ -200,7 +251,9 @@ vi.mock("../../../lib/atomic-file", () => ({
   writeFileAtomically: async (_f: unknown, t: string) => mocks.setDocument(t),
 }));
 vi.mock("../../../components/ui/AppText", () => ({
-  AppText: (p: { children?: ReactNode }) => <span>{p.children}</span>,
+  AppText: (p: { children?: ReactNode; className?: string }) => (
+    <span className={p.className}>{p.children}</span>
+  ),
 }));
 vi.mock("gt-react-native", async (orig) => {
   const gt = await orig<typeof import("gt-react-native")>();
@@ -230,6 +283,7 @@ import {
   NukoQuestionCard,
   useNukoAnswerFromComposer,
   useNukoAnswerTarget,
+  useNukoComposerCardsMaxHeight,
   type NukoAnswerTarget,
 } from "./NukoQuestionCard";
 
@@ -828,6 +882,116 @@ describe("Multiple-choice cards on mobile", () => {
       ).toEqual(["card-draft-stranded", "card-draft-feed"]);
       // No lettered option rows or "Something else" for a draft.
       expect(container.textContent).not.toContain("Something else");
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("Large-text question options and composer stack on mobile", () => {
+  it("grows option letter boxes with the letter and draws a tick over a hidden letter", async () => {
+    const threadId = ThreadId.make("bot-mobile-option-letter-boxes");
+    const features: NukoBotQuestion = {
+      ...makeCard(
+        "card-letter-boxes",
+        "Which features should the film show?",
+        "2026-12-04T01:00:00.000Z",
+      ),
+      options: ["Chat", "Cards", "Routines", "Memory", "Workers", "Phone"].map((label) => ({
+        label,
+      })),
+      multiSelect: true,
+      unanchored: true,
+    };
+    mocks.setLiveState({ threadId, proposals: [], saves: [], questions: [features] });
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <NukoComposerQuestionCards
+            environmentId={envId}
+            botThreadId={threadId}
+            maxHeight={{ value: 400 } as never}
+          />
+        </RegistryContext.Provider>,
+      ),
+    );
+    try {
+      const letter = (value: string) =>
+        [...container.querySelectorAll("span")].find((span) => span.textContent === value)!;
+      const letterBox = (value: string) => letter(value).parentElement!;
+      expect(letter("A").textContent).toBe("A");
+      expect(letterBox("A").className).toContain("min-h-6");
+      expect(letterBox("A").className).toContain("min-w-6");
+      expect(letterBox("A").className).toContain("px-1");
+      expect(letterBox("A").className).not.toMatch(/(?:^|\s)size-6(?:\s|$)/);
+      expect(container.querySelector('[data-symbol="checkmark"]')).toBeNull();
+
+      const yes = container.querySelector<HTMLButtonElement>('[aria-label="Chat"]')!;
+      await act(async () => yes.click());
+      expect(letter("A").className).toContain("text-transparent");
+      const check = container.querySelector('[data-symbol="checkmark"]')!;
+      expect(check.parentElement!.className).toContain("absolute");
+      expect(check.parentElement!.className).toContain("inset-0");
+      expect(letterBox("A").className).toContain("min-h-6");
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("collapses the answer line when the line and message box exceed the room and brings it back", () => {
+    let latest: ReturnType<typeof useNukoComposerCardsMaxHeight> | null = null;
+    let rerender: () => void = () => {};
+    const openKeyboard = { value: -336 };
+    const openProgress = { value: 1 };
+    const closedKeyboard = { value: 0 };
+    const closedProgress = { value: 0 };
+    let keyboard = openKeyboard;
+    let progress = openProgress;
+    function Probe() {
+      const [, setTick] = useState(0);
+      rerender = () => setTick((tick) => tick + 1);
+      const cards = useNukoComposerCardsMaxHeight({
+        enabled: true,
+        screenAreaHeight: 852,
+        navigationHeaderHeight: 98,
+        bottomInset: 0,
+        keyboardTranslation: keyboard as never,
+        keyboardProgress: progress as never,
+        keyboardOffset: 34,
+        keyboardStickyEnabled: true,
+        initialComposerHeight: 300,
+        composerSlotHidden: false,
+      });
+      latest = cards;
+      return <div data-answer-style={JSON.stringify(cards.answerLineStyle)} />;
+    }
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const layout = (height: number) => ({ nativeEvent: { layout: { height } } }) as never;
+    try {
+      act(() => root.render(<Probe />));
+      expect(latest!.answerLineHidden).toBe(false);
+      expect(latest!.answerLineStyle).toEqual({ maxHeight: 10_000, opacity: 1 });
+
+      act(() => {
+        latest!.onComposerLayout(layout(360));
+        latest!.onAnswerLineLayout(layout(140));
+        rerender();
+      });
+      expect(latest!.answerLineHidden).toBe(true);
+      expect(latest!.answerLineStyle).toEqual({ maxHeight: 0, opacity: 0 });
+
+      keyboard = closedKeyboard;
+      progress = closedProgress;
+      act(() => rerender());
+      expect(latest!.answerLineHidden).toBe(false);
+      expect(latest!.answerLineStyle).toEqual({ maxHeight: 10_000, opacity: 1 });
     } finally {
       act(() => root.unmount());
       vi.unstubAllGlobals();

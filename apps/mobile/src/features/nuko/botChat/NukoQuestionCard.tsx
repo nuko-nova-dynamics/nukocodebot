@@ -32,6 +32,8 @@ import {
 import Animated, {
   type DerivedValue,
   type SharedValue,
+  runOnJS,
+  useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
   useSharedValue,
@@ -54,6 +56,7 @@ import { botChatEnvironment } from "./botChatState";
 import { NukoDraftCard } from "./NukoDraftCard";
 import { persistNukoQuestionTicks } from "./questionTicksFile";
 import {
+  deriveNukoAnswerLineFits,
   deriveNukoComposerCardsMaxHeight,
   deriveNukoComposerSlotMaxHeight,
 } from "./composerCardsLayout";
@@ -91,27 +94,32 @@ function OptionRow(props: {
     <>
       <View
         className={cn(
-          "mt-px size-6 items-center justify-center rounded-md border",
+          "mt-px min-h-6 min-w-6 items-center justify-center rounded-md border px-1",
           filled ? "border-primary bg-primary" : "border-border",
         )}
       >
+        <Text
+          className={cn(
+            "font-sans text-xs",
+            checkbox && filled
+              ? "text-transparent"
+              : filled
+                ? "text-primary-foreground"
+                : "text-foreground-muted",
+          )}
+        >
+          {props.letter}
+        </Text>
         {checkbox && filled ? (
-          <SymbolView
-            name="checkmark"
-            size={Platform.OS === "android" ? 16 : 12}
-            tintColorClassName="accent-primary-foreground"
-            type="monochrome"
-          />
-        ) : (
-          <Text
-            className={cn(
-              "font-sans text-xs",
-              filled ? "text-primary-foreground" : "text-foreground-muted",
-            )}
-          >
-            {props.letter}
-          </Text>
-        )}
+          <View className="absolute inset-0 items-center justify-center">
+            <SymbolView
+              name="checkmark"
+              size={Platform.OS === "android" ? 16 : 12}
+              tintColorClassName="accent-primary-foreground"
+              type="monochrome"
+            />
+          </View>
+        ) : null}
       </View>
       <View className="min-w-0 flex-1">{props.children}</View>
     </>
@@ -492,11 +500,13 @@ export function useNukoComposerCardsMaxHeight(input: {
   readonly keyboardOffset: number;
   readonly keyboardStickyEnabled: boolean;
   /** The screen's estimate of the composer's height, until the first measurement. */
-  readonly initialBelowHeight: number;
+  readonly initialComposerHeight: number;
   readonly composerSlotHidden: boolean;
 }) {
   const aboveHeight = useSharedValue(0);
-  const belowHeight = useSharedValue(input.initialBelowHeight);
+  const composerHeight = useSharedValue(input.initialComposerHeight);
+  const answerHeight = useSharedValue(0);
+  const [answerLineHidden, setAnswerLineHidden] = useState(false);
   const {
     enabled,
     screenAreaHeight,
@@ -519,11 +529,18 @@ export function useNukoComposerCardsMaxHeight(input: {
       keyboardOffset,
       keyboardProgress: keyboardStickyEnabled ? keyboardProgress.value : 0,
       aboveHeight: aboveHeight.value,
-      belowHeight: belowHeight.value,
     };
+    const answer = answerHeight.value;
+    const answerFits = deriveNukoAnswerLineFits({
+      ...geometry,
+      composerHeight: composerHeight.value,
+      answerHeight: answer,
+    });
+    const below = { ...geometry, belowHeight: composerHeight.value + (answerFits ? answer : 0) };
     return {
-      cards: enabled ? deriveNukoComposerCardsMaxHeight(geometry) : 0,
-      slot: deriveNukoComposerSlotMaxHeight(geometry),
+      cards: enabled ? deriveNukoComposerCardsMaxHeight(below) : 0,
+      slot: deriveNukoComposerSlotMaxHeight(below),
+      answerFits,
     };
   });
   const maxHeight = useDerivedValue(() => room.value.cards);
@@ -531,18 +548,32 @@ export function useNukoComposerCardsMaxHeight(input: {
     maxHeight: room.value.slot,
     justifyContent: "flex-end" as const,
   }));
+  const answerLineStyle = useAnimatedStyle(() =>
+    room.value.answerFits ? { maxHeight: 10_000, opacity: 1 } : { maxHeight: 0, opacity: 0 },
+  );
+  useAnimatedReaction(
+    () => !room.value.answerFits,
+    (hidden, previous) => {
+      if (hidden !== previous) runOnJS(setAnswerLineHidden)(hidden);
+    },
+  );
   return {
     maxHeight,
     slotStyle,
+    answerLineStyle,
+    answerLineHidden,
     onAboveLayout: (event: LayoutChangeEvent) => {
       // No panel open is a real zero.
       aboveHeight.set(Math.max(0, event.nativeEvent.layout.height));
     },
-    onBelowLayout: (event: LayoutChangeEvent) => {
+    onComposerLayout: (event: LayoutChangeEvent) => {
       const height = event.nativeEvent.layout.height;
       // A hidden composer slot lays out at zero; a message box on screen is never zero tall.
       if (composerSlotHidden || height <= 0) return;
-      belowHeight.set(height);
+      composerHeight.set(height);
+    },
+    onAnswerLineLayout: (event: LayoutChangeEvent) => {
+      answerHeight.set(Math.max(0, event.nativeEvent.layout.height));
     },
   };
 }

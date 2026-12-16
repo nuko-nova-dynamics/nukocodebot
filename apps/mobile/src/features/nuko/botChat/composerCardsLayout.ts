@@ -56,6 +56,17 @@ export function deriveNukoComposerCardsMaxHeight(
   return Math.max(0, Math.min(room, visible * CARDS_SHARE));
 }
 
+export function deriveNukoAnswerLineFits(
+  input: ComposerCardsGeometry & {
+    readonly composerHeight: number;
+    readonly answerHeight: number;
+  },
+): boolean {
+  "worklet";
+  const answer = Math.max(0, input.answerHeight);
+  return answer === 0 || slotRoom(input) >= Math.max(0, input.composerHeight) + answer;
+}
+
 /**
  * How tall the cards and the stack below them may be together. Layout shrinks the cards within it
  * in the same frame the stack below grows, before a new measurement arrives; a stack taller than

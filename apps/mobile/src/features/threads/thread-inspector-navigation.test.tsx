@@ -11,8 +11,61 @@ const harness = vi.hoisted(() => ({
   getRoute: (): unknown => undefined,
   inspectorSupported: true,
 }));
+const sheet = vi.hoisted(() => ({
+  mounts: 0,
+  latest: null as {
+    detents?: number[];
+    initialDetentIndex?: number;
+    isOpen?: boolean;
+    onDismiss?: () => void;
+  } | null,
+}));
 
 vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
+vi.mock("react-native-safe-area-context", async () => {
+  const React = await import("react");
+  return {
+    SafeAreaInsetsContext: React.createContext({ top: 0, bottom: 0, left: 0, right: 0 }),
+    useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+  };
+});
+vi.mock("../../components/ui/Pane", async () => {
+  const React = await import("react");
+  return { PaneContext: React.createContext("main") };
+});
+vi.mock("../../components/ui/RoutedFormSheetContext", async () => {
+  const React = await import("react");
+  return { RoutedFormSheetContext: React.createContext(false) };
+});
+vi.mock("../../components/ui/PaneSheet", async () => {
+  const React = await import("react");
+  return {
+    PaneSheet: (props: {
+      children?: React.ReactNode;
+      detents?: number[];
+      initialDetentIndex?: number;
+      isOpen?: boolean;
+      onDismiss?: () => void;
+    }) => {
+      React.useEffect(() => {
+        sheet.mounts += 1;
+      }, []);
+      sheet.latest = props;
+      return (
+        <div
+          data-sheet
+          data-detents={JSON.stringify(props.detents)}
+          data-initial-detent={String(props.initialDetentIndex)}
+        >
+          {props.children}
+        </div>
+      );
+    },
+  };
+});
+vi.mock("../layout/inspector-host", () => ({
+  InspectorPanes: () => <div data-panes />,
+}));
 vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
   useWorkspacePaneState: () => ({ fileInspector: { supported: harness.inspectorSupported } }),
 }));
@@ -28,6 +81,7 @@ vi.mock("@react-navigation/native", async () => {
   };
 });
 
+import { WorkspaceInspectorSheet } from "../layout/workspace-inspector-sheet";
 import {
   fileReturnToThreadAction,
   useOpenThreadInspector,
@@ -250,3 +304,42 @@ it.each([{ confirmFrom: "parent", routes: ["Home", "Thread"] }])(
     expect(screen.state.routes.at(-1)?.params).toMatchObject(thread);
   },
 );
+
+it("opens the inspector sheet at full height only when expanded, then reads the next opening", () => {
+  sheet.mounts = 0;
+  sheet.latest = null;
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const latest = () => sheet.latest;
+  const render = (open: boolean, expanded: boolean) =>
+    act(() =>
+      root.render(
+        <WorkspaceInspectorSheet
+          open={open}
+          expanded={expanded}
+          onClose={() => {}}
+          content={undefined}
+        />,
+      ),
+    );
+  try {
+    render(false, true);
+    expect(sheet.mounts).toBe(0);
+    render(true, true);
+    expect(sheet.mounts).toBe(1);
+    expect(latest()?.initialDetentIndex).toBe(1);
+    expect(latest()?.detents).toEqual([0.6, 1]);
+    render(true, false);
+    expect(sheet.mounts).toBe(1);
+    expect(latest()?.initialDetentIndex).toBe(1);
+    act(() => latest()?.onDismiss?.());
+    render(false, false);
+    render(true, false);
+    expect(sheet.mounts).toBe(2);
+    expect(latest()?.initialDetentIndex).toBe(0);
+    expect(latest()?.detents).toEqual([0.6, 1]);
+  } finally {
+    act(() => root.unmount());
+  }
+});
