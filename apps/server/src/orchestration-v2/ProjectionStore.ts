@@ -10782,13 +10782,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ? bounded.hasEarlierUserMessage
                   : page.hasEarlierUserMessage;
             const nukoChatRunIds = yield* readPageNukoChatRunIds(threadId, rows);
+            const nukoFoldedQuestionIds = yield* readPageNukoFoldedQuestionIds(threadId, rows);
             const nukoFinalAnswerOnlyRunIds = yield* readNukoFinalAnswerOnlyRunIds(
               sql,
               { getThreadRecords },
               threadId,
               nukoChatRunIds,
             ); // nuko:
-            const nukoFoldedQuestionIds = yield* readPageNukoFoldedQuestionIds(threadId, rows);
             const messageIds = isDeferredTurnWork
               ? rows.flatMap(({ sourceThreadId, item }) =>
                   item.type === "assistant_message" && sourceThreadId === threadId
@@ -11485,6 +11485,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               threadId,
               projection.runs.map((run) => run.id),
             ); // nuko: includes restart/limit continuations of human chat runs
+            const nukoFoldedQuestionIds =
+              projection.thread.botConfig?.enabled === true
+                ? yield* readNukoFoldedQuestionIds(threadId, projection.visibleTurnItems, true)
+                : [];
             const nukoFinalAnswerOnlyRunIds =
               projection.thread.botConfig?.enabled === true
                 ? yield* readNukoFinalAnswerOnlyRunIds(
@@ -11494,10 +11498,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     nukoChatRunIds,
                   )
                 : []; // nuko:
-            const nukoFoldedQuestionIds =
-              projection.thread.botConfig?.enabled === true
-                ? yield* readNukoFoldedQuestionIds(threadId, projection.visibleTurnItems, true)
-                : [];
             const windowProjection = {
               ...projection,
               ...(pendingCards.length === 0

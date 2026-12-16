@@ -1794,7 +1794,7 @@ export function buildBoundedThreadProjection(input: {
     nukoFoldedQuestionIds: _allFolded,
     nukoFinalAnswerOnlyRunIds: _allFinalAnswerOnly,
     ...cleanControl
-  } = control; // nuko:
+  } = control;
   const nukoFinalAnswerOnlyRunIds = finalAnswerOnlyRunIds.filter((id) => windowRunIds.has(id)); // nuko:
   const projection = {
     ...cleanControl,

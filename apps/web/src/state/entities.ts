@@ -319,7 +319,7 @@ export function useBotFinalAnswerOnlyRunIds(ref: ScopedThreadRef | null): Readon
       [...botFinalAnswerOnlyRunIds(thread?.projection ?? { messages: [] })].toSorted().join("\n"),
   );
   return new Set(key === "" ? [] : key.split("\n"));
-}
+} // nuko:
 
 /**
  * Question ids whose drawn `t3_bot_ask` card lies outside the loaded history window. Read as a
