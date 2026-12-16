@@ -154,6 +154,28 @@ export const makeRoutineWorld = () => {
 
   /** A worker's latest turn ends with `reply`, without anyone being told yet. */
   const restartHolds = new Map<RunId, { readonly done: Promise<void> }>();
+  type ContinuationRun = {
+    readonly id: RunId;
+    readonly threadId: ThreadId;
+    readonly status: string;
+    readonly startedAt: DateTime.Utc | null;
+    readonly restartContinuationOfRunId?: RunId | undefined;
+  };
+  const latestContinuationRun = (run: ContinuationRun): ContinuationRun => {
+    const all = runs.get(run.threadId) ?? [];
+    const found = all.find((candidate) => candidate.id === run.id);
+    let latest: ContinuationRun = found === undefined ? run : { ...found, threadId: run.threadId };
+    const seen = new Set<string>();
+    while (!seen.has(latest.id)) {
+      seen.add(latest.id);
+      const next = all
+        .filter((candidate) => candidate.restartContinuationOfRunId === latest.id)
+        .at(-1);
+      if (next === undefined) break;
+      latest = { ...next, threadId: run.threadId };
+    }
+    return latest;
+  };
   const finishRun = (
     threadId: ThreadId,
     status: FakeRun["status"],
@@ -397,9 +419,24 @@ export const makeRoutineWorld = () => {
           dispatched.push(command as never);
           return { sequence: dispatched.length, storedEvents: [] } as never;
         }),
-      restartContinuationPending: (run) => Effect.succeed(restartHolds.has(run.id)),
+      restartContinuationPending: (run) =>
+        Effect.sync(() => {
+          const latest = latestContinuationRun(run);
+          return restartHolds.has(run.id) || restartHolds.has(latest.id);
+        }),
+      restartContinuationFailure: (run) =>
+        Effect.sync(() => {
+          const latest = latestContinuationRun(run);
+          return latest.status === "failed" &&
+            latest.startedAt === null &&
+            latest.restartContinuationOfRunId !== undefined &&
+            !restartHolds.has(latest.id)
+            ? (latest as never)
+            : null;
+        }),
       awaitRestartContinuation: (run) => {
-        const hold = restartHolds.get(run.id);
+        const latest = latestContinuationRun(run);
+        const hold = restartHolds.get(run.id) ?? restartHolds.get(latest.id);
         return hold === undefined ? Effect.void : Effect.promise(() => hold.done);
       },
     }),

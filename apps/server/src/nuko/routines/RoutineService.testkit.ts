@@ -56,7 +56,11 @@ export const routineOf = (id: ScheduledTaskId) =>
  * `how` says, and returns the status the server recorded for the cycle.
  */
 export const catchUpCycleAfterSkip = (
-  how: "continuation" | "cancelled work" | "continuation failed",
+  how:
+    | "continuation"
+    | "cancelled work"
+    | "continuation failed"
+    | "continuation failed before start",
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -117,12 +121,20 @@ export const catchUpCycleAfterSkip = (
           });
           const resumed = world.startReportRun(worker, { kind: "system" });
           resumed.restartContinuationOfRunId = cut.id;
+          if (how === "continuation failed before start") {
+            (resumed as { startedAt: DateTime.Utc | null }).startedAt = null;
+          }
           release();
           yield* routines.reconcile();
-          const outcome = how === "continuation" ? "completed" : "failed";
-          // Its new verify loop is not listed on the thread yet when the continuation ends.
-          world.finishRun(worker, outcome, "The verify retry loop is running again.");
-          yield* routines.handleRunSettled({ threadId: worker, runId: resumed.id, outcome });
+          if (how === "continuation failed before start") {
+            world.finishRun(worker, "failed", null);
+            yield* routines.reconcile();
+          } else {
+            const outcome = how === "continuation" ? "completed" : "failed";
+            // Its new verify loop is not listed on the thread yet when the continuation ends.
+            world.finishRun(worker, outcome, "The verify retry loop is running again.");
+            yield* routines.handleRunSettled({ threadId: worker, runId: resumed.id, outcome });
+          }
         }
         const last = decodeJson(yield* fs.readFileString(path.join(directory, "last.json"))) as {
           readonly cycle: string;

@@ -1046,11 +1046,11 @@ const make = Effect.gen(function* () {
         own.push(run);
         continue;
       }
-      if (run.startedAt === null) continue;
       if (own.some((mine) => mine.id === run.restartContinuationOfRunId)) {
         own.push(run);
         continue;
       }
+      if (run.startedAt === null) continue;
       const start = starts.get(run.userMessageId);
       const source = start?.notification?.source.kind;
       if (
@@ -1174,15 +1174,22 @@ const make = Effect.gen(function* () {
   ) {
     const threadId = occurrence.threadId;
     if (threadId === null) return;
-    if (awaitLaterTurns && (yield* engine.restartContinuationPending(run))) {
-      yield* engine
-        .awaitRestartContinuation(run)
-        .pipe(
-          Effect.andThen(Effect.suspend(() => settleAfterRestart(occurrence, run, outcome))),
-          Effect.ignoreCause({ log: true }),
-          Effect.forkIn(serviceScope),
-        );
-      return;
+    if (awaitLaterTurns) {
+      const continuationFailure = yield* engine.restartContinuationFailure(run);
+      if (continuationFailure !== null) {
+        run = continuationFailure;
+        outcome = "failed";
+        awaitLaterTurns = false;
+      } else if (yield* engine.restartContinuationPending(run)) {
+        yield* engine
+          .awaitRestartContinuation(run)
+          .pipe(
+            Effect.andThen(Effect.suspend(() => settleAfterRestart(occurrence, run, outcome))),
+            Effect.ignoreCause({ log: true }),
+            Effect.forkIn(serviceScope),
+          );
+        return;
+      }
     }
     const shellOutcome = yield* ReadOutcome.fromNullable(
       Effect.suspend(() => threads.getThreadShell(threadId)),
@@ -1284,9 +1291,25 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => null),
     );
     const isBuiltIn = owner?.kind !== null || brief || voiceCheck || isCatchUp;
+    let effectiveReply = finalReply;
+    if (
+      outcome === "failed" &&
+      run.startedAt === null &&
+      run.restartContinuationOfRunId !== undefined
+    ) {
+      const { turnItems } = yield* threads
+        .getThreadRecords(threadId, ["turnItems"], {
+          turnItemRunId: run.id,
+          turnItemTypes: ["error"],
+          turnItemStatuses: ["failed"],
+        })
+        .pipe(Effect.orElseSucceed(() => ({ turnItems: [] })));
+      const providerError = latestRootProviderFailure(run, turnItems ?? [])?.message.trim();
+      if (providerError) effectiveReply = providerError;
+    }
     const rawClassified = classifyRoutineRun({
       outcome,
-      finalReply,
+      finalReply: effectiveReply,
       checklistParts: isBuiltIn ? [] : (occurrence.checklistParts ?? undefined),
       prompt:
         !isBuiltIn && occurrence.checklistParts === null
@@ -2308,6 +2331,19 @@ const make = Effect.gen(function* () {
         nukoIsOwnerMessage(event.payload)
       ) {
         return recordUserActivity(DateTime.formatIso(event.payload.createdAt));
+      }
+      if (
+        event.type === "run.updated" &&
+        event.payload.status === "failed" &&
+        event.payload.startedAt === null &&
+        event.payload.completedAt !== null &&
+        event.payload.restartContinuationOfRunId !== undefined
+      ) {
+        return handleRunSettled({
+          threadId: event.threadId,
+          runId: event.payload.id,
+          outcome: "failed",
+        }).pipe(Effect.asVoid);
       }
       if (
         event.type === "run.updated" &&

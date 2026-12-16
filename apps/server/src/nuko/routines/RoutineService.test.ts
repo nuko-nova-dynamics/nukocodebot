@@ -967,8 +967,120 @@ it.effect("keeps the catch-up cycle open when a restart cuts its agent after a s
       status: "failed",
       notices: 1,
     });
+    assert.deepStrictEqual(yield* catchUpCycleAfterSkip("continuation failed before start"), {
+      status: "failed",
+      notices: 1,
+    });
   }),
 );
+
+it.effect("settles a restart continuation failure with its reason unless a retry is due", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "CI", prompt: "Check CI." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const worker = world.launched.at(-1)!.threadId!;
+      const first = world.finishRun(worker, "interrupted", null);
+      const release = world.holdRestart(first.id);
+      yield* routines.handleRunSettled({
+        threadId: worker,
+        runId: first.id,
+        outcome: "interrupted",
+      });
+      const retryHold = world.holdRestart(RunId.make(`run:${worker}:2`));
+      const failed = world.startReportRun(worker, { kind: "system" });
+      failed.restartContinuationOfRunId = first.id;
+      (failed as { startedAt: DateTime.Utc | null }).startedAt = null;
+      world.finishRun(worker, "failed", null);
+      world.turnItems.set(worker, [
+        {
+          type: "error",
+          status: "failed",
+          runId: failed.id,
+          nodeId: failed.rootNodeId,
+          id: TurnItemId.make("err-continuation"),
+          ordinal: 1,
+          updatedAt: DateTime.makeUnsafe(DateTime.toEpochMillis(yield* DateTime.now)),
+          failure: { class: "permission_error", message: "Provider session requires sign-in." },
+        } as never,
+      ]);
+      release();
+      yield* routines.handleRunSettled({
+        threadId: worker,
+        runId: failed.id,
+        outcome: "failed",
+      });
+      assert.isNull((yield* routineOf(routine.task.id)).lastResult);
+
+      const retried = world.startReportRun(worker, { kind: "system" });
+      retried.restartContinuationOfRunId = failed.id;
+      retryHold();
+      yield* routines.reconcile();
+      world.finishRun(worker, "completed", "CI is green.");
+      yield* routines.handleRunSettled({
+        threadId: worker,
+        runId: retried.id,
+        outcome: "completed",
+      });
+      assert.strictEqual((yield* routineOf(routine.task.id)).lastResult?.text, "CI is green.");
+    }),
+  );
+});
+
+it.effect("settles a restart continuation that failed before starting with its error", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "CI", prompt: "Check CI." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const worker = world.launched.at(-1)!.threadId!;
+      const first = world.finishRun(worker, "interrupted", null);
+      const release = world.holdRestart(first.id);
+      yield* routines.handleRunSettled({
+        threadId: worker,
+        runId: first.id,
+        outcome: "interrupted",
+      });
+      const failed = world.startReportRun(worker, { kind: "system" });
+      failed.restartContinuationOfRunId = first.id;
+      (failed as { startedAt: DateTime.Utc | null }).startedAt = null;
+      world.finishRun(worker, "failed", null);
+      world.turnItems.set(worker, [
+        {
+          type: "error",
+          status: "failed",
+          runId: failed.id,
+          nodeId: failed.rootNodeId,
+          id: TurnItemId.make("err-continuation"),
+          ordinal: 1,
+          updatedAt: DateTime.makeUnsafe(DateTime.toEpochMillis(yield* DateTime.now)),
+          failure: { class: "permission_error", message: "Provider session requires sign-in." },
+        } as never,
+      ]);
+      release();
+      yield* routines.handleRunSettled({
+        threadId: worker,
+        runId: failed.id,
+        outcome: "failed",
+      });
+      const result = (yield* routineOf(routine.task.id)).lastResult;
+      assert.strictEqual(result?.kind, "failed");
+      assert.include(result?.text ?? "", "Provider session requires sign-in.");
+      assert.lengthOf(world.sent, 1);
+    }),
+  );
+});
 
 it.effect(
   "follows its Bot's model unless overridden, enforces Bot permissions, and preserves rate",

@@ -583,6 +583,10 @@ export interface OrchestratorV2Shape {
     OrchestratorV2Error
   >;
   readonly restartContinuationPending: (run: OrchestrationV2Run) => Effect.Effect<boolean>;
+  /** The continuation that failed to start with no retry left, if any. */
+  readonly restartContinuationFailure: (
+    run: OrchestrationV2Run,
+  ) => Effect.Effect<OrchestrationV2Run | null>;
   /** Declined continuations emit no thread event; this still wakes waiters. */
   readonly awaitRestartContinuation: (run: OrchestrationV2Run) => Effect.Effect<void>;
   readonly dispatch: (
@@ -17703,6 +17707,60 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const awaitsRestartContinuation = (run: OrchestrationV2Run) =>
     getRestartContinuation(run).pipe(Effect.map(Option.exists(isPendingRestartContinuation)));
 
+  const RESTART_CONTINUATION_RETRY_WRITE_WAIT_MS = 2 * 60_000;
+
+  const latestContinuationRun = (
+    runs: ReadonlyArray<OrchestrationV2Run>,
+    run: OrchestrationV2Run,
+  ) => {
+    let latest = runs.find((candidate) => candidate.id === run.id) ?? run;
+    const seen = new Set<string>();
+    while (!seen.has(latest.id)) {
+      seen.add(latest.id);
+      const next = runs
+        .filter((candidate) => candidate.restartContinuationOfRunId === latest.id)
+        .toSorted((left, right) => right.ordinal - left.ordinal)[0];
+      if (next === undefined) break;
+      latest = next;
+    }
+    return latest;
+  };
+
+  const failedContinuationStart = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
+    if (
+      run.status !== "failed" ||
+      run.startedAt !== null ||
+      run.restartContinuationOfRunId === undefined
+    )
+      return "none" as const;
+    const projection = yield* projectionStore.getThreadRecords(
+      run.threadId,
+      ["runs", "providerTurns", "turnItems"],
+      { turnItemTypes: ["error"], turnItemRunIds: [run.id] },
+    );
+    if (!continuationFailedBeforePrompt(run, projection.providerTurns)) return "none" as const;
+    if (yield* projectionStore.hasRunInterruptRequest(run.threadId, run.id)) return "none" as const;
+    const retry = yield* effectOutbox.get(`effect:restart-continuation:${run.id}`);
+    if (Option.exists(retry, isPendingRestartContinuation)) return "pending" as const;
+    if (Option.isSome(retry)) return "failed" as const;
+    if (continuationStartRetryDelayMs(run, projection) === undefined) return "failed" as const;
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const failedAt = run.completedAt === null ? now : DateTime.toEpochMillis(run.completedAt);
+    return now - failedAt < RESTART_CONTINUATION_RETRY_WRITE_WAIT_MS
+      ? ("pending" as const)
+      : ("failed" as const);
+  });
+
+  const restartContinuationState = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
+    const own = yield* getRestartContinuation(run);
+    if (Option.exists(own, isPendingRestartContinuation))
+      return { state: "pending" as const, latest: run };
+    const { runs } = yield* projectionStore.getThreadRecords(run.threadId, ["runs"]);
+    const latest = latestContinuationRun(runs, run);
+    const state = yield* failedContinuationStart(latest);
+    return { state, latest };
+  });
+
   const restartBlocksAutoSettlement = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
     const continuation = yield* getRestartContinuation(run);
     if (Option.isSome(continuation)) return isPendingRestartContinuation(continuation.value);
@@ -20858,11 +20916,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     interruptRunFollowingRestart,
     restartContinuationPending: Effect.fn("OrchestratorV2.restartContinuationPending")(
       function (run) {
-        return awaitsRestartContinuation(run).pipe(Effect.orElseSucceed(() => false));
+        return restartContinuationState(run).pipe(
+          Effect.map((state) => state.state === "pending"),
+          Effect.orElseSucceed(() => false),
+        );
+      },
+    ),
+    restartContinuationFailure: Effect.fn("OrchestratorV2.restartContinuationFailure")(
+      function (run) {
+        return restartContinuationState(run).pipe(
+          Effect.map((state) => (state.state === "failed" ? state.latest : null)),
+          Effect.orElseSucceed(() => null),
+        );
       },
     ),
     awaitRestartContinuation: Effect.fn("OrchestratorV2.awaitRestartContinuation")(function (run) {
-      return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
+      return Effect.gen(function* () {
+        while (true) {
+          const state = yield* restartContinuationState(run).pipe(
+            Effect.orElseSucceed(() => ({ state: "none" as const, latest: run })),
+          );
+          if (state.state !== "pending") return;
+          const effectId = `effect:restart-continuation:${state.latest.id}`;
+          const effect = yield* effectOutbox
+            .get(effectId)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.exists(effect, isPendingRestartContinuation)) {
+            yield* effectOutbox.awaitSettled(effectId).pipe(Effect.ignore);
+          } else {
+            yield* Effect.sleep(Duration.millis(100));
+          }
+        }
+      });
     }),
     dispatch: dispatchAfterWorktreePreflight, // nuko:
     withThreadLock: Effect.fn("OrchestratorV2.withThreadLock")(function <A, E, R>(
