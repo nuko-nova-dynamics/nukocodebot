@@ -1014,7 +1014,8 @@ function ThreadRouteContent(
   const handleOpenBotInspector = () => {
     navigation.setParams({ inspector: undefined });
     setChosenInspectorMode("bot");
-    showInspector();
+    // nuko: The Bot's page is taller than the sheet's first height, which cut off "How it works".
+    showInspector({ expanded: true });
   };
   useNukoOpenBotPageOnRoutine(selectedThread, handleOpenBotInspector); // nuko:
   const handleOpenAgentsInspector = () => {

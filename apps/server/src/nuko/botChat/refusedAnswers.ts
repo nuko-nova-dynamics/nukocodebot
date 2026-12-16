@@ -1,11 +1,34 @@
-import type { OrchestrationV2Run, OrchestrationV2TurnItem, ThreadId } from "@t3tools/contracts";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
-import type { ProjectionStoreV2Shape } from "../../orchestration-v2/ProjectionStore.ts";
+import type {
+  ProjectionStoreV2Error,
+  ProjectionStoreV2Shape,
+  ProviderSwitchHistoryItem,
+} from "../../orchestration-v2/ProjectionStore.ts";
 import { nukoIsQuestionAnswerMessage } from "./answerMessage.ts";
-import { nukoAnswerTaken, nukoIsSteer, nukoRunPromptFate } from "./answerTaken.ts";
+import {
+  nukoAnswerTaken,
+  nukoCarriedAnswerTakenBySession,
+  nukoIsSteer,
+  nukoRunPromptFateDetail,
+  type NukoHistorySession,
+} from "./answerTaken.ts";
 
 const ENDED: ReadonlyArray<OrchestrationV2Run["status"]> = ["failed", "interrupted", "cancelled"];
+
+type HistoryItem = OrchestrationV2TurnItem | ProviderSwitchHistoryItem;
+
+export interface NukoAnswerHistoryOptions {
+  readonly sameSession?: boolean;
+  readonly restartedRunId?: RunId;
+  readonly targetSession?: NukoHistorySession;
+}
 
 /**
  * Rebuilt history without a card answer no provider took, which would hand the Bot the answer
@@ -13,13 +36,14 @@ const ENDED: ReadonlyArray<OrchestrationV2Run["status"]> = ["failed", "interrupt
  * that run's own message has no text. `sameSession` is the session those turns ran on, which got
  * the answer as that run's prompt, so there only the answer's own run counts.
  */
-export const nukoWithoutRefusedAnswers = Effect.fn("Nuko.withoutRefusedAnswers")(function* (
+const nukoWithoutRefusedAnswersImpl = Effect.fn("Nuko.withoutRefusedAnswers")(function* (
   projectionStore: Pick<ProjectionStoreV2Shape, "getThreadRecords" | "findFirstManualContinuation">,
   threadId: ThreadId,
-  items: ReadonlyArray<OrchestrationV2TurnItem>,
-  options?: { readonly sameSession?: boolean },
-) {
+  items: ReadonlyArray<HistoryItem>,
+  options?: NukoAnswerHistoryOptions,
+): Effect.fn.Return<ReadonlyArray<HistoryItem>, ProjectionStoreV2Error> {
   const answers = items.flatMap((item) =>
+    !("skipped" in item) &&
     item.type === "user_message" &&
     item.runId !== null &&
     nukoIsQuestionAnswerMessage(item.messageId)
@@ -41,12 +65,39 @@ export const nukoWithoutRefusedAnswers = Effect.fn("Nuko.withoutRefusedAnswers")
     }
     // A prompt is only history once its run ended.
     if (!ENDED.includes(run.status)) continue;
+    if (
+      options?.targetSession !== undefined &&
+      (yield* nukoCarriedAnswerTakenBySession(
+        projectionStore,
+        threadId,
+        run,
+        options.targetSession,
+      ))
+    ) {
+      refused.add(item.id);
+      continue;
+    }
+    if (options?.sameSession === true) {
+      if (!(yield* nukoAnswerTaken(projectionStore, threadId, item, run))) refused.add(item.id);
+      continue;
+    }
+    // A continuation still starting has yet to send it, as its own prompt.
+    const fate = yield* nukoRunPromptFateDetail(projectionStore, threadId, run);
     const taken =
-      options?.sameSession === true
-        ? yield* nukoAnswerTaken(projectionStore, threadId, item, run)
-        : // A continuation still starting has yet to send it, as its own prompt.
-          (yield* nukoRunPromptFate(projectionStore, threadId, run)) === "taken";
+      fate.fate === "taken" ||
+      (fate.fate === "waiting" && fate.waitingRun?.id === options?.restartedRunId);
     if (!taken) refused.add(item.id);
   }
   return refused.size === 0 ? items : items.filter((item) => !refused.has(item.id));
 });
+
+export const nukoWithoutRefusedAnswers = <Item extends HistoryItem>(
+  projectionStore: Pick<ProjectionStoreV2Shape, "getThreadRecords" | "findFirstManualContinuation">,
+  threadId: ThreadId,
+  items: ReadonlyArray<Item>,
+  options?: NukoAnswerHistoryOptions,
+): Effect.Effect<ReadonlyArray<Item>, ProjectionStoreV2Error> =>
+  nukoWithoutRefusedAnswersImpl(projectionStore, threadId, items, options) as Effect.Effect<
+    ReadonlyArray<Item>,
+    ProjectionStoreV2Error
+  >;
