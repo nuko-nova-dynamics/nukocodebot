@@ -5336,14 +5336,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         turn.unsent = false;
         return true;
       };
-      const finishControl = (ranNothing: boolean) =>
+      const finishControl = () =>
         lock.withPermit(
           Effect.suspend(() =>
             state.active === turn
-              ? finishTurn(state, {
-                  status: "completed",
-                  ...(ranNothing ? { nukoRanNothing: true as const } : {}),
-                })
+              ? finishTurn(state, { status: "completed", nukoRanNothing: true })
               : Effect.void,
           ),
         );
@@ -5356,7 +5353,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       if (goalCommand?.type === "show") {
         if (!sending()) return;
         yield* readGoal(state);
-        return yield* finishControl(true);
+        return yield* finishControl();
       }
       if (!literal && bare && text === "/compact") {
         if (!sending()) return;
@@ -5392,7 +5389,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               ),
             );
             // Both only write the goal and never start an execution.
-            return yield* finishControl(true);
+            return yield* finishControl();
           }
           // The reply waits for the whole execution, which may wait on a question this turn must answer.
           const commandStart = yield* Deferred.make<void>();
