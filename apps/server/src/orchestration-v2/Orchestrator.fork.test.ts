@@ -23,7 +23,7 @@ import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { CodexProviderCapabilities } from "./Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -475,6 +475,73 @@ it.layer(layerTest)("Orchestrator fork Bot authority", (it) => {
       assert.notInclude(history, "acting for");
       assert.notInclude(history, "in a turn");
       assert.notInclude(history, "Example Church colors");
+    }),
+  );
+
+  it.effect("a Bot answer stored without provenance still forces a portable handoff", () =>
+    Effect.gen(function* () {
+      const sourceThreadId = ThreadId.make("thread:fork-legacy-source");
+      const targetThreadId = ThreadId.make("thread:fork-legacy-target");
+      const runId = RunId.make("run:fork-legacy-source");
+      const providerThreadId = ProviderThreadId.make("provider-thread:fork-legacy-source");
+      const now = yield* DateTime.now;
+      const message = (input: {
+        readonly id: string;
+        readonly ordinal: number;
+        readonly text: string;
+        readonly createdBy: "user" | "agent";
+        readonly creationSource: "web" | "mcp";
+      }): OrchestrationV2TurnItem => ({
+        id: TurnItemId.make(`item:${input.id}`),
+        threadId: sourceThreadId,
+        runId,
+        nodeId: null,
+        providerThreadId,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: input.ordinal,
+        status: "completed",
+        title: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "user_message",
+        messageId: MessageId.make(input.id),
+        inputIntent: "turn_start",
+        text: input.text,
+        attachments: [],
+        createdBy: input.createdBy,
+        creationSource: input.creationSource,
+      });
+      yield* seedSourceThread({
+        threadId: sourceThreadId,
+        runId,
+        providerThreadId,
+        providerSessionId: ProviderSessionId.make("provider-session:fork-legacy-source"),
+        messageId: MessageId.make("message:fork-legacy-owner"),
+        itemId: TurnItemId.make("item:message:fork-legacy-owner"),
+        sourceItems: [
+          message({
+            id: "message:fork-legacy-owner",
+            ordinal: 1,
+            text: "Use the colors.",
+            createdBy: "user",
+            creationSource: "web",
+          }),
+          message({
+            id: "async-answer:request:fork-legacy-source",
+            ordinal: 2,
+            text: "Yes",
+            createdBy: "agent",
+            creationSource: "mcp",
+          }),
+        ],
+      });
+      const { history, strategy } = yield* forkAndStart({ sourceThreadId, targetThreadId, runId });
+      assert.equal(strategy, "portable_context");
+      assert.include(history, "Use the colors.");
+      assert.notInclude(history, "acting for");
     }),
   );
 });

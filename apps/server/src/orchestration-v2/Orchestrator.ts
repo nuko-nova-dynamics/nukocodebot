@@ -14221,9 +14221,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   },
                 }
               : {}),
-            ...(answerContext.sender === undefined || answers === undefined
-              ? {}
-              : nukoCopyBotTurn(answerContext.sender)), // nuko:
             status: resolvedNodeStatus,
             completedAt: now,
             updatedAt: now,
