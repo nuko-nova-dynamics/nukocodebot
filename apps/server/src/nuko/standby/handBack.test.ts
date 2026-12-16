@@ -804,6 +804,63 @@ it.effect("backs off failed summary rewrites per Bot, growing until a success re
   }).pipe(Effect.provide(Sqlite.layer({ filename: ":memory:" }))),
 );
 
+it.effect(
+  "keeps an existing summary and lets the snapshot refresh when no tool-free model is available",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({});
+      yield* ensureHandBackTables(sql);
+      const bot = ThreadId.make("summary-no-tool-free-model-bot");
+      const botModel = {
+        instanceId: ProviderInstanceId.make("home-claude"),
+        model: "fixture-model",
+      };
+      const disabledModel = {
+        instanceId: ProviderInstanceId.make("disabled-provider"),
+        model: "fixture-disabled",
+      };
+      const codexInstance = ProviderInstanceId.make("codex");
+      const claudeInstance = ProviderInstanceId.make("claudeAgent");
+      const driver = ProviderDriverKind.make("claudeAgent");
+      const disabled = {
+        enabled: false,
+        textGeneration: fromRunner("Fixture", () => Effect.die("capability only"), {
+          toolFree: false,
+        }),
+      } as ProviderInstance;
+      const generator = Layer.mergeAll(
+        ServerSettings.layerTest({
+          textGenerationModelSelection: disabledModel,
+          providerInstances: {
+            [codexInstance]: {
+              driver: ProviderDriverKind.make("codex"),
+              enabled: false,
+              config: {},
+            },
+            [claudeInstance]: { driver, enabled: false, config: {} },
+            [disabledModel.instanceId]: { driver, enabled: false, config: {} },
+          },
+        }),
+        Layer.mock(ProviderInstanceRegistry)({
+          getInstance: (id) =>
+            Effect.succeed(
+              id === botModel.instanceId || id === disabledModel.instanceId ? disabled : undefined,
+            ),
+        }),
+        Layer.mock(TextGeneration)({
+          generateStandbySummary: () => Effect.die("No tool-free model may generate a summary."),
+        }),
+      );
+      const previous = { text: "Cached summary.", cursor: null, coveredAt: null };
+      yield* insertTurn(sql, bot, 1, "no-model-run-1", "New message");
+      assert.deepEqual(
+        yield* updateStandbySummary(bot, botModel, true, previous).pipe(Effect.provide(generator)),
+        previous,
+      );
+    }).pipe(Effect.provide(Sqlite.layer({ filename: ":memory:" }))),
+);
+
 it.effect("clears summary backoff when the Bot's model selection changes", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse("2026-01-01T00:00:00.000Z"));

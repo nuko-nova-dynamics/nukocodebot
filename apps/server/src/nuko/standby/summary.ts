@@ -7,6 +7,7 @@ import {
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeOS from "node:os";
@@ -216,8 +217,11 @@ export const updateStandbySummary = Effect.fn("Standby.updateSummary")(function*
 ) {
   const generator = yield* TextGeneration;
   const generateStandbySummary = generator.generateStandbySummary;
-  if (!generateStandbySummary) return yield* unavailableToolFreeModel();
-  const { selection } = yield* chooseToolFreeModel(botModel, "home");
+  const choice = generateStandbySummary
+    ? yield* chooseToolFreeModel(botModel, "home").pipe(Effect.result)
+    : undefined;
+  const selection =
+    choice !== undefined && Result.isSuccess(choice) ? choice.success.selection : botModel;
   const key = modelKey(selection);
   const retry = summaryRetries.get(bot);
   if (retry !== undefined && retry.modelKey !== key) summaryRetries.delete(bot);
@@ -239,6 +243,8 @@ export const updateStandbySummary = Effect.fn("Standby.updateSummary")(function*
     previous,
     batch,
     Effect.fn("Standby.generateSummary")(function* (prompt) {
+      if (!generateStandbySummary) return yield* unavailableToolFreeModel();
+      if (choice !== undefined && Result.isFailure(choice)) return yield* choice.failure;
       const modelSelection = yield* lowerSummaryEffort(selection);
       return yield* generateStandbySummary({
         cwd: NodeOS.tmpdir(),
