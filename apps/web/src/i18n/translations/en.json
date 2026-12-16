@@ -10557,6 +10557,8 @@
   "92347683e33e9f02": "Forward to this machine, for any app here",
   "3c7763243445b28d": "Stop server",
   "98221e86b713e652": "Checking…",
+  "ff976e49bb9e1b0c": "This thread left its group.",
+  "50cf25ab931ae0ef": "Its workers stayed in the old project and were ungrouped.",
   "82bae19370780d87": "Check again",
   "16a8dea865f34121": "Destination project",
   "0ee67c40e79362f8": "Workspace folder missing",
