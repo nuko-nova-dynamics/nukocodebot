@@ -48,7 +48,7 @@ export function useBotOwnerInputOrdinals(
     (thread) =>
       isBot
         ? Object.entries(thread?.projection.nukoOwnerInputOrdinals ?? {})
-            .toSorted(([left], [right]) => left.localeCompare(right))
+            .sort(([left], [right]) => left.localeCompare(right))
             .map(([runId, ordinal]) => `${runId}\t${ordinal}`)
             .join("\n")
         : "",

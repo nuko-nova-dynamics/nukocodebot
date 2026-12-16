@@ -127,7 +127,7 @@ function createRowsProjector() {
               developerView,
               foldTurns,
               resolve,
-              bot.ownerInputOrdinals ?? {},
+              bot.ownerInputOrdinals ?? {}, // nuko:
             ),
           }
         : deriveMessagesTimelineRowsWithState(input, previous, resolve);
@@ -137,7 +137,7 @@ function createRowsProjector() {
       projection,
       chatRunIds,
       foldedQuestionIds,
-      ownerInputOrdinalsKey,
+      ownerInputOrdinalsKey, // nuko:
       developerView,
       foldTurns,
     };

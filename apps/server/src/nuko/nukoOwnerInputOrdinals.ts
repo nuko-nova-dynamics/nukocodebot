@@ -6,8 +6,8 @@ export type NukoOwnerInputOrdinals = Readonly<Record<string, number>>;
 
 interface OwnerInputItem {
   readonly type: string;
-  readonly runId: string | null;
-  readonly ordinal: number;
+  readonly runId?: string | null | undefined;
+  readonly ordinal?: number | undefined;
   readonly id?: string | undefined;
   readonly messageId?: string | undefined;
   readonly createdBy?: string | undefined;
@@ -27,7 +27,7 @@ export function nukoOwnerInputOrdinalsFromItems(
   const chatOrdinals = new Map<string, number>();
   const cardOrdinals = new Map<string, number>();
   for (const item of items) {
-    if (item.runId === null) continue;
+    if (item.runId == null || item.ordinal === undefined) continue;
     if (item.type === "user_message") {
       const sender = {
         id: item.messageId ?? item.id,

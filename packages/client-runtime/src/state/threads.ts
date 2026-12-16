@@ -1057,6 +1057,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     if (current.status === "deleted" || Option.isNone(current.data)) return { _tag: "noop" };
     const isBotThread = current.data.value.thread.botConfig?.enabled === true;
     const knownBotChatRunIds = isBotThread ? botChatRunIds(current.data.value) : undefined;
+    const knownBotOwnerInputOrdinals = isBotThread
+      ? Option.getOrNull(current.data)?.nukoOwnerInputOrdinals
+      : undefined; // nuko:
     const initialBotVisibleItems = isBotThread ? current.data.value.visibleTurnItems : undefined;
     const botActivityRun = isBotThread ? deriveThreadActivityRun(current.data.value) : null;
     const botActiveRunId =
@@ -1317,7 +1320,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                 botChatRunIds: knownBotChatRunIds,
                 botExistingItems,
                 botActiveRunId,
-                botOwnerInputOrdinals: current.data.value.nukoOwnerInputOrdinals, // nuko:
+                botOwnerInputOrdinals: knownBotOwnerInputOrdinals, // nuko:
               });
         const keepPaging =
           workAnchorId !== undefined

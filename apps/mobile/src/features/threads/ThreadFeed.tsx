@@ -3605,7 +3605,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     props.environmentId,
     props.threadId,
     isBot,
-  );
+  ); // nuko:
   const botFeedInput: BotFeedInput | null =
     bot === null || threadShell === null
       ? null
@@ -3614,7 +3614,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           homeEnvironmentId: props.environmentId,
           latestRun: props.latestRun,
           chatRunIds: botChatRunIds,
-          ownerInputOrdinals: botOwnerInputOrdinals,
+          ownerInputOrdinals: botOwnerInputOrdinals, // nuko:
           foldedQuestionIds: botFoldedQuestionIds,
           developerView: props.botDeveloperView === true,
           awaitingUser: threadShell.hasPendingApprovals || threadShell.hasPendingUserInput,

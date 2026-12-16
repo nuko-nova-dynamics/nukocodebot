@@ -2684,7 +2684,7 @@ export const OrchestrationV2ThreadProjection = Schema.Struct({
    * Set on a windowed snapshot: its runs that a chat message started or joined (see
    * `botChatRunIds`), as the window can leave that message out.
    */
-  nukoChatRunIds: Schema.optional(Schema.Array(RunId)), // nuko:
+  nukoChatRunIds: Schema.optional(Schema.Array(RunId)),
   nukoOwnerInputOrdinals: Schema.optional(Schema.Record(Schema.String, NonNegativeInt)), // nuko:
   /**
    * Set on a windowed Bot snapshot: question ids whose drawn `t3_bot_ask` card is outside the
@@ -4896,7 +4896,7 @@ export const OrchestrationV2ThreadHistoryPage = withRecordIdTable(
     /** Records of the page's subagent items, which a bounded snapshot can omit. */
     subagents: Schema.optionalKey(Schema.Array(OrchestrationV2Subagent)),
     /** Bot chat run ids for rows on this page, so older continuation wakes stay visible after Load earlier. */
-    nukoChatRunIds: Schema.optionalKey(Schema.Array(RunId)), // nuko:
+    nukoChatRunIds: Schema.optionalKey(Schema.Array(RunId)),
     nukoOwnerInputOrdinals: Schema.optionalKey(Schema.Record(Schema.String, NonNegativeInt)), // nuko:
     /** Bot question ids whose drawn card lies outside this page, for folding answer messages. */
     nukoFoldedQuestionIds: Schema.optionalKey(Schema.Array(Schema.String)), // nuko:
