@@ -378,20 +378,20 @@ NodeTest.test(
         providerInstanceId: "codex",
         nativeThreadRef: { driver: "codex", nativeId: id, strength: "strong" },
       });
-    db.exec(`CREATE TABLE orchestration_v2_projection_threads
+    db.exec(`CREATE TABLE IF NOT EXISTS orchestration_v2_projection_threads
         (thread_id TEXT, project_id TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT);
-      CREATE TABLE orchestration_v2_projection_runs (run_id TEXT, thread_id TEXT, ordinal INTEGER,
+      CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runs (run_id TEXT, thread_id TEXT, ordinal INTEGER,
         provider_thread_id TEXT, status TEXT, completed_at TEXT, payload_json TEXT);
-      CREATE TABLE orchestration_v2_projection_subagents (thread_id TEXT, origin TEXT, status TEXT);
-      CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT,
+      CREATE TABLE IF NOT EXISTS orchestration_v2_projection_subagents (thread_id TEXT, origin TEXT, status TEXT);
+      CREATE TABLE IF NOT EXISTS orchestration_v2_projection_provider_threads (provider_thread_id TEXT,
         thread_id TEXT, owner_node_id TEXT, provider_session_id TEXT, status TEXT, payload_json TEXT);
-      CREATE TABLE orchestration_v2_projection_provider_sessions
+      CREATE TABLE IF NOT EXISTS orchestration_v2_projection_provider_sessions
         (provider_session_id TEXT, status TEXT, payload_json TEXT);
-      CREATE TABLE orchestration_v2_projection_provider_turns (provider_turn_id TEXT,
+      CREATE TABLE IF NOT EXISTS orchestration_v2_projection_provider_turns (provider_turn_id TEXT,
         provider_thread_id TEXT, run_attempt_id TEXT, ordinal INTEGER, status TEXT);
-      CREATE TABLE orchestration_v2_projection_runtime_requests
+      CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runtime_requests
         (thread_id TEXT, kind TEXT, status TEXT, payload_json TEXT, provider_turn_id TEXT);
-      CREATE TABLE orchestration_v2_projection_turn_items (thread_id TEXT, type TEXT, status TEXT,
+      CREATE TABLE IF NOT EXISTS orchestration_v2_projection_turn_items (thread_id TEXT, type TEXT, status TEXT,
         payload_json TEXT, run_id TEXT, provider_thread_id TEXT);
       INSERT INTO orchestration_v2_projection_threads VALUES
         ('one', 'p1', NULL, NULL, '{"providerInstanceId":"codex"}');
