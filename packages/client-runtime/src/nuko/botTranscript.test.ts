@@ -218,6 +218,15 @@ describe("nukoBotProgressLine", () => {
         "run-1",
       ),
     ).toBeUndefined();
+    expect(
+      nukoBotProgressLine(
+        [
+          { role: "assistant", runId: "run-1", text: "Earlier answer" },
+          { role: "user", runId: null, text: "A steer the server has not placed yet" },
+        ],
+        "run-1",
+      ),
+    ).toBeUndefined();
   });
 });
 
