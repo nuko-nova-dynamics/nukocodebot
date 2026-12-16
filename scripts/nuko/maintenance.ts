@@ -204,17 +204,110 @@ export function run(
   });
 }
 
+const secretName =
+  /^(?:key|keys|apikey|token|tokens|secret|secrets|password|passwords|passwd|pwd|auth|authorization|cookie|cookies|credential|credentials|private|signature|sig)$/;
+const safeEnvNames = new Set([
+  "HOME",
+  "PWD",
+  "OLDPWD",
+  "PATH",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "SHELL",
+  "USER",
+  "LOGNAME",
+  "LANG",
+  "TERM",
+  "TZ",
+  "HOSTNAME",
+  "NODE_ENV",
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "INIT_CWD",
+  "SHLVL",
+  "_",
+  "CI",
+]);
+
+function isSecretName(name: string, anyPart: boolean) {
+  const parts = name
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  if (parts.length === 0) return false;
+  if (anyPart) return parts.some((part) => secretName.test(part));
+  return secretName.test(parts[0]!) || secretName.test(parts.at(-1)!);
+}
+
+function knownEnvSecrets() {
+  const values = new Set<string>();
+  for (const [name, value] of Object.entries(process.env)) {
+    if (!value || value === "***") continue;
+    const upper = name.toUpperCase();
+    if (safeEnvNames.has(upper) || upper.startsWith("LC_")) continue;
+    const named = isSecretName(name, true);
+    if (value.length < (named ? 4 : 12)) continue;
+    if (!named && /^(?:~|\.{1,2}[\\/]|[\\/]|[A-Za-z]:[\\/])/.test(value)) continue;
+    values.add(value);
+  }
+  return [...values].sort((one, other) => other.length - one.length);
+}
+
+function maskFieldValue(value: string) {
+  const quote = value[0];
+  if ((quote === '"' || quote === "'") && value.endsWith(quote)) return `${quote}***${quote}`;
+  return "***";
+}
+
+function looksToken(value: string) {
+  if (/^[0-9a-fA-F]{32,}$/.test(value)) return true;
+  if (!/[A-Za-z]/.test(value) || value.length < 32) return false;
+  const upper = /[A-Z]/.test(value);
+  const lower = /[a-z]/.test(value);
+  const digit = /[0-9]/.test(value);
+  return (upper && lower && (digit || /[+/=]/.test(value))) || (value.length >= 40 && digit);
+}
+
 // Remote URLs, headers and tokens in a command line or its output can carry credentials.
 export function maskSecrets(text: string) {
-  return text
+  let masked = text;
+  for (const value of knownEnvSecrets())
+    masked = masked.replace(new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g"), "***");
+  return masked
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1***@")
     .replace(/\b(?:gh[pousr]_|github_pat_|glpat-)[A-Za-z0-9_-]{8,}/g, "***")
+    .replace(/\b(?:sk|pk|rk)[-_](?:live_|test_|proj-|ant-)?[A-Za-z0-9_-]{8,}/g, "***")
+    .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "***")
+    .replace(/\bxox[baprs]-[A-Za-z0-9-]{8,}/g, "***")
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, "***")
     .replace(
       /("authorization"\s*:\s*"(?:bearer|basic|token)[ \t]+)(?:[^"\\\r\n]|\\[^\r\n])+/gi,
       "$1***",
     )
     .replace(/(\bauthorization:\s*(?:bearer|basic|token)\s+)\S+/gi, "$1***")
-    .replace(/([?&][^=&\s]*(?:token|key|secret|pass|auth|sig)[^=&\s]*=)[^&\s'"#]+/gi, "$1***");
+    .replace(
+      /((?:"[^"\n]*"|'[^'\n]*'|[A-Za-z_][A-Za-z0-9_.-]*)\s*:\s*)("[^"\n]*"|'[^'\n]*'|[^\s,;}\]\r\n]+)/g,
+      (match, prefix: string, value: string) => {
+        const name = /^\s*["']?([A-Za-z0-9_.-]+)["']?\s*:/.exec(prefix)?.[1];
+        if (!name || !isSecretName(name, false) || name.toLowerCase() === "authorization")
+          return match;
+        return `${prefix}${maskFieldValue(value)}`;
+      },
+    )
+    .replace(
+      /(^|[\s(,;])((?:export\s+)?[A-Za-z_][A-Za-z0-9_]*)(\s*=\s*)("[^"\n]*"|'[^'\n]*'|[^\s,;)]+)/g,
+      (match, lead: string, name: string, equals: string, value: string) => {
+        if (!isSecretName(name.replace(/^export\s+/, ""), true)) return match;
+        return `${lead}${name}${equals}${maskFieldValue(value)}`;
+      },
+    )
+    .replace(
+      /([?&#][^=&\s]*(?:token|key|secret|pass|auth|sig|code|cookie|credential|session)[^=&\s]*=)[^&\s'"#]+/gi,
+      "$1***",
+    )
+    .replace(/[A-Za-z0-9+/=_-]{32,}/g, (value) => (looksToken(value) ? "***" : value));
 }
 
 const tail = (text: string | null | undefined, lines = 80) =>

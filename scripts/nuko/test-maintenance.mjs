@@ -281,6 +281,44 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "maskSecrets redacts env assignments, fields, tokens and OAuth query parameters idempotently",
+  () => {
+    const previous = process.env.NUKO_TEST_DEPLOY_TARGET;
+    process.env.NUKO_TEST_DEPLOY_TARGET = "env-known-fixture-0123456789";
+    try {
+      const hex = "deadbeef".repeat(8);
+      const base64 = Buffer.from("synthetic-secret-value-0123456789abcdef").toString("base64");
+      for (const [input, expected] of [
+        ["OPENAI_API_KEY=sk-live-fixture1234567890", "OPENAI_API_KEY=***"],
+        ["password=plain-password-123456", "password=***"],
+        ['{"apiKey":"json-secret-123456","normal":"keep"}', '{"apiKey":"***","normal":"keep"}'],
+        ["clientSecret: yaml-secret-123456", "clientSecret: ***"],
+        ["sk-proj-fixture12345678", "***"],
+        ["ghp_fixture1234567890", "***"],
+        [hex, "***"],
+        [base64, "***"],
+        [
+          "https://auth.example.test/oauth?code=oauth-code-123456&access_token=access-token-123456&state=keep",
+          "https://auth.example.test/oauth?code=***&access_token=***&state=keep",
+        ],
+        ["env-known-fixture-0123456789", "***"],
+        [
+          "FAIL  src/web/secret.test.ts > handles an API key correctly",
+          "FAIL  src/web/secret.test.ts > handles an API key correctly",
+        ],
+      ]) {
+        const redacted = maskSecrets(input);
+        NodeAssert.strict.equal(redacted, expected);
+        NodeAssert.strict.equal(maskSecrets(redacted), redacted);
+      }
+    } finally {
+      if (previous === undefined) delete process.env.NUKO_TEST_DEPLOY_TARGET;
+      else process.env.NUKO_TEST_DEPLOY_TARGET = previous;
+    }
+  },
+);
+
 NodeTest.test("the fallback starts the routine's agent until one it started fails", () => {
   const cycle = "2026-12-02T00";
   const launch = (at, error) => ({ cycle, at, ...(error ? { error } : { threadId: "thread-1" }) });

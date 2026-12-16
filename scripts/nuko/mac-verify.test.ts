@@ -145,6 +145,75 @@ describe("failureExcerpt", () => {
     expect(excerpt).not.toContain("hunter2");
   });
 
+  it("masks credentials in lifted assertions across env assignments, fields, tokens and URLs", () => {
+    const previous = process.env.NUKO_TEST_DEPLOY_TARGET;
+    process.env.NUKO_TEST_DEPLOY_TARGET = "env-known-fixture-0123456789";
+    try {
+      const hex = "deadbeef".repeat(8);
+      const base64 = Buffer.from("synthetic-secret-value-0123456789abcdef").toString("base64");
+      const output = [
+        " FAIL  src/nuko/script/sandbox.test.ts > NukoScript sandbox > returns a value",
+        [
+          "AssertionError: expected 'Failed' to equal 'Returned'",
+          "OPENAI_API_KEY=sk-live-fixture1234567890",
+          "password=plain-password-123456",
+          '{"apiKey":"json-secret-123456","normal":"keep"}',
+          "clientSecret: yaml-secret-123456",
+          "upstream rejected sk-proj-fixture12345678 ghp_fixture1234567890",
+          `and tokens ${hex} ${base64}`,
+          "callback https://auth.example.test/oauth?code=oauth-code-123456&access_token=access-token-123456&state=keep",
+          "known env-known-fixture-0123456789",
+        ].join(" "),
+        ...Array.from({ length: 20 }, (_, index) => `line ${index}`),
+      ].join("\n");
+      const excerpt = failureExcerpt(output, 5);
+      for (const secret of [
+        "sk-live-fixture1234567890",
+        "plain-password-123456",
+        "json-secret-123456",
+        "yaml-secret-123456",
+        "sk-proj-fixture12345678",
+        "ghp_fixture1234567890",
+        hex,
+        base64,
+        "oauth-code-123456",
+        "access-token-123456",
+        "env-known-fixture-0123456789",
+      ])
+        expect(excerpt).not.toContain(secret);
+      expect(excerpt).toContain("OPENAI_API_KEY=***");
+      expect(excerpt).toContain("password=***");
+      expect(excerpt).toContain('{"apiKey":"***","normal":"keep"}');
+      expect(excerpt).toContain("clientSecret: ***");
+      expect(excerpt).toContain("code=***&access_token=***&state=keep");
+      expect(excerpt).toContain(
+        "FAIL  src/nuko/script/sandbox.test.ts > NukoScript sandbox > returns a value",
+      );
+      expect(excerpt).toContain("expected 'Failed' to equal 'Returned'");
+      expect(excerpt).toContain("line 19");
+    } finally {
+      if (previous === undefined) delete process.env.NUKO_TEST_DEPLOY_TARGET;
+      else process.env.NUKO_TEST_DEPLOY_TARGET = previous;
+    }
+  });
+
+  it("keeps every failed test name when there are more than thirty", () => {
+    const names = Array.from(
+      { length: 31 },
+      (_, index) => ` FAIL  src/file${index}.test.ts > suite > test ${index + 1}`,
+    );
+    const output = [
+      ...names.flatMap((line, index) => [line, `Error: failure ${index + 1}`]),
+      ...Array.from({ length: 100 }, (_, index) => `summary line ${index}`),
+    ].join("\n");
+    const excerpt = failureExcerpt(output, 5);
+    expect(excerpt).toContain("31 failed tests:");
+    for (let index = 1; index <= 31; index += 1) {
+      expect(excerpt).toContain(`src/file${index - 1}.test.ts > suite > test ${index}`);
+    }
+    expect(excerpt).not.toContain("more");
+  });
+
   it("is the plain tail when no test failed", () => {
     expect(failureExcerpt("a\nb\nc\n", 2)).toBe("b\nc");
   });

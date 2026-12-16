@@ -34,3 +34,29 @@ it("names the new failing tests, not only their file", () => {
     "New test failure in a.test.ts: suite > adds; suite > removes.",
   );
 });
+
+it("masks credentials in the names of new failing tests", () => {
+  const entry = (name: string) => JSON.stringify([name, ["AssertionError"]]);
+  const hex = "deadbeef".repeat(8);
+  const message = newFailureMessage("src/nuko/a.test.ts", [
+    entry("suite > rejects OPENAI_API_KEY=sk-live-fixture1234567890"),
+    entry('suite > parses {"apiKey":"json-secret-123456"}'),
+    entry("suite > follows https://auth.example.test/oauth?code=oauth-code-123456"),
+    entry("suite > rejects ghp_fixture1234567890"),
+    entry(`suite > rejects ${hex}`),
+    entry("suite > keeps normal test names"),
+  ]);
+  for (const secret of [
+    "sk-live-fixture1234567890",
+    "json-secret-123456",
+    "oauth-code-123456",
+    "ghp_fixture1234567890",
+    hex,
+  ])
+    expect(message).not.toContain(secret);
+  expect(message).toContain("OPENAI_API_KEY=***");
+  expect(message).toContain('{"apiKey":"***"}');
+  expect(message).toContain("code=***");
+  expect(message).toContain("src/nuko/a.test.ts");
+  expect(message).toContain("suite > keeps normal test names");
+});
