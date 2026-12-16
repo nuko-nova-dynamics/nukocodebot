@@ -8,6 +8,7 @@ import {
   isBotRestartBackgroundWorkNoticeMessage,
   isRestartContinuationTurnItemId,
   MessageId,
+  nukoFinalAnswerOnlyRunKey,
   type OrchestrationV2ProjectedTurnItem,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -705,7 +706,12 @@ export function deriveBotTimelineRows(
   // nuko: the Bot's presence row sits under its latest message whether it runs or not. A private
   // turn tells the user nothing, so its row stays idle; the header avatar still shows it busy.
   const chatRunId =
-    running && activeRunId !== null && chatRunIds.has(activeRunId) ? activeRunId : null;
+    running &&
+    activeRunId !== null &&
+    chatRunIds.has(activeRunId) &&
+    (humanSeenInWindow.has(activeRunId) || !chatRunIds.has(nukoFinalAnswerOnlyRunKey(activeRunId)))
+      ? activeRunId
+      : null;
   const steps =
     chatRunId === null ? [] : nukoBotRunSteps(input.timelineEntries, chatRunId, false, resolve);
   const turnStart =

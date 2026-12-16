@@ -8,6 +8,7 @@ import {
   type NukoBotGroupMeta,
   nukoBotGroupKey,
   nukoBotGroupMemberKey,
+  nukoFinalAnswerOnlyRunKey,
   nukoLinkedBotIdentity,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2TurnItem,
@@ -419,6 +420,13 @@ export function nukoExtractPeerChat(
     }
   >();
   const lastHumanCandidateByRun = new Map<string, string>();
+  const finalAnswerOnly = (runId: string) =>
+    options.knownHumanChatRunIds?.has(nukoFinalAnswerOnlyRunKey(runId)) === true;
+  const humanJoinedRunIds = new Set<string>();
+  const finalAnswerByRun = new Map<
+    string,
+    { readonly id: string; readonly phase: string | undefined; readonly followedByWork: boolean }
+  >();
   const lastPeerCandidateByRun = new Map<
     string,
     {
@@ -446,9 +454,16 @@ export function nukoExtractPeerChat(
       for (const [key, candidate] of lastPeerCandidateByRun) {
         lastPeerCandidateByRun.set(key, { ...candidate, followedByWork: true });
       }
+      for (const [key, candidate] of finalAnswerByRun) {
+        finalAnswerByRun.set(key, { ...candidate, followedByWork: true });
+      }
       return;
     }
     pendingAnswerByRun.delete(runId);
+    const finalAnswer = finalAnswerByRun.get(runId);
+    if (finalAnswer !== undefined) {
+      finalAnswerByRun.set(runId, { ...finalAnswer, followedByWork: true });
+    }
     const peerCandidate = lastPeerCandidateByRun.get(runId);
     if (peerCandidate !== undefined) {
       lastPeerCandidateByRun.set(runId, { ...peerCandidate, followedByWork: true });
@@ -471,6 +486,8 @@ export function nukoExtractPeerChat(
         }
         const peerKey = peerKeyByEntryId.get(entry.id);
         if (isBotChatReplyInput({ ...entry, id: entry.messageId })) {
+          humanJoinedRunIds.add(runId);
+          if (finalAnswerOnly(runId)) lastHumanCandidateByRun.delete(runId);
           ownerByRun.set(runId, { kind: "human" });
           unansweredHumanRunIds.add(runId);
           lastHumanFinalAnswerByRun.delete(runId);
@@ -521,6 +538,9 @@ export function nukoExtractPeerChat(
       const runId = entry.runId;
       const owner = getOwner(runId);
       const eligible = isEligibleAnswer(entry);
+      if (eligible && finalAnswerOnly(runId) && !humanJoinedRunIds.has(runId)) {
+        finalAnswerByRun.set(runId, { id: entry.id, phase: entry.phase, followedByWork: false });
+      }
       if (owner.kind === "human") {
         lastHumanCandidateByRun.set(runId, entry.id);
         if (eligible) {
@@ -564,7 +584,22 @@ export function nukoExtractPeerChat(
   for (const runId of allSeenRunIds) {
     if (runId === options.activeRunId) continue;
     const owner = getOwner(runId);
-    if (owner.kind === "human" || owner.kind === "setup") {
+    if (
+      (owner.kind === "human" || owner.kind === "setup") &&
+      finalAnswerOnly(runId) &&
+      !humanJoinedRunIds.has(runId)
+    ) {
+      const candidate = finalAnswerByRun.get(runId);
+      if (
+        candidate !== undefined &&
+        (runHasPhaseLabel.has(runId)
+          ? candidate.phase === "final_answer"
+          : !candidate.followedByWork) &&
+        !peerReplyPeerById.has(candidate.id)
+      ) {
+        humanFinalReplyIds.add(candidate.id);
+      }
+    } else if (owner.kind === "human" || owner.kind === "setup") {
       const finalId = lastHumanCandidateByRun.get(runId);
       if (finalId !== undefined && !peerReplyPeerById.has(finalId)) {
         humanFinalReplyIds.add(finalId);

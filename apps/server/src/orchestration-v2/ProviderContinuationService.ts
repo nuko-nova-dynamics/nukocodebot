@@ -300,10 +300,9 @@ export const layer = Layer.effectDiscard(
             ];
           }
         }
+        const owned = yield* nukoChatOwnedSources(sql, threads, projection.thread, sources); // nuko:
         const { backgroundContinuationOfRunId, backgroundContinuationLaunchItemId } =
-          resolveBackgroundContinuationAttribution(
-            yield* nukoChatOwnedSources(sql, projection.thread, sources), // nuko:
-          );
+          resolveBackgroundContinuationAttribution(owned.sources);
         const messageId =
           request.messageId ??
           (yield* ids.allocate.message({
@@ -330,6 +329,7 @@ export const layer = Layer.effectDiscard(
                   ...(backgroundContinuationLaunchItemId === undefined
                     ? {}
                     : { backgroundContinuationLaunchItemId }),
+                  ...(owned.mixedOriginWake ? { nukoMixedOriginWake: true as const } : {}), // nuko:
                 }),
             attachments: [],
             dispatchMode: { type: "queue_after_active" },

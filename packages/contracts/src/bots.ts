@@ -414,6 +414,8 @@ export function isEndedBackgroundWorkWake(
   return outcome !== undefined && outcome !== "updated";
 }
 
+export const nukoFinalAnswerOnlyRunKey = (runId: string): string => `final-answer-only:${runId}`;
+
 /**
  * Runs whose final reply a Bot's main chat shows: human-started/joined runs, their interrupted-turn
  * continuations, and wakes reporting that background work they launched ended. Progress wakes, wakes
@@ -440,6 +442,7 @@ export function botChatRunIds(projection: {
         readonly manualContinuationOfRunId?: string | undefined;
         readonly backgroundContinuationOfRunId?: string | undefined;
         readonly nukoBotChatOwned?: true | undefined;
+        readonly nukoMixedOriginWake?: true | undefined;
       }>
     | undefined;
   readonly nukoChatRunIds?: ReadonlyArray<string> | undefined;
@@ -496,6 +499,11 @@ export function botChatRunIds(projection: {
           runIds.add(run.id);
           added = true;
         }
+      }
+    }
+    for (const run of runs) {
+      if (run.nukoMixedOriginWake === true && runIds.has(run.id)) {
+        runIds.add(nukoFinalAnswerOnlyRunKey(run.id));
       }
     }
   }

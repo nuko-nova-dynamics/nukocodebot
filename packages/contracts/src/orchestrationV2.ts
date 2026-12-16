@@ -987,6 +987,7 @@ export const OrchestrationV2Run = Schema.Struct({
   backgroundContinuationLaunchItemId: Schema.optional(TurnItemId),
   nukoBotChatOwned: Schema.optional(Schema.Literal(true)), // nuko:
   delegatedTaskId: Schema.optional(NodeId),
+  nukoMixedOriginWake: Schema.optional(Schema.Literal(true)), // nuko:
   workStartedAt: Schema.optional(Schema.DateTimeUtc),
   restartCancelledBackgroundWork: Schema.optional(
     Schema.Array(OrchestrationV2RestartCancelledBackgroundWork),
@@ -3940,6 +3941,7 @@ export const OrchestrationV2Command = Schema.Union([
     backgroundContinuationLaunchItemId: Schema.optional(TurnItemId),
     nukoBotChatOwned: Schema.optional(Schema.Literal(true)), // nuko:
     steerFollowUpOfRunId: Schema.optional(RunId),
+    nukoMixedOriginWake: Schema.optional(Schema.Literal(true)), // nuko:
     steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),

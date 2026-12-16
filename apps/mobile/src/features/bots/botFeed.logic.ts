@@ -31,6 +31,7 @@ import {
   isBotRestartBackgroundWorkNoticeMessage,
   isRestartContinuationTurnItemId,
   MessageId,
+  nukoFinalAnswerOnlyRunKey,
   type OrchestrationV2TurnItem,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -849,7 +850,13 @@ export function createBotFeedDeriver() {
     }
     markTimeGroups(rows); // nuko: the chat's time separators
     // A private turn tells the user nothing, so its row stays idle; the header shows it busy.
-    const chatRunId = activeRunId !== null && chatRunIds.has(activeRunId) ? activeRunId : null;
+    const chatRunId =
+      activeRunId !== null &&
+      chatRunIds.has(activeRunId) &&
+      (humanSeenInWindow.has(activeRunId) ||
+        !chatRunIds.has(nukoFinalAnswerOnlyRunKey(activeRunId)))
+        ? activeRunId
+        : null;
     const steps = chatRunId === null ? [] : runSteps(feed, chatRunId, resolve); // nuko: the step list
     const presence = nukoBotPresence({
       running: chatRunId !== null,

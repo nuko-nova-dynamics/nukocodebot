@@ -11,6 +11,7 @@ import {
   type RunId,
   ScheduledTaskId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2DomainEvent,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -29,7 +30,7 @@ import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
-import { nukoMessaged } from "../../notifications/messagedKind.ts";
+import { nukoLoadRunHumanReplies, nukoMessaged } from "../../notifications/messagedKind.ts";
 import { readNukoChatRunIds } from "../../nukoChatRunIds.ts";
 
 const driver = ProviderDriverKind.make("codex");
@@ -80,7 +81,18 @@ const dispatch = (
     return projection.runs.find((run) => run.userMessageId === messageId)!.id;
   });
 
-const wakeReporting = (bot: ThreadId, sources: ReadonlyArray<RunId>, summary: string) =>
+const finalReply = "Stay on Opus 5.5: it never sent money to the wrong fund.";
+
+type WakeStep =
+  | { readonly reply: string; readonly phase?: "commentary" | "final_answer" }
+  | { readonly command: string };
+
+const wakeReporting = (
+  bot: ThreadId,
+  sources: ReadonlyArray<RunId>,
+  summary: string,
+  steps: ReadonlyArray<WakeStep> = [{ reply: finalReply }],
+) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const committed = yield* orchestrator.streamDomainEvents.pipe(
@@ -109,43 +121,77 @@ const wakeReporting = (bot: ThreadId, sources: ReadonlyArray<RunId>, summary: st
       ),
     )!;
     const now = yield* DateTime.now;
-    const reply = "Stay on Opus 5.5: it never sent money to the wrong fund.";
+    const item = (step: WakeStep, ordinal: number) => ({
+      id: TurnItemId.make(`item:${wake.id}:${ordinal}`),
+      threadId: bot,
+      runId: wake.id,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal,
+      title: null,
+      status: "completed",
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+      ...("command" in step
+        ? { type: "command_execution", input: step.command }
+        : {
+            type: "assistant_message",
+            messageId: MessageId.make(`msg:${wake.id}:${ordinal}`),
+            text: step.reply,
+            streaming: false,
+            ...(step.phase === undefined ? {} : { phase: step.phase }),
+          }),
+    });
     yield* (yield* EventSink.EventSinkV2).write({
-      events: [
+      events: steps.flatMap((step, index) => [
+        ...("command" in step
+          ? []
+          : [
+              {
+                id: EventId.make(`evt:${wake.id}:message:${index}`),
+                type: "message.updated",
+                threadId: bot,
+                runId: wake.id,
+                occurredAt: now,
+                payload: {
+                  id: MessageId.make(`msg:${wake.id}:${index + 1}`),
+                  threadId: bot,
+                  runId: wake.id,
+                  nodeId: null,
+                  role: "assistant",
+                  text: step.reply,
+                  attachments: [],
+                  streaming: false,
+                  createdBy: "agent",
+                  creationSource: "provider",
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              },
+            ]),
         {
-          id: EventId.make(`evt:${wake.id}:reply`),
-          type: "message.updated",
+          id: EventId.make(`evt:${wake.id}:item:${index}`),
+          type: "turn-item.updated",
           threadId: bot,
           runId: wake.id,
           occurredAt: now,
-          payload: {
-            id: MessageId.make(`msg:${wake.id}:reply`),
-            threadId: bot,
-            runId: wake.id,
-            nodeId: null,
-            role: "assistant",
-            text: reply,
-            attachments: [],
-            streaming: false,
-            createdBy: "agent",
-            creationSource: "provider",
-            createdAt: now,
-            updatedAt: now,
-          },
+          payload: item(step, index + 1),
         },
-      ],
+      ]) as never,
     });
     const starter = projection.messages.find((message) => message.id === wake.userMessageId);
-    const messaged = yield* nukoMessaged(
-      yield* ProjectionStore.ProjectionStoreV2,
-      bot,
-      wake.id,
-      starter,
-    );
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const messaged = yield* nukoMessaged(store, bot, wake.id, starter);
+    const replies = yield* nukoLoadRunHumanReplies(store, bot, wake.id, starter);
     const sql = yield* SqlClient.SqlClient;
     return {
       inServerChat: (yield* readNukoChatRunIds(sql, bot, [wake.id])).includes(wake.id),
       inClientChat: botChatRunIds(projection).has(wake.id),
+      notified: replies.map((reply) => reply.text),
       shownToOwner: messaged.nukoBotChain.messagePreview ?? null,
       priority: messaged.nukoBotChain.messagedPriority ?? null,
     };
@@ -182,6 +228,65 @@ const setUp = Effect.fnUntraced(function* (name: string) {
   return { bot, owner, mail: yield* routine("mail"), sentry: yield* routine("sentry") };
 });
 
+const peerJoins = Effect.fnUntraced(function* (bot: ThreadId, run: RunId) {
+  const now = yield* DateTime.now;
+  const id = MessageId.make(`msg:${run}:peer`);
+  const fields = {
+    threadId: bot,
+    runId: run,
+    nodeId: null,
+    createdBy: "agent",
+    creationSource: "mcp",
+    senderThreadId: ThreadId.make("thread:owner-wake-peer"),
+    createdAt: now,
+    updatedAt: now,
+  };
+  yield* (yield* EventSink.EventSinkV2).write({
+    events: [
+      {
+        id: EventId.make(`evt:${run}:peer`),
+        type: "message.updated",
+        threadId: bot,
+        runId: run,
+        occurredAt: now,
+        payload: {
+          ...fields,
+          id,
+          role: "user",
+          text: "Ana took this over",
+          attachments: [],
+          streaming: false,
+        },
+      },
+      {
+        id: EventId.make(`evt:${run}:peer-item`),
+        type: "turn-item.updated",
+        threadId: bot,
+        runId: run,
+        occurredAt: now,
+        payload: {
+          ...fields,
+          id: TurnItemId.make(`item:${run}:peer`),
+          type: "user_message",
+          messageId: id,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          title: null,
+          text: "Ana took this over",
+          attachments: [],
+          inputIntent: "turn_start",
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+        },
+      },
+    ] as never,
+  });
+});
+
 it.layer(layerTest)("wakes that report background work from several turns", (it) => {
   // Regression for #178
   it.effect(
@@ -197,10 +302,70 @@ it.layer(layerTest)("wakes that report background work from several turns", (it)
         assert.deepEqual(shown, {
           inServerChat: true,
           inClientChat: true,
-          shownToOwner: "Stay on Opus 5.5: it never sent money to the wrong fund.",
+          notified: [finalReply],
+          shownToOwner: finalReply,
           priority: "reply",
         });
       }).pipe(Effect.scoped),
+  );
+
+  // Regression for #178
+  it.effect("#178 shows and notifies only a mixed wake's final answer, not its progress text", () =>
+    Effect.gen(function* () {
+      const { bot, owner, mail } = yield* setUp("progress");
+      const shown = yield* wakeReporting(
+        bot,
+        [owner, mail],
+        'Command "eval.py" and command "repeat.py" finished',
+        [
+          { reply: "Checking the mail routine's inbox first." },
+          { command: "mail check" },
+          { reply: finalReply },
+        ],
+      );
+      assert.deepEqual(
+        { notified: shown.notified, shownToOwner: shown.shownToOwner },
+        { notified: [finalReply], shownToOwner: finalReply },
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  // Regression for #178
+  it.effect("#178 shows nothing from a mixed wake that ends without a final answer", () =>
+    Effect.gen(function* () {
+      const { bot, owner, mail } = yield* setUp("no-answer");
+      const shown = yield* wakeReporting(
+        bot,
+        [owner, mail],
+        'Command "eval.py" and command "repeat.py" finished',
+        [{ reply: "Checking the mail routine's inbox first." }, { command: "mail check" }],
+      );
+      assert.deepEqual(
+        { notified: shown.notified, shownToOwner: shown.shownToOwner },
+        { notified: [], shownToOwner: null },
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  // Regression for #178
+  it.effect("#178 reports a mixed wake to the owner when a peer took his first turn over", () =>
+    Effect.gen(function* () {
+      const { bot, owner, mail } = yield* setUp("peer-took-first");
+      yield* peerJoins(bot, owner);
+      const second = yield* dispatch(bot, "msg:peer-took-first:owner-2", "Also test Fable", {
+        createdBy: "user",
+        creationSource: "mobile",
+      });
+      const shown = yield* wakeReporting(
+        bot,
+        [owner, mail, second],
+        'Command "eval.py", command "repeat.py" and command "fable.py" finished',
+      );
+      assert.deepEqual(
+        { notified: shown.notified, shownToOwner: shown.shownToOwner, priority: shown.priority },
+        { notified: [finalReply], shownToOwner: finalReply, priority: "reply" },
+      );
+    }).pipe(Effect.scoped),
   );
 
   // Regression for #178
@@ -215,6 +380,7 @@ it.layer(layerTest)("wakes that report background work from several turns", (it)
       assert.deepEqual(shown, {
         inServerChat: false,
         inClientChat: false,
+        notified: [],
         shownToOwner: null,
         priority: null,
       });

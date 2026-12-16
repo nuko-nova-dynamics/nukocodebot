@@ -2,6 +2,11 @@ import { NUKO_OWNER_RELAY_PREFIX, type RunId, type ThreadId } from "@t3tools/con
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
+import {
+  type ContinuationRecordsReader,
+  nukoRunEndReplyOwner,
+} from "./notifications/messagedKind.ts";
+
 const MAX_CONTINUATION_HOPS = 20;
 const encodeRunIds = (runIds: ReadonlyArray<RunId>): string => JSON.stringify(runIds);
 
@@ -145,8 +150,10 @@ export const readNukoChatRunIds = Effect.fnUntraced(function* (
 
 export const nukoChatOwnedSources = Effect.fnUntraced(function* <
   S extends { readonly runId: RunId },
+  E,
 >(
   sql: SqlClient.SqlClient,
+  records: ContinuationRecordsReader<E>,
   thread: {
     readonly id: ThreadId;
     readonly botConfig?: { readonly enabled: boolean } | null | undefined;
@@ -154,12 +161,25 @@ export const nukoChatOwnedSources = Effect.fnUntraced(function* <
   sources: ReadonlyArray<S>,
 ) {
   const runIds = [...new Set(sources.map((source) => source.runId))];
-  if (runIds.length < 2 || thread.botConfig?.enabled !== true) return sources;
+  if (runIds.length < 2 || thread.botConfig?.enabled !== true) {
+    return { sources, mixedOriginWake: false };
+  }
   const chatRunIds = new Set(
     yield* readNukoChatRunIds(sql, thread.id, runIds).pipe(
       Effect.orElseSucceed((): ReadonlyArray<RunId> => []),
     ),
   );
-  const owned = runIds.find((runId) => chatRunIds.has(runId));
-  return owned === undefined ? sources : sources.filter((source) => source.runId === owned);
+  for (const runId of runIds) {
+    if (!chatRunIds.has(runId)) continue;
+    const owner = yield* nukoRunEndReplyOwner(records, thread.id, runId).pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (owner === "human") {
+      return {
+        sources: sources.filter((source) => source.runId === runId),
+        mixedOriginWake: true,
+      };
+    }
+  }
+  return { sources, mixedOriginWake: false };
 });
