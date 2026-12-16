@@ -10,6 +10,7 @@ import type {
   DayReviewRecord,
   DayReviewResolved,
   DayReviewStatus,
+  DayReviewWorkerThread,
 } from "./types.ts";
 
 /** The day review's only table: one row per dream occurrence. */
@@ -35,7 +36,9 @@ export const ensureDayReviewTable = Effect.fn("DayReview.ensureTable")(function*
       output_tokens INTEGER NOT NULL DEFAULT 0,
       cost_usd REAL NOT NULL DEFAULT 0,
       rsi_sent_json TEXT NOT NULL DEFAULT '[]',
-      night_key TEXT NOT NULL DEFAULT ''
+      night_key TEXT NOT NULL DEFAULT '',
+      shared_findings_json TEXT,
+      workers_json TEXT NOT NULL DEFAULT '[]'
     )
   `;
   yield* sql`
@@ -51,6 +54,14 @@ export const ensureDayReviewTable = Effect.fn("DayReview.ensureTable")(function*
   }
   if (!columns.some((column) => column.name === "night_key")) {
     yield* sql.unsafe("ALTER TABLE nuko_day_reviews ADD COLUMN night_key TEXT NOT NULL DEFAULT ''");
+  }
+  if (!columns.some((column) => column.name === "shared_findings_json")) {
+    yield* sql.unsafe("ALTER TABLE nuko_day_reviews ADD COLUMN shared_findings_json TEXT");
+  }
+  if (!columns.some((column) => column.name === "workers_json")) {
+    yield* sql.unsafe(
+      "ALTER TABLE nuko_day_reviews ADD COLUMN workers_json TEXT NOT NULL DEFAULT '[]'",
+    );
   }
   yield* sql`
     CREATE INDEX IF NOT EXISTS nuko_day_reviews_night_idx
@@ -74,6 +85,8 @@ interface DayReviewRow {
   readonly not_checked_json: string;
   readonly rsi_sent_json: string;
   readonly resolved_json?: string | null;
+  readonly shared_findings_json?: string | null;
+  readonly workers_json?: string | null;
 }
 
 const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
@@ -87,22 +100,29 @@ const parseArray = <A>(raw: string): ReadonlyArray<A> => {
   }
 };
 
-const fromRow = (row: DayReviewRow): DayReviewRecord => ({
-  occurrenceId: row.occurrence_id,
-  taskId: row.task_id,
-  botThreadId: row.bot_thread_id,
-  windowStart: row.window_start,
-  windowEnd: row.window_end,
-  startedAt: row.started_at,
-  finishedAt: row.finished_at,
-  status: row.status as DayReviewStatus,
-  error: row.error,
-  findings: parseArray<DayReviewFinding>(row.findings_json),
-  calls: parseArray<DayReviewCall>(row.calls_json),
-  machines: parseArray<DayReviewMachineCount>(row.machines_json),
-  notChecked: parseArray<string>(row.not_checked_json),
-  resolved: parseArray<DayReviewResolved>(row.resolved_json ?? "[]"),
-});
+const fromRow = (
+  row: DayReviewRow,
+  findings: ReadonlyArray<DayReviewFinding> = parseArray<DayReviewFinding>(row.findings_json),
+): DayReviewRecord => {
+  const workers = parseArray<DayReviewWorkerThread>(row.workers_json ?? "[]");
+  return {
+    occurrenceId: row.occurrence_id,
+    taskId: row.task_id,
+    botThreadId: row.bot_thread_id,
+    windowStart: row.window_start,
+    windowEnd: row.window_end,
+    startedAt: row.started_at,
+    finishedAt: row.finished_at,
+    status: row.status as DayReviewStatus,
+    error: row.error,
+    findings,
+    calls: parseArray<DayReviewCall>(row.calls_json),
+    machines: parseArray<DayReviewMachineCount>(row.machines_json),
+    notChecked: parseArray<string>(row.not_checked_json),
+    resolved: parseArray<DayReviewResolved>(row.resolved_json ?? "[]"),
+    ...(workers.length === 0 ? {} : { workers }),
+  };
+};
 
 export const findDayReview = (sql: SqlClient.SqlClient, occurrenceId: string) =>
   sql<DayReviewRow>`
@@ -116,10 +136,21 @@ export const findDayReviewForNight = (
 ) =>
   sql<DayReviewRow>`
     SELECT * FROM nuko_day_reviews
-    WHERE night_key = ${nightKey} AND occurrence_id <> ${occurrenceId}
+    WHERE night_key = ${nightKey}
+      AND occurrence_id <> ${occurrenceId}
+      AND status NOT IN ('failed', 'timed_out')
     ORDER BY started_at ASC
     LIMIT 1
-  `.pipe(Effect.map((rows) => (rows[0] === undefined ? null : fromRow(rows[0]))));
+  `.pipe(
+    Effect.map((rows) =>
+      rows[0] === undefined
+        ? null
+        : fromRow(
+            rows[0],
+            parseArray<DayReviewFinding>(rows[0].shared_findings_json ?? rows[0].findings_json),
+          ),
+    ),
+  );
 
 /** The latest earlier review of this routine: its start opens the next window. */
 export const previousDayReview = (sql: SqlClient.SqlClient, taskId: string, occurrenceId: string) =>
@@ -142,7 +173,7 @@ export const recentDayReviews = (
     WHERE task_id = ${taskId} AND occurrence_id <> ${occurrenceId}
     ORDER BY started_at DESC
     LIMIT ${limit}
-  `.pipe(Effect.map((rows) => rows.map(fromRow)));
+  `.pipe(Effect.map((rows) => rows.map((row) => fromRow(row))));
 
 const sum = (values: ReadonlyArray<number | null>) =>
   values.reduce<number>((total, value) => total + (value ?? 0), 0);
@@ -151,12 +182,14 @@ const sum = (values: ReadonlyArray<number | null>) =>
 export const saveDayReview = Effect.fn("DayReview.save")(function* (
   sql: SqlClient.SqlClient,
   record: DayReviewRecord,
+  sharedFindings: ReadonlyArray<DayReviewFinding> = record.findings,
 ) {
   yield* sql`
     INSERT INTO nuko_day_reviews (
       occurrence_id, task_id, bot_thread_id, window_start, window_end, started_at, finished_at,
       status, error, findings_json, calls_json, machines_json, not_checked_json,
-      input_tokens, output_tokens, cost_usd, resolved_json, night_key
+      input_tokens, output_tokens, cost_usd, resolved_json, night_key, shared_findings_json,
+      workers_json
     ) VALUES (
       ${record.occurrenceId}, ${record.taskId}, ${record.botThreadId}, ${record.windowStart},
       ${record.windowEnd}, ${record.startedAt}, ${record.finishedAt}, ${record.status},
@@ -165,7 +198,8 @@ export const saveDayReview = Effect.fn("DayReview.save")(function* (
       ${sum(record.calls.map((call) => call.inputTokens))},
       ${sum(record.calls.map((call) => call.outputTokens))},
       ${sum(record.calls.map((call) => call.costUsd))},
-      ${encodeJson(record.resolved ?? [])}, ${ownerDayKey(record.startedAt)}
+      ${encodeJson(record.resolved ?? [])}, ${ownerDayKey(record.startedAt)},
+      ${encodeJson(sharedFindings)}, ${encodeJson(record.workers ?? [])}
     )
     ON CONFLICT (occurrence_id) DO NOTHING
   `;

@@ -23,6 +23,7 @@ import * as ServerConfig from "../../config.ts";
 import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
 import { InstaboxClient } from "../boxes/instabox.ts";
 import { NUKO_BOT_RULES } from "../botRules.ts";
+import { activeConstitutionStore } from "../constitution/store.ts";
 import { linkedWorkerScope } from "../linkedWorkerLaunches.ts";
 import { readBotCopyFiles } from "../standby/botFiles.ts";
 import type { LinkedReader } from "./collector.ts";
@@ -81,6 +82,22 @@ export const readStandingRules = (baseDir: string, botThreadId: ThreadId) =>
         .join("\n\n"),
     ),
   );
+
+export const readBotPreferences = (baseDir: string, botThreadId: ThreadId) =>
+  readBotCopyFiles(baseDir, botThreadId).pipe(
+    Effect.map(({ preferences }) => preferences.trim()),
+    Effect.orElseSucceed(() => ""),
+  );
+
+export const sharedStandingRules = () => {
+  const shared = activeConstitutionStore()
+    .listActiveSharedRules()
+    .map((rule) => `- ${rule.text}`)
+    .join("\n");
+  return [shared, "Nuko Bot rules every Bot follows:", NUKO_BOT_RULES]
+    .filter((part) => part !== "")
+    .join("\n\n");
+};
 
 /** The day review's model call through the server's tool-free text generation. */
 export const textGenerationDayReview =
@@ -179,13 +196,14 @@ export const makeDayReviewRunner = Effect.gen(function* () {
             )
           : Option.none();
         const homeEnvironmentId = Option.map(descriptor, (value) => value.environmentId);
-        const standingRules =
+        const standingRules = sharedStandingRules();
+        const botStandingRules =
           Option.isSome(config) && Option.isSome(path)
-            ? yield* readStandingRules(config.value.baseDir, input.botThreadId).pipe(
+            ? yield* readBotPreferences(config.value.baseDir, input.botThreadId).pipe(
                 Effect.provideService(Path.Path, path.value),
-                Effect.catchCause(() => Effect.succeed(NUKO_BOT_RULES)),
+                Effect.catchCause(() => Effect.succeed("")),
               )
-            : NUKO_BOT_RULES;
+            : "";
         // The model runs in an empty folder: a runner that keeps a read tool finds nothing there.
         const cwd = Option.isSome(fs)
           ? yield* fs.value
@@ -226,6 +244,7 @@ export const makeDayReviewRunner = Effect.gen(function* () {
                 })
               : null,
           standingRules,
+          botStandingRules,
           probeLeftovers,
           // `instabox ls` wakes nothing; it runs only when this server owns boxes.
           runningBoxes: Option.isSome(homeEnvironmentId)

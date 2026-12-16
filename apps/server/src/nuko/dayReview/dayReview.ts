@@ -18,7 +18,7 @@ import {
   type LinkedReader,
   reviewField,
 } from "./collector.ts";
-import { mechanicalFindings } from "./findings.ts";
+import { botStandingRuleFindings, mechanicalFindings } from "./findings.ts";
 import {
   DAY_REVIEW_DEFAULT_CHUNK_CHARS,
   DAY_REVIEW_DEFAULT_MAX_CHUNKS,
@@ -82,6 +82,7 @@ export interface DayReviewInput {
   /** null when linked machines are off or not read. */
   readonly linked: LinkedReader | null;
   readonly standingRules: string;
+  readonly botStandingRules?: string | undefined;
   readonly probeLeftovers?: LeftoverProbe | undefined;
   /**
    * The ids of Nuko's instabox boxes that are running, from `instabox ls` (which wakes nothing);
@@ -237,6 +238,42 @@ const buildRecord = (
         : []),
     ],
     resolved: resolvedWork(progress.machines),
+    workers: progress.machines.flatMap((machine) =>
+      machine.threads.map((thread) => ({
+        machine: machine.machine,
+        threadId: thread.threadId,
+        title: thread.title,
+        isBot: thread.isBot,
+        launchedBy: thread.launchedBy,
+        instanceId: thread.instanceId,
+        model: thread.model,
+        effort: thread.effort,
+      })),
+    ),
+  };
+};
+
+const withBotStandingRuleFindings = (
+  record: DayReviewRecord,
+  botStandingRules: string | undefined,
+): {
+  readonly record: DayReviewRecord;
+  readonly sharedFindings: ReadonlyArray<DayReviewFinding>;
+} => {
+  const sharedFindings = record.findings;
+  const extra = botStandingRuleFindings(record.workers ?? [], botStandingRules ?? "");
+  if (extra.length === 0) return { record, sharedFindings };
+  const findings = mergeDayReviewFindings([...sharedFindings, ...extra]);
+  return {
+    record: {
+      ...record,
+      findings,
+      machines: record.machines.map((machine) => ({
+        ...machine,
+        findings: findings.filter((finding) => finding.machine === machine.machine).length,
+      })),
+    },
+    sharedFindings,
   };
 };
 
@@ -872,13 +909,18 @@ const reviewStage = Effect.fn("DayReview.stage")(function* (input: DayReviewInpu
     input.occurrenceId,
   ).pipe(Effect.orElseSucceed(() => null));
   if (shared !== null) {
-    const reused = yield* saveDayReview(input.sql, {
-      ...shared,
-      occurrenceId: input.occurrenceId,
-      taskId: input.taskId,
-      botThreadId: input.botThreadId,
-      calls: [],
-    });
+    const evaluated = withBotStandingRuleFindings(shared, input.botStandingRules);
+    const reused = yield* saveDayReview(
+      input.sql,
+      {
+        ...evaluated.record,
+        occurrenceId: input.occurrenceId,
+        taskId: input.taskId,
+        botThreadId: input.botThreadId,
+        calls: [],
+      },
+      evaluated.sharedFindings,
+    );
     yield* deliverToRsi(input.sql, reused);
     return dayReviewSection(reused);
   }
@@ -886,7 +928,8 @@ const reviewStage = Effect.fn("DayReview.stage")(function* (input: DayReviewInpu
     Effect.orElseSucceed(() => null),
   );
   const computed = yield* computeDayReview(input, previous);
-  const saved = yield* saveDayReview(input.sql, computed);
+  const evaluated = withBotStandingRuleFindings(computed, input.botStandingRules);
+  const saved = yield* saveDayReview(input.sql, evaluated.record, evaluated.sharedFindings);
   yield* deliverToRsi(input.sql, saved);
   return dayReviewSection(saved);
 });

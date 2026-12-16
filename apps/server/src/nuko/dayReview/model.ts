@@ -888,25 +888,10 @@ const normalizeMatchEvidence = (text: string) =>
     .replace(/[^a-z0-9]+/gu, " ")
     .trim();
 
-const matchTokens = (normalized: string) =>
-  new Set(normalized.split(" ").filter((token) => token.length > 0));
-
 const evidenceMatches = (left: string, right: string) => {
   const a = normalizeMatchEvidence(left);
   const b = normalizeMatchEvidence(right);
-  if (a === "" || b === "") return false;
-  if (a === b) return true;
-  const [shorter, longer] = a.length <= b.length ? [a, b] : [b, a];
-  if (shorter.length >= 12 && longer.includes(shorter)) return true;
-  const ta = matchTokens(a);
-  const tb = matchTokens(b);
-  if (ta.size < 2 || tb.size < 2) return false;
-  let common = 0;
-  for (const token of ta) if (tb.has(token)) common += 1;
-  if (common < 2) return false;
-  const minSize = Math.min(ta.size, tb.size);
-  const union = ta.size + tb.size - common;
-  return common / minSize >= 0.75 && common / union >= 0.5;
+  return a !== "" && a === b;
 };
 
 const findingThreads = (finding: DayReviewFinding): ReadonlyArray<FindingThread> => {

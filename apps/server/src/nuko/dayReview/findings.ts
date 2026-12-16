@@ -7,6 +7,7 @@ import type {
   DayReviewMachine,
   DayReviewSeverity,
   DayReviewThread,
+  DayReviewWorkerThread,
 } from "./types.ts";
 
 /** A routine run still launching or running this long after it started is stuck. */
@@ -87,9 +88,14 @@ const readModelRules = (standingRules: string): ModelRules => {
   };
 };
 
+type ModelRuleThread = Pick<
+  DayReviewThread,
+  "threadId" | "title" | "isBot" | "launchedBy" | "instanceId" | "model" | "effort"
+>;
+
 const modelRuleFindings = (
   machine: string,
-  thread: DayReviewThread,
+  thread: ModelRuleThread,
   rules: ModelRules,
 ): Array<DayReviewFinding> => {
   if (thread.isBot || thread.launchedBy !== "bot") return [];
@@ -272,6 +278,15 @@ const routineFindings = (machine: DayReviewMachine, nowMs: number): Array<DayRev
     }
     return [];
   });
+
+export const botStandingRuleFindings = (
+  workers: ReadonlyArray<DayReviewWorkerThread>,
+  standingRules: string,
+): ReadonlyArray<DayReviewFinding> => {
+  if (standingRules.trim() === "") return [];
+  const rules = readModelRules(standingRules);
+  return workers.flatMap((worker) => modelRuleFindings(worker.machine, worker, rules));
+};
 
 /** Every finding computed in code, before any model call. */
 export const mechanicalFindings = (

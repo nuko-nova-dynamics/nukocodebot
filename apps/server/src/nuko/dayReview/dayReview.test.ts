@@ -50,7 +50,13 @@ import {
   triageDayReviewMachines,
 } from "./model.ts";
 import { withoutClaudeUnderManagedHooks } from "./routine.ts";
-import { ensureDayReviewTable, findDayReview, saveDayReview } from "./store.ts";
+import {
+  ensureDayReviewTable,
+  findDayReview,
+  findDayReviewForNight,
+  saveDayReview,
+} from "./store.ts";
+import { ownerDayKey } from "./time.ts";
 import type {
   DayReviewCollection,
   DayReviewFinding,
@@ -675,6 +681,45 @@ describe("day review model pass", () => {
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 
+  it("merges repeated corrections only when normalized quotes match", () => {
+    const finding = (threadId: string, evidence: string): DayReviewFinding => ({
+      kind: "repeated_correction",
+      severity: 2,
+      machine: "laptop",
+      threadId,
+      threadTitle: `Thread ${threadId}`,
+      evidence,
+      suggestedAction: "Follow the correction.",
+      source: "model",
+      fingerprint: `repeated_correction:laptop:${threadId}`,
+    });
+    const merged = mergeDayReviewFindings([
+      finding("thread:a", "Always deploy to staging first."),
+      finding("thread:b", "Always deploy to production first."),
+      finding("thread:c", "Never deploy to staging first."),
+      finding("thread:d", '"always deploy to staging first"'),
+    ]);
+    const repeated = merged.filter((entry) => entry.kind === "repeated_correction");
+    assert.strictEqual(repeated.length, 3);
+    const staging = repeated.find((entry) =>
+      (entry.threadIds ?? []).some((id) => id === "thread:a"),
+    );
+    assert.isDefined(staging);
+    assert.deepStrictEqual([...(staging?.threadIds ?? [])].toSorted(), ["thread:a", "thread:d"]);
+    assert.isDefined(
+      repeated.find(
+        (entry) =>
+          entry.threadId === "thread:b" || (entry.threadIds ?? []).some((id) => id === "thread:b"),
+      ),
+    );
+    assert.isDefined(
+      repeated.find(
+        (entry) =>
+          entry.threadId === "thread:c" || (entry.threadIds ?? []).some((id) => id === "thread:c"),
+      ),
+    );
+  });
+
   it.effect("retries a chunk once on the fallback model when the primary fails", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -1198,6 +1243,157 @@ describe("day review stage", () => {
         );
         assert.notStrictEqual(nextNight, firstSection);
         assert.strictEqual(calls, callsAfterFirst + 1);
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.live(
+    "recomputes a night after a failed or timed-out review instead of reusing it all night",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedDay(sql);
+        let calls = 0;
+        const generate: DayReviewGenerate = () =>
+          Effect.sync(() => {
+            calls += 1;
+            return { findings: [] };
+          });
+        const failed = yield* runDayReviewStage(
+          baseInput(sql, {
+            occurrenceId: "occ:failed-a",
+            taskId: "task:failed-a",
+            botThreadId: "thread:failed-a",
+            generate: () =>
+              Effect.fail(
+                new TextGenerationError({
+                  operation: "generateDayReview",
+                  detail: "provider timed out",
+                }),
+              ),
+          }),
+        );
+        assert.include(failed, "Day review unavailable:");
+        const recomputed = yield* runDayReviewStage(
+          baseInput(sql, {
+            occurrenceId: "occ:failed-b",
+            taskId: "task:failed-b",
+            botThreadId: "thread:failed-b",
+            generate,
+          }),
+        );
+        assert.strictEqual(calls, 1);
+        assert.notInclude(recomputed, "Day review unavailable:");
+        assert.strictEqual((yield* findDayReview(sql, "occ:failed-b"))?.status, "completed");
+
+        const secondNight = "2026-12-11T08:00:00.000Z";
+        yield* insertThread(sql, {
+          id: "thread:second-night",
+          title: "Second night work",
+          updatedAt: "2026-12-11T07:00:00.000Z",
+          payload: { createdBy: "user", creationSource: "web" },
+        });
+        yield* insertRun(sql, {
+          id: "run:second-night",
+          threadId: "thread:second-night",
+          status: "completed",
+          at: "2026-12-11T07:00:00.000Z",
+        });
+        const timedOut = yield* runDayReviewStage(
+          baseInput(sql, {
+            occurrenceId: "occ:timed-a",
+            taskId: "task:timed-a",
+            botThreadId: "thread:timed-a",
+            startedAt: secondNight,
+            windowStart: UNTIL,
+            generate: () => Effect.never,
+            timeCapMs: 100,
+          }),
+        );
+        assert.include(timedOut, "Day review unavailable:");
+        assert.strictEqual((yield* findDayReview(sql, "occ:timed-a"))?.status, "timed_out");
+        const recomputedTimedOut = yield* runDayReviewStage(
+          baseInput(sql, {
+            occurrenceId: "occ:timed-b",
+            taskId: "task:timed-b",
+            botThreadId: "thread:timed-b",
+            startedAt: secondNight,
+            windowStart: UNTIL,
+            generate,
+          }),
+        );
+        assert.strictEqual(calls, 2);
+        assert.notInclude(recomputedTimedOut, "Day review unavailable:");
+        assert.strictEqual((yield* findDayReview(sql, "occ:timed-b"))?.status, "completed");
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect(
+    "builds the shared review from shared rules and evaluates each Bot's preferences separately",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedDay(sql);
+        yield* sql`
+          UPDATE orchestration_v2_projection_runs
+          SET payload_json = ${JSON.stringify({
+            modelSelection: {
+              instanceId: "claude",
+              model: "claude-opus-5-5",
+              options: [{ id: "effort", value: "max" }],
+            },
+          })}
+          WHERE run_id = 'run:worker'
+        `;
+        const prompts: Array<string> = [];
+        const generate: DayReviewGenerate = ({ prompt }) =>
+          Effect.sync(() => {
+            prompts.push(prompt);
+            return { findings: [] };
+          });
+        const first = yield* runDayReviewStage(
+          baseInput(sql, {
+            occurrenceId: "occ:pref-a",
+            taskId: "task:pref-a",
+            botThreadId: "thread:pref-a",
+            standingRules: "Shared owner rule: keep staging deploys at noon.",
+            botStandingRules: "Never use max effort.",
+            generate,
+          }),
+        );
+        assert.include(first, "model or effort against the rules");
+        assert.isAbove(prompts.length, 0);
+        for (const prompt of prompts) {
+          assert.include(prompt, "Shared owner rule: keep staging deploys at noon.");
+          assert.notInclude(prompt, "Never use max effort.");
+        }
+        const callsBeforeSecond = prompts.length;
+        const second = yield* runDayReviewStage(
+          baseInput(sql, {
+            occurrenceId: "occ:pref-b",
+            taskId: "task:pref-b",
+            botThreadId: "thread:pref-b",
+            standingRules: "Shared owner rule: keep staging deploys at noon.",
+            botStandingRules: "",
+            generate,
+          }),
+        );
+        assert.strictEqual(prompts.length, callsBeforeSecond);
+        assert.notInclude(second, "model or effort against the rules");
+        const firstRecord = yield* findDayReview(sql, "occ:pref-a");
+        const secondRecord = yield* findDayReview(sql, "occ:pref-b");
+        assert.isTrue(
+          firstRecord!.findings.some((finding) => finding.kind === "wrong_model_or_effort"),
+        );
+        assert.isFalse(
+          secondRecord!.findings.some((finding) => finding.kind === "wrong_model_or_effort"),
+        );
+        const shared = yield* findDayReviewForNight(sql, ownerDayKey(UNTIL), "occ:pref-c").pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        assert.isNotNull(shared);
+        assert.isFalse(
+          shared!.findings.some((finding) => finding.kind === "wrong_model_or_effort"),
+        );
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 
