@@ -2704,6 +2704,7 @@ export const OrchestrationV2ThreadProjection = Schema.Struct({
     })),
   ),
   nukoFinalAnswerOnlyRunIds: Schema.optional(Schema.Array(RunId)), // nuko:
+  nukoFinalAnswerLiftedRunIds: Schema.optional(Schema.Array(RunId)), // nuko:
   updatedAt: Schema.DateTimeUtc,
 });
 export type OrchestrationV2ThreadProjection = typeof OrchestrationV2ThreadProjection.Type;
@@ -4922,6 +4923,7 @@ export const OrchestrationV2ThreadHistoryPage = withRecordIdTable(
     /** Records of the page's message items, which a bounded snapshot can omit. */
     messages: Schema.optionalKey(Schema.Array(OrchestrationV2ConversationMessage)),
     nukoFinalAnswerOnlyRunIds: Schema.optionalKey(Schema.Array(RunId)), // nuko:
+    nukoFinalAnswerLiftedRunIds: Schema.optionalKey(Schema.Array(RunId)), // nuko:
     /** Present when a `view=work` page honored a deferred-turn (`dt`) cursor. */
     deferredTurn: Schema.optionalKey(Schema.Literal(true)),
     /** The page ends before the request's cursor: rows between them are not in it. */

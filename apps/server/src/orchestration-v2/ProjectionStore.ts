@@ -648,6 +648,7 @@ export type ProjectionRecordField = Exclude<
   | "nukoChatRunIds"
   | "nukoFoldedQuestionIds"
   | "nukoFinalAnswerOnlyRunIds" // nuko:
+  | "nukoFinalAnswerLiftedRunIds" // nuko:
 >;
 export type ProjectionRecords<K extends ProjectionRecordField> = Pick<
   OrchestrationV2ThreadProjection,
@@ -10783,7 +10784,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   : page.hasEarlierUserMessage;
             const nukoChatRunIds = yield* readPageNukoChatRunIds(threadId, rows);
             const nukoFoldedQuestionIds = yield* readPageNukoFoldedQuestionIds(threadId, rows);
-            const nukoFinalAnswerOnlyRunIds = yield* readNukoFinalAnswerOnlyRunIds(
+            const {
+              finalAnswerOnly: nukoFinalAnswerOnlyRunIds,
+              lifted: nukoFinalAnswerLiftedRunIds,
+            } = yield* readNukoFinalAnswerOnlyRunIds(
               sql,
               { getThreadRecords },
               threadId,
@@ -10818,6 +10822,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ...(nukoChatRunIds.length === 0 ? {} : { nukoChatRunIds }),
               ...(nukoFoldedQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds }),
               ...(nukoFinalAnswerOnlyRunIds.length === 0 ? {} : { nukoFinalAnswerOnlyRunIds }), // nuko:
+              ...(nukoFinalAnswerLiftedRunIds.length === 0 ? {} : { nukoFinalAnswerLiftedRunIds }), // nuko:
               ...(messages.length === 0 ? {} : { messages }),
             };
           }),
@@ -11489,7 +11494,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               projection.thread.botConfig?.enabled === true
                 ? yield* readNukoFoldedQuestionIds(threadId, projection.visibleTurnItems, true)
                 : [];
-            const nukoFinalAnswerOnlyRunIds =
+            const {
+              finalAnswerOnly: nukoFinalAnswerOnlyRunIds,
+              lifted: nukoFinalAnswerLiftedRunIds,
+            } =
               projection.thread.botConfig?.enabled === true
                 ? yield* readNukoFinalAnswerOnlyRunIds(
                     sql,
@@ -11497,7 +11505,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     threadId,
                     nukoChatRunIds,
                   )
-                : []; // nuko:
+                : { finalAnswerOnly: [], lifted: [] }; // nuko:
             const windowProjection = {
               ...projection,
               ...(pendingCards.length === 0
@@ -11511,6 +11519,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ...(nukoChatRunIds.length === 0 ? {} : { nukoChatRunIds }),
               ...(nukoFoldedQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds }),
               ...(nukoFinalAnswerOnlyRunIds.length === 0 ? {} : { nukoFinalAnswerOnlyRunIds }), // nuko:
+              ...(nukoFinalAnswerLiftedRunIds.length === 0 ? {} : { nukoFinalAnswerLiftedRunIds }), // nuko:
             };
             const rows = yield* sql<{ readonly snapshot_sequence: number | null }>`
               SELECT MAX(sequence) AS snapshot_sequence

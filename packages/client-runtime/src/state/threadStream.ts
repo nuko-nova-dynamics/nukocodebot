@@ -12,7 +12,7 @@ import {
 import {
   mergeOlderHistoryIntoProjection,
   mergeOlderNukoChatRunIdsIntoProjection,
-  mergeOlderNukoFinalAnswerOnlyRunIdsIntoProjection, // nuko:
+  mergeOlderNukoFinalAnswerRunIdsIntoProjection, // nuko:
   mergeOlderNukoFoldedQuestionIdsIntoProjection,
   mergeOlderMessagesIntoProjection,
   mergeOlderSubagentsIntoProjection,
@@ -121,13 +121,14 @@ export function prependThreadHistory(
     | "nukoChatRunIds"
     | "nukoFoldedQuestionIds"
     | "nukoFinalAnswerOnlyRunIds" // nuko:
+    | "nukoFinalAnswerLiftedRunIds" // nuko:
   >,
   nextCursor: string | null,
 ): ThreadStreamState {
   if (state.projection === null) return state;
   return {
     ...state,
-    projection: mergeOlderNukoFinalAnswerOnlyRunIdsIntoProjection(
+    projection: mergeOlderNukoFinalAnswerRunIdsIntoProjection(
       mergeOlderNukoChatRunIdsIntoProjection(
         mergeOlderNukoFoldedQuestionIdsIntoProjection(
           // nuko:
@@ -145,7 +146,7 @@ export function prependThreadHistory(
         ),
         history.nukoChatRunIds,
       ),
-      history.nukoFinalAnswerOnlyRunIds, // nuko:
+      history, // nuko:
     ),
     historyCursor: nextCursor,
   };

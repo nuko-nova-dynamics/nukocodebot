@@ -534,6 +534,14 @@ it.layer(layerTest)("wakes that report background work from several turns", (it)
         "Comparing the fees now.",
         "The fees match.",
       ]);
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const window = (yield* store.getThreadSnapshotWindow(bot, { rowLimit: 200 })).projection;
+      assert.deepEqual(window.nukoFinalAnswerLiftedRunIds, [retry]);
+      const withoutJoin = {
+        ...window,
+        messages: window.messages.filter((message) => message.id !== `msg:${wake}:owner`),
+      };
+      assert.isFalse(botFinalAnswerOnlyRunIds(withoutJoin).has(retry));
     }).pipe(Effect.scoped),
   );
 

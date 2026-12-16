@@ -677,6 +677,39 @@ describe("nukoExtractPeerChat", () => {
       expect(botFinalAnswerOnlyRunIds(joined).has(rWake)).toBe(true);
     });
 
+    it("#178 keeps the restriction lifted when the owner's join is above the loaded window", () => {
+      const rLater = RunId.make("run-mixed-wake-retry-2");
+      const windowed = {
+        messages: projection.messages.filter((message) => message.runId !== rWake),
+        runs: [
+          ...projection.runs,
+          { id: rLater, userMessageId: "retry-2-start", usageLimitContinuationOfRunId: rRetry },
+        ],
+        nukoChatRunIds: [rWake, rRetry],
+        nukoFinalAnswerOnlyRunIds: [rWake],
+        nukoFinalAnswerLiftedRunIds: [rRetry],
+      };
+      expect([...botFinalAnswerOnlyRunIds(windowed)]).toEqual([rWake]);
+    });
+
+    it("#178 an answer to a live question card in the wake lifts the restriction from its retry", () => {
+      const answered = (responseMode?: "message") => ({
+        ...projection,
+        visibleTurnItems: [
+          {
+            item: {
+              type: "user_input_request" as const,
+              runId: rWake,
+              questionAnswer: { requestId: "req-1" },
+              ...(responseMode === undefined ? {} : { responseMode }),
+            },
+          },
+        ],
+      });
+      expect(botFinalAnswerOnlyRunIds(answered()).has(rRetry)).toBe(false);
+      expect(botFinalAnswerOnlyRunIds(answered("message")).has(rRetry)).toBe(true);
+    });
+
     it("#178 shows nothing when it ends without a final answer", () => {
       expect(
         shown([

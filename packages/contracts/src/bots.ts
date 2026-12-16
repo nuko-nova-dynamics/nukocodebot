@@ -405,36 +405,58 @@ export function nukoStartsFinalAnswerOnly(
   chain: ReadonlyArray<{
     readonly nukoMixedOriginWake?: true | undefined;
     readonly ownerJoined: boolean;
+    readonly lifted?: boolean | undefined;
   }>,
 ): boolean {
   for (const [index, run] of chain.entries()) {
-    if (index > 0 && run.ownerJoined) return false;
+    if (run.lifted === true || (index > 0 && run.ownerJoined)) return false;
     if (run.nukoMixedOriginWake === true) return true;
   }
   return false;
 }
 
-export function botFinalAnswerOnlyRunIds(
-  projection: BotChatRunProjection & {
-    readonly nukoFinalAnswerOnlyRunIds?: ReadonlyArray<string> | undefined;
-  },
-): Set<string> {
-  const finalAnswerOnly = new Set<string>(projection.nukoFinalAnswerOnlyRunIds);
+type FinalAnswerOnlyProjection = BotChatRunProjection & {
+  readonly nukoFinalAnswerOnlyRunIds?: ReadonlyArray<string> | undefined;
+  readonly nukoFinalAnswerLiftedRunIds?: ReadonlyArray<string> | undefined;
+  readonly visibleTurnItems?:
+    | ReadonlyArray<{
+        readonly item: {
+          readonly type: string;
+          readonly runId: string | null;
+          readonly questionAnswer?: unknown;
+          readonly responseMode?: "message" | undefined;
+        };
+      }>
+    | undefined;
+};
+
+function finalAnswerOnlyRuns(projection: FinalAnswerOnlyProjection) {
+  const restricted = new Set<string>(projection.nukoFinalAnswerOnlyRunIds);
+  const lifted = new Set<string>(projection.nukoFinalAnswerLiftedRunIds);
   const runs = projection.runs ?? [];
-  if (!runs.some((run) => run.nukoMixedOriginWake === true)) return finalAnswerOnly;
+  if (!runs.some((run) => run.nukoMixedOriginWake === true)) return { restricted, lifted };
   const { runIds, parentByRunId } = botChatLineage(projection);
   const mixedRunIds = new Set(
     runs.flatMap((run) => (run.nukoMixedOriginWake === true ? [run.id] : [])),
   );
-  const joinedRunIds = new Set(
-    projection.messages.flatMap((message) =>
+  const joinedRunIds = new Set([
+    ...projection.messages.flatMap((message) =>
       message.role === "user" && message.runId !== null && isBotChatReplyInput(message)
         ? [message.runId]
         : [],
     ),
-  );
+    ...(projection.visibleTurnItems ?? []).flatMap(({ item }) =>
+      item.type === "user_input_request" &&
+      item.questionAnswer !== undefined &&
+      item.responseMode !== "message" &&
+      item.runId !== null
+        ? [item.runId]
+        : [],
+    ),
+  ]);
   for (const runId of runIds) {
-    const chain: Array<{ nukoMixedOriginWake?: true; ownerJoined: boolean }> = [];
+    const chain: Array<{ nukoMixedOriginWake?: true; ownerJoined: boolean; lifted: boolean }> =
+      [];
     for (
       let id: string | undefined = runId;
       id !== undefined && chain.length <= runs.length;
@@ -443,11 +465,21 @@ export function botFinalAnswerOnlyRunIds(
       chain.push({
         ...(mixedRunIds.has(id) ? { nukoMixedOriginWake: true as const } : {}),
         ownerJoined: joinedRunIds.has(id),
+        lifted: lifted.has(id),
       });
     }
-    if (nukoStartsFinalAnswerOnly(chain)) finalAnswerOnly.add(runId);
+    if (nukoStartsFinalAnswerOnly(chain)) restricted.add(runId);
+    else if (chain.some((run) => run.nukoMixedOriginWake === true)) lifted.add(runId);
   }
-  return finalAnswerOnly;
+  return { restricted, lifted };
+}
+
+export function botFinalAnswerOnlyRunIds(projection: FinalAnswerOnlyProjection): Set<string> {
+  return finalAnswerOnlyRuns(projection).restricted;
+}
+
+export function botFinalAnswerLiftedRunIds(projection: FinalAnswerOnlyProjection): Set<string> {
+  return finalAnswerOnlyRuns(projection).lifted;
 }
 
 /**
