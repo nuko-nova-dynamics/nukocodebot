@@ -160,9 +160,16 @@ function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceD
       );
       return;
     }
+    const updated = result.value;
+    const note = updated.leftGroup
+      ? gt`This thread left its group.`
+      : (updated.ungroupedWorkers ?? 0) > 0
+        ? gt`Its workers stayed in the old project and were ungrouped.`
+        : null;
     toastManager.add({
       type: "success",
       title: gt`Thread workspace updated`,
+      ...(note === null ? {} : { description: note }),
     });
     close();
   };

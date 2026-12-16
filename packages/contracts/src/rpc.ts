@@ -1899,7 +1899,12 @@ const WsThreadsMoveWorkspaceRpc = Rpc.make(WS_METHODS.threadsMoveWorkspace, {
     threadId: ThreadId,
     target: ThreadWorkspaceDestination,
   }),
-  success: Schema.Struct({ projectId: ProjectId, cwd: TrimmedNonEmptyString }),
+  success: Schema.Struct({
+    projectId: ProjectId,
+    cwd: TrimmedNonEmptyString,
+    leftGroup: Schema.optional(Schema.Boolean),
+    ungroupedWorkers: Schema.optional(NonNegativeInt),
+  }),
   error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
 });
 
