@@ -393,8 +393,8 @@ const tail = (text: string, lines: number) => text.trimEnd().split("\n").slice(-
  * its socket. With its keychain helpers on PATH the CLI asks the keychain for registry
  * credentials, which an SSH session cannot read; the images it pulls are public.
  */
-function dockerEnv(dir: string) {
-  const config = NodePath.join(dir, "docker");
+function dockerEnv(dir: string, name = "docker") {
+  const config = NodePath.join(dir, name);
   NodeFS.mkdirSync(NodePath.join(config, "bin"), { recursive: true });
   NodeFS.writeFileSync(
     NodePath.join(config, "config.json"),
@@ -429,6 +429,7 @@ async function runChecks(run: string) {
   };
   writeStatus(dir, state);
   const env = dockerEnv(dir);
+  const envThatDockerDesktopStartMayRewrite = dockerEnv(dir, "docker-desktop");
   const container = `nuko-${run}`;
   const builder = `nuko-build-${run}`;
   const setupLog = NodePath.join(dir, "setup.log");
@@ -523,7 +524,7 @@ async function runChecks(run: string) {
     if (!ready()) {
       note("starting Docker Desktop");
       const desktop = sh("docker", ["desktop", "start", "--timeout", "240"], {
-        env,
+        env: envThatDockerDesktopStartMayRewrite,
         timeoutMs: 300_000,
       });
       const deadline = Date.now() + 240_000;
@@ -742,7 +743,11 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
     writeStatus(dir, state);
     removeContainer(container);
     removeContainer(builder);
-    if (startedDocker) sh("docker", ["desktop", "stop"], { env, timeoutMs: 120_000 });
+    if (startedDocker)
+      sh("docker", ["desktop", "stop"], {
+        env: envThatDockerDesktopStartMayRewrite,
+        timeoutMs: 120_000,
+      });
     return;
   }
   state.setupSeconds = Math.round((Date.now() - startedAt) / 1000);
@@ -803,7 +808,11 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
   state.done = true;
   writeStatus(dir, state);
   removeContainer(container);
-  if (startedDocker) sh("docker", ["desktop", "stop"], { env, timeoutMs: 120_000 });
+  if (startedDocker)
+    sh("docker", ["desktop", "stop"], {
+      env: envThatDockerDesktopStartMayRewrite,
+      timeoutMs: 120_000,
+    });
 }
 
 /** Keeps the last 5 runs' logs and the candidate refs they pinned. */
