@@ -388,6 +388,32 @@ function maskSecrets(text: string) {
 
 const tail = (text: string, lines: number) => text.trimEnd().split("\n").slice(-lines).join("\n");
 
+const failedTest = /^\s*FAIL\s.*\.(?:test|spec)\.[cm]?[jt]sx?\b/;
+export function failureExcerpt(output: string, lines: number) {
+  const plain = output
+    .replace(/\u001b\[[0-9;]*m/g, "")
+    .trimEnd()
+    .split("\n");
+  const failures = new Set<string>();
+  for (const [index, line] of plain.entries()) {
+    if (!failedTest.test(line)) continue;
+    let next = index + 1;
+    while (next < plain.length && (plain[next]!.trim() === "" || failedTest.test(plain[next]!)))
+      next += 1;
+    const error = / > |\[ /.test(line) ? (plain[next]?.trim().slice(0, 300) ?? "") : "";
+    failures.add(`${line.trim()}${error ? `\n  ${error}` : ""}`);
+  }
+  const listed = [...failures];
+  if (listed.length === 0) return plain.slice(-lines).join("\n");
+  return [
+    `${listed.length} failed tests:`,
+    ...listed.slice(0, 30),
+    ...(listed.length > 30 ? [`and ${listed.length - 30} more`] : []),
+    "Last lines:",
+    ...plain.slice(-lines),
+  ].join("\n");
+}
+
 /**
  * Docker for this run: the CLI alone on PATH, a config with only Docker Desktop's CLI plugins, and
  * its socket. With its keychain helpers on PATH the CLI asks the keychain for registry
@@ -793,7 +819,7 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
       record.detail = maskSecrets(
         [
           `exit ${result.error ? String(result.error) : (result.status ?? result.signal)}`,
-          tail(NodeFS.readFileSync(log, "utf8"), 60),
+          failureExcerpt(NodeFS.readFileSync(log, "utf8"), 60),
         ].join("\n"),
       );
     }

@@ -16,6 +16,7 @@ import {
 } from "./mac-verify.ts";
 import {
   baseUserSetupScript,
+  failureExcerpt,
   nodeArch,
   rootDepsScript,
   rootNode,
@@ -99,6 +100,39 @@ describe("lastJson", () => {
     expect(lastJson<{ a: number }>('Welcome back\n{"a":1}\n')).toEqual({ a: 1 });
     expect(lastJson("not json")).toBeUndefined();
     expect(lastJson("3")).toBeUndefined();
+  });
+});
+
+describe("failureExcerpt", () => {
+  it("names each failed test and its error when the output ends in a long summary", () => {
+    const output = [
+      " \u001b[31mFAIL\u001b[39m   t3  src/nuko/script/sandbox.test.ts > NukoScript sandbox > returns a value",
+      "AssertionError: expected 'Failed' to equal 'Returned'",
+      "",
+      " FAIL  src/web/a.browser.test.tsx > opens",
+      " FAIL  src/web/b.browser.test.tsx > closes",
+      "HookTimeoutError: Hook timed out in 15000ms.",
+      " FAIL  src/web/broken.test.tsx [ src/web/broken.test.tsx ]",
+      "Error: Failed to load url ./missing",
+      ...Array.from({ length: 200 }, (_, index) => `react compiler coverage line ${index}`),
+      "check:changed summary",
+      "  FAIL  test (342 files)  1224.6s",
+    ].join("\n");
+    const excerpt = failureExcerpt(output, 10);
+    expect(excerpt).toContain(
+      "FAIL   t3  src/nuko/script/sandbox.test.ts > NukoScript sandbox > returns a value\n  AssertionError: expected 'Failed' to equal 'Returned'",
+    );
+    expect(excerpt).toContain(
+      "FAIL  src/web/broken.test.tsx [ src/web/broken.test.tsx ]\n  Error: Failed to load url ./missing",
+    );
+    for (const test of ["a.browser.test.tsx > opens", "b.browser.test.tsx > closes"])
+      expect(excerpt).toContain(`${test}\n  HookTimeoutError: Hook timed out in 15000ms.`);
+    expect(excerpt).not.toContain("coverage line 189");
+    expect(excerpt.endsWith("  FAIL  test (342 files)  1224.6s")).toBe(true);
+  });
+
+  it("is the plain tail when no test failed", () => {
+    expect(failureExcerpt("a\nb\nc\n", 2)).toBe("b\nc");
   });
 });
 

@@ -4,7 +4,7 @@ import * as NodeOS from "node:os";
 
 import { expect, it } from "vite-plus/test";
 
-import { normalizeFailure } from "./test-baseline.ts";
+import { newFailureMessage, normalizeFailure } from "./test-baseline.ts";
 
 const failure = (root: string, folder: string) =>
   normalizeFailure(
@@ -26,4 +26,17 @@ it("keeps failures in different temporary folders apart", () => {
 
 it("keeps short folder names directly under the temporary folder apart", () => {
   expect(failure(NodeOS.tmpdir(), "export")).not.toBe(failure(NodeOS.tmpdir(), "import"));
+});
+
+it("names the new failing tests, not only their file", () => {
+  const entry = (name: string) => JSON.stringify([name, [`AssertionError: ${name}`]]);
+  expect(newFailureMessage("a.test.ts", [entry("suite > adds"), entry("suite > removes")])).toBe(
+    "New test failure in a.test.ts: suite > adds; suite > removes.",
+  );
+  expect(
+    newFailureMessage(
+      "a.test.ts",
+      Array.from({ length: 7 }, (_, index) => entry(`case ${index}`)),
+    ),
+  ).toBe("New test failure in a.test.ts: case 0; case 1; case 2; case 3; case 4; and 2 more.");
 });

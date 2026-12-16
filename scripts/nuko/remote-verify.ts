@@ -12,6 +12,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { buildHosts, databasePath, maskSecrets } from "./maintenance.ts";
+import { failureExcerpt } from "./mac-worker.ts";
 import { isRegressionTest } from "./regression-check.ts";
 
 import {
@@ -246,9 +247,15 @@ node --input-type=module -e '
 import * as fs from "node:fs";
 import { verifyBaseline } from "${scripts}/test-baseline.ts";
 const selected = new Set(JSON.parse(fs.readFileSync("/tmp/nuko-selected.json", "utf8")));
-const allowance = verifyBaseline("${boxRepo}", "/data/tmp/nuko-baseline", "${boxRepo}", "${upstreamMain}", selected, (text) => console.log("note: " + text));
-fs.writeFileSync("/tmp/nuko-allowance.json", JSON.stringify(allowance));
-console.log("allowance: " + JSON.stringify(allowance));
+try {
+  const allowance = verifyBaseline("${boxRepo}", "/data/tmp/nuko-baseline", "${boxRepo}", "${upstreamMain}", selected, (text) => console.log("note: " + text));
+  fs.writeFileSync("/tmp/nuko-allowance.json", JSON.stringify(allowance));
+  console.log("allowance: " + JSON.stringify(allowance));
+} catch (error) {
+  if (error.cause?.commandLog) console.error(error.cause.commandLog);
+  console.error(error.message);
+  process.exit(1);
+}
 '
 `;
 
@@ -644,9 +651,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       const pulled = await instaboxRetry(["pull", box.id, "/tmp/nuko-allowance.json", local]);
       void boxes.remove(box);
       if (job.code !== 0 || pulled.code !== 0)
-        throw new Error(
-          `Upstream baseline failed:\n${job.log.trimEnd().split("\n").slice(-30).join("\n")}`,
-        );
+        throw new Error(`Upstream baseline failed:\n${failureExcerpt(job.log, 30)}`);
       allowance = JSON.parse(NodeFS.readFileSync(local, "utf8")) as string[];
       log(
         `upstream baseline: ${allowance.length} files with failures upstream shares (${secondsSince(started)})`,
@@ -666,9 +671,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       );
       void boxes.remove(box);
       if (job.code !== 0)
-        throw new Error(
-          `Build and database upgrade failed:\n${job.log.trimEnd().split("\n").slice(-40).join("\n")}`,
-        );
+        throw new Error(`Build and database upgrade failed:\n${failureExcerpt(job.log, 40)}`);
       log(`build, database upgrade and rollback passed (${secondsSince(started)})`);
     })();
     const regressionRun = (async () => {
@@ -684,9 +687,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       );
       void boxes.remove(box);
       if (job.code !== 0)
-        throw new Error(
-          `The regression suite failed:\n${job.log.trimEnd().split("\n").slice(-60).join("\n")}`,
-        );
+        throw new Error(`The regression suite failed:\n${failureExcerpt(job.log, 60)}`);
       log(
         `${job.log.trim().split("\n").at(-1) ?? "the regression suite passed"} (${secondsSince(started)})`,
       );
@@ -753,9 +754,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       const done = await job;
       void boxes.remove(box);
       if (done.code !== 0)
-        throw new Error(
-          `check:changed, i18n or rebrand failed:\n${done.log.trimEnd().split("\n").slice(-60).join("\n")}`,
-        );
+        throw new Error(`check:changed, i18n or rebrand failed:\n${failureExcerpt(done.log, 60)}`);
       log(`check:changed, i18n:check and the rebrand test passed (${secondsSince(started)})`);
     })();
     const t3 = (async () => {
