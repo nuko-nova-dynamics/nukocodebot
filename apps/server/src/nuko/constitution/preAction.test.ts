@@ -1185,6 +1185,113 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("keeps remote scan pagination progress across timeouts", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* createHydratedLaunchEffectProbeStore(sql);
+      const workerId = ThreadId.make("worker-remote-resume");
+      const remoteEnvironmentId = EnvironmentId.make("env-box-resume");
+      yield* store.register({
+        workerThreadId: workerId,
+        workerEnvironmentId: remoteEnvironmentId,
+        botThreadId: ThreadId.make("bot-remote-resume"),
+        workerTitle: "Remote suite",
+        expectation: { kind: "instabox", expectedBoxCount: null },
+      });
+      const fullText = "$ instabox exec box -- vp test run\n" + "ok\n".repeat(80);
+      const pageSize = 15;
+      const continuationOffsets: Array<number> = [];
+      const wakes: Array<string> = [];
+      const watcher = makeLaunchEffectWatcher({
+        store,
+        remoteTimeoutMs: 1_000,
+        homeEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
+        bots: {
+          wakeLinkedLaunch: (wake) =>
+            Effect.sync(() => {
+              wakes.push(wake.text);
+              return true;
+            }),
+        },
+        threads: {
+          getThreadShell: () => Effect.die("remote probe must not read local threads"),
+        },
+        projections: {
+          getThreadRecords: () => Effect.die("remote probe must not read local projections"),
+        },
+        forwarding: {
+          readThread: (
+            _scope: unknown,
+            _environmentId: EnvironmentId,
+            input: { readonly itemId?: string; readonly textOffset?: number },
+          ) =>
+            Effect.sleep("600 millis").pipe(
+              Effect.as(
+                input.itemId === undefined
+                  ? {
+                      thread: { activeRunId: null },
+                      items: [
+                        {
+                          itemId: "cmd-resume",
+                          type: "command_execution",
+                          status: "completed",
+                          title: null,
+                          text: fullText.slice(0, pageSize),
+                          textTruncated: true,
+                          nextTextOffset: pageSize,
+                          exitCode: 0,
+                        },
+                      ],
+                      recentRuns: [],
+                      nextPosition: 1,
+                      hasMore: false,
+                    }
+                  : (() => {
+                      const offset = input.textOffset ?? 0;
+                      continuationOffsets.push(offset);
+                      const end = offset + pageSize;
+                      const textTruncated = end < fullText.length;
+                      return {
+                        thread: { activeRunId: null },
+                        items: [
+                          {
+                            itemId: "cmd-resume",
+                            type: "command_execution",
+                            status: "completed",
+                            title: null,
+                            text: fullText.slice(offset, end),
+                            textTruncated,
+                            ...(textTruncated ? { nextTextOffset: end } : {}),
+                            exitCode: 0,
+                          },
+                        ],
+                        recentRuns: [],
+                        nextPosition: 1,
+                        hasMore: false,
+                      };
+                    })(),
+              ),
+            ),
+        } as never,
+      });
+
+      for (let pass = 0; pass < 20; pass += 1) {
+        const fiber = yield* watcher.check().pipe(Effect.forkChild);
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("2 seconds");
+        yield* Fiber.join(fiber);
+      }
+
+      expect(wakes).toEqual([]);
+      expect(store.listPending()).toHaveLength(0);
+      expect(continuationOffsets.length).toBeGreaterThan(3);
+      expect(continuationOffsets).toContain(pageSize * 2);
+      expect(
+        continuationOffsets.filter((offset) => offset === pageSize).length,
+      ).toBeLessThanOrEqual(2);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it("blocks named-model mismatches (claude_deepseek/Opus for DeepSeek, Opus for Muse Ember) and allows matching or code-topic briefs", () => {
     const constitution = createConstitutionStore();
     const worldFacts = createWorldFactStore();

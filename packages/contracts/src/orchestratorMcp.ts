@@ -618,6 +618,7 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   title: Schema.NullOr(Schema.String),
   text: Schema.NullOr(Schema.String),
   input: Schema.optional(Schema.String), // nuko:
+  commandInputEnd: Schema.optional(NonNegativeInt), // nuko:
   exitCode: Schema.optional(Schema.Int), // nuko:
   textTruncated: Schema.Boolean,
   nextTextOffset: Schema.optional(Schema.NullOr(NonNegativeInt)),

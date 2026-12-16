@@ -232,19 +232,34 @@ const remoteTimelineItemForEvaluation = (
 ): OrchestrationV2TurnItem => {
   if (item.type === "command_execution") {
     const text = item.text ?? "";
-    const newline = text.indexOf("\n");
-    const firstLine = newline === -1 ? text : text.slice(0, newline);
-    const input =
-      item.input ?? (firstLine.startsWith("$ ") ? firstLine.slice(2) : (item.title ?? firstLine));
-    const prefix = `$ ${input}`;
-    const output =
-      item.input !== undefined && text === prefix
-        ? undefined
-        : item.input !== undefined && text.startsWith(`${prefix}\n`)
-          ? text.slice(prefix.length + 1)
-          : newline === -1
-            ? undefined
-            : text.slice(newline + 1);
+    const commandInputEnd =
+      item.commandInputEnd ??
+      (item as { readonly inputEnd?: number }).inputEnd ??
+      (item as { readonly commandInputLength?: number }).commandInputLength;
+    let input: string;
+    let output: string | undefined;
+    if (commandInputEnd !== undefined && text.startsWith("$ ")) {
+      const end = Math.min(commandInputEnd, text.length);
+      input = text.slice(2, end);
+      output = text.length > end ? text.slice(text[end] === "\n" ? end + 1 : end) : undefined;
+    } else if (item.input !== undefined) {
+      input = item.input;
+      const prefix = `$ ${input}`;
+      const newline = text.indexOf("\n");
+      output =
+        text === prefix
+          ? undefined
+          : text.startsWith(`${prefix}\n`)
+            ? text.slice(prefix.length + 1)
+            : newline === -1
+              ? undefined
+              : text.slice(newline + 1);
+    } else {
+      const newline = text.indexOf("\n");
+      const firstLine = newline === -1 ? text : text.slice(0, newline);
+      input = firstLine.startsWith("$ ") ? firstLine.slice(2) : (item.title ?? firstLine);
+      output = newline === -1 ? undefined : text.slice(newline + 1);
+    }
     return {
       type: "command_execution",
       status: item.status,
@@ -439,6 +454,27 @@ export const nukoRegisterLaunchEffectProbe = Effect.fn("NukoVerifyEffect.registe
 );
 
 /** Periodically probes launched workers with external execution expectations and wakes on mismatch. */
+type RemoteScanPage = {
+  readonly items: ReadonlyArray<OrchestratorMcpThreadTimelineItem>;
+  index: number;
+  readonly nextPosition: number | null;
+  readonly hasMore: boolean;
+};
+
+type RemotePendingItem = {
+  readonly item: OrchestratorMcpThreadTimelineItem;
+  text: string;
+  textOffset: number | null;
+};
+
+type RemoteScanProgress = {
+  readonly items: Array<OrchestrationV2TurnItem>;
+  afterPosition: number;
+  settled: boolean;
+  page: RemoteScanPage | undefined;
+  pending: RemotePendingItem | undefined;
+};
+
 export const makeLaunchEffectWatcher = (deps: {
   readonly bots: Pick<BotService.BotService["Service"], "wakeLinkedLaunch">;
   readonly projections: Pick<ProjectionStore.ProjectionStoreV2["Service"], "getThreadRecords">;
@@ -452,11 +488,17 @@ export const makeLaunchEffectWatcher = (deps: {
   readonly delayMs?: number | undefined;
   readonly remoteTimeoutMs?: number | undefined;
 }) => {
+  const remoteScanProgress = new Map<string, RemoteScanProgress>();
+  const remoteProgressKey = (probe: {
+    readonly workerEnvironmentId?: EnvironmentId | undefined;
+    readonly workerThreadId: ThreadId;
+  }) => `${probe.workerEnvironmentId ?? ""}:${probe.workerThreadId}`;
   const readRemoteWorker = (
     forwarding: Pick<PeerForwarding.PeerForwarding["Service"], "readThread">,
     home: EnvironmentId,
     probe: LaunchEffectProbe & { readonly workerEnvironmentId: EnvironmentId },
   ): Effect.Effect<RemoteWorkerRead> => {
+    const progressKey = remoteProgressKey(probe);
     const scope: McpInvocationContext.McpInvocationScope = {
       environmentId: home,
       requestNamespace: `verify-effect:${probe.botThreadId}`,
@@ -469,60 +511,105 @@ export const makeLaunchEffectWatcher = (deps: {
       capabilities: new Set(["orchestration"]),
       issuedAt: 0,
     };
-    const readItem = Effect.fn("NukoVerifyEffect.readRemoteItem")(function* (
-      item: OrchestratorMcpThreadTimelineItem,
-    ) {
-      if (!item.textTruncated) return item;
-      let text = item.text ?? "";
-      let textOffset = item.nextTextOffset ?? null;
-      while (textOffset !== null) {
-        const rest = yield* forwarding
-          .readThread(scope, probe.workerEnvironmentId, {
-            threadId: probe.workerThreadId,
-            itemId: item.itemId,
-            textOffset,
-            maxCharsPerItem: 20_000,
-            runLimit: 1,
-          })
-          .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scope));
-        const part =
-          rest.items.find((candidate) => candidate.itemId === item.itemId) ?? rest.items[0];
-        if (part === undefined) break;
-        text += part.text ?? "";
-        const next = part.textTruncated ? (part.nextTextOffset ?? null) : null;
-        if (next === null || next <= textOffset) break;
-        textOffset = next;
-      }
-      return { ...item, text, textTruncated: false };
-    });
+    const progress: RemoteScanProgress = remoteScanProgress.get(progressKey) ?? {
+      items: [],
+      afterPosition: 0,
+      settled: false,
+      page: undefined,
+      pending: undefined,
+    };
+    remoteScanProgress.set(progressKey, progress);
     const scan: Effect.Effect<
       Extract<RemoteWorkerRead, { readonly kind: "ready" }>,
       OrchestratorMcpFailure
     > = Effect.gen(function* () {
-      const items: Array<OrchestrationV2TurnItem> = [];
-      let afterPosition = 0;
-      let settled = false;
       while (true) {
-        const read = yield* forwarding
-          .readThread(scope, probe.workerEnvironmentId, {
-            threadId: probe.workerThreadId,
-            view: "activity",
-            limit: 100,
-            runLimit: 50,
-            maxCharsPerItem: 20_000,
-            afterPosition,
-          })
-          .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scope));
-        settled = read.thread.activeRunId === null;
-        for (const item of read.items) {
-          items.push(remoteTimelineItemForEvaluation(yield* readItem(item)));
+        if (progress.pending !== undefined) {
+          const pending = progress.pending;
+          while (pending.textOffset !== null) {
+            const rest = yield* forwarding
+              .readThread(scope, probe.workerEnvironmentId, {
+                threadId: probe.workerThreadId,
+                itemId: pending.item.itemId,
+                textOffset: pending.textOffset,
+                maxCharsPerItem: 20_000,
+                runLimit: 1,
+              })
+              .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scope));
+            const part =
+              rest.items.find((candidate) => candidate.itemId === pending.item.itemId) ??
+              rest.items[0];
+            if (part === undefined) {
+              pending.textOffset = null;
+              break;
+            }
+            pending.text += part.text ?? "";
+            const next = part.textTruncated ? (part.nextTextOffset ?? null) : null;
+            if (next === null || next <= pending.textOffset) {
+              pending.textOffset = null;
+              break;
+            }
+            pending.textOffset = next;
+          }
+          progress.items.push(
+            remoteTimelineItemForEvaluation({
+              ...pending.item,
+              text: pending.text,
+              textTruncated: false,
+            }),
+          );
+          progress.pending = undefined;
         }
-        if (!read.hasMore || read.nextPosition === null || read.nextPosition <= afterPosition) {
-          break;
+        if (progress.page === undefined) {
+          const read = yield* forwarding
+            .readThread(scope, probe.workerEnvironmentId, {
+              threadId: probe.workerThreadId,
+              view: "activity",
+              limit: 100,
+              runLimit: 50,
+              maxCharsPerItem: 20_000,
+              afterPosition: progress.afterPosition,
+            })
+            .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scope));
+          progress.settled = read.thread.activeRunId === null;
+          progress.page = {
+            items: read.items,
+            index: 0,
+            nextPosition: read.nextPosition,
+            hasMore: read.hasMore,
+          };
         }
-        afterPosition = read.nextPosition;
+        const page = progress.page;
+        if (page.index < page.items.length) {
+          const item = page.items[page.index]!;
+          page.index += 1;
+          if (item.textTruncated) {
+            progress.pending = {
+              item,
+              text: item.text ?? "",
+              textOffset: item.nextTextOffset ?? null,
+            };
+            continue;
+          }
+          progress.items.push(remoteTimelineItemForEvaluation(item));
+          continue;
+        }
+        progress.page = undefined;
+        if (
+          !page.hasMore ||
+          page.nextPosition === null ||
+          page.nextPosition <= progress.afterPosition
+        ) {
+          const ready = {
+            kind: "ready" as const,
+            items: progress.items,
+            settled: progress.settled,
+          };
+          remoteScanProgress.delete(progressKey);
+          return ready;
+        }
+        progress.afterPosition = page.nextPosition;
       }
-      return { kind: "ready" as const, items, settled };
     });
     return scan.pipe(
       Effect.timeoutOption(Duration.millis(deps.remoteTimeoutMs ?? REMOTE_PROBE_TIMEOUT_MS)),
@@ -536,6 +623,7 @@ export const makeLaunchEffectWatcher = (deps: {
       ),
       Effect.catch((error) =>
         Effect.gen(function* () {
+          remoteScanProgress.delete(progressKey);
           if (error.code === "thread_not_found") return { kind: "gone" as const };
           yield* Effect.logWarning("verifyEffect could not read the remote worker", {
             workerThreadId: probe.workerThreadId,
@@ -553,6 +641,10 @@ export const makeLaunchEffectWatcher = (deps: {
       const store = deps.store ?? activeLaunchEffectProbeStore();
       const pending = store.listPending();
       if (pending.length === 0) return;
+      const pendingKeys = new Set(pending.map(remoteProgressKey));
+      for (const key of remoteScanProgress.keys()) {
+        if (!pendingKeys.has(key)) remoteScanProgress.delete(key);
+      }
       const home = yield* deps.homeEnvironmentId;
       const nowMs = yield* Clock.currentTimeMillis;
 

@@ -1433,6 +1433,8 @@ function textPageStart(text: string | null, offset: number): number {
   return code >= 0xdc00 && code <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff ? offset - 1 : offset;
 }
 
+const THREAD_COMMAND_INPUT_PREVIEW_CHARS = 500; // nuko:
+
 function timelineItem(input: {
   readonly row: OrchestrationV2ThreadProjection["visibleTurnItems"][number];
   readonly maxChars: number;
@@ -1441,6 +1443,11 @@ function timelineItem(input: {
 }): OrchestratorMcpThreadTimelineItem {
   const itemText = nukoMcpPluginTurnItemText(input.row.item) ?? turnItemText(input.row.item); // nuko:
   const text = itemText === null ? null : withoutWebhookUrlToken(itemText);
+  const commandInput =
+    input.row.item.type === "command_execution" // nuko:
+      ? withoutWebhookUrlToken(input.row.item.input) // nuko:
+      : null; // nuko:
+  const commandInputEnd = commandInput === null ? undefined : 2 + commandInput.length; // nuko:
   const offset = textPageStart(text, input.textOffset ?? 0);
   const end = textPageEnd(text, offset, input.maxChars);
   const textTruncated = text !== null && text.length > end;
@@ -1472,7 +1479,10 @@ function timelineItem(input: {
     text: text === null ? null : text.slice(offset, end),
     ...(input.row.item.type === "command_execution"
       ? {
-          input: input.row.item.input, // nuko:
+          ...(commandInput !== null && commandInput.length <= THREAD_COMMAND_INPUT_PREVIEW_CHARS // nuko:
+            ? { input: commandInput } // nuko:
+            : {}), // nuko:
+          ...(commandInputEnd === undefined ? {} : { commandInputEnd }), // nuko:
           ...(input.row.item.exitCode === undefined ? {} : { exitCode: input.row.item.exitCode }), // nuko:
         }
       : {}), // nuko:
