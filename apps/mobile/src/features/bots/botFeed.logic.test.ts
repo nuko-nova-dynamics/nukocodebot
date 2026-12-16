@@ -8,6 +8,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import type {
@@ -376,6 +377,93 @@ describe("createBotFeedDeriver", () => {
       action: "Checking the mail routine's inbox first.",
     });
     expect(presence(new Set([runId]))).toEqual({ kind: "idle" });
+  });
+
+  describe("#178 a question card the Bot asked during a mixed-origin wake", () => {
+    const answerRun = RunId.make("turn-answer");
+    const reply = (
+      id: string,
+      second: number,
+      phase: "commentary" | "final_answer",
+      run = runId,
+    ): ThreadFeedEntry => {
+      const entry = message(id, "assistant", second, id, run);
+      if (entry.type !== "message") throw new Error("expected a message");
+      return {
+        ...entry,
+        message: {
+          ...entry.message,
+          projectedItem: {
+            item: { type: "assistant_message", runId: run, status: "completed", phase },
+          } as never,
+        },
+      };
+    };
+    const card = (answeredSecond: number) =>
+      group("q-card", 2, [
+        activity("q-card", 2, {
+          type: "user_input_request",
+          id: "q-card",
+          status: "completed",
+          requestId: "req-2",
+          responseMode: "message",
+          questionAnswer: { requestId: "req-2", answers: { fund: "Vanguard" } },
+          completedAt: DateTime.makeUnsafe(at(answeredSecond)),
+        }),
+      ]);
+    const wake = message("wake", "user", 0, "Commands finished");
+    if (wake.type !== "message") throw new Error("expected a message");
+    const wakeStart = { ...wake, message: { ...wake.message, createdBy: "agent" as const } };
+    const shownIds = (feed: ThreadFeedEntry[], chatRunIds: ReadonlySet<string>) =>
+      createBotFeedDeriver()(feed, {
+        ...settled,
+        chatRunIds,
+        finalAnswerOnlyRunIds: new Set([runId]),
+      }).rows.map((row) => row.id);
+
+    it("keeps the wake's commentary hidden when the answer started a later turn", () => {
+      const answer = message("async-answer:req-2", "user", 6, "Vanguard", answerRun);
+      if (answer.type !== "message") throw new Error("expected a message");
+      const ids = shownIds(
+        [
+          wakeStart,
+          reply("checking", 1, "commentary"),
+          card(6),
+          reply("final", 3, "final_answer"),
+          reply("noting", 4, "commentary"),
+          { ...answer, message: { ...answer.message, createdBy: "user" } },
+          reply("answer-reply", 7, "final_answer", answerRun),
+        ],
+        new Set([runId, answerRun]),
+      );
+      expect(ids).toContain("final");
+      expect(ids).toContain("answer-reply");
+      expect(ids).not.toContain("checking");
+      expect(ids).not.toContain("noting");
+    });
+
+    it("joins the wake where the answer reached it, not at the card", () => {
+      const ids = shownIds(
+        [
+          wakeStart,
+          reply("checking", 1, "commentary"),
+          card(5),
+          reply("final", 3, "final_answer"),
+          reply("noting", 4, "commentary"),
+          reply("after-answer", 6, "commentary"),
+        ],
+        new Set([runId]),
+      );
+      expect(ids).toContain("after-answer");
+      expect(ids).not.toContain("checking");
+      expect(ids).not.toContain("noting");
+      expect(
+        shownIds(
+          [wakeStart, reply("checking", 1, "commentary"), card(9), reply("noting", 4, "commentary")],
+          new Set([runId]),
+        ),
+      ).not.toContain("noting");
+    });
   });
 
   it("merges consecutive routine runs, keeps memo identity, strips freshContext, and handles paged routine start", () => {

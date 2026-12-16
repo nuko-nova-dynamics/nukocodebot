@@ -13,6 +13,7 @@ import {
   type OrchestrationV2TurnItem,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 
 /** Identifies the other Bot, thread, or named Bot group chat in the peer lane. */
 export interface NukoPeerRef {
@@ -261,6 +262,69 @@ function isEligibleAnswer(
     (entry.phase === undefined || entry.phase === "final_answer") &&
     entry.delivery !== "async"
   );
+}
+
+export interface NukoAnsweredCard {
+  readonly requestId: string;
+  readonly runId: string | null;
+  readonly responseMode?: "message" | undefined;
+  readonly answeredAt: string;
+}
+
+export function nukoAnsweredCard(
+  item: OrchestrationV2TurnItem,
+  runId: string | null,
+  createdAt: string,
+): NukoAnsweredCard | null {
+  if (item.type !== "user_input_request" || item.questionAnswer === undefined) return null;
+  return {
+    requestId: item.questionAnswer.requestId,
+    runId,
+    responseMode: item.responseMode,
+    answeredAt:
+      item.responseMode === "message"
+        ? DateTime.formatIso(item.completedAt ?? item.updatedAt)
+        : createdAt,
+  };
+}
+
+export function nukoCardAnswerJoinsRun(
+  card: Pick<NukoAnsweredCard, "requestId" | "responseMode">,
+  answerMessageIds: ReadonlySet<string>,
+): boolean {
+  return (
+    card.responseMode !== "message" || !answerMessageIds.has(`async-answer:${card.requestId}`)
+  );
+}
+
+export function nukoCardAnswerScan(answerMessageIds: ReadonlySet<string>) {
+  const held: Array<Extract<NukoPeerScanEntry, { readonly kind: "user" }>> = [];
+  return {
+    add(result: NukoPeerScanEntry[], card: NukoAnsweredCard) {
+      if (!nukoCardAnswerJoinsRun(card, answerMessageIds)) return;
+      const answerId = `async-answer:${card.requestId}`;
+      const join = {
+        kind: "user" as const,
+        id: answerId,
+        messageId: answerId,
+        runId: card.runId,
+        text: "",
+        createdAt: card.answeredAt,
+        createdBy: "user",
+      };
+      if (card.responseMode === "message") {
+        held.push(join);
+        held.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      } else {
+        result.push(join);
+      }
+    },
+    release(result: NukoPeerScanEntry[], before?: string) {
+      while (held.length > 0 && (before === undefined || held[0]!.createdAt <= before)) {
+        result.push(held.shift()!);
+      }
+    },
+  };
 }
 
 /**

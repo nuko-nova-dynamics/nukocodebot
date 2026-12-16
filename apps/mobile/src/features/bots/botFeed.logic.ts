@@ -1,6 +1,9 @@
 import { nukoOpensTimeGap } from "@t3tools/client-runtime/nuko/bot-chat-times";
 import {
   createPeerGapBuffer,
+  nukoAnsweredCard,
+  nukoCardAnswerJoinsRun,
+  nukoCardAnswerScan,
   nukoExtractPeerChat,
   nukoOutboundHandoffText,
   nukoSamePeerChatMarker,
@@ -288,9 +291,20 @@ function botMessage(
   };
 }
 
+const answerMessageIdsOf = (feed: ReadonlyArray<ThreadFeedEntry>): ReadonlySet<string> =>
+  new Set(
+    feed.flatMap((entry) =>
+      entry.type === "message" && entry.message.id.startsWith("async-answer:")
+        ? [entry.message.id]
+        : [],
+    ),
+  );
+
 function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEntry[] {
   const result: NukoPeerScanEntry[] = [];
+  const answers = nukoCardAnswerScan(answerMessageIdsOf(feed));
   for (const entry of feed) {
+    answers.release(result, entry.createdAt);
     if (entry.type === "message") {
       const { message } = entry;
       if (message.role === "user") {
@@ -338,17 +352,10 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
       let sawWork = false;
       for (const activity of entry.activities) {
         const item = activity.projectedItem.item;
-        if (item.type === "user_input_request" && item.questionAnswer !== undefined) {
-          const answerId = `async-answer:${item.questionAnswer.requestId}`;
-          result.push({
-            kind: "user",
-            id: answerId,
-            messageId: answerId,
-            runId: activity.runId ?? item.runId ?? null,
-            text: "",
-            createdAt: activity.createdAt,
-            createdBy: "user",
-          });
+        answers.release(result, activity.createdAt);
+        const card = nukoAnsweredCard(item, activity.runId ?? item.runId ?? null, activity.createdAt);
+        if (card !== null) {
+          answers.add(result, card);
           continue;
         }
         if (item.type === "notification" && item.source?.kind === "nuko_bot_group") {
@@ -402,6 +409,7 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
       entry.type === "html-render" || entry.type === "mcp-app" ? (entry.runId ?? null) : null;
     result.push({ kind: "work", runId: workRunId });
   }
+  answers.release(result);
   return result;
 }
 
@@ -660,11 +668,19 @@ export function createBotFeedDeriver() {
     const activeRunId = running ? (input.latestRun?.runId ?? null) : null;
     // Turns the user did not start or join answer only through `send_to_user`.
     const chatRunIds = new Set<string>(input.chatRunIds);
+    const answerMessageIds = answerMessageIdsOf(feed);
+    const cardAnswerJoinsRun = (item: OrchestrationV2TurnItem) =>
+      item.type === "user_input_request" &&
+      item.questionAnswer !== undefined &&
+      nukoCardAnswerJoinsRun(
+        { requestId: item.questionAnswer.requestId, responseMode: item.responseMode },
+        answerMessageIds,
+      );
     for (const entry of feed) {
       if (entry.type === "activity-group") {
         for (const activity of entry.activities) {
           const item = activity.projectedItem.item;
-          if (item.type === "user_input_request" && item.questionAnswer !== undefined) {
+          if (cardAnswerJoinsRun(item)) {
             const answerRunId = activity.runId ?? item.runId;
             if (answerRunId) chatRunIds.add(answerRunId);
           }
@@ -806,7 +822,7 @@ export function createBotFeedDeriver() {
           const item = activity.projectedItem.item;
           if (item.type === "user_input_request" && item.questionAnswer !== undefined) {
             const answerRunId = activity.runId ?? item.runId;
-            if (answerRunId) {
+            if (answerRunId && cardAnswerJoinsRun(item)) {
               humanSeenInWindow.add(answerRunId);
               humanJoinedRuns.add(answerRunId);
             }

@@ -21,6 +21,9 @@ import { nukoBotActionOf } from "@t3tools/shared/nuko/chatEvent"; // nuko:
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput"; // nuko:
 import {
   createPeerGapBuffer,
+  nukoAnsweredCard,
+  nukoCardAnswerJoinsRun,
+  nukoCardAnswerScan,
   nukoExtractPeerChat,
   nukoOutboundHandoffText,
   type NukoPeerConversation,
@@ -125,7 +128,9 @@ export interface BotGreeting {
 
 function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoPeerScanEntry[] {
   const result: NukoPeerScanEntry[] = [];
+  const answers = nukoCardAnswerScan(nukoAnswerMessageIds(timelineEntries));
   for (const entry of timelineEntries) {
+    answers.release(result, entry.createdAt);
     if (entry.kind === "message") {
       const { message } = entry;
       if (message.role === "user") {
@@ -168,17 +173,12 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
     }
     if (entry.kind === "work") {
       const item = entry.entry.projectedItem?.item;
-      if (item?.type === "user_input_request" && item.questionAnswer !== undefined) {
-        const answerId = `async-answer:${item.questionAnswer.requestId}`;
-        result.push({
-          kind: "user",
-          id: answerId,
-          messageId: answerId,
-          runId: entry.entry.runId ?? item.runId ?? null,
-          text: "",
-          createdAt: entry.createdAt,
-          createdBy: "user",
-        });
+      const card =
+        item === undefined
+          ? null
+          : nukoAnsweredCard(item, entry.entry.runId ?? item.runId ?? null, entry.createdAt);
+      if (card !== null) {
+        answers.add(result, card);
         continue;
       }
       if (item?.type === "notification" && item.source.kind === "nuko_bot_group") {
@@ -227,17 +227,9 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
     }
     if (entry.kind === "event") {
       const item = entry.projectedItem.item;
-      if (item.type === "user_input_request" && item.questionAnswer !== undefined) {
-        const answerId = `async-answer:${item.questionAnswer.requestId}`;
-        result.push({
-          kind: "user",
-          id: answerId,
-          messageId: answerId,
-          runId: item.runId ?? null,
-          text: "",
-          createdAt: entry.createdAt,
-          createdBy: "user",
-        });
+      const card = nukoAnsweredCard(item, item.runId ?? null, entry.createdAt);
+      if (card !== null) {
+        answers.add(result, card);
         continue;
       }
       if (item.type === "notification" && item.source?.kind === "nuko_bot_group") {
@@ -290,6 +282,7 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
     const workRunId = entry.kind === "html-render" || entry.kind === "mcp-app" ? entry.runId : null;
     result.push({ kind: "work", runId: workRunId });
   }
+  answers.release(result);
   return result;
 }
 
@@ -452,6 +445,7 @@ export function deriveBotTimelineRows(
   const activeRunId = running
     ? deriveUnsettledRunId(input.latestRun ?? null, input.runningRunId ?? null)
     : null;
+  const ownAnswerMessageIds = nukoAnswerMessageIds(input.timelineEntries);
   const rules = botChatRules(
     input.timelineEntries.flatMap((entry): BotChatEntry[] => {
       if (entry.kind === "message") {
@@ -472,7 +466,14 @@ export function deriveBotTimelineRows(
           : entry.kind === "event"
             ? entry.projectedItem.item
             : undefined;
-      if (item?.type === "user_input_request" && item.questionAnswer !== undefined) {
+      if (
+        item?.type === "user_input_request" &&
+        item.questionAnswer !== undefined &&
+        nukoCardAnswerJoinsRun(
+          { requestId: item.questionAnswer.requestId, responseMode: item.responseMode },
+          ownAnswerMessageIds,
+        )
+      ) {
         return [
           {
             id: `async-answer:${item.questionAnswer.requestId}`,
@@ -525,9 +526,7 @@ export function deriveBotTimelineRows(
     greeting === null || suppressGreetingRow ? [] : [greetingRow(greeting, threadId)];
   const humanJoinedRuns = new Set<string>(knownChatRunIds);
   const humanSeenInWindow = new Set<string>();
-  const answerMessageIds = foldTurns
-    ? nukoAnswerMessageIds(input.timelineEntries)
-    : new Set<string>(); // nuko:
+  const answerMessageIds = foldTurns ? ownAnswerMessageIds : new Set<string>(); // nuko:
   const peerGap = createPeerGapBuffer();
   const flushPeerMarkers = () => {
     for (const marker of peerGap.flush()) {
@@ -652,7 +651,13 @@ export function deriveBotTimelineRows(
       const workItem = entry.entry.projectedItem?.item;
       if (entry.entry.questionAnswer !== undefined) {
         const answerRunId = entry.entry.runId ?? workItem?.runId ?? null;
-        if (answerRunId !== null) {
+        const joins =
+          workItem?.type !== "user_input_request" ||
+          nukoCardAnswerJoinsRun(
+            { requestId: entry.entry.questionAnswer.requestId, responseMode: workItem.responseMode },
+            ownAnswerMessageIds,
+          );
+        if (answerRunId !== null && joins) {
           humanSeenInWindow.add(answerRunId);
           humanJoinedRuns.add(answerRunId);
         }
