@@ -691,7 +691,7 @@
   "apps/server/src/nuko/standby/StandbyService.ts": 3,
   "apps/server/src/nuko/standby/summary.ts": 2,
   "apps/server/src/nuko/testing/botRun.ts": 5,
-  "apps/server/src/nuko/testing/memoryEnv.setup.ts": 1,
+  "apps/server/src/nuko/testing/memoryEnv.setup.ts": 0,
   "apps/server/src/nuko/testOwner.ts": 1,
   "apps/server/src/nuko/threadMoveCli.ts": 2,
   "apps/server/src/nuko/threadProjectMove/mcp.ts": 1,
