@@ -262,7 +262,7 @@ const startSeededApp = Effect.fn("clientMetrics.startSeededApp")(function* (
     NO_PROXY: `${forge.env.NO_PROXY},storage.googleapis.com`,
     no_proxy: `${forge.env.no_proxy},storage.googleapis.com`,
   };
-  dropMemoryEnv(env);
+  dropMemoryEnv(env); // nuko:
   const port = yield* freePort;
   const child = yield* spawner.spawn(
     ChildProcess.make(

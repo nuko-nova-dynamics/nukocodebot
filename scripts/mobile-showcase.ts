@@ -457,7 +457,7 @@ function spawnProcess(
   args: ReadonlyArray<string>,
   options: NodeChildProcess.SpawnOptions = {},
 ): NodeChildProcess.ChildProcess {
-  const env = { ...(options.env ?? NodeProcess.env) };
+  const env = { ...(options.env ?? NodeProcess.env) }; // nuko:
   dropMemoryEnv(env);
   return NodeChildProcess.spawn(command, args, {
     cwd: REPO_ROOT,

@@ -176,7 +176,7 @@ export const startEnvironment = Effect.fn("environment.start")(function* (
   const home = NodePath.join(input.baseDir, "home");
   NodeFS.mkdirSync(home, { recursive: true });
   const port = yield* freePort();
-  const serverEnv = { ...NodeProcess.env, ...input.serverEnv, HOME: home };
+  const serverEnv = { ...NodeProcess.env, ...input.serverEnv, HOME: home }; // nuko:
   dropMemoryEnv(serverEnv);
   yield* spawnLogged(
     ChildProcess.make(
@@ -199,7 +199,7 @@ export const startEnvironment = Effect.fn("environment.start")(function* (
       {
         cwd: REPO_ROOT,
         stdin: "ignore",
-        extendEnv: false,
+        extendEnv: false, // nuko:
         env: serverEnv,
         forceKillAfter: "10 seconds",
       },

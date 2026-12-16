@@ -827,7 +827,7 @@ const startServer = Effect.fn("serverMetrics.startServer")(function* (
     T3CODE_DEV_SEED: "0",
     ...options.forge?.env,
   };
-  dropMemoryEnv(env);
+  dropMemoryEnv(env); // nuko:
   const port = yield* freePort;
   const started = yield* nowMs;
   const child = yield* spawner.spawn(

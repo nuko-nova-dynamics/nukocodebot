@@ -4,7 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { dropMemoryEnv } from "@t3tools/shared/memoryEnv";
+import { dropMemoryEnv } from "@t3tools/shared/memoryEnv"; // nuko:
 
 const serverDir = NodePath.resolve(import.meta.dirname, "..");
 const entry = "src/bin.ts";
@@ -48,6 +48,7 @@ const start = () => {
   startedAt = Date.now();
   restartPending = false;
   child = NodeChildProcess.spawn(process.execPath, [entry, ...launch.serverArgs], {
+    // nuko:
     cwd: serverDir,
     stdio: "inherit",
     env: launch.env,
@@ -112,7 +113,7 @@ const watchSrc = (src: string, nested = false): { close(): void } | undefined =>
   }
 };
 
-const launch = createDevServerLaunch(process.argv.slice(2), process.env);
+const launch = createDevServerLaunch(process.argv.slice(2), process.env); // nuko:
 
 if (import.meta.main) {
   const packageDirs = [

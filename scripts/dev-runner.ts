@@ -308,7 +308,7 @@ interface CreateDevRunnerEnvInput {
   readonly host: string | undefined;
   readonly port: number | undefined;
   readonly devUrl: URL | undefined;
-  readonly memory?: boolean | undefined;
+  readonly memory?: boolean | undefined; // nuko:
 }
 
 export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(function* ({
@@ -323,7 +323,7 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   host,
   port,
   devUrl,
-  memory,
+  memory, // nuko:
 }: CreateDevRunnerEnvInput): Effect.fn.Return<NodeJS.ProcessEnv, never, Path.Path> {
   const serverPort = port ?? BASE_SERVER_PORT + serverOffset;
   const webPort = BASE_WEB_PORT + webOffset;
@@ -364,6 +364,7 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   output.T3CODE_TELEMETRY_ENABLED = baseEnv.T3CODE_TELEMETRY_ENABLED ?? "false";
 
   if (memory === true) {
+    // nuko:
     output.T3CODE_DEV_MEMORY = "1";
   } else {
     delete output.T3CODE_DEV_MEMORY;
@@ -778,7 +779,7 @@ interface DevRunnerCliInput {
   readonly share: boolean;
   readonly seed?: boolean | undefined;
   readonly built: boolean;
-  readonly memory?: boolean | undefined;
+  readonly memory?: boolean | undefined; // nuko:
   readonly memoryLimitGb?: number | undefined;
   readonly runArgs: ReadonlyArray<string>;
 }
@@ -848,7 +849,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
     host: input.host,
     port: input.port,
     devUrl: input.devUrl,
-    memory: input.memory,
+    memory: input.memory, // nuko:
   });
 
   const selectionSuffix =
@@ -1098,6 +1099,7 @@ const devRunnerCli = Command.make("dev-runner", {
     Flag.withDefault(false),
   ),
   memory: Flag.Boolean("memory").pipe(
+    // nuko:
     Flag.withDescription(
       "Keep inherited NUKO_HINDSIGHT_*, NUKO_HONCHO_* and NUKO_GRAPHITI_* settings (equivalent to T3CODE_DEV_MEMORY=1). Off by default so dev chats never reach live memory; point those variables at a stand-in before enabling.",
     ),
