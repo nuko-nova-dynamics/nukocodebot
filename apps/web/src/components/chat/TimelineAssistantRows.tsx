@@ -142,7 +142,7 @@ export function HomeWidgetTimelineRow() {
         </p>
         <p className="text-muted-foreground text-xs">
           <T>
-            Home Screen widgets aren't supported on this platform. The next version of the T3 Code
+            Home Screen widgets aren't supported on this platform. The next version of the Nuko
             phone app can add this widget.
           </T>
         </p>
