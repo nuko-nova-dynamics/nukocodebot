@@ -1398,6 +1398,185 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  const remoteProbeWatcher = (input: {
+    readonly store: Parameters<typeof makeLaunchEffectWatcher>[0]["store"];
+    readonly wakes: Array<string>;
+    readonly remoteTimeoutMs?: number;
+    readonly readThread: (input: {
+      readonly itemId?: string;
+      readonly textOffset?: number;
+      readonly afterPosition?: number;
+    }) => Effect.Effect<unknown>;
+  }) =>
+    makeLaunchEffectWatcher({
+      store: input.store,
+      ...(input.remoteTimeoutMs === undefined ? {} : { remoteTimeoutMs: input.remoteTimeoutMs }),
+      homeEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
+      bots: {
+        wakeLinkedLaunch: (wake) =>
+          Effect.sync(() => {
+            input.wakes.push(wake.text);
+            return true;
+          }),
+      },
+      threads: {
+        getThreadShell: () => Effect.die("remote probe must not read local threads"),
+      },
+      projections: {
+        getThreadRecords: () => Effect.die("remote probe must not read local projections"),
+      },
+      forwarding: {
+        readThread: (_scope: unknown, _environmentId: EnvironmentId, read: never) =>
+          input.readThread(read),
+      } as never,
+    });
+
+  const remoteReadResult = (input: {
+    readonly items: ReadonlyArray<Record<string, unknown>>;
+    readonly hasMore?: boolean;
+  }) => ({
+    thread: { activeRunId: null },
+    items: input.items,
+    recentRuns: [],
+    nextPosition: input.items.length === 0 ? null : 5,
+    hasMore: input.hasMore ?? false,
+  });
+
+  it.effect(
+    "alerts on a resumed scan when a command that was running later reports a local fallback",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const started = "$ instabox exec box -- vp test run\n";
+        const finished = `${started}Fell back to local execution.\nPASS all tests`;
+        let completed = false;
+        let stallSecondPage = true;
+        const command = () => ({
+          itemId: "cmd-late-fallback",
+          type: "command_execution",
+          status: completed ? "completed" : "running",
+          title: null,
+          text: completed ? finished : started,
+          textTruncated: false,
+          ...(completed ? { exitCode: 0 } : {}),
+        });
+        const readThread = (read: { readonly itemId?: string; readonly afterPosition?: number }) =>
+          Effect.gen(function* () {
+            if (read.itemId !== undefined) return remoteReadResult({ items: [command()] });
+            if ((read.afterPosition ?? -1) < 5) {
+              return remoteReadResult({ items: [command()], hasMore: true });
+            }
+            if (stallSecondPage) return yield* Effect.never;
+            return remoteReadResult({ items: [] });
+          });
+        const register = (
+          store: Effect.Success<ReturnType<typeof createHydratedLaunchEffectProbeStore>>,
+          workerId: string,
+        ) =>
+          store.register({
+            workerThreadId: ThreadId.make(workerId),
+            workerEnvironmentId: EnvironmentId.make("env-box-late-fallback"),
+            botThreadId: ThreadId.make("bot-remote-late-fallback"),
+            workerTitle: "Remote suite",
+            expectation: { kind: "instabox", expectedBoxCount: null },
+          });
+
+        const resumedStore = yield* createHydratedLaunchEffectProbeStore(sql);
+        yield* register(resumedStore, "worker-resumed");
+        const resumedWakes: Array<string> = [];
+        const resumed = remoteProbeWatcher({
+          store: resumedStore,
+          wakes: resumedWakes,
+          remoteTimeoutMs: 1_000,
+          readThread,
+        });
+        const first = yield* resumed.check().pipe(Effect.forkChild);
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("2 seconds");
+        yield* Fiber.join(first);
+        expect(resumedStore.listPending()).toHaveLength(1);
+
+        completed = true;
+        stallSecondPage = false;
+        yield* resumed.check();
+
+        const freshStore = yield* createHydratedLaunchEffectProbeStore(sql);
+        yield* register(freshStore, "worker-fresh");
+        const freshWakes: Array<string> = [];
+        yield* remoteProbeWatcher({ store: freshStore, wakes: freshWakes, readThread }).check();
+
+        expect(freshWakes).toHaveLength(1);
+        expect(freshWakes[0]).toContain("verifyEffect mismatch");
+        expect(resumedWakes).toHaveLength(1);
+        expect(resumedWakes[0]).toContain("verifyEffect mismatch");
+        expect(resumedStore.listPending()).toHaveLength(0);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "reaches a verdict within bounded passes when each read nearly fills the deadline",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* createHydratedLaunchEffectProbeStore(sql);
+        yield* store.register({
+          workerThreadId: ThreadId.make("worker-remote-slow"),
+          workerEnvironmentId: EnvironmentId.make("env-box-slow"),
+          botThreadId: ThreadId.make("bot-remote-slow"),
+          workerTitle: "Remote suite",
+          expectation: { kind: "instabox", expectedBoxCount: null },
+        });
+        const fullText = "$ instabox exec box -- vp test run\nError: box exited with code 1";
+        const split = 20;
+        let reads = 0;
+        const wakes: Array<string> = [];
+        const watcher = remoteProbeWatcher({
+          store,
+          wakes,
+          remoteTimeoutMs: 100,
+          readThread: (read) =>
+            Effect.sleep("65 millis").pipe(
+              Effect.map(() => {
+                reads += 1;
+                const command = (offset: number, end: number, done: boolean) => ({
+                  itemId: "cmd-slow",
+                  type: "command_execution",
+                  status: done ? "failed" : "running",
+                  title: null,
+                  text: fullText.slice(offset, end),
+                  textTruncated: end < fullText.length,
+                  ...(end < fullText.length ? { nextTextOffset: end } : {}),
+                  ...(done ? { exitCode: 1 } : {}),
+                });
+                if (read.itemId !== undefined) {
+                  const offset = read.textOffset ?? 0;
+                  return remoteReadResult({
+                    items: [command(offset, fullText.length, offset === 0)],
+                  });
+                }
+                if ((read.afterPosition ?? -1) < 5) {
+                  return remoteReadResult({ items: [command(0, split, false)], hasMore: true });
+                }
+                return remoteReadResult({ items: [] });
+              }),
+            ),
+        });
+
+        for (let pass = 1; pass <= 4; pass += 1) {
+          expect(store.listPending()).toHaveLength(1);
+          const fiber = yield* watcher.check().pipe(Effect.forkChild);
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("200 millis");
+          yield* Fiber.join(fiber);
+          expect(reads).toBe(pass);
+        }
+
+        expect(store.listPending()).toHaveLength(0);
+        expect(wakes).toHaveLength(1);
+        expect(wakes[0]).toContain("verifyEffect mismatch");
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it("blocks named-model mismatches (claude_deepseek/Opus for DeepSeek, Opus for Muse Ember) and allows matching or code-topic briefs", () => {
     const constitution = createConstitutionStore();
     const worldFacts = createWorldFactStore();

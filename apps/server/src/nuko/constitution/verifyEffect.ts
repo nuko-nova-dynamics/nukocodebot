@@ -2,10 +2,10 @@ import {
   EnvironmentId,
   type OrchestrationV2TurnItem,
   type OrchestratorMcpFailure,
+  type OrchestratorMcpThreadReadInput,
   type OrchestratorMcpThreadTimelineItem,
   ProviderInstanceId,
   ThreadId,
-  TurnItemId,
 } from "@t3tools/contracts";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { commandIndicatesFailure } from "@t3tools/shared/toolOutput";
@@ -454,66 +454,26 @@ export const nukoRegisterLaunchEffectProbe = Effect.fn("NukoVerifyEffect.registe
   },
 );
 
-/** Periodically probes launched workers with external execution expectations and wakes on mismatch. */
-type RemoteScanPage = {
-  readonly items: ReadonlyArray<OrchestratorMcpThreadTimelineItem>;
-  index: number;
-  readonly nextPosition: number | null;
-  readonly hasMore: boolean;
-};
-
-type RemotePendingItem = {
+type RemoteScanEntry = {
   item: OrchestratorMcpThreadTimelineItem;
-  text: string;
   textOffset: number | null;
-};
-
-type RemoteScannedItem = {
-  readonly item: OrchestrationV2TurnItem;
-  readonly itemId: TurnItemId | null;
+  refreshed: boolean;
 };
 
 type RemoteScanProgress = {
-  readonly items: Array<RemoteScannedItem>;
+  readonly entries: Array<RemoteScanEntry>;
   afterPosition: number;
   settled: boolean;
-  page: RemoteScanPage | undefined;
-  pending: RemotePendingItem | undefined;
+  reachedEnd: boolean;
 };
 
-const isTerminalCommandStatus = (status: string): boolean =>
+const isTerminalItemStatus = (status: string): boolean =>
   status === "completed" ||
   status === "failed" ||
   status === "cancelled" ||
   status === "interrupted";
 
-const isUnfinishedCommand = (entry: RemoteScannedItem): boolean =>
-  entry.item.type === "command_execution" && !isTerminalCommandStatus(entry.item.status);
-
-const mergeTimelineItemMetadata = (
-  base: OrchestratorMcpThreadTimelineItem,
-  latest: OrchestratorMcpThreadTimelineItem,
-): OrchestratorMcpThreadTimelineItem => ({
-  ...base,
-  ...(latest.status === undefined ? {} : { status: latest.status }),
-  ...(latest.title === undefined ? {} : { title: latest.title }),
-  ...(latest.exitCode === undefined ? {} : { exitCode: latest.exitCode }),
-  ...(latest.commandInputEnd === undefined ? {} : { commandInputEnd: latest.commandInputEnd }),
-  ...(latest.input === undefined ? {} : { input: latest.input }),
-  ...(latest.updatedAt === undefined ? {} : { updatedAt: latest.updatedAt }),
-});
-
-const withRefreshedCommandMetadata = (
-  item: OrchestrationV2TurnItem,
-  latest: OrchestratorMcpThreadTimelineItem,
-): OrchestrationV2TurnItem =>
-  ({
-    ...item,
-    status: latest.status,
-    title: latest.title,
-    ...(latest.exitCode === undefined ? {} : { exitCode: latest.exitCode }),
-  }) as unknown as OrchestrationV2TurnItem;
-
+/** Periodically probes launched workers with external execution expectations and wakes on mismatch. */
 export const makeLaunchEffectWatcher = (deps: {
   readonly bots: Pick<BotService.BotService["Service"], "wakeLinkedLaunch">;
   readonly projections: Pick<ProjectionStore.ProjectionStoreV2["Service"], "getThreadRecords">;
@@ -551,126 +511,83 @@ export const makeLaunchEffectWatcher = (deps: {
       issuedAt: 0,
     };
     const progress: RemoteScanProgress = remoteScanProgress.get(progressKey) ?? {
-      items: [],
-      afterPosition: 0,
+      entries: [],
+      afterPosition: -1,
       settled: false,
-      page: undefined,
-      pending: undefined,
+      reachedEnd: false,
     };
     remoteScanProgress.set(progressKey, progress);
+    const read = (input: Omit<OrchestratorMcpThreadReadInput, "environmentId" | "threadId">) =>
+      forwarding
+        .readThread(scope, probe.workerEnvironmentId, {
+          threadId: probe.workerThreadId,
+          maxCharsPerItem: 20_000,
+          ...input,
+        })
+        .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scope));
     const scan: Effect.Effect<RemoteWorkerRead, OrchestratorMcpFailure> = Effect.gen(function* () {
       while (true) {
-        if (progress.pending !== undefined) {
-          const pending = progress.pending;
-          while (pending.textOffset !== null) {
-            const rest = yield* forwarding
-              .readThread(scope, probe.workerEnvironmentId, {
-                threadId: probe.workerThreadId,
-                itemId: pending.item.itemId,
-                textOffset: pending.textOffset,
-                maxCharsPerItem: 20_000,
-                runLimit: 1,
-              })
-              .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scope));
-            const part =
-              rest.items.find((candidate) => candidate.itemId === pending.item.itemId) ??
-              rest.items[0];
-            if (part === undefined) {
-              pending.textOffset = null;
-              break;
-            }
-            pending.item = mergeTimelineItemMetadata(pending.item, part);
-            pending.text += part.text ?? "";
-            const next = part.textTruncated ? (part.nextTextOffset ?? null) : null;
-            if (next === null || next <= pending.textOffset) {
-              pending.textOffset = null;
-              break;
-            }
-            pending.textOffset = next;
-          }
-          progress.items.push({
-            item: remoteTimelineItemForEvaluation({
-              ...pending.item,
-              text: pending.text,
-              textTruncated: false,
-            }),
-            itemId: typeof pending.item.itemId === "string" ? pending.item.itemId : null,
+        const partial = progress.entries.find((entry) => entry.textOffset !== null);
+        if (partial !== undefined) {
+          const offset = partial.textOffset ?? 0;
+          const result = yield* read({
+            itemId: partial.item.itemId,
+            textOffset: offset,
+            runLimit: 1,
           });
-          progress.pending = undefined;
-        }
-        if (progress.page === undefined) {
-          const read = yield* forwarding
-            .readThread(scope, probe.workerEnvironmentId, {
-              threadId: probe.workerThreadId,
-              view: "activity",
-              limit: 100,
-              runLimit: 50,
-              maxCharsPerItem: 20_000,
-              afterPosition: progress.afterPosition,
-            })
-            .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scope));
-          progress.settled = read.thread.activeRunId === null;
-          progress.page = {
-            items: read.items,
-            index: 0,
-            nextPosition: read.nextPosition,
-            hasMore: read.hasMore,
-          };
-        }
-        const page = progress.page;
-        if (page.index < page.items.length) {
-          const item = page.items[page.index]!;
-          page.index += 1;
-          if (item.textTruncated) {
-            progress.pending = {
-              item,
-              text: item.text ?? "",
-              textOffset: item.nextTextOffset ?? null,
-            };
+          const part = result.items.find((candidate) => candidate.itemId === partial.item.itemId);
+          if (part === undefined) {
+            progress.entries.splice(progress.entries.indexOf(partial), 1);
             continue;
           }
-          progress.items.push({
-            item: remoteTimelineItemForEvaluation(item),
-            itemId: typeof item.itemId === "string" ? item.itemId : null,
-          });
+          const next = part.textTruncated ? (part.nextTextOffset ?? null) : null;
+          partial.item = {
+            ...part,
+            text: (offset === 0 ? "" : (partial.item.text ?? "")) + (part.text ?? ""),
+          };
+          partial.textOffset = next !== null && next > offset ? next : null;
           continue;
         }
-        progress.page = undefined;
-        if (
-          !page.hasMore ||
-          page.nextPosition === null ||
-          page.nextPosition <= progress.afterPosition
-        ) {
-          for (let index = 0; index < progress.items.length; index += 1) {
-            const entry = progress.items[index]!;
-            if (!isUnfinishedCommand(entry)) continue;
-            if (entry.itemId === null) return { kind: "unavailable" as const };
-            const refreshedRead = yield* forwarding
-              .readThread(scope, probe.workerEnvironmentId, {
-                threadId: probe.workerThreadId,
-                itemId: entry.itemId,
-                maxCharsPerItem: 1,
-                runLimit: 1,
-              })
-              .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scope));
-            const refreshed =
-              refreshedRead.items.find((candidate) => candidate.itemId === entry.itemId) ??
-              refreshedRead.items[0];
-            if (refreshed === undefined) return { kind: "unavailable" as const };
-            progress.items[index] = {
-              item: withRefreshedCommandMetadata(entry.item, refreshed),
-              itemId: entry.itemId,
-            };
+        if (!progress.reachedEnd) {
+          const page = yield* read({
+            view: "activity",
+            limit: 100,
+            runLimit: 50,
+            afterPosition: progress.afterPosition,
+          });
+          progress.settled = page.thread.activeRunId === null;
+          for (const item of page.items) {
+            progress.entries.push({
+              item,
+              textOffset: item.textTruncated ? (item.nextTextOffset ?? null) : null,
+              refreshed: false,
+            });
           }
-          const ready = {
-            kind: "ready" as const,
-            items: progress.items.map((entry) => entry.item),
-            settled: progress.settled,
-          };
-          remoteScanProgress.delete(progressKey);
-          return ready;
+          if (
+            !page.hasMore ||
+            page.nextPosition === null ||
+            page.nextPosition <= progress.afterPosition
+          ) {
+            progress.reachedEnd = true;
+          } else {
+            progress.afterPosition = page.nextPosition;
+          }
+          continue;
         }
-        progress.afterPosition = page.nextPosition;
+        const stale = progress.entries.find(
+          (entry) => !entry.refreshed && !isTerminalItemStatus(entry.item.status),
+        );
+        if (stale !== undefined) {
+          stale.refreshed = true;
+          stale.textOffset = 0;
+          continue;
+        }
+        remoteScanProgress.delete(progressKey);
+        return {
+          kind: "ready" as const,
+          items: progress.entries.map((entry) => remoteTimelineItemForEvaluation(entry.item)),
+          settled: progress.settled,
+        };
       }
     });
     return scan.pipe(
