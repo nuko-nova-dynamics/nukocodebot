@@ -32,8 +32,6 @@ import {
 import Animated, {
   type DerivedValue,
   type SharedValue,
-  runOnJS,
-  useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
   useSharedValue,
@@ -56,7 +54,6 @@ import { botChatEnvironment } from "./botChatState";
 import { NukoDraftCard } from "./NukoDraftCard";
 import { persistNukoQuestionTicks } from "./questionTicksFile";
 import {
-  deriveNukoAnswerLineFits,
   deriveNukoComposerCardsMaxHeight,
   deriveNukoComposerSlotMaxHeight,
 } from "./composerCardsLayout";
@@ -500,13 +497,11 @@ export function useNukoComposerCardsMaxHeight(input: {
   readonly keyboardOffset: number;
   readonly keyboardStickyEnabled: boolean;
   /** The screen's estimate of the composer's height, until the first measurement. */
-  readonly initialComposerHeight: number;
+  readonly initialBelowHeight: number;
   readonly composerSlotHidden: boolean;
 }) {
   const aboveHeight = useSharedValue(0);
-  const composerHeight = useSharedValue(input.initialComposerHeight);
-  const answerHeight = useSharedValue(0);
-  const [answerLineHidden, setAnswerLineHidden] = useState(false);
+  const belowHeight = useSharedValue(input.initialBelowHeight);
   const {
     enabled,
     screenAreaHeight,
@@ -529,18 +524,11 @@ export function useNukoComposerCardsMaxHeight(input: {
       keyboardOffset,
       keyboardProgress: keyboardStickyEnabled ? keyboardProgress.value : 0,
       aboveHeight: aboveHeight.value,
+      belowHeight: belowHeight.value,
     };
-    const answer = answerHeight.value;
-    const answerFits = deriveNukoAnswerLineFits({
-      ...geometry,
-      composerHeight: composerHeight.value,
-      answerHeight: answer,
-    });
-    const below = { ...geometry, belowHeight: composerHeight.value + (answerFits ? answer : 0) };
     return {
-      cards: enabled ? deriveNukoComposerCardsMaxHeight(below) : 0,
-      slot: deriveNukoComposerSlotMaxHeight(below),
-      answerFits,
+      cards: enabled ? deriveNukoComposerCardsMaxHeight(geometry) : 0,
+      slot: deriveNukoComposerSlotMaxHeight(geometry),
     };
   });
   const maxHeight = useDerivedValue(() => room.value.cards);
@@ -548,32 +536,18 @@ export function useNukoComposerCardsMaxHeight(input: {
     maxHeight: room.value.slot,
     justifyContent: "flex-end" as const,
   }));
-  const answerLineStyle = useAnimatedStyle(() =>
-    room.value.answerFits ? { maxHeight: 10_000, opacity: 1 } : { maxHeight: 0, opacity: 0 },
-  );
-  useAnimatedReaction(
-    () => !room.value.answerFits,
-    (hidden, previous) => {
-      if (hidden !== previous) runOnJS(setAnswerLineHidden)(hidden);
-    },
-  );
   return {
     maxHeight,
     slotStyle,
-    answerLineStyle,
-    answerLineHidden,
     onAboveLayout: (event: LayoutChangeEvent) => {
       // No panel open is a real zero.
       aboveHeight.set(Math.max(0, event.nativeEvent.layout.height));
     },
-    onComposerLayout: (event: LayoutChangeEvent) => {
+    onBelowLayout: (event: LayoutChangeEvent) => {
       const height = event.nativeEvent.layout.height;
       // A hidden composer slot lays out at zero; a message box on screen is never zero tall.
       if (composerSlotHidden || height <= 0) return;
-      composerHeight.set(height);
-    },
-    onAnswerLineLayout: (event: LayoutChangeEvent) => {
-      answerHeight.set(Math.max(0, event.nativeEvent.layout.height));
+      belowHeight.set(height);
     },
   };
 }

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  deriveNukoAnswerLineFits,
   deriveNukoComposerCardsMaxHeight,
   deriveNukoComposerSlotMaxHeight,
 } from "./composerCardsLayout";
@@ -79,26 +78,5 @@ describe("Room for the cards above the message box", () => {
     ],
   ] as const)("deriveNukoComposerSlotMaxHeight: %s", (_name, input, expected) => {
     expect(deriveNukoComposerSlotMaxHeight(input)).toBe(expected);
-  });
-
-  it.each([
-    ["no line", { ...iphone, ...open, composerHeight: 430, answerHeight: 0 }, true],
-    [
-      "line and message box fit",
-      { ...iphone, ...open, composerHeight: 300, answerHeight: 140 },
-      true,
-    ],
-    [
-      "long draft leaves no room for the line",
-      { ...iphone, ...open, composerHeight: 360, answerHeight: 140 },
-      false,
-    ],
-    [
-      "keyboard closed gives the line its room back",
-      { ...iphone, ...closed, composerHeight: 360, answerHeight: 140 },
-      true,
-    ],
-  ] as const)("deriveNukoAnswerLineFits: %s", (_name, input, expected) => {
-    expect(deriveNukoAnswerLineFits(input)).toBe(expected);
   });
 });
