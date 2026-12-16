@@ -732,6 +732,74 @@ describe("deriveBotTimelineRows", () => {
     expect(suppressed.some((row) => row.kind === "message" && row.id === "from-server")).toBe(true);
   });
 
+  it.each(["handoff", "group-outbound"] as const)(
+    "keeps a %s work entry in order so a following steer does not expose narration as a reply",
+    (kind) => {
+      const run = RunId.make(`run-ordered-${kind}`);
+      const withOrdinal = (entry: TimelineEntry, ordinal: number): TimelineEntry => {
+        if (entry.kind !== "message") return entry;
+        return {
+          ...entry,
+          projectedItem: {
+            item: {
+              type: entry.message.role === "user" ? "user_message" : "assistant_message",
+              ordinal,
+            },
+          } as never,
+        };
+      };
+      const ask = withOrdinal(message("ask", "user", 0, "Check this.", run), 100);
+      const narration = withOrdinal(message("working", "assistant", 1, "Working...", run), 101);
+      const steer = message("steer", "user", 3, "Also check staging.", run);
+      if (steer.kind !== "message") throw new Error("expected message");
+      const steered: TimelineEntry = {
+        ...steer,
+        projectedItem: {
+          item: { type: "user_message", ordinal: 103 },
+        } as never,
+        message: { ...steer.message, inputIntent: "steer" },
+      };
+      const action = work("outbound", 2, {
+        runId: run,
+        projectedItem: {
+          item: {
+            type: "dynamic_tool",
+            id: "outbound",
+            status: "completed",
+            runId: run,
+            ordinal: 102,
+            toolName: "mcp__t3-code__t3_bot_message",
+            input: { message: "Check it." },
+            output: {
+              nukoChat:
+                kind === "handoff"
+                  ? {
+                      kind: "handoff",
+                      threadId: "bot-acme",
+                      name: "Acme",
+                      text: "Check it.",
+                    }
+                  : {
+                      kind: "group_message",
+                      groupId: "life-chat",
+                      groupName: "Life chat",
+                      members: [],
+                      text: "Check it.",
+                    },
+            },
+          },
+        } as never,
+      });
+      const final = withOrdinal(message("final", "assistant", 4, "Done.", run), 104);
+      const rows = chatRows({
+        timelineEntries: [ask, narration, action, steered, final],
+        isWorking: false,
+      });
+      expect(rows.some((row) => row.id === "working")).toBe(false);
+      expect(rows.some((row) => row.id === "final")).toBe(true);
+    },
+  );
+
   it("moves Bot-to-Bot messages, handoffs, and peer replies to a compact marker while keeping send_to_user in main chat", () => {
     const peerRun = RunId.make("turn-peer");
     const replyRun = RunId.make("turn-studio-reply");

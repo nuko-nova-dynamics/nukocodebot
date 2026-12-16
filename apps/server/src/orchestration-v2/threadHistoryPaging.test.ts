@@ -1926,6 +1926,30 @@ describe("threadHistoryPaging", () => {
     ).toThrow("Invalid thread history cursor.");
   });
 
+  it("keeps an authoritative owner-input ordinal over an answered card's position", () => {
+    const runId = RunId.make("run-answered-card");
+    const cardBase = makeRow(0);
+    const cardRow: OrchestrationV2ProjectedTurnItem = {
+      ...cardBase,
+      sourceItemId: TurnItemId.make("answered-card"),
+      item: {
+        ...cardBase.item,
+        id: TurnItemId.make("answered-card"),
+        type: "user_input_request",
+        runId,
+        ordinal: 100,
+        requestId: RuntimeRequestId.make("answered-card"),
+        questionAnswer: { requestId: "answered-card", answers: { answer: "yes" } },
+      } as never,
+    };
+    const projection = {
+      ...makeProjection([cardRow]),
+      nukoOwnerInputOrdinals: { [runId]: 103 },
+    };
+    const bounded = buildBoundedThreadProjection({ projection, snapshotSequence: 1 });
+    expect(bounded.projection.nukoOwnerInputOrdinals).toEqual({ [runId]: 103 });
+  });
+
   it("bounds Bot thread snapshots by visible chat items instead of truncating routine tails to 75 raw rows", () => {
     // 35 routine turns of 12 items each (420 raw items, 0 human user turns in tail).
     // A regular thread with no user turns in the tail trims to 75 raw rows; a Bot thread keeps

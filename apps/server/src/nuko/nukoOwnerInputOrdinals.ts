@@ -70,8 +70,7 @@ export function mergeNukoOwnerInputOrdinals(
   if (right === undefined) return left;
   const merged: Record<string, number> = { ...left };
   for (const [runId, ordinal] of Object.entries(right)) {
-    const current = merged[runId];
-    if (current === undefined || ordinal < current) merged[runId] = ordinal;
+    if (merged[runId] === undefined) merged[runId] = ordinal;
   }
   return Object.keys(merged).length === 0 ? undefined : merged;
 }
@@ -129,9 +128,10 @@ export const readNukoOwnerInputOrdinals = Effect.fnUntraced(function* (
   const rows = yield* sql<OwnerInputRow>`
     SELECT run_id, ordinal, type, turn_item_id, payload_json
     FROM orchestration_v2_projection_turn_items
+      INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
     WHERE thread_id = ${threadId}
-      AND run_id IN (SELECT value FROM json_each(${encodedRunIds}))
       AND type IN ('user_message', 'user_input_request')
+      AND run_id IN (SELECT value FROM json_each(${encodedRunIds}))
     ORDER BY ordinal ASC, turn_item_id ASC
   `;
   return nukoOwnerInputOrdinalsFromItems(ownerInputItemsFromRows(rows));

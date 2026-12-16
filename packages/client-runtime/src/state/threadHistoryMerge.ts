@@ -622,8 +622,7 @@ export function mergeOlderNukoOwnerInputOrdinalsIntoProjection(
   if (olderOrdinals === undefined || Object.keys(olderOrdinals).length === 0) return projection;
   const merged: Record<string, number> = { ...projection.nukoOwnerInputOrdinals };
   for (const [runId, ordinal] of Object.entries(olderOrdinals)) {
-    const current = merged[runId];
-    if (current === undefined || ordinal < current) merged[runId] = ordinal;
+    merged[runId] = ordinal;
   }
   return { ...projection, nukoOwnerInputOrdinals: merged }; // nuko:
 }
