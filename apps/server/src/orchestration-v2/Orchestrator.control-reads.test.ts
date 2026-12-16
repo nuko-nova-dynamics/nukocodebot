@@ -109,6 +109,7 @@ const makeTestLayer = (
   runtimePolicyOverride?: { readonly cwd?: string },
   backgroundWork?: { pending: boolean },
   resumableInstanceId?: ProviderInstanceId,
+  continueThreadsAfterServerUpdate?: boolean,
 ) =>
   Layer.mergeAll(
     layerDatabase,
@@ -136,6 +137,9 @@ const makeTestLayer = (
         databaseLayer: layerDatabase,
         runEffectWorker: false,
         ...(wrapProjectionStore ? { wrapProjectionStore } : {}),
+        ...(continueThreadsAfterServerUpdate === undefined
+          ? {}
+          : { continueThreadsAfterServerUpdate }),
       },
     ),
   );
@@ -1857,6 +1861,146 @@ it.effect("keeps a user's queue hold after moved-workspace background work drain
     assert.isUndefined(after?.nukoWorkspaceHeld);
   }).pipe(Effect.provide(makeTestLayer(undefined, runtimePolicy, backgroundWork)));
 });
+
+it.effect.each([
+  { name: "a Bot with automatic continuation off", bot: true, continueAfterRestart: false },
+  { name: "a non-Bot thread", bot: false, continueAfterRestart: true },
+  { name: "a Bot with automatic continuation on", bot: true, continueAfterRestart: true },
+] as const)(
+  "after a restart, a moved workspace's held queue follows the restart policy ($name)",
+  ({ bot, continueAfterRestart }) => {
+    const backgroundWork = { pending: true };
+    const runtimePolicy: { cwd?: string } = { cwd: process.cwd() };
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const threadId = ThreadId.make("thread:home-bg-restart");
+      const now = yield* DateTime.now;
+      const oldSessionId = ProviderSessionId.make("session:home-bg-restart-old");
+      const providerThreadId = ProviderThreadId.make("provider-thread:home-bg-restart-old");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-home-bg-restart"),
+        threadId,
+        projectId: ProjectId.make("project:scratch"),
+        title: "Studio",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "server",
+        ...(bot ? { botConfig: { enabled: true, muteChildren: false } } : {}),
+      });
+      yield* providerSessions.open({
+        threadId,
+        providerSessionId: oldSessionId,
+        modelSelection,
+        runtimePolicy: {
+          cwd: process.cwd(),
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        },
+      });
+      yield* projections.apply({
+        id: EventId.make("home-bg-restart:provider-thread"),
+        type: "provider-thread.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: providerThreadId,
+          driver: adapter.driver,
+          providerInstanceId: instanceId,
+          providerSessionId: oldSessionId,
+          appThreadId: threadId,
+          ownerNodeId: null,
+          nativeThreadRef: {
+            driver: adapter.driver,
+            nativeId: "native:home-bg-restart-old",
+            strength: "strong",
+          },
+          nativeConversationHeadRef: null,
+          status: "idle",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 1,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("home-bg-restart:first"),
+        threadId,
+        messageId: MessageId.make("message:home-bg-restart:first"),
+        text: "First turn",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("home-bg-restart:queued"),
+        threadId,
+        messageId: MessageId.make("message:home-bg-restart:queued"),
+        text: "Queued turn",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const before = (yield* projections.getThreadRecords(threadId, ["runs"])).runs;
+      const first = before.find((run) => run.status !== "queued")!;
+      const queued = before.find((run) => run.status === "queued")!;
+      runtimePolicy.cwd = "/new-home";
+      yield* projections.apply({
+        id: EventId.make("home-bg-restart:first-completed"),
+        type: "run.updated",
+        threadId,
+        runId: first.id,
+        occurredAt: now,
+        payload: {
+          ...first,
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+          nukoExecutionCwd: process.cwd(),
+        },
+      });
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make("home-bg-restart:resume-held"),
+        threadId,
+      });
+      const held = (yield* projections.getThreadRecords(threadId, ["runs"])).runs.find(
+        (run) => run.id === queued.id,
+      );
+      assert.isTrue(held?.queueHeld);
+      assert.isTrue(held?.nukoWorkspaceHeld);
+      backgroundWork.pending = false;
+      yield* orchestrator.recoverDelegatedTasks;
+      const after = (yield* projections.getThreadRecords(threadId, ["runs"])).runs.find(
+        (run) => run.id === queued.id,
+      );
+      assert.isUndefined(after?.nukoWorkspaceHeld);
+      if (bot && continueAfterRestart) {
+        assert.notEqual(after?.status, "queued");
+        assert.isNotTrue(after?.queueHeld);
+      } else {
+        assert.equal(after?.status, "queued");
+        assert.isTrue(after?.queueHeld);
+      }
+    }).pipe(
+      Effect.provide(
+        makeTestLayer(undefined, runtimePolicy, backgroundWork, undefined, continueAfterRestart),
+      ),
+    );
+  },
+);
 
 it.effect(
   "keeps a shared Codex session when a queued turn in another thread's folder starts",

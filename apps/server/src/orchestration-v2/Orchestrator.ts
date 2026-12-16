@@ -3,6 +3,7 @@ import { nukoPlanThreadProjectMove } from "../nuko/threadProjectMove/plan.ts"; /
 import { nukoIsBot, type NukoBotGroupMeta, type NukoBotTurn } from "@t3tools/contracts"; // nuko:
 import {
   nukoContinueAfterRestart,
+  nukoShouldHoldQueuedBotRunOnRestart,
   nukoShouldHoldRequeuedSteerOnRestart,
 } from "../nuko/restartQueuedMessages.ts"; // nuko:
 import { nukoQuestionAnswerContext } from "../nuko/questionAnswerPrompt.ts"; // nuko:
@@ -21178,6 +21179,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           yield* threadDispatch.withLock(
             threadId,
             Effect.gen(function* () {
+              const shell = yield* projectionStore
+                .getThreadShell(threadId)
+                .pipe(Effect.orElseSucceed(() => null));
+              const continueAfterRestart = nukoContinueAfterRestart(
+                yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null)),
+                shell?.projectId,
+              );
+              if (nukoShouldHoldQueuedBotRunOnRestart(shell, continueAfterRestart, false, false)) {
+                const held = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+                  runStatuses: ["queued"],
+                });
+                const now = yield* DateTime.now;
+                yield* writeSystemEvents(
+                  held.runs
+                    .filter((run) => run.queueHeld === true && run.nukoWorkspaceHeld === true)
+                    .map((run) => ({
+                      type: "run.updated" as const,
+                      threadId,
+                      runId: run.id,
+                      providerInstanceId: run.providerInstanceId,
+                      occurredAt: now,
+                      payload: nukoManualQueueHold(run),
+                    })),
+                );
+                return;
+              }
               yield* nukoArmWorkspaceHoldTimer(threadId);
               yield* nukoReleaseWorkspaceHeldQueue(threadId, false);
             }),
