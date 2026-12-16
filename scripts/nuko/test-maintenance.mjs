@@ -2918,6 +2918,8 @@ NodeTest.test("a build host drops only registrations whose checkout is gone", ()
     register("relative", "../../../kept/.git");
     register("absolute", NodePath.join(sandbox, "kept", ".git"));
     register("gone", NodePath.join(sandbox, "gone", ".git"));
+    NodeFS.mkdirSync(NodePath.join(registrations, "initializing"));
+    NodeFS.writeFileSync(NodePath.join(registrations, "initializing", "gitdir"), "");
     const result = NodeChildProcess.spawnSync(
       "bash",
       [
