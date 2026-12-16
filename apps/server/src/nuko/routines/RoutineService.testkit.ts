@@ -6,6 +6,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Schema from "effect/Schema";
@@ -128,7 +129,11 @@ export const catchUpCycleAfterSkip = (
           releaseRetry();
           for (let attempt = 0; attempt < 50; attempt += 1) {
             yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
-            if ((yield* routineOf(routine.task.id)).lastResult !== null) break;
+            if (
+              (yield* routineOf(routine.task.id)).lastResult !== null &&
+              (yield* fs.exists(path.join(directory, "last.json")))
+            )
+              break;
           }
         } else {
           const release = world.holdRestart(cut.id);
@@ -261,4 +266,199 @@ export const catchUpFailureSettledByBothPaths = () =>
         };
       }),
     ).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+
+export const catchUpFailureAfterLastWriteFailure = () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-routine-outbox-" });
+    const directory = path.join(home, "catch-up");
+    yield* fs.makeDirectory(directory);
+    const last = path.join(directory, "last.json");
+    yield* fs.makeDirectory(last);
+    const queue = path.join(home, "maintenance-failures");
+    const world = makeRoutineWorld();
+    return yield* run(
+      world,
+      Effect.gen(function* () {
+        const { routines, scheduled } = yield* services;
+        const sql = yield* SqlClient.SqlClient;
+        const routine = yield* routines.save(
+          { botThreadId: botId, title: "Nuko nightly catch-up", prompt: catchUpRoutinePrompt },
+          { kind: "user" },
+        );
+        yield* scheduled.runNow({ id: routine.task.id });
+        const worker = world.launched.at(-1)!.threadId!;
+        const run = world.finishRun(worker, "failed", "Verify failed three times.");
+        yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: run.id,
+          outcome: "failed",
+        });
+        const occurrence = yield* findOccurrenceByThread(sql, worker);
+        const beforeRetry = {
+          settled: occurrence?.state ?? null,
+          queueExists: yield* fs.exists(queue),
+          noticeFiles: (yield* fs.exists(queue)) ? yield* fs.readDirectory(queue) : [],
+        };
+        yield* fs.remove(last, { recursive: true });
+        yield* routines.reconcile();
+        const afterRetryNoticeFiles = yield* fs.readDirectory(queue);
+        const lastResult = decodeJson(yield* fs.readFileString(last)) as {
+          readonly status: string;
+        };
+        const settledRows = yield* sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS count FROM nuko_routine_runs
+          WHERE thread_id = ${worker} AND state = 'settled'
+        `;
+        const outboxRows = yield* sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS count FROM nuko_maintenance_failure_outbox
+        `;
+        yield* routines.reconcile();
+        const afterSecondRetryNoticeFiles = yield* fs.readDirectory(queue);
+        return {
+          beforeSettled: beforeRetry.settled,
+          beforeQueueExists: beforeRetry.queueExists,
+          beforeNoticeFiles: beforeRetry.noticeFiles,
+          afterRetryNoticeFiles,
+          afterSecondRetryNoticeFiles,
+          lastStatus: lastResult.status,
+          settledRows: settledRows[0]?.count ?? 0,
+          outboxRows: outboxRows[0]?.count ?? 0,
+          sent: world.sent.length,
+        };
+      }),
+    ).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+
+export const catchUpFailureWithFailedSettlement = () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-routine-settle-" });
+    const world = makeRoutineWorld();
+    return yield* run(
+      world,
+      Effect.gen(function* () {
+        const { routines, scheduled } = yield* services;
+        const sql = yield* SqlClient.SqlClient;
+        const routine = yield* routines.save(
+          { botThreadId: botId, title: "Nuko nightly catch-up", prompt: catchUpRoutinePrompt },
+          { kind: "user" },
+        );
+        yield* scheduled.runNow({ id: routine.task.id });
+        const worker = world.launched.at(-1)!.threadId!;
+        yield* sql`
+          CREATE TRIGGER fail_routine_settlement
+          BEFORE UPDATE OF state ON nuko_routine_runs
+          WHEN NEW.state = 'settled'
+          BEGIN SELECT RAISE(ABORT, 'settlement failed'); END
+        `;
+        const run = world.finishRun(worker, "failed", "Verify failed three times.");
+        const handled = yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: run.id,
+          outcome: "failed",
+        });
+        const occurrence = yield* findOccurrenceByThread(sql, worker);
+        const outboxRows = yield* sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS count FROM nuko_maintenance_failure_outbox
+        `;
+        return {
+          handled,
+          state: occurrence?.state ?? null,
+          lastResult: (yield* routineOf(routine.task.id)).lastResult,
+          outboxRows: outboxRows[0]?.count ?? 0,
+          queueExists: yield* fs.exists(path.join(home, "maintenance-failures")),
+          lastExists: yield* fs.exists(path.join(home, "catch-up", "last.json")),
+          sent: world.sent.length,
+        };
+      }),
+    ).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+
+export const catchUpFailureOutboxAcrossRestart = () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-routine-restart-outbox-" });
+    const directory = path.join(home, "catch-up");
+    yield* fs.makeDirectory(directory);
+    const last = path.join(directory, "last.json");
+    const queue = path.join(home, "maintenance-failures");
+    const dbPath = path.join(home, "state.sqlite");
+    yield* fs.makeDirectory(last);
+    const world1 = makeRoutineWorld();
+    const first = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { routines, scheduled } = yield* services;
+        const sql = yield* SqlClient.SqlClient;
+        const routine = yield* routines.save(
+          { botThreadId: botId, title: "Nuko nightly catch-up", prompt: catchUpRoutinePrompt },
+          { kind: "user" },
+        );
+        yield* scheduled.runNow({ id: routine.task.id });
+        const worker = world1.launched.at(-1)!.threadId!;
+        const run = world1.finishRun(worker, "failed", "Verify failed three times.");
+        yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: run.id,
+          outcome: "failed",
+        });
+        const occurrence = yield* findOccurrenceByThread(sql, worker);
+        const outboxRows = yield* sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS count FROM nuko_maintenance_failure_outbox
+        `;
+        return {
+          state: occurrence?.state ?? null,
+          outboxRows: outboxRows[0]?.count ?? 0,
+          queueExists: yield* fs.exists(queue),
+          sent: world1.sent.length,
+        };
+      }).pipe(
+        Effect.provide(world1.layer),
+        Effect.provideService(ServerActivation, Effect.never),
+        Effect.provide(
+          Layer.mergeAll(
+            SqlitePersistence.layerFromPath(dbPath),
+            ServerConfig.layerTest(home, home),
+          ),
+        ),
+      ),
+    );
+    yield* fs.remove(last, { recursive: true });
+    const world2 = makeRoutineWorld();
+    const second = yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* RoutineService.RoutineService;
+        const sql = yield* SqlClient.SqlClient;
+        const outboxRows = yield* sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS count FROM nuko_maintenance_failure_outbox
+        `;
+        return { outboxRows: outboxRows[0]?.count ?? 0 };
+      }).pipe(
+        Effect.provide(world2.layer),
+        Effect.provideService(ServerActivation, Effect.never),
+        Effect.provide(
+          Layer.mergeAll(
+            SqlitePersistence.layerFromPath(dbPath),
+            ServerConfig.layerTest(home, home),
+          ),
+        ),
+      ),
+    );
+    const lastResult = decodeJson(yield* fs.readFileString(last)) as {
+      readonly status: string;
+    };
+    const noticeFiles = yield* fs.readDirectory(queue);
+    return {
+      firstSettled: first.state,
+      firstOutboxRows: first.outboxRows,
+      firstQueueExists: first.queueExists,
+      firstSent: first.sent,
+      secondOutboxRows: second.outboxRows,
+      lastStatus: lastResult.status,
+      noticeFiles,
+    };
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));

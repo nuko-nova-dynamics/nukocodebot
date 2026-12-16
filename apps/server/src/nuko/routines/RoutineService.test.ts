@@ -52,6 +52,9 @@ import {
   routineOf,
   catchUpCycleAfterSkip,
   catchUpFailureSettledByBothPaths,
+  catchUpFailureAfterLastWriteFailure,
+  catchUpFailureWithFailedSettlement,
+  catchUpFailureOutboxAcrossRestart,
 } from "./RoutineService.testkit.ts";
 
 it.effect("runs each time in a fresh worker under its Bot, told how to report", () => {
@@ -993,6 +996,51 @@ it.effect(
       assert.strictEqual(result.settledRows, 1);
       assert.strictEqual(result.notices, 1);
     }),
+);
+
+it.effect(
+  "delivers a catch-up failure notice once after a failed last.json write, settling once",
+  () =>
+    Effect.gen(function* () {
+      const result = yield* catchUpFailureAfterLastWriteFailure();
+      assert.strictEqual(result.beforeSettled, "settled");
+      assert.isFalse(result.beforeQueueExists);
+      assert.deepStrictEqual(result.beforeNoticeFiles, []);
+      assert.strictEqual(result.afterRetryNoticeFiles.length, 1);
+      assert.match(result.afterRetryNoticeFiles[0] ?? "", /^[a-f0-9-]{36}\.json$/);
+      assert.deepStrictEqual(result.afterSecondRetryNoticeFiles, result.afterRetryNoticeFiles);
+      assert.strictEqual(result.lastStatus, "failed");
+      assert.strictEqual(result.settledRows, 1);
+      assert.strictEqual(result.outboxRows, 0);
+      assert.strictEqual(result.sent, 0);
+    }),
+);
+
+it.effect("sends no catch-up notice when the settlement transaction fails", () =>
+  Effect.gen(function* () {
+    const result = yield* catchUpFailureWithFailedSettlement();
+    assert.isFalse(result.handled);
+    assert.strictEqual(result.state, "running");
+    assert.isNull(result.lastResult);
+    assert.strictEqual(result.outboxRows, 0);
+    assert.isFalse(result.queueExists);
+    assert.isFalse(result.lastExists);
+    assert.strictEqual(result.sent, 0);
+  }),
+);
+
+it.effect("delivers a committed catch-up notice once on startup after a restart", () =>
+  Effect.gen(function* () {
+    const result = yield* catchUpFailureOutboxAcrossRestart();
+    assert.strictEqual(result.firstSettled, "settled");
+    assert.strictEqual(result.firstOutboxRows, 1);
+    assert.isFalse(result.firstQueueExists);
+    assert.strictEqual(result.firstSent, 0);
+    assert.strictEqual(result.secondOutboxRows, 0);
+    assert.strictEqual(result.lastStatus, "failed");
+    assert.strictEqual(result.noticeFiles.length, 1);
+    assert.match(result.noticeFiles[0] ?? "", /^[a-f0-9-]{36}\.json$/);
+  }),
 );
 
 it.effect("settles a restart continuation failure with its reason unless a retry is due", () => {

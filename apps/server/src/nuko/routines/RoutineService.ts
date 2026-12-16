@@ -69,7 +69,13 @@ import { isNukoRoutineModelUnavailable, nukoResolveRoutineModel } from "../backu
 import { nukoBotRoster } from "../botRoster.ts";
 import { catchUpRoutinePrompt } from "../catchUpRoutinePrompt.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
-import { recordCatchUpRoutineFailure } from "../maintenanceStatus.ts";
+import {
+  enqueueMaintenanceFailureOutbox,
+  ensureMaintenanceFailureOutboxTable,
+  flushMaintenanceFailureOutbox,
+  prepareCatchUpRoutineFailure,
+  type PendingCatchUpRoutineFailure,
+} from "../maintenanceStatus.ts";
 import {
   DREAM_FAILED_TEXT,
   DREAM_MANAGED_HOOKS_REASON,
@@ -339,6 +345,19 @@ const make = Effect.gen(function* () {
     path: yield* Effect.serviceOption(Path.Path),
   });
   const providers = yield* Effect.serviceOption(ProviderRegistry);
+  const flushFailureOutbox = Effect.fn("RoutineService.flushFailureOutbox")(function* (
+    occurrenceId?: string,
+  ) {
+    if (Option.isNone(maintenance)) return;
+    yield* flushMaintenanceFailureOutbox(sql, occurrenceId).pipe(
+      Effect.provideService(ServerConfig.ServerConfig, maintenance.value.config),
+      Effect.provideService(FileSystem.FileSystem, maintenance.value.fs),
+      Effect.provideService(Path.Path, maintenance.value.path),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not flush Nuko catch-up failures.", { cause }).pipe(Effect.asVoid),
+      ),
+    );
+  });
   const settings = yield* Effect.serviceOption(ServerSettingsService);
   const hookFiles = Option.all({
     fs: yield* Effect.serviceOption(FileSystem.FileSystem),
@@ -353,6 +372,7 @@ const make = Effect.gen(function* () {
       );
 
   yield* ensureRoutineTables(sql);
+  yield* ensureMaintenanceFailureOutboxTable(sql);
   yield* ensureAwayState(sql, DateTime.formatIso(yield* DateTime.now)).pipe(Effect.ignore);
   yield* ensureDreamTable(sql);
   yield* ensureMorningBriefTable(sql);
@@ -1394,12 +1414,15 @@ const make = Effect.gen(function* () {
         if (fresh === null) {
           return { settled: false as const, completedPauseId: null as string | null };
         }
-        const reported =
+        let reported = false;
+        let preparedFailure: PendingCatchUpRoutineFailure | null = null;
+        if (
           result.kind !== "nothing" &&
           (fresh.state === "launching" || fresh.state === "running") &&
           Option.isSome(maintenance) &&
-          isCatchUp &&
-          (yield* recordCatchUpRoutineFailure(
+          isCatchUp
+        ) {
+          const preparation = yield* prepareCatchUpRoutineFailure(
             threadId,
             occurrence.startedAt,
             result.text || "The routine ended without a catch-up result.",
@@ -1414,9 +1437,14 @@ const make = Effect.gen(function* () {
             Effect.provideService(FileSystem.FileSystem, maintenance.value.fs),
             Effect.provideService(Path.Path, maintenance.value.path),
             Effect.provideService(SecureRandom.SecureRandom, random),
-            Effect.as(true),
-            Effect.orElseSucceed(() => false),
-          ));
+            Effect.orElseSucceed(() => null),
+          );
+          if (preparation !== null) {
+            reported = true;
+            if (preparation.kind === "pending") preparedFailure = preparation;
+          }
+        }
+        const pendingFailure = preparedFailure;
         const link = formatThreadLink({ environmentId, threadId }, title);
         const text =
           result.kind === "nothing" || reported
@@ -1454,6 +1482,12 @@ const make = Effect.gen(function* () {
           attentionSig: dedupAttentionSig,
           attentionDedupWindowMs:
             dedupAttentionSig === null ? 0 : ROUTINE_ATTENTION_DEDUP_WINDOW_MS,
+          ...(pendingFailure === null
+            ? {}
+            : {
+                commit: () =>
+                  enqueueMaintenanceFailureOutbox(sql, occurrence.occurrenceId, pendingFailure),
+              }),
         });
         if (!outcomeRow.settled) {
           return { settled: false as const, completedPauseId: null as string | null };
@@ -1479,6 +1513,7 @@ const make = Effect.gen(function* () {
       }),
     );
     if (!settlement.settled) return;
+    yield* flushFailureOutbox(occurrence.occurrenceId);
     yield* threads
       .dispatch({
         type: "thread.visit",
@@ -2091,6 +2126,7 @@ const make = Effect.gen(function* () {
 
   const reconcile: RoutineService["Service"]["reconcile"] = Effect.fn("RoutineService.reconcile")(
     function* () {
+      yield* flushFailureOutbox();
       yield* reconcileOwners();
       yield* reconcileOccurrences();
       yield* ensureChiefHeartbeat().pipe(
@@ -2306,6 +2342,7 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  yield* flushFailureOutbox();
   yield* forkParked(reconcile());
   const launchFailureWakes = yield* PubSub.subscribe(events.launchFailureWakes);
   yield* forkParked(
