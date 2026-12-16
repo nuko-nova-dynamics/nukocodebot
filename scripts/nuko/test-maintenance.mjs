@@ -1669,6 +1669,11 @@ NodeTest.test(
   () => {
     withTempDir("nuko-bot-host-catch-up-", (dir) => {
       const { sandbox, work, baseUpstream, binDir, vpLog } = verifiableCatchUpSandbox(dir);
+      // Git diffs this file as text (its first NUL is past the bytes git checks), yet it holds a
+      // NUL and a byte that is not UTF-8, as a vendored upstream file did.
+      const odd = Buffer.concat([Buffer.from("a".repeat(9000)), Buffer.from([0, 0xff, 10])]);
+      NodeFS.writeFileSync(NodePath.join(work, "odd.txt"), odd);
+      git(work, "add", "odd.txt");
       const acceptedMain = commitFile(work, "nuko-1.txt", "nuko 1\n");
       git(work, "reset", "--hard", baseUpstream);
       const u1 = commitFile(work, "up.txt", "u1\n");
@@ -1745,7 +1750,10 @@ HOME=${JSON.stringify(NodePath.join(sandbox, "builder-home"))} VITE_PLUS_BIN_DIR
 
       // The agent's unstaged fix reaches the build host, and an agent's own run of the script
       // reads the host's settings from service.env without replacing its launcher's PATH.
-      NodeFS.writeFileSync(NodePath.join(cwd, "fix.txt"), "fixed\n");
+      // Both ways, the bytes arrive unchanged: the change to odd.txt, and what the host makes.
+      const oddFixed = Buffer.concat([odd, Buffer.from("fixed\n")]);
+      NodeFS.writeFileSync(NodePath.join(cwd, "fix.txt"), oddFixed);
+      NodeFS.writeFileSync(NodePath.join(cwd, "odd.txt"), oddFixed);
       NodeFS.writeFileSync(
         NodePath.join(sandbox, "service.env"),
         "NUKO_BUILD_HOSTS=builder\nPATH=/usr/bin:/bin\n",
@@ -1753,7 +1761,11 @@ HOME=${JSON.stringify(NodePath.join(sandbox, "builder-home"))} VITE_PLUS_BIN_DIR
       const fixed = runTool("verify", undefined);
       NodeAssert.strict.equal(fixed.status, 0, fixed.stderr);
       NodeAssert.match(logOf(fixed), /does not run them itself/);
-      NodeAssert.strict.equal(git(cwd, "show", "HEAD:generated.txt"), "fixed");
+      for (const file of ["odd.txt", "generated.txt"])
+        NodeAssert.deepStrictEqual(
+          NodeChildProcess.execFileSync("git", ["show", `HEAD:${file}`], { cwd }),
+          oddFixed,
+        );
       NodeAssert.strict.equal(hostRan(), "");
       // The build host keeps no checkout or change from the run.
       NodeAssert.deepStrictEqual(
