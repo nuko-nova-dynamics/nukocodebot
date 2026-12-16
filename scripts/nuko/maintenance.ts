@@ -409,7 +409,7 @@ export function args() {
     },
   });
   const config = NodePath.join(import.meta.dirname, "config.json");
-  const repo = NodeFS.realpathSync(
+  const named = NodeFS.realpathSync(
     values.repo ?? (NodeFS.existsSync(config) ? json<{ repo: string }>(config).repo : source),
   );
   const dryRun = values["dry-run"] ?? false;
@@ -437,17 +437,25 @@ export function args() {
       throw new Error("Use a disposable home outside every Git checkout.");
     }
   }
-  return {
-    repo,
-    dryRun,
-    sandbox,
-    values,
-    root:
-      sandbox ??
-      (dryRun
-        ? NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-dry-")))
-        : installRoot),
-  };
+  const root =
+    sandbox ??
+    (dryRun
+      ? NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-dry-")))
+      : installRoot);
+  return { repo: sourceCheckout(named, root), dryRun, sandbox, values, root };
+}
+
+function sourceCheckout(repo: string, root: string) {
+  const builds = [root, NodePath.join(NodeFS.realpathSync(NodeOS.homedir()), ".nuko")].map(
+    (home) => NodePath.join(home, "builds") + NodePath.sep,
+  );
+  const isBuild = (dir: string) => builds.some((folder) => (dir + NodePath.sep).startsWith(folder));
+  if (!isBuild(repo)) return repo;
+  const main = NodeFS.realpathSync(
+    NodePath.dirname(NodePath.resolve(repo, git(repo, "rev-parse", "--git-common-dir"))),
+  );
+  if (isBuild(main)) throw new Error("Run Nuko maintenance from a checkout outside its builds.");
+  return main;
 }
 
 export function assertRemote(repo: string, name: "origin" | "upstream", sandbox?: string) {
@@ -749,6 +757,13 @@ const delegation = (item: string) => `(${item}.type = 'subagent'
       AND (json_extract(${item}.payload_json, '$.childThreadId') IS NOT NULL
         OR json_extract(${item}.payload_json, '$.remoteChild') IS NOT NULL))`;
 
+const released = (
+  id: string,
+) => `EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_threads rp
+        JOIN orchestration_v2_projection_provider_sessions rs
+          ON rs.provider_session_id = rp.provider_session_id
+        WHERE rp.provider_thread_id = ${id} AND rs.status IN ('stopped', 'error'))`;
+
 // Work a restart would cut short: active or queued runs (a delegated worker is a thread with its
 // own run), and background commands, monitors and subagents still open after their turn ended.
 // A queue Stop held waits for the owner, and a restart keeps it. The background predicates match the
@@ -762,15 +777,21 @@ const busyWork = `WITH busy(thread_id, delegated) AS (
       SELECT thread_id, 0 FROM orchestration_v2_projection_subagents
       WHERE origin = 'provider_native' AND status IN ('pending', 'running', 'waiting')
       UNION
-      SELECT thread_id, 0 FROM orchestration_v2_projection_provider_threads
-      WHERE CASE WHEN json_valid(payload_json)
-        THEN json_array_length(payload_json, '$.pendingBackgroundTasks') > 0
+      SELECT p.thread_id, 0 FROM orchestration_v2_projection_provider_threads p
+      WHERE CASE WHEN json_valid(p.payload_json)
+        THEN EXISTS (SELECT 1 FROM json_each(p.payload_json, '$.pendingBackgroundTasks') g
+          WHERE NOT (json_extract(g.value, '$.kind') IN ('command', 'monitor')
+            AND ${released("p.provider_thread_id")}))
         ELSE 0 END
       UNION
       SELECT thread_id, CASE WHEN json_valid(payload_json) THEN ${delegation("w")} ELSE 0 END
       FROM orchestration_v2_projection_turn_items w
       WHERE type IN ('command_execution', 'dynamic_tool', 'subagent')
         AND status IN ('pending', 'running', 'waiting')
+        AND NOT (type = 'command_execution' AND ${released(
+          `coalesce(w.provider_thread_id, (SELECT wr.provider_thread_id
+            FROM orchestration_v2_projection_runs wr WHERE wr.run_id = w.run_id))`,
+        )})
     )`;
 
 // The newest provider turn of run `r`'s attempt (latestProviderTurnForAttempt).
