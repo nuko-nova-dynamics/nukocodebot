@@ -44,6 +44,7 @@ describe("storage cleanup settings", () => {
       worktreeAfterDays: null,
       worktreeSettledAfterDays: null,
       worktreeBuildCachesAfterDays: 2,
+      worktreeBuildOutputs: false,
       worktreeOnMerge: false,
       worktreeOnDelete: false,
       worktreeUnchanged: false,

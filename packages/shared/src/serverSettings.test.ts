@@ -108,6 +108,7 @@ describe("serverSettings helpers", () => {
       worktreeAfterDays: null,
       worktreeSettledAfterDays: null,
       worktreeBuildCachesAfterDays: 2,
+      worktreeBuildOutputs: false,
       worktreeOnMerge: true,
       worktreeOnDelete: false,
       worktreeUnchanged: false,

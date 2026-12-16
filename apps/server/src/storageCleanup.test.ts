@@ -334,7 +334,10 @@ const cleanupFixture = (
     yield* command(repo, ["config", "user.email", "cleanup@example.test"]);
     yield* command(repo, ["config", "user.name", "Cleanup test"]);
     yield* fs.writeFileString(`${repo}/tracked.txt`, "original\n");
-    yield* fs.writeFileString(`${repo}/.gitignore`, ".env\ndist/\nnode_modules/\n");
+    yield* fs.writeFileString(
+      `${repo}/.gitignore`,
+      ".env\ndist/\nout/\nbuild/\ncoverage/\n.cache/\n.next/\n.turbo/\n.vite/\n.parcel-cache/\nnode_modules/\n",
+    );
     yield* command(repo, ["add", "."]);
     yield* command(repo, ["commit", "-m", "initial"]);
     yield* fs.makeDirectory(config.worktreesDir, { recursive: true });
@@ -658,18 +661,25 @@ const cleanupFixture = (
       },
     };
   });
-const pausedMeasurementFixture = (storageCleanup?: StorageCleanupSettings) =>
+const pausedMeasurementFixture = (
+  storageCleanup?: StorageCleanupSettings,
+  measuredSuffix?: string,
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const measuring = yield* Deferred.make<void>();
     const resume = yield* Deferred.make<void>();
     let measuredPath: string | undefined;
+    const suffix = measuredSuffix?.replaceAll("\\", "/");
     const fixture = yield* cleanupFixture(storageCleanup).pipe(
       Effect.provideService(FileSystem.FileSystem, {
         ...fs,
         readDirectory: (directory, options) =>
           Effect.gen(function* () {
-            if (directory === measuredPath) {
+            if (
+              directory === measuredPath ||
+              (suffix !== undefined && directory.replaceAll("\\", "/").endsWith(`/${suffix}`))
+            ) {
               yield* Deferred.succeed(measuring, undefined);
               yield* Deferred.await(resume);
             }
@@ -3626,8 +3636,8 @@ describe("settled worktree build cache cleanup", () => {
         const { service, fs, worktree, setThreads } = yield* cleanupFixture(
           DEFAULT_SERVER_SETTINGS.storageCleanup,
         );
-        yield* fs.makeDirectory(`${worktree}/dist`, { recursive: true });
-        yield* fs.writeFileString(`${worktree}/dist/bundle.js`, "built\n");
+        yield* fs.makeDirectory(`${worktree}/.turbo`, { recursive: true });
+        yield* fs.writeFileString(`${worktree}/.turbo/bundle.js`, "built\n");
         setThreads([
           shell({
             branch: "feature",
@@ -3638,8 +3648,202 @@ describe("settled worktree build cache cleanup", () => {
 
         yield* service.runNow;
 
-        expect(yield* fs.exists(`${worktree}/dist`)).toBe(false);
+        expect(yield* fs.exists(`${worktree}/.turbo`)).toBe(false);
         expect(yield* fs.readFileString(`${worktree}/tracked.txt`)).toBe("original\n");
+      }),
+    ),
+  );
+
+  it.effect("removes nested .next/cache but keeps its parent output by default", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const { service, fs, worktree, setThreads } = yield* cleanupFixture(
+          DEFAULT_SERVER_SETTINGS.storageCleanup,
+        );
+        yield* fs.makeDirectory(`${worktree}/.next/cache`, { recursive: true });
+        yield* fs.writeFileString(`${worktree}/.next/cache/data.json`, "cache\n");
+        yield* fs.writeFileString(`${worktree}/.next/keep.txt`, "keep\n");
+        setThreads([settledThread(worktree)]);
+
+        yield* service.runNow;
+
+        expect(yield* fs.exists(`${worktree}/.next/cache`)).toBe(false);
+        expect(yield* fs.readFileString(`${worktree}/.next/keep.txt`)).toBe("keep\n");
+      }),
+    ),
+  );
+
+  it.effect("keeps ignored out files by default", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const { service, fs, worktree, setThreads } = yield* cleanupFixture(
+          DEFAULT_SERVER_SETTINGS.storageCleanup,
+        );
+        yield* fs.makeDirectory(`${worktree}/out`, { recursive: true });
+        yield* fs.writeFileString(`${worktree}/out/client-export.csv`, "irreplaceable\n");
+        yield* fs.makeDirectory(`${worktree}/.cache`, { recursive: true });
+        yield* fs.writeFileString(`${worktree}/.cache/dev.db`, "local database\n");
+        setThreads([settledThread(worktree)]);
+
+        const report = yield* service.runNow;
+
+        expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
+          outcome: "kept",
+        });
+        expect(yield* fs.readFileString(`${worktree}/out/client-export.csv`)).toBe(
+          "irreplaceable\n",
+        );
+        expect(yield* fs.readFileString(`${worktree}/.cache/dev.db`)).toBe("local database\n");
+      }),
+    ),
+  );
+
+  it.effect("removes opted-in output folders but keeps one containing a nested repository", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const { service, fs, worktree, command, setThreads } = yield* cleanupFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          worktreeBuildOutputs: true,
+        });
+        yield* fs.makeDirectory(`${worktree}/out`, { recursive: true });
+        yield* fs.writeFileString(`${worktree}/out/bundle.js`, "built\n");
+        yield* fs.makeDirectory(`${worktree}/dist/nested`, { recursive: true });
+        yield* command(`${worktree}/dist/nested`, ["init", "-b", "main"]);
+        yield* fs.writeFileString(`${worktree}/dist/nested/keep.txt`, "nested repo\n");
+        setThreads([settledThread(worktree)]);
+
+        const report = yield* service.runNow;
+
+        expect(yield* fs.exists(`${worktree}/out`)).toBe(false);
+        expect(yield* fs.exists(`${worktree}/dist/nested/.git`)).toBe(true);
+        expect(yield* fs.readFileString(`${worktree}/dist/nested/keep.txt`)).toBe("nested repo\n");
+        expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
+          outcome: "removed",
+          reason: "Removed build caches (out)",
+        });
+      }),
+    ),
+  );
+
+  it.effect("keeps a cache directory that contains a nested repository even when opted in", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const { service, fs, worktree, command, setThreads } = yield* cleanupFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          worktreeBuildOutputs: true,
+        });
+        yield* fs.makeDirectory(`${worktree}/dist/nested`, { recursive: true });
+        yield* command(`${worktree}/dist/nested`, ["init", "-b", "main"]);
+        yield* fs.writeFileString(`${worktree}/dist/nested/keep.txt`, "nested repo\n");
+        setThreads([settledThread(worktree)]);
+
+        const report = yield* service.runNow;
+
+        expect(yield* fs.exists(`${worktree}/dist/nested/.git`)).toBe(true);
+        expect(yield* fs.readFileString(`${worktree}/dist/nested/keep.txt`)).toBe("nested repo\n");
+        expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
+          outcome: "kept",
+          reason: "Contains a nested Git repository",
+        });
+      }),
+    ),
+  );
+
+  it.effect.each(["branch", "tracked"] as const)(
+    "keeps a cache directory changed between measurement and deletion (%s)",
+    (change) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const fixture = yield* pausedMeasurementFixture(
+            DEFAULT_SERVER_SETTINGS.storageCleanup,
+            "node_modules",
+          );
+          yield* fixture.fs.makeDirectory(`${fixture.worktree}/node_modules/pkg`, {
+            recursive: true,
+          });
+          yield* fixture.fs.writeFileString(`${fixture.worktree}/node_modules/pkg/index.js`, "x\n");
+          fixture.setThreads([settledThread(fixture.worktree)]);
+          const run = yield* fixture.service.runNow.pipe(Effect.forkChild);
+          yield* Deferred.await(fixture.measuring);
+          if (change === "branch")
+            yield* fixture.command(fixture.worktree, ["checkout", "-b", "other"]);
+          else {
+            yield* fixture.fs.makeDirectory(`${fixture.worktree}/node_modules/new`, {
+              recursive: true,
+            });
+            yield* fixture.fs.writeFileString(
+              `${fixture.worktree}/node_modules/new/tracked.txt`,
+              "tracked\n",
+            );
+            yield* fixture.command(fixture.worktree, ["add", "-f", "node_modules/new/tracked.txt"]);
+          }
+          yield* Deferred.succeed(fixture.resume, undefined);
+          const report = yield* Fiber.join(run);
+          expect(report.entries.find((entry) => entry.path === fixture.worktree)).toMatchObject({
+            outcome: "kept",
+          });
+          expect(yield* fixture.fs.exists(`${fixture.worktree}/node_modules`)).toBe(true);
+        }),
+      ),
+  );
+
+  it.effect("cancels cache deletion when the thread is unarchived during measurement", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* pausedMeasurementFixture(
+          DEFAULT_SERVER_SETTINGS.storageCleanup,
+          "node_modules",
+        );
+        yield* fixture.fs.makeDirectory(`${fixture.worktree}/node_modules/pkg`, {
+          recursive: true,
+        });
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/node_modules/pkg/index.js`, "x\n");
+        const archived = shell({
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          archivedAt: at(-3 * DAY_MS),
+          updatedAt: at(-3 * DAY_MS),
+        });
+        fixture.setThreads([archived]);
+        const run = yield* fixture.service.runNow.pipe(Effect.forkChild);
+        yield* Deferred.await(fixture.measuring);
+        fixture.setThreads([{ ...archived, archivedAt: null, updatedAt: at(0) }]);
+        yield* Deferred.succeed(fixture.resume, undefined);
+        const report = yield* Fiber.join(run);
+        expect(report.entries.find((entry) => entry.path === fixture.worktree)).toMatchObject({
+          outcome: "kept",
+          reason: "Thread activity changed since check",
+        });
+        expect(yield* fixture.fs.exists(`${fixture.worktree}/node_modules`)).toBe(true);
+      }),
+    ),
+  );
+
+  it.effect("removes a whole-eligible worktree instead of pruning its caches first", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const { service, fs, worktree, setThreads } = yield* cleanupFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          worktreeUnchanged: true,
+        });
+        yield* fs.makeDirectory(`${worktree}/node_modules/pkg`, { recursive: true });
+        yield* fs.writeFileString(`${worktree}/node_modules/pkg/index.js`, "built\n");
+        setThreads([settledThread(worktree)]);
+
+        const report = yield* service.runNow;
+
+        expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
+          outcome: "removed",
+          reason: "No commits beyond the project branch",
+        });
+        expect(yield* fs.exists(worktree)).toBe(false);
       }),
     ),
   );
