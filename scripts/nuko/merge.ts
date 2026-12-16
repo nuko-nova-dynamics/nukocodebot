@@ -189,6 +189,11 @@ export async function resolveMerge(
     const catalog = /^apps\/(?:web|mobile|desktop)\/src\/i18n\/translations\/[^/]+\.json$/.test(
       file,
     );
+    if (catalog && stages(cwd, file)[2] === undefined) {
+      git(cwd, "rm", "--quiet", "--", file);
+      note(`Took upstream's deletion of ${file}`);
+      continue;
+    }
     if (catalog || /(?:^|\/)package\.json$/.test(file)) {
       try {
         const [base, ours, theirs] = stages(cwd, file).map((blob) =>
