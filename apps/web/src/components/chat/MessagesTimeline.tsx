@@ -881,10 +881,14 @@ const ConversationTimeline = memo(function ConversationTimeline({
       ? undefined
       : (() => {
           const ids = new Set<string>();
-          if (rememberedPosition?.atEnd === false) ids.add(rememberedPosition.rowId);
-          else if (openAtLastUserMessage) {
-            const lastUserRow = allRows[lastUserMessageRowIndex(allRows)]; // nuko:
-            if (lastUserRow) ids.add(lastUserRow.id);
+          // The opening row widens the window only until the thread is positioned; the window
+          // keeps that size afterwards, so later rows slide it instead of growing it.
+          if (restoringThreadPosition) {
+            if (rememberedPosition?.atEnd === false) ids.add(rememberedPosition.rowId);
+            else if (openAtLastUserMessage) {
+              const lastUserRow = allRows[lastUserMessageRowIndex(allRows)]; // nuko:
+              if (lastUserRow) ids.add(lastUserRow.id);
+            }
           }
           if (activeFindMatch !== null) ids.add(activeFindMatch.entryId);
           if (revealedMessageId !== null) ids.add(revealedMessageId);
