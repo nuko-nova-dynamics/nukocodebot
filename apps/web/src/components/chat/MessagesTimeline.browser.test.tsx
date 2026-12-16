@@ -2854,6 +2854,78 @@ it("does not mount phantom Bot greeting/presence rows while detail is loading an
   expect(onLoadEarlier).toHaveBeenCalledTimes(1);
 });
 
+it("opens a Bot chat at an old last user message, then keeps its window from growing at the live end", async () => {
+  using _settings = openThreadsAtLastUserMessage();
+  const botProps = {
+    threadId: ThreadId.make("bot-open-at-question"),
+    name: "Atlas",
+    avatar: null,
+    greeting: null,
+  };
+  const latestRun = RunId.make("run-latest");
+  const history = Array.from({ length: 40 }, (_, index) =>
+    message(
+      `History #${index}`,
+      {
+        role: index % 2 === 0 ? "user" : "assistant",
+        runId: RunId.make(`run-${Math.floor(index / 2)}`),
+        createdBy: index % 2 === 0 ? "user" : "agent",
+      },
+      `history-${index}`,
+    ),
+  );
+  // Each `send_to_user` message is its own chat row, so a long turn adds one row per message.
+  const replies = (from: number, count: number) =>
+    Array.from({ length: count }, (_, offset): Entry => ({
+      id: `entry-reply-${from + offset}`,
+      kind: "sent-message",
+      createdAt: CREATED_AT,
+      runId: latestRun,
+      text: `Reply #${from + offset}`,
+    }));
+  const question = message(
+    "Latest question.",
+    { role: "user", runId: latestRun, createdBy: "user" },
+    "latest-question",
+  );
+  const base = baseProps();
+  const props = {
+    ...base,
+    routeThreadKey: "environment-local:bot-open-at-question",
+    bot: botProps,
+  };
+  const rowIds = () =>
+    (base.listRef.current?.getState().data ?? []).map((row) => (row as { id: string }).id);
+  const screen = await renderElement(
+    <MessagesTimeline {...props} timelineEntries={[...history, question, ...replies(0, 50)]} />,
+  );
+
+  // The question sits 50 replies back, older than the 40-row window, and the thread opens on it.
+  const viewport = () => base.listRef.current!.getScrollableNode()!;
+  await vi.waitFor(() => {
+    expect(rowIds()).toContain("entry-latest-question");
+    const offset =
+      page.getByText("Latest question.").element().getBoundingClientRect().top -
+      viewport().getBoundingClientRect().top;
+    expect(offset).toBeGreaterThanOrEqual(0);
+    expect(offset).toBeLessThan(80);
+  });
+  const openedWindow = rowIds().length;
+  expect(openedWindow).toBeLessThan(history.length + 52);
+
+  // Back at the live end, a long Bot turn slides the window instead of widening it.
+  await screen.rerender(
+    <MessagesTimeline
+      {...props}
+      timelineEntries={[...history, question, ...replies(0, 90)]}
+      liveFollowEnabled
+    />,
+  );
+  await vi.waitFor(() => expect(rowIds()).toContain("entry-reply-89"));
+  expect(rowIds()).toHaveLength(openedWindow);
+  expect(rowIds()).not.toContain("entry-latest-question");
+});
+
 it("restores timeline minimap interactivity after mouse release in a thread pop-out", async () => {
   const popoutWindow = window.open("about:blank", "", "popup,width=480,height=320");
   if (popoutWindow === null) throw new Error("expected pop-out window to open");
