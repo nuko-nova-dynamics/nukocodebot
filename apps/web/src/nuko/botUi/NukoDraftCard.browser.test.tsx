@@ -356,6 +356,36 @@ describe("Bot draft card", () => {
     }
   });
 
+  it("keeps contact suggestions open when Alex clicks the focused recipient field", async () => {
+    const mailDraft: NukoBotDraft = {
+      kind: "email",
+      to: "(no recipient)",
+      body: "Hi",
+      subject: "Hi",
+      mail: {
+        from: { mailboxId: "mb_outlook", address: "alex@acme.test" },
+        to: [],
+      },
+    };
+    await using ctx = await openDraftChat(
+      "bot-draft-field-click",
+      {
+        ...draftCard("draft-field-click"),
+        question: "Send this email?",
+        draft: mailDraft,
+      },
+      { contacts: [{ name: "Ana Ruiz", address: "ana.ruiz@example.com" }] },
+    );
+    await expect.element(page.getByRole("combobox", { name: "To" })).toBeVisible();
+    const card = ctx.card();
+    const field = card.getByRole("combobox", { name: "To" });
+    await userEvent.type(field, "ana");
+    await expect.element(page.getByRole("option", { name: /Ana Ruiz/ })).toBeVisible();
+    await userEvent.click(field);
+    await userEvent.type(field, "a");
+    await expect.element(page.getByRole("option", { name: /Ana Ruiz/ })).toBeVisible();
+  });
+
   it("sends an email with the mailbox, recipients and files Alex left on the card", async () => {
     const mailDraft: NukoBotDraft = {
       kind: "email",

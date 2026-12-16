@@ -259,7 +259,22 @@ export function DraftRecipientField(props: {
   };
 
   return (
-    <Popover open={open} onOpenChange={(next) => !next && setFocused(false)} modal={false}>
+    <Popover
+      open={open}
+      onOpenChange={(next, details) => {
+        if (
+          !next &&
+          details.reason === "outside-press" &&
+          details.event.target instanceof Node &&
+          fieldRef.current?.contains(details.event.target)
+        ) {
+          details.cancel();
+          return;
+        }
+        if (!next) setFocused(false);
+      }}
+      modal={false}
+    >
       <div ref={fieldRef} className="relative">
         <div
           className="flex min-h-7 flex-wrap items-center gap-1"
