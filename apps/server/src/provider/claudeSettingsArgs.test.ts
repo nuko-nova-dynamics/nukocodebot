@@ -99,6 +99,9 @@ describe("privateClaudeSettingsArgs", () => {
       expect(() => privateClaudeSettingsArgs(denyX, () => "/file", cwd, platform)).not.toThrow(
         /\/\/absolute/,
       );
+      expect(() => privateClaudeSettingsArgs(denyX, () => "/file", cwd, platform)).not.toThrow(
+        /drop|remove/i,
+      );
     }
     // On Linux and macOS a leading // is an ordinary folder.
     privateClaudeSettingsArgs(denyX, (json) => ((written = json), "/file"), "//work/proj", "linux");

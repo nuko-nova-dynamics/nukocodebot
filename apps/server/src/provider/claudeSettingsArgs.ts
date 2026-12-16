@@ -129,7 +129,7 @@ export class ClaudeSettingsRuleError extends Schema.TaggedError<ClaudeSettingsRu
   override get message() {
     const advice =
       this.reason === "unc"
-        ? "Use a mapped drive or local folder, or drop the Read(...) and Edit(...) rules."
+        ? "Use a mapped drive or local folder."
         : "Run Claude from a folder without *, ? or \\.";
     return `Cannot keep Read(/...) or Edit(/...) rules for the working directory ${this.cwd}: a rule cannot express it. ${advice}`;
   }
