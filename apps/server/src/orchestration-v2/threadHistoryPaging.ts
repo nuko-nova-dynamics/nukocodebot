@@ -1619,8 +1619,8 @@ export function buildBoundedThreadProjection(input: {
   }
   const chatRuns = botChatRunIds(input.projection);
   const chatRunIds = input.projection.runs.flatMap((run) => (chatRuns.has(run.id) ? [run.id] : []));
-  const ownerInputOrdinals = mergeNukoOwnerInputOrdinals(
-    input.projection.nukoOwnerInputOrdinals,
+  const ownerJoinOrdinals = botOwnerJoinOrdinals(
+    input.projection,
     nukoOwnerInputOrdinalsFromItems([
       ...input.projection.turnItems,
       ...input.projection.visibleTurnItems.map((row) => row.item),
@@ -1639,7 +1639,9 @@ export function buildBoundedThreadProjection(input: {
     ...input.projection,
     // Charged with the control state, before the window takes its rows.
     nukoChatRunIds: chatRunIds,
-    ...(ownerInputOrdinals === undefined ? {} : { nukoOwnerInputOrdinals: ownerInputOrdinals }), // nuko:
+    ...(Object.keys(ownerJoinOrdinals).length === 0
+      ? {}
+      : { nukoOwnerInputOrdinals: ownerJoinOrdinals }), // nuko:
     ...(allDrawnQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds: allDrawnQuestionIds }),
     plans: input.projection.plans.filter(
       (plan) => plan.status === "active" || plan.id === latestTodoList?.id,
@@ -1719,10 +1721,7 @@ export function buildBoundedThreadProjection(input: {
         : {
             botChatRunIds: chatRuns,
             botActiveRunId: activeBotRunId,
-            botOwnerInputOrdinals: botOwnerJoinOrdinals({
-              ...input.projection,
-              nukoOwnerInputOrdinals: ownerInputOrdinals,
-            }), // nuko:
+            botOwnerInputOrdinals: ownerJoinOrdinals, // nuko:
           }),
       ...(input.hasOlderRows === true ? { hasOlderRows: true } : {}),
     });

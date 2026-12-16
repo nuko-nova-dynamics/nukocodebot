@@ -1950,6 +1950,94 @@ describe("threadHistoryPaging", () => {
     expect(bounded.projection.nukoOwnerInputOrdinals).toEqual({ [runId]: 103 });
   });
 
+  it("keeps a continuation's owner join from the full lineage and drops answers delivered in another run", () => {
+    const row = (
+      runId: RunId,
+      ordinal: number,
+      fields: object,
+    ): OrchestrationV2ProjectedTurnItem => {
+      const base = makeRow(ordinal - 1);
+      const id = TurnItemId.make(`lineage-${ordinal}`);
+      return {
+        ...base,
+        sourceItemId: id,
+        item: { ...base.item, id, runId, ordinal, ...fields } as OrchestrationV2TurnItem,
+      };
+    };
+    const user = (messageId: string, createdBy: "user" | "agent", inputIntent = "turn_start") => ({
+      type: "user_message",
+      messageId: MessageId.make(messageId),
+      createdBy,
+      creationSource: "server",
+      inputIntent,
+      text: messageId,
+      attachments: [],
+    });
+    const reply = (messageId: string) => ({
+      type: "assistant_message",
+      messageId: MessageId.make(messageId),
+      text: messageId,
+      streaming: false,
+    });
+    const ownerRun = RunId.make("run-lineage-owner");
+    const wakeRun = RunId.make("run-lineage-wake");
+    const privateRun = RunId.make("run-lineage-private");
+    const answerRun = RunId.make("run-lineage-answer");
+    const items = [
+      row(ownerRun, 1, user("owner-ask", "user")),
+      row(ownerRun, 2, reply("owner-reply")),
+      row(wakeRun, 10, user("wake", "agent")),
+      row(wakeRun, 11, reply("wake-result")),
+      row(wakeRun, 12, user("owner-join", "user", "steer")),
+      row(wakeRun, 13, reply("wake-follow-up")),
+      row(privateRun, 20, user("private-wake", "agent")),
+      row(privateRun, 21, {
+        type: "user_input_request",
+        requestId: RuntimeRequestId.make("cross-run"),
+        questionAnswer: { requestId: "cross-run", answers: { answer: "yes" } },
+      }),
+      row(privateRun, 22, reply("private-text")),
+      row(answerRun, 25, user("async-answer:cross-run", "user")),
+      row(answerRun, 26, reply("answer-reply")),
+    ];
+    const base = makeProjection(items);
+    const projection = {
+      ...base,
+      thread: { ...base.thread, botConfig: { enabled: true as const, muteChildren: true } },
+      runs: [
+        { id: ownerRun, userMessageId: MessageId.make("owner-ask") },
+        {
+          id: wakeRun,
+          userMessageId: MessageId.make("wake"),
+          backgroundContinuationOfRunId: ownerRun,
+        },
+        { id: privateRun, userMessageId: MessageId.make("private-wake") },
+        { id: answerRun, userMessageId: MessageId.make("async-answer:cross-run") },
+      ],
+      messages: [
+        { id: "owner-ask", role: "user", runId: ownerRun, createdBy: "user" },
+        {
+          id: "wake",
+          role: "user",
+          runId: wakeRun,
+          createdBy: "agent",
+          notification: { source: { kind: "subagent" }, outcome: "completed", summary: "done" },
+        },
+        { id: "owner-join", role: "user", runId: wakeRun, createdBy: "user" },
+        { id: "private-wake", role: "user", runId: privateRun, createdBy: "agent" },
+        { id: "async-answer:cross-run", role: "user", runId: answerRun, createdBy: "user" },
+      ],
+    } as unknown as ReturnType<typeof makeProjection>;
+
+    const bounded = buildBoundedThreadProjection({ projection, snapshotSequence: 1 });
+
+    expect(bounded.projection.nukoOwnerInputOrdinals).toEqual({
+      [ownerRun]: 1,
+      [wakeRun]: -1,
+      [answerRun]: 25,
+    });
+  });
+
   it("bounds Bot thread snapshots by visible chat items instead of truncating routine tails to 75 raw rows", () => {
     // 35 routine turns of 12 items each (420 raw items, 0 human user turns in tail).
     // A regular thread with no user turns in the tail trims to 75 raw rows; a Bot thread keeps

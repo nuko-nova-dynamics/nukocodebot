@@ -2664,6 +2664,8 @@ export const OrchestrationV2DomainEvent = Schema.Union([
 ]);
 export type OrchestrationV2DomainEvent = typeof OrchestrationV2DomainEvent.Type;
 
+const NukoOwnerJoinOrdinal = Schema.Int.check(Schema.isGreaterThanOrEqualTo(-1)); // nuko:
+
 export const OrchestrationV2ThreadProjection = Schema.Struct({
   thread: OrchestrationV2AppThread,
   runs: Schema.Array(OrchestrationV2Run),
@@ -2686,7 +2688,7 @@ export const OrchestrationV2ThreadProjection = Schema.Struct({
    * `botChatRunIds`), as the window can leave that message out.
    */
   nukoChatRunIds: Schema.optional(Schema.Array(RunId)),
-  nukoOwnerInputOrdinals: Schema.optional(Schema.Record(Schema.String, NonNegativeInt)), // nuko:
+  nukoOwnerInputOrdinals: Schema.optional(Schema.Record(Schema.String, NukoOwnerJoinOrdinal)), // nuko:
   /**
    * Set on a windowed Bot snapshot: question ids whose drawn `t3_bot_ask` card is outside the
    * window, so clients fold their delivery answer messages in lockstep with Find and Search.
@@ -4903,7 +4905,7 @@ export const OrchestrationV2ThreadHistoryPage = withRecordIdTable(
     subagents: Schema.optionalKey(Schema.Array(OrchestrationV2Subagent)),
     /** Bot chat run ids for rows on this page, so older continuation wakes stay visible after Load earlier. */
     nukoChatRunIds: Schema.optionalKey(Schema.Array(RunId)),
-    nukoOwnerInputOrdinals: Schema.optionalKey(Schema.Record(Schema.String, NonNegativeInt)), // nuko:
+    nukoOwnerInputOrdinals: Schema.optionalKey(Schema.Record(Schema.String, NukoOwnerJoinOrdinal)), // nuko:
     /** Bot question ids whose drawn card lies outside this page, for folding answer messages. */
     nukoFoldedQuestionIds: Schema.optionalKey(Schema.Array(Schema.String)), // nuko:
     /** Records of the page's message items, which a bounded snapshot can omit. */

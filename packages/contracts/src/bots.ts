@@ -513,13 +513,14 @@ export function botOwnerJoinOrdinals(
   projection: BotChatRunProjection & {
     readonly nukoOwnerInputOrdinals?: Readonly<Record<string, number>> | undefined;
   },
+  localOwnerInputOrdinals?: Readonly<Record<string, number>>,
 ): Record<string, number> {
   const { runIds, parentByRunId } = botChatLineage(projection);
-  const ordinals: Record<string, number> = { ...projection.nukoOwnerInputOrdinals };
+  const ordinals: Record<string, number> = { ...localOwnerInputOrdinals };
   for (const [runId, parentId] of parentByRunId) {
     if (runIds.has(parentId)) ordinals[runId] = -1;
   }
-  return ordinals;
+  return { ...ordinals, ...projection.nukoOwnerInputOrdinals };
 }
 
 export const BOT_FILE_MAX_CHARS = 64_000;
