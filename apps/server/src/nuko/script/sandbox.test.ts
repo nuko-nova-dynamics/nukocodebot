@@ -14,6 +14,7 @@ import {
   ScriptHostFailure,
   type ScriptOutcome,
   type ScriptRunInput,
+  workerAddressSpaceBytes,
 } from "./sandbox.ts";
 
 /** Runs a program while measuring how long the server's own event loop was ever blocked. */
@@ -207,6 +208,12 @@ describe("NukoScript sandbox", () => {
           assert.deepStrictEqual(resumed.value, { status: "completed", state: { before: true } });
       }),
   );
+
+  it("leaves a worker room above its runtime's mapped memory", () => {
+    const baseline = 2_400_000_000;
+    const maxRss = 192 * 1024 * 1024;
+    assert.isAbove(workerAddressSpaceBytes(baseline, maxRss), baseline + maxRss);
+  });
 
   it("takes the tightest cgroup limit from the server's cgroup up to the root", () => {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-cgroup-"));

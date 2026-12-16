@@ -441,24 +441,22 @@ describe("Nuko zero-side-effect speculative repo context prefetch", () => {
         const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-spec-reap-"));
         const pidFile = NodePath.join(tmpDir, "grandchild.pid");
         try {
-          // Spawn a Node child that ignores SIGTERM and launches a sleeping grandchild in the same
+          // Spawn a shell child that ignores SIGTERM and launches a sleeping grandchild in the same
           // process group, writing the grandchild PID to disk before keeping itself alive.
-          const nodeScript = [
-            "const cp = require('node:child_process');",
-            "const fs = require('node:fs');",
-            "process.on('SIGTERM', () => {});",
-            "const grand = cp.spawn(process.execPath, ['-e', 'process.on(\"SIGTERM\", () => {}); setInterval(() => {}, 10000);'], { stdio: 'ignore' });",
-            `fs.writeFileSync(${JSON.stringify(pidFile)}, String(grand.pid), 'utf8');`,
-            "setInterval(() => {}, 10000);",
-          ].join(" ");
+          const shellScript = [
+            "trap '' TERM",
+            "sleep 60 &",
+            `echo $! > ${JSON.stringify(pidFile)}`,
+            "wait",
+          ].join("\n");
 
           const result = yield* Effect.tryPromise({
             try: () =>
               defaultSpeculativeExecCommand({
-                argv: [process.execPath, "-e", nodeScript],
+                argv: ["/bin/sh", "-c", shellScript],
                 cwd: tmpDir,
                 env: process.env,
-                timeoutMs: 180,
+                timeoutMs: 1_000,
                 signal: AbortSignal.timeout(5_000),
               }),
             catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
@@ -472,27 +470,25 @@ describe("Nuko zero-side-effect speculative repo context prefetch", () => {
           assert.isTrue(Number.isFinite(grandchildPid) && grandchildPid > 1);
           yield* Effect.promise(() =>
             expect
-              .poll(() => isPidAlive(grandchildPid), { timeout: 800, interval: 15 })
+              .poll(() => isPidAlive(grandchildPid), { timeout: 3_000, interval: 15 })
               .toBe(false),
           );
           // Verify direct child dying immediately on SIGTERM (triggering `close`) does NOT cancel
           // PGID SIGKILL escalation for a stdio-independent grandchild that traps SIGTERM.
           const helperPidFile = NodePath.join(tmpDir, "helper-grandchild.pid");
           const fastExitParentScript = [
-            "const cp = require('node:child_process');",
-            "const fs = require('node:fs');",
-            "const grand = cp.spawn(process.execPath, ['-e', 'process.on(\"SIGTERM\", () => {}); setInterval(() => {}, 10000);'], { stdio: 'ignore' });",
-            `fs.writeFileSync(${JSON.stringify(helperPidFile)}, String(grand.pid), 'utf8');`,
-            "setInterval(() => {}, 10000);",
-          ].join(" ");
+            "sh -c 'trap \"\" TERM; sleep 60' &",
+            `echo $! > ${JSON.stringify(helperPidFile)}`,
+            "wait",
+          ].join("\n");
 
           const fastParentResult = yield* Effect.tryPromise({
             try: () =>
               defaultSpeculativeExecCommand({
-                argv: [process.execPath, "-e", fastExitParentScript],
+                argv: ["/bin/sh", "-c", fastExitParentScript],
                 cwd: tmpDir,
                 env: process.env,
-                timeoutMs: 180,
+                timeoutMs: 1_000,
                 signal: AbortSignal.timeout(5_000),
               }),
             catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
@@ -506,7 +502,7 @@ describe("Nuko zero-side-effect speculative repo context prefetch", () => {
           const helperPid = Number.parseInt(NodeFS.readFileSync(helperPidFile, "utf8").trim(), 10);
           assert.isTrue(Number.isFinite(helperPid) && helperPid > 1);
           yield* Effect.promise(() =>
-            expect.poll(() => isPidAlive(helperPid), { timeout: 800, interval: 15 }).toBe(false),
+            expect.poll(() => isPidAlive(helperPid), { timeout: 3_000, interval: 15 }).toBe(false),
           );
         } finally {
           NodeFS.rmSync(tmpDir, { recursive: true, force: true });

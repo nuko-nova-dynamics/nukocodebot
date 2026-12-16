@@ -247,11 +247,16 @@ const memoryHeadroomBytes = async (platform: NodeJS.Platform): Promise<number | 
   return machine === null ? limited : limited === null ? machine : Math.min(machine, limited);
 };
 
-/**
- * The worker's address space on Linux. V8 reserves about 1.4 GB of it up front, so this leaves
- * about 300 MB resident before an allocation fails (measured on Node 26.14 with a 64 MB heap).
- */
-const WORKER_ADDRESS_SPACE_BYTES = 1_750_000_000;
+const WORKER_ADDRESS_SPACE_SLACK_BYTES = 64 * 1024 * 1024;
+
+export const workerAddressSpaceBytes = (baselineBytes: number, maxRssBytes: number): number =>
+  baselineBytes + maxRssBytes + WORKER_ADDRESS_SPACE_SLACK_BYTES;
+
+const virtualBytes = (pid: number): number | null => {
+  const status = readText(`/proc/${pid}/status`);
+  const kb = /^VmSize:\s+(\d+)\s+kB/mu.exec(status ?? "")?.[1];
+  return kb === undefined ? null : Number(kb) * 1024;
+};
 
 /**
  * The worker's resident memory in bytes, read by the server from outside the worker: a program
@@ -344,24 +349,13 @@ const runScriptNow = Effect.fn("NukoScript.run")(function* <R = never>(input: Sc
     let heapOutOfMemory = false;
     const child = yield* Effect.acquireRelease(
       Effect.sync(() =>
-        NodeChildProcess.spawn(
-          prlimit ?? executable,
-          prlimit === undefined
-            ? workerArgs(entry, limits)
-            : [
-                `--as=${WORKER_ADDRESS_SPACE_BYTES}`,
-                "--",
-                executable,
-                ...workerArgs(entry, limits),
-              ],
-          {
-            // No secrets or tokens reach a program's process.
-            env: { ELECTRON_RUN_AS_NODE: "1" },
-            stdio: ["ignore", "ignore", "pipe", "ipc"],
-            serialization: "advanced",
-            windowsHide: true,
-          },
-        ),
+        NodeChildProcess.spawn(executable, workerArgs(entry, limits), {
+          // No secrets or tokens reach a program's process.
+          env: { ELECTRON_RUN_AS_NODE: "1" },
+          stdio: ["ignore", "ignore", "pipe", "ipc"],
+          serialization: "advanced",
+          windowsHide: true,
+        }),
       ),
       (spawned) =>
         Effect.sync(() => {
@@ -491,7 +485,24 @@ const runScriptNow = Effect.fn("NukoScript.run")(function* <R = never>(input: Sc
         if (memoryKilled) return failed("memory", "The program used more memory than it may.");
         const message = event.message;
         switch (message.t) {
-          case "ready":
+          case "ready": {
+            if (prlimit !== undefined) {
+              const pid = child.pid;
+              const baseline = pid === undefined ? null : virtualBytes(pid);
+              if (pid === undefined || baseline === null)
+                return failed("unavailable", "Could not read the worker's memory layout.");
+              const limit = workerAddressSpaceBytes(baseline, limits.maxRssBytes);
+              const applied = yield* Effect.promise(
+                () =>
+                  new Promise<boolean>((resolve) => {
+                    NodeChildProcess.execFile(prlimit, [`--pid=${pid}`, `--as=${limit}`], (error) =>
+                      resolve(error === null),
+                    );
+                  }),
+              );
+              if (!applied)
+                return failed("unavailable", "Could not cap the worker's address space.");
+            }
             workerReady = true;
             if (jsonBytes(input.state) + jsonBytes(input.values ?? {}) > limits.maxMessageBytes)
               return failed("too-large", "The program's state is too large.");
@@ -515,6 +526,7 @@ const runScriptNow = Effect.fn("NukoScript.run")(function* <R = never>(input: Sc
               },
             });
             break;
+          }
           case "unavailable":
             return failed("unavailable", message.message);
           case "call":
