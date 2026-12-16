@@ -89,7 +89,20 @@ it("takes upstream's deletion of a catalog Nuko changed, and leaves one Nuko del
   write("de.json", { a: "Nuko" });
   git(cwd, "rm", "-q", `${dir}/fr.json`);
   git(cwd, "commit", "-qam", "nuko rebrands de, drops fr");
-  NodeChildProcess.spawnSync("git", ["merge", "--no-ff", "--no-commit", "upstream"], { cwd });
+  NodeChildProcess.spawnSync(
+    "git",
+    [
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@example.com",
+      "merge",
+      "--no-ff",
+      "--no-commit",
+      "upstream",
+    ],
+    { cwd },
+  );
   expect(unstaged(cwd).sort()).toEqual([`${dir}/de.json`, `${dir}/fr.json`]);
 
   await resolveMerge(cwd, "upstream", () => {}, null);
