@@ -22,8 +22,12 @@ import {
   agentStep,
   assertCatchUpAgentIdle,
   assertIdle,
+  assertCatchUpLeaseIdle,
+  beginCatchUpLease,
   busyThreads,
   catchUpCycle,
+  catchUpLeaseFile,
+  endCatchUpLease,
   commandLog,
   continuesAfterRestart,
   copyDatabase,
@@ -608,48 +612,100 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "the updater refreshes installed maintenance scripts from a new main while locked",
+  "a fresh catch-up lease of a live same-start process blocks",
   { skip: NodePath.sep === "\\" },
   () => {
-    withTempDir("nuko-maintenance-refresh-lock-", (root) => {
-      const repo = initGitRepo(NodePath.join(root, "repo"));
-      NodeFS.mkdirSync(NodePath.join(repo, "scripts", "nuko"), { recursive: true });
-      NodeFS.writeFileSync(NodePath.join(repo, "package.json"), "{}\n");
-      NodeFS.writeFileSync(
-        NodePath.join(repo, "scripts", "nuko", "maintenance-files.json"),
-        JSON.stringify(["catch-up.ts", "maintenance-files.json"]),
-      );
-      NodeFS.writeFileSync(NodePath.join(repo, "scripts", "nuko", "catch-up.ts"), "old\n");
-      git(repo, "add", "-A");
-      git(repo, "commit", "-m", "old maintenance");
-      const origin = initGitRepo(NodePath.join(root, "origin.git"), true);
-      git(repo, "remote", "add", "origin", origin);
-      git(repo, "push", "origin", "main");
-      commitFile(repo, "scripts/nuko/catch-up.ts", "fixed\n");
-      git(repo, "push", "origin", "main");
-      const maintenance = NodePath.join(root, "maintenance");
-      NodeFS.mkdirSync(maintenance);
-      NodeFS.writeFileSync(NodePath.join(maintenance, "catch-up.ts"), "old\n");
-      using lock = new NodeSqlite.DatabaseSync(NodePath.join(root, "maintenance.sqlite"));
-      lock.exec("BEGIN EXCLUSIVE");
-      const done = NodeChildProcess.spawnSync(
+    withTempDir("nuko-catch-up-lease-live-", (root) => {
+      const stop = beginCatchUpLease(root, "cycle-1", "verify");
+      try {
+        NodeAssert.throws(
+          () => assertCatchUpLeaseIdle(root),
+          /catch-up agent is still working in the prepared worktree/,
+        );
+      } finally {
+        stop();
+      }
+      endCatchUpLease(root, "cycle-1", "verify", true);
+      NodeAssert.strict.equal(NodeFS.existsSync(catchUpLeaseFile(root)), false);
+    });
+  },
+);
+
+NodeTest.test(
+  "an expired catch-up lease with a live unrelated PID does not block",
+  { skip: NodePath.sep === "\\" },
+  async () => {
+    await withTempDir("nuko-catch-up-lease-expired-", async (root) => {
+      const child = NodeChildProcess.spawn(
         process.execPath,
-        [
-          NodePath.join(import.meta.dirname, "service.ts"),
-          "update",
-          "--sandbox",
-          root,
-          "--repo",
-          repo,
-        ],
-        { encoding: "utf8" },
+        ["-e", "setInterval(() => {}, 1000)"],
+        { stdio: "ignore" },
       );
-      NodeAssert.strict.equal(done.status, 0, done.stderr);
-      NodeAssert.match(done.stderr, /Another maintenance job is running/);
-      NodeAssert.strict.equal(
-        NodeFS.readFileSync(NodePath.join(maintenance, "catch-up.ts"), "utf8"),
-        "fixed\n",
+      try {
+        NodeFS.mkdirSync(NodePath.join(root, "catch-up"), { recursive: true });
+        NodeFS.writeFileSync(
+          catchUpLeaseFile(root),
+          JSON.stringify({
+            cycle: "cycle-1",
+            action: "verify",
+            at: new Date(Date.now() - 31 * 60_000).toISOString(),
+            pid: child.pid,
+            start: "stale-start",
+          }),
+        );
+        NodeAssert.doesNotThrow(() => assertCatchUpLeaseIdle(root));
+        NodeAssert.strict.equal(NodeFS.existsSync(catchUpLeaseFile(root)), false);
+      } finally {
+        child.kill();
+      }
+    });
+  },
+);
+
+NodeTest.test(
+  "a crashed catch-up agent's fresh lease does not block",
+  { skip: NodePath.sep === "\\" },
+  async () => {
+    await withTempDir("nuko-catch-up-lease-crashed-", async (root) => {
+      const child = NodeChildProcess.spawn(process.execPath, ["-e", "process.exit(0)"], {
+        stdio: "ignore",
+      });
+      await NodeEvents.once(child, "exit");
+      NodeFS.mkdirSync(NodePath.join(root, "catch-up"), { recursive: true });
+      NodeFS.writeFileSync(
+        catchUpLeaseFile(root),
+        JSON.stringify({
+          cycle: "cycle-1",
+          action: "verify",
+          at: new Date().toISOString(),
+          pid: child.pid,
+          start: "linux:1",
+        }),
       );
+      NodeAssert.doesNotThrow(() => assertCatchUpLeaseIdle(root));
+      NodeAssert.strict.equal(NodeFS.existsSync(catchUpLeaseFile(root)), false);
+    });
+  },
+);
+
+NodeTest.test(
+  "a fresh catch-up lease with a reused PID and different start time does not block",
+  { skip: NodePath.sep === "\\" },
+  () => {
+    withTempDir("nuko-catch-up-lease-reused-", (root) => {
+      NodeFS.mkdirSync(NodePath.join(root, "catch-up"), { recursive: true });
+      NodeFS.writeFileSync(
+        catchUpLeaseFile(root),
+        JSON.stringify({
+          cycle: "cycle-1",
+          action: "verify",
+          at: new Date().toISOString(),
+          pid: process.pid,
+          start: "different-start",
+        }),
+      );
+      NodeAssert.doesNotThrow(() => assertCatchUpLeaseIdle(root));
+      NodeAssert.strict.equal(NodeFS.existsSync(catchUpLeaseFile(root)), false);
     });
   },
 );

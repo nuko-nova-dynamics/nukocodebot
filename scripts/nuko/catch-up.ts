@@ -901,7 +901,7 @@ await job(
       return;
     }
     const agentWork = !dryRun && ["prepare", "verify", "review", "publish"].includes(action);
-    if (agentWork) beginCatchUpLease(root, cycle, action);
+    const stopLeaseRenewal = agentWork ? beginCatchUpLease(root, cycle, action) : undefined;
     try {
       if (action === "prepare") {
         await prepare();
@@ -959,6 +959,7 @@ await job(
       NodeFS.rmSync(state.scratch, { recursive: true, force: true });
       NodeFS.unlinkSync(stateFile);
     } finally {
+      stopLeaseRenewal?.();
       if (agentWork) endCatchUpLease(root, cycle, action, clearLease);
     }
   },

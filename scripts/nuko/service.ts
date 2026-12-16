@@ -38,7 +38,6 @@ import {
   releaseFile,
   releaseWindow,
   refreshMaintenance,
-  refreshMaintenanceFromCommit,
   refreshUserUnit,
   removeWorktree,
   resumeLaunches,
@@ -470,7 +469,6 @@ await job(
     }
     const commit = pinned ?? tip;
     result.commit = commit;
-    if (action === "update" && !dryRun) refreshMaintenanceFromCommit(root, repo, commit);
     if (request && commit !== target) throw new Skip("Nuko main changed. Check for updates again.");
     const active = existingBuild(root, "current");
     const older = existingBuild(root, "previous", undefined, true);
@@ -651,13 +649,6 @@ await job(
     }
   },
   {
-    beforeLock: () => {
-      if (action !== "update" || dryRun) return;
-      if (!NodeFS.existsSync(NodePath.join(root, "maintenance"))) return;
-      assertRemote(repo, "origin", sandbox);
-      gitFetch(repo, "--no-tags", "origin", refspec("main"));
-      refreshMaintenanceFromCommit(root, repo, git(repo, "rev-parse", "origin/main"));
-    },
     request,
     alertOnFailure: action === "update",
     // last.json keeps the last real outcome instead of a batched run every 10 minutes.
