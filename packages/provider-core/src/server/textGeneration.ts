@@ -135,7 +135,6 @@ export interface DayReviewModelFinding {
   readonly threadId: string;
   readonly evidence: string;
   readonly suggestedAction: string;
-  readonly bot?: string | undefined;
 }
 
 // nuko: A summary rewrite can outlast the runner's default limit, so its caller sets the bound.

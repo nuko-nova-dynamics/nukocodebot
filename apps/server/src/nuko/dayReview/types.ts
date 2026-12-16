@@ -89,17 +89,6 @@ export interface DayReviewCollection {
   readonly previousFailure: string | null;
 }
 
-export interface DayReviewWorkerThread {
-  readonly machine: string;
-  readonly threadId: string;
-  readonly title: string;
-  readonly isBot: boolean;
-  readonly launchedBy: DayReviewThread["launchedBy"];
-  readonly instanceId: string | null;
-  readonly model: string | null;
-  readonly effort: string | null;
-}
-
 export interface DayReviewFinding {
   readonly kind: string;
   readonly severity: DayReviewSeverity;
@@ -113,7 +102,6 @@ export interface DayReviewFinding {
   readonly fingerprint: string;
   readonly threadIds?: ReadonlyArray<string | null> | undefined;
   readonly threadTitles?: ReadonlyArray<string | null> | undefined;
-  readonly ownerBotThreadId?: string | undefined;
 }
 
 export interface DayReviewCall {
@@ -177,5 +165,4 @@ export interface DayReviewRecord {
   readonly notChecked: ReadonlyArray<string>;
   /** Absent on records saved before the nightly memory cleanup. */
   readonly resolved?: ReadonlyArray<DayReviewResolved>;
-  readonly workers?: ReadonlyArray<DayReviewWorkerThread>;
 }

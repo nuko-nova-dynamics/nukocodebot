@@ -14,16 +14,15 @@ import { ensureRsiTables, upsertWeakness } from "../rsi/store.ts";
 import {
   collectLinkedMachine,
   collectLocalMachine,
+  collectLocalThreads,
   type LeftoverProbe,
   type LinkedReader,
   reviewField,
 } from "./collector.ts";
 import { botStandingRuleFindings, mechanicalFindings } from "./findings.ts";
 import {
-  claimPrivateEvidence,
   DAY_REVIEW_DEFAULT_CHUNK_CHARS,
   DAY_REVIEW_DEFAULT_MAX_CHUNKS,
-  type DayReviewBotPreferences,
   type DayReviewGenerate,
   mergeDayReviewFindings,
   planDayReviewChunks,
@@ -32,7 +31,6 @@ import {
 import {
   ensureDayReviewTable,
   findDayReview,
-  findDayReviewForNight,
   previousDayReview,
   readRsiSent,
   recentDayReviews,
@@ -85,7 +83,6 @@ export interface DayReviewInput {
   readonly linked: LinkedReader | null;
   readonly standingRules: string;
   readonly botStandingRules?: string | undefined;
-  readonly botPreferences?: ReadonlyArray<DayReviewBotPreferences> | undefined;
   readonly probeLeftovers?: LeftoverProbe | undefined;
   /**
    * The ids of Nuko's instabox boxes that are running, from `instabox ls` (which wakes nothing);
@@ -241,45 +238,125 @@ const buildRecord = (
         : []),
     ],
     resolved: resolvedWork(progress.machines),
-    workers: progress.machines.flatMap((machine) =>
-      machine.threads.map((thread) => ({
-        machine: machine.machine,
-        threadId: thread.threadId,
-        title: thread.title,
-        isBot: thread.isBot,
-        launchedBy: thread.launchedBy,
-        instanceId: thread.instanceId,
-        model: thread.model,
-        effort: thread.effort,
-      })),
-    ),
   };
 };
 
-const withBotStandingRuleFindings = (
-  record: DayReviewRecord,
-  botThreadId: string,
-  botStandingRules: string | undefined,
-): {
-  readonly record: DayReviewRecord;
-  readonly sharedFindings: ReadonlyArray<DayReviewFinding>;
-} => {
-  const sharedFindings = claimPrivateEvidence(record.findings);
-  const visible = sharedFindings.filter(
-    (finding) => finding.ownerBotThreadId === undefined || finding.ownerBotThreadId === botThreadId,
-  );
-  const extra = botStandingRuleFindings(record.workers ?? [], botStandingRules ?? "");
-  const findings = mergeDayReviewFindings([...visible, ...extra]);
+const OWN_REVIEW_MAX_CHUNKS = 3;
+const OWN_REVIEW_TIME_CAP_MS = 60_000;
+
+const sharedNightId = (startedAt: string) => `day-review-night:${ownerDayKey(startedAt)}`;
+
+interface OwnReview {
+  readonly findings: ReadonlyArray<DayReviewFinding>;
+  readonly calls: ReadonlyArray<DayReviewCall>;
+  readonly notChecked: ReadonlyArray<string>;
+}
+
+const reviewOwnPreferences = Effect.fn("DayReview.ownPreferences")(function* (
+  input: DayReviewInput,
+  shared: DayReviewRecord,
+) {
+  const rules = input.botStandingRules ?? "";
+  const findings: Array<DayReviewFinding> = [];
+  const calls: Array<DayReviewCall> = [];
+  const notChecked: Array<string> = [];
+  if (rules.trim() === "") return { findings, calls, notChecked } satisfies OwnReview;
+  const machine = machineLabel(input.machine);
+  const run = Effect.gen(function* () {
+    const threads = (yield* collectLocalThreads(input.sql, {
+      machine,
+      environmentId: input.environmentId,
+      windowStart: shared.windowStart,
+      windowEnd: shared.windowEnd,
+    })).filter((thread) => thread.launcherBotThreadId === input.botThreadId);
+    findings.push(...botStandingRuleFindings(threads, rules));
+    if (threads.length === 0) return;
+    if (input.generate === null || input.primary === null) {
+      notChecked.push("not checked: this Bot's preferences: no model is available");
+      return;
+    }
+    const machines: ReadonlyArray<DayReviewMachine> = [
+      {
+        machine,
+        environmentId: input.environmentId,
+        reachable: true,
+        error: null,
+        threads,
+        routineRuns: [],
+        leftovers: [],
+        leftoverChecks: [],
+      },
+    ];
+    const plan = planDayReviewChunks(machines, {
+      chunkChars: input.chunkChars ?? DAY_REVIEW_DEFAULT_CHUNK_CHARS,
+      maxChunks: Math.min(OWN_REVIEW_MAX_CHUNKS, input.maxChunks ?? DAY_REVIEW_DEFAULT_MAX_CHUNKS),
+      standingRules: rules,
+      windowStart: shared.windowStart,
+      windowEnd: shared.windowEnd,
+    });
+    if (plan.omittedThreads > 0) {
+      notChecked.push(
+        `not model-reviewed for this Bot's preferences: ${plan.omittedThreads} threads over the call budget`,
+      );
+    }
+    yield* runDayReviewModelPass({
+      plan,
+      machines,
+      standingRules: rules,
+      windowStart: shared.windowStart,
+      windowEnd: shared.windowEnd,
+      primary: input.primary,
+      fallback: input.fallback,
+      generate: input.generate,
+      onCall: (call, found) => {
+        calls.push(call);
+        findings.push(...found);
+      },
+    });
+  });
+  const capMs =
+    input.computeDeadlineMs === undefined
+      ? OWN_REVIEW_TIME_CAP_MS
+      : Math.min(
+          OWN_REVIEW_TIME_CAP_MS,
+          input.computeDeadlineMs - (yield* Clock.currentTimeMillis),
+        );
+  const outcome = yield* (
+    capMs <= 0 ? Effect.succeedNone : run.pipe(Effect.timeoutOption(capMs))
+  ).pipe(Effect.exit);
+  if (outcome._tag === "Failure") {
+    notChecked.push(`not checked: this Bot's preferences: ${errorText(outcome.cause)}`);
+  } else if (Option.isNone(outcome.value)) {
+    notChecked.push("not checked: this Bot's preferences: the review deadline was reached");
+  }
+  const failed = calls.filter((call) => call.error !== null).length;
+  if (failed > 0 && failed === calls.length) {
+    notChecked.push(
+      `not checked: this Bot's preferences: ${calls.findLast((call) => call.error !== null)?.error ?? "the model calls failed"}`,
+    );
+  }
+  return { findings: withoutSecrets(findings), calls, notChecked } satisfies OwnReview;
+});
+
+const botRecord = (
+  input: DayReviewInput,
+  shared: DayReviewRecord,
+  sharedCalls: ReadonlyArray<DayReviewCall>,
+  own: OwnReview,
+): DayReviewRecord => {
+  const findings = mergeDayReviewFindings([...shared.findings, ...own.findings]);
   return {
-    record: {
-      ...record,
-      findings,
-      machines: record.machines.map((machine) => ({
-        ...machine,
-        findings: findings.filter((finding) => finding.machine === machine.machine).length,
-      })),
-    },
-    sharedFindings,
+    ...shared,
+    occurrenceId: input.occurrenceId,
+    taskId: input.taskId,
+    botThreadId: input.botThreadId,
+    findings,
+    calls: [...sharedCalls, ...own.calls],
+    machines: shared.machines.map((machine) => ({
+      ...machine,
+      findings: findings.filter((finding) => finding.machine === machine.machine).length,
+    })),
+    notChecked: [...shared.notChecked, ...own.notChecked],
   };
 };
 
@@ -428,16 +505,6 @@ const reviewWindowStart = (
       ? previous.windowStart
       : previous.startedAt);
 
-const promptBotPreferences = (
-  input: Pick<DayReviewInput, "botThreadId" | "botStandingRules" | "botPreferences">,
-): ReadonlyArray<DayReviewBotPreferences> => {
-  const entries = (input.botPreferences ?? []).filter((entry) => entry.rules.trim() !== "");
-  const current = input.botStandingRules ?? "";
-  return current.trim() === "" || entries.some((entry) => entry.botThreadId === input.botThreadId)
-    ? entries
-    : [...entries, { botThreadId: input.botThreadId, bot: input.botThreadId, rules: current }];
-};
-
 /**
  * Runs the review and returns its record. It writes nothing: the stage saves the record, and the
  * dry run writes it to a file.
@@ -465,7 +532,6 @@ export const computeDayReview = Effect.fn("DayReview.compute")(function* (
     modelError: null,
   };
 
-  const botPreferences = promptBotPreferences(input);
   const run = Effect.gen(function* () {
     progress.machines = yield* collect(input, windowStart);
     const collection: DayReviewCollection = {
@@ -483,7 +549,6 @@ export const computeDayReview = Effect.fn("DayReview.compute")(function* (
       chunkChars: input.chunkChars ?? DAY_REVIEW_DEFAULT_CHUNK_CHARS,
       maxChunks: input.maxChunks ?? DAY_REVIEW_DEFAULT_MAX_CHUNKS,
       standingRules: input.standingRules,
-      botPreferences,
       windowStart,
       windowEnd: input.startedAt,
       triage: {
@@ -921,41 +986,38 @@ const reviewStage = Effect.fn("DayReview.stage")(function* (input: DayReviewInpu
     yield* deliverToRsi(input.sql, existing);
     return dayReviewSection(existing);
   }
-  const shared = yield* findDayReviewForNight(
-    input.sql,
-    ownerDayKey(input.startedAt),
-    input.occurrenceId,
-  ).pipe(Effect.orElseSucceed(() => null));
+  const shared = yield* findDayReview(input.sql, sharedNightId(input.startedAt)).pipe(
+    Effect.orElseSucceed(() => null),
+  );
   if (shared !== null) {
-    const evaluated = withBotStandingRuleFindings(
-      shared,
-      input.botThreadId,
-      input.botStandingRules,
-    );
-    const reused = yield* saveDayReview(
-      input.sql,
-      {
-        ...evaluated.record,
-        occurrenceId: input.occurrenceId,
-        taskId: input.taskId,
-        botThreadId: input.botThreadId,
-        calls: [],
-      },
-      evaluated.sharedFindings,
-    );
+    const own = yield* reviewOwnPreferences(input, shared);
+    const reused = yield* saveDayReview(input.sql, botRecord(input, shared, [], own));
     yield* deliverToRsi(input.sql, reused);
     return dayReviewSection(reused);
   }
   const previous = yield* previousDayReview(input.sql, input.taskId, input.occurrenceId).pipe(
     Effect.orElseSucceed(() => null),
   );
-  const computed = yield* computeDayReview(input, previous);
-  const evaluated = withBotStandingRuleFindings(
-    computed,
-    input.botThreadId,
-    input.botStandingRules,
+  const ownReserveMs =
+    (input.botStandingRules ?? "").trim() === "" || input.computeDeadlineMs === undefined
+      ? 0
+      : OWN_REVIEW_TIME_CAP_MS;
+  const computed = yield* computeDayReview(
+    input.computeDeadlineMs === undefined
+      ? input
+      : { ...input, computeDeadlineMs: input.computeDeadlineMs - ownReserveMs },
+    previous,
   );
-  const saved = yield* saveDayReview(input.sql, evaluated.record, evaluated.sharedFindings);
+  if (computed.status !== "failed" && computed.status !== "timed_out") {
+    yield* saveDayReview(input.sql, {
+      ...computed,
+      occurrenceId: sharedNightId(computed.startedAt),
+      taskId: "",
+      botThreadId: "",
+    }).pipe(Effect.ignore);
+  }
+  const own = yield* reviewOwnPreferences(input, computed);
+  const saved = yield* saveDayReview(input.sql, botRecord(input, computed, computed.calls, own));
   yield* deliverToRsi(input.sql, saved);
   return dayReviewSection(saved);
 });
