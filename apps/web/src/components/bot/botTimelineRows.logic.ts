@@ -817,7 +817,7 @@ export interface BotChatLine {
 export type BotChatEntry =
   | BotChatLine
   | { readonly role: "sent-to-user"; readonly runId: string | null }
-  | { readonly role: "work" };
+  | { readonly role: "work"; readonly runId?: string | null | undefined };
 
 /**
  * Which replies the Bot's chat shows: those `nukoBotReplies` picks, in turns the user or another
@@ -845,7 +845,7 @@ export function botChatRules(
   const classified = nukoExtractPeerChat(
     lines.map((line): NukoPeerScanEntry => {
       if (line.role === "sent-to-user") return { kind: "sent-to-user", runId: line.runId };
-      if (line.role === "work") return { kind: "work" };
+      if (line.role === "work") return { kind: "work", runId: line.runId };
       if (line.role === "user") {
         return {
           kind: "user",

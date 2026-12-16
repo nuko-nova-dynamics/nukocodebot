@@ -91,7 +91,7 @@ export function nukoBotLibrarySources(
       item.type !== "todo_list" &&
       item.type !== "checkpoint"
     ) {
-      lines.push({ role: "work" });
+      lines.push({ role: "work", runId: item.runId });
     }
   }
   const rules = botChatRules(lines, greets, chatRunIds, finalAnswerOnlyRunIds);
