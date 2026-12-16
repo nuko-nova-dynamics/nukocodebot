@@ -254,7 +254,7 @@ interface OwnReview {
 
 const reviewOwnPreferences = Effect.fn("DayReview.ownPreferences")(function* (
   input: DayReviewInput,
-  shared: DayReviewRecord,
+  window: { readonly windowStart: string; readonly windowEnd: string },
 ) {
   const rules = input.botStandingRules ?? "";
   const findings: Array<DayReviewFinding> = [];
@@ -267,8 +267,8 @@ const reviewOwnPreferences = Effect.fn("DayReview.ownPreferences")(function* (
     const threads = (yield* collectLocalThreads(input.sql, {
       machine,
       environmentId: input.environmentId,
-      windowStart: shared.windowStart,
-      windowEnd: shared.windowEnd,
+      windowStart: window.windowStart,
+      windowEnd: window.windowEnd,
     })).filter((thread) => thread.launcherBotThreadId === input.botThreadId);
     findings.push(...botStandingRuleFindings(threads, rules));
     if (threads.length === 0) return;
@@ -292,8 +292,8 @@ const reviewOwnPreferences = Effect.fn("DayReview.ownPreferences")(function* (
       chunkChars: input.chunkChars ?? DAY_REVIEW_DEFAULT_CHUNK_CHARS,
       maxChunks: Math.min(OWN_REVIEW_MAX_CHUNKS, input.maxChunks ?? DAY_REVIEW_DEFAULT_MAX_CHUNKS),
       standingRules: rules,
-      windowStart: shared.windowStart,
-      windowEnd: shared.windowEnd,
+      windowStart: window.windowStart,
+      windowEnd: window.windowEnd,
     });
     plannedChunkIds.push(...plan.chunks.map((chunk) => chunk.index));
     if (plan.omittedThreads > 0) {
@@ -305,8 +305,8 @@ const reviewOwnPreferences = Effect.fn("DayReview.ownPreferences")(function* (
       plan,
       machines,
       standingRules: rules,
-      windowStart: shared.windowStart,
-      windowEnd: shared.windowEnd,
+      windowStart: window.windowStart,
+      windowEnd: window.windowEnd,
       primary: input.primary,
       fallback: input.fallback,
       generate: input.generate,
@@ -1002,7 +1002,13 @@ const reviewStage = Effect.fn("DayReview.stage")(function* (input: DayReviewInpu
     Effect.orElseSucceed(() => null),
   );
   if (shared !== null) {
-    const own = yield* reviewOwnPreferences(input, shared);
+    const ownPrevious = yield* previousDayReview(input.sql, input.taskId, input.occurrenceId).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    const own = yield* reviewOwnPreferences(input, {
+      windowStart: reviewWindowStart(input, ownPrevious),
+      windowEnd: shared.windowEnd,
+    });
     const reused = yield* saveDayReview(input.sql, botRecord(input, shared, [], own));
     yield* deliverToRsi(input.sql, reused);
     return dayReviewSection(reused);

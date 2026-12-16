@@ -1572,6 +1572,72 @@ describe("day review stage", () => {
   );
 
   it.effect(
+    "reviews a Bot's preferences from its own last review when it reuses the shared night",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureDayReviewTable(sql);
+        yield* insertThread(sql, {
+          id: "thread:bot-a",
+          title: "Alpha",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+          payload: { botConfig: {}, lineage: { parentThreadId: null } },
+        });
+        yield* seedBotThreads(sql, "thread:bot-a", [
+          { id: "thread:missed-night", title: "Missed night worker", text: "ran on max effort" },
+        ]);
+        const empty = {
+          error: null,
+          findings: [],
+          calls: [],
+          machines: [],
+          notChecked: [],
+        } as const;
+        yield* saveDayReview(sql, {
+          ...empty,
+          occurrenceId: "occ:own-window-previous",
+          taskId: "task:own-window",
+          botThreadId: "thread:bot-a",
+          windowStart: "2026-12-08T08:00:00.000Z",
+          windowEnd: SINCE,
+          startedAt: SINCE,
+          finishedAt: SINCE,
+          status: "completed",
+        });
+        yield* saveDayReview(sql, {
+          ...empty,
+          occurrenceId: `day-review-night:${ownerDayKey(UNTIL)}`,
+          taskId: "",
+          botThreadId: "",
+          windowStart: "2026-12-09T23:00:00.000Z",
+          windowEnd: UNTIL,
+          startedAt: UNTIL,
+          finishedAt: UNTIL,
+          status: "completed",
+        });
+        const preference = "Alpha preference: never use max effort.";
+        const prompts: Array<string> = [];
+        yield* runDayReviewStage(
+          baseInput(sql, {
+            occurrenceId: "occ:own-window",
+            taskId: "task:own-window",
+            botThreadId: "thread:bot-a",
+            windowStart: undefined,
+            botStandingRules: preference,
+            generate: ({ prompt }) =>
+              Effect.sync(() => {
+                prompts.push(prompt);
+                return { findings: [] };
+              }),
+          }),
+        );
+        assert.strictEqual(prompts.length, 1);
+        assert.include(prompts[0]!, preference);
+        assert.include(prompts[0]!, "thread:missed-night");
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect(
     "keeps shared and private findings of the same kind on the same thread in the record and RSI",
     () =>
       Effect.gen(function* () {
