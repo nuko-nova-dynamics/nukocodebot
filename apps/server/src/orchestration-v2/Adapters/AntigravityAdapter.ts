@@ -2,7 +2,6 @@ import {
   ANTIGRAVITY_DEFAULT_MODEL,
   ProviderDriverKind,
   ProviderInstanceId,
-  type OrchestrationV2ProviderCapabilities,
   type ProviderSetupError,
 } from "@t3tools/contracts";
 import type { SelfInvocation } from "@t3tools/shared/nodeRuntime";
@@ -64,13 +63,12 @@ import {
 } from "../../provider/acp/AntigravityProtocol.ts";
 import { isAntigravitySignInRequiredError } from "../../provider/antigravityAuthSupport.ts";
 import {
-  AcpProviderCapabilities,
   makeAcpAdapter,
   type AcpAdapterFlavor,
   type AcpAdapterRuntimeInput,
 } from "@t3tools/provider-acp/server/adapter";
 
-const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
+import { AntigravityProviderCapabilities } from "../../provider/acp/AntigravityConfig.ts";
 
 const ANTIGRAVITY_EXPIRED_TOKEN_PATTERN =
   /oauth2:\s*token expired(?:\s+and\s+refresh token is not set)?/i;
@@ -139,23 +137,8 @@ function readExternalOnlyAntigravityToken(
   );
 }
 
-const AntigravityProviderCapabilities = {
-  ...AcpProviderCapabilities,
-  sessions: {
-    ...AcpProviderCapabilities.sessions,
-    supportsModelSwitchInSession: true,
-    supportsRuntimeModeSwitchInSession: true,
-  },
-  tools: {
-    ...AcpProviderCapabilities.tools,
-    supportsMcpTools: true,
-    supportsBackgroundWait: true,
-  },
-  subagents: {
-    ...AcpProviderCapabilities.subagents,
-    supportsSubagents: true,
-  },
-} satisfies OrchestrationV2ProviderCapabilities;
+const ANTIGRAVITY_IDLE_TIMEOUT_MS = 30 * 60_000;
+const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
 
 /** Thread variables reach the driver here; `makeAntigravityAcpRuntime` never reads them. */
 export type AntigravityAdapterRuntimeInput = Omit<
@@ -396,6 +379,7 @@ export function makeAntigravityAcpAdapterFlavor(
       ),
     // Loading history replays tool calls; resume avoids replay.
     preferResumeSession: true,
+    idleTimeoutMs: ANTIGRAVITY_IDLE_TIMEOUT_MS,
     // agy auto-resumes interrupted sessions during startup before session/resume attaches T3 MCP;
     // cancelling before the restart continuation keeps MCP tools bound to the resumed turn.
     cancelResumedSessionBeforeRestartContinuation: true,

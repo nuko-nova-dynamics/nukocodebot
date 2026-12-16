@@ -8244,6 +8244,8 @@
   "455a49ba1fb24aef": "Ny terminal",
   "cbbd08753f9cc234": ["Stäng terminal (", ["shortcut"], ")"],
   "c058cbab7f260701": "Stäng terminal",
+  "f438fadd0a448d3c": ["Dölj terminal (", ["shortcut"], ")"],
+  "e78f574e0e98f656": "Dölj terminal",
   "9b1326a11cfe3308": "Inga terminalsessioner för den här tråden än.",
   "f49a87f1d9610d58": "Körs när en worktree-tråd startar och när dess mapp återställs",
   "98afc858aabb8604": "Körs när en tråds worktree tas bort",
@@ -10679,6 +10681,8 @@
   "92347683e33e9f02": "Vidarebefordra till den här datorn, för alla appar här",
   "3c7763243445b28d": "Stoppa server",
   "98221e86b713e652": "Kontrollerar…",
+  "ff976e49bb9e1b0c": "Den här tråden lämnade sin grupp.",
+  "50cf25ab931ae0ef": "Dess arbetare stannade i det gamla projektet och togs ur gruppen.",
   "82bae19370780d87": "Kontrollera igen",
   "16a8dea865f34121": "Målprojekt",
   "0ee67c40e79362f8": "Arbetsmappen saknas",
@@ -16954,6 +16958,8 @@
   "7e162f5e585f704e": "Tråd: stoppa",
   "fc6b079f314157b8": "Tråd: föregående",
   "1c49865d3474a6fc": "Tråd: nästa",
+  "b81f5fc9003057ee": "Tråd: föregående omgång",
+  "173fd40dfa216f55": "Tråd: nästa omgång",
   "30d79ff11cedf981": "Tråd: Växla mellan läst och oläst",
   "f3d8f81de0f3f663": "Tråd: markera som klar",
   "81af34b9e2bb4ed7": "Tråd: fäst",
@@ -22920,7 +22926,6 @@
     ]
   ],
   "c9dfe145a351c5d0": "Hemskärmswidget",
-  "c815855843a80f39": "Home Screen widgets aren't supported on this platform. The next version of the Nuko phone app can add this widget.",
   "a0a40e4f3b7652dd": ["Poster i ", ["label"]],
   "6bfbb7478e35f0f6": "ordlistan",
   "08af79b31299d04c": [
@@ -22940,6 +22945,10 @@
       ]
     }
   ],
+  "1d39176684bf17b3": "Det gick inte att infoga färdighetens instruktioner. Välj en fullständig, läsbar lokal färdighetsfil.",
+  "215ec8bfe5df602c": "Infogar fortfarande färdighetens instruktioner i det här meddelandet.",
+  "3f03e263cdc77407": "Skicka igen när de visas i utkastet.",
+  "c815855843a80f39": "Home Screen widgets aren't supported on this platform. The next version of the Nuko phone app can add this widget.",
   "2e02617bdccc0442": [["organization"], " hanterar uppdateringar av Nuko."],
   "e7888d932bf9926f": [
     ["organization"],
