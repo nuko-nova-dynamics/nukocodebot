@@ -311,7 +311,28 @@ const EXPLICIT_DELEGATE_LEAD_RE =
 const AMBIGUOUS_MODEL_NICKNAME_RE = /\b(?:astra|sol|terra|luna)\b/giu;
 
 const AMBIGUOUS_NICKNAME_LEAD_RE =
-  /^(?:ask|have|delegate|assign|send\s+(?:this|it)\s+to|(?:run|launch|start|do)\s+(?:a\s+|an\s+|the\s+)?(?:panel|comparison|review|pass|check|eval)\b)/iu;
+  /^(?:ask|delegate|assign|send\s+(?:this|it)\s+to|(?:run|launch|start|do)\s+(?:a\s+|an\s+|the\s+)?(?:panel|comparison|review|pass|check|eval)\b)/iu;
+
+const AMBIGUOUS_NICKNAME_HAVE_LEAD_RE = /^have\b/iu;
+
+const AMBIGUOUS_NICKNAME_MODEL_LEAD_RE = /\bmodel\s+$/iu;
+
+const NICKNAME_WORK_VERB =
+  "(?:review|check|audit|look|verify|confirm|weigh|test|compare|read|go\\s+over|take\\s+a\\s+look)";
+
+const AMBIGUOUS_NICKNAME_ASK_SUFFIX_RE = new RegExp(
+  `^\\s*(?:to\\s+\\w|${NICKNAME_WORK_VERB}\\b|[,.;:!?]|$)`,
+  "iu",
+);
+
+const AMBIGUOUS_NICKNAME_HAVE_SUFFIX_RE = new RegExp(`^\\s*${NICKNAME_WORK_VERB}\\b`, "iu");
+
+function ambiguousNicknameRequested(lead: string, suffix: string): boolean {
+  if (AMBIGUOUS_NICKNAME_MODEL_LEAD_RE.test(lead)) return true;
+  if (AMBIGUOUS_NICKNAME_HAVE_LEAD_RE.test(lead))
+    return AMBIGUOUS_NICKNAME_HAVE_SUFFIX_RE.test(suffix);
+  return AMBIGUOUS_NICKNAME_LEAD_RE.test(lead) && AMBIGUOUS_NICKNAME_ASK_SUFFIX_RE.test(suffix);
+}
 
 function namesOnlyAmbiguousNicknames(listText: string): boolean {
   const withoutNicknames = listText.replace(AMBIGUOUS_MODEL_NICKNAME_RE, " ");
@@ -342,7 +363,13 @@ function explicitRequestedFamiliesInOwnerMessage(ownerMessage: string): Set<Name
       continue;
     }
     const listText = match[1] ?? "";
-    if (namesOnlyAmbiguousNicknames(listText) && !AMBIGUOUS_NICKNAME_LEAD_RE.test(match[0])) {
+    if (
+      namesOnlyAmbiguousNicknames(listText) &&
+      !ambiguousNicknameRequested(
+        match[0].slice(0, match[0].length - listText.length),
+        clauseSuffix,
+      )
+    ) {
       continue;
     }
     for (const family of matchFamiliesInListText(listText)) {

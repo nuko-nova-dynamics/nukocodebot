@@ -757,6 +757,23 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     expect(opus.ok).toBe(false);
     if (!opus.ok) expect(opus.code).toBe("named_model_mismatch");
 
+    for (const ownerMessage of [
+      "Use the model Astra for this review.",
+      "Have Astra review the schema.",
+    ]) {
+      const neon = evaluateThreadLaunchPreAction({
+        title: "Review the implementation",
+        brief: "Review the implementation and report findings.",
+        ownerMessage,
+        requestedProviderInstanceId: "antigravity",
+        requestedModel: "gemini-4-neon",
+        requestedDriverKind: "antigravity",
+        constitution,
+        worldFacts,
+      });
+      expect(neon.ok).toBe(false);
+    }
+
     for (const name of ["Sol", "Terra", "Luna"]) {
       expect(
         evaluateThreadLaunchPreAction({
@@ -776,6 +793,9 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       "Use sol for sun and luna for moon in the Spanish flashcards.",
       "Use Astra DB for storage.",
       "Run terra on the old maps.",
+      "We already have Astra DB for storage. Review the schema.",
+      "We have SOL in the wallet. Check the balance.",
+      "Ask Luna (a person) about dinner.",
     ]) {
       expect(
         evaluateThreadLaunchPreAction({
