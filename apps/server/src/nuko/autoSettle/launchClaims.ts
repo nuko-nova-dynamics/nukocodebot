@@ -76,7 +76,10 @@ export const deliverLaunchNotice = Effect.fn("deliverLaunchNotice")(function* (
     const woke = yield* bots
       .wakeLinkedLaunch({
         botThreadId: callerId,
-        key: encodeWakeKey([environmentId ?? "here", threadId, callerId, `run:${noticeRunId}`]),
+        key:
+          environmentId === undefined
+            ? `run:${noticeRunId}:${callerId}`
+            : encodeWakeKey([environmentId, threadId, callerId, `run:${noticeRunId}`]),
         text,
         notification,
         ends: [],

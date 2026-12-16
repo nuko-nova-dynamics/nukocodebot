@@ -13,6 +13,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { expect, it } from "@effect/vitest";
 import { BotService, type BotWake } from "../bots/BotService.ts";
 import { makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
+import { completeFixtureMilestone } from "../bots/BotService.testkit.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { deliverLaunchNotice } from "./autoSettle/launchClaims.ts";
@@ -1686,5 +1687,147 @@ it.effect.each(["notice", "watch"])(
       expect(orchestration.sent[1]?.text).toContain("Linked worker's turn completed");
       expect(yield* bots.watches(leader.id)).toEqual([]);
     }).pipe(provideBots(orchestration), Effect.ensuring(resetBoxRuntime));
+  },
+);
+
+it.effect(
+  "a question found after a Bot box completion notice went out releases no other batch",
+  () => {
+    const orchestration = makeOrchestration();
+    const leader = orchestration.addThread(botThreadId, {
+      botConfig: { enabled: true, muteChildren: false },
+    });
+    return Effect.gen(function* () {
+      const bots = yield* BotService;
+      const threads = yield* ThreadManagementService;
+      const asking = {
+        ...target,
+        threadId: ThreadId.make("sent-question-worker"),
+        runId: RunId.make("sent-question-run"),
+      };
+      const held = {
+        ...target,
+        threadId: ThreadId.make("sent-question-held"),
+        runId: RunId.make("sent-question-held-run"),
+      };
+      const last = {
+        ...target,
+        threadId: ThreadId.make("sent-question-last"),
+        runId: RunId.make("sent-question-last-run"),
+      };
+      const completed = (runId: RunId, at: string) =>
+        worker([run(runId, 1, "completed", at)], {
+          latestRunId: runId,
+          activeRunId: null,
+          pendingBackgroundTasks: [],
+        });
+      const follow = (watched: typeof asking, read: ReturnType<typeof worker>) =>
+        followLinkedWorker(
+          { readThread: () => Effect.succeed(read) },
+          bots,
+          scope,
+          leader.id,
+          watched,
+        );
+      yield* bots.addWatch(leader.id, { ...asking, reason: "launched" });
+      const registered = yield* registerBotBoxNotice(leader.id, (launched, environmentId) =>
+        deliverLaunchNotice(
+          threads,
+          leader.id,
+          launched.threadId,
+          launched.runId,
+          "completed",
+          environmentId,
+          launched.link,
+          undefined,
+          bots,
+        ).pipe(Effect.orDie),
+      );
+      expect(registered).toBeDefined();
+      yield* registered!(
+        {
+          threadId: asking.threadId,
+          projectId: ProjectId.make("project:a"),
+          runId: asking.runId,
+          link: "t3-thread://sent-question-worker",
+        },
+        asking.environmentId,
+      );
+      expect(orchestration.sent).toHaveLength(1);
+      expect(orchestration.sent[0]?.text).toContain(`t3_thread_read threadId ${asking.threadId}`);
+
+      yield* bots.watchBatch(leader.id, [
+        { environmentId: held.environmentId, threadId: held.threadId },
+        { environmentId: last.environmentId, threadId: last.threadId },
+      ]);
+      yield* bots.addWatch(leader.id, { ...held, reason: "launched" });
+      yield* bots.addWatch(leader.id, { ...last, reason: "launched" });
+      yield* follow(held, completed(held.runId, "2026-12-14T08:00:01.000Z"));
+      expect(orchestration.sent).toHaveLength(1);
+
+      const askingRun = {
+        ...run(asking.runId, 1, "completed", "2026-12-14T08:00:00.000Z"),
+        nukoReplyOrigin: "watcher" as const,
+        nukoReplyAsks: true,
+      };
+      const question = worker([askingRun], {
+        latestRunId: asking.runId,
+        activeRunId: null,
+        pendingBackgroundTasks: [],
+      });
+      yield* follow(asking, question);
+      expect(orchestration.sent).toHaveLength(1);
+      expect(orchestration.dispatched).toEqual([]);
+      expect(
+        (yield* bots.watches(leader.id)).map((watch) => "threadId" in watch && watch.threadId),
+      ).toEqual([last.threadId]);
+
+      yield* follow(last, completed(last.runId, "2026-12-14T08:00:02.000Z"));
+      expect(orchestration.sent).toHaveLength(2);
+      expect(orchestration.sent[1]?.text).toContain(held.threadId);
+      expect(orchestration.sent[1]?.text).toContain(last.threadId);
+      expect(yield* bots.watches(leader.id)).toEqual([]);
+    }).pipe(provideBots(orchestration), Effect.ensuring(resetBoxRuntime));
+  },
+);
+
+it.effect.each(["notice", "settlement"])(
+  "a Bot's local grouped worker launched with notifyOnCompletion wakes it once when the %s arrives first",
+  (first: string) => {
+    const orchestration = makeOrchestration();
+    const leader = orchestration.addThread(botThreadId, {
+      botConfig: { enabled: true, muteChildren: false },
+    });
+    const local = orchestration.addThread("local-notice-worker", {
+      groupedUnderThreadId: leader.id,
+    });
+    return Effect.gen(function* () {
+      const bots = yield* BotService;
+      const threads = yield* ThreadManagementService;
+      const settled = yield* completeFixtureMilestone("local-notice", local.id);
+      if (settled.type !== "thread.run_settled") return yield* Effect.die("expected a settlement");
+      const notice = deliverLaunchNotice(
+        threads,
+        leader.id,
+        local.id,
+        settled.runId,
+        "completed",
+        undefined,
+        "t3-thread://local-notice-worker",
+        undefined,
+        bots,
+        settled.runId,
+      );
+      const settlement = bots.handleMilestone(settled);
+      if (first === "notice") {
+        yield* notice;
+        yield* settlement;
+      } else {
+        yield* settlement;
+        yield* notice;
+      }
+      expect(orchestration.sent.map((message) => message.threadId)).toEqual([leader.id]);
+      expect(orchestration.dispatched).toEqual([]);
+    }).pipe(provideBots(orchestration));
   },
 );
