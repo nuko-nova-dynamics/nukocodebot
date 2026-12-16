@@ -17,7 +17,7 @@ export const NUKO_BOT_SKILL_LISTING_BUDGET_FRACTION_ENV = "NUKO_BOT_SKILL_LISTIN
 
 const isFraction = Schema.is(NukoBotSkillListingBudgetFraction);
 
-export const nukoBotSkillListingBudgetFraction = (
+const nukoBotSkillListingBudgetFraction = (
   setting: number,
   env: NodeJS.ProcessEnv = process.env,
 ): number => {
