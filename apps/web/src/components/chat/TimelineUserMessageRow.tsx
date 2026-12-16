@@ -22,7 +22,8 @@ import {
   splitUserMessageFileQuotes,
 } from "@t3tools/client-runtime/user-message";
 import { Link } from "@tanstack/react-router";
-import { useQuietThreadShell } from "../../state/entities";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell"; // nuko:
+import { useQuietThreadShellSelector } from "../../state/entities";
 import { useEnvironment, useEnvironmentMachines } from "../../state/environments";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { useEnvironmentQuery } from "../../state/query";
@@ -116,6 +117,17 @@ const MEDIA_EDGE_CLASS_NAME =
 
 // A scroller's own border-radius does not clip its classic scrollbar; an ancestor's clip does.
 const FOLDED_BODY_CLIP_CLASS_NAME = "overflow-hidden rounded-b-2xl";
+
+const selectShellTitle = (shell: { readonly title: string } | null) =>
+  shell === null ? null : shell.title.trim();
+
+// nuko: a sender Bot's identity, read field by field so unrelated shell changes do not re-render.
+const selectSenderBotKind = (shell: EnvironmentThreadShell | null) =>
+  shell === null ? "unknown" : shell.botConfig == null ? "none" : "bot";
+const selectSenderBotAvatarShape = (shell: EnvironmentThreadShell | null) =>
+  shell?.botConfig?.avatar?.shape ?? null;
+const selectSenderBotAvatarColor = (shell: EnvironmentThreadShell | null) =>
+  shell?.botConfig?.avatar?.color ?? null;
 
 const BUBBLE_CHIP_CLASS_NAME =
   "[&_[data-slot=context-chip]]:[--context-chip-message-ink:var(--context-chip-message)]";
@@ -634,7 +646,28 @@ function UserTimelineRow({
   );
   const userMessage = resolveUserMessagePresentation(row.message);
   const fromAgent = userMessage.attribution === "agent";
-  const senderShell = useQuietThreadShell(fromAgent ? senderRef : null);
+  const senderShellRef = fromAgent ? senderRef : null;
+  const shellTitle = useQuietThreadShellSelector(senderShellRef, selectShellTitle);
+  // nuko: only the fields a sender Bot's identity needs, so other shell changes skip this row.
+  const senderBotKind = useQuietThreadShellSelector(senderShellRef, selectSenderBotKind);
+  const senderAvatarShape = useQuietThreadShellSelector(senderShellRef, selectSenderBotAvatarShape);
+  const senderAvatarColor = useQuietThreadShellSelector(senderShellRef, selectSenderBotAvatarColor);
+  const senderShell =
+    senderRef === null || senderBotKind === "unknown"
+      ? null
+      : {
+          id: senderRef.threadId,
+          title: shellTitle ?? "",
+          botConfig:
+            senderBotKind === "bot"
+              ? {
+                  avatar:
+                    senderAvatarShape !== null && senderAvatarColor !== null
+                      ? { shape: senderAvatarShape, color: senderAvatarColor }
+                      : undefined,
+                }
+              : null,
+        };
   // Another Bot talks like a person: its message shows in full under its name and avatar.
   const senderBot = fromAgent
     ? nukoSenderBot(
@@ -646,7 +679,7 @@ function UserTimelineRow({
   const folded = fromAgent && senderBot === null;
   const [expanded, setExpanded] = useState(false);
   const revealFoldRef = findRevealRef(() => setExpanded(true));
-  const senderTitle = senderShell?.title.trim() || row.message.linkedSender?.title.trim();
+  const senderTitle = shellTitle || row.message.linkedSender?.title.trim();
   const senderLabel =
     senderTitle || gt({ context: "sender of a message from another agent" })`Agent`;
   // Only an environment this client is connected to can open the sender's thread there.

@@ -3,9 +3,11 @@ import {
   DEFAULT_RSI_BEHAVIOR_POLICY,
   DEFAULT_RSI_DREAM_POLICY,
   DEFAULT_RSI_MEMORY_POLICY,
+  ModelSelection,
   type NukoBotQuestionAnswer,
   NukoRsiError,
   nukoIsBot,
+  nukoProviderTrouble,
   type ProjectId,
   type RsiAvoidedWorkKind,
   RsiBehaviorPolicy,
@@ -28,11 +30,13 @@ import {
   type RsiPolicyKind,
   type RsiRecipeSummary,
   type RsiWeaknessSource,
+  TextGenerationError,
   ThreadId,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -47,10 +51,16 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../../config.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
+import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { forkParkedFiber } from "../../serverActivation.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
+import { TextGenerators } from "../../textGeneration/TextGenerators.ts";
 import { NukoBotChat } from "../botChat/BotChatService.ts";
+import { canGenerateDayReview } from "../dayReview/generation.ts";
 import { NukoRestartPause } from "../restartPause.ts";
+import { makeRsiAutoVerifier, type RsiAutoVerifierDeps } from "./autoVerifier.ts";
 import {
   buildRsiApprovalCard,
   buildRsiRollbackCard,
@@ -87,6 +97,7 @@ import {
   assertIndependentVerifier,
   checkRsiAdoptionGate,
   checkRsiExperimentBudget,
+  checkRsiSpendBudget,
   classifyRsiRiskTier,
   extractTrustedScorecardMetrics,
   hasProvenMetricCostCut,
@@ -191,6 +202,7 @@ import {
   type RsiVerifierRunError,
   type RsiVerifierRunResult,
   type RsiVerifierStepOutcome,
+  type RsiVerifierUsage,
   getActiveVerifierExecutionElapsedMs,
   isRsiVerifierPrompt,
   isVerifierTerminalFailureStatus,
@@ -420,15 +432,20 @@ export interface RsiVerifyImprovementInput {
   readonly verdict: "approved" | "rejected";
   readonly notes?: string | null;
   readonly verifierRunRequestedAtIso?: string | undefined;
+  readonly expectUnboundAtRevision?: number | undefined;
 }
 
 export interface RsiRunVerificationInput {
   readonly botThreadId: ThreadId;
   readonly improvementId: string;
-  readonly run: () => Effect.Effect<RsiVerifierRunResult, RsiVerifierRunError>;
+  readonly run: (
+    item: RsiImprovement,
+    onUsage: (usage: RsiVerifierUsage) => void,
+  ) => Effect.Effect<RsiVerifierRunResult, RsiVerifierRunError>;
   readonly timeoutMs?: number | undefined;
   readonly verifierThreadId?: string | null | undefined;
   readonly verifierModel?: string | null | undefined;
+  readonly automatic?: boolean | undefined;
 }
 
 export interface RsiRecordVerifierFailureInput {
@@ -442,6 +459,10 @@ export interface RsiRecordVerifierFailureInput {
   readonly expectedApprovalRevision?: number | undefined;
   readonly expectedVerifierThreadId?: string | undefined;
   readonly expectedVerifierRunId?: string | undefined;
+  readonly expectUnboundAtRevision?: number | undefined;
+  readonly inputTokens?: number | undefined;
+  readonly outputTokens?: number | undefined;
+  readonly usdCost?: number | null | undefined;
 }
 
 export interface RsiExpectedCardGuard {
@@ -482,9 +503,7 @@ export interface RsiApplyApprovalCardAnswerResult {
 export interface RsiServiceOptions {
   readonly verifierTimeoutMs?: number | undefined;
   readonly pendingVerificationTimeoutMs?: number | undefined;
-  readonly runVerifier?:
-    | ((item: RsiImprovement) => Effect.Effect<RsiVerifierRunResult, RsiVerifierRunError>)
-    | undefined;
+  readonly runVerifier?: RsiRunVerificationInput["run"] | undefined;
 }
 
 export interface RsiAdoptImprovementInput {
@@ -867,6 +886,95 @@ const normalizeFingerprint = (domain: RsiDomain, title: string): string =>
     .replace(/^-+|-+$/gu, "")
     .slice(0, 80)}`;
 
+const decodeModelSelectionJson = Schema.decodeUnknownOption(Schema.fromJsonString(ModelSelection));
+
+const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* (
+  sql: SqlClient.SqlClient,
+  projectionsOpt: Option.Option<ProjectionStore.ProjectionStoreV2["Service"]>,
+  currentPolicy: RsiAutoVerifierDeps["currentPolicy"],
+) {
+  const generation = yield* Effect.serviceOption(TextGeneration);
+  const providers = yield* Effect.serviceOption(ProviderRegistry);
+  const fs = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const instances = yield* Effect.serviceOption(ProviderInstanceRegistry);
+  const textGenerators = yield* Effect.serviceOption(TextGenerators);
+  if (
+    Option.isNone(generation) ||
+    generation.value.generateDayReview === undefined ||
+    Option.isNone(providers) ||
+    Option.isNone(instances) ||
+    Option.isNone(textGenerators) ||
+    Option.isNone(projectionsOpt) ||
+    Option.isNone(fs)
+  ) {
+    return undefined;
+  }
+  const generate = generation.value.generateDayReview;
+  const projections = projectionsOpt.value;
+  const botModel = (botThreadId: string) =>
+    projections.findThread(ThreadId.make(botThreadId)).pipe(
+      Effect.map((thread) =>
+        thread === null || thread.deletedAt !== null || !nukoIsBot(thread)
+          ? null
+          : thread.modelSelection,
+      ),
+      Effect.orElseSucceed(() => null),
+    );
+  const dreamModels = (botThreadId: string) =>
+    sql<{
+      readonly own_model: number | null;
+      readonly fallback_model_json: string | null;
+      readonly model_selection_json: string | null;
+    }>`
+      SELECT r.own_model, r.fallback_model_json, s.model_selection_json
+      FROM nuko_routines r JOIN scheduled_tasks s ON s.task_id = r.task_id
+      WHERE r.bot_thread_id = ${botThreadId} AND r.kind = 'dream' AND s.enabled = 1
+      LIMIT 1
+    `.pipe(
+      Effect.map((rows) => {
+        const row = rows[0];
+        if (row === undefined) return [] as ReadonlyArray<ModelSelection>;
+        const own = row.own_model === 0 ? null : row.model_selection_json;
+        return [own, row.fallback_model_json].flatMap((json) =>
+          json == null ? [] : Option.toArray(decodeModelSelectionJson(json)),
+        );
+      }),
+      Effect.orElseSucceed(() => [] as ReadonlyArray<ModelSelection>),
+    );
+  return makeRsiAutoVerifier({
+    currentPolicy,
+    modelFor: Effect.fn("RsiAutoVerifier.modelFor")(function* (item: RsiImprovement) {
+      const own = yield* botModel(item.botThreadId);
+      if (own === null) return null;
+      const list = yield* providers.value.getProviders;
+      for (const selection of [own, ...(yield* dreamModels(item.botThreadId))]) {
+        const provider = list.find((entry) => entry.instanceId === selection.instanceId);
+        if (
+          provider !== undefined &&
+          provider.driver !== "claudeAgent" &&
+          nukoProviderTrouble(provider, selection.model) === null &&
+          (yield* canGenerateDayReview(instances.value, textGenerators.value, selection.instanceId))
+        ) {
+          return selection;
+        }
+      }
+      return null;
+    }),
+    generate: (input) =>
+      fs.value.makeTempDirectoryScoped({ prefix: "nuko-rsi-verifier-" }).pipe(
+        Effect.mapError(
+          (error) =>
+            new TextGenerationError({
+              operation: "generateDayReview",
+              detail: `Could not make the verifier's empty folder: ${error.message}`,
+            }),
+        ),
+        Effect.flatMap((cwd) => generate({ cwd, ...input })),
+        Effect.scoped,
+      ),
+  });
+});
+
 const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions = {}) {
   const sql = yield* SqlClient.SqlClient;
   const projectionsOpt = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
@@ -912,6 +1020,20 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
     }
     return null;
   });
+
+  const productionRunVerifier =
+    options.runVerifier === undefined
+      ? yield* productionVerifier(sql, projectionsOpt, (item) =>
+          getActivePolicyRecord(item.botThreadId, item.targetArtifact).pipe(
+            Effect.mapError(sqlErr),
+          ),
+        )
+      : undefined;
+  const verifierFor = (item: RsiImprovement) =>
+    options.runVerifier ??
+    (item.requiresOwnerApproval && item.riskTier === "guarded" && item.domain !== "software"
+      ? productionRunVerifier
+      : undefined);
 
   const recordLedgerOutcome = Effect.fn("NukoRsi.recordLedgerOutcome")(function* (input: {
     readonly item: RsiImprovement;
@@ -2387,6 +2509,28 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
     return { improvement: updated, trainRun, holdoutRun };
   });
 
+  const assertUnboundAtRevision = Effect.fn("NukoRsi.assertUnboundAtRevision")(function* (
+    item: RsiImprovement,
+    revision: number,
+    ownVerifierThreadId: string | null | undefined,
+  ) {
+    const meta = yield* getImprovementApprovalMeta(sql, item.botThreadId, item.id);
+    const boundElsewhere =
+      item.verifierThreadId !== null
+        ? item.verifierThreadId !== ownVerifierThreadId
+        : meta !== null && meta.verifierRunId !== null;
+    if (boundElsewhere) {
+      return yield* new NukoRsiError({
+        message: `Improvement "${item.id}" was bound to a verifier during automatic verification; its outcome was not recorded.`,
+      });
+    }
+    if (meta === null || meta.approvalRevision !== revision) {
+      return yield* new NukoRsiError({
+        message: `Improvement "${item.id}" moved to a newer evaluation during automatic verification; its outcome was not recorded.`,
+      });
+    }
+  });
+
   const verifyImprovement = Effect.fn("NukoRsi.verifyImprovement")(function* (
     input: RsiVerifyImprovementInput,
   ) {
@@ -2407,6 +2551,13 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
             return yield* new NukoRsiError({
               message: `Improvement "${item.id}" must be evaluated before verification (current stage: "${item.stage}").`,
             });
+          }
+          if (input.expectUnboundAtRevision !== undefined) {
+            yield* assertUnboundAtRevision(
+              item,
+              input.expectUnboundAtRevision,
+              input.verifierThreadId,
+            );
           }
           if (input.verifierRunRequestedAtIso !== undefined) {
             const evalRows = yield* sql<{ readonly latest_eval_at: string | null }>`
@@ -2530,6 +2681,13 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
               message: `Improvement "${item.id}" is not awaiting verification (current stage: "${item.stage}").`,
             });
           }
+          if (input.expectUnboundAtRevision !== undefined) {
+            yield* assertUnboundAtRevision(
+              item,
+              input.expectUnboundAtRevision,
+              input.verifierThreadId,
+            );
+          }
           if (
             input.expectedApprovalRevision !== undefined ||
             input.expectedVerifierThreadId !== undefined ||
@@ -2611,6 +2769,9 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
             verifierModel: failedItem.verifierModel,
             outcome: input.outcome,
             durationMs: input.durationMs,
+            inputTokens: input.inputTokens,
+            outputTokens: input.outputTokens,
+            usdCost: input.usdCost,
             failureSummary: reason,
             createdAt: nowIso,
             skipEnsureTables: true,
@@ -2627,6 +2788,11 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
   const runImprovementVerification: RsiServiceShape["runImprovementVerification"] = Effect.fn(
     "NukoRsi.runImprovementVerification",
   )(function* (input: RsiRunVerificationInput) {
+    const startMeta = yield* getImprovementApprovalMeta(
+      sql,
+      input.botThreadId,
+      input.improvementId,
+    ).pipe(Effect.orElseSucceed(() => null));
     const item = yield* getImprovement(sql, input.botThreadId, input.improvementId).pipe(
       Effect.mapError(sqlErr),
     );
@@ -2646,13 +2812,83 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       });
     }
 
+    const evaluatedRevision = startMeta?.approvalRevision;
+    if (input.automatic === true) {
+      if (
+        item.verifierThreadId !== null ||
+        startMeta === null ||
+        startMeta.verifierRunId !== null
+      ) {
+        return yield* new NukoRsiError({
+          message: `Improvement "${item.id}" is bound to a verifier or unreadable; the automatic verifier does not run.`,
+        });
+      }
+      const gate = yield* checkRsiSpendBudget(sql, input.botThreadId).pipe(Effect.mapError(sqlErr));
+      if (!gate.allowed) {
+        return yield* new NukoRsiError({
+          message: `The automatic verifier does not run on "${item.id}": ${gate.reason}`,
+        });
+      }
+    }
+    const automaticGuard =
+      input.automatic === true && startMeta !== null
+        ? { expectUnboundAtRevision: startMeta.approvalRevision }
+        : {};
+
+    let reportedUsage: RsiVerifierUsage = {};
     const outcome = yield* runRsiVerifierStep({
       improvement: item,
       timeoutMs: input.timeoutMs ?? defaultVerifierTimeoutMs,
       verifierThreadId: input.verifierThreadId,
       verifierModel: input.verifierModel,
-      run: input.run,
+      run: () =>
+        input.run(item, (usage) => {
+          reportedUsage = usage;
+        }),
     });
+    const paidUsage =
+      outcome.status === "timed_out" || outcome.status === "failed"
+        ? {
+            verifierModel: outcome.verifierModel ?? reportedUsage.model ?? null,
+            inputTokens: reportedUsage.inputTokens,
+            outputTokens: reportedUsage.outputTokens,
+            usdCost: reportedUsage.usdCost,
+          }
+        : {
+            verifierModel: outcome.verifierModel,
+            inputTokens: outcome.inputTokens,
+            outputTokens: outcome.outputTokens,
+            cachedTokens: outcome.cachedTokens,
+            usdCost: outcome.usdCost,
+          };
+    const recordUnwrittenUsage = (failureSummary: string) =>
+      recordVerifierTelemetryOutcome(sql, {
+        botThreadId: input.botThreadId,
+        improvementId: item.id,
+        verifierThreadId: outcome.verifierThreadId,
+        outcome: "failed",
+        durationMs: outcome.durationMs,
+        ...paidUsage,
+        failureSummary,
+      }).pipe(Effect.ignore);
+
+    const boundElsewhere = yield* getImprovement(sql, input.botThreadId, item.id).pipe(
+      Effect.map(
+        (current) =>
+          current !== null &&
+          current.verifierThreadId !== null &&
+          current.verifierThreadId !== item.verifierThreadId &&
+          current.verifierThreadId !== outcome.verifierThreadId,
+      ),
+      Effect.mapError(sqlErr),
+    );
+    if (boundElsewhere) {
+      const error = new NukoRsiError({
+        message: `Improvement "${item.id}" was bound to another verifier during verification; its outcome was not recorded.`,
+      });
+      yield* recordUnwrittenUsage(error.message);
+      return yield* error;
+    }
 
     if (outcome.status === "timed_out" || outcome.status === "failed") {
       const failedItem = yield* recordVerifierFailure({
@@ -2662,8 +2898,10 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
         reason: outcome.reason,
         durationMs: outcome.durationMs,
         verifierThreadId: outcome.verifierThreadId,
-        verifierModel: outcome.verifierModel,
-      });
+        ...paidUsage,
+        ...(evaluatedRevision === undefined ? {} : { expectedApprovalRevision: evaluatedRevision }),
+        ...automaticGuard,
+      }).pipe(Effect.tapError((error) => recordUnwrittenUsage(error.message)));
       return { improvement: failedItem, outcome };
     }
 
@@ -2675,6 +2913,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       authorModel: outcome.authorModel,
       verdict: outcome.status,
       notes: outcome.notes,
+      ...automaticGuard,
       ...(outcome.verifierRunRequestedAtIso === undefined
         ? {}
         : { verifierRunRequestedAtIso: outcome.verifierRunRequestedAtIso }),
@@ -3722,6 +3961,25 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
           }
         }
 
+        const strandedVerifier =
+          !handledByRunCheck &&
+          boundVerifierThreadId === null &&
+          item.holdoutPassed === true &&
+          (yield* checkRsiSpendBudget(sql, item.botThreadId).pipe(
+            Effect.map((gate) => gate.allowed),
+            Effect.orElseSucceed(() => false),
+          ))
+            ? verifierFor(item)
+            : undefined;
+        if (strandedVerifier !== undefined) {
+          yield* runImprovementVerification({
+            botThreadId: item.botThreadId,
+            improvementId: item.id,
+            run: strandedVerifier,
+            automatic: true,
+          }).pipe(Effect.ignore);
+          continue;
+        }
         if (!handledByRunCheck) {
           const elapsedMs = Number.isFinite(updatedMs) ? nowMs - updatedMs : 0;
           if (Number.isFinite(updatedMs) && elapsedMs >= pendingVerificationTimeoutMs) {
@@ -4147,13 +4405,14 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
             } else if (
               evaluated !== null &&
               evaluated.improvement.holdoutPassed === true &&
-              options.runVerifier !== undefined
+              verifierFor(evaluated.improvement) !== undefined
             ) {
-              const verifierFn = options.runVerifier;
+              const verifierFn = verifierFor(evaluated.improvement)!;
               yield* runImprovementVerification({
                 botThreadId: botId,
                 improvementId: queued.id,
-                run: () => verifierFn(evaluated.improvement),
+                run: verifierFn,
+                automatic: true,
               }).pipe(Effect.ignore);
             }
           }

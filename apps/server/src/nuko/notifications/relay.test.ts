@@ -32,12 +32,17 @@ import {
 import { nukoRelaySnapshot } from "./relay.ts";
 
 const botId = ThreadId.make("thread:nico");
-const bot = (notifications?: NukoBotNotifications, asked: ReadonlyArray<string> = []) => ({
+const bot = (
+  notifications?: NukoBotNotifications,
+  asked: ReadonlyArray<string> = [],
+  config: Record<string, unknown> = {},
+) => ({
   id: botId,
   lineage: { parentThreadId: null },
   botConfig: {
     enabled: true,
     muteChildren: false,
+    ...config,
     ...(notifications ? { notifications } : {}),
     approvalQuestions: asked.map((requestId) => ({
       threadId: worker().id,
@@ -57,10 +62,13 @@ const worker = (requestId = "req-1", createdAt = "2026-11-28T17:00:00.000Z") => 
     createdAt: DateTime.makeUnsafe(createdAt),
   },
 });
+const runStartedAt = DateTime.makeUnsafe("2026-11-28T16:59:00.000Z");
+const runCompletedAt = DateTime.makeUnsafe("2026-11-28T17:00:00.000Z");
 const threadsWith = (
   notifications?: NukoBotNotifications,
   asked: ReadonlyArray<string> = [],
   archivedAt: string | null = null,
+  config: Record<string, unknown> = {},
 ) =>
   ({
     getThreadShell: (threadId: ThreadId) =>
@@ -68,11 +76,14 @@ const threadsWith = (
         threadId === worker().id
           ? { ...worker(), groupedUnderThreadId: botId, archivedAt: null }
           : {
-              ...bot(notifications, asked),
+              ...bot(notifications, asked, config),
               groupedUnderThreadId: null,
               archivedAt,
               title: "Nico",
               modelSelection: { model: "showcase" },
+              latestRunStartedAt: runStartedAt,
+              latestRunRequestedAt: runStartedAt,
+              latestRunCompletedAt: runCompletedAt,
             },
       ),
     getThreadRecords: () => Effect.succeed({ turnItems: [] }),
@@ -90,12 +101,13 @@ it.effect("publishes no card for what a Bot's settings or quiet hours keep from 
       snapshot("completed"),
       noRepublish,
     );
-    assert.deepEqual(plain.state, { phase: "completed" });
+    assert.isNull(plain.state);
 
     const listOnly = { message: "list" } as const;
+    const sent = { messagedAt: "2026-11-28T16:59:30.000Z" };
     assert.isNull(
       (yield* nukoRelaySnapshot(
-        threadsWith(listOnly),
+        threadsWith(listOnly, [], null, sent),
         Option.some(bot(listOnly)),
         snapshot("completed"),
         noRepublish,
@@ -104,7 +116,7 @@ it.effect("publishes no card for what a Bot's settings or quiet hours keep from 
     // Classifies a Bot by its shell's current settings even when the awareness snapshot lacks botConfig.
     assert.isNull(
       (yield* nukoRelaySnapshot(
-        threadsWith(listOnly),
+        threadsWith(listOnly, [], null, sent),
         Option.some({ id: botId, lineage: { parentThreadId: null }, botConfig: null }),
         snapshot("completed"),
         noRepublish,
@@ -129,6 +141,45 @@ it.effect("publishes no card for what a Bot's settings or quiet hours keep from 
         snapshot("waiting_for_input"),
         noRepublish,
       )).state,
+    );
+  }),
+);
+
+it.effect("publishes a Bot completion only when its run stamped a message", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(noon);
+    const completed = (config: Record<string, unknown>) =>
+      nukoRelaySnapshot(
+        threadsWith(undefined, [], null, config),
+        Option.some(bot(undefined, [], config)),
+        snapshot("completed"),
+        noRepublish,
+      );
+
+    assert.isNull(
+      (yield* completed({
+        messagedAt: "2026-11-28T16:50:00.000Z",
+        messagedKind: "failedNight",
+        messagedListOnly: true,
+      })).state,
+    );
+    assert.deepEqual(
+      (yield* completed({
+        messagedAt: "2026-11-28T16:59:30.000Z",
+        messagedPriority: "reply",
+      })).state,
+      { phase: "completed" },
+    );
+    const heartbeatMessage = {
+      messagedAt: "2026-11-28T16:59:30.000Z",
+      messagedListOnly: true,
+    };
+    assert.isNull((yield* completed(heartbeatMessage)).state);
+    assert.isNull(
+      (yield* completed({
+        messagedAt: "2026-11-28T16:50:00.000Z",
+        messagedListOnly: true,
+      })).state,
     );
   }),
 );

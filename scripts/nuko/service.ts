@@ -392,6 +392,13 @@ async function finishInterruptedSwitch(
             request !== undefined ||
             pinned !== undefined ||
             waitingRequestTarget(root) !== undefined,
+          poll: () => {
+            if (request !== undefined || pinned !== undefined) return;
+            const waiting = waitingRequestTarget(root);
+            if (waiting === undefined) return;
+            note(`Giving way to the update request for ${waiting}.`);
+            throw new Skip("An update request is waiting for this switch.");
+          },
         });
         step("Restarting Nuko on the new build");
         await restartOn(to, from, older ?? undefined, release, step, switching);

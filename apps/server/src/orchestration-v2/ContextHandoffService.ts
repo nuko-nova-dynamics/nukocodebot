@@ -271,20 +271,34 @@ function makeForkDeltaSummary(input: {
 
 function historicalMessages(
   items: ReadonlyArray<ProviderSwitchHistoryItem>, // nuko: accepts upstream's skipped history rows
-  runs: ReadonlyArray<Pick<OrchestrationV2Run, "id" | "status">> | undefined,
+  runs:
+    | ReadonlyArray<
+        Pick<OrchestrationV2Run, "id" | "status"> &
+          Partial<Pick<OrchestrationV2Run, "usageLimitContinuationOfRunId" | "userMessageId">>
+      >
+    | undefined,
+  recipientThreadId?: ThreadId, // nuko:
 ) {
-  const runStatuses = new Map(runs?.map((run) => [run.id, run.status]));
+  const runsById = new Map(runs?.map((run) => [run.id, run]));
   return items.flatMap((item) => {
     if ("skipped" in item) return [];
-    const message = historicalMessage(limitCommandOutput(withReplySources(item)));
-    return message === null
-      ? []
-      : [
-          {
-            ...message,
-            ...(item.runId === null ? {} : { runStatus: runStatuses.get(item.runId) }),
-          },
-        ];
+    const message = historicalMessage(limitCommandOutput(withReplySources(item)), {
+      recipientThreadId, // nuko:
+    });
+    if (message === null) return [];
+    const run = item.runId === null ? undefined : runsById.get(item.runId);
+    if (!run) return [message];
+    const usageLimitResume =
+      run.usageLimitContinuationOfRunId !== undefined &&
+      item.type === "user_message" &&
+      item.messageId === run.userMessageId;
+    return [
+      {
+        ...message,
+        runStatus: run.status,
+        ...(usageLimitResume ? { usageLimitResume: true } : {}),
+      },
+    ];
   });
 }
 
@@ -294,9 +308,10 @@ export function renderThreadSummaryHandoff(input: {
   readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "id" | "ordinal" | "status">>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly budget: number;
+  readonly recipientThreadId?: ThreadId | undefined; // nuko:
 }): string {
   const selected = selectHistory({
-    messages: historicalMessages(input.items, input.runs),
+    messages: historicalMessages(input.items, input.runs, input.recipientThreadId), // nuko:
     coverage: handoffCoverage({
       threadId: input.sourceThreadId,
       coveredRunOrdinals: visibleDeltaRunOrdinals(input, input.items),
@@ -526,7 +541,9 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         const coverage = handoffCoverage({ ...input, coveredRunOrdinals: { from: 1, to: 1 } });
         const selected = selectHistory({
           messages: input.items.flatMap((item) => {
-            const message = historicalMessage(limitCommandOutput(item));
+            const message = historicalMessage(limitCommandOutput(item), {
+              recipientThreadId: input.threadId, // nuko:
+            });
             return message === null ? [] : [message];
           }),
           coverage,
@@ -597,7 +614,9 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         });
         const selected = selectHistory({
           messages: input.deltaItems.flatMap((item) => {
-            const message = historicalMessage(limitCommandOutput(withReplySources(item)));
+            const message = historicalMessage(limitCommandOutput(withReplySources(item)), {
+              recipientThreadId: input.targetThreadId, // nuko:
+            });
             return message === null ? [] : [message];
           }),
           coverage,
@@ -672,7 +691,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         threadId: input.sourceThreadId ?? input.threadId,
       });
       const selected = selectHistory({
-        messages: historicalMessages(input.items, input.runs),
+        messages: historicalMessages(input.items, input.runs, input.threadId), // nuko:
         coverage,
         budget: historyBudget,
       });
