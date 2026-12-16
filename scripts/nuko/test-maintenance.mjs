@@ -632,6 +632,95 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a failed catch-up lease renewal keeps the job running and retries",
+  { skip: NodePath.sep === "\\" },
+  async (t) => {
+    await withTempDir("nuko-catch-up-lease-renew-", async (root) => {
+      const blocked = NodePath.join(root, "catch-up");
+      NodeFS.writeFileSync(blocked, "not a directory");
+      const errors = [];
+      t.mock.method(console, "error", (...args) => errors.push(args.join(" ")));
+      t.mock.timers.enable({ apis: ["setInterval"] });
+      const stop = beginCatchUpLease(root, "cycle-1", "verify");
+      try {
+        NodeAssert.equal(errors.length, 1);
+        t.mock.timers.tick(10 * 60_000);
+        NodeAssert.equal(errors.length, 2);
+        NodeAssert.equal(NodeFS.existsSync(catchUpLeaseFile(root)), false);
+        NodeFS.rmSync(blocked, { force: true });
+        t.mock.timers.tick(10 * 60_000);
+        const lease = json(catchUpLeaseFile(root));
+        NodeAssert.equal(lease.cycle, "cycle-1");
+        NodeAssert.equal(lease.pid, process.pid);
+        NodeAssert.equal(errors.length, 2);
+      } finally {
+        stop();
+      }
+    });
+  },
+);
+
+NodeTest.test(
+  "an expired catch-up lease whose same process is alive is not deleted",
+  { skip: NodePath.sep === "\\" },
+  () => {
+    withTempDir("nuko-catch-up-lease-same-process-", (root) => {
+      const stop = beginCatchUpLease(root, "cycle-1", "verify");
+      stop();
+      const lease = json(catchUpLeaseFile(root));
+      NodeFS.writeFileSync(
+        catchUpLeaseFile(root),
+        JSON.stringify({ ...lease, at: new Date(Date.now() - 31 * 60_000).toISOString() }),
+      );
+      NodeAssert.throws(
+        () => assertCatchUpLeaseIdle(root),
+        /catch-up agent is still working in the prepared worktree/,
+      );
+      NodeAssert.strict.equal(NodeFS.existsSync(catchUpLeaseFile(root)), true);
+    });
+  },
+);
+
+NodeTest.test(
+  "an expired catch-up lease with a dead or reused PID is deleted",
+  { skip: NodePath.sep === "\\" },
+  async () => {
+    await withTempDir("nuko-catch-up-lease-expired-dead-", async (root) => {
+      const child = NodeChildProcess.spawn(process.execPath, ["-e", "process.exit(0)"], {
+        stdio: "ignore",
+      });
+      await NodeEvents.once(child, "exit");
+      const expired = new Date(Date.now() - 31 * 60_000).toISOString();
+      NodeFS.mkdirSync(NodePath.join(root, "catch-up"), { recursive: true });
+      NodeFS.writeFileSync(
+        catchUpLeaseFile(root),
+        JSON.stringify({
+          cycle: "cycle-1",
+          action: "verify",
+          at: expired,
+          pid: child.pid,
+          start: "linux:1",
+        }),
+      );
+      NodeAssert.doesNotThrow(() => assertCatchUpLeaseIdle(root));
+      NodeAssert.strict.equal(NodeFS.existsSync(catchUpLeaseFile(root)), false);
+      NodeFS.writeFileSync(
+        catchUpLeaseFile(root),
+        JSON.stringify({
+          cycle: "cycle-1",
+          action: "verify",
+          at: expired,
+          pid: process.pid,
+          start: "different-start",
+        }),
+      );
+      NodeAssert.doesNotThrow(() => assertCatchUpLeaseIdle(root));
+      NodeAssert.strict.equal(NodeFS.existsSync(catchUpLeaseFile(root)), false);
+    });
+  },
+);
+
+NodeTest.test(
   "an expired catch-up lease with a live unrelated PID does not block",
   { skip: NodePath.sep === "\\" },
   async () => {

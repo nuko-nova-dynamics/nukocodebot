@@ -942,6 +942,7 @@ function processStart(pid: number) {
   }
   const shown = NodeChildProcess.spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], {
     encoding: "utf8",
+    env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
   });
   const start = shown.status === 0 ? shown.stdout.trim() : "";
   return start ? `ps:${start}` : undefined;
@@ -966,7 +967,14 @@ function writeCatchUpLease(
 
 export function beginCatchUpLease(root: string, cycle: string, action: string, now = Date.now()) {
   const start = processStart(process.pid);
-  const renew = (time: number) => writeCatchUpLease(root, cycle, action, time, process.pid, start);
+  const renew = (time: number) => {
+    try {
+      writeCatchUpLease(root, cycle, action, time, process.pid, start);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      console.error(`Could not renew the catch-up lease: ${reason}`);
+    }
+  };
   renew(now);
   const timer = setInterval(() => renew(Date.now()), catchUpLeaseRenewMs);
   timer.unref();
@@ -995,17 +1003,12 @@ export function endCatchUpLease(
   writeCatchUpLease(root, cycle, action, now);
 }
 
-export function assertCatchUpLeaseIdle(root: string, now = Date.now()) {
+export function assertCatchUpLeaseIdle(root: string) {
   const file = catchUpLeaseFile(root);
   let lease: CatchUpLease;
   try {
     lease = json<CatchUpLease>(file);
   } catch {
-    return;
-  }
-  const at = Date.parse(lease.at);
-  if (!Number.isFinite(at) || now - at >= catchUpLeaseTtlMs) {
-    NodeFS.rmSync(file, { force: true });
     return;
   }
   if (typeof lease.pid === "number" && typeof lease.start === "string") {
