@@ -7,6 +7,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
+import * as NodeProcess from "node:process";
 import * as NodeWS from "@effect/platform-node/NodeWS";
 import {
   CommandId,
@@ -22,6 +23,7 @@ import {
   WsRpcGroup,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
+import { dropMemoryEnv } from "@t3tools/shared/memoryEnv";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -174,6 +176,8 @@ export const startEnvironment = Effect.fn("environment.start")(function* (
   const home = NodePath.join(input.baseDir, "home");
   NodeFS.mkdirSync(home, { recursive: true });
   const port = yield* freePort();
+  const serverEnv = { ...NodeProcess.env, ...input.serverEnv, HOME: home };
+  dropMemoryEnv(serverEnv);
   yield* spawnLogged(
     ChildProcess.make(
       "node",
@@ -195,8 +199,8 @@ export const startEnvironment = Effect.fn("environment.start")(function* (
       {
         cwd: REPO_ROOT,
         stdin: "ignore",
-        extendEnv: true,
-        env: { ...input.serverEnv, HOME: home },
+        extendEnv: false,
+        env: serverEnv,
         forceKillAfter: "10 seconds",
       },
     ),

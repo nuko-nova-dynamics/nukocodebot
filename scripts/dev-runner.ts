@@ -363,7 +363,10 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   // install of the developer's real accounts. Set it explicitly to opt in.
   output.T3CODE_TELEMETRY_ENABLED = baseEnv.T3CODE_TELEMETRY_ENABLED ?? "false";
 
-  if (memory !== true) {
+  if (memory === true) {
+    output.T3CODE_DEV_MEMORY = "1";
+  } else {
+    delete output.T3CODE_DEV_MEMORY;
     dropMemoryEnv(output);
   }
 

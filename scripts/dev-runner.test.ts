@@ -155,11 +155,13 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         assert.equal(byDefault.NUKO_APNS_KEY_ID, "kept");
 
         const optedIn = yield* createDevRunnerEnv({ ...input, baseEnv, memory: true });
+        assert.equal(byDefault.T3CODE_DEV_MEMORY, undefined);
         assert.equal(optedIn.NUKO_HINDSIGHT_URL, "https://memory.example:8889");
         assert.equal(optedIn.NUKO_HINDSIGHT_API_KEY, "hindsight-key");
         assert.equal(optedIn.NUKO_HINDSIGHT_SHARED_BANK, "owner-shared");
         assert.equal(optedIn.NUKO_HONCHO_URL, "https://memory.example:8001");
         assert.equal(optedIn.NUKO_GRAPHITI_URL, "https://memory.example:8002");
+        assert.equal(optedIn.T3CODE_DEV_MEMORY, "1");
       }),
     );
 
@@ -275,10 +277,12 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         assert.equal(spawnedEnvs[0]?.NUKO_HONCHO_URL, undefined);
         assert.equal(spawnedEnvs[0]?.NUKO_GRAPHITI_URL, undefined);
         assert.equal(spawnedEnvs[0]?.NUKO_APNS_KEY_ID, "kept");
+        assert.equal(spawnedEnvs[0]?.T3CODE_DEV_MEMORY, undefined);
         assert.equal(spawnedEnvs[1]?.NUKO_HINDSIGHT_URL, "https://memory.example:8889");
         assert.equal(spawnedEnvs[1]?.NUKO_HINDSIGHT_SHARED_BANK, "owner-shared");
         assert.equal(spawnedEnvs[1]?.NUKO_HONCHO_URL, "https://memory.example:8001");
         assert.equal(spawnedEnvs[1]?.NUKO_GRAPHITI_URL, "https://memory.example:8002");
+        assert.equal(spawnedEnvs[1]?.T3CODE_DEV_MEMORY, "1");
       }),
     );
 

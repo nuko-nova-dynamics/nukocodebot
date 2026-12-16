@@ -15,6 +15,7 @@ import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import * as NodeURL from "node:url";
 
+import { dropMemoryEnv } from "@t3tools/shared/memoryEnv";
 import { PNG } from "pngjs";
 
 import showcaseConfig, {
@@ -456,11 +457,13 @@ function spawnProcess(
   args: ReadonlyArray<string>,
   options: NodeChildProcess.SpawnOptions = {},
 ): NodeChildProcess.ChildProcess {
+  const env = { ...(options.env ?? NodeProcess.env) };
+  dropMemoryEnv(env);
   return NodeChildProcess.spawn(command, args, {
     cwd: REPO_ROOT,
-    env: NodeProcess.env,
     stdio: "inherit",
     ...options,
+    env,
   });
 }
 
