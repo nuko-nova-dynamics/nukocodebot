@@ -208,20 +208,18 @@ export function remoteRegenerate(options: {
   // The agent's fixes after a failed check can still be unstaged.
   const staged = git(["add", "-A"]);
   if (staged.status !== 0) throw new Error(`git add: ${staged.stderr.trim()}`);
-  // Bytes, not a string: a text file can hold bytes (NUL, invalid UTF-8) that decoding or bash
-  // would change, and then the change no longer applies on the build host. It travels as base64.
   const diff = NodeChildProcess.spawnSync("git", ["diff", "--cached", "--binary", base, "--"], {
     cwd,
     maxBuffer: 256 * 1024 * 1024,
   });
   if (diff.status !== 0) throw new Error(`git diff ${base}: ${diff.stderr.toString().trim()}`);
-  const encoded = diff.stdout.toString("base64").replace(/.{76}/g, "$&\n");
+  const diffBase64 = diff.stdout.toString("base64").replace(/.{76}/g, "$&\n");
   const end = `NUKO_PATCH_END_${NodeCrypto.randomBytes(8).toString("hex")}`;
   const script = [
     NodeFS.readFileSync(NodePath.join(import.meta.dirname, "runtime.sh"), "utf8"),
     // Exit 3 means the host cannot build for us, so a failed command exits 1.
     `regenerate_commands() {\n${commands.map((args) => `  nice -n 10 vp ${args.map(shellQuote).join(" ")} || exit 1`).join("\n")}\n}`,
-    `patch_file=$(mktemp) || exit 3\nbase64 -d > "$patch_file" <<'${end}' || exit 3\n${encoded}\n${end}`,
+    `patch_file=$(mktemp) || exit 3\nbase64 -d > "$patch_file" <<'${end}' || exit 3\n${diffBase64}\n${end}`,
     NodeFS.readFileSync(NodePath.join(import.meta.dirname, "remote-build.sh"), "utf8"),
   ].join("\n");
   const platform = `${NodeOS.type()} ${NodeOS.machine()}`;

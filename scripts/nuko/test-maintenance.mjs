@@ -1669,10 +1669,11 @@ NodeTest.test(
   () => {
     withTempDir("nuko-bot-host-catch-up-", (dir) => {
       const { sandbox, work, baseUpstream, binDir, vpLog } = verifiableCatchUpSandbox(dir);
-      // Git diffs this file as text (its first NUL is past the bytes git checks), yet it holds a
-      // NUL and a byte that is not UTF-8, as a vendored upstream file did.
-      const odd = Buffer.concat([Buffer.from("a".repeat(9000)), Buffer.from([0, 0xff, 10])]);
-      NodeFS.writeFileSync(NodePath.join(work, "odd.txt"), odd);
+      const textWithNulPast8000AndNonUtf8 = Buffer.concat([
+        Buffer.from("a".repeat(9000)),
+        Buffer.from([0, 0xff, 10]),
+      ]);
+      NodeFS.writeFileSync(NodePath.join(work, "odd.txt"), textWithNulPast8000AndNonUtf8);
       git(work, "add", "odd.txt");
       const acceptedMain = commitFile(work, "nuko-1.txt", "nuko 1\n");
       git(work, "reset", "--hard", baseUpstream);
@@ -1750,8 +1751,7 @@ HOME=${JSON.stringify(NodePath.join(sandbox, "builder-home"))} VITE_PLUS_BIN_DIR
 
       // The agent's unstaged fix reaches the build host, and an agent's own run of the script
       // reads the host's settings from service.env without replacing its launcher's PATH.
-      // Both ways, the bytes arrive unchanged: the change to odd.txt, and what the host makes.
-      const oddFixed = Buffer.concat([odd, Buffer.from("fixed\n")]);
+      const oddFixed = Buffer.concat([textWithNulPast8000AndNonUtf8, Buffer.from("fixed\n")]);
       NodeFS.writeFileSync(NodePath.join(cwd, "fix.txt"), oddFixed);
       NodeFS.writeFileSync(NodePath.join(cwd, "odd.txt"), oddFixed);
       NodeFS.writeFileSync(
