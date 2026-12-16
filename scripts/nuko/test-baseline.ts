@@ -147,8 +147,7 @@ export function comparisonError(
 
 export function newFailureMessage(file: string, added: readonly string[]) {
   const names = added.map((entry) => maskSecrets(String((JSON.parse(entry) as [string])[0])));
-  const shown = names.slice(0, 5).join("; ");
-  return `New test failure in ${file}: ${shown}${names.length > 5 ? `; and ${names.length - 5} more` : ""}.`;
+  return `New test failure in ${file}: ${names.join("; ")}.`;
 }
 
 /**

@@ -404,14 +404,16 @@ export function failureExcerpt(output: string, lines: number) {
     failures.add(`${line.trim()}${error ? `\n  ${error}` : ""}`);
   }
   const listed = [...failures];
-  if (listed.length === 0) return plain.slice(-lines).join("\n");
-  return [
-    `${listed.length} failed tests:`,
-    ...listed.slice(0, 30),
-    ...(listed.length > 30 ? [`and ${listed.length - 30} more`] : []),
-    "Last lines:",
-    ...plain.slice(-lines),
-  ].join("\n");
+  if (listed.length === 0) return maskSecrets(plain.slice(-lines).join("\n"));
+  return maskSecrets(
+    [
+      `${listed.length} failed tests:`,
+      ...listed.slice(0, 30),
+      ...(listed.length > 30 ? [`and ${listed.length - 30} more`] : []),
+      "Last lines:",
+      ...plain.slice(-lines),
+    ].join("\n"),
+  );
 }
 
 /**

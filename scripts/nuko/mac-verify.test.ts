@@ -131,6 +131,17 @@ describe("failureExcerpt", () => {
     expect(excerpt.endsWith("  FAIL  test (342 files)  1224.6s")).toBe(true);
   });
 
+  it("masks credentials in the failures it lifts from earlier output", () => {
+    const output = [
+      " FAIL  src/a.test.ts > fetches",
+      "Error: authorization: Bearer fixture-token rejected",
+      ...Array.from({ length: 20 }, (_, index) => `line ${index}`),
+    ].join("\n");
+    const excerpt = failureExcerpt(output, 5);
+    expect(excerpt).toContain("authorization: Bearer ***");
+    expect(excerpt).not.toContain("fixture-token");
+  });
+
   it("is the plain tail when no test failed", () => {
     expect(failureExcerpt("a\nb\nc\n", 2)).toBe("b\nc");
   });

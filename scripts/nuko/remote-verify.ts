@@ -651,7 +651,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       const pulled = await instaboxRetry(["pull", box.id, "/tmp/nuko-allowance.json", local]);
       void boxes.remove(box);
       if (job.code !== 0 || pulled.code !== 0)
-        throw new Error(`Upstream baseline failed:\n${failureExcerpt(job.log, 30)}`);
+        throw new Error(`Upstream baseline failed:\n${maskSecrets(failureExcerpt(job.log, 30))}`);
       allowance = JSON.parse(NodeFS.readFileSync(local, "utf8")) as string[];
       log(
         `upstream baseline: ${allowance.length} files with failures upstream shares (${secondsSince(started)})`,
@@ -671,7 +671,9 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       );
       void boxes.remove(box);
       if (job.code !== 0)
-        throw new Error(`Build and database upgrade failed:\n${failureExcerpt(job.log, 40)}`);
+        throw new Error(
+          `Build and database upgrade failed:\n${maskSecrets(failureExcerpt(job.log, 40))}`,
+        );
       log(`build, database upgrade and rollback passed (${secondsSince(started)})`);
     })();
     const regressionRun = (async () => {
@@ -687,7 +689,9 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       );
       void boxes.remove(box);
       if (job.code !== 0)
-        throw new Error(`The regression suite failed:\n${failureExcerpt(job.log, 60)}`);
+        throw new Error(
+          `The regression suite failed:\n${maskSecrets(failureExcerpt(job.log, 60))}`,
+        );
       log(
         `${job.log.trim().split("\n").at(-1) ?? "the regression suite passed"} (${secondsSince(started)})`,
       );
@@ -754,7 +758,9 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       const done = await job;
       void boxes.remove(box);
       if (done.code !== 0)
-        throw new Error(`check:changed, i18n or rebrand failed:\n${failureExcerpt(done.log, 60)}`);
+        throw new Error(
+          `check:changed, i18n or rebrand failed:\n${maskSecrets(failureExcerpt(done.log, 60))}`,
+        );
       log(`check:changed, i18n:check and the rebrand test passed (${secondsSince(started)})`);
     })();
     const t3 = (async () => {

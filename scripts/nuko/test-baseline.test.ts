@@ -33,10 +33,4 @@ it("names the new failing tests, not only their file", () => {
   expect(newFailureMessage("a.test.ts", [entry("suite > adds"), entry("suite > removes")])).toBe(
     "New test failure in a.test.ts: suite > adds; suite > removes.",
   );
-  expect(
-    newFailureMessage(
-      "a.test.ts",
-      Array.from({ length: 7 }, (_, index) => entry(`case ${index}`)),
-    ),
-  ).toBe("New test failure in a.test.ts: case 0; case 1; case 2; case 3; case 4; and 2 more.");
 });
