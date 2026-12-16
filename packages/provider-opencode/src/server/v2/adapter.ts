@@ -789,6 +789,11 @@ const CLEAR_PROMPT_REJECTIONS: ReadonlySet<string> = new Set([
   "CommandNotFoundError",
   "SkillNotFoundError",
 ]);
+// OpenCode's rejections of `/goal pause` and `/goal clear` when there is nothing to pause or clear.
+const GOAL_CONTROL_NO_OPS: ReadonlySet<string> = new Set([
+  "No active goal to pause.",
+  "No goal is set.",
+]);
 
 export const OPENCODE_2_STILL_STOPPING =
   "OpenCode is still stopping the previous turn. Send the message again in a moment.";
@@ -5382,11 +5387,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             yield* client.session.command({ sessionID, ...command }).pipe(
               Effect.catchIf(
                 (error) =>
-                  error._tag === "CommandExecutionError" && error.message === "No goal is set.",
+                  error._tag === "CommandExecutionError" && GOAL_CONTROL_NO_OPS.has(error.message),
                 () => Effect.void,
               ),
             );
-            return yield* finishControl(false);
+            // Both only write the goal and never start an execution.
+            return yield* finishControl(true);
           }
           // The reply waits for the whole execution, which may wait on a question this turn must answer.
           const commandStart = yield* Deferred.make<void>();
