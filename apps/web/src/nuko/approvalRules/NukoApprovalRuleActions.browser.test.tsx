@@ -47,6 +47,7 @@ vi.mock(import("~/state/session"), async (original) => ({
   useEnvironmentScope: () => true,
 }));
 
+import { readNukoWorkerReceipts } from "~/components/bot/botWorkerReceipts";
 import { NukoAlwaysAllowButton, NukoAutoApprovedLine } from "./NukoApprovalRuleActions";
 
 const botRef: ScopedThreadRef = {
@@ -77,6 +78,7 @@ it("shows the auto-approved line, and Edit rule opens that rule", async () => {
 });
 
 it("Always allow next time approves the request, then saves the rule it shows", async () => {
+  localStorage.clear();
   mocks.rules = [];
   mocks.respond.mockResolvedValue({ _tag: "Success" });
   mocks.add.mockResolvedValue(rule);
@@ -85,6 +87,7 @@ it("Always allow next time approves the request, then saves the rule it shows", 
       <NukoAlwaysAllowButton
         botRef={botRef}
         worker={worker}
+        title="Run the tests"
         approval={{
           requestId: RuntimeRequestId.make("req-tests"),
           requestKind: "command",
@@ -105,5 +108,10 @@ it("Always allow next time approves the request, then saves the rule it shows", 
   });
   expect(mocks.respond.mock.invocationCallOrder[0]).toBeLessThan(
     mocks.add.mock.invocationCallOrder[0]!,
+  );
+  await vi.waitFor(() =>
+    expect(readNukoWorkerReceipts(botRef)).toMatchObject([
+      { requestId: "req-tests", title: "Run the tests", outcome: "allowed-always" },
+    ]),
   );
 });

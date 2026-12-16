@@ -15,6 +15,7 @@ import { T, useGT, Var } from "gt-react";
 import { ShieldCheckIcon, TimerOffIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 
+import { nukoRecordWorkerApprovalReceipt } from "~/components/bot/botWorkerReceipts";
 import { Button } from "~/components/ui/button";
 import { toastManager } from "~/components/ui/toast";
 import { useQuietThreadShell } from "~/state/entities";
@@ -44,6 +45,7 @@ export function NukoAlwaysAllowButton(props: {
   botRef: ScopedThreadRef | null;
   worker: ScopedThreadRef;
   approval: NukoAlwaysAllowApproval;
+  title?: string | undefined;
   className?: string;
 }) {
   const gt = useGT();
@@ -75,6 +77,21 @@ export function NukoAlwaysAllowButton(props: {
       addRule: (text) => editor.add("allow", text),
     });
     setBusy(false);
+    if (outcome.kind === "saved" || outcome.kind === "existing") {
+      nukoRecordWorkerApprovalReceipt(botRef, {
+        thread: props.worker,
+        requestId: props.approval.requestId,
+        title: props.title ?? "",
+        outcome: "allowed-always",
+      });
+    } else if (outcome.kind === "unsaved") {
+      nukoRecordWorkerApprovalReceipt(botRef, {
+        thread: props.worker,
+        requestId: props.approval.requestId,
+        title: props.title ?? "",
+        outcome: "approved",
+      });
+    }
     if (outcome.kind === "not-approved")
       toastManager.add({ type: "error", title: gt`Could not approve this request` });
     if (outcome.kind === "unsaved")
@@ -117,6 +134,7 @@ export function NukoAlwaysAllowButton(props: {
 export function NukoWorkerAlwaysAllow(props: {
   request: {
     readonly thread: ScopedThreadRef;
+    readonly title?: string | undefined;
     readonly approval: {
       readonly requestId: RuntimeRequestId;
       readonly requestKind: string;
@@ -132,6 +150,7 @@ export function NukoWorkerAlwaysAllow(props: {
     <NukoAlwaysAllowButton
       botRef={botRef}
       worker={props.request.thread}
+      title={props.request.title}
       approval={{
         requestId: approval.requestId,
         requestKind: approval.requestKind,

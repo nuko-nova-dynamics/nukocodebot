@@ -1,6 +1,7 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { BotWorkerRequests } from "./bot/BotWorkerRequests";
+import { useNukoWorkerReceipts } from "./bot/botWorkerReceipts";
 import {
   NukoApprovalLapses,
   useNukoApprovalLapseCount,
@@ -1347,6 +1348,10 @@ export default function ChatView(props: ChatViewProps) {
   const activeThreadKey = activeThreadRef ? scopedThreadKey(activeThreadRef) : null;
   const botWorkerRequests = useAtomValue(
     botWorkerRequestsAtom(isBotThread ? activeThreadRef : null),
+  );
+  const botWorkerReceipts = useNukoWorkerReceipts(
+    isBotThread ? activeThreadRef : null,
+    botWorkerRequests,
   );
   const activeEnvironmentServerBrowser = useEnvironmentSupportsServerBrowser(
     activeThreadRef?.environmentId ?? null,
@@ -4012,6 +4017,7 @@ export default function ChatView(props: ChatViewProps) {
   // its lifecycle status, guest messages awaiting you, then your queued messages.
   const timelineFooter =
     botWorkerRequests.length === 0 &&
+    botWorkerReceipts.length === 0 &&
     nukoLapseCount === 0 && // nuko:
     pendingHandoff === null &&
     !hasThreadNow &&
@@ -4039,7 +4045,11 @@ export default function ChatView(props: ChatViewProps) {
             onFileOpen={openFileAttachmentStable}
           />
         ) : null}
-        <BotWorkerRequests requests={botWorkerRequests} />
+        <BotWorkerRequests
+          botRef={isBotThread ? activeThreadRef : null}
+          requests={botWorkerRequests}
+          receipts={botWorkerReceipts}
+        />
         <NukoApprovalLapses threadRef={activeThreadRef} /> {/* nuko: */}
         {hasQueuedTurns ? queuedRunsControl : null}
         {missingWorkspace !== null && activeThreadRef !== null ? (

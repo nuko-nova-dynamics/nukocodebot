@@ -1,0 +1,118 @@
+import "../../../test/fakeConnection";
+
+import type { BotWorkerRequest } from "@t3tools/client-runtime/state/thread-requests";
+import { RuntimeRequestId, type ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { createMemoryHistory } from "@tanstack/react-router";
+import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import { AppRoot } from "~/AppRoot";
+import "~/components/ChatView";
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { getRouter } from "~/router";
+import {
+  ENVIRONMENT_ID,
+  dispatchedCommands,
+  installFakeEnvironment,
+  replaceFakeThread,
+  threadWithApproval,
+  threadWithHistory,
+} from "../../../test/fakeEnvironment";
+import { render } from "../../../test/render";
+import { nukoRecordWorkerApprovalReceipt, readNukoWorkerReceipts } from "./botWorkerReceipts";
+
+const BOT = { enabled: true as const, muteChildren: false };
+
+async function openApp(path: string) {
+  const router = getRouter(createMemoryHistory({ initialEntries: [path] }));
+  await router.load();
+  const screen = await render(<AppRoot router={router} />, { router: false });
+  return { router, screen };
+}
+
+function useSettings() {
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  return {
+    [Symbol.dispose]: () => {
+      localStorage.clear();
+      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    },
+  };
+}
+
+it("keeps an answered worker approval's receipt across a reload", async () => {
+  localStorage.clear();
+  using _settings = useSettings();
+  const bot = { ...threadWithHistory("bot-receipts", 1), title: "Acme Ops", botConfig: BOT };
+  const pending = {
+    ...threadWithApproval("worker-receipts", { requestKind: "command", prompt: "pnpm test" }),
+    title: "Fix the build",
+    workerOf: bot.id,
+  };
+  using _env = installFakeEnvironment([bot, pending], { acceptCommands: true });
+  await page.viewport(1280, 760);
+  const botRef: ScopedThreadRef = { environmentId: ENVIRONMENT_ID, threadId: bot.id };
+
+  {
+    const { screen } = await openApp(`/${ENVIRONMENT_ID}/bot-receipts`);
+    await expect
+      .element(page.getByRole("region", { name: "Request from Fix the build" }))
+      .toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Approve", exact: true }));
+    await vi.waitFor(() =>
+      expect(
+        dispatchedCommands().find((command) => command.type === "runtime-request.respond"),
+      ).toMatchObject({
+        threadId: "worker-receipts",
+        requestId: "worker-receipts-request",
+        decision: "accept",
+      }),
+    );
+    await vi.waitFor(() => expect(readNukoWorkerReceipts(botRef)).toHaveLength(1));
+    const { pendingInShell: _pending, ...settled } = pending;
+    replaceFakeThread({ ...settled, runtimeRequests: [] });
+    await expect.element(page.getByText("You approved: Fix the build")).toBeVisible();
+    await screen[Symbol.asyncDispose]();
+  }
+
+  const { screen: reopened } = await openApp(`/${ENVIRONMENT_ID}/bot-receipts`);
+  await using _reopened = reopened;
+  await expect.element(page.getByText("You approved: Fix the build")).toBeVisible();
+});
+
+it("says a worker approval allowed from now on after a reload", async () => {
+  localStorage.clear();
+  using _settings = useSettings();
+  const bot = { ...threadWithHistory("bot-allowed", 1), title: "Acme Ops", botConfig: BOT };
+  using _env = installFakeEnvironment([bot], { acceptCommands: true });
+  const botRef: ScopedThreadRef = { environmentId: ENVIRONMENT_ID, threadId: bot.id };
+  const worker = {
+    environmentId: ENVIRONMENT_ID,
+    threadId: ThreadId.make("worker-allowed"),
+  };
+  const request: BotWorkerRequest = {
+    thread: worker,
+    title: "Fix the build",
+    approval: {
+      requestId: RuntimeRequestId.make("approval-allowed"),
+      requestKind: "command",
+      detail: "pnpm test",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      responseCapability: "live",
+    },
+  };
+  nukoRecordWorkerApprovalReceipt(botRef, {
+    thread: worker,
+    requestId: request.approval.requestId,
+    title: request.title,
+    outcome: "allowed-always",
+  });
+  await page.viewport(1280, 760);
+  const { screen } = await openApp(`/${ENVIRONMENT_ID}/bot-allowed`);
+  await using _screen = screen;
+  await expect.element(page.getByText("You allowed it from now on: Fix the build")).toBeVisible();
+});
