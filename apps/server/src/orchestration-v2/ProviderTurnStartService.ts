@@ -2948,6 +2948,9 @@ export const layer: Layer.Layer<
         ...(rewoundHandoff === undefined ? {} : { contextHandoffId: rewoundHandoff.id }),
         status: "running",
         startedAt: run.startedAt ?? now,
+        ...(resolvedRuntimePolicy.cwd == null
+          ? {}
+          : { nukoExecutionCwd: resolvedRuntimePolicy.cwd }), // nuko:
       };
       const runningAttempt: OrchestrationV2RunAttempt = {
         ...attempt,
