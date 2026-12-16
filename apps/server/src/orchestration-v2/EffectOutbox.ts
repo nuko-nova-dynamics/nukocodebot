@@ -202,6 +202,7 @@ const EFFECT_LANE_BY_TYPE: Record<OrchestrationEffectRequestV2["type"], EffectLa
   "preview.cleanup": "housekeeping",
   "attachment.cleanup": "housekeeping",
   "thread-content.purge": "housekeeping",
+  "nuko.bot-reply": "turns",
 };
 
 const EFFECT_TYPES_BY_LANE: Record<

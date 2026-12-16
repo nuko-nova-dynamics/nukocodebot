@@ -383,6 +383,7 @@ import {
   resolveThreadLink,
   useEnvironmentPreviewTunnelOff,
   useLiveThreadLinkLabels,
+  useQuietThreadShell,
   useQuietThreadShellSelector,
   useThreadChipIcons,
 } from "../../state/entities";

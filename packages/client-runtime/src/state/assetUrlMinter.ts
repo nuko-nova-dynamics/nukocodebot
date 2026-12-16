@@ -40,7 +40,7 @@ export class AssetUrlMinter extends Context.Service<
   }
 >()("@t3tools/client-runtime/state/assetUrlMinter") {}
 
-const make = Effect.sync(() => {
+const make = () => {
   const limits = new Map<
     EnvironmentId,
     { readonly semaphore: Semaphore.Semaphore; users: number }
@@ -70,6 +70,6 @@ const make = Effect.sync(() => {
       return yield* withLimit(supervisor.target.environmentId, requestAssetUrl(input));
     }),
   });
-});
+};
 
-export const layer = Layer.effect(AssetUrlMinter, make);
+export const layer = Layer.sync(AssetUrlMinter, make);

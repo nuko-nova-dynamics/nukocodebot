@@ -26,6 +26,7 @@ import * as Socket from "effect/socket/Socket";
 import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
 import type { NetworkStatus } from "../connection/model.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
+import * as EnvironmentServers from "./environmentServers.ts";
 import * as Persistence from "../platform/persistence.ts";
 import {
   createServerEnvironmentAtoms, // nuko:
@@ -240,6 +241,7 @@ describe("server state projection", () => {
           Layer.mock(Persistence.EnvironmentCacheStore)({
             loadServerConfig: () => Effect.succeedNone,
           }),
+          Layer.mock(EnvironmentServers.EnvironmentServers)({ subscription: {} }),
         ),
       );
       const atoms = createServerEnvironmentAtoms(runtime, { initialConfigValueAtom: () => config });
