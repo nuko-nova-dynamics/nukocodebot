@@ -32,6 +32,16 @@ export interface NukoHistorySession {
   readonly nativeThreadId?: string | undefined;
 }
 
+export const nukoHistorySession = (thread: {
+  readonly id: ProviderThreadId;
+  readonly nativeThreadRef?: { readonly nativeId?: string | null } | null | undefined;
+}): NukoHistorySession => ({
+  providerThreadId: thread.id,
+  ...(thread.nativeThreadRef?.nativeId == null
+    ? {}
+    : { nativeThreadId: thread.nativeThreadRef.nativeId }),
+});
+
 /** Sent into a running turn rather than as a turn's own prompt. */
 export const nukoIsSteer = (item: UserMessage) =>
   item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer";
@@ -132,27 +142,27 @@ const nukoRunPromptTakerSessions = Effect.fn("Nuko.answerTaken.promptTakerSessio
   const sessions: Array<NukoHistorySession> = [];
   for (const attempt of takers) {
     const stored = attempt as Partial<OrchestrationV2RunAttempt>;
-    if (stored.providerThreadId !== undefined || stored.nativeThreadId !== undefined) {
-      sessions.push({
-        ...(stored.providerThreadId === undefined
-          ? {}
-          : { providerThreadId: stored.providerThreadId }),
-        ...(stored.nativeThreadId === undefined ? {} : { nativeThreadId: stored.nativeThreadId }),
-      });
-    }
-    for (const turn of deliveredTurns.filter(
-      (candidate) => candidate.runAttemptId === attempt.id,
-    )) {
-      if (turn.providerThreadId !== undefined || turn.nativeThreadRef !== undefined) {
-        sessions.push({
-          ...(turn.providerThreadId === undefined
-            ? {}
-            : { providerThreadId: turn.providerThreadId }),
-          ...(turn.nativeThreadRef?.nativeId == null
-            ? {}
-            : { nativeThreadId: turn.nativeThreadRef.nativeId }),
-        });
+    const attemptSession: NukoHistorySession = {
+      ...(stored.providerThreadId === undefined
+        ? {}
+        : { providerThreadId: stored.providerThreadId }),
+      ...(stored.nativeThreadId === undefined ? {} : { nativeThreadId: stored.nativeThreadId }),
+    };
+    const turns = deliveredTurns.filter((candidate) => candidate.runAttemptId === attempt.id);
+    if (turns.length === 0) {
+      if (stored.providerThreadId !== undefined || stored.nativeThreadId !== undefined) {
+        sessions.push(attemptSession);
       }
+      continue;
+    }
+    for (const turn of turns) {
+      if (turn.providerThreadId === undefined && turn.nativeThreadRef?.nativeId == null) continue;
+      const providerThreadId = stored.providerThreadId ?? turn.providerThreadId;
+      const nativeThreadId = stored.nativeThreadId ?? turn.nativeThreadRef?.nativeId;
+      sessions.push({
+        ...(providerThreadId === undefined ? {} : { providerThreadId }),
+        ...(nativeThreadId == null ? {} : { nativeThreadId }),
+      });
     }
   }
   if (sessions.length === 0 && run.providerThreadId != null) {

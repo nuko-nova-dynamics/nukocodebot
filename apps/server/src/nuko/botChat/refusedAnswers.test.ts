@@ -364,3 +364,48 @@ it.effect("leaves a carried answer out of history for the provider session that 
     );
   }),
 );
+
+it.effect(
+  "keeps a carried answer for a fresh session when the attempt alone has the native id",
+  () =>
+    Effect.gen(function* () {
+      const records = world(
+        [
+          { id: "run-cut", status: "failed", activeAttempt: 1 },
+          {
+            id: "run-continue",
+            status: "completed",
+            activeAttempt: 1,
+            continues: "run-cut",
+            providerThreadId: "thread-claude",
+            attempts: [
+              {
+                ordinal: 1,
+                providerThreadId: "thread-claude",
+                nativeThreadId: "native-claude",
+              },
+            ],
+          },
+        ],
+        [{ id: attempt("run-continue", 1), providerThreadId: "thread-claude" }],
+      );
+      const items = [message("item-carried", "run-cut", answer("carried"))];
+      const repeated = yield* nukoWithoutRefusedAnswers(records, threadId, items, {
+        targetSession: {
+          providerThreadId: ProviderThreadId.make("thread-claude"),
+          nativeThreadId: "native-claude",
+        },
+      });
+      assert.deepStrictEqual(repeated, []);
+      const fresh = yield* nukoWithoutRefusedAnswers(records, threadId, items, {
+        targetSession: {
+          providerThreadId: ProviderThreadId.make("thread-claude"),
+          nativeThreadId: "native-claude-fresh",
+        },
+      });
+      assert.deepStrictEqual(
+        fresh.map((item) => item.id),
+        ["item-carried"],
+      );
+    }),
+);

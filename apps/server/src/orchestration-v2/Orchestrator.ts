@@ -10,6 +10,7 @@ import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
 import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
+import { nukoHistorySession } from "../nuko/botChat/answerTaken.ts"; // nuko:
 import { nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
 import {
   nukoWithoutRefusedAnswers,
@@ -2364,7 +2365,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const readProviderSwitchItems = (
     threadId: ThreadId,
     runIds: ReadonlyArray<RunId>,
-    options?: NukoAnswerHistoryOptions,
+    options?: NukoAnswerHistoryOptions, // nuko:
   ) =>
     projectionStore.getProviderSwitchHistory(threadId, runIds).pipe(
       Effect.flatMap((items) =>
@@ -3554,16 +3555,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     : yield* readProviderSwitchItems(
                         threadId,
                         coveredRuns.map((run) => run.id),
-                        {
-                          targetSession: {
-                            providerThreadId: queuedProviderThread.id,
-                            ...(queuedProviderThread.nativeThreadRef?.nativeId == null
-                              ? {}
-                              : {
-                                  nativeThreadId: queuedProviderThread.nativeThreadRef.nativeId,
-                                }),
-                          },
-                        },
+                        { targetSession: nukoHistorySession(queuedProviderThread) }, // nuko:
                       )),
                 ],
                 createdAt: now,
@@ -8255,12 +8247,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   .map((run) => run.id),
             {
               restartedRunId: targetRun.id,
-              targetSession: {
-                providerThreadId: targetProviderThreadBase.id,
-                ...(targetProviderThreadBase.nativeThreadRef?.nativeId == null
-                  ? {}
-                  : { nativeThreadId: targetProviderThreadBase.nativeThreadRef.nativeId }),
-              },
+              targetSession: nukoHistorySession(targetProviderThreadBase), // nuko:
             },
           ),
           runs: input.projection.runs,
@@ -10957,14 +10944,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : yield* readProviderSwitchItems(
                 command.threadId,
                 providerSwitchCoveredRuns.map((run) => run.id),
-                {
-                  targetSession: {
-                    providerThreadId: ensuredProviderThread.id,
-                    ...(ensuredProviderThread.nativeThreadRef?.nativeId == null
-                      ? {}
-                      : { nativeThreadId: ensuredProviderThread.nativeThreadRef.nativeId }),
-                  },
-                },
+                { targetSession: nukoHistorySession(ensuredProviderThread) }, // nuko:
               )),
         ];
     const providerSwitchTransferId =
@@ -11133,14 +11113,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const rawItems = yield* readHandoffItems(
         mergeBackSourceProjection.thread.id,
         sourceRuns.map((run) => run.id),
-        {
-          targetSession: {
-            providerThreadId: providerThread.id,
-            ...(providerThread.nativeThreadRef?.nativeId == null
-              ? {}
-              : { nativeThreadId: providerThread.nativeThreadRef.nativeId }),
-          },
-        },
+        { targetSession: nukoHistorySession(providerThread) }, // nuko:
       );
       const { turnItems } = turnItemsSinceContextBoundary({
         runs: sourceRuns,
