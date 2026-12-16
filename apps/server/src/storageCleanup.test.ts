@@ -664,12 +664,14 @@ const cleanupFixture = (
 const pausedMeasurementFixture = (
   storageCleanup?: StorageCleanupSettings,
   measuredSuffix?: string,
+  occurrence = 1,
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const measuring = yield* Deferred.make<void>();
     const resume = yield* Deferred.make<void>();
     let measuredPath: string | undefined;
+    let matches = 0;
     const suffix = measuredSuffix?.replaceAll("\\", "/");
     const fixture = yield* cleanupFixture(storageCleanup).pipe(
       Effect.provideService(FileSystem.FileSystem, {
@@ -677,8 +679,9 @@ const pausedMeasurementFixture = (
         readDirectory: (directory, options) =>
           Effect.gen(function* () {
             if (
-              directory === measuredPath ||
-              (suffix !== undefined && directory.replaceAll("\\", "/").endsWith(`/${suffix}`))
+              (directory === measuredPath ||
+                (suffix !== undefined && directory.replaceAll("\\", "/").endsWith(`/${suffix}`))) &&
+              ++matches >= occurrence
             ) {
               yield* Deferred.succeed(measuring, undefined);
               yield* Deferred.await(resume);
@@ -3753,43 +3756,83 @@ describe("settled worktree build cache cleanup", () => {
     ),
   );
 
-  it.effect.each(["branch", "tracked"] as const)(
-    "keeps a cache directory changed between measurement and deletion (%s)",
-    (change) =>
-      runCleanupTest(
-        Effect.gen(function* () {
-          yield* TestClock.setTime(NOW_MS);
-          const fixture = yield* pausedMeasurementFixture(
-            DEFAULT_SERVER_SETTINGS.storageCleanup,
-            "node_modules",
-          );
-          yield* fixture.fs.makeDirectory(`${fixture.worktree}/node_modules/pkg`, {
-            recursive: true,
-          });
-          yield* fixture.fs.writeFileString(`${fixture.worktree}/node_modules/pkg/index.js`, "x\n");
-          fixture.setThreads([settledThread(fixture.worktree)]);
-          const run = yield* fixture.service.runNow.pipe(Effect.forkChild);
-          yield* Deferred.await(fixture.measuring);
-          if (change === "branch")
-            yield* fixture.command(fixture.worktree, ["checkout", "-b", "other"]);
-          else {
-            yield* fixture.fs.makeDirectory(`${fixture.worktree}/node_modules/new`, {
-              recursive: true,
-            });
-            yield* fixture.fs.writeFileString(
-              `${fixture.worktree}/node_modules/new/tracked.txt`,
-              "tracked\n",
-            );
-            yield* fixture.command(fixture.worktree, ["add", "-f", "node_modules/new/tracked.txt"]);
-          }
-          yield* Deferred.succeed(fixture.resume, undefined);
-          const report = yield* Fiber.join(run);
-          expect(report.entries.find((entry) => entry.path === fixture.worktree)).toMatchObject({
-            outcome: "kept",
-          });
-          expect(yield* fixture.fs.exists(`${fixture.worktree}/node_modules`)).toBe(true);
-        }),
-      ),
+  it.effect.each([
+    ["branch", 1],
+    ["tracked", 1],
+    ["branch", 2],
+    ["tracked", 2],
+    ["unsettled", 2],
+  ] as const)("keeps a cache directory when %s changes during walk %d", ([change, walk]) =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fs = yield* FileSystem.FileSystem;
+        const fixture = yield* pausedMeasurementFixture(
+          DEFAULT_SERVER_SETTINGS.storageCleanup,
+          "pkg",
+          walk,
+        );
+        yield* fixture.fs.makeDirectory(`${fixture.worktree}/node_modules/pkg`, {
+          recursive: true,
+        });
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/node_modules/pkg/index.js`, "x\n");
+        fixture.setThreads([settledThread(fixture.worktree)]);
+        const run = yield* fixture.service.runNow.pipe(Effect.forkChild);
+        yield* Deferred.await(fixture.measuring);
+        if (change === "branch")
+          yield* fixture.command(fixture.worktree, ["checkout", "-b", "other"]);
+        else if (change === "unsettled")
+          fixture.setThreads([
+            settledThread(fixture.worktree, { settledAt: null, updatedAt: at(0) }),
+          ]);
+        else {
+          yield* fixture.command(fixture.worktree, [
+            "add",
+            "-f",
+            "--",
+            ...(yield* fs.readDirectory(fixture.worktree))
+              .filter((name) => name === "node_modules" || name.startsWith(".nuko-prune-"))
+              .map((name) => `${name}/pkg/index.js`),
+          ]);
+        }
+        yield* Deferred.succeed(fixture.resume, undefined);
+        const report = yield* Fiber.join(run);
+        expect(report.entries.find((entry) => entry.path === fixture.worktree)).toMatchObject({
+          outcome: "kept",
+        });
+        expect(
+          yield* fixture.fs.readFileString(`${fixture.worktree}/node_modules/pkg/index.js`),
+        ).toBe("x\n");
+        expect(
+          (yield* fs.readDirectory(fixture.worktree)).filter((name) =>
+            name.startsWith(".nuko-prune-"),
+          ),
+        ).toEqual([]);
+      }),
+    ),
+  );
+
+  it.effect("keeps caches of a worktree switched to another branch before cleanup", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const { service, fs, worktree, command, setThreads } = yield* cleanupFixture(
+          DEFAULT_SERVER_SETTINGS.storageCleanup,
+        );
+        yield* fs.makeDirectory(`${worktree}/node_modules/pkg`, { recursive: true });
+        yield* fs.writeFileString(`${worktree}/node_modules/pkg/index.js`, "built\n");
+        yield* command(worktree, ["checkout", "-b", "other"]);
+        setThreads([settledThread(worktree)]);
+
+        const report = yield* service.runNow;
+
+        expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
+          outcome: "kept",
+          reason: "Repository or branch changed",
+        });
+        expect(yield* fs.readFileString(`${worktree}/node_modules/pkg/index.js`)).toBe("built\n");
+      }),
+    ),
   );
 
   it.effect("cancels cache deletion when the thread is unarchived during measurement", () =>
