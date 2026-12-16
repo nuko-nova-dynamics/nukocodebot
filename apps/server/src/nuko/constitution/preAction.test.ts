@@ -731,6 +731,93 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it("reads Codex model nicknames in the owner's message: Neon and Astra both launch, Opus does not", () => {
+    const constitution = createConstitutionStore();
+    const worldFacts = createWorldFactStore();
+    const launch = (
+      requestedProviderInstanceId: string,
+      requestedModel: string,
+      requestedDriverKind: string,
+    ) =>
+      evaluateThreadLaunchPreAction({
+        title: "Review the implementation",
+        brief: "Review the implementation and report findings.",
+        ownerMessage:
+          "ask neon and astra (after that worker is done) to check review the implementation",
+        requestedProviderInstanceId,
+        requestedModel,
+        requestedDriverKind,
+        constitution,
+        worldFacts,
+      });
+
+    expect(launch("antigravity", "gemini-4-neon", "antigravity").ok).toBe(true);
+    expect(launch("codex_px", "gpt-6.3-astra", "codex").ok).toBe(true);
+    const opus = launch("claude_px", "claude-opus-5-5", "claudeAgent");
+    expect(opus.ok).toBe(false);
+    if (!opus.ok) expect(opus.code).toBe("named_model_mismatch");
+
+    for (const ownerMessage of [
+      "Use the model Astra for this review.",
+      "Have Astra review the schema.",
+      "Have Astra fix the failing tests.",
+      "Delegate this to Astra for review.",
+      "Run a review with Astra on this PR.",
+      "Ask Astra for a second opinion.",
+    ]) {
+      const neon = evaluateThreadLaunchPreAction({
+        title: "Review the implementation",
+        brief: "Review the implementation and report findings.",
+        ownerMessage,
+        requestedProviderInstanceId: "antigravity",
+        requestedModel: "gemini-4-neon",
+        requestedDriverKind: "antigravity",
+        constitution,
+        worldFacts,
+      });
+      expect(neon.ok).toBe(false);
+    }
+
+    for (const name of ["Sol", "Terra", "Luna"]) {
+      expect(
+        evaluateThreadLaunchPreAction({
+          title: "Review the implementation",
+          brief: "Review the implementation and report findings.",
+          ownerMessage: `Ask ${name} to review this design.`,
+          requestedProviderInstanceId: "codex_px",
+          requestedModel: `gpt-6.2-${name.toLowerCase()}`,
+          requestedDriverKind: "codex",
+          constitution,
+          worldFacts,
+        }).ok,
+      ).toBe(true);
+    }
+
+    for (const ownerMessage of [
+      "Use sol for sun and luna for moon in the Spanish flashcards.",
+      "Use Astra DB for storage.",
+      "Run terra on the old maps.",
+      "We already have Astra DB for storage. Review the schema.",
+      "We have SOL in the wallet. Check the balance.",
+      "Ask Luna (a person) about dinner.",
+      "Run a comparison of SOL with the other tokens in my wallet.",
+      "Ask Luna for a checkout link.",
+    ]) {
+      expect(
+        evaluateThreadLaunchPreAction({
+          title: "Review the implementation",
+          brief: "Review the implementation and report findings.",
+          ownerMessage,
+          requestedProviderInstanceId: "antigravity",
+          requestedModel: "gemini-4-neon",
+          requestedDriverKind: "antigravity",
+          constitution,
+          worldFacts,
+        }).ok,
+      ).toBe(true);
+    }
+  });
+
   it("blocks named-model mismatches (claude_deepseek/Opus for DeepSeek, Opus for Muse Ember) and allows matching or code-topic briefs", () => {
     const constitution = createConstitutionStore();
     const worldFacts = createWorldFactStore();
