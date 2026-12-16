@@ -15,8 +15,11 @@ import type { BehestAccess } from "../watchers/sources.ts";
 
 class BehestReadError extends Schema.TaggedError<BehestReadError>()("BehestReadError", {
   message: Schema.String,
+  status: Schema.optional(Schema.Number),
   cause: Schema.optional(Schema.Defect()),
 }) {}
+
+const threadGone = (error: BehestReadError) => error.status === 404;
 
 const LOOKBACK_DAYS = 14;
 const PAGE = 25;
@@ -563,7 +566,10 @@ const request = Effect.fn("Nuko.behestRequest")(
         ),
       );
     if (response.status < 200 || response.status >= 300) {
-      return yield* new BehestReadError({ message: `Behest answered ${response.status}.` });
+      return yield* new BehestReadError({
+        message: `Behest answered ${response.status}.`,
+        status: response.status,
+      });
     }
     return record(
       yield* response.json.pipe(
@@ -723,7 +729,9 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
                 ),
               });
             }),
-            Effect.catch(() => Effect.sync(() => void unread++)),
+            Effect.catch((error) =>
+              Effect.sync(() => void (threadGone(error) ? answered++ : unread++)),
+            ),
           ),
         { concurrency: 4, discard: true },
       ),
@@ -869,11 +877,12 @@ export interface DraftReply {
 
 export interface DraftReplies {
   readonly pairs: ReadonlyArray<DraftReply>;
-  /** Drafts left out: never sent, sent unchanged, or not tied to one message. */
+  /** Drafts left out: never sent, sent unchanged, not tied to one message, or their thread gone. */
   readonly skipped: {
     readonly unsent: number;
     readonly unchanged: number;
     readonly ambiguous: number;
+    readonly gone: number;
   };
   readonly gap: string | null;
 }
@@ -919,7 +928,7 @@ export const readDraftReplies = Effect.fn("Nuko.readDraftReplies")(function* (
     readonly text: string;
   }>,
 ) {
-  const none = { unsent: 0, unchanged: 0, ambiguous: 0 };
+  const none = { unsent: 0, unchanged: 0, ambiguous: 0, gone: 0 };
   if (access === null) {
     return {
       pairs: [],
@@ -930,6 +939,7 @@ export const readDraftReplies = Effect.fn("Nuko.readDraftReplies")(function* (
   const taskId = `nuko-voice-${DateTime.formatIso(yield* DateTime.now)}`;
   const threads = [...new Set(drafts.map((draft) => draft.thread))];
   let unread = 0;
+  const gone = new Set<string>();
   const sentByThread = new Map<
     string,
     ReadonlyArray<{ readonly at: number; readonly text: string }>
@@ -957,7 +967,9 @@ export const readDraftReplies = Effect.fn("Nuko.readDraftReplies")(function* (
               .sort((a, b) => a.at - b.at),
           );
         }),
-        Effect.catch(() => Effect.sync(() => void unread++)),
+        Effect.catch((error) =>
+          Effect.sync(() => void (threadGone(error) ? gone.add(thread) : unread++)),
+        ),
       ),
     { concurrency: 4 },
   );
@@ -972,10 +984,11 @@ export const readDraftReplies = Effect.fn("Nuko.readDraftReplies")(function* (
       .filter((draft) => draft.thread === thread)
       .map((draft) => ({ draft, at: Date.parse(draft.at) }))
       .sort((a, b) => a.at - b.at);
-    if (sent === undefined) {
-      skipped.unsent += inThread.length;
+    if (gone.has(thread)) {
+      skipped.gone += inThread.length;
       continue;
     }
+    if (sent === undefined) continue;
     // Each sent message answers the latest draft before it; a draft answered twice is ambiguous.
     const replyOf = new Map<number, number>();
     const twice = new Set<number>();

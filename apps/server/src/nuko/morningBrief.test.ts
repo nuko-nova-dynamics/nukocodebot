@@ -580,7 +580,11 @@ it.effect(
       let reads = 0;
       const read = Effect.sync(() => {
         reads++;
-        return { pairs: [], skipped: { unsent: 0, unchanged: 0, ambiguous: 0 }, gap: null };
+        return {
+          pairs: [],
+          skipped: { unsent: 0, unchanged: 0, ambiguous: 0, gone: 0 },
+          gap: null,
+        };
       });
       const drafts = [{ thread: "thr_ana" }];
       assert.deepStrictEqual(

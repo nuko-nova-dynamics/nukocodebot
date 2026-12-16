@@ -164,7 +164,10 @@ export function pickModel(ids: readonly string[], family: RegExp, override?: str
     return override;
   }
   const [newest] = ids.filter((id) => family.test(id) && !/latest/.test(id)).toSorted(newer);
-  if (!newest) throw new Error(`The model proxy lists no model matching ${family}. Name one.`);
+  if (!newest)
+    throw new Error(
+      `The model proxy lists no model matching ${family}, only ${ids.join(", ") || "none"}. Name one, or allow one for the proxy key.`,
+    );
   return newest;
 }
 

@@ -1,8 +1,14 @@
+import { ROUTINE_NOTHING_TO_REPORT } from "@t3tools/contracts";
 import { assert, describe, expect, it } from "vite-plus/test";
 
 import { swapNukoOwner } from "../owner.ts";
 import { TEST_OWNER } from "../testOwner.ts";
-import { nukoDraftOfToolItem, voiceCheckRunText, voiceCheckSkippedText } from "./check.ts";
+import {
+  nukoDraftOfToolItem,
+  shouldSkipVoiceCheck,
+  voiceCheckRunText,
+  voiceCheckSkippedText,
+} from "./check.ts";
 import { nukoBotVoiceAction, nukoVoiceEditProblem } from "./tool.ts";
 
 const saved = {
@@ -17,7 +23,7 @@ describe("voice check and privacy guards", () => {
       pairs: [
         { bot: "Nico", thread: "thr_1", draftAt: "2026-12-06T10:00:00Z", draft: "Hi", sent: "Hey" },
       ],
-      skipped: { unsent: 0, unchanged: 0, ambiguous: 0 },
+      skipped: { unsent: 0, unchanged: 0, ambiguous: 0, gone: 0 },
       gap: null,
     };
     const restore = swapNukoOwner(TEST_OWNER);
@@ -38,6 +44,47 @@ describe("voice check and privacy guards", () => {
     expect(sam).toContain("  Sam sent:");
     expect(sam).not.toContain("Alex");
     expect(skipped).toContain("so Sam learns it was skipped:");
+  });
+
+  it("a check with no pair to compare says why instead of ending quietly", () => {
+    const none = { unsent: 0, unchanged: 0, ambiguous: 0, gone: 0 };
+    const gone = voiceCheckRunText({
+      voice: "# Voice",
+      replies: { pairs: [], skipped: { ...none, gone: 2, unsent: 1 }, gap: null },
+    });
+    expect(gone).toContain(
+      "Gap: the voice check did not run this week (no draft was sent edited; drafts left out: 1 never sent, 2 in a thread Behest no longer has (discarded, or sent in a new thread)).",
+    );
+    expect(gone).not.toContain(ROUTINE_NOTHING_TO_REPORT);
+    expect(
+      voiceCheckRunText({ voice: "# Voice", replies: { pairs: [], skipped: none, gap: null } }),
+    ).toContain("Gap: the voice check did not run this week (no Bot saved a draft).");
+    expect(shouldSkipVoiceCheck({ pairs: [], skipped: { ...none, gone: 3 }, gap: null })).toBe(
+      "Fewer than 2 edited draft pairs this week (drafts left out: 3 in a thread Behest no longer has (discarded, or sent in a new thread)).",
+    );
+  });
+
+  it("a check that read only part of the mail keeps its Gap instead of ending quietly", () => {
+    const pair = {
+      bot: "Nico",
+      thread: "thr_1",
+      draftAt: "2026-12-06T10:00:00Z",
+      draft: "Hi",
+      sent: "Hey",
+    };
+    const none = { unsent: 0, unchanged: 0, ambiguous: 0, gone: 0 };
+    const partial = voiceCheckRunText({
+      voice: "# Voice",
+      replies: { pairs: [pair], skipped: none, gap: "1 thread(s) could not be read." },
+    });
+    expect(partial).toContain(
+      "Gap: mail could not be read in full (1 thread(s) could not be read.).",
+    );
+    expect(partial).toContain(`never with ${ROUTINE_NOTHING_TO_REPORT}`);
+    expect(partial).not.toContain(`Otherwise end with ${ROUTINE_NOTHING_TO_REPORT}`);
+    expect(
+      voiceCheckRunText({ voice: "# Voice", replies: { pairs: [pair], skipped: none, gap: null } }),
+    ).toContain(`Otherwise end with ${ROUTINE_NOTHING_TO_REPORT}.`);
   });
 
   it("extracts saved Behest drafts across args, command, stdin, JSON, and Claude output shapes, and ignores non-drafts/held", () => {

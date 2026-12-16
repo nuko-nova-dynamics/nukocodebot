@@ -47,6 +47,7 @@ import {
   upgradeProbe,
   waitForIdle,
   worktree,
+  removeWorktree,
   buildHosts,
   missingMaintenanceFiles,
   stopWaitingForBuildHost,
@@ -1235,6 +1236,20 @@ NodeTest.test(
         NodeAssert.strict.deepEqual(busyThreads(root), [
           { project: "p1", continued: true },
           { project: "p2", continued: true },
+        ]);
+        db.exec(`UPDATE orchestration_v2_projection_runs SET status = 'failed' WHERE run_id = 'r3';
+        UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json,
+          '$.settledOverride', 'settled') WHERE thread_id = 'two';
+        UPDATE orchestration_v2_projection_provider_sessions SET status = 'stopped'
+          WHERE provider_session_id = 's2';
+        INSERT INTO orchestration_v2_projection_turn_items (thread_id, type, status, payload_json, run_id)
+          VALUES ('two', 'command_execution', 'running', '{}', 'r3');`);
+        NodeAssert.strict.deepEqual(busyThreads(root), [{ project: "p1", continued: true }]);
+        db.exec(`UPDATE orchestration_v2_projection_provider_threads SET payload_json = json_set(payload_json,
+          '$.pendingBackgroundTasks[1]', json('{"taskId":"t2","kind":"subagent"}')) WHERE thread_id = 'two';`);
+        NodeAssert.strict.deepEqual(busyThreads(root), [
+          { project: "p1", continued: true },
+          { project: "p2", continued: false },
         ]);
         db.exec("UPDATE orchestration_v2_projection_threads SET deleted_at = 'now'");
         NodeAssert.strict.deepEqual(busyThreads(root), []);
@@ -2668,6 +2683,43 @@ NodeTest.test("the installed maintenance set holds every file its scripts import
     }
   }
 });
+
+NodeTest.test("a build named as the repo is replaced by the checkout it was made from", () =>
+  withTempDir("nuko-build-repo-", (root) => {
+    const repo = initGitRepo(NodePath.join(root, "repo"));
+    git(repo, "commit", "--allow-empty", "-m", "Nuko main");
+    const build = worktree(repo, NodePath.join(root, "builds"), git(repo, "rev-parse", "HEAD"));
+    const installed = NodePath.join(root, "maintenance");
+    NodeFS.mkdirSync(installed);
+    NodeFS.copyFileSync(
+      NodePath.join(import.meta.dirname, "maintenance.ts"),
+      NodePath.join(installed, "maintenance.ts"),
+    );
+    NodeFS.writeFileSync(NodePath.join(installed, "config.json"), JSON.stringify({ repo: build }));
+    const repoFrom = (folder, ...flags) => {
+      const done = NodeChildProcess.spawnSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "--eval",
+          `import { args } from ${JSON.stringify(NodePath.join(folder, "maintenance.ts"))}; console.log(args().repo);`,
+          "--",
+          "--sandbox",
+          root,
+          ...flags,
+        ],
+        { encoding: "utf8" },
+      );
+      NodeAssert.strict.equal(done.status, 0, done.stderr);
+      return done.stdout.trim();
+    };
+    NodeAssert.strict.equal(repoFrom(import.meta.dirname, "--repo", build), repo);
+    NodeAssert.strict.equal(repoFrom(installed), repo);
+    removeWorktree(repoFrom(installed), build);
+    NodeAssert.strict.equal(NodeFS.existsSync(build), false);
+    NodeAssert.strict.equal(git(repo, "rev-parse", "--is-inside-work-tree"), "true");
+  }),
+);
 
 NodeTest.test("an updater installs the files the new build lists, not the ones it knows", () =>
   withTempDir("nuko-listed-", (root) => {
