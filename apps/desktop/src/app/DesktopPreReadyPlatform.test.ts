@@ -120,6 +120,7 @@ describe("DesktopPreReadyPlatform", () => {
               DesktopConfig.layerTest({
                 XDG_DATA_HOME: "/xdg",
                 APPIMAGE: "/Applications/current.AppImage",
+                T3CODE_HOME: " /home/alice/.t3-desktop ",
               }),
             ),
           ),
@@ -128,6 +129,7 @@ describe("DesktopPreReadyPlatform", () => {
         assert.equal(identity.desktopName, "com.nukonova.nuko.desktop");
         assert.include(identity.desktopEntry ?? "", "Exec=/xdg/com.nukonova.nuko/open-url %U");
         assert.include(identity.handler ?? "", "app='/Applications/current.AppImage'");
+        assert.include(identity.handler ?? "", "T3CODE_HOME='/home/alice/.t3-desktop'");
         assert.include(identity.desktopEntry ?? "", "Name=Nuko\n");
         assert.include(identity.desktopEntry ?? "", "MimeType=x-scheme-handler/nuko;");
         assert.include(

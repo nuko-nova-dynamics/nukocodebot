@@ -357,7 +357,7 @@ export function useComposerStash(input: {
       restoredPrompt.length === 0
         ? currentPrompt
         : hadText
-          ? `${currentPrompt.replace(/\s+$/, "")}\n\n${restoredPrompt}`
+          ? `${currentPrompt.trimEnd()}\n\n${restoredPrompt}`
           : restoredPrompt;
     let promptChanged = nextPrompt !== currentPrompt;
     if (promptChanged) {

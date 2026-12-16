@@ -697,8 +697,10 @@ const launchesThread = McpToolAccess.startsThreads(
               initialMessage: {
                 messageId,
                 ...(caller === undefined ? {} : { senderThreadId: caller.id }),
-                // Preserve an ordinary launcher's identity separately from any Bot authority.
-                ...(scope.client?.linked === true &&
+                // A linked environment's agent has no thread here; the link names it. Preserve an
+                // ordinary launcher's identity separately from any Bot authority.
+                ...(caller === undefined &&
+                scope.client?.linked === true &&
                 scope.client.senderThread !== undefined &&
                 scope.client.senderThread.environmentId === scope.client.peerEnvironmentId
                   ? { linkedSender: scope.client.senderThread }

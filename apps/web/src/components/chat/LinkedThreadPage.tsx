@@ -7,6 +7,7 @@ import { BoxBadge } from "~/nuko/boxes/BoxBadge"; // nuko:
 import { NukoBackPill } from "~/nuko/layout/NukoBackPill"; // nuko: back to the Bot the user came from
 
 import { isElectron } from "~/env";
+import { textDirection } from "~/textDirection";
 import { linkedThreadSurface } from "../../linkedThreadSurface";
 import { useEnvironment } from "../../state/environments";
 import { useLinkedEnvironments } from "../../state/peerLinks";
@@ -67,7 +68,9 @@ export function LinkedThreadPage(props: {
             <NukoBackPill /* nuko: */ />
             <WorkspaceBreadcrumb ariaLabel={gt`Thread breadcrumb`}>
               <WorkspaceBreadcrumbItem current>
-                <h1 className="truncate">{title}</h1>
+                <h1 className="truncate" dir={textDirection(title)}>
+                  {title}
+                </h1>
               </WorkspaceBreadcrumbItem>
             </WorkspaceBreadcrumb>
             <BoxBadge ownerEnvironmentId={viaEnvironmentId} environmentId={environmentId} />{" "}

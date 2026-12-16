@@ -37,6 +37,7 @@ export function OtherThreadApproval({
   return (
     <>
       <PendingApprovalCard
+        environmentId={entry.thread.environmentId}
         canOperateThread={canRespond}
         approval={approval}
         respondingApprovalId={responding ? approval.requestId : null}

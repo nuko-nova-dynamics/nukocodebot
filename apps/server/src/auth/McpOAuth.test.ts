@@ -3,7 +3,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AuthStandardClientScopes,
   type AuthCreatePairingCredentialInput,
-  type EnvironmentCloudLinkStateResult,
   EnvironmentHttpApi,
   EnvironmentId,
   MCP_PEER_LINK_SOFTWARE_ID,
@@ -21,7 +20,6 @@ import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as Schema from "effect/Schema";
 
-import * as CloudLink from "../cloud/CloudLink.ts";
 import * as ServerConfig from "../config.ts";
 import { makeDpopKey } from "./dpop.testkit.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -49,35 +47,8 @@ const layerEnvironmentAuth = EnvironmentAuth.layer.pipe(
   Layer.provideMerge(ServerEnvironment.layerIdentity),
   Layer.provide(layerConfig),
 );
-const notLinked: EnvironmentCloudLinkStateResult = {
+const notLinked: McpOAuthHttp.McpOAuthCloudLinkState = {
   linked: false,
-  cloudUserId: null,
-  relayUrl: null,
-  relayIssuer: null,
-  publishAgentActivity: false,
-};
-const layerCloudLinkState = (linkState: EnvironmentCloudLinkStateResult) => {
-  const unused = (method: string) =>
-    Effect.die(`CloudLink.${method} is not used in McpOAuth tests`);
-  return Layer.succeed(
-    CloudLink.CloudLink,
-    CloudLink.CloudLink.of({
-      linkProof: () => unused("linkProof"),
-      applyRelayConfig: () => unused("applyRelayConfig"),
-      linkState: () => Effect.succeed(linkState),
-      unlink: () => unused("unlink"),
-      updatePreferences: () => unused("updatePreferences"),
-      updateLiveActivityPreference: () => unused("updateLiveActivityPreference"),
-      answerHealthRequest: () => unused("answerHealthRequest"),
-      mintCredential: () => unused("mintCredential"),
-      reconcileDesiredLinkIfStillDesired: () => unused("reconcileDesiredLinkIfStillDesired"),
-      linkFromHostRequest: () => unused("linkFromHostRequest"),
-      registerManagedTunnelRecovery: () => unused("registerManagedTunnelRecovery"),
-      recoverManagedTunnel: () => unused("recoverManagedTunnel"),
-      startManagedTunnelIfOriginConfirmed: () => unused("startManagedTunnelIfOriginConfirmed"),
-      releaseManagedTunnelOnShutdown: () => unused("releaseManagedTunnelOnShutdown"),
-    }),
-  );
 };
 
 // nuko: /mcp behind the OAuth routes knows no thread tokens, so only OAuth tokens get in.
@@ -108,7 +79,7 @@ const layerOAuthTestEnvironment = Layer.succeed(
 
 const makeLayerRoutes = (
   capture: (auth: EnvironmentAuth.EnvironmentAuth["Service"]) => void,
-  linkState: EnvironmentCloudLinkStateResult,
+  linkState: McpOAuthHttp.McpOAuthCloudLinkState,
   env: Record<string, string>,
 ) =>
   Layer.mergeAll(
@@ -118,10 +89,9 @@ const makeLayerRoutes = (
     HttpApiBuilder.layer(AuthTestApi).pipe(
       Layer.provide(AuthHttp.layer),
       Layer.provide(
-        McpOAuthHttp.layer.pipe(
+        McpOAuthHttp.layerWithLinkState(() => Effect.succeed(linkState)).pipe(
           Layer.provide(McpOAuth.layer),
           Layer.provide(ServerSettings.layerTest()),
-          Layer.provide(layerCloudLinkState(linkState)),
           Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
         ),
       ),
@@ -796,10 +766,9 @@ it.effect("an app approval code approves only an app sign-in, at its own level",
 
 const TUNNEL_HOST = "prod-abc.t3coderelay.com";
 const TUNNEL_ORIGIN = `https://${TUNNEL_HOST}`;
-const linkedTunnel: EnvironmentCloudLinkStateResult = {
+const linkedTunnel: McpOAuthHttp.McpOAuthCloudLinkState = {
   ...notLinked,
   linked: true,
-  cloudUserId: "user_1",
   tunnelHostname: TUNNEL_HOST,
 };
 /** A request as cloudflared forwards it from the T3 Connect hostname to the loopback origin. */
