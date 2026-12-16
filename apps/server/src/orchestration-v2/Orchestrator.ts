@@ -3405,13 +3405,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           busySessionIds.add(session.id);
         }
       }
+      const busyWorkspaceSession = nukoQueuedStart
+        .staleSessions()
+        .some((session) => busySessionIds.has(session.id)); // nuko:
       // Nobody waits on a queued start to refuse it. A handoff runs in its own session, so a
       // busy one stays up; a restart resumes the busy session's native thread, so wait instead.
       // A fresh run resumes nothing, so it never waits.
       if (
         busySessionIds.size > 0 &&
         !freshContext &&
-        switchPlan?.transition.type === "restart_and_resume"
+        (switchPlan?.transition.type === "restart_and_resume" || busyWorkspaceSession) // nuko:
       ) {
         yield* Effect.logInfo(
           "Holding the queue: the replaced provider session still runs background work",
