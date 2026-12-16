@@ -36,17 +36,23 @@ const BACKOFF_MAX_MS = 60 * 60_000;
 interface SummaryRetry {
   readonly failures: number;
   readonly retryAt: number;
+  readonly modelKey: string;
   readonly error: StandbyError;
 }
 const summaryRetries = new Map<ThreadId, SummaryRetry>();
+const modelKey = (model: ModelSelection) =>
+  JSON.stringify([model.instanceId, model.model, model.options ?? []]);
+export const clearSummaryBackoff = (bot: ThreadId) =>
+  Effect.sync(() => void summaryRetries.delete(bot));
 const recordSummaryFailure = Effect.fn("Standby.recordSummaryFailure")(function* (
   bot: ThreadId,
+  model: ModelSelection,
   error: StandbyError,
 ) {
   const now = yield* Clock.currentTimeMillis;
   const failures = (summaryRetries.get(bot)?.failures ?? 0) + 1;
   const delay = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** Math.min(failures - 1, 10));
-  summaryRetries.set(bot, { failures, retryAt: now + delay, error });
+  summaryRetries.set(bot, { failures, retryAt: now + delay, modelKey: modelKey(model), error });
 });
 const RUN_LIMIT = 16;
 const ITEM_LIMIT = 24;
@@ -208,8 +214,10 @@ export const updateStandbySummary = Effect.fn("Standby.updateSummary")(function*
   greets: boolean,
   previous: StandbySummary | null,
 ) {
+  const key = modelKey(botModel);
   const retry = summaryRetries.get(bot);
-  if (retry !== undefined && (yield* Clock.currentTimeMillis) < retry.retryAt)
+  if (retry !== undefined && retry.modelKey !== key) summaryRetries.delete(bot);
+  else if (retry !== undefined && (yield* Clock.currentTimeMillis) < retry.retryAt)
     return previous?.text ? previous : yield* retry.error;
   const prior = previous ?? empty;
   const sql = yield* SqlClient.SqlClient;
@@ -239,7 +247,7 @@ export const updateStandbySummary = Effect.fn("Standby.updateSummary")(function*
       });
     }),
     {
-      onFailure: (error) => recordSummaryFailure(bot, error),
+      onFailure: (error) => recordSummaryFailure(bot, botModel, error),
       onSuccess: () => Effect.sync(() => void summaryRetries.delete(bot)),
     },
   );
