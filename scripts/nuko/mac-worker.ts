@@ -390,8 +390,7 @@ const tail = (text: string, lines: number) => text.trimEnd().split("\n").slice(-
 
 const failedTest = /^\s*FAIL\s.*\.(?:test|spec)\.[cm]?[jt]sx?\b/;
 export function failureExcerpt(output: string, lines: number) {
-  const plain = output
-    .replace(/\u001b\[[0-9;]*m/g, "")
+  const plain = maskSecrets(output.replace(/\u001b\[[0-9;]*m/g, ""))
     .trimEnd()
     .split("\n");
   const failures = new Set<string>();
@@ -404,16 +403,14 @@ export function failureExcerpt(output: string, lines: number) {
     failures.add(`${line.trim()}${error ? `\n  ${error}` : ""}`);
   }
   const listed = [...failures];
-  if (listed.length === 0) return maskSecrets(plain.slice(-lines).join("\n"));
-  return maskSecrets(
-    [
-      `${listed.length} failed tests:`,
-      ...listed.slice(0, 30),
-      ...(listed.length > 30 ? [`and ${listed.length - 30} more`] : []),
-      "Last lines:",
-      ...plain.slice(-lines),
-    ].join("\n"),
-  );
+  if (listed.length === 0) return plain.slice(-lines).join("\n");
+  return [
+    `${listed.length} failed tests:`,
+    ...listed.slice(0, 30),
+    ...(listed.length > 30 ? [`and ${listed.length - 30} more`] : []),
+    "Last lines:",
+    ...plain.slice(-lines),
+  ].join("\n");
 }
 
 /**

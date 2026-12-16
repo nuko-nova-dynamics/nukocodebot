@@ -135,11 +135,14 @@ describe("failureExcerpt", () => {
     const output = [
       " FAIL  src/a.test.ts > fetches",
       "Error: authorization: Bearer fixture-token rejected",
+      " FAIL  src/b.test.ts > clones",
+      `Error: cannot clone ${"x".repeat(254)} https://nuko:hunter2-secret@example.test/repo.git`,
       ...Array.from({ length: 20 }, (_, index) => `line ${index}`),
     ].join("\n");
     const excerpt = failureExcerpt(output, 5);
     expect(excerpt).toContain("authorization: Bearer ***");
     expect(excerpt).not.toContain("fixture-token");
+    expect(excerpt).not.toContain("hunter2");
   });
 
   it("is the plain tail when no test failed", () => {
