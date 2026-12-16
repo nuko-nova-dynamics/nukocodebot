@@ -102,15 +102,23 @@ const probe = (
     sessions?: ReadonlyArray<NukoLoginSession>;
     platform?: NodeJS.Platform;
     binDir?: string;
+    pathExt?: string;
   } = { x11: "x11" },
 ) =>
   nukoEnvironmentBotTools.pipe(
     Effect.provideService(Mcp.McpInvocationContext, scope),
     Effect.provideService(HostProcess.Platform, desktop.platform ?? "linux"),
+    Effect.provideService(
+      HostProcess.Environment,
+      desktop.pathExt === undefined ? {} : { PATHEXT: desktop.pathExt },
+    ),
     Effect.provideService(HostProcess.HomeDirectory, NodePath.join(root, "home")),
     // The login shell's PATH, as read: only it has the tools.
     Effect.provideService(NukoLoginPathCache, {
-      value: { at: 0, path: `${NodePath.join(root, desktop.binDir ?? "login-bin")}:/nonexistent` },
+      value: {
+        at: 0,
+        path: `${NodePath.join(root, desktop.binDir ?? "login-bin")}${desktop.platform === "win32" ? ";" : ":"}/nonexistent`,
+      },
     }),
     Effect.provideService(NukoDesktopProbe, {
       console: NodePath.join(root, "console"),
@@ -176,5 +184,24 @@ it.effect("leaves discovered macOS helper permissions unchecked without running 
     expect(linux.botTools?.tools).toEqual([{ name: "peekaboo", path: peekaboo }]);
     expect(NodeFS.existsSync(marker)).toBe(false);
     expect(parseLoginSessions("Id=1\nType=wayland\nActive=yes\n")).toHaveLength(1);
+  }),
+);
+
+it.effect("lists Windows tools by their PATHEXT names on a ;-separated PATH", () =>
+  Effect.gen(function* () {
+    const gh = file("win-bin/gh.exe", "", 0o755);
+    const browser = file("win-bin/agent-browser.cmd", "", 0o755);
+    file("win-bin/codex", "", 0o755);
+    const windows = yield* probe(linkedScope("full-access"), {
+      x11: "x11",
+      platform: "win32",
+      binDir: "win-bin",
+      pathExt: ".EXE;.CMD",
+    });
+    expect(windows.botTools?.os).toBe("win32");
+    expect(windows.botTools?.tools).toEqual([
+      { name: "agent-browser", path: browser, instructions: skill },
+      { name: "gh", path: gh },
+    ]);
   }),
 );

@@ -131,15 +131,23 @@ export const NukoDesktopProbe = Context.Reference<DesktopProbe>("t3/nuko/NukoDes
   }),
 });
 
-const executableOn = async (path: string, name: string) => {
-  for (const folder of path.split(":")) {
+const executableOn = async (path: string, name: string, windowsExtensions?: string) => {
+  const names =
+    windowsExtensions === undefined
+      ? [name]
+      : windowsExtensions
+          .split(";")
+          .filter((extension) => extension !== "")
+          .map((extension) => name + extension.toLowerCase());
+  for (const folder of path.split(windowsExtensions === undefined ? ":" : ";")) {
     if (!NodePath.isAbsolute(folder)) continue;
-    const candidate = NodePath.join(folder, name);
-    try {
-      await NodeFSP.access(candidate, NodeFS.constants.X_OK);
-      if ((await NodeFSP.stat(candidate)).isFile()) return candidate;
-    } catch {
-      // Not here; the next folder may have it.
+    for (const candidate of names.map((file) => NodePath.join(folder, file))) {
+      try {
+        await NodeFSP.access(candidate, NodeFS.constants.X_OK);
+        if ((await NodeFSP.stat(candidate)).isFile()) return candidate;
+      } catch {
+        // Not here; the next folder may have it.
+      }
     }
   }
   return undefined;
@@ -203,11 +211,15 @@ const probeHere = Effect.fn("Nuko.probeMachineTools")(function* () {
   const platform = yield* HostProcess.Platform;
   const home = yield* HostProcess.HomeDirectory;
   const probe = yield* NukoDesktopProbe;
+  const windowsExtensions =
+    platform === "win32"
+      ? ((yield* HostProcess.Environment).PATHEXT ?? ".COM;.EXE;.BAT;.CMD")
+      : undefined;
   const tools = yield* Effect.promise(async (): Promise<NukoBotTools> => {
     // oxlint-disable-next-line effecttsgo/promise-all-in-effect -- a fixed short list of tool names, each probed by this async function's file checks
     const found = await Promise.all(
       NUKO_MACHINE_TOOLS.map(async (name) => {
-        const located = await executableOn(snapshot.path, name);
+        const located = await executableOn(snapshot.path, name, windowsExtensions);
         if (located === undefined) return [];
         const skill = NodePath.join(home, ".claude", "skills", name, "SKILL.md");
         return [
@@ -238,6 +250,6 @@ export const nukoEnvironmentBotTools = Effect.gen(function* () {
     scope.thread === undefined
       ? linkedBotCallRefusal(scope, LINKED_COMMAND) === undefined
       : scope.thread.bot === true && scope.thread.subagent !== true;
-  if (!forBot || (yield* HostProcess.Platform) === "win32") return {};
+  if (!forBot) return {};
   return { botTools: yield* probeHere() };
 });

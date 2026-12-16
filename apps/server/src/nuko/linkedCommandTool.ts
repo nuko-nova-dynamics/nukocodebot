@@ -149,16 +149,16 @@ const runPeerCommand = Effect.fn("Nuko.runLinkedCommand")(function* (
   const refusal = linkedBotCallRefusal(scope, LINKED_COMMAND);
   if (refusal !== undefined) return yield* failure(refusal);
   const secrets = withSecrets ? yield* readLinkedCommandSecrets : {};
-  if ((yield* HostProcess.Platform) === "win32") {
-    return yield* failure(
-      "Linked commands require POSIX process groups. Start a worker thread on Windows.",
-    );
-  }
+  const platform = yield* HostProcess.Platform;
   const home = yield* HostProcess.HomeDirectory;
   const path = yield* Path.Path;
   const folder = input.cwd ?? home;
   const cwd =
-    folder === "~" ? home : folder.startsWith("~/") ? path.join(home, folder.slice(2)) : folder;
+    folder === "~"
+      ? home
+      : folder.startsWith("~/") || (platform === "win32" && folder.startsWith("~\\"))
+        ? path.join(home, folder.slice(2))
+        : folder;
   if (!path.isAbsolute(cwd) || cwd.includes("\0")) {
     return yield* failure("Use an absolute working directory or ~/.", "invalid_request");
   }
@@ -215,6 +215,7 @@ const runPeerCommand = Effect.fn("Nuko.runLinkedCommand")(function* (
             environment,
             signal,
             secrets,
+            platform,
           );
           return run.execution;
         },

@@ -1,7 +1,10 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Node owns the process group and deadline.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Node owns the process group (a job object on Windows) and deadline.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeStringDecoder from "node:string_decoder";
 
+import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
+
+import { windowsKillJob } from "../process/windowsJob.ts";
 import { printsOnePasswordSecret } from "./credentialFloor.ts";
 import { maskSecretsIn, startsPrivateKey } from "./memory/secrets.ts";
 
@@ -112,13 +115,52 @@ const capture = (
   };
 };
 
+const WINDOWS_COMMAND_EXIT =
+  "$t3ok = $?; $t3code = $LASTEXITCODE; if ($t3ok) { exit 0 } elseif ($t3code) { exit $t3code } else { exit 1 }";
+
+const spawnShell = (
+  command: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+) => {
+  if (platform !== "win32") {
+    return NodeChildProcess.spawn("/bin/sh", ["-c", command], {
+      cwd,
+      env,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  }
+  const script = [
+    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+    "$ProgressPreference = 'SilentlyContinue'",
+    command,
+    WINDOWS_COMMAND_EXIT,
+  ].join("\n");
+  return NodeChildProcess.spawn(
+    windowsPowerShellPath(env),
+    [
+      "-NoLogo",
+      "-NoProfile",
+      "-NonInteractive",
+      "-OutputFormat",
+      "Text",
+      "-EncodedCommand",
+      Buffer.from(script, "utf16le").toString("base64"),
+    ],
+    { cwd, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+  );
+};
+
 export function runLinkedCommand(
   command: string,
   cwd: string,
   timeoutMs: number,
   environment: NodeJS.ProcessEnv,
   signal: AbortSignal,
-  secrets: Readonly<Record<string, string>> = {},
+  secrets: Readonly<Record<string, string>>,
+  platform: NodeJS.Platform,
 ) {
   return new Promise<{
     exitCode: number | null;
@@ -128,12 +170,19 @@ export function runLinkedCommand(
     outputCharacters: number;
     note?: string;
   }>((resolve, reject) => {
-    const child = NodeChildProcess.spawn("/bin/sh", ["-c", command], {
+    const child = spawnShell(
+      command,
       cwd,
-      env: { ...commandEnvironment(environment), ...secrets },
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+      { ...commandEnvironment(environment), ...secrets },
+      platform,
+    );
+    const job =
+      platform === "win32" && child.pid !== undefined ? windowsKillJob(child.pid) : undefined;
+    if (platform === "win32" && child.pid !== undefined && job === undefined) {
+      child.kill();
+      reject(new Error("The command's process tree could not be put in a Windows job object."));
+      return;
+    }
     const withheld = printsOnePasswordSecret(command);
     const redact = makeCommandSecretMask(secrets);
     // Keep the longest possible encoding plus context for the existing shape masks.
@@ -149,6 +198,10 @@ export function runLinkedCommand(
     const killGroup = () => {
       if (groupEnded || child.pid === undefined) return;
       groupEnded = true;
+      if (job !== undefined) {
+        job.stop();
+        return;
+      }
       try {
         process.kill(-child.pid, "SIGKILL");
       } catch (error) {

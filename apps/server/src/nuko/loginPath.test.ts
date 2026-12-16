@@ -72,6 +72,8 @@ it.live(
           10_000,
           { ...environment, PATH: path },
           signal,
+          {},
+          "linux",
         ),
       );
       expect(result.stdout).toMatch(/^found$/mu);
