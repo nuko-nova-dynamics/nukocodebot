@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -18,6 +19,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import type * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
+import { nukoChatOwnedSources } from "../nuko/nukoChatRunIds.ts";
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
 
@@ -66,6 +68,7 @@ export const layer = Layer.effectDiscard(
     const ids = yield* IdAllocator.IdAllocatorV2;
     const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
     const threads = yield* ThreadManagementService.ThreadManagementService;
+    const sql = yield* SqlClient.SqlClient; // nuko:
     const retryAttempts = yield* Ref.make(new Map<string, number>());
     const continuations = yield* KeyedLock.makeRunner<ThreadId>();
 
@@ -133,8 +136,8 @@ export const layer = Layer.effectDiscard(
       },
     );
 
-    // Background-task wakes stay private in Bot chats (reaching the owner only via `send_to_user`),
-    // so we record launch lineage only when unambiguous and never promote a wake into Bot chat.
+    // nuko: background-task wakes stay private in Bot chats (reaching the owner only via
+    // `send_to_user`) unless an owner chat run launched work they report, so lineage stays unambiguous.
     const resolveBackgroundContinuationAttribution = (
       sources: ReadonlyArray<ProviderContinuationRequests.ProviderBackgroundContinuationSource>,
     ) => {
@@ -298,7 +301,9 @@ export const layer = Layer.effectDiscard(
           }
         }
         const { backgroundContinuationOfRunId, backgroundContinuationLaunchItemId } =
-          resolveBackgroundContinuationAttribution(sources);
+          resolveBackgroundContinuationAttribution(
+            yield* nukoChatOwnedSources(sql, projection.thread, sources), // nuko:
+          );
         const messageId =
           request.messageId ??
           (yield* ids.allocate.message({

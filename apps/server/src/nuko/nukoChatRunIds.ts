@@ -142,3 +142,24 @@ export const readNukoChatRunIds = Effect.fnUntraced(function* (
   `;
   return rows.map((row) => row.run_id);
 });
+
+export const nukoChatOwnedSources = Effect.fnUntraced(function* <
+  S extends { readonly runId: RunId },
+>(
+  sql: SqlClient.SqlClient,
+  thread: {
+    readonly id: ThreadId;
+    readonly botConfig?: { readonly enabled: boolean } | null | undefined;
+  },
+  sources: ReadonlyArray<S>,
+) {
+  const runIds = [...new Set(sources.map((source) => source.runId))];
+  if (runIds.length < 2 || thread.botConfig?.enabled !== true) return sources;
+  const chatRunIds = new Set(
+    yield* readNukoChatRunIds(sql, thread.id, runIds).pipe(
+      Effect.orElseSucceed((): ReadonlyArray<RunId> => []),
+    ),
+  );
+  const owned = runIds.find((runId) => chatRunIds.has(runId));
+  return owned === undefined ? sources : sources.filter((source) => source.runId === owned);
+});
