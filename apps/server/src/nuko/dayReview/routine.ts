@@ -15,6 +15,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import * as DeviceService from "../../device/DeviceService.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as PreviewManager from "../../preview/Manager.ts";
@@ -88,6 +89,40 @@ export const readBotPreferences = (baseDir: string, botThreadId: ThreadId) =>
     Effect.map(({ preferences }) => preferences.trim()),
     Effect.orElseSucceed(() => ""),
   );
+
+const readAllBotPreferences = Effect.fn("DayReview.readAllBotPreferences")(function* (input: {
+  readonly baseDir: string;
+  readonly botThreadId: ThreadId;
+  readonly currentRules: string;
+  readonly projections: Pick<ProjectionStore.ProjectionStoreV2["Service"], "listBots"> | null;
+  readonly path: Path.Path;
+}) {
+  const listed =
+    input.projections === null
+      ? []
+      : yield* input.projections.listBots().pipe(Effect.orElseSucceed(() => []));
+  const bots = listed.some((bot) => bot.threadId === input.botThreadId)
+    ? listed
+    : [{ threadId: input.botThreadId, title: "" }, ...listed];
+  const entries = yield* Effect.forEach(
+    bots,
+    (bot) =>
+      (bot.threadId === input.botThreadId
+        ? Effect.succeed(input.currentRules)
+        : readBotPreferences(input.baseDir, bot.threadId).pipe(
+            Effect.provideService(Path.Path, input.path),
+            Effect.catchCause(() => Effect.succeed("")),
+          )
+      ).pipe(
+        Effect.map((rules) => ({
+          bot: bot.title.trim() === "" ? bot.threadId : bot.title.trim(),
+          rules,
+        })),
+      ),
+    { concurrency: 8 },
+  );
+  return entries.filter((entry) => entry.rules.trim() !== "");
+});
 
 export const sharedStandingRules = () => {
   const shared = activeConstitutionStore()
@@ -169,6 +204,7 @@ export const makeDayReviewRunner = Effect.gen(function* () {
   const fs = yield* Effect.serviceOption(FileSystem.FileSystem);
   const path = yield* Effect.serviceOption(Path.Path);
   const instabox = yield* InstaboxClient;
+  const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const probeLeftovers = makeLeftoverProbe({
     devices: yield* Effect.serviceOption(DeviceService.DeviceService),
     previews: yield* Effect.serviceOption(PreviewManager.PreviewManager),
@@ -204,6 +240,16 @@ export const makeDayReviewRunner = Effect.gen(function* () {
                 Effect.catchCause(() => Effect.succeed("")),
               )
             : "";
+        const botPreferences =
+          Option.isSome(config) && Option.isSome(path)
+            ? yield* readAllBotPreferences({
+                baseDir: config.value.baseDir,
+                botThreadId: input.botThreadId,
+                currentRules: botStandingRules,
+                projections: Option.getOrNull(projections),
+                path: path.value,
+              })
+            : [];
         // The model runs in an empty folder: a runner that keeps a read tool finds nothing there.
         const cwd = Option.isSome(fs)
           ? yield* fs.value
@@ -245,6 +291,7 @@ export const makeDayReviewRunner = Effect.gen(function* () {
               : null,
           standingRules,
           botStandingRules,
+          botPreferences,
           probeLeftovers,
           // `instabox ls` wakes nothing; it runs only when this server owns boxes.
           runningBoxes: Option.isSome(homeEnvironmentId)

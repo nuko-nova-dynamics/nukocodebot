@@ -22,6 +22,7 @@ import { botStandingRuleFindings, mechanicalFindings } from "./findings.ts";
 import {
   DAY_REVIEW_DEFAULT_CHUNK_CHARS,
   DAY_REVIEW_DEFAULT_MAX_CHUNKS,
+  type DayReviewBotPreferences,
   type DayReviewGenerate,
   mergeDayReviewFindings,
   planDayReviewChunks,
@@ -83,6 +84,7 @@ export interface DayReviewInput {
   readonly linked: LinkedReader | null;
   readonly standingRules: string;
   readonly botStandingRules?: string | undefined;
+  readonly botPreferences?: ReadonlyArray<DayReviewBotPreferences> | undefined;
   readonly probeLeftovers?: LeftoverProbe | undefined;
   /**
    * The ids of Nuko's instabox boxes that are running, from `instabox ls` (which wakes nothing);
@@ -422,6 +424,20 @@ const reviewWindowStart = (
       ? previous.windowStart
       : previous.startedAt);
 
+const promptBotPreferences = (
+  input: Pick<DayReviewInput, "botThreadId" | "botStandingRules" | "botPreferences">,
+): ReadonlyArray<DayReviewBotPreferences> => {
+  const entries = new Map<string, string>();
+  for (const entry of input.botPreferences ?? []) {
+    if (entry.rules.trim() !== "") entries.set(entry.bot, entry.rules);
+  }
+  const current = input.botStandingRules?.trim() ?? "";
+  if (current !== "" && ![...entries.values()].some((rules) => rules.trim() === current)) {
+    entries.set(input.botThreadId, input.botStandingRules ?? "");
+  }
+  return [...entries].map(([bot, rules]) => ({ bot, rules }));
+};
+
 /**
  * Runs the review and returns its record. It writes nothing: the stage saves the record, and the
  * dry run writes it to a file.
@@ -449,6 +465,7 @@ export const computeDayReview = Effect.fn("DayReview.compute")(function* (
     modelError: null,
   };
 
+  const botPreferences = promptBotPreferences(input);
   const run = Effect.gen(function* () {
     progress.machines = yield* collect(input, windowStart);
     const collection: DayReviewCollection = {
@@ -466,6 +483,7 @@ export const computeDayReview = Effect.fn("DayReview.compute")(function* (
       chunkChars: input.chunkChars ?? DAY_REVIEW_DEFAULT_CHUNK_CHARS,
       maxChunks: input.maxChunks ?? DAY_REVIEW_DEFAULT_MAX_CHUNKS,
       standingRules: input.standingRules,
+      botPreferences,
       windowStart,
       windowEnd: input.startedAt,
       triage: {
@@ -493,6 +511,7 @@ export const computeDayReview = Effect.fn("DayReview.compute")(function* (
       plan,
       machines: progress.machines,
       standingRules: input.standingRules,
+      botPreferences,
       windowStart,
       windowEnd: input.startedAt,
       primary: input.primary,

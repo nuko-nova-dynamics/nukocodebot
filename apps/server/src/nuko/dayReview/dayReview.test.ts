@@ -697,7 +697,7 @@ describe("day review model pass", () => {
       finding("thread:a", "Always deploy to staging first."),
       finding("thread:b", "Always deploy to production first."),
       finding("thread:c", "Never deploy to staging first."),
-      finding("thread:d", '"always deploy to staging first"'),
+      finding("thread:d", '"always deploy to staging first."'),
     ]);
     const repeated = merged.filter((entry) => entry.kind === "repeated_correction");
     assert.strictEqual(repeated.length, 3);
@@ -718,6 +718,51 @@ describe("day review model pass", () => {
           entry.threadId === "thread:c" || (entry.threadIds ?? []).some((id) => id === "thread:c"),
       ),
     );
+  });
+
+  it("keeps operator characters and Chinese correction text distinct when merging", () => {
+    const finding = (threadId: string, evidence: string): DayReviewFinding => ({
+      kind: "repeated_correction",
+      severity: 2,
+      machine: "laptop",
+      threadId,
+      threadTitle: `Thread ${threadId}`,
+      evidence,
+      suggestedAction: "Follow the correction.",
+      source: "model",
+      fingerprint: `repeated_correction:laptop:${threadId}`,
+    });
+    const merged = mergeDayReviewFindings([
+      finding("thread:gt", "Only alert when latency is > 500 ms"),
+      finding("thread:lt", "Only alert when latency is < 500 ms"),
+      finding("thread:zh-a", "只在延迟超过 500 毫秒时告警"),
+      finding("thread:zh-b", '"只在延迟超过 500 毫秒时告警"'),
+    ]);
+    const repeated = merged.filter((entry) => entry.kind === "repeated_correction");
+    assert.strictEqual(repeated.length, 3);
+    assert.isDefined(
+      repeated.find(
+        (entry) =>
+          entry.threadId === "thread:gt" ||
+          (entry.threadIds ?? []).some((id) => id === "thread:gt"),
+      ),
+    );
+    assert.isDefined(
+      repeated.find(
+        (entry) =>
+          entry.threadId === "thread:lt" ||
+          (entry.threadIds ?? []).some((id) => id === "thread:lt"),
+      ),
+    );
+    const chinese = repeated.find(
+      (entry) =>
+        entry.threadId === "thread:zh-a" ||
+        (entry.threadIds ?? []).some((id) => id === "thread:zh-a"),
+    );
+    assert.deepStrictEqual([...(chinese?.threadIds ?? [chinese?.threadId])].toSorted(), [
+      "thread:zh-a",
+      "thread:zh-b",
+    ]);
   });
 
   it.effect("retries a chunk once on the fallback model when the primary fails", () =>
@@ -1328,7 +1373,7 @@ describe("day review stage", () => {
   );
 
   it.effect(
-    "builds the shared review from shared rules and evaluates each Bot's preferences separately",
+    "builds the shared review from shared and Bot rules and evaluates each Bot's model rules separately",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -1364,7 +1409,8 @@ describe("day review stage", () => {
         assert.isAbove(prompts.length, 0);
         for (const prompt of prompts) {
           assert.include(prompt, "Shared owner rule: keep staging deploys at noon.");
-          assert.notInclude(prompt, "Never use max effort.");
+          assert.include(prompt, 'Bot "thread:pref-a":');
+          assert.include(prompt, "Never use max effort.");
         }
         const callsBeforeSecond = prompts.length;
         const second = yield* runDayReviewStage(
@@ -1393,6 +1439,54 @@ describe("day review stage", () => {
         assert.isNotNull(shared);
         assert.isFalse(
           shared!.findings.some((finding) => finding.kind === "wrong_model_or_effort"),
+        );
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect(
+    "passes a Bot's own preference to the shared review prompt for the model to judge",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedDay(sql);
+        const prompts: Array<string> = [];
+        const generate: DayReviewGenerate = ({ prompt }) =>
+          Effect.sync(() => {
+            prompts.push(prompt);
+            return {
+              findings: [
+                {
+                  kind: "standing_rule_broken",
+                  severity: 2,
+                  machine: "laptop",
+                  threadId: "thread:worker",
+                  evidence: "Done at 2026-12-09T20:10:00Z, PR open.",
+                  suggestedAction: "Run builds on an instabox box, not the Mac.",
+                },
+              ],
+            };
+          });
+        yield* runDayReviewStage(
+          baseInput(sql, {
+            occurrenceId: "occ:bot-pref",
+            taskId: "task:bot-pref",
+            botStandingRules: "Never run builds on the Mac.",
+            botPreferences: [{ bot: "Nico", rules: "Never run builds on the Mac." }],
+            generate,
+          }),
+        );
+        assert.isAbove(prompts.length, 0);
+        for (const prompt of prompts) {
+          assert.include(prompt, 'Bot "Nico":');
+          assert.include(prompt, "Never run builds on the Mac.");
+        }
+        const record = yield* findDayReview(sql, "occ:bot-pref");
+        assert.isTrue(
+          record!.findings.some(
+            (finding) =>
+              finding.kind === "standing_rule_broken" &&
+              finding.evidence === "Done at 2026-12-09T20:10:00Z, PR open.",
+          ),
         );
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
