@@ -271,23 +271,34 @@ function makeForkDeltaSummary(input: {
 
 function historicalMessages(
   items: ReadonlyArray<ProviderSwitchHistoryItem>, // nuko: accepts upstream's skipped history rows
-  runs: ReadonlyArray<Pick<OrchestrationV2Run, "id" | "status">> | undefined,
+  runs:
+    | ReadonlyArray<
+        Pick<OrchestrationV2Run, "id" | "status"> &
+          Partial<Pick<OrchestrationV2Run, "usageLimitContinuationOfRunId" | "userMessageId">>
+      >
+    | undefined,
   recipientThreadId?: ThreadId, // nuko:
 ) {
-  const runStatuses = new Map(runs?.map((run) => [run.id, run.status]));
+  const runsById = new Map(runs?.map((run) => [run.id, run]));
   return items.flatMap((item) => {
     if ("skipped" in item) return [];
     const message = historicalMessage(limitCommandOutput(withReplySources(item)), {
       recipientThreadId, // nuko:
     });
-    return message === null
-      ? []
-      : [
-          {
-            ...message,
-            ...(item.runId === null ? {} : { runStatus: runStatuses.get(item.runId) }),
-          },
-        ];
+    if (message === null) return [];
+    const run = item.runId === null ? undefined : runsById.get(item.runId);
+    if (!run) return [message];
+    const usageLimitResume =
+      run.usageLimitContinuationOfRunId !== undefined &&
+      item.type === "user_message" &&
+      item.messageId === run.userMessageId;
+    return [
+      {
+        ...message,
+        runStatus: run.status,
+        ...(usageLimitResume ? { usageLimitResume: true } : {}),
+      },
+    ];
   });
 }
 

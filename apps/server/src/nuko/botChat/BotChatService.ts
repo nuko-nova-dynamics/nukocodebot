@@ -1785,12 +1785,16 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     find: (questionId) =>
       readQuestion(questionId).pipe(Effect.map((row) => (row === null ? null : storedOf(row)))),
     move: (question, from, to) =>
-      setDeliveryRow(sql, {
-        questionId: question.questionId,
-        attempt: question.attempt,
-        from,
-        to,
-      }).pipe(
+      now.pipe(
+        Effect.flatMap((at) =>
+          setDeliveryRow(sql, {
+            questionId: question.questionId,
+            attempt: question.attempt,
+            from,
+            to,
+            at,
+          }),
+        ),
         Effect.mapError(unreadable),
         Effect.flatMap((moved) => (moved ? notify(question.botThreadId) : Effect.void)),
       ),

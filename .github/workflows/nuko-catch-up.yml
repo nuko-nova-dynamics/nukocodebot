@@ -1,7 +1,8 @@
 # Nuko's nightly upstream catch-up on GitHub-hosted runners: merge upstream T3 Code main into
 # Nuko main, resolve conflicts with an agent, verify on Linux and macOS, push main and the
 # acceptance record together. It runs `scripts/nuko/catch-up.ts` in a sandbox on each runner
-# (scripts/nuko/catch-up-ci.ts wraps it); docs/nuko/CATCHING-UP.md describes the steps.
+# (scripts/nuko/catch-up-ci.ts wraps it); docs/nuko/CATCHING-UP.md describes the steps. The local
+# catch-up timer on the catch-up host is the primary trigger; this workflow is the backstop.
 #
 # Trust: each job holds only what it needs.
 # - merge: git and Nuko main's scripts only, no install; no secrets.
@@ -15,8 +16,9 @@ name: Nuko catch-up
 
 on:
   schedule:
-    # Ahead of the local catch-up timer (1 AM to 7 AM on the catch-up host).
-    - cron: "15 0 * * *"
+    # Backstop after the local catch-up timer's night window (1 AM to 7 AM on the catch-up host);
+    # the local timer is the primary trigger. A night the local run already accepted skips below.
+    - cron: "15 9 * * *"
       timezone: "America/New_York"
   workflow_dispatch:
     inputs:
@@ -69,6 +71,7 @@ jobs:
       main: ${{ steps.refs.outputs.main }}
       upstream: ${{ steps.refs.outputs.upstream }}
       accepted: ${{ steps.refs.outputs.accepted }}
+      night: ${{ steps.refs.outputs.night }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -97,22 +100,29 @@ jobs:
           else
             echo "::error::upstream-ref must be main or a full commit ID."; exit 1
           fi
+          accepted=$(git rev-parse --verify -q refs/remotes/origin/nuko-catch-up-accepted || true)
+          night=$(TZ=America/New_York date +%F)
           {
             echo "main=$(git rev-parse refs/remotes/origin/main)"
             echo "upstream=$upstream"
-            echo "accepted=$(git rev-parse --verify -q refs/remotes/origin/nuko-catch-up-accepted || true)"
+            echo "accepted=$accepted"
+            echo "night=$night"
           } | tee -a "$GITHUB_OUTPUT"
 
+      # When the local run already accepted upstream main or the night, prepare leaves no state and
+      # status=none, so resolve, verify and push are skipped.
       - name: Merge upstream main
         id: prepare
         env:
           MAIN: ${{ steps.refs.outputs.main }}
           UPSTREAM: ${{ steps.refs.outputs.upstream }}
           ACCEPTED: ${{ steps.refs.outputs.accepted }}
+          NIGHT: ${{ steps.refs.outputs.night }}
         run: |
           node scripts/nuko/catch-up-ci.ts sandbox --source . --sandbox "$SANDBOX" \
             --main "$MAIN" --upstream "$UPSTREAM" ${ACCEPTED:+--accepted "$ACCEPTED"}
-          node scripts/nuko/catch-up.ts prepare --sandbox "$SANDBOX" --repo "$SANDBOX/repo" --no-install
+          node scripts/nuko/catch-up.ts prepare --sandbox "$SANDBOX" --repo "$SANDBOX/repo" --no-install \
+            --night "$NIGHT"
           node scripts/nuko/catch-up-ci.ts status --sandbox "$SANDBOX" | tee -a "$GITHUB_OUTPUT"
 
       - name: Bundle the merge
@@ -381,6 +391,7 @@ jobs:
           MAIN: ${{ needs.merge.outputs.main }}
           UPSTREAM: ${{ needs.merge.outputs.upstream }}
           ACCEPTED: ${{ needs.merge.outputs.accepted }}
+          NIGHT: ${{ needs.merge.outputs.night }}
           RESOLVED: ${{ needs.merge.outputs.status == 'conflicts' }}
         run: |
           a=$RUNNER_TEMP/artifacts
@@ -388,6 +399,7 @@ jobs:
           resolution=$a/catch-up-resolution/resolution.json
           node scripts/nuko/catch-up-ci.ts push --checkout . \
             --main "$MAIN" --upstream "$UPSTREAM" ${ACCEPTED:+--accepted "$ACCEPTED"} \
+            --night "$NIGHT" \
             --merge "$a/catch-up-merge/merge.bundle" \
             --candidate "$a/catch-up-verified-Linux/verified.bundle" \
             --mac-tree "$mac_tree" \

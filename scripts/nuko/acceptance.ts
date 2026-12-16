@@ -8,7 +8,16 @@ export const firstAccepted = {
   main: "fa02e0d78135e4b06892ac35f62213f0e592aac7",
 };
 export type UpstreamTips = typeof firstAccepted;
-export type Acceptance = { commit: string; upstream: UpstreamTips };
+export type Acceptance = { commit: string; upstream: UpstreamTips; night?: string };
+const nightPattern = /^\d{4}-\d{2}-\d{2}$/;
+
+export function nightAlreadyAccepted(options: {
+  readonly event: string | undefined;
+  readonly night: string;
+  readonly record: { readonly night?: string; readonly upstream?: UpstreamTips } | undefined;
+}) {
+  return options.event === "schedule" && options.record?.night === options.night;
+}
 
 export const acceptanceRef = "refs/heads/nuko-catch-up-accepted";
 const trackingRef = "refs/remotes/origin/nuko-catch-up-accepted";
@@ -31,12 +40,18 @@ function readTrackedAcceptance(repo: string) {
     const sha = /^[a-f0-9]{40}$/;
     if (![record.commit, record.upstream?.main].every((value) => sha.test(value)))
       throw new Error("The upstream acceptance record is invalid.");
+    if (record.night !== undefined && !nightPattern.test(record.night))
+      throw new Error("The upstream acceptance record is invalid.");
     if (ref && git(repo, "rev-parse", `${ref}^1`) !== record.commit)
       throw new Error("The upstream acceptance record names a different commit.");
   }
   return {
     ref,
-    record: record && { commit: record.commit, upstream: { main: record.upstream.main } },
+    record: record && {
+      commit: record.commit,
+      upstream: { main: record.upstream.main },
+      ...(record.night === undefined ? {} : { night: record.night }),
+    },
   };
 }
 
@@ -51,10 +66,16 @@ export function readAcceptance(repo: string, root: string) {
     const sha = /^[a-f0-9]{40}$/;
     if (![record.commit, record.upstream?.main].every((value) => sha.test(value)))
       throw new Error("The upstream acceptance record is invalid.");
+    if (record.night !== undefined && !nightPattern.test(record.night))
+      throw new Error("The upstream acceptance record is invalid.");
   }
   return {
     ref: undefined,
-    record: record && { commit: record.commit, upstream: { main: record.upstream.main } },
+    record: record && {
+      commit: record.commit,
+      upstream: { main: record.upstream.main },
+      ...(record.night === undefined ? {} : { night: record.night }),
+    },
   };
 }
 
@@ -70,6 +91,7 @@ export async function publishCatchUp(options: {
   /** The Nuko main `commit` contains. */
   base: string;
   upstreamMain: string;
+  night: string;
   /** The acceptance ref's current tip, if any. */
   acceptance: string | undefined;
   /** How many moves of main this catch-up already merged. */
@@ -129,7 +151,13 @@ export async function publishCatchUp(options: {
       acceptance = tracked.ref;
     }
     beforePush();
-    const { tree, accepted } = acceptanceCommit(cwd, commit, upstreamMain, acceptance);
+    const { tree, accepted } = acceptanceCommit(
+      cwd,
+      commit,
+      upstreamMain,
+      acceptance,
+      options.night,
+    );
     const args = [
       "push",
       "--no-follow-tags",
@@ -156,10 +184,12 @@ function acceptanceCommit(
   commit: string,
   upstreamMain: string,
   acceptance: string | undefined,
+  night: string,
 ) {
+  if (!nightPattern.test(night)) throw new Error("The acceptance night must be YYYY-MM-DD.");
   const tree = git(cwd, "rev-parse", `${commit}^{tree}`);
   // Installed update timers still require `bots`. Both keys identify the same main tip.
-  const record = { commit, upstream: { main: upstreamMain, bots: upstreamMain } };
+  const record = { commit, upstream: { main: upstreamMain, bots: upstreamMain }, night };
   const accepted = git(
     cwd,
     "commit-tree",
@@ -179,8 +209,9 @@ export function publishAcceptance(
   commit: string,
   upstreamMain: string,
   acceptance: string | undefined,
+  night: string,
 ) {
-  const { accepted } = acceptanceCommit(cwd, commit, upstreamMain, acceptance);
+  const { accepted } = acceptanceCommit(cwd, commit, upstreamMain, acceptance, night);
   const args = [
     "push",
     "--no-follow-tags",
