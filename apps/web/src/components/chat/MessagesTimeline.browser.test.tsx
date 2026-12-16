@@ -2921,6 +2921,23 @@ it("opens a Bot chat at an old last user message, then keeps its window from gro
   await screen.rerender(
     <MessagesTimeline
       {...props}
+      timelineEntries={[...history, question, ...replies(0, 50)]}
+      liveFollowEnabled
+    />,
+  );
+  await act(() => {
+    viewport().dispatchEvent(new WheelEvent("wheel", { deltaY: 1, bubbles: true }));
+  });
+  await act(() => {
+    void base.listRef.current!.scrollToEnd({ animated: false });
+  });
+  await vi.waitFor(() => {
+    const element = viewport();
+    expect(element.scrollHeight - element.clientHeight - element.scrollTop).toBeLessThanOrEqual(1);
+  });
+  await screen.rerender(
+    <MessagesTimeline
+      {...props}
       timelineEntries={[...history, question, ...replies(0, 90)]}
       liveFollowEnabled
     />,
