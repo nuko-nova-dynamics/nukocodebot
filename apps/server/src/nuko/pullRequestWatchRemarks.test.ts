@@ -6,6 +6,7 @@ import type {
 import { assert, describe, it } from "@effect/vitest";
 
 import { evaluatePullRequestWatch } from "../orchestration-v2/pullRequestWatch.ts";
+import coderabbitOutsideDiffReview from "./fixtures/coderabbitOutsideDiffReview.json" with { type: "json" };
 import { withoutOutdatedBotFindings } from "./pullRequestWatchRemarks.ts";
 
 const STARTED = "2026-12-16T12:00:00.000Z";
@@ -120,6 +121,79 @@ describe("pull request watch wakes", () => {
     assert.deepEqual(evaluate([finding, changes]), [
       { kind: "remarks", remarks: [finding, changes] },
     ]);
+  });
+
+  it("wakes for findings posted in a bot review body", () => {
+    const outsideDiff = remark(coderabbitOutsideDiffReview.login, {
+      id: "coderabbit-outside-diff",
+      kind: "review",
+      body: coderabbitOutsideDiffReview.body,
+      reviewState: coderabbitOutsideDiffReview.state,
+    });
+    const codexFindings = remark(
+      "chatgpt-codex-connector",
+      {
+        id: "codex-findings",
+        kind: "review",
+        reviewState: "COMMENTED",
+        body: [
+          "### 💡 Codex Review",
+          "",
+          "Some findings are outside the diff:",
+          "",
+          "**<sub><sub>![P1 Badge](https://img.shields.io/badge/P1-orange?style=flat)</sub></sub>  Keep the last page** in `src/pager.ts:42`",
+          "",
+          "**<sub><sub>![P2 Badge](https://img.shields.io/badge/P2-yellow?style=flat)</sub></sub>  Close the stream on error** in `src/stream.ts:7`",
+        ].join("\n"),
+      },
+      true,
+    );
+    const counted = remark("coderabbitai[bot]", {
+      id: "coderabbit-counted",
+      kind: "review",
+      reviewState: "COMMENTED",
+      body: "**Actionable comments posted: 2**\n\n<details><summary>⚠️ Potential issue</summary></details>",
+    });
+    const numbered = remark("review-helper[bot]", {
+      id: "numbered",
+      body: "Findings:\n1. `src/index.ts:12` drops the last page.\n2. `src/io.ts:3` leaks a handle.",
+    });
+    assert.deepEqual(evaluate([outsideDiff, codexFindings, counted, numbered]), [
+      { kind: "remarks", remarks: [outsideDiff, codexFindings, counted, numbered] },
+    ]);
+  });
+
+  it("does not wake for bot review bodies that report no findings", () => {
+    const bodies = [
+      "**Actionable comments posted: 0**",
+      "No actionable comments were generated in the recent review. 🎉",
+      "No issues found.",
+      "LGTM 👍",
+      "Copilot reviewed 3 out of 3 changed files in this pull request and generated no comments.",
+    ];
+    const reviews = bodies.map((body, index) =>
+      remark("coderabbitai[bot]", {
+        id: `quiet-${index}`,
+        kind: "review",
+        reviewState: "COMMENTED",
+        body,
+      }),
+    );
+    assert.deepEqual(evaluate(reviews), []);
+  });
+
+  it("wakes for a bot review body it cannot classify", () => {
+    const review = remark("new-reviewer[bot]", {
+      kind: "review",
+      reviewState: "COMMENTED",
+      body: "The retry loop never ends when the server returns 429.",
+    });
+    assert.deepEqual(evaluate([review]), [{ kind: "remarks", remarks: [review] }]);
+  });
+
+  it("wakes for a person whose login is github-actions on a host without bots by that name", () => {
+    const comment = remark("github-actions", { body: "Please rerun this." });
+    assert.deepEqual(evaluate([comment]), [{ kind: "remarks", remarks: [comment] }]);
   });
 
   it("wakes for a human comment", () => {
