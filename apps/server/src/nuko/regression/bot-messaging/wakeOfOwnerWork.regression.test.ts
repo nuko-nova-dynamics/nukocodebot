@@ -183,9 +183,9 @@ const setUp = Effect.fnUntraced(function* (name: string) {
 });
 
 it.layer(layerTest)("wakes that report background work from several turns", (it) => {
-  // Regression for #174
+  // Regression for #178
   it.effect(
-    "#174 shows the owner a wake that reports his turn's work with work a private turn began",
+    "#178 shows the owner a wake that reports his turn's work with work a private turn began",
     () =>
       Effect.gen(function* () {
         const { bot, owner, mail } = yield* setUp("mixed");
@@ -203,8 +203,8 @@ it.layer(layerTest)("wakes that report background work from several turns", (it)
       }).pipe(Effect.scoped),
   );
 
-  // Regression for #174
-  it.effect("#174 keeps a wake private when only private turns began the work it reports", () =>
+  // Regression for #178
+  it.effect("#178 keeps a wake private when only private turns began the work it reports", () =>
     Effect.gen(function* () {
       const { bot, mail, sentry } = yield* setUp("private");
       const shown = yield* wakeReporting(
