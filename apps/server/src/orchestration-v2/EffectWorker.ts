@@ -2,6 +2,7 @@ import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoDeliverBotReply } from "../nuko/botChat/replyToSender.ts"; // nuko:
 import { CommandId, type RunId } from "@t3tools/contracts";
 import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"; // nuko:
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -566,6 +567,26 @@ export const layerExecutor: Layer.Layer<
                         .pipe(
                           Effect.catchCause((recordCause) =>
                             Effect.logWarning("Failed to record answer delivery failure", {
+                              effectId: effect.id,
+                              cause: recordCause,
+                            }),
+                          ),
+                        ),
+                ),
+                Effect.tap((delivery) =>
+                  // nuko: confirm delivery only on the adapter's delivery acknowledgment
+                  delivery !== ProviderAdapter.RuntimeRequestDelivered
+                    ? Effect.void
+                    : threads
+                        .dispatch({
+                          type: "runtime-request.delivery.confirm",
+                          commandId: CommandId.make(`${effect.commandId}:delivered`),
+                          threadId: effect.threadId,
+                          requestId,
+                        })
+                        .pipe(
+                          Effect.catchCause((recordCause) =>
+                            Effect.logWarning("Failed to record answer delivery confirmation", {
                               effectId: effect.id,
                               cause: recordCause,
                             }),
