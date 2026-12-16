@@ -261,9 +261,8 @@ export const nukoBoxLaunch = Effect.fn("Nuko.boxLaunchRequest")(function* (
       params,
       requestId,
       switchSize,
-      // A Bot already hears its box worker end through its linked-worker watch.
-      notifyWhenEnds:
-        notifyOnCompletion === true && scope.thread.bot !== true ? notifyWhenEnds : undefined,
+      // A Bot's explicit notice shares its linked-worker watch's wake key, so they deduplicate.
+      notifyWhenEnds: notifyOnCompletion === true ? notifyWhenEnds : undefined,
     })
     .pipe(
       Effect.catchTags({

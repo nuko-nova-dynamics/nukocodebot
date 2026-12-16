@@ -10,6 +10,8 @@ import * as TestClock from "effect/testing/TestClock";
 import { expect, it } from "@effect/vitest";
 import { BotService, type BotWake } from "../bots/BotService.ts";
 import { makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import { deliverLaunchNotice } from "./autoSettle/launchClaims.ts";
 import { nextReadRetry } from "./linkedWorkerRetry.ts";
 import {
   LINKED_WORKER_WATCH_INTERVAL,
@@ -1171,4 +1173,145 @@ it.effect(
       expect(legacyWakes[0]?.worker?.phase).toBe("progress");
       expect(legacyWakes[0]?.worker?.reply?.asks).toBe(true);
     }),
+);
+
+it.effect("a Bot's launch notice and linked-worker watch wake the same completion once", () => {
+  const orchestration = makeOrchestration();
+  const leader = orchestration.addThread(botThreadId, {
+    botConfig: { enabled: true, muteChildren: false },
+  });
+  return Effect.gen(function* () {
+    const bots = yield* BotService;
+    const threads = yield* ThreadManagementService;
+    const watched = { ...target, runId: RunId.make("run-1") };
+    const completed = worker([run("run-1", 1, "completed", "2026-12-14T08:00:00.000Z")], {
+      latestRunId: "run-1",
+      activeRunId: null,
+      pendingBackgroundTasks: [],
+    });
+    const follow = () =>
+      followLinkedWorker(
+        { readThread: () => Effect.succeed(completed) },
+        bots,
+        scope,
+        leader.id,
+        watched,
+      );
+    const notice = () =>
+      deliverLaunchNotice(
+        threads,
+        leader.id,
+        target.threadId,
+        watched.runId,
+        "completed",
+        target.environmentId,
+        "t3-thread://worker",
+        undefined,
+        bots,
+      );
+
+    yield* bots.addWatch(leader.id, { ...watched, reason: "launched" });
+    yield* notice();
+    expect(orchestration.sent).toHaveLength(1);
+    yield* follow();
+    expect(orchestration.sent).toHaveLength(1);
+    expect(yield* bots.watches(leader.id)).toEqual([]);
+
+    orchestration.sent.length = 0;
+    orchestration.dispatched.length = 0;
+    const watched2 = {
+      environmentId: target.environmentId,
+      threadId: ThreadId.make("worker-2"),
+      runId: RunId.make("run-2"),
+    };
+    const completed2 = worker([run("run-2", 1, "completed", "2026-12-14T08:00:01.000Z")], {
+      latestRunId: "run-2",
+      activeRunId: null,
+      pendingBackgroundTasks: [],
+    });
+    yield* bots.addWatch(leader.id, { ...watched2, reason: "launched" });
+    yield* followLinkedWorker(
+      { readThread: () => Effect.succeed(completed2) },
+      bots,
+      scope,
+      leader.id,
+      watched2,
+    );
+    expect(orchestration.sent).toHaveLength(1);
+    yield* deliverLaunchNotice(
+      threads,
+      leader.id,
+      watched2.threadId,
+      watched2.runId,
+      "completed",
+      watched2.environmentId,
+      "t3-thread://worker-2",
+      undefined,
+      bots,
+    );
+    expect(orchestration.sent).toHaveLength(1);
+    expect(orchestration.dispatched).toEqual([]);
+  }).pipe(provideBots(orchestration));
+});
+
+it.effect(
+  "a Bot gets one completion wake for the first run when a follow-up starts before the next poll",
+  () => {
+    const orchestration = makeOrchestration();
+    const leader = orchestration.addThread(botThreadId, {
+      botConfig: { enabled: true, muteChildren: false },
+    });
+    return Effect.gen(function* () {
+      const bots = yield* BotService;
+      const threads = yield* ThreadManagementService;
+      const watched = { ...target, runId: RunId.make("run-1") };
+      yield* bots.addWatch(leader.id, { ...watched, reason: "launched" });
+      yield* deliverLaunchNotice(
+        threads,
+        leader.id,
+        target.threadId,
+        watched.runId,
+        "completed",
+        target.environmentId,
+        "t3-thread://worker",
+        undefined,
+        bots,
+      );
+      expect(orchestration.sent).toHaveLength(1);
+      const followUpRunning = worker(
+        [
+          run("run-2", 2, "running", null, "2026-12-14T08:00:01.000Z"),
+          run("run-1", 1, "completed", "2026-12-14T08:00:00.000Z"),
+        ],
+        { latestRunId: "run-2", activeRunId: "run-2", pendingBackgroundTasks: [] },
+      );
+      yield* followLinkedWorker(
+        { readThread: () => Effect.succeed(followUpRunning) },
+        bots,
+        scope,
+        leader.id,
+        watched,
+      );
+      expect(orchestration.sent).toHaveLength(1);
+      expect(orchestration.sent[0]?.text).toContain("ended: completed");
+      expect(yield* bots.watches(leader.id)).toHaveLength(1);
+      const followUpCompleted = worker(
+        [
+          run("run-2", 2, "completed", "2026-12-14T08:00:02.000Z", "2026-12-14T08:00:01.000Z"),
+          run("run-1", 1, "completed", "2026-12-14T08:00:00.000Z"),
+        ],
+        { latestRunId: "run-2", activeRunId: null, pendingBackgroundTasks: [] },
+      );
+      yield* followLinkedWorker(
+        { readThread: () => Effect.succeed(followUpCompleted) },
+        bots,
+        scope,
+        leader.id,
+        watched,
+      );
+      expect(orchestration.sent).toHaveLength(2);
+      expect(orchestration.sent[1]?.text).toContain("Linked worker's turn completed.");
+      expect(yield* bots.watches(leader.id)).toEqual([]);
+    }).pipe(provideBots(orchestration));
+  },
 );

@@ -4,18 +4,21 @@ import {
   MessageId,
   RunId,
   ThreadId,
+  type OrchestrationV2Notification,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import type { ThreadManagementServiceShape } from "../../orchestration-v2/ThreadManagementService.ts";
 import type { PeerForwarding } from "../../peer/PeerForwarding.ts";
 import type { PeerLinks } from "../../peer/PeerLinks.ts";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
+import type * as BotService from "../../bots/BotService.ts";
 
 import { workerLaunchClaims } from "../openWork/openWorkStore.ts";
 
@@ -30,7 +33,9 @@ export const ownerGone = (owner: OrchestrationV2ThreadShell | null) =>
   owner.settledAt != null ||
   owner.settledOverride === "settled";
 
-export const deliverLaunchNotice = (
+const encodeWakeKey = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+
+export const deliverLaunchNotice = Effect.fn("deliverLaunchNotice")(function* (
   threads: Pick<ThreadManagementServiceShape, "dispatch">,
   callerId: ThreadId,
   threadId: ThreadId,
@@ -39,36 +44,51 @@ export const deliverLaunchNotice = (
   environmentId?: EnvironmentId,
   link?: string,
   ownerRun?: string | null,
-) => {
+  bots?: Pick<BotService.BotService["Service"], "wakeLinkedLaunch">,
+) {
   const key = `${environmentId ?? "here"}:${threadId}:${runId}`;
   const where = environmentId === undefined ? "" : ` environmentId ${environmentId}`;
-  return threads.dispatch({
+  const text =
+    status === "unreachable"
+      ? `Could not confirm the outcome of ${link ?? threadId}. Check it with t3_thread_read threadId ${threadId}${where}.`
+      : `The thread you launched, ${link ?? threadId}, ended: ${status}. Read it with t3_thread_read threadId ${threadId}${where}.`;
+  const notification: OrchestrationV2Notification = {
+    source: { kind: "system" },
+    ...(ownerRun == null ? {} : { sourceRunId: RunId.make(ownerRun) }),
+    outcome:
+      status === "completed" || status === "failed"
+        ? status
+        : status === "cancelled" || status === "interrupted"
+          ? "cancelled"
+          : "unknown",
+    summary: `Launched thread ${status}`,
+  };
+  if (bots !== undefined) {
+    const woke = yield* bots
+      .wakeLinkedLaunch({
+        botThreadId: callerId,
+        key: encodeWakeKey([environmentId ?? "here", threadId, callerId, `run:${runId}`]),
+        text,
+        notification,
+        ends: [],
+      })
+      .pipe(Effect.orElseSucceed(() => false));
+    if (woke) return;
+  }
+  yield* threads.dispatch({
     type: "message.dispatch",
     commandId: CommandId.make(`server:launch-notice:${key}`),
     threadId: callerId,
     messageId: MessageId.make(`message:launch-notice:${key}`),
-    text:
-      status === "unreachable"
-        ? `Could not confirm the outcome of ${link ?? threadId}. Check it with t3_thread_read threadId ${threadId}${where}.`
-        : `The thread you launched, ${link ?? threadId}, ended: ${status}. Read it with t3_thread_read threadId ${threadId}${where}.`,
-    notification: {
-      source: { kind: "system" },
-      ...(ownerRun == null ? {} : { sourceRunId: RunId.make(ownerRun) }),
-      outcome:
-        status === "completed" || status === "failed"
-          ? status
-          : status === "cancelled" || status === "interrupted"
-            ? "cancelled"
-            : "unknown",
-      summary: `Launched thread ${status}`,
-    },
+    text,
+    notification,
     attachments: [],
     dispatchMode: { type: "queue_after_active" },
     nukoAutoBotReply: true,
     createdBy: "agent",
     creationSource: "server",
   });
-};
+});
 
 export const deliverLaunchClaims = Effect.fn("LaunchClaims.deliver")(function* (
   sql: SqlClient.SqlClient,

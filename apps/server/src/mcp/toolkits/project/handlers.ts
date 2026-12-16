@@ -7,6 +7,7 @@ import { formatLaunchedAs, nukoGuardThreadLaunch } from "../../../nuko/constitut
 import { nukoGuardAlreadyHandledLaunch } from "../../../nuko/alreadyHandled/hooks.ts"; // nuko:
 import { nukoRegisterLaunchEffectProbe } from "../../../nuko/constitution/verifyEffect.ts"; // nuko:
 import { nukoBoxLaunch, nukoInheritBoxSwitch, nukoLaunchBox } from "../../../nuko/boxes/service.ts"; // nuko:
+import * as BotService from "../../../bots/BotService.ts";
 import { latestProviderTurnForAttempt, nukoIsBoxLaunchPending } from "@t3tools/contracts"; // nuko:
 import {
   CommandId,
@@ -276,6 +277,7 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
   ) {
     const { scope, threads } = yield* loadCaller();
     const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+    const bots = yield* Effect.serviceOption(BotService.BotService);
     const wait = { threadId: launched.threadId, runId: launched.runId };
     const status =
       environmentId === undefined
@@ -325,6 +327,7 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
       environmentId,
       launched.link,
       launched.ownerRun,
+      Option.getOrUndefined(bots),
     );
   },
   (effect) => effect.pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
