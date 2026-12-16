@@ -340,6 +340,25 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
     sql<{ n: number }>`
       SELECT 1 AS n FROM nuko_bot_wakes WHERE ${sql.in("wake_key", keys)} LIMIT 1
     `.pipe(Effect.map((rows) => rows.length > 0)),
+  carryFolded: Effect.fn("Nuko.carryFoldedBotWakeReplies")(function* (
+    keys: ReadonlyArray<string>,
+    lines: ReadonlyArray<string>,
+  ) {
+    const rows = yield* sql<Row>`
+      SELECT rowid AS row_id, wake_key, text, notification_json, batch_id, solo
+      FROM nuko_bot_wakes
+      WHERE ${sql.in("wake_key", keys)} AND sent_at IS NULL AND batch_id IS NULL
+    `;
+    for (const row of rows) {
+      const carried = withCarriedFoldedReplies(row, lines);
+      if (carried === row) continue;
+      yield* sql`
+        UPDATE nuko_bot_wakes SET text = ${carried.text}, notification_json = ${carried.notification_json}
+        WHERE wake_key = ${row.wake_key}
+      `;
+    }
+    return rows.length > 0;
+  }),
   /** Whether a wake with one of these keys was sent. */
   sentAny: (keys: ReadonlyArray<string>) =>
     sql<{ n: number }>`

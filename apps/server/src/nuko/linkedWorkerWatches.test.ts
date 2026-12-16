@@ -1517,6 +1517,76 @@ it.effect("a Bot box launch notice deduplicates on the resolved result run", () 
   }).pipe(provideBots(orchestration), Effect.ensuring(resetBoxRuntime));
 });
 
+it.effect.each(["notice", "watch"])(
+  "a worker's earlier question reaches its Bot once its result run completes, %s first",
+  (first: string) => {
+    const orchestration = makeOrchestration();
+    const leader = orchestration.addThread(botThreadId, {
+      botConfig: { enabled: true, muteChildren: false },
+    });
+    return Effect.gen(function* () {
+      const bots = yield* BotService;
+      const threads = yield* ThreadManagementService;
+      const firstRun = RunId.make("run-1");
+      const resultRun = RunId.make("run-2");
+      const watched = { ...target, runId: firstRun, firstRunId: firstRun };
+      yield* bots.addWatch(leader.id, { ...watched, reason: "launched" });
+      const registered = yield* registerBotBoxNotice(leader.id, (launched, environmentId) =>
+        deliverLaunchNotice(
+          threads,
+          leader.id,
+          launched.threadId,
+          launched.runId,
+          "completed",
+          environmentId,
+          launched.link,
+          undefined,
+          bots,
+          resultRun,
+        ).pipe(Effect.orDie),
+      );
+      expect(registered).toBeDefined();
+      const notice = registered!(
+        {
+          threadId: target.threadId,
+          projectId: ProjectId.make("project:a"),
+          runId: firstRun,
+          link: "t3-thread://worker",
+        },
+        target.environmentId,
+      );
+      const asking = {
+        ...run("run-1", 1, "completed", "2026-12-14T08:00:00.000Z"),
+        nukoReplyOrigin: "watcher" as const,
+        nukoReplyAsks: true,
+      };
+      const read = worker([run("run-2", 2, "completed", "2026-12-14T08:00:02.000Z"), asking], {
+        latestRunId: "run-2",
+        activeRunId: null,
+        pendingBackgroundTasks: [],
+      });
+      const watch = followLinkedWorker(
+        { readThread: () => Effect.succeed(read) },
+        bots,
+        scope,
+        leader.id,
+        watched,
+      );
+      if (first === "notice") {
+        yield* notice;
+        yield* watch;
+      } else {
+        yield* watch;
+        yield* notice;
+      }
+      const texts = orchestration.sent.map((message) => message.text);
+      expect(texts.filter((text) => /ended: completed|turn completed/u.test(text))).toHaveLength(1);
+      expect(texts.filter((text) => text.includes("Earlier reply in run 1."))).toHaveLength(1);
+      expect(orchestration.dispatched).toEqual([]);
+    }).pipe(provideBots(orchestration), Effect.ensuring(resetBoxRuntime));
+  },
+);
+
 it.effect(
   "a Bot box launch notice retries through its wake key instead of a second dispatch",
   () => {
