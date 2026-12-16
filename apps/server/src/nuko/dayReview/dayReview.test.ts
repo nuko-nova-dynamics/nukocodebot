@@ -618,11 +618,202 @@ describe("day review model pass", () => {
         [
           ["standing_rule_broken", "thread:bot-a"],
           ["standing_rule_broken", "thread:bot-a"],
-          ["repeated_correction", undefined],
+          ["repeated_correction", "thread:bot-a"],
         ],
       );
     }),
   );
+
+  it.effect(
+    "routes a Bot label to the exact name first and drops ownership the launcher contradicts",
+    () =>
+      Effect.gen(function* () {
+        const quote = "Stop pushing to main without a review.";
+        const machines = [
+          machine({
+            threads: [
+              thread({
+                threadId: "t-full",
+                launcherBotThreadId: "thread:bot-alpha-full",
+                ownerMessages: [quote],
+              }),
+              thread({
+                threadId: "t-short",
+                launcherBotThreadId: "thread:bot-alpha",
+                ownerMessages: [quote],
+              }),
+              thread({ threadId: "t-none", launcherBotThreadId: null, ownerMessages: [quote] }),
+            ],
+          }),
+        ];
+        const frame = { standingRules: "Shared rule.", windowStart: SINCE, windowEnd: UNTIL };
+        const plan = planDayReviewChunks(machines, {
+          chunkChars: 8_000,
+          maxChunks: 1,
+          botPreferences: [
+            { botThreadId: "thread:bot-alpha-full", bot: "Bot Alpha", rules: "Review each push." },
+            { botThreadId: "thread:bot-alpha", bot: "Alpha", rules: "Review each push." },
+            { botThreadId: "thread:bot-beta", bot: "Beta", rules: "Review each push." },
+          ],
+          ...frame,
+        });
+        const labelled = (threadId: string, bot: string) => ({
+          kind: "standing_rule_broken",
+          severity: 2,
+          machine: "laptop",
+          threadId,
+          evidence: quote,
+          suggestedAction: "Review first.",
+          bot,
+        });
+        const findings: Array<DayReviewFinding> = [];
+        yield* runDayReviewModelPass({
+          plan,
+          machines,
+          ...frame,
+          primary: ember,
+          fallback: null,
+          generate: () =>
+            Effect.succeed({
+              findings: [
+                labelled("t-full", "Bot Alpha"),
+                labelled("t-short", "Alpha"),
+                labelled("t-short", "bot alpha"),
+                labelled("t-full", "Alpha"),
+                labelled("t-none", "Bot Beta"),
+              ],
+            }),
+          onCall: (_call, found) => void findings.push(...found),
+        });
+        assert.deepStrictEqual(
+          findings.map((finding) => [finding.threadId, finding.ownerBotThreadId]),
+          [
+            ["t-full", "thread:bot-alpha-full"],
+            ["t-short", "thread:bot-alpha"],
+            ["t-none", "thread:bot-beta"],
+          ],
+        );
+      }),
+  );
+
+  it.effect(
+    "keeps an unlabelled shared-rule finding shared in a thread whose launching Bot has preferences",
+    () =>
+      Effect.gen(function* () {
+        const sharedQuote = "Started this worker at max effort.";
+        const privateQuote = "Again: run the suite on instabox, not here.";
+        const machines = [
+          machine({
+            threads: [
+              thread({
+                threadId: "t-shared",
+                launcherBotThreadId: "thread:bot-a",
+                ownerMessages: [sharedQuote],
+              }),
+              thread({
+                threadId: "t-private",
+                launcherBotThreadId: "thread:bot-a",
+                ownerMessages: [privateQuote],
+              }),
+            ],
+          }),
+        ];
+        const frame = {
+          standingRules: "Effort: every new worker starts at high. never max.",
+          windowStart: SINCE,
+          windowEnd: UNTIL,
+        };
+        const plan = planDayReviewChunks(machines, {
+          chunkChars: 8_000,
+          maxChunks: 1,
+          botPreferences: [
+            {
+              botThreadId: "thread:bot-a",
+              bot: "Alpha",
+              rules: "Run every test suite on instabox.",
+            },
+          ],
+          ...frame,
+        });
+        const found: Array<DayReviewFinding> = [];
+        yield* runDayReviewModelPass({
+          plan,
+          machines,
+          ...frame,
+          primary: ember,
+          fallback: null,
+          generate: () =>
+            Effect.succeed({
+              findings: [
+                {
+                  kind: "standing_rule_broken",
+                  severity: 2,
+                  machine: "laptop",
+                  threadId: "t-shared",
+                  evidence: sharedQuote,
+                  suggestedAction: "Start workers at high effort, never max.",
+                },
+                {
+                  kind: "standing_rule_broken",
+                  severity: 2,
+                  machine: "laptop",
+                  threadId: "t-private",
+                  evidence: privateQuote,
+                  suggestedAction: "Move the suite to a box.",
+                },
+              ],
+            }),
+          onCall: (_call, findings) => void found.push(...findings),
+        });
+        assert.deepStrictEqual(
+          new Map(
+            mergeDayReviewFindings(found).map((finding) => [
+              finding.threadId,
+              finding.ownerBotThreadId,
+            ]),
+          ),
+          new Map([
+            ["t-private", "thread:bot-a"],
+            ["t-shared", undefined],
+          ]),
+        );
+      }),
+  );
+
+  it("gives a finding the private owner of a finding it shares a thread or evidence with", () => {
+    const finding = (
+      kind: string,
+      threadId: string,
+      evidence: string,
+      ownerBotThreadId?: string,
+    ): DayReviewFinding => ({
+      kind,
+      severity: 2,
+      machine: "laptop",
+      threadId,
+      threadTitle: threadId,
+      evidence,
+      suggestedAction: "Add a rule.",
+      source: "model",
+      fingerprint: `${kind}:laptop:${threadId}`,
+      ...(ownerBotThreadId === undefined ? {} : { ownerBotThreadId }),
+    });
+    const merged = mergeDayReviewFindings([
+      finding("standing_rule_broken", "t1", "Again: run the suite on instabox, not here.", "bot-a"),
+      finding("repeated_correction", "t2", "again run the suite on instabox, not here please"),
+      finding("other", "t1", "Pushed straight to main."),
+      finding("other", "t3", "Started this worker at max effort."),
+    ]);
+    assert.deepStrictEqual(
+      new Map(merged.map((entry) => [entry.evidence, entry.ownerBotThreadId])),
+      new Map([
+        ["Again: run the suite on instabox, not here.", "bot-a"],
+        ["again run the suite on instabox, not here please", "bot-a"],
+        ["Pushed straight to main.", "bot-a"],
+        ["Started this worker at max effort.", undefined],
+      ]),
+    );
+  });
 
   it.effect("merges findings from many chunks and dedupes repeats", () =>
     Effect.gen(function* () {
@@ -1650,6 +1841,83 @@ describe("day review stage", () => {
         assert.isTrue(
           rows.some(
             (row) => row.bot_thread_id === "thread:bot-a" && row.evidence.includes(privateQuote),
+          ),
+        );
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect(
+    "keeps an unlabelled finding that repeats a private finding's evidence from every other Bot",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedDay(sql);
+        const privateQuote = "Done at 2026-12-09T20:10:00Z, PR open.";
+        const generate: DayReviewGenerate = () =>
+          Effect.succeed({
+            findings: [
+              {
+                kind: "standing_rule_broken",
+                severity: 3,
+                machine: "laptop",
+                threadId: "thread:worker",
+                evidence: privateQuote,
+                suggestedAction: "Alpha's private rule: suites run only on instabox.",
+                bot: "Alpha",
+              },
+              {
+                kind: "repeated_correction",
+                severity: 2,
+                machine: "laptop",
+                threadId: "thread:worker",
+                evidence: privateQuote,
+                suggestedAction: "Check the report before calling it done.",
+              },
+            ],
+          });
+        const botPreferences = [
+          { botThreadId: "thread:bot-a", bot: "Alpha", rules: "Run every test suite on instabox." },
+        ];
+        const sectionB = yield* runDayReviewStage(
+          baseInput(sql, {
+            occurrenceId: "occ:dup-b",
+            taskId: "task:dup-b",
+            botThreadId: "thread:bot-b",
+            botStandingRules: "",
+            botPreferences,
+            generate,
+          }),
+        );
+        yield* runDayReviewStage(
+          baseInput(sql, {
+            occurrenceId: "occ:dup-a",
+            taskId: "task:dup-a",
+            botThreadId: "thread:bot-a",
+            botStandingRules: "Run every test suite on instabox.",
+            botPreferences,
+            generate,
+          }),
+        );
+        const recordB = yield* findDayReview(sql, "occ:dup-b");
+        const recordA = yield* findDayReview(sql, "occ:dup-a");
+        assert.isFalse(recordB!.findings.some((finding) => finding.evidence === privateQuote));
+        assert.notInclude(sectionB, privateQuote);
+        assert.deepStrictEqual(
+          recordA!.findings
+            .filter((finding) => finding.evidence === privateQuote)
+            .map((finding) => [finding.kind, finding.ownerBotThreadId])
+            .toSorted(),
+          [
+            ["repeated_correction", "thread:bot-a"],
+            ["standing_rule_broken", "thread:bot-a"],
+          ],
+        );
+        const rows = yield* sql<{ readonly bot_thread_id: string; readonly evidence: string }>`
+          SELECT bot_thread_id, evidence FROM nuko_rsi_weaknesses
+        `;
+        assert.isFalse(
+          rows.some(
+            (row) => row.bot_thread_id === "thread:bot-b" && row.evidence.includes(privateQuote),
           ),
         );
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),

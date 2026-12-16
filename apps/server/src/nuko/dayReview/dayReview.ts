@@ -20,6 +20,7 @@ import {
 } from "./collector.ts";
 import { botStandingRuleFindings, mechanicalFindings } from "./findings.ts";
 import {
+  claimPrivateEvidence,
   DAY_REVIEW_DEFAULT_CHUNK_CHARS,
   DAY_REVIEW_DEFAULT_MAX_CHUNKS,
   type DayReviewBotPreferences,
@@ -263,7 +264,7 @@ const withBotStandingRuleFindings = (
   readonly record: DayReviewRecord;
   readonly sharedFindings: ReadonlyArray<DayReviewFinding>;
 } => {
-  const sharedFindings = record.findings;
+  const sharedFindings = claimPrivateEvidence(record.findings);
   const visible = sharedFindings.filter(
     (finding) => finding.ownerBotThreadId === undefined || finding.ownerBotThreadId === botThreadId,
   );

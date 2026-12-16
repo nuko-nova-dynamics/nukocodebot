@@ -845,6 +845,82 @@ export interface DayReviewModelPassInput {
   readonly concurrency?: number;
 }
 
+const wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" });
+
+const distinctiveTerms = (text: string): ReadonlySet<string> => {
+  const terms = new Set<string>();
+  for (const segment of wordSegmenter.segment(text.toLowerCase())) {
+    if (!segment.isWordLike) continue;
+    const word = segment.segment;
+    if (/^[\p{Script=Latin}\d]+$/u.test(word)) {
+      if (word.length >= 4) terms.add(word.replace(/(?:es|s)$/u, ""));
+    } else if (word.length >= 2) {
+      terms.add(word);
+    }
+  }
+  return terms;
+};
+
+type BotOwnership = { readonly owner: string | undefined } | "drop";
+
+const botOwnerResolver = (
+  preferences: ReadonlyArray<DayReviewBotPreferences>,
+  standingRules: string,
+) => {
+  const byName = new Map<string, Set<string>>();
+  const addName = (name: string, botThreadId: string) => {
+    const key = name.trim().toLowerCase();
+    if (key === "") return;
+    const owners = byName.get(key) ?? new Set<string>();
+    owners.add(botThreadId);
+    byName.set(key, owners);
+  };
+  for (const entry of preferences) {
+    addName(entry.bot, entry.botThreadId);
+    addName(entry.botThreadId, entry.botThreadId);
+  }
+  const uniqueOwner = (key: string) => {
+    const owners = byName.get(key);
+    return owners !== undefined && owners.size === 1 ? [...owners][0] : undefined;
+  };
+  const shared = distinctiveTerms(standingRules);
+  const privateTerms = preferences.map((entry) => ({
+    botThreadId: entry.botThreadId,
+    terms: [...distinctiveTerms(entry.rules)].filter((term) => !shared.has(term)),
+  }));
+  return (label: string, launcher: string | null, text: string): BotOwnership => {
+    const name = label
+      .trim()
+      .replace(/^["'“”]+|["'“”]+$/gu, "")
+      .trim()
+      .toLowerCase();
+    if (name !== "") {
+      const exact = byName.get(name);
+      const owner =
+        exact !== undefined
+          ? exact.size === 1
+            ? [...exact][0]
+            : undefined
+          : /^bot\s+/u.test(name)
+            ? uniqueOwner(name.replace(/^bot\s+/u, ""))
+            : undefined;
+      if (owner === undefined || (launcher !== null && owner !== launcher)) return "drop";
+      return { owner };
+    }
+    const found = distinctiveTerms(text);
+    const tied = privateTerms
+      .filter(
+        (entry) =>
+          entry.terms.length > 0 &&
+          entry.terms.filter((term) => found.has(term)).length >= Math.min(2, entry.terms.length),
+      )
+      .map((entry) => entry.botThreadId);
+    if (tied.length === 0) return { owner: undefined };
+    if (launcher !== null) return tied.includes(launcher) ? { owner: launcher } : "drop";
+    return tied.length === 1 ? { owner: tied[0] } : "drop";
+  };
+};
+
 /**
  * Runs one call per chunk: the primary model, then once on the fallback when the primary fails.
  * Findings point at threads in their chunk; others are dropped.
@@ -857,12 +933,7 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
     for (const thread of machine.threads)
       threads.set(`${machine.machine}\n${thread.threadId}`, thread);
   }
-  const botOwners = new Map<string, string>();
-  for (const entry of input.plan.botPreferences ?? []) {
-    botOwners.set(entry.bot, entry.botThreadId);
-    botOwners.set(entry.botThreadId, entry.botThreadId);
-  }
-  const preferenceOwners = new Set(botOwners.values());
+  const resolveOwner = botOwnerResolver(input.plan.botPreferences ?? [], input.standingRules);
   const primary = clampDayReviewModel(input.primary);
   const fallback = input.fallback === null ? null : clampDayReviewModel(input.fallback);
   const calls = yield* Semaphore.make(input.concurrency ?? DAY_REVIEW_MODEL_CONCURRENCY);
@@ -906,19 +977,13 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
               return [];
             }
             if (holdsSecret(raw.evidence) || holdsSecret(raw.suggestedAction)) return [];
-            const label = (raw.bot ?? "")
-              .trim()
-              .replace(/^bot\s+/iu, "")
-              .replace(/^["'“”]+|["'“”]+$/gu, "");
-            const owner =
-              label !== ""
-                ? botOwners.get(label)
-                : kind === "standing_rule_broken" &&
-                    thread.launcherBotThreadId !== null &&
-                    preferenceOwners.has(thread.launcherBotThreadId)
-                  ? thread.launcherBotThreadId
-                  : undefined;
-            if (label !== "" && owner === undefined) return [];
+            const ownership = resolveOwner(
+              raw.bot ?? "",
+              thread.launcherBotThreadId,
+              `${raw.evidence}\n${raw.suggestedAction}`,
+            );
+            if (ownership === "drop") return [];
+            const owner = ownership.owner;
             const threadId = thread.threadId;
             const evidence = clip(maskSecretsIn(raw.evidence).text.trim(), 300);
             return [
@@ -1057,6 +1122,67 @@ const withFindingThreads = (
   };
 };
 
+const evidenceTrigrams = (text: string): ReadonlySet<string> => {
+  const chars = [...normalizeMatchEvidence(text)];
+  const grams = new Set<string>();
+  for (let index = 0; index + 3 <= chars.length; index += 1) {
+    grams.add(chars.slice(index, index + 3).join(""));
+  }
+  return grams;
+};
+
+const evidenceOverlaps = (left: string, right: string) => {
+  if (evidenceMatches(left, right)) return true;
+  const a = evidenceTrigrams(left);
+  const b = evidenceTrigrams(right);
+  const [smaller, larger] = a.size <= b.size ? [a, b] : [b, a];
+  if (smaller.size < 4) return false;
+  let shared = 0;
+  for (const gram of smaller) if (larger.has(gram)) shared += 1;
+  return shared / smaller.size >= 0.6;
+};
+
+const findingThreadKeys = (finding: DayReviewFinding) =>
+  findingThreads(finding).flatMap((thread) =>
+    thread.threadId === null ? [] : [`${finding.machine}\n${thread.threadId}`],
+  );
+
+export const claimPrivateEvidence = (
+  findings: ReadonlyArray<DayReviewFinding>,
+): ReadonlyArray<DayReviewFinding> => {
+  let current = findings;
+  for (;;) {
+    const owned = current.filter((finding) => finding.ownerBotThreadId !== undefined);
+    if (owned.length === 0) return current;
+    let changed = false;
+    current = current.flatMap((finding) => {
+      if (finding.ownerBotThreadId !== undefined || finding.source !== "model") return [finding];
+      const keys = new Set(findingThreadKeys(finding));
+      const owners = new Set(
+        owned
+          .filter(
+            (other) =>
+              findingThreadKeys(other).some((key) => keys.has(key)) ||
+              evidenceOverlaps(other.evidence, finding.evidence),
+          )
+          .map((other) => other.ownerBotThreadId!),
+      );
+      if (owners.size === 0) return [finding];
+      changed = true;
+      if (owners.size > 1) return [];
+      const owner = [...owners][0]!;
+      return [
+        {
+          ...finding,
+          ownerBotThreadId: owner,
+          fingerprint: `${finding.fingerprint}:bot:${owner}`.toLowerCase(),
+        },
+      ];
+    });
+    if (!changed) return current;
+  }
+};
+
 const keepNewFinding = (existing: DayReviewFinding, incoming: DayReviewFinding) =>
   incoming.severity > existing.severity ||
   (incoming.severity === existing.severity &&
@@ -1071,7 +1197,7 @@ export const mergeDayReviewFindings = (
     finding: DayReviewFinding;
     threads: ReadonlyArray<FindingThread>;
   }> = [];
-  for (const finding of findings) {
+  for (const finding of claimPrivateEvidence(findings)) {
     const threads = findingThreads(finding);
     const sameFingerprint = entries.find(
       (entry) => entry.finding.fingerprint === finding.fingerprint,

@@ -35,8 +35,8 @@ export const DayReviewOutput = Schema.Struct({
       threadId: lenientString,
       evidence: lenientString,
       suggestedAction: lenientString,
-      // nuko: The Bot whose private preference a finding rests on; empty for the owner's rules.
-      bot: lenientString,
+      // nuko: The Bot whose private preference a finding rests on; absent for the owner's rules.
+      bot: Schema.optionalKey(Schema.String),
     }),
   ),
 });
