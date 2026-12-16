@@ -3,7 +3,6 @@ import {
   MessageId,
   nukoBotGroupKey,
   nukoBotGroupMemberKey,
-  nukoFinalAnswerOnlyRunKey,
   RunId,
   ScheduledTaskId,
   ThreadId,
@@ -369,16 +368,27 @@ describe("deriveBotTimelineRows", () => {
       message("checking", "assistant", 1, "Checking the mail routine's inbox first."),
       work("mail-check", 2, { itemType: "command_execution", toolLifecycleStatus: "completed" }),
     ];
-    const presence = (chatRunIds: ReadonlySet<string>) =>
-      presenceOf(deriveBotTimelineRows({ timelineEntries, ...running }, null, chatRunIds))
-        ?.presence;
-    expect(presence(new Set([runId]))).toEqual({
+    const presence = (finalAnswerOnlyRunIds: ReadonlySet<string>) =>
+      presenceOf(
+        deriveBotTimelineRows(
+          { timelineEntries, ...running },
+          null,
+          new Set([runId]),
+          undefined,
+          undefined,
+          false,
+          undefined,
+          false,
+          false,
+          undefined,
+          finalAnswerOnlyRunIds,
+        ),
+      )?.presence;
+    expect(presence(new Set())).toEqual({
       kind: "working",
       action: "Checking the mail routine's inbox first.",
     });
-    expect(presence(new Set([runId, nukoFinalAnswerOnlyRunKey(runId)]))).toEqual({
-      kind: "idle",
-    });
+    expect(presence(new Set([runId]))).toEqual({ kind: "idle" });
   });
 
   it("tracks unloaded vs loaded turn starts across chatRunIds, steers, wake notifications, and ordinals", () => {

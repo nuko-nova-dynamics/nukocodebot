@@ -1,5 +1,6 @@
 import {
   botChatRunIds,
+  botFinalAnswerOnlyRunIds,
   EnvironmentId,
   isBotChatMessage,
   isBotPeerMessage,
@@ -556,7 +557,8 @@ describe("nukoExtractPeerChat", () => {
   describe("a wake that reports the owner's work together with a private turn's", () => {
     const rOwner = RunId.make("run-owner-eval");
     const rWake = RunId.make("run-mixed-wake");
-    const chatRuns = botChatRunIds({
+    const rRetry = RunId.make("run-mixed-wake-retry");
+    const projection = {
       messages: [
         { id: "owner-ask", role: "user", runId: rOwner, createdBy: "user" },
         {
@@ -567,6 +569,7 @@ describe("nukoExtractPeerChat", () => {
           creationSource: "server",
           notification: { summary: "Commands finished", outcome: "completed" },
         },
+        { id: "retry-start", role: "user", runId: rRetry, createdBy: "agent" },
       ],
       runs: [
         { id: rOwner, userMessageId: "owner-ask" },
@@ -574,10 +577,13 @@ describe("nukoExtractPeerChat", () => {
           id: rWake,
           userMessageId: "wake",
           backgroundContinuationOfRunId: rOwner,
-          nukoMixedOriginWake: true,
+          nukoMixedOriginWake: true as const,
         },
+        { id: rRetry, userMessageId: "retry-start", usageLimitContinuationOfRunId: rWake },
       ],
-    });
+    };
+    const chatRuns = botChatRunIds(projection);
+    const finalAnswerOnlyRuns = botFinalAnswerOnlyRunIds(projection);
     const wakeStart: NukoPeerScanEntry = {
       kind: "user",
       id: "wake",
@@ -593,10 +599,11 @@ describe("nukoExtractPeerChat", () => {
       minute: number,
       text: string,
       phase?: "commentary" | "final_answer",
+      runId: string = rWake,
     ): NukoPeerScanEntry => ({
       kind: "assistant",
       id,
-      runId: rWake,
+      runId,
       text,
       createdAt: at(minute),
       ...(phase === undefined ? {} : { phase }),
@@ -605,6 +612,7 @@ describe("nukoExtractPeerChat", () => {
       nukoExtractPeerChat([wakeStart, ...entries], {
         activeRunId: null,
         knownHumanChatRunIds: chatRuns,
+        finalAnswerOnlyRunIds: finalAnswerOnlyRuns,
       }).humanFinalReplyIds;
 
     it("#178 shows only its final answer, never the progress text around it", () => {
@@ -624,6 +632,49 @@ describe("nukoExtractPeerChat", () => {
           reply("answer", 3, "Stay on Opus 5.5."),
         ]),
       ).toEqual(new Set(["answer"]));
+    });
+
+    it("#178 keeps the chat run set to real run ids and hands the restricted runs over apart", () => {
+      expect([...chatRuns].toSorted()).toEqual([rOwner, rWake, rRetry].toSorted());
+      expect([...finalAnswerOnlyRuns].toSorted()).toEqual([rWake, rRetry].toSorted());
+    });
+
+    it("#178 a usage-limit retry of the wake still shows only its final answer", () => {
+      const retryStart: NukoPeerScanEntry = {
+        kind: "user",
+        id: "retry-start",
+        messageId: "retry-start",
+        runId: rRetry,
+        text: "Continue.",
+        createdAt: at(5),
+        createdBy: "agent",
+      };
+      expect(
+        shown([
+          retryStart,
+          reply("retry-answer", 6, "Stay on Opus 5.5.", "final_answer", rRetry),
+          reply("retry-noting", 7, "Saving a note about the mail.", "commentary", rRetry),
+        ]),
+      ).toEqual(new Set(["retry-answer"]));
+      expect(
+        shown([
+          retryStart,
+          reply("retry-checking", 6, "Reading the mail routine's notes.", undefined, rRetry),
+          { kind: "work", runId: rRetry },
+        ]),
+      ).toEqual(new Set());
+    });
+
+    it("#178 the owner joining the wake lifts the restriction from its retry", () => {
+      const joined = {
+        ...projection,
+        messages: [
+          ...projection.messages,
+          { id: "owner-join", role: "user", runId: rWake, createdBy: "user" },
+        ],
+      };
+      expect(botFinalAnswerOnlyRunIds(joined).has(rRetry)).toBe(false);
+      expect(botFinalAnswerOnlyRunIds(joined).has(rWake)).toBe(true);
     });
 
     it("#178 shows nothing when it ends without a final answer", () => {

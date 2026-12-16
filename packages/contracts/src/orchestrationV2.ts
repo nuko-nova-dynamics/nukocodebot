@@ -2694,6 +2694,7 @@ export const OrchestrationV2ThreadProjection = Schema.Struct({
    * window, so clients fold their delivery answer messages in lockstep with Find and Search.
    */
   nukoFoldedQuestionIds: Schema.optional(Schema.Array(Schema.String)), // nuko:
+  nukoFinalAnswerOnlyRunIds: Schema.optional(Schema.Array(RunId)), // nuko:
   visibleTurnItems: projectedTurnItemArray(
     OrchestrationV2ProjectedTurnItem,
     OrchestrationV2ProjectedTurnItem.mapFields((fields) => ({
@@ -4916,6 +4917,7 @@ export const OrchestrationV2ThreadHistoryPage = withRecordIdTable(
     nukoChatRunIds: Schema.optionalKey(Schema.Array(RunId)), // nuko:
     /** Bot question ids whose drawn card lies outside this page, for folding answer messages. */
     nukoFoldedQuestionIds: Schema.optionalKey(Schema.Array(Schema.String)), // nuko:
+    nukoFinalAnswerOnlyRunIds: Schema.optionalKey(Schema.Array(RunId)), // nuko:
     /** Records of the page's message items, which a bounded snapshot can omit. */
     messages: Schema.optionalKey(Schema.Array(OrchestrationV2ConversationMessage)),
     /** Present when a `view=work` page honored a deferred-turn (`dt`) cursor. */

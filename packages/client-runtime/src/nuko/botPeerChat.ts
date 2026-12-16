@@ -8,7 +8,6 @@ import {
   type NukoBotGroupMeta,
   nukoBotGroupKey,
   nukoBotGroupMemberKey,
-  nukoFinalAnswerOnlyRunKey,
   nukoLinkedBotIdentity,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2TurnItem,
@@ -273,6 +272,7 @@ export function nukoExtractPeerChat(
   entries: ReadonlyArray<NukoPeerScanEntry>,
   options: {
     readonly activeRunId: string | null;
+    readonly finalAnswerOnlyRunIds?: ReadonlySet<string> | undefined;
     readonly homeEnvironmentId?: EnvironmentId | undefined;
     readonly knownHumanChatRunIds?: ReadonlySet<string> | undefined;
     readonly setupPromptId?: string | undefined;
@@ -420,8 +420,7 @@ export function nukoExtractPeerChat(
     }
   >();
   const lastHumanCandidateByRun = new Map<string, string>();
-  const finalAnswerOnly = (runId: string) =>
-    options.knownHumanChatRunIds?.has(nukoFinalAnswerOnlyRunKey(runId)) === true;
+  const finalAnswerOnly = (runId: string) => options.finalAnswerOnlyRunIds?.has(runId) === true;
   const humanJoinedRunIds = new Set<string>();
   const finalAnswerByRun = new Map<
     string,

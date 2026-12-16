@@ -8,7 +8,6 @@ import {
   isBotRestartBackgroundWorkNoticeMessage,
   isRestartContinuationTurnItemId,
   MessageId,
-  nukoFinalAnswerOnlyRunKey,
   type OrchestrationV2ProjectedTurnItem,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -447,6 +446,7 @@ export function deriveBotTimelineRows(
   /** The Conversations layout: settled turns fold their work into one line, and replies group. */
   foldTurns = false,
   resolve: MessageResolver = mSource,
+  finalAnswerOnlyRunIds: ReadonlySet<string> = EMPTY_RUN_IDS,
 ): MessagesTimelineRow[] {
   const running = input.isWorking && input.latestRun?.turnEnded !== true;
   const activeRunId = running
@@ -493,10 +493,12 @@ export function deriveBotTimelineRows(
     }),
     greeting !== null,
     knownChatRunIds,
+    finalAnswerOnlyRunIds,
   );
   const { setupPromptId, chatRunIds } = rules;
   const peer = nukoExtractPeerChat(toPeerScanEntries(input.timelineEntries), {
     activeRunId,
+    finalAnswerOnlyRunIds,
     homeEnvironmentId,
     knownHumanChatRunIds: knownChatRunIds,
     setupPromptId,
@@ -709,7 +711,7 @@ export function deriveBotTimelineRows(
     running &&
     activeRunId !== null &&
     chatRunIds.has(activeRunId) &&
-    (humanSeenInWindow.has(activeRunId) || !chatRunIds.has(nukoFinalAnswerOnlyRunKey(activeRunId)))
+    (humanSeenInWindow.has(activeRunId) || !finalAnswerOnlyRunIds.has(activeRunId))
       ? activeRunId
       : null;
   const steps =
@@ -821,6 +823,7 @@ export function botChatRules(
   lines: ReadonlyArray<BotChatEntry>,
   greets: boolean,
   knownChatRunIds: ReadonlySet<string> = EMPTY_RUN_IDS,
+  finalAnswerOnlyRunIds: ReadonlySet<string> = EMPTY_RUN_IDS,
 ) {
   const first = lines.find((line): line is BotChatLine => line.role === "user");
   const setupPromptId =
@@ -872,6 +875,7 @@ export function botChatRules(
     }),
     {
       activeRunId: null,
+      finalAnswerOnlyRunIds,
       knownHumanChatRunIds: knownChatRunIds,
       setupPromptId,
     },

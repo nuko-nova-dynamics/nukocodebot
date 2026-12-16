@@ -3,7 +3,6 @@ import {
   MessageId,
   nukoBotGroupKey,
   nukoBotGroupMemberKey,
-  nukoFinalAnswerOnlyRunKey,
   RunId,
   ScheduledTaskId,
   ThreadId,
@@ -365,16 +364,18 @@ describe("createBotFeedDeriver", () => {
         } as never,
       ]),
     ];
-    const presence = (chatRunIds: ReadonlySet<string>) =>
-      createBotFeedDeriver()(feed, { ...settled, latestRun: running, chatRunIds }).presence
-        .presence;
-    expect(presence(new Set([runId]))).toEqual({
+    const presence = (finalAnswerOnlyRunIds: ReadonlySet<string>) =>
+      createBotFeedDeriver()(feed, {
+        ...settled,
+        latestRun: running,
+        chatRunIds: new Set([runId]),
+        finalAnswerOnlyRunIds,
+      }).presence.presence;
+    expect(presence(new Set())).toEqual({
       kind: "working",
       action: "Checking the mail routine's inbox first.",
     });
-    expect(presence(new Set([runId, nukoFinalAnswerOnlyRunKey(runId)]))).toEqual({
-      kind: "idle",
-    });
+    expect(presence(new Set([runId]))).toEqual({ kind: "idle" });
   });
 
   it("merges consecutive routine runs, keeps memo identity, strips freshContext, and handles paged routine start", () => {

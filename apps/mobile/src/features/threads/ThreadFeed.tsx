@@ -342,7 +342,11 @@ import {
 } from "../bots/botFeed.logic";
 import { NukoPeerChatSheet } from "../nuko/botChat/NukoPeerChat"; // nuko:
 import { useNukoHighBurnPeerKeys } from "../nuko/botChat/useGroupChatBurn"; // nuko:
-import { useBotChatRunIds, useBotFoldedQuestionIds } from "../bots/useBotChatRunIds";
+import {
+  useBotChatRunIds,
+  useBotFinalAnswerOnlyRunIds,
+  useBotFoldedQuestionIds,
+} from "../bots/useBotChatRunIds";
 import { BotNameLine } from "../bots/BotFeedRows";
 import { NukoBotPresenceRow } from "../nuko/chat/NukoBotPresence"; // nuko:
 import { useNukoLoadTurnStart } from "../nuko/chat/useNukoLoadTurnStart"; // nuko:
@@ -3601,6 +3605,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     [isBot, props.threadId, botName, avatarShape, avatarColor],
   );
   const botChatRunIds = useBotChatRunIds(props.environmentId, props.threadId, isBot);
+  const botFinalAnswerOnlyRunIds = useBotFinalAnswerOnlyRunIds(
+    props.environmentId,
+    props.threadId,
+    isBot,
+  ); // nuko:
   const botFoldedQuestionIds = useBotFoldedQuestionIds(props.environmentId, props.threadId, isBot);
   const botFeedInput: BotFeedInput | null =
     bot === null || threadShell === null
@@ -3610,6 +3619,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           homeEnvironmentId: props.environmentId,
           latestRun: props.latestRun,
           chatRunIds: botChatRunIds,
+          finalAnswerOnlyRunIds: botFinalAnswerOnlyRunIds, // nuko:
           foldedQuestionIds: botFoldedQuestionIds,
           developerView: props.botDeveloperView === true,
           awaitingUser: threadShell.hasPendingApprovals || threadShell.hasPendingUserInput,

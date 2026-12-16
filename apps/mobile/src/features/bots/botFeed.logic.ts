@@ -31,7 +31,6 @@ import {
   isBotRestartBackgroundWorkNoticeMessage,
   isRestartContinuationTurnItemId,
   MessageId,
-  nukoFinalAnswerOnlyRunKey,
   type OrchestrationV2TurnItem,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -138,6 +137,7 @@ export interface BotFeedInput {
   readonly greeting: BotGreeting | null;
   /** `botChatRunIds` of the thread, which reach above the loaded rows. */
   readonly chatRunIds?: ReadonlySet<string>;
+  readonly finalAnswerOnlyRunIds?: ReadonlySet<string>;
   /** Question ids whose drawn card lies above the loaded rows. */
   readonly foldedQuestionIds?: ReadonlySet<string>;
   /** When true, surfaces background Nuko/system activity and its replies clearly marked for debugging. */
@@ -680,6 +680,7 @@ export function createBotFeedDeriver() {
     const developerView = input.developerView === true;
     const peer = nukoExtractPeerChat(toPeerScanEntries(feed), {
       activeRunId,
+      finalAnswerOnlyRunIds: input.finalAnswerOnlyRunIds,
       homeEnvironmentId: input.homeEnvironmentId,
       knownHumanChatRunIds: input.chatRunIds,
       setupPromptId,
@@ -853,8 +854,7 @@ export function createBotFeedDeriver() {
     const chatRunId =
       activeRunId !== null &&
       chatRunIds.has(activeRunId) &&
-      (humanSeenInWindow.has(activeRunId) ||
-        !chatRunIds.has(nukoFinalAnswerOnlyRunKey(activeRunId)))
+      (humanSeenInWindow.has(activeRunId) || input.finalAnswerOnlyRunIds?.has(activeRunId) !== true)
         ? activeRunId
         : null;
     const steps = chatRunId === null ? [] : runSteps(feed, chatRunId, resolve); // nuko: the step list

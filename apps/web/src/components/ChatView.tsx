@@ -341,6 +341,7 @@ import {
   readThreadShell,
   resolveThreadDetailRef,
   useBotChatRunIds,
+  useBotFinalAnswerOnlyRunIds, // nuko:
   useBotFoldedQuestionIds,
   useEnvironmentSupportsServerBrowser,
   useProject,
@@ -1101,6 +1102,9 @@ export default function ChatView(props: ChatViewProps) {
               : null,
         };
   const timelineBotChatRunIds = useBotChatRunIds(isBotThread ? routeThreadDetailRef : null);
+  const timelineBotFinalAnswerOnlyRunIds = useBotFinalAnswerOnlyRunIds(
+    isBotThread ? routeThreadDetailRef : null,
+  ); // nuko:
   const timelineBotFoldedQuestionIds = useBotFoldedQuestionIds(
     isBotThread ? routeThreadDetailRef : null,
   );
@@ -4455,6 +4459,7 @@ export default function ChatView(props: ChatViewProps) {
                   runs={serverProjection?.runs ?? []}
                   bot={timelineBot}
                   botChatRunIds={timelineBotChatRunIds}
+                  botFinalAnswerOnlyRunIds={timelineBotFinalAnswerOnlyRunIds} // nuko:
                   botFoldedQuestionIds={timelineBotFoldedQuestionIds}
                   botPeerActiveRunId={botPeerActiveRunId}
                   onOpenPeerChat={timelineBot !== null ? onOpenPeerChatStable : undefined}

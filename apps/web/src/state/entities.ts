@@ -24,6 +24,7 @@ import {
 } from "@t3tools/client-runtime/state/entities";
 import {
   botChatRunIds,
+  botFinalAnswerOnlyRunIds,
   type ScopedProjectRef,
   type ScopedThreadRef,
   type ThreadIssueLink,
@@ -307,6 +308,15 @@ export function useBotChatRunIds(ref: ScopedThreadRef | null): ReadonlySet<strin
   const key = useAtomValue(
     ref === null ? EMPTY_THREAD_PROJECTION_ATOM : environmentThreadDetails.quietThreadAtom(ref),
     (thread) => [...botChatRunIds(thread?.projection ?? { messages: [] })].toSorted().join("\n"),
+  );
+  return new Set(key === "" ? [] : key.split("\n"));
+}
+
+export function useBotFinalAnswerOnlyRunIds(ref: ScopedThreadRef | null): ReadonlySet<string> {
+  const key = useAtomValue(
+    ref === null ? EMPTY_THREAD_PROJECTION_ATOM : environmentThreadDetails.quietThreadAtom(ref),
+    (thread) =>
+      [...botFinalAnswerOnlyRunIds(thread?.projection ?? { messages: [] })].toSorted().join("\n"),
   );
   return new Set(key === "" ? [] : key.split("\n"));
 }
