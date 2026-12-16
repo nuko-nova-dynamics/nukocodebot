@@ -20,6 +20,8 @@ import { nukoAnswersHeldByStop } from "../nuko/botChat/stopHeld.ts"; // nuko:
 import { nukoShouldDropMaintenanceDispatch } from "../nuko/botCompaction.ts"; // nuko:
 import { nukoDropPendingSteerCommit } from "../nuko/memory/turnMemory.ts"; // nuko:
 import { nukoGuardPluginRuntimeRequestCommand } from "../nuko/pluginUserInput.ts"; // nuko:
+import { graphemeSegmenter } from "../utils/graphemePrefix.ts";
+
 import type {
   OrchestrationV2ThreadLinkMetadata,
   GuestShareId,
@@ -137,6 +139,11 @@ import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { withoutParentSpan } from "../serverActivation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
+import {
+  isAttachmentOnlyBootstrapPrompt,
+  replaceComposerContextReferences,
+} from "@t3tools/shared/composerContextReferences";
+import { voiceMessageDuration } from "@t3tools/shared/speech";
 import {
   backgroundWorkHoldsCompletion,
   backgroundWorkNeedsUserAction,
@@ -274,7 +281,7 @@ import {
   isForkableSourceRunStatus,
   ThreadForkServiceV2,
 } from "./ThreadForkService.ts";
-import { newGroupFor } from "./threadGroups.ts";
+import { canShareGroup, newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as HostProcess from "@t3tools/shared/HostProcess"; // nuko:
@@ -1144,10 +1151,10 @@ function withUntil(
   return rest;
 }
 
-const withoutChecksAnswer = ({
-  checksPending: _answer,
-  ...watch
-}: ThreadPullRequestWatch): ThreadPullRequestWatch => watch;
+const withoutChecksAnswer = (
+  { checksPending: _answer, ...watch }: ThreadPullRequestWatch,
+  pushedAt?: string,
+): ThreadPullRequestWatch => (pushedAt === undefined ? watch : { ...watch, pushedAt });
 
 /**
  * Links stored before a forge's key canonicalization widened (a TanStack Source companion
@@ -1984,8 +1991,6 @@ const hasRunningDelegatedTasks = (subagents: ReadonlyArray<OrchestrationV2Subage
       task.childThreadId !== null &&
       isOrchestrationV2WorkActive(task.status),
   );
-
-const monogramSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(function* () {
   const checkpointService = yield* CheckpointServiceV2;
@@ -4175,6 +4180,64 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
 
+  // The title model cannot hear a voice message, so a thread opened by one is named from metadata
+  // alone. Once the first reply shows what was asked, title the thread again from the conversation.
+  const retitleVoiceThread = Effect.fn("Orchestrator.retitleVoiceThread")(function* (
+    threadId: ThreadId,
+    run: OrchestrationV2Run,
+  ) {
+    if (run.status !== "completed" || run.ordinal !== 1) return;
+    const commandId = CommandId.make(`command:voice-thread-title:${run.id}`);
+    const effect = pendingThreadTitleGenerationEffect(commandId, threadId, { type: "regenerate" });
+    if (Option.isSome(yield* effectOutbox.get(effect.id))) return;
+    const { thread, messages } = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
+      messageIds: [run.userMessageId],
+    });
+    const message = messages[0];
+    if (
+      message === undefined ||
+      message.attachments.length === 0 ||
+      !message.attachments.every((attachment) => voiceMessageDuration(attachment) !== null)
+    )
+      return;
+    // The composer puts an inline chip for each recording in the text; only those count as empty.
+    const voiceIds = new Set(message.attachments.map((attachment) => attachment.id));
+    const voiceChips = new Set(
+      (message.context?.records ?? []).flatMap((record) =>
+        record.kind === "file" && "attachmentId" in record && voiceIds.has(record.attachmentId)
+          ? [record.contextId]
+          : [],
+      ),
+    );
+    const prose = replaceComposerContextReferences(message.text, (reference) =>
+      reference.kind === "file" && voiceChips.has(reference.contextId) ? "" : reference.source,
+    ).trim();
+    if (
+      (prose.length > 0 && !isAttachmentOnlyBootstrapPrompt(prose)) ||
+      // false: a generated title replaced the seed; a pending request: one is on its way.
+      // Anything else was chosen by the user or a launch and stays.
+      !(thread.titleRenamed === false || thread.titleRegeneration != null)
+    )
+      return;
+    const now = yield* DateTime.now;
+    yield* writeSystemEvents(
+      [
+        {
+          type: "thread.metadata-updated",
+          threadId,
+          providerInstanceId: thread.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...thread,
+            titleRegeneration: { requestId: commandId, startedAt: now },
+            updatedAt: now,
+          },
+        },
+      ],
+      [effect],
+    );
+  });
+
   // A steer still pending after its run ended was never read: the provider marks one it read
   // completed, and one Stop dropped cancelled. It runs next, in its place among waiting messages.
   // A run completes before its turn-end checkpoint capture. Steers and queued turns advance when
@@ -5094,7 +5157,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           link?.watch?.checksPending === undefined,
       );
       if (
-        entries.some(({ entry, link }) => link?.watch?.startedAt !== entry.startedAt) ||
+        entries.some(
+          ({ entry, link }) =>
+            link?.watch?.startedAt !== entry.startedAt ||
+            (entry.watch !== null && entry.pushedAtBefore !== link.watch.pushedAt),
+        ) ||
         (wake && (inactive || raced)) ||
         // One wake cannot drop the news of just some of its pull requests; the sender splits it.
         (entries.length > 1 && outdated.some(Boolean))
@@ -5376,7 +5443,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       if (
         command.group?.icon?.kind === "monogram" &&
-        countProjectMonogramGraphemes(command.group.icon.text, monogramSegmenter) > 2
+        countProjectMonogramGraphemes(command.group.icon.text, graphemeSegmenter()) > 2
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -6050,6 +6117,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       markUnreadVisitedAt = DateTime.subtract(latestRunCompletedAt, { milliseconds: 1 });
     }
+    let clearOwnGroup = false; // nuko:
+    let leftBehindWorkers: ReadonlyArray<OrchestrationV2AppThread> = [];
+    if (
+      command.type === "thread.workspace.move" &&
+      command.projectId !== thread.projectId &&
+      thread.botConfig == null
+    ) {
+      if (thread.groupedUnderThreadId != null) {
+        const leader = yield* findThread(thread.groupedUnderThreadId);
+        if (leader !== null && leader.botConfig == null && leader.projectId !== command.projectId) {
+          clearOwnGroup = true;
+        }
+      } else {
+        const workerIds = yield* projectionStore
+          .listGroupedWorkerIds(thread.id)
+          .pipe(mapDispatchError(command));
+        const workers = yield* Effect.forEach(workerIds, (workerId) => findThread(workerId));
+        leftBehindWorkers = workers.filter(
+          (worker): worker is OrchestrationV2AppThread =>
+            worker !== null &&
+            worker.deletedAt === null &&
+            worker.groupedUnderThreadId === thread.id &&
+            worker.botConfig == null &&
+            worker.projectId !== command.projectId,
+        );
+      }
+    }
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive":
@@ -6221,6 +6315,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...thread,
             projectId: command.projectId,
             worktreePath: command.worktreePath,
+            ...(clearOwnGroup ? { groupedUnderThreadId: null } : {}), // nuko:
             ...(workspaceChanged ? { branch: null, branchPullRequest: null, updatedAt: now } : {}),
           };
         case "thread.metadata.update": {
@@ -6474,7 +6569,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const existing = links.find((link) => threadIssueKeysEqual(link, command));
           if (command.type === "thread.issue.unlink") {
             if (!existing) return thread;
-            return { ...thread, issues: links.filter((link) => link !== existing), updatedAt: now };
+            return {
+              ...thread,
+              issues: links.filter((link) => !threadIssueKeysEqual(link, command)),
+              updatedAt: now,
+            };
           }
           if (existing) return thread;
           return {
@@ -6499,15 +6598,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         case "thread.pull-request-watch.checks-reopen": {
           const linked = threadPullRequestsOf(thread);
-          if (!linked.some((link) => link.watch?.checksPending !== undefined)) return thread;
-          return {
-            ...thread,
-            pullRequests: linked.map((link) =>
-              link.watch?.checksPending === undefined
-                ? link
-                : { ...link, watch: withoutChecksAnswer(link.watch) },
-            ),
-          };
+          const pushedAt = command.afterPush ? DateTime.formatIso(now) : undefined;
+          let changed = false;
+          const pullRequests = linked.map((link) => {
+            if (!link.watch || (!command.afterPush && link.watch.checksPending === undefined)) {
+              return link;
+            }
+            changed = true;
+            return { ...link, watch: withoutChecksAnswer(link.watch, pushedAt) };
+          });
+          return changed ? { ...thread, pullRequests } : thread;
         }
         case "thread.pull-request.watch":
         case "thread.pull-request-watch.sync": {
@@ -6794,6 +6894,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: updatedThread,
     });
+    for (const worker of leftBehindWorkers) {
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.metadata-updated",
+        threadId: worker.id,
+        providerInstanceId: worker.providerInstanceId,
+        occurredAt: now,
+        payload: { ...worker, groupedUnderThreadId: null }, // nuko:
+      });
+    }
     // Archiving ends the guest share, so its waiting files go too.
     yield* releaseGuestAttachments(command, thread.guestShare, updatedThread.guestShare, effects);
 
@@ -7234,7 +7346,47 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       const now = yield* DateTime.now;
+      const movingIds = new Set([command.threadId, ...cascadeIds]); // nuko:
+      const clearedGroupIds = new Set<ThreadId>();
+      const leftBehindWorkers = new Map<ThreadId, OrchestrationV2AppThread>();
+      for (const member of [first.thread, ...rest.map((entry) => entry.thread)]) {
+        if (member.botConfig != null) continue;
+        if (member.groupedUnderThreadId != null) {
+          const leaderId = member.groupedUnderThreadId;
+          if (!movingIds.has(leaderId)) {
+            const leader = yield* findThread(leaderId);
+            if (
+              leader !== null &&
+              leader.botConfig == null &&
+              leader.projectId !== command.projectId
+            ) {
+              clearedGroupIds.add(member.id);
+            }
+          }
+        } else {
+          const workerIds = yield* projectionStore
+            .listGroupedWorkerIds(member.id)
+            .pipe(mapDispatchError(command));
+          const workers = yield* Effect.forEach(workerIds, (workerId) => findThread(workerId));
+          for (const worker of workers) {
+            if (
+              worker === null ||
+              worker.deletedAt !== null ||
+              worker.groupedUnderThreadId !== member.id ||
+              worker.botConfig != null ||
+              movingIds.has(worker.id) ||
+              worker.projectId === command.projectId
+            ) {
+              continue;
+            }
+            leftBehindWorkers.set(worker.id, worker);
+          }
+        }
+      }
       for (const thread of plan.moved) {
+        const payload = clearedGroupIds.has(thread.id)
+          ? { ...thread, groupedUnderThreadId: null }
+          : thread;
         yield* emit(
           events,
           command,
@@ -7243,7 +7395,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: thread.id,
           providerInstanceId: thread.providerInstanceId,
           occurredAt: now,
-          payload: { ...thread, projectId: command.projectId, updatedAt: now },
+          payload: { ...payload, projectId: command.projectId, updatedAt: now }, // nuko:
+        });
+      }
+      for (const worker of leftBehindWorkers.values()) {
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "thread.metadata-updated",
+          threadId: worker.id,
+          providerInstanceId: worker.providerInstanceId,
+          occurredAt: now,
+          payload: { ...worker, groupedUnderThreadId: null }, // nuko:
         });
       }
     },
@@ -7419,9 +7583,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }),
     );
     // A fork the user sees as its own thread stays with its source's group, and an ungrouped
-    // source joins a new one with it. A side chat does not. The source's lock is held here.
+    // source joins a new one with it. A side chat does not, nor does a fork of a thread listed
+    // under another, whose group may be stale. The source's lock is held here.
     const groupsFork =
       command.sideChat !== true &&
+      canShareGroup(sourceProjection.thread) &&
       (yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled;
     const sourceGroup = sourceProjection.thread.group ?? undefined;
     const madeGroup =
@@ -20132,6 +20298,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? dispatch
         : threadDispatch.withLock(command.sourceThreadId, dispatch);
     }
+    if (command.type === "thread.workspace.move") {
+      // nuko: lock grouped workers before ungrouping
+      return yield* threadDispatch.withLock(
+        command.threadId,
+        projectionStore.listGroupedWorkerIds(command.threadId).pipe(
+          mapDispatchError(command),
+          Effect.flatMap((workerIds) =>
+            workerIds
+              .filter((workerId) => workerId !== command.threadId)
+              .reduceRight(
+                (locked, workerId) => threadDispatch.withLock(workerId, locked),
+                dispatchWithReceiptEffect(command),
+              ),
+          ),
+        ),
+      );
+    }
     if (
       command.type === "thread.delete" ||
       command.type === "thread.archive" ||
@@ -20144,13 +20327,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? liveDeletionCascadeIds(command.threadId)
           : liveSideChatIds(command.threadId)
         ).pipe(
-          Effect.flatMap((cascadeIds) =>
-            // reduceRight takes the first id's lock first, so ancestors lock before descendants.
-            cascadeIds.reduceRight(
-              (locked, cascadeId) => threadDispatch.withLock(cascadeId, locked),
+          Effect.flatMap((cascadeIds) => {
+            const locked = cascadeIds.reduceRight(
+              (inner, cascadeId) => threadDispatch.withLock(cascadeId, inner),
               dispatchWithReceiptEffect(command, cascadeIds),
-            ),
-          ),
+            );
+            if (command.type !== "thread.project.move") return locked; // nuko: lock grouped workers before ungrouping
+            const movingIds = new Set([command.threadId, ...cascadeIds]);
+            return Effect.forEach([...movingIds], (threadId) =>
+              projectionStore.listGroupedWorkerIds(threadId).pipe(mapDispatchError(command)),
+            ).pipe(
+              Effect.map((lists) =>
+                [...new Set(lists.flat())].filter((workerId) => !movingIds.has(workerId)),
+              ),
+              Effect.flatMap((workerIds) =>
+                workerIds.reduceRight(
+                  (inner, workerId) => threadDispatch.withLock(workerId, inner),
+                  locked,
+                ),
+              ),
+            );
+          }),
         ),
       );
       return yield* command.type === "thread.delete"
@@ -20335,6 +20532,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               }),
             ),
           );
+        yield* threadDispatch.withLock(threadId, retitleVoiceThread(threadId, run)).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to retitle a voice thread", {
+              threadId,
+              runId: run.id,
+              cause,
+            }),
+          ),
+        );
         yield* threadDispatch
           .withLock(
             threadId,

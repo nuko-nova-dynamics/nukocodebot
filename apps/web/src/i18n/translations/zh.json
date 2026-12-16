@@ -7582,6 +7582,8 @@
   "455a49ba1fb24aef": "新建终端",
   "cbbd08753f9cc234": ["关闭终端（", ["shortcut"], "）"],
   "c058cbab7f260701": "关闭终端",
+  "f438fadd0a448d3c": ["隐藏终端（", ["shortcut"], "）"],
+  "e78f574e0e98f656": "隐藏终端",
   "9b1326a11cfe3308": "此会话还没有终端。",
   "f49a87f1d9610d58": "在工作树线程启动时以及其文件夹被恢复时运行",
   "98afc858aabb8604": "在线程的工作树被移除时运行",
@@ -9876,6 +9878,8 @@
   "92347683e33e9f02": "转发到本机，供这里的任何应用使用",
   "3c7763243445b28d": "停止服务器",
   "98221e86b713e652": "正在检查…",
+  "ff976e49bb9e1b0c": "此会话已离开其分组。",
+  "50cf25ab931ae0ef": "它的工作者留在了旧项目中，并已取消分组。",
   "82bae19370780d87": "重新检查",
   "16a8dea865f34121": "目标项目",
   "0ee67c40e79362f8": "找不到工作区文件夹",
@@ -15839,6 +15843,8 @@
   "7e162f5e585f704e": "会话：停止",
   "fc6b079f314157b8": "会话：上一个",
   "1c49865d3474a6fc": "会话：下一个",
+  "b81f5fc9003057ee": "会话：上一轮",
+  "173fd40dfa216f55": "会话：下一轮",
   "30d79ff11cedf981": "会话：切换已读和未读",
   "f3d8f81de0f3f663": "会话：搞定",
   "81af34b9e2bb4ed7": "会话：置顶",
@@ -21517,7 +21523,6 @@
     ]
   ],
   "c9dfe145a351c5d0": "主屏幕小组件",
-  "c815855843a80f39": "Home Screen widgets aren't supported on this platform. The next version of the Nuko phone app can add this widget.",
   "a0a40e4f3b7652dd": [["label"], "条目"],
   "6bfbb7478e35f0f6": "词典",
   "08af79b31299d04c": [
@@ -21538,6 +21543,10 @@
       ]
     }
   ],
+  "1d39176684bf17b3": "无法插入技能说明。请选择完整且可读的本地技能文件。",
+  "215ec8bfe5df602c": "仍在把技能说明插入这条消息。",
+  "3f03e263cdc77407": "说明出现在草稿中后请再次发送。",
+  "c815855843a80f39": "Home Screen widgets aren't supported on this platform. The next version of the Nuko phone app can add this widget.",
   "2e02617bdccc0442": [["organization"], " 管理 Nuko 更新。"],
   "e7888d932bf9926f": [["organization"], " 管理 Nuko 更新。只能安装稳定版。"],
   "e56fd54730db435a": [["organization"], " 的策略不允许使用 Nuko Connect。"],
