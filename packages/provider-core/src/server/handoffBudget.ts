@@ -8,7 +8,11 @@ import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
-import { nukoPlainBotTurn, withMessageSenderNote } from "@t3tools/contracts"; // nuko:
+import {
+  nukoPlainBotTurn,
+  nukoStripOwnerAuthority,
+  withMessageSenderNote,
+} from "@t3tools/contracts"; // nuko:
 
 import * as Config from "effect/Config";
 
@@ -154,11 +158,12 @@ export function historicalMessage(
   item: OrchestrationV2TurnItem,
   options?: { readonly recipientThreadId?: string | undefined }, // nuko:
 ): OrchestrationV2HistoricalMessage | null {
+  const foreign =
+    options?.recipientThreadId !== undefined && item.threadId !== options.recipientThreadId; // nuko:
+  const carried = (value: string) => (foreign ? nukoStripOwnerAuthority(value) : value); // nuko:
   let text: string;
   switch (item.type) {
     case "user_message": {
-      const foreign =
-        options?.recipientThreadId !== undefined && item.threadId !== options.recipientThreadId;
       const sender =
         foreign && (item.nukoBotTurn !== undefined || item.linkedSender !== undefined)
           ? {
@@ -176,7 +181,7 @@ export function historicalMessage(
                   }),
             }
           : item;
-      text = withMessageSenderNote(sender, item.text);
+      text = withMessageSenderNote(sender, carried(item.text)); // nuko:
       break;
     }
     case "assistant_message":
@@ -206,7 +211,7 @@ export function historicalMessage(
   }
   return {
     role: item.type === "user_message" ? "user" : "assistant",
-    text,
+    text: item.type === "user_message" ? text : carried(text), // nuko:
     threadId: item.threadId,
     runId: item.runId,
     itemId: item.id,

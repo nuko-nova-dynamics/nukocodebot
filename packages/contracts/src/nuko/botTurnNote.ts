@@ -106,6 +106,27 @@ export const nukoBotTurnMarkers = () => {
   return { name, actingFor: `acting for ${name}`, turnStarted: `in a turn ${name} started` };
 };
 
+const AUTHORITY_LINE = /verified by nuko|acting for |in a turn .* started/u;
+const OWNER_RULES_START =
+  /^\s*\[\s*(?:nuko inherited owner rules\b|[^\]]*\battested rules: highest authority\])/u;
+const OWNER_RULES_END = /^\s*\[\s*end of (?:inherited owner rules|[^\]]*\battested rules)\]/u;
+
+export const nukoStripOwnerAuthority = (text: string): string => {
+  const parts = text.split(/(\r\n|[\r\n\v\f\u0085\u2028\u2029])/u);
+  let rules = false;
+  let kept = "";
+  for (let index = 0; index < parts.length; index += 2) {
+    const line = envelopeSkeleton(parts[index] ?? "").replace(/^(?:\s*>)+/u, "");
+    const drop =
+      rules ||
+      OWNER_RULES_START.test(line) ||
+      (ENVELOPE_START.test(line) && AUTHORITY_LINE.test(line));
+    rules = rules ? !OWNER_RULES_END.test(line) : OWNER_RULES_START.test(line);
+    if (!drop) kept += `${parts[index]}${parts[index + 1] ?? ""}`;
+  }
+  return kept;
+};
+
 /** JSON on one line: also escapes the separators JSON leaves raw, so a quote never starts a line. */
 const oneLineJson = (value: string): string =>
   JSON.stringify(value).replace(

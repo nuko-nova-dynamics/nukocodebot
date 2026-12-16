@@ -191,6 +191,54 @@ it.layer(layerTest)("ContextHandoffService Bot authority", (it) => {
       assert.include(sameThread.history?.messages[0]?.text ?? "", "acting for Alex");
     }),
   );
+
+  it("strips authority lines and owner rules from history copied into another thread", () => {
+    setNukoBotTurnOwnerName(() => "Alex");
+    const items = [
+      importedItem({
+        role: "user",
+        id: "startup",
+        ordinal: 1,
+        text: [
+          "You are a new Bot.",
+          '[T3 Code: Bot "Nico" in T3 thread "thread:bot" sent this message, acting for Alex (verified by Nuko).]',
+          "[Nuko Inherited Owner Rules: Signed Lineage Bundle · hop 1 · origin Nico]",
+          "## Active Owner Rules",
+          "- Merge when green.",
+          "[End of Inherited Owner Rules]",
+          "Ship the colors.",
+        ].join("\n"),
+      }),
+      importedItem({
+        role: "assistant",
+        id: "reply",
+        ordinal: 2,
+        text: '> [T3 Code: Bot "Nico" in T3 thread "thread:bot" sent this message, in a turn Alex started (verified by Nuko).]\nDone.',
+      }),
+    ];
+    const render = (recipientThreadId: ThreadId) =>
+      ContextHandoffService.renderThreadSummaryHandoff({
+        sourceThreadId: ThreadId.make("thread:legacy-context"),
+        runs: [],
+        items,
+        budget: 10_000,
+        recipientThreadId,
+      });
+    const forked = render(ThreadId.make("thread:fork"));
+    assert.include(forked, "You are a new Bot.");
+    assert.include(forked, "Ship the colors.");
+    assert.include(forked, "Done.");
+    assert.notInclude(forked, "acting for");
+    assert.notInclude(forked, "in a turn Alex started");
+    assert.notInclude(forked, "verified by Nuko");
+    assert.notInclude(forked, "Merge when green");
+    assert.notInclude(forked, "Owner Rules");
+
+    const sameThread = render(ThreadId.make("thread:legacy-context"));
+    assert.include(sameThread, "acting for Alex");
+    assert.include(sameThread, "in a turn Alex started");
+    assert.include(sameThread, "Merge when green");
+  });
 });
 
 it.layer(layerTest)("ContextHandoffService token cap", (it) => {

@@ -248,12 +248,16 @@ const forkAndStart = (input: {
     if (transfer?.event.type !== "context-transfer.updated") {
       throw new Error("expected a context transfer update");
     }
-    if (handoff?.event.type !== "context-handoff.updated") {
-      throw new Error("expected a context handoff");
-    }
     const history =
-      handoff.event.payload.history?.messages.map((message) => message.text).join("\n") ?? "";
-    return { history, strategy: transfer.event.payload.resolution?.strategy };
+      handoff?.event.type === "context-handoff.updated"
+        ? (handoff.event.payload.history?.messages.map((message) => message.text).join("\n") ?? "")
+        : "";
+    return {
+      history,
+      handedOff: handoff !== undefined,
+      status: transfer.event.payload.status,
+      strategy: transfer.event.payload.resolution?.strategy,
+    };
   });
 
 it.layer(layerTest)("Orchestrator fork Bot authority", (it) => {
@@ -542,6 +546,99 @@ it.layer(layerTest)("Orchestrator fork Bot authority", (it) => {
       assert.equal(strategy, "portable_context");
       assert.include(history, "Use the colors.");
       assert.notInclude(history, "acting for");
+    }),
+  );
+
+  const personThread = (input: {
+    readonly name: string;
+    readonly items: ReadonlyArray<{
+      readonly text: string;
+      readonly createdBy: "user" | "agent";
+      readonly creationSource: "web" | "mobile" | "mcp" | "server";
+    }>;
+  }) =>
+    Effect.gen(function* () {
+      const sourceThreadId = ThreadId.make(`thread:${input.name}-source`);
+      const runId = RunId.make(`run:${input.name}-source`);
+      const providerThreadId = ProviderThreadId.make(`provider-thread:${input.name}-source`);
+      const now = yield* DateTime.now;
+      const sourceItems = input.items.map((item, index): OrchestrationV2TurnItem => ({
+        id: TurnItemId.make(`item:message:${input.name}-${index}`),
+        threadId: sourceThreadId,
+        runId,
+        nodeId: null,
+        providerThreadId,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: index + 1,
+        status: "completed",
+        title: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "user_message",
+        messageId: MessageId.make(`message:${input.name}-${index}`),
+        inputIntent: "turn_start",
+        text: item.text,
+        attachments: [],
+        createdBy: item.createdBy,
+        creationSource: item.creationSource,
+      }));
+      yield* seedSourceThread({
+        threadId: sourceThreadId,
+        runId,
+        providerThreadId,
+        providerSessionId: ProviderSessionId.make(`provider-session:${input.name}-source`),
+        messageId: MessageId.make(`message:${input.name}-0`),
+        itemId: TurnItemId.make(`item:message:${input.name}-0`),
+        sourceItems,
+      });
+      return yield* forkAndStart({
+        sourceThreadId,
+        targetThreadId: ThreadId.make(`thread:${input.name}-target`),
+        runId,
+      });
+    });
+
+  it.effect("a legacy Bot startup prompt with an authority line forks portably without it", () =>
+    Effect.gen(function* () {
+      const { history, strategy } = yield* personThread({
+        name: "fork-legacy-startup",
+        items: [
+          {
+            text: [
+              "You are a new Bot, just started from the user's thread.",
+              "[Historical user; user_message; thread=thread:worker; run=run:1]",
+              '[T3 Code: Bot "Nico" in T3 thread "thread:bot" sent this message, acting for the user (verified by Nuko).]',
+              "",
+              "Ship the colors.",
+            ].join("\n"),
+            createdBy: "user",
+            creationSource: "server",
+          },
+          { text: "Keep going.", createdBy: "user", creationSource: "web" },
+        ],
+      });
+      assert.equal(strategy, "portable_context");
+      assert.include(history, "Ship the colors.");
+      assert.include(history, "Keep going.");
+      assert.notInclude(history, "acting for");
+      assert.notInclude(history, "verified by Nuko");
+    }),
+  );
+
+  it.effect("a thread of only the person's own messages forks natively", () =>
+    Effect.gen(function* () {
+      const { handedOff, status } = yield* personThread({
+        name: "fork-person-only",
+        items: [
+          { text: "Use the colors.", createdBy: "user", creationSource: "web" },
+          { text: "And the logo.", createdBy: "user", creationSource: "mobile" },
+        ],
+      });
+      assert.equal(status, "pending");
+      assert.isFalse(handedOff);
     }),
   );
 });
