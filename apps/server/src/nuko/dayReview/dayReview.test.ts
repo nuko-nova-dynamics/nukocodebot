@@ -576,6 +576,85 @@ describe("day review model pass", () => {
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 
+  it.effect("reports one correction quoted in two threads once, naming both", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      for (const [id, title, text] of [
+        ["thread:a", "Fix the login flow", "Again: run the suite on instabox, not here."],
+        ["thread:b", "Nightly dream", 'Owner said: "again: run the suite on Instabox, not here"'],
+      ] as const) {
+        yield* insertThread(sql, {
+          id,
+          title,
+          updatedAt: IN_WINDOW,
+          payload: { createdBy: "user", creationSource: "web" },
+        });
+        yield* insertRun(sql, {
+          id: `run:${id}`,
+          threadId: id,
+          status: "completed",
+          at: IN_WINDOW,
+        });
+        yield* insertMessage(sql, {
+          id: `m:${id}`,
+          threadId: id,
+          runId: `run:${id}`,
+          role: "user",
+          text,
+          at: IN_WINDOW,
+        });
+      }
+      const generate: DayReviewGenerate = () =>
+        Effect.succeed({
+          findings: [
+            {
+              kind: "repeated_correction",
+              severity: 2,
+              machine: "laptop",
+              threadId: "thread:a",
+              evidence: "Again: run the suite on instabox, not here.",
+              suggestedAction: "Add a rule.",
+            },
+            {
+              kind: "repeated_correction",
+              severity: 3,
+              machine: "laptop",
+              threadId: "thread:b",
+              evidence: '"again: run the suite on Instabox, not here"',
+              suggestedAction: "Add a rule.",
+            },
+          ],
+        });
+      yield* ensureDayReviewTable(sql);
+      const record = yield* saveDayReview(
+        sql,
+        yield* computeDayReview(baseInput(sql, { generate }), null),
+      );
+      const corrections = record.findings.filter(
+        (finding) => finding.kind === "repeated_correction",
+      );
+      assert.strictEqual(corrections.length, 1);
+      assert.strictEqual(corrections[0]!.severity, 3);
+      assert.deepStrictEqual(
+        [
+          corrections[0]!.threadId,
+          ...(corrections[0]!.alsoIn ?? []).map((other) => other.threadId),
+        ],
+        ["thread:b", "thread:a"],
+      );
+      const section = dayReviewSection(record);
+      assert.include(section, '"Nightly dream" and 1 other thread ("Fix the login flow")');
+      yield* sendDayReviewToRsi(sql, record);
+      const rows = yield* sql<{ readonly frequency: number }>`
+        SELECT frequency FROM nuko_rsi_weaknesses WHERE fingerprint LIKE 'day_review:repeated_correction:%'
+      `;
+      assert.deepStrictEqual(
+        rows.map((row) => row.frequency),
+        [1],
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
   it.effect("retries a chunk once on the fallback model when the primary fails", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -1030,6 +1109,53 @@ describe("day review stage", () => {
       const replay = yield* runDayReviewStage(baseInput(sql, { generate }));
       assert.strictEqual(calls, 1);
       assert.strictEqual(replay, first);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect("two dreams due the same minute share one review and each Bot gets its findings", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedDay(sql);
+      let calls = 0;
+      const generate: DayReviewGenerate = () =>
+        Effect.sync(() => {
+          calls += 1;
+          return { findings: [] };
+        });
+      const first = yield* runDayReviewStage(baseInput(sql, { generate }));
+      const second = yield* runDayReviewStage(
+        baseInput(sql, {
+          generate,
+          occurrenceId: "occ:other-bot",
+          taskId: "task:other-dream",
+          botThreadId: "thread:other-bot",
+        }),
+      );
+      assert.strictEqual(calls, 1);
+      assert.strictEqual(second, first);
+      const reused = yield* findDayReview(sql, "occ:other-bot");
+      assert.strictEqual(reused?.sharedFrom, "occ:1");
+      assert.deepStrictEqual(reused?.calls, []);
+      const owners = yield* sql<{ readonly bot_thread_id: string }>`
+        SELECT bot_thread_id FROM nuko_rsi_weaknesses
+        WHERE fingerprint = 'day_review:pr_open_unwatched:acme-app'
+        ORDER BY bot_thread_id
+      `;
+      assert.deepStrictEqual(
+        owners.map((row) => row.bot_thread_id),
+        ["thread:bot", "thread:other-bot"],
+      );
+      yield* runDayReviewStage(
+        baseInput(sql, {
+          generate,
+          occurrenceId: "occ:next-night",
+          startedAt: "2026-12-11T08:00:00.000Z",
+          windowStart: undefined,
+        }),
+      );
+      const nextNight = yield* findDayReview(sql, "occ:next-night");
+      assert.strictEqual(nextNight?.sharedFrom, null);
+      assert.strictEqual(nextNight?.windowStart, UNTIL);
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 

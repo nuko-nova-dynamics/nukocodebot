@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Semaphore from "effect/Semaphore";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import * as DeviceService from "../../device/DeviceService.ts";
@@ -70,16 +71,33 @@ export const withoutClaudeUnderManagedHooks =
       ),
     );
 
-/** The owner's standing rules for a Bot: its instructions, then the Nuko Bot rules. */
-export const readStandingRules = (baseDir: string, botThreadId: ThreadId) =>
-  readBotCopyFiles(baseDir, botThreadId).pipe(
-    Effect.map(({ preferences }) => preferences),
-    Effect.orElseSucceed(() => ""),
+/**
+ * The owner's standing rules for these Bots: each one's instructions once (Bots often share
+ * them), then the Nuko Bot rules.
+ */
+export const readStandingRules = (baseDir: string, botThreadIds: ReadonlyArray<ThreadId>) =>
+  Effect.forEach(botThreadIds, (botThreadId) =>
+    readBotCopyFiles(baseDir, botThreadId).pipe(
+      Effect.map(({ preferences }) => preferences.trim()),
+      Effect.orElseSucceed(() => ""),
+    ),
+  ).pipe(
     Effect.map((preferences) =>
-      [preferences.trim(), "Nuko Bot rules every Bot follows:", NUKO_BOT_RULES]
+      [...new Set(preferences), "Nuko Bot rules every Bot follows:", NUKO_BOT_RULES]
         .filter((part) => part !== "")
         .join("\n\n"),
     ),
+  );
+
+const dreamBots = (sql: SqlClient.SqlClient, botThreadId: ThreadId) =>
+  sql<{ readonly bot_thread_id: string }>`
+    SELECT DISTINCT bot_thread_id FROM nuko_routines WHERE kind = 'dream' ORDER BY bot_thread_id
+  `.pipe(
+    Effect.orElseSucceed(() => []),
+    Effect.map((rows) => [
+      botThreadId,
+      ...rows.map((row) => ThreadId.make(row.bot_thread_id)).filter((id) => id !== botThreadId),
+    ]),
   );
 
 /** The day review's model call through the server's tool-free text generation. */
@@ -157,6 +175,7 @@ export const makeDayReviewRunner = Effect.gen(function* () {
     previews: yield* Effect.serviceOption(PreviewManager.PreviewManager),
     ports: yield* Effect.serviceOption(PortScanner.PortDiscovery),
   });
+  const oneReview = yield* Semaphore.make(1);
 
   return (input: {
     readonly sql: SqlClient.SqlClient;
@@ -170,99 +189,113 @@ export const makeDayReviewRunner = Effect.gen(function* () {
     readonly isClaude: (selection: ModelSelection) => Effect.Effect<boolean>;
     readonly managedHooks: Effect.Effect<boolean>;
   }): Effect.Effect<string> =>
-    capDayReviewStage(
-      Effect.fnUntraced(function* (stageStartedMs: number) {
-        const descriptor = Option.isSome(environment)
-          ? yield* environment.value.getDescriptor.pipe(
-              Effect.asSome,
-              Effect.catchCause(() => Effect.succeedNone),
-            )
-          : Option.none();
-        const homeEnvironmentId = Option.map(descriptor, (value) => value.environmentId);
-        const standingRules =
-          Option.isSome(config) && Option.isSome(path)
-            ? yield* readStandingRules(config.value.baseDir, input.botThreadId).pipe(
-                Effect.provideService(Path.Path, path.value),
-                Effect.catchCause(() => Effect.succeed(NUKO_BOT_RULES)),
-              )
-            : NUKO_BOT_RULES;
-        // The model runs in an empty folder: a runner that keeps a read tool finds nothing there.
-        const cwd = Option.isSome(fs)
-          ? yield* fs.value
-              .makeTempDirectoryScoped({ prefix: "nuko-day-review-" })
-              .pipe(Effect.catchCause(() => Effect.succeed(null)))
-          : null;
-        return yield* runDayReviewStage({
-          sql: input.sql,
-          occurrenceId: input.occurrenceId,
-          taskId: input.taskId,
-          computeDeadlineMs:
-            stageStartedMs + STAGE_TIMEOUT_MS - STAGE_SAVE_RESERVE_MS - REVIEW_FINALIZE_RESERVE_MS,
-          botThreadId: input.botThreadId,
-          startedAt: input.startedAt,
-          machine: Option.match(descriptor, {
-            onNone: () => "this machine",
-            onSome: (value) => value.label,
-          }),
-          environmentId: Option.getOrNull(homeEnvironmentId),
-          primary: input.primary,
-          fallback: input.fallback,
-          generate:
-            Option.isSome(generation) && cwd !== null
-              ? withoutClaudeUnderManagedHooks(
-                  textGenerationDayReview(generation.value, cwd),
-                  input.isClaude,
-                  input.managedHooks,
+    oneReview
+      .withPermit(
+        capDayReviewStage(
+          Effect.fnUntraced(function* (stageStartedMs: number) {
+            const descriptor = Option.isSome(environment)
+              ? yield* environment.value.getDescriptor.pipe(
+                  Effect.asSome,
+                  Effect.catchCause(() => Effect.succeedNone),
                 )
-              : null,
-          linked:
-            Option.isSome(forwarding) && Option.isSome(links) && Option.isSome(homeEnvironmentId)
-              ? peerLinkedReader({
-                  forwarding: forwarding.value,
-                  links: links.value,
-                  homeEnvironmentId: homeEnvironmentId.value,
-                  botThreadId: input.botThreadId,
-                  botProviderInstanceId: input.botProviderInstanceId,
-                })
-              : null,
-          standingRules,
-          probeLeftovers,
-          // `instabox ls` wakes nothing; it runs only when this server owns boxes.
-          runningBoxes: Option.isSome(homeEnvironmentId)
-            ? input.sql<{ readonly n: number }>`
+              : Option.none();
+            const homeEnvironmentId = Option.map(descriptor, (value) => value.environmentId);
+            const standingRules =
+              Option.isSome(config) && Option.isSome(path)
+                ? yield* readStandingRules(
+                    config.value.baseDir,
+                    yield* dreamBots(input.sql, input.botThreadId),
+                  ).pipe(
+                    Effect.provideService(Path.Path, path.value),
+                    Effect.catchCause(() => Effect.succeed(NUKO_BOT_RULES)),
+                  )
+                : NUKO_BOT_RULES;
+            // The model runs in an empty folder: a runner that keeps a read tool finds nothing there.
+            const cwd = Option.isSome(fs)
+              ? yield* fs.value
+                  .makeTempDirectoryScoped({ prefix: "nuko-day-review-" })
+                  .pipe(Effect.catchCause(() => Effect.succeed(null)))
+              : null;
+            return yield* runDayReviewStage({
+              sql: input.sql,
+              occurrenceId: input.occurrenceId,
+              taskId: input.taskId,
+              computeDeadlineMs:
+                stageStartedMs +
+                STAGE_TIMEOUT_MS -
+                STAGE_SAVE_RESERVE_MS -
+                REVIEW_FINALIZE_RESERVE_MS,
+              botThreadId: input.botThreadId,
+              startedAt: input.startedAt,
+              machine: Option.match(descriptor, {
+                onNone: () => "this machine",
+                onSome: (value) => value.label,
+              }),
+              environmentId: Option.getOrNull(homeEnvironmentId),
+              primary: input.primary,
+              fallback: input.fallback,
+              generate:
+                Option.isSome(generation) && cwd !== null
+                  ? withoutClaudeUnderManagedHooks(
+                      textGenerationDayReview(generation.value, cwd),
+                      input.isClaude,
+                      input.managedHooks,
+                    )
+                  : null,
+              linked:
+                Option.isSome(forwarding) &&
+                Option.isSome(links) &&
+                Option.isSome(homeEnvironmentId)
+                  ? peerLinkedReader({
+                      forwarding: forwarding.value,
+                      links: links.value,
+                      homeEnvironmentId: homeEnvironmentId.value,
+                      botThreadId: input.botThreadId,
+                      botProviderInstanceId: input.botProviderInstanceId,
+                    })
+                  : null,
+              standingRules,
+              probeLeftovers,
+              // `instabox ls` wakes nothing; it runs only when this server owns boxes.
+              runningBoxes: Option.isSome(homeEnvironmentId)
+                ? input.sql<{ readonly n: number }>`
             SELECT COUNT(*) AS n FROM nuko_boxes WHERE state NOT IN ('deleted', 'failed')
           `.pipe(
-                // No box table: this server has never made a box.
-                Effect.orElseSucceed(() => [{ n: 0 }]),
-                Effect.flatMap((rows) =>
-                  (rows[0]?.n ?? 0) === 0
-                    ? Effect.succeed(new Set<string>())
-                    : instabox
-                        .list({ "managed-by": "nuko", "owner-env": homeEnvironmentId.value })
-                        .pipe(
-                          Effect.timeout(BOX_LIST_TIMEOUT),
-                          Effect.map(
-                            (boxes) =>
-                              new Set(
-                                boxes.filter((box) => box.state === "running").map((box) => box.id),
+                    // No box table: this server has never made a box.
+                    Effect.orElseSucceed(() => [{ n: 0 }]),
+                    Effect.flatMap((rows) =>
+                      (rows[0]?.n ?? 0) === 0
+                        ? Effect.succeed(new Set<string>())
+                        : instabox
+                            .list({ "managed-by": "nuko", "owner-env": homeEnvironmentId.value })
+                            .pipe(
+                              Effect.timeout(BOX_LIST_TIMEOUT),
+                              Effect.map(
+                                (boxes) =>
+                                  new Set(
+                                    boxes
+                                      .filter((box) => box.state === "running")
+                                      .map((box) => box.id),
+                                  ),
                               ),
-                          ),
-                          Effect.orElseSucceed(() => null),
-                        ),
-                ),
-              )
-            : undefined,
-        });
-      }, Effect.scoped),
-      input,
-      STAGE_TIMEOUT_MS,
-      STAGE_SAVE_RESERVE_MS,
-    ).pipe(
-      // Nothing in the day review may stop the dream: setup that dies becomes the note.
-      Effect.catchCause((cause) =>
-        Effect.logWarning("The day review could not start.", { cause }).pipe(
-          Effect.as(dayReviewUnavailableSection("the day review could not start")),
+                              Effect.orElseSucceed(() => null),
+                            ),
+                    ),
+                  )
+                : undefined,
+            });
+          }, Effect.scoped),
+          input,
+          STAGE_TIMEOUT_MS,
+          STAGE_SAVE_RESERVE_MS,
         ),
-      ),
-    );
+      )
+      .pipe(
+        // Nothing in the day review may stop the dream: setup that dies becomes the note.
+        Effect.catchCause((cause) =>
+          Effect.logWarning("The day review could not start.", { cause }).pipe(
+            Effect.as(dayReviewUnavailableSection("the day review could not start")),
+          ),
+        ),
+      );
 });

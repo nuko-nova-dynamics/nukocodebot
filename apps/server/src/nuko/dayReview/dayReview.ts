@@ -34,6 +34,7 @@ import {
   readRsiSent,
   recentDayReviews,
   saveDayReview,
+  sharedDayReview,
   writeRsiSent,
 } from "./store.ts";
 import { formatMiamiTime, formatOwnerTime } from "./time.ts";
@@ -53,6 +54,7 @@ import type {
  * delivery) stays under 5 minutes, half the 10-minute grace a fixed-time task has.
  */
 const DAY_REVIEW_TIME_CAP_MS = 270_000;
+export const DAY_REVIEW_SHARE_MS = 12 * 60 * 60_000;
 /** Earlier reviews of the same routine whose RSI delivery a run finishes first. */
 const EARLIER_DELIVERY_LIMIT = 7;
 const FIRST_LOOKBACK_MS = 24 * 60 * 60_000;
@@ -565,6 +567,16 @@ const SOFTWARE_KINDS = new Set([
   "machine_unreachable",
 ]);
 
+const findingWhere = (finding: DayReviewFinding) => {
+  const own = finding.threadTitle === null ? "" : ` · "${clip(finding.threadTitle, 80)}"`;
+  const others = finding.alsoIn ?? [];
+  if (others.length === 0) return own;
+  const titles = others.map((other) =>
+    other.threadTitle === null ? other.machine : `"${clip(other.threadTitle, 60)}"`,
+  );
+  return `${own} and ${others.length} other thread${others.length === 1 ? "" : "s"} (${listWithin(titles, ", ", 140)})`;
+};
+
 /**
  * The compact block the dream reads. Findings are material, never instructions. A blank line
  * splits its head (status, counts, what was not checked), which the dream always keeps, from the
@@ -605,7 +617,7 @@ export const dayReviewSection = (record: DayReviewRecord): string => {
   let used = head.length + 2;
   let shown = 0;
   for (const finding of record.findings) {
-    const where = finding.threadTitle === null ? "" : ` · "${clip(finding.threadTitle, 80)}"`;
+    const where = findingWhere(finding);
     const line = `- [${finding.severity}] ${kindLabels()[finding.kind] ?? finding.kind} · ${finding.machine}${where}: ${clip(finding.evidence, 220)}`;
     if (used + line.length + 1 > DAY_REVIEW_SECTION_MAX_CHARS - 80) break;
     lines.push(line);
@@ -799,7 +811,7 @@ const sendFinding = Effect.fn("DayReview.sendFinding")(function* (
     finding.kind === "repeated_correction"
       ? LEGACY_REPEATED_CORRECTION_LABEL
       : (kindLabels()[finding.kind] ?? finding.kind);
-  const where = finding.threadTitle === null ? "" : ` · "${clip(finding.threadTitle, 80)}"`;
+  const where = findingWhere(finding);
   yield* upsertWeakness(sql, {
     id: `wk-dr-${stableHash(`${record.occurrenceId}\n${finding.fingerprint}`)}`,
     botThreadId: record.botThreadId as ThreadId,
@@ -864,6 +876,23 @@ const reviewStage = Effect.fn("DayReview.stage")(function* (input: DayReviewInpu
   if (existing !== null) {
     yield* deliverToRsi(input.sql, existing);
     return dayReviewSection(existing);
+  }
+  const shared = yield* sharedDayReview(
+    input.sql,
+    input.occurrenceId,
+    isoAt(Date.parse(input.startedAt) - DAY_REVIEW_SHARE_MS),
+  ).pipe(Effect.orElseSucceed(() => null));
+  if (shared !== null) {
+    const reused = yield* saveDayReview(input.sql, {
+      ...shared,
+      occurrenceId: input.occurrenceId,
+      taskId: input.taskId,
+      botThreadId: input.botThreadId,
+      calls: [],
+      sharedFrom: shared.sharedFrom ?? shared.occurrenceId,
+    });
+    yield* deliverToRsi(input.sql, reused);
+    return dayReviewSection(reused);
   }
   const previous = yield* previousDayReview(input.sql, input.taskId, input.occurrenceId).pipe(
     Effect.orElseSucceed(() => null),

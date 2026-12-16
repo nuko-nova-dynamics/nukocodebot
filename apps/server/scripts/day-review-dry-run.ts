@@ -242,7 +242,7 @@ const program = Effect.gen(function* () {
           [baseDir, NodePath.dirname(dbPath)].find((dir) =>
             NodeFS.existsSync(NodePath.join(dir, "bots")),
           ) ?? baseDir,
-          ThreadId.make(botThreadId),
+          [ThreadId.make(botThreadId)],
         );
 
   // The model runs in an empty folder; OpenCode keeps its own state in another temp folder.

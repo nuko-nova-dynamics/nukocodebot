@@ -865,24 +865,70 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
   );
 });
 
-/** One finding per (kind, machine, thread): the highest severity wins, mechanical first. */
+const QUOTE_MERGED_KINDS = new Set(["standing_rule_broken", "repeated_correction"]);
+
+const quoteKey = (evidence: string) =>
+  evidence
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+
+const sameQuote = (left: string, right: string) => {
+  const [shorter, longer] = left.length <= right.length ? [left, right] : [right, left];
+  return shorter.replace(/\s/gu, "").length >= EVIDENCE_MIN_CHARS && longer.includes(shorter);
+};
+
+const preferred = (candidate: DayReviewFinding, existing: DayReviewFinding) =>
+  candidate.severity > existing.severity ||
+  (candidate.severity === existing.severity &&
+    candidate.source === "mechanical" &&
+    existing.source === "model");
+
+const findingThread = (finding: DayReviewFinding) => ({
+  machine: finding.machine,
+  threadId: finding.threadId,
+  threadTitle: finding.threadTitle,
+});
+
+/**
+ * One finding per (kind, machine, thread): the highest severity wins, mechanical first. Model
+ * findings of a correction or a broken rule that quote the same words in other threads become one
+ * finding that lists every thread, so a correction counts once a night.
+ */
 export const mergeDayReviewFindings = (
   findings: ReadonlyArray<DayReviewFinding>,
 ): ReadonlyArray<DayReviewFinding> => {
   const merged = new Map<string, DayReviewFinding>();
   for (const finding of findings) {
     const existing = merged.get(finding.fingerprint);
-    if (
-      existing === undefined ||
-      finding.severity > existing.severity ||
-      (finding.severity === existing.severity &&
-        finding.source === "mechanical" &&
-        existing.source === "model")
-    ) {
+    if (existing === undefined || preferred(finding, existing)) {
       merged.set(finding.fingerprint, finding);
     }
   }
-  return [...merged.values()].toSorted(
+  const groups: Array<{ key: string; members: Array<DayReviewFinding> }> = [];
+  const result: Array<DayReviewFinding> = [];
+  for (const finding of merged.values()) {
+    if (finding.source !== "model" || !QUOTE_MERGED_KINDS.has(finding.kind)) {
+      result.push(finding);
+      continue;
+    }
+    const key = quoteKey(finding.evidence);
+    const group = groups.find(
+      (candidate) => candidate.members[0]!.kind === finding.kind && sameQuote(candidate.key, key),
+    );
+    if (group === undefined) {
+      groups.push({ key, members: [finding] });
+    } else {
+      group.members.push(finding);
+      if (key.length > group.key.length) group.key = key;
+    }
+  }
+  for (const { members } of groups) {
+    const lead = members.reduce((best, member) => (preferred(member, best) ? member : best));
+    const others = members.filter((member) => member !== lead).map(findingThread);
+    result.push(others.length === 0 ? lead : { ...lead, alsoIn: others });
+  }
+  return result.toSorted(
     (left, right) =>
       right.severity - left.severity ||
       left.machine.localeCompare(right.machine) ||
