@@ -1292,6 +1292,112 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect(
+    "refreshes an unfinished command after a timeout before verifying a settled remote scan",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* createHydratedLaunchEffectProbeStore(sql);
+        const workerId = ThreadId.make("worker-remote-stale-command");
+        const remoteEnvironmentId = EnvironmentId.make("env-box-stale-command");
+        yield* store.register({
+          workerThreadId: workerId,
+          workerEnvironmentId: remoteEnvironmentId,
+          botThreadId: ThreadId.make("bot-remote-stale-command"),
+          workerTitle: "Remote suite",
+          expectation: { kind: "instabox", expectedBoxCount: null },
+        });
+        const wakes: Array<string> = [];
+        const refreshCalls: Array<string> = [];
+        let pageCalls = 0;
+        const watcher = makeLaunchEffectWatcher({
+          store,
+          remoteTimeoutMs: 1_000,
+          homeEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
+          bots: {
+            wakeLinkedLaunch: (wake) =>
+              Effect.sync(() => {
+                wakes.push(wake.text);
+                return true;
+              }),
+          },
+          threads: {
+            getThreadShell: () => Effect.die("remote probe must not read local threads"),
+          },
+          projections: {
+            getThreadRecords: () => Effect.die("remote probe must not read local projections"),
+          },
+          forwarding: {
+            readThread: (
+              _scope: unknown,
+              _environmentId: EnvironmentId,
+              input: { readonly itemId?: string },
+            ) =>
+              Effect.gen(function* () {
+                if (input.itemId !== undefined) {
+                  refreshCalls.push(input.itemId);
+                  return {
+                    thread: { activeRunId: null },
+                    items: [
+                      {
+                        itemId: input.itemId,
+                        type: "command_execution",
+                        status: "completed",
+                        title: null,
+                        text: "$ instabox exec box -- vp test run\nPASS all tests",
+                        exitCode: 0,
+                        textTruncated: false,
+                      },
+                    ],
+                    recentRuns: [],
+                    nextPosition: 1,
+                    hasMore: false,
+                  };
+                }
+                pageCalls += 1;
+                if (pageCalls === 1) {
+                  return {
+                    thread: { activeRunId: null },
+                    items: [
+                      {
+                        itemId: "cmd-stale",
+                        type: "command_execution",
+                        status: "running",
+                        title: null,
+                        text: "$ instabox exec box -- vp test run\n",
+                        textTruncated: false,
+                      },
+                    ],
+                    recentRuns: [],
+                    nextPosition: 1,
+                    hasMore: true,
+                  };
+                }
+                if (pageCalls === 2) return yield* Effect.never;
+                return {
+                  thread: { activeRunId: null },
+                  items: [],
+                  recentRuns: [],
+                  nextPosition: 1,
+                  hasMore: false,
+                };
+              }),
+          } as never,
+        });
+
+        const first = yield* watcher.check().pipe(Effect.forkChild);
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("2 seconds");
+        yield* Fiber.join(first);
+        expect(store.listPending()).toHaveLength(1);
+
+        yield* watcher.check();
+        expect(wakes).toEqual([]);
+        expect(refreshCalls).toEqual(["cmd-stale"]);
+        expect(store.listPending()).toHaveLength(0);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it("blocks named-model mismatches (claude_deepseek/Opus for DeepSeek, Opus for Muse Ember) and allows matching or code-topic briefs", () => {
     const constitution = createConstitutionStore();
     const worldFacts = createWorldFactStore();

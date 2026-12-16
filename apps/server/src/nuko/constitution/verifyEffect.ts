@@ -5,6 +5,7 @@ import {
   type OrchestratorMcpThreadTimelineItem,
   ProviderInstanceId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { commandIndicatesFailure } from "@t3tools/shared/toolOutput";
@@ -462,18 +463,56 @@ type RemoteScanPage = {
 };
 
 type RemotePendingItem = {
-  readonly item: OrchestratorMcpThreadTimelineItem;
+  item: OrchestratorMcpThreadTimelineItem;
   text: string;
   textOffset: number | null;
 };
 
+type RemoteScannedItem = {
+  readonly item: OrchestrationV2TurnItem;
+  readonly itemId: TurnItemId | null;
+};
+
 type RemoteScanProgress = {
-  readonly items: Array<OrchestrationV2TurnItem>;
+  readonly items: Array<RemoteScannedItem>;
   afterPosition: number;
   settled: boolean;
   page: RemoteScanPage | undefined;
   pending: RemotePendingItem | undefined;
 };
+
+const isTerminalCommandStatus = (status: string): boolean =>
+  status === "completed" ||
+  status === "failed" ||
+  status === "cancelled" ||
+  status === "interrupted";
+
+const isUnfinishedCommand = (entry: RemoteScannedItem): boolean =>
+  entry.item.type === "command_execution" && !isTerminalCommandStatus(entry.item.status);
+
+const mergeTimelineItemMetadata = (
+  base: OrchestratorMcpThreadTimelineItem,
+  latest: OrchestratorMcpThreadTimelineItem,
+): OrchestratorMcpThreadTimelineItem => ({
+  ...base,
+  ...(latest.status === undefined ? {} : { status: latest.status }),
+  ...(latest.title === undefined ? {} : { title: latest.title }),
+  ...(latest.exitCode === undefined ? {} : { exitCode: latest.exitCode }),
+  ...(latest.commandInputEnd === undefined ? {} : { commandInputEnd: latest.commandInputEnd }),
+  ...(latest.input === undefined ? {} : { input: latest.input }),
+  ...(latest.updatedAt === undefined ? {} : { updatedAt: latest.updatedAt }),
+});
+
+const withRefreshedCommandMetadata = (
+  item: OrchestrationV2TurnItem,
+  latest: OrchestratorMcpThreadTimelineItem,
+): OrchestrationV2TurnItem =>
+  ({
+    ...item,
+    status: latest.status,
+    title: latest.title,
+    ...(latest.exitCode === undefined ? {} : { exitCode: latest.exitCode }),
+  }) as unknown as OrchestrationV2TurnItem;
 
 export const makeLaunchEffectWatcher = (deps: {
   readonly bots: Pick<BotService.BotService["Service"], "wakeLinkedLaunch">;
@@ -519,10 +558,7 @@ export const makeLaunchEffectWatcher = (deps: {
       pending: undefined,
     };
     remoteScanProgress.set(progressKey, progress);
-    const scan: Effect.Effect<
-      Extract<RemoteWorkerRead, { readonly kind: "ready" }>,
-      OrchestratorMcpFailure
-    > = Effect.gen(function* () {
+    const scan: Effect.Effect<RemoteWorkerRead, OrchestratorMcpFailure> = Effect.gen(function* () {
       while (true) {
         if (progress.pending !== undefined) {
           const pending = progress.pending;
@@ -543,6 +579,7 @@ export const makeLaunchEffectWatcher = (deps: {
               pending.textOffset = null;
               break;
             }
+            pending.item = mergeTimelineItemMetadata(pending.item, part);
             pending.text += part.text ?? "";
             const next = part.textTruncated ? (part.nextTextOffset ?? null) : null;
             if (next === null || next <= pending.textOffset) {
@@ -551,13 +588,14 @@ export const makeLaunchEffectWatcher = (deps: {
             }
             pending.textOffset = next;
           }
-          progress.items.push(
-            remoteTimelineItemForEvaluation({
+          progress.items.push({
+            item: remoteTimelineItemForEvaluation({
               ...pending.item,
               text: pending.text,
               textTruncated: false,
             }),
-          );
+            itemId: typeof pending.item.itemId === "string" ? pending.item.itemId : null,
+          });
           progress.pending = undefined;
         }
         if (progress.page === undefined) {
@@ -591,7 +629,10 @@ export const makeLaunchEffectWatcher = (deps: {
             };
             continue;
           }
-          progress.items.push(remoteTimelineItemForEvaluation(item));
+          progress.items.push({
+            item: remoteTimelineItemForEvaluation(item),
+            itemId: typeof item.itemId === "string" ? item.itemId : null,
+          });
           continue;
         }
         progress.page = undefined;
@@ -600,9 +641,30 @@ export const makeLaunchEffectWatcher = (deps: {
           page.nextPosition === null ||
           page.nextPosition <= progress.afterPosition
         ) {
+          for (let index = 0; index < progress.items.length; index += 1) {
+            const entry = progress.items[index]!;
+            if (!isUnfinishedCommand(entry)) continue;
+            if (entry.itemId === null) return { kind: "unavailable" as const };
+            const refreshedRead = yield* forwarding
+              .readThread(scope, probe.workerEnvironmentId, {
+                threadId: probe.workerThreadId,
+                itemId: entry.itemId,
+                maxCharsPerItem: 1,
+                runLimit: 1,
+              })
+              .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scope));
+            const refreshed =
+              refreshedRead.items.find((candidate) => candidate.itemId === entry.itemId) ??
+              refreshedRead.items[0];
+            if (refreshed === undefined) return { kind: "unavailable" as const };
+            progress.items[index] = {
+              item: withRefreshedCommandMetadata(entry.item, refreshed),
+              itemId: entry.itemId,
+            };
+          }
           const ready = {
             kind: "ready" as const,
-            items: progress.items,
+            items: progress.items.map((entry) => entry.item),
             settled: progress.settled,
           };
           remoteScanProgress.delete(progressKey);

@@ -1969,9 +1969,10 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         });
         expect(result.items[0]).toMatchObject({
           type: "command_execution",
-          input: "cd /repo\ninstabox exec box -- vp test run",
+          commandInputEnd: 2 + "cd /repo\ninstabox exec box -- vp test run".length,
           exitCode: 0,
         });
+        expect(result.items[0]?.input).toBeUndefined();
       }).pipe(Effect.provide(layer));
     }),
   );
@@ -2010,8 +2011,8 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         });
         const item = result.items[0]!;
         expect(item.text).toContain("/v1/hooks/0123456789abcdef/task-1/[withheld]");
-        expect(item.input).toContain("/v1/hooks/0123456789abcdef/task-1/[withheld]");
-        expect(item.input).not.toContain(token);
+        expect(item.input).toBeUndefined();
+        expect(item.commandInputEnd).toBeGreaterThan(0);
         expect(JSON.stringify(item)).not.toContain(token);
       }).pipe(Effect.provide(layer));
     }),
