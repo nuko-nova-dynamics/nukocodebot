@@ -743,6 +743,8 @@ export const normalizeFindingEvidence = (text: string) =>
   text
     .toLowerCase()
     .replace(/^["'“”‘’«»「」『』\s]+|["'“”‘’«»「」『』\s]+$/gu, "")
+    .replace(/(?:\.{2,}|[.。!！?？…])+$/gu, "")
+    .replace(/["'“”‘’«»「」『』\s]+$/gu, "")
     .replace(/\s+/gu, " ")
     .trim();
 

@@ -616,6 +616,39 @@ describe("day review model pass", () => {
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 
+  it("treats a correction with or without final punctuation as the same finding", () => {
+    const fingerprint = (threadId: string, evidence: string) =>
+      findingFingerprint("repeated_correction", "laptop", threadId, evidence);
+    const base = "Again: run the suite on instabox, not here";
+    assert.strictEqual(fingerprint("thread:a", base), fingerprint("thread:a", `${base}.`));
+    assert.strictEqual(fingerprint("thread:a", base), fingerprint("thread:a", `"${base}..."`));
+    assert.strictEqual(fingerprint("thread:a", base), fingerprint("thread:a", `${base}…`));
+    assert.strictEqual(
+      fingerprint("thread:a", "别在本地跑测试"),
+      fingerprint("thread:a", "别在本地跑测试。"),
+    );
+    assert.notStrictEqual(
+      fingerprint("thread:a", "keep a > b"),
+      fingerprint("thread:a", "keep a < b"),
+    );
+    const finding = (threadId: string, evidence: string): DayReviewFinding => ({
+      kind: "repeated_correction",
+      severity: 2,
+      machine: "laptop",
+      threadId,
+      threadTitle: threadId,
+      evidence,
+      suggestedAction: "Follow the standing rule.",
+      source: "model",
+      fingerprint: fingerprint(threadId, evidence),
+    });
+    const merged = mergeDayReviewFindings([
+      finding("thread:a", `${base}.`),
+      finding("thread:b", `${base}…`),
+    ]);
+    assert.strictEqual(merged.length, 1);
+  });
+
   it.effect("merges the same correction from different threads and counts it once in RSI", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
