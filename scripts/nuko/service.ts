@@ -249,11 +249,13 @@ function refreshJobs(build: string, note: (message: string) => void) {
 const stateFile = NodePath.join(root, "userdata", "server-runtime.json");
 const switchFile = NodePath.join(root, "update", "switch.json");
 type Switching = { kept: boolean; restoreUnconfirmed: boolean };
+type Release = { at: string; clearCompleted: boolean };
 
 async function restartOn(
   candidate: string,
   from: string | undefined,
   older: string | undefined,
+  release: Release,
   step: (name: string) => void,
   switching: Switching,
 ) {
@@ -261,7 +263,7 @@ async function restartOn(
     ? runtimeIdentity(json<unknown>(stateFile))
     : undefined;
   const beforeRollback = new Set([originalRuntime]);
-  if (from) atomicJson(switchFile, { from, to: candidate, older: older ?? null });
+  if (from) atomicJson(switchFile, { from, to: candidate, older: older ?? null, release });
   pointLink(current, candidate);
   switching.kept = true;
   try {
@@ -319,7 +321,10 @@ async function restartOn(
   }
 }
 
-function settleSwitch(from: string | undefined, older: string | undefined) {
+function settleSwitch(from: string | undefined, older: string | undefined, release: Release) {
+  NodeFS.writeFileSync(releaseFile(root), `${release.at}\n`, { mode: 0o600 });
+  if (release.clearCompleted)
+    NodeFS.rmSync(NodePath.join(root, "update", "completed.json"), { force: true });
   if (from) pointLink(previous, from);
   if (older && older !== from && NodeFS.existsSync(older)) removeWorktree(repo, older);
   NodeFS.rmSync(switchFile, { force: true });
@@ -353,7 +358,12 @@ async function finishInterruptedSwitch(
   note: (message: string) => void,
 ) {
   if (!NodeFS.existsSync(switchFile)) return;
-  const { from, to, older } = json<{ from: string; to: string; older: string | null }>(switchFile);
+  const { from, to, older, release } = json<{
+    from: string;
+    to: string;
+    older: string | null;
+    release: Release;
+  }>(switchFile);
   const builds = NodePath.join(root, "builds");
   if ([from, to, older ?? NodePath.join(builds, "-")].some((b) => NodePath.dirname(b) !== builds))
     throw new Error("update/switch.json must name builds under the Nuko home.");
@@ -376,15 +386,17 @@ async function finishInterruptedSwitch(
       note("The last update stopped before Nuko was confirmed ready on its build.");
       const switching = { kept: true, restoreUnconfirmed: false };
       try {
-        await waitForIdle(root, step);
+        await waitForIdle(root, step, {
+          requested: () => request !== undefined || pinned !== undefined,
+        });
         step("Restarting Nuko on the new build");
-        await restartOn(to, from, older ?? undefined, step, switching);
+        await restartOn(to, from, older ?? undefined, release, step, switching);
       } finally {
         cleanUpSwitch(to, switching, note);
       }
     }
   }
-  settleSwitch(from, older ?? undefined);
+  settleSwitch(from, older ?? undefined, release);
   note(`Confirmed the switch to ${NodePath.basename(to)} that the last update started.`);
 }
 
@@ -598,17 +610,16 @@ await job(
         if (moment === "quiet time")
           note("Restarting at the quiet time while threads run; the server continues what it can.");
       }
-      const releasedBefore = lastRelease(root);
-      step("Restarting Nuko on the new build");
-      await restartOn(candidate, active, older, step, switching);
       // An earlier commit installed on the way to the tip is not a release. The next scheduled
       // run continues to the tip: it keeps the release time from before (a host without a
       // record reads the time `current` changed), and forgets a tip it failed to install today.
-      const released = commit === tip ? new Date() : (releasedBefore ?? new Date(0));
-      NodeFS.writeFileSync(releaseFile(root), `${released.toISOString()}\n`, { mode: 0o600 });
-      if (commit !== tip)
-        NodeFS.rmSync(NodePath.join(root, "update", "completed.json"), { force: true });
-      settleSwitch(active, older);
+      const release = {
+        at: (commit === tip ? new Date() : (lastRelease(root) ?? new Date(0))).toISOString(),
+        clearCompleted: commit !== tip,
+      };
+      step("Restarting Nuko on the new build");
+      await restartOn(candidate, active, older, release, step, switching);
+      settleSwitch(active, older, release);
       if (action === "install" && options.values["catch-up"] && !sandbox)
         await installCatchUpRoutine(repo, root);
       if (action === "update" || sandbox) {

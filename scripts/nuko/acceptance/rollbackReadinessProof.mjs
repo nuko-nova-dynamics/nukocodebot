@@ -245,7 +245,12 @@ for (const mode of ["already-ready", "ready-after-restart", "never-ready"]) {
       const later = new Date(Date.now() + 60_000);
       maintenance.pointLink(NodePath.join(root, "previous"), older, true);
       maintenance.pointLink(NodePath.join(root, "current"), to, true);
-      maintenance.atomicJson(NodePath.join(root, "update", "switch.json"), { from, to, older });
+      maintenance.atomicJson(NodePath.join(root, "update", "switch.json"), {
+        from,
+        to,
+        older,
+        release: { at: "2026-12-16T12:00:00.000Z", clearCompleted: false },
+      });
       writeRuntime(1, mode === "already-ready" ? later : new Date(0));
       const build = (name) => maintenance.existingBuild(root, name, true);
       const removed = [];
@@ -261,6 +266,7 @@ for (const mode of ["already-ready", "ready-after-restart", "never-ready"]) {
           json: maintenance.json,
           atomicJson: maintenance.atomicJson,
           job: maintenance.job,
+          releaseFile: maintenance.releaseFile,
           existingBuild: (folder, name) => maintenance.existingBuild(folder, name, true),
           pointLink: (file, target) => maintenance.pointLink(file, target, true),
           refreshUserUnit: noop,
@@ -325,6 +331,10 @@ for (const mode of ["already-ready", "ready-after-restart", "never-ready"]) {
       NodeAssert.deepEqual(removed, [older]);
       NodeAssert.equal(restarts, mode === "already-ready" ? 0 : 1);
       NodeAssert.match(NodeFS.readFileSync(result.logPath, "utf8"), /already installed/);
+      NodeAssert.equal(
+        NodeFS.readFileSync(maintenance.releaseFile(root), "utf8"),
+        "2026-12-16T12:00:00.000Z\n",
+      );
     },
   );
 }
