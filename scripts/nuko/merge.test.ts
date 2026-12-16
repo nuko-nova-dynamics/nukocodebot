@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
 
 import { expect, it } from "vite-plus/test";
 
-import { dropDeletedUpstreamDocs } from "./merge.ts";
+import { dropDeletedUpstreamDocs, resolveMerge, unstaged } from "./merge.ts";
 
 const git = (cwd: string, ...args: ReadonlyArray<string>) =>
   NodeChildProcess.execFileSync(
@@ -66,5 +66,49 @@ it("drops upstream edits and renames of docs Nuko deleted, and keeps docs Nuko t
   expect(NodeFS.readFileSync(NodePath.join(cwd, "docs/internals/bots.md"), "utf8")).toBe("bots\n");
   expect(NodeFS.existsSync(NodePath.join(cwd, "docs/internals/18_new.md"))).toBe(true);
   expect(NodeFS.existsSync(NodePath.join(cwd, "docs/internals/14_translations.md"))).toBe(true);
+  NodeFS.rmSync(cwd, { recursive: true, force: true });
+});
+
+it("takes upstream's deletion of a catalog Nuko changed, and leaves one Nuko deleted for the resolver", async () => {
+  const cwd = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-merge-"));
+  const dir = "apps/web/src/i18n/translations";
+  const write = (file: string, entries: Record<string, string>) => {
+    NodeFS.mkdirSync(NodePath.join(cwd, dir), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(cwd, dir, file), JSON.stringify(entries));
+  };
+  git(cwd, "init", "-q", "-b", "main");
+  write("de.json", { a: "T3 Code" });
+  write("fr.json", { a: "T3 Code" });
+  git(cwd, "add", "-A");
+  git(cwd, "commit", "-qm", "base");
+  git(cwd, "checkout", "-qb", "upstream");
+  git(cwd, "rm", "-q", `${dir}/de.json`);
+  write("fr.json", { a: "T3 Code", b: "new" });
+  git(cwd, "commit", "-qam", "upstream drops de, edits fr");
+  git(cwd, "checkout", "-q", "main");
+  write("de.json", { a: "Nuko" });
+  git(cwd, "rm", "-q", `${dir}/fr.json`);
+  git(cwd, "commit", "-qam", "nuko rebrands de, drops fr");
+  NodeChildProcess.spawnSync(
+    "git",
+    [
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@example.com",
+      "merge",
+      "--no-ff",
+      "--no-commit",
+      "upstream",
+    ],
+    { cwd },
+  );
+  expect(unstaged(cwd).sort()).toEqual([`${dir}/de.json`, `${dir}/fr.json`]);
+
+  await resolveMerge(cwd, "upstream", () => {}, null);
+
+  expect(unstaged(cwd)).toEqual([`${dir}/fr.json`]);
+  expect(NodeFS.existsSync(NodePath.join(cwd, dir, "de.json"))).toBe(false);
+  expect(git(cwd, "ls-files", "--", `${dir}/de.json`)).toBe("");
   NodeFS.rmSync(cwd, { recursive: true, force: true });
 });

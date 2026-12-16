@@ -281,6 +281,14 @@ jobs:
           worktree=$(jq -r .cwd "$SANDBOX/catch-up/prepared.json")
           git -C "$worktree" read-tree --reset -u "$(git rev-parse refs/catch-up/merge)"
 
+      # setup-ci-deps installed main's Node; the merge can pin a newer one, which the catch-up's
+      # toolchain finds through NUKO_NODE. Main's own checkout still resolves main's Node.
+      - name: Install the merge's Node
+        run: |
+          worktree=$(jq -r .cwd "$SANDBOX/catch-up/prepared.json")
+          version=$(jq -r .engines.node "$worktree/package.json")
+          echo "NUKO_NODE=$(vp env exec --node "$version" node -p process.execPath)" >> "$GITHUB_ENV"
+
       - name: Verify
         run: |
           export VITE_PLUS_BIN_DIR=$HOME/.vite-plus/bin
