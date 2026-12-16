@@ -132,7 +132,7 @@
   "apps/server/src/bots/BotService.testkit.ts": 6,
   "apps/server/src/bots/BotService.ts": 74,
   "apps/server/src/bots/BotTestkit.ts": 6,
-  "apps/server/src/bots/BotWakeReactor.ts": 60,
+  "apps/server/src/bots/BotWakeReactor.ts": 59,
   "apps/server/src/mcp/toolkits/bot/handlers.ts": 21,
   "apps/server/src/mcp/toolkits/bot/tools.ts": 9,
   "apps/server/src/nuko/actsForMe.ts": 3,

@@ -257,9 +257,11 @@ const make = Effect.gen(function* () {
               ? Effect.void
               : nukoUserDelivery.flush().pipe(Effect.ignoreCause({ log: true })),
           ), // nuko: retry unconfirmed Bot-to-user deliveries
-          Effect.andThen(nukoEffectWatcher.check()), // nuko:
         ),
       ),
+    );
+    yield* forkParked(
+      Effect.forever(Effect.sleep("5 seconds").pipe(Effect.andThen(nukoEffectWatcher.check()))),
     );
     yield* forkParked(
       Effect.forever(

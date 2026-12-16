@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   type OrchestrationV2TurnItem,
+  type OrchestratorMcpFailure,
   type OrchestratorMcpThreadTimelineItem,
   ProviderInstanceId,
   ThreadId,
@@ -8,6 +9,7 @@ import {
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { commandIndicatesFailure } from "@t3tools/shared/toolOutput";
 import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -28,6 +30,7 @@ import {
 
 /** Default wait before checking whether an external-execution worker actually executed where intended. */
 const VERIFY_EFFECT_DELAY_MS = 90_000;
+const REMOTE_PROBE_TIMEOUT_MS = 10_000;
 
 export interface LaunchEffectExpectation {
   readonly kind: "instabox";
@@ -48,6 +51,15 @@ export type LaunchEffectEvaluation =
   | { readonly outcome: "pending" }
   | { readonly outcome: "verified"; readonly detail: string }
   | { readonly outcome: "mismatch"; readonly reason: string; readonly observed: string };
+
+type RemoteWorkerRead =
+  | {
+      readonly kind: "ready";
+      readonly items: Array<OrchestrationV2TurnItem>;
+      readonly settled: boolean;
+    }
+  | { readonly kind: "gone" }
+  | { readonly kind: "unavailable" };
 
 export interface LaunchEffectProbeStore {
   readonly register: (input: {
@@ -222,14 +234,24 @@ const remoteTimelineItemForEvaluation = (
     const text = item.text ?? "";
     const newline = text.indexOf("\n");
     const firstLine = newline === -1 ? text : text.slice(0, newline);
-    const input = firstLine.startsWith("$ ") ? firstLine.slice(2) : (item.title ?? firstLine);
-    const output = newline === -1 ? undefined : text.slice(newline + 1);
+    const input =
+      item.input ?? (firstLine.startsWith("$ ") ? firstLine.slice(2) : (item.title ?? firstLine));
+    const prefix = `$ ${input}`;
+    const output =
+      item.input !== undefined && text === prefix
+        ? undefined
+        : item.input !== undefined && text.startsWith(`${prefix}\n`)
+          ? text.slice(prefix.length + 1)
+          : newline === -1
+            ? undefined
+            : text.slice(newline + 1);
     return {
       type: "command_execution",
       status: item.status,
       title: item.title,
       input,
       ...(output === undefined ? {} : { output }),
+      ...(item.exitCode === undefined ? {} : { exitCode: item.exitCode }),
     } as unknown as OrchestrationV2TurnItem;
   }
   if (item.type === "assistant_message") {
@@ -428,12 +450,13 @@ export const makeLaunchEffectWatcher = (deps: {
   readonly homeEnvironmentId: Effect.Effect<EnvironmentId>;
   readonly store?: LaunchEffectProbeStore | undefined;
   readonly delayMs?: number | undefined;
+  readonly remoteTimeoutMs?: number | undefined;
 }) => {
   const readRemoteWorker = (
     forwarding: Pick<PeerForwarding.PeerForwarding["Service"], "readThread">,
     home: EnvironmentId,
     probe: LaunchEffectProbe & { readonly workerEnvironmentId: EnvironmentId },
-  ) => {
+  ): Effect.Effect<RemoteWorkerRead> => {
     const scope: McpInvocationContext.McpInvocationScope = {
       environmentId: home,
       requestNamespace: `verify-effect:${probe.botThreadId}`,
@@ -446,7 +469,36 @@ export const makeLaunchEffectWatcher = (deps: {
       capabilities: new Set(["orchestration"]),
       issuedAt: 0,
     };
-    return Effect.gen(function* () {
+    const readItem = Effect.fn("NukoVerifyEffect.readRemoteItem")(function* (
+      item: OrchestratorMcpThreadTimelineItem,
+    ) {
+      if (!item.textTruncated) return item;
+      let text = item.text ?? "";
+      let textOffset = item.nextTextOffset ?? null;
+      while (textOffset !== null) {
+        const rest = yield* forwarding
+          .readThread(scope, probe.workerEnvironmentId, {
+            threadId: probe.workerThreadId,
+            itemId: item.itemId,
+            textOffset,
+            maxCharsPerItem: 20_000,
+            runLimit: 1,
+          })
+          .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scope));
+        const part =
+          rest.items.find((candidate) => candidate.itemId === item.itemId) ?? rest.items[0];
+        if (part === undefined) break;
+        text += part.text ?? "";
+        const next = part.textTruncated ? (part.nextTextOffset ?? null) : null;
+        if (next === null || next <= textOffset) break;
+        textOffset = next;
+      }
+      return { ...item, text, textTruncated: false };
+    });
+    const scan: Effect.Effect<
+      Extract<RemoteWorkerRead, { readonly kind: "ready" }>,
+      OrchestratorMcpFailure
+    > = Effect.gen(function* () {
       const items: Array<OrchestrationV2TurnItem> = [];
       let afterPosition = 0;
       let settled = false;
@@ -462,14 +514,26 @@ export const makeLaunchEffectWatcher = (deps: {
           })
           .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scope));
         settled = read.thread.activeRunId === null;
-        for (const item of read.items) items.push(remoteTimelineItemForEvaluation(item));
+        for (const item of read.items) {
+          items.push(remoteTimelineItemForEvaluation(yield* readItem(item)));
+        }
         if (!read.hasMore || read.nextPosition === null || read.nextPosition <= afterPosition) {
           break;
         }
         afterPosition = read.nextPosition;
       }
       return { kind: "ready" as const, items, settled };
-    }).pipe(
+    });
+    return scan.pipe(
+      Effect.timeoutOption(Duration.millis(deps.remoteTimeoutMs ?? REMOTE_PROBE_TIMEOUT_MS)),
+      Effect.flatMap((timed): Effect.Effect<RemoteWorkerRead> =>
+        Option.isSome(timed)
+          ? Effect.succeed(timed.value)
+          : Effect.logWarning("verifyEffect timed out reading the remote worker", {
+              workerThreadId: probe.workerThreadId,
+              workerEnvironmentId: probe.workerEnvironmentId,
+            }).pipe(Effect.as({ kind: "unavailable" as const })),
+      ),
       Effect.catch((error) =>
         Effect.gen(function* () {
           if (error.code === "thread_not_found") return { kind: "gone" as const };

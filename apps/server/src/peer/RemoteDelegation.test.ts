@@ -25,6 +25,7 @@ import {
   RunAttemptId,
   RunId,
   type ServerProvider,
+  type ThreadBotConfig,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -52,6 +53,10 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import {
+  createHydratedLaunchEffectProbeStore,
+  nukoLaunchEffectProbesLayer,
+} from "../nuko/constitution/verifyEffect.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapter.ts";
@@ -989,6 +994,7 @@ const parentScope: McpInvocationContext.McpInvocationScope = {
 const seedParent = (
   laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
   parentModelSelection: ModelSelection = modelSelection,
+  botConfig?: ThreadBotConfig,
 ) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
@@ -1006,6 +1012,7 @@ const seedParent = (
       interactionMode: "default",
       branch: null,
       worktreePath: null,
+      ...(botConfig === undefined ? {} : { botConfig }),
     });
     yield* laptopEnv.sink.write({
       commandId: CommandId.make("command:seed:laptop-parent"),
@@ -1092,10 +1099,13 @@ const seedParent = (
     });
   });
 
-const delegateToBox = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>) =>
+const delegateToBox = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  task = "Run the full suite on the box.",
+) =>
   laptopEnv
     .call("delegate_task", {
-      task: "Run the full suite on the box.",
+      task,
       target: {
         environmentId: box.environmentId,
         providerInstanceId: instanceId,
@@ -1172,6 +1182,7 @@ const setupDelegation = (options?: {
   readonly access?: AuthMcpClientAccess;
   readonly parentModelSelection?: ModelSelection;
   readonly startRemote?: boolean;
+  readonly botParent?: boolean;
 }) =>
   Effect.gen(function* () {
     const thread = yield* makeBoxThread;
@@ -1183,7 +1194,11 @@ const setupDelegation = (options?: {
     const a = yield* makeLaptop(database, offers);
     if (options?.startRemote) yield* a.remote.start();
     yield* linkTo(a.links, b, options?.access ?? "full-access");
-    yield* seedParent(a, options?.parentModelSelection);
+    yield* seedParent(
+      a,
+      options?.parentModelSelection,
+      options?.botParent === true ? { enabled: true, muteChildren: false } : undefined,
+    );
     return { thread, b, offers, database, a };
   });
 
@@ -1964,6 +1979,31 @@ it.effect("stopping the parent stops its task there", () =>
       // The follower sees it ended here and stops it there.
       yield* Deferred.await(thread.interruptedOnce);
       expect(yield* Ref.get(thread.interrupted)).toBe(1);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a Bot delegation to a box registers a verifyEffect probe", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { database, a } = yield* setupDelegation({ botParent: true });
+      const sql = Context.get(database, SqlClient.SqlClient);
+      yield* Effect.scoped(
+        Layer.build(
+          nukoLaunchEffectProbesLayer.pipe(Layer.provide(Layer.succeedContext(database))),
+        ),
+      );
+      const delegated = yield* delegateToBox(a, "Run the full suite on 4 instabox boxes.");
+      const store = yield* createHydratedLaunchEffectProbeStore(sql);
+      const probe = store
+        .listPending()
+        .find((candidate) => candidate.workerThreadId === delegated.remoteChild.threadId);
+      expect(probe).toMatchObject({
+        botThreadId: parentThreadId,
+        workerEnvironmentId: box.environmentId,
+        workerTitle: "Laptop parent",
+        expectation: { kind: "instabox", expectedBoxCount: 4 },
+      });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

@@ -1470,6 +1470,12 @@ function timelineItem(input: {
     status: input.row.item.status,
     title: input.row.item.title,
     text: text === null ? null : text.slice(offset, end),
+    ...(input.row.item.type === "command_execution"
+      ? {
+          input: input.row.item.input, // nuko:
+          ...(input.row.item.exitCode === undefined ? {} : { exitCode: input.row.item.exitCode }), // nuko:
+        }
+      : {}), // nuko:
     textTruncated,
     ...(textTruncated ? { nextTextOffset: end } : {}),
     updatedAt: DateTime.formatIso(input.row.item.updatedAt),
@@ -3337,21 +3343,11 @@ const make = Effect.gen(function* () {
           });
         }
         // The task's child runs as an ordinary thread there; this thread keeps the task.
-        const { taskId, remoteChild } = yield* remoteDelegation.delegate(scope, {
+        const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...forwarded,
           ...(title === undefined ? {} : { title }),
           target: { ...input.target, environmentId },
-        });
-        if (scope.thread.bot === true) {
-          yield* nukoRegisterLaunchEffectProbe({
-            callerIsBot: true,
-            botThreadId: scope.thread.threadId,
-            workerEnvironmentId: remoteChild.environmentId,
-            workerThreadId: remoteChild.threadId,
-            workerTitle: title ?? "Delegated task",
-            brief: taskPrompt(input),
-          });
-        }
+        }); // nuko:
         return yield* input.mode === "wait"
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
           : readTask(scope, taskId, false, true);

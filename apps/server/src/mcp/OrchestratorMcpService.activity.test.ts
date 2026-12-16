@@ -1878,4 +1878,64 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
       }).pipe(Effect.provide(layer));
     }),
   );
+
+  it.effect("activity timeline items carry structured command input and exit code", () =>
+    Effect.gen(function* () {
+      const shell = makeShell({ threadId: parentThreadId, title: "Parent" });
+      const projection = makeProjection(shell, {
+        runs: [makeRun({ id: activeRunId, ordinal: 1, status: "completed" })],
+      });
+      const commandRow: OrchestrationV2ThreadProjection["visibleTurnItems"][number] = {
+        position: 0,
+        visibility: "local",
+        sourceThreadId: parentThreadId,
+        sourceItemId: TurnItemId.make("turn-item-command"),
+        item: {
+          id: TurnItemId.make("turn-item-command"),
+          threadId: parentThreadId,
+          runId: activeRunId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 0,
+          type: "command_execution",
+          status: "completed",
+          title: null,
+          input: "cd /repo\ninstabox exec box -- vp test run",
+          output: "PASS all tests",
+          exitCode: 0,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        },
+      };
+      const layer = layerService({
+        getTimelinePage: () =>
+          Effect.succeed({
+            items: [commandRow],
+            totalItems: 1,
+            hasMore: false,
+            hasEarlier: false,
+          }),
+        getThreadRecords: () => Effect.succeed(projection),
+        getProjectThreadRecords: () => Effect.succeed(projection),
+        getRunCount: () => Effect.succeed(projection.runs.length),
+        getThreadShell: () => Effect.succeed(shell),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const result = yield* service.readThread(makeScope(), {
+          threadId: parentThreadId,
+          view: "activity",
+        });
+        expect(result.items[0]).toMatchObject({
+          type: "command_execution",
+          input: "cd /repo\ninstabox exec box -- vp test run",
+          exitCode: 0,
+        });
+      }).pipe(Effect.provide(layer));
+    }),
+  );
 });
