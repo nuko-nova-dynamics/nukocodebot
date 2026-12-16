@@ -45,8 +45,10 @@ export const deliverLaunchNotice = Effect.fn("deliverLaunchNotice")(function* (
   link?: string,
   ownerRun?: string | null,
   bots?: Pick<BotService.BotService["Service"], "wakeLinkedLaunch">,
+  resultRunId?: RunId,
 ) {
-  const key = `${environmentId ?? "here"}:${threadId}:${runId}`;
+  const noticeRunId = resultRunId ?? runId;
+  const key = `${environmentId ?? "here"}:${threadId}:${noticeRunId}`;
   const where = environmentId === undefined ? "" : ` environmentId ${environmentId}`;
   const text =
     status === "unreachable"
@@ -67,12 +69,12 @@ export const deliverLaunchNotice = Effect.fn("deliverLaunchNotice")(function* (
     const woke = yield* bots
       .wakeLinkedLaunch({
         botThreadId: callerId,
-        key: encodeWakeKey([environmentId ?? "here", threadId, callerId, `run:${runId}`]),
+        key: encodeWakeKey([environmentId ?? "here", threadId, callerId, `run:${noticeRunId}`]),
         text,
         notification,
         ends: [],
       })
-      .pipe(Effect.orElseSucceed(() => false));
+      .pipe(Effect.retry({ times: 2 }));
     if (woke) return;
   }
   yield* threads.dispatch({
@@ -120,15 +122,18 @@ export const deliverLaunchClaims = Effect.fn("LaunchClaims.deliver")(function* (
               });
               if (result.timedOut) return yield* store.finish(claim, false);
               if (!(yield* store.current(claim))) return;
+              const resultRun = result.resultRun ?? result.run;
               yield* deliverLaunchNotice(
                 threads,
                 owner.id,
                 threadId,
                 runId,
-                (result.resultRun ?? result.run)?.status ?? "unknown",
+                resultRun?.status ?? "unknown",
                 undefined,
                 undefined,
                 claim.launch_owner_run,
+                undefined,
+                resultRun?.id,
               );
             }
           } else {
@@ -174,6 +179,8 @@ export const deliverLaunchClaims = Effect.fn("LaunchClaims.deliver")(function* (
               environmentId,
               undefined,
               claim.launch_owner_run,
+              undefined,
+              result?.resultRun?.runId,
             );
           }
         }

@@ -1,17 +1,27 @@
 import {
   EnvironmentId,
   OrchestratorMcpFailure,
+  ProjectId,
+  ProviderInstanceId,
   ThreadId,
   RunId,
   type OrchestratorMcpThreadReadResult,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { expect, it } from "@effect/vitest";
 import { BotService, type BotWake } from "../bots/BotService.ts";
 import { makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { deliverLaunchNotice } from "./autoSettle/launchClaims.ts";
+import type { BoxLaunchRequest, BoxLaunched } from "./boxes/controller.ts";
+import * as BoxRequests from "./boxes/requests.ts";
+import { type BoxRuntime, setBoxRuntime } from "./boxes/runtime.ts";
+import { nukoBoxLaunch } from "./boxes/service.ts";
+import { boxStore } from "./boxes/store.ts";
+import { switchStore } from "./boxes/switches.ts";
 import { nextReadRetry } from "./linkedWorkerRetry.ts";
 import {
   LINKED_WORKER_WATCH_INTERVAL,
@@ -1175,7 +1185,63 @@ it.effect(
     }),
 );
 
-it.effect("a Bot's launch notice and linked-worker watch wake the same completion once", () => {
+const registerBotBoxNotice = (
+  leaderId: ThreadId,
+  deliver: (launched: BoxLaunched, environmentId: EnvironmentId) => Effect.Effect<void>,
+) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* boxStore;
+    yield* switchStore;
+    yield* BoxRequests.requestStore;
+    let registered: BoxLaunchRequest["notifyWhenEnds"];
+    setBoxRuntime({
+      sql,
+      environmentId: EnvironmentId.make("home"),
+      linksEnabled: Effect.succeed(true),
+      callerThread: () => Effect.succeed(null),
+      parentOf: () => Effect.succeed(null),
+      controller: {
+        launch: (request: BoxLaunchRequest) =>
+          Effect.sync(() => {
+            registered = request.notifyWhenEnds;
+            return {
+              status: "provisioning" as const,
+              box: "box-a",
+              requestId: request.requestId,
+              message: "making the box",
+            };
+          }),
+      },
+    } as unknown as BoxRuntime);
+    yield* nukoBoxLaunch(
+      {
+        box: { size: 4 },
+        scratch: true,
+        title: "Fix",
+        message: "Test",
+        clientRequestId: "req-1",
+        notifyOnCompletion: true,
+      } as never,
+      undefined,
+      (launched, environmentId) => deliver(launched, environmentId),
+    ).pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        ...scope,
+        thread: {
+          threadId: leaderId,
+          providerSessionId: "bot-session",
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          bot: true,
+        },
+      }),
+    );
+    return registered;
+  });
+
+const resetBoxRuntime = Effect.sync(() => setBoxRuntime(undefined));
+
+it.effect("a Bot box launch notice and linked-worker watch wake the same completion once", () => {
   const orchestration = makeOrchestration();
   const leader = orchestration.addThread(botThreadId, {
     botConfig: { enabled: true, muteChildren: false },
@@ -1197,21 +1263,28 @@ it.effect("a Bot's launch notice and linked-worker watch wake the same completio
         leader.id,
         watched,
       );
-    const notice = () =>
+    const registered = yield* registerBotBoxNotice(leader.id, (launched, environmentId) =>
       deliverLaunchNotice(
         threads,
         leader.id,
-        target.threadId,
-        watched.runId,
+        launched.threadId,
+        launched.runId,
         "completed",
-        target.environmentId,
-        "t3-thread://worker",
+        environmentId,
+        launched.link,
         undefined,
         bots,
+      ).pipe(Effect.orDie),
+    );
+    expect(registered).toBeDefined();
+    const notice = (runId: RunId, threadId = target.threadId, link = "t3-thread://worker") =>
+      registered!(
+        { threadId, projectId: ProjectId.make("project:a"), runId, link },
+        target.environmentId,
       );
 
     yield* bots.addWatch(leader.id, { ...watched, reason: "launched" });
-    yield* notice();
+    yield* notice(watched.runId);
     expect(orchestration.sent).toHaveLength(1);
     yield* follow();
     expect(orchestration.sent).toHaveLength(1);
@@ -1238,20 +1311,10 @@ it.effect("a Bot's launch notice and linked-worker watch wake the same completio
       watched2,
     );
     expect(orchestration.sent).toHaveLength(1);
-    yield* deliverLaunchNotice(
-      threads,
-      leader.id,
-      watched2.threadId,
-      watched2.runId,
-      "completed",
-      watched2.environmentId,
-      "t3-thread://worker-2",
-      undefined,
-      bots,
-    );
+    yield* notice(watched2.runId, watched2.threadId, "t3-thread://worker-2");
     expect(orchestration.sent).toHaveLength(1);
     expect(orchestration.dispatched).toEqual([]);
-  }).pipe(provideBots(orchestration));
+  }).pipe(provideBots(orchestration), Effect.ensuring(resetBoxRuntime));
 });
 
 it.effect(
@@ -1265,17 +1328,29 @@ it.effect(
       const bots = yield* BotService;
       const threads = yield* ThreadManagementService;
       const watched = { ...target, runId: RunId.make("run-1") };
+      const registered = yield* registerBotBoxNotice(leader.id, (launched, environmentId) =>
+        deliverLaunchNotice(
+          threads,
+          leader.id,
+          launched.threadId,
+          launched.runId,
+          "completed",
+          environmentId,
+          launched.link,
+          undefined,
+          bots,
+        ).pipe(Effect.orDie),
+      );
+      expect(registered).toBeDefined();
       yield* bots.addWatch(leader.id, { ...watched, reason: "launched" });
-      yield* deliverLaunchNotice(
-        threads,
-        leader.id,
-        target.threadId,
-        watched.runId,
-        "completed",
+      yield* registered!(
+        {
+          threadId: target.threadId,
+          projectId: ProjectId.make("project:a"),
+          runId: watched.runId,
+          link: "t3-thread://worker",
+        },
         target.environmentId,
-        "t3-thread://worker",
-        undefined,
-        bots,
       );
       expect(orchestration.sent).toHaveLength(1);
       const followUpRunning = worker(
@@ -1312,6 +1387,139 @@ it.effect(
       expect(orchestration.sent).toHaveLength(2);
       expect(orchestration.sent[1]?.text).toContain("Linked worker's turn completed.");
       expect(yield* bots.watches(leader.id)).toEqual([]);
-    }).pipe(provideBots(orchestration));
+    }).pipe(provideBots(orchestration), Effect.ensuring(resetBoxRuntime));
+  },
+);
+
+it.effect("a Bot box launch notice deduplicates on the resolved result run", () => {
+  const orchestration = makeOrchestration();
+  const leader = orchestration.addThread(botThreadId, {
+    botConfig: { enabled: true, muteChildren: false },
+  });
+  return Effect.gen(function* () {
+    const bots = yield* BotService;
+    const threads = yield* ThreadManagementService;
+    const firstRun = RunId.make("run-1");
+    const resultRun = RunId.make("run-2");
+    const watched = { ...target, runId: firstRun, firstRunId: firstRun };
+    yield* bots.addWatch(leader.id, { ...watched, reason: "launched" });
+    const registered = yield* registerBotBoxNotice(leader.id, (launched, environmentId) =>
+      deliverLaunchNotice(
+        threads,
+        leader.id,
+        launched.threadId,
+        launched.runId,
+        "completed",
+        environmentId,
+        launched.link,
+        undefined,
+        bots,
+        resultRun,
+      ).pipe(Effect.orDie),
+    );
+    expect(registered).toBeDefined();
+    yield* registered!(
+      {
+        threadId: target.threadId,
+        projectId: ProjectId.make("project:a"),
+        runId: firstRun,
+        link: "t3-thread://worker",
+      },
+      target.environmentId,
+    );
+    expect(orchestration.sent).toHaveLength(1);
+    const completed = worker(
+      [
+        run("run-2", 2, "completed", "2026-12-14T08:00:02.000Z"),
+        run("run-1", 1, "completed", "2026-12-14T08:00:00.000Z"),
+      ],
+      { latestRunId: "run-2", activeRunId: null, pendingBackgroundTasks: [] },
+    );
+    yield* followLinkedWorker(
+      { readThread: () => Effect.succeed(completed) },
+      bots,
+      scope,
+      leader.id,
+      watched,
+    );
+    expect(orchestration.sent).toHaveLength(1);
+    expect(orchestration.dispatched).toEqual([]);
+  }).pipe(provideBots(orchestration), Effect.ensuring(resetBoxRuntime));
+});
+
+it.effect(
+  "a Bot box launch notice retries through its wake key instead of a second dispatch",
+  () => {
+    const orchestration = makeOrchestration();
+    const leader = orchestration.addThread(botThreadId, {
+      botConfig: { enabled: true, muteChildren: false },
+    });
+    return Effect.gen(function* () {
+      const threads = yield* ThreadManagementService;
+      const keys: Array<string> = [];
+      let attempts = 0;
+      const flaky = {
+        wakeLinkedLaunch: (wake: BotWake) =>
+          Effect.suspend(() => {
+            attempts += 1;
+            keys.push(wake.key);
+            return attempts === 1
+              ? Effect.fail({ _tag: "BotError" } as never)
+              : Effect.succeed(true);
+          }),
+      };
+      const registered = yield* registerBotBoxNotice(leader.id, (launched, environmentId) =>
+        deliverLaunchNotice(
+          threads,
+          leader.id,
+          launched.threadId,
+          launched.runId,
+          "completed",
+          environmentId,
+          launched.link,
+          undefined,
+          flaky,
+        ).pipe(Effect.orDie),
+      );
+      expect(registered).toBeDefined();
+      yield* registered!(
+        {
+          threadId: target.threadId,
+          projectId: ProjectId.make("project:a"),
+          runId: RunId.make("run-1"),
+          link: "t3-thread://worker",
+        },
+        target.environmentId,
+      );
+      expect(attempts).toBe(2);
+      expect(keys).toHaveLength(2);
+      expect(keys[0]).toBe(keys[1]);
+      expect(orchestration.dispatched).toEqual([]);
+
+      let failures = 0;
+      const failing = {
+        wakeLinkedLaunch: () =>
+          Effect.suspend(() => {
+            failures += 1;
+            return Effect.fail({ _tag: "BotError" } as never);
+          }),
+      };
+      const exit = yield* Effect.exit(
+        deliverLaunchNotice(
+          threads,
+          leader.id,
+          target.threadId,
+          RunId.make("run-3"),
+          "completed",
+          target.environmentId,
+          "t3-thread://worker-3",
+          undefined,
+          failing,
+        ),
+      );
+      expect(exit._tag).toBe("Failure");
+      expect(failures).toBe(3);
+      expect(orchestration.dispatched).toEqual([]);
+    }).pipe(provideBots(orchestration), Effect.ensuring(resetBoxRuntime));
   },
 );

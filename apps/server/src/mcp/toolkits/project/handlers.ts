@@ -7,7 +7,7 @@ import { formatLaunchedAs, nukoGuardThreadLaunch } from "../../../nuko/constitut
 import { nukoGuardAlreadyHandledLaunch } from "../../../nuko/alreadyHandled/hooks.ts"; // nuko:
 import { nukoRegisterLaunchEffectProbe } from "../../../nuko/constitution/verifyEffect.ts"; // nuko:
 import { nukoBoxLaunch, nukoInheritBoxSwitch, nukoLaunchBox } from "../../../nuko/boxes/service.ts"; // nuko:
-import * as BotService from "../../../bots/BotService.ts";
+import * as BotService from "../../../bots/BotService.ts"; // nuko:
 import { latestProviderTurnForAttempt, nukoIsBoxLaunchPending } from "@t3tools/contracts"; // nuko:
 import {
   CommandId,
@@ -279,7 +279,8 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
     const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
     const bots = yield* Effect.serviceOption(BotService.BotService);
     const wait = { threadId: launched.threadId, runId: launched.runId };
-    const status =
+    // nuko: carry the resolved result run into the dedupe key.
+    const outcome: { readonly status: string; readonly runId: RunId | undefined } | undefined =
       environmentId === undefined
         ? yield* threads
             .waitForThread({
@@ -291,7 +292,7 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
             .pipe(
               Effect.map((result) => {
                 const run = result.timedOut ? undefined : (result.resultRun ?? result.run);
-                return run == null ? undefined : runOutcome(run);
+                return run == null ? undefined : { status: runOutcome(run), runId: run.id };
               }),
             )
         : Option.isNone(forwarding)
@@ -311,23 +312,27 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
                 Effect.map(
                   Option.match({
                     onNone: () => undefined,
-                    onSome: (result) => result.resultRun?.status ?? result.status,
+                    onSome: (result) =>
+                      result.resultRun === undefined
+                        ? { status: result.status, runId: undefined }
+                        : { status: result.resultRun.status, runId: result.resultRun.runId },
                   }),
                 ),
               );
     // An archived or deleted caller is not woken; loadCaller refuses a deleted one.
     const { caller } = yield* loadCaller();
-    if (status === undefined || caller === undefined || caller.archivedAt !== null) return;
+    if (outcome === undefined || caller === undefined || caller.archivedAt !== null) return;
     yield* deliverLaunchNotice(
       threads,
       launched.callerId,
       launched.threadId,
       launched.runId,
-      status,
+      outcome.status,
       environmentId,
       launched.link,
       launched.ownerRun,
       Option.getOrUndefined(bots),
+      outcome.runId,
     );
   },
   (effect) => effect.pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
