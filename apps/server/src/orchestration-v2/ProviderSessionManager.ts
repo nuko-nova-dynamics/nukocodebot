@@ -73,6 +73,10 @@ import { heartbeatOwnerCheck } from "../nuko/routines/heartbeatCaller.ts"; // nu
 import { nukoToolFreeSessionFlags } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoSessionRulesFor, nukoWithSessionRules } from "../nuko/sessionRules.ts"; // nuko:
 import {
+  nukoSkillListingBudgetDeps,
+  nukoWithSkillListingBudget,
+} from "../nuko/skillListingBudget.ts"; // nuko:
+import {
   type NukoSession,
   nukoOpenSession,
   nukoProviderEndedTurn,
@@ -117,7 +121,7 @@ import * as ThreadViewers from "./ThreadViewers.ts";
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 // A runtime that cannot restore its session comes back as a summary of the thread, so it stays longer.
 const NO_RESUME_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
-const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
+export const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000; // nuko:
 const RELEASE_SCOPE_CLOSE_TIMEOUT_MS = 30 * 1000;
 /** Past adapters' own 10 s stop fallbacks, so they settle first when the provider answers at all. */
 const PROVIDER_INTERRUPT_TIMEOUT_MS = 15 * 1000;
@@ -545,6 +549,7 @@ export const layerWithOptions = (
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
       const nukoBotTools = yield* Effect.serviceOption(NukoBotToolsService); // nuko:
       const heartbeatOwner = yield* heartbeatOwnerCheck; // nuko:
+      const skillListingBudget = yield* nukoSkillListingBudgetDeps; // nuko:
       const withSettingsEnvironmentReferences = Effect.fn(
         "ProviderSessionManagerV2.withEnvironmentReferences",
       )(function* (threadId: ThreadId, tools: McpProviderSessionTools) {
@@ -3280,6 +3285,7 @@ export const layerWithOptions = (
                   (agentFeedback) =>
                     nukoWithSessionRules({ ...input, agentFeedback }, nukoFindThread), // nuko:
                 ),
+                Effect.flatMap((ruled) => nukoWithSkillListingBudget(ruled, skillListingBudget)), // nuko:
                 Effect.flatMap((ruled) => runtime.startTurn(ruled)),
                 turnMetrics("send", input.modelSelection.model),
               ),
@@ -3291,6 +3297,9 @@ export const layerWithOptions = (
                   busyTurn(input, () =>
                     nukoWithSessionRules(input, nukoFindThread).pipe(
                       // nuko:
+                      Effect.flatMap((ruled) =>
+                        nukoWithSkillListingBudget(ruled, skillListingBudget),
+                      ),
                       Effect.flatMap((ruled) => runtime.resumeTurn!(ruled)),
                       turnMetrics("resume", input.modelSelection.model),
                     ),
@@ -3303,6 +3312,9 @@ export const layerWithOptions = (
                   busyTurn(input, () =>
                     nukoWithSessionRules(input, nukoFindThread).pipe(
                       // nuko:
+                      Effect.flatMap((ruled) =>
+                        nukoWithSkillListingBudget(ruled, skillListingBudget),
+                      ),
                       Effect.flatMap((ruled) => runtime.compactThread!(ruled)),
                       turnMetrics("compact", input.modelSelection.model),
                     ),

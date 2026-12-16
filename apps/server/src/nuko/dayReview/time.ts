@@ -39,6 +39,17 @@ export const formatMiamiTime = (iso: string): string => formatInZone(iso, "Ameri
 /** "Dec 10, 8:40 AM PT" in the configured owner's time zone; the input unchanged when not a time. */
 export const formatOwnerTime = (iso: string): string => formatInZone(iso, nukoOwnerTimeZone());
 
+export const ownerDayKey = (iso: string): string => {
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: nukoOwnerTimeZone(),
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(ms);
+};
+
 /**
  * A time written in UTC for a person: a clock time labeled UTC/GMT. ISO stamps ending in Z are
  * machine output (message metadata, logs), not a time given to a person. Returns the first match.

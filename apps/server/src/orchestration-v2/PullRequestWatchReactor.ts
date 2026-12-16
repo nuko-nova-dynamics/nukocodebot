@@ -44,6 +44,7 @@ import {
   type ProviderRemarkCursor,
   PullRequestProviderError,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import { withoutOutdatedBotFindings } from "../nuko/pullRequestWatchRemarks.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -504,7 +505,8 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         visibleThrough,
         tails,
       });
-      return remarks.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+      return withoutOutdatedBotFindings(remarks, reviewThreads, tails) // nuko:
+        .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
     },
     (effect, key) =>
       effect.pipe(

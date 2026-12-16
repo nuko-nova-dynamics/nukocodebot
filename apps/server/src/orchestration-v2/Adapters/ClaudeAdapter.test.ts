@@ -4568,6 +4568,72 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  // nuko: changing the Bot skill listing budget reopens the live Claude query.
+  it.effect("reopens a Claude process when the Bot skill listing budget changes", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      const budgetSetting = () =>
+        (h.claude.latestOptions()?.settings as { skillListingBudgetFraction?: number } | undefined)
+          ?.skillListingBudgetFraction;
+      const start = (ordinal: number, budget: number) =>
+        h
+          .buildTurnInput(`Request ${ordinal}`, { providerTurnOrdinal: ordinal })
+          .pipe(
+            Effect.flatMap((input) =>
+              h.runtime.startTurn({ ...input, nukoSkillListingBudgetFraction: budget }),
+            ),
+          );
+      yield* start(1, 0.026);
+      const originalOptions = h.claude.latestOptions();
+      assert.equal(budgetSetting(), 0.026);
+      yield* h.finishTurn();
+
+      yield* start(2, 0.05);
+      yield* h.finishTurn();
+      assert.equal(h.claude.processCount(), 2);
+      assert.notStrictEqual(h.claude.latestOptions(), originalOptions);
+      assert.equal(budgetSetting(), 0.05);
+
+      yield* start(3, 0.05);
+      yield* h.finishTurn();
+      assert.equal(h.claude.processCount(), 2, "an unchanged budget keeps the process");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  // nuko: a skill listing budget change must not restart a process with running background work.
+  it.effect(
+    "keeps a Claude process with running background work when the skill listing budget changes",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        const start = (ordinal: number, budget: number) =>
+          h
+            .buildTurnInput(`Request ${ordinal}`, { providerTurnOrdinal: ordinal })
+            .pipe(
+              Effect.flatMap((input) =>
+                h.runtime.startTurn({ ...input, nukoSkillListingBudgetFraction: budget }),
+              ),
+            );
+        yield* start(1, 0.026);
+        const originalOptions = h.claude.latestOptions();
+        yield* h.claude.emitAll([wakeTaskStarted, turnOneResult]);
+        yield* h.awaitTerminal(1);
+        assert.isTrue(yield* h.hasPendingBackgroundWork);
+
+        const refused = yield* start(2, 0.05).pipe(Effect.result);
+        assert.equal(refused._tag, "Failure");
+        if (refused._tag === "Failure") {
+          assert.instanceOf(
+            refused.failure.cause,
+            ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError,
+          );
+        }
+        assert.strictEqual(h.claude.latestOptions(), originalOptions);
+        assert.equal(h.claude.processCount(), 1);
+        assert.isTrue(yield* h.hasPendingBackgroundWork);
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   // nuko: a rules change with no background work running kept restarting the process, which
   // wrote the whole conversation to the prompt cache again.
   it.effect("keeps an idle Claude process when a Bot's rules change, and sends the new rules", () =>

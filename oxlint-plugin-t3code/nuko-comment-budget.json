@@ -360,7 +360,7 @@
   "apps/server/src/nuko/credentialFloor.ts": 13,
   "apps/server/src/nuko/dayReview/collector.ts": 21,
   "apps/server/src/nuko/dayReview/dayReview.test.ts": 40,
-  "apps/server/src/nuko/dayReview/dayReview.ts": 43,
+  "apps/server/src/nuko/dayReview/dayReview.ts": 42,
   "apps/server/src/nuko/dayReview/findings.ts": 9,
   "apps/server/src/nuko/dayReview/generation.ts": 1,
   "apps/server/src/nuko/dayReview/leftovers.ts": 1,

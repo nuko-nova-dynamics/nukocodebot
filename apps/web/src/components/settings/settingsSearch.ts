@@ -1078,6 +1078,13 @@ const SETTINGS_SEARCH_ITEMS = [
     scope: "environment",
     searchTerms: [msg("bots owner pronouns he she they")],
   },
+  {
+    id: "nuko-bot-skill-listing-budget",
+    title: msg("Bot skill listing budget"),
+    to: "/settings/threads",
+    scope: "environment",
+    searchTerms: [msg("bots routines claude skills listing budget context tokens")],
+  },
   // nuko: optional services
   {
     id: "nuko-optional-shared-memory",
