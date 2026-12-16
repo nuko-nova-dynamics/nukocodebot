@@ -257,15 +257,18 @@ const buildRecord = (
 
 const withBotStandingRuleFindings = (
   record: DayReviewRecord,
+  botThreadId: string,
   botStandingRules: string | undefined,
 ): {
   readonly record: DayReviewRecord;
   readonly sharedFindings: ReadonlyArray<DayReviewFinding>;
 } => {
   const sharedFindings = record.findings;
+  const visible = sharedFindings.filter(
+    (finding) => finding.ownerBotThreadId === undefined || finding.ownerBotThreadId === botThreadId,
+  );
   const extra = botStandingRuleFindings(record.workers ?? [], botStandingRules ?? "");
-  if (extra.length === 0) return { record, sharedFindings };
-  const findings = mergeDayReviewFindings([...sharedFindings, ...extra]);
+  const findings = mergeDayReviewFindings([...visible, ...extra]);
   return {
     record: {
       ...record,
@@ -427,15 +430,11 @@ const reviewWindowStart = (
 const promptBotPreferences = (
   input: Pick<DayReviewInput, "botThreadId" | "botStandingRules" | "botPreferences">,
 ): ReadonlyArray<DayReviewBotPreferences> => {
-  const entries = new Map<string, string>();
-  for (const entry of input.botPreferences ?? []) {
-    if (entry.rules.trim() !== "") entries.set(entry.bot, entry.rules);
-  }
-  const current = input.botStandingRules?.trim() ?? "";
-  if (current !== "" && ![...entries.values()].some((rules) => rules.trim() === current)) {
-    entries.set(input.botThreadId, input.botStandingRules ?? "");
-  }
-  return [...entries].map(([bot, rules]) => ({ bot, rules }));
+  const entries = (input.botPreferences ?? []).filter((entry) => entry.rules.trim() !== "");
+  const current = input.botStandingRules ?? "";
+  return current.trim() === "" || entries.some((entry) => entry.botThreadId === input.botThreadId)
+    ? entries
+    : [...entries, { botThreadId: input.botThreadId, bot: input.botThreadId, rules: current }];
 };
 
 /**
@@ -511,7 +510,6 @@ export const computeDayReview = Effect.fn("DayReview.compute")(function* (
       plan,
       machines: progress.machines,
       standingRules: input.standingRules,
-      botPreferences,
       windowStart,
       windowEnd: input.startedAt,
       primary: input.primary,
@@ -928,7 +926,11 @@ const reviewStage = Effect.fn("DayReview.stage")(function* (input: DayReviewInpu
     input.occurrenceId,
   ).pipe(Effect.orElseSucceed(() => null));
   if (shared !== null) {
-    const evaluated = withBotStandingRuleFindings(shared, input.botStandingRules);
+    const evaluated = withBotStandingRuleFindings(
+      shared,
+      input.botThreadId,
+      input.botStandingRules,
+    );
     const reused = yield* saveDayReview(
       input.sql,
       {
@@ -947,7 +949,11 @@ const reviewStage = Effect.fn("DayReview.stage")(function* (input: DayReviewInpu
     Effect.orElseSucceed(() => null),
   );
   const computed = yield* computeDayReview(input, previous);
-  const evaluated = withBotStandingRuleFindings(computed, input.botStandingRules);
+  const evaluated = withBotStandingRuleFindings(
+    computed,
+    input.botThreadId,
+    input.botStandingRules,
+  );
   const saved = yield* saveDayReview(input.sql, evaluated.record, evaluated.sharedFindings);
   yield* deliverToRsi(input.sql, saved);
   return dayReviewSection(saved);

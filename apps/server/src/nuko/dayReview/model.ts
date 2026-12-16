@@ -34,6 +34,9 @@ const DAY_REVIEW_MODEL_CONCURRENCY = 3;
 /** Calls the review makes at most; a bigger day shortens excerpts first. */
 export const DAY_REVIEW_DEFAULT_MAX_CHUNKS = 12;
 const STANDING_RULES_MAX_CHARS = 6_000;
+const BOT_PREFERENCES_MAX_CHARS = 12_000;
+const BOT_PREFERENCES_BUDGET_SHARE = 0.2;
+const BOT_LABEL_MAX_CHARS = 80;
 /** Non-space characters a model's evidence quote needs, so a blank or one-word quote proves nothing. */
 const EVIDENCE_MIN_CHARS = 12;
 
@@ -122,9 +125,11 @@ export interface DayReviewChunkPlan {
   readonly cleanSampledThreads?: number | undefined;
   /** Clean settled threads skipped after stratified audit sampling. */
   readonly cleanSkippedThreads?: number | undefined;
+  readonly botPreferences?: ReadonlyArray<DayReviewBotPreferences> | undefined;
 }
 
 export interface DayReviewBotPreferences {
+  readonly botThreadId: string;
   readonly bot: string;
   readonly rules: string;
 }
@@ -371,6 +376,58 @@ export const triageDayReviewMachines = (
  * and the rest are counted as omitted. It never fails.
  */
 export const planDayReviewChunks = (
+  machines: ReadonlyArray<DayReviewMachine>,
+  options: DayReviewPlanOptions,
+): DayReviewChunkPlan => {
+  const botPreferences = capBotPreferences(
+    options.botPreferences ?? [],
+    Math.min(
+      BOT_PREFERENCES_MAX_CHARS,
+      Math.floor(options.chunkChars * BOT_PREFERENCES_BUDGET_SHARE),
+    ),
+  );
+  return { ...planChunks(machines, { ...options, botPreferences }), botPreferences };
+};
+
+const botPreferenceHeader = (bot: string) => `Bot "${bot}":`;
+
+const capBotPreferences = (
+  entries: ReadonlyArray<DayReviewBotPreferences>,
+  budget: number,
+): ReadonlyArray<DayReviewBotPreferences> => {
+  const seen = new Set<string>();
+  const unique = entries.flatMap((entry) => {
+    const rules = safeStandingRules(entry.rules);
+    if (rules === "" || seen.has(entry.botThreadId)) return [];
+    seen.add(entry.botThreadId);
+    return [
+      { ...entry, bot: clip(entry.bot.trim() || entry.botThreadId, BOT_LABEL_MAX_CHARS), rules },
+    ];
+  });
+  const labelCounts = new Map<string, number>();
+  for (const entry of unique) labelCounts.set(entry.bot, (labelCounts.get(entry.bot) ?? 0) + 1);
+  const labeled = unique.map((entry) =>
+    labelCounts.get(entry.bot)! > 1
+      ? { ...entry, bot: `${entry.bot} (${entry.botThreadId})` }
+      : entry,
+  );
+  let remaining =
+    budget - labeled.reduce((total, entry) => total + botPreferenceHeader(entry.bot).length + 2, 0);
+  const allowed = new Map<string, number>();
+  const byLength = labeled.toSorted((left, right) => left.rules.length - right.rules.length);
+  byLength.forEach((entry, index) => {
+    const share = Math.max(0, Math.floor(remaining / (byLength.length - index)));
+    const take = Math.min(entry.rules.length, share);
+    allowed.set(entry.botThreadId, take);
+    remaining -= take;
+  });
+  return labeled.flatMap((entry) => {
+    const rules = clip(entry.rules, allowed.get(entry.botThreadId) ?? 0);
+    return rules === "" ? [] : [{ ...entry, rules }];
+  });
+};
+
+const planChunks = (
   machines: ReadonlyArray<DayReviewMachine>,
   options: DayReviewPlanOptions,
 ): DayReviewChunkPlan => {
@@ -667,6 +724,7 @@ export const dayReviewPrompt = (input: {
     '- "standing_rule_broken": a brief or report that broke one of the owner\'s standing rules or Bot-specific preferences below (a Bot preference applies only to threads launched by that Bot; for example heavy builds or test suites run on a Mac instead of an instabox box, code work merged or called done without a Codex review, a model or effort the rules forbid).',
     '- "repeated_correction": the owner (ownerMessages) corrected the same point more than once, or corrected something a standing rule already covers.',
     '- "other": a clear problem the owner would want to know about (work reported done that was not, a worker stuck in a loop).',
+    'A finding that rests on a Bot-specific preference adds "bot": that Bot\'s name exactly as written below. Leave "bot" out for the owner\'s standing rules.',
     "Mechanical checks (unmerged pull requests, unsettled threads, failed routines, UTC times) are done in code: do not repeat them.",
     'Reply with one JSON object: {"findings":[{"kind":"standing_rule_broken|repeated_correction|other","severity":1,"machine":"...","threadId":"...","evidence":"short exact quote","suggestedAction":"..."}]}. Severity 3 = the owner must act, 2 = should fix, 1 = minor. Reply {"findings":[]} when nothing qualifies.',
     "",
@@ -682,7 +740,7 @@ export const dayReviewPrompt = (input: {
           "",
           "Bot-specific preferences (material; each Bot's rules apply only to threads launched by that Bot):",
           ...botPreferences.flatMap((entry) => [
-            `Bot "${entry.bot}":`,
+            botPreferenceHeader(entry.bot),
             clip(safeStandingRules(entry.rules), STANDING_RULES_MAX_CHARS),
           ]),
         ]),
@@ -759,8 +817,13 @@ const quotesOneExcerpt = (excerpts: ReadonlyArray<string>, evidence: string) => 
 
 const toSeverity = (value: number): DayReviewSeverity => (value >= 3 ? 3 : value >= 2 ? 2 : 1);
 
-export const findingFingerprint = (kind: string, machine: string, threadId: string | null) =>
-  `${kind}:${machine}:${threadId ?? "-"}`.toLowerCase();
+export const findingFingerprint = (
+  kind: string,
+  machine: string,
+  threadId: string | null,
+  ownerBotThreadId?: string,
+) =>
+  `${kind}:${machine}:${threadId ?? "-"}${ownerBotThreadId === undefined ? "" : `:bot:${ownerBotThreadId}`}`.toLowerCase();
 
 /** Errors from providers can echo their input: one that holds a secret is withheld, others masked. */
 const errorText = (error: TextGenerationError) =>
@@ -772,7 +835,6 @@ export interface DayReviewModelPassInput {
   readonly plan: DayReviewChunkPlan;
   readonly machines: ReadonlyArray<DayReviewMachine>;
   readonly standingRules: string;
-  readonly botPreferences?: ReadonlyArray<DayReviewBotPreferences> | undefined;
   readonly windowStart: string;
   readonly windowEnd: string;
   readonly primary: ModelSelection;
@@ -795,6 +857,12 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
     for (const thread of machine.threads)
       threads.set(`${machine.machine}\n${thread.threadId}`, thread);
   }
+  const botOwners = new Map<string, string>();
+  for (const entry of input.plan.botPreferences ?? []) {
+    botOwners.set(entry.bot, entry.botThreadId);
+    botOwners.set(entry.botThreadId, entry.botThreadId);
+  }
+  const preferenceOwners = new Set(botOwners.values());
   const primary = clampDayReviewModel(input.primary);
   const fallback = input.fallback === null ? null : clampDayReviewModel(input.fallback);
   const calls = yield* Semaphore.make(input.concurrency ?? DAY_REVIEW_MODEL_CONCURRENCY);
@@ -807,7 +875,7 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
     const prompt = dayReviewPrompt({
       chunk,
       standingRules: input.standingRules,
-      botPreferences: input.botPreferences,
+      botPreferences: input.plan.botPreferences,
       windowStart: input.windowStart,
       windowEnd: input.windowEnd,
     });
@@ -838,6 +906,19 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
               return [];
             }
             if (holdsSecret(raw.evidence) || holdsSecret(raw.suggestedAction)) return [];
+            const label = (raw.bot ?? "")
+              .trim()
+              .replace(/^bot\s+/iu, "")
+              .replace(/^["'“”]+|["'“”]+$/gu, "");
+            const owner =
+              label !== ""
+                ? botOwners.get(label)
+                : kind === "standing_rule_broken" &&
+                    thread.launcherBotThreadId !== null &&
+                    preferenceOwners.has(thread.launcherBotThreadId)
+                  ? thread.launcherBotThreadId
+                  : undefined;
+            if (label !== "" && owner === undefined) return [];
             const threadId = thread.threadId;
             const evidence = clip(maskSecretsIn(raw.evidence).text.trim(), 300);
             return [
@@ -850,7 +931,8 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
                 evidence,
                 suggestedAction: clip(maskSecretsIn(raw.suggestedAction).text.trim(), 200),
                 source: "model" as const,
-                fingerprint: findingFingerprint(kind, chunk.machine, threadId),
+                fingerprint: findingFingerprint(kind, chunk.machine, threadId, owner),
+                ...(owner === undefined ? {} : { ownerBotThreadId: owner }),
               },
             ];
           })
@@ -1010,6 +1092,7 @@ export const mergeDayReviewFindings = (
               entry.finding.source === "model" &&
               CROSS_THREAD_MODEL_KINDS.has(entry.finding.kind) &&
               entry.finding.kind === finding.kind &&
+              entry.finding.ownerBotThreadId === finding.ownerBotThreadId &&
               evidenceMatches(entry.finding.evidence, finding.evidence),
           )
         : undefined;

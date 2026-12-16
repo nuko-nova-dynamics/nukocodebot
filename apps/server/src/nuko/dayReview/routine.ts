@@ -115,6 +115,7 @@ const readAllBotPreferences = Effect.fn("DayReview.readAllBotPreferences")(funct
           )
       ).pipe(
         Effect.map((rules) => ({
+          botThreadId: bot.threadId,
           bot: bot.title.trim() === "" ? bot.threadId : bot.title.trim(),
           rules,
         })),

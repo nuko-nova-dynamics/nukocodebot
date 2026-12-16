@@ -532,6 +532,98 @@ describe("day review model pass", () => {
     }
   });
 
+  it("caps every Bot's preferences together and leaves the rest of each call for evidence", () => {
+    const botPreferences = Array.from({ length: 10 }, (_, index) => ({
+      botThreadId: `thread:bot-${index}`,
+      bot: `Bot ${index}`,
+      rules: `Rule ${index}: ${"p".repeat(10_000)}`,
+    }));
+    const frame = { standingRules: "Shared rule.", windowStart: SINCE, windowEnd: UNTIL };
+    const machines = [
+      machine({
+        threads: Array.from({ length: 4 }, (_, index) =>
+          thread({
+            threadId: `t${index}`,
+            brief: "b".repeat(1_000),
+            finalReport: "r".repeat(1_000),
+          }),
+        ),
+      }),
+    ];
+    const plan = planDayReviewChunks(machines, {
+      chunkChars: 60_000,
+      maxChunks: 12,
+      botPreferences,
+      ...frame,
+    });
+    assert.isAbove(plan.chunks.length, 0);
+    assert.strictEqual(plan.omittedThreads, 0);
+    assert.strictEqual(plan.excerptLevel, 0);
+    for (const chunk of plan.chunks) {
+      const prompt = dayReviewPrompt({ chunk, botPreferences: plan.botPreferences, ...frame });
+      assert.isAtMost(prompt.length, 60_000);
+      for (let index = 0; index < 10; index += 1) assert.include(prompt, `Rule ${index}: `);
+    }
+  });
+
+  it.effect("assigns a model finding on a Bot's preference to that Bot only", () =>
+    Effect.gen(function* () {
+      const machines = [
+        machine({
+          threads: [
+            thread({
+              threadId: "t1",
+              launcherBotThreadId: "thread:bot-a",
+              ownerMessages: ["Never run the build on this Mac again."],
+            }),
+          ],
+        }),
+      ];
+      const frame = { standingRules: "Shared rule.", windowStart: SINCE, windowEnd: UNTIL };
+      const plan = planDayReviewChunks(machines, {
+        chunkChars: 8_000,
+        maxChunks: 2,
+        botPreferences: [
+          { botThreadId: "thread:bot-a", bot: "Alpha", rules: "Never build on the Mac." },
+        ],
+        ...frame,
+      });
+      const base = {
+        severity: 2,
+        machine: "laptop",
+        threadId: "t1",
+        evidence: "Never run the build on this Mac again.",
+        suggestedAction: "Build on a box.",
+      };
+      const findings: Array<DayReviewFinding> = [];
+      yield* runDayReviewModelPass({
+        plan,
+        machines,
+        ...frame,
+        primary: ember,
+        fallback: null,
+        generate: () =>
+          Effect.succeed({
+            findings: [
+              { ...base, kind: "standing_rule_broken", bot: "Alpha" },
+              { ...base, kind: "standing_rule_broken" },
+              { ...base, kind: "repeated_correction" },
+              { ...base, kind: "other", bot: "Unknown Bot" },
+            ],
+          }),
+        onCall: (_call, found) => void findings.push(...found),
+      });
+      assert.deepStrictEqual(
+        findings.map((finding) => [finding.kind, finding.ownerBotThreadId]),
+        [
+          ["standing_rule_broken", "thread:bot-a"],
+          ["standing_rule_broken", "thread:bot-a"],
+          ["repeated_correction", undefined],
+        ],
+      );
+    }),
+  );
+
   it.effect("merges findings from many chunks and dedupes repeats", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -1471,7 +1563,9 @@ describe("day review stage", () => {
             occurrenceId: "occ:bot-pref",
             taskId: "task:bot-pref",
             botStandingRules: "Never run builds on the Mac.",
-            botPreferences: [{ bot: "Nico", rules: "Never run builds on the Mac." }],
+            botPreferences: [
+              { botThreadId: "thread:bot", bot: "Nico", rules: "Never run builds on the Mac." },
+            ],
             generate,
           }),
         );
@@ -1486,6 +1580,76 @@ describe("day review stage", () => {
             (finding) =>
               finding.kind === "standing_rule_broken" &&
               finding.evidence === "Done at 2026-12-09T20:10:00Z, PR open.",
+          ),
+        );
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect(
+    "delivers a finding on one Bot's private preference to that Bot only, never to another Bot",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedDay(sql);
+        const privateQuote = "Again: run the suite on instabox, not here.";
+        const generate: DayReviewGenerate = () =>
+          Effect.succeed({
+            findings: [
+              {
+                kind: "standing_rule_broken",
+                severity: 3,
+                machine: "laptop",
+                threadId: "thread:worker",
+                evidence: privateQuote,
+                suggestedAction: "Alpha's private rule: suites run only on instabox.",
+                bot: "Alpha",
+              },
+            ],
+          });
+        const botPreferences = [
+          {
+            botThreadId: "thread:bot-a",
+            bot: "Alpha",
+            rules: "Run every test suite on instabox.",
+          },
+        ];
+        const sectionB = yield* runDayReviewStage(
+          baseInput(sql, {
+            occurrenceId: "occ:private-b",
+            taskId: "task:private-b",
+            botThreadId: "thread:bot-b",
+            botStandingRules: "",
+            botPreferences,
+            generate,
+          }),
+        );
+        const sectionA = yield* runDayReviewStage(
+          baseInput(sql, {
+            occurrenceId: "occ:private-a",
+            taskId: "task:private-a",
+            botThreadId: "thread:bot-a",
+            botStandingRules: "Run every test suite on instabox.",
+            botPreferences,
+            generate,
+          }),
+        );
+        const recordB = yield* findDayReview(sql, "occ:private-b");
+        const recordA = yield* findDayReview(sql, "occ:private-a");
+        assert.isFalse(recordB!.findings.some((finding) => finding.evidence === privateQuote));
+        assert.notInclude(sectionB, privateQuote);
+        assert.isTrue(recordA!.findings.some((finding) => finding.evidence === privateQuote));
+        assert.include(sectionA, privateQuote);
+        const rows = yield* sql<{ readonly bot_thread_id: string; readonly evidence: string }>`
+          SELECT bot_thread_id, evidence FROM nuko_rsi_weaknesses
+        `;
+        assert.isFalse(
+          rows.some(
+            (row) => row.bot_thread_id === "thread:bot-b" && row.evidence.includes(privateQuote),
+          ),
+        );
+        assert.isTrue(
+          rows.some(
+            (row) => row.bot_thread_id === "thread:bot-a" && row.evidence.includes(privateQuote),
           ),
         );
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),

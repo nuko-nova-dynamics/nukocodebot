@@ -113,6 +113,7 @@ export interface DayReviewFinding {
   readonly fingerprint: string;
   readonly threadIds?: ReadonlyArray<string | null> | undefined;
   readonly threadTitles?: ReadonlyArray<string | null> | undefined;
+  readonly ownerBotThreadId?: string | undefined;
 }
 
 export interface DayReviewCall {
