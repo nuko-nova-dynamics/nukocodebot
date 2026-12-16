@@ -66,9 +66,10 @@ export const writeFailure = Effect.fn("test.writeMaintenanceFailure")(function* 
   return file;
 });
 
-export const emptyProjection = Layer.mock(ProjectionStore.ProjectionStoreV2)({
-  getMessagesById: () => Effect.succeed(new Map()),
-});
+export const emptyProjection = ProjectionStore.layer.pipe(
+  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provide(NodeCrypto.layerDigest),
+);
 
 export const instanceId = ProviderInstanceId.make("codex");
 

@@ -26,7 +26,6 @@ import {
   makeReadOnlySqlPreCheckExecutor,
   RoutinePreCheckExecutor,
   routineLaunches,
-  routineScheduledTasks,
 } from "../routines/routineTasks.ts";
 import {
   containsPii,
@@ -1001,46 +1000,11 @@ describe("EXP-006 Native Cognitive Compiler v1", () => {
         expect((yield* getRoutinePreCheckBinding(sql, taskId))?.lastSnapshotHash).toBeNull();
 
         // RoutineTasks.delete cleans up the pre-check binding automatically!
-        const deletedIds: Array<string> = [];
-        const stubScheduledTasks = Layer.succeed(
-          ScheduledTaskService.ScheduledTaskService,
-          // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- grandfathered when upstream #56221 widened the rule; migrate to Story.make
-          ScheduledTaskService.ScheduledTaskService.of({
-            list: () => Effect.succeed({ tasks: [] }),
-            find: () => Effect.succeed(null),
-            findSettled: () => Effect.succeed(null),
-            subscribeList: () => undefined as never,
-            upsert: () => Effect.die("unused"),
-            setEnabled: () => Effect.die("unused"),
-            delete: (delInput) =>
-              Effect.sync(() => {
-                deletedIds.push(delInput.id);
-                return { id: delInput.id };
-              }),
-            deleteForThread: () => Effect.void,
-            moveThreadTasks: () => Effect.void,
-            runNow: () => Effect.die("unused"),
-            rotateWebhookToken: () => Effect.die("unused"),
-            listWebhookDeliveries: () => Effect.die("unused"),
-            getWebhookDelivery: () => Effect.die("unused"),
-            triggerWebhook: () => Effect.die("unused"),
-          }),
-        );
-        const wrappedTasksLayer = routineScheduledTasks(
-          stubScheduledTasks,
-          world.layer.pipe(Layer.provide(Layer.succeed(SqlClient.SqlClient, sql))),
-        ).pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              world.layer.pipe(Layer.provide(Layer.succeed(SqlClient.SqlClient, sql))),
-              Layer.succeed(SqlClient.SqlClient, sql),
-            ),
-          ),
-        );
-        yield* ScheduledTaskService.ScheduledTaskService.use((svc) =>
-          svc.delete({ id: taskId }),
-        ).pipe(Effect.provide(wrappedTasksLayer));
-        expect(deletedIds).toEqual([taskId]);
+        const tasksLayer = world.layer.pipe(Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)));
+        const remaining = yield* ScheduledTaskService.ScheduledTaskService.use((svc) =>
+          svc.delete({ id: taskId }).pipe(Effect.andThen(svc.find(taskId))),
+        ).pipe(Effect.provide(tasksLayer));
+        expect(remaining).toBeNull();
         expect(yield* getRoutinePreCheckBinding(sql, taskId)).toBeNull();
 
         // Unbind helper is idempotent and trace harvesting returns [] when empty.
