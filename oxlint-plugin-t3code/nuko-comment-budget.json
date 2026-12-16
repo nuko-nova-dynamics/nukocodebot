@@ -252,7 +252,7 @@
   "apps/server/src/nuko/botProjectsTool.test.ts": 1,
   "apps/server/src/nuko/botProjectsTool.ts": 5,
   "apps/server/src/nuko/botQuestionAnswer.test.ts": 1,
-  "apps/server/src/nuko/botQuestionAnswer.ts": 1,
+  "apps/server/src/nuko/botQuestionAnswer.ts": 0,
   "apps/server/src/nuko/botRelay.test.ts": 27,
   "apps/server/src/nuko/botRelay.testkit.ts": 1,
   "apps/server/src/nuko/botRelay.ts": 20,

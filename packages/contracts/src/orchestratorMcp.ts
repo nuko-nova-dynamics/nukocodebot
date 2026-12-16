@@ -1,5 +1,4 @@
 import * as Effect from "effect/Effect";
-import { NukoBotExchangeRequest } from "./nuko/botTurnNote.ts";
 import { NukoChatOutputFields, NukoMessageSeenFields } from "./nuko/botChat.ts"; // nuko:
 import { nukoWorkerActivityFields } from "./nuko/workerActivity.ts"; // nuko:
 import { nukoWorkerReplyFields, nukoWorkerReplyReadFields } from "./nuko/workerReplies.ts"; // nuko:
@@ -664,7 +663,6 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   }),
   /** nuko: marks automatic Bot reply forwarding so settled or Bot-owned targets refuse it under lock. */
   nukoAutoBotReply: Schema.optional(Schema.Boolean),
-  nukoBotExchange: Schema.optional(NukoBotExchangeRequest), // nuko:
   includeOwnerMessage: Schema.optional(
     Schema.Boolean.annotate({ description: NUKO_INCLUDE_OWNER_MESSAGE_DESCRIPTION }),
   ), // nuko:

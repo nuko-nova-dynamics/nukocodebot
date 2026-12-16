@@ -5,10 +5,7 @@ import {
   NUKO_OWNER_QUOTE_MAX_CHARS,
   NukoBotTurn,
   type NukoBotCandidate,
-  type NukoBotExchange,
-  NukoBotExchangeRequest,
   type NukoBotGroupMeta,
-  NUKO_BOT_EXCHANGE_MAX_TURNS,
   nukoAgentText,
   nukoIsBot,
   NukoLinkedBot,
@@ -25,7 +22,6 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
 
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -253,77 +249,16 @@ export const nukoBotTurn = Effect.fn("Nuko.botTurn")(function* (
 
 export const nukoCopyBotTurn = (source: {
   readonly nukoBotTurn?: NukoBotTurn | undefined;
-  readonly nukoBotExchange?: NukoBotExchange | undefined;
   readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
   readonly nukoSenderDevice?: string | undefined;
 }): {
   readonly nukoBotTurn?: NukoBotTurn;
-  readonly nukoBotExchange?: NukoBotExchange;
   readonly nukoBotGroup?: NukoBotGroupMeta;
   readonly nukoSenderDevice?: string;
 } => ({
   ...(source.nukoBotTurn === undefined ? {} : { nukoBotTurn: source.nukoBotTurn }),
-  ...(source.nukoBotExchange === undefined ? {} : { nukoBotExchange: source.nukoBotExchange }),
   ...(source.nukoBotGroup === undefined ? {} : { nukoBotGroup: source.nukoBotGroup }),
   ...(source.nukoSenderDevice === undefined ? {} : { nukoSenderDevice: source.nukoSenderDevice }),
-});
-
-export type NukoBotExchangeResolution =
-  | { readonly kind: "ok"; readonly exchange: NukoBotExchange }
-  | {
-      readonly kind: "capped";
-      readonly exchangeId: string;
-      readonly maxTurns: number;
-      readonly turn: number;
-    };
-
-export const nukoResolveBotExchange = Effect.fn("Nuko.resolveBotExchange")(function* (
-  threads: BotTurnThreads,
-  targetThreadId: ThreadId,
-  request: NukoBotExchangeRequest,
-  sender: { readonly bot: string; readonly environmentId?: EnvironmentId | undefined },
-): Effect.fn.Return<NukoBotExchangeResolution> {
-  const records = yield* threads
-    .getThreadRecords(targetThreadId, ["messages"], {
-      messageRoles: ["user"],
-      recentMessageLimit: 200,
-    })
-    .pipe(
-      Effect.orElseSucceed(() => ({
-        messages: [] as ReadonlyArray<OrchestrationV2ConversationMessage>,
-      })),
-    );
-  const prior =
-    request.inReplyToMessageId === undefined
-      ? undefined
-      : records.messages.find((message) => message.id === request.inReplyToMessageId);
-  const exchangeId =
-    request.exchangeId ??
-    prior?.nukoBotExchange?.exchangeId ??
-    `exchange:${sender.bot.slice(0, 80)}:${(yield* Clock.currentTimeMillis).toString(36)}:${(yield* Random.nextIntBetween(0, 0xffffffff)).toString(36)}`;
-  const existing = records.messages.filter(
-    (message) => message.nukoBotExchange?.exchangeId === exchangeId,
-  );
-  const priorTurns = existing.flatMap((message) =>
-    message.nukoBotExchange === undefined ? [] : [message.nukoBotExchange.turn],
-  );
-  const turn = priorTurns.length === 0 ? 1 : Math.max(...priorTurns) + 2;
-  const maxTurns =
-    request.maxTurns ?? existing.at(-1)?.nukoBotExchange?.maxTurns ?? NUKO_BOT_EXCHANGE_MAX_TURNS;
-  if (turn > maxTurns) return { kind: "capped" as const, exchangeId, maxTurns, turn };
-  return {
-    kind: "ok" as const,
-    exchange: {
-      exchangeId,
-      turn,
-      maxTurns,
-      ...(request.inReplyToMessageId === undefined
-        ? {}
-        : { inReplyToMessageId: request.inReplyToMessageId }),
-      bot: sender.bot.slice(0, 200),
-      ...(sender.environmentId === undefined ? {} : { environmentId: sender.environmentId }),
-    },
-  };
 });
 
 export const nukoLinkedWorkerOrigin = (
@@ -477,7 +412,6 @@ const BOT_TURN_HEADER = "x-nuko-bot-provenance";
 // there during a staggered upgrade is never recognized as the Bot's. It quotes nothing.
 const LEGACY_BOT_TURN_HEADER = "x-nuko-bot-turn";
 const BOT_SENDER_HEADER = "x-nuko-bot-sender";
-const BOT_EXCHANGE_HEADER = "x-nuko-bot-exchange";
 
 const legacyNote = (turn: NukoBotTurn) =>
   (turn.actsForMe === true
@@ -501,7 +435,6 @@ export const nukoLinkedBot = (
 
 const decodeLinkedBot = Schema.decodeUnknownOption(Schema.fromJsonString(NukoLinkedBot));
 const decodeBotTurn = Schema.decodeUnknownOption(Schema.fromJsonString(NukoBotTurn));
-const decodeBotExchange = Schema.decodeUnknownOption(Schema.fromJsonString(NukoBotExchangeRequest));
 
 const decodeHeader = <A>(
   encoded: string | undefined,
@@ -526,7 +459,6 @@ export const nukoPeerTurnHeader = (
   sender: {
     readonly nukoBotTurn?: NukoBotTurn | undefined;
     readonly nukoBot?: NukoLinkedBot | undefined;
-    readonly nukoBotExchangeRequest?: NukoBotExchangeRequest | undefined;
   },
   access: string,
 ) => ({
@@ -539,13 +471,6 @@ export const nukoPeerTurnHeader = (
         [BOT_TURN_HEADER]: encodeBotTurn(sender.nukoBotTurn),
         [LEGACY_BOT_TURN_HEADER]: Buffer.from(legacyNote(sender.nukoBotTurn)).toString("base64url"),
       }),
-  ...(sender.nukoBotExchangeRequest === undefined || access !== "full-access"
-    ? {}
-    : {
-        [BOT_EXCHANGE_HEADER]: Buffer.from(JSON.stringify(sender.nukoBotExchangeRequest)).toString(
-          "base64url",
-        ),
-      }),
 });
 
 export function nukoReadPeerTurnHeader(
@@ -553,25 +478,17 @@ export function nukoReadPeerTurnHeader(
   access: string,
   environmentId: EnvironmentId | undefined,
   title: string,
-): {
-  readonly nukoBot?: NukoLinkedBot | undefined;
-  readonly nukoBotTurn?: NukoBotTurn | undefined;
-  readonly nukoBotExchangeRequest?: NukoBotExchangeRequest | undefined;
-} {
+) {
   // Whether the sender is a Bot only changes how clients show its message, so any link may say it.
   const linkedBot = decodeHeader(headers[BOT_SENDER_HEADER], decodeLinkedBot);
   const bot = Option.isSome(linkedBot) ? { nukoBot: linkedBot.value } : {};
   if (access !== "full-access" || environmentId === undefined) return bot;
-  const exchange = decodeHeader(headers[BOT_EXCHANGE_HEADER], decodeBotExchange);
-  const exchangeFields = Option.isSome(exchange) ? { nukoBotExchangeRequest: exchange.value } : {};
   const turn = decodeHeader(headers[BOT_TURN_HEADER], decodeBotTurn);
-  if (Option.isSome(turn)) return { ...bot, nukoBotTurn: turn.value, ...exchangeFields };
+  if (Option.isSome(turn)) return { ...bot, nukoBotTurn: turn.value };
   // A server from before the metadata sends only prose. It shows the call is its Bot's, and
   // nothing more: prose never carries the owner's authority.
   const legacy = decodeHeader(headers[LEGACY_BOT_TURN_HEADER], Option.some);
-  return Option.isSome(legacy)
-    ? { ...bot, nukoBotTurn: nukoUnattestedBotTurn(title), ...exchangeFields }
-    : { ...bot, ...exchangeFields };
+  return Option.isSome(legacy) ? { ...bot, nukoBotTurn: nukoUnattestedBotTurn(title) } : bot;
 }
 
 export function nukoWithoutBotTurn<T extends object>(input: T): T {

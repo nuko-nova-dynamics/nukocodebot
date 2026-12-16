@@ -49,6 +49,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import { AnswerSender } from "../nuko/questionAnswerPrompt.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 declare module "node:sqlite" {
@@ -3562,6 +3563,154 @@ it.effect("keeps a live question's answer after the provider reports it resolved
     assert.equal(item?.type, "user_input_request");
     if (item?.type === "user_input_request") {
       assert.deepEqual(item.questionAnswer?.answers, answers);
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("stores a Bot's answer provenance on the resolved request, reply and turn item", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:live-answer-provenance");
+    const sessionId = ProviderSessionId.make("session:live-answer-provenance");
+    const requestId = RuntimeRequestId.make("request:live-answer-provenance");
+    const nodeId = NodeId.make("node:live-answer-provenance");
+    const itemId = TurnItemId.make("item:live-answer-provenance");
+    const senderThreadId = ThreadId.make("bot-chief");
+    const nukoBotTurn = { bot: "Nico", actsForMe: true as const };
+    const now = yield* DateTime.now;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-live-answer-provenance"),
+      threadId,
+      projectId: ProjectId.make("project:live-answer-provenance"),
+      title: "Live answer provenance",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* projections.apply({
+      id: EventId.make("live-answer-provenance:session"),
+      type: "provider-session.attached",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: sessionId,
+        driver: adapter.driver,
+        providerInstanceId: instanceId,
+        status: "ready",
+        cwd: "/repo",
+        model: modelSelection.model,
+        capabilities: CodexProviderCapabilities,
+        createdAt: now,
+        updatedAt: now,
+        lastError: null,
+      },
+    });
+    const pendingRequest = {
+      id: requestId,
+      nodeId,
+      providerTurnId: null,
+      nativeRequestRef: null,
+      kind: "user_input" as const,
+      status: "pending" as const,
+      responseCapability: { type: "live" as const, providerSessionId: sessionId },
+      createdAt: now,
+      resolvedAt: null,
+    };
+    const pendingItem = {
+      id: itemId,
+      threadId,
+      runId: null,
+      nodeId,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "waiting" as const,
+      title: null,
+      startedAt: now,
+      completedAt: null,
+      updatedAt: now,
+      type: "user_input_request" as const,
+      requestId,
+      questions: [
+        {
+          id: "colour",
+          header: "Colour",
+          question: "Which colour should the button be?",
+          options: [{ label: "Green", description: "Green" }],
+          multiSelect: false,
+        },
+      ],
+    };
+    yield* projections.apply({
+      id: EventId.make("live-answer-provenance:request"),
+      type: "runtime-request.updated",
+      threadId,
+      occurredAt: now,
+      payload: pendingRequest,
+    });
+    yield* projections.apply({
+      id: EventId.make("live-answer-provenance:node"),
+      type: "node.updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: nodeId,
+        threadId,
+        runId: null,
+        parentNodeId: null,
+        rootNodeId: nodeId,
+        kind: "user_input_request",
+        status: "waiting",
+        countsForRun: false,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        runtimeRequestId: requestId,
+        checkpointScopeId: null,
+        startedAt: now,
+        completedAt: null,
+      },
+    });
+    yield* projections.apply({
+      id: EventId.make("live-answer-provenance:item"),
+      type: "turn-item.updated",
+      threadId,
+      occurredAt: now,
+      payload: pendingItem,
+    });
+    yield* orchestrator
+      .dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make("respond-live-answer-provenance"),
+        threadId,
+        requestId,
+        answers: { colour: "Green" },
+        createdBy: "agent",
+        creationSource: "mcp",
+      })
+      .pipe(Effect.provideService(AnswerSender, { nukoBotTurn, senderThreadId }));
+
+    const stored = yield* projections.getRuntimeRequest(threadId, requestId);
+    assert.deepEqual(stored?.nukoBotTurn, nukoBotTurn);
+    const projection = yield* projections.getThreadProjection(threadId);
+    const reply = projection.messages.find((message) => message.role === "user");
+    assert.deepEqual(reply?.nukoBotTurn, nukoBotTurn);
+    assert.equal(reply?.senderThreadId, senderThreadId);
+    const replyItem = projection.turnItems.find(
+      (candidate) => candidate.type === "user_message" && candidate.messageId === reply?.id,
+    );
+    assert.equal(replyItem?.type, "user_message");
+    if (replyItem?.type === "user_message") {
+      assert.deepEqual(replyItem.nukoBotTurn, nukoBotTurn);
+      assert.equal(replyItem.senderThreadId, senderThreadId);
     }
   }).pipe(Effect.provide(layerTest)),
 );

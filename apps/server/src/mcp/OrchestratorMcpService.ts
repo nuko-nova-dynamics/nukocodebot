@@ -1,8 +1,7 @@
 import { nukoWorkerReplyFields } from "../nuko/workerReplies.ts"; // nuko:
-import { ownerWords } from "../nuko/owner.ts"; // nuko:
 import { nukoAgentText, nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { NUKO_BOT_REPLY_NAMESPACE } from "../nuko/botChat/linkedReply.ts"; // nuko:
-import { nukoBotTurn, nukoIncomingBotTurn, nukoResolveBotExchange } from "../nuko/botTurnNote.ts"; // nuko:
+import { nukoBotTurn, nukoIncomingBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoMessageSeenOnItems } from "../nuko/botChat/seen.ts"; // nuko:
 import { nukoHandToolsAroundLaunch } from "../nuko/botTools/handTools.ts"; // nuko:
 import { nukoPropagateRuleBundleAroundLaunch } from "../nuko/constitution/propagate.ts"; // nuko:
@@ -283,10 +282,7 @@ export interface OrchestratorMcpServiceShape {
   readonly sendToThread: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadSendInput,
-    options?: {
-      readonly nukoBotGroup?: import("@t3tools/contracts").NukoBotGroupMeta | undefined;
-      readonly nukoBotExchange?: import("@t3tools/contracts").NukoBotExchangeRequest | undefined;
-    },
+    options?: { readonly nukoBotGroup?: import("@t3tools/contracts").NukoBotGroupMeta | undefined },
   ) => Effect.Effect<OrchestratorMcpThreadSendResult, OrchestratorMcpFailure>;
   readonly waitForThread: (
     scope: McpInvocationScope,
@@ -4325,40 +4321,6 @@ const make = Effect.gen(function* () {
           requestKey: key,
           operation: "thread-send",
         });
-        const rawLinkedSender = parent === undefined ? scope.client?.senderThread : undefined;
-        const linkedExchangeRequest = rawLinkedSender?.nukoBotExchangeRequest;
-        const linkedSender: import("@t3tools/contracts").OrchestrationV2LinkedSender | undefined =
-          rawLinkedSender === undefined
-            ? undefined
-            : (() => {
-                const { nukoBotExchangeRequest: _request, ...rest } = rawLinkedSender;
-                return rest;
-              })();
-        const exchangeRequest = options?.nukoBotExchange ?? linkedExchangeRequest;
-        const senderBot =
-          parent !== undefined && nukoIsBot(parent.thread, true)
-            ? { bot: parent.thread.title, environmentId: scope.environmentId }
-            : linkedSender !== undefined && linkedSender.nukoBot !== undefined
-              ? { bot: linkedSender.title, environmentId: linkedSender.environmentId }
-              : undefined;
-        const exchange =
-          exchangeRequest !== undefined &&
-          senderBot !== undefined &&
-          options?.nukoBotGroup === undefined &&
-          nukoIsBot(target.thread, true)
-            ? yield* nukoResolveBotExchange(
-                threadManagement,
-                input.threadId,
-                exchangeRequest,
-                senderBot,
-              )
-            : undefined;
-        if (exchange?.kind === "capped") {
-          return yield* failure(
-            "invalid_request",
-            `Bot exchange ${exchange.exchangeId} reached its ${exchange.maxTurns}-turn cap. Summarize for ${ownerWords().name} instead of messaging another Bot.`,
-          );
-        }
         const result = yield* threadManagement
           .sendToThread({
             projectId: target.thread.projectId,
@@ -4370,17 +4332,18 @@ const make = Effect.gen(function* () {
             threadId: input.threadId,
             ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
             // A linked environment's agent has no thread here; the link names it.
-            ...(parent === undefined && linkedSender !== undefined ? { linkedSender } : {}),
+            ...(parent === undefined && scope.client?.senderThread !== undefined
+              ? { linkedSender: scope.client.senderThread }
+              : {}),
             messageId,
             text: nukoAgentText(input.message), // nuko:
             ...(yield* nukoIncomingBotTurn(
               threadManagement,
               parent?.thread,
-              linkedSender,
+              scope.client?.senderThread,
               target.thread,
               { includeOwnerMessage: input.includeOwnerMessage },
             )), // nuko:
-            ...(exchange?.kind === "ok" ? { nukoBotExchange: exchange.exchange } : {}), // nuko:
             ...(options?.nukoBotGroup === undefined ? {} : { nukoBotGroup: options.nukoBotGroup }), // nuko:
             attachments: [],
             mode,

@@ -1,5 +1,4 @@
 import {
-  NukoBotExchangeRequest,
   nukoBotLaunchOriginFields,
   nukoBotTurnFields,
   type NukoBotTurn,
@@ -180,8 +179,7 @@ export const OrchestrationV2LinkedSender = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
   title: Schema.String,
-  nukoBot: Schema.optional(NukoLinkedBot),
-  nukoBotExchangeRequest: Schema.optional(NukoBotExchangeRequest),
+  nukoBot: Schema.optional(NukoLinkedBot), // nuko:
   ...nukoBotTurnFields, // nuko:
 });
 export type OrchestrationV2LinkedSender = typeof OrchestrationV2LinkedSender.Type;
@@ -787,7 +785,6 @@ export function withMessageSenderNote(
     readonly senderThreadId?: ThreadId | undefined;
     readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
     readonly nukoBotTurn?: NukoBotTurn | undefined;
-    readonly nukoBotExchange?: import("./nuko/botTurnNote.ts").NukoBotExchange | undefined;
     readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
   },
   text: string,

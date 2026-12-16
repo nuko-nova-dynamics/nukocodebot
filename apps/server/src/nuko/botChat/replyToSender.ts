@@ -3,7 +3,6 @@ import {
   type EnvironmentId,
   MessageId,
   NUKO_OWNER_RELAY_PREFIX,
-  type NukoBotExchange,
   nukoIsBot,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
@@ -158,7 +157,6 @@ type Message = Pick<
   | "creationSource"
   | "senderThreadId"
   | "linkedSender"
-  | "nukoBotExchange"
   | "nukoBotGroup"
 >;
 
@@ -206,9 +204,7 @@ type Request = {
   readonly asker: Asker;
   readonly ownerRelay: boolean;
   readonly parts: string[];
-  sole?: boolean;
-  exchange?: NukoBotExchange;
-  askMessageId?: MessageId;
+  progress?: string;
 };
 
 // A provider can finish an answer and accept a steer in the same run. Use turn order, not
@@ -241,11 +237,6 @@ function repliesByRequest(
       requests.delete(JSON.stringify([asker.key, false]));
     const key = JSON.stringify([asker.key, ownerRelay]);
     const request = requests.get(key) ?? { asker, ownerRelay, parts: [] };
-    const exchange = message.nukoBotExchange;
-    if (exchange !== undefined) {
-      request.exchange = exchange;
-      request.askMessageId = message.id;
-    }
     requests.set(key, request);
     pending.set(asker.key, request);
     const name = (turn?.bot ?? message.linkedSender?.title)?.trim().toLowerCase();
@@ -335,7 +326,17 @@ function repliesByRequest(
     );
     if (pending.size === 1) {
       const only = pending.values().next().value;
-      if (only !== undefined) only.sole = true;
+      const progress =
+        only === undefined
+          ? undefined
+          : runProgressText(
+              segment,
+              current.filter(
+                (item) =>
+                  (item.ordinal >= start && item.ordinal < end) || item.ordinal === undefined,
+              ),
+            );
+      if (only !== undefined && progress !== undefined) only.progress = progress;
     }
     if (text !== undefined) answer(text);
     segment = [];
@@ -382,7 +383,6 @@ const continues = (run: OrchestrationV2Run) =>
   run.backgroundContinuationOfRunId;
 
 const runProgressText = (
-  runId: RunId,
   messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
   runTurnItems: ReadonlyArray<OrchestrationV2TurnItem>,
 ) => {
@@ -399,10 +399,7 @@ const runProgressText = (
   return messages
     .filter(
       (message) =>
-        message.runId === runId &&
-        message.role === "assistant" &&
-        message.text.trim() !== "" &&
-        !incomplete.has(message.id),
+        message.role === "assistant" && message.text.trim() !== "" && !incomplete.has(message.id),
     )
     .toSorted((left, right) => {
       const leftOrdinal = ordinals.get(left.id);
@@ -562,7 +559,6 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     );
     const recipients = repliesByRequest(bot.id, run, messages, turnItems);
     if (recipients.length === 0) return;
-    const progress = runProgressText(run.id, messages, turnItems);
     const starter = messages.find((message) => message.id === chain.at(-1)!.userMessageId);
     const startedBy =
       starter !== undefined && isHandoff(bot.id, starter) ? askerOf(starter).key : undefined;
@@ -599,11 +595,11 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         ? `read it with t3_thread_read, threadId ${bot.id}`
         : `read it with t3_thread_read, threadId ${bot.id}, environmentId ${linked.environmentId}`;
     // A turn of only tool calls still ends, and the thread that asked still needs to hear it did.
-    const textFor = (asker: Asker, reply: string | undefined, allowProgress: boolean) => {
+    const textFor = (asker: Asker, reply: string | undefined, progress: string | undefined) => {
       const recipientId = asker.key;
       const read = readFor(asker);
       const how = startedBy === recipientId ? "started" : "joined";
-      const wrote = reply ?? (allowProgress ? progress : undefined);
+      const wrote = reply ?? progress;
       if (stillWorking)
         return wrote === undefined
           ? `${bot.title} ended the turn your message ${how} while work it started still runs, so ${read} once that work is done.`
@@ -653,30 +649,12 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       asker,
       ownerRelay,
       parts,
-      sole,
-      exchange,
-      askMessageId,
+      progress,
     }: Request) {
       const reply = parts.length === 0 ? undefined : parts.join("\n\n");
       if (reply !== undefined && sentToAsker(asker).some((text) => plain(text) === plain(reply)))
         return;
-      const replyExchange: NukoBotExchange | undefined =
-        exchange === undefined
-          ? undefined
-          : {
-              exchangeId: exchange.exchangeId,
-              turn: exchange.turn + 1,
-              maxTurns: exchange.maxTurns,
-              ...(askMessageId === undefined ? {} : { inReplyToMessageId: askMessageId }),
-              bot: bot.title,
-              ...(linked.environmentId === undefined
-                ? {}
-                : { environmentId: linked.environmentId }),
-            };
-      const capped = replyExchange !== undefined && replyExchange.turn > replyExchange.maxTurns;
-      const text = capped
-        ? `${bot.title} reached the ${replyExchange.maxTurns}-turn cap on exchange ${replyExchange.exchangeId}. Summarize for ${ownerWords().name} instead of continuing this exchange.`
-        : textFor(asker, reply, sole === true);
+      const text = textFor(asker, reply, progress);
       if (asker.environmentId !== undefined) return yield* deliverLinked(asker, text);
       const recipientId = asker.threadId;
       const recipient = yield* threads.getThreadShell(recipientId);
@@ -699,20 +677,6 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         messageIds: [id],
       });
       if (delivered.length > 0) return;
-      if (replyExchange !== undefined && !capped) {
-        const { messages: recent } = yield* threads.getThreadRecords(recipientId, ["messages"], {
-          recentMessageLimit: 200,
-        });
-        if (
-          recent.some(
-            (message) =>
-              message.id !== id &&
-              message.nukoBotExchange?.exchangeId === replyExchange.exchangeId &&
-              message.nukoBotExchange.turn >= replyExchange.turn,
-          )
-        )
-          return;
-      }
       // As t3_thread_send would: a message from a thread with narrower modes cannot drive a broader
       // one. A Bot gets the answer as data, like a worker's reply in a watch update; any other
       // thread would start a turn from it, so it gets nothing and reads the Bot's thread instead.
@@ -726,7 +690,6 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
           })
         : threads.sendToThread({
             ...send,
-            ...(replyExchange !== undefined && !capped ? { nukoBotExchange: replyExchange } : {}),
             threadId: recipientId,
             attachments: [],
             createdBy: "agent",
@@ -750,7 +713,6 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       yield* threads
         .sendToThread({
           ...send,
-          ...(replyExchange !== undefined && !capped ? { nukoBotExchange: replyExchange } : {}),
           threadId: recipientId,
           attachments: [],
           createdBy: "agent",

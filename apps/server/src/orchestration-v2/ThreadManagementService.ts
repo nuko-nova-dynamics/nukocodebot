@@ -1,5 +1,5 @@
 import { promisesCheckBack, receivedLaunchCheck } from "../nuko/autoSettle/tier0.ts"; // nuko:
-import type { NukoBotExchange, NukoBotGroupMeta, NukoBotTurn } from "@t3tools/contracts"; // nuko:
+import type { NukoBotGroupMeta, NukoBotTurn } from "@t3tools/contracts"; // nuko:
 import { nukoCopyBotTurn, nukoWithoutBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoWithoutServerOnlyFields } from "../nuko/promises/toolFree.ts"; // nuko:
 import type {
@@ -179,7 +179,6 @@ export interface ThreadManagementSendInput {
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
   readonly nukoBotTurn?: NukoBotTurn;
-  readonly nukoBotExchange?: NukoBotExchange;
   readonly nukoBotGroup?: NukoBotGroupMeta;
   readonly linkedSender?: OrchestrationV2LinkedSender;
   readonly text: string;

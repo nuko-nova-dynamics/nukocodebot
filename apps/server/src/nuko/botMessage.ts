@@ -1,7 +1,6 @@
 import {
   EnvironmentId,
   MessageId,
-  type NukoBotExchangeRequest,
   type NukoBotGroupMeta,
   type OrchestrationV2ThreadShell,
   OrchestratorMcpFailure,
@@ -127,22 +126,6 @@ export const NukoBotMessage = Tool.make("t3_bot_message", {
     includeOwnerMessage: Schema.optional(Schema.Boolean).annotate({
       description:
         "Set true when forwarding or handing off the owner's current message (attaches their attested verbatim quote even across paraphrases or languages); set false to suppress it for unrelated messages.",
-    }),
-    exchangeId: Schema.optional(
-      Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
-    ).annotate({
-      description:
-        "An exchange groups a Bot-to-Bot back-and-forth. Pass the same exchangeId on later messages in it so the other Bot can answer per exchange and the exchange stops at its turn cap.",
-    }),
-    inReplyToMessageId: Schema.optional(TrimmedNonEmptyString).annotate({
-      description:
-        "The messageId of the Bot message this replies to. With exchangeId omitted, reuses that message's exchange when it is on that Bot's thread.",
-    }),
-    maxTurns: Schema.optional(
-      Schema.Int.check(Schema.isGreaterThanOrEqualTo(2), Schema.isLessThanOrEqualTo(100)),
-    ).annotate({
-      description:
-        "Cap on turns in this exchange, default 4. At the cap the Bot stops automatic wakes and asks both Bots to summarize for the owner.",
     }),
     clientRequestId: SendFields.clientRequestId,
   }),
@@ -409,20 +392,10 @@ const steerOrStart = <A, E, R>(
 export const sendHere = Effect.fn("Nuko.botMessageHere")(function* (
   scope: McpInvocationContext.McpInvocationScope,
   threadId: ThreadId,
-  input: Pick<
-    SendInput,
-    | "message"
-    | "mode"
-    | "clientRequestId"
-    | "ifLatestMessageId"
-    | "exchangeId"
-    | "inReplyToMessageId"
-    | "maxTurns"
-  >,
+  input: Pick<SendInput, "message" | "mode" | "clientRequestId" | "ifLatestMessageId">,
   options?: {
     readonly markHandoff?: boolean | undefined;
     readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
-    readonly nukoBotExchange?: NukoBotExchangeRequest | undefined;
   },
 ) {
   const caller = yield* loadCaller();
@@ -446,14 +419,7 @@ export const sendHere = Effect.fn("Nuko.botMessageHere")(function* (
           : { ifLatestMessageId: input.ifLatestMessageId }),
         ...(input.clientRequestId === undefined ? {} : { clientRequestId: input.clientRequestId }),
       },
-      options?.nukoBotGroup === undefined && options?.nukoBotExchange === undefined
-        ? undefined
-        : {
-            ...(options.nukoBotGroup === undefined ? {} : { nukoBotGroup: options.nukoBotGroup }),
-            ...(options.nukoBotExchange === undefined
-              ? {}
-              : { nukoBotExchange: options.nukoBotExchange }),
-          },
+      options?.nukoBotGroup === undefined ? undefined : { nukoBotGroup: options.nukoBotGroup },
     ),
   ).pipe(
     Effect.provideService(DispatchModeLimit, { ...caller.limits, refused }),
@@ -503,22 +469,8 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
   });
   const target = PeerForwarding.remoteTarget(scope, bot.environmentId);
   const read = `read ${bot.name}'s answer with t3_thread_read, threadId ${bot.threadId}`;
-  const exchange: NukoBotExchangeRequest = {
-    ...(input.exchangeId === undefined ? {} : { exchangeId: input.exchangeId }),
-    ...(input.inReplyToMessageId === undefined
-      ? {}
-      : { inReplyToMessageId: MessageId.make(input.inReplyToMessageId) }),
-    ...(input.maxTurns === undefined ? {} : { maxTurns: input.maxTurns }),
-  };
   if (found.via === "local" || target === undefined) {
-    const { sent, broader } = yield* sendHere(
-      scope,
-      bot.threadId,
-      { ...input, message },
-      {
-        nukoBotExchange: exchange,
-      },
-    );
+    const { sent, broader } = yield* sendHere(scope, bot.threadId, { ...input, message });
     return {
       ...sent,
       bot: bot.name,
@@ -602,7 +554,6 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
         ? {}
         : { ifLatestMessageId: input.ifLatestMessageId }),
       ...(input.clientRequestId === undefined ? {} : { clientRequestId: input.clientRequestId }),
-      nukoBotExchange: exchange,
     }),
   );
   const marked = yield* nukoMarkLinkedHandoff(

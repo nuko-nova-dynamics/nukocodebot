@@ -3,6 +3,7 @@ import { expect, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
+  RunId,
   RuntimeRequestId,
   ThreadId,
   withMessageSenderNote,
@@ -220,10 +221,39 @@ it.effect(
           Effect.sync(() => {
             order.push("context");
             sent.push(input);
-            return {};
+            return {
+              run: { id: RunId.make("run-live") },
+              delivery: input.mode === "steer" ? "steered" : "queued",
+            };
           }),
-        getThreadRecords: () =>
-          Effect.succeed({ runtimeRequests: [request], messages: [], runs: [], turnItems: [] }),
+        awaitActiveSteerDelivery: () =>
+          Effect.sync(() => {
+            order.push("await");
+          }),
+        getThreadRecords: (_threadId: ThreadId, fields: ReadonlyArray<string>) =>
+          Effect.succeed(
+            fields.includes("providerSessions")
+              ? {
+                  providerSessions: [
+                    {
+                      id: "session",
+                      capabilities: {
+                        turns: {
+                          supportsActiveSteering: true,
+                          activeSteeringInterruptsTools: false,
+                        },
+                      },
+                    },
+                  ],
+                }
+              : {
+                  runtimeRequests: [request],
+                  messages: [],
+                  runs: [],
+                  turnItems: [],
+                  providerSessions: [],
+                },
+          ),
         getThreadShell: () => Effect.succeed(shell),
       };
       const context = {
@@ -251,7 +281,7 @@ it.effect(
       const wrapped = yield* nukoQuestionDispatch(Effect.succeed(context as never));
       const result = yield* wrapped.threads.dispatch(command as never);
       expect(result).toEqual({ sequence: 7, replayed: false });
-      expect(order).toEqual(["context", "runtime-request.respond"]);
+      expect(order).toEqual(["context", "await", "runtime-request.respond"]);
       expect(sent[0]).toMatchObject({
         threadId: workerId,
         mode: "steer",
@@ -278,4 +308,203 @@ it.effect(
       expect(opencode.live).toEqual({ clean: "Yes" });
       expect(opencode.sender).toEqual({ nukoBotTurn: sender.nukoBotTurn, senderThreadId: botId });
     }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "queues OpenCode-style live provenance without steering on a provider without active steering",
+  () =>
+    Effect.gen(function* () {
+      const home = EnvironmentId.make("env-home");
+      const botId = ThreadId.make("chief");
+      const workerId = ThreadId.make("worker");
+      const question = RuntimeRequestId.make("cleanup-acp");
+      const shell = liveThreadShell(workerId);
+      const request = {
+        id: question,
+        kind: "user_input",
+        status: "pending",
+        responseCapability: { type: "live", providerSessionId: "session-acp" },
+      };
+      const item = {
+        type: "user_input_request",
+        requestId: question,
+        nativeItemRef: { driver: "opencode" },
+        questions: [
+          {
+            id: "clean",
+            header: "Cleanup",
+            question: "Remove the unused build directory?",
+            options: [],
+          },
+        ],
+      };
+      const order: Array<string> = [];
+      const sent: Array<Record<string, unknown>> = [];
+      const command = {
+        type: "runtime-request.respond",
+        commandId: CommandId.make("cmd-acp"),
+        threadId: workerId,
+        requestId: question,
+        answers: { clean: "Yes" },
+        createdBy: "agent",
+        creationSource: "mcp",
+      };
+      const threads = {
+        dispatch: (dispatched: typeof command) =>
+          Effect.sync(() => {
+            order.push(dispatched.type);
+            return { sequence: 9, replayed: false };
+          }),
+        sendToThread: (input: Record<string, unknown>) =>
+          Effect.sync(() => {
+            order.push("context");
+            sent.push(input);
+            return { run: { id: RunId.make("run-acp") }, delivery: "queued" };
+          }),
+        awaitActiveSteerDelivery: () =>
+          Effect.sync(() => {
+            order.push("await");
+          }),
+        getThreadRecords: (_threadId: ThreadId, fields: ReadonlyArray<string>) =>
+          Effect.succeed(
+            fields.includes("providerSessions")
+              ? {
+                  providerSessions: [
+                    {
+                      id: "session-acp",
+                      capabilities: {
+                        turns: {
+                          supportsActiveSteering: false,
+                          supportsSteeringByInterruptRestart: true,
+                        },
+                      },
+                    },
+                  ],
+                }
+              : { runtimeRequests: [request], messages: [], runs: [], turnItems: [] },
+          ),
+        getThreadShell: () => Effect.succeed(shell),
+      };
+      const wrapped = yield* nukoQuestionDispatch(
+        Effect.succeed({
+          threads,
+          scope: {
+            environmentId: home,
+            thread: { threadId: botId },
+            client: {
+              linked: true,
+              peerEnvironmentId: EnvironmentId.make("env-peer"),
+              senderThread: {
+                environmentId: EnvironmentId.make("env-peer"),
+                threadId: botId,
+                title: "Nico",
+                nukoBot: {},
+                nukoBotTurn: { bot: "Nico" },
+              },
+            },
+          },
+          caller: undefined,
+          projection: { thread: shell },
+          request,
+          item,
+        } as never),
+      );
+      const result = yield* wrapped.threads.dispatch(command as never);
+      expect(result).toEqual({ sequence: 9, replayed: false });
+      expect(order).toEqual(["runtime-request.respond", "context"]);
+      expect(sent[0]).toMatchObject({ threadId: workerId, mode: "queue" });
+    }).pipe(Effect.scoped),
+);
+
+it.effect("skips provenance for an already resolved stored question request", () =>
+  Effect.gen(function* () {
+    const home = EnvironmentId.make("env-home");
+    const botId = ThreadId.make("chief");
+    const workerId = ThreadId.make("worker");
+    const question = RuntimeRequestId.make("cleanup-done");
+    const shell = liveThreadShell(workerId);
+    const request = {
+      id: question,
+      kind: "user_input",
+      status: "pending",
+      responseCapability: { type: "live", providerSessionId: "session" },
+    };
+    const item = {
+      type: "user_input_request",
+      requestId: question,
+      nativeItemRef: { driver: "opencode" },
+      questions: [
+        {
+          id: "clean",
+          header: "Cleanup",
+          question: "Remove the unused build directory?",
+          options: [],
+        },
+      ],
+    };
+    let sends = 0;
+    let dispatches = 0;
+    const command = {
+      type: "runtime-request.respond",
+      commandId: CommandId.make("cmd-done"),
+      threadId: workerId,
+      requestId: question,
+      answers: { clean: "Yes" },
+      createdBy: "agent",
+      creationSource: "mcp",
+    };
+    const threads = {
+      dispatch: () =>
+        Effect.sync(() => {
+          dispatches++;
+          return { sequence: 11, replayed: false };
+        }),
+      sendToThread: () =>
+        Effect.sync(() => {
+          sends++;
+          return {};
+        }),
+      awaitActiveSteerDelivery: () => Effect.void,
+      getThreadRecords: (_threadId: ThreadId, fields: ReadonlyArray<string>) =>
+        Effect.succeed(
+          fields.includes("providerSessions")
+            ? { providerSessions: [] }
+            : {
+                runtimeRequests: [{ ...request, status: "resolved" }],
+                messages: [],
+                runs: [],
+                turnItems: [],
+              },
+        ),
+      getThreadShell: () => Effect.succeed(shell),
+    };
+    const wrapped = yield* nukoQuestionDispatch(
+      Effect.succeed({
+        threads,
+        scope: {
+          environmentId: home,
+          thread: { threadId: botId },
+          client: {
+            linked: true,
+            peerEnvironmentId: EnvironmentId.make("env-peer"),
+            senderThread: {
+              environmentId: EnvironmentId.make("env-peer"),
+              threadId: botId,
+              title: "Nico",
+              nukoBot: {},
+              nukoBotTurn: { bot: "Nico" },
+            },
+          },
+        },
+        caller: undefined,
+        projection: { thread: shell },
+        request,
+        item,
+      } as never),
+    );
+    const result = yield* wrapped.threads.dispatch(command as never);
+    expect(result).toEqual({ sequence: 11, replayed: false });
+    expect(sends).toBe(0);
+    expect(dispatches).toBe(1);
+  }).pipe(Effect.scoped),
 );

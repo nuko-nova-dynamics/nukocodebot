@@ -64,35 +64,68 @@ const respondToBotQuestion = Effect.fn("Nuko.respondToBotQuestion")(function* (
           ...(caller === undefined ? {} : { senderThreadId: caller.id }),
           ...(verifiedSender === undefined ? {} : { linkedSender: verifiedSender }),
         };
+  const answer =
+    sender === undefined ? dispatch : dispatch.pipe(Effect.provideService(AnswerSender, sender));
   if (
-    sender !== undefined &&
-    request.responseCapability.type === "live" &&
-    !nukoAnswerAllowsText(item.nativeItemRef?.driver)
-  ) {
-    const records = yield* threads.getThreadRecords(thread.id, ["runtimeRequests"], {}).pipe(
-      Effect.orElseSucceed(() => ({
-        runtimeRequests: [] as ReadonlyArray<{ readonly id: string; readonly status: string }>,
-      })),
+    sender === undefined ||
+    request.responseCapability.type !== "live" ||
+    nukoAnswerAllowsText(item.nativeItemRef?.driver)
+  )
+    return yield* answer;
+  const providerSessionId = request.responseCapability.providerSessionId;
+  const stored = yield* threads.getThreadRecords(thread.id, ["runtimeRequests"], {}).pipe(
+    Effect.orElseSucceed(() => ({
+      runtimeRequests: [] as ReadonlyArray<OrchestrationV2RuntimeRequest>,
+    })),
+  );
+  const current = stored.runtimeRequests.find((candidate) => candidate.id === request.id);
+  if (current !== undefined && current.status !== "pending") return yield* answer;
+  const providerSessions = yield* threads.getThreadRecords(thread.id, ["providerSessions"]).pipe(
+    Effect.map((records) => records.providerSessions ?? []),
+    Effect.orElseSucceed(() => []),
+  );
+  const turns = providerSessions.find((session) => session.id === providerSessionId)?.capabilities
+    .turns;
+  const canSteer =
+    turns?.supportsActiveSteering === true && turns.activeSteeringInterruptsTools !== true;
+  const commandId = CommandId.make(`${command.commandId}:bot-context`);
+  const messageId = MessageId.make(commandId);
+  const sendContext = (mode: "steer" | "queue") =>
+    threads.sendToThread({
+      projectId: thread.projectId,
+      commandId,
+      messageId,
+      threadId: thread.id,
+      ...sender,
+      text: `Context for the Bot's answer to question request ${request.id}.`,
+      mode,
+      attachments: [],
+      createdBy: "agent",
+      creationSource: "server",
+    });
+  if (canSteer) {
+    const sent = yield* sendContext("steer").pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("The Bot context could not be steered into the worker.", cause).pipe(
+          Effect.as(undefined),
+        ),
+      ),
     );
-    const current = records.runtimeRequests.find((candidate) => candidate.id === request.id);
-    if (current === undefined || current.status === "pending") {
-      // Live provider protocols expect the selected values verbatim. Deliver the provenance before resuming.
-      const commandId = CommandId.make(`${command.commandId}:bot-context`);
-      yield* threads.sendToThread({
-        projectId: thread.projectId,
-        commandId,
-        messageId: MessageId.make(commandId),
-        threadId: thread.id,
-        ...sender,
-        text: `Context for the Bot's answer to question request ${request.id}.`,
-        mode: "steer",
-        attachments: [],
-        createdBy: "agent",
-        creationSource: "server",
-      });
+    if (sent !== undefined && sent.delivery === "steered") {
+      if (typeof threads.awaitActiveSteerDelivery === "function")
+        yield* threads.awaitActiveSteerDelivery(thread.id, {
+          messageId,
+          runId: sent.run.id,
+        });
+      return yield* answer;
     }
+    if (sent !== undefined) return yield* answer;
   }
-  return yield* sender === undefined
-    ? dispatch
-    : dispatch.pipe(Effect.provideService(AnswerSender, sender));
+  const result = yield* answer;
+  yield* sendContext("queue").pipe(
+    Effect.catch((cause) =>
+      Effect.logWarning("The question was answered but its Bot context could not be sent.", cause),
+    ),
+  );
+  return result;
 });
