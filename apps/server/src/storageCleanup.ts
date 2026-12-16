@@ -38,6 +38,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Random from "effect/Random";
 import * as Ref from "effect/Ref";
 import type { PlatformError } from "effect/PlatformError";
 import * as Schedule from "effect/Schedule";
@@ -87,6 +88,17 @@ const decodeWorktreeLeftovers = Schema.decodeUnknownEffect(
     Schema.Array(Schema.Struct({ adminDir: Schema.String, entry: StorageCleanupReportEntry })),
   ),
 );
+const StagedBuildCache = Schema.Struct({
+  id: Schema.String,
+  worktree: Schema.String,
+  relative: Schema.String,
+  threadId: Schema.String,
+  movedAt: Schema.String,
+}); // nuko:
+type StagedBuildCache = typeof StagedBuildCache.Type; // nuko:
+const decodeStagedBuildCaches = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Array(StagedBuildCache)),
+); // nuko:
 // pnpm 11 writes this file as JSON, older versions as YAML.
 const decodePnpmModulesManifest = Schema.decodeUnknownEffect(
   Schema.Struct({
@@ -119,6 +131,31 @@ const formatDays = (count: number | null) => (count === 1 ? "1 day" : `${count} 
 const SETTLE_SCRIPT_GRACE_MS = 60_000;
 // Worktree creation can precede its thread row, including review-guide checkouts.
 const ORPHAN_WORKTREE_GRACE_MS = 60 * 60 * 1_000;
+// nuko: settled worktree build cache cleanup
+const WORKTREE_BUILD_CACHE_NAMES = new Set(["node_modules", ".turbo", ".vite", ".parcel-cache"]);
+const WORKTREE_BUILD_OUTPUT_NAMES = new Set([
+  "dist",
+  "build",
+  "out",
+  "coverage",
+  ".next",
+  ".nuxt",
+  ".output",
+  ".svelte-kit",
+  ".cache",
+  ".venv",
+  "__pycache__",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+  "target",
+]);
+const isDefaultBuildCachePath = (relative: string) =>
+  WORKTREE_BUILD_CACHE_NAMES.has(relative.split("/").at(-1)!) ||
+  relative === ".next/cache" ||
+  relative.endsWith("/.next/cache"); // nuko:
+const isBuildOutputPath = (relative: string) =>
+  WORKTREE_BUILD_OUTPUT_NAMES.has(relative.split("/").at(-1)!); // nuko:
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const REPORT_ENTRY_LIMIT = 200;
@@ -1376,14 +1413,101 @@ const make = Effect.gen(function* () {
       );
   });
 
+  // nuko: build caches staged for deletion outside every worktree
+  const stagedBuildCachesPath = path.join(config.stateDir, "storage-cleanup-staged.json");
+  const stagedBuildCachesRoot = path.join(config.stateDir, "storage-cleanup-trash");
+  const stagedBuildCachePath = (id: string) => path.join(stagedBuildCachesRoot, id);
+  const readStagedBuildCaches = fs.readFileString(stagedBuildCachesPath).pipe(
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("[]")),
+    Effect.flatMap(decodeStagedBuildCaches),
+    Effect.map((records) => [...records]),
+  );
+  const writeStagedBuildCaches = (records: ReadonlyArray<StagedBuildCache>) =>
+    records.length === 0
+      ? fs.remove(stagedBuildCachesPath, { force: true })
+      : writeFileStringAtomically({
+          filePath: stagedBuildCachesPath,
+          contents: `${JSON.stringify(records, null, 2)}\n`,
+        });
+  const buildCacheSegments = (relative: string) => {
+    const segments = relative.split("/");
+    return relative === "" ||
+      relative.includes("\uFFFD") ||
+      segments.some((segment) => segment === "" || segment === "." || segment === "..")
+      ? null
+      : segments;
+  };
+  const forgetStagedBuildCache = (records: StagedBuildCache[], record: StagedBuildCache) =>
+    Effect.suspend(() => {
+      const index = records.indexOf(record);
+      if (index !== -1) records.splice(index, 1);
+      return writeStagedBuildCaches(records);
+    });
+  const restoreStagedBuildCache = Effect.fn("StorageCleanup.restoreStagedBuildCache")(
+    function* (records: StagedBuildCache[], record: StagedBuildCache) {
+      if (!(yield* fs.exists(stagedBuildCachePath(record.id)))) {
+        yield* forgetStagedBuildCache(records, record);
+        return true;
+      }
+      const segments = buildCacheSegments(record.relative);
+      const origin = segments === null ? null : path.resolve(record.worktree, ...segments);
+      if (origin === null || !inside(record.worktree, origin) || (yield* fs.exists(origin)))
+        return false;
+      yield* fs.rename(stagedBuildCachePath(record.id), origin);
+      yield* forgetStagedBuildCache(records, record);
+      return true;
+    },
+    (effect, _records, record) =>
+      effect.pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("storage cleanup could not restore a build cache", {
+            error,
+            record,
+          }).pipe(Effect.as(false)),
+        ),
+        Effect.tap((restored) =>
+          restored
+            ? Effect.void
+            : Effect.logWarning("storage cleanup kept a staged build cache", {
+                record,
+                path: stagedBuildCachePath(record.id),
+              }),
+        ),
+      ),
+  );
+
   const cleanWorktrees = Effect.fn("StorageCleanup.cleanWorktrees")(function* (
     serverSettings: ServerSettings,
     now: number,
     entries: StorageCleanupReportEntry[],
     trigger: StorageCleanupReport["trigger"],
   ) {
-    if (!anyWorktreePolicy(serverSettings, worktreeCleanupEnabled))
+    const stagedBuildCaches = yield* readStagedBuildCaches.pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("storage cleanup could not read staged build caches", { error }).pipe(
+          Effect.as(null),
+        ),
+      ),
+    ); // nuko:
+    const settledStagedIds = new Set<string>(); // nuko:
+    const restoreUnsettledStaged = Effect.suspend(() =>
+      Effect.forEach(
+        (stagedBuildCaches ?? []).filter((record) => !settledStagedIds.has(record.id)),
+        (record) =>
+          withWorkspaceLease(
+            record.worktree,
+            restoreStagedBuildCache(stagedBuildCaches ?? [], record),
+          ),
+        { discard: true },
+      ),
+    ); // nuko:
+    if (
+      !anyWorktreePolicy(serverSettings, worktreeCleanupEnabled) &&
+      serverSettings.storageCleanup.worktreeBuildCachesAfterDays === null // nuko:
+    ) {
+      yield* restoreUnsettledStaged; // nuko:
       return { waiting: false, kept: [] };
+    }
     let waiting = false;
     const kept: string[] = [];
     const roots: Array<string> = [];
@@ -1446,6 +1570,63 @@ const make = Effect.gen(function* () {
       );
       if (!linked) return "not a linked worktree";
       return null;
+    });
+    // nuko: settled worktree build cache cleanup
+    const buildCacheGitReason = Effect.fn("StorageCleanup.buildCacheGitReason")(function* (
+      worktreePath: string,
+      relative: string,
+    ) {
+      const ignored = yield* git.execute({
+        operation: "StorageCleanup.buildCacheCheckIgnored",
+        cwd: worktreePath,
+        args: ["check-ignore", "--quiet", "--", `${relative}/`],
+        allowNonZeroExit: true,
+      });
+      if (ignored.exitCode !== 0) return "build cache is no longer ignored";
+      const tracked = yield* git.execute({
+        operation: "StorageCleanup.buildCacheTrackedFiles",
+        cwd: worktreePath,
+        args: ["ls-files", "-z", "--with-tree=HEAD", "--", `:(literal,icase)${relative}`],
+        maxOutputBytes: 1024 * 1024,
+        appendTruncationMarker: true,
+      });
+      if (tracked.stdoutTruncated) return "build cache tracking check exceeded the limit";
+      if (tracked.stdout !== "") return "build cache contains tracked files";
+      return null;
+    });
+    const checkBuildCacheTarget = Effect.fn("StorageCleanup.checkBuildCacheTarget")(function* (
+      worktreePath: string,
+      root: string,
+      relative: string,
+    ) {
+      const segments = buildCacheSegments(relative);
+      if (segments === null) return { ok: false as const, reason: null };
+      const target = path.resolve(root, ...segments);
+      if (!inside(root, target)) return { ok: false as const, reason: null };
+      const info = yield* fs.lstat(target).pipe(Effect.option);
+      if (Option.isNone(info) || info.value.type !== "Directory")
+        return { ok: false as const, reason: null };
+      const real = yield* fs.realPath(target).pipe(Effect.orElseSucceed(() => null));
+      if (real === null || !inside(root, real) || pathKey(real) !== pathKey(target))
+        return { ok: false as const, reason: "build cache path changed" };
+      const gitReason = yield* buildCacheGitReason(worktreePath, relative);
+      if (gitReason !== null) return { ok: false as const, reason: gitReason };
+      return { ok: true as const, target };
+    });
+    const readBuildCacheHead = Effect.fn("StorageCleanup.readBuildCacheHead")(function* (
+      cwd: string,
+    ) {
+      const head = yield* git.resolveCommit({ cwd, revision: "HEAD" });
+      const branch = yield* git.execute({
+        operation: "StorageCleanup.buildCacheHead",
+        cwd,
+        args: ["symbolic-ref", "--quiet", "HEAD"],
+        allowNonZeroExit: true,
+      });
+      return {
+        commitSha: head.commitSha,
+        branch: branch.exitCode === 0 ? trimAsciiWhitespace(branch.stdout) : null,
+      };
     });
     // The project checkout passed the rule at `projectHead`; any other checkout's commits must
     // be on a remote or on its repository's own branch, or removing it loses them.
@@ -1658,9 +1839,10 @@ const make = Effect.gen(function* () {
       ),
       ...deletedThreads.filter((_thread, index) => !groups.has(deletedKeys[index]!)),
     ];
+    const buildCachesEnabled = serverSettings.storageCleanup.worktreeBuildCachesAfterDays !== null; // nuko:
     for (const thread of candidates) {
       const settings = resolveWorktreeCleanup(serverSettings, thread.projectId);
-      if (!worktreeCleanupEnabled(settings) || isWslSharePath(thread.worktreePath!)) continue;
+      if (isWslSharePath(thread.worktreePath!)) continue;
       const worktreePath = path.resolve(thread.worktreePath!);
       const worktreeKey = yield* canonical(worktreePath);
       const worktreePaths = [worktreePath, worktreeKey];
@@ -1672,6 +1854,8 @@ const make = Effect.gen(function* () {
         pathKey(path.dirname(worktreeKey)) === pathKey(scratchRoot);
       const activityAt = Math.max(...group.map(storageCleanupActivityAt));
       const deleted = "workspaceRoot" in thread;
+      if (!worktreeCleanupEnabled(settings) && (!buildCachesEnabled || deleted || scratch))
+        continue; // nuko:
       const settlementChain = deleted
         ? []
         : worktreeSettlementChain(thread, threadsById, now, serverSettings);
@@ -1702,6 +1886,7 @@ const make = Effect.gen(function* () {
       };
       yield* Effect.gen(function* () {
         const taskFolder = yield* taskFolders.find(worktreePath);
+        if (!worktreeCleanupEnabled(settings) && taskFolder !== null) return; // nuko:
         // Terminals, sessions and project folders anywhere in a task folder protect all of it.
         const guardedPath = taskFolder?.root ?? worktreePath;
         const guardedPaths =
@@ -1757,6 +1942,27 @@ const make = Effect.gen(function* () {
           settledFor !== null &&
           settings.worktreeSettledAfterDays !== null &&
           settledFor >= settings.worktreeSettledAfterDays * DAY_MS;
+        // nuko: cache cleanup after the settle delay
+        const cacheAfterDays = serverSettings.storageCleanup.worktreeBuildCachesAfterDays;
+        const cacheEligible = (
+          shell: Pick<OrchestrationV2ThreadShell, "archivedAt" | "updatedAt">,
+          settled: Pick<OrchestrationV2ThreadShell, "settledAt"> | undefined,
+          latestActivityAt: number,
+        ) => {
+          if (deleted || taskFolder !== null || scratch || cacheAfterDays === null) return false;
+          const settledAt = settled?.settledAt ?? shell.archivedAt;
+          return (
+            settledAt !== null &&
+            now -
+              Math.max(
+                DateTime.toEpochMillis(settledAt),
+                latestActivityAt,
+                DateTime.toEpochMillis(shell.updatedAt),
+              ) >=
+              cacheAfterDays * DAY_MS
+          );
+        };
+        const cacheDue = cacheEligible(thread, settledThread, activityAt);
         // A worktree is unchanged before its first commit, so only finished threads qualify.
         const unchangedApplies =
           settings.worktreeUnchanged && (settledThread !== undefined || thread.archivedAt !== null);
@@ -1788,7 +1994,8 @@ const make = Effect.gen(function* () {
               : "no rules apply",
           );
         // Only Git-based rules can make a not-yet-due worktree eligible, so skip Git otherwise.
-        if (!eligible && !unchangedApplies && !settings.worktreeOnMerge) return keep(notDueReason);
+        if (!eligible && !unchangedApplies && !settings.worktreeOnMerge && !cacheDue)
+          return keep(notDueReason); // nuko:
         // Re-read this path's threads and sessions so new activity cancels removal; full per-worktree snapshots take seconds.
         const blockedSinceCheck = Effect.fnUntraced(function* () {
           const latestProjects = yield* projectStore.listShells();
@@ -1891,11 +2098,233 @@ const make = Effect.gen(function* () {
           return (
             currentSettings.autoResumeLimitedThreads !== serverSettings.autoResumeLimitedThreads ||
             currentSettings.snoozeLimitedThreads !== serverSettings.snoozeLimitedThreads ||
+            currentSettings.storageCleanup.worktreeBuildCachesAfterDays !== // nuko:
+              serverSettings.storageCleanup.worktreeBuildCachesAfterDays ||
+            currentSettings.storageCleanup.worktreeBuildOutputs !== // nuko:
+              serverSettings.storageCleanup.worktreeBuildOutputs ||
             Object.keys(settings).some(
               (key) =>
                 current[key as keyof typeof settings] !== settings[key as keyof typeof settings],
             )
           );
+        });
+        // nuko: settled worktree build cache cleanup
+        const cacheStillDue = Effect.gen(function* () {
+          if (deleted || taskFolder !== null || scratch) return false;
+          const latestOwner = yield* projections.getThreadShell(thread.id);
+          if (latestOwner === null) return false;
+          const latestById = new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [thread.id, latestOwner],
+          ]);
+          const latestGroup = yield* Effect.forEach(group, (member) =>
+            member.id === thread.id
+              ? Effect.succeed(latestOwner)
+              : projections.getThreadShell(member.id),
+          );
+          if (latestGroup.some((member) => member === null)) return false;
+          const groupShells = latestGroup.filter(
+            (member): member is OrchestrationV2ThreadShell => member !== null,
+          );
+          for (const shell of groupShells) latestById.set(shell.id, shell);
+          for (const ancestor of settlementChain.slice(1)) {
+            let latestAncestor = latestById.get(ancestor.id);
+            if (latestAncestor === undefined) {
+              const fetched = yield* projections.getThreadShell(ancestor.id);
+              if (fetched === null) return false;
+              latestAncestor = fetched;
+            }
+            latestById.set(ancestor.id, latestAncestor);
+          }
+          const latestChain = worktreeSettlementChain(latestOwner, latestById, now, serverSettings);
+          const latestActivity = Math.max(...groupShells.map(storageCleanupActivityAt));
+          return cacheEligible(latestOwner, latestChain.at(-1), latestActivity);
+        });
+        const pruneBuildCaches = Effect.fn("StorageCleanup.pruneBuildCaches")(function* (
+          fallbackReason: string,
+        ) {
+          if (!cacheDue) return keep(fallbackReason);
+          if (stagedBuildCaches === null) return keep("staged build caches could not be read");
+          const blockedBeforeCache = yield* blockedSinceCheck();
+          if (blockedBeforeCache !== null) return keep(blockedBeforeCache);
+          const cachePathReason = yield* worktreePathReason(worktreePath);
+          if (cachePathReason !== null) return keep(cachePathReason);
+          const measuredHead = yield* readBuildCacheHead(worktreePath);
+          if (measuredHead.branch !== `refs/heads/${thread.branch}`)
+            return keep("repository or branch changed");
+          const listing = yield* git.execute({
+            operation: "StorageCleanup.buildCacheList",
+            cwd: worktreePath,
+            args: ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
+            maxOutputBytes: 16 * 1024 * 1024,
+            appendTruncationMarker: true,
+          });
+          if (listing.stdoutTruncated) return keep("build cache listing exceeded the limit");
+          const root = yield* fs.realPath(worktreePath);
+          const outputCachesEnabled = serverSettings.storageCleanup.worktreeBuildOutputs;
+          const prunable = (relative: string) =>
+            isDefaultBuildCachePath(relative) ||
+            (outputCachesEnabled && isBuildOutputPath(relative));
+          const relativeSet = new Set<string>();
+          for (const entry of listing.stdout.split("\0")) {
+            if (!entry.endsWith("/")) continue;
+            const relative = entry.slice(0, -1);
+            if (prunable(relative)) relativeSet.add(relative);
+            else if (!outputCachesEnabled && (relative === ".next" || relative.endsWith("/.next")))
+              relativeSet.add(`${relative}/cache`);
+          }
+          const relativeCandidates = [...relativeSet].sort(
+            (left, right) => left.length - right.length,
+          );
+          const candidates: string[] = [];
+          let cacheInspectionReason: string | null = null;
+          for (const relative of relativeCandidates) {
+            if (candidates.some((candidate) => relative.startsWith(`${candidate}/`))) continue;
+            const checked = yield* checkBuildCacheTarget(worktreePath, root, relative);
+            if (!checked.ok) {
+              cacheInspectionReason ??= checked.reason;
+              continue;
+            }
+            const inspection = yield* measureWorktreeBounded(checked.target, "plain-folder");
+            if (inspection.reason !== null) {
+              cacheInspectionReason ??= inspection.reason;
+              continue;
+            }
+            candidates.push(relative);
+          }
+          const earlierStaged = stagedBuildCaches.filter(
+            (record) =>
+              !settledStagedIds.has(record.id) &&
+              pathKey(record.worktree) === pathKey(worktreePath),
+          );
+          if (candidates.length === 0 && earlierStaged.length === 0)
+            return keep(cacheInspectionReason ?? fallbackReason);
+          const changedReason = Effect.gen(function* () {
+            const blocked = yield* blockedSinceCheck();
+            if (blocked !== null) return blocked;
+            if (yield* settingsChangedSinceCheck) return "settings changed since check";
+            if (!(yield* cacheStillDue)) return "thread activity changed since check";
+            const pathReason = yield* worktreePathReason(worktreePath);
+            if (pathReason !== null) return pathReason;
+            const currentHead = yield* readBuildCacheHead(worktreePath);
+            return currentHead.commitSha === measuredHead.commitSha &&
+              currentHead.branch === measuredHead.branch
+              ? null
+              : "repository or branch changed since check";
+          });
+          type CacheRemoval =
+            | { readonly bytes: number }
+            | { readonly reason: string; readonly stop: boolean };
+          const settleStaged = Effect.fnUntraced(function* (
+            record: StagedBuildCache,
+            restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
+          ) {
+            settledStagedIds.add(record.id);
+            const staged = stagedBuildCachePath(record.id);
+            const verdict = yield* restore(
+              Effect.gen(function* () {
+                const info = yield* fs.lstat(staged).pipe(Effect.option);
+                if (
+                  Option.isNone(info) ||
+                  info.value.type !== "Directory" ||
+                  buildCacheSegments(record.relative) === null ||
+                  !prunable(record.relative)
+                )
+                  return { reason: "build cache changed since check", stop: false } as CacheRemoval;
+                const inspection = yield* measureWorktreeBounded(staged, "plain-folder");
+                if (inspection.reason !== null)
+                  return { reason: inspection.reason, stop: false } as CacheRemoval;
+                const after = yield* changedReason;
+                if (after !== null) return { reason: after, stop: true } as CacheRemoval;
+                const gitReason = yield* buildCacheGitReason(worktreePath, record.relative);
+                if (gitReason !== null) return { reason: gitReason, stop: false } as CacheRemoval;
+                return { bytes: inspection.bytes ?? 0 } as CacheRemoval;
+              }),
+            ).pipe(Effect.exit);
+            if (Exit.isSuccess(verdict) && "bytes" in verdict.value) {
+              yield* fs.remove(staged, { recursive: true });
+              yield* forgetStagedBuildCache(stagedBuildCaches, record);
+              return verdict.value;
+            }
+            const restored = yield* restoreStagedBuildCache(stagedBuildCaches, record);
+            if (Exit.isFailure(verdict)) return yield* Effect.failCause(verdict.cause);
+            return restored
+              ? verdict.value
+              : ({
+                  reason: "build cache was recreated; the old copy waits for a later cleanup",
+                  stop: false,
+                } as CacheRemoval);
+          });
+          const removeBuildCache = Effect.fnUntraced(function* (relative: string) {
+            const before = yield* changedReason;
+            if (before !== null) return { reason: before, stop: true } as CacheRemoval;
+            const checked = yield* checkBuildCacheTarget(worktreePath, root, relative);
+            if (!checked.ok)
+              return {
+                reason: checked.reason ?? "build cache changed since check",
+                stop: false,
+              } as CacheRemoval;
+            const record: StagedBuildCache = {
+              id: `${now.toString(36)}-${(yield* Random.nextIntBetween(0, 2 ** 31)).toString(36)}`,
+              worktree: worktreePath,
+              relative,
+              threadId: thread.id,
+              movedAt: DateTime.formatIso(yield* DateTime.now),
+            };
+            return yield* Effect.uninterruptibleMask((restore) =>
+              Effect.gen(function* () {
+                yield* fs.makeDirectory(stagedBuildCachesRoot, { recursive: true });
+                stagedBuildCaches.push(record);
+                yield* writeStagedBuildCaches(stagedBuildCaches);
+                const moved = yield* fs
+                  .rename(checked.target, stagedBuildCachePath(record.id))
+                  .pipe(Effect.exit);
+                if (Exit.isFailure(moved)) {
+                  settledStagedIds.add(record.id);
+                  yield* forgetStagedBuildCache(stagedBuildCaches, record);
+                  return { reason: "build cache could not be moved", stop: false } as CacheRemoval;
+                }
+                return yield* settleStaged(record, restore);
+              }),
+            );
+          });
+          const removed = yield* withWorkspaceLease(
+            worktreePath,
+            Effect.gen(function* () {
+              const removedNames: string[] = [];
+              let removedBytes = 0;
+              let skippedReason: string | null = null;
+              const steps = [
+                ...earlierStaged.map((record) => ({
+                  relative: record.relative,
+                  run: settleStaged(record, (effect) => effect),
+                })),
+                ...candidates.map((relative) => ({ relative, run: removeBuildCache(relative) })),
+              ];
+              for (const step of steps) {
+                const result = yield* step.run;
+                if ("bytes" in result) {
+                  if (!removedNames.includes(step.relative)) removedNames.push(step.relative);
+                  removedBytes += result.bytes;
+                  continue;
+                }
+                skippedReason ??= result.reason;
+                if (result.stop) break;
+              }
+              return { skippedReason, removed: removedNames, bytes: removedBytes };
+            }),
+          );
+          if (removed.removed.length === 0)
+            return keep(removed.skippedReason ?? "build cache changed since check");
+          entries.push({
+            ...entry,
+            outcome: "removed",
+            reason: sentence(`removed build caches (${removed.removed.join(", ")})`),
+            bytes: removed.bytes,
+          });
+          yield* Effect.logInfo("storage cleanup removed worktree build caches", {
+            threadId: thread.id,
+            removed: removed.removed,
+          });
         });
         if (scratch) {
           const threadIds = group.map((member) => member.id);
@@ -2038,8 +2467,14 @@ const make = Effect.gen(function* () {
           return keep("repository or branch changed");
         });
         if (changed !== false && !detached) return yield* keepChanged;
+        if (!eligible && !unchangedApplies && !settings.worktreeOnMerge && cacheDue)
+          return yield* pruneBuildCaches(notDueReason); // nuko:
         const keepNotDue = (reason: string) =>
-          detached ? keepChanged : Effect.sync(() => keep(reason));
+          detached
+            ? keepChanged
+            : cacheDue
+              ? pruneBuildCaches(reason)
+              : Effect.sync(() => keep(reason)); // nuko:
         const head = yield* git.resolveCommit({ cwd: worktreePath, revision: "HEAD" });
         let trackedHeads: ReadonlyMap<string, string> | null = null;
         if (!eligible) {
@@ -2358,6 +2793,7 @@ const make = Effect.gen(function* () {
       scratchRoot,
       trigger,
     );
+    yield* restoreUnsettledStaged; // nuko:
     return { waiting, kept };
   });
 
