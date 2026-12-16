@@ -68,7 +68,6 @@
   "apps/server/src/nuko/routines/awayPause.test.ts",
   "apps/server/src/nuko/routines/heartbeat.test.ts",
   "apps/server/src/nuko/routines/managerModelAttestation.test.ts",
-  "apps/server/src/nuko/rsi/cognitiveCompiler.test.ts",
   "apps/server/src/nuko/speculativePrep.test.ts",
   "apps/server/src/nuko/standby/handBack.test.ts",
   "apps/server/src/nuko/standby/standbyReply.test.ts",

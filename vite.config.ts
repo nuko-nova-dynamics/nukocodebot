@@ -623,6 +623,10 @@ export default defineConfig({
         rules: { "t3code/no-mock-soup-in-tests": "error" },
       },
       {
+        files: ["apps/server/src/nuko/rsi/cognitiveCompiler.test.ts"], // nuko:
+        rules: { "t3code/no-mock-soup-in-tests": ["error", { maxOccurrences: 1 }] },
+      },
+      {
         files: ["apps/web/src/**", "apps/mobile/src/**", "apps/desktop/src/**"],
         // Users still pick their own project icon from the full Lucide set.
         excludeFiles: ["apps/web/src/projectIconOptions.ts"],
