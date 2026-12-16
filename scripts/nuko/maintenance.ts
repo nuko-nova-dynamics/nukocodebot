@@ -178,6 +178,54 @@ export function refreshMaintenance(root: string, build: string, repo: string) {
   }
 }
 
+function commitFileContent(repo: string, commit: string, file: string) {
+  const shown = run(repo, "git", ["show", `${commit}:${file}`]);
+  return shown.status === 0 ? shown.stdout : undefined;
+}
+
+export function refreshMaintenanceFromCommit(root: string, repo: string, commit: string) {
+  const target = NodePath.join(root, "maintenance");
+  if (!NodeFS.existsSync(target)) return false;
+  const listed = commitFileContent(repo, commit, "scripts/nuko/maintenance-files.json");
+  if (listed === undefined) return false;
+  let files: unknown;
+  try {
+    files = JSON.parse(listed);
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(files) || files.some((file) => typeof file !== "string"))
+    throw new Error("maintenance-files.json must list file names only.");
+  const packageJson = commitFileContent(repo, commit, "package.json");
+  if (packageJson === undefined) throw new Error(`Commit ${commit} has no package.json.`);
+  const stage = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-maintenance-"));
+  try {
+    const source = NodePath.join(stage, "scripts", "nuko");
+    NodeFS.mkdirSync(source, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(stage, "package.json"), packageJson);
+    for (const file of files) {
+      if (!/^[\w.-]+$/.test(file))
+        throw new Error("maintenance-files.json must list file names only.");
+      const content = commitFileContent(repo, commit, `scripts/nuko/${file}`);
+      if (content === undefined)
+        throw new Error(`Commit ${commit} is missing scripts/nuko/${file}.`);
+      NodeFS.writeFileSync(NodePath.join(source, file), content);
+    }
+    const changed = files.some((file) => {
+      const installed = NodePath.join(target, file);
+      return (
+        !NodeFS.existsSync(installed) ||
+        !NodeFS.readFileSync(installed).equals(NodeFS.readFileSync(NodePath.join(source, file)))
+      );
+    });
+    if (!changed) return false;
+    refreshMaintenance(root, stage, repo);
+    return true;
+  } finally {
+    NodeFS.rmSync(stage, { recursive: true, force: true });
+  }
+}
+
 export function pointLink(file: string, target: string, filePointer = windows) {
   if (filePointer) {
     atomicJson(file, target, true);
@@ -590,6 +638,7 @@ export async function job(
     observe,
     request,
     requeue,
+    beforeLock,
   }: {
     alertOnFailure?: boolean;
     record?: (result: Result) => boolean;
@@ -597,6 +646,7 @@ export async function job(
     observe?: (result: Result) => void;
     /** Returns a button request to its mailbox while another job holds the lock. */
     requeue?: () => void;
+    beforeLock?: () => void;
   } = {},
 ) {
   const folder = NodePath.join(root, kind);
@@ -638,6 +688,7 @@ export async function job(
   };
 
   try {
+    beforeLock?.();
     // A waiting run would hold the updater past the button request it already skipped reading;
     // the next 10-minute run tries again instead.
     using lock = new NodeSqlite.DatabaseSync(NodePath.join(root, "maintenance.sqlite"), {
@@ -911,6 +962,66 @@ function threadBusy(root: string, threadId: string) {
  * it never restarts the server. The fallback's own agent (`worker`) holds it back at any time.
  * Returns how many threads were busy when it went ahead anyway.
  */
+const catchUpLeaseTtlMs = 30 * 60_000;
+export const catchUpLeaseFile = (root: string) => NodePath.join(root, "catch-up", "agent.json");
+
+type CatchUpLease = { cycle: string; action: string; at: string; pid?: number };
+
+export function beginCatchUpLease(root: string, cycle: string, action: string, now = Date.now()) {
+  NodeFS.mkdirSync(NodePath.join(root, "catch-up"), { recursive: true, mode: 0o700 });
+  atomicJson(catchUpLeaseFile(root), {
+    cycle,
+    action,
+    at: new Date(now).toISOString(),
+    pid: process.pid,
+  });
+}
+
+export function endCatchUpLease(
+  root: string,
+  cycle: string,
+  action: string,
+  clear: boolean,
+  now = Date.now(),
+) {
+  const file = catchUpLeaseFile(root);
+  let current: CatchUpLease;
+  try {
+    current = json<CatchUpLease>(file);
+  } catch {
+    return;
+  }
+  if (current.cycle !== cycle || current.pid !== process.pid) return;
+  if (clear) {
+    NodeFS.rmSync(file, { force: true });
+    return;
+  }
+  atomicJson(file, { cycle, action, at: new Date(now).toISOString() });
+}
+
+export function assertCatchUpLeaseIdle(root: string, now = Date.now()) {
+  const file = catchUpLeaseFile(root);
+  let lease: CatchUpLease;
+  try {
+    lease = json<CatchUpLease>(file);
+  } catch {
+    return;
+  }
+  if (typeof lease.pid === "number" && lease.pid !== process.pid) {
+    let alive = true;
+    try {
+      process.kill(lease.pid, 0);
+    } catch (error) {
+      alive = (error as NodeJS.ErrnoException).code === "EPERM";
+    }
+    if (alive) throw new Skip("The catch-up agent is still working in the prepared worktree.");
+  }
+  const at = Date.parse(lease.at);
+  if (Number.isFinite(at) && now - at < catchUpLeaseTtlMs)
+    throw new Skip("The catch-up agent is still working in the prepared worktree.");
+  NodeFS.rmSync(file, { force: true });
+}
+
 export function assertIdle(
   root: string,
   allowMissing: boolean,

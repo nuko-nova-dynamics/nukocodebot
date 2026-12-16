@@ -528,6 +528,130 @@ NodeTest.test("fallback continues a cycle the server recorded as skipped after a
   });
 });
 
+NodeTest.test(
+  "a scheduled fallback skips while the agent's verify holds the prepared worktree",
+  { skip: NodePath.sep === "\\" },
+  async () => {
+    await withTempDir("nuko-catch-up-collision-", async (dir) => {
+      const { sandbox, work, baseUpstream, binDir } = verifiableCatchUpSandbox(dir);
+      const upstreamTip = commitFile(work, "up.txt", "upstream\n");
+      git(work, "reset", "--hard", baseUpstream);
+      const mainTip = commitFile(work, "nuko.txt", "nuko\n");
+      const origin = initGitRepo(NodePath.join(sandbox, "origin.git"), true);
+      const upstream = initGitRepo(NodePath.join(sandbox, "upstream.git"), true);
+      git(work, "push", origin, `${mainTip}:refs/heads/main`);
+      git(work, "push", upstream, `${upstreamTip}:refs/heads/main`);
+      const repo = cloneOrigin(sandbox, origin, upstream, {
+        commit: baseUpstream,
+        upstream: { main: baseUpstream },
+      });
+      const runTool = (phaseName, extraEnv = {}) =>
+        spawnCatchUp(sandbox, repo, phaseName, [], {
+          VITE_PLUS_BIN_DIR: binDir,
+          NUKO_NODE: process.execPath,
+          ...extraEnv,
+        });
+      const prepared = runTool("prepare");
+      NodeAssert.strict.equal(prepared.status, 0, prepared.stderr);
+      const ready = NodePath.join(sandbox, "verify-started");
+      const release = NodePath.join(sandbox, "release-verify");
+      const hook = NodePath.join(sandbox, "hold-verify.sh");
+      NodeFS.writeFileSync(
+        hook,
+        `#!/bin/bash\nset -euo pipefail\ntouch ${JSON.stringify(ready)}\nwhile [[ ! -f ${JSON.stringify(release)} ]]; do sleep 0.05; done\n`,
+        { mode: 0o700 },
+      );
+      const env = {
+        ...process.env,
+        VITE_PLUS_BIN_DIR: binDir,
+        NUKO_NODE: process.execPath,
+        ON_CHECK_CHANGED_HOOK: hook,
+      };
+      delete env.T3CODE_THREAD_ID;
+      const child = NodeChildProcess.spawn(
+        process.execPath,
+        [catchUpScript, "verify", "--sandbox", sandbox, "--repo", repo],
+        { env, stdio: ["ignore", "pipe", "pipe"] },
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (data) => (stdout += data));
+      child.stderr.on("data", (data) => (stderr += data));
+      const exited = new Promise((resolve) => child.on("exit", (code) => resolve(code)));
+      let code;
+      try {
+        const deadline = Date.now() + 30_000;
+        while (!NodeFS.existsSync(ready)) {
+          if (Date.now() > deadline)
+            throw new Error(`verify never reached check:changed: ${stderr}`);
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        const fallback = runTool("fallback");
+        NodeAssert.strict.equal(fallback.status, 0, fallback.stderr);
+        NodeAssert.match(
+          fallback.stderr,
+          /catch-up agent is still working in the prepared worktree/,
+        );
+        NodeAssert.strict.equal(
+          NodeFS.existsSync(NodePath.join(sandbox, "catch-up", "last.json")),
+          false,
+        );
+      } finally {
+        NodeFS.writeFileSync(release, "");
+        code = await exited;
+      }
+      if (code !== 0) throw new Error(`verify failed (${code}): ${stdout}\n${stderr}`);
+    });
+  },
+);
+
+NodeTest.test(
+  "the updater refreshes installed maintenance scripts from a new main while locked",
+  { skip: NodePath.sep === "\\" },
+  () => {
+    withTempDir("nuko-maintenance-refresh-lock-", (root) => {
+      const repo = initGitRepo(NodePath.join(root, "repo"));
+      NodeFS.mkdirSync(NodePath.join(repo, "scripts", "nuko"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(repo, "package.json"), "{}\n");
+      NodeFS.writeFileSync(
+        NodePath.join(repo, "scripts", "nuko", "maintenance-files.json"),
+        JSON.stringify(["catch-up.ts", "maintenance-files.json"]),
+      );
+      NodeFS.writeFileSync(NodePath.join(repo, "scripts", "nuko", "catch-up.ts"), "old\n");
+      git(repo, "add", "-A");
+      git(repo, "commit", "-m", "old maintenance");
+      const origin = initGitRepo(NodePath.join(root, "origin.git"), true);
+      git(repo, "remote", "add", "origin", origin);
+      git(repo, "push", "origin", "main");
+      commitFile(repo, "scripts/nuko/catch-up.ts", "fixed\n");
+      git(repo, "push", "origin", "main");
+      const maintenance = NodePath.join(root, "maintenance");
+      NodeFS.mkdirSync(maintenance);
+      NodeFS.writeFileSync(NodePath.join(maintenance, "catch-up.ts"), "old\n");
+      using lock = new NodeSqlite.DatabaseSync(NodePath.join(root, "maintenance.sqlite"));
+      lock.exec("BEGIN EXCLUSIVE");
+      const done = NodeChildProcess.spawnSync(
+        process.execPath,
+        [
+          NodePath.join(import.meta.dirname, "service.ts"),
+          "update",
+          "--sandbox",
+          root,
+          "--repo",
+          repo,
+        ],
+        { encoding: "utf8" },
+      );
+      NodeAssert.strict.equal(done.status, 0, done.stderr);
+      NodeAssert.match(done.stderr, /Another maintenance job is running/);
+      NodeAssert.strict.equal(
+        NodeFS.readFileSync(NodePath.join(maintenance, "catch-up.ts"), "utf8"),
+        "fixed\n",
+      );
+    });
+  },
+);
+
 NodeTest.test("a scheduled update gives way to a busy catch-up agent until noon", () => {
   withTempDir("nuko-update-catch-up-", (root) => {
     const db = busyDatabase(root);
