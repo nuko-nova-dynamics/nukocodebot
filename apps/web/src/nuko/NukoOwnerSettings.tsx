@@ -1,4 +1,5 @@
 import {
+  DEFAULT_NUKO_BOT_SKILL_LISTING_BUDGET_FRACTION,
   DEFAULT_NUKO_OWNER,
   NUKO_OWNER_NAME_MAX_LENGTH,
   NukoOwnerPronouns,
@@ -11,12 +12,15 @@ import {
   SettingResetButton,
 } from "../components/settings/settingsLayout";
 import { useSettingsScope } from "../components/settings/SettingsScopeContext";
+import { commitNumberFieldOnEnter } from "../components/settings/commitNumberFieldOnEnter";
 import { useSearchableSetting } from "../components/settings/settingsSearch";
 import {
   useScopedSettings,
+  useScopedSettingsMixed,
   useUpdateScopedSettings,
 } from "../components/settings/useScopedSettings";
 import { DraftInput } from "../components/ui/draft-input";
+import { NumberField, NumberFieldGroup, NumberFieldInput } from "../components/ui/number-field";
 import {
   Select,
   SelectItem,
@@ -25,6 +29,8 @@ import {
   SelectValue,
 } from "../components/ui/select";
 import { nukoOwnerMixed } from "./nukoOwnerMixed";
+
+const PERCENT: Intl.NumberFormatOptions = { style: "percent", maximumFractionDigits: 1 };
 
 const PRONOUN_LABELS = {
   he: msg("he/him"),
@@ -108,6 +114,61 @@ export function NukoOwnerSettings() {
           </Select>
         }
       />
+      <BotSkillListingBudgetRow />
     </SettingsSection>
+  );
+}
+
+function BotSkillListingBudgetRow() {
+  const gt = useGT();
+  const setting = useSearchableSetting();
+  const fraction = useScopedSettings((settings) => settings.nukoBotSkillListingBudgetFraction);
+  const mixed = useScopedSettingsMixed(["nukoBotSkillListingBudgetFraction"]);
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["nukoBotSkillListingBudgetFraction"]}
+      {...setting("nuko-bot-skill-listing-budget")}
+      description={gt`Share of the context window that Claude Bots and routine runs spend listing skills. Skills past it stay listed by name only. Your own threads keep your Claude setting.`}
+      resetAction={
+        mixed || fraction !== DEFAULT_NUKO_BOT_SKILL_LISTING_BUDGET_FRACTION ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset Bot skill listing budget to default`}
+            onClick={() =>
+              updateSettings({
+                nukoBotSkillListingBudgetFraction: DEFAULT_NUKO_BOT_SKILL_LISTING_BUDGET_FRACTION,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <div className="w-24">
+          <NumberField
+            value={mixed ? null : fraction}
+            min={0.001}
+            max={1}
+            step={0.01}
+            format={PERCENT}
+            size="sm"
+            onValueCommitted={(value) => {
+              if (value === null || value <= 0 || value > 1 || (!mixed && value === fraction)) {
+                return;
+              }
+              updateSettings({ nukoBotSkillListingBudgetFraction: value });
+            }}
+          >
+            <NumberFieldGroup>
+              <NumberFieldInput
+                aria-label={gt`Bot skill listing budget`}
+                placeholder={mixed ? gt`Mixed` : undefined}
+                onKeyDown={commitNumberFieldOnEnter}
+              />
+            </NumberFieldGroup>
+          </NumberField>
+        </div>
+      }
+    />
   );
 }

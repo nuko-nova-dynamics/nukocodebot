@@ -2869,6 +2869,7 @@ export function makeClaudeQueryOptions(input: {
   readonly appendSystemPromptFileText?: string;
   /** nuko: a Bot's rules, kept in the system prompt so compaction keeps them. */
   readonly nukoSessionInstructions?: string;
+  readonly nukoSkillListingBudgetFraction?: number; // nuko:
   // Flag settings, because a user's settings.json env beats the process env in Claude Code.
   readonly toolSearchOverride?: "true";
   /**
@@ -2937,12 +2938,19 @@ export function makeClaudeQueryOptions(input: {
     input.settings?.autoCompactWindow === undefined || input.settings.autoCompactWindow.length === 0
       ? undefined
       : input.settings.autoCompactWindow;
-  const compactQuerySettings =
+  const windowQuerySettings =
     autoCompactWindow === undefined
       ? querySettings
       : ({
           ...(typeof querySettings === "object" && querySettings !== null ? querySettings : {}),
           autoCompactWindow: Number(autoCompactWindow),
+        } as ClaudeSdkSettings);
+  const compactQuerySettings = // nuko:
+    input.nukoSkillListingBudgetFraction === undefined || typeof windowQuerySettings === "string"
+      ? windowQuerySettings
+      : ({
+          ...windowQuerySettings,
+          skillListingBudgetFraction: input.nukoSkillListingBudgetFraction,
         } as ClaudeSdkSettings);
   // Claude Code expands a bare alias to its own model, so a custom model with an alias's name
   // pins the alias to itself.
@@ -4462,6 +4470,7 @@ export function claudeEffectiveQueryPolicyKey(
   },
   // Folders are fixed when a query starts, so a changed list needs a new one.
   workspace?: ProviderAdapter.ProviderAdapterRuntimePolicy["workspace"],
+  nukoSkillListingBudgetFraction?: number, // nuko:
 ): string {
   return JSON.stringify({
     workspace,
@@ -4476,6 +4485,7 @@ export function claudeEffectiveQueryPolicyKey(
     sdkSettings: mcpOverrides.sdkSettings,
     strictMcpConfig: mcpOverrides.strictMcpConfig,
     tools: mcpOverrides.tools,
+    nukoSkillListingBudgetFraction, // nuko:
   });
 }
 
@@ -16113,10 +16123,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             queryPolicy,
             mcpOverridesWith(),
             turnInput.runtimePolicy.workspace,
+            turnInput.nukoSkillListingBudgetFraction, // nuko:
           ); // nuko:
           const queryPolicyKeyWithoutWorkspace = claudeEffectiveQueryPolicyKey(
             queryPolicy,
             mcpOverridesWith(),
+            undefined,
+            turnInput.nukoSkillListingBudgetFraction, // nuko:
           );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
@@ -16413,6 +16426,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(turnInput.nukoSessionInstructions === undefined
               ? {}
               : { nukoSessionInstructions: turnInput.nukoSessionInstructions }), // nuko:
+            ...(turnInput.nukoSkillListingBudgetFraction === undefined
+              ? {}
+              : { nukoSkillListingBudgetFraction: turnInput.nukoSkillListingBudgetFraction }), // nuko:
           });
           if (shouldResume) {
             yield* adoptClaudeSessionTaskList({
