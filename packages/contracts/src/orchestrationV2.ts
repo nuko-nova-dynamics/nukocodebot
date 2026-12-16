@@ -2269,6 +2269,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
     Schema.Struct({
       ...base,
       type: Schema.Literal("user_input_request"),
+      ...nukoBotTurnFields, // nuko:
       requestId: RuntimeRequestId,
       questions: Schema.Array(OrchestrationV2UserInputQuestion),
       questionAnswer: Schema.optional(UserInputAttachmentAnswerPayload),

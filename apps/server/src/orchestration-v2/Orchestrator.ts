@@ -13961,6 +13961,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       };
       const emitEvent = emit(events, command);
       const requestNode = context.node;
+      const answerContext = yield* nukoQuestionAnswerContext(answers, providerSession?.driver); // nuko:
       // A live answer already reached the agent; clients fold its record into the question card.
       // Without a stamped responder the answer stays only on the question, not as anyone's message.
       const userReply =
@@ -13970,15 +13971,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               text: command.feedback,
               createdBy: "user" as const,
               creationSource: "server" as const,
+              ...answerContext.sender, // nuko:
             }
           : runtimeRequest.responseCapability.type === "live" &&
               replies.length > 0 &&
-              command.createdBy !== undefined
+              (command.createdBy !== undefined || answerContext.sender !== undefined) // nuko:
             ? {
                 messageId: MessageId.make(`async-answer:${command.requestId}`),
                 text: replies.join("\n\n"),
-                createdBy: command.createdBy,
+                createdBy: command.createdBy ?? ("user" as const), // nuko:
                 creationSource: command.creationSource ?? "server",
+                ...answerContext.sender, // nuko:
               }
             : undefined;
       if (userReply !== undefined) {
@@ -14001,6 +14004,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             streaming: false,
             createdBy: userReply.createdBy,
             creationSource: userReply.creationSource,
+            ...(userReply.senderThreadId === undefined
+              ? {}
+              : { senderThreadId: userReply.senderThreadId }), // nuko:
+            ...(userReply.linkedSender === undefined
+              ? {}
+              : { linkedSender: userReply.linkedSender }), // nuko:
+            ...(userReply.nukoBotTurn === undefined ? {} : { nukoBotTurn: userReply.nukoBotTurn }), // nuko:
             createdAt: now,
             updatedAt: now,
           },
@@ -14040,6 +14050,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             attachments: [],
             createdBy: userReply.createdBy,
             creationSource: userReply.creationSource,
+            ...(userReply.senderThreadId === undefined
+              ? {}
+              : { senderThreadId: userReply.senderThreadId }), // nuko:
+            ...(userReply.linkedSender === undefined
+              ? {}
+              : { linkedSender: userReply.linkedSender }), // nuko:
+            ...(userReply.nukoBotTurn === undefined ? {} : { nukoBotTurn: userReply.nukoBotTurn }), // nuko:
           },
         });
       }
@@ -14108,13 +14125,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   },
                 }
               : {}),
+            ...(answerContext.sender === undefined || answers === undefined
+              ? {}
+              : nukoCopyBotTurn(answerContext.sender)), // nuko:
             status: resolvedNodeStatus,
             completedAt: now,
             updatedAt: now,
           },
         });
       }
-      const answerContext = yield* nukoQuestionAnswerContext(answers, providerSession?.driver); // nuko:
       if (runtimeRequest.responseCapability.type === "message") {
         if (resolvedNodeStatus === "cancelled") return;
         let dispatchMode: Extract<

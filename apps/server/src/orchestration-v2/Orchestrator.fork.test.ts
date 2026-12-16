@@ -10,9 +10,12 @@ import {
   ProviderSessionId,
   ProviderThreadId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
+  TrimmedNonEmptyString,
   TurnItemId,
   type OrchestrationV2AppThread,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -28,6 +31,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { AnswerSender } from "../nuko/questionAnswerPrompt.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.4" };
@@ -58,6 +62,8 @@ const seedSourceThread = (input: {
   readonly messageId: MessageId;
   readonly itemId: TurnItemId;
   readonly lineage?: OrchestrationV2AppThread["lineage"];
+  readonly sourceItems?: ReadonlyArray<OrchestrationV2TurnItem>;
+  readonly extraEvents?: ReadonlyArray<OrchestrationV2DomainEvent>;
 }) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -120,6 +126,7 @@ const seedSourceThread = (input: {
         ownerMessage: "Use the Example Church colors.",
       },
     };
+    const sourceItems = input.sourceItems ?? [sourceItem];
     yield* eventSink.write({
       events: [
         ...events,
@@ -191,14 +198,15 @@ const seedSourceThread = (input: {
             contextHandoffId: null,
           },
         },
-        {
-          id: EventId.make(`item:${input.itemId}`),
-          type: "turn-item.updated",
+        ...sourceItems.map((item, index) => ({
+          id: EventId.make(`item:${item.id}:${index}`),
+          type: "turn-item.updated" as const,
           threadId: input.threadId,
           runId: input.runId,
           occurredAt: now,
-          payload: sourceItem,
-        },
+          payload: item,
+        })),
+        ...(input.extraEvents ?? []),
       ],
     });
     yield* projections.getThreadProjection(input.threadId);
@@ -300,6 +308,170 @@ it.layer(layerTest)("Orchestrator fork Bot authority", (it) => {
       });
       assert.equal(strategy, "portable_context");
       assert.include(history, "Use the colors.");
+      assert.notInclude(history, "acting for");
+      assert.notInclude(history, "in a turn");
+      assert.notInclude(history, "Example Church colors");
+    }),
+  );
+
+  it.effect("a Bot's live question answer falls back to a sanitized portable handoff", () =>
+    Effect.gen(function* () {
+      const sourceThreadId = ThreadId.make("thread:fork-answer-source");
+      const targetThreadId = ThreadId.make("thread:fork-answer-target");
+      const runId = RunId.make("run:fork-answer-source");
+      const providerThreadId = ProviderThreadId.make("provider-thread:fork-answer-source");
+      const providerSessionId = ProviderSessionId.make("provider-session:fork-answer-source");
+      const nodeId = NodeId.make(`node:${sourceThreadId}`);
+      const requestId = RuntimeRequestId.make("request:fork-answer-source");
+      const questionId = TrimmedNonEmptyString.make("confirm");
+      const now = yield* DateTime.now;
+      const ownerItem: OrchestrationV2TurnItem = {
+        id: TurnItemId.make("item:fork-answer-owner"),
+        threadId: sourceThreadId,
+        runId,
+        nodeId: null,
+        providerThreadId,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "completed",
+        title: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "user_message",
+        messageId: MessageId.make("message:fork-answer-owner"),
+        inputIntent: "turn_start",
+        text: "Use the colors.",
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+      };
+      const questionItem: OrchestrationV2TurnItem = {
+        id: TurnItemId.make("item:fork-answer-question"),
+        threadId: sourceThreadId,
+        runId,
+        nodeId,
+        providerThreadId,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "waiting",
+        title: null,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+        type: "user_input_request",
+        requestId,
+        questions: [
+          {
+            id: questionId,
+            header: TrimmedNonEmptyString.make("Confirm"),
+            question: TrimmedNonEmptyString.make("Use the colors for the site?"),
+            options: [],
+          },
+        ],
+      };
+      const extraEvents: ReadonlyArray<OrchestrationV2DomainEvent> = [
+        {
+          id: EventId.make(`node:${sourceThreadId}`),
+          type: "node.updated",
+          threadId: sourceThreadId,
+          runId,
+          nodeId,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: nodeId,
+            threadId: sourceThreadId,
+            runId,
+            parentNodeId: null,
+            rootNodeId: nodeId,
+            kind: "user_input_request",
+            status: "waiting",
+            countsForRun: true,
+            providerThreadId,
+            providerTurnId: null,
+            nativeItemRef: null,
+            runtimeRequestId: requestId,
+            checkpointScopeId: null,
+            startedAt: now,
+            completedAt: null,
+          },
+        },
+        {
+          id: EventId.make(`request:${sourceThreadId}`),
+          type: "runtime-request.updated",
+          threadId: sourceThreadId,
+          runId,
+          nodeId,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: requestId,
+            nodeId,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "user_input",
+            status: "pending",
+            responseCapability: { type: "live", providerSessionId },
+            createdAt: now,
+            resolvedAt: null,
+          },
+        },
+      ];
+      yield* seedSourceThread({
+        threadId: sourceThreadId,
+        runId,
+        providerThreadId,
+        providerSessionId,
+        messageId: MessageId.make("message:fork-answer-owner"),
+        itemId: TurnItemId.make("item:fork-answer-owner"),
+        sourceItems: [ownerItem, questionItem],
+        extraEvents,
+      });
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      yield* orchestrator
+        .dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make("respond:fork-answer-source"),
+          threadId: sourceThreadId,
+          requestId,
+          answers: { [questionId]: "Yes" },
+          createdBy: "agent",
+          creationSource: "mcp",
+        })
+        .pipe(
+          Effect.provideService(AnswerSender, {
+            nukoBotTurn: {
+              bot: "Nico",
+              actsForMe: true,
+              personRunId: RunId.make("run:owner"),
+              personOnly: true,
+              ownerMessage: "Use the Example Church colors.",
+            },
+            senderThreadId: ThreadId.make("thread:bot"),
+          }),
+        );
+      const { turnItems } = yield* projections.getThreadRecords(sourceThreadId, ["turnItems"]);
+      const answerItem = turnItems.find(
+        (item) => item.type === "user_message" && item.messageId === `async-answer:${requestId}`,
+      );
+      assert.equal(answerItem?.type, "user_message");
+      if (answerItem?.type === "user_message") {
+        assert.equal(answerItem.nukoBotTurn?.actsForMe, true);
+      }
+      const { history, strategy } = yield* forkAndStart({
+        sourceThreadId,
+        targetThreadId,
+        runId,
+      });
+      assert.equal(strategy, "portable_context");
+      assert.include(history, "Use the colors.");
+      assert.include(history, "Use the colors for the site?");
       assert.notInclude(history, "acting for");
       assert.notInclude(history, "in a turn");
       assert.notInclude(history, "Example Church colors");

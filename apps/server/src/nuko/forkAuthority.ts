@@ -12,12 +12,15 @@ const nukoBotTurnHasOwnerAuthority = (turn: NukoBotTurn | undefined): boolean =>
 export const nukoHistoryHasOwnerAuthorizedBot = (
   items: ReadonlyArray<OrchestrationV2TurnItem>,
 ): boolean =>
-  items.some(
-    (item) =>
-      item.type === "user_message" &&
-      (nukoBotTurnHasOwnerAuthority(item.nukoBotTurn) ||
-        nukoBotTurnHasOwnerAuthority(item.linkedSender?.nukoBotTurn)),
-  );
+  items.some((item) => {
+    if (item.type === "user_message")
+      return (
+        nukoBotTurnHasOwnerAuthority(item.nukoBotTurn) ||
+        nukoBotTurnHasOwnerAuthority(item.linkedSender?.nukoBotTurn)
+      );
+    if (item.type === "user_input_request") return nukoBotTurnHasOwnerAuthority(item.nukoBotTurn);
+    return false;
+  });
 
 export const nukoForcePortableFork = (input: {
   readonly execution: "native_fork" | "portable_context" | null;
