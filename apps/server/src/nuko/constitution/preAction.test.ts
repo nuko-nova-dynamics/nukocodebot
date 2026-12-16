@@ -1,6 +1,7 @@
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { describe, expect, it } from "@effect/vitest";
@@ -27,6 +28,7 @@ import {
   evaluateWorkerEffectItems,
   extractLaunchEffectExpectation,
   makeLaunchEffectWatcher,
+  nukoRegisterLaunchEffectProbe,
 } from "./verifyEffect.ts";
 import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "../owner.ts";
@@ -729,6 +731,850 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       });
       expect(reloadedAgain.listPending()).toHaveLength(0);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("persists a remote launch effect probe and verifies its remote turn items", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        CREATE TABLE nuko_launch_effect_probes (
+          worker_thread_id TEXT PRIMARY KEY,
+          bot_thread_id TEXT NOT NULL,
+          worker_title TEXT NOT NULL,
+          expectation_kind TEXT NOT NULL,
+          expected_box_count INTEGER,
+          launched_at_ms INTEGER NOT NULL,
+          status TEXT NOT NULL
+        )
+      `;
+      yield* sql`
+        INSERT INTO nuko_launch_effect_probes (
+          worker_thread_id, bot_thread_id, worker_title, expectation_kind, expected_box_count, launched_at_ms, status
+        ) VALUES ('worker-legacy', 'bot-legacy', 'Legacy', 'instabox', 4, 100, 'pending')
+      `;
+      const migrated = yield* createHydratedLaunchEffectProbeStore(sql);
+      expect(migrated.listPending()[0]?.workerEnvironmentId).toBeUndefined();
+      yield* sql`UPDATE nuko_launch_effect_probes SET status = 'verified' WHERE worker_thread_id = 'worker-legacy'`;
+
+      const botId = ThreadId.make("bot-nico");
+      const workerId = ThreadId.make("worker-remote");
+      const remoteEnvironmentId = EnvironmentId.make("env-box");
+      const expected = extractLaunchEffectExpectation(
+        "Run the full suite on instabox in the linked box.",
+      );
+      expect(expected).toEqual({ kind: "instabox", expectedBoxCount: null });
+      yield* TestClock.setTime(7_000);
+      yield* nukoRegisterLaunchEffectProbe({
+        callerIsBot: true,
+        botThreadId: botId,
+        workerThreadId: workerId,
+        workerEnvironmentId: remoteEnvironmentId,
+        workerTitle: "Remote suite",
+        brief: "Run the full suite on instabox in the linked box.",
+        store: migrated,
+      });
+      const reloaded = yield* createHydratedLaunchEffectProbeStore(sql);
+      const saved = reloaded.listPending().find((probe) => probe.workerThreadId === workerId);
+      expect(saved?.workerEnvironmentId).toBe(remoteEnvironmentId);
+      expect(saved?.launchedAtMs).toBe(7_000);
+
+      const seenReads: Array<{ readonly environmentId: string; readonly threadId: string }> = [];
+      const wakes: Array<{ readonly text: string; readonly subjectEnvironmentId: string }> = [];
+      let remoteItems: ReadonlyArray<Record<string, unknown>> = [];
+      let remoteActiveRunId: string | null = null;
+      const watcher = makeLaunchEffectWatcher({
+        store: reloaded,
+        homeEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
+        bots: {
+          wakeLinkedLaunch: (wake) =>
+            Effect.sync(() => {
+              wakes.push({
+                text: wake.text,
+                subjectEnvironmentId: String(wake.subject?.environmentId ?? ""),
+              });
+              return true;
+            }),
+        },
+        threads: {
+          getThreadShell: () => Effect.die("remote probe must not read local threads"),
+        },
+        projections: {
+          getThreadRecords: () => Effect.die("remote probe must not read local projections"),
+        },
+        forwarding: {
+          readThread: (
+            _scope: unknown,
+            environmentId: EnvironmentId,
+            input: { readonly threadId: ThreadId },
+          ) =>
+            Effect.sync(() => {
+              seenReads.push({ environmentId, threadId: input.threadId });
+              return {
+                thread: { activeRunId: remoteActiveRunId },
+                items: remoteItems,
+                recentRuns: [],
+                nextPosition: null,
+                hasMore: false,
+              };
+            }),
+        } as never,
+      });
+
+      remoteActiveRunId = "run-remote";
+      remoteItems = [
+        {
+          type: "command_execution",
+          status: "completed",
+          title: null,
+          text: "$ instabox exec box -- vp test run\nPASS all tests",
+        },
+      ];
+      yield* watcher.check();
+      expect(seenReads).toEqual([{ environmentId: remoteEnvironmentId, threadId: workerId }]);
+      expect(wakes).toHaveLength(0);
+      const verified = yield* createHydratedLaunchEffectProbeStore(sql);
+      expect(
+        verified.listPending().find((probe) => probe.workerThreadId === workerId),
+      ).toBeUndefined();
+
+      yield* TestClock.setTime(10_000);
+      yield* nukoRegisterLaunchEffectProbe({
+        callerIsBot: true,
+        botThreadId: botId,
+        workerThreadId: ThreadId.make("worker-remote-fallback"),
+        workerEnvironmentId: remoteEnvironmentId,
+        workerTitle: "Remote suite",
+        brief: "Run the full suite on instabox in the linked box.",
+        store: reloaded,
+      });
+      remoteActiveRunId = null;
+      remoteItems = [
+        {
+          type: "command_execution",
+          status: "completed",
+          title: null,
+          text: "$ vp test run --filter t3\nPASS all tests",
+        },
+      ];
+      yield* watcher.check();
+      expect(wakes).toHaveLength(1);
+      expect(wakes[0]?.subjectEnvironmentId).toBe(remoteEnvironmentId);
+      expect(wakes[0]?.text).toContain("verifyEffect mismatch");
+      expect(wakes[0]?.text).toContain('threadId "worker-remote-fallback"');
+      expect(wakes[0]?.text).toContain(`environmentId "${remoteEnvironmentId}"`);
+      expect(wakes[0]?.text).toContain(`environmentId ${remoteEnvironmentId}`);
+
+      yield* TestClock.setTime(20_000);
+      yield* nukoRegisterLaunchEffectProbe({
+        callerIsBot: true,
+        botThreadId: botId,
+        workerThreadId: ThreadId.make("worker-remote-silent"),
+        workerEnvironmentId: remoteEnvironmentId,
+        workerTitle: "Remote suite",
+        brief: "Run the full suite on instabox in the linked box.",
+        store: reloaded,
+      });
+      remoteItems = [
+        {
+          type: "assistant_message",
+          status: "completed",
+          title: null,
+          text: "I ran the tests locally.",
+        },
+      ];
+      yield* watcher.check();
+      expect(wakes).toHaveLength(2);
+      expect(wakes[1]?.text).toContain("verifyEffect mismatch");
+      expect(wakes[1]?.text).toContain('threadId "worker-remote-silent"');
+      expect(wakes[1]?.text).toContain(`environmentId "${remoteEnvironmentId}"`);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("reads remote timeline continuations before flagging a fallback mismatch", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* createHydratedLaunchEffectProbeStore(sql);
+      const botId = ThreadId.make("bot-remote-continuation");
+      const workerId = ThreadId.make("worker-remote-continuation");
+      const remoteEnvironmentId = EnvironmentId.make("env-box-continuation");
+      yield* store.register({
+        workerThreadId: workerId,
+        workerEnvironmentId: remoteEnvironmentId,
+        botThreadId: botId,
+        workerTitle: "Remote suite",
+        expectation: { kind: "instabox", expectedBoxCount: null },
+      });
+      const head = "$ instabox exec box -- vp test run\n" + "ok\n".repeat(20);
+      const tail = "\n".repeat(0) + "Fell back to local execution.";
+      const itemReads: Array<{ readonly itemId?: string; readonly textOffset?: number }> = [];
+      const wakes: Array<string> = [];
+      const watcher = makeLaunchEffectWatcher({
+        store,
+        homeEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
+        bots: {
+          wakeLinkedLaunch: (wake) =>
+            Effect.sync(() => {
+              wakes.push(wake.text);
+              return true;
+            }),
+        },
+        threads: {
+          getThreadShell: () => Effect.die("remote probe must not read local threads"),
+        },
+        projections: {
+          getThreadRecords: () => Effect.die("remote probe must not read local projections"),
+        },
+        forwarding: {
+          readThread: (
+            _scope: unknown,
+            _environmentId: EnvironmentId,
+            input: {
+              readonly itemId?: string;
+              readonly textOffset?: number;
+            },
+          ) =>
+            Effect.sync(() => {
+              itemReads.push({
+                ...(input.itemId === undefined ? {} : { itemId: input.itemId }),
+                ...(input.textOffset === undefined ? {} : { textOffset: input.textOffset }),
+              });
+              return input.itemId === undefined
+                ? {
+                    thread: { activeRunId: null },
+                    items: [
+                      {
+                        itemId: "cmd-continuation",
+                        type: "command_execution",
+                        status: "completed",
+                        title: null,
+                        text: head,
+                        textTruncated: true,
+                        nextTextOffset: head.length,
+                      },
+                    ],
+                    recentRuns: [],
+                    nextPosition: 1,
+                    hasMore: false,
+                  }
+                : {
+                    thread: { activeRunId: null },
+                    items: [
+                      {
+                        itemId: input.itemId,
+                        type: "command_execution",
+                        status: "completed",
+                        title: null,
+                        text: tail,
+                        textTruncated: false,
+                      },
+                    ],
+                    recentRuns: [],
+                    nextPosition: 1,
+                    hasMore: false,
+                  };
+            }),
+        } as never,
+      });
+      yield* watcher.check();
+      expect(itemReads).toEqual([{}, { itemId: "cmd-continuation", textOffset: head.length }]);
+      expect(wakes).toHaveLength(1);
+      expect(wakes[0]).toContain("verifyEffect mismatch");
+      expect(store.listPending()).toHaveLength(0);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("recognizes a multiline command from its structured input", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* createHydratedLaunchEffectProbeStore(sql);
+      const workerId = ThreadId.make("worker-remote-multiline");
+      const remoteEnvironmentId = EnvironmentId.make("env-box-multiline");
+      yield* store.register({
+        workerThreadId: workerId,
+        workerEnvironmentId: remoteEnvironmentId,
+        botThreadId: ThreadId.make("bot-remote-multiline"),
+        workerTitle: "Remote suite",
+        expectation: { kind: "instabox", expectedBoxCount: null },
+      });
+      const wakes: Array<string> = [];
+      const watcher = makeLaunchEffectWatcher({
+        store,
+        homeEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
+        bots: {
+          wakeLinkedLaunch: (wake) =>
+            Effect.sync(() => {
+              wakes.push(wake.text);
+              return true;
+            }),
+        },
+        threads: {
+          getThreadShell: () => Effect.die("remote probe must not read local threads"),
+        },
+        projections: {
+          getThreadRecords: () => Effect.die("remote probe must not read local projections"),
+        },
+        forwarding: {
+          readThread: () =>
+            Effect.succeed({
+              thread: { activeRunId: null },
+              items: [
+                {
+                  type: "command_execution",
+                  status: "completed",
+                  title: null,
+                  input: "cd /repo\ninstabox exec box -- vp test run",
+                  text: "$ cd /repo\ninstabox exec box -- vp test run\nPASS all tests",
+                  exitCode: 0,
+                  textTruncated: false,
+                },
+              ],
+              recentRuns: [],
+              nextPosition: 1,
+              hasMore: false,
+            }),
+        } as never,
+      });
+      yield* watcher.check();
+      expect(wakes).toEqual([]);
+      expect(store.listPending()).toHaveLength(0);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("uses the remote command exit code instead of output failure text", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* createHydratedLaunchEffectProbeStore(sql);
+      const remoteEnvironmentId = EnvironmentId.make("env-box-exit");
+      const wakes: Array<string> = [];
+      const watcher = makeLaunchEffectWatcher({
+        store,
+        delayMs: 0,
+        homeEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
+        bots: {
+          wakeLinkedLaunch: (wake) =>
+            Effect.sync(() => {
+              wakes.push(wake.text);
+              return true;
+            }),
+        },
+        threads: {
+          getThreadShell: () => Effect.die("remote probe must not read local threads"),
+        },
+        projections: {
+          getThreadRecords: () => Effect.die("remote probe must not read local projections"),
+        },
+        forwarding: {
+          readThread: () =>
+            Effect.succeed({
+              thread: { activeRunId: null },
+              items: [
+                {
+                  type: "command_execution",
+                  status: "completed",
+                  title: null,
+                  input: "instabox exec box -- rg -n ENOENT logs",
+                  text: "$ instabox exec box -- rg -n ENOENT logs\nlogs/fixture.txt:12:ENOENT",
+                  exitCode: 0,
+                  textTruncated: false,
+                },
+              ],
+              recentRuns: [],
+              nextPosition: 1,
+              hasMore: false,
+            }),
+        } as never,
+      });
+      yield* store.register({
+        workerThreadId: ThreadId.make("worker-remote-exit-ok"),
+        workerEnvironmentId: remoteEnvironmentId,
+        botThreadId: ThreadId.make("bot-remote-exit"),
+        workerTitle: "Remote suite",
+        expectation: { kind: "instabox", expectedBoxCount: null },
+      });
+      yield* watcher.check();
+      expect(wakes).toEqual([]);
+      expect(store.listPending()).toHaveLength(0);
+
+      const failedWatcher = makeLaunchEffectWatcher({
+        store,
+        delayMs: 0,
+        homeEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
+        bots: {
+          wakeLinkedLaunch: (wake) =>
+            Effect.sync(() => {
+              wakes.push(wake.text);
+              return true;
+            }),
+        },
+        threads: {
+          getThreadShell: () => Effect.die("remote probe must not read local threads"),
+        },
+        projections: {
+          getThreadRecords: () => Effect.die("remote probe must not read local projections"),
+        },
+        forwarding: {
+          readThread: () =>
+            Effect.succeed({
+              thread: { activeRunId: null },
+              items: [
+                {
+                  type: "command_execution",
+                  status: "completed",
+                  title: null,
+                  input: "instabox exec box -- vp test run",
+                  text: "$ instabox exec box -- vp test run\nPASS all tests",
+                  exitCode: 1,
+                  textTruncated: false,
+                },
+              ],
+              recentRuns: [],
+              nextPosition: 1,
+              hasMore: false,
+            }),
+        } as never,
+      });
+      yield* store.register({
+        workerThreadId: ThreadId.make("worker-remote-exit-fail"),
+        workerEnvironmentId: remoteEnvironmentId,
+        botThreadId: ThreadId.make("bot-remote-exit"),
+        workerTitle: "Remote suite",
+        expectation: { kind: "instabox", expectedBoxCount: null },
+      });
+      yield* failedWatcher.check();
+      expect(wakes).toHaveLength(1);
+      expect(wakes[0]).toContain("verifyEffect mismatch");
+      expect(store.listPending()).toHaveLength(0);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("times out a stalled remote probe and keeps it pending", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* createHydratedLaunchEffectProbeStore(sql);
+      const workerId = ThreadId.make("worker-remote-stalled");
+      yield* store.register({
+        workerThreadId: workerId,
+        workerEnvironmentId: EnvironmentId.make("env-box-stalled"),
+        botThreadId: ThreadId.make("bot-remote-stalled"),
+        workerTitle: "Remote suite",
+        expectation: { kind: "instabox", expectedBoxCount: null },
+      });
+      const watcher = makeLaunchEffectWatcher({
+        store,
+        remoteTimeoutMs: 1_000,
+        homeEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
+        bots: {
+          wakeLinkedLaunch: () => Effect.die("stalled probe must not wake"),
+        },
+        threads: {
+          getThreadShell: () => Effect.die("remote probe must not read local threads"),
+        },
+        projections: {
+          getThreadRecords: () => Effect.die("remote probe must not read local projections"),
+        },
+        forwarding: {
+          readThread: () => Effect.never,
+        } as never,
+      });
+      const fiber = yield* watcher.check().pipe(Effect.forkChild);
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.join(fiber);
+      expect(store.listPending()).toHaveLength(1);
+      expect(store.listPending()[0]?.workerThreadId).toBe(workerId);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("keeps remote scan pagination progress across timeouts", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* createHydratedLaunchEffectProbeStore(sql);
+      const workerId = ThreadId.make("worker-remote-resume");
+      const remoteEnvironmentId = EnvironmentId.make("env-box-resume");
+      yield* store.register({
+        workerThreadId: workerId,
+        workerEnvironmentId: remoteEnvironmentId,
+        botThreadId: ThreadId.make("bot-remote-resume"),
+        workerTitle: "Remote suite",
+        expectation: { kind: "instabox", expectedBoxCount: null },
+      });
+      const fullText = "$ instabox exec box -- vp test run\n" + "ok\n".repeat(80);
+      const pageSize = 15;
+      const continuationOffsets: Array<number> = [];
+      const wakes: Array<string> = [];
+      const watcher = makeLaunchEffectWatcher({
+        store,
+        remoteTimeoutMs: 1_000,
+        homeEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
+        bots: {
+          wakeLinkedLaunch: (wake) =>
+            Effect.sync(() => {
+              wakes.push(wake.text);
+              return true;
+            }),
+        },
+        threads: {
+          getThreadShell: () => Effect.die("remote probe must not read local threads"),
+        },
+        projections: {
+          getThreadRecords: () => Effect.die("remote probe must not read local projections"),
+        },
+        forwarding: {
+          readThread: (
+            _scope: unknown,
+            _environmentId: EnvironmentId,
+            input: { readonly itemId?: string; readonly textOffset?: number },
+          ) =>
+            Effect.sleep("600 millis").pipe(
+              Effect.as(
+                input.itemId === undefined
+                  ? {
+                      thread: { activeRunId: null },
+                      items: [
+                        {
+                          itemId: "cmd-resume",
+                          type: "command_execution",
+                          status: "completed",
+                          title: null,
+                          text: fullText.slice(0, pageSize),
+                          textTruncated: true,
+                          nextTextOffset: pageSize,
+                          exitCode: 0,
+                        },
+                      ],
+                      recentRuns: [],
+                      nextPosition: 1,
+                      hasMore: false,
+                    }
+                  : (() => {
+                      const offset = input.textOffset ?? 0;
+                      continuationOffsets.push(offset);
+                      const end = offset + pageSize;
+                      const textTruncated = end < fullText.length;
+                      return {
+                        thread: { activeRunId: null },
+                        items: [
+                          {
+                            itemId: "cmd-resume",
+                            type: "command_execution",
+                            status: "completed",
+                            title: null,
+                            text: fullText.slice(offset, end),
+                            textTruncated,
+                            ...(textTruncated ? { nextTextOffset: end } : {}),
+                            exitCode: 0,
+                          },
+                        ],
+                        recentRuns: [],
+                        nextPosition: 1,
+                        hasMore: false,
+                      };
+                    })(),
+              ),
+            ),
+        } as never,
+      });
+
+      for (let pass = 0; pass < 20; pass += 1) {
+        const fiber = yield* watcher.check().pipe(Effect.forkChild);
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("2 seconds");
+        yield* Fiber.join(fiber);
+      }
+
+      expect(wakes).toEqual([]);
+      expect(store.listPending()).toHaveLength(0);
+      expect(continuationOffsets.length).toBeGreaterThan(3);
+      expect(continuationOffsets).toContain(pageSize * 2);
+      expect(
+        continuationOffsets.filter((offset) => offset === pageSize).length,
+      ).toBeLessThanOrEqual(2);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "refreshes an unfinished command after a timeout before verifying a settled remote scan",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* createHydratedLaunchEffectProbeStore(sql);
+        const workerId = ThreadId.make("worker-remote-stale-command");
+        const remoteEnvironmentId = EnvironmentId.make("env-box-stale-command");
+        yield* store.register({
+          workerThreadId: workerId,
+          workerEnvironmentId: remoteEnvironmentId,
+          botThreadId: ThreadId.make("bot-remote-stale-command"),
+          workerTitle: "Remote suite",
+          expectation: { kind: "instabox", expectedBoxCount: null },
+        });
+        const wakes: Array<string> = [];
+        const refreshCalls: Array<string> = [];
+        let pageCalls = 0;
+        const watcher = makeLaunchEffectWatcher({
+          store,
+          remoteTimeoutMs: 1_000,
+          homeEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
+          bots: {
+            wakeLinkedLaunch: (wake) =>
+              Effect.sync(() => {
+                wakes.push(wake.text);
+                return true;
+              }),
+          },
+          threads: {
+            getThreadShell: () => Effect.die("remote probe must not read local threads"),
+          },
+          projections: {
+            getThreadRecords: () => Effect.die("remote probe must not read local projections"),
+          },
+          forwarding: {
+            readThread: (
+              _scope: unknown,
+              _environmentId: EnvironmentId,
+              input: { readonly itemId?: string },
+            ) =>
+              Effect.gen(function* () {
+                if (input.itemId !== undefined) {
+                  refreshCalls.push(input.itemId);
+                  return {
+                    thread: { activeRunId: null },
+                    items: [
+                      {
+                        itemId: input.itemId,
+                        type: "command_execution",
+                        status: "completed",
+                        title: null,
+                        text: "$ instabox exec box -- vp test run\nPASS all tests",
+                        exitCode: 0,
+                        textTruncated: false,
+                      },
+                    ],
+                    recentRuns: [],
+                    nextPosition: 1,
+                    hasMore: false,
+                  };
+                }
+                pageCalls += 1;
+                if (pageCalls === 1) {
+                  return {
+                    thread: { activeRunId: null },
+                    items: [
+                      {
+                        itemId: "cmd-stale",
+                        type: "command_execution",
+                        status: "running",
+                        title: null,
+                        text: "$ instabox exec box -- vp test run\n",
+                        textTruncated: false,
+                      },
+                    ],
+                    recentRuns: [],
+                    nextPosition: 1,
+                    hasMore: true,
+                  };
+                }
+                if (pageCalls === 2) return yield* Effect.never;
+                return {
+                  thread: { activeRunId: null },
+                  items: [],
+                  recentRuns: [],
+                  nextPosition: 1,
+                  hasMore: false,
+                };
+              }),
+          } as never,
+        });
+
+        const first = yield* watcher.check().pipe(Effect.forkChild);
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("2 seconds");
+        yield* Fiber.join(first);
+        expect(store.listPending()).toHaveLength(1);
+
+        yield* watcher.check();
+        expect(wakes).toEqual([]);
+        expect(refreshCalls).toEqual(["cmd-stale"]);
+        expect(store.listPending()).toHaveLength(0);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  const remoteProbeWatcher = (input: {
+    readonly store: Parameters<typeof makeLaunchEffectWatcher>[0]["store"];
+    readonly wakes: Array<string>;
+    readonly remoteTimeoutMs?: number;
+    readonly readThread: (input: {
+      readonly itemId?: string;
+      readonly textOffset?: number;
+      readonly afterPosition?: number;
+    }) => Effect.Effect<unknown>;
+  }) =>
+    makeLaunchEffectWatcher({
+      store: input.store,
+      ...(input.remoteTimeoutMs === undefined ? {} : { remoteTimeoutMs: input.remoteTimeoutMs }),
+      homeEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
+      bots: {
+        wakeLinkedLaunch: (wake) =>
+          Effect.sync(() => {
+            input.wakes.push(wake.text);
+            return true;
+          }),
+      },
+      threads: {
+        getThreadShell: () => Effect.die("remote probe must not read local threads"),
+      },
+      projections: {
+        getThreadRecords: () => Effect.die("remote probe must not read local projections"),
+      },
+      forwarding: {
+        readThread: (_scope: unknown, _environmentId: EnvironmentId, read: never) =>
+          input.readThread(read),
+      } as never,
+    });
+
+  const remoteReadResult = (input: {
+    readonly items: ReadonlyArray<Record<string, unknown>>;
+    readonly hasMore?: boolean;
+  }) => ({
+    thread: { activeRunId: null },
+    items: input.items,
+    recentRuns: [],
+    nextPosition: input.items.length === 0 ? null : 5,
+    hasMore: input.hasMore ?? false,
+  });
+
+  it.effect(
+    "alerts on a resumed scan when a command that was running later reports a local fallback",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const started = "$ instabox exec box -- vp test run\n";
+        const finished = `${started}Fell back to local execution.\nPASS all tests`;
+        let completed = false;
+        let stallSecondPage = true;
+        const command = () => ({
+          itemId: "cmd-late-fallback",
+          type: "command_execution",
+          status: completed ? "completed" : "running",
+          title: null,
+          text: completed ? finished : started,
+          textTruncated: false,
+          ...(completed ? { exitCode: 0 } : {}),
+        });
+        const readThread = (read: { readonly itemId?: string; readonly afterPosition?: number }) =>
+          Effect.gen(function* () {
+            if (read.itemId !== undefined) return remoteReadResult({ items: [command()] });
+            if ((read.afterPosition ?? -1) < 5) {
+              return remoteReadResult({ items: [command()], hasMore: true });
+            }
+            if (stallSecondPage) return yield* Effect.never;
+            return remoteReadResult({ items: [] });
+          });
+        const register = (
+          store: Effect.Success<ReturnType<typeof createHydratedLaunchEffectProbeStore>>,
+          workerId: string,
+        ) =>
+          store.register({
+            workerThreadId: ThreadId.make(workerId),
+            workerEnvironmentId: EnvironmentId.make("env-box-late-fallback"),
+            botThreadId: ThreadId.make("bot-remote-late-fallback"),
+            workerTitle: "Remote suite",
+            expectation: { kind: "instabox", expectedBoxCount: null },
+          });
+
+        const resumedStore = yield* createHydratedLaunchEffectProbeStore(sql);
+        yield* register(resumedStore, "worker-resumed");
+        const resumedWakes: Array<string> = [];
+        const resumed = remoteProbeWatcher({
+          store: resumedStore,
+          wakes: resumedWakes,
+          remoteTimeoutMs: 1_000,
+          readThread,
+        });
+        const first = yield* resumed.check().pipe(Effect.forkChild);
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("2 seconds");
+        yield* Fiber.join(first);
+        expect(resumedStore.listPending()).toHaveLength(1);
+
+        completed = true;
+        stallSecondPage = false;
+        yield* resumed.check();
+
+        const freshStore = yield* createHydratedLaunchEffectProbeStore(sql);
+        yield* register(freshStore, "worker-fresh");
+        const freshWakes: Array<string> = [];
+        yield* remoteProbeWatcher({ store: freshStore, wakes: freshWakes, readThread }).check();
+
+        expect(freshWakes).toHaveLength(1);
+        expect(freshWakes[0]).toContain("verifyEffect mismatch");
+        expect(resumedWakes).toHaveLength(1);
+        expect(resumedWakes[0]).toContain("verifyEffect mismatch");
+        expect(resumedStore.listPending()).toHaveLength(0);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "reaches a verdict within bounded passes when each read nearly fills the deadline",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* createHydratedLaunchEffectProbeStore(sql);
+        yield* store.register({
+          workerThreadId: ThreadId.make("worker-remote-slow"),
+          workerEnvironmentId: EnvironmentId.make("env-box-slow"),
+          botThreadId: ThreadId.make("bot-remote-slow"),
+          workerTitle: "Remote suite",
+          expectation: { kind: "instabox", expectedBoxCount: null },
+        });
+        const fullText = "$ instabox exec box -- vp test run\nError: box exited with code 1";
+        const split = 20;
+        let reads = 0;
+        const wakes: Array<string> = [];
+        const watcher = remoteProbeWatcher({
+          store,
+          wakes,
+          remoteTimeoutMs: 100,
+          readThread: (read) =>
+            Effect.sleep("65 millis").pipe(
+              Effect.map(() => {
+                reads += 1;
+                const command = (offset: number, end: number, done: boolean) => ({
+                  itemId: "cmd-slow",
+                  type: "command_execution",
+                  status: done ? "failed" : "running",
+                  title: null,
+                  text: fullText.slice(offset, end),
+                  textTruncated: end < fullText.length,
+                  ...(end < fullText.length ? { nextTextOffset: end } : {}),
+                  ...(done ? { exitCode: 1 } : {}),
+                });
+                if (read.itemId !== undefined) {
+                  const offset = read.textOffset ?? 0;
+                  return remoteReadResult({
+                    items: [command(offset, fullText.length, offset === 0)],
+                  });
+                }
+                if ((read.afterPosition ?? -1) < 5) {
+                  return remoteReadResult({ items: [command(0, split, false)], hasMore: true });
+                }
+                return remoteReadResult({ items: [] });
+              }),
+            ),
+        });
+
+        for (let pass = 1; pass <= 4; pass += 1) {
+          expect(store.listPending()).toHaveLength(1);
+          const fiber = yield* watcher.check().pipe(Effect.forkChild);
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("200 millis");
+          yield* Fiber.join(fiber);
+          expect(reads).toBe(pass);
+        }
+
+        expect(store.listPending()).toHaveLength(0);
+        expect(wakes).toHaveLength(1);
+        expect(wakes[0]).toContain("verifyEffect mismatch");
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
   it("blocks named-model mismatches (claude_deepseek/Opus for DeepSeek, Opus for Muse Ember) and allows matching or code-topic briefs", () => {

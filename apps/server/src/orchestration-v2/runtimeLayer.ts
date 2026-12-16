@@ -443,6 +443,11 @@ export const layer = layerCore.pipe(Layer.provideMerge(layerLeaves));
 
 export const layerScheduledTask = layerScheduledTaskProvided.pipe(Layer.provide(layerLeaves));
 
+export const layerPeerForwardingProvided = PeerForwarding.layer.pipe(
+  Layer.provide(layerThreadManagementProvided),
+  Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer))),
+); // nuko:
+
 export const layerProduction = Layer.mergeAll(
   WorktreeBranchSync.layer.pipe(Layer.provide(layerThreadManagementProvided)),
   layerCore,
@@ -460,6 +465,7 @@ export const layerProduction = Layer.mergeAll(
   ),
   layerAgentSessionScannerProvided,
   layerAgentSessionImporterProvided,
+  layerPeerForwardingProvided, // nuko:
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),
 ).pipe(
   Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),

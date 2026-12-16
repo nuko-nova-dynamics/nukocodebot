@@ -13,6 +13,7 @@ import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts"; // nuko:
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { forkParked } from "../serverActivation.ts";
 import { makeLocalWorkerStallWatcher } from "../nuko/workerStallWatch.ts"; // nuko:
 import { makeLaunchEffectWatcher } from "../nuko/constitution/verifyEffect.ts"; // nuko:
@@ -78,6 +79,7 @@ const make = Effect.gen(function* () {
   const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment); // nuko:
   const commandOutput = yield* Effect.serviceOption(CommandOutputHub.CommandOutputHub); // nuko:
   const sql = yield* Effect.serviceOption(SqlClient.SqlClient); // nuko:
+  const peerForwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
 
   // Untraced: runs for every domain event, and nearly all return at the type check.
   const releaseBotQuestion = Effect.fnUntraced(function* (event: OrchestrationV2DomainEvent) {
@@ -143,6 +145,7 @@ const make = Effect.gen(function* () {
     bots,
     projections,
     threads: threadManagement,
+    ...(Option.isSome(peerForwarding) ? { forwarding: peerForwarding.value } : {}),
     homeEnvironmentId: Option.match(serverEnvironment, {
       onNone: () => Effect.succeed(EnvironmentId.make("local")),
       onSome: (env) => env.getEnvironmentId,
@@ -254,9 +257,11 @@ const make = Effect.gen(function* () {
               ? Effect.void
               : nukoUserDelivery.flush().pipe(Effect.ignoreCause({ log: true })),
           ), // nuko: retry unconfirmed Bot-to-user deliveries
-          Effect.andThen(nukoEffectWatcher.check()), // nuko:
         ),
       ),
+    );
+    yield* forkParked(
+      Effect.forever(Effect.sleep("5 seconds").pipe(Effect.andThen(nukoEffectWatcher.check()))),
     );
     yield* forkParked(
       Effect.forever(

@@ -1441,6 +1441,11 @@ function timelineItem(input: {
 }): OrchestratorMcpThreadTimelineItem {
   const itemText = nukoMcpPluginTurnItemText(input.row.item) ?? turnItemText(input.row.item); // nuko:
   const text = itemText === null ? null : withoutWebhookUrlToken(itemText);
+  const commandInput =
+    input.row.item.type === "command_execution" // nuko:
+      ? withoutWebhookUrlToken(input.row.item.input) // nuko:
+      : null; // nuko:
+  const commandInputEnd = commandInput === null ? undefined : 2 + commandInput.length; // nuko:
   const offset = textPageStart(text, input.textOffset ?? 0);
   const end = textPageEnd(text, offset, input.maxChars);
   const textTruncated = text !== null && text.length > end;
@@ -1470,6 +1475,12 @@ function timelineItem(input: {
     status: input.row.item.status,
     title: input.row.item.title,
     text: text === null ? null : text.slice(offset, end),
+    ...(input.row.item.type === "command_execution"
+      ? {
+          ...(commandInputEnd === undefined ? {} : { commandInputEnd }), // nuko:
+          ...(input.row.item.exitCode === undefined ? {} : { exitCode: input.row.item.exitCode }), // nuko:
+        }
+      : {}), // nuko:
     textTruncated,
     ...(textTruncated ? { nextTextOffset: end } : {}),
     updatedAt: DateTime.formatIso(input.row.item.updatedAt),
@@ -3341,7 +3352,7 @@ const make = Effect.gen(function* () {
           ...forwarded,
           ...(title === undefined ? {} : { title }),
           target: { ...input.target, environmentId },
-        });
+        }); // nuko:
         return yield* input.mode === "wait"
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
           : readTask(scope, taskId, false, true);

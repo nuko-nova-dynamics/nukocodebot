@@ -13,6 +13,11 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import * as BotWake from "./BotWakeReactor.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import {
+  nukoLaunchEffectProbesLayer,
+  nukoRegisterLaunchEffectProbe,
+} from "../nuko/constitution/verifyEffect.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as Layer from "effect/Layer";
@@ -988,6 +993,78 @@ it.effect(
     }).pipe(provideBots(orchestration));
   },
 );
+
+it.effect("a stalled remote verifyEffect probe does not block wake retries", () => {
+  const { orchestration, leader, worker, record } = setupWorker();
+  worker.pendingBackgroundTasks = [];
+  return Effect.gen(function* () {
+    const bots = yield* BotService.BotService;
+    let stall = true;
+    const peerForwarding = Layer.succeed(PeerForwarding.PeerForwarding, {
+      readThread: () =>
+        stall
+          ? Effect.never
+          : Effect.succeed({
+              thread: { activeRunId: null },
+              items: [
+                {
+                  itemId: "cmd-stalled-probe",
+                  type: "command_execution",
+                  status: "completed",
+                  title: null,
+                  input: "instabox exec box -- true",
+                  text: "$ instabox exec box -- true\nok",
+                  exitCode: 0,
+                  textTruncated: false,
+                },
+              ],
+              recentRuns: [],
+              nextPosition: 1,
+              hasMore: false,
+            }),
+      call: () => Effect.die("unused"),
+      interruptThread: () => Effect.die("unused"),
+      waitForThread: () => Effect.die("unused"),
+      links: () => Effect.die("unused"),
+    } as never);
+    const reactorLayer = BotWake.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          orchestration.layer,
+          MilestoneHub.layer,
+          Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+          peerForwarding,
+          nukoLaunchEffectProbesLayer,
+        ),
+      ),
+    );
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* (yield* BotWake.BotWakeReactor).start();
+        yield* TestClock.adjust(0);
+        yield* nukoRegisterLaunchEffectProbe({
+          callerIsBot: true,
+          botThreadId: leader.id,
+          workerThreadId: ThreadId.make("worker-stalled-remote-probe"),
+          workerEnvironmentId: EnvironmentId.make("env-stalled-remote"),
+          workerTitle: "Stalled remote suite",
+          brief: "Run the full suite on instabox in the linked box.",
+        });
+        orchestration.onSend.failures = 2;
+        const ended = yield* record(1, "owner");
+        yield* bots.handleMilestone(ended);
+        assert.lengthOf(orchestration.sent, 0, "the live wake failed");
+        yield* TestClock.adjust("10 seconds");
+        assert.deepStrictEqual(
+          orchestration.sent.map(({ commandId }) => commandId),
+          [`bot-wake:run:${ended.runId}:${leader.id}`],
+        );
+        stall = false;
+        yield* TestClock.adjust("30 seconds");
+      }).pipe(Effect.provide(reactorLayer)),
+    );
+  }).pipe(provideBots(orchestration));
+});
 
 it.effect(
   "startup skips three inherited finished runs and wakes once for a committed completion without a milestone",

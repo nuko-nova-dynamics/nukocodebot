@@ -99,6 +99,7 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import { nukoLaunchEffectProbesLayer } from "../nuko/constitution/verifyEffect.ts";
 import { nukoIsOwnerMessage } from "../nuko/ownerMessage.ts";
 import { resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -508,6 +509,7 @@ const layerIsolatedMcpEnvironment = (options: {
     real: RemoteDelegation.RemoteDelegation["Service"],
     orchestrator: Orchestrator.OrchestratorV2["Service"],
   ) => RemoteDelegation.RemoteDelegation["Service"];
+  readonly withLaunchEffectProbes?: boolean;
 }) => {
   const layerConfig = ServerConfig.layerTest(process.cwd(), {
     prefix: `t3-${options.name}-`,
@@ -583,7 +585,11 @@ const layerIsolatedMcpEnvironment = (options: {
             return options.wrapRemoteDelegation!(real, orchestrator);
           }),
         );
-  return OrchestratorMcpService.layer.pipe(
+  return (
+    options.withLaunchEffectProbes === true
+      ? Layer.merge(OrchestratorMcpService.layer, nukoLaunchEffectProbesLayer)
+      : OrchestratorMcpService.layer
+  ).pipe(
     Layer.provide(layerProviders),
     Layer.provide(layerAdapters),
     Layer.provide(layerThreads),
@@ -3480,7 +3486,13 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                     completionWake: "settled_only",
                   });
                   const parent = yield* orchestrator.getThreadProjection(parentThreadId);
-                  return { taskId: parent.subagents[0]!.id };
+                  return {
+                    taskId: parent.subagents[0]!.id,
+                    remoteChild: {
+                      environmentId: remoteChild.environmentId,
+                      threadId: remoteChild.threadId,
+                    },
+                  };
                 }).pipe(Effect.orDie),
               runStatus: () => Effect.succeed(null),
             }),

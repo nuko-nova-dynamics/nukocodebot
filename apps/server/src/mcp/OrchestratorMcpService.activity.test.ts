@@ -280,6 +280,43 @@ function makeAssistantMessageTimelineRow(input: {
   };
 }
 
+function makeCommandTimelineRow(input: {
+  readonly position: number;
+  readonly sourceThreadId: ThreadId;
+  readonly sourceItemId: TurnItemId;
+  readonly runId: RunId;
+  readonly input: string;
+  readonly output?: string;
+  readonly exitCode?: number;
+}): OrchestrationV2ThreadProjection["visibleTurnItems"][number] {
+  return {
+    position: input.position,
+    visibility: "local",
+    sourceThreadId: input.sourceThreadId,
+    sourceItemId: input.sourceItemId,
+    item: {
+      id: input.sourceItemId,
+      threadId: input.sourceThreadId,
+      runId: input.runId,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: input.position,
+      type: "command_execution",
+      status: "completed",
+      title: null,
+      input: input.input,
+      ...(input.output === undefined ? {} : { output: input.output }),
+      ...(input.exitCode === undefined ? {} : { exitCode: input.exitCode }),
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    },
+  };
+}
+
 function makeSecretRequestItem(input: {
   readonly id: TurnItemId;
   readonly threadId: ThreadId;
@@ -1875,6 +1912,162 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           message: "follow-up",
         });
         expect(sends).toEqual([delegatedChildId]);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("activity timeline items carry structured command input and exit code", () =>
+    Effect.gen(function* () {
+      const shell = makeShell({ threadId: parentThreadId, title: "Parent" });
+      const projection = makeProjection(shell, {
+        runs: [makeRun({ id: activeRunId, ordinal: 1, status: "completed" })],
+      });
+      const commandRow: OrchestrationV2ThreadProjection["visibleTurnItems"][number] = {
+        position: 0,
+        visibility: "local",
+        sourceThreadId: parentThreadId,
+        sourceItemId: TurnItemId.make("turn-item-command"),
+        item: {
+          id: TurnItemId.make("turn-item-command"),
+          threadId: parentThreadId,
+          runId: activeRunId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 0,
+          type: "command_execution",
+          status: "completed",
+          title: null,
+          input: "cd /repo\ninstabox exec box -- vp test run",
+          output: "PASS all tests",
+          exitCode: 0,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        },
+      };
+      const layer = layerService({
+        getTimelinePage: () =>
+          Effect.succeed({
+            items: [commandRow],
+            totalItems: 1,
+            hasMore: false,
+            hasEarlier: false,
+          }),
+        getThreadRecords: () => Effect.succeed(projection),
+        getProjectThreadRecords: () => Effect.succeed(projection),
+        getRunCount: () => Effect.succeed(projection.runs.length),
+        getThreadShell: () => Effect.succeed(shell),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const result = yield* service.readThread(makeScope(), {
+          threadId: parentThreadId,
+          view: "activity",
+        });
+        expect(result.items[0]).toMatchObject({
+          type: "command_execution",
+          commandInputEnd: 2 + "cd /repo\ninstabox exec box -- vp test run".length,
+          exitCode: 0,
+        });
+        expect(result.items[0]?.input).toBeUndefined();
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("activity timeline items redact webhook URL tokens from command input", () =>
+    Effect.gen(function* () {
+      const shell = makeShell({ threadId: parentThreadId, title: "Parent" });
+      const projection = makeProjection(shell, {
+        runs: [makeRun({ id: activeRunId, ordinal: 1, status: "completed" })],
+      });
+      const token = "wJalrXUtnFEMI_K7MDENG-bPxRfiCYEXAMPLEKEY1234";
+      const command = `curl -X POST https://relay.test/v1/hooks/0123456789abcdef/task-1/${token}`;
+      const row = makeCommandTimelineRow({
+        position: 0,
+        sourceThreadId: parentThreadId,
+        sourceItemId: TurnItemId.make("turn-item-command-webhook"),
+        runId: activeRunId,
+        input: command,
+        output: "ok",
+        exitCode: 0,
+      });
+      const layer = layerService({
+        getTimelinePage: () =>
+          Effect.succeed({ items: [row], totalItems: 1, hasMore: false, hasEarlier: false }),
+        getThreadRecords: () => Effect.succeed(projection),
+        getProjectThreadRecords: () => Effect.succeed(projection),
+        getRunCount: () => Effect.succeed(projection.runs.length),
+        getThreadShell: () => Effect.succeed(shell),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const result = yield* service.readThread(makeScope(), {
+          threadId: parentThreadId,
+          view: "activity",
+          maxCharsPerItem: 2_000,
+        });
+        const item = result.items[0]!;
+        expect(item.text).toContain("/v1/hooks/0123456789abcdef/task-1/[withheld]");
+        expect(item.input).toBeUndefined();
+        expect(item.commandInputEnd).toBeGreaterThan(0);
+        expect(JSON.stringify(item)).not.toContain(token);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("activity timeline items keep a large command within budget and page normally", () =>
+    Effect.gen(function* () {
+      const shell = makeShell({ threadId: parentThreadId, title: "Parent" });
+      const projection = makeProjection(shell, {
+        runs: [makeRun({ id: activeRunId, ordinal: 1, status: "completed" })],
+      });
+      const command = `cat <<'EOF' > /tmp/big.txt\n${"line of test output\n".repeat(1_500)}EOF`;
+      expect(Buffer.byteLength(command, "utf8")).toBeGreaterThan(30_000);
+      const commandItemId = TurnItemId.make("turn-item-command-large");
+      const row = makeCommandTimelineRow({
+        position: 0,
+        sourceThreadId: parentThreadId,
+        sourceItemId: commandItemId,
+        runId: activeRunId,
+        input: command,
+        output: "done",
+        exitCode: 0,
+      });
+      const layer = layerService({
+        getTimelinePage: () =>
+          Effect.succeed({ items: [row], totalItems: 1, hasMore: false, hasEarlier: false }),
+        getThreadRecords: () => Effect.succeed(projection),
+        getProjectThreadRecords: () => Effect.succeed(projection),
+        getRunCount: () => Effect.succeed(projection.runs.length),
+        getThreadShell: () => Effect.succeed(shell),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        let textOffset = 0;
+        let pages = 0;
+        while (true) {
+          pages += 1;
+          const result = yield* service.readThread(makeScope(), {
+            threadId: parentThreadId,
+            view: "activity",
+            itemId: commandItemId,
+            maxCharsPerItem: 50_000,
+            textOffset,
+          });
+          const item = result.items[0]!;
+          expect(Buffer.byteLength(JSON.stringify(item), "utf8")).toBeLessThanOrEqual(30_000);
+          expect(item.input).toBeUndefined();
+          expect(item.commandInputEnd).toBe(2 + command.length);
+          if (!item.textTruncated) break;
+          const nextOffset = item.nextTextOffset ?? 0;
+          expect(nextOffset - textOffset).toBeGreaterThan(1_000);
+          textOffset = nextOffset;
+          expect(pages).toBeLessThan(10);
+        }
+        expect(pages).toBeGreaterThan(1);
       }).pipe(Effect.provide(layer));
     }),
   );

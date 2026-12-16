@@ -37,6 +37,7 @@ import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
 import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
 import { nukoGuardThreadLaunch } from "../nuko/constitution/preAction.ts"; // nuko:
+import { nukoRegisterLaunchEffectProbe } from "../nuko/constitution/verifyEffect.ts"; // nuko:
 
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
@@ -105,7 +106,16 @@ export class RemoteDelegation extends Context.Service<
           readonly environmentId: EnvironmentId;
         };
       },
-    ) => Effect.Effect<{ readonly taskId: NodeId }, OrchestratorMcpFailure>;
+    ) => Effect.Effect<
+      {
+        readonly taskId: NodeId;
+        readonly remoteChild: {
+          readonly environmentId: EnvironmentId;
+          readonly threadId: ThreadId;
+        };
+      }, // nuko:
+      OrchestratorMcpFailure
+    >;
     /**
      * A `t3_thread_send` there that started or queued a run on the thread of
      * one of this thread's tasks that has its result: like a follow-up to a
@@ -492,7 +502,20 @@ const make = Effect.gen(function* () {
         });
       }
       yield* followOne(scope.thread.threadId, taskId).pipe(Effect.forkIn(followers));
-      return { taskId };
+      if (parent.thread.botConfig != null) {
+        yield* nukoRegisterLaunchEffectProbe({
+          callerIsBot: true,
+          botThreadId: parent.thread.id,
+          workerEnvironmentId: remoteChild.environmentId,
+          workerThreadId: remoteChild.threadId,
+          workerTitle: title,
+          brief: task,
+        });
+      } // nuko:
+      return {
+        taskId,
+        remoteChild: { environmentId: remoteChild.environmentId, threadId: remoteChild.threadId },
+      };
     },
   );
 
