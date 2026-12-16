@@ -7,7 +7,9 @@ import {
   type NukoQuestionAnswerInput,
   type NukoQuestionAnswerResult,
   type NukoQuestionReplyInput,
+  type OrchestrationV2TurnItem,
   type ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
@@ -71,12 +73,50 @@ const draftCard = (questionId: string): NukoBotQuestion => ({
 });
 
 /** The Bot's chat with one draft card, whose answers the fake server records and settles. */
-async function openDraftChat(name: string, card: NukoBotQuestion) {
+async function openDraftChat(
+  name: string,
+  card: NukoBotQuestion,
+  options?: {
+    readonly timeline?: boolean;
+    readonly contacts?: ReadonlyArray<{ readonly name: string; readonly address: string }>;
+  },
+) {
   const style = document.createElement("style");
   style.textContent = stylesheet;
   document.head.append(style);
+  const base = threadWithHistory(name, 1);
+  const anchor = base.items[0]!;
+  const timelineItem: OrchestrationV2TurnItem = {
+    id: TurnItemId.make(`${name}-ask`),
+    threadId: base.id,
+    runId: anchor.runId,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: base.items.length,
+    status: "completed",
+    title: null,
+    startedAt: anchor.startedAt,
+    completedAt: anchor.completedAt,
+    updatedAt: anchor.updatedAt,
+    type: "dynamic_tool",
+    toolName: "mcp__t3-code__t3_bot_ask",
+    input: null,
+    output: {
+      nukoChat: {
+        kind: "question",
+        questionId: card.questionId,
+        question: card.question,
+        options: card.options,
+        ...(card.draft === undefined ? {} : { draft: card.draft }),
+      },
+    },
+  };
   const bot = {
-    ...threadWithHistory(name, 1),
+    ...base,
+    ...(options?.timeline === true ? { items: [...base.items, timelineItem] } : {}),
     title: "Nico",
     botConfig: { enabled: true as const, muteChildren: false },
   };
@@ -114,7 +154,9 @@ async function openDraftChat(name: string, card: NukoBotQuestion) {
     }),
   );
   const contacts = answerRpc(NUKO_BOT_CHAT_WS_METHODS.draftContacts, () =>
-    Effect.succeed({ contacts: [{ name: "Ana Ruiz", address: "ana.ruiz@example.com" }] }),
+    Effect.succeed({
+      contacts: options?.contacts ?? [{ name: "Ana Ruiz", address: "ana.ruiz@example.com" }],
+    }),
   );
   const answers: Array<NukoQuestionAnswerInput> = [];
   const answerHandler = answerRpc(
@@ -264,6 +306,84 @@ describe("Bot draft card", () => {
     await expect.element(page.getByText("Sent from my phone.")).toBeVisible();
     await expect.element(page.getByRole("textbox", { name: "Email body" })).not.toBeInTheDocument();
     expect(ctx.answers).toEqual([]);
+  });
+
+  it("keeps every contact suggestion clickable on a draft card inside the chat timeline", async () => {
+    const contacts = [
+      { name: "Ana Alvarez", address: "ana.alvarez@example.com" },
+      { name: "Ana Brown", address: "ana.brown@example.com" },
+      { name: "Ana Chen", address: "ana.chen@example.com" },
+      { name: "Ana Diaz", address: "ana.diaz@example.com" },
+      { name: "Ana Evans", address: "ana.evans@example.com" },
+      { name: "Ana Zhang", address: "ana.zhang@example.com" },
+    ];
+    const mailDraft: NukoBotDraft = {
+      kind: "email",
+      to: "(no recipient)",
+      body: "Hi",
+      subject: "Hi",
+      mail: {
+        from: { mailboxId: "mb_outlook", address: "alex@acme.test" },
+        to: [],
+      },
+    };
+    const timelineCard: NukoBotQuestion = {
+      ...draftCard("draft-timeline-suggestions"),
+      question: "Send this email to Acme Fitness?",
+      unanchored: false,
+      aboveComposer: undefined,
+      draft: mailDraft,
+    };
+    await using ctx = await openDraftChat("bot-draft-timeline", timelineCard, {
+      timeline: true,
+      contacts,
+    });
+    await expect
+      .element(page.getByRole("group", { name: "Email draft: Send this email to Acme Fitness?" }))
+      .toBeVisible();
+    const card = ctx.card();
+    await expect.element(card.getByRole("textbox", { name: "Email body" })).toBeVisible();
+    const field = card.getByRole("combobox", { name: "To" });
+    for (const contact of [...contacts].reverse()) {
+      await userEvent.type(field, "ana");
+      await expect
+        .element(page.getByRole("option", { name: new RegExp(contact.name) }))
+        .toBeVisible();
+      await userEvent.click(page.getByRole("option", { name: new RegExp(contact.name) }));
+    }
+    for (const contact of contacts) {
+      await expect.element(card.getByText(contact.address)).toBeVisible();
+    }
+  });
+
+  it("keeps contact suggestions open when Alex clicks the focused recipient field", async () => {
+    const mailDraft: NukoBotDraft = {
+      kind: "email",
+      to: "(no recipient)",
+      body: "Hi",
+      subject: "Hi",
+      mail: {
+        from: { mailboxId: "mb_outlook", address: "alex@acme.test" },
+        to: [],
+      },
+    };
+    await using ctx = await openDraftChat(
+      "bot-draft-field-click",
+      {
+        ...draftCard("draft-field-click"),
+        question: "Send this email?",
+        draft: mailDraft,
+      },
+      { contacts: [{ name: "Ana Ruiz", address: "ana.ruiz@example.com" }] },
+    );
+    await expect.element(page.getByRole("combobox", { name: "To" })).toBeVisible();
+    const card = ctx.card();
+    const field = card.getByRole("combobox", { name: "To" });
+    await userEvent.type(field, "ana");
+    await expect.element(page.getByRole("option", { name: /Ana Ruiz/ })).toBeVisible();
+    await userEvent.click(field);
+    await userEvent.type(field, "a");
+    await expect.element(page.getByRole("option", { name: /Ana Ruiz/ })).toBeVisible();
   });
 
   it("sends an email with the mailbox, recipients and files Alex left on the card", async () => {

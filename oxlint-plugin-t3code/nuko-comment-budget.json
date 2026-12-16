@@ -660,7 +660,7 @@
   "apps/server/src/nuko/script/heartbeatTick.ts": 9,
   "apps/server/src/nuko/script/protocol.ts": 19,
   "apps/server/src/nuko/script/sandbox.test.ts": 4,
-  "apps/server/src/nuko/script/sandbox.ts": 33,
+  "apps/server/src/nuko/script/sandbox.ts": 32,
   "apps/server/src/nuko/script/store.ts": 20,
   "apps/server/src/nuko/script/switch.ts": 1,
   "apps/server/src/nuko/script/tool.ts": 9,
