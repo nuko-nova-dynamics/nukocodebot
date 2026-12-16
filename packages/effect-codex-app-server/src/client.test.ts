@@ -1,9 +1,14 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- the production NodeSink writes to a Node Writable
+import * as NodeStream from "node:stream";
+
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -11,13 +16,15 @@ import * as References from "effect/References";
 import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stdio from "effect/Stdio";
+import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeSink from "@effect/platform-node/NodeSink";
 import { assert, expect, it } from "@effect/vitest";
 
 import * as CodexClient from "./client.ts";
-import { makeInMemoryStdio } from "./_internal/stdio.ts";
+import { makeChildStdio, makeInMemoryStdio } from "./_internal/stdio.ts";
 import * as CodexError from "./errors.ts";
 import * as CodexReplay from "./replay.ts";
 
@@ -275,6 +282,72 @@ it.layer(NodeServices.layer)("effect-codex-app-server client", (it) => {
       yield* Queue.end(input);
       const exit = yield* Deferred.await(reply).pipe(Effect.exit);
       assert.isTrue(Exit.isFailure(exit));
+    }),
+  );
+
+  const makeNodeSinkStdin = Effect.gen(function* () {
+    const input = yield* Queue.unbounded<Uint8Array, Cause.Done<void>>();
+    const callbacks: Array<(error?: Error | null) => void> = [];
+    const writeStarted = yield* Deferred.make<void>();
+    const stdin = new NodeStream.Writable({
+      write(_chunk, _encoding, callback) {
+        callbacks.push(callback);
+        Deferred.doneUnsafe(writeStarted, Exit.void);
+      },
+    });
+    const stdio = makeChildStdio(
+      {
+        stdin: NodeSink.fromWritable({
+          evaluate: () => stdin,
+          onError: (cause) =>
+            PlatformError.systemError({ _tag: "Unknown", module: "test", method: "write", cause }),
+        }),
+        stdout: Stream.fromQueue(input),
+      },
+      Effect.void,
+    );
+    const client = yield* CodexClient.make(stdio);
+    const replied = yield* Deferred.make<Deferred.Deferred<void, CodexError.CodexAppServerError>>();
+    yield* client.handleServerRequest("item/tool/requestUserInput", (_payload, reply) =>
+      Deferred.succeed(replied, reply).pipe(Effect.as({ answers: {} })),
+    );
+    yield* Queue.offer(
+      input,
+      new TextEncoder().encode(
+        `${JSON.stringify({
+          id: 7,
+          method: "item/tool/requestUserInput",
+          params: {
+            isBlocking: true,
+            itemId: "item-1",
+            threadId: "thread-1",
+            turnId: "turn-1",
+            questions: [],
+          },
+        })}\n`,
+      ),
+    );
+    const reply = yield* Deferred.await(replied);
+    yield* Deferred.await(writeStarted);
+    yield* Effect.yieldNow;
+    return { reply, finishWrite: (error?: Error) => callbacks.shift()?.(error) };
+  });
+
+  it.effect("settles a reply only when the Node stdin write callback succeeds", () =>
+    Effect.gen(function* () {
+      const { reply, finishWrite } = yield* makeNodeSinkStdin;
+      assert.isFalse(yield* Deferred.isDone(reply));
+      finishWrite();
+      assert.isTrue(Exit.isSuccess(yield* Deferred.await(reply).pipe(Effect.exit)));
+    }),
+  );
+
+  it.effect("fails a reply whose Node stdin write callback fails after write() returned", () =>
+    Effect.gen(function* () {
+      const { reply, finishWrite } = yield* makeNodeSinkStdin;
+      assert.isFalse(yield* Deferred.isDone(reply));
+      finishWrite(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+      assert.isTrue(Exit.isFailure(yield* Deferred.await(reply).pipe(Effect.exit)));
     }),
   );
 
