@@ -7,6 +7,7 @@ import {
 } from "../nuko/restartQueuedMessages.ts"; // nuko:
 import { nukoQuestionAnswerContext } from "../nuko/questionAnswerPrompt.ts"; // nuko:
 import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
+import { nukoForcePortableFork } from "../nuko/forkAuthority.ts"; // nuko:
 import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
@@ -10922,8 +10923,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               sourceBusy: sourceRunsAfterFork.some(isActiveRun),
             }),
           );
-    const canResolveForkNatively = forkExecution === "native_fork";
-    const requiresPortableFork = forkExecution === "portable_context";
+    const nativeForkHistoryItems =
+      forkExecution !== "native_fork" || sourceProjection === null || sourceRun === null
+        ? []
+        : yield* readForkHistoryItems(
+            projectionStore,
+            sourceProjection,
+            sourceRun,
+            projection.thread,
+          ).pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestratorProjectionError({ threadId: sourceProjection.thread.id, cause }),
+            ),
+          );
+    // nuko: a native fork inherits the provider session's raw Bot authority lines.
+    const forcedPortableFork = nukoForcePortableFork({
+      execution: forkExecution,
+      history: nativeForkHistoryItems,
+    });
+    if (forcedPortableFork) {
+      yield* mapDispatchError(command)(
+        commandPolicy.ensureContextHandoff({
+          commandId: command.commandId,
+          threadId: command.threadId,
+          providerInstanceId: modelSelection.instanceId,
+          capabilities,
+          strategy: "full_thread_summary",
+        }),
+      );
+    }
+    const canResolveForkNatively = forkExecution === "native_fork" && !forcedPortableFork;
+    const requiresPortableFork = forkExecution === "portable_context" || forcedPortableFork;
 
     if (canResolveForkNatively) {
       yield* mapDispatchError(command)(
@@ -14118,6 +14149,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       };
       const emitEvent = emit(events, command);
       const requestNode = context.node;
+      const answerSender = (yield* nukoQuestionAnswerContext(answers, providerSession?.driver))
+        .sender; // nuko:
       // A live answer already reached the agent; clients fold its record into the question card.
       // Without a stamped responder the answer stays only on the question, not as anyone's message.
       const userReply =
@@ -14127,15 +14160,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               text: command.feedback,
               createdBy: "user" as const,
               creationSource: "server" as const,
+              ...answerSender, // nuko:
             }
           : runtimeRequest.responseCapability.type === "live" &&
               replies.length > 0 &&
-              command.createdBy !== undefined
+              (command.createdBy !== undefined || answerSender !== undefined) // nuko:
             ? {
                 messageId: MessageId.make(`async-answer:${command.requestId}`),
                 text: replies.join("\n\n"),
-                createdBy: command.createdBy,
+                createdBy: command.createdBy ?? ("user" as const), // nuko:
                 creationSource: command.creationSource ?? "server",
+                ...answerSender, // nuko:
               }
             : undefined;
       if (userReply !== undefined) {
@@ -14158,6 +14193,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             streaming: false,
             createdBy: userReply.createdBy,
             creationSource: userReply.creationSource,
+            ...(userReply.senderThreadId === undefined
+              ? {}
+              : { senderThreadId: userReply.senderThreadId }), // nuko:
+            ...(userReply.linkedSender === undefined
+              ? {}
+              : { linkedSender: userReply.linkedSender }), // nuko:
+            ...(userReply.nukoBotTurn === undefined ? {} : { nukoBotTurn: userReply.nukoBotTurn }), // nuko:
             createdAt: now,
             updatedAt: now,
           },
@@ -14197,6 +14239,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             attachments: [],
             createdBy: userReply.createdBy,
             creationSource: userReply.creationSource,
+            ...(userReply.senderThreadId === undefined
+              ? {}
+              : { senderThreadId: userReply.senderThreadId }), // nuko:
+            ...(userReply.linkedSender === undefined
+              ? {}
+              : { linkedSender: userReply.linkedSender }), // nuko:
+            ...(userReply.nukoBotTurn === undefined ? {} : { nukoBotTurn: userReply.nukoBotTurn }), // nuko:
           },
         });
       }
