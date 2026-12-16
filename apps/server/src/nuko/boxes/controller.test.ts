@@ -15,7 +15,12 @@ import * as TestClock from "effect/testing/TestClock";
 
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import { type BoxControllerDeps, cloneFolder, makeBoxController } from "./controller.ts";
+import {
+  boxSnapshot,
+  type BoxControllerDeps,
+  cloneFolder,
+  makeBoxController,
+} from "./controller.ts";
 import { loginShell } from "./boxShell.ts";
 import { boxThreadsCommand, closeBoxCommand, openBoxCommand } from "./boxThreads.ts";
 import { ensureLifetimeTables, updateLifetime } from "./lifetimeStore.ts";
@@ -82,6 +87,7 @@ const fakeInstabox = (
   options: {
     readonly workers?: number;
     readonly createFails?: boolean;
+    readonly createFailure?: InstaboxError;
     readonly lookupFails?: boolean;
   } = {},
 ) => {
@@ -91,6 +97,7 @@ const fakeInstabox = (
     create: (input) =>
       Effect.suspend(() => {
         calls.push({ op: "create", args: input });
+        if (options.createFailure !== undefined) return Effect.fail(options.createFailure);
         if (options.createFails === true)
           return Effect.fail(new InstaboxError({ op: "create", message: "quota exceeded" }));
         listed.push(box({ name: input.name, metadata: { ...input.metadata } }));
@@ -174,6 +181,7 @@ const harness = Effect.fn(function* (
     readonly runId?: RunId;
     readonly spendStopUsd?: number;
     readonly maxLiveBoxes?: number;
+    readonly snapshot?: string;
     readonly fork?: BoxControllerDeps["fork"];
   } = {},
 ) {
@@ -240,6 +248,7 @@ const harness = Effect.fn(function* (
     fork: options.fork ?? ((effect) => effect),
     spendStopUsd: options.spendStopUsd ?? 5,
     maxLiveBoxes: options.maxLiveBoxes ?? MAX_LIVE_BOXES,
+    snapshot: options.snapshot ?? "nuko-worker",
     identify: (environmentId, self) =>
       Effect.sync(() => void identified.push({ environmentId, ...self })),
     deliver: (_request, place) =>
@@ -319,6 +328,61 @@ it.effect("makes a box, links it with full access, launches there and wakes the 
     assert.isTrue(isManagedBox(boxEnv));
     assert.equal(wakes[0]?.outcome, "completed");
     assert.include(wakes[0]?.text ?? "", "t3-thread://box-thread");
+    managedBoxes.clear();
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("the box pairing command resolves Node from the checkout's engines pin", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    let pairScript = "";
+    const client: InstaboxClientShape = {
+      ...instabox.client,
+      ssh: (id, command, timeoutMs) =>
+        Effect.suspend(() => {
+          const script = loginScript(command);
+          if (script.includes(" pair ")) pairScript = script;
+          return instabox.client.ssh(id, command, timeoutMs);
+        }),
+    };
+    const { controller } = yield* harness(client);
+    yield* controller.launch(request());
+    assert.notInclude(pairScript, "26.13.1");
+    assert.notMatch(pairScript, /node-versions\/v\d/);
+    assert.include(pairScript, `"node": *"\\([^"]*\\)"`);
+    assert.include(pairScript, `node-versions/v$pin/installation/bin/node`);
+    assert.include(pairScript, `mise/installs/node/$pin/bin/node`);
+    assert.include(pairScript, `"$node_bin" apps/server/dist/bin.mjs pair`);
+    managedBoxes.clear();
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a missing worker snapshot is named, and NUKO_BOX_SNAPSHOT picks another", () =>
+  Effect.gen(function* () {
+    const missing = fakeInstabox({
+      createFailure: new InstaboxError({
+        op: "create",
+        code: "not_found",
+        message: "snapshot nuko-worker not found",
+      }),
+    });
+    const { controller, sql, wakes } = yield* harness(missing.client);
+    yield* controller.launch(request());
+    const row = yield* readBox(sql, "box-req-1");
+    assert.equal(row?.state, "failed");
+    assert.include(row?.last_error ?? "", 'No worker snapshot "nuko-worker" in this instabox org');
+    assert.include(row?.last_error ?? "", "NUKO_BOX_SNAPSHOT");
+    assert.include(wakes[0]?.text ?? "", "NUKO_BOX_SNAPSHOT");
+
+    const custom = fakeInstabox();
+    const { controller: withSnapshot } = yield* harness(custom.client, { snapshot: "my-worker" });
+    yield* withSnapshot.launch(request({ requestId: "box-req-2" }));
+    const created = custom.calls.find((call) => call.op === "create")?.args as {
+      snapshot: string;
+    };
+    assert.equal(created.snapshot, "my-worker");
+    assert.equal(boxSnapshot({ NUKO_BOX_SNAPSHOT: " team-worker " }), "team-worker");
+    assert.equal(boxSnapshot({}), "nuko-worker");
     managedBoxes.clear();
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

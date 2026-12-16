@@ -26,7 +26,7 @@ import type {
   McpThreadInvocationScope,
 } from "../../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
-import { type InstaboxClientShape, type InstaboxError, redact } from "./instabox.ts";
+import { InstaboxError, type InstaboxClientShape, redact } from "./instabox.ts";
 import { type BoxShellResult, runOnBox, shellWord } from "./boxShell.ts";
 import { boxSpec, limitRefusal, liveBoxCount } from "./limits.ts";
 import { managedBoxes } from "./registry.ts";
@@ -36,7 +36,10 @@ import { makeBoxSettle } from "./boxThreads.ts";
 import { formatLaunchedAs } from "../constitution/preAction.ts";
 import { todaySpendUsd } from "./usage.ts";
 
-const BOX_SNAPSHOT = "nuko-worker";
+const DEFAULT_BOX_SNAPSHOT = "nuko-worker";
+
+export const boxSnapshot = (env: Readonly<Record<string, string | undefined>>) =>
+  env.NUKO_BOX_SNAPSHOT?.trim() || DEFAULT_BOX_SNAPSHOT;
 /** nginx on the box puts the public host name back for Nuko on 4773 (see the fleet runbook). */
 const BOX_PORT = 4774;
 const AUTO_SUSPEND = "10m";
@@ -50,7 +53,6 @@ const REPOSITORY_WAIT_MS = 3 * 60_000;
 const REPOSITORY_PROBE_TIMEOUT_MS = 60_000;
 const CLONE_ATTEMPTS = 3;
 const CLONE_BACKOFF = [Duration.seconds(10), Duration.seconds(30)] as const;
-const BOX_NODE = "/data/home/.local/share/fnm/node-versions/v26.13.1/installation/bin/node";
 const BOX_HOME = "/data/home";
 const PAIR_SCOPES =
   "orchestration:read orchestration:operate settings:write providers:manage environment:maintain preview:operate diagnostics:read terminal:read terminal:operate filesystem:read filesystem:write source-control:write access:read access:write relay:read relay:write relay:configure".split(
@@ -171,6 +173,7 @@ export interface BoxControllerDeps {
   readonly fork: (effect: Effect.Effect<void>) => Effect.Effect<void>;
   readonly spendStopUsd: number;
   readonly maxLiveBoxes: number;
+  readonly snapshot?: string | undefined;
   /** The daily stop counts every worker box in the org: the spend watcher runs here. */
   readonly orgWideSpend?: boolean;
   /**
@@ -265,7 +268,16 @@ const pairingCodeFrom = (stdout: string) => {
 };
 
 const pairCommand = (label: string) =>
-  `cd ~/.nuko/current && ${BOX_NODE} apps/server/dist/bin.mjs pair --base-dir ${BOX_HOME}/.nuko --label ${label} --ttl 10m ${PAIR_SCOPES.map((scope) => `--scope ${scope}`).join(" ")} 2>/dev/null | sed -n 's/^Pairing URL: //p' | head -1`;
+  [
+    "cd ~/.nuko/current",
+    `pin=$(sed -n 's/.*"node": *"\\([^"]*\\)".*/\\1/p' package.json | head -n 1)`,
+    `want=`,
+    `case "$pin" in ""|*[!0-9.]*) ;; *) want="v$pin";; esac`,
+    "node_bin=",
+    `for candidate in "$HOME/.local/share/fnm/node-versions/v$pin/installation/bin/node" "$HOME/.local/share/mise/installs/node/$pin/bin/node" "$HOME/.local/share/vite-plus/js_runtime/node/$pin/bin/node" "$HOME/.nvm/versions/node/v$pin/bin/node" "$HOME/.asdf/installs/nodejs/$pin/bin/node" "$HOME/.local/share/fnm/aliases/default/bin/node" "$(command -v node 2>/dev/null)"; do if [ -z "$node_bin" ] && [ -n "$candidate" ] && [ -x "$candidate" ] && { [ -z "$want" ] || [ "$("$candidate" -v 2>/dev/null)" = "$want" ]; }; then node_bin="$candidate"; fi; done`,
+    `[ -n "$node_bin" ] || node_bin=$(command -v node 2>/dev/null)`,
+    `[ -n "$node_bin" ] && "$node_bin" apps/server/dist/bin.mjs pair --base-dir ${BOX_HOME}/.nuko --label ${label} --ttl 10m ${PAIR_SCOPES.map((scope) => `--scope ${scope}`).join(" ")} 2>/dev/null | sed -n 's/^Pairing URL: //p' | head -1`,
+  ].join("\n");
 
 /**
  * Asks the repository for its HEAD with the box's GitHub credential: it answers only once the
@@ -509,25 +521,39 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
   const makeBox = Effect.fn("Nuko.boxMake")(function* (row: BoxRow) {
     const id = row.id;
     yield* setStep(id, "create");
+    const snapshot = deps.snapshot ?? DEFAULT_BOX_SNAPSHOT;
     const created = yield* instaboxStep(
       "create",
-      instabox.create({
-        name: row.box_name,
-        snapshot: BOX_SNAPSHOT,
-        idempotencyKey: id,
-        autoSuspend: AUTO_SUSPEND,
-        metadata: {
-          role: "nuko-worker",
-          "managed-by": "nuko",
-          "owner-env": deps.ownerEnvironmentId,
-          thread: row.parent_thread_id ?? row.caller_thread_id,
-          "nuko-request": id,
-          "expires-at": row.expires_at,
-          ...(row.parent_environment_id === null
-            ? {}
-            : { "parent-env": row.parent_environment_id }),
-        },
-      }),
+      instabox
+        .create({
+          name: row.box_name,
+          snapshot,
+          idempotencyKey: id,
+          autoSuspend: AUTO_SUSPEND,
+          metadata: {
+            role: "nuko-worker",
+            "managed-by": "nuko",
+            "owner-env": deps.ownerEnvironmentId,
+            thread: row.parent_thread_id ?? row.caller_thread_id,
+            "nuko-request": id,
+            "expires-at": row.expires_at,
+            ...(row.parent_environment_id === null
+              ? {}
+              : { "parent-env": row.parent_environment_id }),
+          },
+        })
+        .pipe(
+          Effect.mapError((error) =>
+            error.code === "not_found" || /snapshot/i.test(error.message)
+              ? new InstaboxError({
+                  op: error.op,
+                  code: error.code,
+                  message: `No worker snapshot "${snapshot}" in this instabox org: build it, or set NUKO_BOX_SNAPSHOT to your snapshot's name. (${error.message})`,
+                  cause: error.cause,
+                })
+              : error,
+          ),
+        ),
     );
     yield* updateBox(sql, id, { box_id: created.id });
 

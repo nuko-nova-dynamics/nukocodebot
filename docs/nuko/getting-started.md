@@ -96,7 +96,7 @@ Without it, Bots can't read or save secrets by name and say so. To turn it on, p
 
 ### instabox worker boxes
 
-Without it, box tools say "instabox is not set up on this machine" and nothing polls instabox. Worker boxes need the `instabox` CLI signed in and a `nuko-worker` snapshot in your instabox org. There is no member-ready recipe for that snapshot yet, so treat boxes as not available for now. Workers on your own machine work without them.
+Without it, box tools say "instabox is not set up on this machine" and nothing polls instabox. Worker boxes need the `instabox` CLI signed in and a `nuko-worker` snapshot in your instabox org, or set `NUKO_BOX_SNAPSHOT` to another snapshot name. The snapshot must have the Node version in its checkout's `package.json` `engines.node` installed through fnm, mise, vite-plus, nvm or asdf, or on `PATH`; box commands resolve it from that pin rather than a fixed version path. There is no member-ready recipe for that snapshot yet, so treat boxes as not available for now. Workers on your own machine work without them.
 
 ### Machine names in memory scope
 
