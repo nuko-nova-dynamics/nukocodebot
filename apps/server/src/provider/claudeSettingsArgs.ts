@@ -124,10 +124,14 @@ function ruleRoot(cwd: string, platform: NodeJS.Platform | undefined): string | 
 
 export class ClaudeSettingsRuleError extends Schema.TaggedError<ClaudeSettingsRuleError>()(
   "ClaudeSettingsRuleError",
-  { cwd: Schema.String },
+  { cwd: Schema.String, reason: Schema.Literals(["characters", "unc"]) },
 ) {
   override get message() {
-    return `Cannot keep Read(/...) or Edit(/...) rules for the working directory ${this.cwd}: a rule cannot express it. Write those rules as //absolute paths.`;
+    const advice =
+      this.reason === "unc"
+        ? "Use a mapped drive or local folder, or drop the Read(...) and Edit(...) rules."
+        : "Run Claude from a folder without *, ? or \\.";
+    return `Cannot keep Read(/...) or Edit(/...) rules for the working directory ${this.cwd}: a rule cannot express it. ${advice}`;
   }
 }
 
@@ -148,8 +152,11 @@ function anchorPathRules(
   const root = cwd === undefined ? undefined : ruleRoot(cwd, platform);
   // No rule form (a UNC path), or characters Claude Code ignores escaped: a deny rule would
   // be dropped silently, so the launch stops instead.
-  if (root === undefined || /[*?\\]/.test(root)) {
-    throw new ClaudeSettingsRuleError({ cwd: cwd ?? "(unknown)" });
+  if (root === undefined) {
+    throw new ClaudeSettingsRuleError({ cwd: cwd ?? "(unknown)", reason: "unc" });
+  }
+  if (/[*?\\]/.test(root)) {
+    throw new ClaudeSettingsRuleError({ cwd: cwd ?? "(unknown)", reason: "characters" });
   }
   const literal = root.replace(/[[\]]/g, "\\$&");
   const anchored = (rules: unknown) =>
