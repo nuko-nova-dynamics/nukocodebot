@@ -5460,6 +5460,73 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
     }).pipe(Effect.scoped),
   );
 
+  it.effect("ungroups a worker or a moved leader's workers when moving to another project", () =>
+    Effect.gen(function* () {
+      const workspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const destination = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-group-move-" });
+      const newProjectId = ProjectId.make("move-group-destination");
+      yield* projects.create({
+        commandId: CommandId.make("move-group-project"),
+        projectId: newProjectId,
+        title: "Destination",
+        workspaceRoot: destination,
+      });
+      const { folder, createThread } = yield* setup("group-move");
+      const target = { type: "project", projectId: newProjectId } as const;
+      const group = (threadId: ThreadId, groupedUnderThreadId: ThreadId) =>
+        orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`group:${threadId}`),
+          threadId,
+          groupedUnderThreadId,
+        });
+
+      const leaderA = yield* createThread("leader-a", folder);
+      const workerA = yield* createThread("worker-a", folder);
+      yield* group(workerA, leaderA);
+      assert.deepEqual(yield* workspace.moveWorkspace({ threadId: workerA, target }), {
+        projectId: newProjectId,
+        cwd: destination,
+        leftGroup: true,
+      });
+      assert.isNull((yield* shellOf(workerA))?.groupedUnderThreadId ?? null);
+      assert.equal((yield* shellOf(leaderA))?.projectId, SCRATCH_PROJECT_ID);
+
+      const leaderB = yield* createThread("leader-b", folder);
+      const workerB = yield* createThread("worker-b", folder);
+      yield* group(workerB, leaderB);
+      assert.deepEqual(yield* workspace.moveWorkspace({ threadId: leaderB, target }), {
+        projectId: newProjectId,
+        cwd: destination,
+        ungroupedWorkers: 1,
+      });
+      assert.equal((yield* shellOf(leaderB))?.projectId, newProjectId);
+      assert.equal((yield* shellOf(workerB))?.projectId, SCRATCH_PROJECT_ID);
+      assert.isNull((yield* shellOf(workerB))?.groupedUnderThreadId ?? null);
+
+      const launched = ThreadId.make("promotion-group-move-launched");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "agent",
+        creationSource: "mcp",
+        commandId: CommandId.make("promotion-group-move-launched-create"),
+        threadId: launched,
+        projectId: SCRATCH_PROJECT_ID,
+        title: "Launched from the left-behind worker",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: folder,
+        groupedUnderThreadId: workerB,
+      });
+      assert.equal((yield* shellOf(launched))?.groupedUnderThreadId, workerB);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("keeps a Bot's thread in its project", () =>
     Effect.gen(function* () {
       const workspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;

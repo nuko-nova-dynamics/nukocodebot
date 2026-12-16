@@ -61,7 +61,12 @@ export class ThreadWorkspaceService extends Context.Service<
       readonly threadId: ThreadId;
       readonly target: ThreadWorkspaceDestination;
     }) => Effect.Effect<
-      { readonly projectId: ProjectId; readonly cwd: string },
+      {
+        readonly projectId: ProjectId;
+        readonly cwd: string;
+        readonly leftGroup?: boolean; // nuko:
+        readonly ungroupedWorkers?: number;
+      },
       ThreadWorkspaceError
     >;
     /**
@@ -378,6 +383,29 @@ const make = Effect.gen(function* () {
             Effect.mapError(fail("Could not create a No project folder.")),
           );
       }
+      let leftGroup = false; // nuko:
+      let ungroupedWorkers = 0;
+      if (projectId !== thread.projectId && thread.botConfig == null) {
+        if (thread.groupedUnderThreadId != null) {
+          const leader = yield* threads
+            .getThreadShell(thread.groupedUnderThreadId)
+            .pipe(Effect.mapError(fail("Could not read the thread's group.")));
+          if (leader !== null && leader.botConfig == null && leader.projectId !== projectId) {
+            leftGroup = true;
+          }
+        } else {
+          const snapshot = yield* threads
+            .getShellSnapshot()
+            .pipe(Effect.mapError(fail("Could not read the grouped threads.")));
+          ungroupedWorkers = [...snapshot.threads, ...snapshot.archivedThreads].filter(
+            (candidate) =>
+              candidate.id !== threadId &&
+              candidate.groupedUnderThreadId === threadId &&
+              candidate.botConfig == null &&
+              candidate.projectId !== projectId,
+          ).length;
+        }
+      }
       const commandId = CommandId.make(`thread-workspace-move:${yield* randomId}`);
       yield* Effect.uninterruptible(
         Effect.gen(function* () {
@@ -403,7 +431,12 @@ const make = Effect.gen(function* () {
             );
         }),
       );
-      return { projectId, cwd: worktreePath ?? project.workspaceRoot };
+      return {
+        projectId,
+        cwd: worktreePath ?? project.workspaceRoot,
+        ...(leftGroup ? { leftGroup: true } : {}), // nuko:
+        ...(ungroupedWorkers > 0 ? { ungroupedWorkers } : {}),
+      };
     },
     (effect, input) => moves.withLock(input.threadId, effect),
   );

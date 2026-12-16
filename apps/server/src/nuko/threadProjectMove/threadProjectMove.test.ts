@@ -162,6 +162,7 @@ const appThread = (
     readonly archived?: boolean;
     readonly bot?: boolean;
     readonly rooted?: boolean;
+    readonly groupedUnder?: ThreadId;
   } = {},
 ): OrchestrationV2AppThread => {
   const threadId = ThreadId.make(id);
@@ -196,6 +197,7 @@ const appThread = (
     lastVisitedAt: null,
     deletedAt: null,
     ...(options.bot === true ? { botConfig: { enabled: true, muteChildren: false } } : {}),
+    ...(options.groupedUnder === undefined ? {} : { groupedUnderThreadId: options.groupedUnder }),
   };
 };
 
@@ -413,6 +415,56 @@ it.effect("moves 516 threads, archives them, and the emptied project deletes wit
         AND json_extract(payload_json, '$.branch') = 'nuko/' || thread_id
     `;
     assert.equal(worktrees[0]?.count, 516);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("ungroups a moved worker and a moved leader's left-behind workers", () =>
+  Effect.gen(function* () {
+    yield* seedProject(SITE);
+    yield* seedProject(CHURCH);
+    const leaderA = appThread("leader-a", SITE);
+    const workerA = appThread("worker-a", SITE, { groupedUnder: leaderA.id });
+    const leaderB = appThread("leader-b", SITE);
+    const workerB = appThread("worker-b", SITE, { groupedUnder: leaderB.id });
+    yield* seed([leaderA, workerA, leaderB, workerB]);
+
+    const workerMoved = yield* move("worker-a", CHURCH);
+    assert.sameMembers(
+      workerMoved.storedEvents.map((stored) => stored.event.threadId),
+      [workerA.id],
+    );
+    assert.equal((yield* threadOf("worker-a")).projectId, CHURCH);
+    assert.isNull((yield* threadOf("worker-a")).groupedUnderThreadId);
+
+    yield* move("leader-b", CHURCH);
+    assert.equal((yield* threadOf("leader-b")).projectId, CHURCH);
+    assert.equal((yield* threadOf("worker-b")).projectId, SITE);
+    assert.isNull((yield* threadOf("worker-b")).groupedUnderThreadId);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("keeps a left-behind worker in place and leaves its scheduled tasks alone", () =>
+  Effect.gen(function* () {
+    yield* seedProject(SITE);
+    yield* seedProject(CHURCH);
+    const leader = appThread("move-leader", SITE);
+    const worker = appThread("move-worker", SITE, { groupedUnder: leader.id });
+    yield* seed([leader, worker]);
+    const mover = yield* makeThreadProjectMove;
+    movedTasks.length = 0;
+
+    const result = yield* mover.move({ projectId: CHURCH, threadId: leader.id, archive: true });
+
+    assert.equal(result.moved, 1);
+    assert.equal(result.archived, 1);
+    const movedWorker = yield* threadOf(worker.id);
+    assert.equal(movedWorker.projectId, SITE);
+    assert.isNull(movedWorker.groupedUnderThreadId);
+    assert.isNull(movedWorker.archivedAt);
+    assert.sameMembers(
+      movedTasks.flatMap((call) => call.threadIds),
+      [leader.id],
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 
