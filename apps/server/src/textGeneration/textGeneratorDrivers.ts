@@ -1,5 +1,5 @@
 import type { TextGeneratorKind, TextGeneratorModel } from "@t3tools/contracts";
-import type * as Duration from "effect/Duration";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import {
@@ -8,6 +8,8 @@ import {
   HttpClientRequest,
   type HttpClientResponse,
 } from "effect/http";
+
+import { loadUndici, makeHttp1Dispatcher } from "../outboundHttp.ts"; // nuko:
 
 /** Where a text generator is reached, with its key already read from wherever settings keep it. */
 export interface TextGeneratorConnection {
@@ -83,38 +85,48 @@ const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema
   label: string,
   request: HttpClientRequest.HttpClientRequest,
   schema: S,
+  timeout: Duration.Input,
 ) {
+  // nuko:
   const http = yield* HttpClient.HttpClient;
-  const response: HttpClientResponse.HttpClientResponse = yield* http.execute(request).pipe(
-    // A redirect could carry the key to another origin.
-    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-    Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-    Effect.mapError(
-      (cause) =>
-        new TextGeneratorRequestError({
-          detail: `Couldn't reach ${label}. Check the base URL and your connection.`,
-          cause,
-        }),
-    ),
-  );
-  const body = yield* response.json.pipe(Effect.orElseSucceed((): unknown => undefined));
-  if (response.status < 200 || response.status >= 300) {
-    const message = decodeApiErrorBody(body).pipe((option) =>
-      option._tag === "Some" ? option.value.error.message : undefined,
+  const timeoutMs = Math.max(1, Duration.toMillis(Duration.fromInputUnsafe(timeout)));
+  const dispatcher = makeHttp1Dispatcher(loadUndici(), {
+    headersTimeout: timeoutMs,
+    bodyTimeout: timeoutMs,
+  }); // nuko:
+  const init = { redirect: "error", dispatcher } as unknown as RequestInit;
+  return yield* Effect.gen(function* () {
+    const response: HttpClientResponse.HttpClientResponse = yield* http.execute(request).pipe(
+      // A redirect could carry the key to another origin.
+      Effect.provideService(FetchHttpClient.RequestInit, init),
+      Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+      Effect.mapError(
+        (cause) =>
+          new TextGeneratorRequestError({
+            detail: `Couldn't reach ${label}. Check the base URL and your connection.`,
+            cause,
+          }),
+      ),
     );
-    return yield* new TextGeneratorRequestError({
-      detail: describeStatus(label, response.status, message),
-    });
-  }
-  return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
-    Effect.mapError(
-      (cause) =>
-        new TextGeneratorRequestError({
-          detail: `${label} returned a reply T3 Code couldn't read.`,
-          cause,
-        }),
-    ),
-  );
+    const body = yield* response.json.pipe(Effect.orElseSucceed((): unknown => undefined));
+    if (response.status < 200 || response.status >= 300) {
+      const message = decodeApiErrorBody(body).pipe((option) =>
+        option._tag === "Some" ? option.value.error.message : undefined,
+      );
+      return yield* new TextGeneratorRequestError({
+        detail: describeStatus(label, response.status, message),
+      });
+    }
+    return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
+      Effect.mapError(
+        (cause) =>
+          new TextGeneratorRequestError({
+            detail: `${label} returned a reply T3 Code couldn't read.`,
+            cause,
+          }),
+      ),
+    );
+  }).pipe(Effect.ensuring(Effect.promise(() => dispatcher.destroy()).pipe(Effect.ignore)));
 });
 
 const withTimeout =
@@ -154,11 +166,12 @@ const openAICompatible: TextGeneratorDriver = {
   kind: "openaiCompatible",
   generate: (connection, model, prompt, timeout) => {
     const { label } = connection;
+    const limit = timeout ?? GENERATE_TIMEOUT; // nuko:
     let request = HttpClientRequest.post(endpoint(connection, "/chat/completions")).pipe(
       HttpClientRequest.bodyJsonUnsafe({ model, messages: [{ role: "user", content: prompt }] }),
     );
     if (connection.apiKey) request = HttpClientRequest.bearerToken(request, connection.apiKey);
-    return sendJson(label, request, ChatCompletion).pipe(
+    return sendJson(label, request, ChatCompletion, limit).pipe(
       Effect.flatMap((completion) => {
         const choice = completion.choices[0];
         const text = choice?.message.content?.trim();
@@ -171,14 +184,15 @@ const openAICompatible: TextGeneratorDriver = {
           ? Effect.succeed(text)
           : Effect.fail(new TextGeneratorRequestError({ detail: `${label} returned no text.` }));
       }),
-      withTimeout(label, timeout ?? GENERATE_TIMEOUT),
+      withTimeout(label, limit), // nuko:
     );
   },
   listModels: (connection) => {
     const { label } = connection;
     let request = HttpClientRequest.get(endpoint(connection, "/models"));
     if (connection.apiKey) request = HttpClientRequest.bearerToken(request, connection.apiKey);
-    return sendJson(label, request, OpenAIModelList).pipe(
+    return sendJson(label, request, OpenAIModelList, LIST_MODELS_TIMEOUT).pipe(
+      // nuko:
       Effect.map((list) => sortModels(list.data.flatMap((entry) => readModel(entry) ?? []))),
       withTimeout(label, LIST_MODELS_TIMEOUT),
     );
@@ -210,6 +224,7 @@ const anthropic: TextGeneratorDriver = {
   kind: "anthropic",
   generate: (connection, model, prompt, timeout) => {
     const { label } = connection;
+    const limit = timeout ?? GENERATE_TIMEOUT; // nuko:
     const request = anthropicRequest(
       HttpClientRequest.post(endpoint(connection, "/messages")).pipe(
         HttpClientRequest.bodyJsonUnsafe({
@@ -220,7 +235,8 @@ const anthropic: TextGeneratorDriver = {
       ),
       connection.apiKey,
     );
-    return sendJson(label, request, AnthropicMessage).pipe(
+    return sendJson(label, request, AnthropicMessage, limit).pipe(
+      // nuko:
       Effect.flatMap((message) => {
         if (message.stop_reason === "max_tokens") {
           return Effect.fail(
@@ -235,7 +251,7 @@ const anthropic: TextGeneratorDriver = {
           ? Effect.succeed(text)
           : Effect.fail(new TextGeneratorRequestError({ detail: `${label} returned no text.` }));
       }),
-      withTimeout(label, timeout ?? GENERATE_TIMEOUT),
+      withTimeout(label, limit), // nuko:
     );
   },
   listModels: Effect.fn("TextGenerator.anthropic.listModels")(
@@ -252,6 +268,7 @@ const anthropic: TextGeneratorDriver = {
           label,
           anthropicRequest(request, connection.apiKey),
           AnthropicModelPage,
+          LIST_MODELS_TIMEOUT, // nuko:
         );
         for (const entry of result.data) {
           const model = readModel({ id: entry.id, name: entry.display_name });
