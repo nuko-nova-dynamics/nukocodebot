@@ -4,14 +4,24 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { dropMemoryEnv } from "@t3tools/shared/memoryEnv"; // nuko:
+
 const serverDir = NodePath.resolve(import.meta.dirname, "..");
 const entry = "src/bin.ts";
-const packageDirs = [
-  serverDir,
-  ...NodeFS.globSync("../../packages/*/package.json", { cwd: serverDir }).map((file) =>
-    NodePath.resolve(serverDir, NodePath.dirname(file)),
-  ),
-];
+
+export function createDevServerLaunch(
+  argv: ReadonlyArray<string>,
+  sourceEnv: NodeJS.ProcessEnv,
+): { readonly serverArgs: ReadonlyArray<string>; readonly env: NodeJS.ProcessEnv } {
+  const memoryOptIn =
+    argv.includes("--memory") || /^(?:1|true)$/iu.test(sourceEnv.T3CODE_DEV_MEMORY ?? "");
+  const env = { ...sourceEnv };
+  if (!memoryOptIn) dropMemoryEnv(env);
+  return {
+    serverArgs: argv.filter((argument) => argument !== "--memory"),
+    env,
+  };
+}
 
 let child: NodeChildProcess.ChildProcess | undefined;
 let startedAt = 0;
@@ -37,9 +47,11 @@ const isWrittenSinceStart = ([path, event]: [string, NodeFS.WatchEventType]) => 
 const start = () => {
   startedAt = Date.now();
   restartPending = false;
-  child = NodeChildProcess.spawn(process.execPath, [entry, ...process.argv.slice(2)], {
+  child = NodeChildProcess.spawn(process.execPath, [entry, ...launch.serverArgs], {
+    // nuko:
     cwd: serverDir,
     stdio: "inherit",
+    env: launch.env,
   });
   child.on("error", (error) => console.error(error));
   child.on("exit", (code, signal) => {
@@ -101,31 +113,41 @@ const watchSrc = (src: string, nested = false): { close(): void } | undefined =>
   }
 };
 
-// Watch only each workspace package's src and package.json, never its node_modules.
-// A renamed src root keeps its watch on the old tree: reattach, or wait for the next rename if gone.
-const watchers = packageDirs.flatMap((dir) => {
-  const src = NodePath.join(dir, "src");
-  let srcWatcher = watchSrc(src);
-  return [
-    NodeFS.watch(dir, (event, name) => {
-      if (name === "package.json") onChange(NodePath.join(dir, name), event);
-      if (name !== "src" || event !== "rename") return;
-      srcWatcher?.close();
-      srcWatcher = watchSrc(src);
-      onChange(src, event);
-    }),
-    { close: () => srcWatcher?.close() },
+const launch = createDevServerLaunch(process.argv.slice(2), process.env); // nuko:
+
+if (import.meta.main) {
+  const packageDirs = [
+    serverDir,
+    ...NodeFS.globSync("../../packages/*/package.json", { cwd: serverDir }).map((file) =>
+      NodePath.resolve(serverDir, NodePath.dirname(file)),
+    ),
   ];
-});
+  // Watch only each workspace package's src and package.json, never its node_modules.
+  // A renamed src root keeps its watch on the old tree: reattach, or wait for the next rename if gone.
+  const watchers = packageDirs.flatMap((dir) => {
+    const src = NodePath.join(dir, "src");
+    let srcWatcher = watchSrc(src);
+    return [
+      NodeFS.watch(dir, (event, name) => {
+        if (name === "package.json") onChange(NodePath.join(dir, name), event);
+        if (name !== "src" || event !== "rename") return;
+        srcWatcher?.close();
+        srcWatcher = watchSrc(src);
+        onChange(src, event);
+      }),
+      { close: () => srcWatcher?.close() },
+    ];
+  });
 
-const stop = (signal: NodeJS.Signals) => {
-  stopping = true;
-  clearTimeout(debounce);
-  for (const watcher of watchers) watcher.close();
-  if (child) child.kill(signal);
-};
-process.on("SIGINT", () => stop("SIGINT"));
-process.on("SIGTERM", () => stop("SIGTERM"));
-process.on("SIGHUP", () => stop("SIGTERM"));
+  const stop = (signal: NodeJS.Signals) => {
+    stopping = true;
+    clearTimeout(debounce);
+    for (const watcher of watchers) watcher.close();
+    if (child) child.kill(signal);
+  };
+  process.on("SIGINT", () => stop("SIGINT"));
+  process.on("SIGTERM", () => stop("SIGTERM"));
+  process.on("SIGHUP", () => stop("SIGTERM"));
 
-start();
+  start();
+}

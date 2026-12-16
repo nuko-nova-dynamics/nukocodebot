@@ -17,7 +17,7 @@ export const builtinFetchUsesHttp2 = (bundledUndiciVersion: string | undefined) 
  */
 export function makeHttp1Dispatcher(
   undici: typeof Undici,
-  options: Pick<Undici.Agent.Options, "connect"> = {},
+  options: Pick<Undici.Agent.Options, "connect" | "headersTimeout" | "bodyTimeout"> = {}, // nuko:
   // Node's agent comes from its internal undici copy, so `instanceof` against the npm class is false.
   proxy: Undici.EnvHttpProxyAgent.Options | undefined = undici.getGlobalDispatcher().constructor
     .name === "EnvHttpProxyAgent"
@@ -31,7 +31,14 @@ export function makeHttp1Dispatcher(
         ...options,
         allowH2: false,
         // ProxyAgent's connector forces h2 and ignores allowH2; replace it for HTTPS proxies.
-        clientFactory: (origin) => new undici.Pool(origin, { allowH2: false }),
+        clientFactory: (origin) =>
+          new undici.Pool(origin, {
+            allowH2: false,
+            ...(options.headersTimeout === undefined
+              ? {}
+              : { headersTimeout: options.headersTimeout }),
+            ...(options.bodyTimeout === undefined ? {} : { bodyTimeout: options.bodyTimeout }),
+          }), // nuko:
       });
 }
 
