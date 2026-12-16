@@ -865,6 +865,70 @@ it.effect("clears summary backoff when the Bot's model selection changes", () =>
   }).pipe(Effect.provide(Sqlite.layer({ filename: ":memory:" }))),
 );
 
+it.effect("clears summary backoff when the text generation model setting changes", () => {
+  const bot = ThreadId.make("summary-setting-change-bot");
+  const botModel = {
+    instanceId: ProviderInstanceId.make("home-claude"),
+    model: "fixture-model",
+  };
+  const modelA = { instanceId: ProviderInstanceId.make("text-a"), model: "fixture-a" };
+  const modelB = { instanceId: ProviderInstanceId.make("text-b"), model: "fixture-b" };
+  const instance = {
+    enabled: true,
+    textGeneration: fromRunner("Fixture", () => Effect.die("capability only"), {
+      toolFree: true,
+    }),
+  } as ProviderInstance;
+  let shouldFail = true;
+  let calls = 0;
+  const seen: string[] = [];
+  const generator = Layer.mergeAll(
+    ServerSettings.layerTest({
+      textGenerationModelSelection: modelA,
+      providerInstances: {
+        [modelA.instanceId]: { driver: ProviderDriverKind.make("codex"), config: {} },
+        [modelB.instanceId]: { driver: ProviderDriverKind.make("codex"), config: {} },
+      },
+    }),
+    Layer.mock(ProviderInstanceRegistry)({
+      getInstance: (id) =>
+        Effect.succeed(id === modelA.instanceId || id === modelB.instanceId ? instance : undefined),
+    }),
+    Layer.mock(TextGeneration)({
+      generateStandbySummary: ({ modelSelection }) => {
+        calls += 1;
+        seen.push(modelSelection.model);
+        return shouldFail
+          ? Effect.fail(
+              new TextGenerationError({
+                operation: "generateStandbySummary",
+                detail: "Model timed out.",
+              }),
+            )
+          : Effect.succeed({ summary: "Changed-setting summary." });
+      },
+    }),
+  );
+  return Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-01-01T00:00:00.000Z"));
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({});
+    yield* ensureHandBackTables(sql);
+    const settings = yield* ServerSettings.ServerSettingsService;
+    yield* insertTurn(sql, bot, 1, "setting-change-run-1", "First message");
+    const failure = yield* updateStandbySummary(bot, botModel, true, null).pipe(Effect.flip);
+    assert.include(failure.message, "took too long");
+    assert.equal(calls, 1);
+    assert.deepEqual(seen, [modelA.model]);
+    yield* settings.updateSettings({ textGenerationModelSelection: modelB });
+    shouldFail = false;
+    const next = yield* updateStandbySummary(bot, botModel, true, null);
+    assert.equal(calls, 2);
+    assert.deepEqual(seen, [modelA.model, modelB.model]);
+    assert.equal(next.text, "Changed-setting summary.");
+  }).pipe(Effect.provide(Layer.mergeAll(generator, Sqlite.layer({ filename: ":memory:" }))));
+});
+
 it.effect("retries a failed enrollment's summary immediately without waiting for backoff", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse("2026-01-01T00:00:00.000Z"));

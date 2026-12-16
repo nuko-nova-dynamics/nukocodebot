@@ -214,7 +214,11 @@ export const updateStandbySummary = Effect.fn("Standby.updateSummary")(function*
   greets: boolean,
   previous: StandbySummary | null,
 ) {
-  const key = modelKey(botModel);
+  const generator = yield* TextGeneration;
+  const generateStandbySummary = generator.generateStandbySummary;
+  if (!generateStandbySummary) return yield* unavailableToolFreeModel();
+  const { selection } = yield* chooseToolFreeModel(botModel, "home");
+  const key = modelKey(selection);
   const retry = summaryRetries.get(bot);
   if (retry !== undefined && retry.modelKey !== key) summaryRetries.delete(bot);
   else if (retry !== undefined && (yield* Clock.currentTimeMillis) < retry.retryAt)
@@ -235,11 +239,8 @@ export const updateStandbySummary = Effect.fn("Standby.updateSummary")(function*
     previous,
     batch,
     Effect.fn("Standby.generateSummary")(function* (prompt) {
-      const generator = yield* TextGeneration;
-      if (!generator.generateStandbySummary) return yield* unavailableToolFreeModel();
-      const { selection } = yield* chooseToolFreeModel(botModel, "home");
       const modelSelection = yield* lowerSummaryEffort(selection);
-      return yield* generator.generateStandbySummary({
+      return yield* generateStandbySummary({
         cwd: NodeOS.tmpdir(),
         modelSelection,
         prompt,
@@ -247,7 +248,7 @@ export const updateStandbySummary = Effect.fn("Standby.updateSummary")(function*
       });
     }),
     {
-      onFailure: (error) => recordSummaryFailure(bot, botModel, error),
+      onFailure: (error) => recordSummaryFailure(bot, selection, error),
       onSuccess: () => Effect.sync(() => void summaryRetries.delete(bot)),
     },
   );
