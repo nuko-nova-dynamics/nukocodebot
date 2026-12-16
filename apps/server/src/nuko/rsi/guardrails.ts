@@ -199,7 +199,6 @@ export const assertIndependentVerifier = (input: {
   return { ok: true };
 };
 
-/** Whether RSI autonomy is on and the last 24 hours of experiment spend leave room for a paid call. */
 export const checkRsiSpendBudget = Effect.fn("NukoRsi.checkSpendBudget")(function* (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,

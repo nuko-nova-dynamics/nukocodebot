@@ -199,6 +199,7 @@ import {
   type RsiVerifierRunError,
   type RsiVerifierRunResult,
   type RsiVerifierStepOutcome,
+  type RsiVerifierUsage,
   getActiveVerifierExecutionElapsedMs,
   isRsiVerifierPrompt,
   isVerifierTerminalFailureStatus,
@@ -428,19 +429,19 @@ export interface RsiVerifyImprovementInput {
   readonly verdict: "approved" | "rejected";
   readonly notes?: string | null;
   readonly verifierRunRequestedAtIso?: string | undefined;
-  /** Set by the automatic verifier: the verdict lands only on this evaluation, while unbound. */
   readonly expectUnboundAtRevision?: number | undefined;
 }
 
 export interface RsiRunVerificationInput {
   readonly botThreadId: ThreadId;
   readonly improvementId: string;
-  /** Runs on the candidate as read when verification starts, not on a caller's older copy. */
-  readonly run: (item: RsiImprovement) => Effect.Effect<RsiVerifierRunResult, RsiVerifierRunError>;
+  readonly run: (
+    item: RsiImprovement,
+    onUsage: (usage: RsiVerifierUsage) => void,
+  ) => Effect.Effect<RsiVerifierRunResult, RsiVerifierRunError>;
   readonly timeoutMs?: number | undefined;
   readonly verifierThreadId?: string | null | undefined;
   readonly verifierModel?: string | null | undefined;
-  /** Reconcile's own verifier: it runs only while RSI autonomy is on and no reviewer is bound. */
   readonly automatic?: boolean | undefined;
 }
 
@@ -456,6 +457,9 @@ export interface RsiRecordVerifierFailureInput {
   readonly expectedVerifierThreadId?: string | undefined;
   readonly expectedVerifierRunId?: string | undefined;
   readonly expectUnboundAtRevision?: number | undefined;
+  readonly inputTokens?: number | undefined;
+  readonly outputTokens?: number | undefined;
+  readonly usdCost?: number | null | undefined;
 }
 
 export interface RsiExpectedCardGuard {
@@ -496,9 +500,7 @@ export interface RsiApplyApprovalCardAnswerResult {
 export interface RsiServiceOptions {
   readonly verifierTimeoutMs?: number | undefined;
   readonly pendingVerificationTimeoutMs?: number | undefined;
-  readonly runVerifier?:
-    | ((item: RsiImprovement) => Effect.Effect<RsiVerifierRunResult, RsiVerifierRunError>)
-    | undefined;
+  readonly runVerifier?: RsiRunVerificationInput["run"] | undefined;
 }
 
 export interface RsiAdoptImprovementInput {
@@ -883,12 +885,6 @@ const normalizeFingerprint = (domain: RsiDomain, title: string): string =>
 
 const decodeModelSelectionJson = Schema.decodeUnknownOption(Schema.fromJsonString(ModelSelection));
 
-/**
- * The verifier production runs after a holdout passes, through the tool-free text generation in an
- * empty folder. It never uses Claude: managed hooks from MDM or a server cannot be seen and would
- * receive candidate text the Bot's routines may never have sent to Claude. Undefined when this
- * server has no such generation.
- */
 const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* (
   sql: SqlClient.SqlClient,
   projectionsOpt: Option.Option<ProjectionStore.ProjectionStoreV2["Service"]>,
@@ -908,7 +904,6 @@ const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* 
   }
   const generate = generation.value.generateDayReview;
   const projections = projectionsOpt.value;
-  // Null unless the Bot is live now: a deleted Bot's candidates go to no model.
   const botModel = (botThreadId: string) =>
     projections.findThread(ThreadId.make(botThreadId)).pipe(
       Effect.map((thread) =>
@@ -918,8 +913,6 @@ const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* 
       ),
       Effect.orElseSucceed(() => null),
     );
-  // The models the Bot's enabled dream runs on now: its own model and fallback, or only its
-  // fallback when the dream follows the Bot's model. A disabled dream lends none.
   const dreamModels = (botThreadId: string) =>
     sql<{
       readonly own_model: number | null;
@@ -1026,11 +1019,11 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
           ),
         )
       : undefined;
-  // The automatic verifier only verifies guarded candidates the owner still approves; auto-safe
-  // and protected changes need an independent reviewer.
   const verifierFor = (item: RsiImprovement) =>
     options.runVerifier ??
-    (item.requiresOwnerApproval && item.riskTier === "guarded" ? productionRunVerifier : undefined);
+    (item.requiresOwnerApproval && item.riskTier === "guarded" && item.domain !== "software"
+      ? productionRunVerifier
+      : undefined);
 
   const recordLedgerOutcome = Effect.fn("NukoRsi.recordLedgerOutcome")(function* (input: {
     readonly item: RsiImprovement;
@@ -2506,15 +2499,12 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
     return { improvement: updated, trainRun, holdoutRun };
   });
 
-  // An automatic outcome is written only on the evaluation it reviewed and while no reviewer is
-  // bound; checked inside the write's transaction, so a binding that lands first wins.
   const assertUnboundAtRevision = Effect.fn("NukoRsi.assertUnboundAtRevision")(function* (
     item: RsiImprovement,
     revision: number,
     ownVerifierThreadId: string | null | undefined,
   ) {
     const meta = yield* getImprovementApprovalMeta(sql, item.botThreadId, item.id);
-    // A verifier thread may bind itself; any other binding is a reviewer's.
     const boundElsewhere =
       item.verifierThreadId !== null
         ? item.verifierThreadId !== ownVerifierThreadId
@@ -2769,6 +2759,9 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
             verifierModel: failedItem.verifierModel,
             outcome: input.outcome,
             durationMs: input.durationMs,
+            inputTokens: input.inputTokens,
+            outputTokens: input.outputTokens,
+            usdCost: input.usdCost,
             failureSummary: reason,
             createdAt: nowIso,
             skipEnsureTables: true,
@@ -2804,7 +2797,6 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       });
     }
 
-    // A failure that lands after a re-evaluation must not reject the newer evaluation.
     const startMeta = yield* getImprovementApprovalMeta(sql, input.botThreadId, item.id).pipe(
       Effect.orElseSucceed(() => null),
     );
@@ -2831,15 +2823,43 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
         ? { expectUnboundAtRevision: startMeta.approvalRevision }
         : {};
 
+    let reportedUsage: RsiVerifierUsage = {};
     const outcome = yield* runRsiVerifierStep({
       improvement: item,
       timeoutMs: input.timeoutMs ?? defaultVerifierTimeoutMs,
       verifierThreadId: input.verifierThreadId,
       verifierModel: input.verifierModel,
-      run: () => input.run(item),
+      run: () =>
+        input.run(item, (usage) => {
+          reportedUsage = usage;
+        }),
     });
+    const paidUsage =
+      outcome.status === "timed_out" || outcome.status === "failed"
+        ? {
+            verifierModel: outcome.verifierModel ?? reportedUsage.model ?? null,
+            inputTokens: reportedUsage.inputTokens,
+            outputTokens: reportedUsage.outputTokens,
+            usdCost: reportedUsage.usdCost,
+          }
+        : {
+            verifierModel: outcome.verifierModel,
+            inputTokens: outcome.inputTokens,
+            outputTokens: outcome.outputTokens,
+            cachedTokens: outcome.cachedTokens,
+            usdCost: outcome.usdCost,
+          };
+    const recordUnwrittenUsage = (failureSummary: string) =>
+      recordVerifierTelemetryOutcome(sql, {
+        botThreadId: input.botThreadId,
+        improvementId: item.id,
+        verifierThreadId: outcome.verifierThreadId,
+        outcome: "failed",
+        durationMs: outcome.durationMs,
+        ...paidUsage,
+        failureSummary,
+      }).pipe(Effect.ignore);
 
-    // Another verifier bound while this one ran: its review decides, not this outcome.
     const boundElsewhere = yield* getImprovement(sql, input.botThreadId, item.id).pipe(
       Effect.map(
         (current) =>
@@ -2851,9 +2871,11 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       Effect.mapError(sqlErr),
     );
     if (boundElsewhere) {
-      return yield* new NukoRsiError({
+      const error = new NukoRsiError({
         message: `Improvement "${item.id}" was bound to another verifier during verification; its outcome was not recorded.`,
       });
+      yield* recordUnwrittenUsage(error.message);
+      return yield* error;
     }
 
     if (outcome.status === "timed_out" || outcome.status === "failed") {
@@ -2864,10 +2886,10 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
         reason: outcome.reason,
         durationMs: outcome.durationMs,
         verifierThreadId: outcome.verifierThreadId,
-        verifierModel: outcome.verifierModel,
+        ...paidUsage,
         ...(evaluatedRevision === undefined ? {} : { expectedApprovalRevision: evaluatedRevision }),
         ...automaticGuard,
-      });
+      }).pipe(Effect.tapError((error) => recordUnwrittenUsage(error.message)));
       return { improvement: failedItem, outcome };
     }
 
@@ -3927,8 +3949,6 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
           }
         }
 
-        // Evaluated before a restart or an upgrade: verify it now instead of letting it time out,
-        // unless autonomy is paused or the spend budget is used up.
         const strandedVerifier =
           !handledByRunCheck &&
           boundVerifierThreadId === null &&

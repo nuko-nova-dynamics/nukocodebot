@@ -176,6 +176,13 @@ export type RsiVerifierStepOutcome =
 
 export type RsiVerifierRunError = NukoRsiError | Error;
 
+export interface RsiVerifierUsage {
+  readonly model?: string | undefined;
+  readonly inputTokens?: number | undefined;
+  readonly outputTokens?: number | undefined;
+  readonly usdCost?: number | undefined;
+}
+
 export interface RunRsiVerifierStepInput {
   readonly improvement: Pick<RsiImprovement, "id" | "botThreadId" | "title" | "targetArtifact">;
   readonly timeoutMs?: number | undefined;

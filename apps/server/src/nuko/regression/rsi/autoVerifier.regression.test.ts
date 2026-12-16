@@ -1,7 +1,3 @@
-/**
- * Protected regression tests: a candidate whose holdout passes is verified by production RSI
- * itself, instead of waiting for a verifier nobody starts and being rejected as timed out.
- */
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DEFAULT_RSI_BEHAVIOR_POLICY,
@@ -24,7 +20,11 @@ import { ProviderRegistry } from "../../../provider/ProviderRegistry.ts";
 import { TextGeneration } from "../../../textGeneration/TextGeneration.ts";
 import { ensureRoutineTables } from "../../routines/routineStore.ts";
 import * as RsiService from "../../rsi/RsiService.ts";
-import { encodeRsiJson, savePolicyCheckpoint } from "../../rsi/store.ts";
+import {
+  encodeRsiJson,
+  readRsiExperimentTelemetry24h,
+  savePolicyCheckpoint,
+} from "../../rsi/store.ts";
 import { recordVerifierTelemetryOutcome } from "../../rsi/verifier.ts";
 
 const BOT = ThreadId.make("bot-rsi-auto-verifier");
@@ -53,7 +53,6 @@ const provider = (instanceId: string, driver: string, enabled = true) => ({
   models: [],
 });
 
-/** Saves the Bot's dream routine as the routine tools would. */
 const saveDream = (input: {
   readonly ownModel: boolean;
   readonly model: ModelSelection;
@@ -83,11 +82,10 @@ const saveDream = (input: {
     `;
   });
 
-/** Runs while the verifier's model call is in flight, as a reviewer acting meanwhile would. */
 let duringCall: Effect.Effect<void> = Effect.void;
 
 const productionLayer = (
-  verdict: "approve" | "reject",
+  verdict: "approve" | "reject" | "unsure",
   calls: Array<DayReviewGenerationInput>,
   botModel: ModelSelection = BOT_MODEL,
 ) =>
@@ -184,7 +182,6 @@ it.effect(
       assert.strictEqual(item?.verifierVerdict, "approved");
       assert.strictEqual(item?.verifierModel, BOT_MODEL.model);
       assert.match(item?.verifierThreadId ?? "", /^rsi-auto-verifier:/u);
-      // Verified is not adopted: a guarded candidate still waits for the owner.
       assert.strictEqual(item?.requiresOwnerApproval, true);
       assert.lengthOf(calls, 1);
       assert.deepStrictEqual(calls[0]?.modelSelection, BOT_MODEL);
@@ -295,7 +292,6 @@ it.effect("#683 production reconcile ignores a dream model the Bot no longer fol
   const calls: Array<DayReviewGenerationInput> = [];
   return Effect.gen(function* () {
     const rsi = yield* RsiService.RsiService;
-    // The dream follows the Bot's model, now Claude; its saved OpenCode model is stale.
     yield* saveDream({ ownModel: false, model: BOT_MODEL });
     const proposal = yield* proposeSafeDreamHypothesis;
 
@@ -345,7 +341,6 @@ it.effect("#683 an automatic verdict yields to a reviewer bound during the call"
   }).pipe(Effect.provide(productionLayer("approve", calls)));
 });
 
-/** A candidate evaluated before a restart, so the next reconcile takes the recovery path. */
 const evaluateBeforeRestart = Effect.gen(function* () {
   const rsi = yield* RsiService.RsiService;
   const proposal = yield* proposeSafeDreamHypothesis;
@@ -379,7 +374,6 @@ it.effect("#683 recovery makes no verifier call once the daily experiment budget
     const sql = yield* SqlClient.SqlClient;
     const proposal = yield* evaluateBeforeRestart;
     const budget = yield* rsi.updateBudget(BOT, { dailyTokenBudget: 10_000 });
-    // An earlier verifier run today used more tokens than the whole daily budget.
     yield* recordVerifierTelemetryOutcome(sql, {
       botThreadId: BOT,
       improvementId: "imp-earlier",
@@ -445,5 +439,57 @@ it.effect("#683 the verifier reads the exact policy change and the policy it rep
     const prompt = calls[0]?.prompt ?? "";
     assert.include(prompt, rule);
     assert.include(prompt, '"maxTotalStrategyChars":1777');
+  }).pipe(Effect.provide(productionLayer("approve", calls)));
+});
+
+// Regression for #683
+it.effect("#683 a verifier answer with no verdict still counts its tokens as spend", () => {
+  const calls: Array<DayReviewGenerationInput> = [];
+  return Effect.gen(function* () {
+    const rsi = yield* RsiService.RsiService;
+    const sql = yield* SqlClient.SqlClient;
+    const proposal = yield* proposeSafeDreamHypothesis;
+
+    yield* rsi.reconcile();
+
+    const item = (yield* rsi.getBotSnapshot(BOT)).improvements.find((i) => i.id === proposal.id);
+    assert.lengthOf(calls, 1);
+    assert.include(item?.decisionReason ?? "", "no single approve or reject verdict");
+    const spend = yield* readRsiExperimentTelemetry24h(sql, BOT);
+    assert.strictEqual(spend.todayTokens, 940);
+  }).pipe(Effect.provide(productionLayer("unsure", calls)));
+});
+
+// Regression for #683
+it.effect("#683 recovery leaves a software change for a reviewer who can read its diff", () => {
+  const calls: Array<DayReviewGenerationInput> = [];
+  return Effect.gen(function* () {
+    const rsi = yield* RsiService.RsiService;
+    yield* TestClock.setTime(Date.parse("2026-12-12T12:00:00.000Z"));
+    const proposal = yield* rsi.proposeImprovement({
+      botThreadId: BOT,
+      domain: "software",
+      title: "Retry flaky fetch once",
+      hypothesis: "One retry removes most transient fetch failures",
+      targetArtifact: "apps/web/src/lib/fetchJson.ts",
+      changeSummary: "Retry a failed fetch once",
+    });
+    yield* rsi.startExperiment({ botThreadId: BOT, improvementId: proposal.id });
+    yield* rsi.evaluateImprovement({
+      botThreadId: BOT,
+      improvementId: proposal.id,
+      failingTestBeforeFix: true,
+      passingTestAfterFix: true,
+      externalBaselineScore: 0.8,
+      externalCandidateScore: 0.9,
+    });
+
+    yield* rsi.reconcile();
+
+    const item = (yield* rsi.getBotSnapshot(BOT)).improvements.find((i) => i.id === proposal.id);
+    assert.strictEqual(item?.riskTier, "guarded");
+    assert.strictEqual(item?.holdoutPassed, true);
+    assert.lengthOf(calls, 0);
+    assert.strictEqual(item?.verifierVerdict, "pending");
   }).pipe(Effect.provide(productionLayer("approve", calls)));
 });

@@ -15,19 +15,11 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import type { RsiVerifierRunResult } from "./verifier.ts";
+import type { RsiVerifierRunResult, RsiVerifierUsage } from "./verifier.ts";
 
-/**
- * Verifies a holdout-passing candidate through tool-free text generation. Without it the candidate
- * waits for a verifier nobody starts and is rejected as timed out. Guarded candidates still need
- * the owner's approval card.
- */
-
-/** The verdict travels in the one finding's `kind`, its reason in `evidence`. */
 const APPROVE_KIND = "approve";
 const REJECT_KIND = "reject";
 const FIELD_MAX_CHARS = 2_000;
-/** The change and the policy it replaces go in whole; a larger prompt is not verified automatically. */
 const PROMPT_MAX_CHARS = 16_000;
 const RESPONSE_TIMEOUT: DayReviewGenerationInput["responseTimeout"] = "2 minutes";
 
@@ -41,8 +33,7 @@ export type RsiAutoVerifierGenerate = (input: {
   TextGenerationError
 >;
 
-/** Which id a stored verdict names as its verifier: one per improvement and evaluation time. */
-export const rsiAutoVerifierId = (improvementId: string, requestedAtMs: number) =>
+const rsiAutoVerifierId = (improvementId: string, requestedAtMs: number) =>
   `rsi-auto-verifier:${improvementId}:${requestedAtMs}`;
 
 const clip = (text: string | null | undefined, max = FIELD_MAX_CHARS) => {
@@ -104,7 +95,6 @@ export const rsiAutoVerifierPrompt = (
     }),
   ].join("\n");
 
-/** The verdict in a verifier answer, or null when it holds none or more than one. */
 export const parseRsiAutoVerifierAnswer = (
   findings: ReadonlyArray<DayReviewModelFinding>,
 ): { readonly verdict: "approved" | "rejected"; readonly notes: string } | null => {
@@ -121,19 +111,19 @@ export const parseRsiAutoVerifierAnswer = (
 };
 
 export interface RsiAutoVerifierDeps {
-  /** The active policy a `policy:*` candidate would replace, or null for other targets. */
   readonly currentPolicy: (
     item: RsiImprovement,
   ) => Effect.Effect<Readonly<Record<string, unknown>> | null, NukoRsiError>;
-  /** A model the verifier may use for this Bot, never a Claude one, or null when it has none. */
   readonly modelFor: (item: RsiImprovement) => Effect.Effect<ModelSelection | null>;
-  /** One tool-free call in an empty folder. */
   readonly generate: RsiAutoVerifierGenerate;
 }
 
 export const makeRsiAutoVerifier =
   (deps: RsiAutoVerifierDeps) =>
-  (item: RsiImprovement): Effect.Effect<RsiVerifierRunResult, NukoRsiError> =>
+  (
+    item: RsiImprovement,
+    onUsage?: (usage: RsiVerifierUsage) => void,
+  ): Effect.Effect<RsiVerifierRunResult, NukoRsiError> =>
     Effect.gen(function* () {
       const requestedAtMs = yield* Clock.currentTimeMillis;
       const selection = yield* deps.modelFor(item);
@@ -157,6 +147,12 @@ export const makeRsiAutoVerifier =
           responseTimeout: RESPONSE_TIMEOUT,
           onUsage: (reported) => {
             usage = reported;
+            onUsage?.({
+              model: selection.model,
+              inputTokens: reported.inputTokens,
+              outputTokens: reported.outputTokens,
+              usdCost: reported.costUsd,
+            });
           },
         })
         .pipe(
@@ -182,7 +178,6 @@ export const makeRsiAutoVerifier =
         inputTokens: usage.inputTokens ?? 0,
         outputTokens: usage.outputTokens ?? 0,
         cachedTokens: 0,
-        // Omitted, not null, when the runner reports no cost: telemetry then prices the tokens.
         ...(usage.costUsd === undefined ? {} : { usdCost: usage.costUsd }),
       } satisfies RsiVerifierRunResult;
     });
