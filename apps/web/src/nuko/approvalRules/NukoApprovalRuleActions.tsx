@@ -15,6 +15,7 @@ import { T, useGT, Var } from "gt-react";
 import { ShieldCheckIcon, TimerOffIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 
+import { nukoRecordWorkerApprovalReceipt } from "~/components/bot/botWorkerReceipts";
 import { Button } from "~/components/ui/button";
 import { toastManager } from "~/components/ui/toast";
 import { useQuietThreadShell } from "~/state/entities";
@@ -44,6 +45,7 @@ export function NukoAlwaysAllowButton(props: {
   botRef: ScopedThreadRef | null;
   worker: ScopedThreadRef;
   approval: NukoAlwaysAllowApproval;
+  title: string;
   className?: string;
 }) {
   const gt = useGT();
@@ -63,18 +65,43 @@ export function NukoAlwaysAllowButton(props: {
     if (busy) return;
     setBusy(true);
     const outcome = await nukoAlwaysAllow(offer, {
-      approve: () =>
-        respond({
+      approve: async () => {
+        const approved = await respond({
           environmentId: props.worker.environmentId,
           input: {
             threadId: props.worker.threadId,
             requestId: props.approval.requestId,
             decision: "accept",
           },
-        }).then((answered) => answered._tag !== "Failure"),
+        }).then((answered) => answered._tag !== "Failure");
+        if (approved) {
+          nukoRecordWorkerApprovalReceipt(botRef, {
+            thread: props.worker,
+            requestId: props.approval.requestId,
+            title: props.title,
+            outcome: "approved",
+          });
+        }
+        return approved;
+      },
       addRule: (text) => editor.add("allow", text),
     });
     setBusy(false);
+    if (outcome.kind === "saved" || outcome.kind === "existing") {
+      nukoRecordWorkerApprovalReceipt(botRef, {
+        thread: props.worker,
+        requestId: props.approval.requestId,
+        title: props.title,
+        outcome: "allowed-always",
+      });
+    } else if (outcome.kind === "unsaved") {
+      nukoRecordWorkerApprovalReceipt(botRef, {
+        thread: props.worker,
+        requestId: props.approval.requestId,
+        title: props.title,
+        outcome: "approved",
+      });
+    }
     if (outcome.kind === "not-approved")
       toastManager.add({ type: "error", title: gt`Could not approve this request` });
     if (outcome.kind === "unsaved")
@@ -117,6 +144,7 @@ export function NukoAlwaysAllowButton(props: {
 export function NukoWorkerAlwaysAllow(props: {
   request: {
     readonly thread: ScopedThreadRef;
+    readonly title: string;
     readonly approval: {
       readonly requestId: RuntimeRequestId;
       readonly requestKind: string;
@@ -132,6 +160,7 @@ export function NukoWorkerAlwaysAllow(props: {
     <NukoAlwaysAllowButton
       botRef={botRef}
       worker={props.request.thread}
+      title={props.request.title}
       approval={{
         requestId: approval.requestId,
         requestKind: approval.requestKind,

@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type ProviderApprovalDecision,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import type {
   ChildThreadApproval,
   ThreadPendingApproval,
@@ -40,12 +44,15 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
 }
 
 /** Another thread's pending approval, answered on that thread. */
+// nuko: optional receipt callback
 export function OtherThreadApproval({
   thread,
   approval,
+  onResponded,
 }: {
   thread: ScopedThreadRef;
   approval: ThreadPendingApproval;
+  onResponded?: (decision: ProviderApprovalDecision | undefined) => void;
 }) {
   const connected = Option.isSome(usePreparedConnection(thread.environmentId));
   const canRespond =
@@ -94,13 +101,18 @@ export function OtherThreadApproval({
               environmentId: thread.environmentId,
               input: { threadId: thread.threadId, requestId, decision },
             });
-            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-              const failure = squashAtomCommandFailure(result);
-              setError(
-                failure instanceof Error
-                  ? failure.message
-                  : gt`Failed to submit approval decision.`,
-              );
+            // nuko: record the answered decision
+            if (result._tag === "Failure") {
+              if (!isAtomCommandInterrupted(result)) {
+                const failure = squashAtomCommandFailure(result);
+                setError(
+                  failure instanceof Error
+                    ? failure.message
+                    : gt`Failed to submit approval decision.`,
+                );
+              }
+            } else {
+              onResponded?.(decision);
             }
             setResponding(false);
             return result;

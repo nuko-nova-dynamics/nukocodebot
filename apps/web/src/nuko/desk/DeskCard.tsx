@@ -19,6 +19,10 @@ import { CheckIcon, ChevronDownIcon } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
 
 import { BotAvatar } from "~/components/bot/BotAvatar";
+import {
+  nukoDecisionReceiptOutcome,
+  nukoRecordWorkerApprovalReceipt,
+} from "~/components/bot/botWorkerReceipts";
 import { ApprovalText } from "~/components/chat/ApprovalText";
 import { RelativeTime } from "~/components/RelativeTime";
 import { Button, InlineButton } from "~/components/ui/button";
@@ -305,6 +309,7 @@ function ApprovalActions(props: ActionsProps & { loaded: boolean }) {
     approval.live &&
     props.loaded;
   const respond = useAtomCommand(threadEnvironment.respondToApproval);
+  const botRef = useNukoWorkerBot(thread);
   const { busy, run } = useDeskDecision();
   const answer = async (decision: ProviderApprovalDecision) => {
     if (!canRespond) return;
@@ -316,6 +321,14 @@ function ApprovalActions(props: ActionsProps & { loaded: boolean }) {
     );
     if (sent === null) return;
     const result = await sent;
+    if (result._tag === "Success" && botRef !== null) {
+      nukoRecordWorkerApprovalReceipt(botRef, {
+        thread,
+        requestId,
+        title: props.item.worker?.title ?? props.item.bot.title,
+        outcome: nukoDecisionReceiptOutcome(decision),
+      });
+    }
     if (result._tag === "Success")
       props.onResolved(
         decision === "accept"
@@ -782,6 +795,7 @@ function useDetails(
                 <NukoAlwaysAllowButton
                   botRef={botRef}
                   worker={item.approval.thread}
+                  title={item.worker?.title ?? item.bot.title}
                   approval={{
                     requestId: item.approval.requestId,
                     requestKind: item.approval.requestKind,
