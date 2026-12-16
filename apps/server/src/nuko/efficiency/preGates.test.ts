@@ -383,10 +383,10 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
     assert.strictEqual(
       shouldSkipVoiceCheck({
         pairs: [],
-        skipped: { unsent: 2, unchanged: 3, ambiguous: 0 },
+        skipped: { unsent: 2, unchanged: 3, ambiguous: 0, gone: 0 },
         gap: null,
       }),
-      VOICE_CHECK_INSUFFICIENT_PAIRS_REASON,
+      "Fewer than 2 edited draft pairs this week (drafts left out: 2 never sent, 3 sent unchanged).",
     );
     assert.strictEqual(
       shouldSkipVoiceCheck({
@@ -399,7 +399,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
             sent: "Hey",
           },
         ],
-        skipped: { unsent: 0, unchanged: 0, ambiguous: 0 },
+        skipped: { unsent: 0, unchanged: 0, ambiguous: 0, gone: 0 },
         gap: null,
       }),
       VOICE_CHECK_INSUFFICIENT_PAIRS_REASON,
@@ -408,7 +408,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
     assert.isNull(
       shouldSkipVoiceCheck({
         pairs: [],
-        skipped: { unsent: 0, unchanged: 0, ambiguous: 0 },
+        skipped: { unsent: 0, unchanged: 0, ambiguous: 0, gone: 0 },
         gap: "behest unreachable",
       }),
     );
@@ -431,7 +431,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
             sent: "Sent 2",
           },
         ],
-        skipped: { unsent: 0, unchanged: 0, ambiguous: 0 },
+        skipped: { unsent: 0, unchanged: 0, ambiguous: 0, gone: 0 },
         gap: null,
       }),
     );

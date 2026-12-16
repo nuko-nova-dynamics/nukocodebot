@@ -245,13 +245,30 @@ export const readVoiceDrafts = Effect.fn("NukoVoiceCheck.readDrafts")(function* 
 /** Skip reason when fewer than two edited draft pairs exist (zero LLM cost). */
 export const VOICE_CHECK_INSUFFICIENT_PAIRS_REASON = "Fewer than 2 edited draft pairs this week.";
 
+const draftsLeftOut = (skipped: DraftReplies["skipped"]) => {
+  const parts = [
+    skipped.unsent > 0 ? `${skipped.unsent} never sent` : null,
+    skipped.unchanged > 0 ? `${skipped.unchanged} sent unchanged` : null,
+    skipped.ambiguous > 0 ? `${skipped.ambiguous} not tied to one sent message` : null,
+    skipped.gone > 0
+      ? `${skipped.gone} in a thread Behest no longer has (discarded, or sent in a new thread)`
+      : null,
+  ].filter((part) => part !== null);
+  return parts.length === 0 ? null : parts.join(", ");
+};
+
 /**
  * Deterministic pre-gate for weekly voice checks: the prompt requires at least two edited pairs to
  * propose any style update, so when fewer than two pairs exist and no gap must be surfaced to
- * The owner, skip launching a worker LLM entirely.
+ * the owner, skip launching a worker LLM entirely. The reason names the drafts it left out.
  */
-export const shouldSkipVoiceCheck = (replies: DraftReplies): string | null =>
-  replies.pairs.length < 2 && replies.gap === null ? VOICE_CHECK_INSUFFICIENT_PAIRS_REASON : null;
+export const shouldSkipVoiceCheck = (replies: DraftReplies): string | null => {
+  if (replies.pairs.length >= 2 || replies.gap !== null) return null;
+  const left = draftsLeftOut(replies.skipped);
+  return left === null
+    ? VOICE_CHECK_INSUFFICIENT_PAIRS_REASON
+    : `${VOICE_CHECK_INSUFFICIENT_PAIRS_REASON.slice(0, -1)} (drafts left out: ${left}).`;
+};
 
 /** A run with nothing to compare reports why, so the owner learns the check was skipped. */
 export const voiceCheckSkippedText = (reason: string) => {
@@ -272,12 +289,13 @@ export const voiceCheckRunText = (input: {
   readonly replies: DraftReplies;
 }) => {
   const { pairs, skipped, gap } = input.replies;
-  if (pairs.length === 0 && gap !== null) return voiceCheckSkippedText(gap);
-  const left = [
-    skipped.unsent > 0 ? `${skipped.unsent} never sent` : null,
-    skipped.unchanged > 0 ? `${skipped.unchanged} sent unchanged` : null,
-    skipped.ambiguous > 0 ? `${skipped.ambiguous} not tied to one sent message` : null,
-  ].filter((part) => part !== null);
+  const left = draftsLeftOut(skipped);
+  if (pairs.length === 0) {
+    const why = (gap ?? (left === null ? "no Bot saved a draft" : "no draft was sent edited"))
+      .trim()
+      .replace(/\.$/, "");
+    return voiceCheckSkippedText(left === null ? why : `${why}; drafts left out: ${left}`);
+  }
   return [
     "[Voice check, from Nuko]",
     renderOwnerText(
@@ -296,21 +314,17 @@ export const voiceCheckRunText = (input: {
     input.voice.trim(),
     "",
     gap === null ? null : `Gap: mail could not be read in full (${gap}).`,
-    left.length === 0 ? null : `Drafts left out: ${left.join(", ")}.`,
-    pairs.length === 0
-      ? "Pairs this week: none."
-      : [
-          "Pairs this week:",
-          ...pairs.map((pair) =>
-            [
-              `- ${pair.bot}, draft at ${pair.draftAt}, thread ${pair.thread}`,
-              "  Draft:",
-              ...pair.draft.split("\n").map((line) => `    ${line}`),
-              `  ${ownerWords().Name} sent:`,
-              ...pair.sent.split("\n").map((line) => `    ${line}`),
-            ].join("\n"),
-          ),
-        ].join("\n"),
+    left === null ? null : `Drafts left out: ${left}.`,
+    "Pairs this week:",
+    ...pairs.map((pair) =>
+      [
+        `- ${pair.bot}, draft at ${pair.draftAt}, thread ${pair.thread}`,
+        "  Draft:",
+        ...pair.draft.split("\n").map((line) => `    ${line}`),
+        `  ${ownerWords().Name} sent:`,
+        ...pair.sent.split("\n").map((line) => `    ${line}`),
+      ].join("\n"),
+    ),
   ]
     .filter((line) => line !== null)
     .join("\n");
@@ -319,13 +333,13 @@ export const voiceCheckRunText = (input: {
 /** What the run gets when it is not on Claude: Claude's strict config is what keeps mail tools out. */
 export const VOICE_REPLIES_NEED_CLAUDE: DraftReplies = {
   pairs: [],
-  skipped: { unsent: 0, unchanged: 0, ambiguous: 0 },
+  skipped: { unsent: 0, unchanged: 0, ambiguous: 0, gone: 0 },
   gap: "mail is read only when the voice check runs on a Claude model; set the routine or its Bot to one",
 };
 
 /** What the run gets on a machine whose Claude managed settings run hooks, which would see the mail. */
 export const VOICE_REPLIES_MANAGED_HOOKS: DraftReplies = {
   pairs: [],
-  skipped: { unsent: 0, unchanged: 0, ambiguous: 0 },
+  skipped: { unsent: 0, unchanged: 0, ambiguous: 0, gone: 0 },
   gap: "this machine's Claude managed settings run hooks that would see it, so it was left out",
 };
