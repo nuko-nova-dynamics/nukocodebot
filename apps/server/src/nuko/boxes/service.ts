@@ -50,7 +50,7 @@ import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { nukoGuardAlreadyHandledLaunch } from "../alreadyHandled/hooks.ts";
 import { nukoGuardThreadLaunch } from "../constitution/preAction.ts";
-import { type BoxLaunchRequest, makeBoxController } from "./controller.ts";
+import { boxSnapshot, type BoxLaunchRequest, makeBoxController } from "./controller.ts";
 import { boxRequestId, makeDeliver, switchSizeFor } from "./delegate.ts";
 import { InstaboxClient } from "./instabox.ts";
 import {
@@ -540,6 +540,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
       fork,
       spendStopUsd: dailySpendStopUsd(process.env),
       maxLiveBoxes: maxLiveBoxes(process.env),
+      snapshot: boxSnapshot(process.env),
       orgWideSpend,
       identify: (environmentId, self) =>
         callAsServer(environmentId, NukoPeerBoxRequests, { identify: self }).pipe(Effect.asVoid),
