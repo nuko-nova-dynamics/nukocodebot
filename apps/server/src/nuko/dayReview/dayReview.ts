@@ -24,6 +24,7 @@ import {
   DAY_REVIEW_DEFAULT_CHUNK_CHARS,
   DAY_REVIEW_DEFAULT_MAX_CHUNKS,
   type DayReviewGenerate,
+  maskPhones,
   mergeDayReviewFindings,
   planDayReviewChunks,
   runDayReviewModelPass,
@@ -163,13 +164,6 @@ const notCheckedLines = (machines: ReadonlyArray<DayReviewMachine>) =>
 const machineLabel = (raw: string) => reviewField(raw, 80) ?? "a machine";
 
 /** No finding whose text still holds a secret is saved, sent to RSI or shown to the dream. */
-// Phone numbers and email addresses are personal, not secrets, so they are masked, not dropped.
-const PHONE = /\+?\d[\d ().-]{7,}\d/gu;
-const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.\p{L}{2,}/gu;
-export const maskPhones = (text: string) =>
-  text
-    .replace(EMAIL, "[email]")
-    .replace(PHONE, (match) => (match.replace(/\D/gu, "").length >= 9 ? "[phone]" : match));
 
 const withoutSecrets = (findings: ReadonlyArray<DayReviewFinding>) =>
   findings

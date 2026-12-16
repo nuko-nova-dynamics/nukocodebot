@@ -739,6 +739,13 @@ const quotesOneExcerpt = (excerpts: ReadonlyArray<string>, evidence: string) => 
 
 const toSeverity = (value: number): DayReviewSeverity => (value >= 3 ? 3 : value >= 2 ? 2 : 1);
 
+const PHONE = /\+?\d[\d ().-]{7,}\d/gu;
+const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.\p{L}{2,}/gu;
+export const maskPhones = (text: string) =>
+  text
+    .replace(EMAIL, "[email]")
+    .replace(PHONE, (match) => (match.replace(/\D/gu, "").length >= 9 ? "[phone]" : match));
+
 const normalizeFindingEvidence = (text: string) =>
   text
     .toLowerCase()
@@ -753,7 +760,8 @@ export const findingFingerprint = (
   machine: string,
   threadId: string | null,
   evidence: string,
-) => `${kind}:${machine}:${threadId ?? "-"}:${normalizeFindingEvidence(evidence)}`.toLowerCase();
+) =>
+  `${kind}:${machine}:${threadId ?? "-"}:${normalizeFindingEvidence(maskPhones(evidence))}`.toLowerCase();
 
 /** Errors from providers can echo their input: one that holds a secret is withheld, others masked. */
 const errorText = (error: TextGenerationError) =>

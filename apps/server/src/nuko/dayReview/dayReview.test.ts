@@ -34,7 +34,6 @@ import {
   type DayReviewInput,
   dayReviewSection,
   dayReviewWeaknessFingerprint,
-  maskPhones,
   runDayReviewStage,
   sendDayReviewToRsi,
 } from "./dayReview.ts";
@@ -45,6 +44,7 @@ import {
   type DayReviewGenerate,
   findingFingerprint,
   hasDayReviewThreadSignal,
+  maskPhones,
   mergeDayReviewFindings,
   planDayReviewChunks,
   runDayReviewModelPass,
@@ -615,6 +615,17 @@ describe("day review model pass", () => {
       );
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
+
+  it("keeps quoted personal data out of finding fingerprints", () => {
+    const fingerprint = findingFingerprint(
+      "repeated_correction",
+      "laptop",
+      "thread:a",
+      "Call me at +1 305 555 0101 or jo@example.com",
+    );
+    assert.notInclude(fingerprint, "555");
+    assert.notInclude(fingerprint, "example.com");
+  });
 
   it("treats a correction with or without final punctuation as the same finding", () => {
     const fingerprint = (threadId: string, evidence: string) =>
