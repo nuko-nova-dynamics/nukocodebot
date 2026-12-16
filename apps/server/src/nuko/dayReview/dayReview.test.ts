@@ -44,6 +44,7 @@ import {
   dayReviewPrompt,
   type DayReviewGenerate,
   hasDayReviewThreadSignal,
+  mergeDayReviewFindings,
   planDayReviewChunks,
   runDayReviewModelPass,
   triageDayReviewMachines,
@@ -655,6 +656,27 @@ describe("day review model pass", () => {
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 
+  it("merges quotes that connect through a shorter quote, in any order", () => {
+    const finding = (threadId: string, evidence: string): DayReviewFinding => ({
+      kind: "repeated_correction",
+      severity: 2,
+      machine: "laptop",
+      threadId,
+      threadTitle: threadId,
+      evidence,
+      suggestedAction: "Add a rule.",
+      source: "model",
+      fingerprint: `repeated_correction:laptop:${threadId}`,
+    });
+    const merged = mergeDayReviewFindings([
+      finding("b", "again never run tests locally"),
+      finding("c", "never run tests locally on laptops"),
+      finding("a", "never run tests locally"),
+    ]);
+    assert.strictEqual(merged.length, 1);
+    assert.strictEqual(merged[0]!.alsoIn?.length, 2);
+  });
+
   it.effect("retries a chunk once on the fallback model when the primary fails", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -1148,8 +1170,24 @@ describe("day review stage", () => {
       yield* runDayReviewStage(
         baseInput(sql, {
           generate,
+          occurrenceId: "occ:rerun",
+          startedAt: "2026-12-10T09:00:00.000Z",
+        }),
+      );
+      assert.deepStrictEqual(
+        (yield* sql<{ readonly frequency: number }>`
+          SELECT frequency FROM nuko_rsi_weaknesses
+          WHERE fingerprint = 'day_review:pr_open_unwatched:acme-app' ORDER BY bot_thread_id
+        `).map((row) => row.frequency),
+        [1, 1],
+      );
+      yield* runDayReviewStage(
+        baseInput(sql, {
+          generate,
           occurrenceId: "occ:next-night",
-          startedAt: "2026-12-11T08:00:00.000Z",
+          taskId: "task:third-dream",
+          botThreadId: "thread:third-bot",
+          startedAt: "2026-12-11T20:00:00.000Z",
           windowStart: undefined,
         }),
       );

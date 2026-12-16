@@ -29,7 +29,7 @@ import { readBotCopyFiles } from "../standby/botFiles.ts";
 import type { LinkedReader } from "./collector.ts";
 import { capDayReviewStage, dayReviewUnavailableSection, runDayReviewStage } from "./dayReview.ts";
 import { makeLeftoverProbe } from "./leftovers.ts";
-import type { DayReviewGenerate } from "./model.ts";
+import { type DayReviewGenerate, STANDING_RULES_MAX_CHARS } from "./model.ts";
 
 const LINKED_CALL_TIMEOUT = "30 seconds";
 /** One model call; a primary that runs out still leaves the fallback room inside the cap. */
@@ -73,7 +73,7 @@ export const withoutClaudeUnderManagedHooks =
 
 /**
  * The owner's standing rules for these Bots: each one's instructions once (Bots often share
- * them), then the Nuko Bot rules.
+ * them), several sharing the prompt's budget, then the Nuko Bot rules.
  */
 export const readStandingRules = (baseDir: string, botThreadIds: ReadonlyArray<ThreadId>) =>
   Effect.forEach(botThreadIds, (botThreadId) =>
@@ -82,10 +82,17 @@ export const readStandingRules = (baseDir: string, botThreadIds: ReadonlyArray<T
       Effect.orElseSucceed(() => ""),
     ),
   ).pipe(
-    Effect.map((preferences) =>
-      [...new Set(preferences), "Nuko Bot rules every Bot follows:", NUKO_BOT_RULES]
-        .filter((part) => part !== "")
-        .join("\n\n"),
+    Effect.map((preferences) => [...new Set(preferences)].filter((rules) => rules !== "")),
+    Effect.map((distinct) =>
+      [
+        ...(distinct.length < 2
+          ? distinct
+          : distinct.map((rules) =>
+              rules.slice(0, Math.floor(STANDING_RULES_MAX_CHARS / distinct.length) - 2),
+            )),
+        "Nuko Bot rules every Bot follows:",
+        NUKO_BOT_RULES,
+      ].join("\n\n"),
     ),
   );
 

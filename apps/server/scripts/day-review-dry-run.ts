@@ -232,9 +232,7 @@ const program = Effect.gen(function* () {
   const previous =
     flags.since !== undefined || routine === null
       ? null
-      : yield* previousDayReview(sql, routine.task_id, "dry-run").pipe(
-          Effect.orElseSucceed(() => null),
-        );
+      : yield* previousDayReview(sql, "dry-run").pipe(Effect.orElseSucceed(() => null));
   const standingRules =
     botThreadId === null
       ? ""

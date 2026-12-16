@@ -105,11 +105,11 @@ export const findDayReview = (sql: SqlClient.SqlClient, occurrenceId: string) =>
     SELECT * FROM nuko_day_reviews WHERE occurrence_id = ${occurrenceId}
   `.pipe(Effect.map((rows) => (rows[0] === undefined ? null : fromRow(rows[0]))));
 
-/** The latest earlier review of this routine: its start opens the next window. */
-export const previousDayReview = (sql: SqlClient.SqlClient, taskId: string, occurrenceId: string) =>
+/** The latest earlier review on this machine: its start opens the next window. */
+export const previousDayReview = (sql: SqlClient.SqlClient, occurrenceId: string) =>
   sql<DayReviewRow>`
     SELECT * FROM nuko_day_reviews
-    WHERE task_id = ${taskId} AND occurrence_id <> ${occurrenceId}
+    WHERE occurrence_id <> ${occurrenceId}
     ORDER BY started_at DESC
     LIMIT 1
   `.pipe(Effect.map((rows) => (rows[0] === undefined ? null : fromRow(rows[0]))));
@@ -122,6 +122,18 @@ export const sharedDayReview = (sql: SqlClient.SqlClient, occurrenceId: string, 
     ORDER BY started_at DESC
     LIMIT 1
   `.pipe(Effect.map((rows) => (rows[0] === undefined ? null : fromRow(rows[0]))));
+
+export const botHasDayReview = (
+  sql: SqlClient.SqlClient,
+  botThreadId: string,
+  sourceOccurrenceId: string,
+) =>
+  sql<{ readonly one: number }>`
+    SELECT 1 AS one FROM nuko_day_reviews
+    WHERE bot_thread_id = ${botThreadId}
+      AND (occurrence_id = ${sourceOccurrenceId} OR shared_from = ${sourceOccurrenceId})
+    LIMIT 1
+  `.pipe(Effect.map((rows) => rows.length > 0));
 
 /** The latest `limit` earlier reviews of this routine, newest first. */
 export const recentDayReviews = (

@@ -28,6 +28,7 @@ import {
   runDayReviewModelPass,
 } from "./model.ts";
 import {
+  botHasDayReview,
   ensureDayReviewTable,
   findDayReview,
   previousDayReview,
@@ -883,18 +884,22 @@ const reviewStage = Effect.fn("DayReview.stage")(function* (input: DayReviewInpu
     isoAt(Date.parse(input.startedAt) - DAY_REVIEW_SHARE_MS),
   ).pipe(Effect.orElseSucceed(() => null));
   if (shared !== null) {
+    const sharedFrom = shared.sharedFrom ?? shared.occurrenceId;
+    if (yield* botHasDayReview(input.sql, input.botThreadId, sharedFrom)) {
+      return dayReviewSection(shared);
+    }
     const reused = yield* saveDayReview(input.sql, {
       ...shared,
       occurrenceId: input.occurrenceId,
       taskId: input.taskId,
       botThreadId: input.botThreadId,
       calls: [],
-      sharedFrom: shared.sharedFrom ?? shared.occurrenceId,
+      sharedFrom,
     });
     yield* deliverToRsi(input.sql, reused);
     return dayReviewSection(reused);
   }
-  const previous = yield* previousDayReview(input.sql, input.taskId, input.occurrenceId).pipe(
+  const previous = yield* previousDayReview(input.sql, input.occurrenceId).pipe(
     Effect.orElseSucceed(() => null),
   );
   const computed = yield* computeDayReview(input, previous);
@@ -917,7 +922,7 @@ const recordStageFailure = Effect.fn("DayReview.recordStageFailure")(function* (
 ) {
   const finishedAt = isoAt(yield* Clock.currentTimeMillis);
   // The window the review would have read, so the next one still covers every lost day.
-  const previous = yield* previousDayReview(input.sql, input.taskId, input.occurrenceId).pipe(
+  const previous = yield* previousDayReview(input.sql, input.occurrenceId).pipe(
     Effect.orElseSucceed(() => null),
   );
   yield* saveDayReview(input.sql, {

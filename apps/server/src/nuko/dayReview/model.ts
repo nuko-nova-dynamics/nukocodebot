@@ -33,7 +33,7 @@ export const DAY_REVIEW_DEFAULT_CHUNK_CHARS = 60_000;
 const DAY_REVIEW_MODEL_CONCURRENCY = 3;
 /** Calls the review makes at most; a bigger day shortens excerpts first. */
 export const DAY_REVIEW_DEFAULT_MAX_CHUNKS = 12;
-const STANDING_RULES_MAX_CHARS = 6_000;
+export const STANDING_RULES_MAX_CHARS = 6_000;
 /** Non-space characters a model's evidence quote needs, so a blank or one-word quote proves nothing. */
 const EVIDENCE_MIN_CHARS = 12;
 
@@ -905,7 +905,7 @@ export const mergeDayReviewFindings = (
       merged.set(finding.fingerprint, finding);
     }
   }
-  const groups: Array<{ key: string; members: Array<DayReviewFinding> }> = [];
+  let groups: Array<{ keys: Array<string>; members: Array<DayReviewFinding> }> = [];
   const result: Array<DayReviewFinding> = [];
   for (const finding of merged.values()) {
     if (finding.source !== "model" || !QUOTE_MERGED_KINDS.has(finding.kind)) {
@@ -913,15 +913,18 @@ export const mergeDayReviewFindings = (
       continue;
     }
     const key = quoteKey(finding.evidence);
-    const group = groups.find(
-      (candidate) => candidate.members[0]!.kind === finding.kind && sameQuote(candidate.key, key),
+    const joined = groups.filter(
+      (group) =>
+        group.members[0]!.kind === finding.kind &&
+        group.keys.some((other) => sameQuote(other, key)),
     );
-    if (group === undefined) {
-      groups.push({ key, members: [finding] });
-    } else {
-      group.members.push(finding);
-      if (key.length > group.key.length) group.key = key;
-    }
+    groups = [
+      ...groups.filter((group) => !joined.includes(group)),
+      {
+        keys: [...joined.flatMap((group) => group.keys), key],
+        members: [...joined.flatMap((group) => group.members), finding],
+      },
+    ];
   }
   for (const { members } of groups) {
     const lead = members.reduce((best, member) => (preferred(member, best) ? member : best));
