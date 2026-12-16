@@ -1391,6 +1391,75 @@ it.effect(
   },
 );
 
+it.effect(
+  "a Bot box launch notice marks its batch member done before the other worker's poll",
+  () => {
+    const orchestration = makeOrchestration();
+    const leader = orchestration.addThread(botThreadId, {
+      botConfig: { enabled: true, muteChildren: false },
+    });
+    return Effect.gen(function* () {
+      const bots = yield* BotService;
+      const threads = yield* ThreadManagementService;
+      const first = {
+        ...target,
+        threadId: ThreadId.make("batch-notice-worker-1"),
+        runId: RunId.make("batch-notice-run-1"),
+      };
+      const second = {
+        ...target,
+        threadId: ThreadId.make("batch-notice-worker-2"),
+        runId: RunId.make("batch-notice-run-2"),
+      };
+      yield* bots.watchBatch(leader.id, [
+        { environmentId: first.environmentId, threadId: first.threadId },
+        { environmentId: second.environmentId, threadId: second.threadId },
+      ]);
+      yield* bots.addWatch(leader.id, { ...first, reason: "launched" });
+      yield* bots.addWatch(leader.id, { ...second, reason: "launched" });
+      const registered = yield* registerBotBoxNotice(leader.id, (launched, environmentId) =>
+        deliverLaunchNotice(
+          threads,
+          leader.id,
+          launched.threadId,
+          launched.runId,
+          "completed",
+          environmentId,
+          launched.link,
+          undefined,
+          bots,
+        ).pipe(Effect.orDie),
+      );
+      expect(registered).toBeDefined();
+      yield* registered!(
+        {
+          threadId: first.threadId,
+          projectId: ProjectId.make("project:a"),
+          runId: first.runId,
+          link: "t3-thread://batch-notice-worker-1",
+        },
+        first.environmentId,
+      );
+      expect(orchestration.sent).toHaveLength(0);
+      const completed = worker([run(second.runId, 1, "completed", "2026-12-14T08:00:00.000Z")], {
+        latestRunId: second.runId,
+        activeRunId: null,
+        pendingBackgroundTasks: [],
+      });
+      yield* followLinkedWorker(
+        { readThread: () => Effect.succeed(completed) },
+        bots,
+        scope,
+        leader.id,
+        second,
+      );
+      expect(orchestration.sent).toHaveLength(1);
+      expect(orchestration.sent[0]?.text).toContain("ended: completed");
+      expect(orchestration.sent[0]?.text).toContain("Linked worker's turn completed");
+    }).pipe(provideBots(orchestration), Effect.ensuring(resetBoxRuntime));
+  },
+);
+
 it.effect("a Bot box launch notice deduplicates on the resolved result run", () => {
   const orchestration = makeOrchestration();
   const leader = orchestration.addThread(botThreadId, {

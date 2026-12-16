@@ -292,6 +292,7 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
             .pipe(
               Effect.map((result) => {
                 const run = result.timedOut ? undefined : (result.resultRun ?? result.run);
+                // nuko: keep the resolved result run for the dedupe key.
                 return run == null ? undefined : { status: runOutcome(run), runId: run.id };
               }),
             )
@@ -312,6 +313,7 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
                 Effect.map(
                   Option.match({
                     onNone: () => undefined,
+                    // nuko: keep the resolved result run for the dedupe key.
                     onSome: (result) =>
                       result.resultRun === undefined
                         ? { status: result.status, runId: undefined }

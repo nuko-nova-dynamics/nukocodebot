@@ -19,6 +19,7 @@ import type { PeerForwarding } from "../../peer/PeerForwarding.ts";
 import type { PeerLinks } from "../../peer/PeerLinks.ts";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import type * as BotService from "../../bots/BotService.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 
 import { workerLaunchClaims } from "../openWork/openWorkStore.ts";
 
@@ -66,6 +67,12 @@ export const deliverLaunchNotice = Effect.fn("deliverLaunchNotice")(function* (
     summary: `Launched thread ${status}`,
   };
   if (bots !== undefined) {
+    const environment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+    const workerEnvironmentId =
+      environmentId ??
+      (Option.isSome(environment)
+        ? yield* environment.value.getEnvironmentId
+        : EnvironmentId.make("here"));
     const woke = yield* bots
       .wakeLinkedLaunch({
         botThreadId: callerId,
@@ -73,6 +80,11 @@ export const deliverLaunchNotice = Effect.fn("deliverLaunchNotice")(function* (
         text,
         notification,
         ends: [],
+        worker: {
+          environmentId: workerEnvironmentId,
+          threadId,
+          phase: "end",
+        },
       })
       .pipe(Effect.retry({ times: 2 }));
     if (woke) return;
