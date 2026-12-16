@@ -106,11 +106,7 @@ export const makeRestartContinuationState = Effect.gen(function* () {
   const failedStart = Effect.fn("Nuko.restartContinuation.stateFailedStart")(function* (
     run: OrchestrationV2Run,
   ) {
-    if (
-      run.status !== "failed" ||
-      run.startedAt !== null ||
-      run.restartContinuationOfRunId === undefined
-    )
+    if (run.status !== "failed" || run.restartContinuationOfRunId === undefined)
       return "none" as const;
     const projection = yield* projections.getThreadRecords(
       run.threadId,

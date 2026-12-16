@@ -1,5 +1,14 @@
 import { assert, it } from "@effect/vitest";
-import { CommandId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  EventId,
+  NodeId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -43,6 +52,51 @@ const seedFailedContinuation = Effect.fn("restartContinuationTest.seedFailedCont
     return continuation;
   },
 );
+
+const seedDroppedPromptContinuation = Effect.fn(
+  "restartContinuationTest.seedDroppedPromptContinuation",
+)(function* (
+  threadId: ThreadId,
+  sourceId: RunId,
+  continuationId: RunId,
+  ordinal: number,
+  base: number,
+) {
+  const now = DateTime.makeUnsafe(base);
+  const attemptId = RunAttemptId.make(`attempt:${continuationId}`);
+  const continuation = makeRun(threadId, continuationId, now, {
+    ordinal,
+    status: "failed",
+    activeAttemptId: attemptId,
+    completedAt: now,
+    restartContinuationOfRunId: sourceId,
+  });
+  const eventSink = yield* EventSink.EventSinkV2;
+  yield* eventSink.write({
+    events: [
+      runEvent(`event:continuation:${continuationId}`, "run.created", continuation, now),
+      {
+        id: EventId.make(`event:turn:${continuationId}`),
+        type: "provider-turn.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: ProviderTurnId.make(`turn:${continuationId}`),
+          providerThreadId: ProviderThreadId.make(`provider-thread:${threadId}`),
+          nodeId: NodeId.make(`node:${continuationId}`),
+          runAttemptId: attemptId,
+          nativeTurnRef: null,
+          ordinal,
+          status: "failed",
+          startedAt: now,
+          completedAt: now,
+          promptDropped: true,
+        },
+      },
+    ],
+  });
+  return continuation;
+});
 
 it.layer(layerTest)("restart continuation state", (it) => {
   it.effect("withdraws an overdue continuation retry so a late retry cannot start", () =>
@@ -100,5 +154,37 @@ it.layer(layerTest)("restart continuation state", (it) => {
       const withdrawn = yield* outbox.get(`effect:restart-continuation:${continuationId}`);
       assert.isTrue(Option.exists(withdrawn, (effect) => effect.status === "pending"));
     }),
+  );
+
+  it.effect(
+    "keeps a started continuation with a dropped prompt pending until retries are exhausted",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread:restart-continuation-dropped-prompt");
+        const sourceId = RunId.make("run:restart-continuation-dropped-source");
+        const firstId = RunId.make("run:restart-continuation-dropped-first");
+        const secondId = RunId.make("run:restart-continuation-dropped-second");
+        const thirdId = RunId.make("run:restart-continuation-dropped-third");
+        const base = Date.UTC(2026, 11, 1, 12);
+        const now = DateTime.makeUnsafe(base);
+        const eventSink = yield* EventSink.EventSinkV2;
+        const source = makeRun(threadId, sourceId, now, { ordinal: 1 });
+        yield* eventSink.write({
+          events: [
+            threadCreatedEvent(`event:create:${threadId}`, makeThread(threadId, now), now),
+            runEvent(`event:source:${sourceId}`, "run.created", source, now),
+          ],
+        });
+        const stateOf = yield* makeRestartContinuationState;
+        const first = yield* seedDroppedPromptContinuation(threadId, sourceId, firstId, 2, base);
+        yield* TestClock.setTime(base + 59_999);
+        assert.strictEqual((yield* stateOf(first)).state, "pending");
+        const second = yield* seedDroppedPromptContinuation(threadId, firstId, secondId, 3, base);
+        assert.strictEqual((yield* stateOf(first)).state, "pending");
+        assert.strictEqual((yield* stateOf(second)).state, "pending");
+        const third = yield* seedDroppedPromptContinuation(threadId, secondId, thirdId, 4, base);
+        assert.strictEqual((yield* stateOf(second)).state, "failed");
+        assert.strictEqual((yield* stateOf(third)).state, "failed");
+      }),
   );
 });
