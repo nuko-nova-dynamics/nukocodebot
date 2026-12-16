@@ -308,7 +308,7 @@
   "apps/server/src/nuko/boxes/lifetimeRules.testkit.ts": 4,
   "apps/server/src/nuko/boxes/lifetimeRules.ts": 6,
   "apps/server/src/nuko/boxes/lifetimeStore.ts": 17,
-  "apps/server/src/nuko/boxes/limits.ts": 10,
+  "apps/server/src/nuko/boxes/limits.ts": 9,
   "apps/server/src/nuko/boxes/pairing.ts": 4,
   "apps/server/src/nuko/boxes/peer.test.ts": 4,
   "apps/server/src/nuko/boxes/peer.ts": 21,

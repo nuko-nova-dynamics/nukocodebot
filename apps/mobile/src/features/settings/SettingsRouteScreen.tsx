@@ -272,6 +272,8 @@ function useSettingsIndexSections(): SettingsListSection[] {
       rows: [
         serverPage("SettingsProviderAccounts", "person.crop.circle", gt`Providers`),
         serverPage("SettingsThreads", "text.bubble", gt`Threads`),
+        // nuko: worker box settings row.
+        serverPage("SettingsWorkerBoxes", "cube", gt`Worker boxes`),
         page("SettingsScheduledTasks", "clock", gt`Scheduled tasks`),
       ],
     },

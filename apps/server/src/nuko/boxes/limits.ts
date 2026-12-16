@@ -1,4 +1,11 @@
+import {
+  DEFAULT_NUKO_BOX_DAILY_SPEND_STOP_USD,
+  DEFAULT_NUKO_BOX_MAX_LIVE,
+  NukoBoxDailySpendStopUsd,
+  NukoBoxMaxLive,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
 
 import { diskHourlyUsd, runningHourlyUsd } from "./cost.ts";
 import type { InstaboxBox } from "./instabox.ts";
@@ -6,22 +13,49 @@ import { ownerWords } from "../owner.ts";
 import type { BoxRow } from "./store.ts";
 
 /** Live worker boxes in the org, from every device and Executor (one `ls --meta role=nuko-worker`). */
-export const MAX_LIVE_BOXES = 12;
+export const MAX_LIVE_BOXES = DEFAULT_NUKO_BOX_MAX_LIVE;
 
-export const maxLiveBoxes = (env: Readonly<Record<string, string | undefined>>) => {
-  const value = Number(env.NUKO_BOX_MAX_LIVE);
-  return Number.isInteger(value) && value > 0 ? value : MAX_LIVE_BOXES;
+const envNumber = (raw: string | undefined): number => {
+  const text = raw?.trim();
+  return text === undefined || text === "" ? Number.NaN : Number(text);
+};
+
+const isMaxLive = Schema.is(NukoBoxMaxLive);
+const isDailySpendStop = Schema.is(NukoBoxDailySpendStopUsd);
+
+export const maxLiveBoxes = (
+  env: Readonly<Record<string, string | undefined>>,
+  setting: number = DEFAULT_NUKO_BOX_MAX_LIVE,
+) => {
+  const fromEnv = envNumber(env.NUKO_BOX_MAX_LIVE);
+  if (isMaxLive(fromEnv)) return fromEnv;
+  return isMaxLive(setting) ? setting : DEFAULT_NUKO_BOX_MAX_LIVE;
 };
 /** A box thread's box thread may have one; no deeper. */
 export const MAX_BOX_DEPTH = 2;
-/** New boxes stop once the day's box spend passes this; running boxes go on. */
-const DEFAULT_DAILY_SPEND_STOP_USD = 5;
 
-/** The day's stop in dollars: `NUKO_BOX_DAILY_SPEND_USD` on the server, else $5. */
-export const dailySpendStopUsd = (env: Readonly<Record<string, string | undefined>>) => {
-  const value = Number(env.NUKO_BOX_DAILY_SPEND_USD);
-  return Number.isFinite(value) && value > 0 ? value : DEFAULT_DAILY_SPEND_STOP_USD;
+/** The day's stop in dollars: `NUKO_BOX_DAILY_SPEND_USD` on the server, else the setting, else $5. */
+export const dailySpendStopUsd = (
+  env: Readonly<Record<string, string | undefined>>,
+  setting: number = DEFAULT_NUKO_BOX_DAILY_SPEND_STOP_USD,
+) => {
+  const fromEnv = envNumber(env.NUKO_BOX_DAILY_SPEND_USD);
+  if (isDailySpendStop(fromEnv)) return fromEnv;
+  return isDailySpendStop(setting) ? setting : DEFAULT_NUKO_BOX_DAILY_SPEND_STOP_USD;
 };
+
+export interface BoxLimits {
+  readonly maxLiveBoxes: number;
+  readonly spendStopUsd: number;
+}
+
+export const boxLimits = (
+  settings: { readonly nukoBoxMaxLive: number; readonly nukoBoxDailySpendStopUsd: number },
+  env: Readonly<Record<string, string | undefined>>,
+): BoxLimits => ({
+  maxLiveBoxes: maxLiveBoxes(env, settings.nukoBoxMaxLive),
+  spendStopUsd: dailySpendStopUsd(env, settings.nukoBoxDailySpendStopUsd),
+});
 
 /** A box's memory follows its vCPUs: 2 GiB each. */
 export const boxSpec = (size: number) => ({ vcpus: size, memMib: size * 2048 });
@@ -81,6 +115,6 @@ export const limitRefusal = (input: {
   if (input.liveBoxes >= input.maxLiveBoxes)
     return `The org already has ${input.liveBoxes} worker boxes (limit ${input.maxLiveBoxes}). Delete one first, or launch without a box.`;
   if (input.spendTodayUsd >= input.spendStopUsd)
-    return `Today's box spend is $${input.spendTodayUsd.toFixed(2)}, at the $${input.spendStopUsd.toFixed(2)} daily stop. Ask ${ownerWords().name} to raise NUKO_BOX_DAILY_SPEND_USD, or launch without a box.`;
+    return `Today's box spend is $${input.spendTodayUsd.toFixed(2)}, at the $${input.spendStopUsd.toFixed(2)} daily stop. Ask ${ownerWords().name} to raise the Daily box spend stop setting, or launch without a box.`;
   return null;
 };
