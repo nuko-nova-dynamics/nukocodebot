@@ -5,6 +5,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -16,6 +17,7 @@ import {
   chooseToolFreeModel,
   logGenerationFailure,
   generationFailure,
+  lowerSummaryEffort,
   unavailableToolFreeModel,
 } from "./generation.ts";
 import { readHandBackBatch } from "./handBack.ts";
@@ -23,12 +25,29 @@ import { standbySummaryPrompt, type Excerpt } from "./summaryPrompt.ts";
 
 const SUMMARY_BYTES = 8_000;
 /**
- * A rewrite returns up to 8,000 bytes on the Bot's own model and effort, and real Opus runs take
+ * A rewrite returns up to 8,000 bytes on the chosen tool-free model, and real Opus runs take
  * over 150 s. A failed rewrite keeps the cursor, so a bound it cannot meet resends the same batch
- * every refresh and wastes each attempt.
+ * on its next retry and wastes each attempt.
  */
 export const SUMMARY_RESPONSE_TIMEOUT = "6 minutes";
 const BATCH_CHARS = 12_000;
+const BACKOFF_BASE_MS = 2 * 60_000;
+const BACKOFF_MAX_MS = 60 * 60_000;
+interface SummaryRetry {
+  readonly failures: number;
+  readonly retryAt: number;
+  readonly error: StandbyError;
+}
+const summaryRetries = new Map<ThreadId, SummaryRetry>();
+const recordSummaryFailure = Effect.fn("Standby.recordSummaryFailure")(function* (
+  bot: ThreadId,
+  error: StandbyError,
+) {
+  const now = yield* Clock.currentTimeMillis;
+  const failures = (summaryRetries.get(bot)?.failures ?? 0) + 1;
+  const delay = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** Math.min(failures - 1, 10));
+  summaryRetries.set(bot, { failures, retryAt: now + delay, error });
+});
 const RUN_LIMIT = 16;
 const ITEM_LIMIT = 24;
 const Cursor = Schema.String.check(Schema.isPattern(/^\d{1,12}\.\d{1,12}\.\d{1,12}$/u));
@@ -157,6 +176,10 @@ export const rewriteStandbySummary = Effect.fn("Standby.rewriteSummary")(functio
   generate: (
     prompt: string,
   ) => Effect.Effect<{ summary: string }, StandbyError | TextGenerationError, R>,
+  options?: {
+    readonly onFailure?: (error: StandbyError) => Effect.Effect<void>;
+    readonly onSuccess?: () => Effect.Effect<void>;
+  },
 ) {
   const prior = previous ?? empty;
   const progress = {
@@ -164,12 +187,17 @@ export const rewriteStandbySummary = Effect.fn("Standby.rewriteSummary")(functio
     coveredAt: batch.coveredAt,
     ...(batch.handBackThrough === undefined ? {} : { handBackThrough: batch.handBackThrough }),
   };
-  if (!batch.entries.length) return { ...prior, ...progress };
+  if (!batch.entries.length) {
+    yield* options?.onSuccess?.() ?? Effect.void;
+    return { ...prior, ...progress };
+  }
   return yield* generate(standbySummaryPrompt(prior.text, batch.entries)).pipe(
     Effect.mapError((error) => generationFailure(error, "summary")),
     Effect.flatMap(({ summary }) => checkedOutput(summary, "summary", SUMMARY_BYTES)),
     Effect.map((text) => ({ ...prior, text, ...progress })),
     Effect.tapError(logGenerationFailure),
+    Effect.tapError((error) => options?.onFailure?.(error) ?? Effect.void),
+    Effect.tap(() => options?.onSuccess?.() ?? Effect.void),
     Effect.catch((error) => (previous?.text ? Effect.succeed(previous) : Effect.fail(error))),
   );
 });
@@ -180,6 +208,9 @@ export const updateStandbySummary = Effect.fn("Standby.updateSummary")(function*
   greets: boolean,
   previous: StandbySummary | null,
 ) {
+  const retry = summaryRetries.get(bot);
+  if (retry !== undefined && (yield* Clock.currentTimeMillis) < retry.retryAt)
+    return previous?.text ? previous : yield* retry.error;
   const prior = previous ?? empty;
   const sql = yield* SqlClient.SqlClient;
   const chat = yield* readChatBatch(bot, greets, prior);
@@ -199,12 +230,17 @@ export const updateStandbySummary = Effect.fn("Standby.updateSummary")(function*
       const generator = yield* TextGeneration;
       if (!generator.generateStandbySummary) return yield* unavailableToolFreeModel();
       const { selection } = yield* chooseToolFreeModel(botModel, "home");
+      const modelSelection = yield* lowerSummaryEffort(selection);
       return yield* generator.generateStandbySummary({
         cwd: NodeOS.tmpdir(),
-        modelSelection: selection,
+        modelSelection,
         prompt,
         responseTimeout: SUMMARY_RESPONSE_TIMEOUT,
       });
     }),
+    {
+      onFailure: (error) => recordSummaryFailure(bot, error),
+      onSuccess: () => Effect.sync(() => void summaryRetries.delete(bot)),
+    },
   );
 });

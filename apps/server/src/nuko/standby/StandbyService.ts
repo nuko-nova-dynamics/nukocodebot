@@ -554,17 +554,23 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const REFRESH_CONCURRENCY = 4;
   const refreshAll = Effect.gen(function* () {
     const now = (yield* DateTime.now).epochMilliseconds;
     for (const [id, staged] of staging) {
       if (staged.expiresAt < now) staging.delete(id);
     }
     const rows = yield* sql<HomeCopyRow>`SELECT * FROM nuko_standby_home`;
-    yield* Effect.forEach(rows, (row) =>
-      find(ThreadId.make(row.bot)).pipe(
-        Effect.flatMap((current) => (current === undefined ? Effect.void : refresh(current))),
-      ),
+    yield* Effect.forEach(
+      rows,
+      (row) =>
+        find(ThreadId.make(row.bot)).pipe(
+          Effect.flatMap((current) => (current === undefined ? Effect.void : refresh(current))),
+        ),
+      { concurrency: REFRESH_CONCURRENCY },
     );
+  });
+  const retireAll = Effect.gen(function* () {
     const retired = yield* sql<{
       enrollment_id: string;
       home: string;
@@ -573,19 +579,28 @@ const make = Effect.gen(function* () {
     }>`
       SELECT * FROM nuko_standby_retire
     `;
-    yield* Effect.forEach(retired, (row) =>
-      retire({
-        home: EnvironmentId.make(row.home),
-        standby: EnvironmentId.make(row.standby),
-        bot: ThreadId.make(row.bot),
-        enrollmentId: row.enrollment_id,
-      }).pipe(Effect.ignore),
+    yield* Effect.forEach(
+      retired,
+      (row) =>
+        retire({
+          home: EnvironmentId.make(row.home),
+          standby: EnvironmentId.make(row.standby),
+          bot: ThreadId.make(row.bot),
+          enrollmentId: row.enrollment_id,
+        }).pipe(Effect.ignore),
+      { concurrency: REFRESH_CONCURRENCY },
     );
   });
 
   yield* forkParked(
     refreshAll.pipe(
       Effect.catch(() => Effect.logWarning("Could not refresh Nuko standby copies.")),
+      Effect.repeat(Schedule.spaced("1 minute")),
+    ),
+  );
+  yield* forkParked(
+    retireAll.pipe(
+      Effect.catch(() => Effect.logWarning("Could not retry Nuko standby retirements.")),
       Effect.repeat(Schedule.spaced("1 minute")),
     ),
   );

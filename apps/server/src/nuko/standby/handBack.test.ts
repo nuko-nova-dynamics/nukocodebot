@@ -460,6 +460,25 @@ const insertChatTurn = (sql: SqlClient.SqlClient, bot: ThreadId, ordinal: number
   );
 };
 
+const insertTurn = (
+  sql: SqlClient.SqlClient,
+  bot: ThreadId,
+  ordinal: number,
+  runId: string,
+  text: string,
+) => {
+  const at = DateTime.formatIso(
+    DateTime.makeUnsafe(Date.parse("2025-12-31T23:59:59.000Z") + ordinal),
+  );
+  return sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json)
+    VALUES(${runId},${bot},${ordinal},'replay','completed',${at},${at},'{}')`.pipe(
+    Effect.andThen(
+      sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+      VALUES(${runId},${bot},${runId},'user',0,${at},${at},${JSON.stringify({ createdBy: "user", text })})`,
+    ),
+  );
+};
+
 /** Enrolls a Bot, then starts a refresh whose summary rewrite waits until it is released. */
 const startSlowRefresh = Effect.gen(function* () {
   yield* TestClock.setTime(Date.parse("2026-01-01T00:00:00.000Z"));
@@ -627,4 +646,233 @@ it.effect(
       assert.lengthOf(generated, 3);
       assert.equal((yield* readStatus).lastCopiedAt, settled?.last_copied_at);
     }),
+);
+
+it.effect("lowers summary rewrites to an advertised cheap effort from the live model list", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({});
+    yield* ensureHandBackTables(sql);
+    const bot = ThreadId.make("summary-effort-bot");
+    const botModel = {
+      instanceId: ProviderInstanceId.make("home-claude"),
+      model: "fixture-model",
+      options: [{ id: "effort", value: "max" }],
+    };
+    const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "fixture-codex" };
+    const liveInstance = {
+      enabled: true,
+      snapshot: {
+        getSnapshot: Effect.succeed({
+          models: [
+            {
+              slug: botModel.model,
+              name: botModel.model,
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "effort",
+                    label: "Reasoning",
+                    type: "select",
+                    options: [
+                      { id: "low", label: "Low" },
+                      { id: "medium", label: "Medium" },
+                      { id: "high", label: "High" },
+                      { id: "max", label: "Max" },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      },
+      textGeneration: fromRunner("Fixture", () => Effect.die("capability only"), {
+        toolFree: true,
+      }),
+    } as unknown as ProviderInstance;
+    const captured: Array<{
+      readonly instanceId: string;
+      readonly model: string;
+      readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>;
+    }> = [];
+    const generator = Layer.mergeAll(
+      ServerSettings.layerTest({
+        textGenerationModelSelection: codexModel,
+        providerInstances: {
+          [codexModel.instanceId]: { driver: ProviderDriverKind.make("codex"), config: {} },
+        },
+      }),
+      Layer.mock(ProviderInstanceRegistry)({
+        getInstance: (id) => Effect.succeed(id === botModel.instanceId ? liveInstance : undefined),
+      }),
+      Layer.mock(TextGeneration)({
+        generateStandbySummary: ({ modelSelection }) => {
+          captured.push(modelSelection);
+          return Effect.succeed({ summary: "Updated summary." });
+        },
+      }),
+    );
+    yield* insertTurn(sql, bot, 1, "effort-run-1", "First message");
+    const first = yield* updateStandbySummary(bot, botModel, true, null).pipe(
+      Effect.provide(generator),
+    );
+    assert.deepEqual(captured[0], { ...botModel, options: [{ id: "effort", value: "low" }] });
+    yield* insertTurn(sql, bot, 2, "effort-run-2", "Second message");
+    const unlisted = { ...botModel, model: "not-in-live-catalog" };
+    yield* updateStandbySummary(bot, unlisted, true, first).pipe(Effect.provide(generator));
+    assert.deepEqual(captured[1], unlisted);
+  }).pipe(Effect.provide(Sqlite.layer({ filename: ":memory:" }))),
+);
+
+it.effect("backs off failed summary rewrites per Bot, growing until a success resets it", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-01-01T00:00:00.000Z"));
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({});
+    yield* ensureHandBackTables(sql);
+    const bot = ThreadId.make("summary-backoff-bot");
+    const botModel = {
+      instanceId: ProviderInstanceId.make("home-claude"),
+      model: "fixture-model",
+    };
+    const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "fixture-codex" };
+    const instance = {
+      enabled: true,
+      textGeneration: fromRunner("Fixture", () => Effect.die("capability only"), {
+        toolFree: true,
+      }),
+    } as ProviderInstance;
+    let shouldFail = true;
+    let calls = 0;
+    const generator = Layer.mergeAll(
+      ServerSettings.layerTest({
+        textGenerationModelSelection: codexModel,
+        providerInstances: {
+          [codexModel.instanceId]: { driver: ProviderDriverKind.make("codex"), config: {} },
+        },
+      }),
+      Layer.mock(ProviderInstanceRegistry)({
+        getInstance: (id) => Effect.succeed(id === botModel.instanceId ? instance : undefined),
+      }),
+      Layer.mock(TextGeneration)({
+        generateStandbySummary: () => {
+          calls += 1;
+          return shouldFail
+            ? Effect.fail(
+                new TextGenerationError({
+                  operation: "generateStandbySummary",
+                  detail: "Model timed out.",
+                }),
+              )
+            : Effect.succeed({ summary: "Backoff summary." });
+        },
+      }),
+    );
+    const update = (previous: StandbySnapshot["summary"] | null = null) =>
+      updateStandbySummary(bot, botModel, true, previous).pipe(Effect.provide(generator));
+    yield* insertTurn(sql, bot, 1, "backoff-run-1", "First message");
+    yield* Effect.flip(update());
+    assert.equal(calls, 1);
+    yield* TestClock.adjust("1 minute");
+    yield* Effect.flip(update());
+    assert.equal(calls, 1);
+    yield* TestClock.adjust("1 minute");
+    yield* Effect.flip(update());
+    assert.equal(calls, 2);
+    for (let minute = 0; minute < 3; minute++) {
+      yield* TestClock.adjust("1 minute");
+      yield* Effect.flip(update());
+      assert.equal(calls, 2);
+    }
+    yield* TestClock.adjust("1 minute");
+    shouldFail = false;
+    const first = yield* update();
+    assert.equal(calls, 3);
+    assert.equal(first.text, "Backoff summary.");
+    yield* insertTurn(sql, bot, 2, "backoff-run-2", "Second message");
+    shouldFail = true;
+    assert.deepEqual(yield* update(first), first);
+    assert.equal(calls, 4);
+    yield* TestClock.adjust("1 minute");
+    assert.deepEqual(yield* update(first), first);
+    assert.equal(calls, 4);
+    yield* TestClock.adjust("1 minute");
+    assert.deepEqual(yield* update(first), first);
+    assert.equal(calls, 5);
+  }).pipe(Effect.provide(Sqlite.layer({ filename: ":memory:" }))),
+);
+
+it.effect("refreshes another Bot and retries a retirement while one Bot's rewrite is blocked", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-06-01T00:00:00.000Z"));
+    const slowBot = ThreadId.make("standby-independent-slow-bot");
+    const fastBot = ThreadId.make("standby-independent-fast-bot");
+    const rewriteStarted = yield* Deferred.make<void>();
+    const finishRewrite = yield* Deferred.make<void>();
+    const fastApplied = yield* Deferred.make<number>();
+    const retired = yield* Deferred.make<void>();
+    let blockSlow = false;
+    const generate: NonNullable<TextGeneration["Service"]["generateStandbySummary"]> = ({
+      prompt,
+    }) =>
+      blockSlow && prompt.includes("slow-chat-turn")
+        ? Deferred.succeed(rewriteStarted, undefined).pipe(
+            Effect.andThen(Deferred.await(finishRewrite)),
+            Effect.as({ summary: "Slow summary." }),
+          )
+        : Effect.succeed({ summary: "Fast summary." });
+    const homeContext = yield* buildStandbyService(homeEnvironmentId, generate);
+    const peerContext = yield* buildStandbyService(standbyPeerId, generate);
+    const owner = Context.get(homeContext, StandbyService);
+    const receiver = Context.get(peerContext, StandbyService);
+    const homeSql = Context.get(homeContext, SqlClient.SqlClient);
+    transport.send = (target, input) => {
+      const request = { ...input, chatProtocol: 1 } as const;
+      if (target === homeEnvironmentId) return owner.receive(request, "peer-session", "");
+      if (target !== standbyPeerId) return Effect.die("Unexpected fixture peer");
+      return receiver.receive(request, "home-session", "").pipe(
+        Effect.tap(() => {
+          if (request.op === "apply" && request.bot === fastBot)
+            return Deferred.succeed(fastApplied, request.revision).pipe(Effect.asVoid);
+          if (request.op === "retire") return Deferred.succeed(retired, undefined);
+          return Effect.void;
+        }),
+      );
+    };
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        transport.send = undefined;
+      }),
+    );
+    yield* runMigrations({}).pipe(Effect.provideContext(homeContext));
+    yield* insertTurn(homeSql, slowBot, 1, "slow-run-1", "slow initial turn");
+    yield* insertTurn(homeSql, fastBot, 2, "fast-run-1", "fast initial turn");
+    yield* TestClock.adjust(0);
+    yield* owner.set({
+      botThreadId: slowBot,
+      standbyEnvironmentId: standbyPeerId,
+      serviceInstalled: true,
+    });
+    yield* owner.set({
+      botThreadId: fastBot,
+      standbyEnvironmentId: standbyPeerId,
+      serviceInstalled: true,
+    });
+    yield* insertTurn(homeSql, slowBot, 3, "slow-run-2", "slow-chat-turn");
+    yield* insertTurn(homeSql, fastBot, 4, "fast-run-2", "fast-chat-turn");
+    yield* homeSql`
+        INSERT INTO nuko_standby_retire (enrollment_id, home, standby, bot)
+        VALUES ('fixture-retire', ${homeEnvironmentId}, ${standbyPeerId}, ${ThreadId.make("retired-bot")})
+      `;
+    blockSlow = true;
+    yield* TestClock.adjust("1 minute");
+    yield* Deferred.await(rewriteStarted).pipe(Effect.timeout("2 seconds"), TestClock.withLive);
+    yield* Deferred.await(fastApplied).pipe(Effect.timeout("2 seconds"), TestClock.withLive);
+    yield* Deferred.await(retired).pipe(Effect.timeout("2 seconds"), TestClock.withLive);
+    yield* Deferred.succeed(finishRewrite, undefined).pipe(
+      Effect.andThen(Effect.sleep("100 millis").pipe(TestClock.withLive)),
+    );
+  }),
 );
