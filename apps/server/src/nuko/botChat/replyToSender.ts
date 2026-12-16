@@ -27,9 +27,10 @@ import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../../orchestration-v2/DispatchModeLimit.ts";
-import type {
-  EffectOutboxV2Shape,
-  PendingOrchestrationEffectV2,
+import {
+  lanesForEffects,
+  type EffectOutboxV2Shape,
+  type PendingOrchestrationEffectV2,
 } from "../../orchestration-v2/EffectOutbox.ts";
 import { runOutcome } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
@@ -425,7 +426,10 @@ export const nukoStageBotReplies = Effect.fnUntraced(function* (
 export const nukoWakeBotReplies = (
   outbox: Pick<EffectOutboxV2Shape, "notifyAvailable">,
   events: ReadonlyArray<OrchestrationV2StoredEvent>,
-) => (completedRuns(events).length === 0 ? Effect.void : outbox.notifyAvailable(1));
+) =>
+  completedRuns(events).length === 0
+    ? Effect.void
+    : outbox.notifyAvailable(lanesForEffects([{ request: { type: "nuko.bot-reply" } }]), 1);
 
 /**
  * The outbox effect: when a Bot's turn ends that other threads' messages started or joined, tells
