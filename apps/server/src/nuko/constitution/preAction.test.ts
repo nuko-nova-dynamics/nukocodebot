@@ -800,6 +800,8 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       "We already have Astra DB for storage. Review the schema.",
       "We have SOL in the wallet. Check the balance.",
       "Ask Luna (a person) about dinner.",
+      "Run a comparison of SOL with the other tokens in my wallet.",
+      "Ask Luna for a checkout link.",
     ]) {
       expect(
         evaluateThreadLaunchPreAction({
