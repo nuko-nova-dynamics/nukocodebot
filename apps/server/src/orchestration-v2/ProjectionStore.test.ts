@@ -30,6 +30,7 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
+  botOwnerJoinOrdinals,
   isLiveSubagentShell,
   isListedThreadLineage,
 } from "@t3tools/contracts";
@@ -3110,11 +3111,191 @@ const snapshotsNameChatRunsOfAWindowStartedInsideATurn = Effect.gen(function* ()
     snapshotSequence: window.snapshotSequence,
   });
   assert.deepEqual(window.projection.nukoChatRunIds, [runId]);
+  assert.deepEqual(window.projection.nukoOwnerInputOrdinals, { [runId]: 2 });
   assert.notInclude(
     bounded.projection.messages.map((retained) => retained.id),
     joinedId,
   );
   assert.deepEqual(bounded.projection.nukoChatRunIds, [runId]);
+});
+
+const snapshotsCarryOwnerJoinFromRunLineage = Effect.gen(function* () {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const threadId = ThreadId.make("thread:records:owner-join");
+  const created = recordsThreadCreated(threadId);
+  yield* store.apply({
+    ...created,
+    payload: { ...created.payload, botConfig: { enabled: true, muteChildren: false } },
+  } as never);
+  const run = (runId: RunId, ordinal: number, userMessageId: MessageId, fields: object = {}) =>
+    store.apply({
+      id: EventId.make(`event:${runId}`),
+      type: "run.created",
+      threadId,
+      runId,
+      nodeId: NodeId.make(`node:${runId}`),
+      driver,
+      providerInstanceId,
+      occurredAt: recordsAt(ordinal),
+      payload: {
+        id: runId,
+        threadId,
+        ordinal,
+        providerInstanceId,
+        modelSelection,
+        providerThreadId: null,
+        userMessageId,
+        rootNodeId: NodeId.make(`node:${runId}`),
+        activeAttemptId: null,
+        status: "completed",
+        requestedAt: recordsAt(ordinal),
+        startedAt: recordsAt(ordinal),
+        completedAt: recordsAt(ordinal),
+        checkpointId: null,
+        contextHandoffId: null,
+        ...fields,
+      },
+    } as never);
+  const message = (runId: RunId, id: MessageId, createdBy: "user" | "agent", fields = {}) =>
+    store.apply({
+      id: EventId.make(`event:${id}`),
+      type: "message.updated",
+      threadId,
+      occurredAt: recordsAt(1),
+      payload: {
+        id,
+        threadId,
+        runId,
+        nodeId: NodeId.make(`node:${runId}`),
+        role: "user",
+        text: id,
+        attachments: [],
+        streaming: false,
+        createdBy,
+        creationSource: "server",
+        createdAt: recordsAt(1),
+        updatedAt: recordsAt(1),
+        ...fields,
+      },
+    } as never);
+  const item = (runId: RunId, ordinal: number, fields: object) =>
+    store.apply({
+      id: EventId.make(`event:owner-join:item:${ordinal}`),
+      type: "turn-item.updated",
+      threadId,
+      runId,
+      nodeId: NodeId.make(`node:${runId}`),
+      driver,
+      occurredAt: recordsAt(1),
+      payload: {
+        id: TurnItemId.make(`item:owner-join:${ordinal}`),
+        threadId,
+        runId,
+        nodeId: NodeId.make(`node:${runId}`),
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "completed",
+        title: null,
+        startedAt: recordsAt(1),
+        completedAt: recordsAt(1),
+        updatedAt: recordsAt(1),
+        ...fields,
+      } as OrchestrationV2TurnItem,
+    } as never);
+  const userItem = (messageId: MessageId, createdBy: "user" | "agent") => ({
+    type: "user_message",
+    messageId,
+    createdBy,
+    creationSource: "server",
+    inputIntent: "turn_start",
+    text: messageId,
+    attachments: [],
+  });
+  const reply = (id: string) => ({
+    type: "assistant_message",
+    messageId: MessageId.make(id),
+    text: id,
+    streaming: false,
+  });
+  const card = (requestId: string) => ({
+    type: "user_input_request",
+    requestId: RuntimeRequestId.make(requestId),
+    questions: [],
+    questionAnswer: { requestId, answers: { answer: "yes" }, attachmentsByQuestionId: {} },
+  });
+
+  const ownerRun = RunId.make("run:owner-join:owner");
+  const ownerAsk = MessageId.make("message:owner-join:ask");
+  yield* run(ownerRun, 1, ownerAsk);
+  yield* message(ownerRun, ownerAsk, "user");
+  yield* item(ownerRun, 1, userItem(ownerAsk, "user"));
+  yield* item(ownerRun, 2, reply("owner-reply"));
+
+  const privateRun = RunId.make("run:owner-join:private");
+  const privateWake = MessageId.make("message:owner-join:private-wake");
+  yield* run(privateRun, 3, privateWake);
+  yield* message(privateRun, privateWake, "agent", { scheduledTaskId: "routine" });
+  yield* item(privateRun, 20, { ...userItem(privateWake, "agent"), scheduledTaskId: "routine" });
+  yield* item(privateRun, 21, card("cross-run"));
+  yield* item(privateRun, 22, reply("private-text"));
+
+  const answerRun = RunId.make("run:owner-join:answer");
+  const delivery = MessageId.make("async-answer:cross-run");
+  yield* run(answerRun, 4, delivery);
+  yield* message(answerRun, delivery, "user");
+  yield* item(answerRun, 25, userItem(delivery, "user"));
+  yield* item(answerRun, 26, reply("answer-reply"));
+
+  const liveRun = RunId.make("run:owner-join:live");
+  const liveWake = MessageId.make("message:owner-join:live-wake");
+  const liveDelivery = MessageId.make("async-answer:same-run");
+  yield* run(liveRun, 5, liveWake);
+  yield* message(liveRun, liveWake, "agent", { scheduledTaskId: "routine" });
+  yield* item(liveRun, 30, { ...userItem(liveWake, "agent"), scheduledTaskId: "routine" });
+  yield* item(liveRun, 31, card("same-run"));
+  yield* item(liveRun, 32, { ...userItem(liveDelivery, "user"), creationSource: "server" });
+  yield* item(liveRun, 33, reply("live-reply"));
+
+  const wakeRun = RunId.make("run:owner-join:wake");
+  const wake = MessageId.make("message:owner-join:wake");
+  const ownerJoin = MessageId.make("message:owner-join:joined");
+  yield* run(wakeRun, 6, wake, { backgroundContinuationOfRunId: ownerRun });
+  yield* message(wakeRun, wake, "agent", {
+    notification: { source: { kind: "subagent" }, outcome: "completed", summary: "done" },
+  });
+  yield* message(wakeRun, ownerJoin, "user");
+  yield* item(wakeRun, 40, userItem(wake, "agent"));
+  yield* item(wakeRun, 41, reply("wake-result"));
+  yield* item(wakeRun, 42, { ...userItem(ownerJoin, "user"), inputIntent: "steer" });
+  yield* item(wakeRun, 43, reply("wake-follow-up"));
+
+  const expected = { [ownerRun]: 1, [wakeRun]: -1, [answerRun]: 25, [liveRun]: 32 };
+  const full = yield* store.getThreadSnapshotWindow(threadId, { rowLimit: 100 });
+  assert.deepEqual(full.projection.nukoOwnerInputOrdinals, expected);
+
+  const window = yield* store.getThreadSnapshotWindow(threadId, { rowLimit: 4 });
+  assert.deepEqual(
+    [...new Set(window.projection.visibleTurnItems.map((row) => row.item.runId))],
+    [wakeRun],
+  );
+  const bounded = buildBoundedThreadProjection(window);
+  assert.notInclude(
+    bounded.projection.messages.map((retained) => retained.runId),
+    ownerRun,
+  );
+  assert.strictEqual(bounded.projection.nukoOwnerInputOrdinals?.[wakeRun], -1);
+  assert.strictEqual(botOwnerJoinOrdinals(bounded.projection)[wakeRun], -1);
+
+  const older = yield* store.getThreadHistoryPage(threadId, bounded.historyCursor!);
+  const olderRuns = new Set(older.items.map((row) => String(row.item.runId)));
+  assert.isTrue(olderRuns.has(privateRun));
+  assert.deepEqual(
+    older.nukoOwnerInputOrdinals,
+    Object.fromEntries(Object.entries(expected).filter(([runId]) => olderRuns.has(runId))),
+  );
 });
 
 const queryPlan = Effect.fn("queryPlan")(function* (statement: string | undefined) {
@@ -16958,5 +17139,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           ),
         );
       }),
+  );
+});
+
+it.layer(layerTest)("ProjectionStoreV2 Bot owner joins", (it) => {
+  it.effect(
+    "snapshots carry each run's owner join from its full lineage and its own answers",
+    () => snapshotsCarryOwnerJoinFromRunLineage,
   );
 });

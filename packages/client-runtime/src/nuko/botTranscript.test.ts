@@ -158,19 +158,28 @@ describe("nukoBotPresence", () => {
 });
 
 describe("nukoBotReplies", () => {
-  const user = (id: string, runId: string, inputIntent?: string): NukoBotReplyLine => ({
+  const user = (
+    id: string,
+    runId: string,
+    inputIntent?: string,
+    ordinal?: number,
+  ): NukoBotReplyLine => ({
     role: "user",
     id,
     runId,
+    ordinal,
     text: id,
     inputIntent,
   });
   const bot = (id: string, runId: string, fields: Partial<NukoBotReplyLine> = {}) =>
     ({ role: "assistant", id, runId, text: id, ...fields }) as NukoBotReplyLine;
   const work: NukoBotReplyLine = { role: "work" };
-  const chat = new Set(["ask", "steer", "join"]);
-  const replies = (lines: ReadonlyArray<NukoBotReplyLine>) => {
-    const { last, answered } = nukoBotReplies(lines, chat);
+  const chat = new Set(["ask", "open", "steer", "join"]);
+  const replies = (
+    lines: ReadonlyArray<NukoBotReplyLine>,
+    knownOwnerInputOrdinals?: Readonly<Record<string, number>>,
+  ) => {
+    const { last, answered } = nukoBotReplies(lines, chat, knownOwnerInputOrdinals);
     return { last: [...last], answered: [...answered] };
   };
 
@@ -203,14 +212,56 @@ describe("nukoBotReplies", () => {
     }
   });
 
-  it("finds answers only in a turn that a loaded chat message started (#318)", () => {
+  it("hides text before the owner's join in a wake turn and keeps replies after it", () => {
+    const steer = user("steer", "wake", "steer", 2);
+    expect(
+      replies([{ role: "work", ordinal: 0 }, bot("private", "wake", { ordinal: 1 }), steer]),
+    ).toEqual({ last: [], answered: [] });
+    expect(
+      replies([
+        { role: "work", ordinal: 0 },
+        bot("private", "wake", { ordinal: 1 }),
+        steer,
+        bot("reply", "wake", { ordinal: 3 }),
+      ]),
+    ).toEqual({ last: ["reply"], answered: [] });
+    expect(
+      replies([
+        bot("private", "wake", { ordinal: 1 }),
+        steer,
+        bot("answer", "wake", { ordinal: 3 }),
+        user("steer-again", "wake", "steer", 4),
+      ]).answered,
+    ).toEqual(["answer"]);
+    expect(replies([bot("private", "wake", { ordinal: 1 })])).toEqual({
+      last: ["private"],
+      answered: [],
+    });
+  });
+
+  it("keeps an earlier reply visible when paging unloads the owner's opening message", () => {
+    const owner = user("open", "wake", undefined, 0);
+    const answer = bot("answer", "wake", { ordinal: 2 });
+    const steer = user("steer", "wake", "steer", 4);
+    expect(replies([owner, { role: "work", ordinal: 1 }, answer, steer])).toEqual({
+      last: ["answer"],
+      answered: ["answer"],
+    });
+    expect(replies([answer, steer], { wake: 0 })).toEqual({
+      last: ["answer"],
+      answered: ["answer"],
+    });
+  });
+
+  it("finds answers only after a loaded chat input has joined the turn", () => {
     const steer = user("steer", "chat", "steer");
-    // A wake turn the user joined, and turns whose start is above the loaded lines.
     expect(
       replies([work, bot("note", "wake"), user("join", "wake"), bot("wake-reply", "wake")])
         .answered,
     ).toEqual([]);
     expect(replies([bot("answer", "chat"), steer, bot("reply", "chat")]).answered).toEqual([]);
-    expect(replies([steer, bot("answer", "chat"), user("join", "chat")]).answered).toEqual([]);
+    expect(replies([steer, bot("answer", "chat"), user("join", "chat")]).answered).toEqual([
+      "answer",
+    ]);
   });
 });

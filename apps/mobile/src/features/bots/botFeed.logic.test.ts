@@ -6,13 +6,18 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  TurnItemId,
+  type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
 import { describe, expect, it } from "vite-plus/test";
 
-import type {
-  ThreadFeedEntry,
-  ThreadFeedLatestRun,
+import {
+  buildThreadFeed,
+  type ThreadFeedEntry,
+  type ThreadFeedLatestRun,
 } from "@t3tools/client-runtime/work-log/thread-feed";
 import {
   createBotFeedDeriver,
@@ -394,6 +399,71 @@ describe("createBotFeedDeriver", () => {
     ).toEqual(["nuko-routine-run:run-1", "ask"]);
   });
 
+  it.each(["handoff", "group-outbound"] as const)(
+    "keeps a %s work entry in order so a following steer does not expose narration as a reply",
+    (kind) => {
+      const run = RunId.make(`run-ordered-${kind}`);
+      const withOrdinal = (entry: ThreadFeedEntry, ordinal: number): ThreadFeedEntry => {
+        if (entry.type !== "message") return entry;
+        return {
+          ...entry,
+          message: {
+            ...entry.message,
+            projectedItem: {
+              item: {
+                type: entry.message.role === "user" ? "user_message" : "assistant_message",
+                ordinal,
+              },
+            } as never,
+          },
+        };
+      };
+      const ask = withOrdinal(message("ask", "user", 0, "Check this.", run), 100);
+      const narration = withOrdinal(message("working", "assistant", 1, "Working...", run), 101);
+      const steer = withOrdinal(message("steer", "user", 3, "Also check staging.", run), 103);
+      if (steer.type !== "message") throw new Error("expected message");
+      const steered: ThreadFeedEntry = {
+        ...steer,
+        message: { ...steer.message, inputIntent: "steer" },
+      };
+      const outbound = {
+        ...(activity("outbound", 2, {
+          type: "dynamic_tool",
+          status: "completed",
+          runId: run,
+          ordinal: 102,
+          toolName: "mcp__t3-code__t3_bot_message",
+          input: { message: "Check it." },
+          output: {
+            nukoChat:
+              kind === "handoff"
+                ? {
+                    kind: "handoff",
+                    threadId: "bot-acme",
+                    name: "Acme",
+                    text: "Check it.",
+                  }
+                : {
+                    kind: "group_message",
+                    groupId: "life-chat",
+                    groupName: "Life chat",
+                    members: [],
+                    text: "Check it.",
+                  },
+          },
+        }) as object),
+        runId: run,
+      } as never;
+      const final = withOrdinal(message("final", "assistant", 4, "Done.", run), 104);
+      const { rows } = createBotFeedDeriver()(
+        [ask, narration, group("outbound-work", 2, [outbound]), steered, final],
+        settled,
+      );
+      expect(rows.some((row) => row.type === "message" && row.id === "working")).toBe(false);
+      expect(rows.some((row) => row.type === "message" && row.id === "final")).toBe(true);
+    },
+  );
+
   it("moves Bot-to-Bot messages, handoffs, and peer replies to a compact marker while keeping send_to_user in main chat", () => {
     const peerRun = RunId.make("turn-peer");
     const replyRun = RunId.make("turn-studio-reply");
@@ -632,6 +702,87 @@ describe("createBotFeedDeriver", () => {
     expect(
       deriveBotPeerConversations(feed, { latestRun: null })[0]?.messages.map((m) => m.id),
     ).toEqual(["from-nico"]);
+  });
+
+  it("hides a wake turn's text before the owner's steer or folded card answer and keeps replies after", () => {
+    const timestamp = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
+    const wake = RunId.make("wake-turn");
+    const base = {
+      threadId,
+      runId: wake,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      status: "completed" as const,
+      title: null,
+      startedAt: timestamp,
+      completedAt: timestamp,
+      updatedAt: timestamp,
+    };
+    const visible = (
+      item: OrchestrationV2TurnItem,
+      position: number,
+    ): OrchestrationV2ProjectedTurnItem => ({
+      position,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: item.id,
+      item,
+    });
+    const assistant = (id: string, ordinal: number, text: string): OrchestrationV2TurnItem => ({
+      ...base,
+      id: TurnItemId.make(id),
+      ordinal,
+      type: "assistant_message",
+      messageId: MessageId.make(id),
+      text,
+      streaming: false,
+    });
+    const user = (
+      id: string,
+      ordinal: number,
+      inputIntent: "turn_start" | "steer",
+    ): OrchestrationV2TurnItem => ({
+      ...base,
+      id: TurnItemId.make(id),
+      ordinal,
+      type: "user_message",
+      messageId: MessageId.make(id),
+      createdBy: "user",
+      creationSource: "mobile",
+      inputIntent,
+      text: id,
+      attachments: [],
+    });
+    const ids = (items: ReadonlyArray<OrchestrationV2TurnItem>) => {
+      const feed = buildThreadFeed(items.map((item, position) => visible(item, position)));
+      return createBotFeedDeriver()(feed, settled).rows.flatMap((row) =>
+        row.type === "message" ? [row.id] : [],
+      );
+    };
+
+    const steer = user("steer", 2, "steer");
+    expect(ids([assistant("private", 1, "Private note"), steer])).toEqual(["steer"]);
+    expect(
+      ids([assistant("private", 1, "Private note"), steer, assistant("after", 3, "Reply")]),
+    ).toEqual(["steer", "after"]);
+
+    const card: OrchestrationV2TurnItem = {
+      ...base,
+      id: TurnItemId.make("card"),
+      ordinal: 1,
+      type: "user_input_request",
+      requestId: "req-w",
+      questions: [],
+      questionAnswer: { requestId: "req-w", answers: {}, attachmentsByQuestionId: {} },
+    } as unknown as OrchestrationV2TurnItem;
+    const answer = user("async-answer:req-w", 3, "steer");
+    expect(ids([card, assistant("private", 2, "Private note"), answer])).toEqual([]);
+    expect(
+      ids([card, assistant("private", 2, "Private note"), answer, assistant("after", 4, "Reply")]),
+    ).toEqual(["after"]);
   });
 
   it("collapses multi-Bot group messages (outbound, woken, and passive) into one mobile group pill and exposes the full transcript", () => {

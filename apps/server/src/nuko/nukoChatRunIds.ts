@@ -14,6 +14,7 @@ export const readNukoChatRunIds = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
   threadId: ThreadId,
   wantedRunIds: ReadonlyArray<RunId>,
+  minAncestorDepth = 0,
 ) {
   if (wantedRunIds.length === 0) return [] as ReadonlyArray<RunId>;
   const encodedRunIds = encodeRunIds(wantedRunIds);
@@ -113,6 +114,7 @@ export const readNukoChatRunIds = Effect.fnUntraced(function* (
     JOIN orchestration_v2_projection_messages AS message
       ON message.thread_id = ${threadId} AND message.run_id = ca.ancestor_run_id
     WHERE message.role = 'user'
+      AND ca.depth >= ${minAncestorDepth}
       AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
       AND json_extract(message.payload_json, '$.idleCompaction') IS NULL
       AND message.message_id NOT LIKE 'pre-compact-flush:%'
@@ -137,6 +139,7 @@ export const readNukoChatRunIds = Effect.fnUntraced(function* (
     JOIN orchestration_v2_projection_turn_items AS ti
       ON ti.thread_id = ${threadId} AND ti.run_id = ca.ancestor_run_id
     WHERE ti.type = 'user_input_request'
+      AND ca.depth >= ${minAncestorDepth}
       AND json_extract(ti.payload_json, '$.questionAnswer') IS NOT NULL
       AND COALESCE(json_extract(ti.payload_json, '$.responseMode'), '') != 'message'
   `;

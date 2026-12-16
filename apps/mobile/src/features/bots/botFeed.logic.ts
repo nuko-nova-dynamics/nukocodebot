@@ -137,6 +137,7 @@ export interface BotFeedInput {
   readonly greeting: BotGreeting | null;
   /** `botChatRunIds` of the thread, which reach above the loaded rows. */
   readonly chatRunIds?: ReadonlySet<string>;
+  readonly ownerInputOrdinals?: Readonly<Record<string, number>>;
   /** Question ids whose drawn card lies above the loaded rows. */
   readonly foldedQuestionIds?: ReadonlySet<string>;
   /** When true, surfaces background Nuko/system activity and its replies clearly marked for debugging. */
@@ -304,6 +305,7 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
           id: entry.id,
           messageId: message.id,
           runId: message.runId ?? null,
+          ordinal: message.projectedItem?.item.ordinal,
           text: presentation.text,
           createdAt: entry.createdAt,
           createdBy: sender.createdBy,
@@ -322,6 +324,7 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
           kind: "assistant",
           id: entry.id,
           runId: message.runId ?? null,
+          ordinal: message.projectedItem?.item.ordinal,
           text: message.text,
           createdAt: entry.createdAt,
           streaming: message.streaming,
@@ -338,12 +341,24 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
       for (const activity of entry.activities) {
         const item = activity.projectedItem.item;
         if (item.type === "user_input_request" && item.questionAnswer !== undefined) {
-          const answerId = `async-answer:${item.questionAnswer.requestId}`;
+          const cardAnswer = activity.nukoCardAnswer;
+          if (cardAnswer?.folded === false) {
+            result.push({
+              kind: "work",
+              runId: activity.runId ?? item.runId ?? null,
+              ordinal: item.ordinal,
+            });
+            continue;
+          }
+          const answerId = cardAnswer?.folded
+            ? cardAnswer.id
+            : `async-answer:${item.questionAnswer.requestId}`;
           result.push({
             kind: "user",
             id: answerId,
             messageId: answerId,
-            runId: activity.runId ?? item.runId ?? null,
+            runId: cardAnswer?.folded ? cardAnswer.runId : (activity.runId ?? item.runId ?? null),
+            ordinal: cardAnswer?.folded ? cardAnswer.ordinal : item.ordinal,
             text: "",
             createdAt: activity.createdAt,
             createdBy: "user",
@@ -369,6 +384,7 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
             kind: "handoff",
             id: `nuko-action:${activity.id}`,
             runId: activity.runId ?? item.runId ?? null,
+            ordinal: item.ordinal,
             threadId: action.threadId,
             environmentId: action.environmentId,
             name: action.name,
@@ -380,6 +396,7 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
             kind: "group-outbound",
             id: `nuko-action:${activity.id}`,
             runId: activity.runId ?? item.runId ?? null,
+            ordinal: item.ordinal,
             groupId: action.groupId,
             groupName: action.groupName,
             members: action.members,
@@ -390,16 +407,25 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
           sawWork = true;
         }
       }
-      if (sawWork) result.push({ kind: "work", runId: entry.runId ?? null });
+      if (sawWork)
+        result.push({
+          kind: "work",
+          runId: entry.runId ?? null,
+          ordinal: entry.activities[0]?.projectedItem.item.ordinal,
+        });
       continue;
     }
     if (entry.type === "sent-message") {
-      result.push({ kind: "sent-to-user", runId: entry.runId ?? null });
+      result.push({
+        kind: "sent-to-user",
+        runId: entry.runId ?? null,
+        ordinal: entry.historyEndOrdinal,
+      });
       continue;
     }
     const workRunId =
       entry.type === "html-render" || entry.type === "mcp-app" ? (entry.runId ?? null) : null;
-    result.push({ kind: "work", runId: workRunId });
+    result.push({ kind: "work", runId: workRunId, ordinal: entry.historyEndOrdinal });
   }
   return result;
 }
@@ -414,6 +440,7 @@ export function deriveBotPeerConversations(
     readonly latestRun: ThreadFeedLatestRun | null;
     readonly homeEnvironmentId?: EnvironmentId | undefined;
     readonly chatRunIds?: ReadonlySet<string> | undefined;
+    readonly ownerInputOrdinals?: Readonly<Record<string, number>> | undefined;
   },
 ): ReadonlyArray<NukoPeerConversation> {
   const running =
@@ -423,6 +450,7 @@ export function deriveBotPeerConversations(
     activeRunId,
     homeEnvironmentId: options.homeEnvironmentId,
     knownHumanChatRunIds: options.chatRunIds,
+    knownOwnerInputOrdinals: options.ownerInputOrdinals,
   }).conversations;
 }
 
@@ -664,7 +692,11 @@ export function createBotFeedDeriver() {
         for (const activity of entry.activities) {
           const item = activity.projectedItem.item;
           if (item.type === "user_input_request" && item.questionAnswer !== undefined) {
-            const answerRunId = activity.runId ?? item.runId;
+            const cardAnswer = activity.nukoCardAnswer;
+            if (cardAnswer?.folded === false) continue;
+            const answerRunId = cardAnswer?.folded
+              ? cardAnswer.runId
+              : (activity.runId ?? item.runId);
             if (answerRunId) chatRunIds.add(answerRunId);
           }
         }
@@ -681,6 +713,7 @@ export function createBotFeedDeriver() {
       activeRunId,
       homeEnvironmentId: input.homeEnvironmentId,
       knownHumanChatRunIds: input.chatRunIds,
+      knownOwnerInputOrdinals: input.ownerInputOrdinals,
       setupPromptId,
     });
     // nuko: a card already displays the question, selected option(s), and any typed answer; fold
@@ -803,10 +836,15 @@ export function createBotFeedDeriver() {
         for (const activity of entry.activities) {
           const item = activity.projectedItem.item;
           if (item.type === "user_input_request" && item.questionAnswer !== undefined) {
-            const answerRunId = activity.runId ?? item.runId;
-            if (answerRunId) {
-              humanSeenInWindow.add(answerRunId);
-              humanJoinedRuns.add(answerRunId);
+            const cardAnswer = activity.nukoCardAnswer;
+            if (cardAnswer?.folded !== false) {
+              const answerRunId = cardAnswer?.folded
+                ? cardAnswer.runId
+                : (activity.runId ?? item.runId);
+              if (answerRunId) {
+                humanSeenInWindow.add(answerRunId);
+                humanJoinedRuns.add(answerRunId);
+              }
             }
           } else if (item.type === "notification" && item.source?.kind !== "nuko_bot_group") {
             const wakeRunId = activity.runId ?? item.runId;

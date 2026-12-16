@@ -42,24 +42,16 @@ export function nukoBotLibrarySources(
   activeRunId: string | null,
   /** `botChatRunIds` of the thread, which reach above the loaded rows. */
   chatRunIds?: ReadonlySet<string>,
+  knownOwnerInputOrdinals?: Readonly<Record<string, number>>,
 ): NukoLibrarySource[] {
-  // As in both chats, a card's answer that joined the card's own turn is folded into the card.
-  const foldedAnswerRunIds = new Map<string, string | null>();
-  for (const { item } of items) {
-    if (item.type === "user_input_request" && item.questionAnswer) {
-      foldedAnswerRunIds.set(`async-answer:${item.questionAnswer.requestId}`, item.runId);
-    }
-  }
   const lines: BotChatEntry[] = [];
   for (const { item } of items) {
-    if (item.type === "user_message" && foldedAnswerRunIds.get(item.messageId) === item.runId) {
-      continue;
-    }
     if (item.type === "user_message") {
       lines.push({
         id: item.messageId,
         role: "user",
         runId: item.runId,
+        ordinal: item.ordinal,
         text: item.text,
         createdBy: item.createdBy,
         scheduledTaskId: item.scheduledTaskId,
@@ -72,6 +64,7 @@ export function nukoBotLibrarySources(
         id: item.messageId,
         role: "assistant",
         runId: item.runId,
+        ordinal: item.ordinal,
         text: item.text,
         createdBy: "agent",
         streaming: item.streaming,
@@ -84,16 +77,16 @@ export function nukoBotLibrarySources(
       item.status === "completed" &&
       sentMessageFromToolItem(item) !== undefined
     ) {
-      lines.push({ role: "sent-to-user", runId: item.runId });
+      lines.push({ role: "sent-to-user", runId: item.runId, ordinal: item.ordinal });
     } else if (
       item.type !== "reasoning" &&
       item.type !== "todo_list" &&
       item.type !== "checkpoint"
     ) {
-      lines.push({ role: "work" });
+      lines.push({ role: "work", ordinal: item.ordinal });
     }
   }
-  const rules = botChatRules(lines, greets, chatRunIds);
+  const rules = botChatRules(lines, greets, chatRunIds, knownOwnerInputOrdinals);
   const sources: NukoLibrarySource[] = [];
   for (const { item } of items) {
     const at = DateTime.formatIso(item.completedAt ?? item.updatedAt);

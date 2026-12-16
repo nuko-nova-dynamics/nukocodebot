@@ -76,6 +76,7 @@ export type NukoPeerScanEntry =
       readonly id: string;
       readonly messageId: string;
       readonly runId: string | null;
+      readonly ordinal?: number | undefined;
       readonly text: string;
       readonly createdAt: string;
       readonly createdBy: string;
@@ -91,6 +92,7 @@ export type NukoPeerScanEntry =
       readonly kind: "assistant";
       readonly id: string;
       readonly runId: string | null;
+      readonly ordinal?: number | undefined;
       readonly text: string;
       readonly createdAt: string;
       readonly streaming?: boolean | undefined;
@@ -102,6 +104,7 @@ export type NukoPeerScanEntry =
       readonly kind: "handoff";
       readonly id: string;
       readonly runId: string | null;
+      readonly ordinal?: number | undefined;
       readonly threadId: ThreadId;
       readonly environmentId?: EnvironmentId | undefined;
       readonly name: string;
@@ -112,6 +115,7 @@ export type NukoPeerScanEntry =
       readonly kind: "group-outbound";
       readonly id: string;
       readonly runId: string | null;
+      readonly ordinal?: number | undefined;
       readonly groupId: string;
       readonly groupName: string;
       readonly members: ReadonlyArray<NukoBotGroupMember>;
@@ -121,6 +125,7 @@ export type NukoPeerScanEntry =
   | {
       readonly kind: "group-passive";
       readonly id: string;
+      readonly ordinal?: number | undefined;
       readonly groupId: string;
       readonly groupName: string;
       readonly sender: NukoBotGroupMember;
@@ -131,10 +136,12 @@ export type NukoPeerScanEntry =
   | {
       readonly kind: "sent-to-user";
       readonly runId: string | null;
+      readonly ordinal?: number | undefined;
     }
   | {
       readonly kind: "work";
       readonly runId?: string | null | undefined;
+      readonly ordinal?: number | undefined;
     };
 
 export interface NukoPeerChatExtraction {
@@ -274,6 +281,7 @@ export function nukoExtractPeerChat(
     readonly activeRunId: string | null;
     readonly homeEnvironmentId?: EnvironmentId | undefined;
     readonly knownHumanChatRunIds?: ReadonlySet<string> | undefined;
+    readonly knownOwnerInputOrdinals?: Readonly<Record<string, number>> | undefined;
     readonly setupPromptId?: string | undefined;
   },
 ): NukoPeerChatExtraction {
@@ -283,6 +291,29 @@ export function nukoExtractPeerChat(
   const peerHandoffIds = new Set<string>();
   const peersByKey = new Map<string, NukoPeerRef>();
   const runHasPhaseLabel = new Set<string>();
+  const orderedEntries = [...entries]
+    .map((entry, index) => ({ entry, index, position: entry.ordinal ?? index }))
+    .sort((left, right) => left.position - right.position || left.index - right.index);
+  const firstHumanInputPositionByRun = new Map<string, number>(
+    Object.entries(options.knownOwnerInputOrdinals ?? {}),
+  );
+  for (const { entry, position } of orderedEntries) {
+    if (entry.kind !== "user" || entry.runId === null) continue;
+    const msg = {
+      id: entry.messageId,
+      createdBy: entry.createdBy,
+      creationSource: entry.creationSource,
+      idleCompaction: entry.idleCompaction,
+      scheduledTaskId: entry.scheduledTaskId,
+      senderThreadId: entry.senderThreadId,
+      linkedSender: entry.linkedSender,
+    };
+    if (entry.id !== options.setupPromptId && !isBotChatReplyInput(msg)) continue;
+    if (options.knownOwnerInputOrdinals?.[entry.runId] !== undefined) continue;
+    const current = firstHumanInputPositionByRun.get(entry.runId);
+    if (current === undefined || position < current)
+      firstHumanInputPositionByRun.set(entry.runId, position);
+  }
 
   const registerPeer = (candidate: NukoPeerRef): NukoPeerRef => {
     const merged = mergePeerRef(peersByKey.get(candidate.key), candidate);
@@ -434,6 +465,7 @@ export function nukoExtractPeerChat(
   const getOwner = (runId: string): RunReplyOwner => {
     const existing = ownerByRun.get(runId);
     if (existing !== undefined) return existing;
+    if (options.knownOwnerInputOrdinals?.[runId] !== undefined) return { kind: "human" };
     // Windowed history can start mid-turn above the loaded starter; treat clipped runs like setup
     // so only a settled final reply (never pre-steer text) can appear in main chat.
     if (options.knownHumanChatRunIds?.has(runId) === true) return { kind: "setup" };
@@ -455,7 +487,7 @@ export function nukoExtractPeerChat(
     }
   };
 
-  for (const entry of entries) {
+  for (const { entry, position } of orderedEntries) {
     if (entry.kind === "user") {
       const runId = entry.runId;
       if (runId !== null) {
@@ -496,7 +528,9 @@ export function nukoExtractPeerChat(
         } else if (!ownerByRun.has(runId)) {
           // A restart/usage-limit continuation of a human chat run carries a hidden server system
           // prompt, so keep the server-resolved human chat ownership instead of demoting to "other".
-          if (
+          if (options.knownOwnerInputOrdinals?.[runId] !== undefined) {
+            ownerByRun.set(runId, { kind: "human" });
+          } else if (
             options.knownHumanChatRunIds?.has(runId) === true &&
             entry.scheduledTaskId === undefined
           ) {
@@ -521,7 +555,13 @@ export function nukoExtractPeerChat(
       const runId = entry.runId;
       const owner = getOwner(runId);
       const eligible = isEligibleAnswer(entry);
+      const joinedAt = firstHumanInputPositionByRun.get(runId);
+      const beforeOwnerJoin = joinedAt !== undefined && position < joinedAt;
       if (owner.kind === "human") {
+        if (beforeOwnerJoin) {
+          pendingAnswerByRun.delete(runId);
+          continue;
+        }
         lastHumanCandidateByRun.set(runId, entry.id);
         if (eligible) {
           if (entry.phase === "final_answer") {
@@ -535,8 +575,12 @@ export function nukoExtractPeerChat(
       } else if (owner.kind === "setup") {
         // Setup prompts are detected by position (which a windowed history can confuse with an
         // internal wake), so they only contribute a settled-run final reply, never mid-turn answers.
-        lastHumanCandidateByRun.set(runId, entry.id);
-        pendingAnswerByRun.delete(runId);
+        if (beforeOwnerJoin) {
+          pendingAnswerByRun.delete(runId);
+        } else {
+          lastHumanCandidateByRun.set(runId, entry.id);
+          pendingAnswerByRun.delete(runId);
+        }
       } else if (owner.kind === "peer") {
         if (eligible) {
           pendingAnswerByRun.set(runId, { id: entry.id, owner });

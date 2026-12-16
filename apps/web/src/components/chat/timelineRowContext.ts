@@ -114,6 +114,7 @@ export interface TimelineRowSharedState {
   /** Shared Bot peer-chat run context from ChatView so group-chat pills and overlay assess identical messages. */
   botPeerActiveRunId?: string | null | undefined;
   botChatRunIds?: ReadonlySet<string> | undefined;
+  botOwnerInputOrdinals?: Readonly<Record<string, number>> | undefined; // nuko:
   /** Opens a Bot's separate Bot-to-Bot conversation channel at a peer exchange. */
   onOpenPeerChat?: ((peerKey: string, anchorMessageId?: string) => void) | undefined;
 }

@@ -138,6 +138,7 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
           id: entry.id,
           messageId: message.id,
           runId: message.runId ?? null,
+          ordinal: entry.projectedItem?.item.ordinal,
           text: presentation.text,
           createdAt: entry.createdAt,
           createdBy: sender.createdBy,
@@ -156,6 +157,7 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
           kind: "assistant",
           id: entry.id,
           runId: message.runId ?? null,
+          ordinal: entry.projectedItem?.item.ordinal,
           text: message.text,
           createdAt: entry.createdAt,
           streaming: message.streaming,
@@ -169,12 +171,24 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
     if (entry.kind === "work") {
       const item = entry.entry.projectedItem?.item;
       if (item?.type === "user_input_request" && item.questionAnswer !== undefined) {
-        const answerId = `async-answer:${item.questionAnswer.requestId}`;
+        const cardAnswer = entry.nukoCardAnswer;
+        if (cardAnswer?.folded === false) {
+          result.push({
+            kind: "work",
+            runId: entry.entry.runId ?? item.runId ?? null,
+            ordinal: item.ordinal,
+          });
+          continue;
+        }
+        const answerId = cardAnswer?.folded
+          ? cardAnswer.id
+          : `async-answer:${item.questionAnswer.requestId}`;
         result.push({
           kind: "user",
           id: answerId,
           messageId: answerId,
-          runId: entry.entry.runId ?? item.runId ?? null,
+          runId: cardAnswer?.folded ? cardAnswer.runId : (entry.entry.runId ?? item.runId ?? null),
+          ordinal: cardAnswer?.folded ? cardAnswer.ordinal : item.ordinal,
           text: "",
           createdAt: entry.createdAt,
           createdBy: "user",
@@ -200,6 +214,7 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
           kind: "handoff",
           id: entry.id,
           runId: entry.entry.runId ?? null,
+          ordinal: item?.ordinal,
           threadId: action.threadId,
           environmentId: action.environmentId,
           name: action.name,
@@ -213,6 +228,7 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
           kind: "group-outbound",
           id: entry.id,
           runId: entry.entry.runId ?? null,
+          ordinal: item?.ordinal,
           groupId: action.groupId,
           groupName: action.groupName,
           members: action.members,
@@ -222,18 +238,31 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
         continue;
       }
       const quiet = entry.entry.itemType === "reasoning" || entry.entry.itemType === "todo_list";
-      if (!quiet) result.push({ kind: "work", runId: entry.entry.runId ?? item?.runId ?? null });
+      if (!quiet)
+        result.push({
+          kind: "work",
+          runId: entry.entry.runId ?? item?.runId ?? null,
+          ordinal: item?.ordinal,
+        });
       continue;
     }
     if (entry.kind === "event") {
       const item = entry.projectedItem.item;
       if (item.type === "user_input_request" && item.questionAnswer !== undefined) {
-        const answerId = `async-answer:${item.questionAnswer.requestId}`;
+        const cardAnswer = entry.nukoCardAnswer;
+        if (cardAnswer?.folded === false) {
+          result.push({ kind: "work", runId: item.runId ?? null, ordinal: item.ordinal });
+          continue;
+        }
+        const answerId = cardAnswer?.folded
+          ? cardAnswer.id
+          : `async-answer:${item.questionAnswer.requestId}`;
         result.push({
           kind: "user",
           id: answerId,
           messageId: answerId,
-          runId: item.runId ?? null,
+          runId: cardAnswer?.folded ? cardAnswer.runId : (item.runId ?? null),
+          ordinal: cardAnswer?.folded ? cardAnswer.ordinal : item.ordinal,
           text: "",
           createdAt: entry.createdAt,
           createdBy: "user",
@@ -259,6 +288,7 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
           kind: "handoff",
           id: entry.id,
           runId: entry.projectedItem.item.runId ?? null,
+          ordinal: item.ordinal,
           threadId: action.threadId,
           environmentId: action.environmentId,
           name: action.name,
@@ -272,6 +302,7 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
           kind: "group-outbound",
           id: entry.id,
           runId: entry.projectedItem.item.runId ?? null,
+          ordinal: item.ordinal,
           groupId: action.groupId,
           groupName: action.groupName,
           members: action.members,
@@ -280,15 +311,23 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
         });
         continue;
       }
-      result.push({ kind: "work", runId: entry.projectedItem.item.runId ?? null });
+      result.push({
+        kind: "work",
+        runId: entry.projectedItem.item.runId ?? null,
+        ordinal: item.ordinal,
+      });
       continue;
     }
     if (entry.kind === "sent-message") {
-      result.push({ kind: "sent-to-user", runId: entry.runId });
+      result.push({
+        kind: "sent-to-user",
+        runId: entry.runId,
+        ordinal: entry.historyOrdinal,
+      });
       continue;
     }
     const workRunId = entry.kind === "html-render" || entry.kind === "mcp-app" ? entry.runId : null;
-    result.push({ kind: "work", runId: workRunId });
+    result.push({ kind: "work", runId: workRunId, ordinal: entry.historyOrdinal });
   }
   return result;
 }
@@ -303,6 +342,7 @@ export function deriveBotPeerConversationsFromItems(
     readonly activeRunId: string | null;
     readonly homeEnvironmentId?: EnvironmentId | undefined;
     readonly knownChatRunIds?: ReadonlySet<string> | undefined;
+    readonly knownOwnerInputOrdinals?: Readonly<Record<string, number>> | undefined;
   },
 ): ReadonlyArray<NukoPeerConversation> {
   const entries: NukoPeerScanEntry[] = [];
@@ -322,6 +362,7 @@ export function deriveBotPeerConversationsFromItems(
         id: item.messageId,
         messageId: item.messageId,
         runId: item.runId,
+        ordinal: item.ordinal,
         text: presentation.text,
         createdAt: DateTime.formatIso(item.startedAt ?? item.updatedAt),
         createdBy: sender.createdBy,
@@ -339,6 +380,7 @@ export function deriveBotPeerConversationsFromItems(
         kind: "assistant",
         id: item.messageId,
         runId: item.runId,
+        ordinal: item.ordinal,
         text: item.text,
         createdAt: DateTime.formatIso(item.completedAt ?? item.updatedAt),
         streaming: item.streaming,
@@ -366,6 +408,7 @@ export function deriveBotPeerConversationsFromItems(
           kind: "handoff",
           id: String(item.id),
           runId: item.runId,
+          ordinal: item.ordinal,
           threadId: action.threadId,
           environmentId: action.environmentId,
           name: action.name,
@@ -377,6 +420,7 @@ export function deriveBotPeerConversationsFromItems(
           kind: "group-outbound",
           id: String(item.id),
           runId: item.runId,
+          ordinal: item.ordinal,
           groupId: action.groupId,
           groupName: action.groupName,
           members: action.members,
@@ -388,13 +432,13 @@ export function deriveBotPeerConversationsFromItems(
         item.status === "completed" &&
         sentMessageFromToolItem({ toolName: item.toolName, output: item.output }) !== undefined
       ) {
-        entries.push({ kind: "sent-to-user", runId: item.runId });
+        entries.push({ kind: "sent-to-user", runId: item.runId, ordinal: item.ordinal });
       } else if (
         item.type !== "reasoning" &&
         item.type !== "todo_list" &&
         item.type !== "checkpoint"
       ) {
-        entries.push({ kind: "work", runId: item.runId });
+        entries.push({ kind: "work", runId: item.runId, ordinal: item.ordinal });
       }
     }
   }
@@ -402,6 +446,7 @@ export function deriveBotPeerConversationsFromItems(
     activeRunId: options.activeRunId,
     homeEnvironmentId: options.homeEnvironmentId,
     knownHumanChatRunIds: options.knownChatRunIds,
+    knownOwnerInputOrdinals: options.knownOwnerInputOrdinals,
   }).conversations;
 }
 
@@ -415,12 +460,14 @@ export function deriveBotPeerConversations(
     readonly activeRunId: string | null;
     readonly homeEnvironmentId?: EnvironmentId | undefined;
     readonly knownChatRunIds?: ReadonlySet<string> | undefined;
+    readonly knownOwnerInputOrdinals?: Readonly<Record<string, number>> | undefined;
   },
 ): ReadonlyArray<NukoPeerConversation> {
   return nukoExtractPeerChat(toPeerScanEntries(timelineEntries), {
     activeRunId: options.activeRunId,
     homeEnvironmentId: options.homeEnvironmentId,
     knownHumanChatRunIds: options.knownChatRunIds,
+    knownOwnerInputOrdinals: options.knownOwnerInputOrdinals,
   }).conversations;
 }
 
@@ -446,6 +493,7 @@ export function deriveBotTimelineRows(
   /** The Conversations layout: settled turns fold their work into one line, and replies group. */
   foldTurns = false,
   resolve: MessageResolver = mSource,
+  knownOwnerInputOrdinals: Readonly<Record<string, number>> = {},
 ): MessagesTimelineRow[] {
   const running = input.isWorking && input.latestRun?.turnEnded !== true;
   const activeRunId = running
@@ -462,6 +510,7 @@ export function deriveBotTimelineRows(
             status: item?.status,
             phase: reply?.phase,
             delivery: reply?.delivery,
+            ordinal: entry.projectedItem?.item.ordinal,
           },
         ];
       }
@@ -472,32 +521,41 @@ export function deriveBotTimelineRows(
             ? entry.projectedItem.item
             : undefined;
       if (item?.type === "user_input_request" && item.questionAnswer !== undefined) {
+        const cardAnswer = entry.nukoCardAnswer;
+        if (cardAnswer?.folded === false) return [{ role: "work", ordinal: item.ordinal }];
         return [
           {
-            id: `async-answer:${item.questionAnswer.requestId}`,
+            id: cardAnswer?.folded
+              ? cardAnswer.id
+              : `async-answer:${item.questionAnswer.requestId}`,
             role: "user",
-            runId: (entry.kind === "work" ? entry.entry.runId : undefined) ?? item.runId ?? null,
+            runId: cardAnswer?.folded
+              ? cardAnswer.runId
+              : ((entry.kind === "work" ? entry.entry.runId : undefined) ?? item.runId ?? null),
             text: "",
             createdBy: "user",
+            ordinal: cardAnswer?.folded ? cardAnswer.ordinal : item.ordinal,
           },
         ];
       }
       if (entry.kind === "sent-message") {
-        return [{ role: "sent-to-user", runId: entry.runId }];
+        return [{ role: "sent-to-user", runId: entry.runId, ordinal: entry.historyOrdinal }];
       }
       const quiet =
         entry.kind === "work" &&
         (entry.entry.itemType === "reasoning" || entry.entry.itemType === "todo_list");
-      return quiet ? [] : [{ role: "work" }];
+      return quiet ? [] : [{ role: "work", ordinal: item?.ordinal }];
     }),
     greeting !== null,
     knownChatRunIds,
+    knownOwnerInputOrdinals,
   );
   const { setupPromptId, chatRunIds } = rules;
   const peer = nukoExtractPeerChat(toPeerScanEntries(input.timelineEntries), {
     activeRunId,
     homeEnvironmentId,
     knownHumanChatRunIds: knownChatRunIds,
+    knownOwnerInputOrdinals,
     setupPromptId,
   });
   const effectiveRules = {
@@ -648,10 +706,15 @@ export function deriveBotTimelineRows(
     } else if (entry.kind === "work") {
       const workItem = entry.entry.projectedItem?.item;
       if (entry.entry.questionAnswer !== undefined) {
-        const answerRunId = entry.entry.runId ?? workItem?.runId ?? null;
-        if (answerRunId !== null) {
-          humanSeenInWindow.add(answerRunId);
-          humanJoinedRuns.add(answerRunId);
+        const cardAnswer = entry.nukoCardAnswer;
+        if (cardAnswer?.folded !== false) {
+          const answerRunId = cardAnswer?.folded
+            ? cardAnswer.runId
+            : (entry.entry.runId ?? workItem?.runId ?? null);
+          if (answerRunId !== null) {
+            humanSeenInWindow.add(answerRunId);
+            humanJoinedRuns.add(answerRunId);
+          }
         }
       } else if (workItem?.type === "notification" && workItem.source?.kind !== "nuko_bot_group") {
         const wakeRunId = entry.entry.runId ?? workItem.runId ?? null;
@@ -786,6 +849,7 @@ export interface BotChatLine {
   readonly id: string;
   readonly role: "user" | "assistant" | "system";
   readonly runId: string | null;
+  readonly ordinal?: number | undefined;
   readonly text: string;
   readonly createdBy: string;
   readonly creationSource?: string | undefined;
@@ -803,8 +867,12 @@ export interface BotChatLine {
 /** A message, or anything else the Bot did except thinking and plan updates. */
 export type BotChatEntry =
   | BotChatLine
-  | { readonly role: "sent-to-user"; readonly runId: string | null }
-  | { readonly role: "work" };
+  | {
+      readonly role: "sent-to-user";
+      readonly runId: string | null;
+      readonly ordinal?: number | undefined;
+    }
+  | { readonly role: "work"; readonly ordinal?: number | undefined };
 
 /**
  * Which replies the Bot's chat shows: those `nukoBotReplies` picks, in turns the user or another
@@ -815,6 +883,7 @@ export function botChatRules(
   lines: ReadonlyArray<BotChatEntry>,
   greets: boolean,
   knownChatRunIds: ReadonlySet<string> = EMPTY_RUN_IDS,
+  knownOwnerInputOrdinals: Readonly<Record<string, number>> = {},
 ) {
   const first = lines.find((line): line is BotChatLine => line.role === "user");
   const setupPromptId =
@@ -830,14 +899,16 @@ export function botChatRules(
   }
   const classified = nukoExtractPeerChat(
     lines.map((line): NukoPeerScanEntry => {
-      if (line.role === "sent-to-user") return { kind: "sent-to-user", runId: line.runId };
-      if (line.role === "work") return { kind: "work" };
+      if (line.role === "sent-to-user")
+        return { kind: "sent-to-user", runId: line.runId, ordinal: line.ordinal };
+      if (line.role === "work") return { kind: "work", ordinal: line.ordinal };
       if (line.role === "user") {
         return {
           kind: "user",
           id: line.id,
           messageId: line.id,
           runId: line.runId,
+          ordinal: line.ordinal,
           text: line.text,
           createdAt: "",
           createdBy: line.createdBy,
@@ -854,6 +925,7 @@ export function botChatRules(
           kind: "assistant",
           id: line.id,
           runId: line.runId,
+          ordinal: line.ordinal,
           text: line.text,
           createdAt: "",
           streaming: line.streaming,
@@ -867,6 +939,7 @@ export function botChatRules(
     {
       activeRunId: null,
       knownHumanChatRunIds: knownChatRunIds,
+      knownOwnerInputOrdinals,
       setupPromptId,
     },
   );

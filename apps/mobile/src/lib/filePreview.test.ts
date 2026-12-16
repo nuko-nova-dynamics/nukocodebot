@@ -218,6 +218,7 @@ vi.mock("../features/nuko/botChat/NukoQuestionCard", () => ({ NukoQuestionCard: 
 vi.mock("../features/bots/useBotChatRunIds", () => ({
   useBotChatRunIds: () => new Set<string>(),
   useBotFoldedQuestionIds: () => new Set<string>(),
+  useBotOwnerInputOrdinals: () => ({}),
 }));
 vi.mock("../state/peerLinks", () => ({ useLinkedEnvironments: () => new Map() }));
 vi.mock("../features/threads/useOpenThreadLink", () => ({ useOpenThreadLink: () => vi.fn() }));

@@ -1,13 +1,16 @@
 import {
   botChatRunIds,
+  botOwnerJoinOrdinals,
   EnvironmentId,
   isBotChatMessage,
   isBotPeerMessage,
   nukoBotGroupKey,
   nukoBotGroupMemberKey,
+  OrchestrationV2ThreadProjection,
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -18,12 +21,18 @@ import {
   nukoStripBotAnswerPrefix,
   type NukoPeerScanEntry,
 } from "./botPeerChat.ts";
+import { nukoBotReplies, type NukoBotReplyLine } from "./botTranscript.ts";
 
 const at = (minute: number) => `2026-12-08T12:${String(minute).padStart(2, "0")}:00.000Z`;
 const homeEnv = EnvironmentId.make("env-home");
 const remoteEnv = EnvironmentId.make("env-laptop");
 const nicoId = ThreadId.make("bot-nico");
 const studioId = ThreadId.make("bot-studio");
+const decodeOwnerJoinWire = Schema.decodeSync(
+  Schema.Struct({
+    nukoOwnerInputOrdinals: OrchestrationV2ThreadProjection.fields.nukoOwnerInputOrdinals,
+  }),
+);
 
 describe("isBotPeerMessage & isBotChatMessage classification", () => {
   it("classifies human, guest, routine, wake, thread-move, and peer messages cleanly", () => {
@@ -603,6 +612,373 @@ describe("nukoExtractPeerChat", () => {
       ["p-unlabelled"],
       ["p-labelled"],
     ]);
+  });
+
+  it("keeps the owner's earlier reply visible when paging unloads the opening message", () => {
+    const run = RunId.make("run-owner-open");
+    const owner: NukoPeerScanEntry = {
+      kind: "user",
+      id: "open",
+      messageId: "open",
+      runId: run,
+      ordinal: 0,
+      text: "open",
+      createdAt: at(1),
+      createdBy: "user",
+    };
+    const answer: NukoPeerScanEntry = {
+      kind: "assistant",
+      id: "answer",
+      runId: run,
+      ordinal: 2,
+      text: "Answer",
+      createdAt: at(2),
+    };
+    const steer: NukoPeerScanEntry = {
+      kind: "user",
+      id: "steer",
+      messageId: "steer",
+      runId: run,
+      ordinal: 4,
+      text: "steer",
+      createdAt: at(3),
+      createdBy: "user",
+      inputIntent: "steer",
+    };
+    const full = nukoExtractPeerChat([owner, answer, steer], { activeRunId: null });
+    expect([...full.humanAnsweredReplyIds]).toEqual(["answer"]);
+    expect([...full.humanFinalReplyIds]).toEqual(["answer"]);
+    const windowed = nukoExtractPeerChat([answer, steer], {
+      activeRunId: null,
+      knownHumanChatRunIds: new Set([run]),
+      knownOwnerInputOrdinals: { [run]: 0 },
+    });
+    expect([...windowed.humanAnsweredReplyIds]).toEqual(["answer"]);
+    expect([...windowed.humanFinalReplyIds]).toEqual(["answer"]);
+  });
+
+  it("keeps an owner-owned wake's result visible after the owner steers that wake", () => {
+    const ownerRun = RunId.make("run-owner-launch");
+    const wakeRun = RunId.make("run-owner-wake");
+    const ownerEntries: NukoPeerScanEntry[] = [
+      {
+        kind: "user",
+        id: "launch",
+        messageId: "launch",
+        runId: ownerRun,
+        ordinal: 0,
+        text: "Run the eval in the background",
+        createdAt: at(1),
+        createdBy: "user",
+      },
+      {
+        kind: "assistant",
+        id: "started",
+        runId: ownerRun,
+        ordinal: 1,
+        text: "Started it.",
+        createdAt: at(2),
+      },
+    ];
+    const wakeEntries: NukoPeerScanEntry[] = [
+      {
+        kind: "user",
+        id: "wake",
+        messageId: "wake",
+        runId: wakeRun,
+        ordinal: 10,
+        text: "Background task finished",
+        createdAt: at(10),
+        createdBy: "system",
+      },
+      {
+        kind: "assistant",
+        id: "result",
+        runId: wakeRun,
+        ordinal: 11,
+        text: "| model | score |",
+        createdAt: at(11),
+        phase: "final_answer",
+      },
+      {
+        kind: "user",
+        id: "steer",
+        messageId: "steer",
+        runId: wakeRun,
+        ordinal: 12,
+        text: "Also add latency",
+        createdAt: at(12),
+        createdBy: "user",
+        inputIntent: "steer",
+      },
+      {
+        kind: "assistant",
+        id: "latency",
+        runId: wakeRun,
+        ordinal: 13,
+        text: "Latency added.",
+        createdAt: at(13),
+        phase: "final_answer",
+      },
+    ];
+    const projection = {
+      messages: [
+        { id: "launch", role: "user", runId: ownerRun, createdBy: "user" },
+        {
+          id: "wake",
+          role: "user",
+          runId: wakeRun,
+          createdBy: "system",
+          notification: { summary: "Background task finished", outcome: "completed" },
+        },
+        { id: "steer", role: "user", runId: wakeRun, createdBy: "user" },
+      ],
+      runs: [
+        { id: ownerRun },
+        { id: wakeRun, userMessageId: "wake", backgroundContinuationOfRunId: ownerRun },
+      ],
+    };
+    const ownerJoins = botOwnerJoinOrdinals(projection);
+    const options = {
+      activeRunId: null,
+      knownHumanChatRunIds: botChatRunIds(projection),
+      knownOwnerInputOrdinals: ownerJoins,
+    };
+    const full = nukoExtractPeerChat([...ownerEntries, ...wakeEntries], options);
+    expect([...full.humanAnsweredReplyIds]).toContain("result");
+    expect([...full.humanFinalReplyIds]).toContain("latency");
+    const windowed = nukoExtractPeerChat(wakeEntries, options);
+    expect([...windowed.humanAnsweredReplyIds]).toContain("result");
+
+    const lines: NukoBotReplyLine[] = wakeEntries.map((entry) =>
+      entry.kind === "user"
+        ? {
+            role: "user",
+            id: entry.id,
+            runId: entry.runId,
+            ordinal: entry.ordinal,
+            text: entry.text,
+          }
+        : {
+            role: "assistant",
+            id: entry.kind === "assistant" ? entry.id : "",
+            runId: entry.kind === "assistant" ? entry.runId : null,
+            ordinal: entry.ordinal,
+            text: entry.kind === "assistant" ? entry.text : "",
+            phase: "final_answer",
+          },
+    );
+    const shown = nukoBotReplies(lines, new Set(["steer"]), ownerJoins);
+    expect([...shown.answered]).toEqual(["result"]);
+    expect([...shown.last]).toEqual(["latency"]);
+  });
+
+  it("shows an owner-owned wake's result when its parent run is outside the loaded window", () => {
+    const ownerRun = RunId.make("run-window-owner");
+    const wakeRun = RunId.make("run-window-wake");
+    const wire = decodeOwnerJoinWire({ nukoOwnerInputOrdinals: { [wakeRun]: -1 } });
+    const windowed = {
+      messages: [{ id: "join", role: "user", runId: wakeRun, createdBy: "user" }],
+      runs: [{ id: wakeRun, userMessageId: "wake", backgroundContinuationOfRunId: ownerRun }],
+      ...wire,
+    };
+    const ownerJoins = botOwnerJoinOrdinals(windowed);
+    expect(ownerJoins[wakeRun]).toBe(-1);
+    const entries: NukoPeerScanEntry[] = [
+      {
+        kind: "assistant",
+        id: "result",
+        runId: wakeRun,
+        ordinal: 11,
+        text: "| model | score |",
+        createdAt: at(11),
+        phase: "final_answer",
+      },
+      {
+        kind: "user",
+        id: "join",
+        messageId: "join",
+        runId: wakeRun,
+        ordinal: 12,
+        text: "Also add latency",
+        createdAt: at(12),
+        createdBy: "user",
+        inputIntent: "steer",
+      },
+      {
+        kind: "assistant",
+        id: "latency",
+        runId: wakeRun,
+        ordinal: 13,
+        text: "Latency added.",
+        createdAt: at(13),
+        phase: "final_answer",
+      },
+    ];
+    const peer = nukoExtractPeerChat(entries, {
+      activeRunId: null,
+      knownHumanChatRunIds: botChatRunIds({ ...windowed, nukoChatRunIds: [wakeRun] }),
+      knownOwnerInputOrdinals: ownerJoins,
+    });
+    expect([...peer.humanAnsweredReplyIds]).toEqual(["result"]);
+    expect([...peer.humanFinalReplyIds]).toEqual(["latency"]);
+    const shown = nukoBotReplies(
+      [
+        { role: "assistant", id: "result", runId: wakeRun, ordinal: 11, text: "| model | score |" },
+        { role: "user", id: "join", runId: wakeRun, ordinal: 12, text: "Also add latency" },
+        { role: "assistant", id: "latency", runId: wakeRun, ordinal: 13, text: "Latency added." },
+      ],
+      new Set(["join"]),
+      ownerJoins,
+    );
+    expect([...shown.answered]).toEqual(["result"]);
+  });
+
+  it("prefers the server's owner join over a lineage the window cannot see", () => {
+    const ownerRun = RunId.make("run-notice-owner");
+    const noticeRun = RunId.make("run-notice-restart");
+    const windowed = {
+      messages: [{ id: "join", role: "user", runId: noticeRun, createdBy: "user" }],
+      runs: [
+        {
+          id: noticeRun,
+          userMessageId: "message:restart-continuation:run-notice-owner",
+          restartContinuationOfRunId: ownerRun,
+        },
+      ],
+      nukoChatRunIds: [ownerRun, noticeRun],
+      nukoOwnerInputOrdinals: { [noticeRun]: 12 },
+    };
+    const ownerJoins = botOwnerJoinOrdinals(windowed);
+    expect(ownerJoins[noticeRun]).toBe(12);
+    const lines: NukoBotReplyLine[] = [
+      { role: "assistant", id: "private", runId: noticeRun, ordinal: 11, text: "Cleaned up." },
+      { role: "user", id: "join", runId: noticeRun, ordinal: 12, text: "What happened?" },
+      { role: "assistant", id: "reply", runId: noticeRun, ordinal: 13, text: "A restart." },
+    ];
+    const shown = nukoBotReplies(lines, new Set(["join"]), ownerJoins);
+    expect([...shown.last]).toEqual(["reply"]);
+    expect([...shown.answered]).toEqual([]);
+  });
+
+  it("keeps a private wake's text hidden when its question is answered in a later run", () => {
+    const privateRun = RunId.make("run-card-private");
+    const answerRun = RunId.make("run-card-answer");
+    const entries: NukoPeerScanEntry[] = [
+      {
+        kind: "user",
+        id: "wake",
+        messageId: "wake",
+        runId: privateRun,
+        ordinal: 9,
+        text: "Routine Mail watch",
+        createdAt: at(9),
+        createdBy: "agent",
+        scheduledTaskId: "routine-mail",
+      },
+      { kind: "work", runId: privateRun, ordinal: 10 },
+      {
+        kind: "assistant",
+        id: "private",
+        runId: privateRun,
+        ordinal: 11,
+        text: "Private routine notes",
+        createdAt: at(11),
+      },
+      {
+        kind: "user",
+        id: "async-answer:q-later",
+        messageId: "async-answer:q-later",
+        runId: answerRun,
+        ordinal: 15,
+        text: "Yes",
+        createdAt: at(15),
+        createdBy: "user",
+      },
+      {
+        kind: "assistant",
+        id: "answer-reply",
+        runId: answerRun,
+        ordinal: 16,
+        text: "Sent it.",
+        createdAt: at(16),
+        phase: "final_answer",
+      },
+    ];
+    const peer = nukoExtractPeerChat(entries, {
+      activeRunId: null,
+      knownHumanChatRunIds: new Set([answerRun]),
+      knownOwnerInputOrdinals: { [answerRun]: 15 },
+    });
+    expect([...peer.humanAnsweredReplyIds]).toEqual([]);
+    expect([...peer.humanFinalReplyIds]).toEqual(["answer-reply"]);
+  });
+
+  it("keeps the server's answer position when the card's delivery message is unloaded", () => {
+    const wakeRun = RunId.make("run-private-question");
+    const entries: NukoPeerScanEntry[] = [
+      {
+        kind: "user",
+        id: "async-answer:q1",
+        messageId: "async-answer:q1",
+        runId: wakeRun,
+        ordinal: 3,
+        text: "",
+        createdAt: at(3),
+        createdBy: "user",
+      },
+      {
+        kind: "assistant",
+        id: "private",
+        runId: wakeRun,
+        ordinal: 5,
+        text: "Private routine notes",
+        createdAt: at(5),
+      },
+      {
+        kind: "user",
+        id: "routine-input",
+        messageId: "routine-input",
+        runId: wakeRun,
+        ordinal: 7,
+        text: "next",
+        createdAt: at(7),
+        createdBy: "system",
+      },
+      {
+        kind: "assistant",
+        id: "reply",
+        runId: wakeRun,
+        ordinal: 9,
+        text: "Thanks, done.",
+        createdAt: at(9),
+        phase: "final_answer",
+      },
+    ];
+    const options = {
+      activeRunId: null,
+      knownHumanChatRunIds: new Set([wakeRun]),
+      knownOwnerInputOrdinals: { [wakeRun]: 8 },
+    };
+    const peer = nukoExtractPeerChat(entries, options);
+    expect([...peer.humanAnsweredReplyIds]).not.toContain("private");
+    expect([...peer.humanFinalReplyIds]).toEqual(["reply"]);
+
+    const lines: NukoBotReplyLine[] = [
+      { role: "user", id: "async-answer:q1", runId: wakeRun, ordinal: 3, text: "" },
+      {
+        role: "assistant",
+        id: "private",
+        runId: wakeRun,
+        ordinal: 5,
+        text: "Private routine notes",
+      },
+      { role: "user", id: "routine-input", runId: wakeRun, ordinal: 7, text: "next" },
+      { role: "assistant", id: "reply", runId: wakeRun, ordinal: 9, text: "Thanks, done." },
+    ];
+    const shown = nukoBotReplies(lines, new Set(["async-answer:q1"]), { [wakeRun]: 8 });
+    expect([...shown.answered]).toEqual([]);
+    expect([...shown.last]).toEqual(["reply"]);
   });
 
   it("does not attribute pre-steer clipped replies to Alex when a run's peer opener is above the window", () => {

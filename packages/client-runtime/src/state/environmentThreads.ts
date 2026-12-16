@@ -1,6 +1,8 @@
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 import {
+  botChatRunIds,
+  botOwnerJoinOrdinals,
   EnvironmentAuthorizationError,
   isOrchestrationV2WorkActive,
   ORCHESTRATION_V2_WS_METHODS,
@@ -67,6 +69,7 @@ import { removedEnvironmentIds } from "./environmentStreams.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
 import { fetchEnvironmentThreadHistoryPage } from "./threadHistoryHttp.ts";
+import { deriveThreadActivityRun } from "./threadExecution.ts";
 import {
   applyHistoryPageMeta,
   applyHistoryRangeMeta,
@@ -76,6 +79,9 @@ import {
   EMPTY_THREAD_HISTORY_META,
   holdsHistoryCursor,
   mergeOlderHistoryIntoProjection,
+  mergeOlderNukoChatRunIdsIntoProjection, // nuko:
+  mergeOlderNukoFoldedQuestionIdsIntoProjection, // nuko:
+  mergeOlderNukoOwnerInputOrdinalsIntoProjection, // nuko:
   mergeOlderMessagesIntoProjection,
   mergeOlderSubagentsIntoProjection,
   mergeRestoredHistoryMessagesIntoProjection,
@@ -1067,6 +1073,19 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     const reachesTarget = (item: OrchestrationV2TurnItem) =>
       item.id === throughEntryId || ("messageId" in item && item.messageId === throughEntryId);
     if (current.status === "deleted" || Option.isNone(current.data)) return { _tag: "noop" };
+    const isBotThread = current.data.value.thread.botConfig?.enabled === true; // nuko:
+    const knownBotChatRunIds = isBotThread ? botChatRunIds(current.data.value) : undefined; // nuko:
+    const knownBotOwnerInputOrdinals = isBotThread
+      ? botOwnerJoinOrdinals(current.data.value)
+      : undefined; // nuko:
+    const initialBotVisibleItems = isBotThread ? current.data.value.visibleTurnItems : undefined; // nuko:
+    const botActivityRun = isBotThread ? deriveThreadActivityRun(current.data.value) : null; // nuko:
+    const botActiveRunId =
+      botActivityRun !== null &&
+      botActivityRun.completedAt === null &&
+      botActivityRun.turnEnded !== true
+        ? String(botActivityRun.runId)
+        : null; // nuko:
     const alreadyLoaded =
       jumping && current.data.value.visibleTurnItems.some(({ item }) => reachesTarget(item));
     const targetRunId = range?.runId ?? null;
@@ -1300,10 +1319,27 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             (row) =>
               row.item.type !== "run_interrupt_request" && row.item.ordinal <= gap.afterOrdinal,
           );
+        if (knownBotChatRunIds !== undefined && page.nukoChatRunIds !== undefined) {
+          for (const runId of page.nukoChatRunIds) {
+            knownBotChatRunIds.add(runId);
+          }
+        } // nuko:
+        const botExistingItems = isBotThread
+          ? [
+              ...[...held].reverse().flatMap((heldPage) => heldPage.items),
+              ...(initialBotVisibleItems ?? []),
+            ]
+          : undefined; // nuko:
         const nextBudget =
           workAnchorId !== undefined || jumping || throughStart || closesGap
             ? null
-            : nextEarlierHistoryContinuationBudget(page, continuationBudget);
+            : nextEarlierHistoryContinuationBudget(page, continuationBudget, {
+                botThread: isBotThread,
+                botChatRunIds: knownBotChatRunIds,
+                botExistingItems,
+                botActiveRunId,
+                botOwnerInputOrdinals: knownBotOwnerInputOrdinals,
+              }); // nuko:
         const keepPaging =
           workAnchorId !== undefined
             ? page.nextCursor !== null
@@ -1320,7 +1356,13 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               : "Work history did not advance.",
           );
         held.push(page);
-        if ((jumping || throughStart) && keepPaging && page.nextCursor !== null) {
+        if (
+          (jumping || throughStart || isBotThread) &&
+          workAnchorId === undefined &&
+          keepPaging &&
+          page.nextCursor !== null
+        ) {
+          if (nextBudget !== null) continuationBudget = nextBudget; // nuko:
           fetchCursor = page.nextCursor;
           continue;
         }
@@ -1358,26 +1400,38 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                             loading: keepPaging,
                           }
                         : { ...applyHistoryPageMeta(history, entry), loading: keepPaging };
-                  projection = mergeRestoredHistoryMessagesIntoProjection(
-                    mergeOlderMessagesIntoProjection(
-                      mergeOlderSubagentsIntoProjection(
-                        mergeOlderHistoryIntoProjection(
-                          projection,
+                  projection = mergeOlderNukoOwnerInputOrdinalsIntoProjection(
+                    mergeOlderNukoChatRunIdsIntoProjection(
+                      mergeOlderNukoFoldedQuestionIdsIntoProjection(
+                        // nuko:
+                        mergeRestoredHistoryMessagesIntoProjection(
+                          mergeOlderMessagesIntoProjection(
+                            mergeOlderSubagentsIntoProjection(
+                              mergeOlderHistoryIntoProjection(
+                                projection,
+                                entry.items,
+                                workAnchorId === undefined
+                                  ? undefined
+                                  : {
+                                      anchorId: workAnchorId,
+                                      nextCursor: entry.nextCursor,
+                                      ...(entry.deferredTurn === true
+                                        ? { deferredTurn: true }
+                                        : {}),
+                                    },
+                                placed,
+                              ),
+                              entry.subagents,
+                            ),
+                            entry.messages,
+                          ),
                           entry.items,
-                          workAnchorId === undefined
-                            ? undefined
-                            : {
-                                anchorId: workAnchorId,
-                                nextCursor: entry.nextCursor,
-                                ...(entry.deferredTurn === true ? { deferredTurn: true } : {}),
-                              },
-                          placed,
                         ),
-                        entry.subagents,
+                        entry.nukoFoldedQuestionIds,
                       ),
-                      entry.messages,
+                      entry.nukoChatRunIds,
                     ),
-                    entry.items,
+                    entry.nukoOwnerInputOrdinals,
                   );
                   pageCursor = entry.nextCursor ?? pageCursor;
                 }

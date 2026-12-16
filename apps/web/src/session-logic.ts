@@ -35,6 +35,7 @@ import {
 } from "@t3tools/client-runtime/work-log/presentation";
 import type { ThreadCheckpointSummary } from "@t3tools/client-runtime/state/thread-checkpoints";
 import type { ThreadHistoryGapSeam } from "@t3tools/client-runtime/state/threads";
+import { nukoCardAnswerMeta, type NukoCardAnswerMeta } from "./nuko/botUi/botCardAnswerMeta.ts"; // nuko:
 import type {
   ThreadPendingApproval,
   ThreadPendingUserInput,
@@ -166,6 +167,7 @@ export type TimelineEntry = (
 ) & {
   readonly attempt?: TimelineAttempt;
   readonly historyOrdinal?: number;
+  readonly nukoCardAnswer?: NukoCardAnswerMeta | undefined; // nuko:
 };
 
 export function workLogEntryIsToolLike(entry: WorkLogEntry): boolean {
@@ -658,6 +660,10 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         : [],
     ),
   );
+  const cardAnswerMetaFor = nukoCardAnswerMeta(
+    input.visibleTurnItems,
+    foldedAnswerRunIdByMessageId,
+  ); // nuko:
   for (const row of input.visibleTurnItems) {
     const { item } = row;
     if (turnItemIsWorkspacePreparation(item) && !item.deferredWork) continue;
@@ -826,11 +832,13 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       continue;
     }
 
+    const cardAnswer = cardAnswerMetaFor(item);
     entries.push({
       id: item.id,
       kind: "work",
       createdAt,
       entry: projectedWorkEntry(row, input.resolve ?? mSource, input.locale),
+      ...(cardAnswer === undefined ? {} : { nukoCardAnswer: cardAnswer }), // nuko:
       ...attemptMetadata,
     });
 

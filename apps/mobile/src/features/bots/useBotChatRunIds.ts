@@ -1,6 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { botChatRunIds, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import {
+  botChatRunIds,
+  botOwnerJoinOrdinals,
+  type EnvironmentId,
+  type ThreadId,
+} from "@t3tools/contracts";
 
 import { environmentThreadDetails } from "../../state/threads";
 
@@ -36,4 +41,28 @@ export function useBotFoldedQuestionIds(
       isBot ? [...(thread?.projection.nukoFoldedQuestionIds ?? [])].sort().join("\n") : "",
   );
   return new Set(key === "" ? [] : key.split("\n"));
+}
+
+export function useBotOwnerInputOrdinals(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  isBot: boolean,
+): Readonly<Record<string, number>> {
+  const key = useAtomValue(
+    environmentThreadDetails.quietThreadAtom(scopeThreadRef(environmentId, threadId)),
+    (thread) =>
+      isBot
+        ? Object.entries(botOwnerJoinOrdinals(thread?.projection ?? { messages: [] }))
+            .sort(([left], [right]) => left.localeCompare(right))
+            .map(([runId, ordinal]) => `${runId}\t${ordinal}`)
+            .join("\n")
+        : "",
+  );
+  if (key === "") return {};
+  return Object.fromEntries(
+    key.split("\n").map((line) => {
+      const tab = line.indexOf("\t");
+      return [line.slice(0, tab), Number(line.slice(tab + 1))];
+    }),
+  );
 }

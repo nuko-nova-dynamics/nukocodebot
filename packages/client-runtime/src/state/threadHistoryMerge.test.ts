@@ -30,6 +30,7 @@ import {
   mergeOlderHistoryIntoProjection,
   mergeOlderNukoChatRunIdsIntoProjection,
   mergeOlderNukoFoldedQuestionIdsIntoProjection,
+  mergeOlderNukoOwnerInputOrdinalsIntoProjection,
   mergeOlderMessagesIntoProjection,
   mergeOlderSubagentsIntoProjection,
   mergeRestoredHistoryMessagesIntoProjection,
@@ -324,6 +325,13 @@ describe("threadHistoryMerge", () => {
     expect(merged.nukoChatRunIds).toEqual(["run-1", "run-2"]);
     expect(mergeOlderNukoChatRunIdsIntoProjection(merged, ["run-2" as never])).toBe(merged);
     expect(mergeOlderNukoChatRunIdsIntoProjection(projection, undefined)).toBe(projection);
+  });
+
+  it("lets an older page's authoritative owner input ordinal replace a carried card position", () => {
+    const projection = { ...v2Projection, nukoOwnerInputOrdinals: { "run-1": 100 } };
+    const merged = mergeOlderNukoOwnerInputOrdinalsIntoProjection(projection, { "run-1": 103 });
+    expect(merged.nukoOwnerInputOrdinals).toEqual({ "run-1": 103 });
+    expect(mergeOlderNukoOwnerInputOrdinalsIntoProjection(projection, undefined)).toBe(projection);
   });
 
   it("merges older pages' folded Bot question ids without duplicates", () => {

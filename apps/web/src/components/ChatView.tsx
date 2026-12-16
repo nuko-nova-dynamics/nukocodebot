@@ -342,6 +342,7 @@ import {
   resolveThreadDetailRef,
   useBotChatRunIds,
   useBotFoldedQuestionIds,
+  useBotOwnerInputOrdinals, // nuko:
   useEnvironmentSupportsServerBrowser,
   useProject,
   useQuietThreadProjection,
@@ -1104,6 +1105,9 @@ export default function ChatView(props: ChatViewProps) {
   const timelineBotFoldedQuestionIds = useBotFoldedQuestionIds(
     isBotThread ? routeThreadDetailRef : null,
   );
+  const timelineBotOwnerInputOrdinals = useBotOwnerInputOrdinals(
+    isBotThread ? routeThreadDetailRef : null,
+  ); // nuko:
   const serverThreadProviders = serverThread
     ? (providersByEnvironment.get(serverThread.environmentId) ?? [])
     : [];
@@ -2582,6 +2586,7 @@ export default function ChatView(props: ChatViewProps) {
           activeRunId: botPeerActiveRunId,
           homeEnvironmentId: displayedThreadRef?.environmentId ?? activeThread?.environmentId,
           knownChatRunIds: timelineBotChatRunIds,
+          knownOwnerInputOrdinals: timelineBotOwnerInputOrdinals, // nuko:
         });
   const activePeerChat =
     timelineBot !== null &&
@@ -4456,6 +4461,7 @@ export default function ChatView(props: ChatViewProps) {
                   bot={timelineBot}
                   botChatRunIds={timelineBotChatRunIds}
                   botFoldedQuestionIds={timelineBotFoldedQuestionIds}
+                  botOwnerInputOrdinals={timelineBotOwnerInputOrdinals} // nuko:
                   botPeerActiveRunId={botPeerActiveRunId}
                   onOpenPeerChat={timelineBot !== null ? onOpenPeerChatStable : undefined}
                   latestRun={activeActivityRun}
@@ -5016,6 +5022,7 @@ export default function ChatView(props: ChatViewProps) {
               bot={timelineBot}
               activeRunId={botPeerActiveRunId}
               knownChatRunIds={timelineBotChatRunIds}
+              knownOwnerInputOrdinals={timelineBotOwnerInputOrdinals} // nuko:
               selectedPeerKey={activePeerChat.peerKey}
               anchorMessageId={activePeerChat.anchorMessageId}
               timestampFormat={timestampFormat}

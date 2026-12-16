@@ -17,6 +17,7 @@ import {
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { recordStandbyReceipt } from "../nuko/standby/handBack.ts"; // nuko:
 import { readNukoChatRunIds } from "../nuko/nukoChatRunIds.ts"; // nuko:
+import { readNukoOwnerInputOrdinals } from "../nuko/nukoOwnerInputOrdinals.ts"; // nuko:
 import {
   hasHeldWorkerEnd,
   hasLaunchClaim,
@@ -642,7 +643,12 @@ const inheritsForkConversation = ({
 
 export type ProjectionRecordField = Exclude<
   keyof OrchestrationV2ThreadProjection,
-  "thread" | "updatedAt" | "visibleTurnItems" | "nukoChatRunIds" | "nukoFoldedQuestionIds"
+  | "thread"
+  | "updatedAt"
+  | "visibleTurnItems"
+  | "nukoChatRunIds"
+  | "nukoFoldedQuestionIds"
+  | "nukoOwnerInputOrdinals" // nuko:
 >;
 export type ProjectionRecords<K extends ProjectionRecordField> = Pick<
   OrchestrationV2ThreadProjection,
@@ -10778,6 +10784,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   : page.hasEarlierUserMessage;
             const nukoChatRunIds = yield* readPageNukoChatRunIds(threadId, rows);
             const nukoFoldedQuestionIds = yield* readPageNukoFoldedQuestionIds(threadId, rows);
+            const nukoOwnerInputOrdinals = yield* readPageNukoOwnerInputOrdinals(threadId, rows); // nuko:
             const messageIds = isDeferredTurnWork
               ? rows.flatMap(({ sourceThreadId, item }) =>
                   item.type === "assistant_message" && sourceThreadId === threadId
@@ -10806,6 +10813,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ...(subagents.length === 0 ? {} : { subagents }),
               ...(nukoChatRunIds.length === 0 ? {} : { nukoChatRunIds }),
               ...(nukoFoldedQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds }),
+              ...(Object.keys(nukoOwnerInputOrdinals).length === 0
+                ? {}
+                : { nukoOwnerInputOrdinals }), // nuko:
               ...(messages.length === 0 ? {} : { messages }),
             };
           }),
@@ -11277,6 +11287,30 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return yield* readNukoChatRunIds(sql, threadId, runIds);
     });
 
+    const readPageNukoOwnerInputOrdinals = Effect.fnUntraced(function* (
+      // nuko:
+      threadId: ThreadId,
+      rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+    ) {
+      const runIds = [
+        ...new Set(
+          rows.flatMap(({ sourceThreadId, item }) =>
+            sourceThreadId === threadId && item.runId !== null ? [item.runId] : [],
+          ),
+        ),
+      ];
+      if (runIds.length === 0) return {} as Readonly<Record<string, number>>;
+      const botRows = yield* sql<{ readonly ok: number }>`
+        SELECT 1 AS ok
+        FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${threadId}
+          AND json_extract(payload_json, '$.botConfig.enabled') = 1
+        LIMIT 1
+      `;
+      if (botRows.length === 0) return {} as Readonly<Record<string, number>>;
+      return yield* readNukoOwnerInputOrdinals(sql, threadId, runIds);
+    });
+
     const readPageNukoFoldedQuestionIds = Effect.fnUntraced(function* (
       threadId: ThreadId,
       rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
@@ -11477,6 +11511,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               projection.thread.botConfig?.enabled === true
                 ? yield* readNukoFoldedQuestionIds(threadId, projection.visibleTurnItems, true)
                 : [];
+            const nukoOwnerInputOrdinals = yield* readNukoOwnerInputOrdinals(
+              sql,
+              threadId,
+              projection.runs.map((run) => run.id),
+            ); // nuko:
             const windowProjection = {
               ...projection,
               ...(pendingCards.length === 0
@@ -11489,6 +11528,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   }),
               ...(nukoChatRunIds.length === 0 ? {} : { nukoChatRunIds }),
               ...(nukoFoldedQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds }),
+              ...(Object.keys(nukoOwnerInputOrdinals).length === 0
+                ? {}
+                : { nukoOwnerInputOrdinals }), // nuko:
             };
             const rows = yield* sql<{ readonly snapshot_sequence: number | null }>`
               SELECT MAX(sequence) AS snapshot_sequence

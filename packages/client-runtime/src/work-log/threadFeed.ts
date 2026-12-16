@@ -25,6 +25,14 @@ import {
 } from "./itemDetail.ts";
 import { commandDisplayText, commandProgramName } from "./commandLabel.ts";
 import {
+  buildNukoCardAnswerMap,
+  nukoCardAnswerEqual,
+  nukoCardAnswerOf,
+  nukoCardAnswersEqual,
+  nukoWithCardAnswer,
+  type NukoFeedCardAnswer,
+} from "./nukoCardAnswer.ts"; // nuko:
+import {
   commandlessCommandLabel,
   contextCompactionLabel,
   isCommandCompletion,
@@ -138,6 +146,7 @@ export interface ThreadFeedActivity {
   readonly status: "success" | "failure" | "neutral" | null;
   readonly lifecycleStatus: WorkLogToolLifecycleStatus;
   readonly workEntry: WorkLogPresentationEntry;
+  readonly nukoCardAnswer?: NukoFeedCardAnswer | undefined; // nuko:
   readonly groupedToolDetail?: boolean;
   readonly live?: boolean;
   /** Lone calls carry the group header's label and id until a second call joins. */
@@ -401,6 +410,7 @@ const projectedEntriesCache = new WeakMap<
   {
     readonly attemptId: RunAttemptId | null;
     readonly locale: string | undefined;
+    readonly cardAnswer?: NukoFeedCardAnswer | undefined; // nuko:
     readonly entries: ReadonlyArray<RawThreadFeedEntry>;
   }
 >();
@@ -3178,6 +3188,7 @@ interface ThreadFeedBuild {
   readonly attempts: ReadonlyArray<OrchestrationV2RunAttempt> | undefined;
   readonly nodes: ReadonlyArray<OrchestrationV2ExecutionNode> | undefined;
   readonly foldedAnswerRunIdByMessageId: ReadonlyMap<string, RunId | null>;
+  readonly cardAnswerByKey: ReadonlyMap<string, NukoFeedCardAnswer>; // nuko:
   readonly delegatedChildrenByRun: ReadonlyMap<RunId, ReadonlySet<string>>;
   readonly feed: ReadonlyArray<ThreadFeedEntry>;
   /** Grouping is empty before `row`: the rows before it produced `feed.slice(0, feedLength)`. */
@@ -3209,7 +3220,7 @@ function mapsEqual<K, V>(left: ReadonlyMap<K, V>, right: ReadonlyMap<K, V>): boo
     if (!right.has(key) || right.get(key) !== value) return false;
   }
   return true;
-}
+} // nuko:
 
 function setMapsEqual<K, V>(
   left: ReadonlyMap<K, ReadonlySet<V>>,
@@ -3279,7 +3290,8 @@ export function buildThreadFeed(
       children.add(item.subagentId);
       delegatedChildrenByRun.set(item.runId, children);
     }
-  }
+  } // nuko:
+  const cardAnswerByKey = buildNukoCardAnswerMap(visibleTurnItems, foldedAnswerRunIdByMessageId); // nuko:
 
   const cache = options?.cache;
   const previous = cache?.feedBuild ?? null;
@@ -3291,6 +3303,7 @@ export function buildThreadFeed(
     previous.attempts === options?.attempts &&
     previous.nodes === options?.nodes &&
     mapsEqual(previous.foldedAnswerRunIdByMessageId, foldedAnswerRunIdByMessageId) &&
+    nukoCardAnswersEqual(previous.cardAnswerByKey, cardAnswerByKey) && // nuko:
     setMapsEqual(previous.delegatedChildrenByRun, delegatedChildrenByRun)
   ) {
     const firstChanged = firstChangedIndex(previous.rows, visibleTurnItems);
@@ -3346,8 +3359,13 @@ export function buildThreadFeed(
       continue;
     }
     const attemptId = resolveAttemptId(item);
+    const cardAnswer = nukoCardAnswerOf(item, cardAnswerByKey); // nuko:
     const cached = projectedEntriesCache.get(row);
-    if (cached?.attemptId === attemptId && cached.locale === locale) {
+    if (
+      cached?.attemptId === attemptId &&
+      cached.locale === locale &&
+      nukoCardAnswerEqual(cached.cardAnswer, cardAnswer) // nuko:
+    ) {
       for (const entry of cached.entries) {
         entries.push(entry);
         entryRows.push(index);
@@ -3450,8 +3468,15 @@ export function buildThreadFeed(
       continue;
     }
     const activity = toFeedActivity(row, attemptId, resolve, locale);
+    const activityWithCardAnswer = nukoWithCardAnswer(activity, cardAnswer); // nuko:
     const rowEntries: RawThreadFeedEntry[] = [
-      { type: "activity", id: activity.id, createdAt, runId: item.runId, activity },
+      {
+        type: "activity",
+        id: activity.id,
+        createdAt,
+        runId: item.runId,
+        activity: activityWithCardAnswer,
+      },
     ];
     // The card follows its tool activity: a feed restart resumes after a row's last entry.
     const app = item.type === "dynamic_tool" ? mcpAppFromToolItem(item) : undefined;
@@ -3468,7 +3493,7 @@ export function buildThreadFeed(
         app,
       });
     }
-    projectedEntriesCache.set(row, { attemptId, locale, entries: rowEntries });
+    projectedEntriesCache.set(row, { attemptId, locale, cardAnswer, entries: rowEntries }); // nuko:
     for (const entry of rowEntries) {
       entries.push(entry);
       entryRows.push(index);
@@ -3538,6 +3563,7 @@ export function buildThreadFeed(
             attempts: options?.attempts,
             nodes: options?.nodes,
             foldedAnswerRunIdByMessageId,
+            cardAnswerByKey, // nuko:
             delegatedChildrenByRun,
             feed,
             restarts,
