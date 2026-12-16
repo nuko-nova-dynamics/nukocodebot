@@ -9,8 +9,8 @@ Use T3's built-in Browser panel (for mobile, use [test-t3-mobile](../test-t3-mob
 
 ## Start & drive turns
 
-- Reuse this task's healthy dev server or start `vp run dev` (worktree `.t3` state). Read [references/sqlite-fixtures.md](references/sqlite-fixtures.md) only when inspecting/seeding SQLite (stop the server before direct writes).
-- Drive turns for free via `Replay (dev)` (`showcase` covers thinking, plan, tool calls, approval, markdown): `window.t3dev.replay("showcase")` via `preview_evaluate`, `Ctrl+Alt+Shift+R`, or `node apps/server/src/bin.ts thread start --base-dir .t3 --provider devReplay --model showcase <project> "go"`.
+- Reuse this task's healthy dev server or start `vp run dev` (worktree `.nuko` state). Read [references/sqlite-fixtures.md](references/sqlite-fixtures.md) only when inspecting/seeding SQLite (stop the server before direct writes). <!-- nuko: -->
+- Drive turns for free via `Replay (dev)` (`showcase` covers thinking, plan, tool calls, approval, markdown): `window.t3dev.replay("showcase")` via `preview_evaluate`, `Ctrl+Alt+Shift+R`, or `node apps/server/src/bin.ts thread start --base-dir .nuko --provider devReplay --model showcase <project> "go"`. <!-- nuko: -->
 
 ## Browser panel recovery & verification
 
