@@ -1800,7 +1800,7 @@ export function buildBoundedThreadProjection(input: {
     ...cleanControl
   } = control;
   const nukoFinalAnswerOnlyRunIds = finalAnswerOnlyRunIds.filter((id) => windowRunIds.has(id)); // nuko:
-  const nukoFinalAnswerLiftedRunIds = finalAnswerLiftedRunIds.filter((id) => windowRunIds.has(id)); // nuko:
+  const liftedInWindow = finalAnswerLiftedRunIds.filter((id) => windowRunIds.has(id)); // nuko:
   const projection = {
     ...cleanControl,
     plans,
@@ -1811,7 +1811,7 @@ export function buildBoundedThreadProjection(input: {
     ...(nukoChatRunIds.length === 0 ? {} : { nukoChatRunIds }),
     ...(nukoFoldedQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds }),
     ...(nukoFinalAnswerOnlyRunIds.length === 0 ? {} : { nukoFinalAnswerOnlyRunIds }), // nuko:
-    ...(nukoFinalAnswerLiftedRunIds.length === 0 ? {} : { nukoFinalAnswerLiftedRunIds }), // nuko:
+    ...(liftedInWindow.length === 0 ? {} : { nukoFinalAnswerLiftedRunIds: liftedInWindow }), // nuko:
   };
   return {
     projection,

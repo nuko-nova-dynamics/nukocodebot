@@ -292,9 +292,7 @@ export function nukoCardAnswerJoinsRun(
   card: Pick<NukoAnsweredCard, "requestId" | "responseMode">,
   answerMessageIds: ReadonlySet<string>,
 ): boolean {
-  return (
-    card.responseMode !== "message" || !answerMessageIds.has(`async-answer:${card.requestId}`)
-  );
+  return card.responseMode !== "message" || !answerMessageIds.has(`async-answer:${card.requestId}`);
 }
 
 export function nukoCardAnswerScan(answerMessageIds: ReadonlySet<string>) {

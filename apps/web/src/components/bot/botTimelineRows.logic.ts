@@ -654,7 +654,10 @@ export function deriveBotTimelineRows(
         const joins =
           workItem?.type !== "user_input_request" ||
           nukoCardAnswerJoinsRun(
-            { requestId: entry.entry.questionAnswer.requestId, responseMode: workItem.responseMode },
+            {
+              requestId: entry.entry.questionAnswer.requestId,
+              responseMode: workItem.responseMode,
+            },
             ownAnswerMessageIds,
           );
         if (answerRunId !== null && joins) {

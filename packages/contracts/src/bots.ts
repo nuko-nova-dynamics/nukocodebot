@@ -455,8 +455,7 @@ function finalAnswerOnlyRuns(projection: FinalAnswerOnlyProjection) {
     ),
   ]);
   for (const runId of runIds) {
-    const chain: Array<{ nukoMixedOriginWake?: true; ownerJoined: boolean; lifted: boolean }> =
-      [];
+    const chain: Array<{ nukoMixedOriginWake?: true; ownerJoined: boolean; lifted: boolean }> = [];
     for (
       let id: string | undefined = runId;
       id !== undefined && chain.length <= runs.length;

@@ -353,7 +353,11 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
       for (const activity of entry.activities) {
         const item = activity.projectedItem.item;
         answers.release(result, activity.createdAt);
-        const card = nukoAnsweredCard(item, activity.runId ?? item.runId ?? null, activity.createdAt);
+        const card = nukoAnsweredCard(
+          item,
+          activity.runId ?? item.runId ?? null,
+          activity.createdAt,
+        );
         if (card !== null) {
           answers.add(result, card);
           continue;

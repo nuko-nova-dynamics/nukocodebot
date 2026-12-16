@@ -479,7 +479,12 @@ describe("deriveBotTimelineRows", () => {
       expect(ids).not.toContain("noting");
       expect(
         shownIds(
-          [wakeStart, reply("checking", 1, "commentary"), card(9), reply("noting", 4, "commentary")],
+          [
+            wakeStart,
+            reply("checking", 1, "commentary"),
+            card(9),
+            reply("noting", 4, "commentary"),
+          ],
           new Set([runId]),
         ),
       ).not.toContain("noting");
