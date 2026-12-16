@@ -26,6 +26,8 @@ import {
 import { commandDisplayText, commandProgramName } from "./commandLabel.ts";
 import {
   buildNukoCardAnswerMap,
+  nukoCardAnswerEqual,
+  nukoCardAnswerOf,
   nukoCardAnswersEqual,
   nukoWithCardAnswer,
   type NukoFeedCardAnswer,
@@ -408,6 +410,7 @@ const projectedEntriesCache = new WeakMap<
   {
     readonly attemptId: RunAttemptId | null;
     readonly locale: string | undefined;
+    readonly cardAnswer?: NukoFeedCardAnswer | undefined; // nuko:
     readonly entries: ReadonlyArray<RawThreadFeedEntry>;
   }
 >();
@@ -3356,8 +3359,13 @@ export function buildThreadFeed(
       continue;
     }
     const attemptId = resolveAttemptId(item);
+    const cardAnswer = nukoCardAnswerOf(item, cardAnswerByKey); // nuko:
     const cached = projectedEntriesCache.get(row);
-    if (cached?.attemptId === attemptId && cached.locale === locale) {
+    if (
+      cached?.attemptId === attemptId &&
+      cached.locale === locale &&
+      nukoCardAnswerEqual(cached.cardAnswer, cardAnswer) // nuko:
+    ) {
       for (const entry of cached.entries) {
         entries.push(entry);
         entryRows.push(index);
@@ -3460,7 +3468,7 @@ export function buildThreadFeed(
       continue;
     }
     const activity = toFeedActivity(row, attemptId, resolve, locale);
-    const activityWithCardAnswer = nukoWithCardAnswer(activity, item, cardAnswerByKey); // nuko:
+    const activityWithCardAnswer = nukoWithCardAnswer(activity, cardAnswer); // nuko:
     const rowEntries: RawThreadFeedEntry[] = [
       {
         type: "activity",
@@ -3485,7 +3493,7 @@ export function buildThreadFeed(
         app,
       });
     }
-    projectedEntriesCache.set(row, { attemptId, locale, entries: rowEntries });
+    projectedEntriesCache.set(row, { attemptId, locale, cardAnswer, entries: rowEntries }); // nuko:
     for (const entry of rowEntries) {
       entries.push(entry);
       entryRows.push(index);

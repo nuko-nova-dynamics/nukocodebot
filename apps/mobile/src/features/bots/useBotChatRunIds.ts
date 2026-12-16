@@ -1,6 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { botChatRunIds, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import {
+  botChatRunIds,
+  botOwnerJoinOrdinals,
+  type EnvironmentId,
+  type ThreadId,
+} from "@t3tools/contracts";
 
 import { environmentThreadDetails } from "../../state/threads";
 
@@ -47,7 +52,7 @@ export function useBotOwnerInputOrdinals(
     environmentThreadDetails.quietThreadAtom(scopeThreadRef(environmentId, threadId)),
     (thread) =>
       isBot
-        ? Object.entries(thread?.projection.nukoOwnerInputOrdinals ?? {})
+        ? Object.entries(botOwnerJoinOrdinals(thread?.projection ?? { messages: [] }))
             .sort(([left], [right]) => left.localeCompare(right))
             .map(([runId, ordinal]) => `${runId}\t${ordinal}`)
             .join("\n")

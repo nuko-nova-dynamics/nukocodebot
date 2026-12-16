@@ -309,6 +309,7 @@ export function nukoExtractPeerChat(
       linkedSender: entry.linkedSender,
     };
     if (entry.id !== options.setupPromptId && !isBotChatReplyInput(msg)) continue;
+    if (options.knownOwnerInputOrdinals?.[entry.runId] !== undefined) continue;
     const current = firstHumanInputPositionByRun.get(entry.runId);
     if (current === undefined || position < current)
       firstHumanInputPositionByRun.set(entry.runId, position);
@@ -527,7 +528,9 @@ export function nukoExtractPeerChat(
         } else if (!ownerByRun.has(runId)) {
           // A restart/usage-limit continuation of a human chat run carries a hidden server system
           // prompt, so keep the server-resolved human chat ownership instead of demoting to "other".
-          if (
+          if (options.knownOwnerInputOrdinals?.[runId] !== undefined) {
+            ownerByRun.set(runId, { kind: "human" });
+          } else if (
             options.knownHumanChatRunIds?.has(runId) === true &&
             entry.scheduledTaskId === undefined
           ) {

@@ -2,6 +2,7 @@ import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 import {
   botChatRunIds,
+  botOwnerJoinOrdinals,
   EnvironmentAuthorizationError,
   isOrchestrationV2WorkActive,
   ORCHESTRATION_V2_WS_METHODS,
@@ -1075,7 +1076,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     const isBotThread = current.data.value.thread.botConfig?.enabled === true; // nuko:
     const knownBotChatRunIds = isBotThread ? botChatRunIds(current.data.value) : undefined; // nuko:
     const knownBotOwnerInputOrdinals = isBotThread
-      ? current.data.value.nukoOwnerInputOrdinals
+      ? botOwnerJoinOrdinals(current.data.value)
       : undefined; // nuko:
     const initialBotVisibleItems = isBotThread ? current.data.value.visibleTurnItems : undefined; // nuko:
     const botActivityRun = isBotThread ? deriveThreadActivityRun(current.data.value) : null; // nuko:

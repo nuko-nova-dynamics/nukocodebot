@@ -794,6 +794,41 @@ describe("buildThreadFeed", () => {
     },
   );
 
+  it("gives a cached question card its answer position once the answer loads", () => {
+    const requestId = RuntimeRequestId.make("card-before-answer");
+    const card = projected(
+      {
+        ...base("card-before-answer", "2026-06-20T00:00:01.000Z", 4),
+        type: "user_input_request",
+        requestId,
+        questions: [],
+        questionAnswer: { requestId, answers: { color: "Blue" }, attachmentsByQuestionId: {} },
+      },
+      0,
+    );
+    const answerId = `async-answer:${requestId}`;
+    const answer = projected(
+      {
+        ...userMessage("2026-06-20T00:00:02.000Z"),
+        id: TurnItemId.make(answerId),
+        messageId: MessageId.make(answerId),
+        ordinal: 9,
+      },
+      1,
+    );
+    const cardAnswers = (feed: ReadonlyArray<ThreadFeedEntry>) =>
+      feed.flatMap((entry) =>
+        entry.type === "activity-group"
+          ? entry.activities.map((activity) => activity.nukoCardAnswer)
+          : [],
+      );
+    const cache = createThreadFeedCache();
+    expect(cardAnswers(buildThreadFeed([card], { cache }))).toEqual([undefined]);
+    expect(cardAnswers(buildThreadFeed([card, answer], { cache }))).toEqual([
+      { folded: true, id: answerId, runId, ordinal: 9 },
+    ]);
+  });
+
   it("returns the cached feed when its rows have not changed", () => {
     const message = (id: string, role: "user" | "assistant"): OrchestrationV2TurnItem => ({
       ...(role === "user" ? userMessage() : assistantMessage()),

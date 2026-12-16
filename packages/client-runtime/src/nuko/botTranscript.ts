@@ -193,6 +193,7 @@ export function nukoBotReplies(
   );
   for (const { line, position } of ordered) {
     if (line.role !== "user" || line.runId === null || !chatInputIds.has(line.id)) continue;
+    if (knownOwnerInputOrdinals?.[line.runId] !== undefined) continue;
     const current = firstChatPositionByRun.get(line.runId);
     if (current === undefined || position < current)
       firstChatPositionByRun.set(line.runId, position);

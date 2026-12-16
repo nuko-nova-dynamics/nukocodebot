@@ -7,7 +7,12 @@ import {
   type ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
-import { botChatRunIds, isBotChatReplyInput, isBotSystemMessage } from "@t3tools/contracts";
+import {
+  botChatRunIds,
+  botOwnerJoinOrdinals,
+  isBotChatReplyInput,
+  isBotSystemMessage,
+} from "@t3tools/contracts";
 import { nukoChatEventFromToolItem } from "@t3tools/shared/nuko/chatEvent"; // nuko:
 import {
   mergeNukoOwnerInputOrdinals,
@@ -1714,9 +1719,10 @@ export function buildBoundedThreadProjection(input: {
         : {
             botChatRunIds: chatRuns,
             botActiveRunId: activeBotRunId,
-            ...(ownerInputOrdinals === undefined
-              ? {}
-              : { botOwnerInputOrdinals: ownerInputOrdinals }), // nuko:
+            botOwnerInputOrdinals: botOwnerJoinOrdinals({
+              ...input.projection,
+              nukoOwnerInputOrdinals: ownerInputOrdinals,
+            }), // nuko:
           }),
       ...(input.hasOlderRows === true ? { hasOlderRows: true } : {}),
     });

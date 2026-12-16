@@ -24,6 +24,7 @@ import {
 } from "@t3tools/client-runtime/state/entities";
 import {
   botChatRunIds,
+  botOwnerJoinOrdinals,
   type ScopedProjectRef,
   type ScopedThreadRef,
   type ThreadIssueLink,
@@ -329,7 +330,7 @@ export function useBotOwnerInputOrdinals(
   const key = useAtomValue(
     ref === null ? EMPTY_THREAD_PROJECTION_ATOM : environmentThreadDetails.quietThreadAtom(ref),
     (thread) =>
-      Object.entries(thread?.projection.nukoOwnerInputOrdinals ?? {})
+      Object.entries(botOwnerJoinOrdinals(thread?.projection ?? { messages: [] }))
         .toSorted(([left], [right]) => left.localeCompare(right))
         .map(([runId, ordinal]) => `${runId}\t${ordinal}`)
         .join("\n"),

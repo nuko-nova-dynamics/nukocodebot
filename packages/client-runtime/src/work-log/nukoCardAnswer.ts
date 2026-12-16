@@ -34,30 +34,38 @@ export function buildNukoCardAnswerMap(
   return answers;
 }
 
+export function nukoCardAnswerEqual(
+  left: NukoFeedCardAnswer | undefined,
+  right: NukoFeedCardAnswer | undefined,
+): boolean {
+  if (left === undefined || right === undefined) return left === right;
+  if (!left.folded || !right.folded) return left.folded === right.folded;
+  return left.id === right.id && left.runId === right.runId && left.ordinal === right.ordinal;
+}
+
 export function nukoCardAnswersEqual(
   left: ReadonlyMap<string, NukoFeedCardAnswer>,
   right: ReadonlyMap<string, NukoFeedCardAnswer>,
 ): boolean {
   if (left.size !== right.size) return false;
   for (const [key, value] of left) {
-    const other = right.get(key);
-    if (other === undefined || other.folded !== value.folded) return false;
-    if (value.folded && other.folded) {
-      if (value.id !== other.id || value.runId !== other.runId || value.ordinal !== other.ordinal)
-        return false;
-    }
+    if (!right.has(key) || !nukoCardAnswerEqual(value, right.get(key))) return false;
   }
   return true;
 }
 
-export function nukoWithCardAnswer<T extends object>(
-  activity: T,
+export function nukoCardAnswerOf(
   item: OrchestrationV2ProjectedTurnItem["item"],
   answers: ReadonlyMap<string, NukoFeedCardAnswer>,
+): NukoFeedCardAnswer | undefined {
+  return item.type === "user_input_request" && item.questionAnswer
+    ? answers.get(`async-answer:${item.questionAnswer.requestId}`)
+    : undefined;
+}
+
+export function nukoWithCardAnswer<T extends object>(
+  activity: T,
+  cardAnswer: NukoFeedCardAnswer | undefined,
 ): T | (T & { readonly nukoCardAnswer: NukoFeedCardAnswer }) {
-  const cardAnswer =
-    item.type === "user_input_request" && item.questionAnswer
-      ? answers.get(`async-answer:${item.questionAnswer.requestId}`)
-      : undefined;
   return cardAnswer === undefined ? activity : { ...activity, nukoCardAnswer: cardAnswer };
 }
