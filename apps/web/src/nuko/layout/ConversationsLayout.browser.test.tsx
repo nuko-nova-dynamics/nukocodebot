@@ -8,6 +8,7 @@ import {
   NUKO_BOT_CHAT_WS_METHODS,
   type OrchestrationV2TurnItem,
   type ResolvedKeybindingsConfig,
+  type ScopedThreadRef,
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
@@ -25,6 +26,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
+import { readNukoWorkerReceipts } from "~/components/bot/botWorkerReceipts";
 import { writeBrowserClientSettings } from "~/clientPersistenceStorage";
 import "~/components/ChatView";
 import { openNewBotDialog } from "~/components/chat/NewBotDialog";
@@ -611,6 +613,48 @@ describe("Bots-first layout", () => {
       expect(
         dispatchedCommands().find((command) => command.type === "runtime-request.respond"),
       ).toMatchObject({ requestId: "bot-approving-request", decision: "accept" }),
+    );
+  });
+
+  it("records a worker approval answered on its Desk card", async () => {
+    using _style = useStylesheet();
+    const bot = { ...botThread(), title: "Acme Ops" };
+    const worker = {
+      ...threadWithApproval("desk-receipt-worker", {
+        requestKind: "command",
+        prompt: "pnpm test",
+      }),
+      title: "Fix the build",
+      workerOf: bot.id,
+    };
+    using _env = installFakeEnvironment([bot, worker], { acceptCommands: true });
+    using _layout = useLayout("conversations");
+    await page.viewport(1280, 760);
+    const { screen } = await openApp("/bots");
+    await using _screen = screen;
+
+    const card = page
+      .getByRole("listitem")
+      .filter({ has: page.getByRole("button", { name: "Approve", exact: true }) });
+    await expect.element(card).toBeVisible();
+    await userEvent.click(card.getByRole("button", { name: "Approve", exact: true }));
+    await vi.waitFor(() =>
+      expect(
+        dispatchedCommands().find((command) => command.type === "runtime-request.respond"),
+      ).toMatchObject({ requestId: "desk-receipt-worker-request", decision: "accept" }),
+    );
+    const botRef: ScopedThreadRef = {
+      environmentId: ENVIRONMENT_ID,
+      threadId: bot.id,
+    };
+    await vi.waitFor(() =>
+      expect(readNukoWorkerReceipts(botRef)).toMatchObject([
+        {
+          requestId: "desk-receipt-worker-request",
+          title: "Fix the build",
+          outcome: "approved",
+        },
+      ]),
     );
   });
 

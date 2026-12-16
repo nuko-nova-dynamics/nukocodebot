@@ -23,7 +23,7 @@ export interface NukoWorkerApprovalReceipt {
 }
 
 const STORAGE_PREFIX = "t3code:nuko-worker-approval-receipts:v1";
-export const NUKO_WORKER_RECEIPTS_MAX = 5;
+const NUKO_WORKER_RECEIPTS_MAX = 5;
 
 export function nukoWorkerRequestKey(
   thread: ScopedThreadRef,
@@ -86,7 +86,7 @@ function nukoWorkerReceiptVersion(bot: ScopedThreadRef): number {
   return nukoWorkerReceiptVersions.get(storageKey(bot)) ?? 0;
 }
 
-export function subscribeNukoWorkerReceipts(
+function subscribeNukoWorkerReceipts(
   bot: ScopedThreadRef,
   listener: NukoWorkerReceiptListener,
 ): () => void {
@@ -111,7 +111,7 @@ function notifyNukoWorkerReceipts(bot: ScopedThreadRef): void {
   for (const listener of listeners) listener();
 }
 
-export function writeNukoWorkerReceipts(
+function writeNukoWorkerReceipts(
   bot: ScopedThreadRef,
   receipts: ReadonlyArray<NukoWorkerApprovalReceipt>,
 ): void {
@@ -246,7 +246,9 @@ function advanceTracked(
       settledAt: Date.now(),
     });
   }
-  const receipts = [...byKey.values()].slice(-NUKO_WORKER_RECEIPTS_MAX);
+  const receipts = [...byKey.values()]
+    .sort((left, right) => left.settledAt - right.settledAt)
+    .slice(-NUKO_WORKER_RECEIPTS_MAX);
   writeNukoWorkerReceipts(bot, receipts);
   return { botKey: botKeyOf(bot), signature, version, open: requests, receipts };
 }

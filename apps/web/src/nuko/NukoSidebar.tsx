@@ -29,6 +29,10 @@ import { XIcon } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { BotAvatar } from "~/components/bot/BotAvatar";
+import {
+  nukoDecisionReceiptOutcome,
+  nukoRecordWorkerApprovalReceipt,
+} from "~/components/bot/botWorkerReceipts";
 import { RelativeTime } from "~/components/RelativeTime";
 import { Button } from "~/components/ui/button";
 import { useEnvironmentScope, usePreparedConnection } from "~/state/session";
@@ -135,10 +139,18 @@ function AnswerApproval(props: {
   const answer = async (decision: ProviderApprovalDecision) => {
     if (!canRespond || responding) return;
     setResponding(true);
-    await respond({
+    const result = await respond({
       environmentId: thread.environmentId,
       input: { threadId: thread.threadId, requestId, decision },
     });
+    if (result._tag === "Success" && botRef !== null) {
+      nukoRecordWorkerApprovalReceipt(botRef, {
+        thread,
+        requestId,
+        title: props.title,
+        outcome: nukoDecisionReceiptOutcome(decision),
+      });
+    }
     setResponding(false);
   };
   return (

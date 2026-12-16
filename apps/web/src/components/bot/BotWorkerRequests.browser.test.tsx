@@ -155,3 +155,112 @@ it("updates a closed receipt when its outcome is recorded afterwards", async () 
     .element(page.getByText("Closed without an answer: Fix the build"))
     .not.toBeInTheDocument();
 });
+
+it("records a worker approval answered from the sidebar's Needs you row", async () => {
+  localStorage.clear();
+  using _settings = useSettings();
+  const bot = { ...threadWithHistory("bot-sidebar-receipt", 1), title: "Acme Ops", botConfig: BOT };
+  const pending = {
+    ...threadWithApproval("worker-sidebar-receipt", {
+      requestKind: "command",
+      prompt: "pnpm test",
+    }),
+    title: "Fix the build",
+    workerOf: bot.id,
+  };
+  const askedBot = {
+    ...bot,
+    botConfig: {
+      ...BOT,
+      approvalQuestions: [
+        {
+          threadId: pending.id,
+          requestId: RuntimeRequestId.make("worker-sidebar-receipt-request"),
+          question: "Allow Fix the build to run pnpm test?",
+          askedAt: "2026-03-17T19:12:28.000Z",
+        },
+      ],
+    },
+  };
+  using _env = installFakeEnvironment([askedBot, pending], { acceptCommands: true });
+  await page.viewport(1280, 760);
+  const botRef: ScopedThreadRef = { environmentId: ENVIRONMENT_ID, threadId: bot.id };
+
+  const { screen } = await openApp(`/${ENVIRONMENT_ID}/bot-sidebar-receipt`);
+  await using _screen = screen;
+  const needsYou = page.getByRole("region", { name: "Needs you" });
+  await expect.element(needsYou).toBeVisible();
+  await userEvent.click(needsYou.getByRole("button", { name: "Yes", exact: true }));
+  await vi.waitFor(() =>
+    expect(
+      dispatchedCommands().find((command) => command.type === "runtime-request.respond"),
+    ).toMatchObject({
+      threadId: "worker-sidebar-receipt",
+      requestId: "worker-sidebar-receipt-request",
+      decision: "accept",
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(readNukoWorkerReceipts(botRef)).toMatchObject([
+      {
+        requestId: "worker-sidebar-receipt-request",
+        title: "Fix the build",
+        outcome: "approved",
+      },
+    ]),
+  );
+});
+
+it("keeps a delayed receipt when merged receipts pass five", async () => {
+  localStorage.clear();
+  using _settings = useSettings();
+  const bot = { ...threadWithHistory("bot-receipt-cap", 1), title: "Acme Ops", botConfig: BOT };
+  const pending = {
+    ...threadWithApproval("worker-receipt-cap", {
+      requestKind: "command",
+      prompt: "pnpm test",
+    }),
+    title: "Fix the build",
+    workerOf: bot.id,
+  };
+  using _env = installFakeEnvironment([bot, pending], { acceptCommands: true });
+  await page.viewport(1280, 760);
+  const botRef: ScopedThreadRef = { environmentId: ENVIRONMENT_ID, threadId: bot.id };
+  const workerRef: ScopedThreadRef = {
+    environmentId: ENVIRONMENT_ID,
+    threadId: ThreadId.make("worker-receipt-history"),
+  };
+  localStorage.setItem(
+    `t3code:nuko-worker-approval-receipts:v1:${ENVIRONMENT_ID}:${bot.id}`,
+    JSON.stringify(
+      ["A", "B", "C", "D", "E"].map((title, index) => ({
+        thread: workerRef,
+        requestId: RuntimeRequestId.make(`receipt-${title}`),
+        title,
+        outcome: "approved",
+        settledAt: index + 1,
+      })),
+    ),
+  );
+
+  const { screen } = await openApp(`/${ENVIRONMENT_ID}/bot-receipt-cap`);
+  await using _screen = screen;
+  await expect
+    .element(page.getByRole("region", { name: "Request from Fix the build" }))
+    .toBeVisible();
+  nukoRecordWorkerApprovalReceipt(botRef, {
+    thread: workerRef,
+    requestId: RuntimeRequestId.make("receipt-A"),
+    title: "A",
+    outcome: "approved",
+  });
+  const { pendingInShell: _pending, ...settled } = pending;
+  replaceFakeThread({ ...settled, runtimeRequests: [] });
+  await expect.element(page.getByText("Closed without an answer: Fix the build")).toBeVisible();
+  await vi.waitFor(() => {
+    const receipts = readNukoWorkerReceipts(botRef);
+    expect(receipts).toHaveLength(5);
+    expect(receipts.some((receipt) => receipt.requestId === "receipt-A")).toBe(true);
+    expect(receipts.some((receipt) => receipt.requestId === "receipt-B")).toBe(false);
+  });
+});
