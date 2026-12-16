@@ -89,6 +89,41 @@ it.effect.each([
   }),
 );
 
+it.effect.each([
+  {
+    kind: "openaiCompatible",
+    reply: { choices: [{ message: { content: '{"title":"Fix login"}' } }] },
+  },
+  {
+    kind: "anthropic",
+    reply: { content: [{ type: "text", text: '{"title":"Fix login"}' }] },
+  },
+] as const)("$kind follows the caller's response timeout in the HTTP dispatcher", (api) =>
+  Effect.gen(function* () {
+    let dispatcher: object | undefined;
+    const upstream = vi.fn<typeof fetch>(async (_url, init) => {
+      dispatcher = (init as { dispatcher?: object }).dispatcher;
+      return Response.json(api.reply);
+    });
+    const generators = yield* TextGenerators.TextGenerators.pipe(
+      Effect.provide(layer({ kind: api.kind, apiKey: "secret" })),
+    );
+    const run = yield* generators.runner(ID);
+    yield* run!({ ...request, responseTimeout: "6 minutes" }).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, upstream),
+    );
+    expect(dispatcher).toBeDefined();
+    const optionsSymbol = Object.getOwnPropertySymbols(dispatcher!).find(
+      (symbol) => String(symbol) === "Symbol(options)",
+    );
+    const options = (
+      dispatcher as Record<symbol, { headersTimeout?: number; bodyTimeout?: number }>
+    )[optionsSymbol!];
+    expect(options?.headersTimeout).toBe(360_000);
+    expect(options?.bodyTimeout).toBe(360_000);
+  }),
+);
+
 it.effect("a turned-off text generator fails instead of calling its API", () =>
   Effect.gen(function* () {
     const upstream = vi.fn<typeof fetch>();
