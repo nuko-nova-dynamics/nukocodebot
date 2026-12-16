@@ -172,6 +172,7 @@ export const isAuthorizationFailure = (cause: Cause.Cause<unknown>) =>
   );
 
 const isUnsupportedRpcTagCause = (cause: Cause.Cause<unknown>) =>
+  // nuko:
   cause.reasons.some((reason) => {
     if (!Cause.isDieReason(reason)) return false;
     const defect = reason.defect;
@@ -446,7 +447,7 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
                   ).pipe(
                     Stream.tapCause((cause) =>
                       options?.onDefect !== undefined &&
-                      !isUnsupportedRpcTagCause(cause) &&
+                      !isUnsupportedRpcTagCause(cause) && // nuko:
                       cause.reasons.some(
                         (reason) =>
                           reason._tag === "Die" ||
@@ -459,6 +460,7 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
                     ),
                     Stream.catchCause((cause) => {
                       if (isUnsupportedRpcTagCause(cause)) {
+                        // nuko:
                         return Stream.fromEffect(
                           Effect.logWarning(
                             "RPC subscription method is not supported by this server; waiting for the next session.",
