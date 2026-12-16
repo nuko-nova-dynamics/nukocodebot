@@ -8,7 +8,7 @@ import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
-import { nukoPlainBotTurn, withMessageSenderNote } from "@t3tools/contracts";
+import { nukoPlainBotTurn, withMessageSenderNote } from "@t3tools/contracts"; // nuko:
 
 import * as Config from "effect/Config";
 
@@ -152,7 +152,7 @@ export function limitCommandOutput(item: OrchestrationV2TurnItem): Orchestration
 
 export function historicalMessage(
   item: OrchestrationV2TurnItem,
-  options?: { readonly recipientThreadId?: string | undefined },
+  options?: { readonly recipientThreadId?: string | undefined }, // nuko:
 ): OrchestrationV2HistoricalMessage | null {
   let text: string;
   switch (item.type) {

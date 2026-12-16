@@ -7,6 +7,7 @@ import {
 } from "../nuko/restartQueuedMessages.ts"; // nuko:
 import { nukoQuestionAnswerContext } from "../nuko/questionAnswerPrompt.ts"; // nuko:
 import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
+import { nukoForcePortableFork } from "../nuko/forkAuthority.ts"; // nuko:
 import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
@@ -10736,8 +10737,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               sourceBusy: sourceRunsAfterFork.some(isActiveRun),
             }),
           );
-    const canResolveForkNatively = forkExecution === "native_fork";
-    const requiresPortableFork = forkExecution === "portable_context";
+    const nativeForkHistoryItems =
+      forkExecution !== "native_fork" || sourceProjection === null || sourceRun === null
+        ? []
+        : yield* readForkHistoryItems(
+            projectionStore,
+            sourceProjection,
+            sourceRun,
+            projection.thread,
+          ).pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestratorProjectionError({ threadId: sourceProjection.thread.id, cause }),
+            ),
+          );
+    // nuko: a native fork inherits the provider session's raw Bot authority lines.
+    const forcedPortableFork = nukoForcePortableFork({
+      execution: forkExecution,
+      history: nativeForkHistoryItems,
+    });
+    if (forcedPortableFork) {
+      yield* mapDispatchError(command)(
+        commandPolicy.ensureContextHandoff({
+          commandId: command.commandId,
+          threadId: command.threadId,
+          providerInstanceId: modelSelection.instanceId,
+          capabilities,
+          strategy: "full_thread_summary",
+        }),
+      );
+    }
+    const canResolveForkNatively = forkExecution === "native_fork" && !forcedPortableFork;
+    const requiresPortableFork = forkExecution === "portable_context" || forcedPortableFork;
 
     if (canResolveForkNatively) {
       yield* mapDispatchError(command)(
