@@ -14,6 +14,7 @@ drop_stale_registrations() {
   for dir in "$1"/worktrees/*/; do
     [[ -f "$dir/gitdir" ]] || continue
     registered=$(cat "$dir/gitdir")
+    [[ -n "$registered" ]] || { rm -rf -- "$dir"; continue; }
     [[ "$registered" == /* ]] || registered="$dir$registered"
     [[ -e "$registered" ]] || rm -rf -- "$dir"
   done
