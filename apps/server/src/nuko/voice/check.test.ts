@@ -64,6 +64,29 @@ describe("voice check and privacy guards", () => {
     );
   });
 
+  it("a check that read only part of the mail keeps its Gap instead of ending quietly", () => {
+    const pair = {
+      bot: "Nico",
+      thread: "thr_1",
+      draftAt: "2026-12-06T10:00:00Z",
+      draft: "Hi",
+      sent: "Hey",
+    };
+    const none = { unsent: 0, unchanged: 0, ambiguous: 0, gone: 0 };
+    const partial = voiceCheckRunText({
+      voice: "# Voice",
+      replies: { pairs: [pair], skipped: none, gap: "1 thread(s) could not be read." },
+    });
+    expect(partial).toContain(
+      "Gap: mail could not be read in full (1 thread(s) could not be read.).",
+    );
+    expect(partial).toContain(`never with ${ROUTINE_NOTHING_TO_REPORT}`);
+    expect(partial).not.toContain(`Otherwise end with ${ROUTINE_NOTHING_TO_REPORT}`);
+    expect(
+      voiceCheckRunText({ voice: "# Voice", replies: { pairs: [pair], skipped: none, gap: null } }),
+    ).toContain(`Otherwise end with ${ROUTINE_NOTHING_TO_REPORT}.`);
+  });
+
   it("extracts saved Behest drafts across args, command, stdin, JSON, and Claude output shapes, and ignores non-drafts/held", () => {
     const claudeText = `exit code: 0 (ok)\n--- stdout\n${saved.stdout}`;
     const cases: ReadonlyArray<
