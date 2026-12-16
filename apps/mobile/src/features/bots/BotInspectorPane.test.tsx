@@ -53,9 +53,16 @@ const makeShell = (
   return shell;
 };
 
-vi.mock("@effect/atom-react", () => ({
-  useAtomValue: (id: EnvironmentId | null) => id === home.environmentId && fixture.permitDismiss,
-}));
+vi.mock("@effect/atom-react", async (orig) => {
+  const m = await orig<typeof import("@effect/atom-react")>();
+  return {
+    ...m,
+    useAtomValue: (id: unknown) =>
+      typeof id === "object" && id !== null && "value" in id
+        ? id.value
+        : typeof id === "symbol" || (id === home.environmentId && fixture.permitDismiss),
+  };
+});
 vi.mock("gt-react-native", async (orig) => {
   const gt = await orig<typeof import("gt-react-native")>();
   const sourceGT = await gt.getGT();
@@ -64,9 +71,35 @@ vi.mock("gt-react-native", async (orig) => {
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   AccessibilityInfo: { announceForAccessibility: vi.fn() },
+  RefreshControl: () => null,
+  useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
+  View: (p: {
+    children?: ReactNode;
+    className?: string;
+    accessible?: boolean;
+    accessibilityLabel?: string;
+    accessibilityElementsHidden?: boolean;
+    importantForAccessibility?: string;
+  }) => (
+    <div
+      className={p.className}
+      data-accessible={p.accessible ? "true" : undefined}
+      aria-label={p.accessibilityLabel}
+      aria-hidden={p.accessibilityElementsHidden ? "true" : undefined}
+      data-important-for-accessibility={p.importantForAccessibility}
+    >
+      {p.children}
+    </div>
+  ),
 }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: (p: { children?: ReactNode }) => <span>{p.children}</span>,
+  AppText: (p: { children?: ReactNode; className?: string }) => (
+    <span className={p.className}>{p.children}</span>
+  ),
+  AppTextInput: () => <input />,
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: (p: { name: string }) => <i data-symbol={p.name} />,
 }));
 vi.mock("../../components/ui/Button", () => ({
   Button: (p: {
@@ -85,39 +118,120 @@ vi.mock("../../components/ui/Button", () => ({
     </button>
   ),
 }));
-vi.mock("../../components/ui/ListRowLayout", () => ({
-  ListRowLayout: (p: {
-    label: string;
-    description?: string;
-    meta?: ReactNode;
-    accessory?: ReactNode;
-  }) => (
-    <div>
-      <span>{p.label}</span>
-      <span>{p.description}</span>
-      {p.meta}
-      {p.accessory}
-    </div>
+vi.mock("../../components/ui/ListSection", () => ({
+  ListSection: (p: { children?: ReactNode; footer?: ReactNode }) => (
+    <section>
+      {p.children}
+      {p.footer}
+    </section>
   ),
 }));
-vi.mock("../../components/ui/ListSection", () => ({
-  ListSection: (p: { children?: ReactNode }) => <section>{p.children}</section>,
+vi.mock("../../components/ui/Chip", () => ({
+  Chip: (p: { label: string }) => <span>{p.label}</span>,
+}));
+vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn(), confirm: vi.fn() }));
+vi.mock("../../components/ui/ListActionRow", () => ({
+  ListActionRow: (p: { label: string; onPress: () => void }) => (
+    <button onClick={p.onPress}>{p.label}</button>
+  ),
+}));
+vi.mock("../../components/ui/ListRow", () => ({
+  ListRow: (p: { label: string }) => <div>{p.label}</div>,
+}));
+vi.mock("../../lib/time", () => ({ relativeTime: () => "just now" }));
+vi.mock("../threads/McpSignInSheet", () => ({ McpSignInSheet: () => null }));
+vi.mock("../../state/query", () => ({
+  useEnvironmentQuery: (query: { kind?: string } | null) => ({
+    data:
+      query?.kind === "inspect"
+        ? {
+            driver: "codex",
+            offered: [],
+            choices: { skills: [], mcpServers: [] },
+            checks: [
+              {
+                kind: "skill",
+                name: "Deploy",
+                from: { kind: "machine" },
+                status: "ready",
+                detail: "Present",
+                arrives: "session",
+              },
+              {
+                kind: "mcpServer",
+                name: "GitHub",
+                from: { kind: "machine" },
+                status: "missing",
+                detail: "Not configured",
+              },
+            ],
+          }
+        : query?.kind === "machines"
+          ? { machines: [] }
+          : null,
+    error: null,
+    refresh: () => {},
+  }),
+}));
+vi.mock("../../state/threads", () => ({
+  environmentThreadShells: {
+    quietThreadShellsAtom: {
+      value: [
+        {
+          id: "bot",
+          environmentId: "home",
+          lineage: { parentThreadId: null },
+          botConfig: {
+            enabled: true,
+            tools: {
+              skills: [{ name: "Deploy", from: { kind: "machine" } }],
+              mcpServers: [{ name: "GitHub", from: { kind: "machine" } }],
+            },
+          },
+          modelSelection: { instanceId: "codex", model: "gpt" },
+          activeProviderThreadId: null,
+          connectionPhase: "connected",
+          archivedAt: null,
+        },
+      ],
+    },
+  },
+  threadEnvironment: {
+    mcpSignInStart: { permissionAtom: () => ({}) },
+    setNukoBotChain: {},
+  },
+}));
+vi.mock("../nuko/standby/standbyState", () => ({
+  standbyEnvironment: { status: () => ({ kind: "standby" }) },
+}));
+vi.mock("../nuko/botFailure", () => ({
+  alertNukoBotFailure: vi.fn(),
+  nukoBotFailureOf: () => ({ description: "failed" }),
 }));
 vi.mock("../../lib/clock", () => ({ useNowMinuteMs: () => Date.parse("2026-12-05T12:20:00Z") }));
 vi.mock("../../state/entities", () => ({
   readThreadShell: (ref: ScopedThreadRef) => fixture.shells.get(key(ref)) ?? null,
+  useProjects: () => [],
 }));
 vi.mock("../../state/session", () => ({
   readEnvironmentScope: (id: EnvironmentId) => id === home.environmentId && fixture.permitDismiss,
+  useEnvironmentScope: () => true,
 }));
 vi.mock("../nuko/botChat/botChatState", () => ({
   botChatEnvironment: {
     dismissListedOpenWork: { permissionAtom: (id: EnvironmentId | null) => id },
+    inspectTools: () => ({ kind: "inspect" }),
+    toolMachines: () => ({ kind: "machines" }),
+    inspectToolsOn: () => ({ kind: "inspect" }),
+    addToolSecret: { permissionAtom: () => ({}) },
+    tryToolAgain: { permissionAtom: () => ({}) },
   },
 }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => fixture.dismiss }));
 
+import { RegistryContext } from "@effect/atom-react";
 import { NukoBotOpenWorkSection } from "../nuko/NukoBotOpenWorkSection";
+import { NukoBotToolsSection } from "../nuko/NukoBotToolsSection";
 
 it("scopes dismissal to authorized live home Bots and enforces versioned rounds", async () => {
   fixture.shells.clear();
@@ -226,6 +340,40 @@ it("says how an unreported run ended, as web does", () => {
     ]) {
       expect(container.textContent).toContain(label);
     }
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("hides the decorative tools row symbol and reads each row by name, status and reason", () => {
+  const container = document.createElement("div");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(container);
+  try {
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={{ refresh: () => {} } as never}>
+          <NukoBotToolsSection threadRef={home} canWrite={false} />
+        </RegistryContext.Provider>,
+      ),
+    );
+    const readyRow = container.querySelector<HTMLElement>('[aria-label^="Deploy,"]');
+    expect(readyRow?.getAttribute("data-accessible")).toBe("true");
+    expect(readyRow?.getAttribute("aria-label")).toBe(
+      "Deploy, Ready, Skill, This machine, Added by Nuko",
+    );
+    const missingRow = container.querySelector<HTMLElement>('[aria-label^="GitHub,"]');
+    expect(missingRow?.getAttribute("aria-label")).toBe(
+      "GitHub, Missing, MCP server, This machine, Not configured",
+    );
+    const readyIcon = container.querySelector('[data-symbol="checkmark.circle.fill"]');
+    expect(readyIcon).not.toBeNull();
+    const iconHolder = readyIcon!.closest<HTMLElement>('[aria-hidden="true"]');
+    expect(iconHolder?.getAttribute("data-important-for-accessibility")).toBe(
+      "no-hide-descendants",
+    );
+    expect(container.textContent).toContain("Skill · Ready · This machine · Added by Nuko");
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

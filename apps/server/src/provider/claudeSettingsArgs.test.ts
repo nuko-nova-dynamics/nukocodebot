@@ -89,13 +89,18 @@ describe("privateClaudeSettingsArgs", () => {
       "--settings",
       JSON.stringify({ env: { A: "1" }, permissions: { deny: ["Read(/x)"] } }),
     ];
-    for (const [cwd, platform] of [
-      ["/work/proj?x", "linux"],
-      ["\\\\server\\share\\proj", "win32"],
-      ["//server/share/proj", "win32"],
+    for (const [cwd, platform, advice] of [
+      ["/work/proj?x", "linux", /folder without \*, \? or \\/],
+      ["/work/proj*", "linux", /folder without \*, \? or \\/],
+      ["\\\\server\\share\\proj", "win32", /mapped drive or local folder/],
+      ["//server/share/proj", "win32", /mapped drive or local folder/],
     ] as const) {
-      expect(() => privateClaudeSettingsArgs(denyX, () => "/file", cwd, platform)).toThrow(
-        /absolute paths/,
+      expect(() => privateClaudeSettingsArgs(denyX, () => "/file", cwd, platform)).toThrow(advice);
+      expect(() => privateClaudeSettingsArgs(denyX, () => "/file", cwd, platform)).not.toThrow(
+        /\/\/absolute/,
+      );
+      expect(() => privateClaudeSettingsArgs(denyX, () => "/file", cwd, platform)).not.toThrow(
+        /drop|remove/i,
       );
     }
     // On Linux and macOS a leading // is an ordinary folder.

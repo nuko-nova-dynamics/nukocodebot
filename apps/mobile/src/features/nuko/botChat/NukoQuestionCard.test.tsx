@@ -111,7 +111,24 @@ const mocks = vi.hoisted(() => {
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   useWindowDimensions: () => ({ width: 320, height: 600, fontScale: 1 }),
-  View: (p: { children?: ReactNode }) => <div>{p.children}</div>,
+  View: (p: {
+    children?: ReactNode;
+    className?: string;
+    accessible?: boolean;
+    accessibilityLabel?: string;
+    accessibilityElementsHidden?: boolean;
+    importantForAccessibility?: string;
+  }) => (
+    <div
+      className={p.className}
+      data-accessible={p.accessible ? "true" : undefined}
+      aria-label={p.accessibilityLabel}
+      aria-hidden={p.accessibilityElementsHidden ? "true" : undefined}
+      data-important-for-accessibility={p.importantForAccessibility}
+    >
+      {p.children}
+    </div>
+  ),
   ScrollView: (p: { children?: ReactNode }) => <div>{p.children}</div>,
   Pressable: (p: {
     children?: ReactNode;
@@ -200,7 +217,9 @@ vi.mock("../../../lib/atomic-file", () => ({
   writeFileAtomically: async (_f: unknown, t: string) => mocks.setDocument(t),
 }));
 vi.mock("../../../components/ui/AppText", () => ({
-  AppText: (p: { children?: ReactNode }) => <span>{p.children}</span>,
+  AppText: (p: { children?: ReactNode; className?: string }) => (
+    <span className={p.className}>{p.children}</span>
+  ),
 }));
 vi.mock("gt-react-native", async (orig) => {
   const gt = await orig<typeof import("gt-react-native")>();
@@ -828,6 +847,61 @@ describe("Multiple-choice cards on mobile", () => {
       ).toEqual(["card-draft-stranded", "card-draft-feed"]);
       // No lettered option rows or "Something else" for a draft.
       expect(container.textContent).not.toContain("Something else");
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("Large-text question options on mobile", () => {
+  it("grows option letter boxes with the letter and draws a tick over a hidden letter", async () => {
+    const threadId = ThreadId.make("bot-mobile-option-letter-boxes");
+    const features: NukoBotQuestion = {
+      ...makeCard(
+        "card-letter-boxes",
+        "Which features should the film show?",
+        "2026-12-04T01:00:00.000Z",
+      ),
+      options: ["Chat", "Cards", "Routines", "Memory", "Workers", "Phone"].map((label) => ({
+        label,
+      })),
+      multiSelect: true,
+      unanchored: true,
+    };
+    mocks.setLiveState({ threadId, proposals: [], saves: [], questions: [features] });
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <NukoComposerQuestionCards
+            environmentId={envId}
+            botThreadId={threadId}
+            maxHeight={{ value: 400 } as never}
+          />
+        </RegistryContext.Provider>,
+      ),
+    );
+    try {
+      const letter = (value: string) =>
+        [...container.querySelectorAll("span")].find((span) => span.textContent === value)!;
+      const letterBox = (value: string) => letter(value).parentElement!;
+      expect(letter("A").textContent).toBe("A");
+      expect(letterBox("A").className).toContain("min-h-6");
+      expect(letterBox("A").className).toContain("min-w-6");
+      expect(letterBox("A").className).toContain("px-1");
+      expect(letterBox("A").className).not.toMatch(/(?:^|\s)size-6(?:\s|$)/);
+      expect(container.querySelector('[data-symbol="checkmark"]')).toBeNull();
+
+      const yes = container.querySelector<HTMLButtonElement>('[aria-label="Chat"]')!;
+      await act(async () => yes.click());
+      expect(letter("A").className).toContain("text-transparent");
+      const check = container.querySelector('[data-symbol="checkmark"]')!;
+      expect(check.parentElement!.className).toContain("absolute");
+      expect(check.parentElement!.className).toContain("inset-0");
+      expect(letterBox("A").className).toContain("min-h-6");
     } finally {
       act(() => root.unmount());
       vi.unstubAllGlobals();

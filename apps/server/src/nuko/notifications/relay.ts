@@ -30,6 +30,7 @@ type Threads = Pick<
 >;
 
 interface RelayBotConfig extends NukoNotifyBotConfig {
+  readonly messagedAt?: string | undefined;
   readonly standbyOf?: unknown;
   readonly approvalQuestions?:
     | ReadonlyArray<{ readonly threadId: string; readonly requestId: string }>
@@ -38,6 +39,9 @@ interface RelayBotConfig extends NukoNotifyBotConfig {
 
 interface RelayThread extends NukoBotCandidate<RelayBotConfig> {
   readonly id: ThreadId;
+  readonly latestRunStartedAt?: DateTime.Utc | null | undefined;
+  readonly latestRunRequestedAt?: DateTime.Utc | null | undefined;
+  readonly latestRunCompletedAt?: DateTime.Utc | null | undefined;
   readonly pendingRuntimeRequest?: {
     readonly id: string;
     readonly kind: string;
@@ -61,6 +65,19 @@ const nukoBotCompletionDecision = (config: NukoNotifyBotConfig, now: number) =>
     urgent: nukoBotMessageUrgent(config),
   });
 
+const nukoBotRunMessaged = (
+  thread: Pick<RelayThread, "latestRunStartedAt" | "latestRunRequestedAt" | "latestRunCompletedAt">,
+  config: RelayBotConfig,
+): boolean => {
+  if (config.messagedAt === undefined) return false;
+  const at = Date.parse(config.messagedAt);
+  if (!Number.isFinite(at)) return false;
+  const startedAt = thread.latestRunStartedAt ?? thread.latestRunRequestedAt;
+  if (startedAt == null || at < DateTime.toEpochMillis(startedAt)) return false;
+  const completedAt = thread.latestRunCompletedAt;
+  return completedAt == null || at <= DateTime.toEpochMillis(completedAt);
+};
+
 // A shell that cannot be read, for any reason, leaves the relay's snapshot as it was.
 export const readNukoRelayShell = (threads: Threads, threadId: ThreadId) =>
   threads.getThreadShell(threadId).pipe(Effect.catchCause(() => Effect.succeed(null)));
@@ -68,7 +85,11 @@ export const readNukoRelayShell = (threads: Threads, threadId: ThreadId) =>
 /** Replaying a held completion must respect current settings, without rescheduling other cards. */
 export function nukoAllowsSettledCompletion(source: RelayThread, now: number): boolean {
   if (nukoIsBot(source, true) && source.botConfig.standbyOf !== undefined) return false;
-  return !nukoIsBot(source) || nukoBotCompletionDecision(source.botConfig, now) === "notify";
+  return (
+    !nukoIsBot(source) ||
+    (nukoBotRunMessaged(source, source.botConfig) &&
+      nukoBotCompletionDecision(source.botConfig, now) === "notify")
+  );
 }
 
 /** Whether an approval asks for a person (an app, or Nuko itself), as the Bot's rules read it. */
@@ -228,7 +249,9 @@ export const nukoRelaySnapshot = Effect.fnUntraced(function* <
   const kind = nukoRelayRequestKind(phase);
   const level =
     phase === "completed" && ownConfig != null
-      ? nukoBotCompletionDecision(ownConfig, now)
+      ? nukoBotRunMessaged(source, ownConfig)
+        ? nukoBotCompletionDecision(ownConfig, now)
+        : "off"
       : kind === null
         ? null
         : nukoNotifyDecision({
