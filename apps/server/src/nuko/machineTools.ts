@@ -176,34 +176,28 @@ const readJson = async (file: string, args: ReadonlyArray<string>, env: NodeJS.P
 const permission = (granted: unknown) =>
   granted === true ? "granted" : granted === false ? "missing" : "unknown";
 
-const UNKNOWN_PERMISSIONS: MacOSPermissions = {
-  screenRecording: "unknown",
-  accessibility: "unknown",
-};
-
 const macOSPermissions = async (
   name: string,
   path: string,
   env: NodeJS.ProcessEnv,
 ): Promise<MacOSPermissions> => {
   if (name === "cua-driver") {
-    const daemon = await readOutput(path, ["status"], env);
-    if (daemon?.split("\n")[0]?.trim().endsWith("daemon is running") !== true) {
-      return UNKNOWN_PERMISSIONS;
-    }
-    const status = await readJson(path, ["permissions", "status", "--json"], env);
-    const fields = typeof status === "object" && status !== null ? status : {};
+    const status = await readJson(path, ["call", "check_permissions", '{"prompt":false}'], env);
+    const fields = (typeof status === "object" && status !== null ? status : {}) as {
+      screen_recording?: unknown;
+      accessibility?: unknown;
+    };
     return {
-      screenRecording: permission((fields as { screen_recording?: unknown }).screen_recording),
-      accessibility: permission((fields as { accessibility?: unknown }).accessibility),
+      screenRecording: permission(fields.screen_recording),
+      accessibility: permission(fields.accessibility),
     };
   }
   const status = await readJson(path, ["permissions", "status", "--json", "--no-remote"], env);
   const entries = (status as { data?: { permissions?: unknown } } | undefined)?.data?.permissions;
   const granted = (wanted: string) =>
     Array.isArray(entries)
-      ? (entries as ReadonlyArray<{ name?: unknown; isGranted?: unknown }>).find(
-          (entry) => entry.name === wanted,
+      ? (entries as ReadonlyArray<{ name?: unknown; isGranted?: unknown } | null>).find(
+          (entry) => entry?.name === wanted,
         )?.isGranted
       : undefined;
   return {
