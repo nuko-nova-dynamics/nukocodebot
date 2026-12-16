@@ -20,7 +20,13 @@ import { loginShell } from "./boxShell.ts";
 import { boxThreadsCommand, closeBoxCommand, openBoxCommand } from "./boxThreads.ts";
 import { ensureLifetimeTables, updateLifetime } from "./lifetimeStore.ts";
 import { type InstaboxBox, type InstaboxClientShape, InstaboxError, redact } from "./instabox.ts";
-import { daySpendUsd, hourlyCostUsd, limitRefusal, MAX_LIVE_BOXES } from "./limits.ts";
+import {
+  daySpendUsd,
+  hourlyCostUsd,
+  limitRefusal,
+  MAX_LIVE_BOXES,
+  maxLiveBoxes,
+} from "./limits.ts";
 import { isManagedBox, managedBoxes } from "./registry.ts";
 import { boxStore, insertBox, readBox } from "./store.ts";
 
@@ -167,6 +173,7 @@ const harness = Effect.fn(function* (
     readonly launchFails?: boolean;
     readonly runId?: RunId;
     readonly spendStopUsd?: number;
+    readonly maxLiveBoxes?: number;
     readonly fork?: BoxControllerDeps["fork"];
   } = {},
 ) {
@@ -232,6 +239,7 @@ const harness = Effect.fn(function* (
     // Inline, so a test sees provisioning finish before launch answers.
     fork: options.fork ?? ((effect) => effect),
     spendStopUsd: options.spendStopUsd ?? 5,
+    maxLiveBoxes: options.maxLiveBoxes ?? MAX_LIVE_BOXES,
     identify: (environmentId, self) =>
       Effect.sync(() => void identified.push({ environmentId, ...self })),
     deliver: (_request, place) =>
@@ -652,10 +660,39 @@ it("prices boxes and the day's spend from the ledger, and orders the limits", ()
   );
   expect(spend).toBeCloseTo(hourlyCostUsd(4), 6);
   assert.include(
-    limitRefusal({ liveBoxes: 0, depth: 3, spendTodayUsd: 0, spendStopUsd: 5 }) ?? "",
+    limitRefusal({ liveBoxes: 0, maxLiveBoxes: 12, depth: 3, spendTodayUsd: 0, spendStopUsd: 5 }) ??
+      "",
     "levels deep",
   );
-  assert.isNull(limitRefusal({ liveBoxes: 11, depth: 1, spendTodayUsd: 4.99, spendStopUsd: 5 }));
+  assert.isNull(
+    limitRefusal({
+      liveBoxes: 11,
+      maxLiveBoxes: 12,
+      depth: 1,
+      spendTodayUsd: 4.99,
+      spendStopUsd: 5,
+    }),
+  );
+  assert.include(
+    limitRefusal({
+      liveBoxes: 12,
+      maxLiveBoxes: 12,
+      depth: 1,
+      spendTodayUsd: 0,
+      spendStopUsd: 5,
+    }) ?? "",
+    "limit 12",
+  );
+  assert.isNull(
+    limitRefusal({ liveBoxes: 12, maxLiveBoxes: 50, depth: 1, spendTodayUsd: 0, spendStopUsd: 5 }),
+  );
+});
+
+it("reads the live box limit from NUKO_BOX_MAX_LIVE, else 12", () => {
+  expect(maxLiveBoxes({ NUKO_BOX_MAX_LIVE: "50" })).toBe(50);
+  expect(maxLiveBoxes({})).toBe(12);
+  expect(maxLiveBoxes({ NUKO_BOX_MAX_LIVE: "0" })).toBe(12);
+  expect(maxLiveBoxes({ NUKO_BOX_MAX_LIVE: "lots" })).toBe(12);
 });
 
 it.effect("deletes the box, unlinks it and names the step when the launch there fails", () =>
@@ -1133,6 +1170,7 @@ it.effect("link failures are retried, then the box is deleted", () =>
       wake: () => Effect.void,
       fork: (effect) => effect,
       spendStopUsd: 5,
+      maxLiveBoxes: MAX_LIVE_BOXES,
       identify: () => Effect.void,
       deliver: () => Effect.succeed(true),
       attach: () => Effect.void,
