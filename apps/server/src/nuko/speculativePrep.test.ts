@@ -477,7 +477,7 @@ describe("Nuko zero-side-effect speculative repo context prefetch", () => {
           // PGID SIGKILL escalation for a stdio-independent grandchild that traps SIGTERM.
           const helperPidFile = NodePath.join(tmpDir, "helper-grandchild.pid");
           const fastExitParentScript = [
-            "sh -c 'trap \"\" TERM; sleep 60' &",
+            "sh -c 'trap \"\" TERM; sleep 60' >/dev/null 2>&1 &",
             `echo $! > ${JSON.stringify(helperPidFile)}`,
             "wait",
           ].join("\n");

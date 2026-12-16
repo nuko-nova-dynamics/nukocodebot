@@ -151,6 +151,7 @@ const browserTestProject = {
   test: {
     name: "browser",
     include: ["src/**/*.browser.test.{ts,tsx}"],
+    // nuko: browser tests need more time under linux/amd64 emulation.
     hookTimeout: 60_000,
     testTimeout: 60_000,
     setupFiles: ["./test/browserSetup.ts"],

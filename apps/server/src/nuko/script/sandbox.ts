@@ -75,6 +75,14 @@ export type ScriptWaitAnswer =
   | { readonly ready: true; readonly value: unknown }
   | { readonly ready: false };
 
+export interface ScriptRunOptions {
+  readonly applyAddressSpaceLimit?: (
+    command: string,
+    pid: number,
+    addressSpaceBytes: number,
+  ) => Effect.Effect<boolean>;
+}
+
 export interface ScriptRunInput<R> {
   readonly code?: string | undefined;
   readonly resume?: Uint8Array | undefined;
@@ -305,9 +313,13 @@ type Event =
  */
 export const runScript = <R = never>(
   input: ScriptRunInput<R>,
-): Effect.Effect<ScriptOutcome, never, R> => scriptSlots.withPermit(runScriptNow(input));
+  options: ScriptRunOptions = {},
+): Effect.Effect<ScriptOutcome, never, R> => scriptSlots.withPermit(runScriptNow(input, options));
 
-const runScriptNow = Effect.fn("NukoScript.run")(function* <R = never>(input: ScriptRunInput<R>) {
+const runScriptNow = Effect.fn("NukoScript.run")(function* <R = never>(
+  input: ScriptRunInput<R>,
+  options: ScriptRunOptions,
+) {
   const limits: ScriptLimits = { ...DEFAULT_SCRIPT_LIMITS, ...input.limits };
   const startedAt = yield* Clock.currentTimeMillis;
   let hostCalls = 0;
@@ -492,14 +504,20 @@ const runScriptNow = Effect.fn("NukoScript.run")(function* <R = never>(input: Sc
               if (pid === undefined || baseline === null)
                 return failed("unavailable", "Could not read the worker's memory layout.");
               const limit = workerAddressSpaceBytes(baseline, limits.maxRssBytes);
-              const applied = yield* Effect.promise(
-                () =>
-                  new Promise<boolean>((resolve) => {
-                    NodeChildProcess.execFile(prlimit, [`--pid=${pid}`, `--as=${limit}`], (error) =>
-                      resolve(error === null),
-                    );
-                  }),
-              );
+              const applyLimit = options.applyAddressSpaceLimit;
+              const applied =
+                applyLimit === undefined
+                  ? yield* Effect.promise(
+                      () =>
+                        new Promise<boolean>((resolve) => {
+                          NodeChildProcess.execFile(
+                            prlimit,
+                            [`--pid=${pid}`, `--as=${limit}`],
+                            (error) => resolve(error === null),
+                          );
+                        }),
+                    )
+                  : yield* applyLimit(prlimit, pid, limit);
               if (!applied)
                 return failed("unavailable", "Could not cap the worker's address space.");
             }
