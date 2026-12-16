@@ -739,7 +739,7 @@ const quotesOneExcerpt = (excerpts: ReadonlyArray<string>, evidence: string) => 
 
 const toSeverity = (value: number): DayReviewSeverity => (value >= 3 ? 3 : value >= 2 ? 2 : 1);
 
-export const normalizeFindingEvidence = (text: string) =>
+const normalizeFindingEvidence = (text: string) =>
   text
     .toLowerCase()
     .replace(/^["'“”‘’«»「」『』\s]+|["'“”‘’«»「」『』\s]+$/gu, "")
