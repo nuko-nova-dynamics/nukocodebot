@@ -10,6 +10,7 @@ import {
 } from "./electron-launcher.mjs";
 import * as DevAppCleanup from "./dev-app-cleanup.ts";
 import { waitForResources } from "./wait-for-resources.mjs";
+import { dropMemoryEnv } from "@t3tools/shared/memoryEnv"; // nuko:
 
 const devServerUrl = process.env.VITE_DEV_SERVER_URL?.trim();
 if (!devServerUrl) {
@@ -86,6 +87,7 @@ await waitForResources({
 
 const childEnv = { ...process.env };
 delete childEnv.ELECTRON_RUN_AS_NODE;
+if (childEnv.T3CODE_DEV_MEMORY !== "1") dropMemoryEnv(childEnv); // nuko:
 const devProtocolClient = resolveDevProtocolClient();
 if (devProtocolClient) {
   childEnv.T3CODE_DESKTOP_APP_USER_MODEL_ID = devProtocolClient.appBundleId;

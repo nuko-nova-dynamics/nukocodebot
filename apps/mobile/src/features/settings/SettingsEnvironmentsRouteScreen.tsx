@@ -145,7 +145,8 @@ export function SettingsEnvironmentsRouteScreen() {
           ) : undefined
         }
       >
-        <NukoUpdateAll environments={connectedEnvironments} /> {/* nuko: */}
+        {/* nuko: */}
+        <NukoUpdateAll environments={connectedEnvironments} />
         {pinnedEnvironments.length > 0 ? (
           <View collapsable={false} className="mb-5 gap-3">
             <View className="px-1">

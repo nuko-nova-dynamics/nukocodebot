@@ -117,6 +117,54 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
       }),
     );
 
+    it.effect("drops inherited memory engine settings unless the developer opts in", () =>
+      Effect.gen(function* () {
+        const input = {
+          mode: "dev",
+          serverOffset: 0,
+          webOffset: 0,
+          t3Home: undefined,
+          browser: undefined,
+          autoBootstrapProjectFromCwd: undefined,
+          logWebSocketEvents: undefined,
+          host: undefined,
+          port: undefined,
+          devUrl: undefined,
+        } as const;
+        const baseEnv = {
+          NUKO_HINDSIGHT_URL: "https://memory.example:8889",
+          NUKO_HINDSIGHT_API_KEY: "hindsight-key",
+          NUKO_HINDSIGHT_SHARED_BANK: "owner-shared",
+          NUKO_HINDSIGHT_BANK_PREFIX: "owner-bot-",
+          NUKO_HINDSIGHT_BOT_BANKS: "{}",
+          NUKO_HONCHO_URL: "https://memory.example:8001",
+          NUKO_HONCHO_API_KEY: "honcho-key",
+          NUKO_HONCHO_WORKSPACE: "owner",
+          NUKO_HONCHO_USER_PEER: "owner",
+          NUKO_GRAPHITI_URL: "https://memory.example:8002",
+          NUKO_GRAPHITI_API_KEY: "graphiti-key",
+          NUKO_APNS_KEY_ID: "kept",
+        };
+
+        const byDefault = yield* createDevRunnerEnv({ ...input, baseEnv, memory: undefined });
+        assert.equal(byDefault.NUKO_HINDSIGHT_URL, undefined);
+        assert.equal(byDefault.NUKO_HINDSIGHT_SHARED_BANK, undefined);
+        assert.equal(byDefault.NUKO_HONCHO_URL, undefined);
+        assert.equal(byDefault.NUKO_HONCHO_API_KEY, undefined);
+        assert.equal(byDefault.NUKO_GRAPHITI_URL, undefined);
+        assert.equal(byDefault.NUKO_APNS_KEY_ID, "kept");
+
+        const optedIn = yield* createDevRunnerEnv({ ...input, baseEnv, memory: true });
+        assert.equal(byDefault.T3CODE_DEV_MEMORY, undefined);
+        assert.equal(optedIn.NUKO_HINDSIGHT_URL, "https://memory.example:8889");
+        assert.equal(optedIn.NUKO_HINDSIGHT_API_KEY, "hindsight-key");
+        assert.equal(optedIn.NUKO_HINDSIGHT_SHARED_BANK, "owner-shared");
+        assert.equal(optedIn.NUKO_HONCHO_URL, "https://memory.example:8001");
+        assert.equal(optedIn.NUKO_GRAPHITI_URL, "https://memory.example:8002");
+        assert.equal(optedIn.T3CODE_DEV_MEMORY, "1");
+      }),
+    );
+
     it.effect.each(["dev"] as const)("leaves the client backend URLs unset in %s mode", (mode) =>
       Effect.gen(function* () {
         const env = yield* createDevRunnerEnv({
@@ -188,6 +236,56 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
   });
 
   describe("runDevRunnerWithInput", () => {
+    it.effect("passes no inherited memory settings to the spawned dev server unless asked", () =>
+      Effect.gen(function* () {
+        const spawnedEnvs: Array<Record<string, string | undefined>> = [];
+        const spawnerLayer = Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make((command) => {
+            const spawned = command as unknown as {
+              readonly command: string;
+              readonly options?: { readonly env?: Record<string, string | undefined> };
+            };
+            if (spawned.command === "vp") spawnedEnvs.push(spawned.options?.env ?? {});
+            return Effect.succeed(mockProcess(0));
+          }),
+        );
+        const ambient = {
+          NUKO_HINDSIGHT_URL: "https://memory.example:8889",
+          NUKO_HINDSIGHT_SHARED_BANK: "owner-shared",
+          NUKO_HONCHO_URL: "https://memory.example:8001",
+          NUKO_GRAPHITI_URL: "https://memory.example:8002",
+          NUKO_APNS_KEY_ID: "kept",
+        };
+        const spawnWith = (memory: boolean | undefined, name: string) => {
+          const home = NodePath.join(devServerHome, `memory-${name}`);
+          return runDevRunnerWithInput({ ...devServerInput, memory, t3Home: home }).pipe(
+            Effect.provide(Layer.mergeAll(emptyConfigLayer, netServiceLayer, spawnerLayer)),
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.WorkingDirectory, devServerHome),
+            Effect.provideService(HostProcess.HomeDirectory, home),
+            Effect.provideService(HostProcess.Environment, ambient),
+          );
+        };
+
+        yield* spawnWith(undefined, "default");
+        yield* spawnWith(true, "opted-in");
+
+        assert.equal(spawnedEnvs.length, 2);
+        assert.equal(spawnedEnvs[0]?.NUKO_HINDSIGHT_URL, undefined);
+        assert.equal(spawnedEnvs[0]?.NUKO_HINDSIGHT_SHARED_BANK, undefined);
+        assert.equal(spawnedEnvs[0]?.NUKO_HONCHO_URL, undefined);
+        assert.equal(spawnedEnvs[0]?.NUKO_GRAPHITI_URL, undefined);
+        assert.equal(spawnedEnvs[0]?.NUKO_APNS_KEY_ID, "kept");
+        assert.equal(spawnedEnvs[0]?.T3CODE_DEV_MEMORY, undefined);
+        assert.equal(spawnedEnvs[1]?.NUKO_HINDSIGHT_URL, "https://memory.example:8889");
+        assert.equal(spawnedEnvs[1]?.NUKO_HINDSIGHT_SHARED_BANK, "owner-shared");
+        assert.equal(spawnedEnvs[1]?.NUKO_HONCHO_URL, "https://memory.example:8001");
+        assert.equal(spawnedEnvs[1]?.NUKO_GRAPHITI_URL, "https://memory.example:8002");
+        assert.equal(spawnedEnvs[1]?.T3CODE_DEV_MEMORY, "1");
+      }),
+    );
+
     it.effect("expands a home-relative T3 home the way the server does", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;

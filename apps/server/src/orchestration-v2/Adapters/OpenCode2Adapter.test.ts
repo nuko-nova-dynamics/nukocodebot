@@ -4175,10 +4175,37 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         harness.eventsOf("provider_thread.updated").at(-1)?.providerThread.goal?.status,
         "paused",
       );
-      assert.equal((yield* thread.turn("/goal clear")).terminal.status, "completed");
+      const cleared = (yield* thread.turn("/goal clear")).terminal;
+      assert.equal(cleared.status, "completed");
+      // nuko: clearing only writes the goal, so it holds no later run back.
+      assert.propertyVal(cleared, "nukoRanNothing", true);
       assert.isNull(
         harness.eventsOf("provider_thread.updated").at(-1)?.providerThread.goal ?? null,
       );
+    }),
+  );
+
+  it.effect.each([
+    { text: "pause", message: "No active goal to pause." },
+    { text: "clear", message: "No goal is set." },
+  ] as const)("completes /goal $text that OpenCode rejects as a no-op", ({ text, message }) =>
+    Effect.gen(function* () {
+      const { thread } = yield* openResumed(
+        [
+          ...req("command.list", "<any>", dirResp([{ name: "goal" }])),
+          ...msgList([]),
+          ...req(
+            "session.command",
+            { sessionID: SESSION, name: "goal", text },
+            { status: 500, body: { _tag: "CommandExecutionError", command: "goal", message } },
+          ),
+        ],
+        { version: "2.2.5" },
+      );
+      const { terminal } = yield* thread.turn(`/goal ${text}`);
+      assert.equal(terminal.status, "completed");
+      // nuko: the rejection ran nothing, so it holds no later run back.
+      assert.propertyVal(terminal, "nukoRanNothing", true);
     }),
   );
 
