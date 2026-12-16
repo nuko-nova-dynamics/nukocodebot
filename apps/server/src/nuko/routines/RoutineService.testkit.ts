@@ -60,7 +60,8 @@ export const catchUpCycleAfterSkip = (
     | "continuation"
     | "cancelled work"
     | "continuation failed"
-    | "continuation failed before start",
+    | "continuation failed before start"
+    | "continuation failed before start while retrying",
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -112,6 +113,22 @@ export const catchUpCycleAfterSkip = (
             runId: cut.id,
             outcome: "completed",
           });
+        } else if (how === "continuation failed before start while retrying") {
+          const resumed = world.startReportRun(worker, { kind: "system" });
+          resumed.restartContinuationOfRunId = cut.id;
+          (resumed as { startedAt: DateTime.Utc | null }).startedAt = null;
+          const releaseRetry = world.holdRestart(resumed.id);
+          world.finishRun(worker, "failed", null);
+          yield* routines.handleRunSettled({
+            threadId: worker,
+            runId: resumed.id,
+            outcome: "failed",
+          });
+          releaseRetry();
+          for (let attempt = 0; attempt < 50; attempt += 1) {
+            yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+            if ((yield* routineOf(routine.task.id)).lastResult !== null) break;
+          }
         } else {
           const release = world.holdRestart(cut.id);
           yield* routines.handleRunSettled({

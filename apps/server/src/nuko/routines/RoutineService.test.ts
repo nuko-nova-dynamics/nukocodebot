@@ -971,6 +971,13 @@ it.effect("keeps the catch-up cycle open when a restart cuts its agent after a s
       status: "failed",
       notices: 1,
     });
+    assert.deepStrictEqual(
+      yield* catchUpCycleAfterSkip("continuation failed before start while retrying"),
+      {
+        status: "failed",
+        notices: 1,
+      },
+    );
   }),
 );
 

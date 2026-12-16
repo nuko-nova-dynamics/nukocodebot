@@ -46,47 +46,14 @@ export type RestartContinuationEnd =
   | { readonly state: "waiting" }
   | { readonly state: "ended"; readonly runId: RunId; readonly outcome: Outcome };
 
-/**
- * Reads where a run's work ended from the outbox and the projection, again on every look: a
- * continuation can fail to start, be retried, or lose its start to the next restart. It waits
- * only on steps the outbox or the orchestrator owns. A failed read answers `waiting`.
- */
-export const makeRestartContinuationEnd = Effect.gen(function* () {
+const isPendingRestartContinuation = (effect: EffectOutbox.OrchestrationEffectV2) =>
+  effect.status === "pending" || effect.status === "running";
+
+export const makeRestartContinuationWithdraw = Effect.gen(function* () {
   const outbox = yield* EffectOutbox.EffectOutboxV2;
-  const projections = yield* ProjectionStore.ProjectionStoreV2;
   const sql = yield* SqlClient.SqlClient;
   const effectId = (source: RunId) => `effect:restart-continuation:${source}`;
-
-  /** A continuation that failed before its prompt: is its retry still to be written? */
-  const failedStart = Effect.fn("Nuko.restartContinuation.failedStart")(function* (
-    threadId: ThreadId,
-    run: OrchestrationV2Run | undefined,
-    now: number,
-  ) {
-    if (run?.status !== "failed" || run.restartContinuationOfRunId === undefined)
-      return "no" as const;
-    const records = yield* projections.getThreadRecords(
-      threadId,
-      ["runs", "providerTurns", "turnItems"],
-      { turnItemTypes: ["error"], turnItemRunIds: [run.id] },
-    );
-    if (!continuationFailedBeforePrompt(run, records.providerTurns)) return "no" as const;
-    if (
-      (yield* projections.hasRunInterruptRequest(threadId, run.id)) ||
-      continuationStartRetryDelayMs(run, records) === undefined
-    )
-      return "given-up" as const;
-    const failedAt = run.completedAt === null ? now : DateTime.toEpochMillis(run.completedAt);
-    return now - failedAt < START_RETRY_WRITE_WAIT_MS
-      ? ("retry-due" as const)
-      : ("retry-overdue" as const);
-  });
-
-  /**
-   * Makes an overdue retry final before anyone is told the work ended: the retry's effect id is
-   * taken by a cancelled effect, so a retry written late changes nothing. No effect if one exists.
-   */
-  const withdrawRetry = Effect.fn("Nuko.restartContinuation.withdrawRetry")(function* (
+  return Effect.fn("Nuko.restartContinuation.withdrawRetry")(function* (
     threadId: ThreadId,
     source: RunId,
   ) {
@@ -112,6 +79,105 @@ export const makeRestartContinuationEnd = Effect.gen(function* () {
           `),
         ),
     );
+  });
+});
+
+export const makeRestartContinuationState = Effect.gen(function* () {
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const withdrawRetry = yield* makeRestartContinuationWithdraw;
+  const effectId = (source: RunId) => `effect:restart-continuation:${source}`;
+  const latestContinuationRun = (
+    runs: ReadonlyArray<OrchestrationV2Run>,
+    run: OrchestrationV2Run,
+  ) => {
+    let latest = runs.find((candidate) => candidate.id === run.id) ?? run;
+    const seen = new Set<string>();
+    while (!seen.has(latest.id)) {
+      seen.add(latest.id);
+      const next = runs
+        .filter((candidate) => candidate.restartContinuationOfRunId === latest.id)
+        .toSorted((left, right) => right.ordinal - left.ordinal)[0];
+      if (next === undefined) break;
+      latest = next;
+    }
+    return latest;
+  };
+  const failedStart = Effect.fn("Nuko.restartContinuation.stateFailedStart")(function* (
+    run: OrchestrationV2Run,
+  ) {
+    if (
+      run.status !== "failed" ||
+      run.startedAt !== null ||
+      run.restartContinuationOfRunId === undefined
+    )
+      return "none" as const;
+    const projection = yield* projections.getThreadRecords(
+      run.threadId,
+      ["runs", "providerTurns", "turnItems"],
+      { turnItemTypes: ["error"], turnItemRunIds: [run.id] },
+    );
+    if (!continuationFailedBeforePrompt(run, projection.providerTurns)) return "none" as const;
+    if (yield* projections.hasRunInterruptRequest(run.threadId, run.id)) return "none" as const;
+    const retry = yield* outbox.get(effectId(run.id));
+    if (Option.exists(retry, isPendingRestartContinuation)) return "pending" as const;
+    if (Option.isSome(retry)) return "failed" as const;
+    if (continuationStartRetryDelayMs(run, projection) === undefined) return "failed" as const;
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const failedAt = run.completedAt === null ? now : DateTime.toEpochMillis(run.completedAt);
+    if (now - failedAt < START_RETRY_WRITE_WAIT_MS) return "pending" as const;
+    yield* withdrawRetry(run.threadId, run.id);
+    const reread = yield* outbox.get(effectId(run.id));
+    return Option.exists(reread, isPendingRestartContinuation)
+      ? ("pending" as const)
+      : ("failed" as const);
+  });
+  return Effect.fn("Nuko.restartContinuation.state")(function* (run: OrchestrationV2Run) {
+    const own = yield* outbox.get(effectId(run.id));
+    if (Option.exists(own, isPendingRestartContinuation)) {
+      return { state: "pending" as const, latest: run };
+    }
+    const { runs } = yield* projections.getThreadRecords(run.threadId, ["runs"]);
+    const latest = latestContinuationRun(runs, run);
+    const state = yield* failedStart(latest);
+    return { state, latest };
+  });
+});
+
+/**
+ * Reads where a run's work ended from the outbox and the projection, again on every look: a
+ * continuation can fail to start, be retried, or lose its start to the next restart. It waits
+ * only on steps the outbox or the orchestrator owns. A failed read answers `waiting`.
+ */
+export const makeRestartContinuationEnd = Effect.gen(function* () {
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const withdrawRetry = yield* makeRestartContinuationWithdraw;
+  const effectId = (source: RunId) => `effect:restart-continuation:${source}`;
+
+  /** A continuation that failed before its prompt: is its retry still to be written? */
+  const failedStart = Effect.fn("Nuko.restartContinuation.failedStart")(function* (
+    threadId: ThreadId,
+    run: OrchestrationV2Run | undefined,
+    now: number,
+  ) {
+    if (run?.status !== "failed" || run.restartContinuationOfRunId === undefined)
+      return "no" as const;
+    const records = yield* projections.getThreadRecords(
+      threadId,
+      ["runs", "providerTurns", "turnItems"],
+      { turnItemTypes: ["error"], turnItemRunIds: [run.id] },
+    );
+    if (!continuationFailedBeforePrompt(run, records.providerTurns)) return "no" as const;
+    if (
+      (yield* projections.hasRunInterruptRequest(threadId, run.id)) ||
+      continuationStartRetryDelayMs(run, records) === undefined
+    )
+      return "given-up" as const;
+    const failedAt = run.completedAt === null ? now : DateTime.toEpochMillis(run.completedAt);
+    return now - failedAt < START_RETRY_WRITE_WAIT_MS
+      ? ("retry-due" as const)
+      : ("retry-overdue" as const);
   });
 
   const fateOf = Effect.fn("Nuko.restartContinuation.fate")(function* (

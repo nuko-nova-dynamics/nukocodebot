@@ -1180,6 +1180,7 @@ const make = Effect.gen(function* () {
         run = continuationFailure;
         outcome = "failed";
         awaitLaterTurns = false;
+        cutByRestart = false;
       } else if (yield* engine.restartContinuationPending(run)) {
         yield* engine
           .awaitRestartContinuation(run)
