@@ -9,7 +9,7 @@ const nukoBotTurnHasOwnerAuthority = (turn: NukoBotTurn | undefined): boolean =>
     turn.ownerCarried === true ||
     turn.ownerCardAnswer === true);
 
-export const nukoHistoryHasOwnerAuthorizedBot = (
+const nukoHistoryHasOwnerAuthorizedBot = (
   items: ReadonlyArray<OrchestrationV2TurnItem>,
 ): boolean =>
   items.some((item) => {
