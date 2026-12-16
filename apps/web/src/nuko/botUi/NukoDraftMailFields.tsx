@@ -22,6 +22,7 @@ import {
 import { useEffect, useId, useRef, useState } from "react";
 
 import { Button } from "~/components/ui/button";
+import { Popover, PopoverPopup } from "~/components/ui/popover";
 import {
   Select,
   SelectItem,
@@ -207,6 +208,7 @@ export function DraftRecipientField(props: {
   const [focused, setFocused] = useState(false);
   const [invalid, setInvalid] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const fieldRef = useRef<HTMLDivElement>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a debounce timer, so contacts are read once typing pauses
   useEffect(() => {
     const timer = setTimeout(() => setQuery(text.trim()), 200);
@@ -257,105 +259,117 @@ export function DraftRecipientField(props: {
   };
 
   return (
-    <div className="relative">
-      <div
-        className="flex min-h-7 flex-wrap items-center gap-1"
-        onClick={() => inputRef.current?.focus()}
-      >
-        {props.addresses.map((address) => (
-          <span
-            key={address}
-            className="inline-flex min-h-6 max-w-full items-center gap-0.5 rounded-md bg-muted py-0.5 ps-2 pe-0.5 text-sm text-foreground"
-          >
-            <span className="min-w-0 wrap-anywhere">
-              {nukoDraftAddressLabel(address)}
-              {/* A name alone could hide where the mail goes, so the address shows too. */}
-              {nukoDraftAddressLabel(address) === address ? null : (
-                <span className="text-muted-foreground"> {nukoDraftAddressKey(address)}</span>
-              )}
-            </span>
-            <button
-              type="button"
-              disabled={props.disabled}
-              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-50"
-              aria-label={gt({
-                context: "a Bot's email draft card: remove one recipient chip",
-              })`Remove ${{ address }}`}
-              onClick={(event) => {
-                event.stopPropagation();
-                props.onChange(props.addresses.filter((kept) => kept !== address));
-              }}
+    <Popover open={open} onOpenChange={(next) => !next && setFocused(false)} modal={false}>
+      <div ref={fieldRef} className="relative">
+        <div
+          className="flex min-h-7 flex-wrap items-center gap-1"
+          onClick={() => inputRef.current?.focus()}
+        >
+          {props.addresses.map((address) => (
+            <span
+              key={address}
+              className="inline-flex min-h-6 max-w-full items-center gap-0.5 rounded-md bg-muted py-0.5 ps-2 pe-0.5 text-sm text-foreground"
             >
-              <XIcon aria-hidden className="size-3" />
-            </button>
-          </span>
-        ))}
-        <input
-          ref={inputRef}
-          value={text}
-          disabled={props.disabled}
-          aria-label={props.label}
-          aria-invalid={invalid || undefined}
-          role="combobox"
-          aria-expanded={open}
-          aria-controls={listId}
-          aria-autocomplete="list"
-          autoComplete="off"
-          spellCheck={false}
-          className={cn(
-            "flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder",
-            // Idle beside chips it takes no room; a click on the row focuses it.
-            focused || text !== "" || props.addresses.length === 0
-              ? "h-6 min-w-16"
-              : "h-0 w-0 min-w-0",
-            invalid &&
-              "text-destructive-foreground underline decoration-wavy decoration-destructive/60",
-          )}
-          placeholder={
-            props.addresses.length === 0
-              ? gt({ context: "a Bot's email draft card: empty recipient field" })`Name or email`
-              : undefined
-          }
-          onChange={(event) => {
-            setInvalid(false);
-            const value = event.target.value;
-            // A paste or a typed comma ends an address.
-            if (/[,;\n]/u.test(value)) commit(value);
-            else setText(value);
-          }}
-          onFocus={() => setFocused(true)}
-          onBlur={() => {
-            setFocused(false);
-            if (text.trim() !== "") commit(text);
-          }}
-          onKeyDown={(event) => {
-            if (open && event.key === "ArrowDown") {
-              event.preventDefault();
-              setActive((active + 1) % suggestions.length);
-            } else if (open && event.key === "ArrowUp") {
-              event.preventDefault();
-              setActive((active - 1 + suggestions.length) % suggestions.length);
-            } else if (event.key === "Enter" || event.key === "Tab") {
-              if (open && suggestions[active] !== undefined) {
-                event.preventDefault();
-                pick(suggestions[active]);
-              } else if (text.trim() !== "") {
-                if (!commit(text) || event.key === "Enter") event.preventDefault();
-              }
-            } else if (event.key === "Backspace" && text === "" && props.addresses.length > 0) {
-              props.onChange(props.addresses.slice(0, -1));
-            } else if (event.key === "Escape" && open) {
-              event.preventDefault();
-              setFocused(false);
+              <span className="min-w-0 wrap-anywhere">
+                {nukoDraftAddressLabel(address)}
+                {/* A name alone could hide where the mail goes, so the address shows too. */}
+                {nukoDraftAddressLabel(address) === address ? null : (
+                  <span className="text-muted-foreground"> {nukoDraftAddressKey(address)}</span>
+                )}
+              </span>
+              <button
+                type="button"
+                disabled={props.disabled}
+                className="inline-flex size-5 items-center justify-center rounded text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-50"
+                aria-label={gt({
+                  context: "a Bot's email draft card: remove one recipient chip",
+                })`Remove ${{ address }}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  props.onChange(props.addresses.filter((kept) => kept !== address));
+                }}
+              >
+                <XIcon aria-hidden className="size-3" />
+              </button>
+            </span>
+          ))}
+          <input
+            ref={inputRef}
+            value={text}
+            disabled={props.disabled}
+            aria-label={props.label}
+            aria-invalid={invalid || undefined}
+            role="combobox"
+            aria-expanded={open}
+            aria-controls={listId}
+            aria-autocomplete="list"
+            autoComplete="off"
+            spellCheck={false}
+            className={cn(
+              "flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder",
+              // Idle beside chips it takes no room; a click on the row focuses it.
+              focused || text !== "" || props.addresses.length === 0
+                ? "h-6 min-w-16"
+                : "h-0 w-0 min-w-0",
+              invalid &&
+                "text-destructive-foreground underline decoration-wavy decoration-destructive/60",
+            )}
+            placeholder={
+              props.addresses.length === 0
+                ? gt({ context: "a Bot's email draft card: empty recipient field" })`Name or email`
+                : undefined
             }
-          }}
-        />
+            onChange={(event) => {
+              setInvalid(false);
+              const value = event.target.value;
+              // A paste or a typed comma ends an address.
+              if (/[,;\n]/u.test(value)) commit(value);
+              else setText(value);
+            }}
+            onFocus={() => setFocused(true)}
+            onBlur={() => {
+              setFocused(false);
+              if (text.trim() !== "") commit(text);
+            }}
+            onKeyDown={(event) => {
+              if (open && event.key === "ArrowDown") {
+                event.preventDefault();
+                setActive((active + 1) % suggestions.length);
+              } else if (open && event.key === "ArrowUp") {
+                event.preventDefault();
+                setActive((active - 1 + suggestions.length) % suggestions.length);
+              } else if (event.key === "Enter" || event.key === "Tab") {
+                if (open && suggestions[active] !== undefined) {
+                  event.preventDefault();
+                  pick(suggestions[active]);
+                } else if (text.trim() !== "") {
+                  if (!commit(text) || event.key === "Enter") event.preventDefault();
+                }
+              } else if (event.key === "Backspace" && text === "" && props.addresses.length > 0) {
+                props.onChange(props.addresses.slice(0, -1));
+              } else if (event.key === "Escape" && open) {
+                event.preventDefault();
+                setFocused(false);
+              }
+            }}
+          />
+        </div>
       </div>
-      {open ? (
+      <PopoverPopup
+        anchor={fieldRef}
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        padding="none"
+        initialFocus={false}
+        finalFocus={false}
+        collisionAvoidance={{ side: "flip", align: "shift", fallbackAxisSide: "none" }}
+        style={{ width: "var(--anchor-width)" }}
+      >
         <ul
           id={listId}
           role="listbox"
-          className="absolute inset-x-0 top-full z-30 mt-1 max-h-60 overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-lg/10"
+          className="max-h-60 overflow-y-auto rounded-lg border border-border bg-popover p-1"
         >
           {suggestions.map((contact, index) => (
             <li
@@ -379,8 +393,8 @@ export function DraftRecipientField(props: {
             </li>
           ))}
         </ul>
-      ) : null}
-    </div>
+      </PopoverPopup>
+    </Popover>
   );
 }
 
