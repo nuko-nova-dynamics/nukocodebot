@@ -443,6 +443,31 @@ it.effect("ungroups a moved worker and a moved leader's left-behind workers", ()
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("keeps a left-behind worker in place and leaves its scheduled tasks alone", () =>
+  Effect.gen(function* () {
+    yield* seedProject(SITE);
+    yield* seedProject(CHURCH);
+    const leader = appThread("move-leader", SITE);
+    const worker = appThread("move-worker", SITE, { groupedUnder: leader.id });
+    yield* seed([leader, worker]);
+    const mover = yield* makeThreadProjectMove;
+    movedTasks.length = 0;
+
+    const result = yield* mover.move({ projectId: CHURCH, threadId: leader.id, archive: true });
+
+    assert.equal(result.moved, 1);
+    assert.equal(result.archived, 1);
+    const movedWorker = yield* threadOf(worker.id);
+    assert.equal(movedWorker.projectId, SITE);
+    assert.isNull(movedWorker.groupedUnderThreadId);
+    assert.isNull(movedWorker.archivedAt);
+    assert.sameMembers(
+      movedTasks.flatMap((call) => call.threadIds),
+      [leader.id],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("reports scheduled tasks that did not follow a move it kept", () =>
   Effect.gen(function* () {
     yield* seedProject(SITE);

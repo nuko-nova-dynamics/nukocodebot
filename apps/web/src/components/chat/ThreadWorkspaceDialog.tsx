@@ -160,7 +160,7 @@ function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceD
       );
       return;
     }
-    const updated = result.value;
+    const updated = result.value; // nuko:
     const note = updated.leftGroup
       ? gt`This thread left its group.`
       : (updated.ungroupedWorkers ?? 0) > 0

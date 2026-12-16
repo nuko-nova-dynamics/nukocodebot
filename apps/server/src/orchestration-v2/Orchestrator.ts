@@ -6036,7 +6036,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       markUnreadVisitedAt = DateTime.subtract(latestRunCompletedAt, { milliseconds: 1 });
     }
-    let clearOwnGroup = false;
+    let clearOwnGroup = false; // nuko:
     let leftBehindWorkers: ReadonlyArray<OrchestrationV2AppThread> = [];
     if (
       command.type === "thread.workspace.move" &&
@@ -6234,7 +6234,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...thread,
             projectId: command.projectId,
             worktreePath: command.worktreePath,
-            ...(clearOwnGroup ? { groupedUnderThreadId: null } : {}),
+            ...(clearOwnGroup ? { groupedUnderThreadId: null } : {}), // nuko:
             ...(workspaceChanged ? { branch: null, branchPullRequest: null, updatedAt: now } : {}),
           };
         case "thread.metadata.update": {
@@ -6817,7 +6817,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: worker.id,
         providerInstanceId: worker.providerInstanceId,
         occurredAt: now,
-        payload: { ...worker, groupedUnderThreadId: null },
+        payload: { ...worker, groupedUnderThreadId: null }, // nuko:
       });
     }
     // Archiving ends the guest share, so its waiting files go too.
@@ -7260,7 +7260,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       const now = yield* DateTime.now;
-      const movingIds = new Set([command.threadId, ...cascadeIds]);
+      const movingIds = new Set([command.threadId, ...cascadeIds]); // nuko:
       const clearedGroupIds = new Set<ThreadId>();
       const leftBehindWorkers = new Map<ThreadId, OrchestrationV2AppThread>();
       for (const member of [first.thread, ...rest.map((entry) => entry.thread)]) {
@@ -7309,7 +7309,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: thread.id,
           providerInstanceId: thread.providerInstanceId,
           occurredAt: now,
-          payload: { ...payload, projectId: command.projectId, updatedAt: now },
+          payload: { ...payload, projectId: command.projectId, updatedAt: now }, // nuko:
         });
       }
       for (const worker of leftBehindWorkers.values()) {
@@ -7321,7 +7321,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: worker.id,
           providerInstanceId: worker.providerInstanceId,
           occurredAt: now,
-          payload: { ...worker, groupedUnderThreadId: null },
+          payload: { ...worker, groupedUnderThreadId: null }, // nuko:
         });
       }
     },
@@ -20210,6 +20210,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? dispatch
         : threadDispatch.withLock(command.sourceThreadId, dispatch);
     }
+    if (command.type === "thread.workspace.move") {
+      // nuko: lock grouped workers before ungrouping
+      return yield* threadDispatch.withLock(
+        command.threadId,
+        projectionStore.listGroupedWorkerIds(command.threadId).pipe(
+          mapDispatchError(command),
+          Effect.flatMap((workerIds) =>
+            workerIds
+              .filter((workerId) => workerId !== command.threadId)
+              .reduceRight(
+                (locked, workerId) => threadDispatch.withLock(workerId, locked),
+                dispatchWithReceiptEffect(command),
+              ),
+          ),
+        ),
+      );
+    }
     if (
       command.type === "thread.delete" ||
       command.type === "thread.archive" ||
@@ -20222,13 +20239,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? liveDeletionCascadeIds(command.threadId)
           : liveSideChatIds(command.threadId)
         ).pipe(
-          Effect.flatMap((cascadeIds) =>
-            // reduceRight takes the first id's lock first, so ancestors lock before descendants.
-            cascadeIds.reduceRight(
-              (locked, cascadeId) => threadDispatch.withLock(cascadeId, locked),
+          Effect.flatMap((cascadeIds) => {
+            const locked = cascadeIds.reduceRight(
+              (inner, cascadeId) => threadDispatch.withLock(cascadeId, inner),
               dispatchWithReceiptEffect(command, cascadeIds),
-            ),
-          ),
+            );
+            if (command.type !== "thread.project.move") return locked; // nuko: lock grouped workers before ungrouping
+            const movingIds = new Set([command.threadId, ...cascadeIds]);
+            return Effect.forEach([...movingIds], (threadId) =>
+              projectionStore.listGroupedWorkerIds(threadId).pipe(mapDispatchError(command)),
+            ).pipe(
+              Effect.map((lists) =>
+                [...new Set(lists.flat())].filter((workerId) => !movingIds.has(workerId)),
+              ),
+              Effect.flatMap((workerIds) =>
+                workerIds.reduceRight(
+                  (inner, workerId) => threadDispatch.withLock(workerId, inner),
+                  locked,
+                ),
+              ),
+            );
+          }),
         ),
       );
       return yield* command.type === "thread.delete"

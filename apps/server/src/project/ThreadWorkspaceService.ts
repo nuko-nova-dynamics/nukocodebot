@@ -64,7 +64,7 @@ export class ThreadWorkspaceService extends Context.Service<
       {
         readonly projectId: ProjectId;
         readonly cwd: string;
-        readonly leftGroup?: boolean;
+        readonly leftGroup?: boolean; // nuko:
         readonly ungroupedWorkers?: number;
       },
       ThreadWorkspaceError
@@ -383,7 +383,7 @@ const make = Effect.gen(function* () {
             Effect.mapError(fail("Could not create a No project folder.")),
           );
       }
-      let leftGroup = false;
+      let leftGroup = false; // nuko:
       let ungroupedWorkers = 0;
       if (projectId !== thread.projectId && thread.botConfig == null) {
         if (thread.groupedUnderThreadId != null) {
@@ -434,7 +434,7 @@ const make = Effect.gen(function* () {
       return {
         projectId,
         cwd: worktreePath ?? project.workspaceRoot,
-        ...(leftGroup ? { leftGroup: true } : {}),
+        ...(leftGroup ? { leftGroup: true } : {}), // nuko:
         ...(ungroupedWorkers > 0 ? { ungroupedWorkers } : {}),
       };
     },
