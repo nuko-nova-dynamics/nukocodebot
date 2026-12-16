@@ -5,6 +5,7 @@ import {
   type NukoBotReplyLine,
   nukoBotPresence,
   nukoBotPresenceActivity,
+  nukoBotProgressLine,
   nukoBotReplies,
   nukoBotStepOf,
   nukoSameBotPresence,
@@ -154,6 +155,69 @@ describe("nukoBotPresence", () => {
         nukoBotPresenceActivity(failed),
       ),
     ).toBe("blocked");
+  });
+});
+
+describe("nukoBotProgressLine", () => {
+  it("never sends a streaming reply back to the finished tool's label", () => {
+    const reply = [
+      "## Done",
+      "",
+      "I added `clamp` next to `sum` and the tests pass.",
+      "",
+      "```ts",
+      "clamp(12, 0, 10); // 10",
+      "```",
+      "",
+      "| Step | Tool | Result |",
+      "| --- | --- | --- |",
+      "| Test | `execute` | 12 passed |",
+    ].join("\n");
+    const earlier = { role: "assistant", runId: "run-1", text: "I will add a `clamp` helper." };
+    const actions = new Set<string>();
+    for (let length = 1; length <= reply.length; length += 1) {
+      const presence = nukoBotPresence({
+        running: true,
+        awaitingUser: false,
+        replying: true,
+        progressLine: nukoBotProgressLine(
+          [earlier, { role: "assistant", runId: "run-1", text: reply.slice(0, length) }],
+          "run-1",
+        ),
+        tools: [{ id: "test", label: "Ran command", icon: "tool", state: "done" }],
+      });
+      if (presence.kind === "working") actions.add(presence.action);
+    }
+    expect(actions.has("Ran command")).toBe(false);
+    expect(actions.has("clamp(12, 0, 10); // 10")).toBe(true);
+  });
+
+  it("reads past a closing code fence to the reply's last readable line", () => {
+    expect(
+      nukoBotProgressLine(
+        [
+          {
+            role: "assistant",
+            runId: "run-1",
+            text: "See [the docs](https://x.test):\n```\nok\n```",
+          },
+        ],
+        "run-1",
+      ),
+    ).toBe("ok");
+  });
+
+  it("ignores text from before the user's latest message", () => {
+    expect(
+      nukoBotProgressLine(
+        [
+          { role: "assistant", runId: "run-1", text: "Earlier answer" },
+          { role: "user", runId: "run-1", text: "And now?" },
+          { role: "assistant", runId: "run-1", text: "```" },
+        ],
+        "run-1",
+      ),
+    ).toBeUndefined();
   });
 });
 

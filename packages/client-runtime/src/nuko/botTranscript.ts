@@ -301,6 +301,33 @@ export function nukoBotPresence(input: {
   return input.replying ? { kind: "typing" } : { kind: "thinking" };
 }
 
+export function nukoBotProgressLine(
+  messages: ReadonlyArray<{
+    readonly role: string;
+    readonly runId?: string | null | undefined;
+    readonly text: string;
+  }>,
+  activeRunId: string,
+): string | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    if (message.runId !== activeRunId) continue;
+    if (message.role === "user") return undefined;
+    if (message.role !== "assistant") continue;
+    const lines = message.text.split("\n");
+    for (let line = lines.length - 1; line >= 0; line -= 1) {
+      const raw = lines[line]!.trim();
+      if (raw.startsWith("```")) continue;
+      const text = raw
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+        .replaceAll("`", "")
+        .trim();
+      if (/[\p{L}\p{N}]/u.test(text)) return text;
+    }
+  }
+  return undefined;
+}
+
 /** The avatar pose for a presence: a Bot typing its reply looks up from its work. */
 export function nukoBotPresencePose(
   presence: NukoBotPresence,
