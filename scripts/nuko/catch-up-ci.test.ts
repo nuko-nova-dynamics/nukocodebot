@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 import { expect, it } from "vite-plus/test";
 
 import { rebrandSource } from "../lib/nuko/rebrand.ts";
+import { nightAlreadyAccepted } from "./acceptance.ts";
 import { checkAcceptance, checkCandidate, pickModel } from "./catch-up-ci.ts";
 import { handResolvedAt } from "./resolution-review.ts";
 
@@ -129,8 +130,12 @@ it("checks the acceptance record's format, parents and tree", () => {
       "-m",
       JSON.stringify(body),
     );
-  const good = { commit: merge, upstream: { main: upstream, bots: upstream } };
-  checkAcceptance(cwd, record(good, merge, previous), merge, upstream, previous);
+  const good = {
+    commit: merge,
+    upstream: { main: upstream, bots: upstream },
+    night: "2026-12-15",
+  };
+  checkAcceptance(cwd, record(good, merge, previous), merge, upstream, previous, good.night);
   expect(() =>
     checkAcceptance(
       cwd,
@@ -138,11 +143,61 @@ it("checks the acceptance record's format, parents and tree", () => {
       merge,
       upstream,
       previous,
+      good.night,
     ),
   ).toThrow(/acceptance record is/);
-  expect(() => checkAcceptance(cwd, record(good, merge), merge, upstream, previous)).toThrow(
-    /parents/,
+  expect(() =>
+    checkAcceptance(
+      cwd,
+      record({ ...good, night: "2026-12-16" }, merge, previous),
+      merge,
+      upstream,
+      previous,
+      good.night,
+    ),
+  ).toThrow(/acceptance record is/);
+  expect(() =>
+    checkAcceptance(cwd, record(good, merge), merge, upstream, previous, good.night),
+  ).toThrow(/parents/);
+});
+
+it("skips a scheduled backstop whose night was already accepted, even with newer upstream", () => {
+  const record = {
+    commit: "a".repeat(40),
+    upstream: { main: "b".repeat(40) },
+    night: "2026-12-16",
+  };
+  expect(nightAlreadyAccepted({ event: "schedule", night: "2026-12-16", record })).toBe(true);
+  expect(
+    nightAlreadyAccepted({
+      event: "schedule",
+      night: "2026-12-16",
+      record: { ...record, upstream: { main: "c".repeat(40) } },
+    }),
+  ).toBe(true);
+});
+
+it("does not skip the backstop when the local run failed or never ran that night", () => {
+  expect(
+    nightAlreadyAccepted({
+      event: "schedule",
+      night: "2026-12-16",
+      record: { night: "2026-12-15" },
+    }),
+  ).toBe(false);
+  expect(nightAlreadyAccepted({ event: "schedule", night: "2026-12-16", record: undefined })).toBe(
+    false,
   );
+});
+
+it("does not skip a manual workflow_dispatch run", () => {
+  expect(
+    nightAlreadyAccepted({
+      event: "workflow_dispatch",
+      night: "2026-12-16",
+      record: { night: "2026-12-16" },
+    }),
+  ).toBe(false);
 });
 
 it("picks the newest model of a family unless one is named", () => {

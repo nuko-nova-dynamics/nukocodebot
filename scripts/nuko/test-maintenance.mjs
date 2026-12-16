@@ -156,6 +156,7 @@ const publishOptions = (box, absorb) => ({
   commit: box.merged,
   base: box.base,
   upstreamMain: box.upstreamMain,
+  night: "2026-12-15",
   acceptance: undefined,
   moves: 0,
   maxMoves: 3,
@@ -1393,13 +1394,14 @@ NodeTest.test(
         () => verifyUpdate(box.repo, box.merged, { main: newerUpstream }, { main: box.base }),
         /unaccepted/,
       );
-      publishAcceptance(box.repo, box.merged, box.upstreamMain, undefined);
+      publishAcceptance(box.repo, box.merged, box.upstreamMain, undefined, "2026-12-15");
       NodeAssert.strict.equal(box.tip(), mainBefore);
       gitFetch(box.repo, "--no-tags", "--prune", "origin", acceptanceRefspec);
       const first = readAcceptance(box.repo, box.sandbox);
       NodeAssert.deepStrictEqual(first.record, {
         commit: box.merged,
         upstream: { main: box.upstreamMain },
+        night: "2026-12-15",
       });
 
       const followUp = commitFile(box.repo, "nuko-only.txt", "nuko follow-up\n");
@@ -1412,13 +1414,13 @@ NodeTest.test(
 
       // Stale lease rejected; valid lease chains without pushing local annotated tags.
       NodeAssert.strict.throws(
-        () => publishAcceptance(box.repo, followUp, box.upstreamMain, undefined),
+        () => publishAcceptance(box.repo, followUp, box.upstreamMain, undefined, "2026-12-15"),
         (err) =>
           /stale info/.test(commandLog(err) ?? "") && commandLog(err)?.includes(acceptanceRef),
       );
       git(box.repo, "config", "push.followTags", "true");
       git(box.repo, "tag", "-a", "v-local-tag", "-m", "local tag", followUp);
-      publishAcceptance(box.repo, followUp, box.upstreamMain, first.ref);
+      publishAcceptance(box.repo, followUp, box.upstreamMain, first.ref, "2026-12-15");
       gitFetch(box.repo, "--no-tags", "--prune", "origin", acceptanceRefspec);
       const second = readAcceptance(box.repo, box.sandbox);
       NodeAssert.strict.equal(git(box.repo, "rev-parse", `${second.ref}^2`), first.ref);
@@ -1427,12 +1429,12 @@ NodeTest.test(
 
     await withTempDir("nuko-publish-refresh-", async (dir) => {
       const box = publishSandbox(dir);
-      publishAcceptance(box.repo, box.base, box.base, undefined);
+      publishAcceptance(box.repo, box.base, box.base, undefined, "2026-12-15");
       gitFetch(box.repo, "--no-tags", "--prune", "origin", acceptanceRefspec);
       const initial = readAcceptance(box.repo, box.sandbox);
       const landed = box.land("worker.txt", "landed while nightly verified\n");
       gitFetch(box.repo, "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main");
-      publishAcceptance(box.repo, landed, box.base, initial.ref);
+      publishAcceptance(box.repo, landed, box.base, initial.ref, "2026-12-15");
       gitFetch(box.repo, "--no-tags", "--prune", "origin", acceptanceRefspec);
       const concurrent = readAcceptance(box.repo, box.sandbox);
 
@@ -1455,7 +1457,7 @@ NodeTest.test(
       git(box.repo, "merge", "--no-ff", "--no-edit", newerUpstream);
       const mainWithNewer = git(box.repo, "rev-parse", "HEAD");
       git(box.repo, "push", "origin", `${mainWithNewer}:refs/heads/main`);
-      publishAcceptance(box.repo, mainWithNewer, newerUpstream, finalAcc.ref);
+      publishAcceptance(box.repo, mainWithNewer, newerUpstream, finalAcc.ref, "2026-12-15");
       await NodeAssert.rejects(
         publishCatchUp({
           ...publishOptions(box, async () => NodeAssert.fail("Should not absorb")),
@@ -1620,7 +1622,9 @@ NodeTest.test(
       NodeAssert.deepStrictEqual(recorded.record, {
         commit: manualMergedMain,
         upstream: { main: u1 },
+        night: recorded.record.night,
       });
+      NodeAssert.match(recorded.record.night, /^\d{4}-\d{2}-\d{2}$/);
       verifyUpdate(repo, manualMergedMain, { main: u2 }, recorded.record.upstream);
 
       // 3. Nightly prepare/verify followed by a concurrent manual PR keeps checkBase fixed on publish.
@@ -1670,10 +1674,13 @@ NodeTest.test(
         raced.stderr,
       );
       gitFetch(repo, "--no-tags", "--prune", "origin", acceptanceRefspec);
-      NodeAssert.deepStrictEqual(readAcceptance(repo, sandbox).record, {
+      const racedRecord = readAcceptance(repo, sandbox).record;
+      NodeAssert.deepStrictEqual(racedRecord, {
         commit: mainWithU3,
         upstream: { main: u3 },
+        night: racedRecord.night,
       });
+      NodeAssert.match(racedRecord.night, /^\d{4}-\d{2}-\d{2}$/);
     });
   },
 );

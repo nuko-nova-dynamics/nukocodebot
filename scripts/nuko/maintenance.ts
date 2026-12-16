@@ -396,6 +396,7 @@ export function args() {
       repo: { type: "string" },
       "catch-up": { type: "boolean" },
       "no-install": { type: "boolean" },
+      night: { type: "string" },
       // catch-up.ts review: the last round of the Codex review of hand-resolved paths.
       verdict: { type: "string" },
       round: { type: "string" },
