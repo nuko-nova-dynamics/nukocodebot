@@ -25,6 +25,7 @@ import {
   atomicJson,
   buildHosts,
   catchUpCycle,
+  easternNight,
   checked,
   commandError,
   commandLog,
@@ -397,11 +398,12 @@ await job(
         const beforePushMain = git(cwd, "rev-parse", "refs/remotes/origin/main");
         if (!ancestor(cwd, commit, beforePushMain))
           throw new Error(`Nuko main moved away from ${commit} while verification ran.`);
-        publishAcceptance(cwd, commit, upstreamMain, ref, result.night);
+        const acceptedNight = easternNight(new Date(result.at));
+        publishAcceptance(cwd, commit, upstreamMain, ref, acceptedNight);
         atomicJson(NodePath.join(folder, "accepted.json"), {
           commit,
           upstream: { main: upstreamMain },
-          night: result.night,
+          night: acceptedNight,
         });
         gitFetch(cwd, "--no-tags", "origin", refspec("main"));
         const currentMain = git(cwd, "rev-parse", "refs/remotes/origin/main");
@@ -581,7 +583,7 @@ await job(
           : base;
         state = {
           cycle,
-          night: result.night,
+          night: values.night ?? easternNight(new Date(result.at)),
           repo,
           base,
           checkBase,

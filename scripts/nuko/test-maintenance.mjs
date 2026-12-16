@@ -51,6 +51,7 @@ import {
   buildHosts,
   missingMaintenanceFiles,
   stopWaitingForBuildHost,
+  easternNight,
 } from "./maintenance.ts";
 import { NoBuildHost, remoteBuild, waitForBuildHost } from "./remote-build.ts";
 import { mergeCatalog, unstaged, verifyMigrations } from "./merge.ts";
@@ -2770,3 +2771,9 @@ NodeTest.test("an updater installs the files the new build lists, not the ones i
     NodeAssert.ok(NodeFS.existsSync(NodePath.join(root, "maintenance", "merge.ts")));
   }),
 );
+
+NodeTest.test("the accepted night is the Eastern date whatever the host's time zone", () => {
+  NodeAssert.equal(easternNight(new Date("2026-12-16T02:00:00Z")), "2026-12-15");
+  NodeAssert.equal(easternNight(new Date("2026-12-16T08:00:00Z")), "2026-12-16");
+  NodeAssert.equal(easternNight(new Date("2026-07-16T03:30:00Z")), "2026-07-15");
+});

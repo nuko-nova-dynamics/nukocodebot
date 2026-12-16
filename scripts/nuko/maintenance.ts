@@ -519,6 +519,14 @@ class AlreadyFinished extends Error {}
  * timer from 1 AM, and each cycle finishes at most once. The server's maintenanceStatus.ts
  * computes the same key.
  */
+export const easternNight = (date: Date) =>
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/New_York",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+
 export function catchUpCycle(date: Date) {
   const pad = (part: number) => String(part).padStart(2, "0");
   const day = [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(pad).join("-");
