@@ -1,7 +1,9 @@
 import {
+  NUKO_APPROVAL_DELIVERY_WAIT_MS,
   type NukoAlwaysAllowApproval,
   nukoAlwaysAllow,
   nukoAlwaysAllowOffer,
+  nukoWaitForApprovalDelivery,
 } from "@t3tools/client-runtime/nuko/approval-rules";
 import {
   AuthOrchestrationOperateScope,
@@ -19,8 +21,9 @@ import { AppText as Text } from "../../../components/ui/AppText";
 import { Button } from "../../../components/ui/Button";
 import * as Dialog from "../../../components/ui/Dialog";
 import { cn } from "../../../lib/cn";
+import { appAtomRegistry } from "../../../state/atom-registry";
 import { useEnvironmentScope, usePreparedConnection } from "../../../state/session";
-import { threadEnvironment } from "../../../state/threads";
+import { environmentThreadDetails, threadEnvironment } from "../../../state/threads";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { NukoApprovalRuleSheet } from "./NukoApprovalRuleSheet";
 import { useNukoApprovalRules } from "./useNukoApprovalRules";
@@ -60,10 +63,17 @@ export function NukoAlwaysAllowButton(props: {
             decision: "accept",
           },
         }).then((answered) => answered._tag !== "Failure"),
+      awaitDelivery: () =>
+        nukoWaitForApprovalDelivery({
+          registry: appAtomRegistry,
+          atom: environmentThreadDetails.threadAtom(props.worker),
+          requestId: props.approval.requestId,
+          timeoutMs: NUKO_APPROVAL_DELIVERY_WAIT_MS,
+        }),
       addRule: (text) => editor.add("allow", text),
     });
     setBusy(false);
-    if (outcome.kind === "not-approved") {
+    if (outcome.kind === "not-approved" || outcome.kind === "not-delivered") {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       Dialog.alert(gt`Could not approve this request`);
     } else if (outcome.kind === "unsaved") {

@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"; // nuko:
 
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -57,7 +58,10 @@ export interface RuntimeRequestServiceV2Shape {
     readonly feedback?: string;
     readonly answers?: ProviderUserInputAnswers;
     readonly releasedToMessage?: true;
-  }) => Effect.Effect<void, RuntimeRequestResponseExecutionError>;
+  }) => Effect.Effect<
+    ProviderAdapter.RuntimeRequestDelivered | void,
+    RuntimeRequestResponseExecutionError
+  >; // nuko:
 }
 
 export class RuntimeRequestServiceV2 extends Context.Service<
@@ -122,7 +126,8 @@ export const layer: Layer.Layer<
               requestId: input.requestId,
             });
           }
-          yield* session.value.respondToRuntimeRequest({
+          // nuko: pass the delivery acknowledgment through
+          return yield* session.value.respondToRuntimeRequest({
             requestId: input.requestId,
             ...(input.decision === undefined ? {} : { decision: input.decision }),
             ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
