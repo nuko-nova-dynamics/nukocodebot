@@ -3,12 +3,14 @@ import { expect, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
+  MessageId,
   RunId,
   RuntimeRequestId,
   ThreadId,
   withMessageSenderNote,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -246,13 +248,26 @@ it.effect(
                     },
                   ],
                 }
-              : {
-                  runtimeRequests: [request],
-                  messages: [],
-                  runs: [],
-                  turnItems: [],
-                  providerSessions: [],
-                },
+              : fields.includes("turnItems")
+                ? {
+                    turnItems: [
+                      {
+                        type: "user_message",
+                        messageId: MessageId.make("cmd-live:bot-context"),
+                        runId: RunId.make("run-live"),
+                        status: "completed",
+                        startedAt: DateTime.makeUnsafe("2026-12-16T20:00:00.000Z"),
+                        completedAt: DateTime.makeUnsafe("2026-12-16T20:00:01.000Z"),
+                      },
+                    ],
+                  }
+                : {
+                    runtimeRequests: [request],
+                    messages: [],
+                    runs: [],
+                    turnItems: [],
+                    providerSessions: [],
+                  },
           ),
         getThreadShell: () => Effect.succeed(shell),
       };
@@ -411,9 +426,135 @@ it.effect(
       );
       const result = yield* wrapped.threads.dispatch(command as never);
       expect(result).toEqual({ sequence: 9, replayed: false });
-      expect(order).toEqual(["runtime-request.respond", "context"]);
+      expect(order).toEqual(["context", "runtime-request.respond"]);
       expect(sent[0]).toMatchObject({ threadId: workerId, mode: "queue" });
     }).pipe(Effect.scoped),
+);
+
+it.effect("falls back to queued provenance when the OpenCode steer is not confirmed", () =>
+  Effect.gen(function* () {
+    const home = EnvironmentId.make("env-home");
+    const botId = ThreadId.make("chief");
+    const workerId = ThreadId.make("worker");
+    const question = RuntimeRequestId.make("cleanup-unconfirmed");
+    const shell = liveThreadShell(workerId);
+    const request = {
+      id: question,
+      kind: "user_input",
+      status: "pending",
+      responseCapability: { type: "live", providerSessionId: "session" },
+    };
+    const item = {
+      type: "user_input_request",
+      requestId: question,
+      nativeItemRef: { driver: "opencode" },
+      questions: [
+        {
+          id: "clean",
+          header: "Cleanup",
+          question: "Remove the unused build directory?",
+          options: [],
+        },
+      ],
+    };
+    const order: Array<string> = [];
+    const sent: Array<Record<string, unknown>> = [];
+    const command = {
+      type: "runtime-request.respond",
+      commandId: CommandId.make("cmd-unconfirmed"),
+      threadId: workerId,
+      requestId: question,
+      answers: { clean: "Yes" },
+      createdBy: "agent",
+      creationSource: "mcp",
+    };
+    const threads = {
+      dispatch: (dispatched: typeof command) =>
+        Effect.sync(() => {
+          order.push(dispatched.type);
+          return { sequence: 8, replayed: false };
+        }),
+      sendToThread: (input: Record<string, unknown>) =>
+        Effect.sync(() => {
+          order.push("context");
+          sent.push(input);
+          return {
+            run: { id: RunId.make("run-unconfirmed") },
+            delivery: input.mode === "steer" ? "steered" : "queued",
+          };
+        }),
+      awaitActiveSteerDelivery: () =>
+        Effect.sync(() => {
+          order.push("await");
+        }),
+      getThreadRecords: (_threadId: ThreadId, fields: ReadonlyArray<string>) =>
+        Effect.succeed(
+          fields.includes("providerSessions")
+            ? {
+                providerSessions: [
+                  {
+                    id: "session",
+                    capabilities: {
+                      turns: {
+                        supportsActiveSteering: true,
+                        activeSteeringInterruptsTools: false,
+                      },
+                    },
+                  },
+                ],
+              }
+            : fields.includes("turnItems")
+              ? {
+                  turnItems: [
+                    {
+                      type: "user_message",
+                      messageId: MessageId.make("cmd-unconfirmed:bot-context"),
+                      runId: RunId.make("run-unconfirmed"),
+                      status: "cancelled",
+                      startedAt: DateTime.makeUnsafe("2026-12-16T20:00:00.000Z"),
+                      completedAt: null,
+                    },
+                  ],
+                }
+              : {
+                  runtimeRequests: [request],
+                  messages: [],
+                  runs: [],
+                  turnItems: [],
+                  providerSessions: [],
+                },
+        ),
+      getThreadShell: () => Effect.succeed(shell),
+    };
+    const wrapped = yield* nukoQuestionDispatch(
+      Effect.succeed({
+        threads,
+        scope: {
+          environmentId: home,
+          thread: { threadId: botId },
+          client: {
+            linked: true,
+            peerEnvironmentId: EnvironmentId.make("env-peer"),
+            senderThread: {
+              environmentId: EnvironmentId.make("env-peer"),
+              threadId: botId,
+              title: "Nico",
+              nukoBot: {},
+              nukoBotTurn: { bot: "Nico" },
+            },
+          },
+        },
+        caller: undefined,
+        projection: { thread: shell },
+        request,
+        item,
+      } as never),
+    );
+    const result = yield* wrapped.threads.dispatch(command as never);
+    expect(result).toEqual({ sequence: 8, replayed: false });
+    expect(order).toEqual(["context", "await", "context", "runtime-request.respond"]);
+    expect(sent.map((input) => input.mode)).toEqual(["steer", "queue"]);
+  }).pipe(Effect.scoped),
 );
 
 it.effect("skips provenance for an already resolved stored question request", () =>

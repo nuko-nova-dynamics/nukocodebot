@@ -5,8 +5,12 @@ import {
   OrchestratorMcpFailure,
   MessageId,
   CommandId,
+  RunId,
+  ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import type * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -42,6 +46,61 @@ export const nukoQuestionDispatch = <E, R>(read: Effect.Effect<QuestionContext, 
       },
     });
   });
+
+const STEER_CONFIRMATION_TIMEOUT = "1 second";
+const STEER_CONFIRMATION_POLL_INTERVAL = "50 millis";
+
+const nukoSteerConfirmed = (
+  item: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>,
+) =>
+  item.status === "completed" &&
+  (item.startedAt == null ||
+    item.completedAt == null ||
+    DateTime.isGreaterThan(item.completedAt, item.startedAt));
+
+const nukoWaitForSteerConfirmation = Effect.fn("Nuko.waitForSteerConfirmation")(function* (
+  threads: ThreadManagement.ThreadManagementServiceShape,
+  threadId: ThreadId,
+  delivery: { readonly messageId: MessageId; readonly runId: RunId },
+) {
+  const read = threads
+    .getThreadRecords(threadId, ["turnItems"], {
+      turnItemRunIds: [delivery.runId],
+      turnItemTypes: ["user_message"],
+    })
+    .pipe(
+      Effect.map(
+        ({ turnItems }) =>
+          turnItems.find(
+            (item): item is Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }> =>
+              item.type === "user_message" && item.messageId === delivery.messageId,
+          ) ?? null,
+      ),
+      Effect.orElseSucceed(
+        ():
+          | Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>
+          | null
+          | undefined => undefined,
+      ),
+    );
+  const initial = yield* read;
+  if (initial === undefined || initial === null) return false;
+  if (nukoSteerConfirmed(initial)) return true;
+  if (initial.status === "cancelled") return false;
+  const wait = Effect.gen(function* () {
+    while (true) {
+      yield* Effect.sleep(STEER_CONFIRMATION_POLL_INTERVAL);
+      const item = yield* read;
+      if (item === undefined || item === null) return false;
+      if (nukoSteerConfirmed(item)) return true;
+      if (item.status === "cancelled") return false;
+    }
+  });
+  return yield* wait.pipe(
+    Effect.timeoutOption(STEER_CONFIRMATION_TIMEOUT),
+    Effect.map(Option.getOrElse(() => false)),
+  );
+});
 
 const respondToBotQuestion = Effect.fn("Nuko.respondToBotQuestion")(function* (
   { threads, caller, projection: { thread }, request, item, scope }: QuestionContext,
@@ -88,13 +147,12 @@ const respondToBotQuestion = Effect.fn("Nuko.respondToBotQuestion")(function* (
     .turns;
   const canSteer =
     turns?.supportsActiveSteering === true && turns.activeSteeringInterruptsTools !== true;
-  const commandId = CommandId.make(`${command.commandId}:bot-context`);
-  const messageId = MessageId.make(commandId);
-  const sendContext = (mode: "steer" | "queue") =>
-    threads.sendToThread({
+  const sendContext = (mode: "steer" | "queue", suffix = "") => {
+    const contextCommandId = CommandId.make(`${command.commandId}:bot-context${suffix}`);
+    return threads.sendToThread({
       projectId: thread.projectId,
-      commandId,
-      messageId,
+      commandId: contextCommandId,
+      messageId: MessageId.make(contextCommandId),
       threadId: thread.id,
       ...sender,
       text: `Context for the Bot's answer to question request ${request.id}.`,
@@ -103,6 +161,7 @@ const respondToBotQuestion = Effect.fn("Nuko.respondToBotQuestion")(function* (
       createdBy: "agent",
       creationSource: "server",
     });
+  };
   if (canSteer) {
     const sent = yield* sendContext("steer").pipe(
       Effect.catch((cause) =>
@@ -112,20 +171,38 @@ const respondToBotQuestion = Effect.fn("Nuko.respondToBotQuestion")(function* (
       ),
     );
     if (sent !== undefined && sent.delivery === "steered") {
-      if (typeof threads.awaitActiveSteerDelivery === "function")
-        yield* threads.awaitActiveSteerDelivery(thread.id, {
-          messageId,
+      const contextMessageId = MessageId.make(`${command.commandId}:bot-context`);
+      const confirmed = yield* Effect.gen(function* () {
+        if (typeof threads.awaitActiveSteerDelivery === "function")
+          yield* threads.awaitActiveSteerDelivery(thread.id, {
+            messageId: contextMessageId,
+            runId: sent.run.id,
+          });
+        return yield* nukoWaitForSteerConfirmation(threads, thread.id, {
+          messageId: contextMessageId,
           runId: sent.run.id,
         });
+      }).pipe(
+        Effect.timeoutOption(STEER_CONFIRMATION_TIMEOUT),
+        Effect.map(Option.getOrElse(() => false)),
+      );
+      if (confirmed) return yield* answer;
+      yield* sendContext("queue", ":queued").pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning(
+            "The question was answered but its Bot context could not be sent.",
+            cause,
+          ),
+        ),
+      );
       return yield* answer;
     }
     if (sent !== undefined) return yield* answer;
   }
-  const result = yield* answer;
   yield* sendContext("queue").pipe(
     Effect.catch((cause) =>
       Effect.logWarning("The question was answered but its Bot context could not be sent.", cause),
     ),
   );
-  return result;
+  return yield* answer;
 });

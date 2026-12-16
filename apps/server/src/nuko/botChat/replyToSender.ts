@@ -212,7 +212,7 @@ type Request = {
 // message timestamps (a steer can be written while the previous answer is still streaming).
 function repliesByRequest(
   self: ThreadId,
-  run: OrchestrationV2Run,
+  runs: readonly OrchestrationV2Run[],
   messages: readonly OrchestrationV2ConversationMessage[],
   items: readonly OrchestrationV2TurnItem[],
 ) {
@@ -297,60 +297,66 @@ function repliesByRequest(
     flush();
     for (const key of answered) pending.delete(key);
   };
-  const current = items
-    .filter((item) => item.runId === run.id)
-    .sort((a, b) => a.ordinal - b.ordinal);
-  const positions = new Map(
-    current.flatMap((item) =>
-      item.type === "user_message" || item.type === "assistant_message"
-        ? [[item.messageId, item.ordinal] as const]
-        : [],
-    ),
-  );
-  const ordered = messages.filter((message) => message.runId === run.id);
-  if (ordered.every((message) => positions.has(message.id))) {
-    ordered.sort((a, b) => positions.get(a.id)! - positions.get(b.id)!);
-  }
-  for (const message of messages) {
-    if (message.runId !== run.id && message.role === "user") ask(message);
-  }
-  let start = -Infinity;
-  let segment: OrchestrationV2ConversationMessage[] = [];
-  const finish = (end: number) => {
-    if (segment.length === 0) return;
-    const text = nukoRunAnswerText(
-      run.id,
-      segment,
-      current.filter(
-        (item) => (item.ordinal >= start && item.ordinal < end) || item.ordinal === undefined,
+  const lastRun = runs.at(-1);
+  for (const run of runs) {
+    const current = items
+      .filter((item) => item.runId === run.id)
+      .sort((a, b) => a.ordinal - b.ordinal);
+    const positions = new Map(
+      current.flatMap((item) =>
+        item.type === "user_message" || item.type === "assistant_message"
+          ? [[item.messageId, item.ordinal] as const]
+          : [],
       ),
     );
-    if (pending.size === 1) {
-      const only = pending.values().next().value;
-      const progress =
-        only === undefined
-          ? undefined
-          : runProgressText(
-              segment,
-              current.filter(
-                (item) =>
-                  (item.ordinal >= start && item.ordinal < end) || item.ordinal === undefined,
-              ),
-            );
-      if (only !== undefined && progress !== undefined) only.progress = progress;
+    const ordered = messages.filter((message) => message.runId === run.id);
+    if (ordered.every((message) => positions.has(message.id))) {
+      ordered.sort((a, b) => positions.get(a.id)! - positions.get(b.id)!);
     }
-    if (text !== undefined) answer(text);
-    segment = [];
-  };
-  for (const message of ordered) {
-    if (message.role === "user") {
-      const position = positions.get(message.id) ?? -Infinity;
-      finish(position);
-      start = position;
-      ask(message);
-    } else segment.push(message);
+    let start = -Infinity;
+    let segment: OrchestrationV2ConversationMessage[] = [];
+    const finish = (end: number) => {
+      if (segment.length === 0) return;
+      const text = nukoRunAnswerText(
+        run.id,
+        segment,
+        current.filter(
+          (item) => (item.ordinal >= start && item.ordinal < end) || item.ordinal === undefined,
+        ),
+      );
+      if (run === lastRun && pending.size === 1) {
+        const only = pending.values().next().value;
+        const progress =
+          only === undefined
+            ? undefined
+            : runProgressText(
+                segment,
+                current.filter(
+                  (item) =>
+                    (item.ordinal >= start && item.ordinal < end) || item.ordinal === undefined,
+                ),
+              );
+        if (only !== undefined && progress !== undefined) only.progress = progress;
+      }
+      if (text !== undefined) answer(text);
+      segment = [];
+    };
+    for (const message of ordered) {
+      if (message.role === "user") {
+        const position = positions.get(message.id) ?? -Infinity;
+        finish(position);
+        start = position;
+        ask(message);
+      } else segment.push(message);
+    }
+    if (run === lastRun) finish(Infinity);
+    if (run !== lastRun) {
+      const unresolved = new Set(pending.values());
+      for (const [key, request] of requests) {
+        if (!unresolved.has(request)) requests.delete(key);
+      }
+    }
   }
-  finish(Infinity);
   return [...requests.values()];
 }
 
@@ -561,7 +567,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     const messages = records.messages.filter(
       (message) => !unread.has(message.id) && !prompts.has(message.id),
     );
-    const recipients = repliesByRequest(bot.id, run, messages, turnItems);
+    const recipients = repliesByRequest(bot.id, chain.toReversed(), messages, turnItems);
     if (recipients.length === 0) return;
     const starter = messages.find((message) => message.id === chain.at(-1)!.userMessageId);
     const startedBy =
