@@ -84,7 +84,7 @@ export const readStandingRules = (baseDir: string, botThreadId: ThreadId) =>
     ),
   );
 
-export const readBotPreferences = (baseDir: string, botThreadId: ThreadId) =>
+const readBotPreferences = (baseDir: string, botThreadId: ThreadId) =>
   readBotCopyFiles(baseDir, botThreadId).pipe(
     Effect.map(({ preferences }) => preferences.trim()),
     Effect.orElseSucceed(() => ""),
@@ -124,7 +124,7 @@ const readAllBotPreferences = Effect.fn("DayReview.readAllBotPreferences")(funct
   return entries.filter((entry) => entry.rules.trim() !== "");
 });
 
-export const sharedStandingRules = () => {
+const sharedStandingRules = () => {
   const shared = activeConstitutionStore()
     .listActiveSharedRules()
     .map((rule) => `- ${rule.text}`)
