@@ -2384,6 +2384,76 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       assert.deepInclude(decisions, ["second-command", { decision: "acceptForSession" }]);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
+
+  it.effect(
+    "fails an approval response when Codex disconnects before the reply write completes",
+    () =>
+      Effect.gen(function* () {
+        const replyPending = yield* Deferred.make<void>();
+        const { harness, thread, controller } = yield* openCodexHarness({
+          scenario: "codex-approval-reply-disconnect",
+          client: {
+            onTurnStart: ({ threadId, turnId, controller: turnController }) =>
+              turnController
+                .sendServerRequest("item/commandExecution/requestApproval", {
+                  threadId,
+                  turnId,
+                  itemId: "disconnect-command",
+                  command: "cat disconnect",
+                  startedAtMs: 1_782_622_441_000,
+                })
+                .pipe(Effect.asVoid),
+            onServerRequestReply: () =>
+              Deferred.succeed(replyPending, undefined).pipe(Effect.andThen(Effect.never)),
+          },
+        });
+        const turn = yield* thread.startTurn("Run the command.", {
+          runtimePolicy: { runtimeMode: "approval-required" },
+        });
+        const request = yield* turn.awaitRequest();
+        const response = yield* harness.session
+          .respondToRuntimeRequest({ requestId: request.id, decision: "accept" })
+          .pipe(Effect.exit, Effect.forkScoped);
+        yield* Deferred.await(replyPending);
+        yield* controller.crash(codexTransportError("Codex exited before writing the reply."));
+        const exit = yield* Fiber.join(response);
+        assert.isTrue(Exit.isFailure(exit));
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("completes an approval response once the Codex reply write finishes", () =>
+    Effect.gen(function* () {
+      let replies = 0;
+      const { harness, thread } = yield* openCodexHarness({
+        scenario: "codex-approval-reply-complete",
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              yield* controller.sendServerRequest("item/commandExecution/requestApproval", {
+                threadId,
+                turnId,
+                itemId: "complete-command",
+                command: "cat complete",
+                startedAtMs: 1_782_622_441_000,
+              });
+              yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+            }),
+          onServerRequestReply: () =>
+            Effect.sync(() => {
+              replies += 1;
+            }),
+        },
+      });
+      const turn = yield* thread.startTurn("Run the command.", {
+        runtimePolicy: { runtimeMode: "approval-required" },
+      });
+      const request = yield* turn.awaitRequest();
+      yield* harness.session.respondToRuntimeRequest({ requestId: request.id, decision: "accept" });
+      assert.equal(replies, 1);
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      assert.equal(replies, 1);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
 });
 
 describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => {

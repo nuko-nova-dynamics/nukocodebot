@@ -884,7 +884,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "queued-run.edit":
     case "runtime-request.respond":
     case "runtime-request.delivery.fail":
-    case "runtime-request.delivery.confirm":
+    case "runtime-request.delivery.confirm": // nuko:
     case "runtime-request.release-to-message":
     case "thread.user-input.dismiss":
     case "checkpoint.rollback":
@@ -14193,6 +14193,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  // nuko: record that the provider confirmed taking the recorded answer.
   const dispatchRuntimeRequestDeliveryConfirm = Effect.fn(
     "Orchestrator.dispatchRuntimeRequestDeliveryConfirm",
   )(function* (
@@ -14250,6 +14251,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     if (request !== undefined && request.deliveryStatus !== "delivered") {
+      // nuko: keep delivered answers
       yield* emitEvent({
         type: "runtime-request.updated",
         threadId: command.threadId,
@@ -19591,7 +19593,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "runtime-request.delivery.fail":
         yield* dispatchRuntimeRequestDeliveryFail(command, events);
         break;
-      case "runtime-request.delivery.confirm":
+      case "runtime-request.delivery.confirm": // nuko:
         yield* dispatchRuntimeRequestDeliveryConfirm(command, events);
         break;
       case "runtime-request.release-to-message":

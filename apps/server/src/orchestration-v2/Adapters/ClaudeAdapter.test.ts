@@ -1929,6 +1929,53 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("fails an approval response when Claude closes before the reply write completes", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness({ runtimePolicy: { runtimeMode: "approval-required" } });
+      yield* h.startTurn("Run the probe.");
+      let abortedReads = 0;
+      const closingSignal = {
+        get aborted() {
+          abortedReads += 1;
+          return abortedReads >= 3;
+        },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      } as unknown as AbortSignal;
+      const permission = yield* h.claude
+        .requestToolPermission({
+          toolName: "Bash",
+          toolInput: { command: "echo probe" },
+          toolUseID: "tool-closing-before-reply",
+          signal: closingSignal,
+        })
+        .pipe(Effect.forkScoped);
+      const request = yield* h.harness.awaitRequest();
+      const response = yield* h.runtime
+        .respondToRuntimeRequest({ requestId: request.id, decision: "accept" })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(response));
+      yield* Fiber.join(permission);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("completes a Claude approval response once the reply write finishes", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness({ runtimePolicy: { runtimeMode: "approval-required" } });
+      yield* h.startTurn("Run the probe.");
+      const permission = yield* h.claude
+        .requestToolPermission({
+          toolName: "Bash",
+          toolInput: { command: "echo probe" },
+          toolUseID: "tool-complete-reply",
+        })
+        .pipe(Effect.forkScoped);
+      const request = yield* h.harness.awaitRequest();
+      yield* h.runtime.respondToRuntimeRequest({ requestId: request.id, decision: "accept" });
+      assert.equal((yield* Fiber.join(permission))?.behavior, "allow");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect(
     "handles full-access safety checks, AskUserQuestion, ExitPlanMode, and SDK resume dialog",
     () =>

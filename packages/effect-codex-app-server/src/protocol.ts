@@ -54,6 +54,11 @@ export interface CodexAppServerPatchedProtocolOptions {
   readonly onRequest?: (
     request: CodexAppServerIncomingRequest,
   ) => Effect.Effect<unknown, CodexError.CodexAppServerError>;
+  readonly onRequestResponse?: (
+    // nuko: report when an incoming request's response write settles
+    request: CodexAppServerIncomingRequest,
+    error: CodexError.CodexAppServerError | undefined,
+  ) => Effect.Effect<void, never>;
   readonly onTermination?: (error: CodexError.CodexAppServerError) => Effect.Effect<void, never>;
 }
 
@@ -330,6 +335,28 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
       );
     };
 
+    // nuko: notify the adapter only after the response write finishes or fails.
+    const notifyRequestResponse = (
+      request: CodexAppServerIncomingRequest,
+      error: CodexError.CodexAppServerError | undefined,
+    ) =>
+      options.onRequestResponse === undefined
+        ? Effect.void
+        : options.onRequestResponse(request, error).pipe(Effect.catchDefect(() => Effect.void));
+
+    const writeRequestResponse = (
+      request: CodexAppServerIncomingRequest,
+      write: Effect.Effect<void, CodexError.CodexAppServerError>,
+      responseError: CodexError.CodexAppServerError | undefined,
+    ) =>
+      write.pipe(
+        Effect.matchEffect({
+          onFailure: (error) =>
+            notifyRequestResponse(request, error).pipe(Effect.andThen(Effect.fail(error))),
+          onSuccess: () => notifyRequestResponse(request, responseError),
+        }),
+      );
+
     const handleRequest = (request: CodexAppServerIncomingRequest) =>
       Queue.offer(incomingRequests, request).pipe(
         Effect.flatMap(() => {
@@ -365,15 +392,21 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
                   ),
                 ),
                 Effect.matchEffect({
+                  // nuko: response outcome reaches the adapter after the write attempt.
                   onFailure: (error) =>
-                    respondError(
-                      request.id,
-                      CodexError.CodexAppServerRequestError.fromAppServerError(
-                        error,
-                        request.method,
+                    writeRequestResponse(
+                      request,
+                      respondError(
+                        request.id,
+                        CodexError.CodexAppServerRequestError.fromAppServerError(
+                          error,
+                          request.method,
+                        ),
                       ),
+                      error,
                     ),
-                  onSuccess: (result) => respond(request.id, result),
+                  onSuccess: (result) =>
+                    writeRequestResponse(request, respond(request.id, result), undefined),
                 }),
                 Effect.ensuring(
                   Ref.update(activeRequestHandlers, (count) => Math.max(0, count - 1)),

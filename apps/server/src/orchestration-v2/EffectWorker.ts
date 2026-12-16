@@ -572,6 +572,7 @@ export const layerExecutor: Layer.Layer<
                         ),
                 ),
                 Effect.tap(() =>
+                  // nuko: confirm delivery only after the provider takes the answer
                   threads
                     .dispatch({
                       type: "runtime-request.delivery.confirm",

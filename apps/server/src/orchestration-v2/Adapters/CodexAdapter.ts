@@ -1788,10 +1788,12 @@ type PendingCodexRuntimeRequest =
       readonly type: "approval";
       readonly requestKind: ProviderRequestKind;
       readonly decision: Deferred.Deferred<ProviderApprovalDecision, never>;
+      readonly replied: Deferred.Deferred<void, CodexErrors.CodexAppServerError>; // nuko: reply write completion
     }
   | {
       readonly type: "user_input";
       readonly answers: Deferred.Deferred<ProviderUserInputAnswers, never>;
+      readonly replied: Deferred.Deferred<void, CodexErrors.CodexAppServerError>;
     };
 
 type CodexWebSearchItem = {
@@ -7158,90 +7160,95 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           }).pipe(Effect.orDie, turnTerminalizationPermit.withPermits(1)),
         );
 
-        yield* client.handleServerRequest("item/commandExecution/requestApproval", (payload) =>
-          Effect.gen(function* () {
-            const context = yield* awaitActiveTurn(payload.turnId);
-            if (context === undefined) {
-              return yield* toProtocolError(
-                `No active Codex turn context for approval turn ${payload.turnId}.`,
-                payload,
-              );
-            }
-            // T3's Full access policy is granular, under which Codex still asks before commands it
-            // deems dangerous. Managed-network asks enforce the user's allowlist, so they still ask.
-            if (
-              context.input.runtimePolicy.runtimeMode === "full-access" &&
-              context.input.runtimePolicy.approvalPolicy === undefined &&
-              context.input.runtimePolicy.sandboxPolicy === undefined &&
-              payload.networkApprovalContext == null &&
-              (payload.proposedNetworkPolicyAmendments ?? []).length === 0
-            ) {
-              return {
-                decision: "accept",
-              } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
-            }
-            const allowance = sessionAllowance(payload.threadId, context);
-            if (allowance.has("command")) {
-              return {
-                decision: "acceptForSession",
-              } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
-            }
+        // nuko: delivery waits for the protocol response write.
+        yield* client.handleServerRequest(
+          "item/commandExecution/requestApproval",
+          (payload, replied) =>
+            Effect.gen(function* () {
+              const context = yield* awaitActiveTurn(payload.turnId);
+              if (context === undefined) {
+                return yield* toProtocolError(
+                  `No active Codex turn context for approval turn ${payload.turnId}.`,
+                  payload,
+                );
+              }
+              // T3's Full access policy is granular, under which Codex still asks before commands it
+              // deems dangerous. Managed-network asks enforce the user's allowlist, so they still ask.
+              if (
+                context.input.runtimePolicy.runtimeMode === "full-access" &&
+                context.input.runtimePolicy.approvalPolicy === undefined &&
+                context.input.runtimePolicy.sandboxPolicy === undefined &&
+                payload.networkApprovalContext == null &&
+                (payload.proposedNetworkPolicyAmendments ?? []).length === 0
+              ) {
+                return {
+                  decision: "accept",
+                } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
+              }
+              const allowance = sessionAllowance(payload.threadId, context);
+              if (allowance.has("command")) {
+                return {
+                  decision: "acceptForSession",
+                } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
+              }
 
-            const nativeRequestId = payload.approvalId ?? payload.itemId;
-            const artifacts = yield* buildApprovalRequestArtifacts({
-              context,
-              nativeItemId: payload.itemId,
-              nativeRequestId,
-              requestKind: "command",
-              prompt: codexCommandApprovalPrompt(payload) ?? null,
-              reason: payload.reason,
-            });
-            const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
-            yield* Ref.update(pendingRuntimeRequests, (current) => {
-              const updated = new Map(current);
-              updated.set(String(artifacts.request.id), {
-                type: "approval",
+              const nativeRequestId = payload.approvalId ?? payload.itemId;
+              const artifacts = yield* buildApprovalRequestArtifacts({
+                context,
+                nativeItemId: payload.itemId,
+                nativeRequestId,
                 requestKind: "command",
-                decision,
+                prompt: codexCommandApprovalPrompt(payload) ?? null,
+                reason: payload.reason,
               });
-              return updated;
-            });
-            yield* emitProviderEvent({
-              type: "node.updated",
-              driver: CODEX_PROVIDER,
-              node: artifacts.node,
-            });
-            yield* emitProviderEvent({
-              type: "turn_item.updated",
-              driver: CODEX_PROVIDER,
-              turnItem: artifacts.turnItem,
-            });
-            yield* emitProviderEvent({
-              type: "runtime_request.updated",
-              driver: CODEX_PROVIDER,
-              threadId: artifacts.node.threadId,
-              runtimeRequest: artifacts.request,
-            });
+              const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
+              yield* Ref.update(pendingRuntimeRequests, (current) => {
+                const updated = new Map(current);
+                updated.set(String(artifacts.request.id), {
+                  type: "approval",
+                  requestKind: "command",
+                  decision,
+                  replied, // nuko:
+                });
+                return updated;
+              });
+              yield* emitProviderEvent({
+                type: "node.updated",
+                driver: CODEX_PROVIDER,
+                node: artifacts.node,
+              });
+              yield* emitProviderEvent({
+                type: "turn_item.updated",
+                driver: CODEX_PROVIDER,
+                turnItem: artifacts.turnItem,
+              });
+              yield* emitProviderEvent({
+                type: "runtime_request.updated",
+                driver: CODEX_PROVIDER,
+                threadId: artifacts.node.threadId,
+                runtimeRequest: artifacts.request,
+              });
 
-            const resolved = yield* Deferred.await(decision).pipe(
-              Effect.ensuring(
-                Ref.update(pendingRuntimeRequests, (current) => {
-                  const updated = new Map(current);
-                  updated.delete(String(artifacts.request.id));
-                  return updated;
-                }),
-              ),
-            );
-            if (resolved === "acceptForSession" || resolved === "acceptAlways") {
-              allowance.add("command");
-            }
-            return {
-              decision: resolved === "acceptAlways" ? "acceptForSession" : resolved,
-            } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
-          }).pipe(Effect.orDie),
+              const resolved = yield* Deferred.await(decision).pipe(
+                Effect.ensuring(
+                  Ref.update(pendingRuntimeRequests, (current) => {
+                    const updated = new Map(current);
+                    updated.delete(String(artifacts.request.id));
+                    return updated;
+                  }),
+                ),
+              );
+              if (resolved === "acceptForSession" || resolved === "acceptAlways") {
+                allowance.add("command");
+              }
+              return {
+                decision: resolved === "acceptAlways" ? "acceptForSession" : resolved,
+              } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
+            }).pipe(Effect.orDie),
         );
 
-        yield* client.handleServerRequest("item/fileChange/requestApproval", (payload) =>
+        // nuko: delivery waits for the protocol response write.
+        yield* client.handleServerRequest("item/fileChange/requestApproval", (payload, replied) =>
           Effect.gen(function* () {
             const context = yield* awaitActiveTurn(payload.turnId);
             if (context === undefined) {
@@ -7276,6 +7283,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 type: "approval",
                 requestKind: "file-change",
                 decision,
+                replied, // nuko:
               });
               return updated;
             });
@@ -7314,7 +7322,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           }).pipe(Effect.orDie),
         );
 
-        yield* client.handleServerRequest("item/permissions/requestApproval", (payload) =>
+        // nuko: delivery waits for the protocol response write.
+        yield* client.handleServerRequest("item/permissions/requestApproval", (payload, replied) =>
           Effect.gen(function* () {
             const context = yield* awaitActiveTurn(payload.turnId);
             if (context === undefined) {
@@ -7340,6 +7349,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 type: "approval",
                 requestKind,
                 decision,
+                replied, // nuko:
               });
               return updated;
             });
@@ -7376,7 +7386,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           }).pipe(Effect.orDie),
         );
 
-        yield* client.handleServerRequest("mcpServer/elicitation/request", (payload) =>
+        // nuko: delivery waits for the protocol response write.
+        yield* client.handleServerRequest("mcpServer/elicitation/request", (payload, replied) =>
           Effect.gen(function* () {
             const acceptance = toMcpElicitationResponse(payload, "accept");
             if (acceptance.action !== "accept") {
@@ -7473,6 +7484,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 type: "approval",
                 requestKind: "mcp-elicitation",
                 decision,
+                replied, // nuko:
               });
               return updated;
             });
@@ -7537,7 +7549,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           }).pipe(Effect.orDie),
         );
 
-        yield* client.handleServerRequest("execCommandApproval", (payload) =>
+        // nuko: delivery waits for the protocol response write.
+        yield* client.handleServerRequest("execCommandApproval", (payload, replied) =>
           Effect.gen(function* () {
             const context = yield* findActiveTurnByNativeThreadId(payload.conversationId);
             if (context === undefined) {
@@ -7573,6 +7586,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 type: "approval",
                 requestKind: "command",
                 decision,
+                replied, // nuko:
               });
               return updated;
             });
@@ -7611,7 +7625,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           }).pipe(Effect.orDie),
         );
 
-        yield* client.handleServerRequest("applyPatchApproval", (payload) =>
+        // nuko: delivery waits for the protocol response write.
+        yield* client.handleServerRequest("applyPatchApproval", (payload, replied) =>
           Effect.gen(function* () {
             const context = yield* findActiveTurnByNativeThreadId(payload.conversationId);
             if (context === undefined) {
@@ -7642,6 +7657,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 type: "approval",
                 requestKind: "file-change",
                 decision,
+                replied, // nuko:
               });
               return updated;
             });
@@ -7680,7 +7696,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           }).pipe(Effect.orDie),
         );
 
-        yield* client.handleServerRequest("item/tool/requestUserInput", (payload) =>
+        // nuko: delivery waits for the protocol response write.
+        yield* client.handleServerRequest("item/tool/requestUserInput", (payload, replied) =>
           Effect.gen(function* () {
             const context = yield* awaitActiveTurn(payload.turnId);
             if (context === undefined) {
@@ -7702,6 +7719,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               updated.set(String(artifacts.request.id), {
                 type: "user_input",
                 answers,
+                replied, // nuko:
               });
               return updated;
             });
@@ -10898,6 +10916,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   });
                 }
                 yield* Deferred.succeed(pending.answers, requestInput.answers);
+                yield* Deferred.await(pending.replied); // nuko: wait for the reply write
                 return;
               }
               if (requestInput.decision === undefined) {
@@ -10910,6 +10929,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 });
               }
               yield* Deferred.succeed(pending.decision, requestInput.decision);
+              yield* Deferred.await(pending.replied); // nuko: wait for the reply write
             },
             (effect, requestInput) =>
               effect.pipe(

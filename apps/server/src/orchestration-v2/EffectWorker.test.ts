@@ -182,7 +182,11 @@ it.effect("records answer delivery confirmation only after the provider takes it
   Effect.gen(function* () {
     const timestamp = DateTime.formatIso(yield* DateTime.now);
     const dispatched = yield* Ref.make<ReadonlyArray<string>>([]);
+    const responding = yield* Deferred.make<void>();
+    const released = yield* Deferred.make<void>();
     const layer = makeExecutorLayer({
+      respond: () =>
+        Deferred.succeed(responding, undefined).pipe(Effect.andThen(Deferred.await(released))),
       decorateThreads: (threads) => ({
         ...threads,
         dispatch: (command) =>
@@ -213,7 +217,13 @@ it.effect("records answer delivery confirmation only after the provider takes it
     };
     yield* Effect.gen(function* () {
       const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
-      yield* executor.execute(respondEffect, { willRetry: false });
+      const executing = yield* executor
+        .execute(respondEffect, { willRetry: false })
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(responding);
+      assert.deepEqual(yield* Ref.get(dispatched), []);
+      yield* Deferred.succeed(released, undefined);
+      yield* Fiber.join(executing);
     }).pipe(Effect.provide(layer));
     assert.deepEqual(yield* Ref.get(dispatched), [
       "runtime-request.delivery.confirm:request:respond-delivered",

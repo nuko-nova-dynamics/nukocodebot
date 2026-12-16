@@ -6785,11 +6785,41 @@ type PendingClaudeRuntimeRequest =
       readonly type: "approval";
       readonly requestKind: ProviderRequestKind;
       readonly decision: Deferred.Deferred<ClaudeApprovalResponse, never>;
+      readonly replied: Deferred.Deferred<boolean>;
     }
   | {
       readonly type: "user_input";
       readonly answers: Deferred.Deferred<ProviderUserInputAnswers, never>;
+      readonly replied: Deferred.Deferred<boolean>;
     };
+
+// nuko: delivery settles only after the SDK callback reply promise settles or the session closes.
+const settleClaudeRuntimeReply = <A>(
+  replied: Deferred.Deferred<boolean>,
+  signal: AbortSignal,
+  promise: Promise<A>,
+): Promise<A> => {
+  const fail = () => {
+    if (Deferred.isDoneUnsafe(replied)) return;
+    Deferred.doneUnsafe(replied, Exit.succeed(false));
+  };
+  const onAbort = () => fail();
+  if (signal.aborted) onAbort();
+  else signal.addEventListener("abort", onAbort, { once: true });
+  return promise.then(
+    (value) => {
+      signal.removeEventListener("abort", onAbort);
+      if (signal.aborted) onAbort();
+      else if (!Deferred.isDoneUnsafe(replied)) Deferred.doneUnsafe(replied, Exit.succeed(true));
+      return value;
+    },
+    (cause) => {
+      signal.removeEventListener("abort", onAbort);
+      fail();
+      throw cause;
+    },
+  );
+};
 
 function claudeUserInputQuestions(input: unknown): ReadonlyArray<OrchestrationV2UserInputQuestion> {
   const value =
@@ -15695,8 +15725,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           toolName: Parameters<CanUseTool>[0],
           toolInput: Parameters<CanUseTool>[1],
           callbackOptions: Parameters<CanUseTool>[2],
-          options?: { readonly startToolCall?: boolean },
+          options?: {
+            readonly startToolCall?: boolean;
+            readonly replied?: Deferred.Deferred<boolean>; // nuko:
+          },
         ) {
+          const replied = options?.replied ?? Deferred.makeUnsafe<boolean>();
           const context = yield* Ref.get(activeTurn);
           if (context === null) {
             return {
@@ -15766,6 +15800,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               updated.set(String(artifacts.request.id), {
                 type: "user_input",
                 answers,
+                replied, // nuko:
               });
               return updated;
             });
@@ -15907,6 +15942,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               type: "approval",
               requestKind,
               decision,
+              replied, // nuko:
             });
             return updated;
           });
@@ -15957,14 +15993,27 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           });
         });
 
-        const canUseTool: CanUseTool = (toolName, toolInput, callbackOptions) =>
-          runPromise(
-            nukoClaudeCanUseTool(canUseToolEffect, toolName, toolInput, callbackOptions), // nuko:
+        const canUseTool: CanUseTool = (toolName, toolInput, callbackOptions) => {
+          const replied = Deferred.makeUnsafe<boolean>();
+          const result = runPromise(
+            nukoClaudeCanUseTool(
+              (nextToolName, nextToolInput, nextCallbackOptions, options) =>
+                canUseToolEffect(nextToolName, nextToolInput, nextCallbackOptions, {
+                  ...options,
+                  replied,
+                }),
+              toolName,
+              toolInput,
+              callbackOptions,
+            ), // nuko:
           );
+          return settleClaudeRuntimeReply(replied, callbackOptions.signal, result);
+        };
 
         const onElicitationEffect = Effect.fn("ClaudeAdapter.onElicitation")(function* (
           request: ElicitationRequest,
           callbackOptions: Parameters<NonNullable<ClaudeQueryOptions["onElicitation"]>>[1],
+          replied: Deferred.Deferred<boolean> = Deferred.makeUnsafe<boolean>(),
         ) {
           if (callbackOptions.signal.aborted)
             return { action: "cancel" } satisfies ElicitationResult;
@@ -16032,6 +16081,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               type: "approval",
               requestKind: "mcp-elicitation",
               decision,
+              replied, // nuko:
             });
             return updated;
           });
@@ -16122,13 +16172,23 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const onElicitation: NonNullable<ClaudeQueryOptions["onElicitation"]> = (
           request,
           callbackOptions,
-        ) => runPromise(onElicitationEffect(request, callbackOptions));
+        ) => {
+          // nuko: wait for this elicitation reply to settle before reporting delivery.
+          const replied = Deferred.makeUnsafe<boolean>();
+          return settleClaudeRuntimeReply(
+            replied,
+            callbackOptions.signal,
+            runPromise(onElicitationEffect(request, callbackOptions, replied)),
+          );
+        };
 
         const onUserDialog: NonNullable<ClaudeQueryOptions["onUserDialog"]> = (
           request,
           callbackOptions,
-        ) =>
-          runPromise(
+        ) => {
+          // nuko: wait for this dialog reply to settle before reporting delivery.
+          const replied = Deferred.makeUnsafe<boolean>();
+          const promised = runPromise(
             Effect.gen(function* () {
               if (request.dialogKind !== "resume_return") {
                 return { behavior: "cancelled" as const };
@@ -16190,7 +16250,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 },
                 // The dialog is a control request, not a tool call, so no
                 // tool_result would ever settle a tool row started for it.
-                { startToolCall: false },
+                { startToolCall: false, replied }, // nuko:
               );
               if (result.behavior !== "allow") return { behavior: "cancelled" as const };
               const answers =
@@ -16212,6 +16272,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               };
             }),
           );
+          return settleClaudeRuntimeReply(replied, callbackOptions.signal, promised); // nuko:
+        };
 
         const liveProcessRunsBackgroundWork = Effect.fnUntraced(function* (
           live: ClaudeLiveQueryContext,
@@ -19186,6 +19248,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 const currentTurn = yield* Ref.get(activeTurn);
                 yield* recordMultiSegmentRun(currentTurn?.input.runId);
                 yield* Deferred.succeed(pending.answers, requestInput.answers ?? {});
+                if (!(yield* Deferred.await(pending.replied)))
+                  // nuko:
+                  return yield* new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
+                    driver: CLAUDE_PROVIDER,
+                    requestId: requestInput.requestId,
+                  });
                 return;
               }
               if (requestInput.decision === undefined) {
@@ -19202,6 +19270,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 decision: requestInput.decision,
                 ...(requestInput.feedback === undefined ? {} : { feedback: requestInput.feedback }),
               });
+              if (!(yield* Deferred.await(pending.replied)))
+                // nuko:
+                return yield* new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
+                  driver: CLAUDE_PROVIDER,
+                  requestId: requestInput.requestId,
+                });
             },
             (effect, requestInput) =>
               effect.pipe(
