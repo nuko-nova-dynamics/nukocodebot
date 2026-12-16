@@ -415,9 +415,7 @@ it.effect("the box pairing command rejects a wrong-version Node on PATH", () =>
     const result = runPairScript(pairScript, "24.11.0");
     assert.notEqual(result.status, 0);
     assert.include(result.stderr, "26.14.0");
-    assert.include(result.stderr, "fnm/node-versions/v26.14.0/installation/bin/node");
-    assert.include(result.stderr, "mise/installs/node/26.14.0/bin/node");
-    assert.include(result.stderr, "and node on PATH");
+    assert.include(result.stderr, "fnm, mise, vite-plus, nvm, asdf, fnm default alias, and PATH");
     assert.notInclude(result.stdout, "Pairing URL");
     managedBoxes.clear();
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
@@ -441,8 +439,10 @@ it.effect("the box pairing command fails clearly when no Node is installed", () 
     const result = runPairScript(pairScript, null);
     assert.notEqual(result.status, 0);
     assert.include(result.stderr, "Nuko needs Node 26.14.0");
-    assert.include(result.stderr, "no matching Node was found in");
-    assert.include(result.stderr, "and node on PATH");
+    assert.include(
+      result.stderr,
+      "no matching Node in fnm, mise, vite-plus, nvm, asdf, fnm default alias, and PATH",
+    );
     assert.notInclude(result.stdout, "Pairing URL");
     managedBoxes.clear();
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
@@ -450,9 +450,29 @@ it.effect("the box pairing command fails clearly when no Node is installed", () 
 
 it.effect("a pairing failure reaches the box row and caller instead of a generic error", () =>
   Effect.gen(function* () {
+    const probe = fakeInstabox();
+    let pairScript = "";
+    const probeClient: InstaboxClientShape = {
+      ...probe.client,
+      ssh: (id, command, timeoutMs) =>
+        Effect.suspend(() => {
+          const script = loginScript(command);
+          if (script.includes(" pair ")) pairScript = script;
+          return probe.client.ssh(id, command, timeoutMs);
+        }),
+    };
+    const { controller: probeController } = yield* harness(probeClient);
+    yield* probeController.launch(request({ requestId: "box-req-probe" }));
+    managedBoxes.clear();
+    const produced = runPairScript(pairScript, null);
+    assert.notEqual(produced.status, 0);
+    const reason = produced.stderr.trim();
+    assert.equal(redact(reason), reason);
+    assert.include(
+      reason,
+      "no matching Node in fnm, mise, vite-plus, nvm, asdf, fnm default alias, and PATH",
+    );
     const instabox = fakeInstabox();
-    const reason =
-      "Nuko needs Node 26.14.0 (package.json engines.node) on the box, but no matching Node was found in: fnm, mise, and node on PATH";
     const client: InstaboxClientShape = {
       ...instabox.client,
       ssh: (id, command, timeoutMs) =>
@@ -468,7 +488,7 @@ it.effect("a pairing failure reaches the box row and caller instead of a generic
     const row = yield* readBox(sql, "box-req-1");
     assert.equal(row?.state, "failed");
     assert.equal(row?.step, "link");
-    assert.include(row?.last_error ?? "", reason);
+    assert.equal(row?.last_error, reason);
     assert.notInclude(row?.last_error ?? "", "the box gave no pairing code");
     assert.include(wakes[0]?.text ?? "", reason);
     assert.notInclude(wakes[0]?.text ?? "", "the box gave no pairing code");

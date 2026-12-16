@@ -273,10 +273,10 @@ const pairCommand = (label: string) =>
     `pin=$(sed -n 's/.*"node": *"\\([^"]*\\)".*/\\1/p' package.json | head -n 1)`,
     `case "$pin" in ""|*[!0-9.]*) echo "Nuko cannot read engines.node from package.json in ~/.nuko/current (got '$pin')" >&2; exit 1;; esac`,
     `want="v$pin"`,
-    `searched="$HOME/.local/share/fnm/node-versions/v$pin/installation/bin/node, $HOME/.local/share/mise/installs/node/$pin/bin/node, $HOME/.local/share/vite-plus/js_runtime/node/$pin/bin/node, $HOME/.nvm/versions/node/v$pin/bin/node, $HOME/.asdf/installs/nodejs/$pin/bin/node, $HOME/.local/share/fnm/aliases/default/bin/node, and node on PATH"`,
+    `searched="fnm, mise, vite-plus, nvm, asdf, fnm default alias, and PATH"`,
     "node_bin=",
     `for candidate in "$HOME/.local/share/fnm/node-versions/v$pin/installation/bin/node" "$HOME/.local/share/mise/installs/node/$pin/bin/node" "$HOME/.local/share/vite-plus/js_runtime/node/$pin/bin/node" "$HOME/.nvm/versions/node/v$pin/bin/node" "$HOME/.asdf/installs/nodejs/$pin/bin/node" "$HOME/.local/share/fnm/aliases/default/bin/node" "$(command -v node 2>/dev/null)"; do if [ -z "$node_bin" ] && [ -n "$candidate" ] && [ -x "$candidate" ] && [ "$("$candidate" -v 2>/dev/null)" = "$want" ]; then node_bin="$candidate"; fi; done`,
-    `if [ -z "$node_bin" ]; then echo "Nuko needs Node $pin (package.json engines.node) on the box, but no matching Node was found in: $searched" >&2; exit 1; fi`,
+    `if [ -z "$node_bin" ]; then echo "Nuko needs Node $pin (package.json engines.node); no matching Node in $searched" >&2; exit 1; fi`,
     `"$node_bin" apps/server/dist/bin.mjs pair --base-dir ${BOX_HOME}/.nuko --label ${label} --ttl 10m ${PAIR_SCOPES.map((scope) => `--scope ${scope}`).join(" ")} 2>/dev/null | sed -n 's/^Pairing URL: //p' | head -1`,
   ].join("\n");
 
