@@ -20,6 +20,7 @@ import {
   synthesizeStandingBadExample,
 } from "./standingGuard.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "./store.ts";
+import { zoneLabel } from "../dayReview/time.ts";
 import { nukoOwnerTimeZone, renderOwnerText } from "../owner.ts";
 
 export type CorrectionTier = "warn" | "block_and_tombstone" | "hard_guard";
@@ -490,15 +491,8 @@ interface LiveCorrectionPattern {
  * server kept in UTC. With no zone given, the configured owner's zone (this machine's zone when none
  * is set).
  */
-export const localTimeLabel = (zone: string = nukoOwnerTimeZone()): string => {
-  if (zone === "America/New_York") return "Miami ET";
-  if (/^(?:UTC|GMT|Etc\/)/u.test(zone)) return "local time";
-  return (
-    new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "shortGeneric" })
-      .formatToParts(0)
-      .find((part) => part.type === "timeZoneName")?.value ?? "local time"
-  );
-};
+export const localTimeLabel = (zone: string = nukoOwnerTimeZone()): string =>
+  zone === "America/New_York" ? "Miami ET" : zoneLabel(zone);
 
 // "always use Miami time" and the like; another zone's own name counts too ("always use PT").
 export const localTimeLabelSrc = (zone: string = nukoOwnerTimeZone()): string =>

@@ -11,17 +11,15 @@ const zoneFormatter = (zone: string) =>
   });
 
 /**
- * A zone's short label: "ET" on America/New_York, else Intl's generic name ("PT", "Spain Time"),
- * or "local time" on a UTC server.
+ * A zone's short label: "ET" on America/New_York, else Intl's generic name ("PT", "Spain Time",
+ * "GMT-5" for Etc/GMT+5), or "local time" on a UTC server.
  */
-const zoneLabel = (zone: string): string => {
+export const zoneLabel = (zone: string): string => {
   if (zone === "America/New_York") return "ET";
-  if (/^(?:UTC|GMT|Etc\/)/u.test(zone)) return "local time";
-  return (
-    new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "shortGeneric" })
-      .formatToParts(0)
-      .find((part) => part.type === "timeZoneName")?.value ?? "local time"
-  );
+  const label = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "shortGeneric" })
+    .formatToParts(0)
+    .find((part) => part.type === "timeZoneName")?.value;
+  return label === undefined || label === "GMT" || label === "GMT+0" ? "local time" : label;
 };
 
 /** "Dec 10, 8:40 AM ET"; the input unchanged when it is not a time. */

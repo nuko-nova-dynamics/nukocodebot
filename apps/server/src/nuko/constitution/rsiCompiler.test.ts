@@ -46,6 +46,9 @@ describe("Nuko RSI compiler and nightly self-play", () => {
     expect(localTimeLabel("America/Los_Angeles")).toBe("PT");
     expect(localTimeLabel("Europe/Madrid")).toBe("Spain Time");
     expect(localTimeLabel("UTC")).toBe("local time");
+    expect(localTimeLabel("Etc/UTC")).toBe("local time");
+    expect(localTimeLabel("Etc/GMT")).toBe("local time");
+    expect(localTimeLabel("Etc/GMT+5")).toBe("GMT-5");
     const alwaysUse = (zone: string) =>
       new RegExp(
         String.raw`always\s+use\s+(?:(?:miami|et|eastern)\s+time${localTimeLabelSrc(zone)})`,
@@ -54,6 +57,7 @@ describe("Nuko RSI compiler and nightly self-play", () => {
     expect(alwaysUse("America/New_York").test("always use PT")).toBe(false);
     expect(alwaysUse("America/Los_Angeles").test("always use PT")).toBe(true);
     expect(alwaysUse("Europe/Madrid").test("always use Spain time")).toBe(true);
+    expect(alwaysUse("Etc/GMT+5").test("always use GMT-5")).toBe(true);
   });
 
   it("keeps main's retired UTC rule text for an America/New_York owner on any host zone, names the owner's zone for others", () => {
