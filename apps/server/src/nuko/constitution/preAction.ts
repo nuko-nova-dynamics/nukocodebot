@@ -318,10 +318,13 @@ const AMBIGUOUS_NICKNAME_HAVE_LEAD_RE = /^have\b/iu;
 const AMBIGUOUS_NICKNAME_MODEL_LEAD_RE = /\bmodel\s+$/iu;
 
 const NICKNAME_WORK_VERB =
-  "(?:review|check|audit|look|verify|confirm|weigh|test|compare|read|go\\s+over|take\\s+a\\s+look)";
+  "(?:review|check|audit|look|verify|confirm|weigh|test|compare|read|fix|implement|build|write|debug|investigate|handle|finish|refactor|plan|research|go\\s+over|take\\s+a\\s+look)";
+
+const NICKNAME_ASSIGNMENT_TAIL =
+  "(?:for\\s+(?:a\\s+|an\\s+|the\\s+)?(?:review|second\\s+opinion|opinion|check|look|audit|pass|take|fix)|on\\s+(?:this|that|the|my|our)\\s+(?:pr|issue|branch|repo|change|code|diff|plan|design|bug|task)|with\\s+(?:this|that|the)\\b)";
 
 const AMBIGUOUS_NICKNAME_ASK_SUFFIX_RE = new RegExp(
-  `^\\s*(?:to\\s+\\w|${NICKNAME_WORK_VERB}\\b|[,.;:!?]|$)`,
+  `^\\s*(?:to\\s+\\w|${NICKNAME_WORK_VERB}\\b|${NICKNAME_ASSIGNMENT_TAIL}|[,.;:!?]|$)`,
   "iu",
 );
 

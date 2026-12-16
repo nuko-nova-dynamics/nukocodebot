@@ -760,6 +760,10 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     for (const ownerMessage of [
       "Use the model Astra for this review.",
       "Have Astra review the schema.",
+      "Have Astra fix the failing tests.",
+      "Delegate this to Astra for review.",
+      "Run a review with Astra on this PR.",
+      "Ask Astra for a second opinion.",
     ]) {
       const neon = evaluateThreadLaunchPreAction({
         title: "Review the implementation",
