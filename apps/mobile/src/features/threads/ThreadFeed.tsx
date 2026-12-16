@@ -342,7 +342,11 @@ import {
 } from "../bots/botFeed.logic";
 import { NukoPeerChatSheet } from "../nuko/botChat/NukoPeerChat"; // nuko:
 import { useNukoHighBurnPeerKeys } from "../nuko/botChat/useGroupChatBurn"; // nuko:
-import { useBotChatRunIds, useBotFoldedQuestionIds } from "../bots/useBotChatRunIds";
+import {
+  useBotChatRunIds,
+  useBotFoldedQuestionIds,
+  useBotOwnerInputOrdinals,
+} from "../bots/useBotChatRunIds";
 import { BotNameLine } from "../bots/BotFeedRows";
 import { NukoBotPresenceRow } from "../nuko/chat/NukoBotPresence"; // nuko:
 import { useNukoLoadTurnStart } from "../nuko/chat/useNukoLoadTurnStart"; // nuko:
@@ -3597,6 +3601,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   );
   const botChatRunIds = useBotChatRunIds(props.environmentId, props.threadId, isBot);
   const botFoldedQuestionIds = useBotFoldedQuestionIds(props.environmentId, props.threadId, isBot);
+  const botOwnerInputOrdinals = useBotOwnerInputOrdinals(
+    props.environmentId,
+    props.threadId,
+    isBot,
+  );
   const botFeedInput: BotFeedInput | null =
     bot === null || threadShell === null
       ? null
@@ -3605,6 +3614,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           homeEnvironmentId: props.environmentId,
           latestRun: props.latestRun,
           chatRunIds: botChatRunIds,
+          ownerInputOrdinals: botOwnerInputOrdinals,
           foldedQuestionIds: botFoldedQuestionIds,
           developerView: props.botDeveloperView === true,
           awaitingUser: threadShell.hasPendingApprovals || threadShell.hasPendingUserInput,
@@ -4439,8 +4449,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             latestRun: props.latestRun,
             homeEnvironmentId: props.environmentId,
             chatRunIds: botChatRunIds,
+            ownerInputOrdinals: botOwnerInputOrdinals,
           }),
-    [bot, props.feed, props.latestRun, props.environmentId, botChatRunIds],
+    [bot, props.feed, props.latestRun, props.environmentId, botChatRunIds, botOwnerInputOrdinals],
   );
   // nuko: group chats burning tokens quickly mark their pill
   const nukoPeerHighBurnKeys = useNukoHighBurnPeerKeys({

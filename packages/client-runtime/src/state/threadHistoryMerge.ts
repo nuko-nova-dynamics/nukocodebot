@@ -615,6 +615,19 @@ export function mergeOlderMessagesIntoProjection(
   return { ...projection, messages: merged };
 }
 
+export function mergeOlderNukoOwnerInputOrdinalsIntoProjection(
+  projection: OrchestrationV2ThreadProjection,
+  olderOrdinals: Readonly<Record<string, number>> | undefined,
+): OrchestrationV2ThreadProjection {
+  if (olderOrdinals === undefined || Object.keys(olderOrdinals).length === 0) return projection;
+  const merged: Record<string, number> = { ...(projection.nukoOwnerInputOrdinals ?? {}) };
+  for (const [runId, ordinal] of Object.entries(olderOrdinals)) {
+    const current = merged[runId];
+    if (current === undefined || ordinal < current) merged[runId] = ordinal;
+  }
+  return { ...projection, nukoOwnerInputOrdinals: merged }; // nuko:
+}
+
 /** Merges older pages' Bot chat run ids so older background/restart continuations stay visible. */
 export function mergeOlderNukoChatRunIdsIntoProjection(
   projection: OrchestrationV2ThreadProjection,
@@ -895,6 +908,7 @@ function isBotChatVisibleTurnItem(
 
 function collectShownBotReplies(
   items: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+  knownOwnerInputOrdinals?: Readonly<Record<string, number>>, // nuko:
 ): ReturnType<typeof nukoBotReplies> {
   const lines: NukoBotReplyLine[] = [];
   const chatInputIds = new Set<string>();
@@ -906,7 +920,7 @@ function collectShownBotReplies(
         role: "user",
         id,
         runId: item.runId,
-        ordinal: item.ordinal,
+        ordinal: item.ordinal, // nuko:
         text: item.text,
         inputIntent: item.inputIntent,
       });
@@ -916,7 +930,7 @@ function collectShownBotReplies(
         role: "assistant",
         id: String(item.id),
         runId: item.runId,
-        ordinal: item.ordinal,
+        ordinal: item.ordinal, // nuko:
         text: item.text,
         streaming: item.streaming,
         status: item.status,
@@ -924,10 +938,10 @@ function collectShownBotReplies(
         delivery: item.delivery,
       });
     } else if (item.type !== "reasoning" && item.type !== "todo_list") {
-      lines.push({ role: "work", ordinal: item.ordinal });
+      lines.push({ role: "work", ordinal: item.ordinal }); // nuko:
     }
   }
-  return nukoBotReplies(lines, chatInputIds);
+  return nukoBotReplies(lines, chatInputIds, knownOwnerInputOrdinals);
 }
 
 /**
@@ -945,6 +959,7 @@ export function nextEarlierHistoryContinuationBudget(
     readonly botChatRunIds?: ReadonlySet<string> | undefined;
     readonly botExistingItems?: ReadonlyArray<OrchestrationV2ProjectedTurnItem> | undefined;
     readonly botActiveRunId?: string | null | undefined;
+    readonly botOwnerInputOrdinals?: Readonly<Record<string, number>> | undefined; // nuko:
   },
 ): EarlierHistoryContinuationBudget | null {
   if (page.detached === true || !page.hasMoreHistory) {
@@ -977,7 +992,7 @@ export function nextEarlierHistoryContinuationBudget(
           chatRunIds.add(item.runId);
         }
       }
-      const shownReplies = collectShownBotReplies(combinedItems);
+      const shownReplies = collectShownBotReplies(combinedItems, options.botOwnerInputOrdinals); // nuko:
       const activeRunId = options.botActiveRunId ?? null;
       return !page.items.some(({ item }) =>
         isBotChatVisibleTurnItem(item, chatRunIds, shownReplies, activeRunId),

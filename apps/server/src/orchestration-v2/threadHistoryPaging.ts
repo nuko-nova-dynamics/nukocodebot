@@ -10,6 +10,10 @@ import {
 import { botChatRunIds, isBotChatReplyInput, isBotSystemMessage } from "@t3tools/contracts";
 import { nukoChatEventFromToolItem } from "@t3tools/shared/nuko/chatEvent"; // nuko:
 import {
+  mergeNukoOwnerInputOrdinals,
+  nukoOwnerInputOrdinalsFromItems,
+} from "../nuko/nukoOwnerInputOrdinals.ts"; // nuko:
+import {
   htmlRenderFromToolItem,
   mcpAppFromToolItem,
   sentMessageFromToolItem,
@@ -873,42 +877,17 @@ function shownBotWindowAssistantIds<Row extends HistoryRow>(
   candidates: ReadonlyArray<Row>,
   chatRunIds?: ReadonlySet<string>,
   activeRunId?: string | null,
+  knownOwnerInputOrdinals?: Readonly<Record<string, number>>,
 ): ReadonlySet<string> {
-  const firstChatPositionByRun = new Map<string, number>();
-  for (const row of candidates) {
-    const item = row.item;
-    if (
-      item.type !== "user_message" ||
-      item.runId == null ||
-      !isBotChatReplyInput({
-        id: item.messageId,
-        createdBy: item.createdBy ?? "user",
-        creationSource: item.creationSource,
-        idleCompaction: item.idleCompaction,
-        scheduledTaskId: item.scheduledTaskId,
-        senderThreadId: item.senderThreadId,
-        linkedSender: item.linkedSender,
-      })
-    )
-      continue;
-    const ordinal = item.ordinal;
-    if (ordinal === undefined) continue;
-    const current = firstChatPositionByRun.get(item.runId);
-    if (current === undefined || ordinal < current) firstChatPositionByRun.set(item.runId, ordinal);
-  }
-  for (const row of candidates) {
-    const item = row.item;
-    if (
-      item.type !== "user_input_request" ||
-      item.runId == null ||
-      !(item.hasQuestionAnswer === true || item.questionAnswer !== undefined) ||
-      firstChatPositionByRun.has(item.runId)
-    )
-      continue;
-    const ordinal = item.ordinal;
-    if (ordinal === undefined) continue;
-    firstChatPositionByRun.set(item.runId, ordinal);
-  }
+  // nuko: carry the first owner-input ordinal from server metadata when the loaded window omits it.
+  const firstChatPositionByRun = new Map<string, number>(
+    Object.entries(
+      mergeNukoOwnerInputOrdinals(
+        knownOwnerInputOrdinals,
+        nukoOwnerInputOrdinalsFromItems(candidates.map((row) => row.item)),
+      ) ?? {},
+    ),
+  );
   const lastByRun = new Map<string, string>();
   const answered = new Set<string>();
   let answer: { readonly id: string; readonly runId: string } | null = null;
@@ -921,12 +900,12 @@ function shownBotWindowAssistantIds<Row extends HistoryRow>(
     }
     const runId = item.runId ?? null;
     if (item.type === "assistant_message") {
-      const joinedAt = runId === null ? undefined : firstChatPositionByRun.get(runId);
+      const joinedAt = runId === null ? undefined : firstChatPositionByRun.get(runId); // nuko:
       const ordinal = item.ordinal;
       if (joinedAt !== undefined && ordinal !== undefined && ordinal < joinedAt) {
         answer = null;
         continue;
-      }
+      } // nuko:
       if (
         runId === null ||
         (chatRunIds !== undefined && !chatRunIds.has(runId)) ||
@@ -943,7 +922,7 @@ function shownBotWindowAssistantIds<Row extends HistoryRow>(
         item.phase !== "commentary" &&
         item.delivery !== "async";
       answer =
-        finished && joinedAt !== undefined && ordinal !== undefined && ordinal > joinedAt
+        finished && joinedAt !== undefined && ordinal !== undefined && ordinal > joinedAt // nuko:
           ? { id: key, runId }
           : null;
     } else {
@@ -1039,6 +1018,7 @@ function selectOlderTimelinePage<Row extends HistoryRow>(input: {
   readonly deferredSubagents?: boolean | undefined;
   readonly botChatRunIds?: ReadonlySet<string> | undefined;
   readonly botActiveRunId?: string | null | undefined;
+  readonly botOwnerInputOrdinals?: Readonly<Record<string, number>> | undefined; // nuko:
   readonly hasOlderRows?: boolean | undefined;
 }): SelectTimelinePageResult<Row> {
   const policy: ThreadHistoryPagePolicy = input.policy ?? THREAD_HISTORY_PAGE_POLICY;
@@ -1089,7 +1069,12 @@ function selectOlderTimelinePage<Row extends HistoryRow>(input: {
         })();
   const botShownAssistantIds =
     botVisibleLimit !== undefined
-      ? shownBotWindowAssistantIds(candidates, input.botChatRunIds, input.botActiveRunId)
+      ? shownBotWindowAssistantIds(
+          candidates,
+          input.botChatRunIds,
+          input.botActiveRunId,
+          input.botOwnerInputOrdinals, // nuko:
+        )
       : undefined;
   const turnStarts = threadHistoryTurnStarts(
     candidates.map((row) => row.item),
@@ -1193,6 +1178,7 @@ export function selectRecentTimelineWindow(input: {
   readonly deferredSubagents?: boolean | undefined;
   readonly botChatRunIds?: ReadonlySet<string> | undefined;
   readonly botActiveRunId?: string | null | undefined;
+  readonly botOwnerInputOrdinals?: Readonly<Record<string, number>> | undefined; // nuko:
   readonly hasOlderRows?: boolean | undefined;
 }): SelectTimelinePageResult {
   return selectOlderTimelinePage({
@@ -1207,6 +1193,9 @@ export function selectRecentTimelineWindow(input: {
       : {}),
     ...(input.botChatRunIds === undefined ? {} : { botChatRunIds: input.botChatRunIds }),
     ...(input.botActiveRunId == null ? {} : { botActiveRunId: input.botActiveRunId }),
+    ...(input.botOwnerInputOrdinals === undefined
+      ? {}
+      : { botOwnerInputOrdinals: input.botOwnerInputOrdinals }), // nuko:
     ...(input.hasOlderRows === true ? { hasOlderRows: true } : {}),
   });
 }
@@ -1625,6 +1614,13 @@ export function buildBoundedThreadProjection(input: {
   }
   const chatRuns = botChatRunIds(input.projection);
   const chatRunIds = input.projection.runs.flatMap((run) => (chatRuns.has(run.id) ? [run.id] : []));
+  const ownerInputOrdinals = mergeNukoOwnerInputOrdinals(
+    input.projection.nukoOwnerInputOrdinals,
+    nukoOwnerInputOrdinalsFromItems([
+      ...input.projection.turnItems,
+      ...input.projection.visibleTurnItems.map((row) => row.item),
+    ]),
+  ); // nuko:
   const allDrawnQuestionIds = (() => {
     if (input.projection.thread.botConfig?.enabled !== true) return [];
     const ids = new Set<string>(input.projection.nukoFoldedQuestionIds ?? []);
@@ -1638,6 +1634,7 @@ export function buildBoundedThreadProjection(input: {
     ...input.projection,
     // Charged with the control state, before the window takes its rows.
     nukoChatRunIds: chatRunIds,
+    ...(ownerInputOrdinals === undefined ? {} : { nukoOwnerInputOrdinals: ownerInputOrdinals }), // nuko:
     ...(allDrawnQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds: allDrawnQuestionIds }),
     plans: input.projection.plans.filter(
       (plan) => plan.status === "active" || plan.id === latestTodoList?.id,
@@ -1714,7 +1711,13 @@ export function buildBoundedThreadProjection(input: {
       rowEncodedBytes,
       ...(windowPolicy.maxBotVisibleItems === undefined
         ? {}
-        : { botChatRunIds: chatRuns, botActiveRunId: activeBotRunId }),
+        : {
+            botChatRunIds: chatRuns,
+            botActiveRunId: activeBotRunId,
+            ...(ownerInputOrdinals === undefined
+              ? {}
+              : { botOwnerInputOrdinals: ownerInputOrdinals }), // nuko:
+          }),
       ...(input.hasOlderRows === true ? { hasOlderRows: true } : {}),
     });
   const withPrompt = selectRecent(windowPolicy.maxEncodedBytes);

@@ -281,6 +281,7 @@ export function nukoExtractPeerChat(
     readonly activeRunId: string | null;
     readonly homeEnvironmentId?: EnvironmentId | undefined;
     readonly knownHumanChatRunIds?: ReadonlySet<string> | undefined;
+    readonly knownOwnerInputOrdinals?: Readonly<Record<string, number>> | undefined;
     readonly setupPromptId?: string | undefined;
   },
 ): NukoPeerChatExtraction {
@@ -293,7 +294,9 @@ export function nukoExtractPeerChat(
   const orderedEntries = [...entries]
     .map((entry, index) => ({ entry, index, position: entry.ordinal ?? index }))
     .sort((left, right) => left.position - right.position || left.index - right.index);
-  const firstHumanInputPositionByRun = new Map<string, number>();
+  const firstHumanInputPositionByRun = new Map<string, number>(
+    Object.entries(options.knownOwnerInputOrdinals ?? {}),
+  );
   for (const { entry, position } of orderedEntries) {
     if (entry.kind !== "user" || entry.runId === null) continue;
     const msg = {
@@ -461,6 +464,7 @@ export function nukoExtractPeerChat(
   const getOwner = (runId: string): RunReplyOwner => {
     const existing = ownerByRun.get(runId);
     if (existing !== undefined) return existing;
+    if (options.knownOwnerInputOrdinals?.[runId] !== undefined) return { kind: "human" };
     // Windowed history can start mid-turn above the loaded starter; treat clipped runs like setup
     // so only a settled final reply (never pre-steer text) can appear in main chat.
     if (options.knownHumanChatRunIds?.has(runId) === true) return { kind: "setup" };

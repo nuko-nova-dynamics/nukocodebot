@@ -183,11 +183,14 @@ export function nukoBotReplies(
   lines: Iterable<NukoBotReplyLine>,
   /** The user's or another agent's chat messages (`isBotChatMessage`). */
   chatInputIds: ReadonlySet<string>,
+  knownOwnerInputOrdinals?: Readonly<Record<string, number>>,
 ): { readonly last: ReadonlySet<string>; readonly answered: ReadonlySet<string> } {
   const ordered = [...lines]
     .map((line, index) => ({ line, index, position: line.ordinal ?? index }))
     .sort((left, right) => left.position - right.position || left.index - right.index);
-  const firstChatPositionByRun = new Map<string, number>();
+  const firstChatPositionByRun = new Map<string, number>(
+    Object.entries(knownOwnerInputOrdinals ?? {}),
+  );
   for (const { line, position } of ordered) {
     if (line.role !== "user" || line.runId === null || !chatInputIds.has(line.id)) continue;
     const current = firstChatPositionByRun.get(line.runId);

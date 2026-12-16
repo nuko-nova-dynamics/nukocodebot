@@ -338,6 +338,7 @@ export function deriveBotPeerConversationsFromItems(
     readonly activeRunId: string | null;
     readonly homeEnvironmentId?: EnvironmentId | undefined;
     readonly knownChatRunIds?: ReadonlySet<string> | undefined;
+    readonly knownOwnerInputOrdinals?: Readonly<Record<string, number>> | undefined;
   },
 ): ReadonlyArray<NukoPeerConversation> {
   const entries: NukoPeerScanEntry[] = [];
@@ -357,6 +358,7 @@ export function deriveBotPeerConversationsFromItems(
         id: item.messageId,
         messageId: item.messageId,
         runId: item.runId,
+        ordinal: item.ordinal,
         text: presentation.text,
         createdAt: DateTime.formatIso(item.startedAt ?? item.updatedAt),
         createdBy: sender.createdBy,
@@ -374,6 +376,7 @@ export function deriveBotPeerConversationsFromItems(
         kind: "assistant",
         id: item.messageId,
         runId: item.runId,
+        ordinal: item.ordinal,
         text: item.text,
         createdAt: DateTime.formatIso(item.completedAt ?? item.updatedAt),
         streaming: item.streaming,
@@ -423,13 +426,13 @@ export function deriveBotPeerConversationsFromItems(
         item.status === "completed" &&
         sentMessageFromToolItem({ toolName: item.toolName, output: item.output }) !== undefined
       ) {
-        entries.push({ kind: "sent-to-user", runId: item.runId });
+        entries.push({ kind: "sent-to-user", runId: item.runId, ordinal: item.ordinal });
       } else if (
         item.type !== "reasoning" &&
         item.type !== "todo_list" &&
         item.type !== "checkpoint"
       ) {
-        entries.push({ kind: "work", runId: item.runId });
+        entries.push({ kind: "work", runId: item.runId, ordinal: item.ordinal });
       }
     }
   }
@@ -437,6 +440,7 @@ export function deriveBotPeerConversationsFromItems(
     activeRunId: options.activeRunId,
     homeEnvironmentId: options.homeEnvironmentId,
     knownHumanChatRunIds: options.knownChatRunIds,
+    knownOwnerInputOrdinals: options.knownOwnerInputOrdinals,
   }).conversations;
 }
 
@@ -450,12 +454,14 @@ export function deriveBotPeerConversations(
     readonly activeRunId: string | null;
     readonly homeEnvironmentId?: EnvironmentId | undefined;
     readonly knownChatRunIds?: ReadonlySet<string> | undefined;
+    readonly knownOwnerInputOrdinals?: Readonly<Record<string, number>> | undefined;
   },
 ): ReadonlyArray<NukoPeerConversation> {
   return nukoExtractPeerChat(toPeerScanEntries(timelineEntries), {
     activeRunId: options.activeRunId,
     homeEnvironmentId: options.homeEnvironmentId,
     knownHumanChatRunIds: options.knownChatRunIds,
+    knownOwnerInputOrdinals: options.knownOwnerInputOrdinals,
   }).conversations;
 }
 
@@ -481,6 +487,7 @@ export function deriveBotTimelineRows(
   /** The Conversations layout: settled turns fold their work into one line, and replies group. */
   foldTurns = false,
   resolve: MessageResolver = mSource,
+  knownOwnerInputOrdinals: Readonly<Record<string, number>> = {},
 ): MessagesTimelineRow[] {
   const running = input.isWorking && input.latestRun?.turnEnded !== true;
   const activeRunId = running
@@ -535,12 +542,14 @@ export function deriveBotTimelineRows(
     }),
     greeting !== null,
     knownChatRunIds,
+    knownOwnerInputOrdinals,
   );
   const { setupPromptId, chatRunIds } = rules;
   const peer = nukoExtractPeerChat(toPeerScanEntries(input.timelineEntries), {
     activeRunId,
     homeEnvironmentId,
     knownHumanChatRunIds: knownChatRunIds,
+    knownOwnerInputOrdinals,
     setupPromptId,
   });
   const effectiveRules = {
@@ -868,6 +877,7 @@ export function botChatRules(
   lines: ReadonlyArray<BotChatEntry>,
   greets: boolean,
   knownChatRunIds: ReadonlySet<string> = EMPTY_RUN_IDS,
+  knownOwnerInputOrdinals: Readonly<Record<string, number>> = {},
 ) {
   const first = lines.find((line): line is BotChatLine => line.role === "user");
   const setupPromptId =
@@ -923,6 +933,7 @@ export function botChatRules(
     {
       activeRunId: null,
       knownHumanChatRunIds: knownChatRunIds,
+      knownOwnerInputOrdinals,
       setupPromptId,
     },
   );

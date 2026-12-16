@@ -3110,6 +3110,7 @@ const snapshotsNameChatRunsOfAWindowStartedInsideATurn = Effect.gen(function* ()
     snapshotSequence: window.snapshotSequence,
   });
   assert.deepEqual(window.projection.nukoChatRunIds, [runId]);
+  assert.deepEqual(window.projection.nukoOwnerInputOrdinals, { [runId]: 2 });
   assert.notInclude(
     bounded.projection.messages.map((retained) => retained.id),
     joinedId,

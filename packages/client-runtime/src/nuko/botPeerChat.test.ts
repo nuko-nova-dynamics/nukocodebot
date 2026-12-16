@@ -605,6 +605,49 @@ describe("nukoExtractPeerChat", () => {
     ]);
   });
 
+  it("keeps the owner's earlier reply visible when paging unloads the opening message", () => {
+    const run = RunId.make("run-owner-open");
+    const owner: NukoPeerScanEntry = {
+      kind: "user",
+      id: "open",
+      messageId: "open",
+      runId: run,
+      ordinal: 0,
+      text: "open",
+      createdAt: at(1),
+      createdBy: "user",
+    };
+    const answer: NukoPeerScanEntry = {
+      kind: "assistant",
+      id: "answer",
+      runId: run,
+      ordinal: 2,
+      text: "Answer",
+      createdAt: at(2),
+    };
+    const steer: NukoPeerScanEntry = {
+      kind: "user",
+      id: "steer",
+      messageId: "steer",
+      runId: run,
+      ordinal: 4,
+      text: "steer",
+      createdAt: at(3),
+      createdBy: "user",
+      inputIntent: "steer",
+    };
+    const full = nukoExtractPeerChat([owner, answer, steer], { activeRunId: null });
+    expect([...full.humanAnsweredReplyIds]).toEqual(["answer"]);
+    expect([...full.humanFinalReplyIds]).toEqual(["answer"]);
+    const windowed = nukoExtractPeerChat([answer, steer], {
+      activeRunId: null,
+      knownHumanChatRunIds: new Set([run]),
+      knownOwnerInputOrdinals: { [run]: 0 },
+    });
+    expect([...windowed.humanAnsweredReplyIds]).toEqual(["answer"]);
+    expect([...windowed.humanFinalReplyIds]).toEqual(["answer"]);
+  });
+
   it("does not attribute pre-steer clipped replies to Alex when a run's peer opener is above the window", () => {
     const rClipped = RunId.make("run-clipped-mixed");
     const entries: NukoPeerScanEntry[] = [

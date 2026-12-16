@@ -49,6 +49,7 @@ const NOOP_USE_ARTIFACT_TEMPLATE = () => {};
 const EMPTY_PENDING_APPROVALS: ReadonlyArray<PendingApproval> = [];
 const EMPTY_RESPONDING_REQUEST_IDS: TimelineRowSharedState["respondingRequestIds"] = [];
 const EMPTY_BOT_CHAT_RUN_IDS: ReadonlySet<string> = new Set();
+const EMPTY_BOT_OWNER_INPUT_ORDINALS: Readonly<Record<string, number>> = {}; // nuko:
 
 const NOOP_OPEN_ATTACHMENT = (_attachment: ChatFileAttachment) => {};
 
@@ -334,6 +335,7 @@ interface MessagesTimelineProps {
   botChatRunIds?: ReadonlySet<string>;
   /** Question ids whose drawn card lies above the loaded rows. */
   botFoldedQuestionIds?: ReadonlySet<string>;
+  botOwnerInputOrdinals?: Readonly<Record<string, number>>; // nuko:
   /** Active Bot run id matching NukoPeerChatOverlay so group-chat burn state stays identical. */
   botPeerActiveRunId?: string | null | undefined;
   /** Opens a Bot's separate Bot-to-Bot conversation channel at a peer exchange. */
@@ -521,6 +523,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   bot = null,
   botChatRunIds = EMPTY_BOT_CHAT_RUN_IDS,
   botFoldedQuestionIds = EMPTY_BOT_CHAT_RUN_IDS,
+  botOwnerInputOrdinals = EMPTY_BOT_OWNER_INPUT_ORDINALS, // nuko:
   botPeerActiveRunId = null,
   onOpenPeerChat,
 }: MessagesTimelineProps) {
@@ -844,6 +847,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           suppressGreetingRow: botHasServerHistory,
           chatRunIds: botChatRunIds,
           foldedQuestionIds: botFoldedQuestionIds,
+          ownerInputOrdinals: botOwnerInputOrdinals, // nuko:
           developerView: botDeveloperView,
           foldTurns: nukoConversations, // nuko:
         },
@@ -1744,6 +1748,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     bot,
     botPeerActiveRunId,
     botChatRunIds,
+    botOwnerInputOrdinals, // nuko:
     onOpenPeerChat,
   };
   const compactionAwaitingRow =

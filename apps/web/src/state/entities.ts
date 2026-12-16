@@ -300,6 +300,26 @@ export function useBotFoldedQuestionIds(ref: ScopedThreadRef | null): ReadonlySe
   return new Set(key === "" ? [] : key.split("\n"));
 }
 
+export function useBotOwnerInputOrdinals(
+  ref: ScopedThreadRef | null,
+): Readonly<Record<string, number>> {
+  const key = useAtomValue(
+    ref === null ? EMPTY_THREAD_PROJECTION_ATOM : environmentThreadDetails.quietThreadAtom(ref),
+    (thread) =>
+      Object.entries(thread?.projection.nukoOwnerInputOrdinals ?? {})
+        .toSorted(([left], [right]) => left.localeCompare(right))
+        .map(([runId, ordinal]) => `${runId}\t${ordinal}`)
+        .join("\n"),
+  );
+  if (key === "") return {};
+  return Object.fromEntries(
+    key.split("\n").map((line) => {
+      const tab = line.indexOf("\t");
+      return [line.slice(0, tab), Number(line.slice(tab + 1))];
+    }),
+  );
+} // nuko:
+
 /** Visible turn items held through streamed assistant text; see useAssistantMessageText. */
 export function useTimelineVisibleTurnItems(
   ref: ScopedThreadRef | null,

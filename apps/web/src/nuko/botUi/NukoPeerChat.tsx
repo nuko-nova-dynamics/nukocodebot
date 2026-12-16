@@ -319,6 +319,7 @@ export function NukoPeerChatTimelineRow(props: {
         activeRunId: ctx.botPeerActiveRunId ?? null,
         homeEnvironmentId: ctx.activeThreadEnvironmentId,
         knownChatRunIds: ctx.botChatRunIds,
+        knownOwnerInputOrdinals: ctx.botOwnerInputOrdinals,
       }).find((candidate) => candidate.peer.key === marker.peer.key)
     : undefined;
   const pillHighBurn =
@@ -517,6 +518,7 @@ export function NukoPeerChatOverlay(props: {
   };
   readonly activeRunId: string | null;
   readonly knownChatRunIds: ReadonlySet<string>;
+  readonly knownOwnerInputOrdinals?: Readonly<Record<string, number>> | undefined;
   readonly selectedPeerKey: string;
   readonly anchorMessageId?: string | undefined;
   readonly timestampFormat: TimestampFormat;
@@ -538,6 +540,7 @@ export function NukoPeerChatOverlay(props: {
     activeRunId: props.activeRunId,
     homeEnvironmentId,
     knownChatRunIds: props.knownChatRunIds,
+    knownOwnerInputOrdinals: props.knownOwnerInputOrdinals,
   });
   const activeConversation =
     conversations.find((candidate) => candidate.peer.key === props.selectedPeerKey) ??

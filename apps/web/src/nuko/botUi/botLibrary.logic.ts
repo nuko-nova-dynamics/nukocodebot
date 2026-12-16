@@ -42,6 +42,7 @@ export function nukoBotLibrarySources(
   activeRunId: string | null,
   /** `botChatRunIds` of the thread, which reach above the loaded rows. */
   chatRunIds?: ReadonlySet<string>,
+  knownOwnerInputOrdinals?: Readonly<Record<string, number>>,
 ): NukoLibrarySource[] {
   const lines: BotChatEntry[] = [];
   for (const { item } of items) {
@@ -85,7 +86,7 @@ export function nukoBotLibrarySources(
       lines.push({ role: "work", ordinal: item.ordinal });
     }
   }
-  const rules = botChatRules(lines, greets, chatRunIds);
+  const rules = botChatRules(lines, greets, chatRunIds, knownOwnerInputOrdinals);
   const sources: NukoLibrarySource[] = [];
   for (const { item } of items) {
     const at = DateTime.formatIso(item.completedAt ?? item.updatedAt);

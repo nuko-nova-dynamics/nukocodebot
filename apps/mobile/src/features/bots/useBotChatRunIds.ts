@@ -37,3 +37,27 @@ export function useBotFoldedQuestionIds(
   );
   return new Set(key === "" ? [] : key.split("\n"));
 }
+
+export function useBotOwnerInputOrdinals(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  isBot: boolean,
+): Readonly<Record<string, number>> {
+  const key = useAtomValue(
+    environmentThreadDetails.quietThreadAtom(scopeThreadRef(environmentId, threadId)),
+    (thread) =>
+      isBot
+        ? Object.entries(thread?.projection.nukoOwnerInputOrdinals ?? {})
+            .toSorted(([left], [right]) => left.localeCompare(right))
+            .map(([runId, ordinal]) => `${runId}\t${ordinal}`)
+            .join("\n")
+        : "",
+  );
+  if (key === "") return {};
+  return Object.fromEntries(
+    key.split("\n").map((line) => {
+      const tab = line.indexOf("\t");
+      return [line.slice(0, tab), Number(line.slice(tab + 1))];
+    }),
+  );
+}

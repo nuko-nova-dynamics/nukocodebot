@@ -174,9 +174,12 @@ describe("nukoBotReplies", () => {
   const bot = (id: string, runId: string, fields: Partial<NukoBotReplyLine> = {}) =>
     ({ role: "assistant", id, runId, text: id, ...fields }) as NukoBotReplyLine;
   const work: NukoBotReplyLine = { role: "work" };
-  const chat = new Set(["ask", "steer", "join"]);
-  const replies = (lines: ReadonlyArray<NukoBotReplyLine>) => {
-    const { last, answered } = nukoBotReplies(lines, chat);
+  const chat = new Set(["ask", "open", "steer", "join"]);
+  const replies = (
+    lines: ReadonlyArray<NukoBotReplyLine>,
+    knownOwnerInputOrdinals?: Readonly<Record<string, number>>,
+  ) => {
+    const { last, answered } = nukoBotReplies(lines, chat, knownOwnerInputOrdinals);
     return { last: [...last], answered: [...answered] };
   };
 
@@ -233,6 +236,20 @@ describe("nukoBotReplies", () => {
     expect(replies([bot("private", "wake", { ordinal: 1 })])).toEqual({
       last: ["private"],
       answered: [],
+    });
+  });
+
+  it("keeps an earlier reply visible when paging unloads the owner's opening message", () => {
+    const owner = user("open", "wake", undefined, 0);
+    const answer = bot("answer", "wake", { ordinal: 2 });
+    const steer = user("steer", "wake", "steer", 4);
+    expect(replies([owner, { role: "work", ordinal: 1 }, answer, steer])).toEqual({
+      last: ["answer"],
+      answered: ["answer"],
+    });
+    expect(replies([answer, steer], { wake: 0 })).toEqual({
+      last: ["answer"],
+      answered: ["answer"],
     });
   });
 

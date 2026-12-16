@@ -25,6 +25,12 @@ import {
 } from "./itemDetail.ts";
 import { commandDisplayText, commandProgramName } from "./commandLabel.ts";
 import {
+  buildNukoCardAnswerMap,
+  nukoCardAnswersEqual,
+  nukoWithCardAnswer,
+  type NukoFeedCardAnswer,
+} from "./nukoCardAnswer.ts"; // nuko:
+import {
   commandlessCommandLabel,
   contextCompactionLabel,
   liveThoughtLine,
@@ -137,15 +143,7 @@ export interface ThreadFeedActivity {
   readonly status: "success" | "failure" | "neutral" | null;
   readonly lifecycleStatus: WorkLogToolLifecycleStatus;
   readonly workEntry: WorkLogPresentationEntry;
-  readonly nukoCardAnswer?:
-    | {
-        readonly folded: true;
-        readonly id: string;
-        readonly runId: RunId | null;
-        readonly ordinal: number;
-      }
-    | { readonly folded: false }
-    | undefined;
+  readonly nukoCardAnswer?: NukoFeedCardAnswer | undefined; // nuko:
   readonly groupedToolDetail?: boolean;
   readonly live?: boolean;
   /** Lone calls carry the group header's label and id until a second call joins. */
@@ -3171,7 +3169,7 @@ interface ThreadFeedBuild {
   readonly attempts: ReadonlyArray<OrchestrationV2RunAttempt> | undefined;
   readonly nodes: ReadonlyArray<OrchestrationV2ExecutionNode> | undefined;
   readonly foldedAnswerRunIdByMessageId: ReadonlyMap<string, RunId | null>;
-  readonly cardAnswerByKey: ReadonlyMap<string, NonNullable<ThreadFeedActivity["nukoCardAnswer"]>>;
+  readonly cardAnswerByKey: ReadonlyMap<string, NukoFeedCardAnswer>; // nuko:
   readonly delegatedChildrenByRun: ReadonlyMap<RunId, ReadonlySet<string>>;
   readonly feed: ReadonlyArray<ThreadFeedEntry>;
   /** Grouping is empty before `row`: the rows before it produced `feed.slice(0, feedLength)`. */
@@ -3203,23 +3201,7 @@ function mapsEqual<K, V>(left: ReadonlyMap<K, V>, right: ReadonlyMap<K, V>): boo
     if (!right.has(key) || right.get(key) !== value) return false;
   }
   return true;
-}
-
-function cardAnswersEqual(
-  left: ReadonlyMap<string, NonNullable<ThreadFeedActivity["nukoCardAnswer"]>>,
-  right: ReadonlyMap<string, NonNullable<ThreadFeedActivity["nukoCardAnswer"]>>,
-): boolean {
-  if (left.size !== right.size) return false;
-  for (const [key, value] of left) {
-    const other = right.get(key);
-    if (other === undefined || other.folded !== value.folded) return false;
-    if (value.folded && other.folded) {
-      if (value.id !== other.id || value.runId !== other.runId || value.ordinal !== other.ordinal)
-        return false;
-    }
-  }
-  return true;
-}
+} // nuko:
 
 function setMapsEqual<K, V>(
   left: ReadonlyMap<K, ReadonlySet<V>>,
@@ -3281,7 +3263,6 @@ export function buildThreadFeed(
   // An answer that started a later run stays a normal message at that run's position.
   const foldedAnswerRunIdByMessageId = new Map<string, RunId | null>();
   const delegatedChildrenByRun = new Map<RunId, Set<string>>();
-  const answerItemByKey = new Map<string, OrchestrationV2TurnItem>();
   for (const { item } of visibleTurnItems) {
     if (item.type === "user_input_request" && item.questionAnswer) {
       foldedAnswerRunIdByMessageId.set(`async-answer:${item.questionAnswer.requestId}`, item.runId);
@@ -3289,24 +3270,9 @@ export function buildThreadFeed(
       const children = delegatedChildrenByRun.get(item.runId) ?? new Set<string>();
       children.add(item.subagentId);
       delegatedChildrenByRun.set(item.runId, children);
-    } else if (item.type === "user_message") {
-      answerItemByKey.set(item.messageId, item);
     }
-  }
-  const cardAnswerByKey = new Map<string, NonNullable<ThreadFeedActivity["nukoCardAnswer"]>>();
-  for (const { item } of visibleTurnItems) {
-    if (item.type !== "user_input_request" || !item.questionAnswer) continue;
-    const key = `async-answer:${item.questionAnswer.requestId}`;
-    const answer = answerItemByKey.get(key);
-    if (answer?.type !== "user_message") continue;
-    cardAnswerByKey.set(
-      key,
-      foldedAnswerRunIdByMessageId.get(answer.messageId) === answer.runId &&
-        answer.runId === item.runId
-        ? { folded: true, id: answer.messageId, runId: answer.runId, ordinal: answer.ordinal }
-        : { folded: false },
-    );
-  }
+  } // nuko:
+  const cardAnswerByKey = buildNukoCardAnswerMap(visibleTurnItems, foldedAnswerRunIdByMessageId); // nuko:
 
   const cache = options?.cache;
   const previous = cache?.feedBuild ?? null;
@@ -3318,7 +3284,7 @@ export function buildThreadFeed(
     previous.attempts === options?.attempts &&
     previous.nodes === options?.nodes &&
     mapsEqual(previous.foldedAnswerRunIdByMessageId, foldedAnswerRunIdByMessageId) &&
-    cardAnswersEqual(previous.cardAnswerByKey, cardAnswerByKey) &&
+    nukoCardAnswersEqual(previous.cardAnswerByKey, cardAnswerByKey) && // nuko:
     setMapsEqual(previous.delegatedChildrenByRun, delegatedChildrenByRun)
   ) {
     const firstChanged = firstChangedIndex(previous.rows, visibleTurnItems);
@@ -3478,12 +3444,7 @@ export function buildThreadFeed(
       continue;
     }
     const activity = toFeedActivity(row, attemptId, resolve, locale);
-    const cardAnswer =
-      item.type === "user_input_request" && item.questionAnswer
-        ? cardAnswerByKey.get(`async-answer:${item.questionAnswer.requestId}`)
-        : undefined;
-    const activityWithCardAnswer =
-      cardAnswer === undefined ? activity : { ...activity, nukoCardAnswer: cardAnswer };
+    const activityWithCardAnswer = nukoWithCardAnswer(activity, item, cardAnswerByKey); // nuko:
     const rowEntries: RawThreadFeedEntry[] = [
       {
         type: "activity",
@@ -3577,7 +3538,7 @@ export function buildThreadFeed(
             attempts: options?.attempts,
             nodes: options?.nodes,
             foldedAnswerRunIdByMessageId,
-            cardAnswerByKey,
+            cardAnswerByKey, // nuko:
             delegatedChildrenByRun,
             feed,
             restarts,

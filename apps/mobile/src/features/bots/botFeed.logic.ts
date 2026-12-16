@@ -137,6 +137,7 @@ export interface BotFeedInput {
   readonly greeting: BotGreeting | null;
   /** `botChatRunIds` of the thread, which reach above the loaded rows. */
   readonly chatRunIds?: ReadonlySet<string>;
+  readonly ownerInputOrdinals?: Readonly<Record<string, number>>;
   /** Question ids whose drawn card lies above the loaded rows. */
   readonly foldedQuestionIds?: ReadonlySet<string>;
   /** When true, surfaces background Nuko/system activity and its replies clearly marked for debugging. */
@@ -437,6 +438,7 @@ export function deriveBotPeerConversations(
     readonly latestRun: ThreadFeedLatestRun | null;
     readonly homeEnvironmentId?: EnvironmentId | undefined;
     readonly chatRunIds?: ReadonlySet<string> | undefined;
+    readonly ownerInputOrdinals?: Readonly<Record<string, number>> | undefined;
   },
 ): ReadonlyArray<NukoPeerConversation> {
   const running =
@@ -446,6 +448,7 @@ export function deriveBotPeerConversations(
     activeRunId,
     homeEnvironmentId: options.homeEnvironmentId,
     knownHumanChatRunIds: options.chatRunIds,
+    knownOwnerInputOrdinals: options.ownerInputOrdinals,
   }).conversations;
 }
 
@@ -708,6 +711,7 @@ export function createBotFeedDeriver() {
       activeRunId,
       homeEnvironmentId: input.homeEnvironmentId,
       knownHumanChatRunIds: input.chatRunIds,
+      knownOwnerInputOrdinals: input.ownerInputOrdinals,
       setupPromptId,
     });
     // nuko: a card already displays the question, selected option(s), and any typed answer; fold

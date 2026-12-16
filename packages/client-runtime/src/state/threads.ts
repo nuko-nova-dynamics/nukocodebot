@@ -71,6 +71,7 @@ import {
   mergeOlderHistoryIntoProjection,
   mergeOlderNukoChatRunIdsIntoProjection,
   mergeOlderNukoFoldedQuestionIdsIntoProjection,
+  mergeOlderNukoOwnerInputOrdinalsIntoProjection, // nuko:
   mergeOlderMessagesIntoProjection,
   mergeOlderSubagentsIntoProjection,
   mergeRestoredHistoryMessagesIntoProjection,
@@ -1316,6 +1317,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                 botChatRunIds: knownBotChatRunIds,
                 botExistingItems,
                 botActiveRunId,
+                botOwnerInputOrdinals: current.data.value.nukoOwnerInputOrdinals, // nuko:
               });
         const keepPaging =
           workAnchorId !== undefined
@@ -1377,33 +1379,38 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                             loading: keepPaging,
                           }
                         : { ...applyHistoryPageMeta(history, entry), loading: keepPaging };
-                  projection = mergeOlderNukoChatRunIdsIntoProjection(
-                    mergeOlderNukoFoldedQuestionIdsIntoProjection(
-                      // nuko:
-                      mergeRestoredHistoryMessagesIntoProjection(
-                        mergeOlderMessagesIntoProjection(
-                          mergeOlderSubagentsIntoProjection(
-                            mergeOlderHistoryIntoProjection(
-                              projection,
-                              entry.items,
-                              workAnchorId === undefined
-                                ? undefined
-                                : {
-                                    anchorId: workAnchorId,
-                                    nextCursor: entry.nextCursor,
-                                    ...(entry.deferredTurn === true ? { deferredTurn: true } : {}),
-                                  },
-                              placed,
+                  projection = mergeOlderNukoOwnerInputOrdinalsIntoProjection(
+                    mergeOlderNukoChatRunIdsIntoProjection(
+                      mergeOlderNukoFoldedQuestionIdsIntoProjection(
+                        // nuko:
+                        mergeRestoredHistoryMessagesIntoProjection(
+                          mergeOlderMessagesIntoProjection(
+                            mergeOlderSubagentsIntoProjection(
+                              mergeOlderHistoryIntoProjection(
+                                projection,
+                                entry.items,
+                                workAnchorId === undefined
+                                  ? undefined
+                                  : {
+                                      anchorId: workAnchorId,
+                                      nextCursor: entry.nextCursor,
+                                      ...(entry.deferredTurn === true
+                                        ? { deferredTurn: true }
+                                        : {}),
+                                    },
+                                placed,
+                              ),
+                              entry.subagents,
                             ),
-                            entry.subagents,
+                            entry.messages,
                           ),
-                          entry.messages,
+                          entry.items,
                         ),
-                        entry.items,
+                        entry.nukoFoldedQuestionIds,
                       ),
-                      entry.nukoFoldedQuestionIds,
+                      entry.nukoChatRunIds,
                     ),
-                    entry.nukoChatRunIds,
+                    entry.nukoOwnerInputOrdinals,
                   );
                   pageCursor = entry.nextCursor ?? pageCursor;
                 }

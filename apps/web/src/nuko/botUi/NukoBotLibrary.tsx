@@ -4,7 +4,12 @@ import { FileTextIcon, ImageIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
-import { useBotChatRunIds, useQuietThreadShell, useThreadVisibleTurnItems } from "~/state/entities";
+import {
+  useBotChatRunIds,
+  useBotOwnerInputOrdinals,
+  useQuietThreadShell,
+  useThreadVisibleTurnItems,
+} from "~/state/entities";
 import {
   type NukoLibraryFilter,
   type NukoLibraryGroupKey,
@@ -33,12 +38,20 @@ function useLibraryItems(threadRef: ScopedThreadRef): ReadonlyArray<NukoLibraryI
       ? latestRun.runId
       : null;
   const chatRunIds = useBotChatRunIds(threadRef);
-  const chatRunIdKey = [...chatRunIds].join("\n");
+  const ownerInputOrdinals = useBotOwnerInputOrdinals(threadRef);
+  const chatRunIdKey =
+    [...chatRunIds].join("\n") + JSON.stringify(Object.entries(ownerInputOrdinals).toSorted());
   const cached = itemsBySet.get(turnItems);
   if (cached !== undefined && cached.chatRunIds === chatRunIdKey && activeRunId === null)
     return cached.items;
   const items = nukoBotLibraryItems(
-    nukoBotLibrarySources(turnItems, bot?.botConfig?.greets === true, activeRunId, chatRunIds),
+    nukoBotLibrarySources(
+      turnItems,
+      bot?.botConfig?.greets === true,
+      activeRunId,
+      chatRunIds,
+      ownerInputOrdinals,
+    ),
   );
   if (activeRunId === null) itemsBySet.set(turnItems, { chatRunIds: chatRunIdKey, items });
   return items;
