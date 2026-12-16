@@ -1,6 +1,12 @@
 import { NodeHttpServer } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
-import { RuntimeRequestId, ThreadId, withMessageSenderNote } from "@t3tools/contracts";
+import {
+  CommandId,
+  EnvironmentId,
+  RuntimeRequestId,
+  ThreadId,
+  withMessageSenderNote,
+} from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -18,7 +24,8 @@ import { PeerLinkRequests } from "../peer/PeerLinkRequests.ts";
 import { descriptorOf, layerLinkingEnvironment, servePeer } from "../peer/PeerLinks.testkit.ts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { ScheduledTaskService } from "../scheduledTasks/ScheduledTaskService.ts";
-import { nukoQuestionAnswerContext } from "./questionAnswerPrompt.ts";
+import { nukoQuestionDispatch } from "./botQuestionAnswer.ts";
+import { AnswerSender, nukoQuestionAnswerContext } from "./questionAnswerPrompt.ts";
 import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "./owner.ts";
 
@@ -162,4 +169,113 @@ it.effect("delivers an attested Bot answer through the linked MCP question route
     );
     expect(deliver.prompt).toContain("Remove the unused build directory?\nYes");
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "delivers an OpenCode-style live answer after its provenance and keeps the sender record",
+  () =>
+    Effect.gen(function* () {
+      const home = EnvironmentId.make("env-home");
+      const botId = ThreadId.make("chief");
+      const workerId = ThreadId.make("worker");
+      const question = RuntimeRequestId.make("cleanup-live");
+      const shell = liveThreadShell(workerId);
+      const request = {
+        id: question,
+        kind: "user_input",
+        status: "pending",
+        responseCapability: { type: "live", providerSessionId: "session" },
+      };
+      const item = {
+        type: "user_input_request",
+        requestId: question,
+        nativeItemRef: { driver: "opencode" },
+        questions: [
+          {
+            id: "clean",
+            header: "Cleanup",
+            question: "Remove the unused build directory?",
+            options: [],
+          },
+        ],
+      };
+      const order: Array<string> = [];
+      const sent: Array<Record<string, unknown>> = [];
+      const command = {
+        type: "runtime-request.respond",
+        commandId: CommandId.make("cmd-live"),
+        threadId: workerId,
+        requestId: question,
+        answers: { clean: "Yes" },
+        createdBy: "agent",
+        creationSource: "mcp",
+      };
+      const threads = {
+        dispatch: (dispatched: typeof command) =>
+          Effect.sync(() => {
+            order.push(dispatched.type);
+            return { sequence: 7, replayed: false };
+          }),
+        sendToThread: (input: Record<string, unknown>) =>
+          Effect.sync(() => {
+            order.push("context");
+            sent.push(input);
+            return {};
+          }),
+        getThreadRecords: () =>
+          Effect.succeed({ runtimeRequests: [request], messages: [], runs: [], turnItems: [] }),
+        getThreadShell: () => Effect.succeed(shell),
+      };
+      const context = {
+        threads,
+        scope: {
+          environmentId: home,
+          thread: { threadId: botId },
+          client: {
+            linked: true,
+            peerEnvironmentId: EnvironmentId.make("env-peer"),
+            senderThread: {
+              environmentId: EnvironmentId.make("env-peer"),
+              threadId: botId,
+              title: "Nico",
+              nukoBot: {},
+              nukoBotTurn: { bot: "Nico" },
+            },
+          },
+        },
+        caller: undefined,
+        projection: { thread: shell },
+        request,
+        item,
+      };
+      const wrapped = yield* nukoQuestionDispatch(Effect.succeed(context as never));
+      const result = yield* wrapped.threads.dispatch(command as never);
+      expect(result).toEqual({ sequence: 7, replayed: false });
+      expect(order).toEqual(["context", "runtime-request.respond"]);
+      expect(sent[0]).toMatchObject({
+        threadId: workerId,
+        mode: "steer",
+        createdBy: "agent",
+        creationSource: "server",
+        nukoBotTurn: { bot: "Nico" },
+      });
+      expect(sent[0]?.text).toContain(
+        `Context for the Bot's answer to question request ${question}.`,
+      );
+
+      const sender = {
+        nukoBotTurn: { bot: "Nico", actsForMe: true as const },
+        senderThreadId: botId,
+      };
+      const codex = yield* nukoQuestionAnswerContext({ clean: "Yes" }, "codex").pipe(
+        Effect.provideService(AnswerSender, sender),
+      );
+      expect(codex.sender).toEqual({ nukoBotTurn: sender.nukoBotTurn, senderThreadId: botId });
+      expect(codex.live).toMatchObject({ clean: expect.stringContaining("acting for") });
+      const opencode = yield* nukoQuestionAnswerContext({ clean: "Yes" }, "opencode").pipe(
+        Effect.provideService(AnswerSender, sender),
+      );
+      expect(opencode.live).toEqual({ clean: "Yes" });
+      expect(opencode.sender).toEqual({ nukoBotTurn: sender.nukoBotTurn, senderThreadId: botId });
+    }).pipe(Effect.scoped),
 );

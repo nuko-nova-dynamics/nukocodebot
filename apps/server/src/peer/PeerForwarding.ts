@@ -10,6 +10,7 @@ import {
 } from "../nuko/constitution/propagate.ts"; // nuko:
 import {
   type EnvironmentId,
+  NukoBotExchangeRequest,
   OrchestratorMcpFailure,
   type OrchestratorMcpEnvironmentLinksResult,
   OrchestratorMcpThreadInterruptInput,
@@ -104,6 +105,7 @@ export const linkedEnvironmentsOff = new OrchestratorMcpFailure({
 });
 
 const isRuntimeMode = Schema.is(RuntimeMode);
+const decodeBotExchangeRequest = Schema.decodeUnknownOption(NukoBotExchangeRequest);
 
 const linkStorageFailure = (error: PeerLinkError) =>
   new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message });
@@ -255,6 +257,12 @@ const make = Effect.gen(function* () {
       args.clientRequestId = yield* scopedRequestId(scope.requestNamespace, requestId);
     }
     // So a message sent there names the thread that sent it, even to a client that cannot reach here.
+    const exchangeRequest =
+      args.nukoBotExchange === undefined
+        ? Option.none()
+        : decodeBotExchangeRequest(args.nukoBotExchange);
+    delete args.nukoBotExchange;
+    const botMeta = caller === undefined ? {} : nukoLinkedBot(caller);
     const sender =
       caller === undefined
         ? undefined
@@ -263,7 +271,10 @@ const make = Effect.gen(function* () {
             threadId: caller.id,
             title: caller.title,
             ...(yield* nukoForwardBotTurn(threads, caller, toolName, args, scope)), // nuko:
-            ...nukoLinkedBot(caller), // nuko:
+            ...botMeta, // nuko:
+            ...(Option.isSome(exchangeRequest) && botMeta.nukoBot !== undefined
+              ? { nukoBotExchangeRequest: exchangeRequest.value }
+              : {}),
           };
     // nuko: this server read it into the sender's turn; the other server reads only that.
     delete args.includeOwnerMessage;

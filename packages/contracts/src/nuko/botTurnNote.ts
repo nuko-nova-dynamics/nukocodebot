@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, RunId, ThreadId } from "../baseSchemas.ts";
+import { EnvironmentId, MessageId, PositiveInt, RunId, ThreadId } from "../baseSchemas.ts";
 import { NukoBotGroupMeta } from "./botGroupChat.ts";
 
 export const nukoBotLaunchOriginFields = {
@@ -45,8 +45,32 @@ export const NukoBotTurn = Schema.Struct({
 });
 export type NukoBotTurn = typeof NukoBotTurn.Type;
 
+export const NUKO_BOT_EXCHANGE_MAX_TURNS = 4;
+
+const NukoBotExchangeId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200));
+
+const NukoBotExchangeMaxTurns = PositiveInt.check(Schema.isLessThanOrEqualTo(100));
+
+export const NukoBotExchangeRequest = Schema.Struct({
+  exchangeId: Schema.optional(NukoBotExchangeId),
+  inReplyToMessageId: Schema.optional(MessageId),
+  maxTurns: Schema.optional(NukoBotExchangeMaxTurns),
+});
+export type NukoBotExchangeRequest = typeof NukoBotExchangeRequest.Type;
+
+export const NukoBotExchange = Schema.Struct({
+  exchangeId: NukoBotExchangeId,
+  turn: PositiveInt,
+  maxTurns: NukoBotExchangeMaxTurns,
+  inReplyToMessageId: Schema.optional(MessageId),
+  bot: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
+  environmentId: Schema.optional(EnvironmentId),
+});
+export type NukoBotExchange = typeof NukoBotExchange.Type;
+
 export const nukoBotTurnFields = {
   nukoBotTurn: Schema.optional(NukoBotTurn),
+  nukoBotExchange: Schema.optional(NukoBotExchange),
   /** A prose note servers stored before `nukoBotTurn`. Read only to recognize a worker launched then. */
   nukoBotTurnNote: Schema.optional(Schema.String.check(Schema.isMaxLength(2048))),
   /** Server-authored group chat provenance on a woken Bot-to-Bot group message. */
@@ -105,6 +129,7 @@ function nukoBotTurnLine(
   turn: NukoBotTurn,
   thread: string,
   linkedEnvironmentId: string | undefined,
+  exchange: NukoBotExchange | undefined,
 ): string {
   const quoted = (value: string) => nukoAgentText(JSON.stringify(value));
   const where =
@@ -132,12 +157,17 @@ function nukoBotTurnLine(
     turn.ownerMessage !== undefined && (turn.personRunId !== undefined || carried)
       ? `; ${kind}: ${oneLineJson(turn.ownerMessage)}`
       : "";
-  return `[T3 Code: Bot ${quoted(turn.bot)} in ${where} sent this message${role}${words} (verified by Nuko).]`;
+  const exchangeNote =
+    exchange === undefined
+      ? ""
+      : `, exchange ${quoted(exchange.exchangeId)}, turn ${exchange.turn}`;
+  return `[T3 Code: Bot ${quoted(turn.bot)} in ${where} sent this message${role}${words}${exchangeNote} (verified by Nuko).]`;
 }
 
 export function nukoRenderBotTurnNote(
   message: {
     readonly nukoBotTurn?: NukoBotTurn | undefined;
+    readonly nukoBotExchange?: NukoBotExchange | undefined;
     readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
     readonly senderThreadId?: string | undefined;
     readonly linkedSender?:
@@ -171,7 +201,17 @@ export function nukoRenderBotTurnNote(
   }
   const turn = message.nukoBotTurn;
   const thread = message.linkedSender?.threadId ?? message.senderThreadId;
-  if (turn === undefined || thread === undefined)
-    return body === text ? undefined : `${senderNote}\n\n${body}`;
-  return `${nukoBotTurnLine(turn, thread, message.linkedSender?.environmentId)}\n\n${body}`;
+  const exchange = message.nukoBotExchange;
+  if (turn === undefined || thread === undefined) {
+    if (exchange === undefined || thread === undefined)
+      return body === text ? undefined : `${senderNote}\n\n${body}`;
+    const quoted = (value: string) => nukoAgentText(JSON.stringify(value));
+    const where =
+      message.linkedSender?.environmentId === undefined
+        ? `T3 thread ${quoted(thread)}`
+        : `T3 thread ${quoted(thread)} on linked environment ${quoted(message.linkedSender.environmentId)}`;
+    const line = `[T3 Code: Bot ${quoted(exchange.bot ?? thread)} in ${where} sent this message, exchange ${quoted(exchange.exchangeId)}, turn ${exchange.turn} (verified by Nuko).]`;
+    return `${line}\n\n${body}`;
+  }
+  return `${nukoBotTurnLine(turn, thread, message.linkedSender?.environmentId, exchange)}\n\n${body}`;
 }

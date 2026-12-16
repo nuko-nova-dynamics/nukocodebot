@@ -64,39 +64,35 @@ const respondToBotQuestion = Effect.fn("Nuko.respondToBotQuestion")(function* (
           ...(caller === undefined ? {} : { senderThreadId: caller.id }),
           ...(verifiedSender === undefined ? {} : { linkedSender: verifiedSender }),
         };
-  const result = yield* sender === undefined
-    ? dispatch
-    : dispatch.pipe(Effect.provideService(AnswerSender, sender));
-
   if (
-    !result.replayed &&
     sender !== undefined &&
     request.responseCapability.type === "live" &&
     !nukoAnswerAllowsText(item.nativeItemRef?.driver)
   ) {
-    // Live provider protocols expect the selected values verbatim. Queue the provenance separately.
-    const commandId = CommandId.make(`${command.commandId}:bot-context`);
-    yield* threads
-      .sendToThread({
+    const records = yield* threads.getThreadRecords(thread.id, ["runtimeRequests"], {}).pipe(
+      Effect.orElseSucceed(() => ({
+        runtimeRequests: [] as ReadonlyArray<{ readonly id: string; readonly status: string }>,
+      })),
+    );
+    const current = records.runtimeRequests.find((candidate) => candidate.id === request.id);
+    if (current === undefined || current.status === "pending") {
+      // Live provider protocols expect the selected values verbatim. Deliver the provenance before resuming.
+      const commandId = CommandId.make(`${command.commandId}:bot-context`);
+      yield* threads.sendToThread({
         projectId: thread.projectId,
         commandId,
         messageId: MessageId.make(commandId),
         threadId: thread.id,
         ...sender,
         text: `Context for the Bot's answer to question request ${request.id}.`,
-        mode: "queue",
+        mode: "steer",
         attachments: [],
         createdBy: "agent",
-        creationSource: "mcp",
-      })
-      .pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning(
-            "The question was answered but its Bot context could not be sent.",
-            cause,
-          ),
-        ),
-      );
+        creationSource: "server",
+      });
+    }
   }
-  return result;
+  return yield* sender === undefined
+    ? dispatch
+    : dispatch.pipe(Effect.provideService(AnswerSender, sender));
 });

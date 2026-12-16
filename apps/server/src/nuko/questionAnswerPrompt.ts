@@ -30,12 +30,23 @@ export const nukoQuestionAnswerContext = (
               createdBy: "agent" as const,
               creationSource: "mcp" as const,
             };
+      const fields =
+        sender === undefined
+          ? undefined
+          : {
+              nukoBotTurn: sender.nukoBotTurn,
+              ...(sender.senderThreadId === undefined
+                ? {}
+                : { senderThreadId: sender.senderThreadId }),
+              ...(sender.linkedSender === undefined ? {} : { linkedSender: sender.linkedSender }),
+            };
       return {
         message: (text: string) => (sender === undefined ? {} : { text, ...sender }),
         live:
           sender === undefined || answers === undefined || !nukoAnswerAllowsText(driver)
             ? answers
             : annotateAnswer(answers, sender),
+        ...(fields === undefined ? {} : { sender: fields }),
       };
     }),
   );

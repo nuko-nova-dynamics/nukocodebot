@@ -13919,6 +13919,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
 
+      const answerContext = yield* nukoQuestionAnswerContext(answers, providerSession?.driver); // nuko:
       const now = yield* DateTime.now;
       const resolvedRequest = {
         ...runtimeRequest,
@@ -13927,6 +13928,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.decision === undefined ? {} : { decision: command.decision }),
         ...(command.feedback === undefined ? {} : { feedback: command.feedback }),
         ...(answers === undefined ? {} : { answers }),
+        ...(answerContext.sender === undefined
+          ? {}
+          : { nukoBotTurn: answerContext.sender.nukoBotTurn }), // nuko:
       };
       const emitEvent = emit(events, command);
       const requestNode = context.node;
@@ -13970,6 +13974,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             streaming: false,
             createdBy: userReply.createdBy,
             creationSource: userReply.creationSource,
+            ...(answerContext.sender === undefined ? {} : answerContext.sender), // nuko:
             createdAt: now,
             updatedAt: now,
           },
@@ -14009,6 +14014,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             attachments: [],
             createdBy: userReply.createdBy,
             creationSource: userReply.creationSource,
+            ...(answerContext.sender === undefined ? {} : answerContext.sender), // nuko:
           },
         });
       }
@@ -14083,7 +14089,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
         });
       }
-      const answerContext = yield* nukoQuestionAnswerContext(answers, providerSession?.driver); // nuko:
       if (runtimeRequest.responseCapability.type === "message") {
         if (resolvedNodeStatus === "cancelled") return;
         let dispatchMode: Extract<
