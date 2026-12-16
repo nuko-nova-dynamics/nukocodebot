@@ -3450,14 +3450,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const busyWorkspaceSession = nukoQueuedStart
         .staleSessions()
         .some((session) => busySessionIds.has(session.id)); // nuko:
+      const workspaceHoldTimedOut =
+        busyWorkspaceSession && options?.nukoForceWorkspaceStart === true; // nuko:
       // Nobody waits on a queued start to refuse it. A handoff runs in its own session, so a
       // busy one stays up; a restart resumes the busy session's native thread, so wait instead.
       // A fresh run resumes nothing, so it never waits.
       if (
         busySessionIds.size > 0 &&
         !freshContext &&
-        (switchPlan?.transition.type === "restart_and_resume" ||
-          (busyWorkspaceSession && options?.nukoForceWorkspaceStart !== true)) // nuko:
+        !workspaceHoldTimedOut && // nuko:
+        (switchPlan?.transition.type === "restart_and_resume" || busyWorkspaceSession) // nuko:
       ) {
         yield* Effect.logInfo(
           "Holding the queue: the replaced provider session still runs background work",
@@ -3465,17 +3467,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         yield* writeSystemEvents(
           projection.runs
-            .filter((run) => run.status === "queued" && run.queueHeld !== true)
+            .filter((run) => run.status === "queued" && run.queueHeld !== true) // nuko:
             .map((run) => ({
               type: "run.updated" as const,
               threadId,
               runId: run.id,
               providerInstanceId: run.providerInstanceId,
               occurredAt: now,
-              payload: { ...run, queueHeld: true, nukoWorkspaceHeld: true as const },
+              payload: busyWorkspaceSession // nuko:
+                ? { ...run, queueHeld: true, nukoWorkspaceHeld: true as const }
+                : nukoManualQueueHold(run),
             })),
         );
-        yield* nukoArmWorkspaceHoldTimer(threadId); // nuko:
+        if (busyWorkspaceSession) yield* nukoArmWorkspaceHoldTimer(threadId); // nuko:
         return;
       }
       const staleWorkspaceSessionIds = new Set(
@@ -3484,7 +3488,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const sessionsToDetach = releasableSessions.filter(
         (session) =>
           !busySessionIds.has(session.id) ||
-          (options?.nukoForceWorkspaceStart === true && staleWorkspaceSessionIds.has(session.id)), // nuko:
+          (workspaceHoldTimedOut && staleWorkspaceSessionIds.has(session.id)), // nuko:
       );
       const canResumeAcrossInstances =
         !freshContext &&
@@ -21085,7 +21089,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
           );
           continue;
-        }
+        } // nuko:
         const shell = yield* projectionStore
           .getThreadShell(threadId)
           .pipe(Effect.orElseSucceed(() => null));

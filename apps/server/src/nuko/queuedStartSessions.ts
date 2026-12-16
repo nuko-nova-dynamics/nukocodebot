@@ -51,13 +51,13 @@ export const nukoQueuedStartSessions = Effect.fn("Nuko.queuedStartSessions")(fun
             : latest,
         ).cwd
       : input.storedCheckpointScope?.cwd;
-  const workspaceMoved = recordedWorkspace !== undefined && recordedWorkspace !== executionCwd;
   const staleSessions = input.providerSessions.filter((session) => {
     if (session.status === "stopped" || session.status === "error") return false;
-    if (session.cwd === executionCwd) return false;
-    return recordedWorkspace !== undefined
-      ? workspaceMoved
-      : !session.capabilities.sessions.supportsMultipleProviderThreadsPerSession;
+    if (recordedWorkspace !== undefined) return recordedWorkspace !== executionCwd;
+    return (
+      session.cwd !== executionCwd &&
+      !session.capabilities.sessions.supportsMultipleProviderThreadsPerSession
+    );
   });
   const staleSessionIds = new Set(staleSessions.map((session) => session.id));
   return {

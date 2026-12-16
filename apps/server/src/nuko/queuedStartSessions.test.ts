@@ -101,3 +101,24 @@ it.effect("keeps the session cwd comparison for a session only one thread can us
     );
   }),
 );
+
+it.effect("replaces a shared session in the destination folder when the thread moves into it", () =>
+  Effect.gen(function* () {
+    const providerThreadId = ProviderThreadId.make("provider-thread:b-to-a");
+    const result = yield* start({
+      sessions: [session("session:shared-a", "/folder-a", true)],
+      scopes: [
+        scope("scope:b-to-a", providerThreadId, RunId.make("run:b-to-a:first"), "/folder-b"),
+      ],
+      storedCwd: "/folder-b",
+      executionCwd: "/folder-a",
+      providerThreadId,
+      queuedRunId: RunId.make("run:b-to-a:queued"),
+    });
+    assert.deepEqual(
+      result.staleSessions().map((candidate) => candidate.id),
+      ["session:shared-a"],
+    );
+    assert.isNull(result.reuseProviderSessionId(ProviderSessionId.make("session:shared-a")));
+  }),
+);
