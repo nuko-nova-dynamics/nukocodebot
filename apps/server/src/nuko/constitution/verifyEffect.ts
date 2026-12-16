@@ -454,8 +454,75 @@ export const nukoRegisterLaunchEffectProbe = Effect.fn("NukoVerifyEffect.registe
   },
 );
 
+const REMOTE_ITEM_HEAD_CHARS = 40_000;
+const REMOTE_ITEM_TAIL_CHARS = 16_000;
+const REMOTE_MARKER_WINDOW_CHARS = 1_000;
+const REMOTE_MARKER_CONTEXT_CHARS = 256;
+const REMOTE_ITEM_READS_PER_PAGE = 2;
+
+export interface RetainedItemText {
+  readonly text: string;
+  readonly trimmed: boolean;
+  readonly markers: ReadonlyArray<string>;
+}
+
+export const EMPTY_RETAINED_ITEM_TEXT: RetainedItemText = { text: "", trimmed: false, markers: [] };
+
+const markerChecks = (itemType: string): ReadonlyArray<(text: string) => boolean> =>
+  itemType === "command_execution"
+    ? [(text) => observationShowsExplicitFallback(nonPassingCommandOutput(text))]
+    : [observationShowsExplicitFallback, observationContradictsLiveClaim];
+
+const markerWindow = (text: string, matches: (text: string) => boolean): string | null => {
+  if (!matches(text)) return null;
+  for (let start = 0; start < text.length; start += REMOTE_MARKER_WINDOW_CHARS) {
+    const window = text.slice(start, start + 2 * REMOTE_MARKER_WINDOW_CHARS);
+    if (matches(window)) return window;
+  }
+  return null;
+};
+
+export const appendRetainedItemText = (
+  retained: RetainedItemText,
+  chunk: string,
+  itemType: string,
+): RetainedItemText => {
+  const text = retained.text + chunk;
+  if (text.length <= REMOTE_ITEM_HEAD_CHARS + REMOTE_ITEM_TAIL_CHARS) {
+    return { ...retained, text };
+  }
+  const dropEnd = text.length - REMOTE_ITEM_TAIL_CHARS;
+  const dropped = text.slice(
+    retained.trimmed
+      ? REMOTE_ITEM_HEAD_CHARS
+      : REMOTE_ITEM_HEAD_CHARS - REMOTE_MARKER_CONTEXT_CHARS,
+    dropEnd + REMOTE_MARKER_CONTEXT_CHARS,
+  );
+  const markers = [...retained.markers];
+  for (const matches of markerChecks(itemType)) {
+    if (markers.some(matches)) continue;
+    const window = markerWindow(dropped, matches);
+    if (window !== null) markers.push(window);
+  }
+  return {
+    text: text.slice(0, REMOTE_ITEM_HEAD_CHARS) + text.slice(dropEnd),
+    trimmed: true,
+    markers,
+  };
+};
+
+export const retainedItemTextForEvaluation = (retained: RetainedItemText): string =>
+  retained.trimmed
+    ? [
+        retained.text.slice(0, REMOTE_ITEM_HEAD_CHARS),
+        ...retained.markers,
+        retained.text.slice(REMOTE_ITEM_HEAD_CHARS),
+      ].join("\n")
+    : retained.text;
+
 type RemoteScanEntry = {
   item: OrchestratorMcpThreadTimelineItem;
+  retained: RetainedItemText;
   textOffset: number | null;
   refreshed: boolean;
 };
@@ -464,7 +531,9 @@ type RemoteScanProgress = {
   readonly entries: Array<RemoteScanEntry>;
   afterPosition: number;
   settled: boolean;
-  reachedEnd: boolean;
+  morePages: boolean;
+  atEnd: boolean;
+  itemReadsSincePage: number;
 };
 
 const isTerminalItemStatus = (status: string): boolean =>
@@ -514,7 +583,9 @@ export const makeLaunchEffectWatcher = (deps: {
       entries: [],
       afterPosition: -1,
       settled: false,
-      reachedEnd: false,
+      morePages: false,
+      atEnd: false,
+      itemReadsSincePage: 0,
     };
     remoteScanProgress.set(progressKey, progress);
     const read = (input: Omit<OrchestratorMcpThreadReadInput, "environmentId" | "threadId">) =>
@@ -526,68 +597,87 @@ export const makeLaunchEffectWatcher = (deps: {
         })
         .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scope));
     const scan: Effect.Effect<RemoteWorkerRead, OrchestratorMcpFailure> = Effect.gen(function* () {
+      progress.atEnd = false;
+      for (const entry of progress.entries) {
+        if (entry.textOffset === null && !isTerminalItemStatus(entry.item.status)) {
+          entry.refreshed = false;
+        }
+      }
       while (true) {
-        const partial = progress.entries.find((entry) => entry.textOffset !== null);
-        if (partial !== undefined) {
-          const offset = partial.textOffset ?? 0;
+        const pending =
+          progress.entries.find((entry) => entry.textOffset !== null) ??
+          progress.entries.find(
+            (entry) => !entry.refreshed && !isTerminalItemStatus(entry.item.status),
+          );
+        const pageDue =
+          progress.morePages && progress.itemReadsSincePage >= REMOTE_ITEM_READS_PER_PAGE;
+        if (pending !== undefined && !pageDue) {
+          if (pending.textOffset === null) pending.refreshed = true;
+          const offset = pending.textOffset ?? 0;
+          const wasTerminal = isTerminalItemStatus(pending.item.status);
           const result = yield* read({
-            itemId: partial.item.itemId,
+            itemId: pending.item.itemId,
             textOffset: offset,
             runLimit: 1,
           });
-          const part = result.items.find((candidate) => candidate.itemId === partial.item.itemId);
+          progress.itemReadsSincePage += 1;
+          if (!wasTerminal) progress.atEnd = false;
+          const part = result.items.find((candidate) => candidate.itemId === pending.item.itemId);
           if (part === undefined) {
-            progress.entries.splice(progress.entries.indexOf(partial), 1);
+            progress.entries.splice(progress.entries.indexOf(pending), 1);
             continue;
           }
           const next = part.textTruncated ? (part.nextTextOffset ?? null) : null;
-          partial.item = {
-            ...part,
-            text: (offset === 0 ? "" : (partial.item.text ?? "")) + (part.text ?? ""),
-          };
-          partial.textOffset = next !== null && next > offset ? next : null;
+          pending.item = part;
+          pending.retained = appendRetainedItemText(
+            offset === 0 ? EMPTY_RETAINED_ITEM_TEXT : pending.retained,
+            part.text ?? "",
+            part.type,
+          );
+          pending.textOffset = next !== null && next > offset ? next : null;
           continue;
         }
-        if (!progress.reachedEnd) {
-          const page = yield* read({
-            view: "activity",
-            limit: 100,
-            runLimit: 50,
-            afterPosition: progress.afterPosition,
-          });
-          progress.settled = page.thread.activeRunId === null;
+        if (pending === undefined && progress.atEnd) {
+          remoteScanProgress.delete(progressKey);
+          return {
+            kind: "ready" as const,
+            items: progress.entries.map((entry) =>
+              remoteTimelineItemForEvaluation({
+                ...entry.item,
+                text: retainedItemTextForEvaluation(entry.retained),
+              }),
+            ),
+            settled: progress.settled,
+          };
+        }
+        const page = yield* read({
+          view: "activity",
+          limit: 100,
+          runLimit: 50,
+          afterPosition: progress.afterPosition,
+        });
+        progress.itemReadsSincePage = 0;
+        progress.settled = page.thread.activeRunId === null;
+        const advanced =
+          page.items.length > 0 &&
+          (page.nextPosition === null || page.nextPosition > progress.afterPosition);
+        if (advanced) {
           for (const item of page.items) {
             progress.entries.push({
               item,
+              retained: appendRetainedItemText(
+                EMPTY_RETAINED_ITEM_TEXT,
+                item.text ?? "",
+                item.type,
+              ),
               textOffset: item.textTruncated ? (item.nextTextOffset ?? null) : null,
-              refreshed: false,
+              refreshed: true,
             });
           }
-          if (
-            !page.hasMore ||
-            page.nextPosition === null ||
-            page.nextPosition <= progress.afterPosition
-          ) {
-            progress.reachedEnd = true;
-          } else {
-            progress.afterPosition = page.nextPosition;
-          }
-          continue;
+          if (page.nextPosition !== null) progress.afterPosition = page.nextPosition;
         }
-        const stale = progress.entries.find(
-          (entry) => !entry.refreshed && !isTerminalItemStatus(entry.item.status),
-        );
-        if (stale !== undefined) {
-          stale.refreshed = true;
-          stale.textOffset = 0;
-          continue;
-        }
-        remoteScanProgress.delete(progressKey);
-        return {
-          kind: "ready" as const,
-          items: progress.entries.map((entry) => remoteTimelineItemForEvaluation(entry.item)),
-          settled: progress.settled,
-        };
+        progress.morePages = advanced && page.hasMore && page.nextPosition !== null;
+        progress.atEnd = !progress.morePages;
       }
     });
     return scan.pipe(

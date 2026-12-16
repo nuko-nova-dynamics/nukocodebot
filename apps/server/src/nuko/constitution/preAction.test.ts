@@ -24,11 +24,14 @@ import {
   recordTurnObservation,
 } from "./turnObservations.ts";
 import {
+  appendRetainedItemText,
   createHydratedLaunchEffectProbeStore,
+  EMPTY_RETAINED_ITEM_TEXT,
   evaluateWorkerEffectItems,
   extractLaunchEffectExpectation,
   makeLaunchEffectWatcher,
   nukoRegisterLaunchEffectProbe,
+  retainedItemTextForEvaluation,
 } from "./verifyEffect.ts";
 import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "../owner.ts";
@@ -1574,6 +1577,218 @@ describe("Nuko pre-action checks & verifyEffect", () => {
         expect(store.listPending()).toHaveLength(0);
         expect(wakes).toHaveLength(1);
         expect(wakes[0]).toContain("verifyEffect mismatch");
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("reads past the last known page before a resumed scan commits a verdict", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const started = "$ instabox exec box -- vp test run\n";
+      let completed = false;
+      let stall: "pages" | "items" | null = "pages";
+      const timeline = () => [
+        {
+          position: 1,
+          item: {
+            itemId: "cmd-last-page",
+            type: "command_execution",
+            status: completed ? "completed" : "running",
+            title: null,
+            text: completed ? `${started}PASS all tests` : started,
+            textTruncated: false,
+            ...(completed ? { exitCode: 0 } : {}),
+          },
+        },
+        {
+          position: 2,
+          item: {
+            itemId: "msg-started",
+            type: "assistant_message",
+            status: "completed",
+            title: null,
+            text: "Started the suite on the box.",
+            textTruncated: false,
+          },
+        },
+        ...(completed
+          ? [
+              {
+                position: 3,
+                item: {
+                  itemId: "msg-fallback",
+                  type: "assistant_message",
+                  status: "completed",
+                  title: null,
+                  text: "The box stopped responding, so I fell back to running the suite locally.",
+                  textTruncated: false,
+                },
+              },
+            ]
+          : []),
+      ];
+      const page = (rows: ReturnType<typeof timeline>, hasMore: boolean) => ({
+        thread: { activeRunId: null },
+        items: rows.map((row) => row.item),
+        recentRuns: [],
+        nextPosition: rows.at(-1)?.position ?? null,
+        hasMore,
+      });
+      const readThread = (read: { readonly itemId?: string; readonly afterPosition?: number }) =>
+        Effect.gen(function* () {
+          if (read.itemId !== undefined) {
+            if (stall === "items") return yield* Effect.never;
+            return page(
+              timeline().filter((row) => row.item.itemId === read.itemId),
+              false,
+            );
+          }
+          if (stall === "pages" && (read.afterPosition ?? -1) >= 1) return yield* Effect.never;
+          const after = timeline().filter((row) => row.position > (read.afterPosition ?? -1));
+          return page(after.slice(0, 1), after.length > 1);
+        });
+      const register = (
+        store: Effect.Success<ReturnType<typeof createHydratedLaunchEffectProbeStore>>,
+        workerId: string,
+      ) =>
+        store.register({
+          workerThreadId: ThreadId.make(workerId),
+          workerEnvironmentId: EnvironmentId.make("env-box-last-page"),
+          botThreadId: ThreadId.make("bot-remote-last-page"),
+          workerTitle: "Remote suite",
+          expectation: { kind: "instabox", expectedBoxCount: null },
+        });
+
+      const resumedStore = yield* createHydratedLaunchEffectProbeStore(sql);
+      yield* register(resumedStore, "worker-last-page-resumed");
+      const resumedWakes: Array<string> = [];
+      const resumed = remoteProbeWatcher({
+        store: resumedStore,
+        wakes: resumedWakes,
+        remoteTimeoutMs: 1_000,
+        readThread,
+      });
+      for (const phase of ["pages", "items"] as const) {
+        stall = phase;
+        const fiber = yield* resumed.check().pipe(Effect.forkChild);
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("2 seconds");
+        yield* Fiber.join(fiber);
+        expect(resumedStore.listPending()).toHaveLength(1);
+      }
+
+      stall = null;
+      completed = true;
+      yield* resumed.check();
+
+      const freshStore = yield* createHydratedLaunchEffectProbeStore(sql);
+      yield* register(freshStore, "worker-last-page-fresh");
+      const freshWakes: Array<string> = [];
+      yield* remoteProbeWatcher({ store: freshStore, wakes: freshWakes, readThread }).check();
+
+      expect(freshWakes).toHaveLength(1);
+      expect(freshWakes[0]).toContain("verifyEffect mismatch");
+      expect(resumedWakes).toHaveLength(1);
+      expect(resumedWakes[0]).toContain("verifyEffect mismatch");
+      expect(resumedStore.listPending()).toHaveLength(0);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "reads the next page while a command's output keeps growing and keeps its text bounded",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* createHydratedLaunchEffectProbeStore(sql);
+        yield* store.register({
+          workerThreadId: ThreadId.make("worker-remote-growing"),
+          workerEnvironmentId: EnvironmentId.make("env-box-growing"),
+          botThreadId: ThreadId.make("bot-remote-growing"),
+          workerTitle: "Remote suite",
+          expectation: { kind: "instabox", expectedBoxCount: null },
+        });
+        const lines = (from: number, count: number) =>
+          Array.from({ length: count }, (_, index) => `build step ${from + index}\n`).join("");
+        const fullText =
+          "$ instabox exec box -- vp test run\n" +
+          lines(0, 6_000) +
+          "Fell back to local execution.\n" +
+          lines(6_000, 6_000);
+        const chunk = 20_000;
+        let available = chunk;
+        let pageTwoReads = 0;
+        const wakes: Array<string> = [];
+        const watcher = remoteProbeWatcher({
+          store,
+          wakes,
+          remoteTimeoutMs: 1_000,
+          readThread: (read) =>
+            Effect.sleep("300 millis").pipe(
+              Effect.map(() => {
+                if (read.itemId !== undefined) {
+                  available = Math.min(fullText.length, available + 2 * chunk);
+                  const offset = read.textOffset ?? 0;
+                  const end = Math.min(offset + chunk, available);
+                  const done = available === fullText.length;
+                  return remoteReadResult({
+                    items: [
+                      {
+                        itemId: "cmd-growing",
+                        type: "command_execution",
+                        status: done ? "completed" : "running",
+                        title: null,
+                        text: fullText.slice(offset, end),
+                        textTruncated: end < available,
+                        ...(end < available ? { nextTextOffset: end } : {}),
+                        ...(done ? { exitCode: 0 } : {}),
+                      },
+                    ],
+                  });
+                }
+                if ((read.afterPosition ?? -1) < 5) {
+                  return remoteReadResult({
+                    items: [
+                      {
+                        itemId: "cmd-growing",
+                        type: "command_execution",
+                        status: "running",
+                        title: null,
+                        text: fullText.slice(0, chunk),
+                        textTruncated: true,
+                        nextTextOffset: chunk,
+                      },
+                    ],
+                    hasMore: true,
+                  });
+                }
+                pageTwoReads += 1;
+                return remoteReadResult({ items: [] });
+              }),
+            ),
+        });
+
+        for (let pass = 1; pass <= 10; pass += 1) {
+          const fiber = yield* watcher.check().pipe(Effect.forkChild);
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("2 seconds");
+          yield* Fiber.join(fiber);
+          if (pass === 2) expect(pageTwoReads).toBeGreaterThan(0);
+        }
+
+        expect(wakes).toHaveLength(1);
+        expect(wakes[0]).toContain("verifyEffect mismatch");
+
+        let retained = EMPTY_RETAINED_ITEM_TEXT;
+        for (let offset = 0; offset < fullText.length; offset += chunk) {
+          retained = appendRetainedItemText(
+            retained,
+            fullText.slice(offset, offset + chunk),
+            "command_execution",
+          );
+        }
+        const kept = retainedItemTextForEvaluation(retained);
+        expect(fullText.length).toBeGreaterThan(150_000);
+        expect(kept.length).toBeLessThan(61_000);
+        expect(kept).toContain("Fell back to local execution.");
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
