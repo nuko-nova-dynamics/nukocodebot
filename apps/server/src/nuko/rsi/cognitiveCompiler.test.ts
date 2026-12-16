@@ -1004,6 +1004,7 @@ describe("EXP-006 Native Cognitive Compiler v1", () => {
         const deletedIds: Array<string> = [];
         const stubScheduledTasks = Layer.succeed(
           ScheduledTaskService.ScheduledTaskService,
+          // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- grandfathered when upstream #56221 widened the rule; migrate to Story.make
           ScheduledTaskService.ScheduledTaskService.of({
             list: () => Effect.succeed({ tasks: [] }),
             find: () => Effect.succeed(null),
