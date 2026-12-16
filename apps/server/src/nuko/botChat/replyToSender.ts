@@ -109,14 +109,27 @@ export const nukoRunAnswerText = (
   runTurnItems: ReadonlyArray<OrchestrationV2TurnItem>,
 ) => {
   const notAnswers = nonAnswerMessageIds(runTurnItems);
-  // The answer is what the turn that completed wrote, not text a cut-off turn left behind.
-  const answers = messages.filter(
-    (message) =>
-      message.runId === runId &&
-      message.role === "assistant" &&
-      message.text.trim() !== "" &&
-      !notAnswers.has(message.id),
+  const ordinals = new Map(
+    runTurnItems.flatMap((item) =>
+      item.type === "assistant_message" ? [[item.messageId, item.ordinal] as const] : [],
+    ),
   );
+  // The answer is what the turn that completed wrote, not text a cut-off turn left behind.
+  const answers = messages
+    .filter(
+      (message) =>
+        message.runId === runId &&
+        message.role === "assistant" &&
+        message.text.trim() !== "" &&
+        !notAnswers.has(message.id),
+    )
+    .toSorted((left, right) => {
+      const leftOrdinal = ordinals.get(left.id);
+      const rightOrdinal = ordinals.get(right.id);
+      return leftOrdinal !== undefined && rightOrdinal !== undefined
+        ? leftOrdinal - rightOrdinal
+        : 0;
+    });
   const finals = new Set(
     runTurnItems.flatMap((item) =>
       item.type === "assistant_message" && item.phase === "final_answer" ? [item.messageId] : [],
@@ -192,13 +205,14 @@ type Request = {
   readonly asker: Asker;
   readonly ownerRelay: boolean;
   readonly parts: string[];
+  progress?: string;
 };
 
 // A provider can finish an answer and accept a steer in the same run. Use turn order, not
 // message timestamps (a steer can be written while the previous answer is still streaming).
 function repliesByRequest(
   self: ThreadId,
-  run: OrchestrationV2Run,
+  runs: readonly OrchestrationV2Run[],
   messages: readonly OrchestrationV2ConversationMessage[],
   items: readonly OrchestrationV2TurnItem[],
 ) {
@@ -283,46 +297,66 @@ function repliesByRequest(
     flush();
     for (const key of answered) pending.delete(key);
   };
-  const current = items
-    .filter((item) => item.runId === run.id)
-    .sort((a, b) => a.ordinal - b.ordinal);
-  const positions = new Map(
-    current.flatMap((item) =>
-      item.type === "user_message" || item.type === "assistant_message"
-        ? [[item.messageId, item.ordinal] as const]
-        : [],
-    ),
-  );
-  const ordered = messages.filter((message) => message.runId === run.id);
-  if (ordered.every((message) => positions.has(message.id))) {
-    ordered.sort((a, b) => positions.get(a.id)! - positions.get(b.id)!);
-  }
-  for (const message of messages) {
-    if (message.runId !== run.id && message.role === "user") ask(message);
-  }
-  let start = -Infinity;
-  let segment: OrchestrationV2ConversationMessage[] = [];
-  const finish = (end: number) => {
-    if (segment.length === 0) return;
-    const text = nukoRunAnswerText(
-      run.id,
-      segment,
-      current.filter(
-        (item) => (item.ordinal >= start && item.ordinal < end) || item.ordinal === undefined,
+  const lastRun = runs.at(-1);
+  for (const run of runs) {
+    const current = items
+      .filter((item) => item.runId === run.id)
+      .sort((a, b) => a.ordinal - b.ordinal);
+    const positions = new Map(
+      current.flatMap((item) =>
+        item.type === "user_message" || item.type === "assistant_message"
+          ? [[item.messageId, item.ordinal] as const]
+          : [],
       ),
     );
-    if (text !== undefined) answer(text);
-    segment = [];
-  };
-  for (const message of ordered) {
-    if (message.role === "user") {
-      const position = positions.get(message.id) ?? -Infinity;
-      finish(position);
-      start = position;
-      ask(message);
-    } else segment.push(message);
+    const ordered = messages.filter((message) => message.runId === run.id);
+    if (ordered.every((message) => positions.has(message.id))) {
+      ordered.sort((a, b) => positions.get(a.id)! - positions.get(b.id)!);
+    }
+    let start = -Infinity;
+    let segment: OrchestrationV2ConversationMessage[] = [];
+    const finish = (end: number) => {
+      if (segment.length === 0) return;
+      const text = nukoRunAnswerText(
+        run.id,
+        segment,
+        current.filter(
+          (item) => (item.ordinal >= start && item.ordinal < end) || item.ordinal === undefined,
+        ),
+      );
+      if (run === lastRun && pending.size === 1) {
+        const only = pending.values().next().value;
+        const progress =
+          only === undefined
+            ? undefined
+            : runProgressText(
+                segment,
+                current.filter(
+                  (item) =>
+                    (item.ordinal >= start && item.ordinal < end) || item.ordinal === undefined,
+                ),
+              );
+        if (only !== undefined && progress !== undefined) only.progress = progress;
+      }
+      if (text !== undefined) answer(text);
+      segment = [];
+    };
+    for (const message of ordered) {
+      if (message.role === "user") {
+        const position = positions.get(message.id) ?? -Infinity;
+        finish(position);
+        start = position;
+        ask(message);
+      } else segment.push(message);
+    }
+    if (run === lastRun) finish(Infinity);
+    if (run !== lastRun) {
+      const unresolved = new Set(pending.values());
+      for (const [key, request] of requests) {
+        if (!unresolved.has(request)) requests.delete(key);
+      }
+    }
   }
-  finish(Infinity);
   return [...requests.values()];
 }
 
@@ -352,7 +386,37 @@ const plain = (text: string) => text.replace(/\s+/g, " ").trim();
 const continues = (run: OrchestrationV2Run) =>
   run.restartContinuationOfRunId ??
   run.usageLimitContinuationOfRunId ??
-  run.manualContinuationOfRunId;
+  run.manualContinuationOfRunId ??
+  run.backgroundContinuationOfRunId;
+
+const runProgressText = (
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+  runTurnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+) => {
+  const incomplete = new Set(
+    runTurnItems.flatMap((item) =>
+      item.type === "assistant_message" && item.status !== "completed" ? [item.messageId] : [],
+    ),
+  );
+  const ordinals = new Map(
+    runTurnItems.flatMap((item) =>
+      item.type === "assistant_message" ? [[item.messageId, item.ordinal] as const] : [],
+    ),
+  );
+  return messages
+    .filter(
+      (message) =>
+        message.role === "assistant" && message.text.trim() !== "" && !incomplete.has(message.id),
+    )
+    .toSorted((left, right) => {
+      const leftOrdinal = ordinals.get(left.id);
+      const rightOrdinal = ordinals.get(right.id);
+      return leftOrdinal !== undefined && rightOrdinal !== undefined
+        ? leftOrdinal - rightOrdinal
+        : 0;
+    })
+    .at(-1)?.text;
+};
 
 const effectFor = (run: { readonly runId: RunId; readonly threadId: ThreadId }) =>
   ({
@@ -386,6 +450,7 @@ const owedReplies = (sql: SqlClient, runs: ReadonlyArray<OrchestrationV2Run>) =>
         json_extract(run.payload_json, '$.restartContinuationOfRunId') IS NOT NULL
         OR json_extract(run.payload_json, '$.usageLimitContinuationOfRunId') IS NOT NULL
         OR json_extract(run.payload_json, '$.manualContinuationOfRunId') IS NOT NULL
+        OR json_extract(run.payload_json, '$.backgroundContinuationOfRunId') IS NOT NULL
         OR EXISTS (
           SELECT 1 FROM orchestration_v2_projection_messages AS message
           WHERE message.run_id = run.run_id
@@ -447,6 +512,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     // Stop and Resume can repeat without limit, so it walks back to the first turn; a run seen
     // twice ends the walk.
     const seen = new Set<RunId>();
+    let from: OrchestrationV2Run | undefined;
     for (let next: RunId | undefined = runId; next !== undefined && !seen.has(next);) {
       const wanted: RunId = next;
       seen.add(wanted);
@@ -454,8 +520,15 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       const found = runs.find((candidate) => candidate.id === wanted);
       // A turn that completed answered its own askers, unless a restart cut the background work it
       // awaited: its continuation carries that work and the answer.
-      if (found === undefined || (chain.length > 0 && runOutcome(found) === "completed")) break;
+      if (
+        found === undefined ||
+        (from !== undefined &&
+          runOutcome(found) === "completed" &&
+          from.backgroundContinuationOfRunId !== found.id)
+      )
+        break;
       chain.push(found);
+      from = found;
       next = continues(found);
     }
     const run = chain[0];
@@ -494,7 +567,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     const messages = records.messages.filter(
       (message) => !unread.has(message.id) && !prompts.has(message.id),
     );
-    const recipients = repliesByRequest(bot.id, run, messages, turnItems);
+    const recipients = repliesByRequest(bot.id, chain.toReversed(), messages, turnItems);
     if (recipients.length === 0) return;
     const starter = messages.find((message) => message.id === chain.at(-1)!.userMessageId);
     const startedBy =
@@ -532,14 +605,15 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         ? `read it with t3_thread_read, threadId ${bot.id}`
         : `read it with t3_thread_read, threadId ${bot.id}, environmentId ${linked.environmentId}`;
     // A turn of only tool calls still ends, and the thread that asked still needs to hear it did.
-    const textFor = (asker: Asker, reply: string | undefined) => {
+    const textFor = (asker: Asker, reply: string | undefined, progress: string | undefined) => {
       const recipientId = asker.key;
       const read = readFor(asker);
       const how = startedBy === recipientId ? "started" : "joined";
+      const wrote = reply ?? progress;
       if (stillWorking)
-        return reply === undefined
+        return wrote === undefined
           ? `${bot.title} ended the turn your message ${how} while work it started still runs, so ${read} once that work is done.`
-          : `${bot.title} ended the turn your message started while work it started still runs. What it wrote so far:\n\n${nukoClip(reply, REPLY_TEXT_MAX)}`;
+          : `${bot.title} ended the turn your message started while work it started still runs. What it wrote so far:\n\n${nukoClip(wrote, REPLY_TEXT_MAX)}`;
       // A single unaddressed answer to simultaneous requests cannot safely be copied to all.
       if (
         reply === undefined &&
@@ -585,11 +659,12 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       asker,
       ownerRelay,
       parts,
+      progress,
     }: Request) {
       const reply = parts.length === 0 ? undefined : parts.join("\n\n");
       if (reply !== undefined && sentToAsker(asker).some((text) => plain(text) === plain(reply)))
         return;
-      const text = textFor(asker, reply);
+      const text = textFor(asker, reply, progress);
       if (asker.environmentId !== undefined) return yield* deliverLinked(asker, text);
       const recipientId = asker.threadId;
       const recipient = yield* threads.getThreadShell(recipientId);
