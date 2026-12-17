@@ -545,6 +545,31 @@ it.layer(layerTest)("wakes that report background work from several turns", (it)
     }).pipe(Effect.scoped),
   );
 
+  // Regression for #184
+  it.effect("#184 keeps a mixed wake's final answer when the owner joins after it", () =>
+    Effect.gen(function* () {
+      const { bot, owner, mail } = yield* setUp("joined-after-answer");
+      const { wake } = yield* wakeReporting(
+        bot,
+        [owner, mail],
+        'Command "eval.py" and command "repeat.py" finished',
+        [
+          { reply: "Checking the mail routine's inbox first." },
+          { command: "mail check" },
+          { reply: finalReply },
+        ],
+      );
+      yield* joins(bot, wake, "owner", 10);
+      const shown = yield* shownFor(bot, wake);
+      assert.deepEqual(
+        { notified: shown.notified, shownToOwner: shown.shownToOwner },
+        { notified: [finalReply], shownToOwner: finalReply },
+      );
+      yield* writeSteps(bot, wake, [{ reply: "The fees match." }], 11);
+      assert.deepEqual((yield* shownFor(bot, wake)).notified, ["The fees match."]);
+    }).pipe(Effect.scoped),
+  );
+
   // Regression for #178
   it.effect("#178 keeps a mixed wake's progress off the Bot list until the owner joins it", () =>
     Effect.gen(function* () {

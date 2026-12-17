@@ -268,19 +268,49 @@ export interface NukoAnsweredCard {
   readonly requestId: string;
   readonly runId: string | null;
   readonly responseMode?: "message" | undefined;
+  readonly answerQueued?: true | undefined;
   readonly answeredAt: string;
+}
+
+export function nukoQueuedCardAnswerIds(
+  rows: ReadonlyArray<{ readonly item: OrchestrationV2TurnItem }>,
+): ReadonlySet<string> {
+  return new Set(
+    rows.flatMap(({ item }) =>
+      item.type === "user_message" &&
+      item.inputIntent === "queued_turn" &&
+      item.status === "pending" &&
+      item.messageId.startsWith("async-answer:")
+        ? [item.messageId]
+        : [],
+    ),
+  );
+}
+
+export function nukoWithQueuedCardAnswer<Entry extends object>(
+  entry: Entry,
+  item: OrchestrationV2TurnItem,
+  queuedAnswerIds: ReadonlySet<string>,
+): Entry & { readonly nukoAnswerQueued?: true } {
+  return item.type === "user_input_request" &&
+    item.questionAnswer !== undefined &&
+    queuedAnswerIds.has(`async-answer:${item.questionAnswer.requestId}`)
+    ? { ...entry, nukoAnswerQueued: true }
+    : entry;
 }
 
 export function nukoAnsweredCard(
   item: OrchestrationV2TurnItem,
   runId: string | null,
   createdAt: string,
+  answerQueued?: true | undefined,
 ): NukoAnsweredCard | null {
   if (item.type !== "user_input_request" || item.questionAnswer === undefined) return null;
   return {
     requestId: item.questionAnswer.requestId,
     runId,
     responseMode: item.responseMode,
+    answerQueued,
     answeredAt:
       item.responseMode === "message"
         ? DateTime.formatIso(item.completedAt ?? item.updatedAt)
@@ -289,10 +319,13 @@ export function nukoAnsweredCard(
 }
 
 export function nukoCardAnswerJoinsRun(
-  card: Pick<NukoAnsweredCard, "requestId" | "responseMode">,
+  card: Pick<NukoAnsweredCard, "requestId" | "responseMode" | "answerQueued">,
   answerMessageIds: ReadonlySet<string>,
 ): boolean {
-  return card.responseMode !== "message" || !answerMessageIds.has(`async-answer:${card.requestId}`);
+  return (
+    card.responseMode !== "message" ||
+    (card.answerQueued !== true && !answerMessageIds.has(`async-answer:${card.requestId}`))
+  );
 }
 
 export function nukoCardAnswerScan(answerMessageIds: ReadonlySet<string>) {
@@ -509,6 +542,15 @@ export function nukoExtractPeerChat(
     return { kind: "other" };
   };
 
+  const settledFinalAnswerId = (runId: string) => {
+    const candidate = finalAnswerByRun.get(runId);
+    if (candidate === undefined || peerReplyPeerById.has(candidate.id)) return undefined;
+    const settled = runHasPhaseLabel.has(runId)
+      ? candidate.phase === "final_answer"
+      : !candidate.followedByWork;
+    return settled ? candidate.id : undefined;
+  };
+
   const noteWork = (runId: string | null | undefined) => {
     if (runId == null) {
       pendingAnswerByRun.clear();
@@ -547,8 +589,12 @@ export function nukoExtractPeerChat(
         }
         const peerKey = peerKeyByEntryId.get(entry.id);
         if (isBotChatReplyInput({ ...entry, id: entry.messageId })) {
+          if (finalAnswerOnly(runId) && !humanJoinedRunIds.has(runId)) {
+            const answerId = settledFinalAnswerId(runId);
+            if (answerId === undefined) lastHumanCandidateByRun.delete(runId);
+            else lastHumanCandidateByRun.set(runId, answerId);
+          }
           humanJoinedRunIds.add(runId);
-          if (finalAnswerOnly(runId)) lastHumanCandidateByRun.delete(runId);
           ownerByRun.set(runId, { kind: "human" });
           unansweredHumanRunIds.add(runId);
           lastHumanFinalAnswerByRun.delete(runId);
@@ -650,16 +696,8 @@ export function nukoExtractPeerChat(
       finalAnswerOnly(runId) &&
       !humanJoinedRunIds.has(runId)
     ) {
-      const candidate = finalAnswerByRun.get(runId);
-      if (
-        candidate !== undefined &&
-        (runHasPhaseLabel.has(runId)
-          ? candidate.phase === "final_answer"
-          : !candidate.followedByWork) &&
-        !peerReplyPeerById.has(candidate.id)
-      ) {
-        humanFinalReplyIds.add(candidate.id);
-      }
+      const answerId = settledFinalAnswerId(runId);
+      if (answerId !== undefined) humanFinalReplyIds.add(answerId);
     } else if (owner.kind === "human" || owner.kind === "setup") {
       const finalId = lastHumanCandidateByRun.get(runId);
       if (finalId !== undefined && !peerReplyPeerById.has(finalId)) {

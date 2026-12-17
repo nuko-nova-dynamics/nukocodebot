@@ -321,7 +321,6 @@ export function nukoRunHumanRepliesFromTurnItems(
         owner = "human";
         humanUnanswered = true;
         finalAnswerOnly = false;
-        finalAnswer = undefined;
       } else if (next === "peer") {
         if (!(owner === "human" && humanUnanswered && isBotLinkedWorkerMessage(user))) {
           owner = "peer";
@@ -335,7 +334,6 @@ export function nukoRunHumanRepliesFromTurnItems(
       owner = "human";
       humanUnanswered = true;
       finalAnswerOnly = false;
-      finalAnswer = undefined;
     } else if (isCompletedSendToUserItem(item)) {
       if (owner === "human") humanUnanswered = false;
     } else if (item.type === "notification") {
@@ -345,7 +343,7 @@ export function nukoRunHumanRepliesFromTurnItems(
         owner = replyOwner;
         humanUnanswered = owner === "human";
         finalAnswerOnly &&= owner !== "human";
-        finalAnswer = undefined;
+        if (owner !== "human") finalAnswer = undefined;
       } else if (owner === undefined) {
         owner = "other";
       }
@@ -367,6 +365,7 @@ export function nukoRunHumanRepliesFromTurnItems(
       }
       shown.push(reply);
       humanUnanswered = false;
+      finalAnswer = undefined;
     }
   }
   if (finalAnswer !== undefined) shown.push(finalAnswer);

@@ -357,6 +357,7 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
           item,
           activity.runId ?? item.runId ?? null,
           activity.createdAt,
+          activity.nukoAnswerQueued,
         );
         if (card !== null) {
           answers.add(result, card);
@@ -673,18 +674,26 @@ export function createBotFeedDeriver() {
     // Turns the user did not start or join answer only through `send_to_user`.
     const chatRunIds = new Set<string>(input.chatRunIds);
     const answerMessageIds = answerMessageIdsOf(feed);
-    const cardAnswerJoinsRun = (item: OrchestrationV2TurnItem) =>
-      item.type === "user_input_request" &&
-      item.questionAnswer !== undefined &&
-      nukoCardAnswerJoinsRun(
-        { requestId: item.questionAnswer.requestId, responseMode: item.responseMode },
-        answerMessageIds,
+    const cardAnswerJoinsRun = (activity: ThreadFeedActivity) => {
+      const item = activity.projectedItem.item;
+      return (
+        item.type === "user_input_request" &&
+        item.questionAnswer !== undefined &&
+        nukoCardAnswerJoinsRun(
+          {
+            requestId: item.questionAnswer.requestId,
+            responseMode: item.responseMode,
+            answerQueued: activity.nukoAnswerQueued,
+          },
+          answerMessageIds,
+        )
       );
+    };
     for (const entry of feed) {
       if (entry.type === "activity-group") {
         for (const activity of entry.activities) {
           const item = activity.projectedItem.item;
-          if (cardAnswerJoinsRun(item)) {
+          if (cardAnswerJoinsRun(activity)) {
             const answerRunId = activity.runId ?? item.runId;
             if (answerRunId) chatRunIds.add(answerRunId);
           }
@@ -826,7 +835,7 @@ export function createBotFeedDeriver() {
           const item = activity.projectedItem.item;
           if (item.type === "user_input_request" && item.questionAnswer !== undefined) {
             const answerRunId = activity.runId ?? item.runId;
-            if (answerRunId && cardAnswerJoinsRun(item)) {
+            if (answerRunId && cardAnswerJoinsRun(activity)) {
               humanSeenInWindow.add(answerRunId);
               humanJoinedRuns.add(answerRunId);
             }
