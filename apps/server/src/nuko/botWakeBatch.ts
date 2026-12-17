@@ -431,11 +431,14 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
     `;
     return batch;
   }),
-  told: (botThreadId: ThreadId, key: string, at: number) =>
+  told: (botThreadId: ThreadId, key: string, at: number, ended: BatchMember) =>
     sql`
       INSERT OR IGNORE INTO nuko_bot_wakes (
-        wake_key, bot_thread_id, text, notification_json, queued_at, sent_at
-      ) VALUES (${key}, ${botThreadId}, '', '{}', ${at}, ${at})
+        wake_key, bot_thread_id, text, notification_json, queued_at, sent_at,
+        worker_key, subject_key, is_terminal
+      ) VALUES (
+        ${key}, ${botThreadId}, '', '{}', ${at}, ${at}, ${workerKey(ended)}, ${workerKey(ended)}, 1
+      )
     `.pipe(Effect.asVoid),
   sent: (batchId: string, at: number) =>
     sql`

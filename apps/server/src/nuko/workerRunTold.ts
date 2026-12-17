@@ -1,7 +1,15 @@
-import type { EnvironmentId, NodeId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  type EnvironmentId,
+  type NodeId,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type { SqlClient } from "effect/sql/SqlClient";
+
+import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
 
 export type WorkerRunTold =
   | {
@@ -18,6 +26,7 @@ const WORKER_REPORT_WINDOW_MS = 30_000;
 const LINKED_CLOCK_SLACK_MS = 5_000;
 
 const TERMINAL_TASK_STATUSES = new Set(["completed", "failed", "cancelled", "interrupted"]);
+const PENDING_BOT_RUN_STATUSES = new Set(["queued", "preparing", "starting"]);
 
 export interface WorkerRun {
   readonly botThreadId: ThreadId;
@@ -35,40 +44,88 @@ export const workerEndWakeKey = (run: WorkerRun) =>
     ? `run:${run.runId}:${run.botThreadId}`
     : JSON.stringify([run.environmentId, run.threadId, run.botThreadId, `run:${run.runId}`]);
 
-const remoteDelegatedTasksOfRun = (sql: SqlClient, run: WorkerRun) =>
-  run.local
-    ? Effect.succeed([])
-    : sql<{ readonly taskId: NodeId; readonly status: string; readonly delivery: string | null }>`
-        SELECT subagent_id AS taskId, status, completion_delivery_state AS delivery
-        FROM orchestration_v2_projection_subagents
-        WHERE thread_id = ${run.botThreadId}
-          AND json_extract(payload_json, '$.remoteChild.environmentId') = ${run.environmentId}
-          AND json_extract(payload_json, '$.remoteChild.threadId') = ${run.threadId}
-          AND json_extract(payload_json, '$.remoteChild.runId')
-            IN (${run.watchedRunId ?? run.runId}, ${run.runId})
-      `;
+const epochMs = (iso: string | null | undefined) => {
+  if (iso == null) return undefined;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : undefined;
+};
+
+const remoteDelegatedTasksOfRun = Effect.fn("Nuko.remoteDelegatedTasksOfRun")(function* (
+  sql: SqlClient,
+  run: WorkerRun,
+) {
+  if (run.local) return [];
+  const rows = yield* sql<{
+    readonly taskId: NodeId;
+    readonly status: string;
+    readonly delivery: string | null;
+    readonly taskRunId: RunId | null;
+    readonly taskCompletedAt: string | null;
+  }>`
+    SELECT subagent_id AS taskId, status, completion_delivery_state AS delivery,
+      json_extract(payload_json, '$.remoteChild.runId') AS taskRunId,
+      json_extract(payload_json, '$.completedAt') AS taskCompletedAt
+    FROM orchestration_v2_projection_subagents
+    WHERE thread_id = ${run.botThreadId}
+      AND json_extract(payload_json, '$.remoteChild.environmentId') = ${run.environmentId}
+      AND json_extract(payload_json, '$.remoteChild.threadId') = ${run.threadId}
+      AND json_extract(payload_json, '$.remoteChild.runId')
+        IN (${run.watchedRunId ?? run.runId}, ${run.runId})
+  `;
+  const runEnded = epochMs(run.completedAt);
+  return rows.filter((task) => {
+    if (task.taskRunId === run.runId) return true;
+    const taskEnded = epochMs(task.taskCompletedAt);
+    return (
+      taskEnded === undefined ||
+      (runEnded !== undefined && taskEnded >= runEnded - LINKED_CLOCK_SLACK_MS)
+    );
+  });
+});
 
 const isoAt = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
-const workerMessagesAtRunEnd = (sql: SqlClient, run: WorkerRun) => {
-  if (run.startedAt == null || run.completedAt == null) return Effect.succeed([]);
-  const started = Date.parse(run.startedAt);
-  const completed = Date.parse(run.completedAt);
-  if (!Number.isFinite(started) || !Number.isFinite(completed)) return Effect.succeed([]);
+const workerMessagesAtRunEnd = Effect.fn("Nuko.workerMessagesAtRunEnd")(function* (
+  sql: SqlClient,
+  run: Pick<
+    WorkerRun,
+    "botThreadId" | "local" | "environmentId" | "threadId" | "startedAt" | "completedAt"
+  >,
+) {
+  const started = epochMs(run.startedAt);
+  const completed = epochMs(run.completedAt);
+  if (started === undefined || completed === undefined) return { accepted: [], pending: false };
   const from = isoAt(Math.max(started, completed - WORKER_REPORT_WINDOW_MS));
   const to = isoAt(completed + LINKED_CLOCK_SLACK_MS);
-  return sql<{ readonly botRunId: RunId | null }>`
-    SELECT run_id AS botRunId FROM orchestration_v2_projection_messages
-    WHERE thread_id = ${run.botThreadId} AND role = 'user'
-      AND created_at >= ${from} AND created_at <= ${to}
+  const rows = yield* sql<{
+    readonly botRunId: RunId;
+    readonly botRunStatus: string | null;
+    readonly botRunStarted: number;
+  }>`
+    SELECT message.run_id AS botRunId, bot_run.status AS botRunStatus,
+      json_extract(bot_run.payload_json, '$.startedAt') IS NOT NULL AS botRunStarted
+    FROM orchestration_v2_projection_messages AS message
+    LEFT JOIN orchestration_v2_projection_runs AS bot_run ON bot_run.run_id = message.run_id
+    WHERE message.thread_id = ${run.botThreadId} AND message.role = 'user'
+      AND message.run_id IS NOT NULL
+      AND message.created_at >= ${from} AND message.created_at <= ${to}
       AND ${
         run.local
-          ? sql`json_extract(payload_json, '$.senderThreadId') = ${run.threadId}`
-          : sql`json_extract(payload_json, '$.linkedSender.environmentId') = ${run.environmentId}
-              AND json_extract(payload_json, '$.linkedSender.threadId') = ${run.threadId}`
+          ? sql`json_extract(message.payload_json, '$.senderThreadId') = ${run.threadId}`
+          : sql`json_extract(message.payload_json, '$.linkedSender.environmentId') = ${run.environmentId}
+              AND json_extract(message.payload_json, '$.linkedSender.threadId') = ${run.threadId}`
       }
   `;
-};
+  return {
+    accepted: rows.filter((row) => row.botRunStarted === 1).map((row) => row.botRunId),
+    pending: rows.some(
+      (row) =>
+        row.botRunStarted !== 1 &&
+        row.botRunStatus !== null &&
+        PENDING_BOT_RUN_STATUSES.has(row.botRunStatus),
+    ),
+  };
+});
 
 const completionReachedBot = (delivery: string | null) =>
   delivery === "delivered" || delivery === "acknowledged";
@@ -82,26 +139,26 @@ export const workerRunTold = Effect.fn("Nuko.workerRunTold")(function* (
     return { state: "told", acknowledge: [] } satisfies WorkerRunTold;
   const completionsToCome = tasks.filter((task) => task.delivery !== "disposed");
   const reports = yield* workerMessagesAtRunEnd(sql, run);
-  if (reports.length > 0) {
+  const observedByRunId = reports.accepted[0];
+  if (observedByRunId !== undefined) {
     if (completionsToCome.length === 0)
       return { state: "told", acknowledge: [] } satisfies WorkerRunTold;
-    const observedByRunId = reports.find((report) => report.botRunId !== null)?.botRunId ?? null;
-    if (
-      observedByRunId === null ||
-      completionsToCome.some((task) => !TERMINAL_TASK_STATUSES.has(task.status))
-    )
+    if (completionsToCome.some((task) => !TERMINAL_TASK_STATUSES.has(task.status)))
       return { state: "waiting", queuedForBot: false } satisfies WorkerRunTold;
     return {
       state: "told",
       acknowledge: completionsToCome.map((task) => ({ taskId: task.taskId, observedByRunId })),
     } satisfies WorkerRunTold;
   }
-  if (completionsToCome.length === 0) return { state: "no" } satisfies WorkerRunTold;
+  if (run.local || (completionsToCome.length === 0 && !reports.pending))
+    return { state: "no" } satisfies WorkerRunTold;
   return {
     state: "waiting",
-    queuedForBot: completionsToCome.some(
-      (task) => task.delivery === "claimed" && TERMINAL_TASK_STATUSES.has(task.status),
-    ),
+    queuedForBot:
+      reports.pending ||
+      completionsToCome.some(
+        (task) => task.delivery === "claimed" && TERMINAL_TASK_STATUSES.has(task.status),
+      ),
   } satisfies WorkerRunTold;
 });
 
@@ -118,3 +175,29 @@ export const workerEndReachedBot = Effect.fn("Nuko.workerEndReachedBot")(functio
     completionReachedBot(task.delivery),
   );
 });
+
+export const acknowledgeReportedRemoteTask = Effect.fn("Nuko.acknowledgeReportedRemoteTask")(
+  function* (
+    sql: SqlClient,
+    threads: Pick<ThreadManagementServiceShape, "dispatch">,
+    task: {
+      readonly botThreadId: ThreadId;
+      readonly taskId: NodeId;
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+      readonly startedAt: string | null | undefined;
+      readonly completedAt: string | null | undefined;
+    },
+  ) {
+    const reports = yield* workerMessagesAtRunEnd(sql, { ...task, local: false });
+    const observedByRunId = reports.accepted[0];
+    if (observedByRunId === undefined) return;
+    yield* threads.dispatch({
+      type: "delegated_task.completion-delivery.acknowledge",
+      commandId: CommandId.make(`nuko:worker-reported:${task.taskId}`),
+      parentThreadId: task.botThreadId,
+      taskId: task.taskId,
+      observedByRunId,
+    });
+  },
+);

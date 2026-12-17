@@ -290,7 +290,7 @@ const SETTLED_OUTCOMES = ["completed", "failed", "interrupted", "cancelled"] as 
 
 export const WORKER_END_RETRY_AFTER_MS = 30_000;
 export const TOLD_WAIT_MS = 2 * 60_000;
-const TOLD_QUEUED_WAIT_MS = 30 * 60_000;
+export const TOLD_QUEUED_WAIT_MS = 30 * 60_000;
 
 export const BOT_WAKING_MILESTONES = [
   "thread.run_settled",
@@ -1167,11 +1167,14 @@ const make = Effect.gen(function* () {
           taskId,
           observedByRunId,
         })
-        .pipe(Effect.ignoreCause({ log: true }));
+        .pipe(Effect.mapError(ioError(input.botThreadId)));
     }
     const batch = yield* sql
       .withTransaction(
-        Effect.andThen(wakeBatch.told(input.botThreadId, input.key, now), holdFor(input, now)),
+        Effect.andThen(
+          wakeBatch.told(input.botThreadId, input.key, now, worker),
+          holdFor(input, now),
+        ),
       )
       .pipe(Effect.mapError(ioError(input.botThreadId)));
     if (batch.urgent)

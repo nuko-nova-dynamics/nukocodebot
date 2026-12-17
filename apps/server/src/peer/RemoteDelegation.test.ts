@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   type AuthMcpClientAccess,
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   type ModelSelection,
@@ -275,7 +276,10 @@ const boxToolkitLayer = (thread: BoxThread) => {
     status,
     requestedAt: DateTime.makeUnsafe(0),
     startedAt: DateTime.makeUnsafe(0),
-    completedAt: null,
+    completedAt:
+      status === "completed" || status === "failed" || status === "cancelled"
+        ? DateTime.makeUnsafe(0)
+        : null,
     checkpointId: null,
     contextHandoffId: null,
   });
@@ -898,6 +902,7 @@ const makeLaptop = (
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provideMerge(
         RemoteDelegation.layer.pipe(
+          Layer.provide(layerDatabase),
           Layer.provide(
             Layer.effect(
               ThreadManagement.ThreadManagementService,
@@ -989,6 +994,7 @@ const parentScope: McpInvocationContext.McpInvocationScope = {
 const seedParent = (
   laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
   parentModelSelection: ModelSelection = modelSelection,
+  bot = false,
 ) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
@@ -1006,6 +1012,7 @@ const seedParent = (
       interactionMode: "default",
       branch: null,
       worktreePath: null,
+      ...(bot ? { botConfig: { enabled: true, muteChildren: false } } : {}),
     });
     yield* laptopEnv.sink.write({
       commandId: CommandId.make("command:seed:laptop-parent"),
@@ -1172,6 +1179,7 @@ const setupDelegation = (options?: {
   readonly access?: AuthMcpClientAccess;
   readonly parentModelSelection?: ModelSelection;
   readonly startRemote?: boolean;
+  readonly bot?: boolean;
 }) =>
   Effect.gen(function* () {
     const thread = yield* makeBoxThread;
@@ -1183,7 +1191,7 @@ const setupDelegation = (options?: {
     const a = yield* makeLaptop(database, offers);
     if (options?.startRemote) yield* a.remote.start();
     yield* linkTo(a.links, b, options?.access ?? "full-access");
-    yield* seedParent(a, options?.parentModelSelection);
+    yield* seedParent(a, options?.parentModelSelection, options?.bot);
     return { thread, b, offers, database, a };
   });
 
@@ -1314,6 +1322,58 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
         state: "acknowledged",
         observedByRunId: parentRunId,
       });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a Bot told by its worker's message is not woken again by the task's completion", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a } = yield* setupDelegation({ bot: true });
+      const delegated = yield* delegateToBox(a);
+      const workerMessageAt = DateTime.makeUnsafe(0);
+      yield* a.sink.write({
+        events: [
+          {
+            id: EventId.make("event:worker-report"),
+            type: "message.updated",
+            threadId: parentThreadId,
+            runId: parentRunId,
+            occurredAt: workerMessageAt,
+            payload: {
+              id: MessageId.make("message:worker-report"),
+              threadId: parentThreadId,
+              runId: parentRunId,
+              nodeId: null,
+              role: "user",
+              text: "All 412 tests pass on the box.",
+              attachments: [],
+              streaming: false,
+              createdBy: "agent",
+              creationSource: "mcp",
+              linkedSender: {
+                environmentId: EnvironmentId.make(delegated.remoteChild.environmentId),
+                threadId: delegated.remoteChild.threadId,
+                title: "Box worker",
+              },
+              createdAt: workerMessageAt,
+              updatedAt: workerMessageAt,
+            },
+          },
+        ],
+      });
+      yield* Ref.set(thread.reply, "All 412 tests pass on the box.");
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      const task = yield* taskResult(a, delegated.taskId);
+      expect(task?.completionDelivery).toEqual({
+        state: "acknowledged",
+        observedByRunId: parentRunId,
+      });
+      const parentRun = (yield* a.orchestrator.getThreadProjection(parentThreadId)).runs.find(
+        (run) => run.id === parentRunId,
+      );
+      expect(parentRun?.delegatedCompletion?.delivery ?? null).toBeNull();
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
