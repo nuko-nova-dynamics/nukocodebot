@@ -3000,9 +3000,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         NSCalendarsWriteOnlyAccessUsageDescription:
           "Commands you run in Nuko may need to add events to your calendars.",
         NSScreenCaptureUsageDescription:
-          "Nuko uses screen access for window snapshots and to start chat minimap audio sync. Sync stops video immediately.",
-        NSAudioCaptureUsageDescription:
-          "The chat minimap reacts to system audio, including calls and alerts. Audio stays on this Mac and is never saved.",
+          "Nuko captures the active window when you use the window capture shortcut.",
         NSCameraUsageDescription:
           "Nuko lets commands run by terminals and coding agents use the camera.",
         NSMicrophoneUsageDescription:

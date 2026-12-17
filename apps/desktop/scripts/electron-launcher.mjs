@@ -25,7 +25,7 @@ const APP_BUNDLE_ID = isDevelopment
   ? `${NUKO_APP_ID}.dev.${devBundleIdSuffix || "local"}`
   : NUKO_APP_ID;
 const APP_PROTOCOL_SCHEMES = isDevelopment ? [NUKO_DEVELOPMENT_SCHEME] : [NUKO_SCHEME];
-const LAUNCHER_VERSION = 22; // nuko: past both sides' 21, so launchers rebuild with the merged plist.
+const LAUNCHER_VERSION = 23; // nuko: past both sides' 22, so launchers rebuild with the merged plist.
 const macIconPngPath = NodePath.join(repoRoot, "assets", "nuko", "icon.png");
 // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher script has no Effect runtime.
 const hostPlatform = NodeOS.platform();
@@ -269,9 +269,7 @@ function resolveMacBundleInfoPlistStrings(executableName) {
     CFBundleExecutable: executableName,
     CFBundleIconFile: "icon.icns",
     NSScreenCaptureUsageDescription:
-      "Nuko uses screen access for window snapshots and to start chat minimap audio sync. Sync stops video immediately.",
-    NSAudioCaptureUsageDescription:
-      "The chat minimap reacts to system audio, including calls and alerts. Audio stays on this Mac and is never saved.",
+      "Nuko captures the active window when you use the snapshot shortcut.",
     NSDocumentsFolderUsageDescription: "Nuko reads project files you open in the desktop app.",
   };
 }

@@ -134,6 +134,7 @@ import {
   armLiveActivityForThread,
   composerDraftKey,
   endQueuedRunEdit,
+  isCurrentQueuedRunEdit,
   removeQueuedRunEditAttachment,
   saveQueuedRunEdit,
   type ThreadRunControls,
@@ -1115,6 +1116,8 @@ export const Composer = memo(function Composer(props: {
       setUploading(true);
       const uploaded = await uploadAttachmentsForSend(environmentId, sending);
       setUploading(false);
+      // The queue can switch edits or reopen the same message while its attachment uploads.
+      if (queuedEdit !== null && !isCurrentQueuedRunEdit(props.threadRef, queuedEdit)) return;
       if (uploaded._tag === "Failed") {
         setError(uploaded.message);
         return;
@@ -1693,7 +1696,12 @@ export const Composer = memo(function Composer(props: {
               queued={keptAttachments}
               enabled={editable}
               onRemove={(id) => removeDraftAttachment(draftKey, environmentId, id)}
-              onRemoveQueued={(id) => removeQueuedRunEditAttachment(props.threadRef, id)}
+              onRemoveQueued={(id) => {
+                removeQueuedRunEditAttachment(props.threadRef, id);
+                // The native editor holds its own text, so it takes the draft without that chip.
+                const text = readComposerDraft(draftKey).text;
+                if (text !== draftRef.current) replaceDraft(text);
+              }}
               onPreview={(id) => {
                 if (editable) previewDraftAttachments(attachments, id);
               }}
