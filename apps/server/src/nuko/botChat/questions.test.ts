@@ -1271,6 +1271,12 @@ it.effect(
         nukoBotAskAction({ question: "Send it?", options, draft: noFrom }),
       ).pipe(Effect.provide(fakeDraftMail), Effect.flip);
       assert.include(unsigned.message, "Give from");
+      const { subject: _subject, ...noSubject } = draft;
+      const untitled = yield* toolWorld(true)(
+        nukoBotAskAction({ question: "Send this one?", options, draft: noSubject }),
+      ).pipe(Effect.provide(fakeDraftMail));
+      if (untitled.nukoChat?.kind !== "question") throw new Error("Expected a card");
+      assert.strictEqual(untitled.nukoChat.draft?.subject, "");
     }).pipe(Effect.provide(chatLayer())),
 );
 

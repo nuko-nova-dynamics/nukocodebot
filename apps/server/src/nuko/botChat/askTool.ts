@@ -237,7 +237,7 @@ const nukoAskDraft = Effect.fn("Nuko.botAsk.draft")(function* (callerId: ThreadI
       kind: ask.kind,
       to: ask.to,
       ...(from === null ? {} : { from }),
-      ...(subject === undefined ? {} : { subject }),
+      ...(subject === undefined && ask.kind !== "email" ? {} : { subject: subject ?? "" }),
       body: ask.body,
     }).pipe(Effect.mapError((error) => failure(`The draft is not valid: ${error.message}`)));
   }
