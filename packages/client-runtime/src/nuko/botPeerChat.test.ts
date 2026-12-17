@@ -742,6 +742,18 @@ describe("nukoExtractPeerChat", () => {
             join("owner-join-2", 6),
           ]),
         ).toEqual(new Set(["fees"]));
+        const peer: NukoPeerScanEntry = {
+          kind: "user",
+          id: "peer",
+          messageId: "peer",
+          runId: rWake,
+          text: "Ana took this over",
+          createdAt: at(4),
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: studioId,
+        };
+        expect(shown([...before, peer, join("owner-join", 5)])).toEqual(new Set());
       }
     });
 
