@@ -6,6 +6,7 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
 import * as DateTime from "effect/DateTime";
@@ -165,6 +166,7 @@ describe("createBotFeedDeriver", () => {
       id: `sent-message:local:${threadId}:turn-item:tool:7`,
       createdAt: at(2),
       runId,
+      itemId: TurnItemId.make("turn-item:tool:7"),
       text: "PR merged.",
     };
     const feed = [message("setup", "user", 0), message("ask", "user", 0), sent];
@@ -674,6 +676,7 @@ describe("createBotFeedDeriver", () => {
       id: "turn-item:tool:9",
       createdAt: at(7),
       runId: replyRun,
+      itemId: TurnItemId.make("turn-item:tool:9"),
       text: "Draft for Sam is ready for your approval.",
     };
     const feed: ThreadFeedEntry[] = [
@@ -1016,6 +1019,7 @@ describe("createBotFeedDeriver", () => {
       id: "sent-1",
       createdAt: at(7),
       runId: rWake,
+      itemId: TurnItemId.make("sent-1"),
       text: "Release is ready.",
     };
 
@@ -1145,6 +1149,7 @@ describe("createBotFeedDeriver", () => {
         id: "sent-ace-laptop",
         createdAt: at(3),
         runId: rBgWake,
+        itemId: TurnItemId.make("sent-ace-laptop"),
         text: "ACE Music works on your laptop.",
       },
       message(
