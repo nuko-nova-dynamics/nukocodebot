@@ -4760,6 +4760,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               segment !== null &&
               (segment.sourceMessageId !== null || !acpUnnamedTextEndsInsideCode(segment.text))
             ) {
+              // nuko: close the reply as commentary in one emission instead of completing it twice.
+              if (kind === "assistant" && segment.finalAnswer !== true) segment.commentary = true;
               yield* closeTextStream(context, kind);
             }
           }
