@@ -1,5 +1,7 @@
 import {
   CommandId,
+  nukoIsBot,
+  type NukoBotCandidate,
   type EnvironmentId,
   type NodeId,
   type RunId,
@@ -8,9 +10,12 @@ import {
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import type { SqlClient } from "effect/sql/SqlClient";
+import { SqlClient } from "effect/sql/SqlClient";
 
-import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
+import {
+  ThreadManagementService,
+  type ThreadManagementServiceShape,
+} from "../orchestration-v2/ThreadManagementService.ts";
 
 export type WorkerRunTold =
   | {
@@ -188,3 +193,25 @@ export const acknowledgeReportedRemoteTask = Effect.fn("Nuko.acknowledgeReported
     });
   },
 );
+
+export const nukoReportedRemoteTaskAck = Effect.gen(function* () {
+  const sql = yield* SqlClient;
+  const threads = yield* ThreadManagementService;
+  return (
+    parent: NukoBotCandidate<object> | null,
+    botThreadId: ThreadId,
+    taskId: NodeId,
+    remote: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId },
+    run: { readonly startedAt: string | null; readonly completedAt: string | null } | undefined,
+  ) =>
+    nukoIsBot(parent)
+      ? acknowledgeReportedRemoteTask(sql, threads, {
+          botThreadId,
+          taskId,
+          environmentId: remote.environmentId,
+          threadId: remote.threadId,
+          startedAt: run?.startedAt,
+          completedAt: run?.completedAt,
+        })
+      : Effect.void;
+});

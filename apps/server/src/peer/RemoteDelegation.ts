@@ -1,4 +1,4 @@
-import { nukoIsBot, nukoIsBoxLaunchPending, nukoUnexpectedBoxLaunch } from "@t3tools/contracts"; // nuko:
+import { nukoIsBoxLaunchPending, nukoUnexpectedBoxLaunch } from "@t3tools/contracts"; // nuko:
 import {
   canonicalJsonDigest,
   CommandId,
@@ -37,8 +37,7 @@ import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
 import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
 import { nukoGuardThreadLaunch } from "../nuko/constitution/preAction.ts"; // nuko:
-import { acknowledgeReportedRemoteTask } from "../nuko/workerRunTold.ts";
-import * as SqlClient from "effect/sql/SqlClient";
+import { nukoReportedRemoteTaskAck } from "../nuko/workerRunTold.ts"; // nuko:
 
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
@@ -171,7 +170,7 @@ const make = Effect.gen(function* () {
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
-  const sql = yield* SqlClient.SqlClient;
+  const nukoAckReported = yield* nukoReportedRemoteTaskAck; // nuko:
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const random = yield* SecureRandom.SecureRandom;
@@ -774,7 +773,7 @@ const make = Effect.gen(function* () {
     }
     reply = error ?? reply;
     const executedModel = run?.executedModel ?? undefined;
-    if (reply === undefined) return { text: undefined, executedModel, run };
+    if (reply === undefined) return { text: undefined, executedModel, run }; // nuko: run
     let text = reply.text ?? "";
     let textOffset = reply.textTruncated ? (reply.nextTextOffset ?? null) : null;
     while (textOffset !== null) {
@@ -793,7 +792,7 @@ const make = Effect.gen(function* () {
     return {
       text: run === undefined ? text : withExecutedModelNote(text, run.model, run.executedModel),
       executedModel,
-      run,
+      run, // nuko:
     };
   });
 
@@ -1100,15 +1099,7 @@ const make = Effect.gen(function* () {
       resultRun.status === "failed",
       resultRun.status === "completed",
     );
-    if (nukoIsBot(thread))
-      yield* acknowledgeReportedRemoteTask(sql, threads, {
-        botThreadId: parentThreadId,
-        taskId,
-        environmentId: remote.environmentId,
-        threadId: remote.threadId,
-        startedAt: result.run?.startedAt,
-        completedAt: result.run?.completedAt,
-      });
+    yield* nukoAckReported(thread, parentThreadId, taskId, remote, result.run); // nuko:
     yield* complete(
       parentThreadId,
       taskId,
