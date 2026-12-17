@@ -264,6 +264,33 @@ it.effect(
 );
 
 it.effect(
+  "a worker message the Bot takes after minutes in its queue stands for the end before the task records",
+  () => {
+    const { orchestration, run } = linkedWorld();
+    return run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* saveWorkerMessage("2026-12-17T09:47:50.000Z", "bot-run-7", {
+          status: "queued",
+          started: false,
+        });
+        yield* saveTask("running", null);
+        yield* followEnded;
+        yield* TestClock.adjust("3 minutes");
+        yield* sql`
+          UPDATE orchestration_v2_projection_runs
+          SET status = 'running', payload_json = json_set(payload_json, '$.startedAt', ${ENDED})
+          WHERE run_id = 'bot-run-7'
+        `;
+        yield* followEnded;
+        expect(orchestration.sent).toHaveLength(0);
+        expect(yield* watching).toBe(false);
+      }),
+    );
+  },
+);
+
+it.effect(
   "the remote follower waits for a queued worker message before it records the result",
   () =>
     Effect.gen(function* () {

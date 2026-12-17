@@ -119,16 +119,13 @@ export const workerRunTold = Effect.fn("Nuko.workerRunTold")(function* (
   const completionsToCome = tasks.filter((task) => task.delivery !== "disposed");
   const reports = yield* workerMessagesAtRunEnd(sql, run);
   const observedByRunId = reports.accepted[0];
-  if (observedByRunId !== undefined) {
-    if (completionsToCome.length === 0)
-      return { state: "told", acknowledge: [] } satisfies WorkerRunTold;
-    if (completionsToCome.some((task) => !TERMINAL_TASK_STATUSES.has(task.status)))
-      return { state: "waiting", queuedForBot: false } satisfies WorkerRunTold;
+  if (observedByRunId !== undefined)
     return {
       state: "told",
-      acknowledge: completionsToCome.map((task) => ({ taskId: task.taskId, observedByRunId })),
+      acknowledge: completionsToCome
+        .filter((task) => TERMINAL_TASK_STATUSES.has(task.status))
+        .map((task) => ({ taskId: task.taskId, observedByRunId })),
     } satisfies WorkerRunTold;
-  }
   if (run.local || (completionsToCome.length === 0 && !reports.pending))
     return { state: "no" } satisfies WorkerRunTold;
   return {
