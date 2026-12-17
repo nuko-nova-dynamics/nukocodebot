@@ -2,6 +2,8 @@
 
 Monorepo: `apps/server` (package `t3`), `apps/web`, `apps/desktop`, `apps/mobile`, `apps/mobile-nitro`, `packages/contracts`, `packages/shared`, `packages/client-runtime`.
 
+Failure here means a Bot or worker thread loses its messages or work, or an agent acts on the wrong thread, checkout or machine.
+
 ## Safety traps
 
 1. Never kill processes by pattern (`pkill -f`, `pgrep | kill`). Kill only PIDs you spawned, or a port owner from `ss -H -ltnp` after verifying `/proc/<pid>/cwd` is this worktree.
