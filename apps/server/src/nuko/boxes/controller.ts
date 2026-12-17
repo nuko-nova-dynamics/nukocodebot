@@ -28,13 +28,13 @@ import type {
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import { InstaboxError, type InstaboxClientShape, redact } from "./instabox.ts";
 import { type BoxShellResult, runOnBox, shellWord } from "./boxShell.ts";
-import { boxSpec, limitRefusal, liveBoxCount } from "./limits.ts";
+import { type BoxLimits, boxSpec, limitRefusal, liveBoxCount } from "./limits.ts";
 import { managedBoxes } from "./registry.ts";
 import { boxesIn, type BoxKind, type BoxRow, insertBox, readBox, updateBox } from "./store.ts";
 import { type BoxLifetimeRow, ensureLifetimeTables } from "./lifetimeStore.ts";
 import { makeBoxSettle } from "./boxThreads.ts";
 import { formatLaunchedAs } from "../constitution/preAction.ts";
-import { todaySpendUsd } from "./usage.ts";
+import { ensureUsageTables, recordObservation, todaySpendUsd } from "./usage.ts";
 
 const DEFAULT_BOX_SNAPSHOT = "nuko-worker";
 
@@ -171,8 +171,7 @@ export interface BoxControllerDeps {
   }) => Effect.Effect<void>;
   /** Runs provisioning past the call that started it. */
   readonly fork: (effect: Effect.Effect<void>) => Effect.Effect<void>;
-  readonly spendStopUsd: number;
-  readonly maxLiveBoxes: number;
+  readonly limits: Effect.Effect<BoxLimits, OrchestratorMcpFailure>;
   readonly snapshot?: string | undefined;
   /** The daily stop counts every worker box in the org: the spend watcher runs here. */
   readonly orgWideSpend?: boolean;
@@ -996,13 +995,18 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
         !listedRequests.has(row.id) &&
         (row.box_id === null || !listed.has(row.box_id)),
     ).length;
+    if (deps.orgWideSpend === true) {
+      yield* ensureUsageTables(sql);
+      for (const box of workers) yield* recordObservation(sql, box, nowMs);
+    }
     const spend = yield* todaySpendUsd(sql, nowMs, deps.orgWideSpend === true);
+    const limits = yield* deps.limits;
     const refused = limitRefusal({
       liveBoxes: liveBoxCount(workers) + inFlight,
-      maxLiveBoxes: deps.maxLiveBoxes,
+      maxLiveBoxes: limits.maxLiveBoxes,
       depth: input.depth,
       spendTodayUsd: spend,
-      spendStopUsd: deps.spendStopUsd,
+      spendStopUsd: limits.spendStopUsd,
     });
     if (refused !== null) return yield* refusal(`No box was made. ${refused}`);
 

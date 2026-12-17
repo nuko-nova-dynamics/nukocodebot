@@ -167,7 +167,7 @@ const recordObservationNow = Effect.fn("Nuko.boxRecordObservation")(function* (
   if (running && !sameRun) {
     const unseenStart =
       usage === undefined
-        ? atMs
+        ? Math.max(dayStartMs(atMs), ms(box.createdAt) ?? atMs)
         : atMs - Math.min(Math.max(0, atMs - usage.last_seen_ms) / 2, GUESS_CAP_MS);
     const start = Math.min(atMs, runStart ?? unseenStart);
     yield* sql`
