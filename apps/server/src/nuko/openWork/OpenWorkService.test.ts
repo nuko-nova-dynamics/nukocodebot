@@ -665,6 +665,61 @@ it.effect("puts every escalated item on Alex's list, past the cap for others", (
   }).pipe(provideSql),
 );
 
+const endUnreported = Effect.fnUntraced(function* (
+  origin: "owner" | "wake",
+  listedBeforeFix = false,
+) {
+  const w = world();
+  (origin === "owner" ? w.ownerRuns : w.wakeRuns).add(botRun);
+  const sql = yield* SqlClient.SqlClient;
+  yield* TestClock.setTime(START);
+  yield* w.start((service) =>
+    Effect.gen(function* () {
+      yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+      w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+      yield* service.onMilestone(settled(worker, workerRun));
+      w.shells.get(bot)!.activeRunId = null;
+      yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+      yield* service.sweep;
+      yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+      if (listedBeforeFix) yield* sql`UPDATE nuko_open_work SET escalated_at = ${iso(START)}`;
+      yield* service.sweep;
+    }),
+  );
+  return { wakes: w.wakes.length, item: w.shells.get(bot)!.botConfig!.openWork?.[0] };
+});
+
+it.effect("closes work Alex never asked for instead of putting it on his list", () =>
+  Effect.gen(function* () {
+    const { wakes, item } = yield* endUnreported("wake");
+    assert.strictEqual(wakes, 1);
+    assert.deepStrictEqual(
+      [item?.state, item?.closedBy, item?.unreported],
+      ["closed", "bot", undefined],
+    );
+    assert.include(item?.reason, "nobody asked for it");
+  }).pipe(provideSql),
+);
+
+it.effect("takes work Alex never asked for off his list where an older server put it", () =>
+  Effect.gen(function* () {
+    const { item } = yield* endUnreported("wake", true);
+    assert.deepStrictEqual(
+      [item?.state, item?.closedBy, item?.unreported],
+      ["closed", "bot", undefined],
+    );
+  }).pipe(provideSql),
+);
+
+it.effect("still puts work Alex asked for on his list when it goes unreported", () =>
+  Effect.gen(function* () {
+    const { wakes, item } = yield* endUnreported("owner");
+    assert.strictEqual(wakes, 1);
+    assert.deepStrictEqual([item?.state, item?.unreported], ["ended", true]);
+    assert.isDefined(item?.listedAt);
+  }).pipe(provideSql),
+);
+
 it.effect(
   "follows a worker through a planned restart continuation and settles with its outcome",
   () =>
