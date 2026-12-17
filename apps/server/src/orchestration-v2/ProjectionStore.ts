@@ -16,7 +16,7 @@ import {
 } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { recordStandbyReceipt } from "../nuko/standby/handBack.ts"; // nuko:
-import { readNukoChatRunIds } from "../nuko/nukoChatRunIds.ts"; // nuko:
+import { readNukoChatRunIds, readNukoFinalAnswerOnlyRunIds } from "../nuko/nukoChatRunIds.ts"; // nuko:
 import {
   hasHeldWorkerEnd,
   hasLaunchClaim,
@@ -642,7 +642,13 @@ const inheritsForkConversation = ({
 
 export type ProjectionRecordField = Exclude<
   keyof OrchestrationV2ThreadProjection,
-  "thread" | "updatedAt" | "visibleTurnItems" | "nukoChatRunIds" | "nukoFoldedQuestionIds"
+  | "thread"
+  | "updatedAt"
+  | "visibleTurnItems"
+  | "nukoChatRunIds"
+  | "nukoFoldedQuestionIds"
+  | "nukoFinalAnswerOnlyRunIds" // nuko:
+  | "nukoFinalAnswerLiftedRunIds" // nuko:
 >;
 export type ProjectionRecords<K extends ProjectionRecordField> = Pick<
   OrchestrationV2ThreadProjection,
@@ -10778,6 +10784,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   : page.hasEarlierUserMessage;
             const nukoChatRunIds = yield* readPageNukoChatRunIds(threadId, rows);
             const nukoFoldedQuestionIds = yield* readPageNukoFoldedQuestionIds(threadId, rows);
+            const {
+              finalAnswerOnly: nukoFinalAnswerOnlyRunIds,
+              lifted: nukoFinalAnswerLiftedRunIds,
+            } = yield* readNukoFinalAnswerOnlyRunIds(
+              sql,
+              { getThreadRecords },
+              threadId,
+              nukoChatRunIds,
+            ); // nuko:
             const messageIds = isDeferredTurnWork
               ? rows.flatMap(({ sourceThreadId, item }) =>
                   item.type === "assistant_message" && sourceThreadId === threadId
@@ -10806,6 +10821,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ...(subagents.length === 0 ? {} : { subagents }),
               ...(nukoChatRunIds.length === 0 ? {} : { nukoChatRunIds }),
               ...(nukoFoldedQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds }),
+              ...(nukoFinalAnswerOnlyRunIds.length === 0 ? {} : { nukoFinalAnswerOnlyRunIds }), // nuko:
+              ...(nukoFinalAnswerLiftedRunIds.length === 0 ? {} : { nukoFinalAnswerLiftedRunIds }), // nuko:
               ...(messages.length === 0 ? {} : { messages }),
             };
           }),
@@ -11477,6 +11494,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               projection.thread.botConfig?.enabled === true
                 ? yield* readNukoFoldedQuestionIds(threadId, projection.visibleTurnItems, true)
                 : [];
+            const {
+              finalAnswerOnly: nukoFinalAnswerOnlyRunIds,
+              lifted: nukoFinalAnswerLiftedRunIds,
+            } =
+              projection.thread.botConfig?.enabled === true
+                ? yield* readNukoFinalAnswerOnlyRunIds(
+                    sql,
+                    { getThreadRecords },
+                    threadId,
+                    nukoChatRunIds,
+                  )
+                : { finalAnswerOnly: [], lifted: [] }; // nuko:
             const windowProjection = {
               ...projection,
               ...(pendingCards.length === 0
@@ -11489,6 +11518,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   }),
               ...(nukoChatRunIds.length === 0 ? {} : { nukoChatRunIds }),
               ...(nukoFoldedQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds }),
+              ...(nukoFinalAnswerOnlyRunIds.length === 0 ? {} : { nukoFinalAnswerOnlyRunIds }), // nuko:
+              ...(nukoFinalAnswerLiftedRunIds.length === 0 ? {} : { nukoFinalAnswerLiftedRunIds }), // nuko:
             };
             const rows = yield* sql<{ readonly snapshot_sequence: number | null }>`
               SELECT MAX(sequence) AS snapshot_sequence

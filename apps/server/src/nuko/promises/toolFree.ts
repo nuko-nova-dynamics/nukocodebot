@@ -71,6 +71,7 @@ export const nukoWithoutServerOnlyFields = (
     backgroundContinuationOfRunId: _backgroundContinuationOfRunId,
     backgroundContinuationLaunchItemId: _backgroundContinuationLaunchItemId,
     nukoBotChatOwned: _nukoBotChatOwned,
+    nukoMixedOriginWake: _nukoMixedOriginWake,
     nukoSenderDevice: _nukoSenderDevice,
     ...rest
   } = command;

@@ -8,6 +8,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { TimelineEntry } from "../../session-logic";
@@ -358,6 +359,136 @@ describe("deriveBotTimelineRows", () => {
     });
     expect(rows.map((row) => row.id)).toEqual(["ask", "tool-missing", "reply"]);
     expect(rows[1]).toMatchObject({ kind: "work", groupedEntries: [{ id: "tool-missing" }] });
+  });
+
+  it("#178 keeps a mixed-origin wake's progress text out of the status line", () => {
+    const wake = message("wake", "user", 0, "Commands finished");
+    if (wake.kind !== "message") throw new Error("expected a message");
+    const timelineEntries = [
+      { ...wake, message: { ...wake.message, createdBy: "agent" as const } },
+      message("checking", "assistant", 1, "Checking the mail routine's inbox first."),
+      work("mail-check", 2, { itemType: "command_execution", toolLifecycleStatus: "completed" }),
+    ];
+    const presence = (finalAnswerOnlyRunIds: ReadonlySet<string>) =>
+      presenceOf(
+        deriveBotTimelineRows(
+          { timelineEntries, ...running },
+          null,
+          new Set([runId]),
+          undefined,
+          undefined,
+          false,
+          undefined,
+          false,
+          false,
+          undefined,
+          finalAnswerOnlyRunIds,
+        ),
+      )?.presence;
+    expect(presence(new Set())).toEqual({
+      kind: "working",
+      action: "Checking the mail routine's inbox first.",
+    });
+    expect(presence(new Set([runId]))).toEqual({ kind: "idle" });
+  });
+
+  describe("#178 a question card the Bot asked during a mixed-origin wake", () => {
+    const answerRun = RunId.make("turn-answer");
+    const reply = (
+      id: string,
+      second: number,
+      phase: "commentary" | "final_answer",
+      run = runId,
+    ): TimelineEntry => {
+      const entry = message(id, "assistant", second, id, run);
+      return {
+        ...entry,
+        projectedItem: {
+          item: { type: "assistant_message", runId: run, status: "completed", phase },
+        },
+      } as TimelineEntry;
+    };
+    const card = (answeredSecond: number) =>
+      work("q-card", 2, {
+        projectedItem: {
+          item: {
+            type: "user_input_request",
+            id: "q-card",
+            status: "completed",
+            runId,
+            requestId: "req-2",
+            responseMode: "message",
+            questionAnswer: { requestId: "req-2", answers: { fund: "Vanguard" } },
+            completedAt: DateTime.makeUnsafe(at(answeredSecond)),
+          },
+        } as never,
+      });
+    const wake = message("wake", "user", 0, "Commands finished");
+    if (wake.kind !== "message") throw new Error("expected a message");
+    const wakeStart = { ...wake, message: { ...wake.message, createdBy: "agent" as const } };
+    const shownIds = (timelineEntries: TimelineEntry[], chatRuns: ReadonlySet<string>) =>
+      chatRows(
+        { timelineEntries, isWorking: false },
+        null,
+        chatRuns,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        false,
+        false,
+        undefined,
+        new Set([runId]),
+      ).map((row) => row.id);
+
+    it("keeps the wake's commentary hidden when the answer started a later turn", () => {
+      const answer = message("async-answer:req-2", "user", 6, "Vanguard", answerRun);
+      if (answer.kind !== "message") throw new Error("expected a message");
+      const ids = shownIds(
+        [
+          wakeStart,
+          reply("checking", 1, "commentary"),
+          card(6),
+          reply("final", 3, "final_answer"),
+          reply("noting", 4, "commentary"),
+          { ...answer, message: { ...answer.message, createdBy: "user" } },
+          reply("answer-reply", 7, "final_answer", answerRun),
+        ],
+        new Set([runId, answerRun]),
+      );
+      expect(ids).toContain("final");
+      expect(ids).toContain("answer-reply");
+      expect(ids).not.toContain("checking");
+      expect(ids).not.toContain("noting");
+    });
+
+    it("joins the wake where the answer reached it, not at the card", () => {
+      const ids = shownIds(
+        [
+          wakeStart,
+          reply("checking", 1, "commentary"),
+          card(5),
+          reply("final", 3, "final_answer"),
+          reply("noting", 4, "commentary"),
+          reply("after-answer", 6, "commentary"),
+        ],
+        new Set([runId]),
+      );
+      expect(ids).toContain("after-answer");
+      expect(ids).not.toContain("checking");
+      expect(ids).not.toContain("noting");
+      expect(
+        shownIds(
+          [
+            wakeStart,
+            reply("checking", 1, "commentary"),
+            card(9),
+            reply("noting", 4, "commentary"),
+          ],
+          new Set([runId]),
+        ),
+      ).not.toContain("noting");
+    });
   });
 
   it("tracks unloaded vs loaded turn starts across chatRunIds, steers, wake notifications, and ordinals", () => {

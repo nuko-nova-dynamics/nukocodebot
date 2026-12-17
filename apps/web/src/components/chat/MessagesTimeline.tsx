@@ -334,6 +334,7 @@ interface MessagesTimelineProps {
   bot?: TimelineBot | null;
   /** `botChatRunIds` of the Bot thread, which reach above the loaded rows. */
   botChatRunIds?: ReadonlySet<string>;
+  botFinalAnswerOnlyRunIds?: ReadonlySet<string>; // nuko:
   /** Question ids whose drawn card lies above the loaded rows. */
   botFoldedQuestionIds?: ReadonlySet<string>;
   /** Active Bot run id matching NukoPeerChatOverlay so group-chat burn state stays identical. */
@@ -529,6 +530,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   historyControls,
   bot = null,
   botChatRunIds = EMPTY_BOT_CHAT_RUN_IDS,
+  botFinalAnswerOnlyRunIds = EMPTY_BOT_CHAT_RUN_IDS, // nuko:
   botFoldedQuestionIds = EMPTY_BOT_CHAT_RUN_IDS,
   botPeerActiveRunId = null,
   onOpenPeerChat,
@@ -853,6 +855,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           suppressGreetingRow: botHasServerHistory,
           chatRunIds: botChatRunIds,
           foldedQuestionIds: botFoldedQuestionIds,
+          finalAnswerOnlyRunIds: botFinalAnswerOnlyRunIds, // nuko:
           developerView: botDeveloperView,
           foldTurns: nukoConversations, // nuko:
         },

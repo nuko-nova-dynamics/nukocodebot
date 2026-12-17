@@ -1,5 +1,6 @@
 import {
   botReplyNotificationOwner,
+  nukoStartsFinalAnswerOnly,
   isBotChatReplyInput,
   isBotLinkedWorkerMessage,
   isBotPeerMessage,
@@ -142,12 +143,37 @@ const isEligibleAssistantTurnItem = (
   (item.phase === undefined || item.phase === "final_answer") &&
   item.delivery !== "async";
 
+export const NUKO_TOOL_CALL_TYPES = [
+  "dynamic_tool",
+  "command_execution",
+  "file_change",
+  "file_search",
+  "web_search",
+  "subagent",
+  "todo_list",
+] as const;
+
 const isSyncQuestionAnswerItem = (
   item: OrchestrationV2TurnItem,
 ): item is Extract<OrchestrationV2TurnItem, { readonly type: "user_input_request" }> =>
   item.type === "user_input_request" &&
   item.questionAnswer !== undefined &&
   item.responseMode !== "message";
+
+const isOwnerJoinItem = (item: OrchestrationV2TurnItem): boolean =>
+  (item.type === "user_message" &&
+    item.status === "completed" &&
+    ownerOfUser({
+      id: item.messageId,
+      createdBy: item.createdBy ?? "user",
+      creationSource: item.creationSource,
+      scheduledTaskId: item.scheduledTaskId,
+      senderThreadId: item.senderThreadId,
+      linkedSender: item.linkedSender,
+      nukoBotGroup: item.nukoBotGroup,
+    }) === "human") ||
+  isSyncQuestionAnswerItem(item) ||
+  (item.type === "notification" && botReplyNotificationOwner(item.id) === "human");
 
 /**
  * Resolves the active reply owner (`human`, `peer`, or `other`) for one run by walking its turn
@@ -264,12 +290,21 @@ export function nukoRunHumanRepliesFromTurnItems(
     readonly initialOwner?: NukoRunReplyOwner | undefined;
     readonly initialHumanUnanswered?: boolean | undefined;
     readonly messageTextById?: ReadonlyMap<string, string> | undefined;
+    readonly finalAnswerOnly?: boolean | undefined;
   },
 ): ReadonlyArray<ShownText> {
   let owner: NukoRunReplyOwner | undefined = options?.initialOwner;
   let humanUnanswered = options?.initialHumanUnanswered ?? owner === "human";
   const shown: ShownText[] = [];
+  let finalAnswerOnly = options?.finalAnswerOnly === true;
+  const labelled = turnItems.some(
+    (item) => item.type === "assistant_message" && item.phase !== undefined,
+  );
+  let finalAnswer: ShownText | undefined;
   for (const item of sortTurnItemsByOrdinal(turnItems)) {
+    if (finalAnswerOnly && (NUKO_TOOL_CALL_TYPES as ReadonlyArray<string>).includes(item.type)) {
+      if (!labelled) finalAnswer = undefined;
+    }
     if (item.type === "user_message") {
       if (item.status !== "completed") continue;
       const user = {
@@ -285,10 +320,13 @@ export function nukoRunHumanRepliesFromTurnItems(
       if (next === "human") {
         owner = "human";
         humanUnanswered = true;
+        finalAnswerOnly = false;
+        finalAnswer = undefined;
       } else if (next === "peer") {
         if (!(owner === "human" && humanUnanswered && isBotLinkedWorkerMessage(user))) {
           owner = "peer";
           humanUnanswered = false;
+          finalAnswer = undefined;
         }
       } else if (owner === undefined) {
         owner = "other";
@@ -296,6 +334,8 @@ export function nukoRunHumanRepliesFromTurnItems(
     } else if (isSyncQuestionAnswerItem(item)) {
       owner = "human";
       humanUnanswered = true;
+      finalAnswerOnly = false;
+      finalAnswer = undefined;
     } else if (isCompletedSendToUserItem(item)) {
       if (owner === "human") humanUnanswered = false;
     } else if (item.type === "notification") {
@@ -304,6 +344,8 @@ export function nukoRunHumanRepliesFromTurnItems(
       if (replyOwner !== undefined) {
         owner = replyOwner;
         humanUnanswered = owner === "human";
+        finalAnswerOnly &&= owner !== "human";
+        finalAnswer = undefined;
       } else if (owner === undefined) {
         owner = "other";
       }
@@ -313,16 +355,21 @@ export function nukoRunHumanRepliesFromTurnItems(
         item.textOmitted === true
           ? (options?.messageTextById?.get(item.messageId) ?? item.text)
           : item.text;
-      if (text.trim() !== "") {
-        shown.push({
-          id: item.messageId,
-          text,
-          at: DateTime.toEpochMillis(item.completedAt ?? item.updatedAt),
-        });
-        humanUnanswered = false;
+      if (text.trim() === "") continue;
+      const reply = {
+        id: item.messageId,
+        text,
+        at: DateTime.toEpochMillis(item.completedAt ?? item.updatedAt),
+      };
+      if (finalAnswerOnly) {
+        if (!labelled || item.phase === "final_answer") finalAnswer = reply;
+        continue;
       }
+      shown.push(reply);
+      humanUnanswered = false;
     }
   }
+  if (finalAnswer !== undefined) shown.push(finalAnswer);
   return shown;
 }
 
@@ -461,7 +508,7 @@ export function nukoRunHumanReplies(
   return shown;
 }
 
-type ContinuationRecordsReader<E> = {
+export type ContinuationRecordsReader<E> = {
   readonly getThreadRecords: <const K extends readonly ("messages" | "runs" | "turnItems")[]>(
     threadId: ThreadId,
     fields: K,
@@ -591,6 +638,28 @@ export const nukoResolveRunContinuationContext = Effect.fnUntraced(function* <E>
   return yield* continuationContextOf(projectionStore, threadId, chain, startedBy);
 });
 
+export const nukoRunEndReplyOwner = Effect.fnUntraced(function* <E>(
+  projectionStore: ContinuationRecordsReader<E>,
+  threadId: ThreadId,
+  runId: RunId,
+) {
+  const followed = yield* loadChatContinuationChain(projectionStore, threadId, runId, true);
+  const run = followed.chain[0];
+  if (run === undefined) return undefined;
+  const context = yield* continuationContextOf(
+    projectionStore,
+    threadId,
+    [run, ...followed.chain],
+    undefined,
+  );
+  if (!followed.crossedBackgroundWork || context.inheritedOwner === "human") {
+    return context.inheritedOwner;
+  }
+  const { chain } = yield* loadChatContinuationChain(projectionStore, threadId, runId, false);
+  return (yield* continuationContextOf(projectionStore, threadId, [run, ...chain], undefined))
+    .inheritedOwner;
+});
+
 const continuationContextOf = Effect.fnUntraced(function* <E>(
   projectionStore: ContinuationRecordsReader<E>,
   threadId: ThreadId,
@@ -603,6 +672,7 @@ const continuationContextOf = Effect.fnUntraced(function* <E>(
       effectiveStartedBy: startedBy,
       inheritedOwner: undefined as NukoRunReplyOwner | undefined,
       inheritedHumanUnanswered: undefined as boolean | undefined,
+      finalAnswerOnly: false,
     };
   }
   const ancestors = chain.slice(1).reverse();
@@ -618,6 +688,7 @@ const continuationContextOf = Effect.fnUntraced(function* <E>(
   let inheritedOwner: NukoRunReplyOwner | undefined =
     rootStartedBy === undefined ? undefined : ownerOfUser(rootStartedBy);
   let inheritedHumanUnanswered = inheritedOwner === "human";
+  const ownerJoinedRunIds = new Set<RunId>();
   for (const ancestor of ancestors) {
     const { turnItems: rawTurnItems } = yield* projectionStore.getThreadRecords(
       threadId,
@@ -634,6 +705,7 @@ const continuationContextOf = Effect.fnUntraced(function* <E>(
       },
     );
     const turnItems = rawTurnItems.filter((item) => item.runId === ancestor.id);
+    if (turnItems.some(isOwnerJoinItem)) ownerJoinedRunIds.add(ancestor.id);
     if (turnItems.length > 0) {
       const state = nukoRunReplyOwnerStateFromTurnItems(turnItems, {
         initialOwner: inheritedOwner,
@@ -661,6 +733,7 @@ const continuationContextOf = Effect.fnUntraced(function* <E>(
         }
         const next = ownerOfUser(message);
         if (next === "human") {
+          ownerJoinedRunIds.add(ancestor.id);
           inheritedOwner = "human";
           inheritedHumanUnanswered = true;
         } else if (next === "peer") {
@@ -685,7 +758,15 @@ const continuationContextOf = Effect.fnUntraced(function* <E>(
       isBotPeerMessage(startedBy));
   const effectiveStartedBy =
     startedByIsOwnDirect || rootStartedBy === undefined ? startedBy : rootStartedBy;
-  return { chain, effectiveStartedBy, inheritedOwner, inheritedHumanUnanswered };
+  const finalAnswerOnly =
+    inheritedOwner === "human" &&
+    nukoStartsFinalAnswerOnly(
+      chain.map((run) => ({
+        nukoMixedOriginWake: run.nukoMixedOriginWake,
+        ownerJoined: ownerJoinedRunIds.has(run.id),
+      })),
+    );
+  return { chain, effectiveStartedBy, inheritedOwner, inheritedHumanUnanswered, finalAnswerOnly };
 });
 
 /**
@@ -699,7 +780,7 @@ export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
   runId: RunId,
   startedBy?: RunUserOwnershipInput | undefined,
 ) {
-  const { effectiveStartedBy, inheritedOwner, inheritedHumanUnanswered } =
+  const { effectiveStartedBy, inheritedOwner, inheritedHumanUnanswered, finalAnswerOnly } =
     yield* nukoResolveRunContinuationContext(
       projectionStore,
       threadId,
@@ -711,9 +792,9 @@ export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
     turnItemTypes: [
       "user_message",
       "assistant_message",
-      "dynamic_tool",
       "user_input_request",
       "notification",
+      ...(finalAnswerOnly ? NUKO_TOOL_CALL_TYPES : (["dynamic_tool"] as const)),
     ],
   });
   const assistantTurnItems = turnItems.filter(
@@ -744,6 +825,7 @@ export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
       initialOwner,
       initialHumanUnanswered,
       messageTextById,
+      finalAnswerOnly,
     });
   }
   const runUsers = (yield* projectionStore.getThreadRecords(threadId, ["messages"], {

@@ -217,6 +217,7 @@ vi.mock("../features/nuko/approvalRules/NukoApprovalRuleActions", () => ({
 vi.mock("../features/nuko/botChat/NukoQuestionCard", () => ({ NukoQuestionCard: () => null }));
 vi.mock("../features/bots/useBotChatRunIds", () => ({
   useBotChatRunIds: () => new Set<string>(),
+  useBotFinalAnswerOnlyRunIds: () => new Set<string>(),
   useBotFoldedQuestionIds: () => new Set<string>(),
 }));
 vi.mock("../state/peerLinks", () => ({ useLinkedEnvironments: () => new Map() }));

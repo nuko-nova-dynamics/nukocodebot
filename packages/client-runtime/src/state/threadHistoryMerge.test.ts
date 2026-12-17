@@ -29,6 +29,7 @@ import {
   MAX_AUTO_CONTINUE_HISTORY_PAGES,
   mergeOlderHistoryIntoProjection,
   mergeOlderNukoChatRunIdsIntoProjection,
+  mergeOlderNukoFinalAnswerRunIdsIntoProjection,
   mergeOlderNukoFoldedQuestionIdsIntoProjection,
   mergeOlderMessagesIntoProjection,
   mergeOlderSubagentsIntoProjection,
@@ -324,6 +325,22 @@ describe("threadHistoryMerge", () => {
     expect(merged.nukoChatRunIds).toEqual(["run-1", "run-2"]);
     expect(mergeOlderNukoChatRunIdsIntoProjection(merged, ["run-2" as never])).toBe(merged);
     expect(mergeOlderNukoChatRunIdsIntoProjection(projection, undefined)).toBe(projection);
+  });
+
+  it("#178 merges older pages' final-answer-only and lifted run ids without duplicates", () => {
+    const projection = { ...v2Projection, nukoFinalAnswerOnlyRunIds: ["run-wake" as never] };
+    const merged = mergeOlderNukoFinalAnswerRunIdsIntoProjection(projection, {
+      nukoFinalAnswerOnlyRunIds: ["run-wake" as never],
+      nukoFinalAnswerLiftedRunIds: ["run-retry" as never],
+    });
+    expect(merged.nukoFinalAnswerOnlyRunIds).toEqual(["run-wake"]);
+    expect(merged.nukoFinalAnswerLiftedRunIds).toEqual(["run-retry"]);
+    expect(
+      mergeOlderNukoFinalAnswerRunIdsIntoProjection(merged, {
+        nukoFinalAnswerLiftedRunIds: ["run-retry" as never],
+      }),
+    ).toBe(merged);
+    expect(mergeOlderNukoFinalAnswerRunIdsIntoProjection(projection, {})).toBe(projection);
   });
 
   it("merges older pages' folded Bot question ids without duplicates", () => {
