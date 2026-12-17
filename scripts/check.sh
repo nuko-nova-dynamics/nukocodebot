@@ -7,13 +7,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Vite+ manages Node.js and pnpm. Install the version the workspace pins, as CI does.
+# Vite+ manages Node.js and pnpm. Install the version the workspace pins, where CI keeps it.
 if ! command -v vp >/dev/null; then
-  if [ ! -x "$HOME/.vite-plus/bin/vp" ]; then
+  export VP_HOME=${VP_HOME:-$HOME/.vite-plus}
+  if [ ! -x "$VP_HOME/bin/vp" ]; then
     version=$(sed -nE 's/^  vite-plus: ([0-9][^ ]*)$/\1/p' pnpm-workspace.yaml)
     curl -fsSL https://vite.plus | VP_VERSION="$version" bash
   fi
-  export PATH="$HOME/.vite-plus/bin:$PATH"
+  export PATH="$VP_HOME/bin:$VP_HOME/fallback-bin:$PATH"
+  vp env use "$(sed -nE 's/^    "node": "([^"]+)".*/\1/p' package.json)"
 fi
 [ -d node_modules ] || vp install --frozen-lockfile
 
