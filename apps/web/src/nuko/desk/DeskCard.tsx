@@ -242,6 +242,13 @@ function DeskContent(props: { item: Item; open: boolean; approval: ThreadPending
           {statement}
         </Clamp>
         <div className="flex flex-col gap-1 border-s border-border ps-3">
+          {draft.from === undefined ? null : (
+            <p className="text-xs text-muted-foreground tabular-nums truncate">
+              <T>
+                From <Var>{draft.from}</Var>
+              </T>
+            </p>
+          )}
           <p className="text-xs text-muted-foreground tabular-nums truncate">
             <T>
               To <Var>{draft.to}</Var>

@@ -151,6 +151,7 @@ export const nukoDraftWithEdit = (draft: NukoBotDraft, edit: NukoDraftEdit): Nuk
   return {
     kind: draft.kind,
     to: mail === undefined ? draft.to : nukoDraftToLine(mailEditOf(mail)),
+    ...(draft.from === undefined ? {} : { from: draft.from }),
     ...(draft.subject === undefined ? {} : { subject: edit.subject ?? draft.subject }),
     body: edit.body,
     ...(mail === undefined ? {} : { mail }),

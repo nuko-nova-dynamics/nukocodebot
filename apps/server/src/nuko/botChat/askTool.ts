@@ -70,6 +70,12 @@ const AskRef = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500
 const AskDraft = Schema.Struct({
   kind: NukoBotDraft.fields.kind,
   to: Schema.optional(NukoBotDraft.fields.to),
+  from: Schema.optional(
+    Schema.String.check(Schema.isMinLength(3), Schema.isMaxLength(320)),
+  ).annotate({
+    description:
+      "An email without mail: the address you send it from, such as support@example.com.",
+  }),
   subject: NukoBotDraft.fields.subject,
   body: NukoBotDraft.fields.body,
   mail: Schema.optional(
@@ -106,7 +112,7 @@ const AskDraft = Schema.Struct({
     }),
   ).annotate({
     description:
-      "Email only, for mail you send through Behest: from (mailbox id), to, cc, bcc, attachments, and replyTo.",
+      "Email only, for mail Nuko sends through Behest: from (mailbox id), to, cc, bcc, attachments, and replyTo.",
   }),
 });
 type AskDraft = typeof AskDraft.Type;
@@ -138,7 +144,7 @@ const Parameters = Schema.Struct({
   }),
   draft: Schema.optional(AskDraft).annotate({
     description:
-      "When you ask to send an email or message you wrote: kind, to, subject (emails), body. The card shows it for {{owner}} to edit, with the options Send and Discard. For an email from a Behest mailbox, add mail instead of to: Nuko then sends it through Behest when {{they}} {{verb:presses|press}} Send, exactly as {{they}} left it, and tells you how it went; never send it yourself. Without mail, Send reaches you with the text to send exactly as written.",
+      "When you ask to send an email or message you wrote: kind, to, subject (emails), body. The card shows it for {{owner}} to edit, with the options Send and Discard. For an email from a Behest mailbox, add mail instead of to: Nuko then sends it through Behest when {{they}} {{verb:presses|press}} Send, exactly as {{they}} left it, and tells you how it went; never send it yourself. For an email you send another way (such as Resend), give from and to without mail. Without mail, Send reaches you with the text to send exactly as written.",
   }),
   overrideAlreadyHandled: Schema.optional(Schema.Boolean).annotate({
     description:
@@ -217,29 +223,27 @@ const flat = (text: string | undefined, max: number) =>
 const nukoAskDraft = Effect.fn("Nuko.botAsk.draft")(function* (callerId: ThreadId, ask: AskDraft) {
   const subject = ask.subject;
   if (ask.mail === undefined) {
-    // Only Nuko sends an email exactly as the owner left it: one through Behest must say how.
-    const behest = yield* Effect.serviceOption(NukoDraftMail);
-    if (
-      ask.kind === "email" &&
-      Option.isSome(behest) &&
-      (yield* behest.value.available(callerId))
-    ) {
-      return yield* failure(
-        `Give mail for an email: Nuko sends it through Behest when ${ownerWords().Name} presses Send.`,
-      );
-    }
     if (ask.to === undefined || ask.to.trim() === "") {
       return yield* failure("Give the draft's to, or mail for an email sent through Behest.");
+    }
+    if (ask.kind !== "email" && ask.from !== undefined) {
+      return yield* failure("Only an email takes from.");
+    }
+    const from = ask.from === undefined ? null : nukoDraftAddress(ask.from);
+    if (ask.kind === "email" && from === null) {
+      return yield* failure("Give from, the email address you send it from.");
     }
     return yield* decodeDraft({
       kind: ask.kind,
       to: ask.to,
+      ...(from === null ? {} : { from }),
       ...(subject === undefined ? {} : { subject }),
       body: ask.body,
     }).pipe(Effect.mapError((error) => failure(`The draft is not valid: ${error.message}`)));
   }
   const mail = ask.mail;
   if (ask.kind !== "email") return yield* failure("Only an email takes mail.");
+  if (ask.from !== undefined) return yield* failure("With mail, give mail.from instead of from.");
   const sender = yield* Effect.serviceOption(NukoDraftMail);
   if (Option.isNone(sender)) {
     return yield* failure("This server cannot send email through Behest. Leave out mail.");

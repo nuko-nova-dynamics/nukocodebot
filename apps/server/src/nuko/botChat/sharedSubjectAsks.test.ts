@@ -375,6 +375,7 @@ it.effect("a draft about a mail gets its own card, which Bots sending the same d
     const draft = {
       kind: "email" as const,
       to: "dana@acme.example",
+      from: "alex@acme.example",
       body: "Yes, the booth works.",
     };
     const drafted = cardOf(
