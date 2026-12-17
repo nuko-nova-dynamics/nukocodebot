@@ -7,7 +7,6 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
-import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { SqlClient } from "effect/sql/SqlClient";
@@ -85,9 +84,16 @@ const workerMessagesAtRunEnd = Effect.fn("Nuko.workerMessagesAtRunEnd")(function
     readonly botRunId: RunId;
     readonly botRunStatus: string | null;
     readonly botRunStarted: number;
+    readonly itemStatus: string | null;
   }>`
     SELECT message.run_id AS botRunId, bot_run.status AS botRunStatus,
-      json_extract(bot_run.payload_json, '$.startedAt') IS NOT NULL AS botRunStarted
+      json_extract(bot_run.payload_json, '$.startedAt') IS NOT NULL AS botRunStarted,
+      (
+        SELECT item.status FROM orchestration_v2_projection_turn_items AS item
+        WHERE item.run_id = message.run_id AND item.type = 'user_message'
+          AND json_extract(item.payload_json, '$.messageId') = message.message_id
+        LIMIT 1
+      ) AS itemStatus
     FROM orchestration_v2_projection_messages AS message
     LEFT JOIN orchestration_v2_projection_runs AS bot_run ON bot_run.run_id = message.run_id
     WHERE message.thread_id = ${run.botThreadId} AND message.role = 'user'
@@ -101,12 +107,15 @@ const workerMessagesAtRunEnd = Effect.fn("Nuko.workerMessagesAtRunEnd")(function
       }
   `;
   return {
-    accepted: rows.filter((row) => row.botRunStarted === 1).map((row) => row.botRunId),
+    accepted: rows
+      .filter((row) => row.botRunStarted === 1 && row.itemStatus === "completed")
+      .map((row) => row.botRunId),
     pending: rows.some(
       (row) =>
-        row.botRunStarted !== 1 &&
-        row.botRunStatus !== null &&
-        PENDING_BOT_RUN_STATUSES.has(row.botRunStatus),
+        row.itemStatus === "pending" ||
+        (row.botRunStarted !== 1 &&
+          row.botRunStatus !== null &&
+          PENDING_BOT_RUN_STATUSES.has(row.botRunStatus)),
     ),
   };
 });
@@ -157,9 +166,7 @@ export const workerEndReachedBot = Effect.fn("Nuko.workerEndReachedBot")(functio
   );
 });
 
-const WORKER_MESSAGE_QUEUED_WAIT_MS = 30 * 60_000;
-
-export const acknowledgeReportedRemoteTask = Effect.fn("Nuko.acknowledgeReportedRemoteTask")(
+const acknowledgeReportedRemoteTask = Effect.fn("Nuko.acknowledgeReportedRemoteTask")(
   function* (
     sql: SqlClient,
     threads: Pick<ThreadManagementServiceShape, "dispatch">,
@@ -172,16 +179,7 @@ export const acknowledgeReportedRemoteTask = Effect.fn("Nuko.acknowledgeReported
       readonly completedAt: string | null | undefined;
     },
   ) {
-    const since = yield* Clock.currentTimeMillis;
-    let reports = yield* workerMessagesAtRunEnd(sql, { ...task, local: false });
-    while (
-      reports.accepted.length === 0 &&
-      reports.pending &&
-      (yield* Clock.currentTimeMillis) - since < WORKER_MESSAGE_QUEUED_WAIT_MS
-    ) {
-      yield* Effect.sleep("2 seconds");
-      reports = yield* workerMessagesAtRunEnd(sql, { ...task, local: false });
-    }
+    const reports = yield* workerMessagesAtRunEnd(sql, { ...task, local: false });
     const observedByRunId = reports.accepted[0];
     if (observedByRunId === undefined) return;
     yield* threads.dispatch({

@@ -1,7 +1,6 @@
 import { assert, expect, it } from "@effect/vitest";
-import { NodeId, RunId, ThreadId } from "@t3tools/contracts";
+import { RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -19,7 +18,7 @@ import {
   world,
 } from "./openWork/OpenWorkService.testkit.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
-import { acknowledgeReportedRemoteTask, workerEndWakeKey } from "./workerRunTold.ts";
+import { workerEndWakeKey } from "./workerRunTold.ts";
 
 const watched = { ...target, runId: RunId.make("run-1") };
 const STARTED = "2026-12-17T09:40:00.000Z";
@@ -55,10 +54,11 @@ const saveTask = (status: string, delivery: string | null, completedAt: string |
 const saveWorkerMessage = (
   createdAt: string,
   botRunId: string,
-  botRun: { readonly status: string; readonly started: boolean } = {
-    status: "running",
-    started: true,
-  },
+  botRun: {
+    readonly status: string;
+    readonly started: boolean;
+    readonly item?: "completed" | "pending" | "cancelled";
+  } = { status: "running", started: true, item: "completed" },
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -78,6 +78,32 @@ const saveWorkerMessage = (
         ${createdAt}, ${JSON.stringify({ linkedSender: { ...target, title: "Audit" } })}
       )
     `;
+    if (botRun.item !== undefined) yield* saveMessageItem(createdAt, botRunId, botRun.item);
+  });
+
+const saveMessageItem = (createdAt: string, botRunId: string, status: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_turn_items (
+        turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json
+      ) VALUES (
+        ${`item:${createdAt}`}, ${botThreadId}, ${botRunId}, 1, 'user_message', ${status},
+        ${createdAt}, ${JSON.stringify({ messageId: `message:${createdAt}` })}
+      )
+      ON CONFLICT (turn_item_id) DO UPDATE SET status = excluded.status
+    `;
+  });
+
+const startBotRun = (createdAt: string, botRunId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      UPDATE orchestration_v2_projection_runs
+      SET status = 'running', payload_json = json_set(payload_json, '$.startedAt', ${ENDED})
+      WHERE run_id = ${botRunId}
+    `;
+    yield* saveMessageItem(createdAt, botRunId, "completed");
   });
 
 const followEnded = Effect.gen(function* () {
@@ -269,7 +295,6 @@ it.effect(
     const { orchestration, run } = linkedWorld();
     return run(
       Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
         yield* saveWorkerMessage("2026-12-17T09:47:50.000Z", "bot-run-7", {
           status: "queued",
           started: false,
@@ -277,11 +302,7 @@ it.effect(
         yield* saveTask("running", null);
         yield* followEnded;
         yield* TestClock.adjust("3 minutes");
-        yield* sql`
-          UPDATE orchestration_v2_projection_runs
-          SET status = 'running', payload_json = json_set(payload_json, '$.startedAt', ${ENDED})
-          WHERE run_id = 'bot-run-7'
-        `;
+        yield* startBotRun("2026-12-17T09:47:50.000Z", "bot-run-7");
         yield* followEnded;
         expect(orchestration.sent).toHaveLength(0);
         expect(yield* watching).toBe(false);
@@ -291,43 +312,52 @@ it.effect(
 );
 
 it.effect(
-  "the remote follower waits for a queued worker message before it records the result",
-  () =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      yield* saveWorkerMessage("2026-12-17T09:47:50.000Z", "bot-run-7", {
-        status: "queued",
-        started: false,
-      });
-      const dispatched: Array<unknown> = [];
-      const acknowledging = yield* acknowledgeReportedRemoteTask(
-        sql,
-        { dispatch: (command) => Effect.sync(() => dispatched.push(command)) as never },
-        {
-          botThreadId,
-          taskId: NodeId.make("task-1"),
-          environmentId: target.environmentId,
-          threadId: target.threadId,
-          startedAt: STARTED,
-          completedAt: ENDED,
-        },
-      ).pipe(Effect.forkChild);
-      yield* TestClock.adjust("1 minute");
-      expect(dispatched).toHaveLength(0);
-      yield* sql`
-      UPDATE orchestration_v2_projection_runs
-      SET status = 'running', payload_json = json_set(payload_json, '$.startedAt', ${ENDED})
-      WHERE run_id = 'bot-run-7'
-    `;
-      yield* TestClock.adjust("2 seconds");
-      yield* Fiber.join(acknowledging);
-      expect(dispatched).toEqual([
-        expect.objectContaining({
-          type: "delegated_task.completion-delivery.acknowledge",
-          observedByRunId: "bot-run-7",
-        }),
-      ]);
-    }).pipe(provideSql),
+  "a completion recorded while the worker's message waits in the Bot's queue is marked seen when the message starts",
+  () => {
+    const { orchestration, run } = linkedWorld();
+    return run(
+      Effect.gen(function* () {
+        yield* saveWorkerMessage("2026-12-17T09:47:50.000Z", "bot-run-7", {
+          status: "queued",
+          started: false,
+        });
+        yield* saveTask("completed", "claimed");
+        yield* followEnded;
+        expect(orchestration.sent).toHaveLength(0);
+        expect(yield* watching).toBe(true);
+        yield* startBotRun("2026-12-17T09:47:50.000Z", "bot-run-7");
+        yield* followEnded;
+        expect(orchestration.sent).toHaveLength(0);
+        expect(orchestration.dispatched).toContainEqual(
+          expect.objectContaining({
+            type: "delegated_task.completion-delivery.acknowledge",
+            observedByRunId: "bot-run-7",
+          }),
+        );
+      }),
+    );
+  },
+);
+
+it.effect(
+  "a worker message steered into a running Bot turn counts only once the Bot read it",
+  () => {
+    const { orchestration, run } = linkedWorld();
+    return run(
+      Effect.gen(function* () {
+        yield* saveWorkerMessage("2026-12-17T09:47:50.000Z", "bot-run-7", {
+          status: "running",
+          started: true,
+          item: "pending",
+        });
+        yield* followEnded;
+        expect(orchestration.sent).toHaveLength(0);
+        yield* saveMessageItem("2026-12-17T09:47:50.000Z", "bot-run-7", "cancelled");
+        yield* followEnded;
+        expect(orchestration.sent).toHaveLength(1);
+      }),
+    );
+  },
 );
 
 it.effect("a batch-watched worker told another way still counts as done for its batch", () => {
@@ -352,6 +382,31 @@ it.effect("a batch-watched worker told another way still counts as done for its 
       expect(orchestration.sent[0]?.text).toContain("worker-2");
     }),
   );
+});
+
+it.effect("a told end drops its worker's stall alert still waiting in the batch window", () => {
+  const orchestration = makeOrchestration();
+  orchestration.addThread(botThreadId, { botConfig: { enabled: true, muteChildren: false } });
+  return Effect.gen(function* () {
+    const bots = yield* BotService;
+    yield* bots.addWatch(botThreadId, { ...watched, reason: "launched" });
+    yield* bots.wakeLinkedWorker({
+      botThreadId,
+      target: watched,
+      key: "stall:worker",
+      text: "Watch update. Linked worker looks stalled.",
+      notification: { source: { kind: "system" }, outcome: "updated", summary: "stalled" },
+      ends: [],
+      urgent: false,
+      supersedable: true,
+      subject: target,
+    });
+    yield* saveTask("completed", "delivered");
+    yield* followEnded;
+    yield* TestClock.adjust("1 minute");
+    yield* bots.flushWakeBatches();
+    expect(orchestration.sent).toHaveLength(0);
+  }).pipe(provideBots(orchestration, 15_000));
 });
 
 it.effect("open work does not remind a Bot of a run whose end already reached it", () =>
