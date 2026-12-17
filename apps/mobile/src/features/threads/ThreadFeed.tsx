@@ -342,7 +342,11 @@ import {
 } from "../bots/botFeed.logic";
 import { NukoPeerChatSheet } from "../nuko/botChat/NukoPeerChat"; // nuko:
 import { useNukoHighBurnPeerKeys } from "../nuko/botChat/useGroupChatBurn"; // nuko:
-import { useBotChatRunIds, useBotFoldedQuestionIds } from "../bots/useBotChatRunIds";
+import {
+  useBotChatRunIds,
+  useBotFinalAnswerOnlyRunIds,
+  useBotFoldedQuestionIds,
+} from "../bots/useBotChatRunIds";
 import { BotNameLine } from "../bots/BotFeedRows";
 import { NukoBotPresenceRow } from "../nuko/chat/NukoBotPresence"; // nuko:
 import { useNukoLoadTurnStart } from "../nuko/chat/useNukoLoadTurnStart"; // nuko:
@@ -384,6 +388,7 @@ import {
   useEnvironmentPreviewTunnelOff,
   useLiveThreadLinkLabels,
   useQuietThreadShell,
+  useQuietThreadShellSelector,
   useThreadChipIcons,
 } from "../../state/entities";
 import { useEnvironmentPresentation } from "../../state/presentation";
@@ -1813,6 +1818,9 @@ function useMarkdownStyles(): MarkdownStyleSets {
   };
 }
 
+const selectShellTitle = (shell: { readonly title: string } | null) =>
+  shell === null ? null : shell.title.trim();
+
 /** Messages from other agents fold to one line so the user's own messages stay easy to find. */
 function AgentMessageFoldHeader(props: {
   readonly environmentId: EnvironmentId;
@@ -1824,11 +1832,12 @@ function AgentMessageFoldHeader(props: {
   readonly onToggle: () => void;
   readonly iconSubtleColor: ColorValue;
 }) {
-  const senderShell = useQuietThreadShell(
+  const senderShellTitle = useQuietThreadShellSelector(
     props.senderThreadId ? scopeThreadRef(props.environmentId, props.senderThreadId) : null,
+    selectShellTitle,
   );
   const gt = useGT();
-  const label = senderShell?.title.trim() || props.senderTitle?.trim() || gt`Agent`;
+  const label = senderShellTitle || props.senderTitle?.trim() || gt`Agent`;
   return (
     <Pressable
       accessibilityRole="button"
@@ -3596,6 +3605,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     [isBot, props.threadId, botName, avatarShape, avatarColor],
   );
   const botChatRunIds = useBotChatRunIds(props.environmentId, props.threadId, isBot);
+  const botFinalAnswerOnlyRunIds = useBotFinalAnswerOnlyRunIds(
+    props.environmentId,
+    props.threadId,
+    isBot,
+  ); // nuko:
   const botFoldedQuestionIds = useBotFoldedQuestionIds(props.environmentId, props.threadId, isBot);
   const botFeedInput: BotFeedInput | null =
     bot === null || threadShell === null
@@ -3605,6 +3619,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           homeEnvironmentId: props.environmentId,
           latestRun: props.latestRun,
           chatRunIds: botChatRunIds,
+          finalAnswerOnlyRunIds: botFinalAnswerOnlyRunIds, // nuko:
           foldedQuestionIds: botFoldedQuestionIds,
           developerView: props.botDeveloperView === true,
           awaitingUser: threadShell.hasPendingApprovals || threadShell.hasPendingUserInput,

@@ -1,9 +1,12 @@
 import {
+  MessageId,
   type PullRequestCheck,
   PullRequestComment,
+  ThreadId,
   ThreadPullRequestWatch,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
+import { offerablePromptSuggestion } from "@t3tools/provider-core/server/promptSuggestion";
 
 import {
   PULL_REQUEST_WATCH_WAKE_LIMIT,
@@ -765,7 +768,7 @@ This comment shows the latest Codex review activity on this pull request.
   });
   const codex = "chatgpt-codex-connector[bot]";
 
-  it("stays quiet while a Codex review runs and wakes when its summary says it finished", () => {
+  it("stays quiet through every edit of the Codex summary comment", () => {
     const running = {
       ...remark(codex, "2026-10-02T12:05:00Z", codexSummary("🔄 Running", reviewState("running"))),
       kind: "issue-comment" as const,
@@ -780,58 +783,14 @@ This comment shows the latest Codex review activity on this pull request.
       body: codexSummary("✅ Completed", reviewState("completed")),
       editedAt: "2026-10-02T12:09:00Z",
     };
-    assert.deepEqual(evaluatePullRequestWatch(quiet.next, detail(), [finished]).changes, [
-      { kind: "remarks", remarks: [finished] },
-    ]);
+    assert.deepEqual(evaluatePullRequestWatch(quiet.next, detail(), [finished]).changes, []);
   });
 
   it.each([
-    ["a finished review", codex, codexSummary("✅ Completed", reviewState("completed"))],
-    [
-      "another bot's running summary",
-      "other-bot[bot]",
-      codexSummary("🔄 Running", reviewState("running")),
-    ],
     [
       "a person quoting a running summary",
       "reviewer",
       codexSummary("🔄 Running", reviewState("running")),
-    ],
-    [
-      "a finished security review beside a running code review",
-      codex,
-      codexSummary("🔄 Running", reviewState("running", "completed")),
-    ],
-    [
-      "a running status with no review started",
-      codex,
-      codexSummary("🔄 Running", reviewState(null)),
-    ],
-    [
-      "a state marker that does not parse",
-      codex,
-      codexSummary("🔄 Running", reviewState("running")).replace("}} -->", "} -->"),
-    ],
-    [
-      "a review entry with no status",
-      codex,
-      codexSummary("🔄 Running", {
-        code_review: reviewState("running").code_review,
-        security_review: { commit_sha: null },
-      }),
-    ],
-    [
-      "a running marker under a finished status",
-      codex,
-      codexSummary("✅ Completed", reviewState("running")),
-    ],
-    [
-      "a running status with no state marker",
-      codex,
-      codexSummary("🔄 Running", reviewState("running")).replace(
-        /<!-- codex-review-state.*-->/,
-        "",
-      ),
     ],
     ["a Codex review with findings", codex, "### 💡 Codex Review\n\nHere are some suggestions."],
   ])("wakes for %s", (_name, login, body) => {
@@ -841,7 +800,7 @@ This comment shows the latest Codex review activity on this pull request.
     ]);
   });
 
-  it("replays nuko-nova-dynamics/example-church-website#101 with only its running Codex summaries quiet", () => {
+  it("replays nuko-nova-dynamics/example-church-website#101 with every Codex summary quiet", () => {
     const toStatus = (conclusion: string | null): PullRequestCheck["status"] =>
       conclusion === "success" || conclusion === "skipped" || conclusion === "cancelled"
         ? conclusion
@@ -891,21 +850,13 @@ This comment shows the latest Codex review activity on this pull request.
       current = report.next;
     }
 
-    const running = summaryComment.versions
-      .filter(({ body }) => body.includes("🔄 Running"))
-      .map(({ editedAt }) => editedAt);
-    // Every running summary is quiet, the five the burn alert counted among them.
-    assert.deepEqual(quiet, running);
-    assert.lengthOf(
-      running.filter((at) => at >= "2026-10-07T20:56:00Z" && at <= "2026-10-07T21:29:59Z"),
-      5,
-    );
-    // Each finished review still wakes, and so does CI on the head it ran on.
     assert.deepEqual(
-      wakes.filter(({ kinds }) => kinds.includes("remarks")).map(({ at }) => at),
-      summaryComment.versions
-        .filter(({ body }) => body.includes("✅ Completed"))
-        .map(({ editedAt }) => editedAt),
+      quiet,
+      summaryComment.versions.map(({ editedAt }) => editedAt),
+    );
+    assert.deepEqual(
+      wakes.filter(({ kinds }) => kinds.includes("remarks")),
+      [],
     );
     assert.deepEqual(
       wakes.filter(({ kinds }) => kinds.includes("checks-passed")).map(({ at }) => at),
@@ -1050,6 +1001,44 @@ This comment shows the latest Codex review activity on this pull request.
     assert.deepEqual(
       anHourLater(watch({ awaitingBaseline: "all" }), detail({ checks: [] })).flat(),
       ["no-checks"],
+    );
+  });
+});
+
+describe("pullRequestWatchMessage", () => {
+  it("is never offered back as a Tab suggestion", () => {
+    const { text } = pullRequestWatchMessage({
+      number: 42,
+      url: "https://github.com/acme/app/pull/42",
+      baseBranch: "main",
+      headSha: "0123456789abcdef",
+      report: {
+        changes: [{ kind: "checks-passed", count: 8, required: true }],
+        next: watch(),
+        exhausted: false,
+      },
+    });
+    const turn = {
+      message: {
+        messageId: MessageId.make("message:watch"),
+        text: "watch this pr",
+        attachments: [],
+        createdBy: "user",
+        creationSource: "server",
+      },
+      inlineContextLength: 0,
+      appThread: {
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: ThreadId.make("t"),
+        },
+      },
+    } as const;
+    assert.isNull(offerablePromptSuggestion(turn, text));
+    assert.equal(
+      offerablePromptSuggestion(turn, "Update the PR description too"),
+      "Update the PR description too",
     );
   });
 });

@@ -27,6 +27,7 @@ import { commandDisplayText, commandProgramName } from "./commandLabel.ts";
 import {
   commandlessCommandLabel,
   contextCompactionLabel,
+  isCommandCompletion,
   liveThoughtLine,
   toolItemForDisplay,
   workEntryDisplayIndicatesToolFailure,
@@ -86,6 +87,7 @@ import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import type { McpAppReference } from "@t3tools/shared/mcpApp";
 import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { nukoBotActionOf } from "@t3tools/shared/nuko/chatEvent"; // nuko:
+import { nukoQueuedCardAnswerIds, nukoWithQueuedCardAnswer } from "../nuko/botPeerChat.ts"; // nuko:
 import {
   compactDynamicToolOutput,
   homeWidgetIdFromToolItem,
@@ -102,6 +104,7 @@ export type PendingApproval = ThreadPendingApproval;
 export type PendingUserInput = ThreadPendingUserInput;
 
 export interface ThreadFeedActivity {
+  readonly nukoAnswerQueued?: true; // nuko:
   readonly id: string;
   readonly createdAt: string;
   readonly runId: RunId | null;
@@ -401,6 +404,7 @@ const projectedEntriesCache = new WeakMap<
     readonly attemptId: RunAttemptId | null;
     readonly locale: string | undefined;
     readonly entries: ReadonlyArray<RawThreadFeedEntry>;
+    readonly nukoAnswerQueued?: true; // nuko:
   }
 >();
 const localMessageEntriesCache = new WeakMap<
@@ -1228,6 +1232,7 @@ function isEmptyMessage(entry: RawThreadFeedEntry): boolean {
 function groupAdjacentActivities(
   entries: ReadonlyArray<RawThreadFeedEntry>,
   childrenByRun: ReadonlyMap<RunId, ReadonlySet<string>>,
+  activeAttemptId: RunAttemptId | undefined,
   onRestart?: (entryIndex: number, groupedLength: number) => void,
 ): ThreadFeedEntry[] {
   const grouped: ThreadFeedEntry[] = [];
@@ -1292,7 +1297,9 @@ function groupAdjacentActivities(
       entry.activity.workEntry.questionAnswer !== undefined ||
       entry.activity.projectedItem.item.type === "compaction" ||
       entry.activity.projectedItem.item.type === "handoff" ||
-      entry.activity.projectedItem.item.type === "notification";
+      (entry.activity.projectedItem.item.type === "notification" &&
+        (entry.activity.attemptId !== activeAttemptId ||
+          !isCommandCompletion(entry.activity.projectedItem.item)));
     if (
       isStandaloneActivity ||
       entry.activity.prominent ||
@@ -1929,7 +1936,7 @@ function staysOutOfFold(entry: ThreadFeedEntry): boolean {
         (activity) =>
           activity.prominent ||
           activity.workEntry.questionAnswer !== undefined ||
-          activity.projectedItem.item.type === "notification" ||
+          (activity.projectedItem.item.type === "notification" && entry.activities.length === 1) ||
           activity.projectedItem.item.type === "handoff" ||
           // A child still working outlives its settled launching run;
           // its group stays visible while any member is live.
@@ -2078,12 +2085,21 @@ function isSteerMessage(message: ThreadFeedMessage): boolean {
   );
 }
 
-function startsResponse(entry: ThreadFeedEntry): boolean {
-  return (
-    (entry.type === "message" && entry.message.role === "user" && !isSteerMessage(entry.message)) ||
-    (entry.type === "activity-group" &&
-      entry.activities.some((activity) => activity.projectedItem.item.type === "notification"))
-  );
+function startsResponse(feed: ReadonlyArray<ThreadFeedEntry>, index: number): boolean {
+  const entry = feed[index]!;
+  if (entry.type === "message") {
+    return entry.message.role === "user" && !isSteerMessage(entry.message);
+  }
+  if (entry.type !== "activity-group") return false;
+  return entry.activities.some((activity, activityIndex) => {
+    const item = activity.projectedItem.item;
+    if (item.type !== "notification") return false;
+    // A report delivered during a turn doesn't start a new response. A wake after the answer does.
+    if (!isCommandCompletion(item)) return true;
+    if (activityIndex > 0) return false;
+    const previous = feed[index - 1];
+    return !previous || feedEntryRunId(previous) !== entry.runId;
+  });
 }
 
 function zenAnswerMessageIds(
@@ -2112,7 +2128,7 @@ function zenAnswerMessageIds(
       entry.type === "message" && entry.message.role === "assistant" ? entry.message : null;
     if (candidate !== null && reply !== null) keptAnswers.add(candidate);
     candidate = null;
-    if (answering && startsResponse(entry)) answeringFrom = index + 1;
+    if (answering && startsResponse(feed, index)) answeringFrom = index + 1;
     if (entry.type === "message" && entry.message.role === "user") {
       userMessages += 1;
       awaitingReply = isSteerMessage(entry.message);
@@ -2147,7 +2163,7 @@ function zenAnswerMessageIds(
 function liveAnswerPreview(feed: ReadonlyArray<ThreadFeedEntry>): string | null {
   for (let index = feed.length - 1; index >= 0; index -= 1) {
     const entry = feed[index]!;
-    if (startsResponse(entry)) return null;
+    if (startsResponse(feed, index)) return null;
     const texts =
       entry.type === "message"
         ? entry.message.role === "assistant"
@@ -2958,7 +2974,7 @@ function appendActivityGroupRows(
   for (const activity of activities) {
     const item = activity.projectedItem.item;
     const severeProviderError = item.type === "error" && item.status === "failed";
-    if (!activity.prominent && !severeProviderError && item.type !== "notification") {
+    if (!activity.prominent && !severeProviderError) {
       groupableRun.push(activity);
       continue;
     }
@@ -2994,7 +3010,10 @@ function appendToolGroupRows(
   );
   const active = latestActiveActivity !== undefined;
   const live = activeTail || active;
-  const latestActivity = latestActiveActivity ?? activities.at(-1)!;
+  const latestActivity =
+    latestActiveActivity ??
+    activities.findLast((activity) => activity.projectedItem.item.type !== "notification") ??
+    activities.at(-1)!;
   const shimmer = activeTail && (active || latestActivity.status === "success");
   const singleActivity = activities.length === 1 ? latestActivity : null;
   const groupSummary = summarizeToolGroup(
@@ -3162,6 +3181,7 @@ interface ThreadFeedBuild {
   readonly attempts: ReadonlyArray<OrchestrationV2RunAttempt> | undefined;
   readonly nodes: ReadonlyArray<OrchestrationV2ExecutionNode> | undefined;
   readonly foldedAnswerRunIdByMessageId: ReadonlyMap<string, RunId | null>;
+  readonly nukoQueuedAnswerIds: ReadonlySet<string>; // nuko:
   readonly delegatedChildrenByRun: ReadonlyMap<RunId, ReadonlySet<string>>;
   readonly feed: ReadonlyArray<ThreadFeedEntry>;
   /** Grouping is empty before `row`: the rows before it produced `feed.slice(0, feedLength)`. */
@@ -3265,6 +3285,7 @@ export function buildThreadFeed(
     }
   }
 
+  const nukoQueuedAnswerIds = nukoQueuedCardAnswerIds(visibleTurnItems); // nuko:
   const cache = options?.cache;
   const previous = cache?.feedBuild ?? null;
   let restartIndex = -1;
@@ -3275,6 +3296,7 @@ export function buildThreadFeed(
     previous.attempts === options?.attempts &&
     previous.nodes === options?.nodes &&
     mapsEqual(previous.foldedAnswerRunIdByMessageId, foldedAnswerRunIdByMessageId) &&
+    setsEqual(previous.nukoQueuedAnswerIds, nukoQueuedAnswerIds) && // nuko:
     setMapsEqual(previous.delegatedChildrenByRun, delegatedChildrenByRun)
   ) {
     const firstChanged = firstChangedIndex(previous.rows, visibleTurnItems);
@@ -3331,7 +3353,12 @@ export function buildThreadFeed(
     }
     const attemptId = resolveAttemptId(item);
     const cached = projectedEntriesCache.get(row);
-    if (cached?.attemptId === attemptId && cached.locale === locale) {
+    const nukoQueued = nukoWithQueuedCardAnswer({}, item, nukoQueuedAnswerIds); // nuko:
+    if (
+      cached?.attemptId === attemptId &&
+      cached.locale === locale &&
+      cached.nukoAnswerQueued === nukoQueued.nukoAnswerQueued // nuko:
+    ) {
       for (const entry of cached.entries) {
         entries.push(entry);
         entryRows.push(index);
@@ -3433,7 +3460,7 @@ export function buildThreadFeed(
       entryRows.push(index);
       continue;
     }
-    const activity = toFeedActivity(row, attemptId, resolve, locale);
+    const activity = { ...toFeedActivity(row, attemptId, resolve, locale), ...nukoQueued }; // nuko:
     const rowEntries: RawThreadFeedEntry[] = [
       { type: "activity", id: activity.id, createdAt, runId: item.runId, activity },
     ];
@@ -3452,7 +3479,7 @@ export function buildThreadFeed(
         app,
       });
     }
-    projectedEntriesCache.set(row, { attemptId, locale, entries: rowEntries });
+    projectedEntriesCache.set(row, { attemptId, locale, entries: rowEntries, ...nukoQueued }); // nuko:
     for (const entry of rowEntries) {
       entries.push(entry);
       entryRows.push(index);
@@ -3501,6 +3528,7 @@ export function buildThreadFeed(
   const grouped = groupAdjacentActivities(
     entries,
     delegatedChildrenByRun,
+    options?.attempts?.findLast((attempt) => attempt.status === "running")?.id,
     // Anchored messages shift entries away from their rows; such a build is not reused.
     anchoredMessages.length > 0
       ? undefined
@@ -3521,6 +3549,7 @@ export function buildThreadFeed(
             attempts: options?.attempts,
             nodes: options?.nodes,
             foldedAnswerRunIdByMessageId,
+            nukoQueuedAnswerIds, // nuko:
             delegatedChildrenByRun,
             feed,
             restarts,

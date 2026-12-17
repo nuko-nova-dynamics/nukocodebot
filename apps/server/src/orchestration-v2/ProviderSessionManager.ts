@@ -73,6 +73,10 @@ import { heartbeatOwnerCheck } from "../nuko/routines/heartbeatCaller.ts"; // nu
 import { nukoToolFreeSessionFlags } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoSessionRulesFor, nukoWithSessionRules } from "../nuko/sessionRules.ts"; // nuko:
 import {
+  nukoSkillListingBudgetDeps,
+  nukoWithSkillListingBudget,
+} from "../nuko/skillListingBudget.ts"; // nuko:
+import {
   type NukoSession,
   nukoOpenSession,
   nukoProviderEndedTurn,
@@ -117,7 +121,7 @@ import * as ThreadViewers from "./ThreadViewers.ts";
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 // A runtime that cannot restore its session comes back as a summary of the thread, so it stays longer.
 const NO_RESUME_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
-const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
+export const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000; // nuko:
 const RELEASE_SCOPE_CLOSE_TIMEOUT_MS = 30 * 1000;
 /** Past adapters' own 10 s stop fallbacks, so they settle first when the provider answers at all. */
 const PROVIDER_INTERRUPT_TIMEOUT_MS = 15 * 1000;
@@ -387,6 +391,9 @@ interface LiveSessionEntry {
   readonly runtime: ProviderAdapter.ProviderAdapterSessionRuntime;
   readonly exposedRuntime: ProviderAdapter.ProviderAdapterSessionRuntime;
   readonly eventSubscribers: Ref.Ref<ReadonlyMap<number, SessionSubscriber>>;
+  readonly preparingCompactions: Ref.Ref<number>;
+  /** Native ids of prepared copies not yet applied or discarded. */
+  readonly readyCompactions: Ref.Ref<ReadonlySet<string>>;
   readonly requestEventPermit: Semaphore.Semaphore;
   readonly scope: Scope.Closeable;
   /** Increases with every open, so a late release can tell a replacement took its session id. */
@@ -542,6 +549,7 @@ export const layerWithOptions = (
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
       const nukoBotTools = yield* Effect.serviceOption(NukoBotToolsService); // nuko:
       const heartbeatOwner = yield* heartbeatOwnerCheck; // nuko:
+      const skillListingBudget = yield* nukoSkillListingBudgetDeps; // nuko:
       const withSettingsEnvironmentReferences = Effect.fn(
         "ProviderSessionManagerV2.withEnvironmentReferences",
       )(function* (threadId: ThreadId, tools: McpProviderSessionTools) {
@@ -2211,6 +2219,9 @@ export const layerWithOptions = (
           const hasPendingWork =
             hasPendingRuntimeWork ||
             hasListeningAgentServer ||
+            // Releasing the session drops its background copies, while preparing and once ready.
+            (yield* Ref.get(entry.preparingCompactions)) > 0 ||
+            (yield* Ref.get(entry.readyCompactions)).size > 0 ||
             // Closing now would skip the archive of a child whose parent has not taken its result.
             Option.isSome(
               yield* Effect.findFirst(entry.idleThreadUnloads.values(), ({ threadId }) =>
@@ -3037,9 +3048,22 @@ export const layerWithOptions = (
       const decorateRuntime = (
         runtime: ProviderAdapter.ProviderAdapterSessionRuntime,
         eventSubscribers: LiveSessionEntry["eventSubscribers"],
-        nukoSession: NukoSession, // nuko:
+        preparingCompactions: LiveSessionEntry["preparingCompactions"],
+        readyCompactions: LiveSessionEntry["readyCompactions"],
+        nukoSession: NukoSession, // nuko: which session this runtime's Bot turns are handed to
       ): ProviderAdapter.ProviderAdapterSessionRuntime => {
         const providerSessionId = runtime.providerSessionId;
+        const prepareCompaction = runtime.prepareCompaction;
+        const applyPreparedCompaction = runtime.applyPreparedCompaction;
+        const discardPreparedCompaction = runtime.discardPreparedCompaction;
+        const releaseReadyCompaction = (
+          prepared: ProviderAdapter.ProviderAdapterPreparedCompaction,
+        ) =>
+          Ref.update(readyCompactions, (ready) => {
+            const next = new Set(ready);
+            next.delete(prepared.nativeThreadId);
+            return next;
+          });
         const subscribeEvents = (accept?: SessionSubscriber["accept"]) =>
           makeEventSubscription(eventSubscribers, accept);
         const turnMetrics = (operation: string, model?: string) =>
@@ -3261,6 +3285,7 @@ export const layerWithOptions = (
                   (agentFeedback) =>
                     nukoWithSessionRules({ ...input, agentFeedback }, nukoFindThread), // nuko:
                 ),
+                Effect.flatMap((ruled) => nukoWithSkillListingBudget(ruled, skillListingBudget)), // nuko:
                 Effect.flatMap((ruled) => runtime.startTurn(ruled)),
                 turnMetrics("send", input.modelSelection.model),
               ),
@@ -3272,6 +3297,9 @@ export const layerWithOptions = (
                   busyTurn(input, () =>
                     nukoWithSessionRules(input, nukoFindThread).pipe(
                       // nuko:
+                      Effect.flatMap((ruled) =>
+                        nukoWithSkillListingBudget(ruled, skillListingBudget),
+                      ),
                       Effect.flatMap((ruled) => runtime.resumeTurn!(ruled)),
                       turnMetrics("resume", input.modelSelection.model),
                     ),
@@ -3284,9 +3312,48 @@ export const layerWithOptions = (
                   busyTurn(input, () =>
                     nukoWithSessionRules(input, nukoFindThread).pipe(
                       // nuko:
+                      Effect.flatMap((ruled) =>
+                        nukoWithSkillListingBudget(ruled, skillListingBudget),
+                      ),
                       Effect.flatMap((ruled) => runtime.compactThread!(ruled)),
                       turnMetrics("compact", input.modelSelection.model),
                     ),
+                  ),
+              }),
+          ...(prepareCompaction === undefined
+            ? {}
+            : {
+                prepareCompaction: (input) =>
+                  Effect.acquireUseRelease(
+                    Ref.update(preparingCompactions, (count) => count + 1),
+                    () =>
+                      prepareCompaction(input).pipe(
+                        // Only an applied or discarded copy says it is done. Pi's extension takes its copy unseen.
+                        Effect.tap((prepared) =>
+                          prepared === null || applyPreparedCompaction === undefined
+                            ? Effect.void
+                            : Ref.update(readyCompactions, (ready) =>
+                                new Set(ready).add(prepared.nativeThreadId),
+                              ),
+                        ),
+                      ),
+                    () => Ref.update(preparingCompactions, (count) => count - 1),
+                  ),
+              }),
+          ...(applyPreparedCompaction === undefined
+            ? {}
+            : {
+                applyPreparedCompaction: (input) =>
+                  applyPreparedCompaction(input).pipe(
+                    Effect.ensuring(releaseReadyCompaction(input.prepared)),
+                  ),
+              }),
+          ...(discardPreparedCompaction === undefined
+            ? {}
+            : {
+                discardPreparedCompaction: (prepared) =>
+                  discardPreparedCompaction(prepared).pipe(
+                    Effect.ensuring(releaseReadyCompaction(prepared)),
                   ),
               }),
           steerTurn: (input) =>
@@ -4029,7 +4096,15 @@ export const layerWithOptions = (
               const eventSubscribers = yield* Ref.make<ReadonlyMap<number, SessionSubscriber>>(
                 new Map(),
               );
-              const exposedRuntime = decorateRuntime(runtime, eventSubscribers, nukoSession);
+              const preparingCompactions = yield* Ref.make(0);
+              const readyCompactions = yield* Ref.make<ReadonlySet<string>>(new Set());
+              const exposedRuntime = decorateRuntime(
+                runtime,
+                eventSubscribers,
+                preparingCompactions,
+                readyCompactions,
+                nukoSession, // nuko:
+              );
               const shared =
                 runtime.providerSession.capabilities.sessions
                   .supportsMultipleProviderThreadsPerSession;
@@ -4045,6 +4120,8 @@ export const layerWithOptions = (
                 runtime,
                 exposedRuntime,
                 eventSubscribers,
+                preparingCompactions,
+                readyCompactions,
                 requestEventPermit: yield* Semaphore.make(1),
                 scope: sessionScope,
                 openGeneration: yield* Ref.updateAndGet(openGenerations, (last) => last + 1),

@@ -1,26 +1,42 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises the pairing shell against fake Node installs.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import {
   EnvironmentId,
   OrchestratorMcpFailure,
   PeerLinkError,
   ProjectId,
   RunId,
+  ServerSettings,
   ThreadId,
 } from "@t3tools/contracts";
 import { assert, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import { type BoxControllerDeps, cloneFolder, makeBoxController } from "./controller.ts";
+import {
+  boxSnapshot,
+  type BoxControllerDeps,
+  cloneFolder,
+  makeBoxController,
+} from "./controller.ts";
 import { loginShell } from "./boxShell.ts";
 import { boxThreadsCommand, closeBoxCommand, openBoxCommand } from "./boxThreads.ts";
 import { ensureLifetimeTables, updateLifetime } from "./lifetimeStore.ts";
 import { type InstaboxBox, type InstaboxClientShape, InstaboxError, redact } from "./instabox.ts";
 import {
+  type BoxLimits,
+  boxLimits,
+  dailySpendStopUsd,
   daySpendUsd,
   hourlyCostUsd,
   limitRefusal,
@@ -29,6 +45,8 @@ import {
 } from "./limits.ts";
 import { isManagedBox, managedBoxes } from "./registry.ts";
 import { boxStore, insertBox, readBox } from "./store.ts";
+
+const decodeServerSettings = Schema.decodeSync(ServerSettings);
 
 const caller = ThreadId.make("caller-thread");
 const owner = EnvironmentId.make("owner-env");
@@ -80,8 +98,9 @@ const box = (overrides: Partial<InstaboxBox> = {}): InstaboxBox => ({
 /** An instabox that makes one box and records every call. */
 const fakeInstabox = (
   options: {
-    readonly workers?: number;
+    readonly workers?: number | ReadonlyArray<InstaboxBox>;
     readonly createFails?: boolean;
+    readonly createFailure?: InstaboxError;
     readonly lookupFails?: boolean;
   } = {},
 ) => {
@@ -91,6 +110,7 @@ const fakeInstabox = (
     create: (input) =>
       Effect.suspend(() => {
         calls.push({ op: "create", args: input });
+        if (options.createFailure !== undefined) return Effect.fail(options.createFailure);
         if (options.createFails === true)
           return Effect.fail(new InstaboxError({ op: "create", message: "quota exceeded" }));
         listed.push(box({ name: input.name, metadata: { ...input.metadata } }));
@@ -107,7 +127,9 @@ const fakeInstabox = (
           return Effect.fail(new InstaboxError({ op: "ls", message: "instabox ls failed" }));
         if (meta.role === "nuko-worker")
           return Effect.succeed([
-            ...Array.from({ length: options.workers ?? 0 }, (_, i) => box({ id: `m_${i}` })),
+            ...(typeof options.workers === "number"
+              ? Array.from({ length: options.workers }, (_, i) => box({ id: `m_${i}` }))
+              : (options.workers ?? [])),
             ...listed.filter((entry) => entry.metadata.role === "nuko-worker"),
           ]);
         return Effect.succeed(
@@ -174,6 +196,9 @@ const harness = Effect.fn(function* (
     readonly runId?: RunId;
     readonly spendStopUsd?: number;
     readonly maxLiveBoxes?: number;
+    readonly limits?: Effect.Effect<BoxLimits, OrchestratorMcpFailure>;
+    readonly orgWideSpend?: boolean;
+    readonly snapshot?: string;
     readonly fork?: BoxControllerDeps["fork"];
   } = {},
 ) {
@@ -238,8 +263,14 @@ const harness = Effect.fn(function* (
     wake: (input) => Effect.sync(() => void wakes.push(input)),
     // Inline, so a test sees provisioning finish before launch answers.
     fork: options.fork ?? ((effect) => effect),
-    spendStopUsd: options.spendStopUsd ?? 5,
-    maxLiveBoxes: options.maxLiveBoxes ?? MAX_LIVE_BOXES,
+    limits:
+      options.limits ??
+      Effect.succeed({
+        spendStopUsd: options.spendStopUsd ?? 5,
+        maxLiveBoxes: options.maxLiveBoxes ?? MAX_LIVE_BOXES,
+      }),
+    snapshot: options.snapshot ?? "nuko-worker",
+    ...(options.orgWideSpend === undefined ? {} : { orgWideSpend: options.orgWideSpend }),
     identify: (environmentId, self) =>
       Effect.sync(() => void identified.push({ environmentId, ...self })),
     deliver: (_request, place) =>
@@ -319,6 +350,194 @@ it.effect("makes a box, links it with full access, launches there and wakes the 
     assert.isTrue(isManagedBox(boxEnv));
     assert.equal(wakes[0]?.outcome, "completed");
     assert.include(wakes[0]?.text ?? "", "t3-thread://box-thread");
+    managedBoxes.clear();
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+const runPairScript = (script: string, nodeVersion: string | null) => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-pair-"));
+  try {
+    NodeFS.mkdirSync(NodePath.join(root, ".nuko", "current"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(root, ".nuko", "current", "package.json"),
+      JSON.stringify({ engines: { node: "26.14.0" } }),
+    );
+    const bin = NodePath.join(root, "bin");
+    NodeFS.mkdirSync(bin);
+    for (const tool of ["sed", "head"]) {
+      const path = NodeChildProcess.execFileSync("sh", ["-c", `command -v ${tool}`], {
+        encoding: "utf8",
+      }).trim();
+      NodeFS.symlinkSync(path, NodePath.join(bin, tool));
+    }
+    if (nodeVersion !== null) {
+      const node = NodePath.join(bin, "node");
+      NodeFS.writeFileSync(
+        node,
+        `#!/bin/sh\nif [ "$1" = "-v" ]; then echo "v${nodeVersion}"; exit 0; fi\nexit 99\n`,
+      );
+      NodeFS.chmodSync(node, 0o755);
+    }
+    return NodeChildProcess.spawnSync("/bin/bash", ["-c", script], {
+      env: { HOME: root, PATH: bin },
+      encoding: "utf8",
+    });
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+};
+
+it.effect("the box pairing command resolves Node from the checkout's engines pin", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    let pairScript = "";
+    const client: InstaboxClientShape = {
+      ...instabox.client,
+      ssh: (id, command, timeoutMs) =>
+        Effect.suspend(() => {
+          const script = loginScript(command);
+          if (script.includes(" pair ")) pairScript = script;
+          return instabox.client.ssh(id, command, timeoutMs);
+        }),
+    };
+    const { controller } = yield* harness(client);
+    yield* controller.launch(request());
+    assert.notInclude(pairScript, "26.13.1");
+    assert.notMatch(pairScript, /node-versions\/v\d/);
+    assert.include(pairScript, `"node": *"\\([^"]*\\)"`);
+    assert.include(pairScript, `node-versions/v$pin/installation/bin/node`);
+    assert.include(pairScript, `mise/installs/node/$pin/bin/node`);
+    assert.include(pairScript, `"$node_bin" apps/server/dist/bin.mjs pair`);
+    assert.notInclude(pairScript, `[ -n "$node_bin" ] || node_bin=$(command -v node`);
+    managedBoxes.clear();
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("the box pairing command rejects a wrong-version Node on PATH", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    let pairScript = "";
+    const client: InstaboxClientShape = {
+      ...instabox.client,
+      ssh: (id, command, timeoutMs) =>
+        Effect.suspend(() => {
+          const script = loginScript(command);
+          if (script.includes(" pair ")) pairScript = script;
+          return instabox.client.ssh(id, command, timeoutMs);
+        }),
+    };
+    const { controller } = yield* harness(client);
+    yield* controller.launch(request());
+    const result = runPairScript(pairScript, "24.11.0");
+    assert.notEqual(result.status, 0);
+    assert.include(result.stderr, "26.14.0");
+    assert.include(result.stderr, "fnm, mise, vite-plus, nvm, asdf, fnm default alias, and PATH");
+    assert.notInclude(result.stdout, "Pairing URL");
+    managedBoxes.clear();
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("the box pairing command fails clearly when no Node is installed", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    let pairScript = "";
+    const client: InstaboxClientShape = {
+      ...instabox.client,
+      ssh: (id, command, timeoutMs) =>
+        Effect.suspend(() => {
+          const script = loginScript(command);
+          if (script.includes(" pair ")) pairScript = script;
+          return instabox.client.ssh(id, command, timeoutMs);
+        }),
+    };
+    const { controller } = yield* harness(client);
+    yield* controller.launch(request());
+    const result = runPairScript(pairScript, null);
+    assert.notEqual(result.status, 0);
+    assert.include(result.stderr, "Nuko needs Node 26.14.0");
+    assert.include(
+      result.stderr,
+      "no matching Node in fnm, mise, vite-plus, nvm, asdf, fnm default alias, and PATH",
+    );
+    assert.notInclude(result.stdout, "Pairing URL");
+    managedBoxes.clear();
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a pairing failure reaches the box row and caller instead of a generic error", () =>
+  Effect.gen(function* () {
+    const probe = fakeInstabox();
+    let pairScript = "";
+    const probeClient: InstaboxClientShape = {
+      ...probe.client,
+      ssh: (id, command, timeoutMs) =>
+        Effect.suspend(() => {
+          const script = loginScript(command);
+          if (script.includes(" pair ")) pairScript = script;
+          return probe.client.ssh(id, command, timeoutMs);
+        }),
+    };
+    const { controller: probeController } = yield* harness(probeClient);
+    yield* probeController.launch(request({ requestId: "box-req-probe" }));
+    managedBoxes.clear();
+    const produced = runPairScript(pairScript, null);
+    assert.notEqual(produced.status, 0);
+    const reason = produced.stderr.trim();
+    assert.equal(redact(reason), reason);
+    assert.include(
+      reason,
+      "no matching Node in fnm, mise, vite-plus, nvm, asdf, fnm default alias, and PATH",
+    );
+    const instabox = fakeInstabox();
+    const client: InstaboxClientShape = {
+      ...instabox.client,
+      ssh: (id, command, timeoutMs) =>
+        Effect.suspend(() => {
+          const script = loginScript(command);
+          if (script.includes(" pair "))
+            return Effect.succeed({ exitCode: 1, stdout: "", stderr: `${reason}\n` });
+          return instabox.client.ssh(id, command, timeoutMs);
+        }),
+    };
+    const { controller, sql, wakes } = yield* harness(client);
+    yield* controller.launch(request());
+    const row = yield* readBox(sql, "box-req-1");
+    assert.equal(row?.state, "failed");
+    assert.equal(row?.step, "link");
+    assert.equal(row?.last_error, reason);
+    assert.notInclude(row?.last_error ?? "", "the box gave no pairing code");
+    assert.include(wakes[0]?.text ?? "", reason);
+    assert.notInclude(wakes[0]?.text ?? "", "the box gave no pairing code");
+    managedBoxes.clear();
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a missing worker snapshot is named, and NUKO_BOX_SNAPSHOT picks another", () =>
+  Effect.gen(function* () {
+    const missing = fakeInstabox({
+      createFailure: new InstaboxError({
+        op: "create",
+        code: "not_found",
+        message: "snapshot nuko-worker not found",
+      }),
+    });
+    const { controller, sql, wakes } = yield* harness(missing.client);
+    yield* controller.launch(request());
+    const row = yield* readBox(sql, "box-req-1");
+    assert.equal(row?.state, "failed");
+    assert.include(row?.last_error ?? "", 'No worker snapshot "nuko-worker" in this instabox org');
+    assert.include(row?.last_error ?? "", "NUKO_BOX_SNAPSHOT");
+    assert.include(wakes[0]?.text ?? "", "NUKO_BOX_SNAPSHOT");
+
+    const custom = fakeInstabox();
+    const { controller: withSnapshot } = yield* harness(custom.client, { snapshot: "my-worker" });
+    yield* withSnapshot.launch(request({ requestId: "box-req-2" }));
+    const created = custom.calls.find((call) => call.op === "create")?.args as {
+      snapshot: string;
+    };
+    assert.equal(created.snapshot, "my-worker");
+    assert.equal(boxSnapshot({ NUKO_BOX_SNAPSHOT: " team-worker " }), "team-worker");
+    assert.equal(boxSnapshot({}), "nuko-worker");
     managedBoxes.clear();
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
@@ -688,12 +907,83 @@ it("prices boxes and the day's spend from the ledger, and orders the limits", ()
   );
 });
 
-it("reads the live box limit from NUKO_BOX_MAX_LIVE, else 12", () => {
-  expect(maxLiveBoxes({ NUKO_BOX_MAX_LIVE: "50" })).toBe(50);
-  expect(maxLiveBoxes({})).toBe(12);
-  expect(maxLiveBoxes({ NUKO_BOX_MAX_LIVE: "0" })).toBe(12);
-  expect(maxLiveBoxes({ NUKO_BOX_MAX_LIVE: "lots" })).toBe(12);
+it("prefers a valid env var over the setting, then the setting, then the default", () => {
+  expect(maxLiveBoxes({ NUKO_BOX_MAX_LIVE: "50" }, 3)).toBe(50);
+  expect(maxLiveBoxes({}, 3)).toBe(3);
+  expect(maxLiveBoxes({}, undefined)).toBe(12);
+  for (const invalid of ["", "  ", "0", "-1", "1.5", "lots"])
+    expect(maxLiveBoxes({ NUKO_BOX_MAX_LIVE: invalid }, 3)).toBe(3);
+  expect(maxLiveBoxes({}, 0)).toBe(12);
+
+  expect(dailySpendStopUsd({ NUKO_BOX_DAILY_SPEND_USD: "2.5" }, 9)).toBe(2.5);
+  expect(dailySpendStopUsd({}, 9)).toBe(9);
+  expect(dailySpendStopUsd({}, undefined)).toBe(5);
+  for (const invalid of ["", "  ", "0", "-1", "Infinity", "lots"])
+    expect(dailySpendStopUsd({ NUKO_BOX_DAILY_SPEND_USD: invalid }, 9)).toBe(9);
+  expect(dailySpendStopUsd({}, 0)).toBe(5);
+
+  const settings = { nukoBoxMaxLive: 3, nukoBoxDailySpendStopUsd: 9 };
+  expect(boxLimits(settings, {})).toEqual({ maxLiveBoxes: 3, spendStopUsd: 9 });
+  expect(boxLimits(settings, { NUKO_BOX_MAX_LIVE: "50", NUKO_BOX_DAILY_SPEND_USD: "2.5" })).toEqual(
+    { maxLiveBoxes: 50, spendStopUsd: 2.5 },
+  );
+  const defaults = decodeServerSettings({});
+  expect(defaults.nukoBoxMaxLive).toBe(12);
+  expect(defaults.nukoBoxDailySpendStopUsd).toBe(5);
 });
+
+it.effect("refuses a launch at the setting's limit and reads the next launch's change", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox({ workers: 1 });
+    let limits: BoxLimits = { maxLiveBoxes: 1, spendStopUsd: 5 };
+    const { controller } = yield* harness(instabox.client, {
+      limits: Effect.sync(() => limits),
+    });
+    const refused = yield* Effect.flip(controller.launch(request()));
+    assert.include(refused.message, "limit 1");
+    assert.notInclude(instabox.ops(), "create");
+
+    limits = { maxLiveBoxes: 2, spendStopUsd: 5 };
+    const pending = yield* controller.launch(request());
+    assert.equal(pending.status, "provisioning");
+    assert.include(instabox.ops(), "create");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("refuses a launch when the limits cannot be read from settings", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { controller } = yield* harness(instabox.client, {
+      limits: Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: "The box limits could not be read from server settings, so no box was made.",
+        }),
+      ),
+    });
+    const refused = yield* Effect.flip(controller.launch(request()));
+    assert.equal(refused._tag, "OrchestratorMcpFailure");
+    assert.include(refused.message, "box limits could not be read");
+    assert.notInclude(instabox.ops(), "create");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("counts a freshly listed org-wide worker toward the spend stop", () =>
+  Effect.gen(function* () {
+    const now = Date.parse("2026-12-09T18:00:00.000Z");
+    const instabox = fakeInstabox({
+      workers: [box({ id: "m_other", createdAt: "2026-12-09T17:00:00.000Z" })],
+    });
+    const { controller } = yield* harness(instabox.client, {
+      spendStopUsd: 0.02,
+      orgWideSpend: true,
+    });
+    yield* TestClock.setTime(now);
+    const refused = yield* Effect.flip(controller.launch(request()));
+    assert.include(refused.message, "daily stop");
+    assert.notInclude(instabox.ops(), "create");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
 
 it.effect("deletes the box, unlinks it and names the step when the launch there fails", () =>
   Effect.gen(function* () {
@@ -1169,8 +1459,7 @@ it.effect("link failures are retried, then the box is deleted", () =>
       answersAs: () => Effect.succeed(boxEnv),
       wake: () => Effect.void,
       fork: (effect) => effect,
-      spendStopUsd: 5,
-      maxLiveBoxes: MAX_LIVE_BOXES,
+      limits: Effect.succeed({ spendStopUsd: 5, maxLiveBoxes: MAX_LIVE_BOXES }),
       identify: () => Effect.void,
       deliver: () => Effect.succeed(true),
       attach: () => Effect.void,

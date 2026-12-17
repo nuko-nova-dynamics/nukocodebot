@@ -1,6 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { botChatRunIds, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import {
+  botChatRunIds,
+  botFinalAnswerOnlyRunIds,
+  type EnvironmentId,
+  type ThreadId,
+} from "@t3tools/contracts";
 
 import { environmentThreadDetails } from "../../state/threads";
 
@@ -17,6 +22,21 @@ export function useBotChatRunIds(
     environmentThreadDetails.quietThreadAtom(scopeThreadRef(environmentId, threadId)),
     (thread) =>
       isBot ? [...botChatRunIds(thread?.projection ?? { messages: [] })].sort().join("\n") : "",
+  );
+  return new Set(key === "" ? [] : key.split("\n"));
+}
+
+export function useBotFinalAnswerOnlyRunIds(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  isBot: boolean,
+): ReadonlySet<string> {
+  const key = useAtomValue(
+    environmentThreadDetails.quietThreadAtom(scopeThreadRef(environmentId, threadId)),
+    (thread) =>
+      isBot
+        ? [...botFinalAnswerOnlyRunIds(thread?.projection ?? { messages: [] })].sort().join("\n")
+        : "",
   );
   return new Set(key === "" ? [] : key.split("\n"));
 }

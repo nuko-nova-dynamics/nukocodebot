@@ -31,6 +31,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { IssueTrackerSection } from "./components/IssueTrackerSection";
+import { NukoBoxLimitsSection } from "./NukoBoxLimitsSection"; // nuko: worker box limits section
 import { SourceControlProvidersSection } from "./components/SourceControlProvidersSection";
 import { SettingsProjectOverridesSection } from "./components/SettingsProjectOverridesSection";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
@@ -53,13 +54,15 @@ import {
   supportsSharedSettingsSync,
 } from "@t3tools/client-runtime/state/shared-settings";
 
-type SettingsPage = "threads" | "source-control" | "worktrees" | "maintenance";
+// nuko: worker box settings page.
+type SettingsPage = "threads" | "source-control" | "worktrees" | "maintenance" | "boxes";
 
 const PAGE_TITLES: Record<SettingsPage, string | Msg> = {
   threads: msg({ context: "settings page title" })`Threads`,
   "source-control": msg("Source control & issues"),
   worktrees: msg("Worktrees"),
   maintenance: msg("Maintenance"),
+  boxes: msg("Worker boxes"),
 };
 
 const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettingKey[]> = {
@@ -80,6 +83,8 @@ const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettin
     "branchNameInstructions",
   ],
   maintenance: ["continueThreadsAfterServerUpdate"],
+  // nuko: worker box settings are environment-wide.
+  boxes: [],
 };
 
 const SUBMODULE_CHOICES: ReadonlyArray<{
@@ -188,6 +193,11 @@ export function SettingsWorktreesRouteScreen() {
 
 export function SettingsEnvironmentMaintenanceRouteScreen() {
   return <ServerSettingsDetail page="maintenance" />;
+}
+
+// nuko: worker box settings screen.
+export function SettingsWorkerBoxesRouteScreen() {
+  return <ServerSettingsDetail page="boxes" />;
 }
 
 function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
@@ -615,6 +625,31 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                   onChange={write}
                 />
               </>
+            ) : null}
+
+            {/* nuko: worker box limits settings */}
+            {props.page === "boxes" ? (
+              <NukoBoxLimitsSection
+                maxLive={uniform("nukoBoxMaxLive")}
+                spendStop={uniform("nukoBoxDailySpendStopUsd")}
+                disabled={{
+                  maxLive: disabledFor("nukoBoxMaxLive"),
+                  spendStop: disabledFor("nukoBoxDailySpendStopUsd"),
+                }}
+                maxLiveDescription={managedSubtitle(
+                  "nukoBoxMaxLive",
+                  projectSelected
+                    ? gt`Environment-wide setting. Select All projects to change it.`
+                    : gt`Most worker boxes that can run at once across the org. On the server, NUKO_BOX_MAX_LIVE overrides this setting when set to a valid value.`,
+                )}
+                spendStopDescription={managedSubtitle(
+                  "nukoBoxDailySpendStopUsd",
+                  projectSelected
+                    ? gt`Environment-wide setting. Select All projects to change it.`
+                    : gt`New worker boxes stop being made once today's box spend reaches this amount; running boxes keep going. On the server, NUKO_BOX_DAILY_SPEND_USD overrides this setting when set to a valid value.`,
+                )}
+                onCommit={write}
+              />
             ) : null}
 
             {props.page === "maintenance" ? (

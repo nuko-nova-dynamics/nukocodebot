@@ -20,24 +20,12 @@ import {
 import * as DateTime from "effect/DateTime";
 
 import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
-import {
-  type UpdateThreadMetadataInput,
-  updateThreadMetadata,
-  type withCommandDispatch,
-} from "../operations/commands.ts";
+import { type UpdateThreadMetadataInput, updateThreadMetadata } from "../operations/commands.ts";
 import type { EnvironmentThreadShell } from "../state/models.ts";
-import type { ShellCommandReceipt } from "../state/shell.ts";
 import type { NukoRoutineApproval } from "./routines.ts";
-import type * as SecureRandom from "effect/crypto/SecureRandom";
-import type * as Effect from "effect/Effect";
-import { Atom, type AtomRegistry } from "effect/reactivity";
+import { Atom } from "effect/reactivity";
 
-import type * as EnvironmentRegistry from "../connection/registry.ts";
-import {
-  type AtomCommandConcurrency,
-  type AtomCommandScheduler,
-  createEnvironmentCommand,
-} from "../state/runtime.ts";
+import type { AtomCommand } from "../state/runtime.ts";
 import type { createOptimisticThreadLifecycle } from "../state/threadLifecycle.ts";
 import { type BotGroups, botWorkersBoard } from "../state/threadGrouping.ts";
 import type { BotWorkerRequest } from "../state/threadRequests.ts";
@@ -566,39 +554,24 @@ export function nukoWorkerApprovalItems<T extends EnvironmentThreadShell>(
 
 type OptimisticLifecycle = ReturnType<typeof createOptimisticThreadLifecycle>;
 
+export const nukoSetBotChain = (
+  command: UpdateThreadMetadataInput & { readonly nukoBotChain: NukoBotChainUpdate },
+) => updateThreadMetadata(command);
+
 /** Sets a Bot's title, whom it reports to, or whether it is the chief. */
-export function nukoThreadCommands<R, ER>(input: {
-  readonly runtime: Atom.AtomRuntime<
-    EnvironmentRegistry.EnvironmentRegistry | SecureRandom.SecureRandom | R,
-    ER
-  >;
-  readonly scheduler: AtomCommandScheduler;
-  readonly concurrency: AtomCommandConcurrency<{
-    readonly environmentId: string;
-    readonly input: { readonly threadId: string };
-  }>;
+export function nukoThreadCommands<A extends { readonly sequence: number }, CE>(input: {
   readonly optimistic: OptimisticLifecycle;
-  readonly withShellReceipt: <I, A, E, R2>(
-    execute: (input: I) => Effect.Effect<A, E, R2>,
-  ) => (
-    input: I,
-    registry: AtomRegistry.AtomRegistry,
-    environmentId: EnvironmentId,
-  ) => ReturnType<
-    typeof withCommandDispatch<A, E, R2, NonNullable<ShellCommandReceipt["dispatched"]>>
+  readonly setNukoBotChain: AtomCommand<
+    {
+      readonly environmentId: EnvironmentId;
+      readonly input: Parameters<typeof nukoSetBotChain>[0];
+    },
+    A,
+    CE
   >;
 }) {
-  const setNukoBotChain = createEnvironmentCommand(input.runtime, {
-    label: "environment-data:commands:thread:set-nuko-bot-chain",
-    execute: input.withShellReceipt(
-      (command: UpdateThreadMetadataInput & { readonly nukoBotChain: NukoBotChainUpdate }) =>
-        updateThreadMetadata(command),
-    ),
-    scheduler: input.scheduler,
-    concurrency: input.concurrency,
-  });
   return {
-    setNukoBotChain: input.optimistic.wrap(setNukoBotChain, (thread, command) => ({
+    setNukoBotChain: input.optimistic.wrap(input.setNukoBotChain, (command) => (thread) => ({
       ...thread,
       botConfig: !nukoIsBot(thread, true)
         ? thread.botConfig

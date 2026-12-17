@@ -739,8 +739,29 @@ const quotesOneExcerpt = (excerpts: ReadonlyArray<string>, evidence: string) => 
 
 const toSeverity = (value: number): DayReviewSeverity => (value >= 3 ? 3 : value >= 2 ? 2 : 1);
 
-export const findingFingerprint = (kind: string, machine: string, threadId: string | null) =>
-  `${kind}:${machine}:${threadId ?? "-"}`.toLowerCase();
+const PHONE = /\+?\d[\d ().-]{7,}\d/gu;
+const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.\p{L}{2,}/gu;
+export const maskPhones = (text: string) =>
+  text
+    .replace(EMAIL, "[email]")
+    .replace(PHONE, (match) => (match.replace(/\D/gu, "").length >= 9 ? "[phone]" : match));
+
+const normalizeFindingEvidence = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/^["'“”‘’«»「」『』\s]+|["'“”‘’«»「」『』\s]+$/gu, "")
+    .replace(/(?:\.{2,}|[.。!！?？…])+$/gu, "")
+    .replace(/["'“”‘’«»「」『』\s]+$/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+
+export const findingFingerprint = (
+  kind: string,
+  machine: string,
+  threadId: string | null,
+  evidence: string,
+) =>
+  `${kind}:${machine}:${threadId ?? "-"}:${normalizeFindingEvidence(maskPhones(evidence))}`.toLowerCase();
 
 /** Errors from providers can echo their input: one that holds a secret is withheld, others masked. */
 const errorText = (error: TextGenerationError) =>
@@ -760,6 +781,7 @@ export interface DayReviewModelPassInput {
   /** Receives each finished call and its findings as they land, so a timeout keeps them. */
   readonly onCall: (call: DayReviewCall, findings: ReadonlyArray<DayReviewFinding>) => void;
   readonly concurrency?: number;
+  readonly maxCalls?: number | undefined;
 }
 
 /**
@@ -777,12 +799,15 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
   const primary = clampDayReviewModel(input.primary);
   const fallback = input.fallback === null ? null : clampDayReviewModel(input.fallback);
   const calls = yield* Semaphore.make(input.concurrency ?? DAY_REVIEW_MODEL_CONCURRENCY);
+  let usedCalls = 0;
 
   const attempt = Effect.fn("DayReview.modelCall")(function* (
     chunk: DayReviewChunk,
     selection: ModelSelection,
     isFallback: boolean,
   ) {
+    if (input.maxCalls !== undefined && usedCalls >= input.maxCalls) return "skipped" as const;
+    usedCalls += 1;
     const prompt = dayReviewPrompt({
       chunk,
       standingRules: input.standingRules,
@@ -800,7 +825,12 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
     const findings: Array<DayReviewFinding> =
       result._tag === "Success"
         ? result.success.findings.flatMap((raw) => {
-            const kind = MODEL_KINDS.has(raw.kind) ? raw.kind : "other";
+            const kind =
+              raw.kind === "rule_broken"
+                ? "standing_rule_broken"
+                : MODEL_KINDS.has(raw.kind)
+                  ? raw.kind
+                  : "other";
             const thread = inChunk.has(raw.threadId)
               ? threads.get(`${chunk.machine}\n${raw.threadId}`)
               : undefined;
@@ -823,7 +853,7 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
                 evidence,
                 suggestedAction: clip(maskSecretsIn(raw.suggestedAction).text.trim(), 200),
                 source: "model" as const,
-                fingerprint: findingFingerprint(kind, chunk.machine, threadId),
+                fingerprint: findingFingerprint(kind, chunk.machine, threadId, evidence),
               },
             ];
           })
@@ -845,7 +875,7 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
       error: result._tag === "Failure" ? errorText(result.failure) : null,
     };
     input.onCall(call, findings);
-    return call.error === null;
+    return call.error === null ? ("ok" as const) : ("failed" as const);
   });
 
   yield* Effect.forEach(
@@ -854,8 +884,8 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
       calls
         .withPermit(attempt(chunk, primary, false))
         .pipe(
-          Effect.flatMap((ok) =>
-            ok || fallback === null || sameSelection(fallback, primary)
+          Effect.flatMap((outcome) =>
+            outcome !== "failed" || fallback === null || sameSelection(fallback, primary)
               ? Effect.void
               : calls.withPermit(attempt(chunk, fallback, true)).pipe(Effect.asVoid),
           ),
@@ -865,27 +895,137 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
   );
 });
 
+const CROSS_THREAD_MODEL_KINDS = new Set([
+  "repeated_correction",
+  "standing_rule_broken",
+  "rule_broken",
+]);
+
+interface FindingThread {
+  readonly threadId: string | null;
+  readonly threadTitle: string | null;
+}
+
+const evidenceMatches = (left: string, right: string) => {
+  const a = normalizeFindingEvidence(left);
+  const b = normalizeFindingEvidence(right);
+  return a !== "" && a === b;
+};
+
+const findingThreads = (finding: DayReviewFinding): ReadonlyArray<FindingThread> => {
+  const ids = finding.threadIds ?? [];
+  const titles = finding.threadTitles ?? [];
+  const length = Math.max(ids.length, titles.length);
+  if (length > 0) {
+    const out: Array<FindingThread> = [];
+    for (let index = 0; index < length; index += 1) {
+      const threadId = ids[index] ?? (index === 0 ? finding.threadId : null);
+      const threadTitle = titles[index] ?? (index === 0 ? finding.threadTitle : null);
+      if (threadId !== null || threadTitle !== null) out.push({ threadId, threadTitle });
+    }
+    if (out.length > 0) return out;
+  }
+  return finding.threadId === null && finding.threadTitle === null
+    ? []
+    : [{ threadId: finding.threadId, threadTitle: finding.threadTitle }];
+};
+
+const mergeFindingThreads = (
+  left: ReadonlyArray<FindingThread>,
+  right: ReadonlyArray<FindingThread>,
+): ReadonlyArray<FindingThread> => {
+  const out: Array<FindingThread> = [];
+  const seen = new Map<string, number>();
+  for (const ref of [...left, ...right]) {
+    if (ref.threadId === null && ref.threadTitle === null) continue;
+    const key = ref.threadId !== null ? `id:${ref.threadId}` : `title:${ref.threadTitle ?? ""}`;
+    const existingIndex = seen.get(key);
+    if (existingIndex === undefined) {
+      seen.set(key, out.length);
+      out.push(ref);
+    } else if (out[existingIndex]!.threadTitle === null && ref.threadTitle !== null) {
+      out[existingIndex] = { ...out[existingIndex]!, threadTitle: ref.threadTitle };
+    }
+  }
+  return out;
+};
+
+const withFindingThreads = (
+  base: DayReviewFinding,
+  threads: ReadonlyArray<FindingThread>,
+): DayReviewFinding => {
+  if (threads.length === 0) return base;
+  if (threads.length === 1) {
+    const only = threads[0]!;
+    return { ...base, threadId: only.threadId, threadTitle: only.threadTitle };
+  }
+  const titles = threads
+    .map((thread) => thread.threadTitle)
+    .filter((title): title is string => title !== null && title !== "");
+  return {
+    ...base,
+    threadId: threads.find((thread) => thread.threadId !== null)?.threadId ?? null,
+    threadTitle: titles.length === 0 ? null : titles.join(", "),
+    threadIds: threads.map((thread) => thread.threadId),
+    threadTitles: threads.map((thread) => thread.threadTitle),
+  };
+};
+
+const keepNewFinding = (existing: DayReviewFinding, incoming: DayReviewFinding) =>
+  incoming.severity > existing.severity ||
+  (incoming.severity === existing.severity &&
+    incoming.source === "mechanical" &&
+    existing.source === "model");
+
 /** One finding per (kind, machine, thread): the highest severity wins, mechanical first. */
 export const mergeDayReviewFindings = (
   findings: ReadonlyArray<DayReviewFinding>,
 ): ReadonlyArray<DayReviewFinding> => {
-  const merged = new Map<string, DayReviewFinding>();
+  const entries: Array<{
+    finding: DayReviewFinding;
+    threads: ReadonlyArray<FindingThread>;
+  }> = [];
   for (const finding of findings) {
-    const existing = merged.get(finding.fingerprint);
-    if (
-      existing === undefined ||
-      finding.severity > existing.severity ||
-      (finding.severity === existing.severity &&
-        finding.source === "mechanical" &&
-        existing.source === "model")
-    ) {
-      merged.set(finding.fingerprint, finding);
+    const threads = findingThreads(finding);
+    const sameFingerprint = entries.find(
+      (entry) => entry.finding.fingerprint === finding.fingerprint,
+    );
+    if (sameFingerprint !== undefined) {
+      const primary = keepNewFinding(sameFingerprint.finding, finding)
+        ? finding
+        : sameFingerprint.finding;
+      const combined = mergeFindingThreads(sameFingerprint.threads, threads);
+      sameFingerprint.finding = withFindingThreads(primary, combined);
+      sameFingerprint.threads = combined;
+      continue;
     }
+    const matchingCorrection =
+      finding.source === "model" && CROSS_THREAD_MODEL_KINDS.has(finding.kind)
+        ? entries.find(
+            (entry) =>
+              entry.finding.source === "model" &&
+              CROSS_THREAD_MODEL_KINDS.has(entry.finding.kind) &&
+              entry.finding.kind === finding.kind &&
+              evidenceMatches(entry.finding.evidence, finding.evidence),
+          )
+        : undefined;
+    if (matchingCorrection !== undefined) {
+      const primary = keepNewFinding(matchingCorrection.finding, finding)
+        ? finding
+        : matchingCorrection.finding;
+      const combined = mergeFindingThreads(matchingCorrection.threads, threads);
+      matchingCorrection.finding = withFindingThreads(primary, combined);
+      matchingCorrection.threads = combined;
+      continue;
+    }
+    entries.push({ finding: withFindingThreads(finding, threads), threads });
   }
-  return [...merged.values()].toSorted(
-    (left, right) =>
-      right.severity - left.severity ||
-      left.machine.localeCompare(right.machine) ||
-      left.kind.localeCompare(right.kind),
-  );
+  return entries
+    .map((entry) => entry.finding)
+    .toSorted(
+      (left, right) =>
+        right.severity - left.severity ||
+        left.machine.localeCompare(right.machine) ||
+        left.kind.localeCompare(right.kind),
+    );
 };

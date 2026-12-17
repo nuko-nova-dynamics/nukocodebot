@@ -1,4 +1,7 @@
 import {
+  DEFAULT_NUKO_BOT_SKILL_LISTING_BUDGET_FRACTION,
+  DEFAULT_NUKO_BOX_DAILY_SPEND_STOP_USD,
+  DEFAULT_NUKO_BOX_MAX_LIVE,
   DEFAULT_NUKO_OWNER,
   NUKO_OWNER_NAME_MAX_LENGTH,
   NukoOwnerPronouns,
@@ -11,12 +14,15 @@ import {
   SettingResetButton,
 } from "../components/settings/settingsLayout";
 import { useSettingsScope } from "../components/settings/SettingsScopeContext";
+import { commitNumberFieldOnEnter } from "../components/settings/commitNumberFieldOnEnter";
 import { useSearchableSetting } from "../components/settings/settingsSearch";
 import {
   useScopedSettings,
+  useScopedSettingsMixed,
   useUpdateScopedSettings,
 } from "../components/settings/useScopedSettings";
 import { DraftInput } from "../components/ui/draft-input";
+import { NumberField, NumberFieldGroup, NumberFieldInput } from "../components/ui/number-field";
 import {
   Select,
   SelectItem,
@@ -25,6 +31,9 @@ import {
   SelectValue,
 } from "../components/ui/select";
 import { nukoOwnerMixed } from "./nukoOwnerMixed";
+
+const PERCENT: Intl.NumberFormatOptions = { style: "percent", maximumFractionDigits: 1 };
+const USD: Intl.NumberFormatOptions = { style: "currency", currency: "USD" };
 
 const PRONOUN_LABELS = {
   he: msg("he/him"),
@@ -108,6 +117,174 @@ export function NukoOwnerSettings() {
           </Select>
         }
       />
+      <BotSkillListingBudgetRow />
+      <BoxMaxLiveRow />
+      <BoxDailySpendStopRow />
     </SettingsSection>
+  );
+}
+
+function BotSkillListingBudgetRow() {
+  const gt = useGT();
+  const setting = useSearchableSetting();
+  const fraction = useScopedSettings((settings) => settings.nukoBotSkillListingBudgetFraction);
+  const mixed = useScopedSettingsMixed(["nukoBotSkillListingBudgetFraction"]);
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["nukoBotSkillListingBudgetFraction"]}
+      {...setting("nuko-bot-skill-listing-budget")}
+      description={gt`Share of the context window that Claude Bots and routine runs spend listing skills. Skills past it stay listed by name only. Your own threads keep your Claude setting.`}
+      resetAction={
+        mixed || fraction !== DEFAULT_NUKO_BOT_SKILL_LISTING_BUDGET_FRACTION ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset Bot skill listing budget to default`}
+            onClick={() =>
+              updateSettings({
+                nukoBotSkillListingBudgetFraction: DEFAULT_NUKO_BOT_SKILL_LISTING_BUDGET_FRACTION,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <div className="w-24">
+          <NumberField
+            value={mixed ? null : fraction}
+            min={0.001}
+            max={1}
+            step={0.01}
+            format={PERCENT}
+            size="sm"
+            onValueCommitted={(value) => {
+              if (value === null || value <= 0 || value > 1 || (!mixed && value === fraction)) {
+                return;
+              }
+              updateSettings({ nukoBotSkillListingBudgetFraction: value });
+            }}
+          >
+            <NumberFieldGroup>
+              <NumberFieldInput
+                aria-label={gt`Bot skill listing budget`}
+                placeholder={mixed ? gt`Mixed` : undefined}
+                onKeyDown={commitNumberFieldOnEnter}
+              />
+            </NumberFieldGroup>
+          </NumberField>
+        </div>
+      }
+    />
+  );
+}
+
+function BoxMaxLiveRow() {
+  const gt = useGT();
+  const setting = useSearchableSetting();
+  const maxLive = useScopedSettings((settings) => settings.nukoBoxMaxLive);
+  const mixed = useScopedSettingsMixed(["nukoBoxMaxLive"]);
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["nukoBoxMaxLive"]}
+      {...setting("nuko-box-max-live")}
+      description={gt`Most worker boxes that can run at once across the org. On the server, NUKO_BOX_MAX_LIVE overrides this setting when set to a valid value.`}
+      resetAction={
+        mixed || maxLive !== DEFAULT_NUKO_BOX_MAX_LIVE ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset max live worker boxes to default`}
+            onClick={() => updateSettings({ nukoBoxMaxLive: DEFAULT_NUKO_BOX_MAX_LIVE })}
+          />
+        ) : null
+      }
+      control={
+        <div className="w-24">
+          <NumberField
+            value={mixed ? null : maxLive}
+            min={1}
+            step={1}
+            size="sm"
+            onValueCommitted={(value) => {
+              if (
+                value === null ||
+                !Number.isInteger(value) ||
+                value <= 0 ||
+                (!mixed && value === maxLive)
+              ) {
+                return;
+              }
+              updateSettings({ nukoBoxMaxLive: value });
+            }}
+          >
+            <NumberFieldGroup>
+              <NumberFieldInput
+                aria-label={gt`Max live worker boxes`}
+                placeholder={mixed ? gt`Mixed` : undefined}
+                onKeyDown={commitNumberFieldOnEnter}
+              />
+            </NumberFieldGroup>
+          </NumberField>
+        </div>
+      }
+    />
+  );
+}
+
+function BoxDailySpendStopRow() {
+  const gt = useGT();
+  const setting = useSearchableSetting();
+  const spendStop = useScopedSettings((settings) => settings.nukoBoxDailySpendStopUsd);
+  const mixed = useScopedSettingsMixed(["nukoBoxDailySpendStopUsd"]);
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["nukoBoxDailySpendStopUsd"]}
+      {...setting("nuko-box-daily-spend-stop")}
+      description={gt`New worker boxes stop being made once today's box spend reaches this amount; running boxes keep going. On the server, NUKO_BOX_DAILY_SPEND_USD overrides this setting when set to a valid value.`}
+      resetAction={
+        mixed || spendStop !== DEFAULT_NUKO_BOX_DAILY_SPEND_STOP_USD ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset daily box spend stop to default`}
+            onClick={() =>
+              updateSettings({
+                nukoBoxDailySpendStopUsd: DEFAULT_NUKO_BOX_DAILY_SPEND_STOP_USD,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <div className="w-28">
+          <NumberField
+            value={mixed ? null : spendStop}
+            min={0.01}
+            step={0.5}
+            format={USD}
+            size="sm"
+            onValueCommitted={(value) => {
+              if (
+                value === null ||
+                !Number.isFinite(value) ||
+                value <= 0 ||
+                (!mixed && value === spendStop)
+              ) {
+                return;
+              }
+              updateSettings({ nukoBoxDailySpendStopUsd: value });
+            }}
+          >
+            <NumberFieldGroup>
+              <NumberFieldInput
+                aria-label={gt`Daily box spend stop`}
+                placeholder={mixed ? gt`Mixed` : undefined}
+                onKeyDown={commitNumberFieldOnEnter}
+              />
+            </NumberFieldGroup>
+          </NumberField>
+        </div>
+      }
+    />
   );
 }

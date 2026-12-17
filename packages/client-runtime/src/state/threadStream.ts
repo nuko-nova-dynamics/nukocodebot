@@ -12,6 +12,7 @@ import {
 import {
   mergeOlderHistoryIntoProjection,
   mergeOlderNukoChatRunIdsIntoProjection,
+  mergeOlderNukoFinalAnswerRunIdsIntoProjection, // nuko:
   mergeOlderNukoFoldedQuestionIdsIntoProjection,
   mergeOlderMessagesIntoProjection,
   mergeOlderSubagentsIntoProjection,
@@ -114,29 +115,38 @@ export function prependThreadHistory(
   state: ThreadStreamState,
   history: Pick<
     OrchestrationV2ThreadHistoryPage,
-    "items" | "subagents" | "messages" | "nukoChatRunIds" | "nukoFoldedQuestionIds" // nuko:
+    | "items"
+    | "subagents"
+    | "messages"
+    | "nukoChatRunIds"
+    | "nukoFoldedQuestionIds"
+    | "nukoFinalAnswerOnlyRunIds" // nuko:
+    | "nukoFinalAnswerLiftedRunIds" // nuko:
   >,
   nextCursor: string | null,
 ): ThreadStreamState {
   if (state.projection === null) return state;
   return {
     ...state,
-    projection: mergeOlderNukoChatRunIdsIntoProjection(
-      mergeOlderNukoFoldedQuestionIdsIntoProjection(
-        // nuko:
-        mergeRestoredHistoryMessagesIntoProjection(
-          mergeOlderMessagesIntoProjection(
-            mergeOlderSubagentsIntoProjection(
-              mergeOlderHistoryIntoProjection(state.projection, history.items),
-              history.subagents,
+    projection: mergeOlderNukoFinalAnswerRunIdsIntoProjection(
+      mergeOlderNukoChatRunIdsIntoProjection(
+        mergeOlderNukoFoldedQuestionIdsIntoProjection(
+          // nuko:
+          mergeRestoredHistoryMessagesIntoProjection(
+            mergeOlderMessagesIntoProjection(
+              mergeOlderSubagentsIntoProjection(
+                mergeOlderHistoryIntoProjection(state.projection, history.items),
+                history.subagents,
+              ),
+              history.messages,
             ),
-            history.messages,
+            history.items,
           ),
-          history.items,
+          history.nukoFoldedQuestionIds,
         ),
-        history.nukoFoldedQuestionIds,
+        history.nukoChatRunIds,
       ),
-      history.nukoChatRunIds,
+      history, // nuko:
     ),
     historyCursor: nextCursor,
   };

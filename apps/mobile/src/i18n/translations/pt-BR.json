@@ -2852,6 +2852,8 @@
   "c3634a39f8c033a6": "Revogar",
   "fffe0c4762768026": "Redefinir tudo",
   "87fb3f6be3f8e816": ["Revogar a aprovação de ", ["tool"]],
+  "12d3e08ad6562215": "Quantas caixas de trabalho podem rodar ao mesmo tempo em toda a organização. No servidor, NUKO_BOX_MAX_LIVE substitui esta configuração quando definido com um valor válido.",
+  "252c20f0bd6f766d": "Novas caixas de trabalho param de ser criadas quando o gasto diário com caixas atinge este valor; caixas em execução continuam. No servidor, NUKO_BOX_DAILY_SPEND_USD substitui esta configuração quando definido com um valor válido.",
   "e2c145d54ad3df58": "Remover créditos de agentes ao mesclar",
   "a3fb8ed4e97fd182": "Remove os créditos de agentes reconhecidos das mensagens de merge e squash nos hosts que oferecem suporte, mantendo os coautores humanos. Inclui o auto-merge. Exclui merge queues, merges de stack e commits existentes.",
   "35aeafc51ae40ad1": "Branch padrão",
@@ -11871,6 +11873,8 @@
   "3d4be11b053efa4a": ["Rota ", ["position"], " de ", ["count"]],
   "ebecc712208e02ad": [["address"], " · encontrada automaticamente"],
   "369d06ab8037283f": "Vale para a rota marcada como Em uso. As outras rotas podem ter permissões diferentes e não foram verificadas.",
+  "9a3ab7df12f8422e": "Máximo de caixas de trabalho ativas",
+  "f83fdc003e924974": "Limite diário de gasto com caixas",
   "27466aeeff56956a": ["Atualizar ", ["environment"], "?"],
   "c3e3275eb18a9258": [
     "Instalar ",
@@ -12206,6 +12210,12 @@
   "b97458947ebf9019": "clonar em pastas por host",
   "a9030c9eba6d00fd": "vincular máquina",
   "1760c55a7a195c2c": "cache de clones",
+  "a8e16cfee272ff61": "caixas de trabalho",
+  "c08ce632dce21ab6": "instabox",
+  "3df22466da326542": "máximo caixas ativas",
+  "4afe36757e0b6194": "limite diário gasto caixas",
+  "874e9b7d2cffea62": "limite caixas",
+  "c03a1d0b36eddf4c": "orçamento caixas",
   "356b52cd742988fa": "compactação em segundo plano",
   "e35396ecf826c594": "Não foi possível importar o conteúdo compartilhado",
   "e081de9587c0d7b0": "Não foi possível salvar o conteúdo compartilhado.",
@@ -14256,6 +14266,8 @@
     ["title"],
     "”."
   ],
+  "1d39176684bf17b3": "Não foi possível inserir as instruções da habilidade. Escolha um arquivo de habilidade local completo e legível.",
+  "184a922d82984a2b": "Essas instruções da habilidade deixariam a mensagem longa demais para enviar. Encurte o rascunho ou escolha uma habilidade mais curta.",
   "9eda6de9e819028d": [
     "Prepare context while the agent works with ",
     ["providers"],
@@ -14994,6 +15006,7 @@
   "2eb842d8910cbc9f": "Using a tool",
   "95426785ff07f936": "Using Nuko",
   "b0cdaadd415ea4ec": "Running a worker",
+  "fd4c576b2e505329": "Caixas de trabalho",
   "126ca01ecb417da0": "Nuko, Threads",
   "6814e1753d9718f2": [
     "Forget ",

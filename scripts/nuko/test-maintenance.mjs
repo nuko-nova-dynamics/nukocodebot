@@ -22,8 +22,12 @@ import {
   agentStep,
   assertCatchUpAgentIdle,
   assertIdle,
+  assertCatchUpLeaseIdle,
+  beginCatchUpLease,
   busyThreads,
   catchUpCycle,
+  catchUpLeaseFile,
+  endCatchUpLease,
   commandLog,
   continuesAfterRestart,
   copyDatabase,
@@ -51,6 +55,7 @@ import {
   buildHosts,
   missingMaintenanceFiles,
   stopWaitingForBuildHost,
+  easternNight,
 } from "./maintenance.ts";
 import { NoBuildHost, remoteBuild, waitForBuildHost } from "./remote-build.ts";
 import { mergeCatalog, unstaged, verifyMigrations } from "./merge.ts";
@@ -156,6 +161,7 @@ const publishOptions = (box, absorb) => ({
   commit: box.merged,
   base: box.base,
   upstreamMain: box.upstreamMain,
+  night: "2026-12-15",
   acceptance: undefined,
   moves: 0,
   maxMoves: 3,
@@ -527,6 +533,271 @@ NodeTest.test("fallback continues a cycle the server recorded as skipped after a
     NodeAssert.strict.equal(json(NodePath.join(folder, "agents.json")).launches.length, 1);
   });
 });
+
+NodeTest.test(
+  "a scheduled fallback skips while the agent's verify holds the prepared worktree",
+  { skip: NodePath.sep === "\\" },
+  async () => {
+    await withTempDir("nuko-catch-up-collision-", async (dir) => {
+      const { sandbox, work, baseUpstream, binDir } = verifiableCatchUpSandbox(dir);
+      const upstreamTip = commitFile(work, "up.txt", "upstream\n");
+      git(work, "reset", "--hard", baseUpstream);
+      const mainTip = commitFile(work, "nuko.txt", "nuko\n");
+      const origin = initGitRepo(NodePath.join(sandbox, "origin.git"), true);
+      const upstream = initGitRepo(NodePath.join(sandbox, "upstream.git"), true);
+      git(work, "push", origin, `${mainTip}:refs/heads/main`);
+      git(work, "push", upstream, `${upstreamTip}:refs/heads/main`);
+      const repo = cloneOrigin(sandbox, origin, upstream, {
+        commit: baseUpstream,
+        upstream: { main: baseUpstream },
+      });
+      const runTool = (phaseName, extraEnv = {}) =>
+        spawnCatchUp(sandbox, repo, phaseName, [], {
+          VITE_PLUS_BIN_DIR: binDir,
+          NUKO_NODE: process.execPath,
+          ...extraEnv,
+        });
+      const prepared = runTool("prepare");
+      NodeAssert.strict.equal(prepared.status, 0, prepared.stderr);
+      const ready = NodePath.join(sandbox, "verify-started");
+      const release = NodePath.join(sandbox, "release-verify");
+      const hook = NodePath.join(sandbox, "hold-verify.sh");
+      NodeFS.writeFileSync(
+        hook,
+        `#!/bin/bash\nset -euo pipefail\ntouch ${JSON.stringify(ready)}\nwhile [[ ! -f ${JSON.stringify(release)} ]]; do sleep 0.05; done\n`,
+        { mode: 0o700 },
+      );
+      const env = {
+        ...process.env,
+        VITE_PLUS_BIN_DIR: binDir,
+        NUKO_NODE: process.execPath,
+        ON_CHECK_CHANGED_HOOK: hook,
+      };
+      delete env.T3CODE_THREAD_ID;
+      const child = NodeChildProcess.spawn(
+        process.execPath,
+        [catchUpScript, "verify", "--sandbox", sandbox, "--repo", repo],
+        { env, stdio: ["ignore", "pipe", "pipe"] },
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (data) => (stdout += data));
+      child.stderr.on("data", (data) => (stderr += data));
+      const exited = new Promise((resolve) => child.on("exit", (code) => resolve(code)));
+      let code;
+      try {
+        const deadline = Date.now() + 30_000;
+        while (!NodeFS.existsSync(ready)) {
+          if (Date.now() > deadline)
+            throw new Error(`verify never reached check:changed: ${stderr}`);
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        const fallback = runTool("fallback");
+        NodeAssert.strict.equal(fallback.status, 0, fallback.stderr);
+        NodeAssert.match(
+          fallback.stderr,
+          /catch-up agent is still working in the prepared worktree/,
+        );
+        NodeAssert.strict.equal(
+          NodeFS.existsSync(NodePath.join(sandbox, "catch-up", "last.json")),
+          false,
+        );
+      } finally {
+        NodeFS.writeFileSync(release, "");
+        code = await exited;
+      }
+      if (code !== 0) throw new Error(`verify failed (${code}): ${stdout}\n${stderr}`);
+    });
+  },
+);
+
+NodeTest.test(
+  "a fresh catch-up lease of a live same-start process blocks",
+  { skip: NodePath.sep === "\\" },
+  () => {
+    withTempDir("nuko-catch-up-lease-live-", (root) => {
+      const stop = beginCatchUpLease(root, "cycle-1", "verify");
+      try {
+        NodeAssert.throws(
+          () => assertCatchUpLeaseIdle(root),
+          /catch-up agent is still working in the prepared worktree/,
+        );
+      } finally {
+        stop();
+      }
+      endCatchUpLease(root, "cycle-1", "verify", true);
+      NodeAssert.strict.equal(NodeFS.existsSync(catchUpLeaseFile(root)), false);
+    });
+  },
+);
+
+NodeTest.test(
+  "a failed catch-up lease renewal keeps the job running and retries",
+  { skip: NodePath.sep === "\\" },
+  async (t) => {
+    await withTempDir("nuko-catch-up-lease-renew-", async (root) => {
+      const blocked = NodePath.join(root, "catch-up");
+      NodeFS.writeFileSync(blocked, "not a directory");
+      const errors = [];
+      t.mock.method(console, "error", (...args) => errors.push(args.join(" ")));
+      t.mock.timers.enable({ apis: ["setInterval"] });
+      const stop = beginCatchUpLease(root, "cycle-1", "verify");
+      try {
+        NodeAssert.equal(errors.length, 1);
+        t.mock.timers.tick(10 * 60_000);
+        NodeAssert.equal(errors.length, 2);
+        NodeAssert.equal(NodeFS.existsSync(catchUpLeaseFile(root)), false);
+        NodeFS.rmSync(blocked, { force: true });
+        t.mock.timers.tick(10 * 60_000);
+        const lease = json(catchUpLeaseFile(root));
+        NodeAssert.equal(lease.cycle, "cycle-1");
+        NodeAssert.equal(lease.pid, process.pid);
+        NodeAssert.equal(errors.length, 2);
+      } finally {
+        stop();
+      }
+    });
+  },
+);
+
+NodeTest.test(
+  "an expired catch-up lease whose same process is alive is not deleted",
+  { skip: NodePath.sep === "\\" },
+  () => {
+    withTempDir("nuko-catch-up-lease-same-process-", (root) => {
+      const stop = beginCatchUpLease(root, "cycle-1", "verify");
+      stop();
+      const lease = json(catchUpLeaseFile(root));
+      NodeFS.writeFileSync(
+        catchUpLeaseFile(root),
+        JSON.stringify({ ...lease, at: new Date(Date.now() - 31 * 60_000).toISOString() }),
+      );
+      NodeAssert.throws(
+        () => assertCatchUpLeaseIdle(root),
+        /catch-up agent is still working in the prepared worktree/,
+      );
+      NodeAssert.strict.equal(NodeFS.existsSync(catchUpLeaseFile(root)), true);
+    });
+  },
+);
+
+NodeTest.test(
+  "an expired catch-up lease with a dead or reused PID is deleted",
+  { skip: NodePath.sep === "\\" },
+  async () => {
+    await withTempDir("nuko-catch-up-lease-expired-dead-", async (root) => {
+      const child = NodeChildProcess.spawn(process.execPath, ["-e", "process.exit(0)"], {
+        stdio: "ignore",
+      });
+      await NodeEvents.once(child, "exit");
+      const expired = new Date(Date.now() - 31 * 60_000).toISOString();
+      NodeFS.mkdirSync(NodePath.join(root, "catch-up"), { recursive: true });
+      NodeFS.writeFileSync(
+        catchUpLeaseFile(root),
+        JSON.stringify({
+          cycle: "cycle-1",
+          action: "verify",
+          at: expired,
+          pid: child.pid,
+          start: "linux:1",
+        }),
+      );
+      NodeAssert.doesNotThrow(() => assertCatchUpLeaseIdle(root));
+      NodeAssert.strict.equal(NodeFS.existsSync(catchUpLeaseFile(root)), false);
+      NodeFS.writeFileSync(
+        catchUpLeaseFile(root),
+        JSON.stringify({
+          cycle: "cycle-1",
+          action: "verify",
+          at: expired,
+          pid: process.pid,
+          start: "different-start",
+        }),
+      );
+      NodeAssert.doesNotThrow(() => assertCatchUpLeaseIdle(root));
+      NodeAssert.strict.equal(NodeFS.existsSync(catchUpLeaseFile(root)), false);
+    });
+  },
+);
+
+NodeTest.test(
+  "an expired catch-up lease with a live unrelated PID does not block",
+  { skip: NodePath.sep === "\\" },
+  async () => {
+    await withTempDir("nuko-catch-up-lease-expired-", async (root) => {
+      const child = NodeChildProcess.spawn(
+        process.execPath,
+        ["-e", "setInterval(() => {}, 1000)"],
+        { stdio: "ignore" },
+      );
+      try {
+        NodeFS.mkdirSync(NodePath.join(root, "catch-up"), { recursive: true });
+        NodeFS.writeFileSync(
+          catchUpLeaseFile(root),
+          JSON.stringify({
+            cycle: "cycle-1",
+            action: "verify",
+            at: new Date(Date.now() - 31 * 60_000).toISOString(),
+            pid: child.pid,
+            start: "stale-start",
+          }),
+        );
+        NodeAssert.doesNotThrow(() => assertCatchUpLeaseIdle(root));
+        NodeAssert.strict.equal(NodeFS.existsSync(catchUpLeaseFile(root)), false);
+      } finally {
+        child.kill();
+      }
+    });
+  },
+);
+
+NodeTest.test(
+  "a crashed catch-up agent's fresh lease does not block",
+  { skip: NodePath.sep === "\\" },
+  async () => {
+    await withTempDir("nuko-catch-up-lease-crashed-", async (root) => {
+      const child = NodeChildProcess.spawn(process.execPath, ["-e", "process.exit(0)"], {
+        stdio: "ignore",
+      });
+      await NodeEvents.once(child, "exit");
+      NodeFS.mkdirSync(NodePath.join(root, "catch-up"), { recursive: true });
+      NodeFS.writeFileSync(
+        catchUpLeaseFile(root),
+        JSON.stringify({
+          cycle: "cycle-1",
+          action: "verify",
+          at: new Date().toISOString(),
+          pid: child.pid,
+          start: "linux:1",
+        }),
+      );
+      NodeAssert.doesNotThrow(() => assertCatchUpLeaseIdle(root));
+      NodeAssert.strict.equal(NodeFS.existsSync(catchUpLeaseFile(root)), false);
+    });
+  },
+);
+
+NodeTest.test(
+  "a fresh catch-up lease with a reused PID and different start time does not block",
+  { skip: NodePath.sep === "\\" },
+  () => {
+    withTempDir("nuko-catch-up-lease-reused-", (root) => {
+      NodeFS.mkdirSync(NodePath.join(root, "catch-up"), { recursive: true });
+      NodeFS.writeFileSync(
+        catchUpLeaseFile(root),
+        JSON.stringify({
+          cycle: "cycle-1",
+          action: "verify",
+          at: new Date().toISOString(),
+          pid: process.pid,
+          start: "different-start",
+        }),
+      );
+      NodeAssert.doesNotThrow(() => assertCatchUpLeaseIdle(root));
+      NodeAssert.strict.equal(NodeFS.existsSync(catchUpLeaseFile(root)), false);
+    });
+  },
+);
 
 NodeTest.test("a scheduled update gives way to a busy catch-up agent until noon", () => {
   withTempDir("nuko-update-catch-up-", (root) => {
@@ -1393,13 +1664,14 @@ NodeTest.test(
         () => verifyUpdate(box.repo, box.merged, { main: newerUpstream }, { main: box.base }),
         /unaccepted/,
       );
-      publishAcceptance(box.repo, box.merged, box.upstreamMain, undefined);
+      publishAcceptance(box.repo, box.merged, box.upstreamMain, undefined, "2026-12-15");
       NodeAssert.strict.equal(box.tip(), mainBefore);
       gitFetch(box.repo, "--no-tags", "--prune", "origin", acceptanceRefspec);
       const first = readAcceptance(box.repo, box.sandbox);
       NodeAssert.deepStrictEqual(first.record, {
         commit: box.merged,
         upstream: { main: box.upstreamMain },
+        night: "2026-12-15",
       });
 
       const followUp = commitFile(box.repo, "nuko-only.txt", "nuko follow-up\n");
@@ -1412,13 +1684,13 @@ NodeTest.test(
 
       // Stale lease rejected; valid lease chains without pushing local annotated tags.
       NodeAssert.strict.throws(
-        () => publishAcceptance(box.repo, followUp, box.upstreamMain, undefined),
+        () => publishAcceptance(box.repo, followUp, box.upstreamMain, undefined, "2026-12-15"),
         (err) =>
           /stale info/.test(commandLog(err) ?? "") && commandLog(err)?.includes(acceptanceRef),
       );
       git(box.repo, "config", "push.followTags", "true");
       git(box.repo, "tag", "-a", "v-local-tag", "-m", "local tag", followUp);
-      publishAcceptance(box.repo, followUp, box.upstreamMain, first.ref);
+      publishAcceptance(box.repo, followUp, box.upstreamMain, first.ref, "2026-12-15");
       gitFetch(box.repo, "--no-tags", "--prune", "origin", acceptanceRefspec);
       const second = readAcceptance(box.repo, box.sandbox);
       NodeAssert.strict.equal(git(box.repo, "rev-parse", `${second.ref}^2`), first.ref);
@@ -1427,12 +1699,12 @@ NodeTest.test(
 
     await withTempDir("nuko-publish-refresh-", async (dir) => {
       const box = publishSandbox(dir);
-      publishAcceptance(box.repo, box.base, box.base, undefined);
+      publishAcceptance(box.repo, box.base, box.base, undefined, "2026-12-15");
       gitFetch(box.repo, "--no-tags", "--prune", "origin", acceptanceRefspec);
       const initial = readAcceptance(box.repo, box.sandbox);
       const landed = box.land("worker.txt", "landed while nightly verified\n");
       gitFetch(box.repo, "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main");
-      publishAcceptance(box.repo, landed, box.base, initial.ref);
+      publishAcceptance(box.repo, landed, box.base, initial.ref, "2026-12-15");
       gitFetch(box.repo, "--no-tags", "--prune", "origin", acceptanceRefspec);
       const concurrent = readAcceptance(box.repo, box.sandbox);
 
@@ -1455,7 +1727,7 @@ NodeTest.test(
       git(box.repo, "merge", "--no-ff", "--no-edit", newerUpstream);
       const mainWithNewer = git(box.repo, "rev-parse", "HEAD");
       git(box.repo, "push", "origin", `${mainWithNewer}:refs/heads/main`);
-      publishAcceptance(box.repo, mainWithNewer, newerUpstream, finalAcc.ref);
+      publishAcceptance(box.repo, mainWithNewer, newerUpstream, finalAcc.ref, "2026-12-15");
       await NodeAssert.rejects(
         publishCatchUp({
           ...publishOptions(box, async () => NodeAssert.fail("Should not absorb")),
@@ -1620,7 +1892,9 @@ NodeTest.test(
       NodeAssert.deepStrictEqual(recorded.record, {
         commit: manualMergedMain,
         upstream: { main: u1 },
+        night: recorded.record.night,
       });
+      NodeAssert.match(recorded.record.night, /^\d{4}-\d{2}-\d{2}$/);
       verifyUpdate(repo, manualMergedMain, { main: u2 }, recorded.record.upstream);
 
       // 3. Nightly prepare/verify followed by a concurrent manual PR keeps checkBase fixed on publish.
@@ -1670,10 +1944,13 @@ NodeTest.test(
         raced.stderr,
       );
       gitFetch(repo, "--no-tags", "--prune", "origin", acceptanceRefspec);
-      NodeAssert.deepStrictEqual(readAcceptance(repo, sandbox).record, {
+      const racedRecord = readAcceptance(repo, sandbox).record;
+      NodeAssert.deepStrictEqual(racedRecord, {
         commit: mainWithU3,
         upstream: { main: u3 },
+        night: racedRecord.night,
       });
+      NodeAssert.match(racedRecord.night, /^\d{4}-\d{2}-\d{2}$/);
     });
   },
 );
@@ -2641,6 +2918,8 @@ NodeTest.test("a build host drops only registrations whose checkout is gone", ()
     register("relative", "../../../kept/.git");
     register("absolute", NodePath.join(sandbox, "kept", ".git"));
     register("gone", NodePath.join(sandbox, "gone", ".git"));
+    NodeFS.mkdirSync(NodePath.join(registrations, "initializing"));
+    NodeFS.writeFileSync(NodePath.join(registrations, "initializing", "gitdir"), "");
     const result = NodeChildProcess.spawnSync(
       "bash",
       [
@@ -2763,3 +3042,9 @@ NodeTest.test("an updater installs the files the new build lists, not the ones i
     NodeAssert.ok(NodeFS.existsSync(NodePath.join(root, "maintenance", "merge.ts")));
   }),
 );
+
+NodeTest.test("the accepted night is the Eastern date whatever the host's time zone", () => {
+  NodeAssert.equal(easternNight(new Date("2026-12-16T02:00:00Z")), "2026-12-15");
+  NodeAssert.equal(easternNight(new Date("2026-12-16T08:00:00Z")), "2026-12-16");
+  NodeAssert.equal(easternNight(new Date("2026-07-16T03:30:00Z")), "2026-07-15");
+});

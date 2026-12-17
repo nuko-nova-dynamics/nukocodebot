@@ -9,6 +9,7 @@ import {
   nukoTurnHanded,
   nukoTurnTaken,
 } from "../../nuko/botCallsInFlight.ts"; // nuko:
+import { makeFakeClaudeStdin } from "../../nuko/claudeControlResponseWrites.testkit.ts"; // nuko:
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -1926,6 +1927,51 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
 
       yield* h.runtime.respondToRuntimeRequest({ requestId: first.req.id, decision: "accept" });
       assert.equal((yield* Fiber.join(decision))?.behavior, "allow");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  const openHeldClaudeAnswer = Effect.gen(function* () {
+    const stdin = makeFakeClaudeStdin();
+    const h = yield* makeClaudeHarness({
+      runtimePolicy: { runtimeMode: "approval-required" },
+      nukoQueryRunner: stdin.queryRunner,
+    });
+    yield* h.startTurn("Run the probe.");
+    stdin.hold();
+    const permission = yield* h.claude
+      .requestToolPermission({
+        toolName: "Bash",
+        toolInput: { command: "echo probe" },
+        toolUseID: "tool-held-reply",
+      })
+      .pipe(Effect.forkScoped);
+    const request = yield* h.harness.awaitRequest();
+    const response = yield* h.runtime
+      .respondToRuntimeRequest({ requestId: request.id, decision: "acceptForSession" })
+      .pipe(Effect.exit, Effect.forkScoped);
+    yield* stdin.awaitHeldWrite;
+    return { stdin, permission, response };
+  });
+
+  it.effect("reports a Claude approval delivered only after the CLI's stdin takes it", () =>
+    Effect.gen(function* () {
+      const { stdin, permission, response } = yield* openHeldClaudeAnswer;
+      assert.isUndefined(response.pollUnsafe());
+      yield* stdin.release;
+      assert.deepEqual(
+        yield* Fiber.join(response),
+        Exit.succeed(ProviderAdapter.RuntimeRequestDelivered),
+      );
+      assert.equal((yield* Fiber.join(permission))?.behavior, "allow");
+      assert.lengthOf(stdin.controlResponses(), 1);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("fails a Claude approval when the CLI closes before its stdin takes it", () =>
+    Effect.gen(function* () {
+      const { stdin, response } = yield* openHeldClaudeAnswer;
+      yield* stdin.disconnect;
+      assert.isTrue(Exit.isFailure(yield* Fiber.join(response)));
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
@@ -4520,6 +4566,72 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       }
       assert.strictEqual(h.claude.latestOptions(), originalOptions);
     }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  // nuko: changing the Bot skill listing budget reopens the live Claude query.
+  it.effect("reopens a Claude process when the Bot skill listing budget changes", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      const budgetSetting = () =>
+        (h.claude.latestOptions()?.settings as { skillListingBudgetFraction?: number } | undefined)
+          ?.skillListingBudgetFraction;
+      const start = (ordinal: number, budget: number) =>
+        h
+          .buildTurnInput(`Request ${ordinal}`, { providerTurnOrdinal: ordinal })
+          .pipe(
+            Effect.flatMap((input) =>
+              h.runtime.startTurn({ ...input, nukoSkillListingBudgetFraction: budget }),
+            ),
+          );
+      yield* start(1, 0.026);
+      const originalOptions = h.claude.latestOptions();
+      assert.equal(budgetSetting(), 0.026);
+      yield* h.finishTurn();
+
+      yield* start(2, 0.05);
+      yield* h.finishTurn();
+      assert.equal(h.claude.processCount(), 2);
+      assert.notStrictEqual(h.claude.latestOptions(), originalOptions);
+      assert.equal(budgetSetting(), 0.05);
+
+      yield* start(3, 0.05);
+      yield* h.finishTurn();
+      assert.equal(h.claude.processCount(), 2, "an unchanged budget keeps the process");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  // nuko: a skill listing budget change must not restart a process with running background work.
+  it.effect(
+    "keeps a Claude process with running background work when the skill listing budget changes",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        const start = (ordinal: number, budget: number) =>
+          h
+            .buildTurnInput(`Request ${ordinal}`, { providerTurnOrdinal: ordinal })
+            .pipe(
+              Effect.flatMap((input) =>
+                h.runtime.startTurn({ ...input, nukoSkillListingBudgetFraction: budget }),
+              ),
+            );
+        yield* start(1, 0.026);
+        const originalOptions = h.claude.latestOptions();
+        yield* h.claude.emitAll([wakeTaskStarted, turnOneResult]);
+        yield* h.awaitTerminal(1);
+        assert.isTrue(yield* h.hasPendingBackgroundWork);
+
+        const refused = yield* start(2, 0.05).pipe(Effect.result);
+        assert.equal(refused._tag, "Failure");
+        if (refused._tag === "Failure") {
+          assert.instanceOf(
+            refused.failure.cause,
+            ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError,
+          );
+        }
+        assert.strictEqual(h.claude.latestOptions(), originalOptions);
+        assert.equal(h.claude.processCount(), 1);
+        assert.isTrue(yield* h.hasPendingBackgroundWork);
+      }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   // nuko: a rules change with no background work running kept restarting the process, which

@@ -62,10 +62,12 @@ import {
   useEffect,
   useEffectEvent,
   useId,
+  useImperativeHandle,
   useRef,
   useState,
   type ComponentRef,
   type ReactNode,
+  type Ref,
   type SyntheticEvent,
 } from "react";
 import {
@@ -332,6 +334,7 @@ interface MessagesTimelineProps {
   bot?: TimelineBot | null;
   /** `botChatRunIds` of the Bot thread, which reach above the loaded rows. */
   botChatRunIds?: ReadonlySet<string>;
+  botFinalAnswerOnlyRunIds?: ReadonlySet<string>; // nuko:
   /** Question ids whose drawn card lies above the loaded rows. */
   botFoldedQuestionIds?: ReadonlySet<string>;
   /** Active Bot run id matching NukoPeerChatOverlay so group-chat burn state stays identical. */
@@ -410,6 +413,12 @@ interface MessagesTimelineProps {
   findQuery?: string;
   activeFindMatch?: ThreadFindMatch | null;
   findNavigationId?: number;
+  turnNavigationRef?: Ref<TimelineTurnNavigation>;
+}
+
+export interface TimelineTurnNavigation {
+  /** Jumps like the minimap arrows; false when there is no turn that way. */
+  step(direction: "previous" | "next"): boolean;
 }
 
 export function MessagesTimeline(props: MessagesTimelineProps) {
@@ -472,6 +481,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   findQuery = "",
   activeFindMatch = null,
   findNavigationId = 0,
+  turnNavigationRef,
   latestRun,
   announcedRun = null,
   detailBehindShell = false,
@@ -520,6 +530,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   historyControls,
   bot = null,
   botChatRunIds = EMPTY_BOT_CHAT_RUN_IDS,
+  botFinalAnswerOnlyRunIds = EMPTY_BOT_CHAT_RUN_IDS, // nuko:
   botFoldedQuestionIds = EMPTY_BOT_CHAT_RUN_IDS,
   botPeerActiveRunId = null,
   onOpenPeerChat,
@@ -844,6 +855,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           suppressGreetingRow: botHasServerHistory,
           chatRunIds: botChatRunIds,
           foldedQuestionIds: botFoldedQuestionIds,
+          finalAnswerOnlyRunIds: botFinalAnswerOnlyRunIds, // nuko:
           developerView: botDeveloperView,
           foldTurns: nukoConversations, // nuko:
         },
@@ -1234,6 +1246,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
         };
   const [minimapGutter, setMinimapGutter] = useState(0);
   const minimapRef = useRef<ComponentRef<typeof TimelineMinimap>>(null);
+  useImperativeHandle(turnNavigationRef, () => ({
+    step: (direction) => minimapRef.current?.step(direction) ?? false,
+  }));
   const handleAnchorReady = (info: { anchorIndex: number | undefined }) => {
     if (anchorMessageId !== null && info.anchorIndex !== undefined) {
       onAnchorReady(anchorMessageId, info.anchorIndex);

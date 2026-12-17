@@ -53,6 +53,7 @@ const { values, positionals } = NodeUtil.parseArgs({
     candidate: { type: "string" },
     resolution: { type: "string" },
     "mac-tree": { type: "string" },
+    night: { type: "string" },
     "dry-run": { type: "boolean" },
   },
 });
@@ -561,9 +562,10 @@ export function checkAcceptance(
   commit: string,
   upstream: string,
   previous: string | undefined,
+  night: string,
 ) {
   const record = JSON.parse(git(cwd, "show", "-s", "--format=%B", accepted)) as unknown;
-  const want = { commit, upstream: { main: upstream, bots: upstream } };
+  const want = { commit, upstream: { main: upstream, bots: upstream }, night };
   if (!NodeUtil.isDeepStrictEqual(record, want))
     throw new Error(
       `The acceptance record is ${JSON.stringify(record)}, not ${JSON.stringify(want)}.`,
@@ -579,6 +581,7 @@ async function push() {
   const base = sha("main");
   const upstream = sha("upstream");
   const previous = values.accepted ? sha("accepted") : undefined;
+  const night = need("night");
   const dryRun = values["dry-run"] ?? false;
   const fetchBundle = (file: string, ref: string) => {
     git(cwd, "fetch", "--quiet", "--no-tags", NodePath.resolve(file), `+${ref}:${ref}`);
@@ -613,6 +616,7 @@ async function push() {
     commit: verified,
     base,
     upstreamMain: upstream,
+    night,
     acceptance: previous,
     moves: 0,
     maxMoves: 0,
@@ -624,7 +628,7 @@ async function push() {
     throw new Error("Nuko main moved during the run.");
   const args = published.push;
   const accepted = args.at(-1)!.split(":")[0]!;
-  checkAcceptance(cwd, accepted, verified, upstream, previous);
+  checkAcceptance(cwd, accepted, verified, upstream, previous, night);
   const summary = [
     `main: ${base} -> ${verified}`,
     `${acceptanceRef}: ${previous ?? "(none)"} -> ${accepted}`,

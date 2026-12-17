@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 
 import {
   CommandId,
+  DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
   MessageId,
   type NodeId,
@@ -33,6 +34,7 @@ import * as Schema from "effect/Schema";
 
 import * as BotService from "../../bots/BotService.ts";
 import * as ServerConfig from "../../config.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
@@ -50,7 +52,7 @@ import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { nukoGuardAlreadyHandledLaunch } from "../alreadyHandled/hooks.ts";
 import { nukoGuardThreadLaunch } from "../constitution/preAction.ts";
-import { type BoxLaunchRequest, makeBoxController } from "./controller.ts";
+import { boxSnapshot, type BoxLaunchRequest, makeBoxController } from "./controller.ts";
 import { boxRequestId, makeDeliver, switchSizeFor } from "./delegate.ts";
 import { InstaboxClient } from "./instabox.ts";
 import {
@@ -61,7 +63,7 @@ import {
   WATCH_EVERY_MS,
 } from "./lifetime.ts";
 import { boxCardAnswer } from "./lifetimeRules.ts";
-import { dailySpendStopUsd, maxLiveBoxes } from "./limits.ts";
+import { boxLimits } from "./limits.ts";
 import { managedBoxes, setBoxForwardedListener } from "./registry.ts";
 import { NukoGh } from "../pullRequests/github.ts";
 import { BoxPairingCode } from "./pairing.ts";
@@ -525,6 +527,28 @@ export const nukoBoxesLayer = Layer.effectDiscard(
       return makeDeliver({ ...services, wake, recorded })(request, place);
     };
 
+    const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+    const limits = Option.isSome(serverSettings)
+      ? serverSettings.value.getSettings.pipe(
+          Effect.map((settings) => boxLimits(settings, process.env)),
+          Effect.tapError((error) =>
+            Effect.logWarning(
+              "Box limits could not be read from server settings; refusing launch.",
+              {
+                error,
+              },
+            ),
+          ),
+          Effect.mapError(
+            () =>
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message:
+                  "The box limits could not be read from server settings, so no box was made.",
+              }),
+          ),
+        )
+      : Effect.succeed(boxLimits(DEFAULT_SERVER_SETTINGS, process.env));
     const controller = makeBoxController({
       sql,
       instabox,
@@ -538,8 +562,8 @@ export const nukoBoxesLayer = Layer.effectDiscard(
       answersAs: answersAs(httpClient),
       wake,
       fork,
-      spendStopUsd: dailySpendStopUsd(process.env),
-      maxLiveBoxes: maxLiveBoxes(process.env),
+      limits,
+      snapshot: boxSnapshot(process.env),
       orgWideSpend,
       identify: (environmentId, self) =>
         callAsServer(environmentId, NukoPeerBoxRequests, { identify: self }).pipe(Effect.asVoid),

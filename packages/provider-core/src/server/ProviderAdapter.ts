@@ -678,6 +678,7 @@ export interface ProviderAdapterTurnInput {
    * the prompt only on a conversation's first turn and after compaction.
    */
   readonly nukoSessionInstructions?: string;
+  readonly nukoSkillListingBudgetFraction?: number; // nuko:
   /** The highest stored turn ordinal of a provider thread in an app thread, or 0. */
   readonly readLatestProviderTurnOrdinal?: (input: {
     readonly threadId: ThreadId;
@@ -725,6 +726,13 @@ export interface ProviderAdapterRuntimeRequestResponseInput {
   readonly feedback?: string;
   readonly answers?: ProviderUserInputAnswers;
 }
+
+/**
+ * nuko: returned only once the answer's transport write succeeded or the provider acknowledged it.
+ * A response that returns nothing was not observed, so no "Always allow" rule is saved for it.
+ */
+export const RuntimeRequestDelivered = "delivered" as const;
+export type RuntimeRequestDelivered = typeof RuntimeRequestDelivered;
 
 export interface ProviderAdapterThreadSnapshot {
   readonly providerThread: OrchestrationV2ProviderThread;
@@ -1047,7 +1055,7 @@ export interface ProviderAdapterSessionRuntime {
   readonly isThreadArchived?: (providerThread: OrchestrationV2ProviderThread) => boolean;
   readonly respondToRuntimeRequest: (
     input: ProviderAdapterRuntimeRequestResponseInput,
-  ) => Effect.Effect<void, ProviderAdapterError>;
+  ) => Effect.Effect<RuntimeRequestDelivered | void, ProviderAdapterError>; // nuko:
   readonly readThreadSnapshot: (
     input: ProviderAdapterReadThreadSnapshotInput,
   ) => Effect.Effect<ProviderAdapterThreadSnapshot, ProviderAdapterError>;
@@ -1090,6 +1098,8 @@ export class ProviderAdapter extends Context.Service<
     readonly retired?: Effect.Effect<void>;
     /** The running process loads helpers from the installation that an update replaces. */
     readonly requiresInstallationWhileRunning?: boolean;
+    /** Start importing code in the background without constructing a session or running the CLI. */
+    readonly preload?: Effect.Effect<void>;
     /** Captured before opening each shared runtime. */
     readonly viewedIdlePolicy?: () => ViewedIdlePolicy;
     readonly getCapabilities: () => Effect.Effect<

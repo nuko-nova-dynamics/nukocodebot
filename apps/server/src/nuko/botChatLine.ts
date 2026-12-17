@@ -18,6 +18,7 @@ import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import {
+  NUKO_TOOL_CALL_TYPES,
   nukoMessaged,
   nukoResolveRunContinuationContext,
   nukoRunHumanReplies,
@@ -178,6 +179,7 @@ export const makeNukoBotChatLine = (
             effectiveStartedBy: undefined,
             inheritedOwner: undefined,
             inheritedHumanUnanswered: undefined,
+            finalAnswerOnly: false,
           })),
         )
       : {
@@ -185,6 +187,7 @@ export const makeNukoBotChatLine = (
           effectiveStartedBy: undefined,
           inheritedOwner: undefined,
           inheritedHumanUnanswered: undefined,
+          finalAnswerOnly: false,
         };
     const chatRun = localChatRun || continuation.inheritedOwner === "human";
     let reply: ShownLine | null = null;
@@ -211,10 +214,18 @@ export const makeNukoBotChatLine = (
                   message.text,
                 ]),
               );
-        last = nukoRunHumanRepliesFromTurnItems(turnItems, {
+        const { finalAnswerOnly } = continuation;
+        const toolCalls = finalAnswerOnly
+          ? (yield* projections.getThreadRecords(threadId, ["turnItems"], {
+              turnItemRunId: runId,
+              turnItemTypes: NUKO_TOOL_CALL_TYPES.filter((type) => type !== "dynamic_tool"),
+            })).turnItems
+          : [];
+        last = nukoRunHumanRepliesFromTurnItems([...turnItems, ...toolCalls], {
           initialOwner: continuation.inheritedOwner,
           initialHumanUnanswered: continuation.inheritedHumanUnanswered,
           messageTextById,
+          finalAnswerOnly,
         }).at(-1);
       } else {
         const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
