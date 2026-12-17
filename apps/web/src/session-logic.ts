@@ -22,6 +22,10 @@ import { classifyToolActivity, collectToolFilePaths } from "@t3tools/shared/tool
 import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivityCopy";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
+import {
+  nukoQueuedCardAnswerIds,
+  nukoWithQueuedCardAnswer,
+} from "@t3tools/client-runtime/nuko/bot-peer-chat"; // nuko:
 import type { McpAppReference } from "@t3tools/shared/mcpApp";
 import {
   homeWidgetIdFromToolItem,
@@ -70,6 +74,7 @@ export type WorkLogToolLifecycleStatus =
   | "stopped";
 
 export interface WorkLogEntry {
+  readonly nukoAnswerQueued?: true; // nuko:
   readonly questionAnswer?: import("@t3tools/contracts").UserInputAttachmentAnswerPayload;
   readonly id: string;
   readonly createdAt: string;
@@ -650,6 +655,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
     return undefined;
   };
 
+  const nukoQueuedAnswerIds = nukoQueuedCardAnswerIds(input.visibleTurnItems); // nuko:
   // An answer that started a later run stays a normal message at that run's position.
   const foldedAnswerRunIdByMessageId = new Map<string, OrchestrationV2TurnItem["runId"]>(
     input.visibleTurnItems.flatMap(({ item }) =>
@@ -830,7 +836,11 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       id: item.id,
       kind: "work",
       createdAt,
-      entry: projectedWorkEntry(row, input.resolve ?? mSource, input.locale),
+      entry: nukoWithQueuedCardAnswer(
+        projectedWorkEntry(row, input.resolve ?? mSource, input.locale),
+        item,
+        nukoQueuedAnswerIds,
+      ), // nuko:
       ...attemptMetadata,
     });
 

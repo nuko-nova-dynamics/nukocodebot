@@ -87,6 +87,7 @@ import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import type { McpAppReference } from "@t3tools/shared/mcpApp";
 import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { nukoBotActionOf } from "@t3tools/shared/nuko/chatEvent"; // nuko:
+import { nukoQueuedCardAnswerIds, nukoWithQueuedCardAnswer } from "../nuko/botPeerChat.ts"; // nuko:
 import {
   compactDynamicToolOutput,
   homeWidgetIdFromToolItem,
@@ -103,6 +104,7 @@ export type PendingApproval = ThreadPendingApproval;
 export type PendingUserInput = ThreadPendingUserInput;
 
 export interface ThreadFeedActivity {
+  readonly nukoAnswerQueued?: true; // nuko:
   readonly id: string;
   readonly createdAt: string;
   readonly runId: RunId | null;
@@ -402,6 +404,7 @@ const projectedEntriesCache = new WeakMap<
     readonly attemptId: RunAttemptId | null;
     readonly locale: string | undefined;
     readonly entries: ReadonlyArray<RawThreadFeedEntry>;
+    readonly nukoAnswerQueued?: true; // nuko:
   }
 >();
 const localMessageEntriesCache = new WeakMap<
@@ -3178,6 +3181,7 @@ interface ThreadFeedBuild {
   readonly attempts: ReadonlyArray<OrchestrationV2RunAttempt> | undefined;
   readonly nodes: ReadonlyArray<OrchestrationV2ExecutionNode> | undefined;
   readonly foldedAnswerRunIdByMessageId: ReadonlyMap<string, RunId | null>;
+  readonly nukoQueuedAnswerIds: ReadonlySet<string>; // nuko:
   readonly delegatedChildrenByRun: ReadonlyMap<RunId, ReadonlySet<string>>;
   readonly feed: ReadonlyArray<ThreadFeedEntry>;
   /** Grouping is empty before `row`: the rows before it produced `feed.slice(0, feedLength)`. */
@@ -3281,6 +3285,7 @@ export function buildThreadFeed(
     }
   }
 
+  const nukoQueuedAnswerIds = nukoQueuedCardAnswerIds(visibleTurnItems); // nuko:
   const cache = options?.cache;
   const previous = cache?.feedBuild ?? null;
   let restartIndex = -1;
@@ -3291,6 +3296,7 @@ export function buildThreadFeed(
     previous.attempts === options?.attempts &&
     previous.nodes === options?.nodes &&
     mapsEqual(previous.foldedAnswerRunIdByMessageId, foldedAnswerRunIdByMessageId) &&
+    setsEqual(previous.nukoQueuedAnswerIds, nukoQueuedAnswerIds) && // nuko:
     setMapsEqual(previous.delegatedChildrenByRun, delegatedChildrenByRun)
   ) {
     const firstChanged = firstChangedIndex(previous.rows, visibleTurnItems);
@@ -3347,7 +3353,12 @@ export function buildThreadFeed(
     }
     const attemptId = resolveAttemptId(item);
     const cached = projectedEntriesCache.get(row);
-    if (cached?.attemptId === attemptId && cached.locale === locale) {
+    const nukoQueued = nukoWithQueuedCardAnswer({}, item, nukoQueuedAnswerIds); // nuko:
+    if (
+      cached?.attemptId === attemptId &&
+      cached.locale === locale &&
+      cached.nukoAnswerQueued === nukoQueued.nukoAnswerQueued // nuko:
+    ) {
       for (const entry of cached.entries) {
         entries.push(entry);
         entryRows.push(index);
@@ -3449,7 +3460,7 @@ export function buildThreadFeed(
       entryRows.push(index);
       continue;
     }
-    const activity = toFeedActivity(row, attemptId, resolve, locale);
+    const activity = { ...toFeedActivity(row, attemptId, resolve, locale), ...nukoQueued }; // nuko:
     const rowEntries: RawThreadFeedEntry[] = [
       { type: "activity", id: activity.id, createdAt, runId: item.runId, activity },
     ];
@@ -3468,7 +3479,7 @@ export function buildThreadFeed(
         app,
       });
     }
-    projectedEntriesCache.set(row, { attemptId, locale, entries: rowEntries });
+    projectedEntriesCache.set(row, { attemptId, locale, entries: rowEntries, ...nukoQueued }); // nuko:
     for (const entry of rowEntries) {
       entries.push(entry);
       entryRows.push(index);
@@ -3538,6 +3549,7 @@ export function buildThreadFeed(
             attempts: options?.attempts,
             nodes: options?.nodes,
             foldedAnswerRunIdByMessageId,
+            nukoQueuedAnswerIds, // nuko:
             delegatedChildrenByRun,
             feed,
             restarts,

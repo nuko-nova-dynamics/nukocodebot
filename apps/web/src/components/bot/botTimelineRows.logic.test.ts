@@ -11,7 +11,7 @@ import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { TimelineEntry } from "../../session-logic";
+import { deriveTimelineEntriesFromVisibleTurnItems, type TimelineEntry } from "../../session-logic";
 import { computeStableMessagesTimelineRows } from "../chat/MessagesTimeline.logic";
 import {
   BOT_TIMELINE_WINDOW_SIZE,
@@ -488,6 +488,102 @@ describe("deriveBotTimelineRows", () => {
           new Set([runId]),
         ),
       ).not.toContain("noting");
+    });
+  });
+
+  it("#184 keeps a mixed-origin wake private while the answer to its question card waits in the queue", () => {
+    const queuedRun = RunId.make("turn-queued");
+    const record = (id: string, second: number, fields: object) => ({
+      position: second,
+      visibility: "local" as const,
+      sourceThreadId: ThreadId.make("bot"),
+      sourceItemId: id,
+      item: {
+        id,
+        threadId: ThreadId.make("bot"),
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: second,
+        status: "completed",
+        title: null,
+        startedAt: DateTime.makeUnsafe(at(second)),
+        completedAt: DateTime.makeUnsafe(at(second)),
+        updatedAt: DateTime.makeUnsafe(at(second)),
+        ...fields,
+      },
+    });
+    const reply = (id: string, second: number) =>
+      record(id, second, {
+        type: "assistant_message",
+        messageId: id,
+        text: `Progress ${id}`,
+        phase: "commentary",
+        streaming: false,
+      });
+    const card = record("q-card", 2, {
+      type: "user_input_request",
+      requestId: "req-2",
+      questions: [],
+      responseMode: "message",
+      questionAnswer: { requestId: "req-2", answers: { fund: "Vanguard" } },
+      completedAt: DateTime.makeUnsafe(at(3)),
+    });
+    const answer = (queued: boolean) =>
+      record("answer", 3, {
+        type: "user_message",
+        messageId: "async-answer:req-2",
+        text: "Vanguard",
+        createdBy: "user",
+        creationSource: "server",
+        attachments: [],
+        ...(queued
+          ? { runId: queuedRun, inputIntent: "queued_turn", status: "pending" }
+          : { inputIntent: "steer" }),
+      });
+    const rows = (queued: boolean) =>
+      deriveBotTimelineRows(
+        {
+          timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({
+            visibleTurnItems: [
+              record("wake", 0, {
+                type: "user_message",
+                messageId: "wake",
+                text: "Commands finished",
+                createdBy: "agent",
+                creationSource: "server",
+                inputIntent: "turn_start",
+                attachments: [],
+              }),
+              reply("checking", 1),
+              card,
+              answer(queued),
+              reply("noting", 4),
+            ] as never,
+            optimisticMessages: [],
+          }),
+          ...running,
+        },
+        null,
+        new Set([runId]),
+        undefined,
+        undefined,
+        false,
+        undefined,
+        false,
+        false,
+        undefined,
+        new Set([runId]),
+      );
+    const queued = rows(true);
+    expect(presenceOf(queued)?.presence).toEqual({ kind: "idle" });
+    expect(queued.map((row) => row.id)).not.toContain("noting");
+    expect(presenceOf(rows(false))?.presence).toEqual({
+      kind: "working",
+      action: "Progress noting",
     });
   });
 

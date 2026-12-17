@@ -176,7 +176,12 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
       const card =
         item === undefined
           ? null
-          : nukoAnsweredCard(item, entry.entry.runId ?? item.runId ?? null, entry.createdAt);
+          : nukoAnsweredCard(
+              item,
+              entry.entry.runId ?? item.runId ?? null,
+              entry.createdAt,
+              entry.entry.nukoAnswerQueued,
+            );
       if (card !== null) {
         answers.add(result, card);
         continue;
@@ -470,7 +475,11 @@ export function deriveBotTimelineRows(
         item?.type === "user_input_request" &&
         item.questionAnswer !== undefined &&
         nukoCardAnswerJoinsRun(
-          { requestId: item.questionAnswer.requestId, responseMode: item.responseMode },
+          {
+            requestId: item.questionAnswer.requestId,
+            responseMode: item.responseMode,
+            answerQueued: entry.kind === "work" ? entry.entry.nukoAnswerQueued : undefined,
+          },
           ownAnswerMessageIds,
         )
       ) {
@@ -657,6 +666,7 @@ export function deriveBotTimelineRows(
             {
               requestId: entry.entry.questionAnswer.requestId,
               responseMode: workItem.responseMode,
+              answerQueued: entry.entry.nukoAnswerQueued,
             },
             ownAnswerMessageIds,
           );

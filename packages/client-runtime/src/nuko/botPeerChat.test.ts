@@ -710,6 +710,61 @@ describe("nukoExtractPeerChat", () => {
       expect(botFinalAnswerOnlyRunIds(answered("message")).has(rRetry)).toBe(true);
     });
 
+    it("#184 keeps the final answer when the owner joins after it and nothing replaces it", () => {
+      const join = (id: string, minute: number): NukoPeerScanEntry => ({
+        kind: "user",
+        id,
+        messageId: id,
+        runId: rWake,
+        text: "Also compare the fees",
+        createdAt: at(minute),
+        createdBy: "user",
+      });
+      for (const phase of ["commentary", undefined] as const) {
+        const before = [
+          reply("checking", 2, "Checking the mail routine's inbox first.", phase),
+          { kind: "work", runId: rWake } as const,
+          reply("answer", 3, "Stay on Opus 5.5.", phase && "final_answer"),
+        ];
+        expect(shown([...before, join("owner-join", 4)])).toEqual(new Set(["answer"]));
+        expect(
+          shown([
+            ...before,
+            join("owner-join", 4),
+            reply("fees", 5, "The fees match.", phase && "final_answer"),
+          ]),
+        ).toEqual(new Set(["fees"]));
+        expect(
+          shown([
+            ...before,
+            join("owner-join", 4),
+            reply("fees", 5, "The fees match.", phase && "final_answer"),
+            join("owner-join-2", 6),
+          ]),
+        ).toEqual(new Set(["fees"]));
+        const peer: NukoPeerScanEntry = {
+          kind: "user",
+          id: "peer",
+          messageId: "peer",
+          runId: rWake,
+          text: "Ana took this over",
+          createdAt: at(4),
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: studioId,
+        };
+        expect(shown([...before, peer, join("owner-join", 5)])).toEqual(new Set());
+        expect(
+          shown([
+            ...before,
+            join("owner-join", 4),
+            { ...peer, createdAt: at(5) },
+            join("owner-join-2", 6),
+          ]),
+        ).toEqual(new Set());
+      }
+    });
+
     it("#178 shows nothing when it ends without a final answer", () => {
       expect(
         shown([
