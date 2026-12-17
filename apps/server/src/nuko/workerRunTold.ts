@@ -166,31 +166,29 @@ export const workerEndReachedBot = Effect.fn("Nuko.workerEndReachedBot")(functio
   );
 });
 
-const acknowledgeReportedRemoteTask = Effect.fn("Nuko.acknowledgeReportedRemoteTask")(
-  function* (
-    sql: SqlClient,
-    threads: Pick<ThreadManagementServiceShape, "dispatch">,
-    task: {
-      readonly botThreadId: ThreadId;
-      readonly taskId: NodeId;
-      readonly environmentId: EnvironmentId;
-      readonly threadId: ThreadId;
-      readonly startedAt: string | null | undefined;
-      readonly completedAt: string | null | undefined;
-    },
-  ) {
-    const reports = yield* workerMessagesAtRunEnd(sql, { ...task, local: false });
-    const observedByRunId = reports.accepted[0];
-    if (observedByRunId === undefined) return;
-    yield* threads.dispatch({
-      type: "delegated_task.completion-delivery.acknowledge",
-      commandId: CommandId.make(`nuko:worker-reported:${task.taskId}`),
-      parentThreadId: task.botThreadId,
-      taskId: task.taskId,
-      observedByRunId,
-    });
+const acknowledgeReportedRemoteTask = Effect.fn("Nuko.acknowledgeReportedRemoteTask")(function* (
+  sql: SqlClient,
+  threads: Pick<ThreadManagementServiceShape, "dispatch">,
+  task: {
+    readonly botThreadId: ThreadId;
+    readonly taskId: NodeId;
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+    readonly startedAt: string | null | undefined;
+    readonly completedAt: string | null | undefined;
   },
-);
+) {
+  const reports = yield* workerMessagesAtRunEnd(sql, { ...task, local: false });
+  const observedByRunId = reports.accepted[0];
+  if (observedByRunId === undefined) return;
+  yield* threads.dispatch({
+    type: "delegated_task.completion-delivery.acknowledge",
+    commandId: CommandId.make(`nuko:worker-reported:${task.taskId}`),
+    parentThreadId: task.botThreadId,
+    taskId: task.taskId,
+    observedByRunId,
+  });
+});
 
 export const nukoReportedRemoteTaskAck = Effect.gen(function* () {
   const sql = yield* SqlClient;
