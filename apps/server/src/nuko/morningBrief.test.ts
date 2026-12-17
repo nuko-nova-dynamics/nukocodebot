@@ -166,6 +166,17 @@ it.effect(
               startedAt: at,
               changedAt: at,
             },
+            {
+              id: "w4",
+              title: "Verify the build",
+              threadId: ThreadId.make("thread:w4"),
+              state: "closed",
+              outcome: "completed",
+              reason: "Closed automatically: nobody asked for it.",
+              closedBy: "bot",
+              startedAt: at,
+              changedAt: at,
+            },
           ],
           approvalQuestions: [
             {
@@ -196,6 +207,7 @@ it.effect(
         const work = text.indexOf("Open work:");
         const shipDocs = text.indexOf('- Scout: "Ship docs", ended (failed)');
         assert.isTrue(waits < shipDocs && shipDocs < work);
+        assert.isTrue(text.indexOf('- Scout: "Verify the build"') > work);
         assert.include(text, '"Let the worker push to main?"');
         assert.include(text, '"Two PRs wait for review."');
         assert.notInclude(text, '"Morning brief", ');

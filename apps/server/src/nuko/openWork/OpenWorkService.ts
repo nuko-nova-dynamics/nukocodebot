@@ -1376,6 +1376,18 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.orElseSucceed(() => false));
   };
 
+  const settleOverdue = (row: OpenWorkRow, now: number) =>
+    row.by_owner === OPEN_WORK_NOT_OWNER
+      ? store.transition(row.id, expectRead(row), "closed", iso(now), {
+          reason: nukoOpenWorkReason(
+            `Closed automatically: nobody asked for it, and it was not reported within ${minutes(OPEN_WORK_THRESHOLDS.unreportedEscalateMs)} minutes of ending.`,
+          ),
+          closedBy: "bot",
+        })
+      : row.escalated_at === null
+        ? store.markEscalated(row.id, row.round, iso(now))
+        : Effect.succeed(false);
+
   const sweeping = yield* Semaphore.make(1);
   const sweep: OpenWork["Service"]["sweep"] = Effect.gen(function* () {
     for (const [id, at] of pendingActivity) yield* store.touch(id, iso(at));
@@ -1403,6 +1415,7 @@ const make = Effect.gen(function* () {
       if (bot !== "live") continue;
       if (row.state === "ended" && row.ended_at !== null) {
         const since = now - ms(row.ended_at);
+        const overdue = since >= OPEN_WORK_THRESHOLDS.unreportedEscalateMs;
         if (row.unreported_woken === 0 && since >= OPEN_WORK_THRESHOLDS.unreportedWakeMs) {
           // nuko: also catches a result that reached the owner before its item was seen to end.
           // A turn of the owner's that still runs can tell him, so the reminder waits for it to end.
@@ -1412,18 +1425,8 @@ const make = Effect.gen(function* () {
           if (heard === "heard") touched.add(row.bot_thread_id);
           else if (heard === "no" && !turnRuns && !(yield* endReachedBot(row)))
             yield* wake(row, "unreported", now);
-          else if (
-            row.escalated_at === null &&
-            since >= OPEN_WORK_THRESHOLDS.unreportedEscalateMs &&
-            (yield* store.markEscalated(row.id, row.round, iso(now)))
-          )
-            touched.add(row.bot_thread_id);
-        } else if (
-          row.unreported_woken === 1 &&
-          row.escalated_at === null &&
-          since >= OPEN_WORK_THRESHOLDS.unreportedEscalateMs &&
-          (yield* store.markEscalated(row.id, row.round, iso(now)))
-        ) {
+          else if (overdue && (yield* settleOverdue(row, now))) touched.add(row.bot_thread_id);
+        } else if (row.unreported_woken === 1 && overdue && (yield* settleOverdue(row, now))) {
           touched.add(row.bot_thread_id);
         }
       } else if (
