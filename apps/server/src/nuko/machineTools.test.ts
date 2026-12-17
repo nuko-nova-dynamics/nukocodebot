@@ -159,22 +159,72 @@ it.effect("gives a Bot's forwarded call the list, and nobody else", () =>
   }),
 );
 
-it.effect("leaves discovered macOS helper permissions unchecked without running the helper", () =>
+const helper = (relative: string, script: string) =>
+  file(
+    relative,
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(NodePath.join(root, "helper-calls"))}\n${script}`,
+    0o755,
+  );
+
+it.effect("reports each macOS helper's own permission answer, asking only read-only status", () =>
   Effect.gen(function* () {
-    const marker = NodePath.join(root, "helper-invoked");
-    const script = `#!/bin/sh\nprintf hit > ${JSON.stringify(marker)}\n`;
-    const peekaboo = file("mac-bin/peekaboo", script, 0o755);
+    const calls = NodePath.join(root, "helper-calls");
+    const peekaboo = helper(
+      "mac-bin/peekaboo",
+      `echo '{"success":true,"data":{"source":"local","permissions":[null,{"name":"Screen Recording","isGranted":false},{"name":"Accessibility","isGranted":true}]}}'\n`,
+    );
+    const cuaDriver = helper(
+      "mac-bin/cua-driver",
+      `echo '{"accessibility":true,"screen_recording":true}'\n`,
+    );
     const darwin = yield* probe(linkedScope("full-access"), {
       x11: "x11",
       platform: "darwin",
       binDir: "mac-bin",
     });
     expect(darwin.botTools?.tools).toEqual([
-      { name: "peekaboo", path: peekaboo, macOSPermissions: "not_checked" },
+      {
+        name: "cua-driver",
+        path: cuaDriver,
+        macOSPermissions: { screenRecording: "granted", accessibility: "granted" },
+      },
+      {
+        name: "peekaboo",
+        path: peekaboo,
+        macOSPermissions: { screenRecording: "missing", accessibility: "granted" },
+      },
     ]);
+    expect(NodeFS.readFileSync(calls, "utf8").split("\n").filter(Boolean).toSorted()).toEqual([
+      'call check_permissions {"prompt":false}',
+      "permissions status --json --no-remote",
+    ]);
+    NodeFS.rmSync(calls);
     const linux = yield* probe(threadScope(true), { x11: "x11", binDir: "mac-bin" });
-    expect(linux.botTools?.tools).toEqual([{ name: "peekaboo", path: peekaboo }]);
-    expect(NodeFS.existsSync(marker)).toBe(false);
+    expect(linux.botTools?.tools).toEqual([
+      { name: "cua-driver", path: cuaDriver },
+      { name: "peekaboo", path: peekaboo },
+    ]);
+    expect(NodeFS.existsSync(calls)).toBe(false);
     expect(parseLoginSessions("Id=1\nType=wayland\nActive=yes\n")).toHaveLength(1);
+  }),
+);
+
+it.effect("reports unknown when a helper fails or prints something unreadable", () =>
+  Effect.gen(function* () {
+    const cuaDriver = helper(
+      "down-bin/cua-driver",
+      `echo "Cua Driver daemon is not running." >&2\nexit 1\n`,
+    );
+    const broken = helper("down-bin/peekaboo", "echo not json\n");
+    const darwin = yield* probe(linkedScope("full-access"), {
+      x11: "x11",
+      platform: "darwin",
+      binDir: "down-bin",
+    });
+    const unknown = { screenRecording: "unknown", accessibility: "unknown" };
+    expect(darwin.botTools?.tools).toEqual([
+      { name: "cua-driver", path: cuaDriver, macOSPermissions: unknown },
+      { name: "peekaboo", path: broken, macOSPermissions: unknown },
+    ]);
   }),
 );

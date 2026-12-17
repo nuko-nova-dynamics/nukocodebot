@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Locates files and reads logind state; runs no listed tool.
+// oxlint-disable effecttsgo/node-builtin-import -- Locates files, reads logind state, and asks two macOS helpers their read-only permission status.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -27,6 +27,12 @@ const NUKO_MACHINE_TOOLS = [
   "adb",
 ] as const;
 
+const MacOSPermission = Schema.Literals(["granted", "missing", "unknown"]);
+type MacOSPermissions = {
+  readonly screenRecording: typeof MacOSPermission.Type;
+  readonly accessibility: typeof MacOSPermission.Type;
+};
+
 export const NukoBotTools = Schema.Struct({
   os: Schema.String,
   desktopSession: Schema.Boolean,
@@ -37,9 +43,12 @@ export const NukoBotTools = Schema.Struct({
       path: Schema.String,
       instructions: Schema.optionalKey(Schema.String),
       macOSPermissions: Schema.optionalKey(
-        Schema.Literal("not_checked").annotate({
+        Schema.Struct({
+          screenRecording: MacOSPermission,
+          accessibility: MacOSPermission,
+        }).annotate({
           description:
-            "The inventory did not verify Screen Recording or Accessibility permission for this macOS helper.",
+            "What this macOS helper reports for itself, read without starting it or showing a dialog. missing: its screen capture or input fails here. unknown: it could not say without starting something.",
         }),
       ),
     }),
@@ -145,6 +154,58 @@ const executableOn = async (path: string, name: string) => {
   return undefined;
 };
 
+const readOutput = (file: string, args: ReadonlyArray<string>, env: NodeJS.ProcessEnv) =>
+  new Promise<string | undefined>((resolve) => {
+    NodeChildProcess.execFile(
+      file,
+      args,
+      { timeout: 5_000, maxBuffer: 256 * 1024, env },
+      (error, stdout) => resolve(error === null ? stdout : undefined),
+    );
+  });
+
+const readJson = async (file: string, args: ReadonlyArray<string>, env: NodeJS.ProcessEnv) => {
+  const output = await readOutput(file, args, env);
+  try {
+    return output === undefined ? undefined : (JSON.parse(output) as unknown);
+  } catch {
+    return undefined;
+  }
+};
+
+const permission = (granted: unknown) =>
+  granted === true ? "granted" : granted === false ? "missing" : "unknown";
+
+const macOSPermissions = async (
+  name: string,
+  path: string,
+  env: NodeJS.ProcessEnv,
+): Promise<MacOSPermissions> => {
+  if (name === "cua-driver") {
+    const status = await readJson(path, ["call", "check_permissions", '{"prompt":false}'], env);
+    const fields = (typeof status === "object" && status !== null ? status : {}) as {
+      screen_recording?: unknown;
+      accessibility?: unknown;
+    };
+    return {
+      screenRecording: permission(fields.screen_recording),
+      accessibility: permission(fields.accessibility),
+    };
+  }
+  const status = await readJson(path, ["permissions", "status", "--json", "--no-remote"], env);
+  const entries = (status as { data?: { permissions?: unknown } } | undefined)?.data?.permissions;
+  const granted = (wanted: string) =>
+    Array.isArray(entries)
+      ? (entries as ReadonlyArray<{ name?: unknown; isGranted?: unknown } | null>).find(
+          (entry) => entry?.name === wanted,
+        )?.isGranted
+      : undefined;
+  return {
+    screenRecording: permission(granted("Screen Recording")),
+    accessibility: permission(granted("Accessibility")),
+  };
+};
+
 const isFile = (path: string) =>
   NodeFSP.stat(path).then(
     (stat) => stat.isFile(),
@@ -203,6 +264,7 @@ const probeHere = Effect.fn("Nuko.probeMachineTools")(function* () {
   const platform = yield* HostProcess.Platform;
   const home = yield* HostProcess.HomeDirectory;
   const probe = yield* NukoDesktopProbe;
+  const helperEnv = { ...(yield* HostProcess.Environment), PATH: snapshot.path };
   const tools = yield* Effect.promise(async (): Promise<NukoBotTools> => {
     // oxlint-disable-next-line effecttsgo/promise-all-in-effect -- a fixed short list of tool names, each probed by this async function's file checks
     const found = await Promise.all(
@@ -216,7 +278,7 @@ const probeHere = Effect.fn("Nuko.probeMachineTools")(function* () {
             path: located,
             ...((await isFile(skill)) ? { instructions: skill } : {}),
             ...(platform === "darwin" && (name === "cua-driver" || name === "peekaboo")
-              ? { macOSPermissions: "not_checked" as const }
+              ? { macOSPermissions: await macOSPermissions(name, located, helperEnv) }
               : {}),
           },
         ];
