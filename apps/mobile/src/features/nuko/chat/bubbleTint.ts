@@ -7,6 +7,7 @@ import {
 } from "@t3tools/client-runtime/nuko/bot-chat-tint";
 import { botAvatarFor } from "@t3tools/client-runtime/state/bot-avatar";
 import type { BotAvatarChoice } from "@t3tools/contracts";
+import { themeColorWithContrast } from "@t3tools/shared/mobileTheme";
 
 /** The theme colors of the user's bubble: its surface and what is drawn straight on it. */
 export interface NukoBubbleTheme {
@@ -106,20 +107,35 @@ export function nukoTintedBubble(bot: BubbleBot, theme: NukoBubbleTheme): string
   return nukoBubbleColors(bot, theme)?.bubble ?? theme["--color-user-bubble"];
 }
 
-interface UserMarkdownStyles {
+interface BubbleMarkdownStyles {
   readonly user: { readonly nativeTextStyle: { readonly linkColor?: unknown } };
+  readonly assistant: { readonly nativeTextStyle: { readonly linkColor?: unknown } };
 }
 
-/** Upstream's markdown styles with the user's links and inline code in the derived colors. */
-export function nukoBubbleMarkdown<Styles extends UserMarkdownStyles>(
+/**
+ * Upstream's markdown styles in a Bot's chat. The Bot's replies sit on the plain bubble, so their
+ * links read at 4.5:1 on it as the user's do; the user's links and inline code take the derived colors.
+ */
+export function nukoBubbleMarkdown<Styles extends BubbleMarkdownStyles>(
   bot: BubbleBot,
   styles: Styles,
   theme: NukoBubbleTheme,
 ): Styles {
-  const colors = nukoBubbleColors(bot, theme);
-  if (colors === null) return styles;
-  return {
+  if (bot === null) return styles;
+  const replies = {
     ...styles,
+    assistant: {
+      ...styles.assistant,
+      nativeTextStyle: {
+        ...styles.assistant.nativeTextStyle,
+        linkColor: themeColorWithContrast(theme["--color-md-link"], theme["--color-user-bubble"]),
+      },
+    },
+  };
+  const colors = nukoBubbleColors(bot, theme);
+  if (colors === null) return replies;
+  return {
+    ...replies,
     user: {
       ...styles.user,
       nativeTextStyle: {
