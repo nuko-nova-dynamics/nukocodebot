@@ -1373,7 +1373,6 @@ const make = Effect.gen(function* () {
       environmentId: row.environment_id as EnvironmentId,
       threadId: ThreadId.make(row.thread_id),
       runId: RunId.make(runId),
-      ...(row.run_id === null ? {} : { watchedRunId: RunId.make(row.run_id) }),
     }).pipe(Effect.orElseSucceed(() => false));
   };
 

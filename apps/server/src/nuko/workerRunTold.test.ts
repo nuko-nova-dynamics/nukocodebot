@@ -1,6 +1,7 @@
 import { assert, expect, it } from "@effect/vitest";
-import { RunId, ThreadId } from "@t3tools/contracts";
+import { NodeId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -18,7 +19,7 @@ import {
   world,
 } from "./openWork/OpenWorkService.testkit.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
-import { workerEndWakeKey } from "./workerRunTold.ts";
+import { acknowledgeReportedRemoteTask, workerEndWakeKey } from "./workerRunTold.ts";
 
 const watched = { ...target, runId: RunId.make("run-1") };
 const STARTED = "2026-12-17T09:40:00.000Z";
@@ -247,7 +248,7 @@ it.effect(
     );
     return inWorld(
       Effect.gen(function* () {
-        yield* saveTask("completed", "delivered", "2026-12-17T09:30:05.000Z");
+        yield* saveTask("completed", "delivered", ENDED);
         const bots = yield* BotService;
         yield* followLinkedWorker(
           { readThread: () => Effect.succeed(later) },
@@ -260,6 +261,46 @@ it.effect(
       }),
     );
   },
+);
+
+it.effect(
+  "the remote follower waits for a queued worker message before it records the result",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* saveWorkerMessage("2026-12-17T09:47:50.000Z", "bot-run-7", {
+        status: "queued",
+        started: false,
+      });
+      const dispatched: Array<unknown> = [];
+      const acknowledging = yield* acknowledgeReportedRemoteTask(
+        sql,
+        { dispatch: (command) => Effect.sync(() => dispatched.push(command)) as never },
+        {
+          botThreadId,
+          taskId: NodeId.make("task-1"),
+          environmentId: target.environmentId,
+          threadId: target.threadId,
+          startedAt: STARTED,
+          completedAt: ENDED,
+        },
+      ).pipe(Effect.forkChild);
+      yield* TestClock.adjust("1 minute");
+      expect(dispatched).toHaveLength(0);
+      yield* sql`
+      UPDATE orchestration_v2_projection_runs
+      SET status = 'running', payload_json = json_set(payload_json, '$.startedAt', ${ENDED})
+      WHERE run_id = 'bot-run-7'
+    `;
+      yield* TestClock.adjust("2 seconds");
+      yield* Fiber.join(acknowledging);
+      expect(dispatched).toEqual([
+        expect.objectContaining({
+          type: "delegated_task.completion-delivery.acknowledge",
+          observedByRunId: "bot-run-7",
+        }),
+      ]);
+    }).pipe(provideSql),
 );
 
 it.effect("a batch-watched worker told another way still counts as done for its batch", () => {

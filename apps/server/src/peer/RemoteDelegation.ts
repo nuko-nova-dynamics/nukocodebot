@@ -774,7 +774,7 @@ const make = Effect.gen(function* () {
     }
     reply = error ?? reply;
     const executedModel = run?.executedModel ?? undefined;
-    if (reply === undefined) return { text: undefined, executedModel };
+    if (reply === undefined) return { text: undefined, executedModel, run };
     let text = reply.text ?? "";
     let textOffset = reply.textTruncated ? (reply.nextTextOffset ?? null) : null;
     while (textOffset !== null) {
@@ -1108,7 +1108,7 @@ const make = Effect.gen(function* () {
         threadId: remote.threadId,
         startedAt: result.run?.startedAt,
         completedAt: result.run?.completedAt,
-      }).pipe(Effect.ignoreCause({ log: true }));
+      });
     yield* complete(
       parentThreadId,
       taskId,

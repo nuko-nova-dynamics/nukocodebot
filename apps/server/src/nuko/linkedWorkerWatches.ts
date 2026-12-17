@@ -504,7 +504,6 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
             ...worker("end", settled.runId),
             ended: {
               runId: settled.runId,
-              watchedRunId: target.runId,
               startedAt: settled.startedAt,
               completedAt: settled.completedAt,
             },

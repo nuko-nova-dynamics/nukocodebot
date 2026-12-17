@@ -149,7 +149,7 @@ export interface BotWake {
     readonly threadId: ThreadId;
     readonly phase: "progress" | "end";
     readonly reply?: WorkerReply & { readonly summary: string };
-    readonly ended?: Pick<WorkerRun, "runId" | "watchedRunId" | "startedAt" | "completedAt">;
+    readonly ended?: Pick<WorkerRun, "runId" | "startedAt" | "completedAt">;
   };
 }
 
