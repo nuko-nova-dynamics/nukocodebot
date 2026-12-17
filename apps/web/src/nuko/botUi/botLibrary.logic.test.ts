@@ -134,4 +134,39 @@ describe("nukoBotLibrarySources", () => {
     );
     expect(nukoBotLibraryItems(folded).map((e) => e.label)).toEqual(["the notes"]);
   });
+
+  it("#178 keeps a mixed-origin wake's final answer after another turn's work", () => {
+    const command = (id: string, runId: string) => ({
+      item: {
+        ...base,
+        id: TurnItemId.make(`item-${id}`),
+        runId: RunId.make(runId),
+        type: "command_execution" as const,
+        input: "mail check",
+      },
+    });
+    const sources = (afterAnswer: ReadonlyArray<unknown>) =>
+      nukoBotLibrarySources(
+        [
+          user("wake", "wake-run", "system"),
+          reply("checking", "wake-run", "Checking [the inbox](https://a.example/inbox)."),
+          command("wake-check", "wake-run"),
+          reply("answer", "wake-run", "Stay with [the fund](https://a.example/fund)."),
+          ...afterAnswer,
+        ] as never,
+        true,
+        null,
+        new Set(["wake-run"]),
+        new Set(["wake-run"]),
+      );
+    expect(nukoBotLibraryItems(sources([])).map((e) => e.label)).toEqual(["the fund"]);
+    expect(
+      nukoBotLibraryItems(
+        sources([user("routine", "routine-run", "system", true), command("check", "routine-run")]),
+      ).map((e) => e.label),
+    ).toEqual(["the fund"]);
+    expect(
+      nukoBotLibraryItems(sources([command("wake-note", "wake-run")])).map((e) => e.label),
+    ).toEqual([]);
+  });
 });

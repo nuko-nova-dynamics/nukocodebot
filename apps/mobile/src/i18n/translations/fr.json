@@ -2872,6 +2872,8 @@
   "c3634a39f8c033a6": "Révoquer",
   "fffe0c4762768026": "Tout réinitialiser",
   "87fb3f6be3f8e816": ["Révoquer l’autorisation de ", ["tool"]],
+  "12d3e08ad6562215": "Nombre maximal de boîtes de travail pouvant s’exécuter en même temps dans l’organisation. Sur le serveur, NUKO_BOX_MAX_LIVE remplace ce réglage lorsqu’il est défini sur une valeur valide.",
+  "252c20f0bd6f766d": "Aucune nouvelle boîte de travail n’est créée une fois que la dépense quotidienne en boîtes atteint ce montant ; les boîtes en cours continuent. Sur le serveur, NUKO_BOX_DAILY_SPEND_USD remplace ce réglage lorsqu’il est défini sur une valeur valide.",
   "e2c145d54ad3df58": "Retirer les crédits d’agent lors de la fusion",
   "a3fb8ed4e97fd182": "Retire les crédits d’agent reconnus des messages de fusion et de squash sur les hébergeurs qui le permettent, en gardant les co-auteurs humains. Inclut la fusion automatique. Exclut les files de fusion, les fusions de pile et les commits existants.",
   "35aeafc51ae40ad1": "Branche par défaut",
@@ -11934,6 +11936,8 @@
   "3d4be11b053efa4a": ["Route ", ["position"], " sur ", ["count"]],
   "ebecc712208e02ad": [["address"], " · trouvée automatiquement"],
   "369d06ab8037283f": "S’applique à la route marquée Utilisée. Les autres routes peuvent avoir des autorisations différentes et n’ont pas été vérifiées.",
+  "9a3ab7df12f8422e": "Boîtes de travail actives maximum",
+  "f83fdc003e924974": "Plafond de dépense quotidien des boîtes",
   "27466aeeff56956a": ["Mettre à jour ", ["environment"], " ?"],
   "c3e3275eb18a9258": [
     "Installer ",
@@ -12269,6 +12273,12 @@
   "b97458947ebf9019": "cloner dans des dossiers par hôte",
   "a9030c9eba6d00fd": "associer une machine",
   "1760c55a7a195c2c": "cache de clonage",
+  "a8e16cfee272ff61": "boîtes de travail",
+  "c08ce632dce21ab6": "instabox",
+  "3df22466da326542": "max boîtes actives",
+  "4afe36757e0b6194": "plafond quotidien dépense boîtes",
+  "874e9b7d2cffea62": "limite boîtes",
+  "c03a1d0b36eddf4c": "budget boîtes",
   "356b52cd742988fa": "compactage en arrière-plan",
   "e35396ecf826c594": "Impossible d’importer le contenu partagé",
   "e081de9587c0d7b0": "Le contenu partagé n’a pas pu être enregistré.",
@@ -14313,6 +14323,8 @@
     ["title"],
     " »."
   ],
+  "1d39176684bf17b3": "Impossible d'insérer les instructions de la compétence. Choisissez un fichier de compétence local complet et lisible.",
+  "184a922d82984a2b": "Ces instructions de la compétence rendraient le message trop long pour être envoyé. Raccourcissez le brouillon ou choisissez une compétence plus courte.",
   "9eda6de9e819028d": [
     "Prepare context while the agent works with ",
     ["providers"],
@@ -15051,6 +15063,7 @@
   "2eb842d8910cbc9f": "Using a tool",
   "95426785ff07f936": "Using Nuko",
   "b0cdaadd415ea4ec": "Running a worker",
+  "fd4c576b2e505329": "Boîtes de travail",
   "126ca01ecb417da0": "Nuko, Conversations",
   "6814e1753d9718f2": [
     "Forget ",

@@ -209,6 +209,7 @@ export interface FakePiOptions {
   readonly onSteer?: (record: PiRpcRecord, emit: EmitFn) => Effect.Effect<void>;
   readonly onAbort?: (emit: EmitFn) => Effect.Effect<void>;
   readonly onExtensionUiResponse?: (record: PiRpcRecord, emit: EmitFn) => Effect.Effect<void>;
+  readonly beforeStdinChunk?: (chunk: Uint8Array) => Effect.Effect<void>; // nuko: holds a stdin write
 }
 
 const SERVICE_TIER_CMD = `/${PI_T3_SERVICE_TIER_COMMAND}`;
@@ -474,7 +475,12 @@ export const makeFakePi = Effect.fn("FakePi.make")(function* (options: FakePiOpt
                   Effect.asVoid,
                 ),
             }),
-        stdin: Sink.forEach(handleStdinChunk),
+        stdin: Sink.forEach((chunk: Uint8Array) =>
+          // nuko:
+          (options.beforeStdinChunk?.(chunk) ?? Effect.void).pipe(
+            Effect.andThen(handleStdinChunk(chunk)),
+          ),
+        ),
         stdout: Stream.fromQueue(stdout),
       });
     }),

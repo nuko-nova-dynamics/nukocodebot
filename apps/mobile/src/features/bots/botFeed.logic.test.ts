@@ -8,11 +8,13 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import type {
-  ThreadFeedEntry,
-  ThreadFeedLatestRun,
+import {
+  buildThreadFeed,
+  type ThreadFeedEntry,
+  type ThreadFeedLatestRun,
 } from "@t3tools/client-runtime/work-log/thread-feed";
 import {
   createBotFeedDeriver,
@@ -344,6 +346,212 @@ describe("createBotFeedDeriver", () => {
       derive(progressFeed, { ...settled, latestRun: running, awaitingUser: true }).presence
         .presence,
     ).toEqual({ kind: "waiting" });
+  });
+
+  it("#178 keeps a mixed-origin wake's progress text out of the status line", () => {
+    const wake = message("wake", "user", 0, "Commands finished");
+    if (wake.type !== "message") throw new Error("expected a message");
+    const feed = [
+      { ...wake, message: { ...wake.message, createdBy: "agent" as const } },
+      message("checking", "assistant", 1, "Checking the mail routine's inbox first."),
+      group("tools", 2, [
+        {
+          ...(activity(
+            "mail-check",
+            2,
+            { type: "dynamic_tool" },
+            { toolLifecycleStatus: "completed" },
+          ) as object),
+          runId,
+        } as never,
+      ]),
+    ];
+    const presence = (finalAnswerOnlyRunIds: ReadonlySet<string>) =>
+      createBotFeedDeriver()(feed, {
+        ...settled,
+        latestRun: running,
+        chatRunIds: new Set([runId]),
+        finalAnswerOnlyRunIds,
+      }).presence.presence;
+    expect(presence(new Set())).toEqual({
+      kind: "working",
+      action: "Checking the mail routine's inbox first.",
+    });
+    expect(presence(new Set([runId]))).toEqual({ kind: "idle" });
+  });
+
+  it("#184 keeps a mixed-origin wake private while the answer to its question card waits in the queue", () => {
+    const queuedRun = RunId.make("turn-queued");
+    const record = (id: string, second: number, fields: object) => ({
+      position: second,
+      visibility: "local" as const,
+      sourceThreadId: threadId,
+      sourceItemId: id,
+      item: {
+        id,
+        threadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: second,
+        status: "completed",
+        title: null,
+        startedAt: DateTime.makeUnsafe(at(second)),
+        completedAt: DateTime.makeUnsafe(at(second)),
+        updatedAt: DateTime.makeUnsafe(at(second)),
+        ...fields,
+      },
+    });
+    const reply = (id: string, second: number) =>
+      record(id, second, {
+        type: "assistant_message",
+        messageId: id,
+        text: `Progress ${id}`,
+        phase: "commentary",
+        streaming: false,
+      });
+    const answer = (queued: boolean) =>
+      record("answer", 3, {
+        type: "user_message",
+        messageId: "async-answer:req-2",
+        text: "Vanguard",
+        createdBy: "user",
+        creationSource: "server",
+        attachments: [],
+        ...(queued
+          ? { runId: queuedRun, inputIntent: "queued_turn", status: "pending" }
+          : { inputIntent: "steer" }),
+      });
+    const derive = (queued: boolean) =>
+      createBotFeedDeriver()(
+        buildThreadFeed([
+          record("wake", 0, {
+            type: "user_message",
+            messageId: "wake",
+            text: "Commands finished",
+            createdBy: "agent",
+            creationSource: "server",
+            inputIntent: "turn_start",
+            attachments: [],
+          }),
+          reply("checking", 1),
+          record("q-card", 2, {
+            type: "user_input_request",
+            requestId: "req-2",
+            questions: [],
+            responseMode: "message",
+            questionAnswer: { requestId: "req-2", answers: { fund: "Vanguard" } },
+            completedAt: DateTime.makeUnsafe(at(3)),
+          }),
+          answer(queued),
+          reply("noting", 4),
+        ] as never),
+        {
+          ...settled,
+          latestRun: running,
+          chatRunIds: new Set([runId]),
+          finalAnswerOnlyRunIds: new Set([runId]),
+        },
+      );
+    const queued = derive(true);
+    expect(queued.presence.presence).toEqual({ kind: "idle" });
+    expect(queued.rows.map((row) => row.id)).not.toContain("noting");
+    expect(derive(false).presence.presence).toEqual({ kind: "thinking" });
+  });
+
+  describe("#178 a question card the Bot asked during a mixed-origin wake", () => {
+    const answerRun = RunId.make("turn-answer");
+    const reply = (
+      id: string,
+      second: number,
+      phase: "commentary" | "final_answer",
+      run = runId,
+    ): ThreadFeedEntry => {
+      const entry = message(id, "assistant", second, id, run);
+      if (entry.type !== "message") throw new Error("expected a message");
+      return {
+        ...entry,
+        message: {
+          ...entry.message,
+          projectedItem: {
+            item: { type: "assistant_message", runId: run, status: "completed", phase },
+          } as never,
+        },
+      };
+    };
+    const card = (answeredSecond: number) =>
+      group("q-card", 2, [
+        activity("q-card", 2, {
+          type: "user_input_request",
+          id: "q-card",
+          status: "completed",
+          requestId: "req-2",
+          responseMode: "message",
+          questionAnswer: { requestId: "req-2", answers: { fund: "Vanguard" } },
+          completedAt: DateTime.makeUnsafe(at(answeredSecond)),
+        }),
+      ]);
+    const wake = message("wake", "user", 0, "Commands finished");
+    if (wake.type !== "message") throw new Error("expected a message");
+    const wakeStart = { ...wake, message: { ...wake.message, createdBy: "agent" as const } };
+    const shownIds = (feed: ThreadFeedEntry[], chatRunIds: ReadonlySet<string>) =>
+      createBotFeedDeriver()(feed, {
+        ...settled,
+        chatRunIds,
+        finalAnswerOnlyRunIds: new Set([runId]),
+      }).rows.map((row) => row.id);
+
+    it("keeps the wake's commentary hidden when the answer started a later turn", () => {
+      const answer = message("async-answer:req-2", "user", 6, "Vanguard", answerRun);
+      if (answer.type !== "message") throw new Error("expected a message");
+      const ids = shownIds(
+        [
+          wakeStart,
+          reply("checking", 1, "commentary"),
+          card(6),
+          reply("final", 3, "final_answer"),
+          reply("noting", 4, "commentary"),
+          { ...answer, message: { ...answer.message, createdBy: "user" } },
+          reply("answer-reply", 7, "final_answer", answerRun),
+        ],
+        new Set([runId, answerRun]),
+      );
+      expect(ids).toContain("final");
+      expect(ids).toContain("answer-reply");
+      expect(ids).not.toContain("checking");
+      expect(ids).not.toContain("noting");
+    });
+
+    it("joins the wake where the answer reached it, not at the card", () => {
+      const ids = shownIds(
+        [
+          wakeStart,
+          reply("checking", 1, "commentary"),
+          card(5),
+          reply("final", 3, "final_answer"),
+          reply("noting", 4, "commentary"),
+          reply("after-answer", 6, "commentary"),
+        ],
+        new Set([runId]),
+      );
+      expect(ids).toContain("after-answer");
+      expect(ids).not.toContain("checking");
+      expect(ids).not.toContain("noting");
+      expect(
+        shownIds(
+          [
+            wakeStart,
+            reply("checking", 1, "commentary"),
+            card(9),
+            reply("noting", 4, "commentary"),
+          ],
+          new Set([runId]),
+        ),
+      ).not.toContain("noting");
+    });
   });
 
   it("merges consecutive routine runs, keeps memo identity, strips freshContext, and handles paged routine start", () => {

@@ -971,6 +971,8 @@ export const OrchestrationV2Run = Schema.Struct({
   status: OrchestrationV2RunStatus,
   queuePosition: Schema.optional(Schema.NullOr(PositiveInt)),
   queueHeld: Schema.optional(Schema.Boolean),
+  nukoWorkspaceHeld: Schema.optional(Schema.Literal(true)), // nuko: hold released when moved-workspace work drains
+  nukoExecutionCwd: Schema.optional(Schema.String), // nuko: where the run's turn started
   /** The sender asked for a separate turn; it is not an ordering barrier for a later auto send. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
   steerWhenReadyRunId: Schema.optional(RunId),
@@ -987,6 +989,7 @@ export const OrchestrationV2Run = Schema.Struct({
   backgroundContinuationLaunchItemId: Schema.optional(TurnItemId),
   nukoBotChatOwned: Schema.optional(Schema.Literal(true)), // nuko:
   delegatedTaskId: Schema.optional(NodeId),
+  nukoMixedOriginWake: Schema.optional(Schema.Literal(true)), // nuko:
   workStartedAt: Schema.optional(Schema.DateTimeUtc),
   restartCancelledBackgroundWork: Schema.optional(
     Schema.Array(OrchestrationV2RestartCancelledBackgroundWork),
@@ -1470,6 +1473,7 @@ export const OrchestrationV2HistoricalMessage = Schema.Struct({
   role: Schema.Literals(["user", "assistant"]),
   text: Schema.String,
   runStatus: Schema.optional(Schema.String),
+  usageLimitResume: Schema.optional(Schema.Boolean),
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
   itemId: TurnItemId,
@@ -1609,6 +1613,8 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
   ]),
   createdAt: Schema.DateTimeUtc,
   resolvedAt: Schema.NullOr(Schema.DateTimeUtc),
+  /** Whether the provider confirmed taking the recorded answer; absent while delivery is in flight. */
+  deliveryStatus: Schema.optional(Schema.Literals(["delivered", "failed"])), // nuko: provider delivery outcome
   decision: Schema.optional(ProviderApprovalDecision),
   feedback: Schema.optional(Schema.String),
   answers: Schema.optional(ProviderUserInputAnswers),
@@ -2697,7 +2703,9 @@ export const OrchestrationV2ThreadProjection = Schema.Struct({
       item: ForwardCompatibleUnion(OrchestrationV2TurnItem.members, "type"),
     })),
   ),
+  nukoFinalAnswerOnlyRunIds: Schema.optional(Schema.Array(RunId)), // nuko:
   updatedAt: Schema.DateTimeUtc,
+  nukoFinalAnswerLiftedRunIds: Schema.optional(Schema.Array(RunId)), // nuko:
 });
 export type OrchestrationV2ThreadProjection = typeof OrchestrationV2ThreadProjection.Type;
 
@@ -3939,6 +3947,7 @@ export const OrchestrationV2Command = Schema.Union([
     backgroundContinuationLaunchItemId: Schema.optional(TurnItemId),
     nukoBotChatOwned: Schema.optional(Schema.Literal(true)), // nuko:
     steerFollowUpOfRunId: Schema.optional(RunId),
+    nukoMixedOriginWake: Schema.optional(Schema.Literal(true)), // nuko:
     steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
@@ -4227,6 +4236,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     type: Schema.Literal("thread.pull-request-watch.checks-reopen"),
     commandId: CommandId,
     threadId: ThreadId,
+    /** A push may change the head. A CI rerun keeps it. */
+    afterPush: Schema.optional(Schema.Literal(true)),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pull-request-watch.sync"),
@@ -4240,6 +4251,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
      * makes the read's answer describe the old head, so the cleared answer stays.
      */
     checksPendingBefore: Schema.optional(Schema.Boolean),
+    /** A second push can replace the first while checks are still unanswered. */
+    pushedAtBefore: Schema.optional(IsoDateTime),
     /** With `watch: null`, the state the ended watch keeps instead of its last saved one. */
     endedWatch: Schema.optional(ThreadPullRequestWatch),
     /** More watches of this thread recorded together, which `wake` also reports on. */
@@ -4250,6 +4263,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
           startedAt: IsoDateTime,
           watch: Schema.NullOr(ThreadPullRequestWatch),
           checksPendingBefore: Schema.optional(Schema.Boolean),
+          pushedAtBefore: Schema.optional(IsoDateTime),
           endedWatch: Schema.optional(ThreadPullRequestWatch),
           includesRemarks: Schema.optional(Schema.Boolean),
         }),
@@ -4363,6 +4377,14 @@ const OrchestrationV2InternalCommand = Schema.Union([
   /** Delivering the answer to request `requestId` failed on its last attempt. */
   Schema.Struct({
     type: Schema.Literal("runtime-request.delivery.fail"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+  }),
+  /** The provider confirmed taking the answer to request `requestId`. */
+  Schema.Struct({
+    // nuko: provider-confirmed delivery command
+    type: Schema.Literal("runtime-request.delivery.confirm"),
     commandId: CommandId,
     threadId: ThreadId,
     requestId: RuntimeRequestId,
@@ -4900,8 +4922,10 @@ export const OrchestrationV2ThreadHistoryPage = withRecordIdTable(
     nukoFoldedQuestionIds: Schema.optionalKey(Schema.Array(Schema.String)), // nuko:
     /** Records of the page's message items, which a bounded snapshot can omit. */
     messages: Schema.optionalKey(Schema.Array(OrchestrationV2ConversationMessage)),
+    nukoFinalAnswerOnlyRunIds: Schema.optionalKey(Schema.Array(RunId)), // nuko:
     /** Present when a `view=work` page honored a deferred-turn (`dt`) cursor. */
     deferredTurn: Schema.optionalKey(Schema.Literal(true)),
+    nukoFinalAnswerLiftedRunIds: Schema.optionalKey(Schema.Array(RunId)), // nuko:
     /** The page ends before the request's cursor: rows between them are not in it. */
     detached: Schema.optionalKey(Schema.Literal(true)),
     /** True when the page lacks a human user turn and an earlier human user message (or human user turn, if the page already includes a human steer) exists before `nextCursor`. */
@@ -5009,6 +5033,8 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
       latestLocalTurnOrdinal: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
       historyGapCursor: Schema.optionalKey(TrimmedNonEmptyString),
       turnItemsOmitLocalVisible: Schema.optionalKey(Schema.Literal(true)),
+      /** For linked thread views that opt in to reusing an unchanged snapshot. */
+      snapshotHash: Schema.optionalKey(Schema.String),
       idTable: IdTableMarker,
     }),
     Schema.Struct({

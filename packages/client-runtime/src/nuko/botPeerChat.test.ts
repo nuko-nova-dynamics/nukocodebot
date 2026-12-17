@@ -1,5 +1,6 @@
 import {
   botChatRunIds,
+  botFinalAnswerOnlyRunIds,
   EnvironmentId,
   isBotChatMessage,
   isBotPeerMessage,
@@ -551,6 +552,234 @@ describe("nukoExtractPeerChat", () => {
     expect(chatRunIds.has(rSettledRestartLegacy)).toBe(false);
     expect(chatRunIds.has(rRoutine)).toBe(false);
     expect(chatRunIds.has(rRoutineSubagentWake)).toBe(false);
+  });
+
+  describe("a wake that reports the owner's work together with a private turn's", () => {
+    const rOwner = RunId.make("run-owner-eval");
+    const rWake = RunId.make("run-mixed-wake");
+    const rRetry = RunId.make("run-mixed-wake-retry");
+    const projection = {
+      messages: [
+        { id: "owner-ask", role: "user", runId: rOwner, createdBy: "user" },
+        {
+          id: "wake",
+          role: "user",
+          runId: rWake,
+          createdBy: "agent",
+          creationSource: "server",
+          notification: { summary: "Commands finished", outcome: "completed" },
+        },
+        { id: "retry-start", role: "user", runId: rRetry, createdBy: "agent" },
+      ],
+      runs: [
+        { id: rOwner, userMessageId: "owner-ask" },
+        {
+          id: rWake,
+          userMessageId: "wake",
+          backgroundContinuationOfRunId: rOwner,
+          nukoMixedOriginWake: true as const,
+        },
+        { id: rRetry, userMessageId: "retry-start", usageLimitContinuationOfRunId: rWake },
+      ],
+    };
+    const chatRuns = botChatRunIds(projection);
+    const finalAnswerOnlyRuns = botFinalAnswerOnlyRunIds(projection);
+    const wakeStart: NukoPeerScanEntry = {
+      kind: "user",
+      id: "wake",
+      messageId: "wake",
+      runId: rWake,
+      text: "Commands finished",
+      createdAt: at(1),
+      createdBy: "agent",
+      creationSource: "server",
+    };
+    const reply = (
+      id: string,
+      minute: number,
+      text: string,
+      phase?: "commentary" | "final_answer",
+      runId: string = rWake,
+    ): NukoPeerScanEntry => ({
+      kind: "assistant",
+      id,
+      runId,
+      text,
+      createdAt: at(minute),
+      ...(phase === undefined ? {} : { phase }),
+    });
+    const shown = (entries: NukoPeerScanEntry[]) =>
+      nukoExtractPeerChat([wakeStart, ...entries], {
+        activeRunId: null,
+        knownHumanChatRunIds: chatRuns,
+        finalAnswerOnlyRunIds: finalAnswerOnlyRuns,
+      }).humanFinalReplyIds;
+
+    it("#178 shows only its final answer, never the progress text around it", () => {
+      expect(chatRuns.has(rWake)).toBe(true);
+      expect(
+        shown([
+          reply("checking", 2, "Checking the mail routine's inbox first.", "commentary"),
+          { kind: "work", runId: rWake },
+          reply("answer", 3, "Stay on Opus 5.5.", "final_answer"),
+          reply("noting", 4, "Saving a note about the mail.", "commentary"),
+        ]),
+      ).toEqual(new Set(["answer"]));
+      expect(
+        shown([
+          reply("checking", 2, "Checking the mail routine's inbox first."),
+          { kind: "work", runId: rWake },
+          reply("answer", 3, "Stay on Opus 5.5."),
+        ]),
+      ).toEqual(new Set(["answer"]));
+    });
+
+    it("#178 keeps the chat run set to real run ids and hands the restricted runs over apart", () => {
+      expect([...chatRuns].toSorted()).toEqual([rOwner, rWake, rRetry].toSorted());
+      expect([...finalAnswerOnlyRuns].toSorted()).toEqual([rWake, rRetry].toSorted());
+    });
+
+    it("#178 a usage-limit retry of the wake still shows only its final answer", () => {
+      const retryStart: NukoPeerScanEntry = {
+        kind: "user",
+        id: "retry-start",
+        messageId: "retry-start",
+        runId: rRetry,
+        text: "Continue.",
+        createdAt: at(5),
+        createdBy: "agent",
+      };
+      expect(
+        shown([
+          retryStart,
+          reply("retry-answer", 6, "Stay on Opus 5.5.", "final_answer", rRetry),
+          reply("retry-noting", 7, "Saving a note about the mail.", "commentary", rRetry),
+        ]),
+      ).toEqual(new Set(["retry-answer"]));
+      expect(
+        shown([
+          retryStart,
+          reply("retry-checking", 6, "Reading the mail routine's notes.", undefined, rRetry),
+          { kind: "work", runId: rRetry },
+        ]),
+      ).toEqual(new Set());
+    });
+
+    it("#178 the owner joining the wake lifts the restriction from its retry", () => {
+      const joined = {
+        ...projection,
+        messages: [
+          ...projection.messages,
+          { id: "owner-join", role: "user", runId: rWake, createdBy: "user" },
+        ],
+      };
+      expect(botFinalAnswerOnlyRunIds(joined).has(rRetry)).toBe(false);
+      expect(botFinalAnswerOnlyRunIds(joined).has(rWake)).toBe(true);
+    });
+
+    it("#178 keeps the restriction lifted when the owner's join is above the loaded window", () => {
+      const rLater = RunId.make("run-mixed-wake-retry-2");
+      const windowed = {
+        messages: projection.messages.filter((message) => message.runId !== rWake),
+        runs: [
+          ...projection.runs,
+          { id: rLater, userMessageId: "retry-2-start", usageLimitContinuationOfRunId: rRetry },
+        ],
+        nukoChatRunIds: [rWake, rRetry],
+        nukoFinalAnswerOnlyRunIds: [rWake],
+        nukoFinalAnswerLiftedRunIds: [rRetry],
+      };
+      expect([...botFinalAnswerOnlyRunIds(windowed)]).toEqual([rWake]);
+    });
+
+    it("#178 an answer to a live question card in the wake lifts the restriction from its retry", () => {
+      const answered = (responseMode?: "message") => ({
+        ...projection,
+        visibleTurnItems: [
+          {
+            item: {
+              type: "user_input_request" as const,
+              runId: rWake,
+              questionAnswer: { requestId: "req-1" },
+              ...(responseMode === undefined ? {} : { responseMode }),
+            },
+          },
+        ],
+      });
+      expect(botFinalAnswerOnlyRunIds(answered()).has(rRetry)).toBe(false);
+      expect(botFinalAnswerOnlyRunIds(answered("message")).has(rRetry)).toBe(true);
+    });
+
+    it("#184 keeps the final answer when the owner joins after it and nothing replaces it", () => {
+      const join = (id: string, minute: number): NukoPeerScanEntry => ({
+        kind: "user",
+        id,
+        messageId: id,
+        runId: rWake,
+        text: "Also compare the fees",
+        createdAt: at(minute),
+        createdBy: "user",
+      });
+      for (const phase of ["commentary", undefined] as const) {
+        const before = [
+          reply("checking", 2, "Checking the mail routine's inbox first.", phase),
+          { kind: "work", runId: rWake } as const,
+          reply("answer", 3, "Stay on Opus 5.5.", phase && "final_answer"),
+        ];
+        expect(shown([...before, join("owner-join", 4)])).toEqual(new Set(["answer"]));
+        expect(
+          shown([
+            ...before,
+            join("owner-join", 4),
+            reply("fees", 5, "The fees match.", phase && "final_answer"),
+          ]),
+        ).toEqual(new Set(["fees"]));
+        expect(
+          shown([
+            ...before,
+            join("owner-join", 4),
+            reply("fees", 5, "The fees match.", phase && "final_answer"),
+            join("owner-join-2", 6),
+          ]),
+        ).toEqual(new Set(["fees"]));
+        const peer: NukoPeerScanEntry = {
+          kind: "user",
+          id: "peer",
+          messageId: "peer",
+          runId: rWake,
+          text: "Ana took this over",
+          createdAt: at(4),
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: studioId,
+        };
+        expect(shown([...before, peer, join("owner-join", 5)])).toEqual(new Set());
+        expect(
+          shown([
+            ...before,
+            join("owner-join", 4),
+            { ...peer, createdAt: at(5) },
+            join("owner-join-2", 6),
+          ]),
+        ).toEqual(new Set());
+      }
+    });
+
+    it("#178 shows nothing when it ends without a final answer", () => {
+      expect(
+        shown([
+          reply("checking", 2, "Checking the mail routine's inbox first.", "commentary"),
+          { kind: "work", runId: rWake },
+          reply("still", 3, "Still waiting on the mail check.", "commentary"),
+        ]),
+      ).toEqual(new Set());
+      expect(
+        shown([
+          reply("checking", 2, "Checking the mail routine's inbox first."),
+          { kind: "work", runId: rWake },
+        ]),
+      ).toEqual(new Set());
+    });
   });
 
   it("does not label peer-run commentary or tool-followed narration as a sent peer reply", () => {

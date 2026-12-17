@@ -1,4 +1,5 @@
 import type * as DateTime from "effect/DateTime";
+import * as Equal from "effect/Equal";
 import { msg } from "gt-react";
 import { delegatedChildIsWorking } from "@t3tools/client-runtime/state/models";
 import { useAtomValue } from "@effect/atom-react";
@@ -14,13 +15,20 @@ import {
   EMPTY_THREAD_HISTORY_META,
   type EnvironmentThreadStatus,
   type ThreadHistoryMeta,
+  type ThreadSyncError,
 } from "@t3tools/client-runtime/state/threads";
 import {
   arrayElementsEqual,
   parseThreadKey,
   threadKey,
 } from "@t3tools/client-runtime/state/entities";
-import { botChatRunIds, type ScopedProjectRef, type ScopedThreadRef } from "@t3tools/contracts";
+import {
+  botChatRunIds,
+  botFinalAnswerOnlyRunIds,
+  type ScopedProjectRef,
+  type ScopedThreadRef,
+  type ThreadIssueLink,
+} from "@t3tools/contracts";
 import type {
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
@@ -81,7 +89,7 @@ const EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM = Atom.make<string | null>(null).pipe(
 const EMPTY_LAST_VISITED_AT_ATOM = Atom.make<DateTime.Utc | null>(null).pipe(
   Atom.withLabel("web-thread-last-visited:empty"),
 );
-const EMPTY_THREAD_ERROR_ATOM = Atom.make<string | null>(null).pipe(
+const EMPTY_THREAD_ERROR_ATOM = Atom.make<ThreadSyncError | null>(null).pipe(
   Atom.withLabel("web-thread-error:empty"),
 );
 const EMPTY_UPDATED_AT_ATOM = Atom.make<DateTime.Utc | null>(null).pipe(
@@ -194,6 +202,22 @@ export function useThreadWorkspace(ref: ScopedThreadRef | null) {
   );
 }
 
+const EMPTY_THREAD_ISSUES: ReadonlyArray<ThreadIssueLink> = Object.freeze([]);
+
+// Shell rebuilds can hand back an equal `issues` in a new array, so compare structurally.
+const threadIssueLinksAtom = Atom.family((key: string) =>
+  Atom.make(
+    (get) =>
+      get(environmentThreadShells.quietThreadShellAtom(parseThreadKey(key)))?.issues ??
+      EMPTY_THREAD_ISSUES,
+  ).pipe(Atom.withEquality(Equal.equals), Atom.withLabel(`web-thread-issue-links:${key}`)),
+);
+
+/** The thread's linked issues, holding through shell changes that leave them alone. */
+export function useThreadIssueLinks(ref: ScopedThreadRef): ReadonlyArray<ThreadIssueLink> {
+  return useAtomValue(threadIssueLinksAtom(threadKey(ref)));
+}
+
 /** Every thread shell, held through streaming ticks and recorded opens unless `live` is set. */
 export function useQuietThreadShells(live = false): ReadonlyArray<EnvironmentThreadShell> {
   return useAtomValue(
@@ -244,7 +268,7 @@ export function useThreadStatus(ref: ScopedThreadRef | null): EnvironmentThreadS
   );
 }
 
-export function useThreadError(ref: ScopedThreadRef | null): string | null {
+export function useThreadError(ref: ScopedThreadRef | null): ThreadSyncError | null {
   return useAtomValue(
     ref === null ? EMPTY_THREAD_ERROR_ATOM : environmentThreadDetails.errorAtom(ref),
   );
@@ -287,6 +311,15 @@ export function useBotChatRunIds(ref: ScopedThreadRef | null): ReadonlySet<strin
   );
   return new Set(key === "" ? [] : key.split("\n"));
 }
+
+export function useBotFinalAnswerOnlyRunIds(ref: ScopedThreadRef | null): ReadonlySet<string> {
+  const key = useAtomValue(
+    ref === null ? EMPTY_THREAD_PROJECTION_ATOM : environmentThreadDetails.quietThreadAtom(ref),
+    (thread) =>
+      [...botFinalAnswerOnlyRunIds(thread?.projection ?? { messages: [] })].toSorted().join("\n"),
+  );
+  return new Set(key === "" ? [] : key.split("\n"));
+} // nuko:
 
 /**
  * Question ids whose drawn `t3_bot_ask` card lies outside the loaded history window. Read as a

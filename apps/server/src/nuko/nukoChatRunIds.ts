@@ -2,6 +2,12 @@ import { NUKO_OWNER_RELAY_PREFIX, type RunId, type ThreadId } from "@t3tools/con
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
+import {
+  type ContinuationRecordsReader,
+  nukoResolveRunContinuationContext,
+  nukoRunEndReplyOwner,
+} from "./notifications/messagedKind.ts";
+
 const MAX_CONTINUATION_HOPS = 20;
 const encodeRunIds = (runIds: ReadonlyArray<RunId>): string => JSON.stringify(runIds);
 
@@ -141,4 +147,68 @@ export const readNukoChatRunIds = Effect.fnUntraced(function* (
       AND COALESCE(json_extract(ti.payload_json, '$.responseMode'), '') != 'message'
   `;
   return rows.map((row) => row.run_id);
+});
+
+export const nukoChatOwnedSources = Effect.fnUntraced(function* <
+  S extends { readonly runId: RunId },
+  E,
+>(
+  sql: SqlClient.SqlClient,
+  records: ContinuationRecordsReader<E>,
+  thread: {
+    readonly id: ThreadId;
+    readonly botConfig?: { readonly enabled: boolean } | null | undefined;
+  },
+  sources: ReadonlyArray<S>,
+) {
+  const runIds = [...new Set(sources.map((source) => source.runId))];
+  if (runIds.length < 2 || thread.botConfig?.enabled !== true) {
+    return { sources, mixedOriginWake: false };
+  }
+  const chatRunIds = new Set(
+    yield* readNukoChatRunIds(sql, thread.id, runIds).pipe(
+      Effect.orElseSucceed((): ReadonlyArray<RunId> => []),
+    ),
+  );
+  for (const runId of runIds) {
+    if (!chatRunIds.has(runId)) continue;
+    const owner = yield* nukoRunEndReplyOwner(records, thread.id, runId).pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (owner === "human") {
+      return {
+        sources: sources.filter((source) => source.runId === runId),
+        mixedOriginWake: true,
+      };
+    }
+  }
+  return { sources, mixedOriginWake: false };
+});
+
+export const readNukoFinalAnswerOnlyRunIds = Effect.fnUntraced(function* <E>(
+  sql: SqlClient.SqlClient,
+  records: ContinuationRecordsReader<E>,
+  threadId: ThreadId,
+  chatRunIds: ReadonlyArray<RunId>,
+) {
+  const finalAnswerOnly: Array<RunId> = [];
+  const lifted: Array<RunId> = [];
+  if (chatRunIds.length === 0) return { finalAnswerOnly, lifted };
+  const mixed = yield* sql<{ readonly ok: number }>`
+    SELECT 1 AS ok
+    FROM orchestration_v2_projection_runs
+    WHERE thread_id = ${threadId}
+      AND json_extract(payload_json, '$.nukoMixedOriginWake') = 1
+    LIMIT 1
+  `;
+  if (mixed.length === 0) return { finalAnswerOnly, lifted };
+  for (const runId of chatRunIds) {
+    const context = yield* nukoResolveRunContinuationContext(records, threadId, runId).pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (context === undefined) continue;
+    if (context.finalAnswerOnly) finalAnswerOnly.push(runId);
+    else if (context.chain.some((run) => run.nukoMixedOriginWake === true)) lifted.push(runId);
+  }
+  return { finalAnswerOnly, lifted };
 });

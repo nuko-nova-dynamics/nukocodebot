@@ -26,7 +26,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { CodexProviderCapabilities } from "./Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
@@ -530,6 +530,109 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
     }),
   );
 
+  it.effect("wakes for a person's reply in an outdated thread but not a bot finding there", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = ThreadId.make("runtime-pull-request-watch-outdated");
+      const projectId = ProjectId.make("pr-watch-outdated-project");
+      yield* seedProject({
+        projectId,
+        title: "Watch outdated",
+        workspaceRoot: "/workspace/watch-outdated",
+        defaultModelSelection: null,
+        createdAt: "2026-10-01T00:00:00.000Z",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("pr-watch-outdated-create"),
+        threadId,
+        projectId,
+        title: "Watch outdated",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make("pr-watch-outdated-start"),
+        threadId,
+        host: "github.com",
+        repository: "pingdotgg/t3code",
+        number: 16,
+        watching: true,
+        link: { url: "https://github.com/pingdotgg/t3code/pull/16", source: "agent" },
+      });
+      const threadComment = (id: string, login: string, isBot: boolean, body: string) => ({
+        id,
+        author: { login, name: null, avatarUrl: null, ...(isBot && { isBot: true }) },
+        body,
+        createdAt: "2026-12-16T12:05:00.000Z",
+        url: `https://github.com/pingdotgg/t3code/pull/16#${id}`,
+      });
+      const finding = threadComment("finding", "chatgpt-codex-connector", true, "P1: off by one.");
+      const reply = threadComment("reply", "reviewer", false, "This still looks wrong.");
+      const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              detail: () =>
+                Effect.succeed({
+                  ...watchedPullRequestDetail({
+                    projectId,
+                    number: 16,
+                    at: "2026-10-02T12:00:00.000Z",
+                  }),
+                  checks: [],
+                }),
+              activity: () =>
+                Effect.succeed({
+                  comments: [finding, reply].map((comment): PullRequestComment => ({
+                    ...comment,
+                    kind: "review-comment",
+                    path: "src/index.ts",
+                    reviewState: null,
+                  })),
+                  commentCount: 2,
+                  commentsTruncated: false,
+                  reviewThreads: [
+                    {
+                      id: "thread",
+                      path: "src/index.ts",
+                      line: null,
+                      side: "right",
+                      isResolved: false,
+                      isOutdated: true,
+                      comments: [finding, reply],
+                    },
+                  ],
+                  commits: [],
+                }),
+            }),
+          ),
+        ),
+      );
+      yield* reactor.sweep;
+      yield* worker.drain();
+
+      const wakes = (yield* orchestrator.getThreadRecords(threadId, ["messages"])).messages.filter(
+        (message) => message.notification != null,
+      );
+      assert.deepEqual(
+        wakes.map((message) => message.notification?.summary),
+        ["#16: new comments"],
+      );
+      assert.include(wakes[0]!.text, "This still looks wrong.");
+      assert.notInclude(wakes[0]!.text, "off by one");
+    }),
+  );
+
   it.effect("baselines a new watch across restarts and reports later changes", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -889,21 +992,49 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         assert.lengthOf(woken, 1);
         assert.include(woken[0]!.notification?.summary ?? "", "failed");
 
-        // A push clears the watch's checks answer; its queued wakes wait for the read of the new
-        // head, which must come at once rather than on the next sweep.
+        // The push triggers an immediate read, but the host still serves the previous
+        // commit and now reports its checks passing.
         yield* Queue.clear(detailReads);
-        headSha = "bbbbbbbbbb";
-        yield* orchestrator.dispatch({
-          type: "thread.pull-request-watch.checks-reopen",
-          commandId: CommandId.make("pr-watch-host-event-push"),
-          threadId,
-        });
+        checks = [
+          { name: "lint", status: "success", description: null, url: null, required: true },
+        ];
+        const push = (id: string) =>
+          orchestrator.dispatch({
+            type: "thread.pull-request-watch.checks-reopen",
+            commandId: CommandId.make(id),
+            threadId,
+            afterPush: true,
+          });
+        yield* push("pr-watch-host-event-push");
         yield* Queue.take(detailReads);
+        // The second push still needs protection after the first one's grace expires.
+        yield* TestClock.adjust("25 seconds");
+        yield* push("pr-watch-second-push");
+        yield* TestClock.adjust("6 seconds");
         yield* reactor.sweep;
-        assert.equal(
-          (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch?.headSha,
-          "bbbbbbbbbb",
+        const watch = Effect.map(
+          orchestrator.getThreadShell(threadId),
+          (thread) => thread?.pullRequests?.[0]?.watch,
         );
+        assert.isUndefined((yield* watch)?.checksPending);
+        assert.lengthOf(yield* wakes, 1);
+
+        headSha = "bbbbbbbbbb";
+        checks = [
+          { name: "lint", status: "pending", description: null, url: null, required: true },
+        ];
+        yield* reactor.sweep;
+        assert.equal((yield* watch)?.headSha, headSha);
+        assert.isTrue((yield* watch)?.checksPending);
+
+        // A push to another branch will never change this pull request's head.
+        yield* push("pr-watch-other-branch");
+        checks = [
+          { name: "lint", status: "success", description: null, url: null, required: true },
+        ];
+        yield* TestClock.adjust("2 minutes");
+        yield* reactor.sweep;
+        assert.isFalse((yield* watch)?.checksPending);
 
         yield* orchestrator.dispatch({
           type: "thread.pull-request.watch",
@@ -1317,6 +1448,88 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       assert.equal(yield* runOf("raced"), undefined);
       yield* read("bbbbbbbbbb");
       assert.equal((yield* runOf("wake"))?.status, "cancelled");
+    }),
+  );
+
+  it.effect("cancels a queued check wake once a read finds a newer head pushed elsewhere", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const { threadId, key, watch } = yield* createWatchedThread("superseded-head");
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}-work`),
+        threadId,
+        messageId: MessageId.make(`${threadId}-work`),
+        text: "work",
+        attachments: [],
+        modelSelection,
+        dispatchMode: { type: "queue_after_active" },
+      });
+      const read = (headSha: string, wake?: string) =>
+        orchestrator.dispatch({
+          type: "thread.pull-request-watch.sync",
+          commandId: CommandId.make(`${threadId}-read-${headSha}`),
+          threadId,
+          ...key,
+          startedAt: watch.startedAt,
+          watch: { ...watch, headSha, checksPending: false, wakes: 0 },
+          ...(wake === undefined
+            ? {}
+            : {
+                wake: {
+                  messageId: MessageId.make(`${threadId}-${wake}`),
+                  text: "Checks failed on aaaaaaa",
+                  notification: {
+                    source: { kind: "monitor" as const },
+                    outcome: "failed" as const,
+                    summary: "#7: checks failed",
+                  },
+                },
+              }),
+        });
+      const wakeRun = Effect.map(orchestrator.getThreadProjection(threadId), ({ runs }) =>
+        runs.find((run) => run.userMessageId === `${threadId}-wake`),
+      );
+      yield* read("aaaaaaaaaa", "wake");
+      assert.equal((yield* wakeRun)?.status, "queued");
+      yield* read("bbbbbbbbbb");
+      const wakeId = (yield* wakeRun)!.id;
+      const work = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.userMessageId === `${threadId}-work`,
+      )!;
+      const now = yield* DateTime.now;
+      const before = yield* eventSink.latestSequence({ threadId });
+      yield* eventSink.commitCommand({
+        commandId: CommandId.make(`${threadId}-work-end`),
+        threadId,
+        commandType: "provider-runtime.reconcile",
+        acceptedAt: now,
+        events: [
+          {
+            id: EventId.make(`${threadId}-work-end`),
+            type: "run.updated",
+            threadId,
+            runId: work.id,
+            occurredAt: now,
+            payload: { ...work, status: "completed", completedAt: now },
+          },
+        ],
+        effects: [],
+      });
+      yield* eventSink.stream({ threadId, afterSequence: before }).pipe(
+        Stream.filter(
+          ({ event }) =>
+            event.type === "run.updated" &&
+            event.payload.id === wakeId &&
+            event.payload.status !== "queued",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+      assert.equal((yield* wakeRun)?.status, "cancelled");
     }),
   );
 

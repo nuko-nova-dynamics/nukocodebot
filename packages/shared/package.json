@@ -485,6 +485,10 @@
       "types": "./src/devHome.ts",
       "import": "./src/devHome.ts"
     },
+    "./memoryEnv": {
+      "types": "./src/memoryEnv.ts",
+      "import": "./src/memoryEnv.ts"
+    },
     "./devProxy": {
       "types": "./src/devProxy.ts",
       "import": "./src/devProxy.ts"

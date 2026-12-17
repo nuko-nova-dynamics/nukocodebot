@@ -16,7 +16,7 @@ import {
 } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { recordStandbyReceipt } from "../nuko/standby/handBack.ts"; // nuko:
-import { readNukoChatRunIds } from "../nuko/nukoChatRunIds.ts"; // nuko:
+import { readNukoChatRunIds, readNukoFinalAnswerOnlyRunIds } from "../nuko/nukoChatRunIds.ts"; // nuko:
 import {
   hasHeldWorkerEnd,
   hasLaunchClaim,
@@ -642,7 +642,13 @@ const inheritsForkConversation = ({
 
 export type ProjectionRecordField = Exclude<
   keyof OrchestrationV2ThreadProjection,
-  "thread" | "updatedAt" | "visibleTurnItems" | "nukoChatRunIds" | "nukoFoldedQuestionIds"
+  | "thread"
+  | "updatedAt"
+  | "visibleTurnItems"
+  | "nukoChatRunIds"
+  | "nukoFoldedQuestionIds"
+  | "nukoFinalAnswerOnlyRunIds" // nuko:
+  | "nukoFinalAnswerLiftedRunIds" // nuko:
 >;
 export type ProjectionRecords<K extends ProjectionRecordField> = Pick<
   OrchestrationV2ThreadProjection,
@@ -981,6 +987,14 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2TurnItem>, ProjectionStoreV2Error>;
+  readonly getNodeErrorItems: (
+    threadId: ThreadId,
+    runId: RunId,
+    nodeId: NodeId | null,
+  ) => Effect.Effect<
+    ReadonlyArray<Extract<OrchestrationV2TurnItem, { readonly type: "error" }>>,
+    ProjectionStoreV2Error
+  >;
   readonly getProviderSwitchHistory: (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
@@ -7405,6 +7419,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         effect.pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause }))),
     );
 
+    const getNodeErrorItems: ProjectionStoreV2Shape["getNodeErrorItems"] = Effect.fn(
+      "ProjectionStore.getNodeErrorItems",
+    )(
+      function* (threadId, runId, nodeId) {
+        const rows = yield* sql<PayloadRow>`
+          SELECT payload_json FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ${threadId} AND type = 'error'
+            AND run_id = ${runId} AND node_id IS ${nodeId}
+          ORDER BY ordinal ASC, turn_item_id ASC
+        `;
+        const items = yield* decodeRows(decodeTurnItemPayload, threadId)(rows);
+        return items.filter((item) => item.type === "error");
+      },
+      (effect, threadId, _runId, _nodeId) =>
+        effect.pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause }))),
+    );
+
     const getProviderSwitchHistory: ProjectionStoreV2Shape["getProviderSwitchHistory"] = Effect.fn(
       "ProjectionStore.getProviderSwitchHistory",
     )(
@@ -7876,8 +7907,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ${sql.join(" UNION ALL ", false)(sections)}
             ORDER BY section, position
           `;
-          const readRows = (section: keyof typeof queries) =>
-            rows.filter((row) => row.section === section);
+          const bySection = Map.groupBy(rows, (row) => row.section);
+          const readRows = (section: keyof typeof queries) => bySection.get(section) ?? [];
           const [
             runs,
             attempts,
@@ -8610,8 +8641,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             WHERE run.thread_id = ${threadId} AND run.status = 'rolled_back'
               AND attempt.thread_id = ${threadId}`,
               sql<PayloadRow>`SELECT payload_json FROM orchestration_v2_projection_checkpoints
-            WHERE thread_id = ${threadId} AND status = 'ready'
-              AND ((scope_id = ${scope.id} AND app_run_ordinal > ${targetOrdinal})
+            WHERE thread_id = ${threadId} AND status <> 'stale'
+              -- Baselines carry no app run ordinal; theirs is the run's ordinal.
+              AND ((scope_id = ${scope.id}
+                  AND COALESCE(app_run_ordinal, ordinal_within_scope) > ${targetOrdinal})
                 -- Repository checkpoints carry no app run ordinal; theirs is the run's ordinal.
                 OR (ordinal_within_scope > ${targetOrdinal} AND scope_id IN (
                   SELECT scope_id FROM orchestration_v2_projection_checkpoint_scopes
@@ -10751,6 +10784,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   : page.hasEarlierUserMessage;
             const nukoChatRunIds = yield* readPageNukoChatRunIds(threadId, rows);
             const nukoFoldedQuestionIds = yield* readPageNukoFoldedQuestionIds(threadId, rows);
+            const {
+              finalAnswerOnly: nukoFinalAnswerOnlyRunIds,
+              lifted: nukoFinalAnswerLiftedRunIds,
+            } = yield* readNukoFinalAnswerOnlyRunIds(
+              sql,
+              { getThreadRecords },
+              threadId,
+              nukoChatRunIds,
+            ); // nuko:
             const messageIds = isDeferredTurnWork
               ? rows.flatMap(({ sourceThreadId, item }) =>
                   item.type === "assistant_message" && sourceThreadId === threadId
@@ -10779,6 +10821,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ...(subagents.length === 0 ? {} : { subagents }),
               ...(nukoChatRunIds.length === 0 ? {} : { nukoChatRunIds }),
               ...(nukoFoldedQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds }),
+              ...(nukoFinalAnswerOnlyRunIds.length === 0 ? {} : { nukoFinalAnswerOnlyRunIds }), // nuko:
+              ...(nukoFinalAnswerLiftedRunIds.length === 0 ? {} : { nukoFinalAnswerLiftedRunIds }), // nuko:
               ...(messages.length === 0 ? {} : { messages }),
             };
           }),
@@ -11450,6 +11494,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               projection.thread.botConfig?.enabled === true
                 ? yield* readNukoFoldedQuestionIds(threadId, projection.visibleTurnItems, true)
                 : [];
+            const {
+              finalAnswerOnly: nukoFinalAnswerOnlyRunIds,
+              lifted: nukoFinalAnswerLiftedRunIds,
+            } =
+              projection.thread.botConfig?.enabled === true
+                ? yield* readNukoFinalAnswerOnlyRunIds(
+                    sql,
+                    { getThreadRecords },
+                    threadId,
+                    nukoChatRunIds,
+                  )
+                : { finalAnswerOnly: [], lifted: [] }; // nuko:
             const windowProjection = {
               ...projection,
               ...(pendingCards.length === 0
@@ -11462,6 +11518,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   }),
               ...(nukoChatRunIds.length === 0 ? {} : { nukoChatRunIds }),
               ...(nukoFoldedQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds }),
+              ...(nukoFinalAnswerOnlyRunIds.length === 0 ? {} : { nukoFinalAnswerOnlyRunIds }), // nuko:
+              ...(nukoFinalAnswerLiftedRunIds.length === 0 ? {} : { nukoFinalAnswerLiftedRunIds }), // nuko:
             };
             const rows = yield* sql<{ readonly snapshot_sequence: number | null }>`
               SELECT MAX(sequence) AS snapshot_sequence
@@ -13436,6 +13494,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getThreadProjection: readOnReader(getThreadProjection),
       getTurnStartContext: readOnReader(getTurnStartContext),
       getTurnStartHistory: readOnReader(getTurnStartHistory),
+      getNodeErrorItems: readOnReader(getNodeErrorItems),
       getProviderSwitchHistory: readOnReader(getProviderSwitchHistory),
       getTurnItemTail: readOnReader(getTurnItemTail),
       getInheritedBackgroundTurnItems: readOnReader(getInheritedBackgroundTurnItems),

@@ -52,6 +52,7 @@ interface BotTimelineRowsOptions {
   readonly suppressGreetingRow?: boolean;
   readonly chatRunIds: ReadonlySet<string>;
   readonly foldedQuestionIds?: ReadonlySet<string>;
+  readonly finalAnswerOnlyRunIds?: ReadonlySet<string>;
   readonly developerView?: boolean;
   /** nuko: the Conversations layout folds settled turns' work. */
   readonly foldTurns?: boolean;
@@ -63,6 +64,7 @@ interface TimelineRowsEntry {
   readonly projection: ReturnType<typeof deriveMessagesTimelineRowsWithState>;
   readonly chatRunIds: ReadonlySet<string> | null; // nuko:
   readonly foldedQuestionIds: ReadonlySet<string> | null; // nuko:
+  readonly finalAnswerOnlyRunIds: ReadonlySet<string> | null; // nuko:
   readonly developerView: boolean; // nuko:
   readonly foldTurns: boolean; // nuko:
 }
@@ -89,6 +91,7 @@ function createRowsProjector() {
     }
     const chatRunIds = bot?.chatRunIds ?? null; // nuko:
     const foldedQuestionIds = bot?.foldedQuestionIds ?? null; // nuko:
+    const finalAnswerOnlyRunIds = bot?.finalAnswerOnlyRunIds ?? null; // nuko:
     const developerView = bot?.developerView === true; // nuko:
     const foldTurns = bot?.foldTurns === true; // nuko:
     const reusable = current?.identity === identity && current.locale === locale ? current : null;
@@ -98,6 +101,7 @@ function createRowsProjector() {
       sameRowsInput(reusable.projection.input, input) &&
       sameRunIds(reusable.chatRunIds, chatRunIds) && // nuko:
       sameRunIds(reusable.foldedQuestionIds, foldedQuestionIds) && // nuko:
+      sameRunIds(reusable.finalAnswerOnlyRunIds, finalAnswerOnlyRunIds) && // nuko:
       reusable.developerView === developerView && // nuko:
       reusable.foldTurns === foldTurns // nuko:
     ) {
@@ -119,6 +123,7 @@ function createRowsProjector() {
               developerView,
               foldTurns,
               resolve,
+              bot.finalAnswerOnlyRunIds, // nuko:
             ),
           }
         : deriveMessagesTimelineRowsWithState(input, previous, resolve);
@@ -128,6 +133,7 @@ function createRowsProjector() {
       projection,
       chatRunIds,
       foldedQuestionIds,
+      finalAnswerOnlyRunIds, // nuko:
       developerView,
       foldTurns,
     };

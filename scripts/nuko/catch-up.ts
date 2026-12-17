@@ -9,6 +9,7 @@ import {
   fetchUpstream,
   firstAccepted,
   hasUnacceptedUpstream,
+  nightAlreadyAccepted,
   publishAcceptance,
   publishCatchUp,
   readAcceptance,
@@ -19,14 +20,18 @@ import {
   type AgentLaunch,
   agentStep,
   args,
+  assertCatchUpLeaseIdle,
   assertIdle,
   assertRemote,
   atomicJson,
+  beginCatchUpLease,
   buildHosts,
   catchUpCycle,
+  easternNight,
   checked,
   commandError,
   commandLog,
+  endCatchUpLease,
   existingBuild,
   git,
   gitFetch,
@@ -183,6 +188,7 @@ const maxMainMoves = 3;
 
 let terminal = false;
 let handoff = false;
+let clearLease = false;
 /** Set while a verification runs, so the fallback hands only its failures to the agent. */
 let verifying = false;
 /** Set when `publish` refuses hand-resolved paths without a passing review. */
@@ -396,10 +402,12 @@ await job(
         const beforePushMain = git(cwd, "rev-parse", "refs/remotes/origin/main");
         if (!ancestor(cwd, commit, beforePushMain))
           throw new Error(`Nuko main moved away from ${commit} while verification ran.`);
-        publishAcceptance(cwd, commit, upstreamMain, ref);
+        const acceptedNight = easternNight(new Date(result.at));
+        publishAcceptance(cwd, commit, upstreamMain, ref, acceptedNight);
         atomicJson(NodePath.join(folder, "accepted.json"), {
           commit,
           upstream: { main: upstreamMain },
+          night: acceptedNight,
         });
         gitFetch(cwd, "--no-tags", "origin", refspec("main"));
         const currentMain = git(cwd, "rev-parse", "refs/remotes/origin/main");
@@ -554,10 +562,24 @@ await job(
         const previous = record?.upstream.main ?? firstAccepted.main;
         if (!ancestor(repo, previous, base) || !ancestor(repo, previous, tips.main))
           throw new Error(`Upstream main no longer includes the last accepted commit ${previous}.`);
+        if (
+          values.night !== undefined &&
+          nightAlreadyAccepted({
+            event: process.env.GITHUB_EVENT_NAME,
+            night: values.night,
+            record,
+          })
+        ) {
+          const message = `Night ${values.night} was already accepted (${record!.commit}). Nothing to merge.`;
+          note(message);
+          console.log(message);
+          return undefined;
+        }
         if (ancestor(repo, tips.main, previous)) {
           const message = `Nuko main already includes upstream main ${tips.main}. Nothing to merge.`;
           note(message);
           console.log(message);
+          clearLease = true;
           return undefined;
         }
         const scratch = NodeFS.mkdtempSync(NodePath.join(folder, "nightly-"));
@@ -566,7 +588,7 @@ await job(
           : base;
         state = {
           cycle,
-          night: result.night,
+          night: values.night ?? easternNight(new Date(result.at)),
           repo,
           base,
           checkBase,
@@ -808,6 +830,7 @@ await job(
         commit,
         base,
         upstreamMain: tips.main,
+        night: prepared.night,
         acceptance: prepared.acceptance,
         moves: prepared.mainMoves ?? 0,
         maxMoves: maxMainMoves,
@@ -828,6 +851,7 @@ await job(
       atomicJson(NodePath.join(folder, "accepted.json"), {
         commit: published.commit,
         upstream: { main: tips.main },
+        night: prepared.night,
       });
       note(`Published ${published.commit} (tree ${published.tree}).`);
       console.log(`Published ${published.commit}.`);
@@ -876,62 +900,73 @@ await job(
       console.log(`This cycle's catch-up already finished (${last.status}).`);
       return;
     }
-    if (action === "prepare") {
-      await prepare();
-      return;
-    }
-    if (action === "fallback") {
-      result.threadId = undefined;
-      const ready = await prepare();
-      if (!ready) return;
-      const { prepared, conflicts } = ready;
-      terminal = true;
-      if (conflicts.length > 0) {
-        handOff(`${conflicts.length} unresolved paths`);
+    const agentWork = !dryRun && ["prepare", "verify", "review", "publish"].includes(action);
+    const stopLeaseRenewal = agentWork ? beginCatchUpLease(root, cycle, action) : undefined;
+    try {
+      if (action === "prepare") {
+        await prepare();
         return;
       }
+      if (action === "fallback") {
+        result.threadId = undefined;
+        const ready = await prepare();
+        if (!ready) return;
+        const { prepared, conflicts } = ready;
+        terminal = true;
+        if (conflicts.length > 0) {
+          handOff(`${conflicts.length} unresolved paths`);
+          return;
+        }
+        try {
+          await verify(prepared);
+        } catch (error) {
+          if (handOffFailedCheck(error)) return;
+          throw error;
+        }
+      }
+      if (!state) throw new Error("Run prepare first.");
+      result.upstream = state.tips;
+      result.botPaths = state.botPaths;
+      result.commit = state.base;
+      if (action === "verify") {
+        await verify(state);
+        return;
+      }
+      if (action === "review") {
+        review(state);
+        return;
+      }
+      let conflicts: readonly string[];
       try {
-        await verify(prepared);
+        conflicts = await publish(state);
       } catch (error) {
-        if (handOffFailedCheck(error)) return;
+        // Nuko main moved during verification and verifying the newer merge failed, or the agent's
+        // hand resolutions from earlier in the cycle still need their Codex review.
+        if (action === "fallback" && (verifying || unreviewed) && handOffFailedCheck(error)) return;
         throw error;
       }
-    }
-    if (!state) throw new Error("Run prepare first.");
-    result.upstream = state.tips;
-    result.botPaths = state.botPaths;
-    result.commit = state.base;
-    if (action === "verify") {
-      await verify(state);
-      return;
-    }
-    if (action === "review") {
-      review(state);
-      return;
-    }
-    let conflicts: readonly string[];
-    try {
-      conflicts = await publish(state);
-    } catch (error) {
-      // Nuko main moved during verification and verifying the newer merge failed, or the agent's
-      // hand resolutions from earlier in the cycle still need their Codex review.
-      if (action === "fallback" && (verifying || unreviewed) && handOffFailedCheck(error)) return;
-      throw error;
-    }
-    if (conflicts.length > 0) {
-      if (action === "fallback") {
-        handOff(`${conflicts.length} unresolved paths`);
-        return;
+      if (conflicts.length > 0) {
+        if (action === "fallback") {
+          handOff(`${conflicts.length} unresolved paths`);
+          return;
+        }
+        throw new Error(
+          `Nuko main moved, and merging it left unresolved paths in ${state.cwd}: ${JSON.stringify(conflicts)}. Resolve them, then run verify and publish.`,
+        );
       }
-      throw new Error(
-        `Nuko main moved, and merging it left unresolved paths in ${state.cwd}: ${JSON.stringify(conflicts)}. Resolve them, then run verify and publish.`,
-      );
+      clearLease = true;
+      removeWorktree(repo, state.cwd);
+      NodeFS.rmSync(state.scratch, { recursive: true, force: true });
+      NodeFS.unlinkSync(stateFile);
+    } finally {
+      stopLeaseRenewal?.();
+      if (agentWork) endCatchUpLease(root, cycle, action, clearLease);
     }
-    removeWorktree(repo, state.cwd);
-    NodeFS.rmSync(state.scratch, { recursive: true, force: true });
-    NodeFS.unlinkSync(stateFile);
   },
   {
+    beforeLock: () => {
+      if (action === "fallback") assertCatchUpLeaseIdle(root);
+    },
     record: (result) => terminal && !dryRun && result.status !== "skipped",
     observe: (result) => {
       if (action === "accept") {

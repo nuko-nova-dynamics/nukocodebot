@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/extends-native-error, effecttsgo/global-date, effecttsgo/global-console, effecttsgo/global-fetch -- Standalone maintenance entry points run before dependencies are installed.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/extends-native-error, effecttsgo/global-date, effecttsgo/global-console, effecttsgo/global-fetch, effecttsgo/global-timers -- Standalone maintenance entry points run before dependencies are installed.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -11,7 +11,8 @@ import * as NodeUtil from "node:util";
 import type { ResolutionReview } from "./resolution-review.ts";
 
 // oxlint-disable-next-line t3code/no-global-process-runtime -- Maintenance runs before Effect dependencies are installed.
-const windows = process.platform === "win32";
+const platform = process.platform;
+const windows = platform === "win32";
 const source = NodeFS.realpathSync(NodePath.join(import.meta.dirname, "../.."));
 const installRoot = NodePath.join(NodeOS.homedir(), ".nuko");
 export const serverEntry = "apps/server/dist/bin.mjs";
@@ -396,6 +397,7 @@ export function args() {
       repo: { type: "string" },
       "catch-up": { type: "boolean" },
       "no-install": { type: "boolean" },
+      night: { type: "string" },
       // catch-up.ts review: the last round of the Codex review of hand-resolved paths.
       verdict: { type: "string" },
       round: { type: "string" },
@@ -518,6 +520,14 @@ class AlreadyFinished extends Error {}
  * timer from 1 AM, and each cycle finishes at most once. The server's maintenanceStatus.ts
  * computes the same key.
  */
+export const easternNight = (date: Date) =>
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/New_York",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+
 export function catchUpCycle(date: Date) {
   const pad = (part: number) => String(part).padStart(2, "0");
   const day = [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(pad).join("-");
@@ -590,6 +600,7 @@ export async function job(
     observe,
     request,
     requeue,
+    beforeLock,
   }: {
     alertOnFailure?: boolean;
     record?: (result: Result) => boolean;
@@ -597,6 +608,7 @@ export async function job(
     observe?: (result: Result) => void;
     /** Returns a button request to its mailbox while another job holds the lock. */
     requeue?: () => void;
+    beforeLock?: () => void;
   } = {},
 ) {
   const folder = NodePath.join(root, kind);
@@ -638,6 +650,7 @@ export async function job(
   };
 
   try {
+    beforeLock?.();
     // A waiting run would hold the updater past the button request it already skipped reading;
     // the next 10-minute run tries again instead.
     using lock = new NodeSqlite.DatabaseSync(NodePath.join(root, "maintenance.sqlite"), {
@@ -911,6 +924,106 @@ function threadBusy(root: string, threadId: string) {
  * it never restarts the server. The fallback's own agent (`worker`) holds it back at any time.
  * Returns how many threads were busy when it went ahead anyway.
  */
+const catchUpLeaseTtlMs = 30 * 60_000;
+const catchUpLeaseRenewMs = catchUpLeaseTtlMs / 3;
+export const catchUpLeaseFile = (root: string) => NodePath.join(root, "catch-up", "agent.json");
+
+type CatchUpLease = { cycle: string; action: string; at: string; pid?: number; start?: string };
+
+function processStart(pid: number) {
+  if (platform === "linux") {
+    try {
+      const stat = NodeFS.readFileSync(`/proc/${pid}/stat`, "utf8");
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      return fields[19] === undefined ? undefined : `linux:${fields[19]}`;
+    } catch {
+      return undefined;
+    }
+  }
+  const shown = NodeChildProcess.spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+    encoding: "utf8",
+    env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+  });
+  const start = shown.status === 0 ? shown.stdout.trim() : "";
+  return start ? `ps:${start}` : undefined;
+}
+
+function writeCatchUpLease(
+  root: string,
+  cycle: string,
+  action: string,
+  now: number,
+  pid?: number,
+  start?: string,
+) {
+  NodeFS.mkdirSync(NodePath.join(root, "catch-up"), { recursive: true, mode: 0o700 });
+  atomicJson(catchUpLeaseFile(root), {
+    cycle,
+    action,
+    at: new Date(now).toISOString(),
+    ...(pid === undefined ? {} : { pid, ...(start === undefined ? {} : { start }) }),
+  });
+}
+
+export function beginCatchUpLease(root: string, cycle: string, action: string, now = Date.now()) {
+  const start = processStart(process.pid);
+  const renew = (time: number) => {
+    try {
+      writeCatchUpLease(root, cycle, action, time, process.pid, start);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      console.error(`Could not renew the catch-up lease: ${reason}`);
+    }
+  };
+  renew(now);
+  const timer = setInterval(() => renew(Date.now()), catchUpLeaseRenewMs);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
+export function endCatchUpLease(
+  root: string,
+  cycle: string,
+  action: string,
+  clear: boolean,
+  now = Date.now(),
+) {
+  const file = catchUpLeaseFile(root);
+  let current: CatchUpLease;
+  try {
+    current = json<CatchUpLease>(file);
+  } catch {
+    return;
+  }
+  if (current.cycle !== cycle || current.pid !== process.pid) return;
+  if (clear) {
+    NodeFS.rmSync(file, { force: true });
+    return;
+  }
+  writeCatchUpLease(root, cycle, action, now);
+}
+
+export function assertCatchUpLeaseIdle(root: string) {
+  const file = catchUpLeaseFile(root);
+  let lease: CatchUpLease;
+  try {
+    lease = json<CatchUpLease>(file);
+  } catch {
+    return;
+  }
+  if (typeof lease.pid === "number" && typeof lease.start === "string") {
+    let alive = true;
+    try {
+      process.kill(lease.pid, 0);
+    } catch (error) {
+      alive = (error as NodeJS.ErrnoException).code === "EPERM";
+    }
+    if (alive && processStart(lease.pid) === lease.start)
+      throw new Skip("The catch-up agent is still working in the prepared worktree.");
+  }
+  NodeFS.rmSync(file, { force: true });
+}
+
 export function assertIdle(
   root: string,
   allowMissing: boolean,

@@ -224,6 +224,15 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`restart`,
     msg({ context: "settings search keyword" })`manage environments`,
   ],
+  // nuko: worker box settings search terms.
+  SettingsWorkerBoxes: [
+    msg({ context: "settings search keyword" })`worker boxes`,
+    msg({ context: "settings search keyword" })`instabox`,
+    msg({ context: "settings search keyword" })`max live boxes`,
+    msg({ context: "settings search keyword" })`daily box spend stop`,
+    msg({ context: "settings search keyword" })`box limit`,
+    msg({ context: "settings search keyword" })`box budget`,
+  ],
   SettingsAbout: [
     msg({ context: "settings search keyword" })`version`,
     msg({ context: "settings search keyword" })`diagnostics`,

@@ -14,6 +14,7 @@ import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { holdsSecretValue, quotesHoldSecretValue } from "./memory/secrets.ts";
 import {
+  nukoResolveRunContinuationContext,
   nukoRunContinuationChain,
   nukoRunReplyOwnerFromTurnItems,
 } from "./notifications/messagedKind.ts";
@@ -45,6 +46,7 @@ export const makeNukoBotProgress = (
 ) => {
   const isBot = new Map<ThreadId, boolean>();
   const written = new Map<ThreadId, string>();
+  const finalAnswerOnlyRuns = new Map<RunId, boolean>();
   const botThread = Effect.fnUntraced(function* (threadId: ThreadId) {
     const known = isBot.get(threadId);
     if (known !== undefined) return known;
@@ -55,7 +57,24 @@ export const makeNukoBotProgress = (
     return bot;
   });
 
-  const isPeerOwnedRun = Effect.fnUntraced(function* (
+  const startsFinalAnswerOnly = Effect.fnUntraced(function* (threadId: ThreadId, runId: RunId) {
+    const known = finalAnswerOnlyRuns.get(runId);
+    if (known !== undefined) return known;
+    const finalAnswerOnly = yield* nukoResolveRunContinuationContext(
+      projections,
+      threadId,
+      runId,
+    ).pipe(
+      Effect.map((context) => context.finalAnswerOnly),
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (finalAnswerOnly === undefined) return true;
+    if (finalAnswerOnlyRuns.size >= KNOWN_THREADS_LIMIT) finalAnswerOnlyRuns.clear();
+    finalAnswerOnlyRuns.set(runId, finalAnswerOnly);
+    return finalAnswerOnly;
+  });
+
+  const isHiddenRun = Effect.fnUntraced(function* (
     threadId: ThreadId,
     runId: RunId,
     messageId?: string,
@@ -79,16 +98,18 @@ export const makeNukoBotProgress = (
       messageId === undefined ? undefined : { targetMessageId: messageId },
     );
     if (owner === "peer") return true;
-    if (owner !== "other") return false;
-    // A restart continuation resumes a peer turn with a system notification; check its ancestry.
-    const chain = yield* nukoRunContinuationChain(projections, threadId, runId);
-    for (const ancestor of chain.slice(1)) {
-      const { turnItems: ancestorItems } = yield* loadItems(ancestor.id);
-      const ancestorOwner = nukoRunReplyOwnerFromTurnItems(ancestorItems);
-      if (ancestorOwner === "peer") return true;
-      if (ancestorOwner === "human") return false;
+    if (owner === "human") return false;
+    if (owner === "other") {
+      // A restart continuation resumes a peer turn with a system notification; check its ancestry.
+      const chain = yield* nukoRunContinuationChain(projections, threadId, runId);
+      for (const ancestor of chain.slice(1)) {
+        const { turnItems: ancestorItems } = yield* loadItems(ancestor.id);
+        const ancestorOwner = nukoRunReplyOwnerFromTurnItems(ancestorItems);
+        if (ancestorOwner === "peer") return true;
+        if (ancestorOwner === "human") break;
+      }
     }
-    return false;
+    return yield* startsFinalAnswerOnly(threadId, runId);
   });
 
   const writeProgress = Effect.fnUntraced(function* (input: {
@@ -103,7 +124,7 @@ export const makeNukoBotProgress = (
     if (written.get(input.threadId) === key) return;
     if (!(yield* botThread(input.threadId))) return;
     // Bot-to-Bot DM, group chat, and resumed peer turns stay out of the Bot list's progress preview.
-    if (yield* isPeerOwnedRun(input.threadId, input.runId, input.targetMessageId)) return;
+    if (yield* isHiddenRun(input.threadId, input.runId, input.targetMessageId)) return;
     written.set(input.threadId, key);
     yield* engine.dispatch({
       type: "thread.metadata.update",

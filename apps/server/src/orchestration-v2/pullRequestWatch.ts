@@ -6,6 +6,7 @@ import type {
   ThreadPullRequestWatch,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import { isActionablePullRequestRemark } from "../nuko/pullRequestWatchRemarks.ts";
 
 /** Bounds consecutive comment-only wakes to stop bot reply loops; check, conflict, or push news resets it. */
 export const PULL_REQUEST_WATCH_WAKE_LIMIT = 10;
@@ -51,37 +52,8 @@ function isReviewAcknowledgement(remark: PullRequestComment): boolean {
   );
 }
 
-// nuko: The Codex connector edits one summary comment to "Running" when a review starts and again
-// when it finishes, and the finished edit wakes the thread. Only a summary whose state marker and
-// visible status both say every started review is running is quiet; anything else wakes.
-function isCodexReviewRunning(remark: PullRequestComment): boolean {
-  if (remark.author?.login.toLowerCase().replace(/\[bot\]$/, "") !== "chatgpt-codex-connector") {
-    return false;
-  }
-  const head = remark.body.slice(0, 2_000);
-  if (
-    !head.startsWith("<!-- codex-pull-request-review-summary -->") ||
-    !/<summary><strong>Codex Review Summary<\/strong>: 🔄 Running<\/summary>/u.test(head)
-  ) {
-    return false;
-  }
-  const marker = /<!-- codex-review-state:v1 (\{.*?\}) -->/.exec(head)?.[1];
-  if (marker === undefined) return false;
-  let reviews: unknown;
-  try {
-    reviews = JSON.parse(marker);
-  } catch {
-    return false;
-  }
-  if (typeof reviews !== "object" || reviews === null) return false;
-  // Each review must say it is running or has not started; a missing status is unknown, so it wakes.
-  const statuses = Object.values(reviews).map((review: unknown) =>
-    typeof review === "object" && review !== null && "status" in review ? review.status : undefined,
-  );
-  return (
-    statuses.includes("running") &&
-    statuses.every((status) => status === "running" || status === null)
-  );
+function isWakingRemark(remark: PullRequestComment): boolean {
+  return !isReviewAcknowledgement(remark) && isActionablePullRequestRemark(remark); // nuko:
 }
 
 export function evaluatePullRequestWatch(
@@ -275,9 +247,7 @@ export function evaluatePullRequestWatch(
       remark.author?.login.toLowerCase() !== own
     );
   });
-  const actionable = fresh.filter(
-    (remark) => !isReviewAcknowledgement(remark) && !isCodexReviewRunning(remark), // nuko:
-  );
+  const actionable = fresh.filter(isWakingRemark); // nuko:
   if (actionable.length > 0) changes.push({ kind: "remarks", remarks: actionable });
   const latest = Math.max(through, ...fresh.map((remark) => Date.parse(activeAt(remark))));
   const atLatest = fresh.filter((remark) => Date.parse(activeAt(remark)) === latest);
