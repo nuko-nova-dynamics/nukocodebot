@@ -609,6 +609,7 @@ export function nukoExtractPeerChat(
             lastHumanFinalAnswerByRun.delete(runId);
             unansweredHumanRunIds.delete(runId);
             finalAnswerByRun.delete(runId);
+            if (finalAnswerOnly(runId)) lastHumanCandidateByRun.delete(runId);
             ownerByRun.set(
               runId,
               groupIncomingByEntryId.has(entry.id) ? { kind: "group" } : { kind: "peer", peerKey },

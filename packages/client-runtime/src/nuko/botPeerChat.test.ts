@@ -754,6 +754,14 @@ describe("nukoExtractPeerChat", () => {
           senderThreadId: studioId,
         };
         expect(shown([...before, peer, join("owner-join", 5)])).toEqual(new Set());
+        expect(
+          shown([
+            ...before,
+            join("owner-join", 4),
+            { ...peer, createdAt: at(5) },
+            join("owner-join-2", 6),
+          ]),
+        ).toEqual(new Set());
       }
     });
 
