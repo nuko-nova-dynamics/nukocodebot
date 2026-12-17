@@ -7,6 +7,7 @@ Monorepo: `apps/server` (package `t3`), `apps/web`, `apps/desktop`, `apps/mobile
 1. Never kill processes by pattern (`pkill -f`, `pgrep | kill`). Kill only PIDs you spawned, or a port owner from `ss -H -ltnp` after verifying `/proc/<pid>/cwd` is this worktree.
 2. Never start a server against or mutate `~/.t3/userdata` or `~/.nuko/userdata`.
 3. Never set `VITE_HTTP_URL` or `VITE_WS_URL` in dev; Vite proxies `/api`, `/ws`, `/oauth`, and `/.well-known`.
+4. Upstream docs and skills say `.t3` and `~/.t3`; in Nuko these are `.nuko` and `~/.nuko`.
 
 ## Commands
 
