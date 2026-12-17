@@ -76,6 +76,7 @@ import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orche
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
+import { NUKO_USER_ACTION_WAIT_RULE } from "@t3tools/shared/nuko/backgroundWait"; // nuko:
 import {
   htmlRenderFromToolItem,
   SEND_TO_USER_TOOL_NAME,
@@ -5119,7 +5120,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           mcpSession?.capabilities?.has("preview") === true,
         ),
         mcpAvailable
-          ? 'To wait for a background shell you started (tests, a build), call `t3_background_wait` with `taskIds: ["<shellId>"]` before you end your turn. If it ends only after the user acts, such as approving a sign-in link you sent, also pass `needsUserAction: true`. Do not mark work you leave running, or PRs.'
+          ? `To wait for a background shell you started (tests, a build), call \`t3_background_wait\` with \`taskIds: ["<shellId>"]\` before you end your turn. ${NUKO_USER_ACTION_WAIT_RULE} Do not mark work you leave running, or PRs.` // nuko:
           : undefined,
         turnInput.nukoSessionInstructions, // nuko:
       ]

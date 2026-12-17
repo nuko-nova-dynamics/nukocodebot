@@ -1,5 +1,6 @@
 import { nukoFitThreadReadToolDescription } from "../../../nuko/botThreadRead.ts"; // nuko:
 import { NUKO_THREAD_WAIT_DESCRIPTION } from "../../../nuko/threadWaitText.ts"; // nuko:
+import { NUKO_USER_ACTION_WAIT_RULE } from "@t3tools/shared/nuko/backgroundWait"; // nuko:
 import { nukoBoxLaunchSuccess } from "@t3tools/contracts"; // nuko:
 import {
   OrchestratorMcpCapabilitiesInput,
@@ -160,7 +161,9 @@ const BackgroundWaitTool = Tool.make("t3_background_wait", {
       Schema.isMaxLength(20),
     ),
     waiting: Schema.optional(Schema.Boolean),
-    needsUserAction: Schema.optional(Schema.Boolean),
+    needsUserAction: Schema.optional(
+      Schema.Boolean.annotate({ description: NUKO_USER_ACTION_WAIT_RULE }), // nuko:
+    ),
   }),
   success: Schema.Struct({
     matched: Schema.Array(Schema.String),

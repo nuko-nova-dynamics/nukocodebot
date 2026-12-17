@@ -1,6 +1,7 @@
 import * as Layer from "effect/Layer";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { nukoClaudeCompactionText } from "../../nuko/botCompaction.ts"; // nuko:
+import { NUKO_USER_ACTION_WAIT_RULE } from "@t3tools/shared/nuko/backgroundWait"; // nuko:
 import { NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE } from "../../nuko/backgroundWorkRefusal.ts"; // nuko:
 import {
   nukoSessionRuleSectionDigests,
@@ -2809,8 +2810,8 @@ const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
 
 ### Background work you wait on
 
-To wait for a background command or Monitor, call \`t3_background_wait\` with \`taskIds: ["<id>"]\` before ending your turn. If only the user can end it (a sign-in), add \`needsUserAction: true\`. Do not mark work you leave running, or PRs.
-`;
+To wait for a background command or Monitor, call \`t3_background_wait\` with \`taskIds: ["<id>"]\` before ending your turn. ${NUKO_USER_ACTION_WAIT_RULE} Do not mark work you leave running, or PRs.
+`; // nuko: needsUserAction rule
 
 // Claude 5.1+ returns text written before a tool call as a progress update, which the API
 // returns only as a summary.

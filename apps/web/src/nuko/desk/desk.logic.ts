@@ -1,7 +1,8 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type {
-  NukoBotQuestionsWaiting,
-  NukoNeedsYouItem,
+import {
+  type NukoBotQuestionsWaiting,
+  type NukoNeedsYouItem,
+  nukoUserActionWait,
 } from "@t3tools/client-runtime/nuko/bot-chain";
 import { botProgressLine } from "@t3tools/client-runtime/state/bot-avatar";
 import {
@@ -202,13 +203,15 @@ export function buildDeskQueue<T extends EnvironmentThreadShell>(input: {
       const shell = input.shellByKey.get(threadKey);
       if (shell !== undefined && !shell.hasPendingUserInput) continue;
       representedThreads.add(threadKey);
+      const wait = shell === undefined ? null : nukoUserActionWait(shell);
       queue.push({
         key: `work:${keyOf(bot)}:${work.id}`,
         bot,
         worker: shell ?? null,
-        kind: shell === undefined ? "work" : "question",
+        kind: shell === undefined ? "work" : wait === null ? "question" : "action",
         work: { id: work.id, title: shell?.title ?? work.title, thread },
-        since: shell === undefined ? work.changedAt : questionTime(shell),
+        since: shell === undefined ? work.changedAt : (wait?.since ?? questionTime(shell)),
+        ...(wait?.waitingOn === undefined ? {} : { waitingOn: wait.waitingOn }),
         ...(work.machine === undefined ? {} : { machine: work.machine }),
       });
     }

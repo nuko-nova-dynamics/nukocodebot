@@ -289,6 +289,92 @@ describe("nukoNeedsYou", () => {
     ).toEqual([["nico", "question", "Retry deploy?", true, "q-failed"]]);
     expect(listed([waiting], EnvironmentId.make("environment-other"))).toEqual([]);
   });
+
+  it("lists work only the owner can finish by what it waits for, and lets a Bot's question card stand for its own wait", () => {
+    const waitsOnOwner = (
+      thread: EnvironmentThreadShell,
+      description: string | undefined,
+      at: string,
+    ): EnvironmentThreadShell => ({
+      ...thread,
+      hasPendingUserInput: true,
+      pendingUserInputAt: at,
+      pendingBackgroundTasks: [
+        { kind: "command", taskId: "dev-server" },
+        {
+          kind: "command",
+          taskId: `${thread.id}-wait`,
+          ...(description === undefined ? {} : { description }),
+          awaited: true,
+          needsUserAction: true,
+          needsUserActionAt: at,
+        },
+      ],
+    });
+    const jwc = waitsOnOwner(
+      shell("jwc", { bot: {}, messagedAt: "2026-12-17T19:20:00.000Z", lastVisitedAt: null }),
+      "Wait for Julio's first answer in the close-out handout",
+      "2026-12-17T19:25:00.000Z",
+    );
+    const login = waitsOnOwner(
+      shell("acme-login", { under: "jwc" }),
+      "Sign the acme CLI in",
+      "2026-12-17T19:10:00.000Z",
+    );
+    const quiet = waitsOnOwner(shell("quiet", { bot: {} }), undefined, "2026-12-17T19:00:00.000Z");
+    const rows = (cards: Parameters<typeof nukoQuestionsWaitingOn>[1] = []) =>
+      nukoNeedsYou(
+        groupBots([jwc, login, quiet]),
+        [],
+        [],
+        nukoQuestionsWaitingOn(jwc.environmentId, cards),
+      ).map((item) => [
+        item.bot.id,
+        item.worker?.id ?? null,
+        item.kind,
+        item.waitingOn ?? item.question ?? null,
+        item.since,
+      ]);
+    expect(rows()).toEqual([
+      [
+        "jwc",
+        null,
+        "action",
+        "Wait for Julio's first answer in the close-out handout",
+        "2026-12-17T19:25:00.000Z",
+      ],
+      ["jwc", "acme-login", "action", "Sign the acme CLI in", "2026-12-17T19:10:00.000Z"],
+      ["quiet", null, "action", null, "2026-12-17T19:00:00.000Z"],
+    ]);
+    expect(
+      rows([
+        {
+          threadId: jwc.id,
+          count: 1,
+          failed: 0,
+          since: "2026-12-17T19:24:00.000Z",
+          newest: {
+            questionId: "q1",
+            question: "Close out the season?",
+            createdAt: "2026-12-17T19:24:00.000Z",
+          },
+        },
+      ]),
+    ).toEqual([
+      ["jwc", null, "question", "Close out the season?", "2026-12-17T19:24:00.000Z"],
+      ["jwc", null, "message", null, "2026-12-17T19:20:00.000Z"],
+      ["jwc", "acme-login", "action", "Sign the acme CLI in", "2026-12-17T19:10:00.000Z"],
+      ["quiet", null, "action", null, "2026-12-17T19:00:00.000Z"],
+    ]);
+    const asks = {
+      ...waitsOnOwner(
+        shell("asks", { bot: {}, question: true }),
+        "Sign in",
+        "2026-12-17T19:00:00.000Z",
+      ),
+    };
+    expect(nukoNeedsYou(groupBots([asks])).map(({ kind }) => kind)).toEqual(["question"]);
+  });
 });
 
 describe("nukoMachineToolsState", () => {

@@ -778,6 +778,7 @@
     "./nuko/motionTokens": "./src/nuko/motionTokens.ts",
     "./nuko/groupChatUsage": "./src/nuko/groupChatUsage.ts",
     "./nuko/boxBadge": "./src/nuko/boxBadge.ts",
+    "./nuko/backgroundWait": "./src/nuko/backgroundWait.ts",
     "./nuko/usageReview": "./src/nuko/usageReview.ts",
     "./nukoGlass/glassColor": {
       "types": "./src/nukoGlass/glassColor.ts",
