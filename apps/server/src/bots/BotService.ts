@@ -111,6 +111,7 @@ import {
   makeBotWakeBatch,
   type WakeBatch,
 } from "../nuko/botWakeBatch.ts"; // nuko:
+import { type WorkerRun, workerRunTold } from "../nuko/workerRunTold.ts";
 
 type WatchTarget = BotWatchTarget & {
   readonly environmentId?: EnvironmentId;
@@ -148,6 +149,7 @@ export interface BotWake {
     readonly threadId: ThreadId;
     readonly phase: "progress" | "end";
     readonly reply?: WorkerReply & { readonly summary: string };
+    readonly ended?: Pick<WorkerRun, "runId" | "watchedRunId" | "startedAt" | "completedAt">;
   };
 }
 
@@ -287,6 +289,8 @@ const encodeWatchesFile = Schema.encodeEffect(WatchesFile);
 const SETTLED_OUTCOMES = ["completed", "failed", "interrupted", "cancelled"] as const;
 
 export const WORKER_END_RETRY_AFTER_MS = 30_000;
+export const TOLD_WAIT_MS = 2 * 60_000;
+const TOLD_QUEUED_WAIT_MS = 30 * 60_000;
 
 export const BOT_WAKING_MILESTONES = [
   "thread.run_settled",
@@ -1131,11 +1135,63 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const toldWaits = new Map<string, number>();
+  const toldElsewhere = Effect.fn("BotService.toldElsewhere")(function* (
+    input: BotWake,
+    worker: NonNullable<BotWake["worker"]>,
+  ) {
+    const ended = worker.ended;
+    if (ended === undefined) return "no" as const;
+    const now = yield* Clock.currentTimeMillis;
+    const told = yield* workerRunTold(sql, {
+      botThreadId: input.botThreadId,
+      local: worker.environmentId === (yield* environment.getEnvironmentId),
+      environmentId: worker.environmentId,
+      threadId: worker.threadId,
+      ...ended,
+    }).pipe(Effect.mapError(ioError(input.botThreadId)));
+    if (told.state === "waiting") {
+      const since = toldWaits.get(input.key) ?? now;
+      toldWaits.set(input.key, since);
+      if (now - since < (told.queuedForBot ? TOLD_QUEUED_WAIT_MS : TOLD_WAIT_MS))
+        return "waiting" as const;
+    }
+    toldWaits.delete(input.key);
+    if (told.state !== "told") return "no" as const;
+    for (const { taskId, observedByRunId } of told.acknowledge) {
+      yield* threads
+        .dispatch({
+          type: "delegated_task.completion-delivery.acknowledge",
+          commandId: CommandId.make(`nuko:worker-reported:${taskId}`),
+          parentThreadId: input.botThreadId,
+          taskId,
+          observedByRunId,
+        })
+        .pipe(Effect.ignoreCause({ log: true }));
+    }
+    const batch = yield* sql
+      .withTransaction(
+        Effect.andThen(wakeBatch.told(input.botThreadId, input.key, now), holdFor(input, now)),
+      )
+      .pipe(Effect.mapError(ioError(input.botThreadId)));
+    if (batch.urgent)
+      yield* flushWakes(input.botThreadId).pipe(Effect.mapError(ioError(input.botThreadId)));
+    yield* noteAvoidedWake({
+      id: `aw-told:${input.key}`,
+      botThreadId: input.botThreadId,
+      kind: "wake_superseded",
+      turnsSaved: 1 + told.acknowledge.length,
+      detail: "Skipped a worker end wake: its run already reached the Bot another way",
+      atMs: now,
+    });
+    return "told" as const;
+  });
+
   const deliverWorkerWake = Effect.fn("BotService.deliverWorkerWake")(function* (input: BotWake) {
     const worker = input.worker;
     if (worker === undefined) {
       yield* deliverLinkedWake(input);
-      return;
+      return "sent" as const;
     }
     const identity = {
       botThreadId: input.botThreadId,
@@ -1185,9 +1241,15 @@ const make = Effect.gen(function* () {
         });
       }
       yield* sendProgress(key, entry, now);
-      return;
+      return "sent" as const;
     }
+    const told = yield* toldElsewhere(input, worker);
+    if (told === "waiting") return told;
     const { pending: _, held, ...rest } = entry;
+    if (told === "told") {
+      if (before !== undefined) yield* saveReply(key, { ...rest, ended: true }, input.botThreadId);
+      return told;
+    }
     const unread = (reply: typeof held) =>
       reply === undefined
         ? Effect.succeed(false)
@@ -1208,6 +1270,7 @@ const make = Effect.gen(function* () {
       yield* deliverLinkedWake(input);
     }
     if (before !== undefined) yield* saveReply(key, { ...rest, ended: true }, input.botThreadId);
+    return "sent" as const;
   });
 
   const flushWorkerReplies: BotService["Service"]["flushWorkerReplies"] = Effect.fn(
@@ -1446,6 +1509,12 @@ const make = Effect.gen(function* () {
         shown.threadId !== null
           ? yield* nukoClassifyPluginWakePrompt(projectionStore, shown.threadId, shown.requestId)
           : "none";
+      const settledRun =
+        event.type === "thread.run_settled" && event.threadId !== null
+          ? yield* projectionStore
+              .getRun(event.threadId, event.runId)
+              .pipe(Effect.orElseSucceed(() => undefined))
+          : undefined;
       for (const [botThreadId, ended] of ends) {
         if (botThreadId === event.threadId || !(yield* wakeable(botThreadId))) continue;
         if (working && completed !== undefined) {
@@ -1503,7 +1572,21 @@ const make = Effect.gen(function* () {
             ? {}
             : { subject: { environmentId: home, threadId: event.threadId } }),
           ...(settled && event.threadId !== null
-            ? { worker: { environmentId: home, threadId: event.threadId, phase: "end" as const } }
+            ? {
+                worker: {
+                  environmentId: home,
+                  threadId: event.threadId,
+                  phase: "end" as const,
+                  ended: {
+                    runId: event.runId,
+                    startedAt:
+                      settledRun?.startedAt == null
+                        ? null
+                        : DateTime.formatIso(settledRun.startedAt),
+                    completedAt: event.occurredAt,
+                  },
+                },
+              }
             : {}),
         });
       }
@@ -1922,7 +2005,7 @@ const make = Effect.gen(function* () {
         yield* updateWatches(input.botThreadId, withoutTargets([input.target]));
         return false;
       }
-      yield* deliverWorkerWake(input);
+      if ((yield* deliverWorkerWake(input)) === "waiting") return false;
       if (input.ends.length > 0) {
         yield* updateWatches(input.botThreadId, withoutTargets(input.ends));
       }

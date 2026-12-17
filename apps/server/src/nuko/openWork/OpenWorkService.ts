@@ -72,6 +72,7 @@ import {
 import { reachedOwnerAfter, type SentToOwner } from "./reported.ts";
 import { workerStillWorking } from "./stillWorking.ts";
 import { OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
+import { workerEndReachedBot } from "../workerRunTold.ts";
 
 type CallerRun = { readonly id: RunId; readonly enteredAt: number } | null;
 
@@ -1363,6 +1364,19 @@ const make = Effect.gen(function* () {
     return delivered;
   });
 
+  const endReachedBot = (row: OpenWorkRow) => {
+    const runId = row.ended_run_id ?? row.run_id;
+    if (runId === null) return Effect.succeed(false);
+    return workerEndReachedBot(sql, {
+      botThreadId: ThreadId.make(row.bot_thread_id),
+      local: row.environment_id === HOME,
+      environmentId: row.environment_id as EnvironmentId,
+      threadId: ThreadId.make(row.thread_id),
+      runId: RunId.make(runId),
+      ...(row.run_id === null ? {} : { watchedRunId: RunId.make(row.run_id) }),
+    }).pipe(Effect.orElseSucceed(() => false));
+  };
+
   const sweeping = yield* Semaphore.make(1);
   const sweep: OpenWork["Service"]["sweep"] = Effect.gen(function* () {
     for (const [id, at] of pendingActivity) yield* store.touch(id, iso(at));
@@ -1397,7 +1411,8 @@ const make = Effect.gen(function* () {
           const turnRuns = yield* ownerTurnRuns(ThreadId.make(row.bot_thread_id));
           const heard = yield* reportIfHeard(row);
           if (heard === "heard") touched.add(row.bot_thread_id);
-          else if (heard === "no" && !turnRuns) yield* wake(row, "unreported", now);
+          else if (heard === "no" && !turnRuns && !(yield* endReachedBot(row)))
+            yield* wake(row, "unreported", now);
           else if (
             row.escalated_at === null &&
             since >= OPEN_WORK_THRESHOLDS.unreportedEscalateMs &&

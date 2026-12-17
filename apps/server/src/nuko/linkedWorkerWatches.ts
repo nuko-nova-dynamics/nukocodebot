@@ -498,7 +498,17 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
       outcome,
       "",
       ends,
-      ends.length === 0 ? undefined : worker("end", settled.runId),
+      ends.length === 0
+        ? undefined
+        : {
+            ...worker("end", settled.runId),
+            ended: {
+              runId: settled.runId,
+              watchedRunId: target.runId,
+              startedAt: settled.startedAt,
+              completedAt: settled.completedAt,
+            },
+          },
       // nuko: a turn that ends on a question is answered now, not after a batch.
       reply?.runId === settled.runId && reply.asks === true,
     );
