@@ -370,7 +370,7 @@ export function nukoNeedsYou<T extends EnvironmentThreadShell>(
       (waiting) => waiting.environmentId === bot.environmentId && waiting.threadId === bot.id,
     );
     const wait = waitingOn(bot, false);
-    const own = wait?.kind === "action" && cards !== undefined ? null : wait;
+    const own = wait?.kind === "action" && cards?.newest != null ? null : wait;
     const unread = own === null ? nukoUnreadBotMessage(bot) : null;
     if (own !== null) items.push({ key, bot, worker: null, ...own });
     else if (unread !== null)

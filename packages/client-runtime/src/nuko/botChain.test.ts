@@ -366,6 +366,27 @@ describe("nukoNeedsYou", () => {
       ["jwc", "acme-login", "action", "Sign the acme CLI in", "2026-12-17T19:10:00.000Z"],
       ["quiet", null, "action", null, "2026-12-17T19:00:00.000Z"],
     ]);
+    expect(
+      rows([
+        {
+          threadId: jwc.id,
+          count: 0,
+          failed: 1,
+          since: "2026-12-17T19:24:00.000Z",
+          newest: null,
+          failedCard: { questionId: "q0", question: "Close out the season?" },
+        },
+      ]).slice(0, 2),
+    ).toEqual([
+      [
+        "jwc",
+        null,
+        "action",
+        "Wait for Julio's first answer in the close-out handout",
+        "2026-12-17T19:25:00.000Z",
+      ],
+      ["jwc", null, "question", "Close out the season?", "2026-12-17T19:24:00.000Z"],
+    ]);
     const asks = {
       ...waitsOnOwner(
         shell("asks", { bot: {}, question: true }),
