@@ -19,4 +19,4 @@ if ! command -v vp >/dev/null; then
 fi
 [ -d node_modules ] || vp install --frozen-lockfile
 
-vp run check:changed --compact
+vp run check:changed origin/main --compact
