@@ -1,7 +1,11 @@
 import {
   NukoPushError,
+  nukoBotMessageKind,
+  nukoIsBot,
+  nukoUrgentAlerts,
   type AuthClientSession,
   type AuthSessionId,
+  type EnvironmentId,
   type NukoDesktopPresenceInput,
   type NukoPushRegistration,
   type ThreadId,
@@ -17,6 +21,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
@@ -28,6 +33,7 @@ import {
   makeNukoPushOutboxDeliverer,
   pruneConfirmedUserDeliveries,
   type PushOutboxSendResult,
+  type PushOutboxTarget,
 } from "../notifications/userDeliveryOutbox.ts";
 import { createApnsClient, isApnsDeadline, readApnsConfig } from "./apns.ts";
 import { createDesktopPresenceTracker } from "./desktopPresence.ts";
@@ -80,9 +86,108 @@ export class NukoPush extends Context.Service<
       input: NukoDesktopPresenceInput,
     ) => Effect.Effect<void>;
     readonly clearDesktopPresence: (viewerId: string) => Effect.Effect<void>;
+    readonly sendUrgent: (input: {
+      readonly botThreadId: ThreadId;
+      readonly text: string;
+      readonly collapseId: string;
+      readonly failedNight: boolean;
+    }) => Effect.Effect<NukoUrgentPushResult>;
     readonly changes: Stream.Stream<void>;
   }
 >()("t3/nuko/push/service/NukoPush") {}
+
+export type NukoUrgentPushResult =
+  | { readonly state: "delivered"; readonly devices: number }
+  | {
+      readonly state: "failed";
+      readonly devices: number;
+      readonly failed: number;
+      readonly reason: string;
+      readonly retryable: boolean;
+    }
+  | { readonly state: "error" }
+  | {
+      readonly state: "skipped";
+      readonly reason:
+        | "push_not_configured"
+        | "not_a_bot"
+        | "urgent_alerts_off"
+        | "notifications_off"
+        | "no_registered_iphone";
+    };
+
+const URGENT_PUSH_LIFETIME_MS = 60 * 60_000;
+
+export const makeNukoUrgentPusher = (deps: {
+  readonly environmentId: EnvironmentId;
+  readonly getThreadShell: ProjectionStore.ProjectionStoreV2["Service"]["getThreadShell"];
+  readonly listTargets: (
+    now: number,
+  ) => Effect.Effect<ReadonlyArray<PushOutboxTarget>, SqlError.SqlError | string>;
+  readonly sendToTarget: (
+    target: PushOutboxTarget,
+    delivery: NukoPushEventDelivery,
+  ) => Effect.Effect<PushOutboxSendResult>;
+}): NukoPush["Service"]["sendUrgent"] =>
+  Effect.fn("NukoPush.sendUrgent")(
+    function* (input) {
+      const thread = yield* deps.getThreadShell(input.botThreadId);
+      if (
+        thread === null ||
+        thread.archivedAt !== null ||
+        thread.deletedAt !== null ||
+        !nukoIsBot(thread)
+      ) {
+        return { state: "skipped", reason: "not_a_bot" } as const;
+      }
+      if (!nukoUrgentAlerts(thread.botConfig.notifications)) {
+        return { state: "skipped", reason: "urgent_alerts_off" } as const;
+      }
+      const now = yield* Clock.currentTimeMillis;
+      const delivery = buildNukoPushDelivery(
+        {
+          bot: thread,
+          threadId: thread.id,
+          kind: nukoBotMessageKind({
+            chief: thread.botConfig.chief,
+            messagedKind: input.failedNight ? "failedNight" : undefined,
+          }),
+          priority: "urgent",
+          text: input.text,
+        },
+        deps.environmentId,
+        now,
+        now + URGENT_PUSH_LIFETIME_MS,
+        false,
+        input.collapseId,
+      );
+      if (delivery?.kind !== "alert") {
+        return { state: "skipped", reason: "notifications_off" } as const;
+      }
+      const targets = yield* deps.listTargets(now);
+      if (targets.length === 0)
+        return { state: "skipped", reason: "no_registered_iphone" } as const;
+      const results = yield* Effect.forEach(
+        targets,
+        (target) => deps.sendToTarget(target, delivery),
+        { concurrency: 4 },
+      );
+      const failures = results.filter((result) => result.status !== "sent");
+      const outcome: NukoUrgentPushResult =
+        failures.length === 0
+          ? { state: "delivered", devices: targets.length }
+          : {
+              state: "failed",
+              devices: targets.length,
+              failed: failures.length,
+              reason: failures.map((result) => result.error ?? result.status).join("; "),
+              retryable: failures.some((result) => result.status === "retry"),
+            };
+      yield* Effect.logInfo("Nuko urgent push", outcome);
+      return outcome;
+    },
+    Effect.orElseSucceed((): NukoUrgentPushResult => ({ state: "error" })),
+  );
 
 export function classifyApnsPushResponse(response: {
   readonly status: number;
@@ -100,7 +205,7 @@ export function classifyApnsPushResponse(response: {
     return { status: "retry", retryDelayMs: 60_000, error: reason ?? String(status) };
   }
   // Non-retryable 4xx (e.g. PayloadTooLarge): do not loop forever.
-  return { status: "sent" };
+  return { status: "rejected", error: `${status} ${reason ?? "unknown"}` };
 }
 
 const make = Effect.gen(function* () {
@@ -123,6 +228,14 @@ const make = Effect.gen(function* () {
   const changes = yield* PubSub.sliding<void>(1);
   const publish = PubSub.publish(changes, undefined);
   const scope = yield* Effect.scope;
+
+  const pushNotConfigured: NukoUrgentPushResult = {
+    state: "skipped",
+    reason: "push_not_configured",
+  };
+  let sendUrgent: NukoPush["Service"]["sendUrgent"] = Effect.fn("NukoPush.sendUrgent")(() =>
+    Effect.succeed(pushNotConfigured),
+  );
 
   if (setup && config !== null) {
     const client = yield* Effect.acquireRelease(
@@ -181,6 +294,11 @@ const make = Effect.gen(function* () {
             };
           }
           const { status, reason, invalidAt } = result.response;
+          yield* Effect.annotateCurrentSpan({
+            "nuko.apns.status": status,
+            "nuko.apns.reason": reason ?? "",
+            "nuko.apns.kind": delivery.kind,
+          });
           const succeeded = status >= 200 && status < 300;
           const stale = status === 410 && (reason === "Unregistered" || reason === "ExpiredToken");
           const changed = yield* store.record({
@@ -199,6 +317,16 @@ const make = Effect.gen(function* () {
           })),
         ),
       );
+
+    sendUrgent = makeNukoUrgentPusher({
+      environmentId,
+      getThreadShell: projections.getThreadShell,
+      listTargets: (now) =>
+        store
+          .prune(now)
+          .pipe(Effect.andThen(store.targets(config.bundleId, config.environment, now))),
+      sendToTarget: sendDeliveryToTarget,
+    });
 
     const pushOutbox = makeNukoPushOutboxDeliverer({
       sql,
@@ -436,6 +564,7 @@ const make = Effect.gen(function* () {
     decorateSessions,
     setDesktopPresence,
     clearDesktopPresence,
+    sendUrgent,
     changes: Stream.fromPubSub(changes),
   });
 });
