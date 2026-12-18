@@ -647,7 +647,11 @@ const make = Effect.gen(function* () {
           };
     }
     if (row.by_owner === OPEN_WORK_BY_OWNER) return { kind: "owner", allowedBaseBranches: [] };
-    if (row.by_owner === OPEN_WORK_NOT_OWNER) return { kind: "unrequested", botStarted: true };
+    if (row.by_owner === OPEN_WORK_NOT_OWNER) {
+      return row.task_body === null
+        ? { kind: "unrequested", botStarted: true }
+        : { kind: "unrequested" };
+    }
     return null;
   };
 
@@ -1520,6 +1524,14 @@ const make = Effect.gen(function* () {
           input.includeAllBots === true
             ? yield* store.byPullRequestUrl(url)
             : yield* store.byBotAndPullRequestUrl(input.botThreadId, url);
+        if (
+          boundRows.length === 0 &&
+          input.includeAllBots !== true &&
+          (yield* store.byPullRequestUrl(url)).length > 0
+        ) {
+          const otherBots: MergeTaskGrant = { kind: "unrequested" };
+          return { source: "mismatch" as const, grant: otherBots };
+        }
         if (boundRows.length > 0) {
           const currentRows = boundRows.filter((row) => row.pr_generation_matches === 1);
           if (currentRows.length === 0) {

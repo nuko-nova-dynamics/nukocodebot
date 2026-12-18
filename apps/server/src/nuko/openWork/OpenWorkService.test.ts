@@ -1652,6 +1652,18 @@ it.effect("marks work a Bot started itself, and only for that Bot", () =>
           })).grant,
           otherBotsView,
         );
+        const otherBot = ThreadId.make("thread-other-bugfix");
+        yield* sql`INSERT INTO nuko_open_work
+          (id, bot_thread_id, environment_id, thread_id, run_id, title, by_owner, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
+          VALUES ('ow-other', ${otherBot}, '', 'worker-other', 'run-other', 'Its own fix', 0, NULL, 1, 'running', 1, ${at}, ${at}, ${at})`;
+        assert.deepStrictEqual(
+          yield* service.resolveMergeGrant!({
+            botThreadId: otherBot,
+            workerThreadId: ThreadId.make("worker-other"),
+            pullRequestUrl,
+          }),
+          { source: "mismatch", grant: otherBotsView },
+        );
       }),
     );
   }).pipe(provideSql),
