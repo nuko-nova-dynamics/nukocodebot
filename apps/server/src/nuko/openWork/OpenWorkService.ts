@@ -647,7 +647,11 @@ const make = Effect.gen(function* () {
           };
     }
     if (row.by_owner === OPEN_WORK_BY_OWNER) return { kind: "owner", allowedBaseBranches: [] };
-    if (row.by_owner === OPEN_WORK_NOT_OWNER) return { kind: "unrequested" };
+    if (row.by_owner === OPEN_WORK_NOT_OWNER) {
+      return row.task_body === null
+        ? { kind: "unrequested", botStarted: true }
+        : { kind: "unrequested" };
+    }
     return null;
   };
 
@@ -1520,6 +1524,14 @@ const make = Effect.gen(function* () {
           input.includeAllBots === true
             ? yield* store.byPullRequestUrl(url)
             : yield* store.byBotAndPullRequestUrl(input.botThreadId, url);
+        if (
+          boundRows.length === 0 &&
+          input.includeAllBots !== true &&
+          (yield* store.byPullRequestUrl(url)).length > 0
+        ) {
+          const otherBots: MergeTaskGrant = { kind: "unrequested" };
+          return { source: "mismatch" as const, grant: otherBots };
+        }
         if (boundRows.length > 0) {
           const currentRows = boundRows.filter((row) => row.pr_generation_matches === 1);
           if (currentRows.length === 0) {
@@ -1589,7 +1601,13 @@ const make = Effect.gen(function* () {
             return { source: "pr_binding" as const, grant: allowed, localThreadIds };
           }
           if (grants.some((grant) => grant.kind === "unrequested" || grant.kind === "owner")) {
-            const unrequested: MergeTaskGrant = { kind: "unrequested" };
+            const ownStarted =
+              grants.length === currentRows.length &&
+              currentRows.every((row) => row.bot_thread_id === input.botThreadId) &&
+              grants.every((grant) => grant.kind === "unrequested" && grant.botStarted === true);
+            const unrequested: MergeTaskGrant = ownStarted
+              ? { kind: "unrequested", botStarted: true }
+              : { kind: "unrequested" };
             return { source: "pr_binding" as const, grant: unrequested, localThreadIds };
           }
           return { source: "pr_binding" as const, grant: null, localThreadIds };
@@ -1633,7 +1651,7 @@ const make = Effect.gen(function* () {
           const grant = grantFromRow(matching);
           if (matching.bot_thread_id !== input.botThreadId) {
             if (grant === null) return { source: "not_found" as const, grant: null };
-            if (grant.kind === "owner") {
+            if (grant.kind === "owner" || grant.kind === "unrequested") {
               const crossBot: MergeTaskGrant = { kind: "unrequested" };
               return { source: "worker" as const, grant: crossBot };
             }

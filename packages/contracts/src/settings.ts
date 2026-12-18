@@ -1646,6 +1646,12 @@ export const ServerSettings = Schema.Struct({
   nukoBoxDailySpendStopUsd: NukoBoxDailySpendStopUsd.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_NUKO_BOX_DAILY_SPEND_STOP_USD)),
   ),
+  /**
+   * nuko: a Bot's own worker that fixes a bug a client, user or Sentry reported may merge without
+   * the owner once it passes the merge gate. Off, such fixes wait for the owner's Yes like other
+   * work the owner did not ask for.
+   */
+  nukoBugFixAutoMerge: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
 
   enableAgentDeviceAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Enabling the Device panel must not grant providers device control. */
@@ -2415,6 +2421,7 @@ export const ServerSettingsPatch = Schema.Struct({
   // nuko: worker box launch limits, patched from owner settings.
   nukoBoxMaxLive: Schema.optionalKey(NukoBoxMaxLive),
   nukoBoxDailySpendStopUsd: Schema.optionalKey(NukoBoxDailySpendStopUsd),
+  nukoBugFixAutoMerge: Schema.optionalKey(Schema.Boolean), // nuko:
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
   requireConnectDeviceApproval: Schema.optionalKey(Schema.Boolean),

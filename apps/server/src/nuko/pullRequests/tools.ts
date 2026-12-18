@@ -14,6 +14,7 @@ import * as BotService from "../../bots/BotService.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
@@ -82,13 +83,25 @@ const MergeCheckParameters = Schema.Struct({
   environmentId: Schema.optional(EnvironmentId).annotate({
     description: "That worker's linked machine environmentId, when it ran on another machine.",
   }),
+  bugFix: Schema.optional(
+    Schema.Struct({
+      source: Schema.Literals(["client", "user", "sentry"]),
+      report: Text.annotate({
+        description:
+          "The report: a Sentry issue link, or who reported the bug and where, with their words.",
+      }),
+    }),
+  ).annotate({
+    description:
+      "Only when the pull request fixes a real bug a client, a user or Sentry reported: who reported it and the report.",
+  }),
 });
 
 export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
-  description: `Before a worker's pull request merges: whether {{owner's}} standing approval covers it. It may merge without {{them}} only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, DNS, database schema or production config. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. Otherwise it waits for {{owner's}} Yes / No.`,
+  description: `Before a worker's pull request merges: whether {{owner's}} standing approval covers it. It may merge without {{them}} only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, DNS, database schema or production config. Work {{owner}} did not ask for also waits, except your own worker's fix for a reported bug (pass bugFix) while {{their}} bug-fix setting is on. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. Otherwise it waits for {{owner's}} Yes / No.`,
   parameters: MergeCheckParameters,
   success: Schema.Struct({
     pullRequest: Schema.Struct({
@@ -100,7 +113,14 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
     }),
     autoMerge: Schema.Boolean,
     grantStatus: Schema.optional(
-      Schema.Literals(["owner_task", "chief_of_staff", "standing_only", "unrequested", "withheld"]),
+      Schema.Literals([
+        "owner_task",
+        "chief_of_staff",
+        "standing_bugfix",
+        "standing_only",
+        "unrequested",
+        "withheld",
+      ]),
     ),
     reasons: Schema.Array(Schema.String),
     proof: Proof,
@@ -402,7 +422,7 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
     return { kind: "owner", allowedBaseBranches: branches };
   }
   if (openWorkGrant?.kind === "unrequested") {
-    return input.callerIsChief ? { kind: "chief" } : { kind: "unrequested" };
+    return input.callerIsChief ? { kind: "chief" } : openWorkGrant;
   }
   if (
     activeDerived !== undefined &&
@@ -419,14 +439,59 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
 
 const grantStatusOf = (
   grant: MergeTaskGrant | undefined,
-): "owner_task" | "chief_of_staff" | "standing_only" | "unrequested" | "withheld" =>
+):
+  | "owner_task"
+  | "chief_of_staff"
+  | "standing_bugfix"
+  | "standing_only"
+  | "unrequested"
+  | "withheld" =>
   grant === undefined
     ? "standing_only"
     : grant.kind === "owner"
       ? "owner_task"
       : grant.kind === "chief"
         ? "chief_of_staff"
-        : grant.kind;
+        : grant.kind === "bugfix"
+          ? "standing_bugfix"
+          : grant.kind;
+
+const bugFixAutoMergeOn = Effect.gen(function* () {
+  const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  if (Option.isNone(settings)) return true;
+  return yield* settings.value.getSettings.pipe(
+    Effect.map((value) => value.nukoBugFixAutoMerge),
+    Effect.orElseSucceed(() => false),
+  );
+});
+
+const applyBugFixGrant = Effect.fn("Nuko.applyBugFixGrant")(function* (
+  grant: MergeTaskGrant | undefined,
+  bugFix: (typeof MergeCheckParameters.Type)["bugFix"],
+): Effect.fn.Return<{ readonly grant: MergeTaskGrant | undefined; readonly reason?: string }> {
+  if (grant?.kind !== "unrequested") return { grant };
+  if (bugFix === undefined) {
+    return {
+      grant,
+      reason:
+        "It is not marked as a fix for a bug a client, a user or Sentry reported (bugFix), so the bug-fix approval does not cover it.",
+    };
+  }
+  if (grant.botStarted !== true) {
+    return {
+      grant,
+      reason:
+        "The bug-fix approval covers only work your own worker started, and Nuko's record of this pull request does not show that.",
+    };
+  }
+  if (!(yield* bugFixAutoMergeOn)) {
+    return {
+      grant,
+      reason: renderOwnerText("{{Owner's}} bug-fix merge setting is off."),
+    };
+  }
+  return { grant: { kind: "bugfix" } };
+});
 
 const normalizePrUrlKey = (url: string) => url.trim().replace(/\/+$/u, "").toLowerCase();
 
@@ -479,6 +544,8 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
       taskGrant = canonical;
     }
   }
+  const bugFixGrant = yield* applyBugFixGrant(taskGrant, input.bugFix);
+  taskGrant = bugFixGrant.grant;
   const grantStatus = grantStatusOf(taskGrant);
   const gate = nukoMergeGate({
     ...facts,
@@ -502,16 +569,23 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     },
     autoMerge: gate.autoMerge,
     grantStatus,
-    reasons: gate.reasons,
+    reasons:
+      bugFixGrant.reason === undefined ? gate.reasons : [...gate.reasons, bugFixGrant.reason],
     proof: input.proof,
     next: gate.autoMerge
-      ? taskGrant?.kind === "chief"
-        ? renderOwnerText(
-            "As chief of staff, your approval covers it. Merge automatically without asking {{owner}} (pull_request_merge with expectedHeadSha set to headSha), then call t3_bot_merge_recheck with headSha, baseSha, baseRef, the method you merged with, and merged true when the merge answered merged, before you report it merged. Report merged, installed and verified as separate states in one short batched line afterward, never a card per PR.",
-          )
-        : renderOwnerText(
-            "{{Owner's}} approval covers it. Merge automatically without asking {{owner}} (pull_request_merge with expectedHeadSha set to headSha), then call t3_bot_merge_recheck with headSha, baseSha, baseRef, the method you merged with, and merged true when the merge answered merged, before you report it merged. Report merged, installed and verified as separate states in one short batched line afterward, never a card per PR.",
-          )
+      ? renderOwnerText(
+          `${
+            taskGrant?.kind === "chief"
+              ? "As chief of staff, your approval covers it."
+              : taskGrant?.kind === "bugfix"
+                ? "{{Owner's}} standing approval for reported bug fixes covers it."
+                : "{{Owner's}} approval covers it."
+          } Merge automatically without asking {{owner}} (pull_request_merge with expectedHeadSha set to headSha), then call t3_bot_merge_recheck with headSha, baseSha, baseRef, the method you merged with, and merged true when the merge answered merged, before you report it merged.${
+            taskGrant?.kind === "bugfix"
+              ? " Then release it the project's usual way without asking: deploy it to production, publish it by OTA, or submit a store build when an OTA cannot carry it. Your reply to whoever reported the bug still waits for {{their}} Send, and changes to accounts, billing, DNS, payment settings or database migrations still wait for {{them}}."
+              : ""
+          } Report merged, installed and verified as separate states in one short batched line afterward, never a card per PR.`,
+        )
       : waitsForOwner(),
   };
 });
