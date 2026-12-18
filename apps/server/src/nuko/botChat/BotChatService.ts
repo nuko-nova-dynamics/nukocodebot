@@ -656,6 +656,7 @@ const parseDraft = (json: string | null): NukoBotDraft | null =>
 const sameDraft = (left: NukoBotDraft, right: NukoBotDraft) =>
   left.kind === right.kind &&
   left.to === right.to &&
+  left.from === right.from &&
   left.subject === right.subject &&
   left.body === right.body &&
   nukoDraftSameMail(left.mail, right.mail);
@@ -738,7 +739,7 @@ const draftAnswer = (
   if (draft.mail === undefined || sent.mail === undefined) {
     if (sent.mail !== undefined) return "That draft has no mail fields to send.";
     if (sent.to !== draft.to) return "The draft's recipient cannot change.";
-    return { option: answer.option, draft: sent };
+    return { option: answer.option, draft: nukoDraftWithEdit(draft, nukoDraftEditOf(sent)) };
   }
   const mailRefused = nukoDraftMailRefusal(draft.mail, sent.mail);
   if (mailRefused !== null) return mailRefused;

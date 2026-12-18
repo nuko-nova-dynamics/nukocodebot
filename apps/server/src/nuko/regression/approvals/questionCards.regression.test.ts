@@ -317,7 +317,13 @@ it.effect(
         botThreadId: reporterId,
         question: "Send this email?",
         options: [{ label: "Send" }, { label: "Discard" }],
-        draft: { kind: "email", to: "a@example.com", subject: "Hi", body: "Hello" },
+        draft: {
+          kind: "email",
+          to: "a@example.com",
+          from: "alex@example.com",
+          subject: "Hi",
+          body: "Hello",
+        },
         runId: null,
       });
       const { questionId: rsiCardId } = yield* chat.ask({
@@ -891,7 +897,13 @@ it.effect(
         nukoBotAskAction({
           question: "Send this email?",
           options: [{ label: "Send" }, { label: "Discard" }],
-          draft: { kind: "email", to: "client@example.com", subject: "Update", body: "Ready." },
+          draft: {
+            kind: "email",
+            to: "client@example.com",
+            from: "alex@example.com",
+            subject: "Update",
+            body: "Ready.",
+          },
         }),
       );
       const draftId = draftAsk.nukoChat!.questionId;
@@ -979,7 +991,13 @@ it.effect(
         nukoBotAskAction({
           question: "Send newer owner-only draft?",
           options: [{ label: "Send" }, { label: "Discard" }],
-          draft: { kind: "email", to: "team@example.com", subject: "Status", body: "FYI." },
+          draft: {
+            kind: "email",
+            to: "team@example.com",
+            from: "alex@example.com",
+            subject: "Status",
+            body: "FYI.",
+          },
         }),
       );
       const newerDraftStored = yield* chat.delivery.find(newerDraft.nukoChat!.questionId);

@@ -53,6 +53,7 @@ vi.mock(import("./draftFileUpload"), () => ({
 const draft: NukoBotDraft = {
   kind: "email",
   to: "dana@acme.example",
+  from: "support@acme.example",
   subject: "Sunday livestream",
   body: "Hi Dana,\n\nYes, the new booth works for Sunday.\n\nAlex",
 };
@@ -225,6 +226,7 @@ describe("Bot draft card", () => {
   it("sends the draft with Alex's edits, then shows what was sent", async () => {
     await using ctx = await openDraftChat("bot-draft-send", draftCard("draft-send"));
     await expect.element(page.getByText("dana@acme.example")).toBeVisible();
+    await expect.element(page.getByText("support@acme.example")).toBeVisible();
     const body = page.getByRole("textbox", { name: "Email body" });
     await expect.element(body).toHaveValue(draft.body);
 

@@ -117,6 +117,7 @@ export const nukoDraftSubjectKey = (subjectKey: string, draft: NukoBotDraft): st
     draft.body,
     // Absent for drafts the Bot sends, so their keys stay what they were.
     ...(draft.mail === undefined ? [] : [draft.mail]),
+    ...(draft.from === undefined ? [] : [{ from: draft.from }]),
   ]);
   let hash = 0xcbf29ce484222325n;
   for (const byte of new TextEncoder().encode(text)) {

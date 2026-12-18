@@ -567,6 +567,7 @@ describe("AlreadyHandled advisory hooks (PR 4)", () => {
         draft: {
           kind: "email" as const,
           to: "mateo@example.com",
+          from: "alex@example.com",
           subject: "Re: Northwind Logistics June customs forms",
           body: "Mateo forwarded 3 Northwind Logistics emails about June customs forms.",
         },

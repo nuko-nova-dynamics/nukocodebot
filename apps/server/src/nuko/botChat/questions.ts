@@ -114,7 +114,7 @@ function nukoSentDraftText(
           : `${owner.Name} did not change it. Send it exactly as written below, once.`;
   const fields =
     sent.mail === undefined
-      ? `To: ${sent.to}`
+      ? `${sent.from === undefined ? "" : `From: ${sent.from}\n`}To: ${sent.to}`
       : [
           `From: ${sent.mail.from.address}`,
           ...(sent.mail.to.length === 0 ? [] : [`To: ${sent.mail.to.join(", ")}`]),

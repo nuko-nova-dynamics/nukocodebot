@@ -197,8 +197,6 @@ export class NukoDraftMail extends Context.Service<
       botThreadId: ThreadId,
       threadId: string,
     ) => Effect.Effect<NukoPinnedReply, string>;
-    /** Whether the Bot has a Behest server Nuko can send through. */
-    readonly available: (botThreadId: ThreadId) => Effect.Effect<boolean>;
     readonly port: NukoDraftMailPort;
   }
 >()("t3/nuko/behest/draftMail/NukoDraftMail") {}
@@ -340,9 +338,6 @@ export const make = Effect.gen(function* () {
     }
     return { mailboxId: found.mailboxId, address: found.address };
   });
-
-  const available = (botThreadId: ThreadId) =>
-    endpointOf(botThreadId).pipe(Effect.map((endpoint) => endpoint !== null));
 
   const addressText = (value: unknown) => {
     const address = recordOrEmpty(value);
@@ -630,7 +625,7 @@ export const make = Effect.gen(function* () {
     }),
   };
 
-  return NukoDraftMail.of({ mailboxes, contacts, fromMailbox, pinReply, available, port });
+  return NukoDraftMail.of({ mailboxes, contacts, fromMailbox, pinReply, port });
 });
 
 export const layer = Layer.effect(NukoDraftMail, make).pipe(Layer.provide(FetchHttpClient.layer));

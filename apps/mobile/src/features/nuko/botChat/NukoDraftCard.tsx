@@ -233,6 +233,16 @@ function DraftEditorSheet(props: {
             contentContainerClassName="grow gap-3 px-4"
             contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) }}
           >
+            {props.edit.mail === undefined && props.draft.from !== undefined ? (
+              <View className="flex-row items-baseline gap-3 px-1">
+                <Text className="font-sans text-xs text-foreground-muted">
+                  <T context="label on a Bot's email draft card: the address it goes from">From</T>
+                </Text>
+                <Text selectable className="min-w-0 flex-1 font-sans text-[15px] text-foreground">
+                  {props.draft.from}
+                </Text>
+              </View>
+            ) : null}
             {props.edit.mail === undefined ? (
               <View className="flex-row items-baseline gap-3 px-1">
                 <Text className="font-sans text-xs text-foreground-muted">
@@ -893,6 +903,16 @@ export function NukoDraftCard(props: {
         )}
         {shown.mail === undefined ? null : <DraftMailRows mail={shown.mail} muted={struck} />}
         <View className="gap-1 px-1">
+          {shown.mail !== undefined || shown.from === undefined ? null : (
+            <View className="flex-row items-baseline gap-3">
+              <Text className="w-14 font-sans text-xs text-foreground-muted">
+                <T context="label on a Bot's email draft card: the address it goes from">From</T>
+              </Text>
+              <Text selectable className="min-w-0 flex-1 font-sans text-[15px] text-foreground">
+                {shown.from}
+              </Text>
+            </View>
+          )}
           {shown.mail !== undefined ? null : (
             <View className="flex-row items-baseline gap-3">
               <Text className="w-14 font-sans text-xs text-foreground-muted">

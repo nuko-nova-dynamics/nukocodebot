@@ -483,6 +483,14 @@ export function NukoDraftCard(props: {
       {context === undefined ? null : <DraftContextLine context={context} />}
       {shown.mail === undefined ? (
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1.5 text-sm">
+          {shown.from === undefined ? null : (
+            <>
+              <dt className="text-xs text-muted-foreground">
+                <T context="label on a Bot's email draft card: the address it goes from">From</T>
+              </dt>
+              <dd className="min-w-0 text-foreground wrap-anywhere">{shown.from}</dd>
+            </>
+          )}
           <dt className="text-xs text-muted-foreground">
             <T context="label on a Bot's email or message draft card: who gets it">To</T>
           </dt>

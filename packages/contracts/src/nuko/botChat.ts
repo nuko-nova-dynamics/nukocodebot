@@ -158,6 +158,7 @@ export const NukoBotDraft = Schema.Struct({
     Schema.isMaxLength(NUKO_BOT_DRAFT_TO_MAX_CHARS),
     OneLine,
   ),
+  from: Schema.optional(DraftAddress),
   subject: Schema.optional(
     Schema.String.check(Schema.isMaxLength(NUKO_BOT_DRAFT_SUBJECT_MAX_CHARS), OneLine),
   ),
