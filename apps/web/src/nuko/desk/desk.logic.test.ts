@@ -207,6 +207,34 @@ describe("buildDeskQueue with a linked worker's shell", () => {
       queue.map((entry) => [entry.kind, entry.worker?.id ?? null, entry.since, entry.machine]),
     ).toEqual([["question", "thread-asking", "2026-11-01T14:00:00.000Z", "the Mac"]]);
   });
+
+  it("lists a worker that waits only on the owner's sign-in by what it waits for", () => {
+    const signIn = work("sign-in", { state: "needsInput" });
+    const scout = shell("scout", { bot: true, openWork: [signIn] });
+    const worker = {
+      ...shell("thread-sign-in", { environment: MAC, under: "scout" }),
+      hasPendingUserInput: true,
+      pendingUserInputAt: "2026-11-01T15:00:00.000Z",
+      pendingBackgroundTasks: [
+        {
+          kind: "command",
+          taskId: "login",
+          description: "Sign the acme CLI in",
+          awaited: true,
+          needsUserAction: true,
+          needsUserActionAt: "2026-11-01T15:00:00.000Z",
+        },
+      ],
+    } as EnvironmentThreadShell;
+    const queue = buildDeskQueue({
+      items: [],
+      groups: groupBots([scout, worker]),
+      shellByKey: shellsByKey([scout, worker]),
+    });
+    expect(
+      queue.map((entry) => [entry.kind, entry.waitingOn, entry.since, entry.work?.thread.threadId]),
+    ).toEqual([["action", "Sign the acme CLI in", "2026-11-01T15:00:00.000Z", worker.id]]);
+  });
 });
 
 describe("buildMovingNow", () => {

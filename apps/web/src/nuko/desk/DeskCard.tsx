@@ -137,6 +137,14 @@ function useStatement(item: Item): string {
       return gt`${plural({ count: item.toolsCount ?? 1 }, { one: part`A skill or tool needs you`, other: part`${{ count: item.toolsCount ?? 1 }} skills or tools need you` })}`;
     case "work":
       return gt`${{ title: item.work?.title ?? "" }} waits for your input`;
+    case "action":
+      if (item.waitingOn === undefined)
+        return worker === null
+          ? gt`Waiting on you to finish a step`
+          : gt`${{ title: worker.title }} waits on you to finish a step`;
+      return worker === null
+        ? gt`Waiting on you: ${{ task: item.waitingOn }}`
+        : gt`${{ title: worker.title }} waits on you: ${{ task: item.waitingOn }}`;
     case "message":
       return gt`Sent you a message`;
     // Until the Bot's chat loads the card itself.
@@ -700,7 +708,8 @@ function openChatTarget(item: Item): ScopedThreadRef {
   return (
     item.work?.thread ??
     item.approval?.thread ??
-    (item.worker !== null && (item.kind === "approval" || item.kind === "question")
+    (item.worker !== null &&
+    (item.kind === "approval" || item.kind === "question" || item.kind === "action")
       ? scopeThreadRef(item.worker.environmentId, item.worker.id)
       : botRefOf(item))
   );

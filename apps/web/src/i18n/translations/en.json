@@ -23802,6 +23802,10 @@
       }
     ]
   ],
+  "a8a4dbadefd390b7": "Waiting on you to finish a step",
+  "e241f2865fdbf342": [["title"], " waits on you to finish a step"],
+  "d30c670189cc5b78": ["Waiting on you: ", ["task"]],
+  "22458a5647a195f6": [["title"], " waits on you: ", ["task"]],
   "d7261666e626be75": [["title"], " needs an approval"],
   "c512694b40d51a5c": [["title"], " has a guest message"],
   "c244fa3b96e813e3": [["title"], " asks you something"],

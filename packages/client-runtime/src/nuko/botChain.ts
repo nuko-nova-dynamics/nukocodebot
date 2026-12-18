@@ -29,6 +29,7 @@ import type { AtomCommand } from "../state/runtime.ts";
 import type { createOptimisticThreadLifecycle } from "../state/threadLifecycle.ts";
 import { type BotGroups, botWorkersBoard } from "../state/threadGrouping.ts";
 import type { BotWorkerRequest } from "../state/threadRequests.ts";
+import { waitsOnlyOnUserAction } from "../state/threadStatus.ts";
 
 type ChainThread = Pick<EnvironmentThreadShell, "environmentId" | "id" | "botConfig" | "lineage">;
 
@@ -200,7 +201,16 @@ export interface NukoNeedsYouItem<T> {
    * `routine`: a routine change of the Bot's that runs faster than hourly, waiting for approval.
    * `unreported`: work of the Bot that finished long ago and that it never reported.
    */
-  readonly kind: "approval" | "question" | "guest" | "message" | "routine" | "unreported" | "tools";
+  readonly kind:
+    | "approval"
+    | "question"
+    | "action"
+    | "guest"
+    | "message"
+    | "routine"
+    | "unreported"
+    | "tools";
+  readonly waitingOn?: string;
   /** For `tools`, one item per Bot: how many of its own skills and tools need the user. */
   readonly toolsCount?: number;
   /** The routine that waits, for `routine`. */
@@ -245,8 +255,27 @@ type WaitingThread = Pick<
   | "hasPendingUserInput"
   | "pendingSubagentRequest"
   | "pendingGuestMessageCount"
+  | "pendingBackgroundTasks"
+  | "pendingUserInputAt"
   | "updatedAt"
 > & { readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest"> };
+
+export function nukoUserActionWait(
+  thread: WaitingThread,
+): Pick<NukoNeedsYouItem<unknown>, "since" | "waitingOn"> | null {
+  if (!thread.hasPendingUserInput || !waitsOnlyOnUserAction(thread)) return null;
+  let newest: { readonly at: string; readonly description: string | undefined } | null = null;
+  for (const task of thread.pendingBackgroundTasks ?? []) {
+    if (task.needsUserAction !== true) continue;
+    const at = task.needsUserActionAt ?? "";
+    if (newest === null || at > newest.at) newest = { at, description: task.description?.trim() };
+  }
+  const waitingOn = newest?.description;
+  return {
+    since: thread.pendingUserInputAt ?? thread.updatedAt,
+    ...(waitingOn === undefined || waitingOn.length === 0 ? {} : { waitingOn }),
+  };
+}
 
 const requestTime = (thread: WaitingThread) => {
   const request = thread.source?.pendingRuntimeRequest;
@@ -261,9 +290,11 @@ const requestTime = (thread: WaitingThread) => {
 function waitingOn(
   thread: WaitingThread,
   asWorker: boolean,
-): Pick<NukoNeedsYouItem<unknown>, "kind" | "since"> | null {
+): Pick<NukoNeedsYouItem<unknown>, "kind" | "since" | "waitingOn"> | null {
   if (thread.hasPendingApprovals && !asWorker)
     return { kind: "approval", since: requestTime(thread) };
+  const wait = nukoUserActionWait(thread);
+  if (wait !== null) return { kind: "action", ...wait };
   if (thread.hasPendingUserInput) return { kind: "question", since: requestTime(thread) };
   if (thread.pendingSubagentRequest != null) {
     return {
@@ -335,14 +366,15 @@ export function nukoNeedsYou<T extends EnvironmentThreadShell>(
   }
   for (const bot of groups.bots) {
     const key = keyOf(bot);
-    const own = waitingOn(bot, false);
+    const cards = questionsWaiting.find(
+      (waiting) => waiting.environmentId === bot.environmentId && waiting.threadId === bot.id,
+    );
+    const wait = waitingOn(bot, false);
+    const own = wait?.kind === "action" && cards?.newest != null ? null : wait;
     const unread = own === null ? nukoUnreadBotMessage(bot) : null;
     if (own !== null) items.push({ key, bot, worker: null, ...own });
     else if (unread !== null)
       items.push({ key, bot, worker: null, kind: "message", since: unread });
-    const cards = questionsWaiting.find(
-      (waiting) => waiting.environmentId === bot.environmentId && waiting.threadId === bot.id,
-    );
     // Question cards wait in the Bot's chat; a pending request of its own is listed above.
     if (cards !== undefined && own?.kind !== "question") {
       const questionId = cards.newest?.questionId ?? cards.failedCard?.questionId;

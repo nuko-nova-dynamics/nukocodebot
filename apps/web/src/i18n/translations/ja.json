@@ -23036,6 +23036,10 @@
       }
     ]
   ],
+  "a8a4dbadefd390b7": "Waiting on you to finish a step",
+  "e241f2865fdbf342": [["title"], " waits on you to finish a step"],
+  "d30c670189cc5b78": ["Waiting on you: ", ["task"]],
+  "22458a5647a195f6": [["title"], " waits on you: ", ["task"]],
   "d7261666e626be75": [["title"], " の承認が必要"],
   "c512694b40d51a5c": [["title"], " にゲストのメッセージがあります"],
   "c244fa3b96e813e3": [["title"], " から質問があります"],

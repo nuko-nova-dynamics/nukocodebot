@@ -13,6 +13,7 @@ import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivity";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { NUKO_USER_ACTION_WAIT_RULE } from "@t3tools/shared/nuko/backgroundWait"; // nuko:
 import {
   isOrchestrationV2WorkActive,
   defaultInstanceIdForDriver,
@@ -955,8 +956,7 @@ interface ActiveCursorTurn {
 
 type CursorTurnUsage = NonNullable<Extract<InteractionUpdate, { type: "turn-ended" }>["usage"]>;
 
-const CURSOR_BACKGROUND_WAIT_INSTRUCTIONS =
-  'To wait for a background shell you started (tests, a build), call `t3_background_wait` with `taskIds: ["<shellId or pid>"]` (as strings) before you end your turn. It returns at once, and T3 wakes you when the shell exits. If it ends only after the user acts, such as approving a sign-in link you sent, also pass `needsUserAction: true`. Do not mark work you leave running, or PRs.';
+const CURSOR_BACKGROUND_WAIT_INSTRUCTIONS = `To wait for a background shell you started (tests, a build), call \`t3_background_wait\` with \`taskIds: ["<shellId or pid>"]\` (as strings) before you end your turn. It returns at once, and T3 wakes you when the shell exits. ${NUKO_USER_ACTION_WAIT_RULE} Do not mark work you leave running, or PRs.`; // nuko:
 
 const BACKGROUND_SHELL_DETAIL_COMMAND_MAX_LENGTH = 200;
 

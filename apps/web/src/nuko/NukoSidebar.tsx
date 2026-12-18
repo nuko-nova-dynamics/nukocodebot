@@ -302,24 +302,32 @@ function NeedsYouRow(props: {
           ? gt`${{ title: props.item.openWork?.title ?? "" }} finished, not reported`
           : kind === "tools"
             ? gt`${plural({ count: props.item.toolsCount ?? 1 }, { one: part`A skill or tool needs you`, other: part`${{ count: props.item.toolsCount ?? 1 }} skills or tools need you` })}`
-            : worker !== null
-              ? kind === "approval"
-                ? gt`${{ title: worker.title }} needs an approval`
-                : kind === "guest"
-                  ? gt`${{ title: worker.title }} has a guest message`
-                  : gt`${{ title: worker.title }} asks you something`
-              : kind === "approval"
-                ? gt`Needs an approval`
-                : kind === "guest"
-                  ? gt`Has a guest message`
-                  : kind === "message"
-                    ? gt`Sent you a message`
-                    : gt`Asks you something`));
-  // A worker's approval opens the worker, where every choice the request offers is shown;
-  // unreported work opens the thread that did it.
+            : kind === "action"
+              ? props.item.waitingOn === undefined
+                ? worker === null
+                  ? gt`Waiting on you to finish a step`
+                  : gt`${{ title: worker.title }} waits on you to finish a step`
+                : worker === null
+                  ? gt`Waiting on you: ${{ task: props.item.waitingOn }}`
+                  : gt`${{ title: worker.title }} waits on you: ${{ task: props.item.waitingOn }}`
+              : worker !== null
+                ? kind === "approval"
+                  ? gt`${{ title: worker.title }} needs an approval`
+                  : kind === "guest"
+                    ? gt`${{ title: worker.title }} has a guest message`
+                    : gt`${{ title: worker.title }} asks you something`
+                : kind === "approval"
+                  ? gt`Needs an approval`
+                  : kind === "guest"
+                    ? gt`Has a guest message`
+                    : kind === "message"
+                      ? gt`Sent you a message`
+                      : gt`Asks you something`));
+  // A worker's approval opens the worker, where every choice the request offers is shown, and a
+  // worker's wait opens the worker, which says what to do; unreported work opens its thread.
   const opens =
     props.item.openWork?.thread ??
-    (kind === "approval" && worker !== null
+    ((kind === "approval" || kind === "action") && worker !== null
       ? scopeThreadRef(worker.environmentId, worker.id)
       : scopeThreadRef(bot.environmentId, bot.id));
   return (
@@ -342,7 +350,7 @@ function NeedsYouRow(props: {
             </span>
             <span
               className={
-                props.item.question === undefined
+                props.item.question === undefined && props.item.waitingOn === undefined
                   ? "truncate text-xs text-sidebar-muted-foreground"
                   : "line-clamp-3 text-xs text-sidebar-muted-foreground"
               }
