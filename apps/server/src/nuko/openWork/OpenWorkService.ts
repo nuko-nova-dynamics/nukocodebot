@@ -647,7 +647,7 @@ const make = Effect.gen(function* () {
           };
     }
     if (row.by_owner === OPEN_WORK_BY_OWNER) return { kind: "owner", allowedBaseBranches: [] };
-    if (row.by_owner === OPEN_WORK_NOT_OWNER) return { kind: "unrequested" };
+    if (row.by_owner === OPEN_WORK_NOT_OWNER) return { kind: "unrequested", botStarted: true };
     return null;
   };
 
@@ -1589,7 +1589,13 @@ const make = Effect.gen(function* () {
             return { source: "pr_binding" as const, grant: allowed, localThreadIds };
           }
           if (grants.some((grant) => grant.kind === "unrequested" || grant.kind === "owner")) {
-            const unrequested: MergeTaskGrant = { kind: "unrequested" };
+            const ownStarted =
+              grants.length === currentRows.length &&
+              currentRows.every((row) => row.bot_thread_id === input.botThreadId) &&
+              grants.every((grant) => grant.kind === "unrequested" && grant.botStarted === true);
+            const unrequested: MergeTaskGrant = ownStarted
+              ? { kind: "unrequested", botStarted: true }
+              : { kind: "unrequested" };
             return { source: "pr_binding" as const, grant: unrequested, localThreadIds };
           }
           return { source: "pr_binding" as const, grant: null, localThreadIds };
@@ -1633,7 +1639,7 @@ const make = Effect.gen(function* () {
           const grant = grantFromRow(matching);
           if (matching.bot_thread_id !== input.botThreadId) {
             if (grant === null) return { source: "not_found" as const, grant: null };
-            if (grant.kind === "owner") {
+            if (grant.kind === "owner" || grant.kind === "unrequested") {
               const crossBot: MergeTaskGrant = { kind: "unrequested" };
               return { source: "worker" as const, grant: crossBot };
             }

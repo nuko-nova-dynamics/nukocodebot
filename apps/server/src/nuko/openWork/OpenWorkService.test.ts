@@ -1608,3 +1608,51 @@ it.effect(
       );
     }).pipe(provideSql),
 );
+
+it.effect("marks work a Bot started itself, and only for that Bot", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const w = world();
+    const chief = ThreadId.make("thread-chief-bugfix");
+    const at = iso(START);
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO nuko_open_work
+          (id, bot_thread_id, environment_id, thread_id, run_id, title, by_owner, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
+          VALUES ('ow-crash', ${bot}, '', 'worker-crash', 'run-crash', 'Fix the crash', 0, NULL, 1, 'running', 1, ${at}, ${at}, ${at})`;
+        yield* sql`INSERT INTO nuko_open_work_pull_requests
+          (thread_id, pr_key, linked_at, item_id, round, run_id, host_open, project_id, link_identity, origin_event_id, assignment_generation)
+          VALUES ('worker-crash', 'github.com:acme/app#768', ${at}, 'ow-crash', 1, 'run-crash', 1, 'proj', ${JSON.stringify(["github.com", "acme/app", 768, "https://github.com/acme/app/pull/768"])}, 'ev-crash', 1)`;
+        const pullRequestUrl = "https://github.com/acme/app/pull/768";
+        const workerThreadId = ThreadId.make("worker-crash");
+
+        const own = { kind: "unrequested" as const, botStarted: true as const };
+        assert.deepStrictEqual(
+          (yield* service.resolveMergeGrant!({ botThreadId: bot, pullRequestUrl })).grant,
+          own,
+        );
+        assert.deepStrictEqual(
+          (yield* service.resolveMergeGrant!({ botThreadId: bot, workerThreadId })).grant,
+          own,
+        );
+        const otherBotsView = { kind: "unrequested" as const };
+        assert.deepStrictEqual(
+          (yield* service.resolveMergeGrant!({
+            botThreadId: chief,
+            pullRequestUrl,
+            includeAllBots: true,
+          })).grant,
+          otherBotsView,
+        );
+        assert.deepStrictEqual(
+          (yield* service.resolveMergeGrant!({
+            botThreadId: chief,
+            workerThreadId,
+            includeAllBots: true,
+          })).grant,
+          otherBotsView,
+        );
+      }),
+    );
+  }).pipe(provideSql),
+);

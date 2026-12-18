@@ -43,7 +43,8 @@ export type MergeTaskGrant =
       readonly grantedAtMs?: number | undefined;
     }
   | { readonly kind: "chief" }
-  | { readonly kind: "unrequested" }
+  | { readonly kind: "bugfix" }
+  | { readonly kind: "unrequested"; readonly botStarted?: true | undefined }
   | { readonly kind: "withheld"; readonly grantedAtMs?: number | undefined };
 
 export interface MergeGateInput {
@@ -608,7 +609,11 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   if (sensitive.length > 0) {
     const areas = [...new Set(sensitive.map((file) => file.area))];
     reasons.push(
-      `It touches ${areas.join(", ")}: ${sensitive.map((file) => file.path).join(", ")}.`,
+      `It touches ${areas.join(", ")}: ${sensitive.map((file) => file.path).join(", ")}.${
+        input.taskGrant?.kind === "bugfix"
+          ? renderOwnerText(" A bug fix that touches these still waits for {{owner}}.")
+          : ""
+      }`,
     );
   }
   if (input.proof.checks.length === 0) reasons.push("The proof lists no tests or checks that ran.");

@@ -15,6 +15,7 @@ import {
 } from "../components/settings/settingsLayout";
 import { useSettingsScope } from "../components/settings/SettingsScopeContext";
 import { commitNumberFieldOnEnter } from "../components/settings/commitNumberFieldOnEnter";
+import { ScopedSwitch } from "../components/settings/ScopedSwitch";
 import { useSearchableSetting } from "../components/settings/settingsSearch";
 import {
   useScopedSettings,
@@ -117,10 +118,34 @@ export function NukoOwnerSettings() {
           </Select>
         }
       />
+      <BugFixAutoMergeRow />
       <BotSkillListingBudgetRow />
       <BoxMaxLiveRow />
       <BoxDailySpendStopRow />
     </SettingsSection>
+  );
+}
+
+function BugFixAutoMergeRow() {
+  const gt = useGT();
+  const setting = useSearchableSetting();
+  const enabled = useScopedSettings((settings) => settings.nukoBugFixAutoMerge);
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["nukoBugFixAutoMerge"]}
+      {...setting("nuko-bug-fix-auto-merge")}
+      description={gt`A Bot may merge and release its worker's fix for a bug a client, a user or Sentry reported once Codex review and CI pass, without asking you. Changes to auth, billing, DNS, database schema or production config still wait for you.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["nukoBugFixAutoMerge"]}
+          checked={enabled}
+          aria-label={gt`Bots merge reported bug fixes`}
+          onCheckedChange={(checked) => updateSettings({ nukoBugFixAutoMerge: Boolean(checked) })}
+        />
+      }
+    />
   );
 }
 
