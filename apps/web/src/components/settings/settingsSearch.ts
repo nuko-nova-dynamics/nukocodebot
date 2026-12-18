@@ -1075,7 +1075,7 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("bots owner pronouns he she they")],
   },
   {
-    id: "nuko-bug-fix-auto-merge",
+    id: "nuko-bug-fix-auto-merge", // nuko:
     title: msg("Bots merge reported bug fixes"),
     to: "/settings/threads",
     scope: "environment",
