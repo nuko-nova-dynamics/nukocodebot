@@ -664,8 +664,8 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       const reply = parts.length === 0 ? undefined : parts.join("\n\n");
       if (reply !== undefined && sentToAsker(asker).some((text) => plain(text) === plain(reply)))
         return;
-      const text = textFor(asker, reply, progress);
-      if (asker.environmentId !== undefined) return yield* deliverLinked(asker, text);
+      const answered = textFor(asker, reply, progress);
+      if (asker.environmentId !== undefined) return yield* deliverLinked(asker, answered);
       const recipientId = asker.threadId;
       const recipient = yield* threads.getThreadShell(recipientId);
       if (
@@ -680,9 +680,12 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       // watches, so an answer pushed after each of their messages would only repeat itself.
       if (!nukoIsBot(recipient) && recipient.groupedUnderThreadId === bot.id) return;
       // One id per run and recipient, so a retried or replayed effect sends it once.
-      const prefix =
-        ownerRelay && nukoIsBot(recipient) ? NUKO_OWNER_RELAY_PREFIX : "nuko-bot-reply:";
+      const relayed = ownerRelay && nukoIsBot(recipient);
+      const prefix = relayed ? NUKO_OWNER_RELAY_PREFIX : "nuko-bot-reply:";
       const id = MessageId.make(`${prefix}${runId}:${recipientId}`);
+      const text = relayed
+        ? `${answered}\n\nNuko: your reply to this goes to ${ownerWords().name}, not to ${bot.title}. To answer ${bot.title}, message it with t3_bot_message.`
+        : answered;
       const { messages: delivered } = yield* threads.getThreadRecords(recipientId, ["messages"], {
         messageIds: [id],
       });

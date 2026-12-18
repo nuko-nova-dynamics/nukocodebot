@@ -103,7 +103,7 @@ describe("nukoDeliverBotReply", () => {
             [
               peer,
               `nuko-bot-reply:owner:${runId}:${peer}`,
-              `SH Example Health's answer to your message:\n\n${restore.text}\n\n${explanation}`,
+              `SH Example Health's answer to your message:\n\n${restore.text}\n\n${explanation}\n\nNuko: your reply to this goes to the user, not to SH Example Health. To answer SH Example Health, message it with t3_bot_message.`,
             ],
           ],
         );
