@@ -183,6 +183,78 @@ export const heartbeatMaintenanceView = Effect.gen(function* () {
   };
 });
 
+export interface PendingCatchUpRoutineFailure {
+  readonly kind: "pending";
+  readonly result: NukoMaintenanceResult;
+  readonly notice: (NukoMaintenanceResult & { readonly kind: "catch-up" }) | null;
+  readonly log: { readonly path: string; readonly text: string } | null;
+}
+
+export type CatchUpRoutineFailurePreparation =
+  | { readonly kind: "already-recorded" }
+  | PendingCatchUpRoutineFailure;
+
+export const prepareCatchUpRoutineFailure = Effect.fn(
+  "NukoMaintenance.prepareCatchUpRoutineFailure",
+)(function* (threadId: ThreadId, startedAt: string, reason: string, restarted = false) {
+  const config = yield* ServerConfig.ServerConfig;
+  const path = yield* Path.Path;
+  const random = yield* SecureRandom.SecureRandom;
+  const at = DateTime.formatIso(yield* DateTime.now);
+  const started = DateTime.makeZonedUnsafe(startedAt, { timeZone: DateTime.zoneMakeLocal() });
+  const night = DateTime.formatIsoDate(started);
+  const cycle = catchUpCycle(started);
+  const directory = path.join(config.baseDir, "catch-up");
+  const last = path.join(directory, "last.json");
+  const prior = yield* readStatus(decodeResult, last);
+  if (
+    prior &&
+    // Six-hour cycle keys from the day nightly cycles began sort after that day's nightly key.
+    (cycleOf(prior).slice(0, 10) > cycle.slice(0, 10) ||
+      (cycleOf(prior) === cycle && prior.status !== "skipped"))
+  )
+    return { kind: "already-recorded" as const };
+
+  // The worker's own attempt record, which another routine run cannot overwrite; attempt.json
+  // is the latest of any run's.
+  const workerAttempt = path.join(
+    directory,
+    "attempts",
+    `${NodeCrypto.createHash("sha256").update(threadId).digest("hex").slice(0, 32)}.json`,
+  );
+  const attempt =
+    (yield* readStatus(decodeResult, workerAttempt)) ??
+    (yield* readStatus(decodeResult, path.join(directory, "attempt.json")));
+  const id = yield* random.uuidV4();
+  const detail = attempt?.threadId === threadId && cycleOf(attempt) === cycle ? attempt : null;
+  const skipped = restarted && detail?.status === "skipped";
+  const logPath = detail?.logPath ?? path.join(directory, `routine-${id}.log`);
+  const result = {
+    id,
+    night,
+    cycle,
+    at,
+    threadId,
+    status: skipped ? ("skipped" as const) : ("failed" as const),
+    step: detail?.step ?? "Run the catch-up routine",
+    reason: skipped
+      ? `The server restarted or stopped the catch-up agent while it waited: ${detail.reason ?? "its last step skipped"}`
+      : // A skip is never why a run failed, so its reason does not stand in for the run's.
+        detail?.status === "skipped"
+        ? reason
+        : (detail?.reason ?? reason),
+    logPath,
+    commit: detail?.commit ?? null,
+    upstream: detail?.upstream ?? { main: null },
+  };
+  return {
+    kind: "pending" as const,
+    result,
+    notice: skipped ? null : { ...result, kind: "catch-up" as const },
+    log: detail === null ? { path: logPath, text: reason } : null,
+  };
+});
+
 /**
  * Records the catch-up routine run's end as the cycle's failure. `restarted` says a server restart
  * or a cancel ended the run: when its agent's latest attempt only skipped (a held lock, a busy
@@ -194,65 +266,116 @@ export const recordCatchUpRoutineFailure = Effect.fn("NukoMaintenance.catchUpRou
     const config = yield* ServerConfig.ServerConfig;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const random = yield* SecureRandom.SecureRandom;
-    const at = DateTime.formatIso(yield* DateTime.now);
-    const started = DateTime.makeZonedUnsafe(startedAt, { timeZone: DateTime.zoneMakeLocal() });
-    const night = DateTime.formatIsoDate(started);
-    const cycle = catchUpCycle(started);
+    const prepared = yield* prepareCatchUpRoutineFailure(threadId, startedAt, reason, restarted);
+    if (prepared.kind === "already-recorded") return;
     const directory = path.join(config.baseDir, "catch-up");
-    const last = path.join(directory, "last.json");
-    const prior = yield* readStatus(decodeResult, last);
-    if (
-      prior &&
-      // Six-hour cycle keys from the day nightly cycles began sort after that day's nightly key.
-      (cycleOf(prior).slice(0, 10) > cycle.slice(0, 10) ||
-        (cycleOf(prior) === cycle && prior.status !== "skipped"))
-    )
-      return;
-
-    // The worker's own attempt record, which another routine run cannot overwrite; attempt.json
-    // is the latest of any run's.
-    const workerAttempt = path.join(
-      directory,
-      "attempts",
-      `${NodeCrypto.createHash("sha256").update(threadId).digest("hex").slice(0, 32)}.json`,
-    );
-    const attempt =
-      (yield* readStatus(decodeResult, workerAttempt)) ??
-      (yield* readStatus(decodeResult, path.join(directory, "attempt.json")));
-    const id = yield* random.uuidV4();
     const queue = path.join(config.baseDir, "maintenance-failures");
     yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
     yield* fs.makeDirectory(queue, { recursive: true, mode: 0o700 });
-    const detail = attempt?.threadId === threadId && cycleOf(attempt) === cycle ? attempt : null;
-    const skipped = restarted && detail?.status === "skipped";
-    const logPath = detail?.logPath ?? path.join(directory, `routine-${id}.log`);
-    if (!detail) yield* fs.writeFileString(logPath, reason, { mode: 0o600 });
-    const result = {
-      id,
-      night,
-      cycle,
-      at,
-      threadId,
-      status: skipped ? "skipped" : "failed",
-      step: detail?.step ?? "Run the catch-up routine",
-      reason: skipped
-        ? `The server restarted or stopped the catch-up agent while it waited: ${detail.reason ?? "its last step skipped"}`
-        : // A skip is never why a run failed, so its reason does not stand in for the run's.
-          detail?.status === "skipped"
-          ? reason
-          : (detail?.reason ?? reason),
-      logPath,
-      commit: detail?.commit ?? null,
-      upstream: detail?.upstream ?? { main: null },
-    };
+    if (prepared.log !== null) {
+      yield* fs.writeFileString(prepared.log.path, prepared.log.text, { mode: 0o600 });
+    }
     const write = (folder: string, file: string, value: unknown) =>
       fs
-        .writeFileString(path.join(folder, id), JSON.stringify(value) + "\n", { mode: 0o600 })
-        .pipe(Effect.andThen(fs.rename(path.join(folder, id), file)));
-    if (!skipped)
-      yield* write(queue, path.join(queue, `${id}.json`), { ...result, kind: "catch-up" });
-    yield* write(directory, last, result);
+        .writeFileString(path.join(folder, prepared.result.id), JSON.stringify(value) + "\n", {
+          mode: 0o600,
+        })
+        .pipe(Effect.andThen(fs.rename(path.join(folder, prepared.result.id), file)));
+    if (prepared.notice !== null) {
+      yield* write(queue, path.join(queue, `${prepared.result.id}.json`), prepared.notice);
+    }
+    yield* write(directory, path.join(directory, "last.json"), prepared.result);
+  },
+);
+
+export const ensureMaintenanceFailureOutboxTable = Effect.fn(
+  "NukoMaintenance.ensureFailureOutboxTable",
+)(function* (sql: SqlClient.SqlClient) {
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_maintenance_failure_outbox (
+      occurrence_id TEXT PRIMARY KEY,
+      result_json TEXT NOT NULL,
+      notice_json TEXT,
+      log_json TEXT
+    )
+  `;
+});
+
+export const enqueueMaintenanceFailureOutbox = (
+  sql: SqlClient.SqlClient,
+  occurrenceId: string,
+  prepared: PendingCatchUpRoutineFailure,
+) =>
+  sql`
+    INSERT INTO nuko_maintenance_failure_outbox (
+      occurrence_id, result_json, notice_json, log_json
+    ) VALUES (
+      ${occurrenceId}, ${JSON.stringify(prepared.result)},
+      ${prepared.notice === null ? null : JSON.stringify(prepared.notice)},
+      ${prepared.log === null ? null : JSON.stringify(prepared.log)}
+    )
+    ON CONFLICT (occurrence_id) DO NOTHING
+  `.pipe(Effect.asVoid);
+
+const OutboxLog = Schema.Struct({ path: Schema.String, text: Schema.String });
+const decodeOutboxLog = Schema.decodeUnknownEffect(Schema.fromJsonString(OutboxLog));
+
+export const flushMaintenanceFailureOutbox = Effect.fn("NukoMaintenance.flushFailureOutbox")(
+  function* (sql: SqlClient.SqlClient, occurrenceId?: string) {
+    const { baseDir } = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    yield* ensureMaintenanceFailureOutboxTable(sql);
+    const rows =
+      occurrenceId === undefined
+        ? yield* sql<{
+            readonly occurrence_id: string;
+            readonly result_json: string;
+            readonly notice_json: string | null;
+            readonly log_json: string | null;
+          }>`SELECT occurrence_id, result_json, notice_json, log_json
+            FROM nuko_maintenance_failure_outbox ORDER BY rowid`
+        : yield* sql<{
+            readonly occurrence_id: string;
+            readonly result_json: string;
+            readonly notice_json: string | null;
+            readonly log_json: string | null;
+          }>`SELECT occurrence_id, result_json, notice_json, log_json
+            FROM nuko_maintenance_failure_outbox WHERE occurrence_id = ${occurrenceId}`;
+    for (const row of rows) {
+      yield* Effect.gen(function* () {
+        const result = yield* decodeResult(row.result_json);
+        const notice = row.notice_json === null ? null : yield* decodeFailure(row.notice_json);
+        const log = row.log_json === null ? null : yield* decodeOutboxLog(row.log_json);
+        const directory = path.join(baseDir, "catch-up");
+        const queue = path.join(baseDir, "maintenance-failures");
+        yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
+        if (log !== null) {
+          yield* fs.writeFileString(log.path, log.text, { mode: 0o600 });
+        }
+        const write = (folder: string, file: string, value: unknown) =>
+          fs
+            .writeFileString(path.join(folder, result.id), JSON.stringify(value) + "\n", {
+              mode: 0o600,
+            })
+            .pipe(Effect.andThen(fs.rename(path.join(folder, result.id), file)));
+        yield* write(directory, path.join(directory, "last.json"), result);
+        if (notice !== null) {
+          yield* fs.makeDirectory(queue, { recursive: true, mode: 0o700 });
+          yield* write(queue, path.join(queue, `${result.id}.json`), notice);
+        }
+        yield* sql`
+        DELETE FROM nuko_maintenance_failure_outbox WHERE occurrence_id = ${row.occurrence_id}
+      `;
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not deliver a queued Nuko catch-up failure.", {
+            occurrenceId: row.occurrence_id,
+            cause,
+          }).pipe(Effect.asVoid),
+        ),
+      );
+    }
   },
 );
 
@@ -333,6 +456,14 @@ export const checkFailures = Effect.fn("NukoMaintenance.checkFailures")(function
   const { baseDir } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
+  if (Option.isSome(sql)) {
+    yield* flushMaintenanceFailureOutbox(sql.value).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not flush queued Nuko catch-up failures.", { cause }),
+      ),
+    );
+  }
   const queue = path.join(baseDir, "maintenance-failures");
   if (!(yield* fs.exists(queue))) return;
   const pending = (yield* fs.readDirectory(queue)).filter((name) =>

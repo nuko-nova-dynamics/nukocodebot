@@ -51,6 +51,10 @@ import {
   services,
   routineOf,
   catchUpCycleAfterSkip,
+  catchUpFailureSettledByBothPaths,
+  catchUpFailureAfterLastWriteFailure,
+  catchUpFailureWithFailedSettlement,
+  catchUpFailureOutboxAcrossRestart,
 } from "./RoutineService.testkit.ts";
 
 it.effect("runs each time in a fresh worker under its Bot, told how to report", () => {
@@ -967,8 +971,185 @@ it.effect("keeps the catch-up cycle open when a restart cuts its agent after a s
       status: "failed",
       notices: 1,
     });
+    assert.deepStrictEqual(yield* catchUpCycleAfterSkip("continuation failed before start"), {
+      status: "failed",
+      notices: 1,
+    });
+    assert.deepStrictEqual(
+      yield* catchUpCycleAfterSkip("continuation failed before start while retrying"),
+      {
+        status: "failed",
+        notices: 1,
+      },
+    );
   }),
 );
+
+it.effect(
+  "settles a failed catch-up continuation once when startup reconciliation and the event handler race",
+  () =>
+    Effect.gen(function* () {
+      const result = yield* catchUpFailureSettledByBothPaths();
+      assert.strictEqual(result.state, "settled");
+      assert.strictEqual(result.resultKind, "failed");
+      assert.strictEqual(result.lastStatus, "failed");
+      assert.strictEqual(result.settledRows, 1);
+      assert.strictEqual(result.notices, 1);
+    }),
+);
+
+it.effect(
+  "delivers a catch-up failure notice once after a failed last.json write, settling once",
+  () =>
+    Effect.gen(function* () {
+      const result = yield* catchUpFailureAfterLastWriteFailure();
+      assert.strictEqual(result.beforeSettled, "settled");
+      assert.isFalse(result.beforeQueueExists);
+      assert.deepStrictEqual(result.beforeNoticeFiles, []);
+      assert.strictEqual(result.afterRetryNoticeFiles.length, 1);
+      assert.match(result.afterRetryNoticeFiles[0] ?? "", /^[a-f0-9-]{36}\.json$/);
+      assert.deepStrictEqual(result.afterSecondRetryNoticeFiles, result.afterRetryNoticeFiles);
+      assert.strictEqual(result.lastStatus, "failed");
+      assert.strictEqual(result.settledRows, 1);
+      assert.strictEqual(result.outboxRows, 0);
+      assert.strictEqual(result.sent, 0);
+    }),
+);
+
+it.effect("sends no catch-up notice when the settlement transaction fails", () =>
+  Effect.gen(function* () {
+    const result = yield* catchUpFailureWithFailedSettlement();
+    assert.isFalse(result.handled);
+    assert.strictEqual(result.state, "running");
+    assert.isNull(result.lastResult);
+    assert.strictEqual(result.outboxRows, 0);
+    assert.isFalse(result.queueExists);
+    assert.isFalse(result.lastExists);
+    assert.strictEqual(result.sent, 0);
+  }),
+);
+
+it.effect("delivers a committed catch-up notice once on startup after a restart", () =>
+  Effect.gen(function* () {
+    const result = yield* catchUpFailureOutboxAcrossRestart();
+    assert.strictEqual(result.firstSettled, "settled");
+    assert.strictEqual(result.firstOutboxRows, 1);
+    assert.isFalse(result.firstQueueExists);
+    assert.strictEqual(result.firstSent, 0);
+    assert.strictEqual(result.secondOutboxRows, 0);
+    assert.strictEqual(result.lastStatus, "failed");
+    assert.strictEqual(result.noticeFiles.length, 1);
+    assert.match(result.noticeFiles[0] ?? "", /^[a-f0-9-]{36}\.json$/);
+  }),
+);
+
+it.effect("settles a restart continuation failure with its reason unless a retry is due", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "CI", prompt: "Check CI." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const worker = world.launched.at(-1)!.threadId!;
+      const first = world.finishRun(worker, "interrupted", null);
+      const release = world.holdRestart(first.id);
+      yield* routines.handleRunSettled({
+        threadId: worker,
+        runId: first.id,
+        outcome: "interrupted",
+      });
+      const retryHold = world.holdRestart(RunId.make(`run:${worker}:2`));
+      const failed = world.startReportRun(worker, { kind: "system" });
+      failed.restartContinuationOfRunId = first.id;
+      (failed as { startedAt: DateTime.Utc | null }).startedAt = null;
+      world.finishRun(worker, "failed", null);
+      world.turnItems.set(worker, [
+        {
+          type: "error",
+          status: "failed",
+          runId: failed.id,
+          nodeId: failed.rootNodeId,
+          id: TurnItemId.make("err-continuation"),
+          ordinal: 1,
+          updatedAt: DateTime.makeUnsafe(DateTime.toEpochMillis(yield* DateTime.now)),
+          failure: { class: "permission_error", message: "Provider session requires sign-in." },
+        } as never,
+      ]);
+      release();
+      yield* routines.handleRunSettled({
+        threadId: worker,
+        runId: failed.id,
+        outcome: "failed",
+      });
+      assert.isNull((yield* routineOf(routine.task.id)).lastResult);
+
+      const retried = world.startReportRun(worker, { kind: "system" });
+      retried.restartContinuationOfRunId = failed.id;
+      retryHold();
+      yield* routines.reconcile();
+      world.finishRun(worker, "completed", "CI is green.");
+      yield* routines.handleRunSettled({
+        threadId: worker,
+        runId: retried.id,
+        outcome: "completed",
+      });
+      assert.strictEqual((yield* routineOf(routine.task.id)).lastResult?.text, "CI is green.");
+    }),
+  );
+});
+
+it.effect("settles a restart continuation that failed before starting with its error", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "CI", prompt: "Check CI." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const worker = world.launched.at(-1)!.threadId!;
+      const first = world.finishRun(worker, "interrupted", null);
+      const release = world.holdRestart(first.id);
+      yield* routines.handleRunSettled({
+        threadId: worker,
+        runId: first.id,
+        outcome: "interrupted",
+      });
+      const failed = world.startReportRun(worker, { kind: "system" });
+      failed.restartContinuationOfRunId = first.id;
+      (failed as { startedAt: DateTime.Utc | null }).startedAt = null;
+      world.finishRun(worker, "failed", null);
+      world.turnItems.set(worker, [
+        {
+          type: "error",
+          status: "failed",
+          runId: failed.id,
+          nodeId: failed.rootNodeId,
+          id: TurnItemId.make("err-continuation"),
+          ordinal: 1,
+          updatedAt: DateTime.makeUnsafe(DateTime.toEpochMillis(yield* DateTime.now)),
+          failure: { class: "permission_error", message: "Provider session requires sign-in." },
+        } as never,
+      ]);
+      release();
+      yield* routines.handleRunSettled({
+        threadId: worker,
+        runId: failed.id,
+        outcome: "failed",
+      });
+      const result = (yield* routineOf(routine.task.id)).lastResult;
+      assert.strictEqual(result?.kind, "failed");
+      assert.include(result?.text ?? "", "Provider session requires sign-in.");
+      assert.lengthOf(world.sent, 1);
+    }),
+  );
+});
 
 it.effect(
   "follows its Bot's model unless overridden, enforces Bot permissions, and preserves rate",

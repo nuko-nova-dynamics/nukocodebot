@@ -588,7 +588,7 @@
   "apps/server/src/nuko/regression/wakeups/workerEchoWakes.regression.test.ts": 11,
   "apps/server/src/nuko/regression/wakeups/workerReplyWakes.regression.test.ts": 13,
   "apps/server/src/nuko/restartContinuation.testkit.ts": 4,
-  "apps/server/src/nuko/restartContinuation.ts": 20,
+  "apps/server/src/nuko/restartContinuation.ts": 19,
   "apps/server/src/nuko/restartPause.test.ts": 1,
   "apps/server/src/nuko/restartPause.ts": 4,
   "apps/server/src/nuko/restartQueuedMessages.ts": 3,

@@ -121,6 +121,9 @@ export const makeRoutineWorld = () => {
   /** When set, every launch fails creating its thread with this cause. */
   let launchFailure: unknown = null;
   const threadShellFaults = new Map<ThreadId, { limit: number; used: number }>();
+  let beforeThreadRecords:
+    | ((threadId: ThreadId, fields: ReadonlyArray<string>, filter: unknown) => Effect.Effect<void>)
+    | undefined;
 
   const addThread = (id: ThreadId, fields: Partial<Omit<FakeThread, "id">> = {}) => {
     const thread: FakeThread = {
@@ -154,6 +157,28 @@ export const makeRoutineWorld = () => {
 
   /** A worker's latest turn ends with `reply`, without anyone being told yet. */
   const restartHolds = new Map<RunId, { readonly done: Promise<void> }>();
+  type ContinuationRun = {
+    readonly id: RunId;
+    readonly threadId: ThreadId;
+    readonly status: string;
+    readonly startedAt: DateTime.Utc | null;
+    readonly restartContinuationOfRunId?: RunId | undefined;
+  };
+  const latestContinuationRun = (run: ContinuationRun): ContinuationRun => {
+    const all = runs.get(run.threadId) ?? [];
+    const found = all.find((candidate) => candidate.id === run.id);
+    let latest: ContinuationRun = found === undefined ? run : { ...found, threadId: run.threadId };
+    const seen = new Set<string>();
+    while (!seen.has(latest.id)) {
+      seen.add(latest.id);
+      const next = all
+        .filter((candidate) => candidate.restartContinuationOfRunId === latest.id)
+        .at(-1);
+      if (next === undefined) break;
+      latest = { ...next, threadId: run.threadId };
+    }
+    return latest;
+  };
   const finishRun = (
     threadId: ThreadId,
     status: FakeRun["status"],
@@ -277,38 +302,47 @@ export const makeRoutineWorld = () => {
     // The scheduler's own follow-up of a run finds nothing to report.
     getProjectThreadRecords: () => Effect.succeed({ runs: [] } as never),
     getThreadRecords: (threadId, fields, filter) =>
-      Effect.sync(() => {
-        if (fields.includes("turnItems" as never)) {
-          return {
-            turnItems: (turnItems.get(threadId) ?? []).filter(
-              (item) =>
-                (filter?.turnItemRunId === undefined || item.runId === filter.turnItemRunId) &&
-                (filter?.turnItemTypes === undefined || filter.turnItemTypes.includes(item.type)) &&
-                (filter?.turnItemStatuses === undefined ||
-                  filter.turnItemStatuses.includes(item.status)),
-            ),
-          } as never;
-        }
-        if (fields.includes("runs" as never)) {
-          const all = runs.get(threadId) ?? [];
-          return {
-            runs:
-              filter?.runIds === undefined
-                ? all
-                : all.filter((run) => filter.runIds!.includes(run.id)),
-          } as never;
-        }
-        const all = messages.get(threadId) ?? [];
-        return {
-          messages: all.filter(
-            (message) =>
-              (filter?.messageIds === undefined || filter.messageIds.includes(message.id)) &&
-              (filter?.messageRunIds === undefined ||
-                (message.runId !== null && filter.messageRunIds.includes(message.runId))) &&
-              (filter?.messageRoles === undefined || filter.messageRoles.includes(message.role)),
-          ),
-        } as never;
-      }),
+      (beforeThreadRecords === undefined
+        ? Effect.void
+        : beforeThreadRecords(threadId, fields, filter)
+      ).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            if (fields.includes("turnItems" as never)) {
+              return {
+                turnItems: (turnItems.get(threadId) ?? []).filter(
+                  (item) =>
+                    (filter?.turnItemRunId === undefined || item.runId === filter.turnItemRunId) &&
+                    (filter?.turnItemTypes === undefined ||
+                      filter.turnItemTypes.includes(item.type)) &&
+                    (filter?.turnItemStatuses === undefined ||
+                      filter.turnItemStatuses.includes(item.status)),
+                ),
+              } as never;
+            }
+            if (fields.includes("runs" as never)) {
+              const all = runs.get(threadId) ?? [];
+              return {
+                runs:
+                  filter?.runIds === undefined
+                    ? all
+                    : all.filter((run) => filter.runIds!.includes(run.id)),
+              } as never;
+            }
+            const all = messages.get(threadId) ?? [];
+            return {
+              messages: all.filter(
+                (message) =>
+                  (filter?.messageIds === undefined || filter.messageIds.includes(message.id)) &&
+                  (filter?.messageRunIds === undefined ||
+                    (message.runId !== null && filter.messageRunIds.includes(message.runId))) &&
+                  (filter?.messageRoles === undefined ||
+                    filter.messageRoles.includes(message.role)),
+              ),
+            } as never;
+          }),
+        ),
+      ),
     dispatch: (command) =>
       Effect.sync(() => {
         if (command.type === "thread.visit") visited.push(command.threadId);
@@ -397,9 +431,24 @@ export const makeRoutineWorld = () => {
           dispatched.push(command as never);
           return { sequence: dispatched.length, storedEvents: [] } as never;
         }),
-      restartContinuationPending: (run) => Effect.succeed(restartHolds.has(run.id)),
+      restartContinuationPending: (run) =>
+        Effect.sync(() => {
+          const latest = latestContinuationRun(run);
+          return restartHolds.has(run.id) || restartHolds.has(latest.id);
+        }),
+      restartContinuationFailure: (run) =>
+        Effect.sync(() => {
+          const latest = latestContinuationRun(run);
+          return latest.status === "failed" &&
+            latest.startedAt === null &&
+            latest.restartContinuationOfRunId !== undefined &&
+            !restartHolds.has(latest.id)
+            ? (latest as never)
+            : null;
+        }),
       awaitRestartContinuation: (run) => {
-        const hold = restartHolds.get(run.id);
+        const latest = latestContinuationRun(run);
+        const hold = restartHolds.get(run.id) ?? restartHolds.get(latest.id);
         return hold === undefined ? Effect.void : Effect.promise(() => hold.done);
       },
     }),
@@ -463,6 +512,17 @@ export const makeRoutineWorld = () => {
       const fault = { limit, used: 0 };
       threadShellFaults.set(threadId, fault);
       return () => fault.used;
+    },
+    gateThreadRecords: (
+      hook:
+        | ((
+            threadId: ThreadId,
+            fields: ReadonlyArray<string>,
+            filter: unknown,
+          ) => Effect.Effect<void>)
+        | undefined,
+    ) => {
+      beforeThreadRecords = hook;
     },
     layer,
   };

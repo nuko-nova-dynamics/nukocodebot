@@ -1,3 +1,5 @@
+import { makeRestartContinuationState } from "../nuko/restartContinuation.ts"; // nuko:
+import * as SqlClient from "effect/sql/SqlClient"; // nuko:
 import { finishedLaunch as launchMarker } from "../nuko/autoSettle/dbGuards.ts"; // nuko:
 import { nukoPlanThreadProjectMove } from "../nuko/threadProjectMove/plan.ts"; // nuko:
 import { nukoIsBot, type NukoBotGroupMeta, type NukoBotTurn } from "@t3tools/contracts"; // nuko:
@@ -605,6 +607,10 @@ export interface OrchestratorV2Shape {
     OrchestratorV2Error
   >;
   readonly restartContinuationPending: (run: OrchestrationV2Run) => Effect.Effect<boolean>;
+  /** The continuation that failed to start with no retry left, if any. */
+  readonly restartContinuationFailure: (
+    run: OrchestrationV2Run,
+  ) => Effect.Effect<OrchestrationV2Run | null>; // nuko:
   /** Declined continuations emit no thread event; this still wakes waiters. */
   readonly awaitRestartContinuation: (run: OrchestrationV2Run) => Effect.Effect<void>;
   readonly dispatch: (
@@ -2046,6 +2052,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const projectionStore = yield* ProjectionStoreV2;
   const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
+  const restartContinuationState = yield* makeRestartContinuationState; // nuko:
   const nextTurnItemOrdinal = (
     projection: Pick<OrchestrationV2ThreadProjection, "thread"> &
       Partial<Pick<OrchestrationV2ThreadProjection, "turnItems">>,
@@ -21698,11 +21705,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     interruptRunFollowingRestart,
     restartContinuationPending: Effect.fn("OrchestratorV2.restartContinuationPending")(
       function (run) {
-        return awaitsRestartContinuation(run).pipe(Effect.orElseSucceed(() => false));
+        return restartContinuationState(run).pipe(
+          Effect.map((state) => state.state === "pending"),
+          Effect.orElseSucceed(() => false),
+        ); // nuko:
+      },
+    ),
+    restartContinuationFailure: Effect.fn("OrchestratorV2.restartContinuationFailure")(
+      function (run) {
+        return restartContinuationState(run).pipe(
+          Effect.map((state) => (state.state === "failed" ? state.latest : null)),
+          Effect.orElseSucceed(() => null),
+        ); // nuko:
       },
     ),
     awaitRestartContinuation: Effect.fn("OrchestratorV2.awaitRestartContinuation")(function (run) {
-      return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
+      return Effect.gen(function* () {
+        while (true) {
+          const state = yield* restartContinuationState(run).pipe(
+            Effect.orElseSucceed(() => ({ state: "none" as const, latest: run })),
+          );
+          if (state.state !== "pending") return;
+          const effectId = `effect:restart-continuation:${state.latest.id}`;
+          const effect = yield* effectOutbox
+            .get(effectId)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.exists(effect, isPendingRestartContinuation)) {
+            yield* effectOutbox.awaitSettled(effectId).pipe(Effect.ignore);
+          } else {
+            yield* Effect.sleep(Duration.millis(100));
+          }
+        }
+      }); // nuko:
     }),
     dispatch: dispatchAfterWorktreePreflight, // nuko:
     withThreadLock: Effect.fn("OrchestratorV2.withThreadLock")(function <A, E, R>(
@@ -21996,6 +22030,7 @@ export const layer: Layer.Layer<
   | ProjectionStoreV2
   | RuntimePolicyV2
   | ServerSettings.ServerSettingsService
+  | SqlClient.SqlClient // nuko:
   | TaskFolderStore.TaskFolderStore
   | ThreadForkServiceV2
 > = Layer.effect(OrchestratorV2, makeOrchestrator()).pipe(

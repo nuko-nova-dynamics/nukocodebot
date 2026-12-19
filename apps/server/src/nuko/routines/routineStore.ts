@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 
 import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
 import { DREAM_WAKE_ID_PREFIX, pruneDreamRuns } from "../memory/dream.ts";
@@ -841,6 +842,7 @@ export const settleOccurrence = (
     readonly attentionSig?: string | null;
     /** Cooldown window (ms) during which an identical attention signature does not re-wake the Bot. */
     readonly attentionDedupWindowMs?: number;
+    readonly commit?: () => Effect.Effect<void, SqlError.SqlError>;
   },
 ) =>
   sql.withTransaction(
@@ -1063,6 +1065,7 @@ export const settleOccurrence = (
           WHERE task_id = ${occurrence.taskId}
         `;
       }
+      if (result.commit !== undefined) yield* result.commit();
       return {
         settled: true as const,
         streak,
