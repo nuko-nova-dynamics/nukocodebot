@@ -952,9 +952,7 @@ export const morningBriefText = (
   // The box line is the server's total and the server's gaps are its own: a run's line gives way.
   const filtered = result.text
     .split("\n")
-    .filter(
-      (line) => !BOX_LINE_WRITTEN.test(line) && (gaps.length === 0 || !GAP_LINE_WRITTEN.test(line)),
-    )
+    .filter((line) => !BOX_LINE_WRITTEN.test(line) && (gaps.length === 0 || !isGapLine(line)))
     .join("\n")
     .trimEnd();
   // A failed run still says it failed; a reply that was only a box line is a quiet day.
@@ -982,7 +980,6 @@ export const morningBriefText = (
 
 /** A box spend line the run wrote, bulleted or bold or not: only the server's total is sent. */
 const BOX_LINE_WRITTEN = /^\s*(?:[-*+]\s+|\d+[.)]\s+)?[*_]*boxes yesterday[*_]*:/i;
-const GAP_LINE_WRITTEN = /^\s*(?:[-*+]\s+|\d+[.)]\s+)?[*_]*gap[*_]*\s*:/i;
 
 const PARTIAL_HEADING = "Read only in part (Nuko adds these as Gap lines):";
 const NOT_LISTED_PREFIX = "Open promises past this list, due or made later: ";
@@ -1110,9 +1107,9 @@ export const parseBriefPromiseLines = (
   return promiseLines;
 };
 
-const briefHasCoverageGap = (briefReply: string): boolean => {
-  for (const rawLine of briefReply.split("\n")) {
-    const normalized = rawLine
+const isGapLine = (rawLine: string): boolean =>
+  /^gap\s*:/iu.test(
+    rawLine
       .trim()
       .replace(/^(?:[-*+•]|\d+[.)])\s+/u, "")
       .replace(/^#{1,6}\s+/u, "")
@@ -1120,13 +1117,10 @@ const briefHasCoverageGap = (briefReply: string): boolean => {
         /^[*_]{1,2}([^*_]+?:)[*_]{1,2}(?=\s|$)|^[*_]{1,2}([^*_]+?)[*_]{1,2}(?=\s*:|$)/u,
         "$1$2",
       )
-      .trim();
-    if (/^gap\s*:/iu.test(normalized)) {
-      return true;
-    }
-  }
-  return false;
-};
+      .trim(),
+  );
+
+const briefHasCoverageGap = (briefReply: string): boolean => briefReply.split("\n").some(isGapLine);
 
 /**
  * Derives content-addressed mail extraction cache entries from a completed Hop-1 brief reply.

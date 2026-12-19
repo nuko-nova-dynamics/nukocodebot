@@ -596,6 +596,8 @@ it("ends the brief with each server gap once, even when the run wrote its own Ga
         "Needs you:",
         "- Reply to Dana about the lease.",
         "Gap: two calendars could not be read (Behest answered 502), and 11 older sent threads were left out.",
+        "• Gap: 11 older sent threads were left out.",
+        "### Gap: A calendar could not be read (Behest answered 502.)",
       ].join("\n"),
     },
     prompt,
