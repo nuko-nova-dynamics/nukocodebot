@@ -40,6 +40,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import { nukoCompactionCommand, nukoPreCompactionFlushText } from "../nuko/botCompaction.ts"; // nuko:
 
 const NOW_MS = Date.parse("2026-10-19T12:00:00.000Z");
 const MINUTE_MS = 60_000;
@@ -283,6 +284,26 @@ function makeIdleCompactionRuntime(input: {
     scheduledTaskLookupLayer(input.tasks ?? new Map()),
     layerProjectionStore,
     layerOrchestrator,
+  );
+}
+
+/** A real orchestrator with a Claude adapter that never opens a session, for dispatch rechecks. */
+function dispatchOnlyRuntime(name: string) {
+  const settings = { idleCompaction: "beforeCacheExpires" } as const;
+  const adapter = {
+    instanceId,
+    driver: ProviderDriverKind.make("claudeAgent"),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+    planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+    openSession: () => Effect.die("no provider session expected"),
+  } as unknown as Parameters<typeof ProviderAdapterRegistry.layerFromAdapters>[0][number];
+  return Layer.mergeAll(
+    ProviderReplayHarness.layerWithRegistry(
+      { name },
+      ProviderAdapterRegistry.layerFromAdapters([adapter]),
+      { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false, settings },
+    ),
+    ServerSettings.layerTest(settings),
   );
 }
 
@@ -766,22 +787,7 @@ describe("IdleCompactionService", () => {
   ] as const)("drops an idle compaction that reaches a thread the user $label", (test) =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
-      const settings = { idleCompaction: "beforeCacheExpires" } as const;
-      const adapter = {
-        instanceId,
-        driver: ProviderDriverKind.make("claudeAgent"),
-        getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
-        planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
-        openSession: () => Effect.die("no provider session expected"),
-      } as unknown as Parameters<typeof ProviderAdapterRegistry.layerFromAdapters>[0][number];
-      const runtimeLayer = Layer.mergeAll(
-        ProviderReplayHarness.layerWithRegistry(
-          { name: "idle-compaction-stale" },
-          ProviderAdapterRegistry.layerFromAdapters([adapter]),
-          { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false, settings },
-        ),
-        ServerSettings.layerTest(settings),
-      );
+      const runtimeLayer = dispatchOnlyRuntime("idle-compaction-stale");
       yield* Effect.gen(function* () {
         const sink = yield* EventSink.EventSinkV2;
         const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -811,6 +817,106 @@ describe("IdleCompactionService", () => {
         if (test.label === "snoozed") expect(after.thread.snoozedUntil).not.toBeNull();
         else expect(after.thread.settledOverride).toBe("settled");
       }).pipe(Effect.provide(runtimeLayer));
+    }),
+  );
+});
+
+describe("Bot maintenance dispatch", () => {
+  const botRecords = (): IdleCompactionRecords => {
+    const base = records();
+    return {
+      ...base,
+      thread: { ...base.thread, botConfig: { enabled: true, muteChildren: false } },
+    };
+  };
+
+  it.effect.each([
+    {
+      label: "snoozed",
+      command: { type: "thread.snooze", snoozedUntil: DateTime.formatIso(at(60 * MINUTE_MS)) },
+    },
+    { label: "settled", command: { type: "thread.settle" } },
+  ] as const)("keeps a Bot $label when its pre-compaction flush arrives", (test) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const data = botRecords();
+      const flush = nukoCompactionCommand({
+        thread: data.thread,
+        runId,
+        windowEndMs: NOW_MS + 2 * MINUTE_MS,
+        nowMs: NOW_MS,
+        alreadyFlushed: false,
+      });
+      expect(flush.kind).toBe("flush");
+      yield* Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        yield* sink.write({ events: seedEventsFromRecords(data, "bot-flush") });
+        yield* orchestrator.dispatch({
+          ...test.command,
+          threadId,
+          commandId: CommandId.make("user-action"),
+        });
+        yield* orchestrator.dispatch(flush.command);
+        const after = yield* projections.getThreadProjection(threadId);
+        expect(after.runs.map((run) => run.id)).toEqual([runId]);
+        if (test.label === "snoozed") expect(after.thread.snoozedUntil).not.toBeNull();
+        else expect(after.thread.settledOverride).toBe("settled");
+      }).pipe(Effect.provide(dispatchOnlyRuntime("bot-flush-snooze-settle")));
+    }),
+  );
+
+  // The flush turn reported no cache expiry, so only the window the timer saw bounds the /compact.
+  it.effect.each([
+    { label: "drops", delayMs: 2 * MINUTE_MS, sends: false },
+    { label: "sends", delayMs: 0, sends: true },
+  ] as const)("$label a post-flush /compact dispatched $delayMs ms after the timer", (test) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const base = botRecords();
+      const flushMessageId = MessageId.make(`pre-compact-flush:${threadId}:${runId}`);
+      const flushRun = {
+        ...base.runs[0]!,
+        id: RunId.make("flush-run"),
+        ordinal: 2,
+        userMessageId: flushMessageId,
+      };
+      const flushMessage = {
+        ...base.messages[0]!,
+        id: flushMessageId,
+        runId: flushRun.id,
+        text: nukoPreCompactionFlushText(),
+        createdBy: "agent" as const,
+        creationSource: "server" as const,
+      };
+      const data: IdleCompactionRecords = {
+        ...base,
+        runs: [...base.runs, flushRun],
+        messages: [...base.messages, flushMessage],
+        providerThreads: [{ ...base.providerThreads[0]!, lastRunOrdinal: 2 }],
+      };
+      const compact = nukoCompactionCommand({
+        thread: data.thread,
+        runId: flushRun.id,
+        latestUserMessage: flushMessage,
+        windowEndMs: NOW_MS + MINUTE_MS,
+        nowMs: NOW_MS,
+        alreadyFlushed: true,
+      });
+      expect(compact.kind).toBe("compact");
+      yield* Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        yield* sink.write({ events: seedEventsFromRecords(data, "post-flush") });
+        yield* TestClock.adjust(test.delayMs);
+        yield* orchestrator.dispatch(compact.command);
+        const after = yield* projections.getThreadProjection(threadId);
+        expect(after.runs.some((run) => run.userMessageId === compact.command.messageId)).toBe(
+          test.sends,
+        );
+      }).pipe(Effect.provide(dispatchOnlyRuntime("bot-post-flush-compact")));
     }),
   );
 });
