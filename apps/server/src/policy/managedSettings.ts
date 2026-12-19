@@ -27,6 +27,8 @@ const UNMANAGEABLE_KEYS: ReadonlySet<string> = new Set([
   "projectAgentBrowserAccessOverrides",
   "projectAutoPullOverrides",
   "projectScriptOverrides",
+  // nuko: owner, secrets and migration state are Nuko's own, never an admin's.
+  ...Object.keys(ServerSettings.fields).filter((key) => key.startsWith("nuko")),
 ]);
 
 /**

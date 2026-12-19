@@ -238,6 +238,28 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
     }),
   );
 
+  // nuko: a policy file must never set Nuko's owner, its secrets or its migration state.
+  it.effect("refuses every Nuko setting", () =>
+    Effect.gen(function* () {
+      const nukoKeys = Object.keys(ServerSettings.fields).filter((key) => key.startsWith("nuko"));
+      assert.includeMembers(nukoKeys, [
+        "nukoOwner",
+        "nukoUrgentSidetoneSecret",
+        "nukoOwnerMigrated",
+      ]);
+      for (const key of nukoKeys) {
+        const error = yield* loadFrom(
+          JSON.stringify({
+            schemaVersion: 1,
+            organization: "Example Corp",
+            settings: { [key]: { value: null, locked: true } },
+          }),
+        ).pipe(Effect.flip);
+        assert.include(error.reason, `"${key}" is not a setting this version can manage`);
+      }
+    }),
+  );
+
   it.effect("tells clients the runtime mode ceiling", () =>
     Effect.gen(function* () {
       const policy = yield* loadFrom(
