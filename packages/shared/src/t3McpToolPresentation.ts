@@ -460,6 +460,11 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Update", "Updating", "Updated", "environment preferences"],
     "environment-update",
   ),
+  // nuko:
+  t3_environment_urgent_page_update: tool(
+    ["Set", "Setting", "Set", "urgent paging"],
+    "environment-update",
+  ),
   t3_theme_read: tool(["Read", "Reading", "Read", "themes"], "theme-read"),
   t3_theme_set: tool(["Set", "Setting", "Set", "the theme"], "theme-set"),
   t3_widget_set: tool(["Set", "Setting", "Set", "a Home Screen widget"], "widget-set"),

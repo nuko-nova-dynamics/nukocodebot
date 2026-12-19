@@ -1652,6 +1652,11 @@ export const ServerSettings = Schema.Struct({
    * work the owner did not ask for.
    */
   nukoBugFixAutoMerge: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
+   * nuko: the name of the Bot secret (1Password, NUKO_SECRETS_VAULT) that holds a Sidetone webhook
+   * URL wired to an on-call group. When set, a Bot's urgent `send_to_user` also pages that group.
+   */
+  nukoUrgentSidetoneSecret: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
 
   enableAgentDeviceAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Enabling the Device panel must not grant providers device control. */
@@ -2421,6 +2426,7 @@ export const ServerSettingsPatch = Schema.Struct({
   // nuko: worker box launch limits, patched from owner settings.
   nukoBoxMaxLive: Schema.optionalKey(NukoBoxMaxLive),
   nukoBoxDailySpendStopUsd: Schema.optionalKey(NukoBoxDailySpendStopUsd),
+  nukoUrgentSidetoneSecret: Schema.optionalKey(TrimmedString),
   nukoBugFixAutoMerge: Schema.optionalKey(Schema.Boolean), // nuko:
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),

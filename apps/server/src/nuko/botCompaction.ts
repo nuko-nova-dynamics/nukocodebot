@@ -23,7 +23,10 @@ import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import type { IdleCompactionRecords } from "../orchestration-v2/IdleCompaction.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { nukoRunContinuationChain } from "./notifications/messagedKind.ts";
+import {
+  NUKO_MAINTENANCE_MESSAGE_PREFIX,
+  nukoRunContinuationChain,
+} from "./notifications/messagedKind.ts";
 import {
   formatForgetTombstonesForCompaction,
   listActiveControlRules,
@@ -130,11 +133,11 @@ export const isServerPreCompactionFlushMessage = (message: {
 export const nukoGuardSendToUser = Effect.gen(function* () {
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const threadId = scope.thread?.threadId;
-  if (threadId === undefined) return { suppressUrgent: false };
+  if (threadId === undefined) return { suppressUrgent: false, failedNight: false };
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
   const activeRunId = shell?.activeRunId ?? null;
-  if (activeRunId === null) return { suppressUrgent: false };
+  if (activeRunId === null) return { suppressUrgent: false, failedNight: false };
   const chain = yield* nukoRunContinuationChain(threads, threadId, activeRunId);
   const chainIds = chain.length > 0 ? chain.map((run) => run.id) : [activeRunId];
   const { messages } = yield* threads
@@ -152,7 +155,8 @@ export const nukoGuardSendToUser = Effect.gen(function* () {
       msg.creationSource === "server" &&
       msg.id.startsWith(DREAM_LIST_ONLY_WAKE_PREFIX),
   );
-  return { suppressUrgent };
+  const failedNight = messages.some((msg) => msg.id.startsWith(NUKO_MAINTENANCE_MESSAGE_PREFIX));
+  return { suppressUrgent, failedNight };
 });
 
 /**

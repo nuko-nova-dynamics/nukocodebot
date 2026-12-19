@@ -68,6 +68,7 @@ interface CompactToolOutput {
   checks?: Array<{ rerun: boolean }>;
   sentMessage?: string;
   urgent?: true;
+  pushed?: true; // nuko: the urgent call already gave its alert to APNs
   homeWidgetId?: string;
 }
 
@@ -200,6 +201,7 @@ export function compactDynamicToolOutput(
     ) {
       output.sentMessage = data.sentMessage;
       if (data.urgent === true) output.urgent = true;
+      if (data.pushed === true) output.pushed = true; // nuko:
     }
     // The wire carries this compact form, which clients compact again.
     const homeWidgetId = boundedId(
@@ -322,6 +324,15 @@ export function sentUrgentFromToolItem(item: {
 }): boolean {
   const output = sentOutput(item);
   return output?.sentMessage !== undefined && output.urgent === true;
+}
+
+// nuko: whether an urgent `send_to_user` call already handed its phone alert to APNs itself.
+export function sentPushedFromToolItem(item: {
+  readonly toolName: string | null | undefined;
+  readonly output?: unknown;
+}): boolean {
+  const output = sentOutput(item);
+  return output?.sentMessage !== undefined && output.pushed === true;
 }
 
 /** The thread-owned file `preview_recording_stop` stored for the agent. */

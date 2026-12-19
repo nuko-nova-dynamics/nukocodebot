@@ -348,6 +348,17 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         : executor.withLock(scope.thread.threadId, update);
     }),
   ),
+  // nuko: names the Bot secret an urgent send_to_user pages through.
+  t3_environment_urgent_page_update: McpToolAccess.writesEnvironment(({ sidetoneSecret }, check) =>
+    Effect.gen(function* () {
+      yield* check;
+      const { settings } = yield* access;
+      const updated = yield* settings
+        .updateSettings({ nukoUrgentSidetoneSecret: sidetoneSecret })
+        .pipe(Effect.mapError(unavailable));
+      return { sidetoneSecret: updated.nukoUrgentSidetoneSecret };
+    }),
+  ),
   t3_mcp_servers_read: McpToolAccess.reads(({ projectId }) =>
     Effect.gen(function* () {
       const { settings } = yield* access;

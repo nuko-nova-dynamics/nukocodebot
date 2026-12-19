@@ -60,6 +60,7 @@ import * as AttachmentHandlers from "./attachment/handlers.ts";
 import { McpAttachmentInput } from "./attachment/input.ts";
 import * as EnvironmentHandlers from "./environment/handlers.ts";
 import { nukoOwner, setNukoOwner } from "../../nuko/owner.ts"; // nuko:
+import { NukoPush } from "../../nuko/push/service.ts"; // nuko:
 
 const environmentId = EnvironmentId.make("mcp-core-environment");
 const threadId = ThreadId.make("mcp-core-thread");
@@ -436,6 +437,7 @@ it.effect("captures send_to_user results for providers that drop MCP outputs", (
       McpHttpServer.layerMessageToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provideMerge(McpProviderSessions.layer),
+        Layer.provide(Layer.succeed(NukoPush, {} as unknown as NukoPush["Service"])),
         Layer.provide(
           layerCoreSupport({
             seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)],

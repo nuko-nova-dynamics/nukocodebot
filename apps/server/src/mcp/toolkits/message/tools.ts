@@ -1,9 +1,12 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import { SEND_TO_USER_MAX_LENGTH, SEND_TO_USER_TOOL_NAME } from "@t3tools/shared/toolOutput";
 import * as Schema from "effect/Schema";
+import { HttpClient } from "effect/http";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
+import { NukoPush } from "../../../nuko/push/service.ts"; // nuko:
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 // Claude 5.1+ returns text written before a tool call only as a short summary; tool input arrives intact.
@@ -25,12 +28,16 @@ const SendToUserTool = Tool.make(SEND_TO_USER_TOOL_NAME, {
     sentMessage: Schema.String,
     message: Schema.String,
     urgent: Schema.optional(Schema.Literal(true)),
+    pushed: Schema.optional(Schema.Literal(true)), // nuko: APNs took the urgent alert in this call
   }),
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies: [
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
+    NukoPush, // nuko: urgent sends deliver and page during the call
+    ServerSettings.ServerSettingsService,
+    HttpClient.HttpClient,
   ],
 })
   .annotate(Tool.Title, "Send a message to the user")
