@@ -210,6 +210,27 @@ it.effect(
     }),
 );
 
+it.effect("merges calendars that failed the same way into one note with a count", () =>
+  Effect.gen(function* () {
+    const mail = yield* readSentMail(access).pipe(
+      withBehest((request) => {
+        if (request.url.endsWith("/v1/mailboxes")) {
+          return new Response(
+            JSON.stringify({ mailboxes: [{ id: "mb_1" }, { id: "mb_2" }, { id: "mb_3" }] }),
+          );
+        }
+        const { action } = bodyOf(request) as { action: Record<string, unknown> };
+        if (action.type === "search") return executed({ threads: [], nextCursor: null });
+        if (action.type === "list-events" && action.mailboxId === "mb_3") {
+          return executed({ events: [] });
+        }
+        return new Response("bad gateway", { status: 502 });
+      }),
+    );
+    assert.deepStrictEqual(mail.notes, ["2 calendars could not be read (Behest answered 502.)"]);
+  }),
+);
+
 it.effect("reads only the last 14 days of a thread an old one's reply woke up", () =>
   Effect.gen(function* () {
     yield* TestClock.adjust("30 days");

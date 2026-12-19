@@ -801,6 +801,8 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
       ),
     );
     let calendarsRead = 0;
+    let overfullCalendars = 0;
+    const unreadCalendars = new Map<string, number>();
     if (Option.isNone(mailboxes)) {
       late = true;
       calendarNotes.push("Calendars were not read in time.");
@@ -818,11 +820,7 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
             }).pipe(
               Effect.map((result) => {
                 calendarsRead++;
-                if (result.more === true) {
-                  calendarNotes.push(
-                    `A calendar has more than ${MAX_EVENTS} events in these two weeks; only ${MAX_EVENTS} were read.`,
-                  );
-                }
+                if (result.more === true) overfullCalendars++;
                 for (const event of (Array.isArray(result.events) ? result.events : []).map(
                   record,
                 )) {
@@ -835,13 +833,25 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
               Effect.catch((error) =>
                 Effect.sync(() => {
                   calendarsRead++;
-                  calendarNotes.push(`A calendar could not be read (${error.message})`);
+                  unreadCalendars.set(error.message, (unreadCalendars.get(error.message) ?? 0) + 1);
                 }),
               ),
             ),
           { concurrency: 2, discard: true },
         ),
       );
+      if (overfullCalendars > 0) {
+        calendarNotes.push(
+          overfullCalendars === 1
+            ? `A calendar has more than ${MAX_EVENTS} events in these two weeks; only ${MAX_EVENTS} were read.`
+            : `${overfullCalendars} calendars have more than ${MAX_EVENTS} events in these two weeks; only ${MAX_EVENTS} of each were read.`,
+        );
+      }
+      for (const [reason, count] of unreadCalendars) {
+        calendarNotes.push(
+          `${count === 1 ? "A calendar" : `${count} calendars`} could not be read (${reason})`,
+        );
+      }
       if (Option.isNone(done)) {
         late = true;
         calendarNotes.push(

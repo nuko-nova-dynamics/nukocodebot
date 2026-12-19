@@ -9304,7 +9304,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // undone; a run or a delegated result that landed since makes the thread busy.
     const recheckNowMs = DateTime.toEpochMillis(yield* DateTime.now);
     if (
-      nukoShouldDropMaintenanceDispatch(command, projection, isActiveRun) || // nuko:
+      nukoShouldDropMaintenanceDispatch(command, projection, isActiveRun, recheckNowMs) || // nuko:
       (command.idleCompaction === "beforeCacheExpires" &&
         ((idleCompactionWindow(projection, recheckNowMs) === null &&
           // nuko: a Bot's post-flush /compact can outlive the upstream window; it still needs

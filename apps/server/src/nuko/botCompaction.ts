@@ -159,9 +159,18 @@ export const nukoGuardSendToUser = Effect.gen(function* () {
   return { suppressUrgent, failedNight };
 });
 
+const isSettledOrSnoozed = (
+  thread: Pick<OrchestrationV2AppThread, "settledAt" | "settledOverride" | "snoozedUntil">,
+  nowMs: number,
+): boolean =>
+  thread.settledAt !== null ||
+  thread.settledOverride === "settled" ||
+  (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs);
+
 /**
- * Drops a stale idle compaction or pre-compaction flush dispatch if the thread is no longer idle
- * or another run has landed since the completed run the timer targeted.
+ * Drops a stale idle compaction or pre-compaction flush dispatch if the thread was settled or
+ * snoozed, its prompt-cache window has passed, the thread is no longer idle, or another run has
+ * landed since the completed run the timer targeted.
  */
 export const nukoShouldDropMaintenanceDispatch = (
   command: {
@@ -170,12 +179,18 @@ export const nukoShouldDropMaintenanceDispatch = (
     readonly createdBy: string;
     readonly creationSource: string;
     readonly idleCompaction?: string | undefined;
+    readonly nukoCacheWindowEndMs?: number | undefined;
   },
   projection: {
+    readonly thread: Pick<
+      OrchestrationV2AppThread,
+      "settledAt" | "settledOverride" | "snoozedUntil"
+    >;
     readonly runs: ReadonlyArray<OrchestrationV2Run>;
     readonly messages: ReadonlyArray<{ readonly id: MessageId }>;
   },
   isActiveRun: (run: OrchestrationV2Run) => boolean,
+  nowMs: number,
 ): boolean => {
   const isFlush =
     command.createdBy === "agent" &&
@@ -185,6 +200,10 @@ export const nukoShouldDropMaintenanceDispatch = (
     command.idleCompaction === "beforeCacheExpires" &&
     command.messageId.startsWith(`${IDLE_COMPACT_PREFIX}${command.threadId}:`);
   if (!isFlush && !isCompact) return false;
+  if (isSettledOrSnoozed(projection.thread, nowMs)) return true;
+  if (command.nukoCacheWindowEndMs !== undefined && nowMs >= command.nukoCacheWindowEndMs) {
+    return true;
+  }
 
   const busy = projection.runs.some(
     (run) =>
@@ -256,6 +275,7 @@ export const nukoCompactionCommand = (input: {
         attachments: [],
         createdBy: "agent" as const,
         creationSource: "server" as const,
+        nukoCacheWindowEndMs: input.windowEndMs,
         dispatchMode: { type: "start_immediately" as const },
       },
     };
@@ -276,6 +296,7 @@ export const nukoCompactionCommand = (input: {
       createdBy: "agent" as const,
       creationSource: "server" as const,
       idleCompaction: "beforeCacheExpires" as const,
+      nukoCacheWindowEndMs: input.windowEndMs,
       dispatchMode: { type: "start_immediately" as const },
     },
   };
@@ -452,10 +473,7 @@ const isPostFlushFallbackSafe = (records: IdleCompactionRecords, nowMs: number) 
     contextTransfers,
   } = records;
   if (thread.deletedAt !== null || thread.archivedAt !== null) return null;
-  if (thread.settledAt !== null || thread.settledOverride === "settled") return null;
-  if (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs) {
-    return null;
-  }
+  if (isSettledOrSnoozed(thread, nowMs)) return null;
   if (!isListedThreadLineage(thread.lineage)) return null;
   const latestRun = runs
     .filter((run) => run.status !== "cancelled" || run.startedAt !== null)
