@@ -145,6 +145,19 @@ export function comparisonError(
   );
 }
 
+export function newFailureMessage(
+  file: string,
+  added: readonly string[],
+  known: readonly string[],
+) {
+  const name = (entry: string) => (JSON.parse(entry) as [string])[0];
+  const upstream = new Set(known.map(name));
+  const names = [...new Set(added.map(name))].map((test) =>
+    upstream.has(test) ? `${test} (upstream fails it with a different error)` : test,
+  );
+  return `New test failure in ${file}: ${names.join("; ")}.`;
+}
+
 /**
  * The files the upstream-failure allowance may excuse: those the list names, and never a
  * regression test. A red regression test means the merge broke a fixed bug, whatever upstream does.
@@ -187,16 +200,7 @@ export function verifyBaseline(
       const known = upstream.get(file) ?? [];
       if (failed.length === 0) return false;
       const added = failed.filter((test) => !known.includes(test));
-      if (added.length > 0)
-        throw new Error(`New test failure in ${file}.`, {
-          cause: {
-            commandLog: maskSecrets(
-              [`${file} on the candidate side:`, ...added, "On the upstream side:", ...known].join(
-                "\n",
-              ),
-            ).slice(0, 8000),
-          },
-        });
+      if (added.length > 0) throw new Error(newFailureMessage(file, added, known));
       note(
         `Confirmed the same failure upstream at ${main} in ${file} (first listed at ${observed[file]}).`,
       );
