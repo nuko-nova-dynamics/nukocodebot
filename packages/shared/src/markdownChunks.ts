@@ -84,9 +84,10 @@ function plainLogChunk(text: string): boolean {
 const SETEXT_EQUALS = /^ {0,3}=+[ \t]*\r?$/;
 // A plain line in this position cannot be a table, link definition, or block opener.
 const PLAIN_PROSE = /^ {0,3}[\p{L}\p{N}][^|\r]*\r?$/u;
-// "inline-code" is a paragraph line that starts inside a code span opened on an earlier line.
+// "inline-code" is a paragraph line that starts inside a code span opened on an earlier line,
+// "comment" a line that starts inside an HTML comment opened on an earlier one.
 // "code-end" is the last non-blank line of a code block nested in a list item or quote.
-type FlowLineKind = "indented-code" | "paragraph" | "inline-code" | "code-end";
+type FlowLineKind = "indented-code" | "paragraph" | "inline-code" | "comment" | "code-end";
 
 /** Classifies candidate lines in ascending, 1-based order, with one parse budget per document. */
 export function markdownFlowLineLookup(
@@ -148,6 +149,10 @@ function classifyFlowLines(source: string, scope: "all" | "top-level") {
     } else if (node.type === "inlineCode" && position) {
       for (let line = position.start.line + 1; line <= position.end.line; line++) {
         kinds.set(line, "inline-code");
+      }
+    } else if (node.type === "html" && position && node.value.startsWith("<!--")) {
+      for (let line = position.start.line + 1; line <= position.end.line; line++) {
+        kinds.set(line, "comment");
       }
     } else if (node.type === "code" && position && i < topLevelCount) {
       // From the line start, so a fence indented one to three spaces counts too.

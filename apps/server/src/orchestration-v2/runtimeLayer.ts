@@ -76,6 +76,7 @@ import { nukoLayerBotTools } from "../nuko/botTools/runtimePolicy.ts"; // nuko:
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 
 export const layerEventInfrastructure = Layer.mergeAll(
@@ -90,7 +91,10 @@ const layerWorkspaceFoldersProvided = WorkspaceFolders.layer.pipe(
 const layerRuntimePolicyProvided = nukoLayerBotTools.pipe(
   Layer.provide(nukoLayerBotHome), // nuko: a Bot's own skills, after its home project
   Layer.provide(
-    RuntimePolicy.layerFromProjectStore.pipe(Layer.provide(layerWorkspaceFoldersProvided)),
+    RuntimePolicy.layerFromProjectStore.pipe(
+      Layer.provide(layerWorkspaceFoldersProvided),
+      Layer.provide(AgentSourceControlEnvironment.layer),
+    ),
   ), // nuko: a Bot's home project
   Layer.provide(ProjectStore.layer),
 );
