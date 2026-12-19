@@ -502,7 +502,6 @@ const isPostFlushFallbackSafe = (records: IdleCompactionRecords, nowMs: number) 
     providerThread.id !== latestRun.providerThreadId ||
     providerThread.providerInstanceId !== thread.providerInstanceId ||
     latestRun.providerInstanceId !== thread.providerInstanceId ||
-    // The prompt cache is per model, so compacting on a newly selected model reads cold.
     latestRun.modelSelection.model !== thread.modelSelection.model
   ) {
     return null;
@@ -515,7 +514,6 @@ const isPostFlushFallbackSafe = (records: IdleCompactionRecords, nowMs: number) 
   return latestRun;
 };
 
-/** Whether a Bot's post-flush `/compact` is still safe to send; the Orchestrator rechecks it. */
 export const nukoPostFlushFallbackSafe = isPostFlushFallbackSafe;
 
 /**
