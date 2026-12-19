@@ -4,6 +4,7 @@ import {
   GITHUB_STAR_PROMPT_DISMISSED_KEY,
   GITHUB_STAR_PROMPT_IDLE_MS,
   GITHUB_STAR_PROMPT_SENT_KEY,
+  GITHUB_STAR_PROMPT_URL,
   githubStarPromptRepository,
   isStarPromptDismissed,
   isWaitingForServerSettings,
@@ -11,7 +12,6 @@ import {
   type StarPromptServer,
 } from "@t3tools/client-runtime/github-star-prompt";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { NUKO_REPOSITORY } from "@t3tools/shared/nuko/identity"; // nuko: install identity.
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -42,9 +42,6 @@ import { toastManager } from "./ui/toast";
 
 const SENT_KEY = GITHUB_STAR_PROMPT_SENT_KEY;
 const DISMISSED_KEY = GITHUB_STAR_PROMPT_DISMISSED_KEY;
-// nuko: star this fork, not upstream's repository.
-const STAR_REPOSITORY = { ...githubStarPromptRepository, repository: NUKO_REPOSITORY } as const;
-const STAR_URL = `https://github.com/${NUKO_REPOSITORY}`;
 // User-driven actions (send, navigate, type, scroll) start with one of these; touch fires pointerdown.
 const ACTIVITY_EVENTS = ["pointerdown", "keydown", "wheel", "focus"] as const;
 
@@ -157,7 +154,7 @@ function showStarPrompt(environmentId: EnvironmentId, m: M) {
   const openInBrowser = () => {
     close();
     void readLocalApi()
-      ?.shell.openExternal(STAR_URL)
+      ?.shell.openExternal(GITHUB_STAR_PROMPT_URL)
       .catch(() => undefined);
   };
   const starInPlace = async () => {
@@ -249,7 +246,7 @@ function waitForIdle() {
 // The server's GitHub account stands in for the user's; it may not be theirs on a shared server.
 const starInput = (environmentId: EnvironmentId) => ({
   environmentId,
-  input: STAR_REPOSITORY,
+  input: githubStarPromptRepository,
 });
 
 async function alreadyStarred(environmentId: EnvironmentId) {

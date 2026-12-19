@@ -284,7 +284,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
               pathOrDescriptor: path,
             }),
           ),
-    readFileString: (path) => {
+    readFileString: Effect.fn("readFileString")((path) => {
       const marker = updateMarkerContents.get(path);
       if (marker !== undefined) return Effect.succeed(marker);
       const installRecord = isInstallRecord(path)
@@ -304,7 +304,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
               pathOrDescriptor: path,
             }),
           );
-    },
+    }),
     exists: (path) => Effect.succeed(!deletedFiles.has(path)),
     makeDirectory: () => Effect.void,
     writeFileString: (path, data) =>

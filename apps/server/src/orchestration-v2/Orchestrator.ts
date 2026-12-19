@@ -2424,14 +2424,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     runIds?: ReadonlyArray<RunId | null>,
     options?: NukoAnswerHistoryOptions,
   ) =>
-    projectionStore
-      .getHandoffItems(threadId, runIds)
-      .pipe(
-        Effect.flatMap((items) =>
-          nukoWithoutRefusedAnswers(projectionStore, threadId, items, options),
-        ), // nuko:
-        Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
-      );
+    projectionStore.getHandoffItems(threadId, runIds).pipe(
+      Effect.flatMap((items) =>
+        nukoWithoutRefusedAnswers(projectionStore, threadId, items, options),
+      ), // nuko:
+      Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+    );
 
   // Only a thread that ran on several instances can hold a session another one compacted past,
   // and a command read keeps every run of such a thread.

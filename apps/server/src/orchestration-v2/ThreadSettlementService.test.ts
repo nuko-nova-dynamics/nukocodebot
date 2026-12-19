@@ -529,6 +529,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (
         Effect.map((subscription) => Stream.fromSubscription(subscription)),
       ),
       subscribeRefreshes: Stream.never,
+      pollsChecks: () => false,
     }),
     Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
       resolve: () => Effect.succeed(null),

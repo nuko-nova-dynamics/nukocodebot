@@ -169,6 +169,7 @@ it.effect.each(["merged", "relinked"] as const)(
       const host = Layer.mock(PullRequestService.PullRequestService)({
         withSharedProjectReads: (effect) => effect,
         batchesReads: () => Effect.succeed(false),
+        pollsChecks: () => false,
         invalidate: () => Effect.void,
         subscribeStateChanges: Effect.succeed(Stream.empty),
         summary: (ref) => {

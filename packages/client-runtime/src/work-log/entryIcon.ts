@@ -96,6 +96,7 @@ export function workEntryIconName(entry: WorkLogPresentationEntry): WorkEntryIco
     switch (payload.source.kind) {
       case "subagent":
       case "delegated_task":
+      case "nuko_bot_group":
         return "bot";
       case "command":
         return "terminal";

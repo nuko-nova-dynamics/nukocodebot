@@ -292,12 +292,8 @@ describe("resolveUpdateRunMachineStatus", () => {
     const running = (stage: "installing" | "resuming") =>
       ({ status: "running", stage, fromVersion: "b", targetVersion: "a" }) as const;
 
-    expect(resolveUpdateRunMachineStatus(handedOff, "servers", running("installing"))).toBe(
-      "installing",
-    );
-    expect(resolveUpdateRunMachineStatus(handedOff, "servers", running("resuming"))).toBe(
-      "restarting",
-    );
+    expect(resolveUpdateRunMachineStatus(handedOff, running("installing"))).toBe("installing");
+    expect(resolveUpdateRunMachineStatus(handedOff, running("resuming"))).toBe("restarting");
   });
 });
 
