@@ -501,7 +501,9 @@ const isPostFlushFallbackSafe = (records: IdleCompactionRecords, nowMs: number) 
     providerThread?.driver !== "claudeAgent" ||
     providerThread.id !== latestRun.providerThreadId ||
     providerThread.providerInstanceId !== thread.providerInstanceId ||
-    latestRun.providerInstanceId !== thread.providerInstanceId
+    latestRun.providerInstanceId !== thread.providerInstanceId ||
+    // The prompt cache is per model, so compacting on a newly selected model reads cold.
+    latestRun.modelSelection.model !== thread.modelSelection.model
   ) {
     return null;
   }
@@ -512,6 +514,9 @@ const isPostFlushFallbackSafe = (records: IdleCompactionRecords, nowMs: number) 
   if ((usages[0]?.usedTokens ?? 0) < NUKO_BOT_IDLE_COMPACTION_MIN_TOKENS) return null;
   return latestRun;
 };
+
+/** Whether a Bot's post-flush `/compact` is still safe to send; the Orchestrator rechecks it. */
+export const nukoPostFlushFallbackSafe = isPostFlushFallbackSafe;
 
 /**
  * Encapsulates Nuko's Bot idle-compaction lifecycle (kept wake deadlines, once-per-idle-spell

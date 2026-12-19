@@ -19,7 +19,10 @@ import {
   type NukoAnswerHistoryOptions,
 } from "../nuko/botChat/refusedAnswers.ts"; // nuko:
 import { nukoAnswersHeldByStop } from "../nuko/botChat/stopHeld.ts"; // nuko:
-import { nukoShouldDropMaintenanceDispatch } from "../nuko/botCompaction.ts"; // nuko:
+import {
+  nukoPostFlushFallbackSafe,
+  nukoShouldDropMaintenanceDispatch,
+} from "../nuko/botCompaction.ts"; // nuko:
 import { nukoDropPendingSteerCommit } from "../nuko/memory/turnMemory.ts"; // nuko:
 import { nukoGuardPluginRuntimeRequestCommand } from "../nuko/pluginUserInput.ts"; // nuko:
 import { graphemeSegmenter } from "../utils/graphemePrefix.ts";
@@ -9299,21 +9302,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // The service checked eligibility on an earlier snapshot. Recheck it here so a Snooze, Settle,
     // selection change or cache expiry that committed since drops the /compact instead of being
     // undone; a run or a delegated result that landed since makes the thread busy.
+    const recheckNowMs = DateTime.toEpochMillis(yield* DateTime.now);
     if (
       nukoShouldDropMaintenanceDispatch(command, projection, isActiveRun) || // nuko:
       (command.idleCompaction === "beforeCacheExpires" &&
-        ((nukoIsBot(projection.thread, true)
-          ? // nuko: a Bot's post-flush /compact can outlive the upstream window, so recheck
-            // only Settle, Snooze and removal for it.
-            projection.thread.archivedAt !== null ||
-            projection.thread.deletedAt !== null ||
-            projection.thread.settledAt !== null ||
-            projection.thread.settledOverride === "settled" ||
-            (projection.thread.snoozedUntil != null &&
-              DateTime.toEpochMillis(projection.thread.snoozedUntil) >
-                DateTime.toEpochMillis(yield* DateTime.now))
-          : idleCompactionWindow(projection, DateTime.toEpochMillis(yield* DateTime.now)) ===
-            null) ||
+        ((idleCompactionWindow(projection, recheckNowMs) === null &&
+          // nuko: a Bot's post-flush /compact can outlive the upstream window; it still needs
+          // the post-flush fallback's own Settle, Snooze, selection and background-work checks.
+          !(
+            nukoIsBot(projection.thread, true) &&
+            nukoPostFlushFallbackSafe(projection, recheckNowMs) !== null
+          )) ||
           projection.runs.some(
             (run) =>
               run.status === "queued" ||
