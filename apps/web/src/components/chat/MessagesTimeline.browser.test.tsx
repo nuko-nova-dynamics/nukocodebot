@@ -2823,7 +2823,7 @@ it("does not mount phantom Bot greeting/presence rows while detail is loading an
     greeting: { text: "Hi! What should I look after?", createdAt: CREATED_AT },
   };
   const base = baseProps();
-  const screen = await renderElement(
+  await using screen = await renderElement(
     <MessagesTimeline
       {...base}
       routeThreadKey="environment-local:bot-scroll-test"
@@ -2934,7 +2934,7 @@ it("opens a Bot chat at an old last user message, then keeps its window from gro
   };
   const rowIds = () =>
     (base.listRef.current?.getState().data ?? []).map((row) => (row as { id: string }).id);
-  const screen = await renderElement(
+  await using screen = await renderElement(
     <MessagesTimeline
       {...props}
       timelineEntries={[...history, question, ...replies(0, 50)]}

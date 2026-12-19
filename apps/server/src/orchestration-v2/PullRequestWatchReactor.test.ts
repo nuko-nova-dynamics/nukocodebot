@@ -636,6 +636,17 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       );
       assert.include(wakes[0]!.text, "This still looks wrong.");
       assert.notInclude(wakes[0]!.text, "off by one");
+      // The layer is shared, so a watch left on would be read by later tests' sweeps.
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make("pr-watch-outdated-stop"),
+        threadId,
+        host: "github.com",
+        repository: "pingdotgg/t3code",
+        number: 16,
+        watching: false,
+        link: { url: "https://github.com/pingdotgg/t3code/pull/16", source: "agent" },
+      });
     }),
   );
 

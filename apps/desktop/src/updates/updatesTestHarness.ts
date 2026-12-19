@@ -284,18 +284,15 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
               pathOrDescriptor: path,
             }),
           ),
-    readFileString: Effect.fn("readFileString")((path) => {
-      const marker = updateMarkerContents.get(path);
-      if (marker !== undefined) return Effect.succeed(marker);
-      const installRecord = isInstallRecord(path)
-        ? (installRecords.get(path) ?? previousInstallRecord)
-        : undefined;
-      if (installRecord !== undefined) return Effect.succeed(installRecord);
-      if (path === "/missing/resources/app-update.yml" && options.appUpdateYml !== undefined) {
-        return Effect.succeed(options.appUpdateYml);
-      }
-      return path === "/missing/resources/package-type" && options.packageType !== undefined
-        ? Effect.succeed(options.packageType)
+    readFileString: (path) => {
+      // One lookup keeps both sides' files: update markers, install records, Nuko's app-update.yml.
+      const contents =
+        updateMarkerContents.get(path) ??
+        (isInstallRecord(path) ? (installRecords.get(path) ?? previousInstallRecord) : undefined) ??
+        (path === "/missing/resources/app-update.yml" ? options.appUpdateYml : undefined) ??
+        (path === "/missing/resources/package-type" ? options.packageType : undefined);
+      return contents !== undefined
+        ? Effect.succeed(contents)
         : Effect.fail(
             PlatformError.systemError({
               module: "FileSystem",
@@ -304,7 +301,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
               pathOrDescriptor: path,
             }),
           );
-    }),
+    },
     exists: (path) => Effect.succeed(!deletedFiles.has(path)),
     makeDirectory: () => Effect.void,
     writeFileString: (path, data) =>
