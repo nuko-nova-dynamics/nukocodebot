@@ -3954,6 +3954,8 @@ export const OrchestrationV2Command = Schema.Union([
     linkedSender: Schema.optional(OrchestrationV2LinkedSender),
     ...nukoBotTurnFields, // nuko:
     idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
+    /** nuko: prompt-cache expiry (epoch ms) a Bot flush or idle `/compact` was timed for; dropped after it. */
+    nukoCacheWindowEndMs: Schema.optional(NonNegativeInt),
     /** Start a new provider session without the thread's earlier context. Never steers. */
     freshContext: Schema.optional(Schema.Boolean),
     /** Asks the run for a result as data matching this JSON Schema. Never steers. */
