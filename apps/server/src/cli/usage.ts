@@ -18,6 +18,7 @@ import {
   collectLimitAccounts,
   remainingPercent,
 } from "@t3tools/shared/usageLimits";
+// oxlint-disable-next-line eslint/no-restricted-imports -- nuko: notices resolve with mSource, so they stay English.
 import { collectLimitNotices } from "@t3tools/shared/usageLimitsCopy";
 import { CacheSavings } from "@t3tools/shared/usageMerge";
 import * as Console from "effect/Console";

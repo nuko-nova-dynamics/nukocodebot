@@ -161,7 +161,7 @@ const hasPositiveRate = (
   rate !== null &&
   (rate.inputCostPerToken > 0 ||
     rate.outputCostPerToken > 0 ||
-    rate.cacheReadCostPerToken > 0 ||
+    (rate.cacheReadCostPerToken ?? 0) > 0 ||
     rate.cacheCreationCostPerToken > 0);
 
 /**
@@ -404,7 +404,7 @@ export function estimateTurnPricingExact(input: EstimateTurnUsdCostInput): Estim
     }
     return {
       usdCost: sanitizeNonNegativeUsd(totalCostUsd),
-      cacheSavingsUsd: sanitizeNonNegativeUsd(primaryPriced.cacheSavingsUsd),
+      cacheSavingsUsd: sanitizeNonNegativeUsd(primaryPriced.cacheSavingsUsd ?? 0),
       usdPricingAvailable: true,
     };
   }
