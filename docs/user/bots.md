@@ -54,9 +54,9 @@ workers stay out of the thread list.
 - Every thread a Bot starts or hands work to, on this machine or a linked one, is open work until
   the Bot tells you how it ended. The **Open work** list on the Bot's page shows each one, and
   below it what the Bot closed without a report and why. If one ends and the Bot stays quiet, the
-  Bot is reminded; if it is still quiet after an hour, it shows under **Needs you** as finished,
-  not reported, and your phone notifies you as it would for a message from that Bot. Open the
-  work, open the Bot to ask, or dismiss it.
+  Bot is reminded; if it is still quiet after an hour, the item is marked **Report overdue** in
+  the Bot's open work. It stays there until the Bot reports or closes it, without a notification
+  or a **Needs you** entry. Open the work, open the Bot to ask, or dismiss it.
 - **Goals** on the Bot's page are lasting aims it works toward, such as "Keep the release notes
   current", each with a priority and an optional due date. Add, complete, reopen or remove them
   there, or tell the Bot; it can also add its own and complete one once it is met. A goal you set
