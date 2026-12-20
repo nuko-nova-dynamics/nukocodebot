@@ -139,7 +139,7 @@ type Candidate =
       readonly questionId: string;
       readonly at: string;
     }
-  // nuko: a Bot's work that went on the owner's list unreported; it travels as a `message`.
+  // nuko: a Bot's work that went on the owner's list unreported; it travels as a list-only `message`.
   | {
       readonly type: "openWork";
       readonly threadId: ThreadId;
@@ -425,11 +425,12 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
           entry.listedAt === candidate.at,
       );
       if (item === undefined) return null;
-      // The Bot's message setting decides, and opening it opens the Bot's chat.
+      // Work that ended unreported is bookkeeping, not news: it goes on the list without an alert.
       return {
         bot: thread,
         threadId: thread.id,
         kind: "message",
+        listOnly: true,
         text: `${item.title} finished, not reported`,
       };
     }

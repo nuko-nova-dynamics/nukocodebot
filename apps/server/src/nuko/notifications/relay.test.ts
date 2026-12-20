@@ -122,13 +122,18 @@ it.effect("publishes no card for what a Bot's settings or quiet hours keep from 
         noRepublish,
       )).state,
     );
-    const finished = yield* nukoRelaySnapshot(
-      threadsWith(listOnly),
-      Option.some(worker()),
-      snapshot("completed"),
-      noRepublish,
-    );
-    assert.deepEqual(finished.state, { phase: "completed" });
+    const workerPhase = (phase: string, archivedAt: string | null = null) =>
+      nukoRelaySnapshot(
+        threadsWith(undefined, [], archivedAt),
+        Option.some(worker()),
+        snapshot(phase),
+        noRepublish,
+      ).pipe(Effect.map((result) => result.state));
+    assert.isNull(yield* workerPhase("completed"));
+    assert.deepEqual(yield* workerPhase("failed"), { phase: "failed" });
+    assert.deepEqual(yield* workerPhase("completed", "2026-11-28T16:00:00.000Z"), {
+      phase: "completed",
+    });
 
     const quiet = {
       quietHours: { start: "22:00", end: "07:00", timeZone: "America/New_York" },

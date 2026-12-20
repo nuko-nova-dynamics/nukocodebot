@@ -532,7 +532,7 @@ it.effect("waits for the worker's exact approval and exposes only its offered ac
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("raises unreported work as a message from its Bot, under the Bot's message setting", () =>
+it.effect("lists unreported work without alerting, while the Bot's own message still alerts", () =>
   Effect.gen(function* () {
     const { setBot, next } = yield* setup();
     const item = {
@@ -546,25 +546,26 @@ it.effect("raises unreported work as a message from its Bot, under the Bot's mes
       unreported: true as const,
       listedAt: timeText(baseTime),
     };
-    // Its last real message stays as it was; the item travels on its own.
+    // Message alerts are on, yet the escalation only refreshes the phone's list.
     yield* setBot(botConfig({ openWork: [item] }));
-    const alert = yield* (yield* next).read;
-    if (alert?.kind !== "alert") throw new Error("Expected an alert");
-    assert.deepEqual(alert.payload.aps.alert, {
-      title: "Nico",
-      body: "Build the release finished, not reported",
+    const listed = yield* (yield* next).read;
+    if (listed?.kind !== "background") throw new Error("Expected a silent list refresh");
+    assert.deepEqual(listed.payload, {
+      aps: { "content-available": 1 },
+      body: { nukoPush: 1, environmentId },
     });
-    assert.strictEqual(alert.payload.body.kind, "message");
-    assert.strictEqual(alert.payload.body.threadId, botId);
 
     yield* TestClock.adjust("1 second");
     yield* setBot(
       botConfig({
-        openWork: [{ ...item, id: "item-2", listedAt: timeText(baseTime + 1_000) }],
-        notifications: { message: "list" },
+        openWork: [item],
+        messagedAt: timeText(baseTime + 1_000),
+        messagePreview: "The release is out.",
       }),
     );
-    assert.strictEqual((yield* (yield* next).read)?.kind, "background");
+    const alert = yield* (yield* next).read;
+    if (alert?.kind !== "alert") throw new Error("Expected the Bot's message to alert");
+    assert.deepEqual(alert.payload.aps.alert, { title: "Nico", body: "The release is out." });
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
