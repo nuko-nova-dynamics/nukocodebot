@@ -384,6 +384,11 @@ export function startThreadNotifications(
           : rawThread.botConfig.messagedAt) ?? "",
       );
       const completedAt = Number.isFinite(parsedCompletedAt) ? parsedCompletedAt : null;
+      // nuko: seen first mid-turn, a Bot's message from before that turn is old news when it ends.
+      const runStartedAt = Date.parse(
+        thread.latestRun?.startedAt ?? thread.latestRun?.requestedAt ?? "",
+      );
+      const seenBefore = prior === undefined && completedAt !== null && completedAt < runStartedAt;
       const state = {
         raw: rawThread,
         subagentRequest,
@@ -392,9 +397,7 @@ export function startThreadNotifications(
         attention,
         requestId,
         settled,
-        // nuko: kept on first sight even mid-turn, so a Bot's message from before is not news
-        // when the turn it is in now ends without a new one.
-        completedAt: settled || prior === undefined ? completedAt : null,
+        completedAt: settled || seenBefore ? completedAt : null,
         backgroundWake: rawThread.latestRunBackgroundWake === true,
       };
       next.set(thread.id, state);
