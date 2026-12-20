@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { NukoOpenWorkItem, ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
@@ -19,8 +20,37 @@ import {
 import { useClientSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 import { useQuietThreadShell } from "~/state/entities";
+import { useAtomCommand } from "~/state/use-atom-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import { formatDateTimeTimestamp } from "~/timestampFormat";
+import { botChatEnvironment } from "./state";
+
+function DismissListed(props: { botRef: ScopedThreadRef; itemId: string }) {
+  const gt = useGT();
+  const dismiss = useAtomCommand(botChatEnvironment.dismissOpenWork, {
+    label: "dismiss open work",
+  });
+  const canDismiss = useAtomValue(
+    botChatEnvironment.dismissOpenWork.permissionAtom(props.botRef.environmentId),
+  );
+  const [busy, setBusy] = useState(false);
+  return (
+    <Button
+      size="xs"
+      variant="ghost"
+      disabled={!canDismiss || busy}
+      onClick={() => {
+        setBusy(true);
+        void dismiss({
+          environmentId: props.botRef.environmentId,
+          input: { threadId: props.botRef.threadId, itemId: props.itemId },
+        }).finally(() => setBusy(false));
+      }}
+    >
+      {gt({ context: "button: close finished work without a report" })`Dismiss`}
+    </Button>
+  );
+}
 
 const STATE_DOT: Record<NukoOpenWorkItem["state"], string> = {
   running: "bg-info",
@@ -99,7 +129,9 @@ function OpenWorkRow(props: { item: NukoOpenWorkItem; threadRef: ScopedThreadRef
               {item.unreported === true ? (
                 <span className="flex shrink-0">
                   <Badge variant="warning" size="sm">
-                    {gt({ context: "open work moved to Needs you" })`On your list`}
+                    {gt({
+                      context: "open work ended long ago and the Bot has not reported it",
+                    })`Report overdue`}
                   </Badge>
                 </span>
               ) : null}
@@ -148,7 +180,9 @@ function OpenWorkRow(props: { item: NukoOpenWorkItem; threadRef: ScopedThreadRef
                   <div className="flex items-center justify-between gap-3 text-xs">
                     <span className="text-muted-foreground">{gt`Status`}</span>
                     <Badge variant="warning" size="sm">
-                      {gt({ context: "open work moved to Needs you" })`On your list`}
+                      {gt({
+                        context: "open work ended long ago and the Bot has not reported it",
+                      })`Report overdue`}
                     </Badge>
                   </div>
                 ) : null}
@@ -164,6 +198,9 @@ function OpenWorkRow(props: { item: NukoOpenWorkItem; threadRef: ScopedThreadRef
             ) : null}
 
             <div className="flex items-center justify-end gap-1.5 border-t border-border/50 px-4 py-2.5">
+              {item.unreported === true ? (
+                <DismissListed botRef={props.threadRef} itemId={item.id} />
+              ) : null}
               <Button size="xs" variant="outline" onClick={openThread}>
                 {gt`Open thread`}
                 <ArrowUpRightIcon className="size-3.5" />
@@ -186,7 +223,7 @@ export function NukoBotOpenWork(props: { threadRef: ScopedThreadRef }) {
   const [closedOpen, setClosedOpen] = useState(false);
   const items = bot?.botConfig?.openWork ?? [];
   const hidden = bot?.botConfig?.openWorkHidden ?? 0;
-  // The server orders them: the owner's list, then ended, then waiting for input, then running.
+  // The server orders them: overdue reports, then ended, then waiting for input, then running.
   const open = items.filter((item) => item.state !== "closed");
   const closed = items.filter((item) => item.state === "closed");
   if (open.length === 0 && closed.length === 0) return null;

@@ -175,7 +175,11 @@ export function NukoBotOpenWorkSection(props: {
       state(item),
       relativeTime(item.changedAt, now, message),
       item.state === "closed" ? item.reason : item.machine,
-      listed(item) ? gt({ context: "open work moved to Needs you" })`On your list` : null,
+      listed(item)
+        ? gt({
+            context: "open work ended long ago and the Bot has not reported it",
+          })`Report overdue`
+        : null,
     ]
       .filter(Boolean)
       .join(" · ");

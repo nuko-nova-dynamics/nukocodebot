@@ -4,7 +4,7 @@ import { EnvironmentId, IsoDateTime, ThreadId, TrimmedNonEmptyString } from "../
 import { nukoOwnerOr } from "./ownerValue.ts";
 
 /**
- * Open items a Bot's config carries besides the ones on the owner's list, which it always carries
+ * Open items a Bot's config carries besides the ones whose report is overdue, which it always carries
  * (Dismiss and reports bound them); the server keeps the rest.
  */
 export const NUKO_OPEN_WORK_SHOWN_MAX = 20;
@@ -55,9 +55,9 @@ export const NukoOpenWorkItem = Schema.Struct({
   changedAt: IsoDateTime,
   /** Running with no activity for a long time. */
   stalled: Schema.optional(Schema.Literal(true)),
-  /** Ended long ago and still not reported: it is on the owner's list. */
+  /** Ended long ago and still not reported: its report is overdue. It stays in the Bot's open work. */
   unreported: Schema.optional(Schema.Literal(true)),
-  /** When it went on the owner's list. */
+  /** When its report became overdue. */
   listedAt: Schema.optional(IsoDateTime),
   /** An exact listed round this server can dismiss, absent on older servers and other rows. */
   dismissRound: Schema.optional(NukoOpenWorkDismissRound),

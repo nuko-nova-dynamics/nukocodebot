@@ -199,28 +199,13 @@ export interface NukoNeedsYouItem<T> {
    * `approval`: a permission request. `question`: a question for the user. `guest`: a guest's
    * message to send or dismiss. `message`: the Bot told the user something they have not read.
    * `routine`: a routine change of the Bot's that runs faster than hourly, waiting for approval.
-   * `unreported`: work of the Bot that finished long ago and that it never reported.
    */
-  readonly kind:
-    | "approval"
-    | "question"
-    | "action"
-    | "guest"
-    | "message"
-    | "routine"
-    | "unreported"
-    | "tools";
+  readonly kind: "approval" | "question" | "action" | "guest" | "message" | "routine" | "tools";
   readonly waitingOn?: string;
   /** For `tools`, one item per Bot: how many of its own skills and tools need the user. */
   readonly toolsCount?: number;
   /** The routine that waits, for `routine`. */
   readonly routine?: { readonly title: string };
-  /** The finished work, for `unreported`. */
-  readonly openWork?: {
-    readonly id: string;
-    readonly title: string;
-    readonly thread: ScopedThreadRef;
-  };
   /** When the request or message arrived; the thread's last change when the shell has no time. */
   readonly since: string;
   /** The Bot's question to the user about its worker's approval. */
@@ -409,35 +394,6 @@ export function nukoNeedsYou<T extends EnvironmentThreadShell>(
   }
   items.push(...workerApprovals);
   return items.sort((left, right) => right.since.localeCompare(left.since));
-}
-
-/**
- * Work a Bot finished long ago and never told the user about, listed under "Needs you" so the
- * user sees it without the Bot. The server decides when an item gets there.
- */
-export function nukoUnreportedWork<T extends EnvironmentThreadShell>(
-  groups: BotGroups<T>,
-): ReadonlyArray<NukoNeedsYouItem<T>> {
-  return groups.bots.flatMap((bot) =>
-    // It is news from the Bot: a Bot whose messages the owner turned off keeps it on its own page.
-    (nukoNotifyLevel(bot.botConfig?.notifications, "message") === "off"
-      ? []
-      : (bot.botConfig?.openWork ?? [])
-    )
-      .filter((item) => item.state === "ended" && item.unreported === true)
-      .map((item) => ({
-        key: `unreported:${keyOf(bot)}:${item.id}`,
-        bot,
-        worker: null,
-        kind: "unreported" as const,
-        openWork: {
-          id: item.id,
-          title: item.title,
-          thread: scopeThreadRef(item.environmentId ?? bot.environmentId, item.threadId),
-        },
-        since: item.changedAt,
-      })),
-  );
 }
 
 /** Shorter would flash rows the Bot handles. The rule lives with the notification settings. */

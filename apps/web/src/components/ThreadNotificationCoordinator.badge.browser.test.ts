@@ -532,3 +532,53 @@ it("notifies like the sidebar when the filtered project has not loaded", async (
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
   expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
 });
+
+it("announces a Bot's message once its turn ends, never one from before that turn", async () => {
+  await using app = setup();
+  // Each run starts at SHELL_NOW, 07:00.
+  const bot = (id: string, turnState: string, messagedAt: string, messagePreview: string) => ({
+    ...toV2ThreadShell({
+      ...thread,
+      id,
+      title: id,
+      latestTurn: {
+        turnId: messagedAt,
+        state: turnState,
+        completedAt: turnState === "completed" ? "2026-09-13T07:20:00.000Z" : null,
+      },
+    }),
+    botConfig: { enabled: true, muteChildren: false, messagedAt, messagePreview },
+  });
+  const live = (...threads: ReadonlyArray<ReturnType<typeof bot>>) => ({
+    status: "live",
+    snapshot: Option.some({ threads }),
+  });
+  const old = "2026-09-13T06:50:00.000Z";
+  const sent = "2026-09-13T07:05:00.000Z";
+  // The app starts while both Bots run a turn: Nico's last message is older than its turn, and
+  // Ada already sent one in hers.
+  state.shells.set(
+    "one",
+    live(bot("Nico", "running", old, "Old news"), bot("Ada", "running", sent, "Tests pass.")),
+  );
+  app.start();
+  state.shells.set(
+    "one",
+    live(bot("Nico", "completed", old, "Old news"), bot("Ada", "completed", sent, "Tests pass.")),
+  );
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+
+  const later = "2026-09-13T07:30:00.000Z";
+  state.shells.set(
+    "one",
+    live(
+      bot("Nico", "completed", later, "The release is out."),
+      bot("Ada", "completed", sent, "Tests pass."),
+    ),
+  );
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(2));
+  expect(TestNotification.sent.map(({ title, options }) => [title, options.body])).toEqual([
+    ["Ada", "Tests pass."],
+    ["Nico", "The release is out."],
+  ]);
+});

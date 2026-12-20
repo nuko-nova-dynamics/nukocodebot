@@ -48,6 +48,7 @@ import { isThreadPoppedOut, isThreadPopoutFocused, revealThreadPopout } from "..
 import { toastManager } from "./ui/toast";
 import { isQuietRoutineRun } from "../nuko/routines/routineNotifications"; // nuko:
 import { nukoBotNotificationWords, nukoPresents } from "../nuko/notifications/threadNotifications"; // nuko:
+import { nukoCountedCompletionAt } from "../nuko/notifications/threadNotifications.logic"; // nuko:
 import { BotAvatar } from "./bot/BotAvatar"; // nuko:
 import { nukoBotNotificationIcon } from "../nuko/notifications/botNotificationIcon"; // nuko:
 import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
@@ -392,7 +393,12 @@ export function startThreadNotifications(
         attention,
         requestId,
         settled,
-        completedAt: settled ? completedAt : null,
+        completedAt: nukoCountedCompletionAt({
+          settled,
+          firstSight: prior === undefined,
+          completedAt,
+          latestRun: thread.latestRun,
+        }), // nuko:
         backgroundWake: rawThread.latestRunBackgroundWake === true,
       };
       next.set(thread.id, state);
