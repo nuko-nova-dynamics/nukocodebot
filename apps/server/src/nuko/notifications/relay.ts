@@ -225,13 +225,15 @@ export const nukoRelaySnapshot = Effect.fnUntraced(function* <
   let botConfig = ownConfig;
   let surfacesAt: number | undefined;
   if (ownConfig == null) {
-    // A worker's finished or failed run follows upstream's mute switch, not these settings.
-    if (phase !== "waiting_for_approval" && phase !== "waiting_for_input") return snapshot;
+    // A worker's failed run follows upstream's mute switch; a finished one is its Bot's to report.
+    if (phase !== "waiting_for_approval" && phase !== "waiting_for_input" && phase !== "completed")
+      return snapshot;
     const botId = shell?.groupedUnderThreadId;
     if (botId == null) return snapshot;
     const bot = yield* readNukoRelayShell(threads, botId);
-    // With its Bot gone, the worker's request takes the ordinary path.
+    // With its Bot gone, the worker's request or result takes the ordinary path.
     if (!nukoIsBot(bot) || bot.archivedAt != null) return snapshot;
+    if (phase === "completed") return hidden;
     botConfig = bot.botConfig;
     const request = thread.value.pendingRuntimeRequest;
     if (botConfig != null && phase === "waiting_for_approval" && request != null) {
