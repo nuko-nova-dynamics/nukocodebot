@@ -101,7 +101,7 @@ it("exposes homeOnlyTools and bounded cachedOpenWork as reference data and block
   assert.equal(cached.omitted, 4);
   assert.lengthOf(cached.items, 12);
   assert.deepEqual(cached.items.slice(0, 2), [
-    { title: "Finished sample", state: "ended", onYourList: true },
+    { title: "Finished sample", state: "ended", reportOverdue: true },
     { title: 'Review "the sample" with care', state: "running", stalled: true },
   ]);
   assert.notInclude(workPrompt, "fixture-private");

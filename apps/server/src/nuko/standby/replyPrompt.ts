@@ -41,7 +41,7 @@ function cachedOpenWork(config: ReplyContext["botConfig"]) {
       state: item.state,
       ...(item.state === "running" && item.stalled === true ? { stalled: true } : {}),
       ...(item.state === "ended" && item.outcome !== undefined ? { outcome: item.outcome } : {}),
-      ...(item.state === "ended" && item.unreported === true ? { onYourList: true } : {}),
+      ...(item.state === "ended" && item.unreported === true ? { reportOverdue: true } : {}),
     })),
   };
 }

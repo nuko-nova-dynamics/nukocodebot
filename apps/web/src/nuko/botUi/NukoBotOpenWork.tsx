@@ -47,7 +47,7 @@ function DismissListed(props: { botRef: ScopedThreadRef; itemId: string }) {
         }).finally(() => setBusy(false));
       }}
     >
-      {gt({ context: "button: take finished work off the owner's list" })`Dismiss`}
+      {gt({ context: "button: close finished work without a report" })`Dismiss`}
     </Button>
   );
 }
@@ -129,7 +129,9 @@ function OpenWorkRow(props: { item: NukoOpenWorkItem; threadRef: ScopedThreadRef
               {item.unreported === true ? (
                 <span className="flex shrink-0">
                   <Badge variant="warning" size="sm">
-                    {gt({ context: "open work moved to Needs you" })`On your list`}
+                    {gt({
+                      context: "open work ended long ago and the Bot has not reported it",
+                    })`Report overdue`}
                   </Badge>
                 </span>
               ) : null}
@@ -178,7 +180,9 @@ function OpenWorkRow(props: { item: NukoOpenWorkItem; threadRef: ScopedThreadRef
                   <div className="flex items-center justify-between gap-3 text-xs">
                     <span className="text-muted-foreground">{gt`Status`}</span>
                     <Badge variant="warning" size="sm">
-                      {gt({ context: "open work moved to Needs you" })`On your list`}
+                      {gt({
+                        context: "open work ended long ago and the Bot has not reported it",
+                      })`Report overdue`}
                     </Badge>
                   </div>
                 ) : null}
@@ -219,7 +223,7 @@ export function NukoBotOpenWork(props: { threadRef: ScopedThreadRef }) {
   const [closedOpen, setClosedOpen] = useState(false);
   const items = bot?.botConfig?.openWork ?? [];
   const hidden = bot?.botConfig?.openWorkHidden ?? 0;
-  // The server orders them: the owner's list, then ended, then waiting for input, then running.
+  // The server orders them: overdue reports, then ended, then waiting for input, then running.
   const open = items.filter((item) => item.state !== "closed");
   const closed = items.filter((item) => item.state === "closed");
   if (open.length === 0 && closed.length === 0) return null;
