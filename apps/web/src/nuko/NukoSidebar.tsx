@@ -8,7 +8,6 @@ import {
   type NukoBotQuestionsWaiting,
   type NukoNeedsYouItem,
   nukoQuestionsWaitingOn,
-  nukoUnreportedWork,
   nukoWorkerApprovalItems,
 } from "@t3tools/client-runtime/nuko/bot-chain";
 import { routineApprovals } from "@t3tools/client-runtime/nuko/routines";
@@ -176,48 +175,6 @@ function AnswerApproval(props: { approval: NonNullable<NukoNeedsYouItem<unknown>
   );
 }
 
-/** Work a Bot never reported: open the Bot to ask it, or dismiss the item from the owner's list. */
-function UnreportedActions(props: {
-  bot: EnvironmentThreadShell;
-  itemId: string;
-  onNavigate: (threadRef: ScopedThreadRef) => void;
-}) {
-  const gt = useGT();
-  const { bot } = props;
-  const dismiss = useAtomCommand(botChatEnvironment.dismissOpenWork, {
-    label: "dismiss open work",
-  });
-  const canDismiss = useAtomValue(
-    botChatEnvironment.dismissOpenWork.permissionAtom(bot.environmentId),
-  );
-  const [busy, setBusy] = useState(false);
-  return (
-    <div className="flex gap-1.5 ps-8 pe-2 pb-1.5">
-      <Button
-        size="compact"
-        variant="outline"
-        onClick={() => props.onNavigate(scopeThreadRef(bot.environmentId, bot.id))}
-      >
-        {gt({ context: "button: open the Bot's chat" })`Open Bot`}
-      </Button>
-      <Button
-        size="compact"
-        variant="ghost"
-        disabled={!canDismiss || busy}
-        onClick={() => {
-          setBusy(true);
-          void dismiss({
-            environmentId: bot.environmentId,
-            input: { threadId: bot.id, itemId: props.itemId },
-          }).finally(() => setBusy(false));
-        }}
-      >
-        {gt({ context: "button: remove an item from the Needs you list" })`Dismiss`}
-      </Button>
-    </div>
-  );
-}
-
 /** Dismiss an open or failed question card right from the Needs you list without messaging the Bot. */
 function DismissQuestionButton(props: { bot: EnvironmentThreadShell; questionId: string }) {
   const gt = useGT();
@@ -298,38 +255,35 @@ function NeedsYouRow(props: {
     : (props.item.question ??
       (kind === "routine"
         ? gt`Routine "${{ title: props.item.routine?.title ?? "" }}" waits for your OK`
-        : kind === "unreported"
-          ? gt`${{ title: props.item.openWork?.title ?? "" }} finished, not reported`
-          : kind === "tools"
-            ? gt`${plural({ count: props.item.toolsCount ?? 1 }, { one: part`A skill or tool needs you`, other: part`${{ count: props.item.toolsCount ?? 1 }} skills or tools need you` })}`
-            : kind === "action"
-              ? props.item.waitingOn === undefined
-                ? worker === null
-                  ? gt`Waiting on you to finish a step`
-                  : gt`${{ title: worker.title }} waits on you to finish a step`
-                : worker === null
-                  ? gt`Waiting on you: ${{ task: props.item.waitingOn }}`
-                  : gt`${{ title: worker.title }} waits on you: ${{ task: props.item.waitingOn }}`
-              : worker !== null
-                ? kind === "approval"
-                  ? gt`${{ title: worker.title }} needs an approval`
-                  : kind === "guest"
-                    ? gt`${{ title: worker.title }} has a guest message`
-                    : gt`${{ title: worker.title }} asks you something`
-                : kind === "approval"
-                  ? gt`Needs an approval`
-                  : kind === "guest"
-                    ? gt`Has a guest message`
-                    : kind === "message"
-                      ? gt`Sent you a message`
-                      : gt`Asks you something`));
+        : kind === "tools"
+          ? gt`${plural({ count: props.item.toolsCount ?? 1 }, { one: part`A skill or tool needs you`, other: part`${{ count: props.item.toolsCount ?? 1 }} skills or tools need you` })}`
+          : kind === "action"
+            ? props.item.waitingOn === undefined
+              ? worker === null
+                ? gt`Waiting on you to finish a step`
+                : gt`${{ title: worker.title }} waits on you to finish a step`
+              : worker === null
+                ? gt`Waiting on you: ${{ task: props.item.waitingOn }}`
+                : gt`${{ title: worker.title }} waits on you: ${{ task: props.item.waitingOn }}`
+            : worker !== null
+              ? kind === "approval"
+                ? gt`${{ title: worker.title }} needs an approval`
+                : kind === "guest"
+                  ? gt`${{ title: worker.title }} has a guest message`
+                  : gt`${{ title: worker.title }} asks you something`
+              : kind === "approval"
+                ? gt`Needs an approval`
+                : kind === "guest"
+                  ? gt`Has a guest message`
+                  : kind === "message"
+                    ? gt`Sent you a message`
+                    : gt`Asks you something`));
   // A worker's approval opens the worker, where every choice the request offers is shown, and a
-  // worker's wait opens the worker, which says what to do; unreported work opens its thread.
+  // worker's wait opens the worker, which says what to do.
   const opens =
-    props.item.openWork?.thread ??
-    ((kind === "approval" || kind === "action") && worker !== null
+    (kind === "approval" || kind === "action") && worker !== null
       ? scopeThreadRef(worker.environmentId, worker.id)
-      : scopeThreadRef(bot.environmentId, bot.id));
+      : scopeThreadRef(bot.environmentId, bot.id);
   return (
     <li>
       <div className="flex min-w-0 items-start">
@@ -368,13 +322,6 @@ function NeedsYouRow(props: {
       {props.item.approval === undefined ||
       (!props.item.approval.yes && !props.item.approval.no) ? null : (
         <AnswerApproval approval={props.item.approval} />
-      )}
-      {props.item.openWork === undefined ? null : (
-        <UnreportedActions
-          bot={bot}
-          itemId={props.item.openWork.id}
-          onNavigate={props.onNavigate}
-        />
       )}
     </li>
   );
@@ -457,15 +404,13 @@ export function useNukoNeedsYouItems(
   );
   const deadline = deadlines.length === 0 ? null : Math.min(...deadlines);
   if (deadline !== nextChangeAt) setNextChangeAt(deadline);
-  return [
-    ...nukoNeedsYou(
-      botGroups,
-      approvals,
-      [...workerApprovals.items, ...linkedApprovals.items],
-      questionsWaiting,
-    ),
-    ...nukoUnreportedWork(botGroups),
-  ].toSorted((left, right) => right.since.localeCompare(left.since));
+  // A Bot's work that ended unreported is the Bot's bookkeeping: it stays in its open work, not here.
+  return nukoNeedsYou(
+    botGroups,
+    approvals,
+    [...workerApprovals.items, ...linkedApprovals.items],
+    questionsWaiting,
+  );
 }
 
 /** Everything that waits on the owner across all Bots, newest first. Opening a row opens its Bot. */

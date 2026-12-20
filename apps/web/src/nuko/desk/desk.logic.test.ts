@@ -144,9 +144,9 @@ describe("buildDeskQueue", () => {
     const message = item(scout, "message", "2026-11-01T12:00:00.000Z");
     const approval = item(pixel, "approval", "2026-11-01T10:00:00.000Z");
     const question = item(scout, "question", "2026-11-01T11:00:00.000Z");
-    const unreported = item(pixel, "unreported", "2026-11-01T09:00:00.000Z");
+    const older = item(pixel, "message", "2026-11-01T09:00:00.000Z");
     const queue = buildDeskQueue({
-      items: [message, approval, question, unreported, approval],
+      items: [message, approval, question, older, approval],
       groups: groupBots([scout, pixel]),
       shellByKey: shellsByKey([scout, pixel]),
     });
@@ -154,7 +154,7 @@ describe("buildDeskQueue", () => {
       "question",
       "approval",
       "message",
-      "unreported",
+      "message",
     ]);
   });
 

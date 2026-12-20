@@ -532,3 +532,38 @@ it("notifies like the sidebar when the filtered project has not loaded", async (
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
   expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
 });
+
+it("raises no notification when a Bot's turn ends without a new message, and notifies a new one", async () => {
+  await using app = setup();
+  const bot = (turnState: string, messagedAt: string, messagePreview: string) => ({
+    status: "live",
+    snapshot: Option.some({
+      threads: [
+        {
+          ...toV2ThreadShell({
+            ...thread,
+            id: "bot",
+            title: "Nico",
+            latestTurn: {
+              turnId: messagedAt,
+              state: turnState,
+              completedAt: turnState === "completed" ? messagedAt : null,
+            },
+          }),
+          botConfig: { enabled: true, muteChildren: false, messagedAt, messagePreview },
+        },
+      ],
+    }),
+  });
+  // The app starts while a private turn runs; the Bot's last message is from before.
+  state.shells.set("one", bot("running", "2026-09-13T07:00:00.000Z", "Old news"));
+  app.start();
+  state.shells.set("one", bot("completed", "2026-09-13T07:00:00.000Z", "Old news"));
+
+  state.shells.set("one", bot("running", "2026-09-13T07:10:00.000Z", "The release is out."));
+  state.shells.set("one", bot("completed", "2026-09-13T07:10:00.000Z", "The release is out."));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  expect(TestNotification.sent.map(({ title, options }) => [title, options.body])).toEqual([
+    ["Nico", "The release is out."],
+  ]);
+});

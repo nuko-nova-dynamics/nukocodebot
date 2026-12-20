@@ -392,7 +392,9 @@ export function startThreadNotifications(
         attention,
         requestId,
         settled,
-        completedAt: settled ? completedAt : null,
+        // nuko: kept on first sight even mid-turn, so a Bot's message from before is not news
+        // when the turn it is in now ends without a new one.
+        completedAt: settled || prior === undefined ? completedAt : null,
         backgroundWake: rawThread.latestRunBackgroundWake === true,
       };
       next.set(thread.id, state);

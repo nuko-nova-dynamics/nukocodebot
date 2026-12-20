@@ -19,15 +19,13 @@ export interface NotifyThread extends NukoBotCandidate<
 const isStandIn = (thread: NotifyThread) =>
   nukoIsBot(thread, true) && thread.botConfig.standbyOf !== undefined;
 
-/** Which setting governs a thread's notification; null when none does. */
+/** Which setting governs a Bot's or its worker's notification; null when none does. */
 function notifyKind(
-  thread: NotifyThread,
   bot: NotifyThread,
   notification: "input" | "completion",
   status: string,
 ): NukoNotifyKind | null {
-  if (notification === "completion")
-    return thread.id === bot.id ? nukoBotMessageKind(bot.botConfig) : null;
+  if (notification === "completion") return nukoBotMessageKind(bot.botConfig);
   if (status === "approval") return "approval";
   if (status === "input") return "question";
   return null;
@@ -37,7 +35,7 @@ function notifyKind(
  * Whether a thread's notification reaches the owner after its Bot's notification settings.
  * - A standby's stand-in for a Bot is hidden like in the lists, so it raises nothing.
  * - A thread with no live Bot (none, archived, or a stand-in) notifies as before.
- * - A worker's approval never notifies here: its needs-you row does, once it is the owner's.
+ * - A worker's approval or finished run never notifies here: its needs-you row or Bot does.
  */
 export function nukoPresentsWith(
   thread: NotifyThread,
@@ -53,8 +51,9 @@ export function nukoPresentsWith(
       ? undefined
       : findThread(thread.groupedUnderThreadId);
   if (!nukoIsBot(bot) || bot.archivedAt != null) return true;
-  if (bot.id !== thread.id && notification === "input" && status === "approval") return false;
-  const kind = notifyKind(thread, bot, notification, status);
+  if (bot.id !== thread.id && (notification === "completion" || status === "approval"))
+    return false;
+  const kind = notifyKind(bot, notification, status);
   if (kind === null) return true;
   return (
     nukoNotifyDecision({

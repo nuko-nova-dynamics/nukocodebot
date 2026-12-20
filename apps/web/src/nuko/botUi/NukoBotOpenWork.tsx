@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { NukoOpenWorkItem, ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
@@ -19,8 +20,37 @@ import {
 import { useClientSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 import { useQuietThreadShell } from "~/state/entities";
+import { useAtomCommand } from "~/state/use-atom-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import { formatDateTimeTimestamp } from "~/timestampFormat";
+import { botChatEnvironment } from "./state";
+
+function DismissListed(props: { botRef: ScopedThreadRef; itemId: string }) {
+  const gt = useGT();
+  const dismiss = useAtomCommand(botChatEnvironment.dismissOpenWork, {
+    label: "dismiss open work",
+  });
+  const canDismiss = useAtomValue(
+    botChatEnvironment.dismissOpenWork.permissionAtom(props.botRef.environmentId),
+  );
+  const [busy, setBusy] = useState(false);
+  return (
+    <Button
+      size="xs"
+      variant="ghost"
+      disabled={!canDismiss || busy}
+      onClick={() => {
+        setBusy(true);
+        void dismiss({
+          environmentId: props.botRef.environmentId,
+          input: { threadId: props.botRef.threadId, itemId: props.itemId },
+        }).finally(() => setBusy(false));
+      }}
+    >
+      {gt({ context: "button: take finished work off the owner's list" })`Dismiss`}
+    </Button>
+  );
+}
 
 const STATE_DOT: Record<NukoOpenWorkItem["state"], string> = {
   running: "bg-info",
@@ -164,6 +194,9 @@ function OpenWorkRow(props: { item: NukoOpenWorkItem; threadRef: ScopedThreadRef
             ) : null}
 
             <div className="flex items-center justify-end gap-1.5 border-t border-border/50 px-4 py-2.5">
+              {item.unreported === true ? (
+                <DismissListed botRef={props.threadRef} itemId={item.id} />
+              ) : null}
               <Button size="xs" variant="outline" onClick={openThread}>
                 {gt`Open thread`}
                 <ArrowUpRightIcon className="size-3.5" />

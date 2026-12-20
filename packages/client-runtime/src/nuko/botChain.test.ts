@@ -18,7 +18,6 @@ import {
   nukoMachineToolsState,
   nukoNeedsYou,
   nukoQuestionsWaitingOn,
-  nukoUnreportedWork,
   nukoWorkerApprovalItems,
 } from "./botChain.ts";
 
@@ -396,6 +395,34 @@ describe("nukoNeedsYou", () => {
     };
     expect(nukoNeedsYou(groupBots([asks])).map(({ kind }) => kind)).toEqual(["question"]);
   });
+
+  it("leaves work a Bot ended unreported to the Bot, listing only its message", () => {
+    const nico = shell("nico", {
+      bot: {},
+      messagedAt: "2026-11-29T12:00:00.000Z",
+      lastVisitedAt: null,
+    });
+    const bot = {
+      ...nico,
+      botConfig: {
+        ...nico.botConfig!,
+        openWork: [
+          {
+            id: "late",
+            title: "Build the app",
+            threadId: ThreadId.make("build"),
+            state: "ended" as const,
+            outcome: "completed" as const,
+            startedAt: "2026-11-29T10:00:00.000Z",
+            changedAt: "2026-11-29T11:00:00.000Z",
+            unreported: true as const,
+            listedAt: "2026-11-29T12:00:00.000Z",
+          },
+        ],
+      },
+    } as EnvironmentThreadShell;
+    expect(nukoNeedsYou(groupBots([bot])).map(({ kind }) => kind)).toEqual(["message"]);
+  });
 });
 
 describe("nukoMachineToolsState", () => {
@@ -445,50 +472,6 @@ describe("nukoMachineToolsState", () => {
     ],
   ] as const)("%s", (_label, input, expected) => {
     expect(nukoMachineToolsState(input)).toMatchObject(expected);
-  });
-});
-
-describe("nukoUnreportedWork", () => {
-  it("lists only ended unreported work on unmuted Bots, opening each item's own thread", () => {
-    const item = {
-      title: "Build the app",
-      threadId: ThreadId.make("build"),
-      startedAt: "2026-11-29T10:00:00.000Z",
-      changedAt: "2026-11-29T11:00:00.000Z",
-    };
-    const nico = shell("nico", { bot: {} });
-    const bot = {
-      ...nico,
-      botConfig: {
-        ...nico.botConfig!,
-        openWork: [
-          { ...item, id: "late", state: "ended" as const, unreported: true as const },
-          { ...item, id: "fresh", state: "ended" as const },
-          {
-            ...item,
-            id: "remote",
-            state: "ended" as const,
-            unreported: true as const,
-            environmentId: EnvironmentId.make("builder"),
-          },
-          { ...item, id: "running", state: "running" as const },
-        ],
-      },
-    };
-    expect(
-      nukoUnreportedWork(
-        groupBots([
-          {
-            ...bot,
-            botConfig: { ...bot.botConfig, notifications: { message: "off" } },
-          } as typeof bot,
-        ]),
-      ),
-    ).toEqual([]);
-    expect(nukoUnreportedWork(groupBots([bot])).map((e) => [e.kind, e.openWork?.thread])).toEqual([
-      ["unreported", scopeThreadRef(EnvironmentId.make("home"), ThreadId.make("build"))],
-      ["unreported", scopeThreadRef(EnvironmentId.make("builder"), ThreadId.make("build"))],
-    ]);
   });
 });
 

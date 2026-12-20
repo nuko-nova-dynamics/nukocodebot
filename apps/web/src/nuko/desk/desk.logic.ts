@@ -154,14 +154,13 @@ export function mergeBotCards<T extends EnvironmentThreadShell>(
 }
 
 /** Informational items wait behind the ones that need a decision. */
-const INFORMATIONAL: ReadonlySet<DeskItem<unknown>["kind"]> = new Set(["unreported", "message"]);
+const INFORMATIONAL: ReadonlySet<DeskItem<unknown>["kind"]> = new Set(["message"]);
 
 /** The threads a needs-you item stands for, so open work on one of them is not listed twice. */
 function threadsOf<T extends EnvironmentThreadShell>(item: DeskItem<T>): ReadonlyArray<string> {
   const keys = [keyOf(item.bot)];
   if (item.worker !== null) keys.push(keyOf(item.worker));
   if (item.approval !== undefined) keys.push(scopedThreadKey(item.approval.thread));
-  if (item.openWork !== undefined) keys.push(scopedThreadKey(item.openWork.thread));
   if (item.work !== undefined) keys.push(scopedThreadKey(item.work.thread));
   return keys;
 }
@@ -229,7 +228,6 @@ export function deskDecisionKey<T extends EnvironmentThreadShell>(item: DeskItem
     return `request:${scopedThreadKey(item.questionRequest.thread)}:${item.questionRequest.requestId}`;
   if (item.approval !== undefined)
     return `approval:${scopedThreadKey(item.approval.thread)}:${item.approval.requestId}`;
-  if (item.openWork !== undefined) return `open-work:${keyOf(item.bot)}:${item.openWork.id}`;
   if (item.proposal !== undefined) return `proposal:${keyOf(item.bot)}:${item.proposal.proposalId}`;
   return `item:${item.key}`;
 }
