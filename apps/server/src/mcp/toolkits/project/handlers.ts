@@ -245,7 +245,7 @@ const withSavedProjectSettingsAfterCreate = withSavedProjectSettings.pipe(
 const NOTICE_WAIT_MS = 24 * 60 * 60 * 1000;
 
 /**
- * For `notifyOnCompletion`: queues one message to the caller once the launch's first run and the
+ * For `notifyOnCompletion`: sends one message to the caller once the launch's first run and the
  * work it delegated end. Best effort and detached from the tool call: a restart, a lost link or
  * any error drops it. Stable ids make a launch retry's second notice a replay.
  */

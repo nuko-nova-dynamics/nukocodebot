@@ -60,7 +60,10 @@ import { requestThreadMessageJump } from "../threads/threadMessageJump";
 import { useCanShareWithGuest } from "../threads/useCanShareWithGuest";
 import { useCanMoveThreads } from "../../state/threadHandoff";
 import { useCanMoveThreadWorkspace } from "../threads/useThreadWorkspace";
-import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
+import {
+  threadCanChangeProject,
+  threadCanStartHandoff,
+} from "@t3tools/client-runtime/state/peerLinks";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -489,9 +492,8 @@ export function CommandPalette(props: {
       if (
         canMoveWorkspace &&
         activeThread != null &&
-        activeThread.lineage.relationshipToParent !== "subagent" &&
+        threadCanChangeProject(activeThread) &&
         !nukoIsBot(activeThread, true) && // nuko: a Bot keeps its project
-        threadCanStartHandoff(activeThread.handoff) &&
         threadRuntimeCanArchive(activeThread.runtime)
       ) {
         actions.push({

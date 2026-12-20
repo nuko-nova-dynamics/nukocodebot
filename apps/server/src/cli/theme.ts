@@ -10,6 +10,7 @@ import {
   environmentThemeFileHasColors,
 } from "@t3tools/contracts";
 import { fromJsonStringPretty, fromLenientJson } from "@t3tools/shared/schemaJson";
+import { themeCssLoadsRemoteFiles } from "@t3tools/shared/themeCss";
 import {
   BUILT_IN_THEME_IDS,
   NUKO_GLASS_THEME_ID,
@@ -30,6 +31,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerConfig from "../config.ts";
 import {
   acquireThemePublishLock,
+  CSS_LOADS_FILES,
   EnvironmentThemeRefusedError,
   MAX_THEME_FILE_BYTES,
   readPublishedThemes,
@@ -334,6 +336,12 @@ const publishThemeFile = Effect.fn(function* (input: {
   // Match watcher validation so published files will not be skipped.
   if (!isEnvironmentThemeId(themeId) || UNPUBLISHABLE_THEME_IDS.has(themeId)) {
     return yield* new ThemeFileIdInvalidError({ themeId, filePath: input.filePath });
+  }
+  if (decoded.value.css !== undefined && themeCssLoadsRemoteFiles(decoded.value.css)) {
+    return yield* new EnvironmentThemeRefusedError({
+      themeId,
+      problem: CSS_LOADS_FILES,
+    });
   }
 
   const destinationPath = path.join(input.themesDir, `${themeId}.json`);

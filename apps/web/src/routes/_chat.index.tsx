@@ -8,12 +8,12 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { isElectron } from "../env";
 import { NoProjectsHero } from "../components/NoProjectsHero";
-import { sortScopedProjectsForSidebar } from "../components/Sidebar.logic";
 import { Button } from "../components/ui/button";
 import { HostedEmptyState } from "../components/HostedEmptyState";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/ui/empty";
 import { SidebarInset } from "../components/ui/sidebar";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
+import { pickHomeProject } from "../homeDraft";
 import { useDeadlinePassed } from "../hooks/useDeadline";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import {
@@ -84,20 +84,13 @@ function IndexDraftLanding() {
     expectsPrimaryEnvironment();
   const timedOut = useDeadlinePassed(waitingForPrimary ? deadline : null);
 
-  const recentProjects = sortScopedProjectsForSidebar(
-    projects.filter((project) => project.archivedAt == null),
+  const homeProject = pickHomeProject({
+    projects,
     threads,
-    "updated_at",
-  );
-  // Keep the primary's cached projects usable while it connects. If every
-  // machine is offline, preserve the existing recency order.
-  const availableProject = recentProjects.find(
-    (project) =>
-      connected.includes(project.environmentId) ||
-      (starting && project.environmentId === primary?.environmentId),
-  );
-  const mostRecentProject =
-    waitingForPrimary && !timedOut ? null : (availableProject ?? recentProjects[0] ?? null);
+    connectedEnvironmentIds: connected,
+    primary,
+  });
+  const mostRecentProject = waitingForPrimary && !timedOut ? null : homeProject;
   const attempt = startState.retryRequest;
   // nuko: in the Bots-first layout anyone with a Bot lands on Bot home, unless Threads is showing.
   const nukoNavMode = useNavMode().mode;

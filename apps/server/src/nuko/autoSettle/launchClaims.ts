@@ -52,7 +52,7 @@ export const deliverLaunchNotice = (
         ? `Could not confirm the outcome of ${link ?? threadId}. Check it with t3_thread_read threadId ${threadId}${where}.`
         : `The thread you launched, ${link ?? threadId}, ended: ${status}. Read it with t3_thread_read threadId ${threadId}${where}.`,
     notification: {
-      source: { kind: "system" },
+      source: { kind: "system", launchedThreadId: threadId },
       ...(ownerRun == null ? {} : { sourceRunId: RunId.make(ownerRun) }),
       outcome:
         status === "completed" || status === "failed"

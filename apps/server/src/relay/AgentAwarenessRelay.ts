@@ -814,6 +814,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       if (unsettled?.state?.phase === "completed" && Option.isSome(thread)) {
         if (nukoAllowsSettledCompletion(botShell ?? thread.value, nowMs)) {
           const completion = unsettled.state;
+          yield* setPendingRemoval(threadId, true);
           yield* publishState({
             projectId: unsettled.projectId,
             state: completion,
