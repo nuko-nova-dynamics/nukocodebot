@@ -88,3 +88,20 @@ export function nukoBotMessageWords(
   if (status === "input") return { kind: "question", bot: thread.title };
   return null;
 }
+
+export function nukoCountedCompletionAt(input: {
+  readonly settled: boolean;
+  readonly firstSight: boolean;
+  readonly completedAt: number | null;
+  readonly latestRun: {
+    readonly startedAt: string | null;
+    readonly requestedAt: string | null;
+  } | null;
+}): number | null {
+  const { completedAt, latestRun } = input;
+  if (input.settled) return completedAt;
+  const runStartedAt = Date.parse(latestRun?.startedAt ?? latestRun?.requestedAt ?? "");
+  return input.firstSight && completedAt !== null && completedAt < runStartedAt
+    ? completedAt
+    : null;
+}
