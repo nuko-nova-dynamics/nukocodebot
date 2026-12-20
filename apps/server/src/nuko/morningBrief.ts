@@ -670,8 +670,7 @@ export const morningBriefRunText = (facts: MorningBriefFacts): string => {
     }
     for (const item of bot.openWork) {
       const line = workLine(bot.name, item, facts.workPullRequests?.get(item.id));
-      if (item.unreported) waiting.push(`${line}, and it is on ${owner.possessive} list.`);
-      else if (item.state === "needsInput") waiting.push(line);
+      if (item.unreported === true || item.state === "needsInput") waiting.push(line);
       else work.push(line);
     }
     for (const done of bot.reported)

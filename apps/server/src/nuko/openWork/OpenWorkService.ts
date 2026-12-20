@@ -202,7 +202,7 @@ export class OpenWork extends Context.Service<
     }>;
     /** Ends local items whose run settled or whose thread is gone while no event reached us. */
     readonly reconcile: Effect.Effect<void>;
-    /** Fires due wakes, moves long-unreported items to the owner's list and prunes. */
+    /** Fires due wakes, marks long-unreported items overdue and prunes. */
     readonly sweep: Effect.Effect<void>;
     /** Creates one ordered task or an atomic step chain with `needs` dependencies. */
     readonly createTasks: (input: {
