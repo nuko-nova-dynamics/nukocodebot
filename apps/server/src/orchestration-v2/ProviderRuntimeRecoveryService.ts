@@ -547,9 +547,13 @@ export const make = Effect.gen(function* () {
           payload: run,
         });
       }
-      const retryableRuns = unstartedRuns.filter(
-        (run) => retryableMessageIds.has(run.userMessageId) && !resentRuns.includes(run),
-      );
+      // A saved user message the provider never accepted stays available through the held queue.
+      // nuko: a Bot resends it above; one it could not resend (Stop, the retry limit) is not held.
+      const retryableRuns = autoResendBotUser
+        ? []
+        : unstartedRuns.filter(
+            (run) => retryableMessageIds.has(run.userMessageId) && !resentRuns.includes(run),
+          );
       const keptRuns = [...retryableRuns, ...resentRuns];
       for (const run of keptRuns) {
         for (const attempt of projection.attempts.filter(
