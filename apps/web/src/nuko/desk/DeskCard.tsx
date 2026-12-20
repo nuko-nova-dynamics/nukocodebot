@@ -61,7 +61,6 @@ function exactThread(item: Item): ScopedThreadRef {
   return (
     item.approval?.thread ??
     item.work?.thread ??
-    item.openWork?.thread ??
     (item.worker === null
       ? botRefOf(item)
       : scopeThreadRef(item.worker.environmentId, item.worker.id))
@@ -115,8 +114,8 @@ function DeskApprovalAsk(props: { approval: ThreadPendingApproval }) {
   return <>{useNukoApprovalAsk(props.approval)}</>;
 }
 
-/** A message, finished work: news, which gets no accent. */
-const isInformational = (item: Item) => item.kind === "message" || item.kind === "unreported";
+/** A message: news, which gets no accent. */
+const isInformational = (item: Item) => item.kind === "message";
 
 /** The headline for items whose content is a short statement rather than text from the Bot. */
 function useStatement(item: Item): string {
@@ -131,8 +130,6 @@ function useStatement(item: Item): string {
   switch (item.kind) {
     case "routine":
       return gt`Routine "${{ title: item.routine?.title ?? "" }}" waits for your OK`;
-    case "unreported":
-      return gt`${{ title: item.openWork?.title ?? "" }} finished, not reported`;
     case "tools":
       return gt`${plural({ count: item.toolsCount ?? 1 }, { one: part`A skill or tool needs you`, other: part`${{ count: item.toolsCount ?? 1 }} skills or tools need you` })}`;
     case "work":
@@ -636,49 +633,6 @@ function ProposalActions(props: ActionsProps) {
   );
 }
 
-/** Finished work the Bot never reported: news, so a quiet way to its chat and a Dismiss. */
-function UnreportedActions(props: ActionsProps) {
-  const gt = useGT();
-  const { bot } = props.item;
-  const dismiss = useAtomCommand(botChatEnvironment.dismissOpenWork, {
-    label: "dismiss open work",
-  });
-  const canDismiss = useAtomValue(
-    botChatEnvironment.dismissOpenWork.permissionAtom(bot.environmentId),
-  );
-  const { busy, run } = useDeskDecision();
-  const itemId = props.item.openWork!.id;
-  return (
-    <ActionRow
-      details={props.details}
-      primary={
-        <DeskButton variant="ghost" onClick={() => props.onOpen(botRefOf(props.item), bot)}>
-          <T>Open chat</T>
-        </DeskButton>
-      }
-      secondary={
-        <DeskButton
-          variant="ghost-muted"
-          disabled={!canDismiss || busy}
-          onClick={() => {
-            void run(() =>
-              dismiss({
-                environmentId: bot.environmentId,
-                input: { threadId: bot.id, itemId },
-              }),
-            )?.then((result) => {
-              if (result._tag === "Success")
-                props.onResolved(gt({ context: "a card was removed from the Desk" })`Dismissed`);
-            });
-          }}
-        >
-          {gt({ context: "button: remove an item from the Desk" })`Dismiss`}
-        </DeskButton>
-      }
-    />
-  );
-}
-
 function MessageActions(props: ActionsProps) {
   const gt = useGT();
   const { bot } = props.item;
@@ -758,8 +712,7 @@ function useDetails(
     usePreparedConnection(item.approval?.thread.environmentId ?? item.bot.environmentId),
   );
   const opensBot = scopedThreadKey(exact) === scopedThreadKey(botRefOf(item));
-  const title =
-    item.worker?.title ?? item.work?.title ?? item.openWork?.title ?? item.routine?.title ?? null;
+  const title = item.worker?.title ?? item.work?.title ?? item.routine?.title ?? null;
   const toggle = (
     <DeskButton
       variant="ghost-muted"
@@ -864,14 +817,12 @@ function deskActionsOf(item: Item) {
   if (item.proposal !== undefined) return "proposal";
   if (item.kind === "question" && item.questionId !== undefined)
     return item.answerFailed === true ? "failed-answer" : "question";
-  if (item.kind === "unreported" && item.openWork !== undefined) return "unreported";
   if (item.kind === "message") return "message";
   return "open-chat";
 }
 
 function rowOpens(item: Item): ScopedThreadRef | null {
   switch (deskActionsOf(item)) {
-    case "unreported":
     case "message":
       return botRefOf(item);
     case "open-chat":
@@ -892,8 +843,6 @@ function DeskActions(props: ActionsProps & { approvalLoaded: boolean }) {
       return <FailedAnswerActions {...actions} />;
     case "question":
       return <QuestionActions {...actions} />;
-    case "unreported":
-      return <UnreportedActions {...actions} />;
     case "message":
       return <MessageActions {...actions} />;
     case "open-chat":

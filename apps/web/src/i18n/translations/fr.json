@@ -24286,14 +24286,12 @@
   "93988281af568690": "Ajoutez-le depuis la page d’un Bot, sous Projets. Tout Bot peut toujours y travailler.",
   "dd4bce40a79633c0": "Oui",
   "b92e627de0701ea2": "Non",
-  "c71f548f3b6fcd7c": "Ouvrir le Bot",
   "59dce404b5b4ac88": "Ignorer",
   "75762a3908234155": ["Ignorer la question de ", ["name"]],
   "0ac5026ccde9518a": ["Ignorer le message de ", ["name"]],
   "23ad65e11896afa1": "Votre réponse ne lui est pas parvenue",
   "c007307739d2a086": ["Réponse non transmise : ", ["question"]],
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
-  "0d89fad4311fa377": [["title"], " terminé, non signalé"],
   "b1dbd7ee90a3eab8": [
     [
       "count",
@@ -25030,6 +25028,7 @@
   "60fb411f62a95d9d": "Médias",
   "6969716fc50cbfbe": "Les pages et médias que ce Bot partage dans ses messages apparaissent ici.",
   "8e0a447833360746": "Rien de ce type pour l’instant.",
+  "7a1c108c8781a242": "Ignorer",
   "6da107d7b6d4419d": "Aucune activité",
   "e361682650bd6a1c": "En cours",
   "fde957b62eb1762a": "Attend une réponse",

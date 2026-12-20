@@ -23884,14 +23884,12 @@
   "93988281af568690": "Add it from a Bot's page, under Projects. Any Bot can still work in it.",
   "dd4bce40a79633c0": "Yes",
   "b92e627de0701ea2": "No",
-  "c71f548f3b6fcd7c": "Open Bot",
   "59dce404b5b4ac88": "Dismiss",
   "75762a3908234155": ["Dismiss question from ", ["name"]],
   "0ac5026ccde9518a": ["Dismiss message from ", ["name"]],
   "23ad65e11896afa1": "Your answer did not reach it",
   "c007307739d2a086": ["Answer did not reach it: ", ["question"]],
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
-  "0d89fad4311fa377": [["title"], " finished, not reported"],
   "b1dbd7ee90a3eab8": [
     [
       "count",
@@ -24623,6 +24621,7 @@
   "60fb411f62a95d9d": "Media",
   "6969716fc50cbfbe": "Pages and media this Bot links in its messages show up here.",
   "8e0a447833360746": "Nothing of this kind yet.",
+  "7a1c108c8781a242": "Dismiss",
   "6da107d7b6d4419d": "No activity",
   "e361682650bd6a1c": "Running",
   "fde957b62eb1762a": "Needs input",

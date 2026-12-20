@@ -24252,14 +24252,12 @@
   "93988281af568690": "Füge es auf der Seite eines Bots unter „Projekte“ hinzu. Jeder Bot kann weiterhin darin arbeiten.",
   "dd4bce40a79633c0": "Ja",
   "b92e627de0701ea2": "Nein",
-  "c71f548f3b6fcd7c": "Bot öffnen",
   "59dce404b5b4ac88": "Verwerfen",
   "75762a3908234155": ["Frage von ", ["name"], " verwerfen"],
   "0ac5026ccde9518a": ["Nachricht von ", ["name"], " verwerfen"],
   "23ad65e11896afa1": "Deine Antwort hat ihn nicht erreicht",
   "c007307739d2a086": ["Antwort nicht angekommen: ", ["question"]],
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
-  "0d89fad4311fa377": [["title"], " beendet, nicht gemeldet"],
   "b1dbd7ee90a3eab8": [
     [
       "count",
@@ -24996,6 +24994,7 @@
   "60fb411f62a95d9d": "Medien",
   "6969716fc50cbfbe": "Seiten und Medien, die dieser Bot in seinen Nachrichten verlinkt, erscheinen hier.",
   "8e0a447833360746": "Noch nichts dieser Art.",
+  "7a1c108c8781a242": "Verwerfen",
   "6da107d7b6d4419d": "Keine Aktivität",
   "e361682650bd6a1c": "Running",
   "fde957b62eb1762a": "Braucht Eingabe",

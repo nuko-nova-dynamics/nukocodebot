@@ -24036,14 +24036,12 @@
   "93988281af568690": "Lägg till det från en Bots sida, under Projekt. Alla Bots kan fortfarande arbeta i det.",
   "dd4bce40a79633c0": "Ja",
   "b92e627de0701ea2": "Nej",
-  "c71f548f3b6fcd7c": "Öppna Bot",
   "59dce404b5b4ac88": "Avfärda",
   "75762a3908234155": ["Avfärda fråga från ", ["name"]],
   "0ac5026ccde9518a": ["Avfärda meddelande från ", ["name"]],
   "23ad65e11896afa1": "Ditt svar nådde inte fram",
   "c007307739d2a086": ["Svaret kom inte fram: ", ["question"]],
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
-  "0d89fad4311fa377": [["title"], " klar, inte rapporterad"],
   "b1dbd7ee90a3eab8": [
     [
       "count",
@@ -24766,6 +24764,7 @@
   "60fb411f62a95d9d": "Media",
   "6969716fc50cbfbe": "Sidor och media som den här Boten länkar i sina meddelanden visas här.",
   "8e0a447833360746": "Inget av det här slaget än.",
+  "7a1c108c8781a242": "Avfärda",
   "6da107d7b6d4419d": "Ingen aktivitet",
   "e361682650bd6a1c": "Running",
   "fde957b62eb1762a": "Behöver svar",

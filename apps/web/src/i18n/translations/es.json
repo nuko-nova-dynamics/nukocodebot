@@ -24183,14 +24183,12 @@
   "93988281af568690": "Añádelo desde la página de un Bot, en Proyectos. Cualquier Bot puede seguir trabajando en él.",
   "dd4bce40a79633c0": "Sí",
   "b92e627de0701ea2": "No",
-  "c71f548f3b6fcd7c": "Abrir Bot",
   "59dce404b5b4ac88": "Descartar",
   "75762a3908234155": ["Descartar pregunta de ", ["name"]],
   "0ac5026ccde9518a": ["Descartar mensaje de ", ["name"]],
   "23ad65e11896afa1": "Tu respuesta no le llegó",
   "c007307739d2a086": ["Tu respuesta no llegó: ", ["question"]],
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
-  "0d89fad4311fa377": [["title"], " terminó, sin informar"],
   "b1dbd7ee90a3eab8": [
     [
       "count",
@@ -24914,6 +24912,7 @@
   "60fb411f62a95d9d": "Multimedia",
   "6969716fc50cbfbe": "Aquí aparecen las páginas y los archivos multimedia que este Bot enlaza en sus mensajes.",
   "8e0a447833360746": "Todavía no hay nada de este tipo.",
+  "7a1c108c8781a242": "Descartar",
   "6da107d7b6d4419d": "Sin actividad",
   "e361682650bd6a1c": "Running",
   "fde957b62eb1762a": "Necesita una respuesta",
