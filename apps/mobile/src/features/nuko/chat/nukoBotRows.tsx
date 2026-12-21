@@ -23,6 +23,7 @@ import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { writeComposerContextClipboard } from "../../../lib/composerContextClipboard";
 import { BotNameLine } from "../../bots/BotFeedRows";
+import { ThreadModelSwitchNote } from "../../threads/thread-handoff-row";
 import {
   botFeedOpensTimeGroup,
   nukoPeerChatOf,
@@ -242,8 +243,16 @@ export function nukoBotRows<
 ) => ReactNode {
   return (info, props) => {
     const message = (info.item as unknown as FeedRow).message;
-    // A folded card answer stays in the feed only when it carries a model/session divider above.
-    if (props.bot !== null && nukoIsFoldedCardAnswerMessage(message)) return null;
+    // A folded card answer keeps only the note of a model switch it carried.
+    if (props.bot !== null && nukoIsFoldedCardAnswerMessage(message)) {
+      const item = message?.projectedItem?.item;
+      const modelSwitch = item?.type === "user_message" ? item.modelSwitch : undefined;
+      return modelSwitch ? (
+        <View className="items-end">
+          <ThreadModelSwitchNote environmentId={props.environmentId} modelSwitch={modelSwitch} />
+        </View>
+      ) : null;
+    }
     // A routine's run is a line of its own; upstream's renderer never draws it.
     const run = nukoRoutineRunOf(message);
     if (props.bot !== null && run !== null) {
