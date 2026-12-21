@@ -319,7 +319,7 @@ export type ClaudeCapabilitiesProbe = {
   readonly apiProvider: string | undefined;
   readonly slashCommands: ReadonlyArray<ServerProviderSlashCommand>;
   readonly models?: ReadonlyArray<ClaudeModelInfo>;
-  /** What the instance's own endpoint lists when settings files name another; null when it did not answer. */
+  /** nuko: what the instance's own endpoint lists when settings files name another; null when it did not answer. */
   readonly endpointModels?: ReadonlyArray<ClaudeModelInfo> | null;
   /** Undefined means get_usage failed; absent windows on success mean no subscription windows, as with API keys. */
   readonly usage?: Pick<SDKControlGetUsageResponse, "rate_limits_available" | "rate_limits">;
@@ -481,6 +481,7 @@ function waitForAbortSignal(signal: AbortSignal): Promise<void> {
  * With gateway model discovery on, Claude Code refreshes its model cache in the background after
  * initialization, so the probe subprocess outlives init by Claude Code's discovery timeout.
  */
+// nuko: exported for ClaudeDriver's instance endpoint read.
 export function claudeGatewayDiscoveryGraceMs(
   environment: Readonly<Record<string, unknown>>,
 ): number {
@@ -888,6 +889,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     probeResult && Result.isSuccess(probeResult) ? probeResult.success : undefined;
   const probeFailure =
     probeResult && Result.isFailure(probeResult) ? probeResult.failure : undefined;
+  // nuko: add the models the instance's own endpoint lists.
   const reported = (reportedByEndpoints: ReadonlyArray<ClaudeModelInfo> | undefined) =>
     claudeReportedModels(modelCatalog, claudeSettings.customModels, reportedByEndpoints);
   const { hasNonCatalogModels } = reported(capabilities?.models);
@@ -1018,6 +1020,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   // Claude Code lists gateway models only while its one gateway cache holds this base URL, and
   // then all of them, including those already configured as custom models. First-party
   // Anthropic has no gateway cache, so its list is complete.
+  // nuko: an instance endpoint that did not answer leaves the list incomplete too.
   return (customApiEndpoint && !hasNonCatalogModels) || capabilities.endpointModels === null
     ? { ...provider, modelsIncomplete: true }
     : provider;
