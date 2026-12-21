@@ -446,14 +446,10 @@ describe("AgentScope service", () => {
       withFakeSystemd(
         ({ scope, units, cgroupRoot, stateDir }) =>
           Effect.gen(function* () {
-            const agent = yield* scope.wrap({
-              command: "agent",
-              args: [],
-              name: "t",
-              threadId: "a",
-            });
+            // A server several threads share, like the OpenCode one; "a" launched it.
+            const server = yield* launchCodex(scope, "a");
             const owned = ownedAgentSlice(stateDir);
-            const opencode = agentCgroup(units, cgroupRoot, `${owned}/${unitOf(agent)}`, {
+            const opencode = agentCgroup(units, cgroupRoot, `${owned}/${unitOf(server)}`, {
               stall: 84.58,
               bytes: 7.9e9,
             });

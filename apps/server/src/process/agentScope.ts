@@ -368,10 +368,11 @@ export const make = Effect.gen(function* () {
   // continue old runs while a previous server's providers can still execute.
   const startup = yield* systemd;
 
-  // `shared` scopes serve other threads too: tracked only for OOM diagnosis on old systemd.
+  // `shared` scopes serve other threads too: never force-stopped. A `continuing` scope records
+  // no OOM result for one thread; only a stall-watch kill of it labels the launch thread.
   const scopeByThread = new Map<
     string,
-    { unit: string; killReason: string | undefined; shared: boolean }
+    { unit: string; killReason: string | undefined; shared: boolean; continuing: boolean }
   >();
   // Scopes the stall watch killed, by unit, and what every agent held at its last check.
   const stallKills = new Map<string, SampledScope>();
@@ -439,10 +440,13 @@ export const make = Effect.gen(function* () {
     threadId: string,
     unit: string | undefined,
     shared = false,
+    continuing = false,
   ) {
     const previous = scopeByThread.get(threadId);
     scopeByThread.delete(threadId);
-    if (unit !== undefined) scopeByThread.set(threadId, { unit, killReason: undefined, shared });
+    if (unit !== undefined) {
+      scopeByThread.set(threadId, { unit, killReason: undefined, shared, continuing });
+    }
     if (previous !== undefined) yield* forget(systemctl, previous.unit);
     if (scopeByThread.size > MAX_TRACKED_THREADS) yield* evictOldest(systemctl);
   });
@@ -477,6 +481,7 @@ export const make = Effect.gen(function* () {
           "so Nuko stopped it before the host's out-of-memory killer could stop other sessions.";
         return tracked.killReason;
       }
+      if (tracked.continuing) return undefined;
       const scope = yield* systemd;
       if (scope === undefined) return undefined;
       for (let attempt = 0; attempt < STOPPING_POLL_ATTEMPTS; attempt++) {
@@ -699,11 +704,10 @@ export const make = Effect.gen(function* () {
       yield* scope.applyMemoryLimits;
       const unit = unitName(name, "scope");
       // A continuing shared scope cannot attribute a tool's OOM to one thread.
-      // Clear the launch thread's previous scope instead.
       const continuing = shared === true && scope.supportsOomPolicy;
       const owned = threadId !== undefined && !continuing;
       if (threadId !== undefined)
-        yield* track(scope.systemctl, threadId, owned ? unit : undefined, shared === true);
+        yield* track(scope.systemctl, threadId, unit, shared === true, continuing);
       const systemdScope: AgentSystemdScope = {
         systemdRun: scope.systemdRun,
         runtimeDir: scope.runtimeDir,
