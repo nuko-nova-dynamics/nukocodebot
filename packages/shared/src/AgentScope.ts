@@ -29,6 +29,8 @@ export interface AgentScopeShape {
     readonly shared?: boolean | undefined;
   }) => Effect.Effect<AgentScopeCommand>;
   readonly oomKilled: (threadId: string) => Effect.Effect<boolean>;
+  /** nuko: the turn error when memory killed the thread's agent, naming the cause; else undefined. */
+  readonly memoryKillReason?: (threadId: string) => Effect.Effect<string | undefined>;
   /**
    * Reaps processes left after the owning agent exits, including setsid
    * descendants outside its process group. Preserves systemd OOM diagnosis.

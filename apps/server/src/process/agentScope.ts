@@ -19,6 +19,7 @@ import * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
+import * as AgentStallWatch from "../nuko/agentStallWatch.ts"; // nuko: memory stall watch
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProviderProcesses from "./providerProcesses.ts";
 import { type WindowsKillJob, windowsKillJob } from "./windowsJob.ts";
@@ -320,6 +321,8 @@ export const make = Effect.gen(function* () {
   // Layer acquisition is the startup barrier: recovery must not terminalize or
   // continue old runs while a previous server's providers can still execute.
   yield* systemd;
+  // nuko: stop an agent stalling the host on memory before systemd-oomd kills others with it.
+  const stallWatch = yield* AgentStallWatch.start(yield* systemd, ownedSlice);
 
   // `shared` scopes serve other threads too: tracked only for OOM diagnosis on old systemd.
   const scopeByThread = new Map<string, { unit: string; oomKilled: boolean; shared: boolean }>();
@@ -527,6 +530,7 @@ export const make = Effect.gen(function* () {
   });
 
   const clear: AgentScopeShape["clear"] = Effect.fn("agentScope.clear")(function* (threadId) {
+    stallWatch.cleared(threadId); // nuko: a new session answers only for its own scope
     if (!scopeByThread.has(threadId)) return;
     const scope = yield* systemd;
     if (scope !== undefined) yield* track(scope.systemctl, threadId, undefined);
@@ -548,6 +552,7 @@ export const make = Effect.gen(function* () {
       if (scope === undefined) return agentScopeCommand({ command: resolved, args, shell });
       yield* scope.applyMemoryLimits;
       const unit = unitName(name, "scope");
+      if (threadId !== undefined) stallWatch.launched(threadId, unit); // nuko: stall-kill labels
       // A continuing shared scope cannot attribute a tool's OOM to one thread.
       // Clear the launch thread's previous scope instead.
       const continuing = shared === true && scope.supportsOomPolicy;
@@ -575,6 +580,8 @@ export const make = Effect.gen(function* () {
       };
     }),
     oomKilled,
+    // nuko: names why memory killed a thread's agent.
+    memoryKillReason: (threadId) => stallWatch.reason(threadId, oomKilled(threadId)),
     stop,
     hold: () => Effect.void,
     kill,
