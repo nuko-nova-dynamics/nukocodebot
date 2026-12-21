@@ -320,18 +320,18 @@ export function mcpServerNoteCopy(
     case "signed-in-turned-off":
       return {
         label: msg({ context: "MCP server status" })`Turned off`,
-        detail: msg("Turned off in settings. T3 Code still holds its sign-in."),
+        detail: msg("Turned off in settings. Nuko still holds its sign-in."),
       };
     case "signed-in-local":
       return {
         label: msg({ context: "MCP server runs locally as a command" })`Local`,
-        detail: msg("Runs on this machine. T3 Code still holds its sign-in."),
+        detail: msg("Runs on this machine. Nuko still holds its sign-in."),
       };
     case "signed-in-insecure":
       return {
         label: msg({ context: "MCP server uses unencrypted HTTP" })`Plain HTTP`,
         detail: msg(
-          "Plain HTTP to another machine; T3 Code won't send it a sign-in. T3 Code still holds its sign-in.",
+          "Plain HTTP to another machine; Nuko won't send it a sign-in. Nuko still holds its sign-in.",
         ),
       };
     case "unreachable":
@@ -339,7 +339,7 @@ export function mcpServerNoteCopy(
         return {
           label: msg({ context: "MCP server status" })`Untrusted certificate`,
           detail: msg(
-            "T3 Code couldn't verify the MCP server's TLS certificate when checking for sign-in. If you use a private CA, set NODE_EXTRA_CA_CERTS to its PEM file and restart the T3 Code server.",
+            "Nuko couldn't verify the MCP server's TLS certificate when checking for sign-in. If you use a private CA, set NODE_EXTRA_CA_CERTS to its PEM file and restart the Nuko server.",
           ),
         };
       }
@@ -369,7 +369,7 @@ export function mcpServerNoteCopy(
     case "insecure":
       return {
         label: msg({ context: "MCP server uses unencrypted HTTP" })`Plain HTTP`,
-        detail: msg("Plain HTTP to another machine; T3 Code won't send it a sign-in."),
+        detail: msg("Plain HTTP to another machine; Nuko won't send it a sign-in."),
       };
     case "turned-off":
       return {

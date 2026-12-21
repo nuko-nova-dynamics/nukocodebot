@@ -10346,6 +10346,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.scheduledTaskId === undefined;
     const heldRunsToRelease =
       sentByUserFromClient &&
+      !options?.preserveQueueHold &&
       startsOrQueuesRun &&
       !worktreeSetupUnresolved &&
       // nuko: a card's answer can be sent long after the tap, such as after a restart, and the
