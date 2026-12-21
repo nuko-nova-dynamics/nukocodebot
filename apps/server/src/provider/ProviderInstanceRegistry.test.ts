@@ -850,6 +850,131 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     ),
   );
 
+  // A user's settings `env` outranks the instance's, so Claude Code never asks the instance's endpoint.
+  const refreshClaudeWithSettingsEndpoint = Effect.fnUntraced(function* (input: {
+    readonly settingsEnv: Readonly<Record<string, string>>;
+    readonly instanceEnv: Readonly<Record<string, string>>;
+    readonly respond: () => Response;
+  }) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const fixtures = yield* makeTildeProviderFixtures();
+    yield* fs.writeFileString(
+      path.join(fixtures.claudeHomePath, "settings.json"),
+      JSON.stringify({ env: input.settingsEnv }),
+    );
+    const requests: Array<{ readonly url: string; readonly headers: Record<string, string> }> = [];
+    const client = HttpClient.make((request) => {
+      if (!request.url.includes("/v1/models")) {
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(request, Response.json({ version: "0.0.0" })),
+        );
+      }
+      requests.push({ url: request.url, headers: { ...request.headers } });
+      return Effect.succeed(HttpClientResponse.fromWeb(request, input.respond()));
+    });
+    const instanceId = ProviderInstanceId.make("claude_px");
+    const { registry } = yield* makeProviderInstanceRegistry({
+      drivers: [ClaudeDriver],
+      configMap: {
+        [instanceId]: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          enabled: true,
+          environment: Object.entries({
+            CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: "1",
+            T3_CLAUDE_SETTINGS_SOURCES: JSON.stringify([
+              { source: "user", settings: { env: input.settingsEnv } },
+            ]),
+            ...input.instanceEnv,
+          }).map(([name, value]) => ({ name, value, sensitive: false })),
+          config: makeClaudeConfig({
+            enabled: true,
+            binaryPath: fixtures.claudeBinaryPath,
+            homePath: fixtures.claudeHomePath,
+          }),
+        },
+      },
+    }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+    const instance = yield* registry.getInstance(instanceId);
+    return { snapshot: yield* instance!.snapshot.refresh, requests };
+  });
+  const relayModels = () =>
+    Response.json({
+      data: [
+        { id: "claude-opus-5" },
+        { id: "claude-next-9", display_name: "Claude Next 9" },
+        { id: "gpt-9" },
+      ],
+    });
+
+  it.live.skipIf(windowsHost)(
+    "lists the models a Claude instance's own endpoint serves when the settings file names another",
+    () =>
+      Effect.gen(function* () {
+        const settingsEnv = {
+          ANTHROPIC_BASE_URL: "https://api.anthropic.com",
+          ANTHROPIC_AUTH_TOKEN: "settings-token",
+        };
+        const open = yield* refreshClaudeWithSettingsEndpoint({
+          settingsEnv,
+          instanceEnv: { ANTHROPIC_BASE_URL: "http://127.0.0.1:8319" },
+          respond: relayModels,
+        });
+        const slugs = open.snapshot.models.map((model) => model.slug);
+        expect(open.snapshot.models).toContainEqual(
+          expect.objectContaining({ slug: "claude-next-9", name: "Claude Next 9" }),
+        );
+        expect(slugs.filter((slug) => slug === "claude-opus-5")).toHaveLength(1);
+        expect(slugs).not.toContain("gpt-9");
+        expect(open.snapshot.modelsIncomplete).toBeUndefined();
+        expect(open.requests.map(({ url }) => url)).toEqual(["http://127.0.0.1:8319/v1/models"]);
+        // The settings file's token belongs to the endpoint that file names.
+        expect(JSON.stringify(open.requests)).not.toContain("settings-token");
+
+        const keyed = yield* refreshClaudeWithSettingsEndpoint({
+          settingsEnv,
+          instanceEnv: {
+            ANTHROPIC_BASE_URL: "http://127.0.0.1:8319/",
+            ANTHROPIC_AUTH_TOKEN: "instance-token",
+          },
+          respond: relayModels,
+        });
+        expect(keyed.requests).toEqual([
+          {
+            url: "http://127.0.0.1:8319/v1/models",
+            headers: expect.objectContaining({ authorization: "Bearer instance-token" }),
+          },
+        ]);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live.skipIf(windowsHost)(
+    "keeps known models when a Claude instance's own endpoint does not list them",
+    () =>
+      Effect.gen(function* () {
+        const { snapshot } = yield* refreshClaudeWithSettingsEndpoint({
+          settingsEnv: { ANTHROPIC_BASE_URL: "https://api.anthropic.com" },
+          instanceEnv: { ANTHROPIC_BASE_URL: "http://127.0.0.1:8319" },
+          respond: () => new Response("busy", { status: 503 }),
+        });
+        expect(snapshot.status).toBe("ready");
+        expect(snapshot.modelsIncomplete).toBe(true);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live.skipIf(windowsHost)(
+    "leaves model discovery to Claude Code when no settings file names another endpoint",
+    () =>
+      Effect.gen(function* () {
+        const { requests } = yield* refreshClaudeWithSettingsEndpoint({
+          settingsEnv: {},
+          instanceEnv: { ANTHROPIC_BASE_URL: "http://127.0.0.1:8319" },
+          respond: relayModels,
+        });
+        expect(requests).toEqual([]);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   const makeClaudeCacheFixture = Effect.fnUntraced(function* (
     state: "signed-out" | "usage-failed",
   ) {
