@@ -2287,11 +2287,11 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           if (
             pending.providerTurnId === turn.providerTurn.id &&
             pending.kind === "steer" &&
-            pending.messageId !== undefined
+            pending.steer !== undefined
           ) {
             yield* emitSteerStatus(
               turn,
-              pending.messageId,
+              pending.steer.messageId,
               interrupted ? "cancelled" : "completed",
               true,
             );
@@ -2302,10 +2302,10 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           const pending = heldPrompts[index]!;
           if (pending.providerTurnId === turn.providerTurn.id) {
             heldPrompts.splice(index, 1);
-            if (pending.kind === "steer" && pending.messageId !== undefined) {
+            if (pending.kind === "steer" && pending.steer !== undefined) {
               yield* emitSteerStatus(
                 turn,
-                pending.messageId,
+                pending.steer.messageId,
                 interrupted ? "cancelled" : "completed",
                 true,
               );
@@ -3007,7 +3007,12 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 errorLength: recordString(event, "error")?.length,
               });
               if (pendingPrompt?.steer !== undefined && responseTurn !== null) {
-                yield* emitSteerStatus(responseTurn, pendingPrompt.steer.messageId, "completed", true);
+                yield* emitSteerStatus(
+                  responseTurn,
+                  pendingPrompt.steer.messageId,
+                  "completed",
+                  true,
+                );
               }
               if (consumedInputIsIdleCandidate && responseTurn !== null)
                 yield* scheduleSettleProbe(responseTurn, responseTurn.settleWhenIdle);
