@@ -876,7 +876,12 @@ export const layer: Layer.Layer<
                 return ended;
               }
               const occurredAt = yield* DateTime.now;
-              const memoryKill = yield* agentScope.oomKilled(input.threadId);
+              // nuko: the reason names an agent that stalled the host, not only this one's OOM.
+              const memoryKill = agentScope.memoryKillReason
+                ? yield* agentScope.memoryKillReason(input.threadId)
+                : (yield* agentScope.oomKilled(input.threadId))
+                  ? "Killed: out of memory."
+                  : undefined;
               const reported =
                 memoryKill === undefined
                   ? input.event.failure
