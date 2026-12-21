@@ -95,7 +95,7 @@ import { useEnvironmentScope } from "~/state/session";
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
-import { formatRelativeTimeLabel } from "~/timestampFormat";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { botChatEnvironment } from "./botUi/state";
 
 const PICKER_LIMIT = 40;
@@ -798,16 +798,16 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
                 : remoteState.kind === "checking"
                   ? gt`Checking ${{ machine }}…`
                   : remoteState.kind === "live"
-                    ? gt`Checked on ${{ machine }} ${{ age: formatRelativeTimeLabel(remoteState.checkedAt) }}.`
+                    ? gt`Checked on ${{ machine }} ${{ age: formatRelativeTimeLabel(remoteState.checkedAt, messages) }}.`
                     : remoteState.kind === "awaitingApproval"
                       ? gt`Waiting for approval on ${{ machine }}. Approve it in Settings, Environments there.`
                       : remoteState.kind === "linksOff"
                         ? remoteState.lastCheckedAt === null
                           ? gt`Couldn't check ${{ machine }}: ${{ error: linksOffReason }}`
-                          : gt`Couldn't check ${{ machine }}: ${{ error: linksOffReason }} It was last checked ${{ age: formatRelativeTimeLabel(remoteState.lastCheckedAt) }}.`
+                          : gt`Couldn't check ${{ machine }}: ${{ error: linksOffReason }} It was last checked ${{ age: formatRelativeTimeLabel(remoteState.lastCheckedAt, messages) }}.`
                         : remoteState.lastCheckedAt === null
                           ? gt`${{ machine }} can't be reached now and hasn't been checked yet.`
-                          : gt`${{ machine }}: last checked ${{ age: formatRelativeTimeLabel(remoteState.lastCheckedAt) }}, not reachable now.`}
+                          : gt`${{ machine }}: last checked ${{ age: formatRelativeTimeLabel(remoteState.lastCheckedAt, messages) }}, not reachable now.`}
           </p>
         </div>
       )}

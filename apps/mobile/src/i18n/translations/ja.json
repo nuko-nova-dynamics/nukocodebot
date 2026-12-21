@@ -14688,23 +14688,23 @@
   "44ecb842953d45ec": "Its own skills, MCP servers and secret names, on top of what every session on its machine gets.",
   "aeccd75be951d0cf": ["Couldn't check ", ["machine"], ": ", ["error"]],
   "4bf9a0873b2618c8": ["Checking ", ["machine"], "…"],
-  "4ab3186df292afbc": ["Checked on ", ["machine"], " ", ["age"], " ago."],
+  "de027f5440d6ee5f": ["Checked on ", ["machine"], " ", ["age"], "."],
   "e03a0f3f3e8398f8": [
     "Waiting for approval on ",
     ["machine"],
     ". Approve it in Settings, Environments there."
   ],
-  "0a0bf7ab8810c06a": [
+  "a34445ca5d187ccd": [
     "Couldn't check ",
     ["machine"],
     ": ",
     ["error"],
     " It was last checked ",
     ["age"],
-    " ago."
+    "."
   ],
   "b5a40a3947331d97": [["machine"], " can't be reached now and hasn't been checked yet."],
-  "bbf4eee44aa05c0e": [["machine"], ": last checked ", ["age"], " ago, not reachable now."],
+  "9db7a2850f3e57dd": [["machine"], ": last checked ", ["age"], ", not reachable now."],
   "c267d7ea4bada2f2": ["マシンを確認できませんでした: ", ["error"]],
   "3780c02a63ce42de": "Checking the Bot's machine…",
   "093efd2ae7c22983": "Checked on the Bot's machine.",

@@ -2922,7 +2922,7 @@ describe("orphan worktree reports", () => {
         fixture.setProjectRoots([nonGitRoot, repoSubdir, repoSymlink]);
 
         const report = yield* fixture.service.runNow;
-        expect(fixture.worktreeListCalls().map((called) => path.resolve(called))).toEqual([
+        expect(fixture.worktreeListCalls().map((called) => path.resolve(called.cwd))).toEqual([
           path.resolve(repoSubdir),
         ]);
         expect(

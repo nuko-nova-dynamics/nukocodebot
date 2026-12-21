@@ -225,6 +225,7 @@ it.effect.each(["merged", "relinked"] as const)(
             }),
             Layer.mock(Orchestrator.OrchestratorV2)({
               streamDomainEvents: Stream.fromQueue(stream),
+              streamReactorEvents: () => Stream.fromQueue(stream),
               dispatch: (command) =>
                 Effect.gen(function* () {
                   if (

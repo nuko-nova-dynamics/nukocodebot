@@ -187,7 +187,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
           delete env.T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING;
           yield* analytics.record("test.opted-out");
           yield* analytics.flush;
-          delete env.T3CODE_TELEMETRY_ENABLED;
+          env.T3CODE_TELEMETRY_ENABLED = "true"; // nuko: analytics is opt-in, so unset stays off.
           yield* analytics.record("test.allowed");
           yield* analytics.flush;
         }),
