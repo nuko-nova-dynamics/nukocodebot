@@ -34,8 +34,10 @@ import { claudeUsageReader } from "./claudeUsage.ts";
 import { makeClaudeScopedLimitNames, recordClaudeUsageResponse } from "../claudeUsageLimits.ts";
 import * as ClaudeResetCredits from "../claudeResetCredits.ts";
 import * as ResetCreditCoordinator from "../resetCreditCoordinator.ts";
+import { readClaudeEndpointModels } from "../claudeEndpointModels.ts";
 import {
   checkClaudeProviderStatus,
+  claudeGatewayDiscoveryGraceMs,
   makePendingClaudeProvider,
   probeClaudeCapabilities,
   probeClaudeWorkspaceSnapshot,
@@ -70,6 +72,7 @@ import {
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
 } from "./ClaudeHome.ts";
+import { readClaudeSettingsEnv } from "./ClaudeSkills.ts";
 import { makeClaudeAuth } from "../ClaudeAuth.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { makeClaudeMaintenanceResolution } from "./ClaudeMaintenance.ts";
@@ -240,9 +243,22 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     // account-specific probes never share auth metadata across instances.
     // A transient miss may reuse the last account once, but its usage windows keep their age.
     const lastGoodCapabilities = yield* Ref.make<ClaudeCapabilitiesProbe | undefined>(undefined);
+    // nuko: list what the instance's own endpoint serves when settings files name another.
+    const withEndpointModels = Effect.fn("ClaudeDriver.withEndpointModels")(function* (
+      capabilities: ClaudeCapabilitiesProbe,
+    ) {
+      const settingsEnv = yield* readClaudeSettingsEnv(effectiveConfig, stateDir, processEnv);
+      const endpointModels = yield* readClaudeEndpointModels({
+        instanceEnvironment: environment,
+        settingsBaseUrl: capabilities.settingsBaseUrl ?? settingsEnv.ANTHROPIC_BASE_URL,
+        timeoutMs: claudeGatewayDiscoveryGraceMs({ ...processEnv, ...settingsEnv }),
+      });
+      return endpointModels === undefined ? capabilities : { ...capabilities, endpointModels };
+    });
     const capabilitiesProbeCache = yield* Cache.makeWith(
       () =>
         probeClaudeCapabilities(effectiveConfig, processEnv, stateDir).pipe(
+          Effect.flatMap(withEndpointModels), // nuko: see above
           Effect.zipWith(readOrganizationId, (capabilities, workspaceId) => ({
             _tag: "fresh" as const,
             capabilities:
@@ -272,6 +288,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
               ),
             ),
           ),
+          Effect.provideService(HttpClient.HttpClient, httpClient), // nuko: for withEndpointModels
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
         ),
