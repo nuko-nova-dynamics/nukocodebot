@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch, t3code/no-global-process-runtime -- Pi runs this extension in its own Node process without Effect.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-fetch, t3code/no-global-process-runtime -- Pi runs this extension in its own Node process without Effect.
 import {
   stripFrontmatter,
   type AgentToolResult,

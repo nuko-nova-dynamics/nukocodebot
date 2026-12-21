@@ -10,7 +10,7 @@ import { RIGHT_PANEL_INLINE_MIN_WORKSPACE_WIDTH } from "./usePreviewPanelInlineS
 // Kept per window, so a thread pop-out follows its own size.
 const sheetLayoutBeforeFullscreen = new WeakMap<Window, boolean>();
 
-export function readRightPanelSheetLayout(view: Window) {
+function readSheetLayout(view: Window) {
   if (view.document.fullscreenElement) return sheetLayoutBeforeFullscreen.get(view) ?? false;
   const sheetLayout = view.matchMedia(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY).matches;
   sheetLayoutBeforeFullscreen.set(view, sheetLayout);
@@ -32,7 +32,7 @@ export function useRightPanelSheetLayout(): boolean {
       view.document.removeEventListener("fullscreenchange", callback);
     };
   };
-  return useSyncExternalStore(subscribe, () => readRightPanelSheetLayout(view), getServerSnapshot);
+  return useSyncExternalStore(subscribe, () => readSheetLayout(view), getServerSnapshot);
 }
 
 // The last answer per workspace, kept while an element is fullscreen, as above.
@@ -77,14 +77,14 @@ export function useWorkspaceTooNarrowForInlinePanel(workspace: HTMLElement | nul
 }
 
 /**
- * The right panel's sheet decision for code outside React, such as the device watcher: the window
- * query, or a mounted chat's workspace too narrow for an inline panel.
+ * The right panel's sheet decision in one window for code outside React, such as the device watcher
+ * or a thread row: the window query, or a mounted chat's workspace too narrow for an inline panel.
  */
-export function readRightPanelSheetLayout(): boolean {
-  if (readSheetLayout(window)) return true;
+export function readRightPanelSheetLayout(view: Window = window): boolean {
+  if (readSheetLayout(view)) return true;
   for (const workspace of measuredWorkspaces) {
     // A thread pop-out decides for its own window, not for previews the main window opens.
-    if (workspace.ownerDocument !== document) continue;
+    if (workspace.ownerDocument !== view.document) continue;
     // A maximized right panel renders inline whatever the room, as the chat decides.
     if (workspace.querySelector('[data-chat-column-maximized-away="true"]') !== null) continue;
     if (readWorkspaceTooNarrow(workspace)) return true;

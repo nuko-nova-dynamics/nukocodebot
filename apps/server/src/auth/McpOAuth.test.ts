@@ -36,7 +36,6 @@ import * as AuthHttp from "./http.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 
 class AuthTestApi extends HttpApi.make("environment")
@@ -94,6 +93,7 @@ const makeLayerRoutes = (
     ),
     McpHttpServer.layerMcpTransport(Layer.empty).pipe(
       Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+      Layer.provide(ManagedPolicy.layerTest()),
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(layerNoThreadSessions),
       Layer.provide(layerOAuthTestEnvironment),

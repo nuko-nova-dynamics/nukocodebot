@@ -6,6 +6,12 @@ import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSour
 import * as ForgejoCli from "./ForgejoCli.ts";
 import * as ForgejoPullRequestProvider from "./ForgejoPullRequestProvider.ts";
 
+/** nuko: an action can also answer "merged"; drafting and readying answer the pull request. */
+const pullRequestOf = <A, E>(action: Effect.Effect<A, E>) =>
+  Effect.map(action, (result) =>
+    result === "merged" ? undefined : (result as Exclude<A, "merged">),
+  );
+
 it.effect("filters listed pull requests by the requested state", () =>
   Effect.gen(function* () {
     // Forgejo answers a `state=closed` query with merged and closed-unmerged rows alike.
@@ -390,17 +396,17 @@ it.effect("drafts and readies a pull request through Forgejo's WIP title prefix"
       number: 3,
     };
 
-    const drafted = yield* provider.runAction({ ...pr, action: "draft" });
+    const drafted = yield* pullRequestOf(provider.runAction({ ...pr, action: "draft" }));
     assert.strictEqual(drafted?.title, "WIP: Add the relay");
     assert.strictEqual(drafted?.isDraft, true);
     yield* provider.runAction({ ...pr, action: "draft" });
 
-    const readied = yield* provider.runAction({ ...pr, action: "ready" });
+    const readied = yield* pullRequestOf(provider.runAction({ ...pr, action: "ready" }));
     assert.strictEqual(readied?.title, "Add the relay");
     assert.strictEqual(readied?.isDraft, false);
 
     title = "WIP: [WIP] Add the relay";
-    const stripped = yield* provider.runAction({ ...pr, action: "ready" });
+    const stripped = yield* pullRequestOf(provider.runAction({ ...pr, action: "ready" }));
     assert.strictEqual(stripped?.title, "Add the relay");
     assert.strictEqual(stripped?.isDraft, false);
     yield* provider.runAction({ ...pr, action: "ready" });
@@ -421,7 +427,9 @@ it.effect("drafts and readies a pull request through Forgejo's WIP title prefix"
         draft = /^\[WIP\]/i.test(title);
       }
       return Effect.succeed(pullResponse(title, draft));
-    }).pipe(Effect.flatMap((custom) => custom.runAction({ ...pr, action: "ready" })));
+    }).pipe(
+      Effect.flatMap((custom) => pullRequestOf(custom.runAction({ ...pr, action: "ready" }))),
+    );
     assert.strictEqual(onePrefixReady?.title, "WIP: cleanup");
     assert.strictEqual(onePrefixReady?.isDraft, false);
 
@@ -432,7 +440,8 @@ it.effect("drafts and readies a pull request through Forgejo's WIP title prefix"
       "Failure",
     );
     // A custom-prefix draft is already a draft, so drafting it again makes no edit.
-    assert.strictEqual((yield* provider.runAction({ ...pr, action: "draft" }))?.isDraft, true);
+    const alreadyDraft = yield* pullRequestOf(provider.runAction({ ...pr, action: "draft" }));
+    assert.strictEqual(alreadyDraft?.isDraft, true);
 
     title = "WIP:";
     draft = true;
@@ -479,7 +488,9 @@ it.effect("drafts and readies a pull request through Forgejo's WIP title prefix"
         return Effect.succeed(TestSourceControlHost.processOutput(""));
       }
       return Effect.succeed(pullResponse(rereadTitle));
-    }).pipe(Effect.flatMap((reread) => reread.runAction({ ...pr, action: "ready" })));
+    }).pipe(
+      Effect.flatMap((reread) => pullRequestOf(reread.runAction({ ...pr, action: "ready" }))),
+    );
     assert.strictEqual(rereadPatches, 2);
     assert.strictEqual(rereadReady?.title, "Add the relay");
     assert.strictEqual(rereadReady?.isDraft, false);
