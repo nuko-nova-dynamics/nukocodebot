@@ -21,7 +21,7 @@ export const PROVIDER_SEND_TURN_MAX_FILE_BYTES = 50 * 1024 * 1024;
  * previews, provider budgets) keep it.
  */
 export const ATTACHMENT_UPLOAD_MAX_FILE_BYTES = 512 * 1024 * 1024;
-/** A person on a direct route (this machine or Tailscale) may send files past the usual cap. */
+/** Direct uploads on this machine, the LAN or Tailscale may exceed the usual cap. */
 export const PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES = 2 * 1024 * 1024 * 1024;
 export const PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES = [
   "image/gif",

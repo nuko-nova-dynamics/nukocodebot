@@ -631,6 +631,7 @@ export interface TimelineEntriesProjection {
 
 export function deriveTimelineEntriesFromVisibleTurnItems(
   input: TimelineEntriesInput,
+  reusableWorkEntries?: ReadonlyMap<OrchestrationV2ProjectedTurnItem, WorkLogEntry>,
 ): TimelineEntry[] {
   const committedMessageIds = new Set<string>();
   const entries: TimelineEntry[] = [];
@@ -690,7 +691,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         id: item.id,
         kind: "work",
         createdAt,
-        entry: {
+        entry: reusableWorkEntries?.get(row) ?? {
           id: item.id,
           createdAt,
           runId: item.runId,
@@ -839,7 +840,9 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       kind: "work",
       createdAt,
       entry: nukoWithQueuedCardAnswer(
-        projectedWorkEntry(row, input.resolve ?? mSource, input.locale),
+        // nuko: an answered card's queued mark follows other items, so it is projected again.
+        (item.type === "user_input_request" ? undefined : reusableWorkEntries?.get(row)) ??
+          projectedWorkEntry(row, input.resolve ?? mSource, input.locale),
         item,
         nukoQueuedAnswerIds,
       ), // nuko:
@@ -1178,13 +1181,33 @@ function reuseTimelineEntries(
   return entries;
 }
 
+/** A projected work entry depends only on its exact item row, resolver and locale. */
+function reusableWorkEntries(
+  input: TimelineEntriesInput,
+  previous: TimelineEntriesProjection,
+): ReadonlyMap<OrchestrationV2ProjectedTurnItem, WorkLogEntry> | undefined {
+  if (input.resolve !== previous.input.resolve || input.locale !== previous.input.locale) {
+    return undefined;
+  }
+  const byItem = new Map<OrchestrationV2ProjectedTurnItem, WorkLogEntry>();
+  for (const entry of previous.entries) {
+    if (entry.kind === "work" && entry.entry.projectedItem !== undefined) {
+      byItem.set(entry.entry.projectedItem, entry.entry);
+    }
+  }
+  return byItem;
+}
+
 export function deriveTimelineEntriesFromVisibleTurnItemsWithState(
   input: TimelineEntriesInput,
   previous: TimelineEntriesProjection | null = null,
 ): TimelineEntriesProjection {
   const reused = previous === null ? null : reuseTimelineEntries(input, previous);
   if (reused !== null) return { input, entries: reused };
-  const entries = deriveTimelineEntriesFromVisibleTurnItems(input);
+  const entries = deriveTimelineEntriesFromVisibleTurnItems(
+    input,
+    previous === null ? undefined : reusableWorkEntries(input, previous),
+  );
   if (previous === null || !shallow(input.attachmentUrlById, previous.input.attachmentUrlById)) {
     return { input, entries };
   }

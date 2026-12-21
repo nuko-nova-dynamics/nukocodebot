@@ -191,7 +191,7 @@ export const make = Effect.gen(function* () {
     const timers = yield* FiberMap.make<ThreadId>();
     yield* forkParked(
       Stream.runForEach(
-        orchestrator.streamDomainEvents,
+        orchestrator.streamReactorEvents("lifecycle"),
         (event) =>
           nuko.handleRunEvent(projections, event, (threadId, runId, inheritedDeadlineMs) =>
             FiberMap.run(

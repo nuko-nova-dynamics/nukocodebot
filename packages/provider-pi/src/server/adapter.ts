@@ -8,7 +8,6 @@ import { readToolOutputImage } from "@t3tools/shared/toolOutput";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import * as Predicate from "effect/Predicate";
 import {
-  isDelegatedAppThread,
   ProviderDriverKind,
   type ChatAttachment,
   type ModelSelection,
@@ -49,8 +48,10 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import {
+  canSuggestPrompt,
   makeLatestPromptSampler,
   offerablePromptSuggestion,
+  promptSuggestionSource,
   PROMPT_SUGGESTION_INSTRUCTION,
 } from "@t3tools/provider-core/server/promptSuggestion";
 import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
@@ -318,6 +319,7 @@ interface ActivePiTurn {
   adoptedWake: boolean;
   promptMayBeCommandOnly: boolean;
   hasModelPrompt: boolean;
+  lastAcceptedSteer?: ProviderAdapter.ProviderAdapterTurnMessage;
   latestCompactionAfterTokens: number | null;
   lastLiveUsedTokens: number | null;
   lastMessageUsage: PiMessageTokenUsage | undefined;
@@ -394,7 +396,7 @@ interface PiPromptSend {
   readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
   readonly kind: "turn_start" | "steer";
   readonly record: PiRpcRecord;
-  readonly messageId?: MessageId;
+  readonly steer?: ProviderAdapter.ProviderAdapterTurnMessage;
 }
 
 interface PiThreadState {
@@ -2414,18 +2416,15 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             threadDisposition: "reusable",
           });
           const sessionFile = state.providerThread.nativeThreadRef?.nativeId;
-          const message = turn.turnInput.message;
-          // Continuations and commands such as /compact are not conversation the user continues.
-          if (
-            !interrupted &&
-            sessionFile != null &&
-            !(message.createdBy === "agent" && message.creationSource === "provider") &&
-            !isDelegatedAppThread(turn.turnInput.appThread) &&
-            !message.text.trim().startsWith("/")
-          ) {
+          if (!interrupted && sessionFile != null) {
+            const source = promptSuggestionSource(turn.turnInput, turn.lastAcceptedSteer);
+            const predict =
+              turn.hasModelPrompt &&
+              canSuggestPrompt(source) &&
+              !source.message.text.trim().startsWith("/");
             yield* runPromptSampler(
               turn.turnInput.threadId,
-              turn.hasModelPrompt ? samplePromptSuggestion(sessionFile, turn.turnInput) : null,
+              predict ? samplePromptSuggestion(sessionFile, source) : null,
             );
           }
         }
@@ -2963,8 +2962,11 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             if (event["success"] === true && responseTurn !== null) {
               // Agent activity does not prove the model saw this turn's input: a buffered wake runs
               // without it, and an accepted steer can follow an initial prompt handled locally.
-              if (disposition !== "handled") responseTurn.hasModelPrompt = true;
-              else if (pendingPrompt?.kind === "turn_start")
+              if (disposition !== "handled") {
+                responseTurn.hasModelPrompt = true;
+                if (pendingPrompt?.steer !== undefined)
+                  responseTurn.lastAcceptedSteer = pendingPrompt.steer;
+              } else if (pendingPrompt?.kind === "turn_start")
                 responseTurn.promptMayBeCommandOnly = true;
             }
             const consumedInputIsIdleCandidate =
@@ -2975,12 +2977,12 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 (pending) => pending.providerTurnId === responseTurn.providerTurn.id,
               );
             if (event["success"] === true) {
-              if (pendingPrompt?.messageId !== undefined && responseTurn !== null) {
+              if (pendingPrompt?.steer !== undefined && responseTurn !== null) {
                 if (disposition === "queued") {
-                  responseTurn.unreadSteers.push(pendingPrompt.messageId);
-                  yield* emitSteerStatus(responseTurn, pendingPrompt.messageId, "pending");
+                  responseTurn.unreadSteers.push(pendingPrompt.steer.messageId);
+                  yield* emitSteerStatus(responseTurn, pendingPrompt.steer.messageId, "pending");
                 } else if (pendingPrompt.kind === "steer") {
-                  yield* emitSteerStatus(responseTurn, pendingPrompt.messageId, "completed");
+                  yield* emitSteerStatus(responseTurn, pendingPrompt.steer.messageId, "completed");
                 }
               }
               // Consumed input may emit no agent_settled; probe idle behind preceding native events.
@@ -3004,8 +3006,8 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               yield* Effect.logWarning("Pi rejected a steer message.", {
                 errorLength: recordString(event, "error")?.length,
               });
-              if (pendingPrompt?.messageId !== undefined && responseTurn !== null) {
-                yield* emitSteerStatus(responseTurn, pendingPrompt.messageId, "completed", true);
+              if (pendingPrompt?.steer !== undefined && responseTurn !== null) {
+                yield* emitSteerStatus(responseTurn, pendingPrompt.steer.messageId, "completed", true);
               }
               if (consumedInputIsIdleCandidate && responseTurn !== null)
                 yield* scheduleSettleProbe(responseTurn, responseTurn.settleWhenIdle);
@@ -4521,7 +4523,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                   yield* sendPrompt({
                     providerTurnId: turn.providerTurn.id,
                     kind: "steer",
-                    messageId: steerInput.message.messageId,
+                    steer: steerInput.message,
                     record: {
                       type: "prompt",
                       message: payload.message,

@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { nukoNewBotOfferedTools } from "@t3tools/client-runtime/nuko/bot-tools";
 import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
+import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
@@ -33,7 +34,6 @@ import { botChatEnvironment } from "~/nuko/botUi/state";
 import { EMPTY_SERVER_PROVIDERS } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
-import { scheduledTaskDefaultModel } from "../settings/scheduledTasksSettings.logic";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "../settings/settingsLayout";
 import { Button, InlineButton } from "../ui/button";
@@ -134,7 +134,7 @@ function NewBotDialog({ initialEnvironmentId }: { readonly initialEnvironmentId:
   const [errorAction, setErrorAction] = useState<ReturnType<typeof nukoBotFailureAction>>(null);
 
   const instanceEntries = providerInstanceEntriesFor(providers, settings, null);
-  const selection = picked ?? scheduledTaskDefaultModel(settings, null, instanceEntries);
+  const selection = picked ?? scheduledTaskDefaultModel({ settings, providers }, null);
   const shownInstanceId =
     selection?.instanceId ?? instanceEntries[0]?.instanceId ?? ("" as ProviderInstanceId);
   const shownModel = selection?.model ?? "";

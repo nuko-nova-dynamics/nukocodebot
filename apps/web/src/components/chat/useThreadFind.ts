@@ -5,6 +5,8 @@ import type {
   ScopedThreadRef,
 } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { noneSelectedLabel } from "@t3tools/client-runtime/work-log/user-input";
+import { useMessages } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { useOwnerWindow } from "~/lib/ownerWindow";
@@ -354,6 +356,7 @@ function useServerResults(
   theme: ThemeAppearance,
   includeBotSystemActivity: boolean,
 ) {
+  const answerLabel = noneSelectedLabel(useMessages());
   const skillLabels = serverSkills
     ? null
     : skills.map(({ name, displayName }) => ({ name, displayName }));
@@ -375,6 +378,7 @@ function useServerResults(
             serverSkills,
             providerInstanceId,
             includeBotSystemActivity,
+            noneSelectedLabel: answerLabel,
           }),
         }
       : null;
@@ -397,6 +401,7 @@ function useServerResults(
         serverSkills ? providerInstanceId : skillLabels,
         theme,
         includeBotSystemActivity,
+        answerLabel,
       ])
     : null;
   const [previous, setPrevious] = useState({

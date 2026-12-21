@@ -20,6 +20,7 @@ const NUKO_MODEL_MENU_ACTION = {
   title: msg({ context: "menu item that opens a Bot's model settings" })`Model`,
   image: "slider.horizontal.3",
 } as const;
+const SECRET_MENU_ACTION: MenuAction = { id: "secret", title: msg("Add Secret"), image: "lock" };
 
 export function ComposerAttachmentButton(props: {
   readonly disabled?: boolean;
@@ -30,6 +31,8 @@ export function ComposerAttachmentButton(props: {
   readonly onPickFiles?: () => Promise<void>;
   /** nuko: a Bot's chat keeps its model here instead of beside the send button. */
   readonly nukoOnChooseModel?: (() => void) | undefined;
+  /** Present when the environment can keep a key out of chat. */
+  readonly onAddSecret?: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -56,9 +59,9 @@ export function ComposerAttachmentButton(props: {
 
   const nukoModel = props.nukoOnChooseModel; // nuko:
   const actions = [
-    ...(props.supportsFiles && props.onPickFiles
-      ? [...MEDIA_MENU_ACTIONS, FILES_MENU_ACTION]
-      : MEDIA_MENU_ACTIONS),
+    ...MEDIA_MENU_ACTIONS,
+    ...(props.supportsFiles && props.onPickFiles ? [FILES_MENU_ACTION] : []),
+    ...(props.onAddSecret ? [SECRET_MENU_ACTION] : []),
     ...(nukoModel === undefined ? [] : [NUKO_MODEL_MENU_ACTION]), // nuko:
   ];
 
@@ -88,6 +91,8 @@ export function ComposerAttachmentButton(props: {
               void props.onPickMedia("library");
             } else if (nativeEvent.event === "files") {
               void props.onPickFiles?.();
+            } else if (nativeEvent.event === "secret") {
+              props.onAddSecret?.();
             }
           }}
         >

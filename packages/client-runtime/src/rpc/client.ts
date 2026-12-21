@@ -42,6 +42,7 @@ export class EnvironmentRpcUnavailableError extends Schema.TaggedError<Environme
     i18nMessage: Schema.optionalKey(MarkedText),
     /** Set when a live session sent the request but the host never answered it in time. */
     reason: Schema.optionalKey(Schema.Literal("timeout")),
+    outcomeUnknown: Schema.optionalKey(Schema.Literal(true)),
   },
 ) {}
 

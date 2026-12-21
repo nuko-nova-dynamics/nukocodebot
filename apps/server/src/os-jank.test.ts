@@ -11,6 +11,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import {
   fixPath,
+  PosixAccountShell,
   PosixShellProbeExecFile,
   readLoginShellVariables,
   refreshPathFromLoginShell,
@@ -187,6 +188,46 @@ it.effect("refreshes and reads POSIX login variables without seeding unlisted na
     );
     assert.include(captured[0]?.args[1], bootstrapEnvironment.PATH);
     assert.deepEqual(env, { ...inheritedEnvironment(), PATH: mergedFixturePath });
+  }),
+);
+
+// WSL launches the server without SHELL; terminals must still open the account's shell.
+it.effect("fills a missing SHELL from the account shell but keeps an explicit one", () =>
+  Effect.gen(function* () {
+    const missing: NodeJS.ProcessEnv = { PATH: "/usr/bin" };
+    const explicit: NodeJS.ProcessEnv = { SHELL: "/bin/bash", PATH: "/usr/bin" };
+    const probedShells: string[] = [];
+
+    for (const env of [missing, explicit]) {
+      yield* fixPath().pipe(
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(HostProcess.Environment, env),
+        Effect.provideService(PosixAccountShell, () => "/bin/zsh"),
+        Effect.provideService(PosixShellProbeExecFile, (file) => {
+          probedShells.push(file);
+          return "__T3CODE_ENV_PATH_START__\n/opt/tools/bin\n__T3CODE_ENV_PATH_END__\n";
+        }),
+        Effect.provide(NodeServices.layer),
+      );
+    }
+
+    assert.equal(missing.SHELL, "/bin/zsh");
+    assert.equal(explicit.SHELL, "/bin/bash");
+    assert.deepEqual(probedShells, ["/bin/zsh", "/bin/bash"]);
+  }),
+);
+
+it.effect("leaves SHELL unset when the account shell is a disabled login", () =>
+  Effect.gen(function* () {
+    const env: NodeJS.ProcessEnv = { PATH: "/usr/bin" };
+    yield* fixPath({ shellEnvironmentPrepared: true }).pipe(
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(HostProcess.Environment, env),
+      Effect.provideService(PosixAccountShell, () => "/usr/sbin/nologin"),
+      Effect.provide(NodeServices.layer),
+    );
+
+    assert.equal(env.SHELL, undefined);
   }),
 );
 
