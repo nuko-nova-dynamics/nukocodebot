@@ -26,6 +26,7 @@ interface Sampled {
 
 export interface AgentStallWatch {
   readonly launched: (threadId: string, unit: string) => void;
+  readonly cleared: (threadId: string) => void;
   readonly reason: (
     threadId: string,
     oomKilled: Effect.Effect<boolean>,
@@ -41,18 +42,39 @@ const remember = <K, V>(map: Map<K, V>, key: K, value: V) => {
 };
 
 function lastSetting(config: string, key: string): string | undefined {
-  const matches = [...config.matchAll(new RegExp(`^${key}=(.*)$`, "gm"))];
+  const matches = [...config.matchAll(new RegExp(`^\\s*${key}\\s*=(.*)$`, "gm"))];
   return matches.at(-1)?.[1]?.trim();
 }
 
+const TIME_SPAN_UNITS_MS: Record<string, number> = {
+  us: 0.001,
+  usec: 0.001,
+  ms: 1,
+  msec: 1,
+  "": 1000,
+  s: 1000,
+  sec: 1000,
+  second: 1000,
+  seconds: 1000,
+  m: 60_000,
+  min: 60_000,
+  minute: 60_000,
+  minutes: 60_000,
+  h: 3_600_000,
+  hr: 3_600_000,
+  hour: 3_600_000,
+  hours: 3_600_000,
+};
+
 function parseTimeSpanMs(text: string | undefined): number | undefined {
-  if (text === undefined || text.length === 0) return undefined;
-  const units: Record<string, number> = { ms: 1, s: 1000, sec: 1000, m: 60_000, min: 60_000 };
+  const part = /(\d+(?:\.\d+)?)\s*([a-z]*)/g;
+  const parts = text === undefined ? [] : [...text.matchAll(part)];
+  if (parts.length === 0 || text!.replace(part, "").trim() !== "") return undefined;
   let total = 0;
-  for (const part of text.split(/\s+/)) {
-    const match = /^(\d+(?:\.\d+)?)(ms|s|sec|m|min)?$/.exec(part);
-    if (match === null) return undefined;
-    total += Number(match[1]) * units[match[2] ?? "s"]!;
+  for (const [, amount, unit] of parts) {
+    const scale = TIME_SPAN_UNITS_MS[unit!];
+    if (scale === undefined) return undefined;
+    total += Number(amount) * scale;
   }
   return total;
 }
@@ -87,6 +109,7 @@ export function oomdWatch(
 
 const idle: AgentStallWatch = {
   launched: () => {},
+  cleared: () => {},
   reason: (_, oomKilled) =>
     Effect.map(oomKilled, (killed) => (killed ? "Killed: out of memory." : undefined)),
 };
@@ -220,6 +243,7 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
 
   return {
     launched: (threadId, unit) => remember(unitByThread, threadId, unit),
+    cleared: (threadId) => unitByThread.delete(threadId),
     reason: Effect.fn("agentStallWatch.reason")(function* (threadId, oomKilled) {
       const unit = unitByThread.get(threadId);
       const stalled = unit === undefined ? undefined : killed.get(unit);

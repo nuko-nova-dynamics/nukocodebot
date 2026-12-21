@@ -107,6 +107,12 @@ describe("agent stall watch", () => {
       config: "[OOM]\nDefaultMemoryPressureLimit=40%\n",
       watch: { limit: 40, durationMs: 30_000 },
     },
+    {
+      unit: "ManagedOOMMemoryPressure=kill\nManagedOOMMemoryPressureLimit=0\n",
+      config:
+        "[OOM]\nDefaultMemoryPressureLimit = 45%\nDefaultMemoryPressureDurationSec = 10 seconds\n",
+      watch: { limit: 45, durationMs: 10_000 },
+    },
     { unit: "ManagedOOMMemoryPressure=auto\n", config: UBUNTU_CONFIG, watch: undefined },
   ])("reads oomd's watch on the user manager ($watch)", ({ unit, config, watch }) => {
     expect(oomdWatch(unit, config)).toEqual(watch);
@@ -135,6 +141,8 @@ describe("agent stall watch", () => {
                   "before the host's out-of-memory killer could stop other sessions."
               : undefined,
           );
+          watch.cleared("a");
+          expect(yield* watch.reason("a", Effect.succeed(false))).toBeUndefined();
         }),
       ),
   );
