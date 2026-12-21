@@ -410,28 +410,29 @@ it.layer(NodeServices.layer)("server self update", (it) => {
       const fs = yield* FileSystem.FileSystem;
       const releaseDownload = yield* Deferred.make<void>();
       const sawDownloading = yield* Deferred.make<void>();
-      const handedOff = yield* Deferred.make<void>();
+      const accepted = yield* Deferred.make<void>();
+      const markerPublished = yield* Deferred.make<void>();
       const { selfUpdate, order } = yield* makeHarness({
         beforeDownload: Deferred.await(releaseDownload),
+        requestUpdate: () =>
+          Effect.sync(() => {
+            order.push("accept");
+          }).pipe(Effect.andThen(Deferred.succeed(accepted, undefined)), Effect.as("launcher-id")),
       }).pipe(
-        // The update writes its handoff marker after the launcher accepts; the test's folder
-        // must outlive that write.
-        Effect.provideService(
-          FileSystem.FileSystem,
-          FileSystem.FileSystem.of({
-            ...fs,
-            rename: (from, to) =>
-              fs
-                .rename(from, to)
-                .pipe(
-                  Effect.ensuring(
-                    to.endsWith(DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE)
-                      ? Deferred.succeed(handedOff, undefined)
-                      : Effect.void,
-                  ),
+        // The detached update writes this marker after the handoff; cleanup must not race it.
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          rename: (from, to) =>
+            fs
+              .rename(from, to)
+              .pipe(
+                Effect.tap(() =>
+                  to.endsWith(DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE)
+                    ? Deferred.succeed(markerPublished, undefined)
+                    : Effect.void,
                 ),
-          }),
-        ),
+              ),
+        }),
       );
 
       const consumed = yield* ServerSelfUpdate.updateProgressStream(selfUpdate, {
@@ -453,11 +454,12 @@ it.layer(NodeServices.layer)("server self update", (it) => {
       );
 
       yield* Deferred.succeed(releaseDownload, undefined);
-      yield* Deferred.await(handedOff);
+      yield* Deferred.await(accepted);
       expect(order).toEqual(["download", "extract", "preflight", "accept"]);
       expect((yield* selfUpdate.update({ targetVersion: "1.1.0" }).pipe(Effect.flip)).reason).toBe(
         "A server update is already in progress.",
       );
+      yield* Deferred.await(markerPublished);
     }),
   );
 });

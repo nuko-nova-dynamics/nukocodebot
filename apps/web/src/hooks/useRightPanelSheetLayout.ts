@@ -10,7 +10,7 @@ import { RIGHT_PANEL_INLINE_MIN_WORKSPACE_WIDTH } from "./usePreviewPanelInlineS
 // Kept per window, so a thread pop-out follows its own size.
 const sheetLayoutBeforeFullscreen = new WeakMap<Window, boolean>();
 
-function readSheetLayout(view: Window) {
+export function readRightPanelSheetLayout(view: Window) {
   if (view.document.fullscreenElement) return sheetLayoutBeforeFullscreen.get(view) ?? false;
   const sheetLayout = view.matchMedia(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY).matches;
   sheetLayoutBeforeFullscreen.set(view, sheetLayout);
@@ -32,7 +32,7 @@ export function useRightPanelSheetLayout(): boolean {
       view.document.removeEventListener("fullscreenchange", callback);
     };
   };
-  return useSyncExternalStore(subscribe, () => readSheetLayout(view), getServerSnapshot);
+  return useSyncExternalStore(subscribe, () => readRightPanelSheetLayout(view), getServerSnapshot);
 }
 
 // The last answer per workspace, kept while an element is fullscreen, as above.
