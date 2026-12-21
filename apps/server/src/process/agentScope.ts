@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
@@ -49,6 +50,29 @@ function agentSliceMemoryLimits(totalBytes: number, hasSwap: boolean) {
     max: Math.max(totalBytes - 4 * GiB, Math.floor(totalBytes * 0.75)),
   };
 }
+
+/**
+ * Where systemd-oomd watches the user manager, stop a large agent stalling past oomd's limit by
+ * itself in half oomd's 20 s: before systemd 256 on kernels before 6.9, oomd kills the next
+ * candidate after each Node cgroup too (8783355fd984). Agents under a tenth of RAM suffer stalls.
+ */
+const STALL_CHECK_INTERVAL = "2 seconds";
+const STALL_KILL_AFTER_MS = 10_000;
+const STALL_COOLDOWN_MS = 15_000;
+const STALL_MEMORY_SHARE = 0.1;
+// oomd.conf's DefaultMemoryPressureLimit when the unit leaves its limit at 0.
+const OOMD_DEFAULT_LIMIT = 60;
+const SAMPLE_MAX_AGE_MS = 30_000;
+
+interface SampledScope {
+  readonly unit: string;
+  readonly agent: string;
+  readonly path: string;
+  readonly stall: number;
+  readonly memoryBytes: number;
+}
+
+const gigabytes = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 
 export interface ScopeState {
   readonly loadState: string;
@@ -157,6 +181,7 @@ export const make = Effect.gen(function* () {
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const { hasOtherLiveOwner } = yield* ProviderProcesses.ProviderProcesses;
   const totalMemoryBytes = yield* HostProcess.TotalMemoryBytes;
+  const userId = yield* HostProcess.UserId;
   const ownedSlice = ownedAgentSlice(stateDir);
   const layerScope = yield* Effect.scope;
 
@@ -302,10 +327,31 @@ export const make = Effect.gen(function* () {
       );
       yield* applyMemoryLimits;
       yield* setProperties(AGENTS_PARENT_SLICE, AGENTS_PARENT_PROPERTIES);
+      // The system manager's watch on the user manager; the limit is a fraction of 2^32.
+      const oomdWatch =
+        userId === undefined
+          ? undefined
+          : yield* run(systemctl, [
+              "show",
+              `user@${userId}.service`,
+              "--property=ManagedOOMMemoryPressure,ManagedOOMMemoryPressureLimit",
+            ]);
+      const oomdValues =
+        oomdWatch?._tag === "Some" && oomdWatch.value.code === 0
+          ? parseKeyValues(oomdWatch.value.stdout)
+          : undefined;
+      const oomdFraction = Number(oomdValues?.get("ManagedOOMMemoryPressureLimit"));
+      const stallLimit =
+        oomdValues?.get("ManagedOOMMemoryPressure") !== "kill"
+          ? undefined
+          : oomdFraction > 0
+            ? (oomdFraction / 2 ** 32) * 100
+            : OOMD_DEFAULT_LIMIT;
       yield* Effect.logInfo("Agent scopes are on", {
         slice: AGENT_SLICE,
         ...agentSliceMemoryLimits(totalMemoryBytes(), yield* readHasSwap),
         oomPolicy: supportsOomPolicy,
+        stallLimit,
       });
       return {
         systemdRun,
@@ -313,16 +359,23 @@ export const make = Effect.gen(function* () {
         runtimeDir,
         supportsOomPolicy,
         applyMemoryLimits,
+        stallLimit,
       };
     }),
   );
 
   // Layer acquisition is the startup barrier: recovery must not terminalize or
   // continue old runs while a previous server's providers can still execute.
-  yield* systemd;
+  const startup = yield* systemd;
 
   // `shared` scopes serve other threads too: tracked only for OOM diagnosis on old systemd.
-  const scopeByThread = new Map<string, { unit: string; oomKilled: boolean; shared: boolean }>();
+  const scopeByThread = new Map<
+    string,
+    { unit: string; killReason: string | undefined; shared: boolean }
+  >();
+  // Scopes the stall watch killed, by unit, and what every agent held at its last check.
+  const stallKills = new Map<string, SampledScope>();
+  let lastSample: { readonly at: number; readonly scopes: ReadonlyArray<SampledScope> } | undefined;
 
   const readScope = Effect.fn("agentScope.readScope")(function* (systemctl: string, unit: string) {
     const shown = yield* run(systemctl, [
@@ -389,37 +442,63 @@ export const make = Effect.gen(function* () {
   ) {
     const previous = scopeByThread.get(threadId);
     scopeByThread.delete(threadId);
-    if (unit !== undefined) scopeByThread.set(threadId, { unit, oomKilled: false, shared });
+    if (unit !== undefined) scopeByThread.set(threadId, { unit, killReason: undefined, shared });
     if (previous !== undefined) yield* forget(systemctl, previous.unit);
     if (scopeByThread.size > MAX_TRACKED_THREADS) yield* evictOldest(systemctl);
+  });
+
+  // On hosts the stall watch samples, a large agent other than this one is the likelier cause.
+  const outOfMemoryReason = Effect.fn("agentScope.outOfMemoryReason")(function* (unit: string) {
+    const now = yield* Clock.currentTimeMillis;
+    const largest =
+      lastSample === undefined || now - lastSample.at > SAMPLE_MAX_AGE_MS
+        ? undefined
+        : lastSample.scopes.reduce<SampledScope | undefined>(
+            (most, scope) =>
+              most === undefined || scope.memoryBytes > most.memoryBytes ? scope : most,
+            undefined,
+          );
+    return largest !== undefined &&
+      largest.unit !== unit &&
+      largest.memoryBytes >= totalMemoryBytes() * STALL_MEMORY_SHARE
+      ? `Killed: the host ran short of memory while ${largest.agent} used ${gigabytes(largest.memoryBytes)}.`
+      : "Killed: out of memory.";
   });
 
   const oomKilled: AgentScopeShape["oomKilled"] = Effect.fn("agentScope.oomKilled")(
     function* (threadId) {
       const tracked = scopeByThread.get(threadId);
-      if (tracked === undefined) return false;
-      if (tracked.oomKilled) return true;
+      if (tracked === undefined) return undefined;
+      if (tracked.killReason !== undefined) return tracked.killReason;
+      const stalled = stallKills.get(tracked.unit);
+      if (stalled !== undefined) {
+        tracked.killReason =
+          `Killed: this agent stalled the host on memory at ${gigabytes(stalled.memoryBytes)}, ` +
+          "so Nuko stopped it before the host's out-of-memory killer could stop other sessions.";
+        return tracked.killReason;
+      }
       const scope = yield* systemd;
-      if (scope === undefined) return false;
+      if (scope === undefined) return undefined;
       for (let attempt = 0; attempt < STOPPING_POLL_ATTEMPTS; attempt++) {
         const state = yield* readScope(scope.systemctl, tracked.unit);
-        if (state === undefined) return false;
+        if (state === undefined) return undefined;
         const status = classifyScope(state);
-        if (status === "running") return false;
+        if (status === "running") return undefined;
         if (status === "stopping") {
           yield* Effect.sleep(STOPPING_POLL_INTERVAL);
           continue;
         }
         yield* forget(scope.systemctl, tracked.unit);
-        if (status === "gone") return false;
+        if (status === "gone") return undefined;
+        tracked.killReason = yield* outOfMemoryReason(tracked.unit);
         yield* Effect.logWarning("Agent scope was killed: out of memory", {
           threadId,
           unit: tracked.unit,
+          reason: tracked.killReason,
         });
-        tracked.oomKilled = true;
-        return true;
+        return tracked.killReason;
       }
-      return false;
+      return undefined;
     },
   );
 
@@ -455,6 +534,25 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  // cgroup.kill (Linux 5.14+) kills the whole tree at once; systemd's kill is the fallback.
+  const sigkill = Effect.fn("agentScope.sigkill")(function* (
+    systemctl: string,
+    unit: string,
+    controlGroup: string,
+  ) {
+    const killedByCgroup =
+      controlGroup.length > 0 &&
+      (yield* fileSystem
+        .writeFileString(path.join("/sys/fs/cgroup", controlGroup, "cgroup.kill"), "1")
+        .pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        ));
+    if (killedByCgroup) return true;
+    const killed = yield* run(systemctl, ["--user", "kill", "--signal=SIGKILL", unit]);
+    return killed._tag === "Some" && killed.value.code === 0;
+  });
+
   const kill: AgentScopeShape["kill"] = Effect.fn("AgentScope.kill")(function* (threadId) {
     const tracked = scopeByThread.get(threadId);
     if (tracked === undefined || tracked.shared) return false;
@@ -469,62 +567,114 @@ export const make = Effect.gen(function* () {
     if (shown._tag === "None" || shown.value.code !== 0) return false;
     const values = parseKeyValues(shown.value.stdout);
     if (values.get("ActiveState") !== "active") return false;
-    const controlGroup = values.get("ControlGroup") ?? "";
-    // cgroup.kill (Linux 5.14+) kills the whole tree at once; systemd's kill is the fallback.
-    const killedByCgroup =
-      controlGroup.length > 0 &&
-      (yield* fileSystem
-        .writeFileString(path.join("/sys/fs/cgroup", controlGroup, "cgroup.kill"), "1")
-        .pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        ));
-    if (killedByCgroup) return true;
-    const killed = yield* run(scope.systemctl, [
-      "--user",
-      "kill",
-      "--signal=SIGKILL",
-      tracked.unit,
-    ]);
-    return killed._tag === "Some" && killed.value.code === 0;
+    return yield* sigkill(scope.systemctl, tracked.unit, values.get("ControlGroup") ?? "");
   });
 
   let sliceControlGroup: string | undefined;
+  const agentSliceControlGroup = Effect.fn("agentScope.agentSliceControlGroup")(function* (
+    systemctl: string,
+  ) {
+    if (sliceControlGroup !== undefined) return sliceControlGroup;
+    const shown = yield* run(systemctl, ["--user", "show", AGENT_SLICE, "--property=ControlGroup"]);
+    const controlGroup =
+      shown._tag === "Some" ? parseKeyValues(shown.value.stdout).get("ControlGroup") : undefined;
+    // Empty until the first agent starts the slice.
+    if (controlGroup === undefined || controlGroup.length === 0) return undefined;
+    sliceControlGroup = controlGroup;
+    return controlGroup;
+  });
+
+  const scopesIn = (controlGroup: string) =>
+    fileSystem.readDirectory(path.join("/sys/fs/cgroup", controlGroup)).pipe(
+      Effect.orElseSucceed((): ReadonlyArray<string> => []),
+      Effect.map((entries) =>
+        entries.flatMap((unit) => {
+          const agent = /^t3code-(.+)-[0-9a-f]{8}\.scope$/.exec(unit)?.[1];
+          return agent === undefined ? [] : [{ unit, agent, path: path.join(controlGroup, unit) }];
+        }),
+      ),
+    );
+
   const controlGroups: AgentScopeShape["controlGroups"] = Effect.gen(function* () {
     const scope = yield* systemd;
     if (scope === undefined) return undefined;
-    if (sliceControlGroup === undefined) {
-      const shown = yield* run(scope.systemctl, [
-        "--user",
-        "show",
-        AGENT_SLICE,
-        "--property=ControlGroup",
-      ]);
-      const controlGroup =
-        shown._tag === "Some" ? parseKeyValues(shown.value.stdout).get("ControlGroup") : undefined;
-      // Empty until the first agent starts the slice.
-      if (controlGroup === undefined || controlGroup.length === 0) return undefined;
-      sliceControlGroup = controlGroup;
-    }
-    const ownedControlGroup = path.join(sliceControlGroup, ownedSlice);
-    const entries = yield* fileSystem
-      .readDirectory(path.join("/sys/fs/cgroup", ownedControlGroup))
-      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    const slice = yield* agentSliceControlGroup(scope.systemctl);
+    if (slice === undefined) return undefined;
     const threadByUnit = new Map(
       [...scopeByThread].flatMap(([threadId, tracked]) =>
         tracked.shared ? [] : [[tracked.unit, threadId] as const],
       ),
     );
     return {
-      slice: sliceControlGroup,
-      scopes: entries.flatMap((unit) => {
-        const agent = /^t3code-(.+)-[0-9a-f]{8}\.scope$/.exec(unit)?.[1];
-        return agent === undefined
-          ? []
-          : [{ path: path.join(ownedControlGroup, unit), threadId: threadByUnit.get(unit), agent }];
-      }),
+      slice,
+      scopes: (yield* scopesIn(path.join(slice, ownedSlice))).map(({ unit, agent, path }) => ({
+        path,
+        threadId: threadByUnit.get(unit),
+        agent,
+      })),
     } satisfies AgentControlGroups;
   });
+
+  // Checks every agent scope this server can stop: its own, and those in the shared slice
+  // (terminals and servers that survive a restart).
+  const watchStalls = Effect.fn("agentScope.watchStalls")(function* (
+    systemctl: string,
+    limit: number,
+  ) {
+    const overSince = new Map<string, number>();
+    let quietUntil = 0;
+    const check = Effect.gen(function* () {
+      const slice = yield* agentSliceControlGroup(systemctl);
+      if (slice === undefined) return;
+      const now = yield* Clock.currentTimeMillis;
+      const listed = [
+        ...(yield* scopesIn(slice)),
+        ...(yield* scopesIn(path.join(slice, ownedSlice))),
+      ];
+      const scopes = yield* Effect.forEach(listed, (scope) =>
+        Effect.gen(function* () {
+          const pressure = yield* readCgroupFile(scope.path, "memory.pressure");
+          const current = yield* readCgroupFile(scope.path, "memory.current");
+          return {
+            ...scope,
+            stall: Number(/^full avg10=([\d.]+)/m.exec(pressure)?.[1] ?? 0),
+            memoryBytes: Number(current.trim()) || 0,
+          } satisfies SampledScope;
+        }),
+      );
+      lastSample = { at: now, scopes };
+      const floor = totalMemoryBytes() * STALL_MEMORY_SHARE;
+      const stalling = new Map(
+        scopes.flatMap((scope) =>
+          scope.stall >= limit && scope.memoryBytes >= floor ? [[scope.unit, scope] as const] : [],
+        ),
+      );
+      for (const unit of overSince.keys()) if (!stalling.has(unit)) overSince.delete(unit);
+      for (const unit of stalling.keys()) if (!overSince.has(unit)) overSince.set(unit, now);
+      if (now < quietUntil) return;
+      const worst = [...stalling.values()]
+        .filter((scope) => now - overSince.get(scope.unit)! >= STALL_KILL_AFTER_MS)
+        .sort((a, b) => b.stall - a.stall || b.memoryBytes - a.memoryBytes)[0];
+      if (worst === undefined || !(yield* sigkill(systemctl, worst.unit, worst.path))) return;
+      stallKills.set(worst.unit, worst);
+      if (stallKills.size > MAX_TRACKED_THREADS) {
+        stallKills.delete(stallKills.keys().next().value!);
+      }
+      quietUntil = now + STALL_COOLDOWN_MS;
+      overSince.clear();
+      yield* Effect.logWarning("Stopped an agent that stalled the host on memory", {
+        unit: worst.unit,
+        stall: worst.stall,
+        memoryBytes: worst.memoryBytes,
+        limit,
+      });
+    });
+    yield* check.pipe(Effect.repeat(Schedule.spaced(STALL_CHECK_INTERVAL)));
+  });
+
+  if (startup?.stallLimit !== undefined) {
+    yield* watchStalls(startup.systemctl, startup.stallLimit).pipe(Effect.forkIn(layerScope));
+  }
 
   const clear: AgentScopeShape["clear"] = Effect.fn("agentScope.clear")(function* (threadId) {
     if (!scopeByThread.has(threadId)) return;

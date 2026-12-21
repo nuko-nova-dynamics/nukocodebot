@@ -10,6 +10,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as ServerConfig from "../config.ts";
@@ -43,11 +44,14 @@ const withFakeSystemd = <A, E>(
     leftovers = false,
     liveOwner = false,
     environment = {},
+    userManagerOomd = "ManagedOOMMemoryPressure=auto\nManagedOOMMemoryPressureLimit=0\n",
   }: {
     readonly oomPolicy?: boolean;
     readonly leftovers?: boolean;
     readonly liveOwner?: boolean;
     readonly environment?: NodeJS.ProcessEnv;
+    /** What the system manager shows for user@1.service. */
+    readonly userManagerOomd?: string;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -77,6 +81,7 @@ const withFakeSystemd = <A, E>(
           if (!oomPolicy && args.some((arg) => arg.startsWith("--property=OOMPolicy="))) {
             return output("", 1);
           }
+          if (args[0] === "show" && args[1] === "user@1.service") return output(userManagerOomd);
           const [, verb, unit = ""] = args;
           if (failingVerbs.has(verb!)) return output("", 1);
           if (verb === "reset-failed") units.delete(unit);
@@ -100,6 +105,7 @@ const withFakeSystemd = <A, E>(
       Effect.provideService(ProcessRunner.ProcessRunner, runner),
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provideService(HostProcess.TotalMemoryBytes, () => memory.total),
+      Effect.provideService(HostProcess.UserId, 1),
       Effect.provideService(HostProcess.Environment, {
         ...environment,
         PATH: bin,
@@ -107,14 +113,38 @@ const withFakeSystemd = <A, E>(
       }),
       Effect.provideService(FileSystem.FileSystem, {
         ...fileSystem,
+        // Reads and writes that succeed finish synchronously, so the stall watch's 2 s checks complete
+        // inside TestClock.adjust; failures still come from the real file system.
         readFileString: (path, encoding) =>
           path === "/proc/meminfo"
             ? Effect.sync(() => `MemTotal:       16384 kB\nSwapTotal:      ${memory.swapKb} kB\n`)
-            : fileSystem.readFileString(path.replace("/sys/fs/cgroup", cgroupRoot), encoding),
+            : Effect.suspend(() => {
+                const fake = path.replace("/sys/fs/cgroup", cgroupRoot);
+                try {
+                  return Effect.succeed(NodeFS.readFileSync(fake, "utf8"));
+                } catch {
+                  return fileSystem.readFileString(fake, encoding);
+                }
+              }),
         readDirectory: (path, options) =>
-          fileSystem.readDirectory(path.replace("/sys/fs/cgroup", cgroupRoot), options),
+          Effect.suspend(() => {
+            const fake = path.replace("/sys/fs/cgroup", cgroupRoot);
+            try {
+              return Effect.succeed(NodeFS.readdirSync(fake));
+            } catch {
+              return fileSystem.readDirectory(fake, options);
+            }
+          }),
         writeFileString: (path, data, options) =>
-          fileSystem.writeFileString(path.replace("/sys/fs/cgroup", cgroupRoot), data, options),
+          Effect.suspend(() => {
+            const fake = path.replace("/sys/fs/cgroup", cgroupRoot);
+            try {
+              NodeFS.writeFileSync(fake, data);
+              return Effect.void;
+            } catch {
+              return fileSystem.writeFileString(fake, data, options);
+            }
+          }),
       }),
     );
     return yield* body({ scope, units, calls, failingVerbs, stateDir, cgroupRoot, memory }).pipe(
@@ -185,6 +215,31 @@ const launchCodex = (
     }),
   );
 
+// Ubuntu's systemd-oomd rule on user@.service: kill at 50% (a fraction of 2^32) for 20 s.
+const UBUNTU_OOMD = "ManagedOOMMemoryPressure=kill\nManagedOOMMemoryPressureLimit=2147483648\n";
+
+/** An agent scope's cgroup as the stall watch reads it, under the agents slice at `/agents`. */
+const agentCgroup = (
+  units: Map<string, FakeUnit>,
+  cgroupRoot: string,
+  scopePath: string,
+  { stall, bytes }: { readonly stall: number; readonly bytes: number },
+) => {
+  units.set("app-t3code-agents.slice", {
+    activeState: "active",
+    result: "success",
+    controlGroup: "/agents",
+  });
+  const directory = NodePath.join(cgroupRoot, "agents", scopePath);
+  NodeFS.mkdirSync(directory, { recursive: true });
+  NodeFS.writeFileSync(
+    NodePath.join(directory, "memory.pressure"),
+    `some avg10=${stall} avg60=0.00 avg300=0.00 total=1\nfull avg10=${stall} avg60=0.00 avg300=0.00 total=1\n`,
+  );
+  NodeFS.writeFileSync(NodePath.join(directory, "memory.current"), `${bytes}\n`);
+  return directory;
+};
+
 describe("AgentScope service", () => {
   it.effect("labels a thread from its newest scope until its next session clears it", () =>
     withFakeSystemd(({ scope, units }) =>
@@ -193,15 +248,15 @@ describe("AgentScope service", () => {
         units.set(unitOf(first), { activeState: "failed", result: "oom-kill" });
         const second = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
         units.set(unitOf(second), { activeState: "active", result: "success" });
-        expect(yield* scope.oomKilled("a")).toBe(false);
+        expect(yield* scope.oomKilled("a")).toBeUndefined();
 
         units.set(unitOf(second), { activeState: "failed", result: "oom-kill" });
-        expect(yield* scope.oomKilled("a")).toBe(true);
+        expect(yield* scope.oomKilled("a")).toBe("Killed: out of memory.");
         units.delete(unitOf(second));
-        expect(yield* scope.oomKilled("a")).toBe(true);
+        expect(yield* scope.oomKilled("a")).toBe("Killed: out of memory.");
 
         yield* scope.clear("a");
-        expect(yield* scope.oomKilled("a")).toBe(false);
+        expect(yield* scope.oomKilled("a")).toBeUndefined();
       }),
     ),
   );
@@ -214,7 +269,7 @@ describe("AgentScope service", () => {
           const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
           expect(agent.args).toContain("--property=OOMPolicy=stop");
           units.set(unitOf(agent), { activeState: "failed", result: "oom-kill" });
-          expect(yield* scope.oomKilled("a")).toBe(true);
+          expect(yield* scope.oomKilled("a")).toBe("Killed: out of memory.");
 
           const executable = String(agent.args.at(-1));
           const codex = yield* launchCodex(scope, "a", {
@@ -229,9 +284,9 @@ describe("AgentScope service", () => {
           expect(codex.args).toContain("--property=TimeoutStopSec=10s");
           expect(codex.args).toContain("--collect");
           units.set(unitOf(codex), { activeState: "active", result: "success" });
-          expect(yield* scope.oomKilled("a")).toBe(false);
+          expect(yield* scope.oomKilled("a")).toBeUndefined();
           units.set(unitOf(codex), { activeState: "failed", result: "oom-kill" });
-          expect(yield* scope.oomKilled("a")).toBe(false);
+          expect(yield* scope.oomKilled("a")).toBeUndefined();
           expect(
             calls.filter(([, verb, unit]) => verb === "show" && unit === unitOf(codex)),
           ).toEqual([]);
@@ -376,8 +431,78 @@ describe("AgentScope service", () => {
         units.get(unit)!.activeState = "active";
         yield* scope.stop(unit);
         expect(stopsOf(calls)).toEqual([["--user", "stop", "--no-block", unit]]);
-        expect(yield* scope.oomKilled("a")).toBe(false);
+        expect(yield* scope.oomKilled("a")).toBeUndefined();
       }),
+    ),
+  );
+  // Dec 21 on hermes-home: a shared OpenCode server at 7.9 GB stalled 85% by itself; oomd then
+  // killed it, two Bot sessions and the memory services. A small Bot scope stalled 46% with it.
+  it.effect.each([
+    { oomd: UBUNTU_OOMD, stops: true },
+    { oomd: "ManagedOOMMemoryPressure=auto\nManagedOOMMemoryPressureLimit=0\n", stops: false },
+  ])(
+    "stops a large agent stalling the host alone, before oomd (oomd watching $stops)",
+    ({ oomd, stops }) =>
+      withFakeSystemd(
+        ({ scope, units, cgroupRoot, stateDir }) =>
+          Effect.gen(function* () {
+            const agent = yield* scope.wrap({
+              command: "agent",
+              args: [],
+              name: "t",
+              threadId: "a",
+            });
+            const owned = ownedAgentSlice(stateDir);
+            const opencode = agentCgroup(units, cgroupRoot, `${owned}/${unitOf(agent)}`, {
+              stall: 84.58,
+              bytes: 7.9e9,
+            });
+            const bot = agentCgroup(units, cgroupRoot, `${owned}/t3code-claude-5787a3f3.scope`, {
+              stall: 46.07,
+              bytes: 285e6,
+            });
+            const killed = (directory: string) =>
+              NodeFS.existsSync(NodePath.join(directory, "cgroup.kill"));
+
+            // Over the limit from the 2 s check: not yet 10 s at 10 s.
+            yield* TestClock.adjust("10 seconds");
+            expect(killed(opencode)).toBe(false);
+            yield* TestClock.adjust("2 seconds");
+            expect(killed(opencode)).toBe(stops);
+            expect(killed(bot)).toBe(false);
+            expect(yield* scope.oomKilled("a")).toBe(
+              stops
+                ? "Killed: this agent stalled the host on memory at 7.9 GB, so Nuko stopped it " +
+                    "before the host's out-of-memory killer could stop other sessions."
+                : undefined,
+            );
+          }),
+        { userManagerOomd: oomd },
+      ),
+  );
+
+  it.effect("names the large agent when the host's OOM killer stopped a small one", () =>
+    withFakeSystemd(
+      ({ scope, units, cgroupRoot, stateDir }) =>
+        Effect.gen(function* () {
+          const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+          agentCgroup(units, cgroupRoot, `${ownedAgentSlice(stateDir)}/${unitOf(agent)}`, {
+            stall: 0,
+            bytes: 885e6,
+          });
+          // A shared server that survives restarts runs in the shared slice itself.
+          agentCgroup(units, cgroupRoot, "t3code-opencode-5906764d.scope", {
+            stall: 20,
+            bytes: 7.9e9,
+          });
+          yield* TestClock.adjust("2 seconds");
+
+          units.set(unitOf(agent), { activeState: "failed", result: "oom-kill" });
+          expect(yield* scope.oomKilled("a")).toBe(
+            "Killed: the host ran short of memory while opencode used 7.9 GB.",
+          );
+        }),
+      { userManagerOomd: UBUNTU_OOMD },
     ),
   );
 });

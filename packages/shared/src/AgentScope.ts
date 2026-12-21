@@ -28,7 +28,8 @@ export interface AgentScopeShape {
      */
     readonly shared?: boolean | undefined;
   }) => Effect.Effect<AgentScopeCommand>;
-  readonly oomKilled: (threadId: string) => Effect.Effect<boolean>;
+  /** Why the thread's own scope was killed for memory, as the turn error shows it; else undefined. */
+  readonly oomKilled: (threadId: string) => Effect.Effect<string | undefined>;
   /**
    * Reaps processes left after the owning agent exits, including setsid
    * descendants outside its process group. Preserves systemd OOM diagnosis.
@@ -100,7 +101,7 @@ export interface AgentScopeCommand {
 export const AgentScope = Context.Reference<AgentScopeShape>("@t3tools/shared/AgentScope", {
   defaultValue: () => ({
     wrap: ({ command, args }) => Effect.succeed({ command, args }),
-    oomKilled: () => Effect.succeed(false),
+    oomKilled: () => Effect.undefined,
     stop: () => Effect.void,
     hold: () => Effect.void,
     kill: () => Effect.succeed(false),
