@@ -921,6 +921,9 @@ const statesValue = (forgotten: Comparable, line: Comparable): "same" | "other" 
       : a.some((left) => b.some((right) => same(left, right)))
         ? "same"
         : "other";
+  const isPackage = (version: string) => version.includes("/");
+  const packages = forgotten.versions.filter(isPackage);
+  if (compare(packages, line.versions.filter(isPackage)) === "other") return "other";
   const longest = Math.max(0, ...forgotten.amounts.map(digits));
   const main =
     forgotten.money.length > 0
@@ -932,7 +935,6 @@ const statesValue = (forgotten: Comparable, line: Comparable): "same" | "other" 
       ? "other"
       : undefined;
   if (amount !== undefined && (forgotten.money.length > 0 || longest >= 3)) return amount;
-  const packages = forgotten.versions.filter((version) => version.includes("/"));
   if (packages.some((name) => !line.versions.includes(name))) return "other";
   const day = compare(forgotten.days, line.days, sameDay);
   const time = compare(forgotten.times, line.times);

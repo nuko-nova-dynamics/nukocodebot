@@ -160,6 +160,7 @@ describe("Unified Memory Control Rules (MemCtrl + Faithful Forget Tombstones)", 
     ["Surgery for Alice is on March 15, 2026", "Alice has the surgery on March 15, 2027."],
     ["La cirug\u00eda de Ana es el 2026-03-15", "La cirug\u00eda de Ana es el 20 de marzo de 2026"],
     ["Alpha workers use relay/alpha-1.1-free.", "Alpha workers use gateway/alpha-1.1-free."],
+    ["Alpha uses relay/alpha-1.1 at $900.", "Alpha uses gateway/alpha-1.1 at $900, 2 seats."],
     ["Alice phone number is 305-555-0101", "Alice phone number is 305-555-0199"],
     [
       "Meeting with Alice is on March 15, 2026 at 10:30",
