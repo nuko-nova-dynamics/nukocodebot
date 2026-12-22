@@ -107,6 +107,7 @@ import {
   useDestinationThreadShells,
   useProjects,
   useQuietThreadShellSelector,
+  useThreadModelSelection,
 } from "../../state/entities";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -318,6 +319,7 @@ function WebhookFiltersField({
           <div className="flex items-center gap-2">
             <div className="grid min-w-0 flex-1 grid-cols-1">
               <Input
+                dir="ltr"
                 aria-label={gt`Filter ${{ number: index + 1 }} path`}
                 placeholder="body.action"
                 value={filter.path}
@@ -1002,7 +1004,11 @@ function ScheduledTaskRow({
   return (
     <SettingsRow
       title={<span dir={textDirection(task.title)}>{task.title}</span>}
-      description={<span className="line-clamp-2">{task.prompt}</span>}
+      description={
+        <span dir="auto" className="line-clamp-2">
+          {task.prompt}
+        </span>
+      }
       status={
         <div className="flex flex-wrap items-center gap-2">
           <span>
@@ -1101,10 +1107,6 @@ function ScheduledTaskRow({
 
 const selectShellTitle = (shell: EnvironmentThreadShell | null) =>
   shell === null ? null : shell.title.trim();
-const selectShellModelInstanceId = (shell: EnvironmentThreadShell | null) =>
-  shell === null ? null : shell.modelSelection.instanceId;
-const selectShellModel = (shell: EnvironmentThreadShell | null) =>
-  shell === null ? null : shell.modelSelection.model;
 
 function ScheduledTaskThreadLink({
   environmentId,
@@ -1489,25 +1491,6 @@ function useScheduledTaskThreadTitle(
   );
 }
 
-function useScheduledTaskThreadModelSelection(
-  environmentId: EnvironmentId,
-  threadId: ThreadId | null,
-): { readonly instanceId: ProviderInstanceId; readonly model: string } | null {
-  const ref = threadId === null ? null : scopeThreadRef(environmentId, threadId);
-  const shellInstanceId = useQuietThreadShellSelector(ref, selectShellModelInstanceId);
-  const shellModel = useQuietThreadShellSelector(ref, selectShellModel);
-  // The shell can omit older settled threads; their family read still carries the row.
-  const family = useEnvironmentQuery(
-    ref !== null && shellInstanceId === null
-      ? threadFamilies.familyAtom(environmentId, ref.threadId)
-      : null,
-  );
-  if (shellInstanceId !== null && shellModel !== null) {
-    return { instanceId: shellInstanceId, model: shellModel };
-  }
-  return family.data?.threads.find((row) => row.id === threadId)?.modelSelection ?? null;
-}
-
 function ScheduledTaskDestination({
   environmentId,
   projectId,
@@ -1762,9 +1745,8 @@ function ScheduledTaskEditorForm({
   const activeInstanceId =
     activeSelection?.instanceId ?? firstInstance?.instanceId ?? ("" as ProviderInstanceId);
   const activeModel = activeSelection?.model ?? "";
-  const boundModelSelection = useScheduledTaskThreadModelSelection(
-    environmentId,
-    draft.threadId ? (draft.threadId as ThreadId) : null,
+  const boundModelSelection = useThreadModelSelection(
+    draft.threadId ? scopeThreadRef(environmentId, draft.threadId as ThreadId) : null,
   );
   // Bound runs use the thread's current model, so the locked picker shows that one.
   const shownSelection = draft.threadId
@@ -2098,7 +2080,10 @@ function ScheduledTaskEditorForm({
                           (other.environmentId !== project.environmentId ||
                             other.id !== project.id),
                       ) ? (
-                        <span className="block max-w-72 truncate text-xs text-muted-foreground">
+                        <span
+                          dir="ltr"
+                          className="block max-w-72 truncate text-xs text-muted-foreground"
+                        >
                           {project.workspaceRoot}
                         </span>
                       ) : null}
@@ -2154,6 +2139,7 @@ function ScheduledTaskEditorForm({
             <Field label={gt`Checkout path`} htmlFor="scheduled-task-checkout">
               <Input
                 id="scheduled-task-checkout"
+                dir="ltr"
                 value={draft.existingWorktreePath}
                 placeholder="/path/to/checkout"
                 onChange={(event) =>
@@ -2581,6 +2567,7 @@ function ScheduledTaskEditorForm({
             <div className="space-y-2">
               <Field label={gt`Gate script`} hint={gt`optional`} htmlFor="scheduled-task-gate">
                 <Input
+                  dir="ltr"
                   id="scheduled-task-gate"
                   // oxlint-disable-next-line t3code/no-untranslated-copy -- example shell command
                   placeholder='test -n "$(git status --porcelain)"'

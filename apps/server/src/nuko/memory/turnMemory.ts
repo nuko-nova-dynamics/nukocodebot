@@ -9,6 +9,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
+import { isAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -27,7 +28,6 @@ import {
 } from "../constitution/rsiCompiler.ts";
 import { RsiService } from "../rsi/RsiService.ts";
 import { recordCorrectionOnce } from "../rsi/store.ts";
-import { nukoAlreadyHandledTurnNote } from "../alreadyHandled/hooks.ts";
 import { deferredToOwnerNote } from "../deferredToOwner.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { nukoOwner, ownerWords } from "../owner.ts";
@@ -177,6 +177,11 @@ const wakeInstructionPattern = (): RegExp => {
       String.raw`\bRead (?:it|run \d+) with t3_thread_read using threadId[^\n]*`,
       String.raw`\bRead it with t3_(?:bot_approval \(action list\)|pending_request \(action read)[^\n]*`,
       String.raw`\bCheck its thread list with environmentId[^\n]*`,
+      String.raw`^(?:Check t3_bot_approval with the same threadId|This prompt is for ${name} to answer directly on)[^\n]*$`,
+      String.raw`^[^\n]* launched this worker and brings its question to ${name}\.[^\n]*$`,
+      String.raw`\bLinked worker(?:'s turn \w+| requested [^.\n]*| replied and is still working)\.(?: It is waiting on [^.\n]*\.)?`,
+      String.raw`\bIt replied to (?:your message|a message ${name} typed in the worker’s thread)\.`,
+      String.raw`\bEarlier reply in run \d+\.`,
       String.raw`\bRead that reply and tell ${name} the answer if ${theyAre} waiting for it\.`,
     ].join("|"),
     "gmu",
@@ -1384,7 +1389,11 @@ export function makeTurnMemory(
       return prompt;
     }
     const searched = words.slice(0, TURN_QUERY_CHARS).toWellFormed();
-    if (!/[\p{L}\p{N}]/u.test(searched) || (skipTrivial && isTrivialTurnQuery(searched))) {
+    if (
+      !/[\p{L}\p{N}]/u.test(searched) ||
+      isAttachmentOnlyBootstrapPrompt(query) ||
+      (skipTrivial && isTrivialTurnQuery(searched))
+    ) {
       return prompt;
     }
 
@@ -2506,15 +2515,6 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
     if (commitKey === undefined) return Effect.void;
     return recovered === true ? commitFullRecallFor(commitKey) : commitRecallFor(commitKey);
   };
-  const alreadyHandledNote =
-    !slashCommand && prompt.trim() !== ""
-      ? yield* nukoAlreadyHandledTurnNote(
-          sql,
-          recallWords(message.text).slice(0, 600).toWellFormed(),
-        )
-      : null;
-  const withAlreadyHandled = (base: string) =>
-    alreadyHandledNote === null ? base : base + alreadyHandledNote;
   if (!typedByOwner(message) || slashCommand) {
     const acceptFor = (acceptedNativeThreadId?: string | null, recovered?: boolean) =>
       commitNote(acceptedNativeThreadId, recovered).pipe(
@@ -2522,8 +2522,8 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
         Effect.asVoid,
       );
     return {
-      text: withAlreadyHandled(withMemory),
-      fullText: withAlreadyHandled(fullWithMemory),
+      text: withMemory,
+      fullText: fullWithMemory,
       onTurnAccepted: acceptFor(),
       onTurnAcceptedFor: acceptFor,
     };
@@ -2560,8 +2560,8 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
   const deferred = sql === undefined ? "" : yield* deferredToOwnerNote(sql, thread.id, message.id);
   const deviceBlock = `${earlierWords}${deferred}\n\n${deviceContext}`;
   return {
-    text: withAlreadyHandled(withMemory) + deviceBlock,
-    fullText: withAlreadyHandled(fullWithMemory) + deviceBlock,
+    text: withMemory + deviceBlock,
+    fullText: fullWithMemory + deviceBlock,
     onTurnAccepted: acceptFor(),
     onTurnAcceptedFor: acceptFor,
   };

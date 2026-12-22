@@ -415,7 +415,7 @@ const addWeightedTokens = (tf: Map<string, number>, text: string, weight: number
   }
 };
 
-export interface ActivityCorpusIndex {
+interface ActivityCorpusIndex {
   readonly entries: ReadonlyArray<UserActivityEntry>;
   readonly docTfs: ReadonlyArray<ReadonlyMap<string, number>>;
   readonly docLens: ReadonlyArray<number>;
@@ -427,9 +427,7 @@ export interface ActivityCorpusIndex {
 }
 
 /** Precomputes BM25 term frequencies and IDF table once for repeated <1 ms cache-only queries. */
-export const buildActivityIndex = (
-  entries: ReadonlyArray<UserActivityEntry>,
-): ActivityCorpusIndex => {
+const buildActivityIndex = (entries: ReadonlyArray<UserActivityEntry>): ActivityCorpusIndex => {
   const docCount = Math.max(1, entries.length);
   const docTfs: Array<Map<string, number>> = [];
   const docLens: Array<number> = [];
@@ -477,13 +475,12 @@ export const buildActivityIndex = (
 };
 
 /** Scores a query against a precomputed `ActivityCorpusIndex`. */
-export const scoreActivityIndex = (
+const scoreActivityIndex = (
   query: string,
   index: ActivityCorpusIndex,
   options?: {
     readonly topK?: number | undefined;
     readonly nowMs?: number | undefined;
-    readonly sinceMs?: number | undefined;
     readonly strongThreshold?: number | undefined;
     readonly grayLowThreshold?: number | undefined;
     readonly excludeThreadIds?: ReadonlySet<string> | undefined;
@@ -512,13 +509,11 @@ export const scoreActivityIndex = (
   if (queryIdfSum <= 0) queryIdfSum = 1.0;
 
   const nowMs = options?.nowMs ?? index.maxUpdatedMs;
-  const sinceMs = options?.sinceMs;
 
   const hasNonGenericQuerySlot = querySlots.some((slot) => !slot.isGenericAction);
   const scored: Array<ScoredActivityCandidate> = [];
   for (let i = 0; i < index.entries.length; i += 1) {
     const updatedMs = index.docUpdatedMs[i]!;
-    if (sinceMs !== undefined && updatedMs > 0 && updatedMs < sinceMs) continue;
     const entry = index.entries[i]!;
     if (isEntryExcluded(entry, excludeThreadIds)) continue;
     const tf = index.docTfs[i]!;

@@ -134,11 +134,10 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { classifyMarkdownImageSource } from "@t3tools/client-runtime/markdown-images";
-import { markdownImageSizeKey } from "@t3tools/shared/markdownLinks";
+import { markdownImageSizeKey, viewedImageMarkdownSource } from "@t3tools/shared/markdownLinks";
 import {
   contextCompactionTokenCounts,
   resolveViewedImageAsset,
-  viewedImageMarkdownSource,
 } from "@t3tools/client-runtime/work-log/presentation";
 import {
   renderCodexInlineDirectivesAsMarkdown,
@@ -328,6 +327,7 @@ import {
   ThreadThinkingRow,
   ThreadWorkLog,
   type RenderReasoning,
+  type ViewedImageRenderer,
   WORK_GROUP_TOGGLE_HEIGHT,
 } from "./thread-work-log";
 import { ThreadSubagentGroup } from "./thread-subagent-group";
@@ -357,6 +357,7 @@ import { NukoBotPresenceRow } from "../nuko/chat/NukoBotPresence"; // nuko:
 import { useNukoLoadTurnStart } from "../nuko/chat/useNukoLoadTurnStart"; // nuko:
 import { nukoBubbleMarkdown, nukoTintedBubble } from "../nuko/chat/bubbleTint"; // nuko:
 import { nukoBotRows } from "../nuko/chat/nukoBotRows"; // nuko:
+import { NukoBotBubble } from "../nuko/chat/NukoBotBubble"; // nuko:
 import { nukoRowViewAmount, useNukoFeed } from "../nuko/chat/NukoMessageSeen"; // nuko:
 import { NukoChatBarBackdrop } from "../nuko/chat/NukoChatBarBackdrop"; // nuko:
 import {
@@ -2258,37 +2259,57 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
   const content = (
     <Animated.View
       className={cn(
-        showAssistantMeta && !failedRun ? "mb-5 px-1" : "mb-1 px-1",
+        // nuko: a messaging app keeps a Bot's bubbles close, with no row of buttons under them.
+        props.bot === null && showAssistantMeta && !failedRun ? "mb-5 px-1" : "mb-1 px-1",
         hasWideBlock && "w-full",
       )}
       {...(enterAnimated ? { entering: FadeIn.duration(220) } : {})}
     >
-      {props.bot !== null ? <BotNameLine bot={props.bot} /> : null}
-      {renderedText.trim().length > 0 ? (
-        <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
-          <AssistantMarkdownContent
-            markdown={renderedText}
-            environmentId={props.environmentId}
-            citationSource={{ threadId: props.threadId, messageId: message.id }}
-            onCiteAssistantText={props.onCiteAssistantText}
-            markdownStyles={props.markdownStyles}
-            linkHandlers={props.markdownLinkHandlers}
-            reply={message.projectedItem}
-            onUseArtifactTemplate={props.onUseArtifactTemplate}
-            renderImage={props.renderMarkdownImage}
-            skills={props.skills}
-            readAloudId={readAloudId}
-            readAloudReadable={showAssistantMeta}
-          />
-        </MarkdownImageAvailableWidthContext>
-      ) : null}
-      <MessageAttachmentList
-        attachments={attachments}
+      <NukoBotBubble
+        // nuko:
+        bot={props.bot}
+        wide={hasWideBlock}
+        text={renderedText}
         environmentId={props.environmentId}
-        onPressPreview={props.onPressPreview}
-        onPlaybackStart={props.onPlaybackStart}
-      />
-      {showAssistantMeta ? (
+        threadId={props.threadId}
+        messageId={message.id}
+        reply={message.projectedItem}
+        threadTitle={props.threadTitle}
+        readAloud={
+          showAssistantMeta
+            ? {
+                id: readAloudId,
+                windowsDrivePaths: props.markdownLinkHandlers.windowsDrivePaths,
+              }
+            : undefined
+        }
+      >
+        {renderedText.trim().length > 0 ? (
+          <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
+            <AssistantMarkdownContent
+              markdown={renderedText}
+              environmentId={props.environmentId}
+              citationSource={{ threadId: props.threadId, messageId: message.id }}
+              onCiteAssistantText={props.onCiteAssistantText}
+              markdownStyles={props.markdownStyles}
+              linkHandlers={props.markdownLinkHandlers}
+              reply={message.projectedItem}
+              onUseArtifactTemplate={props.onUseArtifactTemplate}
+              renderImage={props.renderMarkdownImage}
+              skills={props.skills}
+              readAloudId={readAloudId}
+              readAloudReadable={showAssistantMeta}
+            />
+          </MarkdownImageAvailableWidthContext>
+        ) : null}
+        <MessageAttachmentList
+          attachments={attachments}
+          environmentId={props.environmentId}
+          onPressPreview={props.onPressPreview}
+          onPlaybackStart={props.onPlaybackStart}
+        />
+      </NukoBotBubble>
+      {showAssistantMeta && props.bot === null ? (
         <View className="mt-1 flex-row items-center gap-1">
           <CopyTextButton
             accessibilityLabel={m(msg("Copy message"))}
@@ -2384,7 +2405,7 @@ function renderFeedEntry(
     readonly onPlaybackStart: () => void;
     readonly markdownLinkHandlers: MarkdownLinkHandlers;
     readonly renderMarkdownImage: MarkdownImageRenderer;
-    readonly renderViewedImage: MarkdownImageRenderer;
+    readonly renderViewedImage: ViewedImageRenderer;
     readonly renderReasoning: RenderReasoning;
     readonly iconSubtleColor: string | import("react-native").ColorValue;
     readonly replyActionSize: { readonly button: number; readonly icon: number };
@@ -2585,7 +2606,7 @@ function renderFeedEntry(
     const thumbnailWidth = Math.floor((props.contentWidth - VIEWED_IMAGE_GAP) / 2);
     return (
       <View className="flex-row flex-wrap pb-2" style={{ gap: VIEWED_IMAGE_GAP }}>
-        {entry.images.map(({ path, pending }) => (
+        {entry.images.map(({ path, pending, dimensions }) => (
           <View key={path} style={{ width: thumbnailWidth }}>
             {pending ? (
               // The running Read may not have written the file yet, so hold its frame unrequested.
@@ -2597,7 +2618,7 @@ function renderFeedEntry(
                 onPressPreview={props.onPressPreview}
               />
             ) : (
-              props.renderViewedImage({ href: path, alt: null, title: null })
+              props.renderViewedImage(path, dimensions, thumbnailWidth)
             )}
           </View>
         ))}
@@ -4557,13 +4578,17 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       />
     );
   };
-  const renderViewedImage: MarkdownImageRenderer = (image) => {
-    const viewedImage = resolveViewedImageAsset(image.href, {
+  const renderViewedImage: ViewedImageRenderer = (
+    path,
+    storedSize,
+    availableWidth = contentWidth,
+  ) => {
+    const viewedImage = resolveViewedImageAsset(path, {
       threadId: props.threadId,
       workspaceRoot: props.workspaceRoot,
     });
     const media = viewedImage
-      ? resolveMarkdownMediaPreview(viewedImageMarkdownSource(image.href), {
+      ? resolveMarkdownMediaPreview(viewedImageMarkdownSource(path), {
           environmentId: props.environmentId,
           threadId: props.threadId,
           workspaceRoot: props.workspaceRoot,
@@ -4572,18 +4597,21 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       : null;
     const actionsSource = media?.source.actionsSource;
     return viewedImage ? (
-      <ThreadMarkdownImage
-        environmentId={props.environmentId}
-        resource={viewedImage.resource}
-        alt={viewedImage.alt}
-        srcFragment={viewedImage.srcFragment}
-        actionsSource={
-          actionsSource && "resource" in actionsSource
-            ? { ...actionsSource, resource: viewedImage.resource }
-            : undefined
-        }
-        onPressPreview={onPressPreview}
-      />
+      <MarkdownImageAvailableWidthContext value={availableWidth}>
+        <ThreadMarkdownImage
+          environmentId={props.environmentId}
+          resource={viewedImage.resource}
+          alt={viewedImage.alt}
+          storedSize={storedSize}
+          srcFragment={viewedImage.srcFragment}
+          actionsSource={
+            actionsSource && "resource" in actionsSource
+              ? { ...actionsSource, resource: viewedImage.resource }
+              : undefined
+          }
+          onPressPreview={onPressPreview}
+        />
+      </MarkdownImageAvailableWidthContext>
     ) : null;
   };
   const markdownStyles = nukoBubbleMarkdown(bot, useMarkdownStyles(), theme); // nuko:

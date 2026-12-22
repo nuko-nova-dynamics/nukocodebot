@@ -638,7 +638,6 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     ) {
       if (linked.send === undefined)
         return yield* new NukoBotReplyNotDeliveredError({ recipients: [asker.key] });
-      // As here: the Bot's own workers on that machine hear from it through its own sends.
       if (
         linked.ownsLinkedWorker !== undefined &&
         (yield* linked.ownsLinkedWorker(bot.id, asker.environmentId, asker.threadId))

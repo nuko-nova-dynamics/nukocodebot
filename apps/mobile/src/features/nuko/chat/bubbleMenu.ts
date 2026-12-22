@@ -4,20 +4,30 @@ import { type M, mSource } from "gt-react-native";
 
 import { nukoCitationSegments } from "../../../lib/assistantCitationSelection";
 
-export type NukoBubbleAction = "reply" | "copy" | "select" | "share" | "fork" | "open-sender";
+export type NukoBubbleAction =
+  | "reply"
+  | "copy"
+  | "select"
+  | "read-aloud"
+  | "share"
+  | "fork"
+  | "open-sender";
 
 /** The entries of a bubble's long-press menu, in the order the menu shows them. */
 export function nukoBubbleMenuActions(input: {
+  readonly hasText: boolean;
   readonly canReply: boolean;
   readonly canSelect: boolean;
+  readonly canReadAloud: boolean;
   readonly canFork: boolean;
   readonly hasSender: boolean;
 }): ReadonlyArray<NukoBubbleAction> {
   return [
-    ...(input.canReply ? (["reply"] as const) : []),
-    "copy",
-    ...(input.canSelect ? (["select"] as const) : []),
-    "share",
+    ...(input.hasText && input.canReply ? (["reply"] as const) : []),
+    ...(input.hasText ? (["copy"] as const) : []),
+    ...(input.hasText && input.canSelect ? (["select"] as const) : []),
+    ...(input.canReadAloud ? (["read-aloud"] as const) : []),
+    ...(input.hasText ? (["share"] as const) : []),
     ...(input.canFork ? (["fork"] as const) : []),
     ...(input.hasSender ? (["open-sender"] as const) : []),
   ];

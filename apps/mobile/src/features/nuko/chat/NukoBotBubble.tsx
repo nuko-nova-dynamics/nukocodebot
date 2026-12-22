@@ -1,10 +1,17 @@
 import type { ReactNode } from "react";
-import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  MessageId,
+  OrchestrationV2ProjectedTurnItem,
+  ThreadId,
+} from "@t3tools/contracts";
 import { View } from "react-native";
 
 import { cn } from "../../../lib/cn";
 import type { BotIdentity } from "../../bots/useBotSenders";
-import { NukoBubbleMenu, type NukoMessageQuote } from "./NukoBubbleMenu";
+import { nukoReplyKind } from "./bubbleMenu";
+import { NukoBubbleMenu } from "./NukoBubbleMenu";
+import type { NukoReadAloud } from "./useReadAloudAction";
 
 /**
  * A Bot's reply in its own chat sits in a gray bubble on the left, as in a messaging app. Replies
@@ -18,7 +25,9 @@ export function NukoBotBubble(props: {
   readonly environmentId: EnvironmentId;
   readonly reply: OrchestrationV2ProjectedTurnItem | undefined;
   readonly threadTitle: string;
-  readonly quote: NukoMessageQuote | undefined;
+  readonly threadId: ThreadId;
+  readonly messageId: MessageId;
+  readonly readAloud: NukoReadAloud | undefined;
   readonly children: ReactNode;
 }) {
   if (props.bot === null) return props.children;
@@ -27,15 +36,24 @@ export function NukoBotBubble(props: {
       bot={props.bot}
       text={props.text}
       environmentId={props.environmentId}
-      quote={props.quote}
+      quote={{
+        kind: nukoReplyKind({ role: "assistant", id: props.messageId, fromBot: false }) ?? "plain",
+        markdown: props.text,
+        source: {
+          environmentId: props.environmentId,
+          threadId: props.threadId,
+          messageId: props.messageId,
+        },
+      }}
       selectable
+      readAloud={props.readAloud}
       {...(props.reply === undefined
         ? {}
         : { reply: { item: props.reply, threadTitle: props.threadTitle } })}
     >
       <View
         className={cn(
-          "rounded-[20px] bg-user-bubble px-3.5 pt-2.5 pb-1.5",
+          "rounded-[20px] bg-user-bubble px-3.5 py-2.5",
           props.wide ? "w-full" : "max-w-[88%] self-start",
         )}
       >
