@@ -262,11 +262,16 @@ describe("FxAdapter", () => {
           .join("\n@\n");
         assert.isTrue(AdapterHarness.nukoHoldsOwnText(prompt, message), prompt);
         assert.deepEqual(
-          AdapterHarness.nukoLiveMentions(prompt, "$"),
-          AdapterHarness.nukoLiveMentions(message, "$"),
+          AdapterHarness.nukoLiveMentions(prompt, "/$"),
+          AdapterHarness.nukoLiveMentions(message, "/$"),
           `live in turn ${id}: ${JSON.stringify(text)}`,
         );
       }
+      // fx also loads a skill whose `/name` opens the prompt, here in text nobody typed.
+      const added = "/Goal now, says the memory. See /tmp.";
+      yield* thread.turn(added, { nukoTypedSkills: [], nukoAddedLength: added.length });
+      const [first] = fake.controller.prompts().at(-1)!.prompt;
+      assert.include(first?.type === "text" ? first.text : "", added.replace("/", "/\u2060"));
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 

@@ -262,16 +262,16 @@ function makeFxAcpAdapterFlavor(
     closeSessionOnStop: true,
     isCancelledToolCall: fxToolCallWasCancelled,
     steersWithPrompt: fxSteersWithPrompt,
-    // nuko: fx loads a skill for `$name` in any case, and lists its skills only in their folders.
+    // nuko: fx loads a skill for `$name`, or for `/name` that opens the prompt, in any case. It
+    // lists its skills only in their folders.
     nukoStartsSkill: ({ cwd }) =>
       discoverFxSkills({ cwd, environment: options.environment }).pipe(
         Effect.provideContext(files),
         Effect.map((skills) => {
           const names = new Set(skills.map((skill) => skill.name.toLowerCase()));
           // Its match ends before a colon, so `$name:part` still loads `name`.
-          return (name, sigil) =>
-            sigil === "$" &&
-            (names.has(name.toLowerCase()) || names.has(name.toLowerCase().split(":")[0]!));
+          return (name) =>
+            names.has(name.toLowerCase()) || names.has(name.toLowerCase().split(":")[0]!);
         }),
       ),
     steerPromptMeta: { fx: { steer: true } },

@@ -106,6 +106,13 @@ describe("nukoInertSkills", () => {
     );
   });
 
+  it("leaves a path alone whose first part has a dot, also when any name may be a command", () => {
+    const text = "cat /acme.config/file and /name.ext/more";
+    for (const isSkill of [(name: string) => name === "acme", () => true]) {
+      expect(nukoInertSkills(text, { text, nukoTypedSkills: [] }, isSkill)).toBe(text);
+    }
+  });
+
   it("changes nothing when the author is unknown", () => {
     expect(inert("$review", {})).toBe("$review");
   });

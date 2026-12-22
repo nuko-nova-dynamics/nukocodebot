@@ -144,15 +144,16 @@ export function nukoInertSkills(
     const end = index + match.length;
     const isAuthored =
       index < addedFrom && !quotedAt.has(index) && typed.includes(mentionOf(sigil, name));
-    if (isAuthored || isPath(text, sigil, end)) return match;
+    DOTTED_REST.lastIndex = end;
+    const dotted = DOTTED_REST.exec(text)?.[0] ?? "";
+    if (isAuthored || isPath(text, sigil, end + dotted.length)) return match;
     LINK_TARGET.lastIndex = end;
     const link = LINK_TARGET.exec(text)?.[1]?.trim();
-    DOTTED_REST.lastIndex = end;
-    const parts = (DOTTED_REST.exec(text)?.[0] ?? "").split(".");
-    const known = parts.some((_part, last) => {
-      const rest = parts.slice(0, last + 1).join(".");
-      return !isPath(text, sigil, end + rest.length) && isSkill(name + rest, sigil, link);
-    });
+    const known = dotted
+      .split(".")
+      .some((_part, last, parts) =>
+        isSkill(name + parts.slice(0, last + 1).join("."), sigil, link),
+      );
     return known ? `${sigil}${WORD_JOINER}${name}` : match;
   });
 }
