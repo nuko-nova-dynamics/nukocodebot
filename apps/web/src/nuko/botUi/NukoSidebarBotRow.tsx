@@ -302,7 +302,7 @@ function useLostMachine(environmentId: EnvironmentId, ask: boolean): string | nu
   if (!ask || entry === undefined || state.phase === "connected" || starting) return null;
   return gt({
     context: "a Bot's row: this app has no connection to the computer the Bot runs on",
-  })`No connection to ${{ machine: entry.target.label }}`;
+  })`Can't reach ${{ machine: entry.target.label }}`;
 }
 
 function RowBody(props: RowBodyProps) {
