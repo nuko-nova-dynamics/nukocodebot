@@ -488,9 +488,15 @@ describe("a Bot's closing text", () => {
   });
 
   it.each([
-    { owner: "Weiß", labels: ["WEISS: private", "Weiss: private", "**weiß**"] },
+    {
+      owner: "Weiß",
+      labels: ["WEISS: private", "WEI\u1E9E: private", "Weiss: private", "**weiß**"],
+    },
     { owner: "Jean-Luc", labels: ["Jean - Luc: private", "JEAN\u2011LUC: private", "Jean Luc:"] },
-    { owner: "O'Neil", labels: ["O \u2019 Neil: private", "ONEIL: private"] },
+    {
+      owner: "O'Neil",
+      labels: ["O \u2019 Neil: private", "O\u02BCNeil: private", "ONEIL: private"],
+    },
     { owner: "José Núñez", labels: ["JOSE: private", "Jose\u0301 Nunez: private"] },
     {
       owner: "Alex Kim",
@@ -499,6 +505,7 @@ describe("a Bot's closing text", () => {
         "**PARA Alex Kim:** privado",
         "**For** Alex: private",
         "Alex \u2764\uFE0F: private",
+        "Alex\u2122: private",
       ],
     },
     { owner: "Para Singh", labels: ["Para: private", "For Para Singh: private"] },
@@ -514,6 +521,31 @@ describe("a Bot's closing text", () => {
       cut,
       labels.map(() => "Take 2."),
     );
+  });
+
+  it("cuts at the owner's label in every case and Unicode form of every letter", () => {
+    const missed: Array<string> = [];
+    const restore = swapNukoOwner({ name: "", pronouns: "they", timeZone: "" });
+    for (let code = 0x41; code <= 0x1ffff; code += 1) {
+      const letter = String.fromCodePoint(code);
+      if (!/\p{L}/u.test(letter)) continue;
+      const cases = [letter, letter.toUpperCase(), letter.toLowerCase()];
+      const forms = new Set(
+        [...cases, cases[1]!.toLowerCase(), cases[2]!.toUpperCase()].flatMap((form) => [
+          form,
+          form.normalize("NFD"),
+          form.normalize("NFKC"),
+        ]),
+      );
+      if (forms.size === 1) continue;
+      swapNukoOwner({ name: `Q${letter}z`, pronouns: "they", timeZone: "" });
+      for (const form of forms) {
+        const messages = [{ role: "assistant", text: `Q${form}z: private` }];
+        if (!nukoWithoutOwnerPart(messages).owners) missed.push(`${letter} as ${form}`);
+      }
+    }
+    restore();
+    assert.deepStrictEqual(missed, []);
   });
 
   it("keeps the whole answer when another name or word comes before the colon", () => {

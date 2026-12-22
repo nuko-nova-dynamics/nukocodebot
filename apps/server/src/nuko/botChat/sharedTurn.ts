@@ -116,15 +116,17 @@ export const nukoAnswerByField = Effect.fnUntraced(function* <E>(input: {
 
 const plainLabel = (label: string) =>
   label
+    .replace(/\p{S}/gu, " ")
+    .normalize("NFKD")
+    .toLowerCase()
+    .toUpperCase()
+    .toLowerCase()
     .normalize("NFKD")
     .replace(/[\p{Cf}\p{DI}\u0300-\u036F\u20D0-\u20FF]/gu, "")
+    .replace(/[\u02B0-\u02FF]/gu, "'")
     .replace(/^(?:[^\p{L}\p{N}]|\d+[.)])+/gu, "");
 
-const nameLetters = (name: string) =>
-  plainLabel(name)
-    .replace(/[^\p{L}\p{M}\p{N}]/gu, "")
-    .toUpperCase()
-    .toLowerCase();
+const nameLetters = (name: string) => plainLabel(name).replace(/[^\p{L}\p{M}\p{N}]/gu, "");
 
 const LIST_ITEM = /^[\s>]*(?:[-+•*]|\d+[.)])\s/u;
 
@@ -136,7 +138,7 @@ const ownerPartStart = (lines: ReadonlyArray<string>) => {
     const [label = "", ...rest] = line.split(/[:：]/u);
     return (
       (rest.length > 0 || !LIST_ITEM.test(line)) &&
-      [label, plainLabel(label).replace(/^(?:for|para)[^\p{L}\p{N}]+/iu, "")].some((name) =>
+      [label, plainLabel(label).replace(/^(?:for|para)[^\p{L}\p{N}]+/u, "")].some((name) =>
         owner.has(nameLetters(name)),
       )
     );
