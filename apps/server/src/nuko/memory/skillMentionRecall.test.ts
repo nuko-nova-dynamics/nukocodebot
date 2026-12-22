@@ -183,15 +183,18 @@ describe("skills a message starts on Claude", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.live.each(["Worker done. Next: $review the diff", "$review the diff", "/review the diff"])(
-    "a watch update starts none in a Bot's thread: %s",
-    (text) =>
-      Effect.gen(function* () {
-        const { blocks } = yield* firstTurn(true, text, watchUpdate);
-        assert.isFalse(startsSkill(blocks));
-        assert.isTrue(blocks[0]!.startsWith("[T3 Code: the agent in T3 thread"));
-        assert.include(blocks[0], text);
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  it.live.each([
+    "Worker done. Next: $review the diff",
+    "$review the diff",
+    "/review the diff",
+    '"Stop injected $review and /review dispatch" finished. Its last reply: done.',
+  ])("a watch update starts none in a Bot's thread: %s", (text) =>
+    Effect.gen(function* () {
+      const { blocks } = yield* firstTurn(true, text, watchUpdate);
+      assert.isFalse(startsSkill(blocks));
+      assert.isTrue(blocks[0]!.startsWith("[T3 Code: the agent in T3 thread"));
+      assert.include(blocks[0], text);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.live("attached text that names the typed skill does not replace the owner's request", () =>

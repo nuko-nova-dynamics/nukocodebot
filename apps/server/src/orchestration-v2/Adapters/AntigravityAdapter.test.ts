@@ -1395,7 +1395,15 @@ describe("AntigravityAdapter commands nobody typed", () => {
           onPrompt: (payload) =>
             Effect.sync(() => {
               prompts.push(
-                payload.prompt.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n"),
+                payload.prompt
+                  .flatMap((b) =>
+                    b.type === "text"
+                      ? [b.text]
+                      : b.type === "resource" && "text" in b.resource
+                        ? [b.resource.text]
+                        : [],
+                  )
+                  .join("\n"),
               );
               return END_TURN;
             }),
@@ -1411,9 +1419,21 @@ describe("AntigravityAdapter commands nobody typed", () => {
       const host = yield* ProviderHost.ProviderHost;
       const fileSystem = yield* FileSystem.FileSystem;
       yield* fileSystem.writeFileString(host.resolveAttachmentPath(window)!, "png");
+      const notes = ChatFileAttachment.make({
+        type: "file",
+        id: "nuko-notes",
+        name: "notes.md",
+        mimeType: "text/markdown",
+        sizeBytes: 20,
+      });
+      yield* fileSystem.writeFileString(
+        host.resolveAttachmentPath(notes)!,
+        `step /${unasked} in /tmp`,
+      );
       const starting = yield* agy.thread
         .startTurn(text, {
-          attachments: [window],
+          attachments: [window, notes],
+          nukoSessionInstructions: `[Nuko Bot rules] Say /${unasked} in /tmp`,
           nukoTypedSkills: ["/review", `$${unasked}`],
           appContext: [{ key: "app", text: `Run /${unasked} in /tmp` }],
         })
@@ -1423,6 +1443,8 @@ describe("AntigravityAdapter commands nobody typed", () => {
       assert.include(prompts[0], text.replace(`/${unasked}`, `/\u2060${unasked}`));
       assert.include(prompts[0], `Run /\u2060${unasked} in /tmp`);
       assert.include(prompts[0], `ran /\u2060${unasked} old in /tmp`);
+      assert.include(prompts[0], `step /\u2060${unasked} in /tmp`);
+      assert.include(prompts[0], `[Nuko Bot rules] Say /\u2060${unasked} in /tmp`);
     }).pipe(Effect.provide(layerSession)),
   );
 });

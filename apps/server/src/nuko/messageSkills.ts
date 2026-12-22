@@ -6,7 +6,7 @@ import {
 } from "@t3tools/contracts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
-import { nukoQuoteRecord, nukoTypedSkills } from "@t3tools/shared/nuko/typedSkills";
+import { nukoMentionsIn, nukoQuoteRecord, nukoTypedSkills } from "@t3tools/shared/nuko/typedSkills";
 
 import { isProviderCommand } from "../orchestration-v2/runOutput.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
@@ -57,7 +57,14 @@ export const nukoSkillRanges = (
   message: string,
   quotedAt: ReadonlyArray<number>,
   prompt: string,
-) => ({
-  nukoAddedLength: Math.max(0, prompt.trimEnd().length - message.length),
-  nukoQuotedMentions: quotedAt.map((at) => prompt.trimEnd().length - at),
-});
+  history = "",
+) => {
+  const end = prompt.trimEnd().length;
+  return {
+    nukoAddedLength: Math.max(0, end - message.length),
+    nukoQuotedMentions: [
+      ...nukoMentionsIn(history).map((at) => end + history.length - at),
+      ...quotedAt.map((at) => end - at),
+    ],
+  };
+};

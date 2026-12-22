@@ -100,6 +100,32 @@ export interface NukoAuthoredMentions {
 
 export const NUKO_NOTHING_AUTHORED: NukoAuthoredMentions = { text: "", nukoTypedSkills: [] };
 
+export function nukoSplitAround(text: string, authored: string): readonly [string, string, string] {
+  const own = authored.trim();
+  const at = own === "" ? -1 : text.lastIndexOf(own);
+  return at === -1 ? [text, "", ""] : [text.slice(0, at), own, text.slice(at + own.length)];
+}
+
+export const nukoMentionsIn = (text: string): ReadonlyArray<number> =>
+  nukoWithQuotedMentions((quote) => quote(text)).quotedAt;
+
+export function nukoAppendText<Message extends NukoAuthoredMentions>(
+  message: Message,
+  text: string,
+): Message {
+  const added = text.trimEnd().length - message.text.trimEnd().length;
+  return {
+    ...message,
+    text,
+    ...(message.nukoTypedSkills === undefined
+      ? {}
+      : {
+          nukoAddedLength: (message.nukoAddedLength ?? 0) + added,
+          nukoQuotedMentions: message.nukoQuotedMentions?.map((fromEnd) => fromEnd + added) ?? [],
+        }),
+  };
+}
+
 export function nukoInertSkills(
   text: string,
   message: NukoAuthoredMentions,

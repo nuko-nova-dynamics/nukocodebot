@@ -70,7 +70,12 @@ import {
 } from "./skills.ts";
 import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
 import { t3OrchestrationPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { nukoInertSkills } from "@t3tools/shared/nuko/typedSkills"; // nuko:
+import {
+  NUKO_NOTHING_AUTHORED,
+  type NukoAuthoredMentions,
+  nukoInertSkills,
+  nukoSplitAround,
+} from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
@@ -3015,7 +3020,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
         const resolveCursorSkillText = Effect.fn("CursorAdapter.resolveCursorSkillText")(function* (
           rawText: string,
           cwd: string | undefined,
-          message: ProviderAdapter.ProviderAdapterTurnMessage, // nuko:
+          message: NukoAuthoredMentions, // nuko:
         ) {
           if (
             cursorSkills === undefined &&
@@ -3041,7 +3046,14 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             const skill = skillsByName.get(name);
             return skill?.userInvocationOnly === true
               ? fileSystem.readFileString(skill.path).pipe(
-                  Effect.map((contents) => [{ name, contents }]),
+                  Effect.map((contents) => [
+                    {
+                      name,
+                      contents: nukoInertSkills(contents, NUKO_NOTHING_AUTHORED, (skillName) =>
+                        skillsByName.has(skillName),
+                      ), // nuko:
+                    },
+                  ]),
                   Effect.orElseSucceed(() => []),
                 )
               : Effect.succeed([]);
@@ -3067,18 +3079,19 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           if (rawText.trim() === "/compress" && turnInput.message.attachments.length === 0) {
             return { message: "/compress", prompt: undefined, runtimeInstructions: undefined };
           }
+          // nuko: skills are resolved after attachments, so captured text starts none.
+          const nukoMessageText = yield* resolveCursorSkillText(
+            yield* providerMessageTextWithAttachmentPaths({
+              text: rawText,
+              attachments: turnInput.message.attachments,
+              resolveAttachmentPath: host.resolveAttachmentPath,
+              resolveExtractedTextPath: host.resolveExtractedTextPath,
+            }),
+            turnInput.runtimePolicy.cwd ?? undefined,
+            turnInput.message,
+          );
           const newText = t3OrchestrationPrompt({
-            // nuko: skills are resolved after attachments, so captured text starts none.
-            prompt: yield* resolveCursorSkillText(
-              yield* providerMessageTextWithAttachmentPaths({
-                text: rawText,
-                attachments: turnInput.message.attachments,
-                resolveAttachmentPath: host.resolveAttachmentPath,
-                resolveExtractedTextPath: host.resolveExtractedTextPath,
-              }),
-              turnInput.runtimePolicy.cwd ?? undefined,
-              turnInput.message,
-            ),
+            prompt: nukoMessageText,
             hasT3Mcp: mcpServers !== undefined,
             hasDeviceTools,
             hasBrowserTools,
@@ -3141,11 +3154,20 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           });
           // Resend only on a new/compacted/rewound conversation or when the instructions change.
           const sendRuntimeInstructions = delivered.runtime !== runtimeInstructions;
-          const text = sendRuntimeInstructions
+          const allText = sendRuntimeInstructions
             ? userText.length === 0
               ? runtimeInstructions
               : `${userText}\n\n${runtimeInstructions}`
             : userText;
+          // nuko: the last step before sending, so text added by any earlier step starts no skill.
+          const [before, own, after] = nukoSplitAround(allText, nukoMessageText);
+          const nukoInert = (added: string) =>
+            resolveCursorSkillText(
+              added,
+              turnInput.runtimePolicy.cwd ?? undefined,
+              NUKO_NOTHING_AUTHORED,
+            );
+          const text = (yield* nukoInert(before)) + own + (yield* nukoInert(after));
           return {
             message: images.length === 0 ? text : ({ text, images } satisfies SDKUserMessage),
             prompt: userText,

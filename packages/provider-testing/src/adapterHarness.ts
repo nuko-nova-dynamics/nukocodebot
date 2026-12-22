@@ -236,7 +236,8 @@ export interface StartTurnOptions {
   readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
   readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
   readonly inlineContextLength?: number;
-  readonly nukoTypedSkills?: ReadonlyArray<string>; // nuko:
+  readonly nukoTypedSkills?: ReadonlyArray<string>;
+  readonly nukoSessionInstructions?: string; // nuko:
   readonly nativeThreadHasTurns?: boolean;
   readonly restartContinuationOfRunId?: RunId;
   readonly carriedSteerMessageIds?: ReadonlyArray<MessageId>;
@@ -796,6 +797,9 @@ export const open = Effect.fn("AdapterHarness.open")(function* (
           ...(turnOptions.inlineContextLength === undefined
             ? {}
             : { inlineContextLength: turnOptions.inlineContextLength }),
+          ...(turnOptions.nukoSessionInstructions === undefined
+            ? {}
+            : { nukoSessionInstructions: turnOptions.nukoSessionInstructions }), // nuko:
           ...(turnOptions.nativeThreadHasTurns === undefined
             ? {}
             : { nativeThreadHasTurns: turnOptions.nativeThreadHasTurns }),

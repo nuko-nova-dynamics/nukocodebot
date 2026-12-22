@@ -3507,7 +3507,12 @@ export const layer: Layer.Layer<
                   message: {
                     ...turnInput.message,
                     text,
-                    ...nukoSkillRanges(nukoPromptText, nukoQuotedAt, effectiveUserText), // nuko:
+                    ...nukoSkillRanges(
+                      promptText,
+                      nukoQuotedAt,
+                      effectiveUserText,
+                      text.slice(0, text.length - effectiveUserText.length),
+                    ), // nuko:
                     ...(missedAttachments.length === 0
                       ? {}
                       : { attachments: [...missedAttachments, ...turnInput.message.attachments] }),
@@ -3768,7 +3773,7 @@ export const layer: Layer.Layer<
           messageId: message.id,
           text: userText,
           nukoTypedSkills,
-          ...nukoSkillRanges(nukoPromptText, nukoQuotedAt, userText), // nuko:
+          ...nukoSkillRanges(promptText, nukoQuotedAt, userText), // nuko:
           attachments: promptAttachments,
           ...(carriedSteerMessageIds.length === 0 ? {} : { carriedSteerMessageIds }),
           createdBy: message.createdBy,

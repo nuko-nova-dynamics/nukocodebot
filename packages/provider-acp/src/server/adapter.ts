@@ -100,6 +100,7 @@ import {
   NUKO_NOTHING_AUTHORED,
   type NukoAuthoredMentions,
   nukoInertSkills,
+  nukoSplitAround,
 } from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import {
@@ -12555,13 +12556,34 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           }
           return nukoInertSkills(text, message, startsSkill(yield* nukoCommandsOf(sessionId)));
         });
-        const nukoAppContextText = (
+        // nuko: the last step before sending, so text added by any earlier step starts no skill.
+        // `authored` is the message with its attachments, which is filtered by position already.
+        const nukoFilterLast = Effect.fnUntraced(function* (
           sessionId: string,
-          entries: ReadonlyArray<AcpAppContextEntry>,
-        ) =>
-          Effect.forEach(entries, (entry) =>
-            nukoInertText(sessionId, formatAcpAppContextEntry(entry), NUKO_NOTHING_AUTHORED),
+          blocks: ReadonlyArray<EffectAcpSchema.ContentBlock>,
+          authored: string,
+          /** Text that varies, so it is worth a wait for the session's commands. */
+          varying: ReadonlyArray<string>,
+        ) {
+          const startsSkill = flavor.nukoStartsSkill;
+          if (startsSkill === undefined) return blocks;
+          const files = blocks.flatMap((block) =>
+            block.type === "resource" && "text" in block.resource ? [block.resource.text] : [],
           );
+          yield* nukoInertText(sessionId, [...varying, ...files].join("\n"), NUKO_NOTHING_AUTHORED);
+          const commands = (yield* SubscriptionRef.get(nukoSessionCommands)).get(sessionId);
+          const inert = (added: string) =>
+            nukoInertSkills(added, NUKO_NOTHING_AUTHORED, startsSkill(commands));
+          return blocks.map((block): EffectAcpSchema.ContentBlock => {
+            if (block.type === "text") {
+              const [before, own, after] = nukoSplitAround(block.text, authored);
+              return { ...block, text: inert(before) + own + inert(after) };
+            }
+            return block.type === "resource" && "text" in block.resource
+              ? { ...block, resource: { ...block.resource, text: inert(block.resource.text) } }
+              : block;
+          });
+        });
         const nukoSteerText = (steer: ProviderAdapter.ProviderAdapterSteerInput, full: string) =>
           nativeThreadId(driver, steer.providerThread).pipe(
             Effect.flatMap((sessionId) => nukoInertText(sessionId, full, steer.message)),
@@ -12581,13 +12603,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ...(toolExposure === undefined ? {} : { toolExposure }),
             ...(turnInput.nukoSessionInstructions === undefined
               ? {}
-              : {
-                  nukoSessionInstructions: yield* nukoInertText(
-                    sessionId,
-                    turnInput.nukoSessionInstructions,
-                    NUKO_NOTHING_AUTHORED,
-                  ),
-                }), // nuko:
+              : { nukoSessionInstructions: turnInput.nukoSessionInstructions }), // nuko:
           } satisfies T3AcpInstructionState;
           const nukoText = yield* nukoInertText(
             sessionId,
@@ -12672,17 +12688,20 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           }
           if (appContextEntries.length > 0) {
             prompt.unshift(
-              ...(yield* nukoAppContextText(sessionId, appContextEntries)).map((text) => ({
+              ...appContextEntries.map((entry) => ({
                 type: "text" as const,
-                text,
-              })), // nuko:
+                text: formatAcpAppContextEntry(entry),
+              })),
             );
           }
           if (sendRuntimeInstructions) {
             prompt.push({ type: "text", text: runtimeInstructions });
           }
           return {
-            prompt,
+            prompt: yield* nukoFilterLast(sessionId, prompt, messageText, [
+              turnInput.nukoSessionInstructions ?? "",
+              ...appContextEntries.map((entry) => entry.text),
+            ]), // nuko:
             // nuko: an agent may run a slash command itself (Gemini's /about), so rules it carried
             // count as delivered only once a message reaches the model.
             instructionState:
@@ -12924,7 +12943,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                         runId: context.input.runId,
                         providerThread: context.input.providerThread,
                         providerTurnId: context.providerTurnId,
-                        message: { ...context.input.message, text: resumeWith, attachments: [] },
+                        message: {
+                          ...context.input.message,
+                          ...NUKO_NOTHING_AUTHORED, // nuko:
+                          text: resumeWith,
+                          attachments: [],
+                        },
                       },
                       false,
                     ).pipe(
@@ -13719,16 +13743,19 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   if (appContextOffered !== undefined) {
                     context.appContextOffered = appContextOffered;
                   }
-                  const steerPrompt: Array<EffectAcpSchema.ContentBlock> = [
-                    ...(yield* nukoAppContextText(context.nativeThreadId, appContextEntries)).map(
-                      (text) => ({
+                  const steerPrompt = yield* nukoFilterLast(
+                    context.nativeThreadId,
+                    [
+                      ...appContextEntries.map((entry) => ({
                         type: "text" as const,
-                        text,
-                      }),
-                    ), // nuko:
-                    { type: "text", text },
-                    ...attachmentBlocks,
-                  ];
+                        text: formatAcpAppContextEntry(entry),
+                      })),
+                      { type: "text", text },
+                      ...attachmentBlocks,
+                    ],
+                    text,
+                    appContextEntries.map((entry) => entry.text),
+                  ); // nuko:
                   // The steer prompt carries the turn on, also past a prompt that already settled.
                   context.turnOutcomeCheck ??= checkPromptOutcome;
                   const released = context.foregroundIdle;
@@ -14250,7 +14277,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 ) {
                   return yield* startTurn({
                     ...turnInput,
-                    message: { ...turnInput.message, text: "/compact" },
+                    message: {
+                      ...turnInput.message,
+                      text: "/compact",
+                      nukoTypedSkills: ["/compact"],
+                      nukoAddedLength: 0,
+                      nukoQuotedMentions: [], // nuko:
+                    },
                   });
                 }),
               }
@@ -14309,22 +14342,24 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 seenAppContext,
                 isNativeSlashCommand,
               );
-              const appContextText = (yield* nukoAppContextText(
-                context.nativeThreadId,
-                appContextEntries,
-              )).join("\n"); // nuko:
               const steerText =
                 appContextEntries.length === 0
                   ? text
                   : text.length > 0
-                    ? `${appContextText}\n\n${text}`
-                    : appContextText;
+                    ? `${appContextEntries.map(formatAcpAppContextEntry).join("\n")}\n\n${text}`
+                    : appContextEntries.map(formatAcpAppContextEntry).join("\n");
+              const [nukoSteer] = yield* nukoFilterLast(
+                context.nativeThreadId,
+                [{ type: "text", text: steerText }],
+                text,
+                appContextEntries.map((entry) => entry.text),
+              ); // nuko:
               const appContextSequence =
                 appContextEntries.length === 0 ? 0 : ++context.appContextSequence;
               const steerId = yield* steering.send(
                 runtime,
                 context.nativeThreadId,
-                steerText,
+                nukoSteer?.type === "text" ? nukoSteer.text : steerText,
                 images,
               );
               let steerConfirmed = true;

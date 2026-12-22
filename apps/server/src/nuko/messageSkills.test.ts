@@ -1,4 +1,5 @@
 import { ThreadId } from "@t3tools/contracts";
+import { nukoAppendText, nukoInertSkills } from "@t3tools/shared/nuko/typedSkills";
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeClaudeUserMessage } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
@@ -43,5 +44,22 @@ describe("quoted and added text on Claude", () => {
         });
       }
     },
+  );
+});
+
+it("keeps only the author's mention when history, recall and a goal surround it", () => {
+  const history = "Earlier: /deploy old\n\nUser message:\n";
+  const own = "/deploy now";
+  const prompt = `${own}\n\nRecalled: /deploy it`;
+  const sent = nukoAppendText(
+    {
+      text: history + prompt,
+      nukoTypedSkills: ["/deploy"],
+      ...nukoSkillRanges(own, [], prompt, history),
+    },
+    `${history}${prompt}\n\nThe goal is: /deploy all`,
+  );
+  expect(nukoInertSkills(sent.text, sent, (name) => name === "deploy")).toBe(
+    "Earlier: /\u2060deploy old\n\nUser message:\n/deploy now\n\nRecalled: /\u2060deploy it\n\nThe goal is: /\u2060deploy all",
   );
 });

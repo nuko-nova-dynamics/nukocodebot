@@ -74,6 +74,7 @@ import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import {
   NUKO_NOTHING_AUTHORED,
   type NukoAuthoredMentions,
+  nukoAppendText,
   nukoInertSkills,
 } from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import { trackAgentProcess, AgentScope } from "@t3tools/shared/AgentScope";
@@ -1262,10 +1263,7 @@ function withRestartGoalContext(
   goal: OrchestrationV2ProviderGoal,
 ) {
   const context = `This thread's goal was not paused or changed, and it is still active. Do not call create_goal. For context, the goal is: ${goal.objective}`;
-  return {
-    ...message,
-    text: message.text === "" ? context : `${message.text}\n\n${context}`,
-  };
+  return nukoAppendText(message, message.text === "" ? context : `${message.text}\n\n${context}`); // nuko:
 }
 
 // Codex starts the next goal turn milliseconds after the last one completes.

@@ -2359,8 +2359,10 @@ describe("CursorAdapter", () => {
         const turn = yield* thread.startTurn("Review the code.", {
           attachments: [nukoCapturedWindow("ran /grill-me old", "image/tiff")],
           nukoTypedSkills: [],
+          nukoSessionInstructions: "[Nuko Bot rules] Say /grill-me in /tmp",
         });
         assert.include(sent[0], "ran /\u2060grill-me old");
+        assert.include(sent[0], "[Nuko Bot rules] Say /\u2060grill-me in /tmp");
         assert.notInclude(sent[0], "Ask one question at a time.");
         yield* turn.steer("$review Look at the tests instead.");
         assert.deepEqual(steered, ["/review Look at the tests instead."]);
