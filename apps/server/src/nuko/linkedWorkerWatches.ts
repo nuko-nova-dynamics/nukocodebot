@@ -760,6 +760,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
               message: reply.text,
               mode: "auto",
               nukoAutoBotReply: true,
+              ...(reply.whole === true ? { nukoWholeReply: true } : {}),
               clientRequestId: reply.requestId,
             },
           ),

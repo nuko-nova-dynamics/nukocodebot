@@ -5637,6 +5637,57 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+// nuko: a Bot's automatic answer reaches its own worker only when it is all for that worker.
+it.effect("lets only a whole automatic answer through to the Bot's own worker", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const botId = ThreadId.make("thread:whole-reply-bot");
+    const threadId = ThreadId.make("thread:whole-reply-worker");
+    const thread = {
+      type: "thread.create",
+      projectId: ProjectId.make("project:whole-reply"),
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    } as const;
+    yield* orchestrator.dispatch({
+      ...thread,
+      commandId: CommandId.make("create-whole-reply-bot"),
+      threadId: botId,
+      title: "Nico",
+      botConfig: { enabled: true, muteChildren: false },
+    });
+    yield* orchestrator.dispatch({
+      ...thread,
+      commandId: CommandId.make("create-whole-reply-worker"),
+      threadId,
+      title: "Worker",
+      groupedUnderThreadId: botId,
+    });
+    const answer = (id: string, whole: boolean) =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(id),
+        threadId,
+        messageId: MessageId.make(id),
+        text: "Nico's answer to your message:\n\nDone.",
+        attachments: [],
+        dispatchMode: { type: "defer_start" },
+        senderThreadId: botId,
+        nukoAutoBotReply: true,
+        nukoWholeReply: whole,
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+    assert.isTrue(Result.isFailure(yield* Effect.result(answer("shared-answer", false))));
+    assert.isTrue(Result.isSuccess(yield* Effect.result(answer("whole-answer", true))));
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("starts an agent pull request watch without reading runs Stop cannot have reached", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
