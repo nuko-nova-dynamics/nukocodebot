@@ -34,6 +34,7 @@ import type { MemoryEngine } from "./engines.ts";
 
 const RECALLED =
   "julio asked for $auto-on-deck if this is a bug: ls /tmp, GET /api, http://localhost:3000/api.";
+let recalled = RECALLED;
 
 vi.mock(import("./BotMemory.ts"), async (original) => {
   const { succeed } = await import("effect/Effect");
@@ -41,7 +42,7 @@ vi.mock(import("./BotMemory.ts"), async (original) => {
     name: "hindsight",
     recall: () =>
       succeed({
-        groups: [[{ engine: "hindsight", memory: "own", text: RECALLED }]],
+        groups: [[{ engine: "hindsight", memory: "own", text: recalled }]],
         unavailable: [],
         down: false,
       }),
@@ -195,6 +196,24 @@ describe("skills a message starts on Claude", () => {
       assert.isTrue(blocks[0]!.startsWith("[T3 Code: the agent in T3 thread"));
       assert.include(blocks[0], text);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live.each(["$auto-on-deck", "/auto-on-deck"])(
+    "a worker's message with a recalled thread title that names %s starts none",
+    (mention) =>
+      Effect.gen(function* () {
+        const title = `Stop recalled skills like ${mention} in Bot turns`;
+        recalled = `[Thread "${title}" on buypower] Codex approved it.`;
+        const report = "Round 6 is done. The release notes for the Acme project are ready to read.";
+        const { blocks } = yield* firstTurn(true, report, watchUpdate);
+        assert.lengthOf(blocks, 1);
+        assert.isTrue(blocks[0]!.startsWith("[T3 Code: the agent in T3 thread"));
+        assert.isBelow(blocks[0]!.indexOf(report), blocks[0]!.indexOf(title));
+      }).pipe(
+        Effect.ensuring(Effect.sync(() => void (recalled = RECALLED))),
+        Effect.scoped,
+        Effect.provide(NodeServices.layer),
+      ),
   );
 
   it.live("attached text that names the typed skill does not replace the owner's request", () =>

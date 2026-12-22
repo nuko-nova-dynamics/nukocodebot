@@ -128,7 +128,7 @@ const NUKO_SHORT_MESSAGES = [
 ];
 // Commands come first and last, so finding the message by its text would land inside one.
 const NUKO_ADDED_COMMANDS =
-  "Run /goal go, then $goal now. /plan a / $ go. Rules: $plan, $goal, /plan and /goal";
+  'Run /goal go, then $goal now. [Thread "Skills like /goal and $plan in Bot turns" on x] Done. /plan a / $ go. Rules: $plan, $goal, /plan and /goal';
 
 /** nuko: each short message, alone and with a recalled line after it, among added parts that all hold commands. */
 export const NUKO_SHORT_TURNS = NUKO_SHORT_MESSAGES.flatMap((message) =>
