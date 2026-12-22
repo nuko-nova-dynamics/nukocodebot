@@ -34,6 +34,7 @@ import { useOpenLinkedThread } from "../../threads/useOpenLinkedThread";
 import { nukoBubbleMenuActions, nukoPlainQuote, nukoWholeMessageCitation } from "./bubbleMenu";
 import { nukoInsertQuote, useNukoComposerQuoteTarget } from "./nukoComposerQuote";
 import { nukoSpokenText } from "./spokenText";
+import { type NukoReadAloud, useReadAloudAction } from "./useReadAloudAction";
 
 /** The thread that wrote a message in a Bot's chat when it was not the user. */
 export interface NukoMessageSender {
@@ -70,6 +71,7 @@ export function NukoBubbleMenu(props: {
   readonly quote?: NukoMessageQuote | undefined;
   /** The bubble's text has the selection Cite action, so "Select text" can hand it over. */
   readonly selectable?: boolean;
+  readonly readAloud?: NukoReadAloud | undefined;
   readonly children: ReactElement;
 }) {
   if (props.bot === null) return props.children;
@@ -94,6 +96,7 @@ export function NukoBubbleMenu(props: {
       text={props.text}
       environmentId={props.environmentId}
       reply={props.reply}
+      readAloud={props.readAloud}
       quote={props.quote}
       selectable={props.selectable === true}
     >
@@ -107,6 +110,7 @@ function ReplyMenu(props: {
   readonly environmentId: EnvironmentId;
   readonly reply: { readonly item: OrchestrationV2ProjectedTurnItem; readonly threadTitle: string };
   readonly quote: NukoMessageQuote | undefined;
+  readonly readAloud: NukoReadAloud | undefined;
   readonly selectable: boolean;
   readonly children: ReactElement;
 }) {
@@ -160,6 +164,7 @@ function ReplyMenu(props: {
       text={props.text}
       environmentId={props.environmentId}
       onFork={canFork ? fork : null}
+      readAloud={props.readAloud}
       quote={props.quote}
       selectable={props.selectable}
     >
@@ -175,6 +180,7 @@ function BubbleMenu(props: {
   readonly onCopy?: (() => Promise<void>) | undefined;
   readonly sender?: NukoMessageSender | undefined;
   readonly quote: NukoMessageQuote | undefined;
+  readonly readAloud?: NukoReadAloud | undefined;
   readonly selectable: boolean;
   readonly children: ReactElement;
 }) {
@@ -182,6 +188,7 @@ function BubbleMenu(props: {
   const openLinkedThread = useOpenLinkedThread();
   const { onFork, onCopy, sender } = props;
   const quoted = useQuote(props.quote, props.environmentId);
+  const readAloud = useReadAloudAction(props.readAloud, props.text);
   // The menu's long press would take the gesture a text selection starts with, so selecting
   // swaps the menu out until Done.
   const [selecting, setSelecting] = useState(false);
@@ -205,6 +212,7 @@ function BubbleMenu(props: {
     },
     copy: { title: gt`Copy`, image: "doc.on.doc" },
     select: { title: gt`Select text`, image: "selection.pin.in.out" },
+    "read-aloud": { title: readAloud?.title ?? "", image: "speaker.wave.2" },
     share: { title: gt`Share`, image: "square.and.arrow.up" },
     fork: { title: gt`Fork from here`, image: "arrow.triangle.branch" },
     "open-sender": {
@@ -238,6 +246,7 @@ function BubbleMenu(props: {
     canReply: quoted !== null,
     // Cite in a selection makes a citation, so only where one can be opened.
     canSelect: props.selectable && quoted !== null && props.quote?.kind === "citation",
+    canReadAloud: readAloud !== null,
     canFork: onFork !== null,
     hasSender: sender !== undefined,
   });
@@ -272,6 +281,7 @@ function BubbleMenu(props: {
             console.error("Failed to share message.", cause),
           );
         }
+        if (action === "read-aloud") readAloud?.run();
         if (action === "fork") onFork?.();
       }}
       shouldOpenOnLongPress

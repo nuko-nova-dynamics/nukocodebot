@@ -169,7 +169,6 @@ function QuestionDecision(props: {
   readonly footer: DecisionFooter;
   readonly onOpenChat: () => void;
 }) {
-  const gt = useGT();
   const { bot } = props.item;
   const chat = useEnvironmentQuery(
     botChatEnvironment.live({ environmentId: bot.environmentId, input: { threadId: bot.id } }),
@@ -202,15 +201,7 @@ function QuestionDecision(props: {
         }}
         wholeDraft
         bare={props.bare}
-        onAnswered={(label) =>
-          props.onDecided?.(
-            card.draft === undefined
-              ? gt({
-                  context: "a Bot's question was answered, then the answer",
-                })`${{ name: bot.title }}: ${{ answer: label }}`
-              : label,
-          )
-        }
+        onAnswered={props.onDecided}
         onSomethingElse={writeAnswer}
       />
       {props.footer?.(card.draft === undefined ? writeAnswer : null)}

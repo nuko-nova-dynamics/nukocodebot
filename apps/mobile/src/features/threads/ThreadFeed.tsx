@@ -358,6 +358,7 @@ import { useNukoLoadTurnStart } from "../nuko/chat/useNukoLoadTurnStart"; // nuk
 import { nukoBubbleMarkdown, nukoTintedBubble } from "../nuko/chat/bubbleTint"; // nuko:
 import { nukoBotRows } from "../nuko/chat/nukoBotRows"; // nuko:
 import { NukoBotBubble } from "../nuko/chat/NukoBotBubble"; // nuko:
+import { useNukoLayout } from "../nuko/layout/nukoLayout"; // nuko:
 import { nukoRowViewAmount, useNukoFeed } from "../nuko/chat/NukoMessageSeen"; // nuko:
 import { NukoChatBarBackdrop } from "../nuko/chat/NukoChatBarBackdrop"; // nuko:
 import {
@@ -2275,6 +2276,14 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
         messageId={message.id}
         reply={message.projectedItem}
         threadTitle={props.threadTitle}
+        readAloud={
+          showAssistantMeta
+            ? {
+                id: readAloudId,
+                windowsDrivePaths: props.markdownLinkHandlers.windowsDrivePaths,
+              }
+            : undefined
+        }
       >
         {renderedText.trim().length > 0 ? (
           <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
@@ -4709,6 +4718,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // LegendList reports ready, and shows its rows, while rows measured during its initial scroll can
   // still leave it hundreds of points short of the end; isAtEnd stays true through that.
   const settling = props.feed.length > 0 && landedListKey !== feedThreadKey;
+  const nukoAsksInChat = useNukoLayout().layout === "conversations";
   const nukoFeed = useNukoFeed(!settling); // nuko: no sighting while the feed is still hidden
   const landingFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reportMetrics = (ready: boolean) => {
@@ -5589,6 +5599,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           {nukoRenderFeedEntry(info, {
             // nuko: a Bot's chat as a messaging app
             nukoFeed,
+            nukoAsksInChat,
             m,
             bot,
             onOpenPeerChat: bot === null ? undefined : onOpenPeerChat,

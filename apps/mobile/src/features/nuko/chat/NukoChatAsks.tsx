@@ -20,6 +20,7 @@ import { useDecisionStatement } from "../home/useDecisionStatement";
 import { useTryAgain } from "../home/useTryAgain";
 import { useNukoComposerQuoteTarget } from "./nukoComposerQuote";
 import { NukoOwnBubble } from "./NukoOwnBubble";
+import { NukoSaidLine } from "./NukoSaidLine";
 import { askKey, useBotDesk } from "./useBotDesk";
 
 type Shell = EnvironmentThreadShell;
@@ -40,6 +41,7 @@ interface Said {
   readonly key: string;
   readonly about: string;
   readonly answer: string;
+  readonly inChat: boolean;
 }
 
 function BotCard(props: { readonly children: ReactNode }) {
@@ -53,14 +55,6 @@ function BotCard(props: { readonly children: ReactNode }) {
     >
       {props.children}
     </Animated.View>
-  );
-}
-
-function BotLine(props: { readonly children: ReactNode }) {
-  return (
-    <View className="mx-1 mb-2 max-w-[88%] self-start rounded-[20px] bg-user-bubble px-3.5 py-2.5">
-      <Text className="text-base text-foreground">{props.children}</Text>
-    </View>
   );
 }
 
@@ -231,15 +225,17 @@ export function NukoChatAsks(props: { readonly botRef: ScopedThreadRef }) {
   const identity = { threadId: bot.id, avatar: bot.botConfig?.avatar ?? null };
   return (
     <View className={open === undefined && failures.length === 0 ? "pt-1" : "-mt-3"}>
-      {said.map((entry) => (
-        <View key={entry.key}>
-          <BotLine>{entry.about}</BotLine>
-          <NukoOwnBubble bot={identity} text={entry.answer} />
-        </View>
-      ))}
       {failures.map((row) => (
         <FailureCard key={row.key} row={row} onOpen={push} />
       ))}
+      {said
+        .filter((entry) => !entry.inChat)
+        .map((entry) => (
+          <View key={entry.key}>
+            <NukoSaidLine>{entry.about}</NukoSaidLine>
+            <NukoOwnBubble bot={identity} text={entry.answer} />
+          </View>
+        ))}
       {open === undefined ? null : (
         <AskCard
           key={askKey(open)}
@@ -248,7 +244,10 @@ export function NukoChatAsks(props: { readonly botRef: ScopedThreadRef }) {
           onAnswer={(about, answer) => {
             setHeld(open);
             setTimeout(() => {
-              setSaid((current) => [...current, { key: askKey(open), about, answer }]);
+              setSaid((current) => [
+                ...current,
+                { key: askKey(open), about, answer, inChat: open.questionId !== undefined },
+              ]);
               setHeld(null);
             }, HOLD_MS);
             AccessibilityInfo.announceForAccessibility(answer);

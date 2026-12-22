@@ -25,11 +25,22 @@ const source = {
 };
 
 describe("the long-press menu", () => {
-  const reply = { hasText: true, canReply: true, canSelect: true, canFork: true, hasSender: false };
+  const reply = {
+    hasText: true,
+    canReply: true,
+    canSelect: true,
+    canReadAloud: false,
+    canFork: true,
+    hasSender: false,
+  };
 
   it("keeps fork on a reply that is only an image or a file", () => {
     expect(nukoBubbleMenuActions(reply)).toEqual(["reply", "copy", "select", "share", "fork"]);
     expect(nukoBubbleMenuActions({ ...reply, hasText: false })).toEqual(["fork"]);
+  });
+
+  it("offers Read aloud when it is turned on, since the reply has no button row", () => {
+    expect(nukoBubbleMenuActions({ ...reply, canReadAloud: true })).toContain("read-aloud");
   });
 });
 
