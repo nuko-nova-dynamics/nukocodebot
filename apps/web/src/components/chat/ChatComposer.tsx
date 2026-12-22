@@ -139,6 +139,7 @@ import {
 } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { nukoBotComposerPlaceholder } from "~/nuko/botUi/NukoBotChat"; // nuko:
 import { nukoQuestionPlaceholder } from "~/nuko/botUi/NukoQuestionCard"; // nuko:
+import { isLateKey } from "~/nuko/lateClick"; // nuko:
 import {
   getNukoAnswerChoice,
   nukoNotifyComposerTyping,
@@ -3399,6 +3400,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       readComposerSnapshot,
       applyPromptReplacement,
       submitComposer: (submitEvent, mode, intent) =>
+        isLateKey(event, composerFormRef.current) || // nuko: it answered another part or request
         submitComposer(submitEvent, mode, intent, {
           fromShortcut: true,
           ctrlEnter:
