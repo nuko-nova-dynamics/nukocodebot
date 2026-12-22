@@ -8,9 +8,10 @@ import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { retractKnowledge } from "../rsi/knowledge.ts";
-import { encodeRsiJson } from "../rsi/store.ts";
+import { deleteForgottenRecallCases, encodeRsiJson } from "../rsi/store.ts";
 import { invalidateTurnRecallCache } from "./engines.ts";
 import { factWords, nearDuplicate, stripRecallMetaSuffix } from "./hygiene.ts";
+import { deleteForgottenRecallStats } from "./recallPromotion.ts";
 import {
   type MemoryScope,
   normalizeMemoryScope,
@@ -497,8 +498,40 @@ const retractKnowledgeMatchingForgetClaim = Effect.fn("MemoryControl.retractMatc
   },
 );
 
+const deleteForgottenCopies = Effect.fn("MemoryControl.deleteForgottenCopies")(function* (
+  sql: SqlClient.SqlClient,
+  rule: MemoryControlRule,
+) {
+  const statesForgotten = (text: string, cutAt: number): boolean => {
+    const whole = text.length < cutAt ? text : text.replace(/\S+$/u, "");
+    return isClaimSuppressedByControlRules([rule], whole) && isClaimForgotten([rule], whole);
+  };
+  const cleaned = yield* Effect.forEach(
+    [
+      { table: "nuko_rsi_live_eval_cases", remove: deleteForgottenRecallCases },
+      { table: "nuko_memory_recall_stats", remove: deleteForgottenRecallStats },
+    ],
+    ({ table, remove }) =>
+      sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ${table}`.pipe(
+        Effect.flatMap((found) =>
+          found.length === 0 ? Effect.void : remove(sql, rule.botThreadId, statesForgotten),
+        ),
+        Effect.as(true),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Copies of a forgotten fact could not be deleted.", {
+            botThreadId: rule.botThreadId,
+            table,
+            cause,
+          }).pipe(Effect.as(false)),
+        ),
+      ),
+  );
+  return cleaned.every(Boolean);
+});
+
 /**
- * Records a persistent `forget` tombstone AND cascades retraction to `nuko_rsi_knowledge`.
+ * Records a persistent `forget` tombstone, cascades retraction to `nuko_rsi_knowledge`, and deletes
+ * the copies recall left in this Bot's evaluation cases and recall statistics.
  */
 export const recordForgetTombstone = Effect.fn("MemoryControl.recordForgetTombstone")(function* (
   input: {
@@ -526,6 +559,7 @@ export const recordForgetTombstone = Effect.fn("MemoryControl.recordForgetTombst
   );
   const sql = sqlOverride ?? attachedSql;
   let knowledgeRetracted = 0;
+  let copiesDeleted = true;
   if (sql !== undefined) {
     knowledgeRetracted = yield* retractKnowledgeMatchingForgetClaim(
       sql,
@@ -535,8 +569,9 @@ export const recordForgetTombstone = Effect.fn("MemoryControl.recordForgetTombst
       input.reason,
       input.ownOnly === true,
     ).pipe(Effect.orElseSucceed(() => 0));
+    copiesDeleted = yield* deleteForgottenCopies(sql, rule);
   }
-  return { rule, knowledgeRetracted };
+  return { rule, knowledgeRetracted, copiesDeleted };
 });
 
 /**

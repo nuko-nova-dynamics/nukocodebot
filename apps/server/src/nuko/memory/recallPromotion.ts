@@ -57,6 +57,7 @@ const RECALL_PROMOTION_WEIGHTS = {
 const MAX_TRACKED_QUERIES = 32;
 const MAX_TRACKED_DAYS = 60;
 const DAY_MS = 86_400_000;
+const CLAIM_TEXT_CHARS = 500;
 
 let attachedSql: SqlClient.SqlClient | undefined;
 const statsByKey = new Map<string, RecallStatRecord>();
@@ -256,7 +257,7 @@ export function recordRecallPromotionHitsSync(input: {
     const next: RecallStatRecord = {
       claimHash: cHash,
       botThreadId: input.botThreadId,
-      claimText: trimmed.slice(0, 500),
+      claimText: trimmed.slice(0, CLAIM_TEXT_CHARS),
       engine: match.engine,
       recallCount: (existing?.recallCount ?? 0) + 1,
       queryHashes: nextQueries,
@@ -326,6 +327,32 @@ export const dropRecallPromotionClaim = Effect.fn("RecallPromotion.dropClaim")(f
       WHERE bot_thread_id = ${botThreadId} AND ${sql.in("claim_hash", dropped)}
     `;
   }
+});
+
+export const deleteForgottenRecallStats = Effect.fn("RecallPromotion.deleteForgotten")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  statesForgotten: (text: string, cutAt: number) => boolean,
+) {
+  for (const [key, stat] of statsByKey) {
+    if (stat.botThreadId === botThreadId && statesForgotten(stat.claimText, CLAIM_TEXT_CHARS)) {
+      statsByKey.delete(key);
+    }
+  }
+  const rows = yield* sql<{ readonly claim_hash: string; readonly claim_text: string }>`
+    SELECT claim_hash, claim_text FROM nuko_memory_recall_stats
+    WHERE bot_thread_id = ${botThreadId}
+  `;
+  const hashes = rows
+    .filter((row) => statesForgotten(row.claim_text, CLAIM_TEXT_CHARS))
+    .map((row) => row.claim_hash);
+  if (hashes.length > 0) {
+    yield* sql`
+      DELETE FROM nuko_memory_recall_stats
+      WHERE bot_thread_id = ${botThreadId} AND ${sql.in("claim_hash", hashes)}
+    `;
+  }
+  return hashes.length;
 });
 
 /** Marks a recall-tracked claim as graduated so dream doesn't repeatedly suggest it. */

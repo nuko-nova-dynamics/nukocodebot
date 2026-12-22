@@ -52,6 +52,8 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import type { RsiBenchmarkDomain } from "./holdoutCases.ts";
 import {
   assignLiveEvalSplit,
+  LIVE_RECALL_LINE_CHARS,
+  LIVE_RECALL_QUERY_CHARS,
   type RsiLiveEvalCase,
   type RsiLiveEvalPayload,
   type RsiLiveEvalSource,
@@ -3313,6 +3315,33 @@ export const listLiveEvalCases = Effect.fn("NukoRsi.listLiveEvalCases")(function
   }
   return parsed;
 });
+
+export const deleteForgottenRecallCases = Effect.fn("NukoRsi.deleteForgottenRecallCases")(
+  function* (
+    sql: SqlClient.SqlClient,
+    botThreadId: ThreadId,
+    statesForgotten: (text: string, cutAt: number) => boolean,
+  ) {
+    const rows = yield* sql<LiveEvalCaseRow>`
+      SELECT * FROM nuko_rsi_live_eval_cases WHERE bot_thread_id = ${botThreadId}
+    `;
+    const ids = rows.flatMap((row) => {
+      const payload = liveEvalCaseFromRow(row)?.payload;
+      return payload?.kind === "memory_recall" &&
+        (statesForgotten(payload.query, LIVE_RECALL_QUERY_CHARS) ||
+          payload.candidates.some(({ text }) => statesForgotten(text, LIVE_RECALL_LINE_CHARS)))
+        ? [row.id]
+        : [];
+    });
+    if (ids.length > 0) {
+      yield* sql`
+        DELETE FROM nuko_rsi_live_eval_cases
+        WHERE bot_thread_id = ${botThreadId} AND ${sql.in("id", ids)}
+      `;
+    }
+    return ids.length;
+  },
+);
 
 export const readLiveEvalPoolWatermark = Effect.fn("NukoRsi.readLiveEvalPoolWatermark")(function* (
   sql: SqlClient.SqlClient,

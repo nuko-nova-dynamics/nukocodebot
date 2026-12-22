@@ -90,6 +90,9 @@ const SCOPES_DIFFER =
 const SCOPE_UNCHECKED =
   "Memory could not check every copy of this line, so it forgot nothing; quote it with its [Scope: …] prefix, as recall shows it, or try again.";
 
+const COPIES_LEFT =
+  "Forgotten, but copies kept for evaluation or recall statistics could not be deleted; forget the same line again to retry.";
+
 export interface ForgetOptions {
   readonly ownOnly?: boolean | undefined;
   /**
@@ -856,22 +859,27 @@ export function make(
         explicitScope ?? (forgottenScopes.length === 1 ? forgottenScopes[0] : undefined);
       // Persist unified forget tombstone (and cascade retraction into nuko_rsi_knowledge) so
       // history search, dreaming, compaction, and Tier-0 recall never resurrect forgotten facts.
-      yield* recordForgetTombstone({
-        botThreadId: caller,
-        claim: text,
-        scope: resolvedScope,
-        reason,
-        ownOnly: options?.ownOnly,
-      }).pipe(Effect.ignoreCause({ log: true }));
+      const record = (claim: string, scope: MemoryScope | undefined) =>
+        recordForgetTombstone({
+          botThreadId: caller,
+          claim,
+          scope,
+          reason,
+          ownOnly: options?.ownOnly,
+        }).pipe(
+          Effect.tap(({ copiesDeleted }) =>
+            Effect.sync(() => {
+              if (!copiesDeleted && !unavailable.includes(COPIES_LEFT)) {
+                unavailable.push(COPIES_LEFT);
+              }
+            }),
+          ),
+          Effect.ignoreCause({ log: true }),
+        );
+      yield* record(text, resolvedScope);
       for (const item of forgotten) {
         if (item.text !== text) {
-          yield* recordForgetTombstone({
-            botThreadId: caller,
-            claim: item.text,
-            scope: parseScopedMemory(item.text).scope ?? resolvedScope,
-            reason,
-            ownOnly: options?.ownOnly,
-          }).pipe(Effect.ignoreCause({ log: true }));
+          yield* record(item.text, parseScopedMemory(item.text).scope ?? resolvedScope);
         }
       }
     }
