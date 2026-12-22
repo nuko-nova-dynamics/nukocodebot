@@ -285,6 +285,7 @@ function repliesByRequest(
         lines.push(raw);
         continue;
       }
+      if (target && line.startsWith(`${ownerWords().name.toLowerCase()},`)) flush();
       // A direct address at the end of the opening sentence ("Here's why, Bot.")
       // can introduce a section. A list starting with "Bot, ..." cannot.
       const address = /^[^.!?]*, ([^,.!?]+)[.!?]/u.exec(line)?.[1];
