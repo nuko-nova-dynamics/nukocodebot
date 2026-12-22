@@ -2,94 +2,36 @@ import { deskDecisionKey, type DeskItem } from "@t3tools/client-runtime/nuko/des
 import { homeDecisions } from "@t3tools/client-runtime/nuko/home-brief";
 import {
   getHomeFocus,
-  HOME_TAP_GUARD_MS,
   openHomeDecision,
   skipHomeDecision,
   subscribeHomeFocus,
 } from "@t3tools/client-runtime/nuko/home-focus";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import * as Haptics from "expo-haptics";
-import { part, plural, T, useGT } from "gt-react-native";
-import { type ReactNode, useRef, useState, useSyncExternalStore } from "react";
+import { part, plural, useGT } from "gt-react-native";
+import { type ReactNode, useState, useSyncExternalStore } from "react";
 import { AccessibilityInfo, View } from "react-native";
-import Animated, {
-  Easing,
-  FadeIn,
-  FadeInDown,
-  FadeOut,
-  LinearTransition,
-  ReduceMotion,
-} from "react-native-reanimated";
+import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 
-import { RelativeTime } from "../../../components/RelativeTime";
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { Button } from "../../../components/ui/Button";
-import { RowPressable } from "../../../components/ui/RowPressable";
 import { useAppActive } from "../../../lib/appState";
 import { cn } from "../../../lib/cn";
-import { BotAvatar } from "../../bots/BotAvatar";
+import { BotQueue } from "./BotQueue";
+import { CountedHeadline } from "./CountedHeadline";
+import { DECK_SETTLE, DeckBase, DeckCard, DeckCardHeader } from "./DeckCard";
 import { NukoDecisionBody, nukoDecidesInPlace } from "./NukoDecision";
+import { TeamAtRest } from "./TeamAtRest";
 import { useDecisionStatement } from "./useDecisionStatement";
 
 type Shell = EnvironmentThreadShell;
 type Item = DeskItem<Shell>;
 
-const EASE_OUT = Easing.bezier(0.16, 1, 0.3, 1);
-const CARD_IN = FadeInDown.duration(320).easing(EASE_OUT).reduceMotion(ReduceMotion.System);
-const RECEIPT_IN = FadeIn.duration(200).reduceMotion(ReduceMotion.System);
-const RECEIPT_OUT = FadeOut.duration(180).reduceMotion(ReduceMotion.System);
-const SETTLE = LinearTransition.duration(280).easing(EASE_OUT).reduceMotion(ReduceMotion.System);
-
-const CARD_SHADOW = {
-  boxShadow: "0 18px 36px -14px rgba(0, 0, 0, 0.32)",
-  borderCurve: "continuous",
-} as const;
+const SWAP_IN = FadeIn.duration(200).reduceMotion(ReduceMotion.System);
+const SWAP_OUT = FadeOut.duration(140).reduceMotion(ReduceMotion.System);
 
 const threadOf = (item: Item): Shell => item.worker ?? item.bot;
-
-function GuardedCard(props: { readonly children: ReactNode }) {
-  const [shownAt] = useState(() => Date.now());
-  return (
-    <Animated.View
-      entering={CARD_IN}
-      onStartShouldSetResponderCapture={() => Date.now() - shownAt < HOME_TAP_GUARD_MS}
-      style={CARD_SHADOW}
-      className="gap-3 rounded-[28px] border border-border bg-card px-4 pt-4 pb-2"
-    >
-      {props.children}
-    </Animated.View>
-  );
-}
-
-function CardHeader(props: { readonly item: Item }) {
-  const { item } = props;
-  const work = item.worker?.title ?? item.work?.title ?? item.routine?.title;
-  return (
-    <View className="flex-row items-center gap-3">
-      <BotAvatar
-        threadId={item.bot.id}
-        choice={item.bot.botConfig?.avatar}
-        state="waiting"
-        size={44}
-        live
-      />
-      <View className="min-w-0 flex-1">
-        <Text className="font-t3-bold text-base text-foreground" numberOfLines={2}>
-          {item.bot.title}
-        </Text>
-        {work === undefined ? null : (
-          <Text className="text-sm text-foreground-secondary" numberOfLines={2}>
-            {work}
-          </Text>
-        )}
-      </View>
-      <Text className="shrink-0 self-start pt-0.5 text-sm text-foreground-muted">
-        <RelativeTime timestamp={item.since} />
-      </Text>
-    </View>
-  );
-}
 
 function ElsewhereDecision(props: { readonly item: Item; readonly onOpen: () => void }) {
   const gt = useGT();
@@ -109,146 +51,174 @@ function ElsewhereDecision(props: { readonly item: Item; readonly onOpen: () => 
   );
 }
 
-function WaitingRow(props: {
-  readonly item: Item;
-  readonly skipped: boolean;
-  readonly gutter: string;
-  readonly onPress: () => void;
-}) {
-  const gt = useGT();
-  const { item } = props;
-  const statement = useDecisionStatement(item);
+function HeadlineNote(props: { readonly receipt: string | null; readonly summary: ReactNode }) {
   return (
-    <RowPressable
-      interactionClassName="bg-row-hover"
-      accessibilityRole="button"
-      accessibilityLabel={`${item.bot.title}, ${statement}`}
-      accessibilityHint={gt`Opens this decision here.`}
-      onPress={props.onPress}
-    >
-      <View className={cn("min-h-[60px] flex-row items-center gap-3.5 py-2.5", props.gutter)}>
-        <BotAvatar
-          threadId={item.bot.id}
-          choice={item.bot.botConfig?.avatar}
-          state="waiting"
-          size={30}
-        />
-        <View className="min-w-0 flex-1">
-          <Text className="text-base text-foreground" numberOfLines={2}>
-            {statement}
-          </Text>
-          <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-            {item.bot.title}
-          </Text>
-        </View>
-        <Text className="shrink-0 text-sm text-foreground-muted">
-          {props.skipped ? (
-            <T context="a decision the user put off for now">Skipped</T>
-          ) : (
-            <RelativeTime timestamp={item.since} />
-          )}
-        </Text>
-      </View>
-    </RowPressable>
-  );
-}
-
-export function NukoHomeDeck(props: {
-  readonly queue: ReadonlyArray<Item>;
-  readonly chief: Shell | null;
-  readonly pane: "screen" | "sidebar";
-  readonly onSelect: (thread: Shell) => void;
-  readonly onShowTop: () => void;
-}) {
-  const gt = useGT();
-  const { chosen, skipped } = useSyncExternalStore(subscribeHomeFocus, getHomeFocus);
-  const [shown, setShown] = useState<string | null>(null);
-  const [receipt, setReceipt] = useState<{
-    readonly label: string;
-    readonly id: number;
-    readonly decision: string | null;
-  } | null>(null);
-  const active = useAppActive();
-  if (!active && receipt !== null) setReceipt(null);
-  const receipts = useRef(0);
-  const waiting = homeDecisions(props.queue, skipped);
-  const find = (key: string | null) => waiting.find((item) => deskDecisionKey(item) === key);
-  const open = find(chosen) ?? find(shown) ?? waiting[0];
-  const decision = open === undefined ? null : deskDecisionKey(open);
-  if (decision !== shown) {
-    setShown(decision);
-    if (receipt !== null && receipt.decision !== shown) setReceipt(null);
-  }
-  const rest = waiting.filter((item) => item !== open);
-  const decided = (outcome: string) => {
-    const about =
-      open?.kind === "approval"
-        ? (open.worker ?? open.bot).title
-        : open?.kind === "proposal"
-          ? open.bot.title
-          : undefined;
-    const label = about === undefined ? outcome : `${about}: ${outcome}`;
-    receipts.current += 1;
-    const id = receipts.current;
-    setReceipt({ label, id, decision });
-    props.onShowTop();
-    AccessibilityInfo.announceForAccessibility(label);
-  };
-  const gutter = props.pane === "sidebar" ? "px-3" : "px-5";
-  return (
-    <View className="pb-2">
-      <View className={cn("min-h-12 justify-center pt-2 pb-3.5", gutter)}>
-        {open === undefined && props.chief !== null ? (
-          <View className="pt-2 pb-3">
-            <BotAvatar
-              threadId={props.chief.id}
-              choice={props.chief.botConfig?.avatar}
-              state="idle"
-              size={72}
-              live
-            />
-          </View>
-        ) : null}
-        <Text accessibilityRole="header" className="font-t3-bold text-3xl text-foreground">
-          {waiting.length === 0
-            ? gt`Nothing needs you right now.`
-            : gt`${plural({ count: waiting.length }, { one: part`One thing needs you.`, other: part`${{ count: waiting.length }} things need you.` })}`}
-        </Text>
-        {receipt === null ? null : (
-          <Animated.View
-            key={receipt.id}
-            entering={RECEIPT_IN}
-            exiting={RECEIPT_OUT}
-            className="flex-row items-center gap-2 pt-1.5"
-          >
+    <View className="min-h-6 justify-center pt-1">
+      <Animated.View
+        key={props.receipt ?? "summary"}
+        entering={SWAP_IN}
+        exiting={SWAP_OUT}
+        className="flex-row items-center gap-2"
+      >
+        {props.receipt === null ? (
+          props.summary
+        ) : (
+          <>
             <SymbolView
               name="checkmark.circle.fill"
               size={18}
               tintColorClassName="accent-adaptive-emerald-700-300"
               type="monochrome"
             />
-            <Text className="min-w-0 flex-1 text-base text-foreground" numberOfLines={2}>
-              {receipt.label}
+            <Text className="min-w-0 flex-1 text-base text-foreground" numberOfLines={1}>
+              {props.receipt}
             </Text>
-          </Animated.View>
+          </>
         )}
+      </Animated.View>
+    </View>
+  );
+}
+
+export function NukoHomeDeck(props: {
+  readonly queue: ReadonlyArray<Item>;
+  readonly chief: Shell | null;
+  readonly bots: ReadonlyArray<Shell>;
+  readonly busy: ReadonlySet<string>;
+  readonly summary: ReactNode;
+  readonly pane: "screen" | "sidebar";
+  readonly onSelect: (thread: Shell) => void;
+  readonly onShowTop: () => void;
+}) {
+  const gt = useGT();
+  const { chosen, skipped } = useSyncExternalStore(subscribeHomeFocus, getHomeFocus);
+  const [front, setFront] = useState<Item | null>(null);
+  const [aside, setAside] = useState<{ readonly target: string | null } | null>(null);
+  const [gone, setGone] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<string | null>(null);
+  const active = useAppActive();
+  if (!active && receipt !== null) setReceipt(null);
+
+  const waiting = homeDecisions(props.queue, skipped);
+  const find = (key: string | null) => waiting.find((item) => deskDecisionKey(item) === key);
+  const frontKey = front === null ? null : deskDecisionKey(front);
+  const listed = find(frontKey);
+  const behind =
+    find(aside?.target ?? null) ??
+    waiting.find((item) => deskDecisionKey(item) !== frontKey) ??
+    null;
+  const leaving =
+    front === null ? null : listed === undefined ? "answered" : aside === null ? null : "aside";
+  if (front === null) {
+    if (gone !== null) setGone(null);
+    if (waiting.length > 0) {
+      setFront(find(chosen) ?? waiting[0]!);
+      if (receipt !== null) setReceipt(null);
+    }
+  } else if (gone === frontKey) {
+    setGone(null);
+    setAside(null);
+    setFront(behind);
+  }
+
+  const item = listed ?? front;
+  const decided = (outcome: string) => {
+    if (item === null) return;
+    const about =
+      item.kind === "approval"
+        ? threadOf(item).title
+        : item.kind === "proposal"
+          ? item.bot.title
+          : undefined;
+    const label = about === undefined ? outcome : `${about}: ${outcome}`;
+    setReceipt(label);
+    props.onShowTop();
+    AccessibilityInfo.announceForAccessibility(label);
+  };
+  const moveOn = (target: string | null) => {
+    if (frontKey === null || leaving !== null || target === frontKey) return;
+    void Haptics.selectionAsync();
+    setReceipt(null);
+    setAside({ target });
+    if (target === null) skipHomeDecision(frontKey);
+    else openHomeDecision(target);
+    props.onShowTop();
+  };
+  const leader = leaving === "aside" ? behind : item;
+  const line =
+    leader === null
+      ? []
+      : [leader, ...waiting.filter((entry) => deskDecisionKey(entry) !== deskDecisionKey(leader))];
+  const inPlace = item !== null && nukoDecidesInPlace(item);
+  const sidebar = props.pane === "sidebar";
+  const calm = waiting.length === 0 && item === null;
+  return (
+    <View className="pb-3">
+      <View className={cn("pt-2 pb-2", sidebar ? "px-3" : "px-5")}>
+        {calm && props.chief !== null ? (
+          <View className="pt-1 pb-3">
+            <TeamAtRest chief={props.chief} bots={props.bots} busy={props.busy} />
+          </View>
+        ) : null}
+        <CountedHeadline
+          count={waiting.length}
+          text={
+            waiting.length === 0
+              ? gt`Nothing needs you right now.`
+              : gt`${plural({ count: waiting.length }, { one: part`One thing needs you.`, other: part`${{ count: waiting.length }} things need you.` })}`
+          }
+        />
+        <HeadlineNote receipt={receipt} summary={props.summary} />
       </View>
-      {open === undefined || decision === null ? null : (
-        <View className={props.pane === "sidebar" ? "px-1.5" : "px-3"}>
-          <GuardedCard key={decision}>
-            <CardHeader item={open} />
-            {nukoDecidesInPlace(open) ? (
+      {line.length === 0 ? null : (
+        <BotQueue
+          items={line}
+          answered={leaving === "answered"}
+          skipped={skipped}
+          gutter={sidebar ? 12 : 20}
+          onPick={(key) => moveOn(key)}
+        />
+      )}
+      {item === null || frontKey === null ? null : (
+        <Animated.View
+          layout={DECK_SETTLE}
+          className={sidebar ? "mx-1.5" : "mx-3"}
+          accessibilityActions={
+            behind === null
+              ? []
+              : [
+                  {
+                    name: "skip",
+                    label: gt({
+                      context: "button: put off a decision and see the next one",
+                    })`Skip for now`,
+                  },
+                ]
+          }
+          onAccessibilityAction={() => moveOn(null)}
+        >
+          <DeckBase behind={leaving === null ? waiting.length - 1 : waiting.length - 2} />
+          <DeckCard
+            key={frontKey}
+            decision={frontKey}
+            behind={behind}
+            leaving={leaving}
+            onSwiped={() => moveOn(null)}
+            onGone={setGone}
+          >
+            <DeckCardHeader item={item} />
+            {inPlace ? (
               <NukoDecisionBody
-                item={open}
+                item={item}
                 bare
-                onOpen={() => props.onSelect(open.bot)}
+                onOpen={() => props.onSelect(item.bot)}
                 onDecided={decided}
               />
             ) : (
-              <ElsewhereDecision item={open} onOpen={() => props.onSelect(threadOf(open))} />
+              <ElsewhereDecision item={item} onOpen={() => props.onSelect(threadOf(item))} />
             )}
             <View className="-mx-2 flex-row flex-wrap items-center justify-between">
-              {rest.length === 0 ? (
+              {behind === null ? (
                 <View />
               ) : (
                 <Button
@@ -256,45 +226,18 @@ export function NukoHomeDeck(props: {
                   label={gt({
                     context: "button: put off a decision and see the next one",
                   })`Skip for now`}
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    setShown(null);
-                    setReceipt(null);
-                    skipHomeDecision(decision);
-                    props.onShowTop();
-                  }}
+                  onPress={() => moveOn(null)}
                 />
               )}
-              {nukoDecidesInPlace(open) ? (
+              {inPlace ? (
                 <Button
                   tone="text"
-                  label={open.worker === null ? gt`Open chat` : gt`Open thread`}
-                  onPress={() => props.onSelect(threadOf(open))}
+                  label={item.worker === null ? gt`Open chat` : gt`Open thread`}
+                  onPress={() => props.onSelect(threadOf(item))}
                 />
               ) : null}
             </View>
-          </GuardedCard>
-        </View>
-      )}
-      {rest.length === 0 ? null : (
-        <Animated.View layout={SETTLE} className="pt-2">
-          {rest.map((item) => {
-            const key = deskDecisionKey(item);
-            return (
-              <WaitingRow
-                key={key}
-                item={item}
-                gutter={gutter}
-                skipped={skipped.includes(key)}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setReceipt(null);
-                  openHomeDecision(key);
-                  props.onShowTop();
-                }}
-              />
-            );
-          })}
+          </DeckCard>
         </Animated.View>
       )}
     </View>

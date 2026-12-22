@@ -9,6 +9,7 @@ import {
 import {
   type HomeFailure,
   homeFailures,
+  type HomeFinished,
   homeFinished,
 } from "@t3tools/client-runtime/nuko/home-brief";
 import {
@@ -71,6 +72,7 @@ function ActivityRow(props: {
           choice={props.bot.botConfig?.avatar}
           state={props.state}
           size={26}
+          live={props.state === "working"}
         />
         <View className="min-w-0 flex-1 gap-0.5">
           <Text className="text-base text-foreground" numberOfLines={2}>
@@ -193,6 +195,7 @@ function ActivitySection<Row extends { readonly key: string; readonly bot: Shell
   readonly title: string;
   readonly rows: ReadonlyArray<Row>;
   readonly folds: boolean;
+  readonly state: "idle" | "working";
   readonly children: (row: Row) => ReactNode;
 }) {
   const gt = useGT();
@@ -213,8 +216,9 @@ function ActivitySection<Row extends { readonly key: string; readonly bot: Shell
               key={bot.id}
               threadId={bot.id}
               choice={bot.botConfig?.avatar}
-              state="idle"
-              size={22}
+              state={props.state}
+              size={24}
+              live={props.state === "working"}
             />
           ))}
         </View>
@@ -264,25 +268,68 @@ function ActivitySection<Row extends { readonly key: string; readonly bot: Shell
   );
 }
 
+export interface NukoActivity {
+  readonly failures: ReadonlyArray<HomeFailure<Shell>>;
+  readonly running: ReadonlyArray<DeskMovingRow<Shell>>;
+  readonly finished: ReadonlyArray<HomeFinished<Shell>>;
+}
+
+export function useNukoActivity(
+  groups: BotGroups<Shell>,
+  shellByKey: ReadonlyMap<string, Shell>,
+): NukoActivity {
+  const now = useNowMinuteMs();
+  return {
+    failures: homeFailures(groups),
+    running: buildMovingNow({ groups, shellByKey, machineById: NO_MACHINES }),
+    finished: homeFinished(groups, now),
+  };
+}
+
+export function ActivitySummary(props: { readonly activity: NukoActivity }) {
+  const gt = useGT();
+  const { failures, running, finished } = props.activity;
+  const rest = [
+    running.length === 0
+      ? null
+      : gt({ context: "how many workers run now" })`${{ count: running.length }} running`,
+    finished.length === 0
+      ? null
+      : gt({
+          context: "how many workers finished in the last day",
+        })`${{ count: finished.length }} finished`,
+  ].filter((entry) => entry !== null);
+  return (
+    <Text className="text-base text-foreground-secondary">
+      {failures.length === 0 ? null : (
+        <Text className="font-t3-medium text-base text-danger-foreground">
+          {gt({
+            context: "how many workers failed",
+          })`${{ count: failures.length }} went wrong`}
+        </Text>
+      )}
+      {failures.length > 0 && rest.length > 0 ? ", " : null}
+      {rest.join(", ")}
+    </Text>
+  );
+}
+
 export function NukoHomeActivity(props: {
-  readonly groups: BotGroups<Shell>;
+  readonly activity: NukoActivity;
   readonly shellByKey: ReadonlyMap<string, Shell>;
   readonly pane: "screen" | "sidebar";
   readonly onSelect: (thread: Shell) => void;
 }) {
   const gt = useGT();
-  const { groups, shellByKey, onSelect } = props;
-  const now = useNowMinuteMs();
-  const failures = homeFailures(groups);
-  const running = buildMovingNow({ groups, shellByKey, machineById: NO_MACHINES });
-  const finished = homeFinished(groups, now);
+  const { shellByKey, onSelect } = props;
+  const { failures, running, finished } = props.activity;
   if (failures.length + running.length + finished.length === 0) return null;
   return (
     <View className={cn("gap-2.5 pt-3 pb-4", props.pane === "sidebar" ? "px-1.5" : "px-3")}>
-      <ActivitySection title={gt`Went wrong`} rows={failures} folds={false}>
+      <ActivitySection title={gt`Went wrong`} rows={failures} folds={false} state="idle">
         {(row) => <FailureRow row={row} onSelect={onSelect} />}
       </ActivitySection>
-      <ActivitySection title={gt`Running`} rows={running} folds>
+      <ActivitySection title={gt`Running`} rows={running} folds state="working">
         {(row) => (
           <RunningRow
             row={row}
@@ -294,6 +341,7 @@ export function NukoHomeActivity(props: {
         title={gt({ context: "heading: workers that finished in the last day" })`Finished today`}
         rows={finished}
         folds
+        state="idle"
       >
         {(row) => (
           <ActivityRow
