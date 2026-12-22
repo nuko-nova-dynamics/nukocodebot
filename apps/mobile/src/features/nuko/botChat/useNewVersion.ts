@@ -39,7 +39,7 @@ export function useNewVersion(
   const differs = before !== undefined && before.body !== after.body;
   return {
     arriving: stage === "arriving",
-    differs: before !== undefined && (differs || nukoChangedDraftFields(before, after).size > 0),
+    differs,
     fields: before === undefined ? NO_FIELDS : nukoChangedDraftFields(before, after),
     parts: differs && marking ? nukoChangedWords(before.body, after.body) : null,
     toggle: () => setShown(!marking),

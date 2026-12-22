@@ -352,6 +352,27 @@ describe("Bot draft card", () => {
       .toHaveValue("Hi Dana, yes.");
   });
 
+  it("says what holds a change back, and keeps Alex's words", async () => {
+    await using ctx = await openDraftChat("bot-draft-held", draftCard("draft-held"), {
+      botsFirst: true,
+    });
+    await userEvent.fill(page.getByRole("textbox", { name: "Email body" }), "");
+    await userEvent.click(page.getByRole("button", { name: "Change it" }));
+    await userEvent.keyboard("Offer Monday{Enter}");
+    await expect.element(page.getByText(/^The draft has no text\./)).toBeVisible();
+    expect(ctx.replies).toHaveLength(0);
+    await expect.element(page.getByText("Offer Monday")).toBeVisible();
+  });
+
+  it("names a changed subject without offering words to mark", async () => {
+    await using _ctx = await openDraftChat("bot-draft-subject", {
+      ...draftCard("draft-subject"),
+      replaces: { questionId: "draft-old", draft: { ...draft, subject: "Livestream" } },
+    });
+    await expect.element(page.getByText("Also changed: Subject")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: /changes$/ })).not.toBeInTheDocument();
+  });
+
   it("marks what a new version changed, and rests Send while it arrives", async () => {
     const mail = {
       from: { mailboxId: "mb_outlook", address: "alex@acme.test" },

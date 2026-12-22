@@ -36,6 +36,7 @@ import {
   composerTargetKey,
   useComposerDraftStore,
 } from "~/composerDraftStore";
+import { toastManager } from "~/components/ui/toast";
 import { isElectron } from "~/env";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
@@ -54,6 +55,7 @@ import { DecisionOption } from "./DecisionOption";
 import {
   nukoDraftEditOnScreen,
   nukoDraftSendBlock,
+  type NukoDraftSendBlock,
   nukoDraftWithEdit,
 } from "@t3tools/shared/nuko/draftCard";
 import { answerInComposer } from "./answerInComposer";
@@ -769,19 +771,41 @@ export function nukoQuestionPlaceholder(gt: ReturnType<typeof useGT>, changesDra
   return gt`Type your answer`;
 }
 
-function draftToChange(draft: NukoBotDraft, work: DraftWork | undefined): NukoBotDraft | null {
+type DraftProblem = NukoDraftSendBlock | "uploading" | "failed-file";
+
+function draftToChange(
+  draft: NukoBotDraft,
+  work: DraftWork | undefined,
+): NukoBotDraft | DraftProblem {
   if (work === undefined) return draft;
-  if (work.files.some((file) => file.status !== "ready")) return null;
+  if (work.files.some((file) => file.status === "failed")) return "failed-file";
+  if (work.files.some((file) => file.status === "uploading")) return "uploading";
   const files = work.files.flatMap((file) => (file.status === "ready" ? [file.attachment] : []));
   const edit = nukoDraftEditOnScreen(work.edit, work.typed, files);
   const block = nukoDraftSendBlock(draft, edit);
-  return block === null || block === "no-recipient" ? nukoDraftWithEdit(draft, edit) : null;
+  return block === null || block === "no-recipient" ? nukoDraftWithEdit(draft, edit) : block;
+}
+
+function draftProblemText(gt: ReturnType<typeof useGT>, problem: DraftProblem): string {
+  switch (problem) {
+    case "uploading":
+      return gt`A file is still uploading. Send your words again when it is done.`;
+    case "failed-file":
+      return gt`A file did not upload. Remove it from the draft, then send your words again.`;
+    case "bad-address":
+      return gt`One recipient is not an email address. Correct it, then send your words again.`;
+    case "empty":
+      return gt`The draft has no text. Write some, then send your words again.`;
+    default:
+      return gt`The draft is over a limit. Shorten its text, subject, recipients or files, then send your words again.`;
+  }
 }
 
 /** Sends typed words as the answer to a question card; true once the card holds them. */
 export function useNukoAnswerByText(environmentId: EnvironmentId | null, threadId: ThreadId) {
   const answer = useAtomCommand(botChatEnvironment.answerQuestion, { label: "question answer" });
   const reply = useAtomCommand(botChatEnvironment.replyToQuestion, { label: "draft change" });
+  const gt = useGT();
   return async (questionId: string, text: string) => {
     if (environmentId === null) return false;
     const live = AsyncResult.getOrElse(
@@ -792,7 +816,14 @@ export function useNukoAnswerByText(environmentId: EnvironmentId | null, threadI
     if (draft !== undefined) {
       const key = `${scopedThreadKey(scopeThreadRef(environmentId, threadId))}:${questionId}`;
       const shown = draftToChange(draft, keptDraftWork(key));
-      if (shown === null) return false;
+      if (typeof shown === "string") {
+        toastManager.add({
+          type: "error",
+          title: gt`The Bot can't change this draft yet`,
+          description: draftProblemText(gt, shown),
+        });
+        return false;
+      }
       const result = await reply({
         environmentId,
         input: { threadId, questionId, text, draft: shown, client: CLIENT },

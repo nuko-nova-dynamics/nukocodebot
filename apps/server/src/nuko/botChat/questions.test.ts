@@ -999,6 +999,50 @@ it.effect("a change that never reached the Bot, or ended in words, gives Send ba
   }).pipe(Effect.provide(chatLayer())),
 );
 
+it.effect(
+  "a change held in the queue starts, or gives Send back when the turn before it failed",
+  () =>
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      for (const [status, starts, changing] of [
+        ["completed", 1, true],
+        ["failed", 0, false],
+      ] as const) {
+        const world = deliveryWorld();
+        const delivery = yield* world.deps(chat);
+        const questionId = yield* askDraft(chat, { ...draft, body: `After a ${status} turn` });
+        world.setRun("run-busy", { status: "running" });
+        yield* delivery.reply({
+          threadId: botId,
+          questionId,
+          text: "Shorter",
+          draft: { ...draft, body: `After a ${status} turn` },
+          client: "web",
+        });
+        world.setRun("run-answer", { status: "queued", queueHeld: true });
+        yield* delivery.reconcile;
+        assert.strictEqual(world.state.starts, 0);
+        world.setRun("run-busy", { status, completedAt: DateTime.makeUnsafe(1_000) });
+        yield* delivery.reconcile;
+        assert.strictEqual(world.state.starts, starts);
+        assert.strictEqual((yield* chat.questionState(questionId))?.change !== undefined, changing);
+      }
+    }).pipe(Effect.provide(chatLayer())),
+);
+
+it.effect(
+  "a card its Bot closes while a change runs says so, instead of counting as replaced",
+  () =>
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const questionId = yield* askDraft(chat);
+      yield* chat.beginChange({ questionId, messageId: "m-1", draft });
+      yield* chat.closeQuestion({ botThreadId: botId, questionId, reason: "Dana called" });
+      const closed = (yield* chat.questionState(questionId))?.closed;
+      assert.deepStrictEqual(closed, { by: "bot", reason: "Dana called" });
+    }).pipe(Effect.provide(chatLayer())),
+);
+
 it.effect("a changed draft takes its card's place in one step and keeps what Alex had there", () =>
   Effect.gen(function* () {
     const chat = yield* NukoBotChat.NukoBotChat;

@@ -1123,7 +1123,7 @@ export function NukoDraftCard(props: {
             : undefined
         }
       >
-        {open && version.differs && !changing ? (
+        {open && (version.differs || changedNames !== "") && !changing ? (
           <View className="flex-row flex-wrap items-center gap-x-3 px-1">
             {changedNames === "" ? null : (
               <Text className="font-t3-bold text-sm text-warning-foreground">
@@ -1132,22 +1132,24 @@ export function NukoDraftCard(props: {
                 })`Also changed: ${{ fields: changedNames }}`}
               </Text>
             )}
-            <View className={changedNames === "" ? "-ms-3" : undefined}>
-              <Button
-                tone="text"
-                label={
-                  version.parts === null
-                    ? gt({
-                        context: "button on a Bot's draft card: mark the words the Bot changed",
-                      })`Show changes`
-                    : gt({
-                        context:
-                          "button on a Bot's draft card: stop marking the words the Bot changed",
-                      })`Hide changes`
-                }
-                onPress={version.toggle}
-              />
-            </View>
+            {version.differs ? (
+              <View className={changedNames === "" ? "-ms-3" : undefined}>
+                <Button
+                  tone="text"
+                  label={
+                    version.parts === null
+                      ? gt({
+                          context: "button on a Bot's draft card: mark the words the Bot changed",
+                        })`Show changes`
+                      : gt({
+                          context:
+                            "button on a Bot's draft card: stop marking the words the Bot changed",
+                        })`Hide changes`
+                  }
+                  onPress={version.toggle}
+                />
+              </View>
+            ) : null}
           </View>
         ) : null}
         {open && changing ? (

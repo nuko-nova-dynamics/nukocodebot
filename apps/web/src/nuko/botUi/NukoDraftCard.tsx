@@ -783,26 +783,28 @@ export function NukoDraftCard(props: {
           </T>
         </div>
       ) : null}
-      {open && version.differs ? (
+      {open && (version.differs || changedLabel !== "") ? (
         <div className="flex flex-wrap items-center gap-x-3 px-1 text-xs text-muted-foreground">
           {changedLabel === "" ? null : (
             <span className="font-medium text-warning-foreground">{changedLabel}</span>
           )}
-          <InlineButton
-            tone="muted"
-            aria-expanded={version.parts !== null}
-            onClick={version.toggle}
-          >
-            {version.parts === null ? (
-              <T context="button on a Bot's draft card: mark the words the Bot changed">
-                Show changes
-              </T>
-            ) : (
-              <T context="button on a Bot's draft card: stop marking the words the Bot changed, to edit the text">
-                Hide changes
-              </T>
-            )}
-          </InlineButton>
+          {version.differs ? (
+            <InlineButton
+              tone="muted"
+              aria-expanded={version.parts !== null}
+              onClick={version.toggle}
+            >
+              {version.parts === null ? (
+                <T context="button on a Bot's draft card: mark the words the Bot changed">
+                  Show changes
+                </T>
+              ) : (
+                <T context="button on a Bot's draft card: stop marking the words the Bot changed, to edit the text">
+                  Hide changes
+                </T>
+              )}
+            </InlineButton>
+          ) : null}
         </div>
       ) : null}
       {open && replying ? (

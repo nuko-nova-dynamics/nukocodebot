@@ -883,7 +883,7 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
           closed: {
             by: row.closed_by === "bot" ? ("bot" as const) : ("owner" as const),
             ...(row.closed_reason ? { reason: nukoClip(row.closed_reason, 300) } : {}),
-            ...(row.closed_by === "bot" && change !== null ? { replaced: true } : {}),
+            ...(change?.replaced === true ? { replaced: true } : {}),
           },
         }
       : {}),

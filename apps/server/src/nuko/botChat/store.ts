@@ -421,6 +421,7 @@ export interface QuestionRow {
 }
 
 export interface QuestionChange {
+  readonly replaced?: boolean;
   readonly messageId: string;
   readonly at: string;
   readonly draft: NukoBotDraft;
@@ -921,7 +922,7 @@ export const closeChangedRow = (
   sql<{ question_id: string }>`
     UPDATE nuko_bot_questions
     SET status = 'closed', answered_at = ${input.at}, delivery = NULL, closed_by = 'bot',
-      closed_reason = ${input.reason}
+      closed_reason = ${input.reason}, change_json = json_set(change_json, '$.replaced', json('true'))
     WHERE status = 'open' AND json_extract(change_json, '$.messageId') = ${input.changeId}
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
