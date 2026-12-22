@@ -65,7 +65,7 @@ export function PullRequestMarkdownRepository(props: {
     provider === undefined || url === undefined
       ? null
       : changeRequestReferenceAutolinker({ provider, url });
-  const lineBreaks = sourceControlClients.find(provider ?? "")?.hardLineBreaks ?? false;
+  const host = sourceControlClients.find(provider ?? "");
   const target = pullRequestTarget(props.params);
   const project = useProject({
     environmentId: target.environmentId,
@@ -77,8 +77,8 @@ export function PullRequestMarkdownRepository(props: {
     : null;
   return (
     <AutolinksContext value={autolinks}>
-      <GithubEmojiContext value={provider === "github"}>
-        <LineBreaksContext value={lineBreaks}>
+      <GithubEmojiContext value={host?.githubEmoji ?? false}>
+        <LineBreaksContext value={host?.hardLineBreaks ?? false}>
           <ChangeRequestContext
             value={provider === undefined || url === undefined ? null : { provider, url }}
           >
@@ -113,6 +113,7 @@ function MarkdownImage(props: {
       cacheKey={media.cacheKey}
       unavailable={media.unavailable || !/^https?:\/\//i.test(props.href)}
       alt={props.alt}
+      nukoRenewUri={media.resolvePlaybackUri} // nuko:
       onPressPreview={(source) =>
         props.onPreview(
           withGallery({

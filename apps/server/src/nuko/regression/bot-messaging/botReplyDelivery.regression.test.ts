@@ -72,7 +72,7 @@ import {
 describe("nukoDeliverBotReply", () => {
   // Regression for #678
   it.effect(
-    "#678 replays 12:53–12:55 PM ET: both replies reach the requester without the owner's screenshot update",
+    "#678 replays 12:53–12:55 PM ET: the requester gets no closing text once the owner joined, and the Bot is told once",
     () => {
       const nukoBotTurn = { bot: "Example Studio", personRunId: "request-1298" };
       const pdf = fromBot(peer, { nukoBotTurn, text: "Restore the PDF?" });
@@ -82,7 +82,7 @@ describe("nukoDeliverBotReply", () => {
       const explanation =
         "Here's what happened, Example Studio. The task was shared.\n\nUse a fresh task.";
       const final = answer("Sent the screenshot.\n\n---\n\n" + explanation, "mail-answer");
-      const { threads, sent } = world({
+      const { threads, sent, toldBot } = world({
         // The steer arrived before the first answer finished. Turn items record when it was read.
         messages: [pdf, behest, restore, owner, final],
         toolCalls: [
@@ -103,56 +103,68 @@ describe("nukoDeliverBotReply", () => {
             [
               peer,
               `nuko-bot-reply:owner:${runId}:${peer}`,
-              `SH Example Health's answer to your message:\n\n${restore.text}\n\n${explanation}\n\nNuko: your reply to this goes to the user, not to SH Example Health. To answer SH Example Health, message it with t3_bot_message.`,
+              `SH Example Health finished the turn your message started. It also answered other requests in it, so read it with t3_thread_read, threadId ${report}.\n\nNuko: your reply to this goes to the user, not to SH Example Health. To answer SH Example Health, message it with t3_bot_message.`,
             ],
           ],
+        );
+        assert.deepStrictEqual(
+          toldBot.map((note) => note.messageId),
+          [`nuko-list-only:shared-turn:${runId}:${peer}`],
         );
       });
     },
   );
 
   // Regression for #678
-  it.effect("#678 routes separate answers and named sections only to their own requesters", () => {
-    const nico = fromBot(chief, { nukoBotTurn: { bot: "Nico" } });
-    const other = fromBot(peer, { id: "peer", nukoBotTurn: { bot: "Peer" } });
-    const separate = world({ messages: [nico, answer("First."), other, answer("Second.")] });
-    const shared = world({
-      messages: [nico, other, answer("**Nico:** First.\n**Peer:** Second.")],
-    });
-    return Effect.gen(function* () {
-      for (const test of [separate, shared]) {
-        yield* reply(test.threads);
-        const [one, two] = test.sent;
-        assert.strictEqual(one?.threadId, chief);
-        assert.strictEqual(two?.threadId, peer);
-        assert.include(one!.text, "First.");
-        assert.notInclude(one!.text, "Second.");
-        assert.include(two!.text, "Second.");
-        assert.notInclude(two!.text, "First.");
-      }
-    });
-  });
+  it.effect(
+    "#678 gives neither of two requesters the other's answer, separate or in named sections",
+    () => {
+      const nico = fromBot(chief, { nukoBotTurn: { bot: "Nico" } });
+      const other = fromBot(peer, { id: "peer", nukoBotTurn: { bot: "Peer" } });
+      const separate = world({ messages: [nico, answer("First."), other, answer("Second.")] });
+      const shared = world({
+        messages: [nico, other, answer("**Nico:** First.\n**Peer:** Second.")],
+      });
+      return Effect.gen(function* () {
+        for (const turn of [separate, shared]) {
+          yield* reply(turn.threads);
+          assert.sameMembers(
+            turn.sent.map((send) => send.threadId),
+            [chief, peer],
+          );
+          for (const send of turn.sent) {
+            assert.notInclude(send.text, "First.");
+            assert.notInclude(send.text, "Second.");
+          }
+          assert.strictEqual(turn.toldBot.length, 2);
+        }
+      });
+    },
+  );
 
   // Regression for #678
-  it.effect("#678 stops a mixed answer at a label for someone outside the turn", () => {
-    const bot = fromBot(peer, { nukoBotTurn: { bot: "Example Studio" } });
-    const { threads, sent } = world({
-      messages: [
-        bot,
-        fromOwner,
-        answer(
-          "Example Studio, Example Church and Behest are idle.\n\n**Example Studio:** Use the PDF.\n\n**Example Church:** Private update.\nMore details.",
-        ),
-      ],
-    });
-    return Effect.gen(function* () {
-      yield* reply(threads);
-      assert.strictEqual(
-        sent[0]?.text,
-        "SH Example Health's answer to your message:\n\n**Example Studio:** Use the PDF.",
-      );
-    });
-  });
+  it.effect(
+    "#678 sends no part of a mixed answer, so nothing labelled for someone else goes out",
+    () => {
+      const bot = fromBot(peer, { nukoBotTurn: { bot: "Example Studio" } });
+      const { threads, sent } = world({
+        messages: [
+          bot,
+          fromOwner,
+          answer(
+            "Example Studio, Example Church and Behest are idle.\n\n**Example Studio:** Use the PDF.\n\n**Example Church:** Private update.\nMore details.",
+          ),
+        ],
+      });
+      return Effect.gen(function* () {
+        yield* reply(threads);
+        assert.strictEqual(
+          sent[0]?.text,
+          `SH Example Health finished the turn your message started. It also answered other requests in it, so read it with t3_thread_read, threadId ${report}.`,
+        );
+      });
+    },
+  );
 
   // Regression for #678
   it.effect("#678 preserves the owner route when the same Bot adds a pending question", () => {
@@ -732,41 +744,36 @@ describe("nukoDeliverBotReply", () => {
   );
 
   // Regression for e14fee4cf8
-  it.effect(
-    "e14fee4cf8 skips a Bot it wrote to, a worker sender and a failed turn, not a refused send",
-    () => {
-      const wrote = world({
-        messages: [fromBot(chief), answer("Done.")],
-        toolCalls: [{ toolName: "t3_thread_send", input: { threadId: chief, message: "Done." } }],
-      });
-      const fromWorker = world({ messages: [fromBot(worker), answer("Done.")] });
-      const failed = world({ messages: [fromBot(chief), answer("Partway.")], status: "failed" });
-      // One provider marks the refused call failed, another completed with an error result.
-      const refused = world({
-        messages: [fromBot(chief), answer("Done.")],
-        toolCalls: [
-          {
-            toolName: "t3_thread_send",
-            status: "failed",
-            input: { threadId: chief, message: "x" },
-          },
-          {
-            toolName: "t3_thread_send",
-            input: { threadId: chief, message: "x" },
-            output: { isError: true, content: [{ type: "text", text: "Steer refused: idle." }] },
-          },
-        ],
-      });
-      return Effect.gen(function* () {
-        yield* reply(wrote.threads);
-        yield* reply(fromWorker.threads);
-        yield* reply(failed.threads);
-        yield* reply(refused.threads);
-        assert.deepStrictEqual([...wrote.sent, ...fromWorker.sent, ...failed.sent], []);
-        assert.strictEqual(refused.sent.length, 1);
-      });
-    },
-  );
+  it.effect("e14fee4cf8 skips a Bot it wrote to and a failed turn, not a refused send", () => {
+    const wrote = world({
+      messages: [fromBot(chief), answer("Done.")],
+      toolCalls: [{ toolName: "t3_thread_send", input: { threadId: chief, message: "Done." } }],
+    });
+    const failed = world({ messages: [fromBot(chief), answer("Partway.")], status: "failed" });
+    // One provider marks the refused call failed, another completed with an error result.
+    const refused = world({
+      messages: [fromBot(chief), answer("Done.")],
+      toolCalls: [
+        {
+          toolName: "t3_thread_send",
+          status: "failed",
+          input: { threadId: chief, message: "x" },
+        },
+        {
+          toolName: "t3_thread_send",
+          input: { threadId: chief, message: "x" },
+          output: { isError: true, content: [{ type: "text", text: "Steer refused: idle." }] },
+        },
+      ],
+    });
+    return Effect.gen(function* () {
+      yield* reply(wrote.threads);
+      yield* reply(failed.threads);
+      yield* reply(refused.threads);
+      assert.deepStrictEqual([...wrote.sent, ...failed.sent], []);
+      assert.strictEqual(refused.sent.length, 1);
+    });
+  });
 });
 
 describe("nukoDeliverBotReply to threads that are not Bots", () => {
@@ -848,31 +855,51 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
   });
 
   // Regression for a87c89fef1
+  it.effect("a87c89fef1 leaves a linked Bot to its watch", () => {
+    const linkedBot = world({
+      messages: [
+        fromLinked({
+          linkedSender: {
+            environmentId: mac,
+            threadId: macThread,
+            title: "Example Church",
+            nukoBot: {},
+          },
+        }),
+        answer("Done."),
+      ],
+    });
+    let calls = 0;
+    return withLinkedSender(
+      Effect.gen(function* () {
+        yield* reply(linkedBot.threads);
+        assert.strictEqual(calls, 0);
+      }),
+      () => Effect.sync(() => void (calls += 1)),
+    );
+  });
+
+  // Regression for #215
   it.effect(
-    "a87c89fef1 leaves a linked Bot to its watch and the Bot's own linked worker to the Bot",
+    "#215 sends the Bot's own worker, here or on a linked machine, none of its closing text",
     () => {
-      const linkedBot = world({
-        messages: [
-          fromLinked({
-            linkedSender: {
-              environmentId: mac,
-              threadId: macThread,
-              title: "Example Church",
-              nukoBot: {},
-            },
-          }),
-          answer("Done."),
-        ],
-      });
-      const ownWorker = world({ messages: [fromLinked(), answer("Done.")] });
-      let calls = 0;
+      const pushed: Array<NukoLinkedBotReply> = [];
       return withLinkedSender(
         Effect.gen(function* () {
-          yield* reply(linkedBot.threads);
-          yield* reply(ownWorker.threads);
-          assert.strictEqual(calls, 0);
+          const alex = { ...fromOwner, id: "message-owner-steer" };
+          for (const text of [
+            "Use the second box.",
+            "**A worker:** Use the second box.\n\nAlex, your account is ready.",
+          ])
+            for (const others of [[], [alex]]) {
+              const local = world({ messages: [fromBot(worker), ...others, answer(text)] });
+              yield* reply(local.threads);
+              assert.deepStrictEqual(local.sent, []);
+              yield* reply(world({ messages: [fromLinked(), ...others, answer(text)] }).threads);
+            }
+          assert.deepStrictEqual(pushed, []);
         }),
-        () => Effect.sync(() => void (calls += 1)),
+        (linkedReply) => Effect.sync(() => void pushed.push(linkedReply)),
         macThread,
       );
     },

@@ -29,6 +29,8 @@ import { Button } from "../../components/ui/Button";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { cn } from "../../lib/cn"; // nuko:
+import { useAnswerGuard } from "../nuko/useAnswerGuard"; // nuko:
 
 const TITLE = msg("Feedback for the T3 team");
 const LOCK_SYMBOL: AppSymbolName = { ios: "lock", android: "lock" };
@@ -84,6 +86,7 @@ function PendingFeedbackRequest(props: {
     serverEnvironment.answerFeedbackRequest.permissionAtom(props.environmentId),
   );
   const [submitting, setSubmitting] = useState(false);
+  const guard = useAnswerGuard(props.item.id); // nuko:
   const [error, setError] = useState<string | null>(null);
   const [includeConversation, setIncludeConversation] = useState(false);
   // Two taps can land before a re-render; this guard is synchronous.
@@ -106,7 +109,7 @@ function PendingFeedbackRequest(props: {
       inFlight.current = false;
       setSubmitting(false);
     });
-    if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
+    if (result._tag === "Success" || isAtomCommandInterrupted(result)) return result; // nuko:
     pipe(
       squashAtomCommandFailure(result),
       (failure) => feedbackRequestFailureMessage(failure, m),
@@ -152,19 +155,24 @@ function PendingFeedbackRequest(props: {
           <T>Only someone who can run agents on this machine can send or decline it.</T>
         </Text>
       ) : null}
-      <Button
-        label={gt`Send`}
-        tone="primary"
-        fullWidth
-        disabled={submitting || !canAnswer}
-        onPress={() => void send("send")}
-      />
-      <Button
-        label={gt`Don't send`}
-        tone="text"
-        disabled={submitting || !canAnswer}
-        onPress={() => void send("decline")}
-      />
+      {/* nuko: dimmed while another request was just answered */}
+      <View className={cn("gap-3", guard.dimmed)}>
+        <Button
+          label={gt`Send`}
+          tone="primary"
+          fullWidth
+          disabled={submitting || !canAnswer}
+          accessibilityHint={guard.hint} // nuko:
+          onPress={() => guard.press(() => send("send"))}
+        />
+        <Button
+          label={gt`Don't send`}
+          tone="text"
+          disabled={submitting || !canAnswer}
+          accessibilityHint={guard.hint} // nuko:
+          onPress={() => guard.press(() => send("decline"))}
+        />
+      </View>
     </View>
   );
 }

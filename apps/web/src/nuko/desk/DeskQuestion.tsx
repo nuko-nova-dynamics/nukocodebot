@@ -283,7 +283,7 @@ export function DeskPendingQuestion(props: {
     ) : null;
 
   return (
-    <>
+    <div className="contents" data-nuko-request={`${request.requestId}:${shown.index}`}>
       <div className="flex flex-col gap-3" data-nuko-desk-question={request.requestId}>
         <Clamp open={details.open} lines={3} className="text-sm font-semibold text-foreground">
           <span dir={textDirection(question.question)}>{question.question}</span>
@@ -313,6 +313,6 @@ export function DeskPendingQuestion(props: {
         {...(back === null ? {} : { secondary: back })}
         dismiss={dismissButton}
       />
-    </>
+    </div>
   );
 }

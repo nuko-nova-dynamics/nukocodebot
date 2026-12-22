@@ -457,6 +457,7 @@ export function NukoDraftCard(props: {
       }
       data-nuko-question-card={props.questionId}
       data-nuko-draft-card={view.status}
+      data-nuko-request={`${props.questionId}:${replying ? "reply" : view.status}`}
       className={cn(
         "relative flex w-full max-w-xl min-w-0 flex-col gap-2 rounded-2xl border border-border/70 bg-card px-3 pt-3 pb-2 shadow-xs/5",
         dragging && "border-primary/60 ring-2 ring-primary/20",

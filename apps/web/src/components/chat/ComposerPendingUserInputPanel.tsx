@@ -24,6 +24,7 @@ import { cn, isMacPlatform } from "~/lib/utils";
 import { isEditableFocused } from "~/lib/editableFocus";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { isInSideChatPane } from "~/lib/sideChatPane";
+import { isLateKey } from "~/nuko/lateClick"; // nuko:
 import { ComposerBanner } from "./ComposerBanner";
 import ChatMarkdown from "../ChatMarkdown";
 
@@ -220,6 +221,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       if (!option) return;
       event.preventDefault();
       if (event.repeat) return;
+      if (isLateKey(event, optionsRef.current)) return; // nuko: it answered another part or request
       selectOptionFromShortcut(activeQuestion.id, option.value ?? option.label);
     };
     ownerDocument.addEventListener("keydown", handler);
@@ -303,6 +305,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                 if (event.key !== "Enter" && event.key !== " ") return;
                 event.preventDefault();
                 event.stopPropagation();
+                if (isLateKey(event.nativeEvent, event.currentTarget)) return; // nuko:
                 onDismiss(prompt.requestId);
               }}
             />

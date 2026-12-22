@@ -68,7 +68,10 @@ import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
 } from "@t3tools/contracts";
-import type { EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
+import type {
+  EnvironmentConnectionPresentation,
+  IndirectUploadRoute,
+} from "@t3tools/client-runtime/connection";
 import {
   executeAtomQuery,
   isAtomCommandInterrupted,
@@ -136,6 +139,7 @@ import {
 } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { nukoBotComposerPlaceholder } from "~/nuko/botUi/NukoBotChat"; // nuko:
 import { nukoQuestionPlaceholder } from "~/nuko/botUi/NukoQuestionCard"; // nuko:
+import { isLateKey } from "~/nuko/lateClick"; // nuko:
 import {
   getNukoAnswerChoice,
   nukoNotifyComposerTyping,
@@ -446,7 +450,10 @@ export interface ChatComposerHandle {
   attachmentLimitFor: (
     threadRef: ScopedThreadRef,
     file: Pick<File, "name" | "type">,
-  ) => { readonly maxBytes: number } | { readonly error: string } | null;
+  ) =>
+    | { readonly maxBytes: number; readonly indirectRoute: IndirectUploadRoute | null }
+    | { readonly error: string }
+    | null;
   /**
    * Adds a file on this machine by its path, only where the agent may read this machine's files
    * and its backend is known to share this disk. Null for another thread.
@@ -523,6 +530,7 @@ export interface ChatComposerProps {
   supportsAttachmentUploads: boolean;
   supportsQuestionAttachments: boolean;
   maxFileAttachmentBytes: number | null;
+  indirectUploadRoute: IndirectUploadRoute | null;
   routeKind: "server" | "draft";
   routeThreadRef: ScopedThreadRef;
   draftId: DraftId | null;
@@ -759,6 +767,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     supportsAttachmentUploads,
     supportsQuestionAttachments,
     maxFileAttachmentBytes,
+    indirectUploadRoute,
     routeKind,
     routeThreadRef,
     draftId,
@@ -1118,6 +1127,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       attachmentUploadsCapabilityKnown,
       supportsAttachmentUploads,
       maxFileAttachmentBytes,
+      indirectRoute: indirectUploadRoute,
     },
     m,
   );
@@ -1643,6 +1653,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? "queue" // nuko: Send answers the card; Steer stays the alternate action
       : settings.followUpBehavior;
   const activePendingUserInput = pendingUserInputs[0] ?? null;
+  // nuko: what Send answers: this part of a worker's question, or the Bot question the text is for
+  const nukoRequestSendAnswers = activePendingUserInput
+    ? `${activePendingUserInput.requestId}:${activePendingProgress?.questionIndex ?? 0}`
+    : composerDraft.nukoAnswer?.kind === "question"
+      ? composerDraft.nukoAnswer.questionId
+      : undefined;
   const isChoiceOnlyPendingQuestion =
     activePendingProgress?.activeQuestion?.allowCustomAnswer === false;
   const showComposerTopDrawer = pendingUserInputs.length > 0;
@@ -3204,6 +3220,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       if (!intent) return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (isLateKey(event, composerFormRef.current)) return; // nuko: it answered another part
       submitComposer(
         undefined,
         resolveComposerDispatchMode({
@@ -3384,6 +3401,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       readComposerSnapshot,
       applyPromptReplacement,
       submitComposer: (submitEvent, mode, intent) =>
+        isLateKey(event, composerFormRef.current) || // nuko: it answered another part or request
         submitComposer(submitEvent, mode, intent, {
           fromShortcut: true,
           ctrlEnter:
@@ -3917,6 +3935,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       attachmentTargetKey,
       attachmentDraftTarget,
       fileStagingLimit,
+      indirectUploadRoute,
       existingAttachmentNames: activeEditingQueuedAttachments?.map(
         ({ attachment }) => attachment.name,
       ),
@@ -4641,11 +4660,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         if (!composerBelongsToThread(threadRef)) return null;
         // Images are compressed during intake, so only the app ceiling applies before reading.
         if (classifyComposerAttachmentFile(file) !== "file") {
-          return { maxBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES };
+          return { maxBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES, indirectRoute: null };
         }
         return fileStagingLimit === null
           ? { error: gt`This server does not support file attachments.` }
-          : { maxBytes: fileStagingLimit };
+          : { maxBytes: fileStagingLimit, indirectRoute: indirectUploadRoute };
       },
       attachLocalFilePathToThread: (threadRef, path) => {
         if (speechInput.freezesEditor || !composerBelongsToThread(threadRef)) return null;
@@ -4917,6 +4936,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       addComposerAttachments,
       stageComposerAttachments,
       fileStagingLimit,
+      indirectUploadRoute,
       gt,
       addComposerFoldersStable,
       canInsertComposerText,
@@ -5049,6 +5069,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerForm = (
     <form
       ref={composerFormRef}
+      data-nuko-request={nukoRequestSendAnswers} // nuko:
       onSubmit={submitComposerStable}
       onKeyDown={(event) => {
         if (

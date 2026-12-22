@@ -1,3 +1,4 @@
+import { noteAnswer, resetAnswerGuardForTests } from "@t3tools/client-runtime/nuko/answer-guard";
 import {
   EnvironmentId,
   ThreadId,
@@ -138,6 +139,7 @@ vi.mock("react-native", () => ({
   Pressable: (p: {
     children?: ReactNode;
     accessibilityLabel?: string;
+    accessibilityHint?: string;
     accessibilityRole?: string;
     accessibilityState?: { checked?: boolean };
     disabled?: boolean;
@@ -148,6 +150,7 @@ vi.mock("react-native", () => ({
       role={p.accessibilityRole === "checkbox" ? "checkbox" : undefined}
       aria-checked={p.accessibilityState?.checked}
       aria-label={p.accessibilityLabel}
+      aria-description={p.accessibilityHint}
       disabled={p.disabled}
       onClick={p.onPress}
     >
@@ -352,6 +355,7 @@ function mountComposer(threadId: ThreadId, options?: { readonly renderCards?: bo
 }
 
 afterEach(() => {
+  resetAnswerGuardForTests();
   mocks.answers.length = 0;
   mocks.dismissals.length = 0;
   mocks.resetAnswerHandler();
@@ -857,6 +861,56 @@ describe("Multiple-choice cards on mobile", () => {
     } finally {
       act(() => root.unmount());
       vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("A question while another request was just answered", () => {
+  it("can be read in full, says why it waits, and takes its answer on a later tap", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const threadId = ThreadId.make("bot-mobile-sleeping");
+    mocks.setLiveState({
+      threadId,
+      proposals: [],
+      saves: [],
+      questions: [
+        { ...makeCard("card-z", "Ship tonight?", "2026-12-04T01:00:00.000Z"), unanchored: true },
+      ],
+    });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      act(() =>
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <NukoComposerQuestionCards
+              environmentId={envId}
+              botThreadId={threadId}
+              maxHeight={{ value: 400 } as never}
+            />
+          </RegistryContext.Provider>,
+        ),
+      );
+      const yes = () => container.querySelector<HTMLButtonElement>('[aria-label="Yes"]')!;
+      const hint = () => yes().getAttribute("aria-description");
+      const before = yes();
+      expect(hint()).toBeNull();
+      act(() => noteAnswer("another-request", Promise.resolve(true)));
+      expect(container.textContent).toContain("Ship tonight?");
+      expect(yes().closest("[aria-hidden]")).toBeNull();
+      expect(hint()).toContain("You just answered another request");
+      act(() => yes().click());
+      act(() => yes().click());
+      expect(mocks.answers).toEqual([]);
+      await act(() => vi.advanceTimersByTimeAsync(500));
+      expect(yes()).toBe(before);
+      expect(hint()).toBeNull();
+      await act(async () => yes().click());
+      expect(mocks.answers).toHaveLength(1);
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
     }
   });
 });

@@ -29,6 +29,7 @@ export function DecisionOption(props: {
   readonly muted?: boolean;
   readonly faded?: boolean;
   readonly disabled?: boolean;
+  readonly hint?: string | undefined;
   readonly onPick?: (() => void) | undefined;
 }) {
   const gt = useGT();
@@ -52,6 +53,7 @@ export function DecisionOption(props: {
     <Pressable
       accessibilityRole={checkbox ? "checkbox" : "button"}
       accessibilityLabel={spoken}
+      accessibilityHint={props.hint}
       accessibilityState={{
         disabled: props.disabled === true || props.onPick === undefined,
         ...(checkbox ? { checked: props.ticked === true } : { selected: props.chosen === true }),

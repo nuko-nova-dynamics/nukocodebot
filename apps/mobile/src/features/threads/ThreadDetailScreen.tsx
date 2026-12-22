@@ -2,6 +2,7 @@ import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { BotWorkerRequests } from "../bots/BotWorkerRequests";
 import { NukoApprovalLapses } from "../nuko/approvalRules/NukoApprovalRuleActions"; // nuko:
 import { NukoThreadBoxStrip } from "../nuko/boxes/NukoBoxBadge"; // nuko:
+import { nukoComposerSpace } from "../nuko/composerSpace"; // nuko:
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
@@ -225,6 +226,7 @@ import {
   selectPendingAcknowledgedMessages,
 } from "./pending-thread-feed";
 import { PendingApprovalCard } from "./PendingApprovalCard";
+import { noteReply } from "../nuko/useAnswerGuard"; // nuko:
 import { ComposerErrorNotice } from "./ComposerErrorNotice";
 import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
 import { FreshSessionNotice } from "./FreshSessionNotice";
@@ -1392,7 +1394,12 @@ function ThreadDetailBody(
     if (overlay === null) return;
     const row = measure(composerRowRef);
     contentInsetEndAdjustment.set(
-      overlay.height + (row === null ? 0 : composerRowHeight.get() - row.height),
+      // nuko: the row's height is still 0 when a chat opens and this runs before the composer
+      nukoComposerSpace({
+        overlayHeight: overlay.height,
+        rowHeight: row?.height ?? null,
+        animatedRowHeight: composerRowHeight.get(),
+      }),
     );
   };
   useAnimatedReaction(
@@ -1682,6 +1689,9 @@ function ThreadDetailBody(
     // Runs only once the send path has validated the draft and is about to deliver it, so an
     // empty submit, a queued-message edit, or `/feedback` leaves approvals alone.
     const approvalsToDecline = props.activePendingApprovals;
+    // nuko: a message that declines counts as an answer, so the next request sleeps.
+    const decline: typeof props.onRespondToApproval = (requestId, decision, feedback) =>
+      noteReply(requestId, props.onRespondToApproval(requestId, decision, feedback));
     // nuko: hold a draft whose card was already answered elsewhere until the owner picks a target.
     if (nukoAnswerTarget?.kind === "answered" || nukoAnswerTarget?.kind === "loading") return null;
     // nuko: typed words answer a waiting question card instead of going out as a message.
@@ -1708,13 +1718,13 @@ function ThreadDetailBody(
                 );
                 return false;
               }
-              return (await sendApprovalFeedback(feedbackTarget, text, props.onRespondToApproval))
+              return (await sendApprovalFeedback(feedbackTarget, text, decline))
                 ? ("responded" as const)
                 : false;
             }
             return (
               props.respondingApprovalId === null &&
-              (await declinePendingApprovals(approvalsToDecline, props.onRespondToApproval)) &&
+              (await declinePendingApprovals(approvalsToDecline, decline)) && // nuko:
               !scope.aborted &&
               // A draft edited or pasted into during the decline isn't what the user sent.
               stillSendable?.() !== false &&

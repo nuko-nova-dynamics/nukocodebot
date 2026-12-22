@@ -238,6 +238,7 @@ const candidateFromLinkedRead = (input: {
     routineResultKind: null,
     routineHandedOff: false,
     finalReportText: extracted.finalReportText,
+    unclearFollowUp: extracted.unclearFollowUp,
   };
 };
 
@@ -551,6 +552,7 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
       routineResultKind: input.routineResultKind,
       routineHandedOff,
       finalReportText: extracted.finalReportText,
+      unclearFollowUp: extracted.unclearFollowUp,
     };
 
     if (botOwnedLaunch) return null;

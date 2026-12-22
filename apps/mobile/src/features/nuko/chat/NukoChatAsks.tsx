@@ -61,7 +61,7 @@ function BotCard(props: { readonly children: ReactNode }) {
 
 function AskCard(props: {
   readonly item: Item;
-  readonly onAnswer: (about: string, answer: string) => void;
+  readonly onAnswer: (about: string, answer: string | null) => void;
   readonly onOpen: (thread: Shell) => void;
 }) {
   const gt = useGT();
@@ -247,6 +247,10 @@ export function NukoChatAsks(props: { readonly botRef: ScopedThreadRef }) {
           item={open}
           onOpen={push}
           onAnswer={(about, answer) => {
+            if (answer === null) {
+              setSaid((current) => current.filter((entry) => entry.key !== askKey(open)));
+              return;
+            }
             setHeld(open);
             setTimeout(() => {
               setSaid((current) => [

@@ -34,6 +34,7 @@ import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import { nukoTypedSkills } from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -1563,28 +1564,29 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
         const register = Effect.fn("register")(function* (suffix: string, owned: boolean) {
           const added: Array<string> = [];
           yield* setUserTools(ThreadId.make(`thread-opencode-${suffix}`), {
-            servers: [
-              {
-                name: "reports",
-                transport: { type: "stdio", command: "reports-mcp", args: [], env: [] },
-              },
-            ],
+            servers: ["hangs", "reports"].map((name) => ({
+              name,
+              transport: { type: "stdio" as const, command: `${name}-mcp`, args: [], env: [] },
+            })),
           });
-          yield* openHarness({
+          const opened = yield* openHarness({
             suffix,
             ...(owned ? { exitCode: Effect.never } : {}),
             sdk: {
               mcp: {
-                add: async ({ name }: { name: string }) => (
-                  added.push(name),
-                  ok({ [name]: { status: "connected" } })
-                ),
+                add: async ({ name }: { name: string }) => {
+                  added.push(name);
+                  if (name === "hangs") await new Promise<never>(() => {});
+                  return ok({ [name]: { status: "connected" } });
+                },
               },
             },
-          });
+          }).pipe(Effect.forkScoped);
+          yield* TestClock.adjust("10 seconds");
+          yield* Fiber.join(opened);
           return added;
         });
-        assert.deepEqual(yield* register("mcp-owned", true), ["t3-code", "reports"]);
+        assert.deepEqual(yield* register("mcp-owned", true), ["t3-code", "hangs", "reports"]);
         assert.deepEqual(yield* register("mcp-ext", false), []);
 
         const enabled = yield* Ref.make(true);
@@ -2575,6 +2577,38 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
       const call = yield* Queue.take(calls);
       assert.equal(call.command, "triage");
       assert.equal(call.arguments, `inbox\n\n${rules}`);
+    }),
+  );
+
+  // nuko: a prompt can open with text its author did not write.
+  it.effect("runs a leading command only when the message's author typed it", () =>
+    Effect.gen(function* () {
+      const names = ["triage", "git.review", "git/review", "123", "_private", "レビュー"];
+      const commands: Array<string> = [];
+      const prompts: Array<string> = [];
+      const { thread } = yield* openHarness({
+        suffix: "native-command-author",
+        sid: "native-command-author",
+        sdk: { command: { list: async () => ok(names.map((name) => ({ name }))) } },
+        session: {
+          command: async (input: { command: string }) => (commands.push(input.command), ok(true)),
+          promptAsync: async (input: { parts?: ReadonlyArray<{ text?: string }> }) => (
+            prompts.push(input.parts?.[0]?.text ?? ""),
+            ok(true)
+          ),
+        },
+      });
+      const added = names.map((name) => `/${name} inbox`);
+      const by = (text: string, nukoAddedLength: number) => ({
+        nukoTypedSkills: nukoAddedLength > 0 ? [] : nukoTypedSkills({ text }),
+        nukoAddedLength,
+      });
+      const turn = yield* thread.startTurn(added[0]!, by(added[0]!, added[0]!.length));
+      yield* turn.awaitStarted();
+      for (const text of added.slice(1)) yield* turn.steer(text, by(text, text.length));
+      assert.deepEqual([commands, prompts], [[], added]);
+      for (const text of added) yield* turn.steer(text, by(text, 0));
+      assert.deepEqual(commands, names);
     }),
   );
 

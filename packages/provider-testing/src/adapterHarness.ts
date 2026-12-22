@@ -1,6 +1,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  ChatAttachmentId,
+  ChatImageAttachment,
   CheckpointId,
   MessageId,
   type ModelSelection,
@@ -21,6 +23,7 @@ import {
   type ProviderInteractionMode,
   ThreadId,
 } from "@t3tools/contracts";
+import { nukoTypedSkills } from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -90,6 +93,93 @@ const runtimePolicy = (
   ...overrides,
 });
 
+// nuko: added text that names no command or skill, so every adapter must send it unchanged.
+export const NUKO_PLAIN_TEXT =
+  "ls /tmp && cp /opt/a.sh /tmp/b; curl -s http://localhost:3000/api?x=1 > /ws; GET /api, echo $PWD, [$HOME](https://example.org/docs)";
+
+// nuko: short messages, many of which also appear inside the commands of the text added around them.
+const NUKO_SHORT_MESSAGES = [
+  "go",
+  "a",
+  "/",
+  "$",
+  "goal",
+  "oal",
+  "l",
+  "plan",
+  "Rules",
+  "now",
+  "Run",
+  ".",
+  "",
+  "/tmp",
+  "$5",
+  "/goal",
+  "$goal",
+  "/plan",
+  "$plan now",
+  "go /goal go",
+  "Run /goal go",
+  "why /plan and $goal?",
+];
+// Commands come first and last, so finding the message by its text would land inside one.
+const NUKO_ADDED_COMMANDS =
+  'Run /goal go, then $goal now. [Thread "Skills like /goal and $plan in Bot turns" on x] Done. /plan a / $ go. Say "/goal", (/plan) or [/goal go]. Rules: $plan, $goal, /plan and /goal';
+
+/** nuko: each short message, alone and with a recalled line after it, among added parts that all hold commands. */
+export const NUKO_SHORT_TURNS = NUKO_SHORT_MESSAGES.flatMap((message) =>
+  ["", `Recalled: ${NUKO_ADDED_COMMANDS}`].flatMap((recalled) => {
+    const text = [message, recalled].filter((part) => part !== "").join("\n\n");
+    return text === "" ? [] : [{ message, recalled, text }];
+  }),
+).map(({ message, recalled, text }, id) => ({
+  id,
+  message,
+  recalled,
+  text,
+  options: {
+    nukoTypedSkills: nukoTypedSkills({ text: message }),
+    nukoAddedLength: text.length - message.length,
+    nukoSessionInstructions: `Rules ${id}: ${NUKO_ADDED_COMMANDS}`,
+    appContext: [{ key: "app", text: `Note ${id}: ${NUKO_ADDED_COMMANDS}` }],
+    runtimePolicy: {
+      workspace: {
+        folders: [{ name: "/goal go", path: "/plan", isGitRepository: false }],
+        extraRoots: [],
+      },
+    },
+  },
+}));
+
+/** nuko: whether `sent` holds the author's text unchanged, on lines of its own. */
+export const nukoHoldsOwnText = (sent: string, own: string) =>
+  own === "" || `\n${sent}\n`.includes(`\n${own}\n`);
+
+/**
+ * nuko: the commands and skills in `text` that an agent reading these sigils could start. It asks
+ * no product code, and is wider than any agent we know: a sigil and a whole name, not in a path.
+ */
+export const nukoLiveMentions = (text: string, sigils: string): ReadonlyArray<string> =>
+  [...text.matchAll(/(?<![\w/-])([/$])(goal|plan)(?![\w/-])/gu)].flatMap(([, sigil, name]) =>
+    sigils.includes(sigil!) ? [name!] : [],
+  );
+
+export const nukoCapturedWindow = (accessibleText: string, mimeType = "image/png") =>
+  ChatImageAttachment.make({
+    type: "image",
+    id: ChatAttachmentId.make("thread-window-12345678-1234-1234-1234-123456789abc"),
+    name: "window.png",
+    mimeType,
+    sizeBytes: 4,
+    source: {
+      kind: "snap-shot",
+      capturedAt: "2026-08-24T11:00:00.000Z",
+      appName: "Terminal",
+      windowTitle: "zsh",
+      accessibleText,
+    },
+  });
+
 export const turnMessage = (
   text: string,
   overrides: Partial<ProviderAdapter.ProviderAdapterTurnMessage> = {},
@@ -106,6 +196,9 @@ export const turnMessage = (
   ...(overrides.carriedSteerMessageIds === undefined
     ? {}
     : { carriedSteerMessageIds: overrides.carriedSteerMessageIds }),
+  ...(overrides.nukoTypedSkills === undefined
+    ? {}
+    : { nukoTypedSkills: overrides.nukoTypedSkills, nukoAddedLength: overrides.nukoAddedLength }), // nuko:
 });
 
 export const appThread = (input: {
@@ -211,6 +304,9 @@ export interface StartTurnOptions {
   readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
   readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
   readonly inlineContextLength?: number;
+  readonly nukoTypedSkills?: ReadonlyArray<string>;
+  readonly nukoAddedLength?: number;
+  readonly nukoSessionInstructions?: string; // nuko:
   readonly nativeThreadHasTurns?: boolean;
   readonly restartContinuationOfRunId?: RunId;
   readonly carriedSteerMessageIds?: ReadonlyArray<MessageId>;
@@ -241,6 +337,8 @@ export interface TurnHandle {
       readonly messageId?: MessageId;
       readonly requeuedIfUnread?: boolean;
       readonly providerTurnId?: ProviderTurnId;
+      readonly nukoTypedSkills?: ReadonlyArray<string>;
+      readonly nukoAddedLength?: number; // nuko:
       readonly modelSelection?: ModelSelection;
       readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
     },
@@ -759,6 +857,12 @@ export const open = Effect.fn("AdapterHarness.open")(function* (
             ...(turnOptions.carriedSteerMessageIds === undefined
               ? {}
               : { carriedSteerMessageIds: turnOptions.carriedSteerMessageIds }),
+            ...(turnOptions.nukoTypedSkills === undefined
+              ? {}
+              : {
+                  nukoTypedSkills: turnOptions.nukoTypedSkills,
+                  nukoAddedLength: turnOptions.nukoAddedLength,
+                }), // nuko:
           }),
           modelSelection: turnModel,
           runtimePolicy: turnPolicy,
@@ -766,6 +870,9 @@ export const open = Effect.fn("AdapterHarness.open")(function* (
           ...(turnOptions.inlineContextLength === undefined
             ? {}
             : { inlineContextLength: turnOptions.inlineContextLength }),
+          ...(turnOptions.nukoSessionInstructions === undefined
+            ? {}
+            : { nukoSessionInstructions: turnOptions.nukoSessionInstructions }), // nuko:
           ...(turnOptions.nativeThreadHasTurns === undefined
             ? {}
             : { nativeThreadHasTurns: turnOptions.nativeThreadHasTurns }),
@@ -869,7 +976,15 @@ export const open = Effect.fn("AdapterHarness.open")(function* (
                     runId: input.runId,
                     providerThread: refreshProviderThread(),
                     providerTurnId,
-                    message: turnMessage(steerText, { messageId }),
+                    message: turnMessage(steerText, {
+                      messageId,
+                      ...(steerOptions.nukoTypedSkills === undefined
+                        ? {}
+                        : {
+                            nukoTypedSkills: steerOptions.nukoTypedSkills,
+                            nukoAddedLength: steerOptions.nukoAddedLength,
+                          }), // nuko:
+                    }),
                     ...(steerOptions.requeuedIfUnread === undefined
                       ? {}
                       : { requeuedIfUnread: steerOptions.requeuedIfUnread }),

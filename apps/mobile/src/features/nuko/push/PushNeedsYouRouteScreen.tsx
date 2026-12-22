@@ -72,6 +72,7 @@ function RequestReview(props: { readonly target: PushRequest; readonly openThrea
   const question = asked?.question ?? pending.question;
   return (
     <NeedsYouRow
+      key={requestId}
       item={{
         key: requestId,
         bot,

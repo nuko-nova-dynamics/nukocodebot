@@ -83,11 +83,13 @@ describe("video thumbnails", () => {
       new AbortController().signal,
     );
     await vi.advanceTimersByTimeAsync(15_000);
+    expect(await next).toBe(frame);
+    expect(first.release).not.toHaveBeenCalled(); // nuko: a slow file may still arrive
+    await vi.advanceTimersByTimeAsync(30_000); // nuko:
     expect(await stuck).toBeNull();
     expect(first.generateThumbnailsAsync).not.toHaveBeenCalled();
     expect(subscriptions[0]!.remove).toHaveBeenCalledTimes(1);
     expect(first.release).toHaveBeenCalledTimes(1);
     expect(file.dispose).toHaveBeenCalledTimes(1);
-    expect(await next).toBe(frame);
   });
 });

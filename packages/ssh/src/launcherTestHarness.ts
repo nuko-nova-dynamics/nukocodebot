@@ -11,7 +11,41 @@ import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
+import { build, type Rolldown } from "vite-plus"; // nuko:
 import { launchOrReuseRemoteServer, type RemoteT3RunnerOptions } from "./tunnel.ts";
+
+// nuko: the release's helper, built from the current source each time this file loads and kept
+// only in memory. A launch starts it many times, and starting it from source took most of a test.
+const helperEntry = "\0ssh-launcher-test-helper";
+const helperBuild = (await build({
+  configFile: false,
+  logLevel: "error",
+  root: NodeURL.fileURLToPath(new URL("../", import.meta.url)),
+  plugins: [
+    {
+      name: "ssh-launcher-test-helper",
+      resolveId: (id) => (id === helperEntry ? id : null),
+      load: (id) =>
+        id === helperEntry
+          ? `
+import * as Effect from "effect/Effect";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { Command } from "effect/cli";
+import { sshHelperCommand } from ${JSON.stringify(NodeURL.fileURLToPath(new URL("../../../apps/server/src/cli/sshHelper.ts", import.meta.url)))};
+await Effect.runPromise(Command.runWith(sshHelperCommand, { version: "1.2.3" })(process.argv.slice(2)).pipe(Effect.provide(NodeServices.layer)));
+`
+          : null,
+    },
+  ],
+  ssr: { noExternal: true },
+  build: {
+    ssr: true,
+    write: false,
+    minify: false,
+    rolldownOptions: { input: helperEntry, output: { codeSplitting: false } },
+  },
+})) as Rolldown.RolldownOutput;
+const helperCode = helperBuild.output[0].code;
 
 // Capture exactly the script sent over SSH, then run it with fake remote commands.
 export const captureLauncherFor = Effect.fn("test.captureLauncher")(function* (
@@ -229,16 +263,7 @@ PATH=/usr/bin:/bin exec ps "$@"`,
       const version = NodePath.join(home, ".nuko/runtime/versions/1.2.3");
       NodeFS.mkdirSync(version, { recursive: true });
       NodeFS.writeFileSync(NodePath.join(version, ".install-complete"), "1.2.3");
-      NodeFS.writeFileSync(
-        NodePath.join(home, "helper.ts"),
-        `
-import * as Effect from "effect/Effect";
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import { Command } from "effect/cli";
-import { sshHelperCommand } from ${JSON.stringify(NodePath.join(root, "apps/server/src/cli/sshHelper.ts"))};
-await Effect.runPromise(Command.runWith(sshHelperCommand, { version: "1.2.3" })(process.argv.slice(2)).pipe(Effect.provide(NodeServices.layer)));
-`,
-      );
+      NodeFS.writeFileSync(NodePath.join(home, "helper.mjs"), helperCode); // nuko:
       NodeFS.writeFileSync(
         NodePath.join(version, "t3"),
         `#!/bin/sh
@@ -246,8 +271,8 @@ set -eu
 if [ "$1" = --version ]; then printf 1.2.3; exit; fi
 [ "$1" = __ssh-helper ]
 case "$2" in
-  update-remaining) printf 'marker %s\\n' "$(cat "$HOME/clock")" >> "$HOME/events"; exec "$TEST_REAL_NODE" --require "$HOME/clock.cjs" "$HOME/helper.ts" "$2" "$3" ;;
-  home-owned | owner-elsewhere) exec "$TEST_REAL_NODE" "$HOME/helper.ts" "$2" "$3" ;;
+  update-remaining) printf 'marker %s\\n' "$(cat "$HOME/clock")" >> "$HOME/events"; exec "$TEST_REAL_NODE" --require "$HOME/clock.cjs" "$HOME/helper.mjs" "$2" "$3" ;;
+  home-owned | owner-elsewhere) exec "$TEST_REAL_NODE" "$HOME/helper.mjs" "$2" "$3" ;; # nuko: built above
   runtime-port | pick-port | wait-ready) exec "$HOME/bin/test-node" - "$3" ;;
   *) exit 1 ;;
 esac

@@ -37,6 +37,7 @@ export interface MemoryMatch {
   readonly scope?: MemoryScope | undefined;
   /** Who stated or confirmed this memory, when present. */
   readonly source?: string | undefined;
+  readonly said?: string | undefined;
   /** False when this memory's scope does not apply to the current query. */
   readonly applicable?: boolean | undefined;
   /** Set when the line no longer describes now; turns leave it out, a search ranks it last. */
@@ -528,7 +529,7 @@ export function buildSupersededResolver(
 export function mergeRecalls(
   recalls: ReadonlyArray<EngineRecall>,
   keep: "all" | "current" = "all",
-  acceptCurrent?: (match: MemoryMatch) => boolean,
+  accept?: (match: MemoryMatch) => boolean,
   nowMs?: number,
 ): RecallResult {
   const groups = recalls.flatMap(({ groups }) => groups);
@@ -545,7 +546,7 @@ export function mergeRecalls(
       }),
     ),
     [],
-    acceptCurrent,
+    accept,
   );
   return {
     matches:
@@ -562,6 +563,7 @@ export function mergeRecalls(
               }),
             ),
             current,
+            accept,
           ),
     unavailable: recalls.flatMap(({ unavailable }) => unavailable),
   };

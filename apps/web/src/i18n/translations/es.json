@@ -3066,6 +3066,24 @@
     ]
   ],
   "5906e2d9c2a37c35": ["'", ["name"], "' supera el límite de adjuntos de ", ["size"], "."],
+  "ba3ab98175c29df9": [
+    "'",
+    ["name"],
+    "' exceeds the ",
+    ["limit"],
+    " MB attachment limit over Nuko Connect. Connect over LAN or Tailscale to attach files up to ",
+    ["directLimit"],
+    " GB."
+  ],
+  "41bbc658cf19dbe0": [
+    "'",
+    ["name"],
+    "' supera el límite de adjuntos de ",
+    ["limit"],
+    " MB en esta conexión. Conéctate por LAN o Tailscale para adjuntar archivos de hasta ",
+    ["directLimit"],
+    " GB."
+  ],
   "b4761d662bed1fc9": "No se puede bifurcar desde la última respuesta.",
   "2cab5cc58b8bf952": "No se han comprobado las versiones de las herramientas del dispositivo.",
   "faf9a54c3da0cfa0": "Device hub",
@@ -3568,6 +3586,7 @@
   "b194c0c461e28712": ["Comentarios enviados a OpenAI.\n\nID del hilo: `", ["feedbackId"], "`"],
   "a1dbcb6bfbe48af8": ["No se pudieron enviar los comentarios a OpenAI.\n\n", ["errorMessage"]],
   "4f6f8b15315d1da7": "Se produjo un error.",
+  "24d9cbd49d4a3685": "La conexión se cortó antes de que esto terminara.",
   "99176868269d7231": "Más",
   "768276567a03861e": "Resolver",
   "9d8419ae066f8832": "Reordenar",
@@ -6740,22 +6759,10 @@
     ["product"],
     ". ¿No fuiste tú? Revísalo."
   ],
-  "90cc5d5cf1ea1132": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " dispositivo se conectó"],
-        "other": [["count"], " dispositivos se conectaron"]
-      }
-    ],
-    " a través de ",
-    ["product"],
-    ". ¿No fuiste tú? Revísalos."
-  ],
+  "b5ef4c7c55e99c7d": [["devices"], " connected through ", ["product"], ". Not you? Review them."],
   "941b1f45b9de79b4": "Revisar",
-  "c9ae01efe6a2940b": ["Un dispositivo quiere conectarse a ", ["environmentLabel"]],
-  "ea9f59d3a7aa3392": [["device"], ". Apruébalo solo si muestra el código ", ["code"], "."],
+  "3358c66feca6fbd3": [["device"], " wants to connect to ", ["environmentLabel"]],
+  "8349daddf75bf599": ["Approve only if it shows code ", ["code"], "."],
   "24cb27df6ff1c9fc": "Aprobar",
   "72291148e8383f9f": "No se pudo aprobar el dispositivo",
   "1b724aa461039271": "Denegar",
@@ -8807,6 +8814,7 @@
   "d76787f796274a3c": ["¿Desfijar el hilo \"", ["title"], "\"?"],
   "6695b76e97426e7a": "Esto sacará el hilo de tu sección de fijados.",
   "705d2c620bd5c963": "Hilo eliminado, pero falló la navegación",
+  "4c0c891c91aca1dd": "No se pudo marcar el hilo como no leído",
   "e7948a6f2bea1555": "No se pudo deshacer el archivado",
   "99a1e8b0fadf39c2": "Este hilo es el único vinculado a este worktree:",
   "82c8341b89d7abbf": "¿Eliminar también el worktree?",
@@ -12032,6 +12040,7 @@
   "d0cb6c38a4897276": "Este archivo es demasiado grande para mostrarlo completo. Los recuentos incluyen todos los cambios.",
   "0b4cc8a51ae0f25f": "Contraer todas las carpetas",
   "da8a86d407f89058": "Expandir todas las carpetas",
+  "9e0d01a5e08c6f0a": "Esta línea es demasiado larga para los lectores de pantalla. Desactiva el ajuste de línea para leerla.",
   "7e23a7462deca63c": "Eliminado",
   "9aea542ec6a53fc9": "Añadido",
   "3f2254956e8df58c": "Mostrar el código fuente de Mermaid",
@@ -12120,6 +12129,16 @@
       {
         "one": [["formatted"], " columna"],
         "other": [["formatted"], " columnas"]
+      }
+    ]
+  ],
+  "09f1f528b665c4e2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["[blob: ", ["count"], " byte]"],
+        "other": ["[blob: ", ["count"], " bytes]"]
       }
     ]
   ],
@@ -12372,6 +12391,10 @@
   "aaf2510c07249f3b": "La ruta lleva a una ubicación fuera del espacio de trabajo.",
   "18f26fa9b4f77e2a": "No se pudo acceder a la carpeta del espacio de trabajo.",
   "623482ca8f86ccef": "No se pudo acceder al archivo ni leerlo. Puede que falte o que no sea accesible.",
+  "f05f9e7ce750bfdf": [
+    ["path"],
+    " cambió en disco mientras lo editabas. Ábrelo de nuevo para elegir qué versión conservar."
+  ],
   "ae5369a4ed8ad286": "Cargando el archivo",
   "e94ce5cca0d498b3": "Cargar de todos modos",
   "f1437ead1647b865": "No se pudo cargar el archivo. Ciérralo y vuelve a intentarlo.",
@@ -12583,7 +12606,15 @@
   "9d82ebf35bfb4043": "Aquí no ha pasado nada todavía.",
   "72676bb6ee0259c2": "Estado",
   "b41dac24853bef0c": "Participación",
-  "5bcb1854d06fdb27": [["hidden"], " ocultos"],
+  "eeb78eea8e8a26a5": [
+    [
+      "hidden",
+      "plural",
+      {
+        "other": [["hidden"], " ocultos"]
+      }
+    ]
+  ],
   "e339f34bb2e4ad66": "Cualquiera",
   "2b234896c0ffea22": [
     [
@@ -13531,7 +13562,16 @@
       }
     ]
   ],
-  "ddadb39f4b251309": [["count"], "+ archivos"],
+  "4b385e7de73cb88a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], "+ archivos"],
+        "other": [["count"], "+ archivos"]
+      }
+    ]
+  ],
   "f192df1431dc553d": ["visto en ", ["app"]],
   "b220feac2662ad6e": "vistos",
   "5ed25b84783d8069": "Estas marcas se guardan aquí, no en el host",
@@ -16252,7 +16292,7 @@
     "."
   ],
   "366db3049be070cc": "Expuesto en todas las interfaces.",
-  "e296d3b314d1ec4c": "Limitado a esta máquina.",
+  "6279f84ceadef81d": "Only this machine can connect, plus your own devices when Nuko Connect is on.",
   "792ac45bbfe850bd": "Esta conexión no puede ver ni cambiar la exposición de red.",
   "95fdc73f6ac30759": "El acceso remoto ya está configurado. Cambia la exposición de red donde se inicia el servidor.",
   "a85d67300d52c648": "Solo esta máquina puede conectarse. Reinicia con un host que no sea de loopback para el emparejamiento remoto.",
@@ -17206,6 +17246,7 @@
   "8c876bf61f962449": "Muestra un mensaje siguiente previsto en el cuadro de mensaje vacío tras un turno, en los proveedores que lo admiten. Tab lo usa en la web y el escritorio, y Espacio en el móvil. Cada uno es una solicitud extra en caché de tu plan. Los hilos abiertos pueden necesitar reiniciarse para aplicar un cambio.",
   "ab8c13ed56c1c28b": "Sugerir el siguiente prompt",
   "bfe8496c33b2169d": "Compactación en segundo plano",
+  "c15d41d3be84322f": "Nuko handles HTTP MCP sign-in. Sign in again here if you signed in elsewhere. Once Nuko knows the tools, Claude starts command servers on first use. To start a server every session, use Settings → Tools. Changes apply when the agent restarts.",
   "889c35cc22f62748": "Pasarela MCP",
   "a9a30551ce8c448f": "Hosts de dispositivos Simlock",
   "852caba091be79ab": "En un Mac, clona los nuevos worktrees desde un checkout en caché en la carpeta de inicio de T3 en lugar de escribir cada archivo. Usa el checkout normal de Git cuando no puede. Al desactivarlo se elimina la caché.",
@@ -18666,7 +18707,6 @@
   "4289aa2fe13992f5": "Idioma",
   "3ac964c639e5b2de": "Formato de hora",
   "652e3e4292197762": "Solo cuando un hilo te necesita",
-  "6145fbf6d9cfc811": "Nuko Connect join requests",
   "6a994710fa6038b8": "Notificaciones en la app",
   "34e6a30e96e3a25c": "Agrupación de proyectos",
   "c1ad7ceaf68ebad5": "Orden de proyectos",
@@ -20246,6 +20286,7 @@
   "66029954dc3532cb": "Servidores MCP",
   "1ed037385c0ab77b": "Servidores de este proyecto",
   "c05d6d0dace18dc4": "Solo los agentes que trabajan en este proyecto los reciben.",
+  "e3dc3aec2178d44a": "Iniciar con cada sesión de Claude",
   "a9a28873cfcc18bd": "Estos servidores se aplican a todo el entorno. Selecciona Todos los proyectos para cambiarlos.",
   "87fb3f6be3f8e816": ["Revocar la aprobación de ", ["tool"]],
   "f0636125267e255b": ["No se pudo cerrar la sesión en ", ["server"]],
@@ -20273,7 +20314,6 @@
   "0462bb0803bc46c8": "Local",
   "4fb23f60717d69d3": "HTTP sin cifrar",
   "500ee9f256ddaf2f": "Certificado no confiable",
-  "b342281878b243fd": "Nuko couldn't verify the MCP server's TLS certificate when checking for sign-in. If you use a private CA, set NODE_EXTRA_CA_CERTS to its PEM file and restart the Nuko server.",
   "eb18941d08cbd941": "Inaccesible",
   "56f2dbd498ad43c7": "No se pudo contactar con él para comprobar si requiere inicio de sesión.",
   "6e26e63dc5feafca": "Usa encabezados",
@@ -20282,7 +20322,7 @@
   "599789f783e8fee1": "Sin inicio de sesión",
   "9eac33b5dfe37339": "No necesita iniciar sesión. Todos los agentes lo reciben.",
   "c81395b5770debd2": "No necesita iniciar sesión. Todos los agentes de este proyecto lo reciben.",
-  "df44fd2648fe2216": "Se ejecuta en esta máquina; los agentes lo inician ellos mismos.",
+  "ad480c858a398334": "Se ejecuta en esta máquina.",
   "87f474254f5564fe": "Desactivado en la configuración.",
   "d7bf7c4fdd617190": "Comprobando tus servidores MCP…",
   "0b5843cf39b250c2": "No se pudieron comprobar tus servidores MCP",
@@ -22380,6 +22420,9 @@
   "eeb1387135b7fac1": "Se agotó el tiempo de espera de la sesión autenticada tras el arranque.",
   "aee0d3fc14ca731a": "Introduce un token de emparejamiento para continuar.",
   "819c3ca502415a0b": "El entorno local está desactivado.",
+  "56bad31fa5eab8ba": "The rule was not saved.",
+  "60846ed4b323df0b": "The rule was not saved. Open the thread to check, or try again.",
+  "cc467700dd6911fe": "The worker has not confirmed your answer yet",
   "79183ccad52902e4": "Entrada de la terminal",
   "44d5235a44eca3e1": "Historial de desplazamiento de la terminal",
   "b10c32722fb81062": ["Diapositiva ", ["number"]],
@@ -22557,8 +22600,6 @@
   "f86e7e678621647e": "No se pudo añadir el equipo",
   "8b883c038d6b98a6": "No se pudo rechazar el equipo",
   "d87189f4efe88d9a": "Inténtalo de nuevo en un momento.",
-  "4d30d274d7a5936c": "Add machine to Nuko Connect?",
-  "4b59a0a1df5b5f1f": "Review",
   "cd54512f1e4f9f95": "Equipos que esperan unirse",
   "e68641b96cc3941d": [
     "Visto desde ",
@@ -23361,6 +23402,10 @@
   "af82430ae1f4707a": "Recibe una notificación cuando una máquina solicite unirse. Si descartas la notificación o rechazas la solicitud, se silenciarán las notificaciones durante 24 horas.",
   "01a419e11bbdf6df": "Añadir máquina",
   "db97f5806fa2df30": "Nombre declarado",
+  "6145fbf6d9cfc811": "Nuko Connect join requests",
+  "b342281878b243fd": "Nuko couldn't verify the MCP server's TLS certificate when checking for sign-in. If you use a private CA, set NODE_EXTRA_CA_CERTS to its PEM file and restart the Nuko server.",
+  "4d30d274d7a5936c": "Add machine to Nuko Connect?",
+  "4b59a0a1df5b5f1f": "Review",
   "c855d0b989254d34": [
     "Reported: ",
     {
@@ -23918,6 +23963,7 @@
   "c6cc0ba30e36e9fa": "Actividad del sistema · Notificación del sistema",
   "8c5d71a623ab4169": "Actividad del sistema · Actividad en segundo plano",
   "29a0ef2e54ca8aec": "Actividad del sistema · Compactación del contexto",
+  "c09e0c422b37dfff": [["count"], " more"],
   "51414a3775da96a0": "Running",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",
@@ -24382,7 +24428,12 @@
   "04e5bf4b9b7ce3b8": "Tiene un mensaje de invitado",
   "372cc27a0f17fce0": "Te pregunta algo",
   "1b7c524fccf06537": "Te necesitan",
+  "674019ef96b258f5": "This button just changed. Click or press again to use it.",
   "ecbe60943980c872": "aún no ha buscado actualizaciones",
+  "5df205afd1dc987d": "Your answer did not reach the worker",
+  "93b44d6e0b4296c5": "It may still be waiting. Open the thread to check.",
+  "bbcf1355f1553d46": "Your answer may not have gone through",
+  "4311e9da3ec167bf": "Open the thread to check, or try again.",
   "4b6d01a576252f2a": "Abre Nuko en la app de escritorio para usar la vista previa integrada.",
   "40946aebdbe91b05": "No se cargó el inicio de sesión de Nuko Connect. Comprueba tu conexión y vuelve a intentarlo.",
   "2b6768c717799568": "Conectando con Nuko Connect",
@@ -24665,7 +24716,6 @@
   "0b339a272b71174f": "Nuko aún no reconoce esta condición. Se puede guardar, pero puede que no coincida a menos que el runtime la proporcione.",
   "b1aa7f0e5d4a5f24": "Los agentes también informan por su cuenta de los problemas que encuentran en Nuko, como una herramienta de T3 que falla.",
   "f1f8762549f54817": "Comparte un hilo con un invitado que lo ve en directo en un navegador y envía mensajes que tú apruebas. Inicia sesión en Nuko Connect para usar enlaces de invitado.",
-  "a3d68aefd6a5c38c": "Agents reach HTTP MCP servers through Nuko, which signs them in and keeps the sign-in out of the agent's config. Servers signed in elsewhere sign in again here. Open threads switch over when their agent restarts.",
   "f8573eb12b9709a1": [
     "Share a thread with a guest who follows in a browser and sends messages you approve. Needs Nuko Connect: sign in and link this machine in",
     " ",
@@ -24842,7 +24892,6 @@
   "555a2fd34dbe7b9c": "Consulta a Grok Build el uso de tu cuenta con la clave de API que diste a Nuko.",
   "d7e79e6b5b571d4b": "Nuko cannot show limits for ChatGPT connections. View your usage in ChatGPT, or use a Codex CLI subscription login to see limits here.",
   "5d6c1ddca1dade9f": "Entorno",
-  "83056c02103998af": "No se pudo aprobar esta solicitud",
   "b1ccc504b90fad9d": "Solicitud aprobada, pero la regla no se guardó",
   "519752c238eb6174": "Aprobada, y se guardó una regla para la próxima vez",
   "89e4c5c259270e26": "Editar regla",
@@ -24897,9 +24946,6 @@
   "17894372adb439a9": "Añadir regla",
   "a34e3943096fcdfd": "Solo un dispositivo que puede cambiar los ajustes puede añadir o editar reglas.",
   "721e2bfd10f8bd14": "No se pudieron actualizar las reglas de aprobación",
-  "e2cddb8992fe0309": "Recommended",
-  "92ebcea9ed9a3625": "Send it",
-  "9c86c5a43dea8e7c": "Discard it",
   "4bd91fe7a9ced9c6": "Saved to memory",
   "c57dada4c69c8cc2": ["Suggestion from ", ["name"]],
   "cbac6a59ac4d66d2": "Changes to its instructions",
@@ -25282,7 +25328,6 @@
   "8023339b50b840a9": ["Pregunta: ", ["question"]],
   "7fe71aca8a6f731a": "Descartar pregunta",
   "36b4db9a66848337": "Dismiss",
-  "cd42349c1ff887e4": "Something else",
   "13ef0f12bf2c7b9a": ["Answered by ", ["name"]],
   "0db63416fa1a188e": ["Answered by ", ["name"], ". Waiting for the Bot."],
   "1bbca67735093132": [["name"], "'s answer did not reach the Bot."],
@@ -25324,7 +25369,6 @@
       }
     ]
   ],
-  "7ba304df92bea820": ["Handling an approval: ", ["title"]],
   "7cda14a9e8aaefb0": "Stopped",
   "55a6c05d1e9b90fb": "Se detuvo. Abre su chat para ver qué falló.",
   "f4d4483a48cbef00": [
@@ -25335,8 +25379,6 @@
     " is working…"
   ],
   "bc975d9ae412d9e4": "New message",
-  "c9c3590863143853": ["and ", ["count"], " more"],
-  "96d9ec7c52e6d56d": "Stopped. Open its chat to see what failed.",
   "1acc10c693475d05": "La máquina del Bot",
   "c831431c28a962c5": "Desfijar",
   "d8efb431c88cac4b": "Fijar",
@@ -25348,13 +25390,6 @@
   "45efdb7c1d96be2e": "Copiar ID de la conversación",
   "b986c0982880f74e": "La barra lateral de Bots aún se está cargando",
   "c7e57412c22fa661": "No se pudo guardar la barra lateral de Bots",
-  "146af13f35ad0a48": "May I change my instructions?",
-  "7a3e441305f799c8": ["Approve routine: ", ["title"]],
-  "3e939c0ebbcb481a": ["Needs your input: ", ["title"]],
-  "830cf437f48bfe74": ["Your step: ", ["task"]],
-  "f8f745a50f4800a4": ["Approve: ", ["title"]],
-  "f1538fd40d991f7a": ["Guest message: ", ["title"]],
-  "a7f4c7f15b1d5ff2": ["Question about: ", ["title"]],
   "01eed713ceced2ae": "No se pudo cambiar el modelo del Bot",
   "b6235e42480fefd9": ["Checking this Bot's tools on ", ["provider"], "…"],
   "ded7f81226573348": ["Couldn't check this Bot's tools on ", ["provider"], ": ", ["error"]],
@@ -25423,7 +25458,6 @@
   "f9649beeafec6e58": "Seguir usando instaboxes para su trabajo nuevo",
   "6a77dacb8b08077b": "Seguir usando instaboxes en este proyecto",
   "80f48b43a49cbd81": "Dejar de usar instaboxes",
-  "3ef6ddaaf9da3575": "Bots",
   "c217dc5d1a28d92c": "Inicio",
   "137bdeba9d9fb504": "Aún no hay Bots",
   "79883c3019d76eec": "Un Bot mantiene un chat contigo y lanza hilos por ti. Crea uno para empezar.",
@@ -25438,7 +25472,6 @@
   "1d14756c198f2f4b": "Rechazado",
   "8e4dcfa37c997fac": "Descartado",
   "8a1ae8e114974461": "Descartar",
-  "b62f112a3b0d75ae": [["name"], ": ", ["answer"]],
   "1cfa1348897a7559": ["Respondiste a ", ["name"]],
   "1559d08dd752146e": "Enviado de nuevo",
   "d9802316d50bf810": "Desactualizado: las instrucciones cambiaron",
@@ -26278,5 +26311,21 @@
       "t": "RelativeTime",
       "i": 1
     }
-  ]
+  ],
+  "e2cddb8992fe0309": "Recommended",
+  "92ebcea9ed9a3625": "Send it",
+  "9c86c5a43dea8e7c": "Discard it",
+  "cd42349c1ff887e4": "Something else",
+  "7ba304df92bea820": ["Handling an approval: ", ["title"]],
+  "c9c3590863143853": ["and ", ["count"], " more"],
+  "96d9ec7c52e6d56d": "Stopped. Open its chat to see what failed.",
+  "146af13f35ad0a48": "May I change my instructions?",
+  "7a3e441305f799c8": ["Approve routine: ", ["title"]],
+  "3e939c0ebbcb481a": ["Needs your input: ", ["title"]],
+  "830cf437f48bfe74": ["Your step: ", ["task"]],
+  "f8f745a50f4800a4": ["Approve: ", ["title"]],
+  "f1538fd40d991f7a": ["Guest message: ", ["title"]],
+  "a7f4c7f15b1d5ff2": ["Question about: ", ["title"]],
+  "3ef6ddaaf9da3575": "Bots",
+  "b62f112a3b0d75ae": [["name"], ": ", ["answer"]]
 }

@@ -386,7 +386,12 @@ export function DraftMailEditorFields(props: {
   const m = useMessages();
   const labels = useRecipientLabels();
   const { camera, captureMedia } = useComposerCamera();
-  const [copies, setCopies] = useState(props.mail.cc.length > 0 || props.mail.bcc.length > 0);
+  const [copies, setCopies] = useState(
+    props.mail.cc.length > 0 ||
+      props.mail.bcc.length > 0 ||
+      props.pending.cc !== "" ||
+      props.pending.bcc !== "",
+  );
   const mailboxes =
     useEnvironmentQuery(
       props.fromLocked

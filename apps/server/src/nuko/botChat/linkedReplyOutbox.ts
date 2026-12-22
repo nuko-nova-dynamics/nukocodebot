@@ -19,6 +19,7 @@ const Entry = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
   text: Schema.String,
+  whole: Schema.optional(Schema.Boolean),
   requestId: Schema.String,
   firstAt: Schema.Number,
   attempts: Schema.Number,
@@ -62,7 +63,9 @@ export const makeLinkedReplyOutbox = Effect.fn("Nuko.makeLinkedReplyOutbox")(fun
             ),
           ),
         );
-  let entries: ReadonlyMap<string, Entry> = new Map(Object.entries(stored));
+  let entries: ReadonlyMap<string, Entry> = new Map(
+    Object.entries(stored).filter(([, entry]) => entry.whole !== true),
+  );
   const inFlight = new Set<string>();
 
   const save = Effect.fn("Nuko.saveLinkedReplies")(function* (next: Map<string, Entry>) {

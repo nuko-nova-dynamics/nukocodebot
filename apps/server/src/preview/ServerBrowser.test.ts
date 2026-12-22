@@ -30,7 +30,13 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import {
+  chromium,
+  type Browser,
+  type BrowserContext,
+  type CDPSession,
+  type Page,
+} from "playwright-core";
 import { beforeEach, expect, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
@@ -3147,6 +3153,33 @@ it.live("a click on a native select offers its options to the viewer and takes i
   ).pipe(Effect.provide(layer)),
 );
 
+it.live("a select in a same-origin frame is offered where the viewer sees it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const frame = `<body style='margin: 0'><select style='position: absolute; left: 10px; top: 20px; width: 100px; height: 20px'><option>One</option><option selected>Two</option></select>`;
+      const { viewer, click, output, evaluate } = yield* realSelectPage(
+        `<iframe style="position: absolute; left: 20px; top: 30px; width: 300px; height: 200px; border: 5px solid; padding: 0; transform: scale(2); transform-origin: 0 0" srcdoc="${frame}"></iframe>
+        <iframe sandbox style="position: absolute; left: 20px; top: 500px; width: 300px; height: 200px; border: 0" srcdoc="${frame}"></iframe>`,
+      );
+      yield* click(100, 100);
+      const offers = yield* output("selectMenu");
+      expect(offers, "the frame's select is mapped into the streamed viewport").toEqual([
+        expect.objectContaining({ selectedIndex: 1, x: 50, y: 80, width: 200, height: 40 }),
+      ]);
+      yield* viewer.input({ type: "selectMenu", id: offers[0]!.id, index: 0 });
+      expect(
+        yield* evaluate(
+          `document.querySelector("iframe").contentDocument.querySelector("select").value`,
+        ),
+      ).toBe("One");
+      yield* click(80, 535);
+      expect(yield* output("selectMenu"), "an opaque-origin frame keeps the native press").toEqual(
+        [],
+      );
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.live("a select that page handlers leave empty or unopenable offers no menu", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -4156,6 +4189,118 @@ it.effect("a popup that loaded before it was adopted reports success", () =>
       expect(event.snapshot.navStatus).toMatchObject({ url: "http://localhost:5173/popup" });
     }),
   ).pipe(Effect.provide(layer)),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+  "a page nobody watches stops painting until an agent or a viewer needs it",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const chromiumBrowser = yield* Effect.acquireRelease(
+          Effect.promise(() => chromium.launch({ headless: true })),
+          (launched) => Effect.promise(() => launched.close()),
+        );
+        const context = yield* Effect.promise(() => chromiumBrowser.newContext());
+        realContextOverride = context;
+        const sessions = vi.spyOn(context, "newCDPSession");
+        const now = vi.spyOn(Date, "now").mockReturnValue(0);
+        yield* Effect.addFinalizer(() => Effect.sync(() => now.mockRestore()));
+        const { browser, broker, tabId } = yield* ready;
+        const page = context.pages()[0]!;
+        yield* Effect.promise(() =>
+          page.setContent(`<button onclick="document.title += 'clicked'">Go</button><p>old</p>
+          <select disabled><option>a<option>b</select>
+          <script>
+            const news = document.querySelector("p");
+            let changes = 0;
+            document.addEventListener("visibilitychange", async () => {
+              const current = ++changes;
+              for (let frame = 1; !document.hidden && current === changes; frame++) {
+                await new Promise(requestAnimationFrame);
+                if (frame === 10) news.textContent = "new";
+              }
+            });
+          </script>`),
+        );
+        const becomes = (state: "hidden" | "visible") =>
+          Effect.promise(() =>
+            page.evaluate(`new Promise((resolve, reject) => {
+            const check = () => document.visibilityState === "${state}" && resolve();
+            document.addEventListener("visibilitychange", check);
+            check();
+            setTimeout(() => reject(new Error("The page is not ${state}.")), 5_000);
+          })`),
+          );
+        const leaveAlone = Effect.gen(function* () {
+          now.mockReturnValue(now() + 2 * 60_000);
+          yield* TestClock.adjust("1 minute");
+          yield* becomes("hidden");
+        });
+        yield* leaveAlone;
+
+        // Many pages show their news some frames after their return, and an agent must see it.
+        expect(
+          yield* broker.invoke({
+            scope,
+            tabId,
+            operation: "evaluate",
+            input: { expression: `document.querySelector("p").textContent` },
+          }),
+        ).toBe("new");
+        yield* leaveAlone;
+
+        // This click expires while the page wakes up. Sent late, it would act twice after a retry.
+        const click = { scope, tabId, operation: "click", input: { x: 20, y: 18 } } as const;
+        yield* broker.invoke<void>({ ...click, timeoutMs: 250 }).pipe(Effect.flip);
+        yield* leaveAlone;
+        // Chromium never answers a click on a page that does not paint.
+        yield* broker.invoke(click);
+        expect(yield* Effect.promise(() => page.title())).toBe("clicked");
+        yield* leaveAlone;
+
+        // Its clock includes the wake-up, which takes 500 ms here, so 400 ms are left for the dropdown.
+        const cdp = yield* Effect.promise(
+          () => sessions.mock.results[0]!.value as Promise<CDPSession>,
+        );
+        let elapsed = 0;
+        const clock = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+        yield* Effect.addFinalizer(() => Effect.sync(() => clock.mockRestore()));
+        const send = cdp.send.bind(cdp);
+        const wake = vi.spyOn(cdp, "send").mockImplementationOnce((method, params) => {
+          elapsed += 500;
+          return send(method, params);
+        });
+        const dropdown = page.locator("select");
+        const firstStep = vi.spyOn(dropdown, "evaluate");
+        const locate = vi.spyOn(page, "locator").mockReturnValue(dropdown);
+        const select = { locator: "select", values: ["b"] };
+        yield* broker
+          .invoke<void>({ scope, tabId, operation: "select", input: select, timeoutMs: 900 })
+          .pipe(Effect.flip);
+        for (const spy of [locate, wake, clock]) spy.mockRestore();
+        expect(firstStep.mock.calls.map(([, , options]) => options?.timeout)).toEqual([400]);
+        yield* leaveAlone;
+
+        const viewer = yield* browser.attachViewer(viewerInput(tabId, false));
+        yield* becomes("visible");
+        yield* viewer.setPaused(true);
+        yield* leaveAlone;
+        yield* viewer.setPaused(false);
+        yield* becomes("visible");
+        yield* viewer.setPaused(true);
+        yield* leaveAlone;
+
+        // This page never answers, so the wake-up takes its full 2 seconds. A navigation with next to
+        // no time left would open the page after the agent gave up.
+        yield* Effect.promise(() => page.evaluate("void setTimeout(() => { for (;;); })"));
+        const goto = vi.spyOn(page, "goto");
+        const next = { url: "http://localhost:1/", readiness: "none" };
+        yield* broker
+          .invoke<void>({ scope, tabId, operation: "navigate", input: next, timeoutMs: 2_500 })
+          .pipe(Effect.exit);
+        expect(goto.mock.calls[0]?.[1]?.timeout).not.toBe(1);
+      }),
+    ).pipe(Effect.provide(layer)),
 );
 
 it.live(

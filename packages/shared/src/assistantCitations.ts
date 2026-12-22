@@ -86,7 +86,10 @@ export function assistantCitationsToPlainText(prompt: string): string {
   });
 }
 
-export function expandAssistantCitationsForProvider(prompt: string): string {
+export function expandAssistantCitationsForProvider(
+  prompt: string,
+  nukoQuote = (quoted: string) => quoted, // nuko: rewrites text the author did not type
+): string {
   const matches = collectAssistantCitations(prompt);
   if (matches.length === 0) return prompt;
   const citations: { id: string; citation: AssistantCitation }[] = [];
@@ -98,7 +101,16 @@ export function expandAssistantCitationsForProvider(prompt: string): string {
     if (!id) {
       id = `assistant-quote-${citations.length + 1}`;
       idsBySource.set(match.source, id);
-      citations.push({ id, citation: match.citation });
+      const { text: quoted, prefix, suffix } = match.citation;
+      citations.push({
+        id,
+        citation: {
+          ...match.citation,
+          text: nukoQuote(quoted),
+          prefix: nukoQuote(prefix),
+          suffix: nukoQuote(suffix),
+        },
+      }); // nuko: `nukoQuote`
     }
     text += `${prompt.slice(cursor, match.start)}[${id}]`;
     cursor = match.end;

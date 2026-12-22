@@ -1,10 +1,17 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
+  createNukoBotsWorkerRequestsAtom,
   nukoDismissMessageVisit,
+  nukoNeedsYou,
+  nukoLinkedWorkerApprovalItems,
   type NukoNeedsYouItem,
+  nukoWorkerApprovalItems,
 } from "@t3tools/client-runtime/nuko/bot-chain";
+import { tapRequest } from "@t3tools/client-runtime/nuko/answer-guard";
+import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { part, plural, useGT } from "gt-react-native";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { View } from "react-native";
 
 import { RelativeTime } from "../../components/RelativeTime";
@@ -16,10 +23,23 @@ import { ThreadListSectionDivider } from "../threads/thread-list-items";
 import { THREAD_LIST_ROW_CONTENT_CLASS_NAME } from "../threads/thread-list-row-appearance";
 import { BotAvatar } from "../bots/BotAvatar";
 import { botRowAppearance } from "../bots/bot-row-appearance";
-import { threadEnvironment } from "../../state/threads";
+import {
+  botWorkerRequestsAtom,
+  environmentThreadShells,
+  threadEnvironment,
+} from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { questionsWaitingAtom } from "./botChat/botChatState";
+import {
+  type HeldDecision,
+  heldInRow,
+  holdDecision,
+  keepOpenRow,
+  type OpenRow,
+  openedInRow,
+} from "./home/heldDecision";
 import { nukoDecidesInPlace, NukoDecision } from "./home/NukoDecision";
-import { useNukoNeedsYouItems } from "./home/useNukoDecisions";
+import { routineApprovalsAtom } from "./routines/routinesState";
 
 type Pane = "screen" | "sidebar";
 
@@ -44,6 +64,11 @@ export function NukoBotTitle(props: {
       {title}
     </Text>
   );
+}
+
+function wakeDecision({ item, request }: HeldDecision) {
+  const id = item.questionId ?? request?.requestId;
+  if (id !== undefined) tapRequest(id);
 }
 
 function DismissMessageAction(props: {
@@ -86,24 +111,29 @@ export function NeedsYouRow(props: {
 }) {
   const gt = useGT();
   const appearance = botRowAppearance(props.pane, false);
-  const { bot, worker, kind } = props.item;
-  const detail = props.item.answerFailed // nuko: a card's answer that did not reach the Bot
-    ? props.item.question === undefined
+  const [opened, setOpened] = useState<HeldDecision | null>(null);
+  const nowOpened = openedInRow(opened, props.item, props.open);
+  if (nowOpened !== opened) setOpened(nowOpened);
+  const { shown: held, newer } = heldInRow(nowOpened, props.item);
+  const { item } = held;
+  const { bot, worker, kind } = item;
+  const detail = item.answerFailed // nuko: a card's answer that did not reach the Bot
+    ? item.question === undefined
       ? gt`Your answer did not reach it`
-      : gt`Answer did not reach it: ${{ question: props.item.question }}`
-    : (props.item.question ??
+      : gt`Answer did not reach it: ${{ question: item.question }}`
+    : (item.question ??
       (kind === "routine"
-        ? gt`Routine "${{ title: props.item.routine?.title ?? "" }}" waits for your OK`
+        ? gt`Routine "${{ title: item.routine?.title ?? "" }}" waits for your OK`
         : kind === "tools"
-          ? gt`${plural({ count: props.item.toolsCount ?? 1 }, { one: part`A skill or tool needs you`, other: part`${{ count: props.item.toolsCount ?? 1 }} skills or tools need you` })}`
+          ? gt`${plural({ count: item.toolsCount ?? 1 }, { one: part`A skill or tool needs you`, other: part`${{ count: item.toolsCount ?? 1 }} skills or tools need you` })}`
           : kind === "action"
-            ? props.item.waitingOn === undefined
+            ? item.waitingOn === undefined
               ? worker === null
                 ? gt`Waiting on you to finish a step`
                 : gt`${{ title: worker.title }} waits on you to finish a step`
               : worker === null
-                ? gt`Waiting on you: ${{ task: props.item.waitingOn }}`
-                : gt`${{ title: worker.title }} waits on you: ${{ task: props.item.waitingOn }}`
+                ? gt`Waiting on you: ${{ task: item.waitingOn }}`
+                : gt`${{ title: worker.title }} waits on you: ${{ task: item.waitingOn }}`
             : worker !== null
               ? kind === "approval"
                 ? gt`${{ title: worker.title }} needs an approval`
@@ -119,9 +149,7 @@ export function NeedsYouRow(props: {
                     : gt`Asks you something`));
   // A worker's approval opens the worker, where every choice the request offers is shown, and a
   // worker's wait opens the worker, which says what to do.
-  const inPlace = nukoDecidesInPlace(props.item);
-  const [everOpen, setEverOpen] = useState(props.open);
-  if (props.open && !everOpen) setEverOpen(true);
+  const inPlace = nukoDecidesInPlace(item);
   const opens = (kind === "approval" || kind === "action") && worker !== null ? worker : bot;
   return (
     <View>
@@ -130,7 +158,7 @@ export function NeedsYouRow(props: {
         interactionOpacity={appearance.interactionOpacity}
         className={appearance.className}
         accessibilityRole="button"
-        accessibilityLabel={[bot.title, detail, props.item.machine].filter(Boolean).join(", ")}
+        accessibilityLabel={[bot.title, detail, item.machine].filter(Boolean).join(", ")}
         {...(inPlace ? { accessibilityState: { expanded: props.open } } : {})}
         onPress={() => (inPlace ? props.onToggle() : props.onSelect(opens))}
       >
@@ -155,23 +183,48 @@ export function NeedsYouRow(props: {
                 numberOfLines={props.open ? undefined : 3}
               >
                 {detail}
-                {props.item.machine === undefined ? null : ` · ${props.item.machine}`}
+                {item.machine === undefined ? null : ` · ${item.machine}`}
               </Text>
             )}
           </View>
           <Text className={cn("shrink-0 text-xs", appearance.mutedForegroundClassName)}>
-            <RelativeTime timestamp={props.item.since} />
+            <RelativeTime timestamp={item.since} />
           </Text>
         </View>
       </RowPressable>
-      {inPlace && everOpen ? (
+      {inPlace && opened !== null ? (
         <View className={props.open ? undefined : "hidden"}>
-          <NukoDecision item={props.item} onOpen={() => props.onSelect(opens)} />
+          <NukoDecision
+            held={held}
+            onOpen={() => props.onSelect(opens)}
+            onShowNewer={
+              newer === null
+                ? null
+                : () => {
+                    wakeDecision(newer);
+                    setOpened(newer);
+                  }
+            }
+          />
         </View>
       ) : null}
-      <DismissMessageAction item={props.item} pane={props.pane} />
+      <DismissMessageAction item={item} pane={props.pane} />
     </View>
   );
+}
+
+const botsWorkerRequestsAtom = createNukoBotsWorkerRequestsAtom(botWorkerRequestsAtom);
+
+/** The current time, moved on when the next worker approval comes due. */
+function useNow(nextChangeAt: number | null) {
+  const [now, setNow] = useState(() => Date.now());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the clock is outside React: a row appears when the Bot's time to answer runs out
+  useEffect(() => {
+    if (nextChangeAt === null) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, nextChangeAt - Date.now()) + 50);
+    return () => clearTimeout(timer);
+  }, [nextChangeAt]);
+  return now;
 }
 
 /**
@@ -185,16 +238,36 @@ export function NukoNeedsYou(props: {
   readonly omitMessages?: boolean;
 }) {
   const gt = useGT();
-  const [chosenKey, setChosenKey] = useState<string | null>(null);
-  const [closed, setClosed] = useState(false);
-  const items = useNukoNeedsYouItems().items.filter(
-    (item) => !props.omitMessages || item.kind !== "message",
+  const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
+  const groups = groupBots(shells);
+  // Only machines with a Bot can hold a routine; sorted so the key is stable.
+  const environmentIds = [...new Set(groups.bots.map((bot) => bot.environmentId))].sort();
+  const approvals = useAtomValue(routineApprovalsAtom(JSON.stringify(environmentIds)));
+  const questionsWaiting = useAtomValue(questionsWaitingAtom(JSON.stringify(environmentIds)));
+  const workerRequests = useAtomValue(botsWorkerRequestsAtom(groups.bots));
+  const [nextChangeAt, setNextChangeAt] = useState<number | null>(null);
+  const [openRow, setOpenRow] = useState<OpenRow>("first");
+  const now = useNow(nextChangeAt);
+  const workerApprovals = nukoWorkerApprovalItems(groups, workerRequests, now);
+  const linkedApprovals = nukoLinkedWorkerApprovalItems(groups, shells, now);
+  const deadlines = [workerApprovals.nextChangeAt, linkedApprovals.nextChangeAt].filter(
+    (time) => time !== null,
   );
+  const deadline = deadlines.length === 0 ? null : Math.min(...deadlines);
+  if (deadline !== nextChangeAt) setNextChangeAt(deadline);
+  const items = nukoNeedsYou(
+    groups,
+    approvals,
+    [...workerApprovals.items, ...linkedApprovals.items],
+    questionsWaiting,
+  ).filter((item) => !props.omitMessages || item.kind !== "message");
+  const nextOpenRow = keepOpenRow(
+    openRow,
+    items.filter(nukoDecidesInPlace).map((item) => item.key),
+  );
+  if (nextOpenRow !== openRow) setOpenRow(nextOpenRow);
   if (items.length === 0) return null;
-  const inPlace = items.filter(nukoDecidesInPlace);
-  const openItem = closed
-    ? undefined
-    : (inPlace.find((item) => item.key === chosenKey) ?? inPlace[0]);
+  const openKey = typeof nextOpenRow === "string" ? null : nextOpenRow.key;
   return (
     <View>
       <ThreadListSectionDivider label={gt`Needs you`} pane={props.pane} />
@@ -203,10 +276,10 @@ export function NukoNeedsYou(props: {
           key={item.key}
           item={item}
           pane={props.pane}
-          open={item === openItem}
+          open={item.key === openKey}
           onToggle={() => {
-            setClosed(item === openItem);
-            setChosenKey(item.key);
+            wakeDecision(holdDecision(item));
+            setOpenRow(item.key === openKey ? "none" : { key: item.key });
           }}
           onSelect={props.onSelect}
         />

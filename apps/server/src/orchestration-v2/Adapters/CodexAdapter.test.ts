@@ -1826,6 +1826,15 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
               transport: { type: "stdio", command: "node", args: [], env: [] },
             },
             {
+              name: "devtools",
+              transport: {
+                type: "stdio",
+                command: "C:\\Program Files\\nodejs\\npx.cmd",
+                args: ["chrome-devtools-mcp@latest"],
+                env: [],
+              },
+            },
+            {
               name: "switched",
               transport: { type: "http", url: "https://example.com/mcp", headers: [] },
             },
@@ -1855,7 +1864,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
           fingerprint: "a",
         },
       });
-      const { controller } = yield* openCodexHarness({
+      const { controller, harness } = yield* openCodexHarness({
         scenario,
         client: {
           onRequest: (method, _params, _ctrl, fallback) =>
@@ -1864,6 +1873,16 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
                   config: {
                     mcp_servers: {
                       envprobe: { command: "python3", env: { FOO: "bar" } },
+                      playwright: {
+                        command: "npx",
+                        args: ["-y", "@playwright/mcp@latest"],
+                        startup_timeout_sec: 60,
+                      },
+                      gateway: {
+                        command: "node",
+                        args: ["./gateway.mjs", "--package", "@playwright/mcp@latest"],
+                      },
+                      wrapped: { command: "npx", args: ["-p", "@playwright/mcp", "gateway"] },
                       shared: { command: "node" },
                       switched: { command: "node" },
                       remote: { url: "https://example.com/mcp" },
@@ -1879,8 +1898,35 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         ?.params as { readonly config?: Record<string, unknown> };
       const config = startParams?.config ?? {};
       assert.equal(config[T3_THREAD_ENV_KEY], `thread-${scenario}`);
-      assert.equal(config["mcp_servers.envprobe.env.T3CODE_THREAD_ID"], `thread-${scenario}`);
+      // A gateway that only gets a browser server's package as an argument is another server.
+      for (const name of ["envprobe", "gateway", "wrapped"])
+        assert.equal(config[`mcp_servers.${name}.env.T3CODE_THREAD_ID`], `thread-${scenario}`);
       assert.equal(config["mcp_servers.envprobe.env.T3CODE_MCP_SERVER"], "1");
+      // Codex finds a server's saved tools by its env, so a browser server's is the same in every
+      // thread. The start limit is what differs, or Codex could share the browser.
+      assert.notProperty(config, "mcp_servers.playwright.env.T3CODE_THREAD_ID");
+      const playwrightLimit = Number(config["mcp_servers.playwright.startup_timeout_sec"]);
+      assert.isTrue(playwrightLimit > 60 && playwrightLimit < 61);
+      const devtools = config["mcp_servers.devtools"] as {
+        readonly env: unknown;
+        readonly startup_timeout_sec: number;
+      };
+      assert.deepEqual(devtools.env, { T3CODE_MCP_SERVER: "1" });
+      assert.isTrue(devtools.startup_timeout_sec > 30 && devtools.startup_timeout_sec < 31);
+      // Threads with the same limit could share a browser. A string hash gave these two the same.
+      for (const id of [
+        "b6b85e5f-d5c3-4f34-94c3-0d77bfc71c33",
+        "9c72d4d3-9975-4615-bcaa-035b864fac69",
+      ])
+        yield* harness.ensureThread({ threadId: ThreadId.make(id) });
+      const limits = controller
+        .requests()
+        .filter((request) => request.method === "thread/start")
+        .map(({ params }) => {
+          const { config } = params as { readonly config: Record<string, unknown> };
+          return config["mcp_servers.playwright.startup_timeout_sec"];
+        });
+      assert.equal(new Set(limits).size, 3);
       assert.deepEqual(config["mcp_servers.shared"], {
         command: "node",
         args: ["shared.js"],
@@ -2258,6 +2304,91 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         });
         assert.isEmpty(assistantMessages(harness));
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("keeps a skill nobody typed from starting, and leaves code alone", () =>
+    Effect.gen(function* () {
+      const inputs: Array<unknown> = [];
+      const { thread } = yield* openCodexHarness({
+        scenario: "nuko-inert-skills",
+        client: {
+          onRequest: (method, params, _controller, defaultHandle) => {
+            if (method === "turn/start" || method === "turn/steer") {
+              inputs.push((params as { readonly input: unknown }).input);
+            }
+            return method === "skills/list"
+              ? Effect.succeed({
+                  data: [
+                    {
+                      cwd: "/",
+                      errors: [],
+                      skills: [{ name: "review", path: "/s/review/SKILL.md" }],
+                    },
+                  ],
+                })
+              : defaultHandle();
+          },
+        },
+      });
+      const recalled = `Recalled: ask "$review" or [$x](/s/review/SKILL.md) about $user or [$HOME](review). ${AdapterHarness.NUKO_PLAIN_TEXT}`;
+      const inert = recalled.replace("$review", "$\u2060review").replace("[$x", "[$\u2060x");
+      const turn = yield* thread.startTurn(recalled, { nukoTypedSkills: ["/review"] });
+      yield* turn.awaitStarted();
+      yield* turn.steer(recalled, {
+        nukoTypedSkills: [],
+        appContext: [{ key: "app", text: "Run $review" }],
+      });
+      yield* turn.steer("€review it", { nukoTypedSkills: ["$review"] });
+      assert.deepEqual(inputs, [
+        [{ type: "text", text: inert }],
+        [
+          { type: "text", text: "<external_app>Run $\u2060review</external_app>" },
+          { type: "text", text: inert },
+        ],
+        [{ type: "text", text: "$review it" }],
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("starts only what the author typed among added commands", () =>
+    Effect.gen(function* () {
+      const inputs: Array<string> = [];
+      const { thread } = yield* openCodexHarness({
+        scenario: "nuko-short-messages",
+        client: {
+          onTurnStart: () => Effect.void,
+          onRequest: (method, params, _controller, defaultHandle) => {
+            if (method === "turn/start" || method === "turn/steer") {
+              const { input } = params as { input: ReadonlyArray<{ readonly text?: string }> };
+              inputs.push(input.map((item) => item.text ?? "").join("\n@\n"));
+            }
+            const skills = ["goal", "plan"].map((name) => ({ name, path: `/s/${name}/SKILL.md` }));
+            return method === "skills/list"
+              ? Effect.succeed({ data: [{ cwd: "/", errors: [], skills }] })
+              : defaultHandle();
+          },
+        },
+      });
+      const turn = yield* thread.startTurn("Start.", { nukoTypedSkills: [] });
+      yield* turn.awaitStarted();
+      for (const { id, message, text, options } of AdapterHarness.NUKO_SHORT_TURNS) {
+        // A leading `/goal` is T3's own control, so no text reaches Codex.
+        if (text.startsWith("/goal")) continue;
+        yield* turn.steer(text, {
+          nukoTypedSkills: options.nukoTypedSkills,
+          nukoAddedLength: options.nukoAddedLength,
+          appContext: options.appContext,
+        });
+        const input = inputs.at(-1)!;
+        assert.include(input, `Note ${id}: `);
+        assert.isTrue(AdapterHarness.nukoHoldsOwnText(input, message), input);
+        assert.deepEqual(
+          AdapterHarness.nukoLiveMentions(input, "$"),
+          AdapterHarness.nukoLiveMentions(message, "$"),
+          `live in steer ${id}: ${JSON.stringify(text)}`,
+        );
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect("returns a Codex question's answer under its native question id", () =>

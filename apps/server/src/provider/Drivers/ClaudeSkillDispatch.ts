@@ -14,7 +14,7 @@ export function hasClaudeSkillMention(text: string): boolean {
 export type ClaudeSkillTarget = Pick<ServerProviderSkill, "path" | "userInvocationOnly">;
 
 export interface ClaudeSkillDispatch {
-  /** The whole prompt with mentions as `/name`, or `undefined` when the mention opens it. */
+  /** The whole prompt with mentions as `/name`; when one opens it, only what Nuko added. nuko: */
   readonly leadingText: string | undefined;
   /** `/name` plus the trailing text, ready to be the message's last text block. */
   readonly commandText: string;
@@ -25,12 +25,17 @@ export function planClaudeSkillDispatch(
   skills: ReadonlyMap<string, ClaudeSkillTarget>,
   /** Mentions before this offset, such as inline handoff history, stay plain text. */
   mentionsFrom = 0,
+  /** nuko: text from here on is Nuko's, such as recall: no mentions, and never ARGUMENTS. */
+  mentionsTo = prompt.length,
+  /** nuko: where quoted mentions start; they stay plain text. */
+  quotedAt: ReadonlyArray<number> = [],
 ): ClaudeSkillDispatch | undefined {
   const mentions = [...prompt.matchAll(SKILL_MENTION_PATTERN)].flatMap((match) => {
     const name = match[2] ?? "";
     const skill = skills.get(name);
     const start = (match.index ?? 0) + (match[1]?.length ?? 0);
-    if (!skill || start < mentionsFrom) return [];
+    if (!skill || start < mentionsFrom || start >= mentionsTo || quotedAt.includes(start))
+      return []; // nuko:
     return [{ name, skill, start, end: (match.index ?? 0) + match[0].length }];
   });
   const last = mentions.at(-1);
@@ -53,12 +58,13 @@ export function planClaudeSkillDispatch(
   }
   promptWithInlineSlashes = `${promptWithInlineSlashes}${prompt.slice(cursor)}`.trimEnd();
 
-  const trailing = prompt.slice(last.end);
+  const trailing = prompt.slice(last.end, mentionsTo);
+  const added = prompt.slice(mentionsTo).trim(); // nuko:
   // Claude splits slash command names on whitespace, so separate immediate punctuation from `/name`.
   const commandSeparator = trailing.length > 0 && !/^\s/.test(trailing) ? " " : "";
   return {
     leadingText:
-      prompt.slice(0, last.start).trim().length > 0 ? promptWithInlineSlashes : undefined,
+      prompt.slice(0, last.start).trim().length > 0 ? promptWithInlineSlashes : added || undefined, // nuko: `added`
     commandText: `/${last.name}${commandSeparator}${trailing}`.trimEnd(),
   };
 }

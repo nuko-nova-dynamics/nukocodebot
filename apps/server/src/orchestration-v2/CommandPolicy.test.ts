@@ -226,6 +226,7 @@ it("queues Bot requests and automatic owner follow-ups separately while preservi
     deliveryIntent: "auto",
     text: "Another question",
     attachments: [],
+    creationSource: "web",
   } as const;
   const owner = { ...input, createdBy: "user" as const };
   assert.deepEqual(
@@ -255,6 +256,7 @@ it.each([
     assert.deepEqual(
       CommandPolicy.resolveMessageDispatch(projection, {
         createdBy: "user",
+        creationSource: "web",
         dispatchMode: { type: "start_immediately" },
         deliveryIntent,
         text,

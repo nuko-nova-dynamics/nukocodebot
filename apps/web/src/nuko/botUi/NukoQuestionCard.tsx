@@ -36,6 +36,7 @@ import {
   useComposerDraftStore,
 } from "~/composerDraftStore";
 import { isElectron } from "~/env";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useEnvironmentQuery } from "~/state/query";
@@ -189,6 +190,7 @@ function QuestionCard(props: {
   options: ReadonlyArray<NukoBotQuestionOption>;
   multiSelect: boolean;
 }) {
+  const ownerWindow = useOwnerWindow();
   const gt = useGT();
   const m = useMessages();
   const conversations = useNukoConversations();
@@ -296,7 +298,9 @@ function QuestionCard(props: {
       explicit: true,
     });
     focusComposer(
-      document.querySelector(`[data-nuko-question-card="${CSS.escape(props.questionId)}"]`),
+      ownerWindow.document.querySelector(
+        `[data-nuko-question-card="${CSS.escape(props.questionId)}"]`,
+      ),
     );
   };
   return (
@@ -304,6 +308,7 @@ function QuestionCard(props: {
       role="group"
       aria-label={gt`Question: ${{ question: props.question }}`}
       data-nuko-question-card={props.questionId}
+      data-nuko-request={props.questionId}
       className="flex w-full max-w-xl min-w-0 flex-col gap-1 rounded-2xl border border-border/70 bg-card px-2 pt-3 pb-2 shadow-xs/5"
     >
       <div className="flex items-start gap-2 px-2 pb-1">

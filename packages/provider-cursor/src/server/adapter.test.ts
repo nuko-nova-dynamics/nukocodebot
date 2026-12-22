@@ -1,4 +1,11 @@
 // oxlint-disable effecttsgo/node-builtin-import -- A loopback fake of Cursor's backend drives the real SDK.
+import {
+  NUKO_PLAIN_TEXT,
+  NUKO_SHORT_TURNS,
+  nukoCapturedWindow,
+  nukoHoldsOwnText,
+  nukoLiveMentions,
+} from "@t3tools/provider-testing/adapterHarness"; // nuko:
 import * as NodeHttp from "node:http";
 
 import { Agent, type InteractionUpdate } from "@cursor/sdk";
@@ -390,6 +397,88 @@ describe("CursorAdapter", () => {
           assert.deepInclude(completed.tokenUsage, contextFill);
         }
       }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
+  it.effect("[#62637] stops a run that keeps repeating its answer without turn-ended", () =>
+    Effect.gen(function* () {
+      let cancelled = false;
+      const { thread } = yield* openCursorHarness({
+        onSend: ({ emitDelta, agentId, runId }) =>
+          Effect.succeed({
+            agentId,
+            runId,
+            // Cursor's SDK resumes from its checkpoint whenever the stream drops before turn-ended,
+            // so each pass is a new step with no tool, prompt or steer behind it.
+            wait: Effect.gen(function* () {
+              for (let stepId = 0; stepId < 10 && !cancelled; stepId++) {
+                yield* emitDelta({ type: "step-started", stepId });
+                yield* emitDelta({ type: "text-delta", text: "The work is done." });
+                yield* emitDelta({ type: "step-completed", stepId, stepDurationMs: 1 });
+              }
+              return cursorRunResult(cancelled ? "cancelled" : "finished", { id: runId });
+            }),
+            cancel: Effect.sync(() => {
+              cancelled = true;
+            }),
+          }),
+      });
+      const { terminal } = yield* thread.turn("hi");
+      assert.isTrue(cancelled, "the run repeated its answer until the SDK gave up");
+      assert.equal(terminal.status, "completed");
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
+  it.effect("lets a run continue past its answer after turn-ended, a tool call or a steer", () =>
+    Effect.gen(function* () {
+      let cancelled = false;
+      const answered = yield* Deferred.make<void>();
+      const steered = yield* Deferred.make<void>();
+      const { thread } = yield* openCursorHarness({
+        onSend: ({ emitDelta, agentId, runId }) => {
+          let stepId = 0;
+          const answerTwice = Effect.gen(function* () {
+            for (let pass = 0; pass < 2; pass++) {
+              yield* emitDelta({ type: "step-started", stepId });
+              yield* emitDelta({ type: "text-delta", text: "The work is done." });
+              yield* emitDelta({ type: "step-completed", stepId: stepId++, stepDurationMs: 1 });
+            }
+          });
+          const call = {
+            callId: "read",
+            modelCallId: "model-call",
+            toolCall: { type: "read" as const, args: { path: "a.ts" } },
+          };
+          return Effect.succeed({
+            agentId,
+            runId,
+            wait: Effect.gen(function* () {
+              yield* answerTwice;
+              yield* emitDelta({ type: "turn-ended" });
+              yield* answerTwice;
+              yield* emitDelta({ type: "tool-call-started", ...call });
+              yield* emitDelta({ type: "tool-call-completed", ...call });
+              yield* answerTwice;
+              yield* Deferred.succeed(answered, undefined);
+              yield* Deferred.await(steered);
+              yield* answerTwice;
+              yield* emitDelta({ type: "turn-ended" });
+              return cursorRunResult("finished", { id: runId });
+            }),
+            steer: () =>
+              Deferred.succeed(steered, undefined).pipe(Effect.as("complete_delivered" as const)),
+            cancel: Effect.sync(() => {
+              cancelled = true;
+            }),
+          });
+        },
+      });
+      const turn = yield* thread.startTurn("hi");
+      yield* Deferred.await(answered);
+      yield* turn.steer("One more thing.");
+      const terminal = yield* turn.awaitTerminal();
+      assert.isFalse(cancelled);
+      assert.equal(terminal.status, "completed");
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 
   it.effect("fails standalone SDK transport diagnostics and compacts with SDK summarize", () =>
@@ -1855,7 +1944,7 @@ describe("CursorAdapter", () => {
               delivery: "message_text",
               detail: "Background command completed (exit 0): sleep 6",
               notification: {
-                source: { kind: "command" },
+                source: { kind: "command", commandCount: 1 },
                 outcome: "completed",
                 summary: 'Command "sleep 6" finished (exit 0)',
                 detail: "sleep 6",
@@ -1867,7 +1956,7 @@ describe("CursorAdapter", () => {
               delivery: "message_text",
               detail: "Background command completed (exit 1): sleep 8\n\nOutput: /terminals/8.txt",
               notification: {
-                source: { kind: "command" },
+                source: { kind: "command", commandCount: 1 },
                 outcome: "failed",
                 summary: 'Command "sleep 8" failed (exit 1)',
                 detail: "sleep 8",
@@ -2230,14 +2319,16 @@ describe("CursorAdapter", () => {
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const steered: Array<string> = [];
+        const sent: Array<string> = [];
         let cancelled = 0;
         let outcome: "complete_delivered" | "revert_to_followup" = "complete_delivered";
         const finished = yield* Deferred.make<ReturnType<typeof cursorRunResult>>();
 
         const { workspace, harness, thread } = yield* openCursorHarness({
           agentId: "native-cursor-steer",
-          onSend: ({ agentId }) =>
-            Effect.succeed({
+          onSend: ({ agentId, input }) => {
+            sent.push(typeof input.message === "string" ? input.message : input.message.text);
+            return Effect.succeed({
               agentId,
               runId: "native-cursor-steer-run",
               wait: Deferred.await(finished),
@@ -2254,7 +2345,8 @@ describe("CursorAdapter", () => {
                   steered.push(text);
                   return outcome;
                 }),
-            }),
+            });
+          },
         });
         assert.equal(harness.capabilities.turns.activeSteeringAcceptsAttachments, false);
 
@@ -2270,7 +2362,14 @@ describe("CursorAdapter", () => {
           yield* fileSystem.writeFileString(path.join(dir, "SKILL.md"), body);
         }
 
-        const turn = yield* thread.startTurn("Review the code.");
+        const turn = yield* thread.startTurn("Review the code.", {
+          attachments: [nukoCapturedWindow("ran /grill-me old", "image/tiff")],
+          nukoTypedSkills: [],
+          nukoSessionInstructions: "[Nuko Bot rules] Say /grill-me in /tmp",
+        });
+        assert.include(sent[0], "ran /\u2060grill-me old");
+        assert.include(sent[0], "[Nuko Bot rules] Say /\u2060grill-me in /tmp");
+        assert.notInclude(sent[0], "Ask one question at a time.");
         yield* turn.steer("$review Look at the tests instead.");
         assert.deepEqual(steered, ["/review Look at the tests instead."]);
         assert.equal(cancelled, 0);
@@ -2278,6 +2377,13 @@ describe("CursorAdapter", () => {
         yield* turn.steer("$grill-me My plan.");
         // Cursor hides `disable-model-invocation` skills from the model, so the SDK prompt carries them.
         assert.include(steered.at(-1), "Ask one question at a time.");
+
+        const unasked = `Recalled: $grill-me then /grill-me. ${NUKO_PLAIN_TEXT}`;
+        yield* turn.steer(unasked, { nukoTypedSkills: [] });
+        assert.equal(
+          steered.at(-1),
+          unasked.replace("$grill-me", "$\u2060grill-me").replace("/grill-me", "/\u2060grill-me"),
+        );
 
         outcome = "revert_to_followup";
         const declined = yield* Effect.exit(turn.steer("Stop and do this."));
@@ -2291,6 +2397,48 @@ describe("CursorAdapter", () => {
 
         yield* turn.interrupt();
         assert.equal(cancelled, 1);
+      }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
+  it.effect.each(NUKO_SHORT_TURNS)(
+    "starts only what the author typed among added commands and a replayed request, turn $id: $message",
+    ({ id, message, text, options }) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sent: Array<string> = [];
+        const { workspace, thread } = yield* openCursorHarness({
+          agentId: "native-cursor-short",
+          onSend: Effect.fnUntraced(function* ({ agentId, input }) {
+            sent.push(typeof input.message === "string" ? input.message : input.message.text);
+            const id = `native-cursor-short-${sent.length}`;
+            const done = yield* Deferred.make<ReturnType<typeof cursorRunResult>>();
+            return {
+              agentId,
+              runId: id,
+              wait: Deferred.await(done),
+              cancel: Deferred.succeed(done, cursorRunResult("cancelled", { id })),
+            };
+          }),
+        });
+        for (const name of ["goal", "plan"]) {
+          const dir = path.join(workspace, ".cursor", "skills", name);
+          yield* fileSystem.makeDirectory(dir, { recursive: true });
+          yield* fileSystem.writeFileString(path.join(dir, "SKILL.md"), `# ${name}\nGo.`);
+        }
+        const stopped = yield* thread.startTurn("Earlier: $goal go and /plan a", {
+          nukoTypedSkills: ["$goal", "/plan"],
+        });
+        yield* stopped.awaitStarted();
+        yield* stopped.interrupt();
+        yield* stopped.awaitTerminal();
+
+        yield* thread.startTurn(text, options);
+        assert.include(sent[1], "Earlier: /\u2060goal go and /\u2060plan a");
+        assert.include(sent[1], `Rules ${id}: Run /\u2060goal go`);
+        const own = message.replaceAll(/\$(goal|plan)/gu, "/$1");
+        assert.isTrue(nukoHoldsOwnText(sent[1]!, own), sent[1]);
+        assert.deepEqual(nukoLiveMentions(sent[1]!, "/$"), nukoLiveMentions(message, "/$"));
       }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 

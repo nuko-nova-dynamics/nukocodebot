@@ -31,7 +31,9 @@ import {
   clearForgetTombstonesForClaim,
   getAttachedMemoryControlSql,
   isClaimSuppressedByControlRules,
+  isGeneralText,
   listActiveControlRules,
+  mentionsForgottenClaims,
   recordForgetTombstone,
 } from "./controlRules.ts";
 import { recordMemoryExpiry } from "./expiries.ts";
@@ -57,7 +59,9 @@ import {
   type MemoryScope,
   parseScopedMemory,
   resolveForgetQuote,
+  sourceScopeCoveredByTarget,
 } from "./scope.ts";
+import { rankByQuestion } from "./recallRanking.ts";
 import { restoreRetiredObservations } from "./retiredObservations.ts";
 import { holdsSecret } from "./secrets.ts";
 import { honchoEngine } from "./honcho.ts";
@@ -81,6 +85,7 @@ export interface ForgetReceipt {
   }>;
   /** What could not be done, such as an engine that did not answer. */
   readonly unavailable: ReadonlyArray<string>;
+  readonly copyNotices?: ReadonlyArray<string> | undefined;
 }
 
 const REPLACED = "Replaced by a newer save in the same words.";
@@ -88,6 +93,11 @@ const SCOPES_DIFFER =
   "Memory holds this line under more than one scope; quote it with its [Scope: …] prefix, as recall shows it.";
 const SCOPE_UNCHECKED =
   "Memory could not check every copy of this line, so it forgot nothing; quote it with its [Scope: …] prefix, as recall shows it, or try again.";
+
+const COPIES_LEFT =
+  "Forgotten, but copies kept for evaluation or recall statistics could not be deleted; forget the same line again to retry.";
+const COPIES_KEPT =
+  "Forgotten, but other copies that mention it, kept for evaluation or recall statistics, were not deleted because the text is too general; quote the whole line to delete its copies.";
 
 export interface ForgetOptions {
   readonly ownOnly?: boolean | undefined;
@@ -439,39 +449,73 @@ export function make(
     );
     // An earlier engine can finish just before its fact ages out. Rank at the shared finish.
     const settledAt = yield* Clock.currentTimeMillis;
-    const merged = mergeRecalls(
-      recalls.map((recall) => ({
-        ...recall,
-        groups: recall.groups.map((group) =>
-          group.map(({ stalenessWitness, ...match }) => {
-            if (stalenessWitness === undefined || match.stale === "ended") return match;
-            // A wall-clock adjustment must not promote already-observed stale evidence.
-            const stale = staleness(stalenessWitness, settledAt) ?? match.stale;
-            return stale === match.stale
-              ? match
-              : {
-                  ...match,
-                  stale,
-                  ...(stale === "ended" && match.endedAt === undefined && match.expiresAt != null
-                    ? { endedAt: match.expiresAt }
-                    : {}),
-                };
-          }),
+    const rulesByBot = new Map(
+      [...new Set([caller, ...scope.own])].map((id) => [
+        id,
+        options?.includeControlSuppressed === true
+          ? []
+          : listActiveControlRules(id, { modes: ["forget", "withhold"], nowMs: settledAt }),
+      ]),
+    );
+    const everyRule = [...rulesByBot.values()].flat();
+    const isVisible = (match: RecallResult["matches"][number]) => {
+      const rules =
+        match.memory === "own" && match.bot !== undefined
+          ? [caller, match.bot].flatMap((id) => rulesByBot.get(id) ?? [])
+          : everyRule;
+      const inferred = evaluateMemoryScope(match.text, query);
+      const scope = inferred.status === "unscoped" ? match.scope : inferred.scope;
+      return !rules.some((rule) =>
+        isClaimSuppressedByControlRules(
+          [rule],
+          match.text,
+          scope !== undefined && sourceScopeCoveredByTarget(scope, rule.scope) ? rule.scope : scope,
+          settledAt,
         ),
-      })),
+      );
+    };
+    const lines = recalls.flatMap((recall) =>
+      recall.groups.flatMap((group) =>
+        group.map(({ stalenessWitness, ...found }, engineRank) => {
+          const match = { ...found, engineRank };
+          if (stalenessWitness === undefined || match.stale === "ended") return match;
+          // A wall-clock adjustment must not promote already-observed stale evidence.
+          const stale = staleness(stalenessWitness, settledAt) ?? match.stale;
+          return stale === match.stale
+            ? match
+            : {
+                ...match,
+                stale,
+                ...(stale === "ended" && match.endedAt === undefined && match.expiresAt != null
+                  ? { endedAt: match.expiresAt }
+                  : {}),
+              };
+        }),
+      ),
+    );
+    const merged = mergeRecalls(
+      [
+        {
+          groups: [rankByQuestion(lines, query)],
+          unavailable: recalls.flatMap(({ unavailable }) => unavailable),
+          down: recalls.every(({ down }) => down),
+        },
+      ],
       "all",
-      undefined,
+      isVisible,
       settledAt,
     );
-    const annotated = merged.matches.map(
+    const shown = merged.matches as ReadonlyArray<(typeof lines)[number]>;
+    const annotated = rankByQuestion(shown, query).map(
       ({
+        engineRank: _engineRank,
         validFrom: _validFrom,
-        reportedAt: _reportedAt,
+        reportedAt,
         expiresAt: _expiresAt,
         endedAt: _endedAt,
         observedAt: _observedAt,
         ...match
-      }: (typeof merged.matches)[number] & {
+      }: (typeof lines)[number] & {
         readonly endedAt?: number | undefined;
         readonly observedAt?: number | undefined;
       }) => {
@@ -482,38 +526,20 @@ export function make(
           evalResult.status === "unscoped" ? parsed.source : (evalResult.source ?? parsed.source);
         return {
           ...match,
+          ...(reportedAt === undefined
+            ? {}
+            : { said: DateTime.formatIsoDateUtc(DateTime.makeUnsafe(reportedAt)) }),
           ...(matchScope === undefined ? {} : { scope: matchScope }),
           ...(matchSource === undefined ? {} : { source: matchSource }),
           ...(evalResult.status === "out_of_scope" ? { applicable: false } : {}),
         };
       },
     );
-    const activeControlRules =
-      options?.includeControlSuppressed === true
-        ? []
-        : listActiveControlRules(caller, {
-            modes: ["forget", "withhold"],
-            nowMs: settledAt,
-          });
-    const visibleAnnotated =
-      activeControlRules.length === 0
-        ? annotated
-        : annotated.filter(
-            (match) =>
-              !isClaimSuppressedByControlRules(
-                activeControlRules,
-                match.text,
-                match.scope,
-                settledAt,
-              ),
-          );
     // Keep applicable current lines ahead of out-of-scope current lines, and stale lines last.
     const orderedAll = [
-      ...visibleAnnotated.filter((m) => m.stale === undefined && m.applicable !== false),
-      ...visibleAnnotated.filter((m) => m.stale === undefined && m.applicable === false),
-      ...(options?.includeStale === false
-        ? []
-        : visibleAnnotated.filter((m) => m.stale !== undefined)),
+      ...annotated.filter((m) => m.stale === undefined && m.applicable !== false),
+      ...annotated.filter((m) => m.stale === undefined && m.applicable === false),
+      ...(options?.includeStale === false ? [] : annotated.filter((m) => m.stale !== undefined)),
     ];
     const limit = Math.max(1, Math.min(MAX_RECALL_LIMIT, options?.limit ?? DEFAULT_RECALL_LIMIT));
     const maxChars = Math.max(
@@ -842,6 +868,9 @@ export function make(
     ];
     const blockedByScopeAmbiguity =
       unavailable.includes(SCOPES_DIFFER) || unavailable.includes(SCOPE_UNCHECKED);
+    let copiesLeft = false;
+    let copiesKept = false;
+    const generalText = isGeneralText(text);
     if (!blockedByScopeAmbiguity) {
       const explicitScope = parseScopedMemory(text).scope;
       const forgottenScopes = forgotten
@@ -851,31 +880,45 @@ export function make(
         explicitScope ?? (forgottenScopes.length === 1 ? forgottenScopes[0] : undefined);
       // Persist unified forget tombstone (and cascade retraction into nuko_rsi_knowledge) so
       // history search, dreaming, compaction, and Tier-0 recall never resurrect forgotten facts.
-      yield* recordForgetTombstone({
-        botThreadId: caller,
-        claim: text,
-        scope: resolvedScope,
-        reason,
-        ownOnly: options?.ownOnly,
-      }).pipe(Effect.ignoreCause({ log: true }));
+      const kept: Array<Parameters<typeof mentionsForgottenClaims>[1][number]> = [];
+      const record = (claim: string, scope: MemoryScope | undefined) =>
+        recordForgetTombstone({
+          botThreadId: caller,
+          claim,
+          scope,
+          reason,
+          ownOnly: options?.ownOnly,
+          exactCopiesOnly: generalText,
+        }).pipe(
+          Effect.tap(({ rule, copiesDeleted }) =>
+            Effect.sync(() => {
+              copiesLeft ||= !copiesDeleted;
+              if (generalText || isGeneralText(claim)) kept.push({ rule, claim });
+            }),
+          ),
+          Effect.ignoreCause({ log: true }),
+        );
+      yield* record(text, resolvedScope);
       for (const item of forgotten) {
         if (item.text !== text) {
-          yield* recordForgetTombstone({
-            botThreadId: caller,
-            claim: item.text,
-            scope: parseScopedMemory(item.text).scope ?? resolvedScope,
-            reason,
-            ownOnly: options?.ownOnly,
-          }).pipe(Effect.ignoreCause({ log: true }));
+          yield* record(item.text, parseScopedMemory(item.text).scope ?? resolvedScope);
         }
+      }
+      if (kept.length > 0 && !copiesLeft) {
+        copiesKept = yield* mentionsForgottenClaims(caller, kept);
       }
     }
     if (forgotten.length > 0 || !blockedByScopeAmbiguity) {
       invalidateTurnRecallCache(caller, options?.ownOnly === true ? "own" : "both");
     }
+    const copyNotices = [
+      ...(copiesLeft ? [COPIES_LEFT] : []),
+      ...(copiesKept ? [COPIES_KEPT] : []),
+    ];
     return {
       forgotten,
       unavailable,
+      ...(copyNotices.length === 0 ? {} : { copyNotices }),
     } satisfies ForgetReceipt;
   });
 

@@ -9,7 +9,6 @@ import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import * as Predicate from "effect/Predicate";
 import {
   ProviderDriverKind,
-  type ChatAttachment,
   type ModelSelection,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2ProviderFailure,
@@ -61,7 +60,12 @@ import {
   STREAMED_TOOL_JSON_SCAN_LIMIT,
 } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import { parsePiCompactCommand, type PiCompactCommand } from "./commands.ts";
+import { nukoInertSkills } from "@t3tools/shared/nuko/typedSkills"; // nuko:
+import {
+  parsePiCompactCommand,
+  parsePiDiscoveredCommands,
+  type PiCompactCommand,
+} from "./commands.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -4246,10 +4250,28 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         );
       });
 
-      const resolvePromptPayload = Effect.fnUntraced(function* (
+      // nuko: T3's Pi extension loads every skill whose `$name` the prompt holds, so the ones nobody
+      // typed are made inert. Without Pi's list, every such name is.
+      const nukoInertPiSkills = Effect.fnUntraced(function* (
         text: string,
-        attachments: ReadonlyArray<ChatAttachment>,
+        source: ProviderAdapter.ProviderAdapterTurnMessage,
       ) {
+        if (nukoInertSkills(text, source, (_name, sigil) => sigil !== "/") === text) return text;
+        const skills = yield* request({ type: "get_commands" }, 2_000).pipe(
+          Effect.map((data) => new Set(parsePiDiscoveredCommands(data).skills.map((s) => s.name))),
+          Effect.orElseSucceed(() => null),
+        );
+        return nukoInertSkills(
+          text,
+          source,
+          (name, sigil) => sigil !== "/" && (skills === null || skills.has(name)),
+        );
+      });
+
+      const resolvePromptPayload = Effect.fnUntraced(function* (
+        source: ProviderAdapter.ProviderAdapterTurnMessage, // nuko:
+      ) {
+        const { text, attachments } = source;
         const images: Array<{ type: "image"; data: string; mimeType: string }> = [];
         const message = yield* providerMessageTextWithAttachmentPaths({
           text,
@@ -4269,7 +4291,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             });
           }
         }
-        return { message, images };
+        return { message: yield* nukoInertPiSkills(message, source), images }; // nuko:
       });
 
       const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
@@ -4429,7 +4451,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               : parsePiCompactCommand(turnInput.message.text);
             const payload =
               !continuation && compactCommand === null
-                ? yield* resolvePromptPayload(turnInput.message.text, turnInput.message.attachments)
+                ? yield* resolvePromptPayload(turnInput.message) // nuko:
                 : null;
             const startedAt = yield* DateTime.now;
             const syntheticNativeTurnId = `${state.providerThread.id}:attempt:${turnInput.attemptId}`;
@@ -4597,12 +4619,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             }
             const compactCommand = parsePiCompactCommand(steerInput.message.text);
             const payload =
-              compactCommand === null
-                ? yield* resolvePromptPayload(
-                    steerInput.message.text,
-                    steerInput.message.attachments,
-                  )
-                : null;
+              compactCommand === null ? yield* resolvePromptPayload(steerInput.message) : null; // nuko:
             // prompt with steer atomically queues or starts; fire-and-forget under the permit avoids dialog deadlocks.
             // /compact uses its RPC, which aborts the agent first.
             yield* sessionEventPermit.withPermits(1)(

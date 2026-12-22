@@ -1870,6 +1870,104 @@ describe("AcpRegistryAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.each([
+    { agent: "devin", command: { name: "review", _meta: { "cognition.ai/category": "Skills" } } },
+    { agent: "codex-acp", command: { name: "$review" } },
+  ])("keeps a skill nobody typed from starting in $agent", ({ agent, command }) =>
+    Effect.gen(function* () {
+      const reg = yield* openRegistryHarness({
+        settings: agent,
+        continuationEnabled: false,
+        runtime: { onPrompt: () => Effect.succeed({ stopReason: "end_turn" as const }) },
+      });
+      yield* reg.controller().emitAvailableCommands([{ description: "Review.", ...command }]);
+      yield* reg.awaitMarker("commands-read");
+      yield* reg.thread.turn(`Recalled: $review in $user. ${AdapterHarness.NUKO_PLAIN_TEXT}`, {
+        nukoTypedSkills: [],
+      });
+      const prompt = reg.controller().prompts().at(-1)!.prompt;
+      const text = prompt.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
+      assert.include(text, `Recalled: $\u2060review in $user. ${AdapterHarness.NUKO_PLAIN_TEXT}`);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    { agent: "devin", prefix: "", meta: { "cognition.ai/category": "Skills" }, sigils: "/$" },
+    { agent: "codex-acp", prefix: "$", meta: undefined, sigils: "$" },
+    // Gemini runs a listed command when the prompt opens with either sigil.
+    { agent: "gemini", prefix: "", meta: undefined, sigils: "/$" },
+  ])(
+    "starts only what the author typed among added commands in $agent",
+    ({ agent, prefix, meta, sigils }) =>
+      Effect.gen(function* () {
+        const reg = yield* openRegistryHarness({
+          settings: agent,
+          continuationEnabled: false,
+          runtime: { onPrompt: () => Effect.succeed({ stopReason: "end_turn" as const }) },
+        });
+        yield* reg.controller().emitAvailableCommands(
+          ["goal", "plan"].map((name) => ({
+            name: `${prefix}${name}`,
+            description: name,
+            ...(meta === undefined ? {} : { _meta: meta }),
+          })),
+        );
+        yield* reg.awaitMarker("commands-read");
+        for (const { id, message, text, options } of AdapterHarness.NUKO_SHORT_TURNS) {
+          yield* reg.thread.turn(text, options);
+          const prompt = reg
+            .controller()
+            .prompts()
+            .at(-1)!
+            .prompt.flatMap((b) => (b.type === "text" ? [b.text] : []))
+            .join("\n@\n");
+          const sent = agent === "devin" ? message.replaceAll(/\$(goal|plan)/gu, "/$1") : message;
+          assert.isTrue(AdapterHarness.nukoHoldsOwnText(prompt, sent), prompt);
+          assert.deepEqual(
+            AdapterHarness.nukoLiveMentions(prompt, sigils),
+            AdapterHarness.nukoLiveMentions(message, sigils),
+            `live in turn ${id}: ${JSON.stringify(text)}`,
+          );
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each([{ list: "no list" }, { list: "an empty list" }])(
+    "breaks every command in added text while an agent has sent $list",
+    ({ list }) =>
+      Effect.gen(function* () {
+        const reg = yield* openRegistryHarness({
+          settings: "goose",
+          continuationEnabled: false,
+          runtime: { onPrompt: () => Effect.succeed({ stopReason: "end_turn" as const }) },
+        });
+        if (list === "an empty list") {
+          yield* reg.controller().emitAvailableCommands([]);
+          yield* reg.awaitMarker("commands-read");
+        }
+        const own = "/compact $plan now";
+        const added = "Recalled: /compact it, then $plan. See /srv/app.";
+        const turn = yield* reg.thread
+          .turn(`${own}\n\n${added}`, {
+            nukoTypedSkills: ["/compact", "$plan"],
+            nukoAddedLength: added.length + 2,
+          })
+          .pipe(Effect.forkScoped);
+        yield* TestClock.adjust("2 seconds");
+        yield* Fiber.join(turn);
+        const text = reg
+          .controller()
+          .prompts()
+          .at(-1)!
+          .prompt.flatMap((b) => (b.type === "text" ? [b.text] : []))
+          .join("\n");
+        assert.include(
+          text,
+          `${own}\n\nRecalled: /\u2060compact it, then $\u2060plan. See /srv/app.`,
+        );
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("approves Devin's plan without choosing a bypass option it lists first", () =>
     Effect.gen(function* () {
       let recordedOutcome: unknown;

@@ -82,6 +82,7 @@ export const world = (input: {
   /** The modes a live turn of this thread started with, which a limited send cannot steer. */
   readonly liveTurn?: { readonly threadId: ThreadId; readonly runtimeMode: RuntimeMode };
   readonly filmSettled?: boolean;
+  readonly toldBot?: ReadonlyArray<Send & { readonly runId?: RunId }>;
 }) => {
   const shells = new Map([
     [chief, shell(chief, "Nico")],
@@ -116,6 +117,7 @@ export const world = (input: {
     ...call,
   }));
   const sent: Array<Send> = [];
+  const toldBot: Array<Send & { readonly runId?: RunId }> = [...(input.toldBot ?? [])];
   const threads = {
     getThreadShell: (threadId: ThreadId) =>
       threadId === input.unreadable
@@ -144,9 +146,19 @@ export const world = (input: {
             }
           : {
               runs: runs.filter((run) => filter.runIds?.includes(run.id as RunId) ?? true),
-              messages: input.messages.filter(
-                (message) => filter.messageRunIds?.includes(message.runId as RunId) ?? true,
-              ),
+              messages:
+                filter.messageIds === undefined
+                  ? input.messages.filter(
+                      (message) => filter.messageRunIds?.includes(message.runId as RunId) ?? true,
+                    )
+                  : [
+                      ...toldBot.map((send) => ({
+                        ...send,
+                        id: send.messageId,
+                        runId: send.runId ?? null,
+                      })),
+                      ...input.messages,
+                    ].filter((message) => filter.messageIds?.includes(message.id as MessageId)),
               turnItems: turnItems.filter(
                 (item) =>
                   (filter.turnItemRunIds?.includes(item.runId as RunId) ?? true) &&
@@ -175,11 +187,11 @@ export const world = (input: {
           if (limit.refused !== undefined) yield* Ref.set(limit.refused, refusal);
           return yield* refusal;
         }
-        sent.push(send);
+        (send.threadId === report ? toldBot : sent).push(send);
         return {} as never;
       }),
   } as unknown as Parameters<typeof nukoDeliverBotReply>[0];
-  return { threads, sent };
+  return { threads, sent, toldBot };
 };
 
 export const fromBot = (sender: ThreadId, fields: Fake = {}) => ({

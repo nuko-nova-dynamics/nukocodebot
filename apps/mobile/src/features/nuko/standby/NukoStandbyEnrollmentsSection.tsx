@@ -13,11 +13,13 @@ import { useState } from "react";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../../components/ui/AppText";
+import { cn } from "../../../lib/cn";
 import { ListActionRow } from "../../../components/ui/ListActionRow";
 import { ListSection } from "../../../components/ui/ListSection";
 import { useEnvironmentQuery } from "../../../state/query";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { standbyEnrollmentEnvironment } from "./enrollmentsState";
+import { AnswerGuard } from "../AnswerGuard";
 import { alertNukoBotFailure } from "../botFailure";
 
 /**
@@ -47,6 +49,7 @@ export function NukoStandbyEnrollmentsSection(props: { readonly environmentId: E
       environmentId: environmentId,
       result,
     });
+    return result;
   };
 
   return (
@@ -61,16 +64,23 @@ export function NukoStandbyEnrollmentsSection(props: { readonly environmentId: E
               {gt`Home: ${{ home: enrollment.homeLabel }} · ${{ status: enrollmentStatusLabel(enrollment.status, messages) }}`}
             </Text>
           </View>
-          {enrollmentActions(enrollment.status).map((action) => (
-            <ListActionRow
-              key={action}
-              label={enrollmentActionLabel(action, messages)}
-              tone={action === "approve" ? "default" : "danger"}
-              disabled={busyId !== null}
-              loading={busyId === enrollment.enrollmentId}
-              onPress={() => void answer(enrollment, action)}
-            />
-          ))}
+          <AnswerGuard request={`${enrollment.enrollmentId}:${enrollment.status}`}>
+            {(guard) => (
+              <View className={cn(guard.dimmed)}>
+                {enrollmentActions(enrollment.status).map((action) => (
+                  <ListActionRow
+                    key={action}
+                    accessibilityHint={guard.hint}
+                    label={enrollmentActionLabel(action, messages)}
+                    tone={action === "approve" ? "default" : "danger"}
+                    disabled={busyId !== null}
+                    loading={busyId === enrollment.enrollmentId}
+                    onPress={() => guard.press(() => answer(enrollment, action))}
+                  />
+                ))}
+              </View>
+            )}
+          </AnswerGuard>
         </View>
       ))}
     </ListSection>

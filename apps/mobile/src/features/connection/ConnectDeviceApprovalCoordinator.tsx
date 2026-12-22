@@ -1,4 +1,4 @@
-import { useMessages, getMessages, msg, plural, part, type M } from "gt-react-native";
+import { useMessages, getLocale, getMessages, msg, plural, part, type M } from "gt-react-native";
 import {
   mergeUnseenConnectDevices,
   unseenConnectDevices,
@@ -9,6 +9,8 @@ import {
   type AuthPairingLink,
   type EnvironmentId,
 } from "@t3tools/contracts";
+import { noteAnswer, whenGuardEnds } from "@t3tools/client-runtime/nuko/answer-guard"; // nuko:
+import { nukoDeviceNames } from "@t3tools/client-runtime/nuko/device-names"; // nuko:
 import { Fragment, useEffect, useEffectEvent } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
@@ -19,6 +21,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
+  type ApprovalPromptOutcome, // nuko:
   type ConnectDeviceApprovalPrompt,
   connectDeviceApprovalPrompts,
   createApprovalPromptQueue,
@@ -99,9 +102,18 @@ const markConnectDevicesSeen = (
     },
   })).catch(() => undefined);
 
+// nuko: an OK is a tap too, so what comes next waits for it as well
+const afterOk = (next: () => void) => () => {
+  noteAnswer("sign-in-ok", Promise.resolve(true));
+  next();
+};
+
+type Answer = (outcome: ApprovalPromptOutcome) => void; // nuko:
+
 // One alert covers every host, so a device that signed in to all of them is announced once.
 // The notices still queued behind it then find nothing unseen and end without an alert.
-const newDeviceNotices = createApprovalPromptQueue<NewDeviceNotice>((_notice, answer) => {
+// nuko: shown by the one queue below
+const showNewDevices = (answer: Answer) => {
   void (async () => {
     const m = await getMessages();
     const seen = await loadSeenThrough();
@@ -120,9 +132,10 @@ const newDeviceNotices = createApprovalPromptQueue<NewDeviceNotice>((_notice, an
       ),
     );
     const [firstHost] = notice.hosts;
-    const [firstDevice] = notice.devices.map(({ client: device }) =>
-      describeConnectDevice(device, m),
-    );
+    // nuko: every device by its name, not only how many
+    const described = notice.devices.map(({ client: device }) => describeConnectDevice(device, m));
+    const [firstDevice] = described;
+    const names = nukoDeviceNames(described, getLocale(), m); // nuko:
     if (!firstHost || firstDevice === undefined) return answer("done");
     Dialog.alert(
       notice.hosts.length === 1
@@ -142,40 +155,29 @@ const newDeviceNotices = createApprovalPromptQueue<NewDeviceNotice>((_notice, an
               msg`${{ device: firstDevice }} connected through ${{ product: "Nuko Connect" }}. If this was not you, remove it in Settings → Access in Nuko on that computer.`,
             )
           : m(
-              msg`${plural(
-                { count: notice.devices.length },
-                {
-                  one: part`${{ count: notice.devices.length }} device`,
-                  other: part`${{ count: notice.devices.length }} devices`,
-                },
-              )} connected through ${{ product: "Nuko Connect" }}. If this was not you, remove them in Settings → Access in Nuko on that computer.`,
+              msg`${{ devices: names }} connected through ${{ product: "Nuko Connect" }}. If this was not you, remove them in Settings → Access in Nuko on that computer.`,
             )
         : notice.devices.length === 1
           ? m(
               msg`${{ device: firstDevice }} connected through ${{ product: "Nuko Connect" }}. If this was not you, remove it in Settings → Access in Nuko on each computer.`,
             )
           : m(
-              msg`${plural(
-                { count: notice.devices.length },
-                {
-                  one: part`${{ count: notice.devices.length }} device`,
-                  other: part`${{ count: notice.devices.length }} devices`,
-                },
-              )} connected through ${{ product: "Nuko Connect" }}. If this was not you, remove them in Settings → Access in Nuko on each computer.`,
+              msg`${{ devices: names }} connected through ${{ product: "Nuko Connect" }}. If this was not you, remove them in Settings → Access in Nuko on each computer.`,
             ),
       [
         {
           text: m(msg("OK")),
-          onPress: () => {
+          // nuko:
+          onPress: afterOk(() => {
             void markConnectDevicesSeen(notice.hosts).then(() => answer("done"));
-          },
+          }),
         },
       ],
       // Another dialog took the screen; the notice shows again on the next update.
-      { onDismiss: () => answer("later") },
+      { onDismiss: () => answer("behind") }, // nuko:
     );
   })();
-});
+}; // nuko:
 
 /** Devices approved by hand are already known, so only `announce` hosts that skip approval. */
 function NewConnectDeviceWatcher(props: {
@@ -206,7 +208,8 @@ function NewConnectDeviceWatcher(props: {
       }
       return;
     }
-    newDeviceNotices.offer([
+    // nuko: one queue for every alert
+    deviceAlerts.offer([
       { pairingLinkId: `${props.environmentId}:${newest}`, environmentId: props.environmentId },
     ]);
   });
@@ -219,7 +222,7 @@ function NewConnectDeviceWatcher(props: {
     const environmentId = props.environmentId;
     return () => {
       announcedHosts.delete(environmentId);
-      newDeviceNotices.drop((notice) => notice.environmentId === environmentId);
+      deviceAlerts.drop((alert) => !("approve" in alert) && alert.environmentId === environmentId); // nuko:
     };
   }, [props.environmentId]);
 
@@ -238,11 +241,16 @@ interface QueuedApprovalPrompt extends ConnectDeviceApprovalPrompt {
 
 const watchedEnvironments = new Set<EnvironmentId>();
 
-// One queue for every host: a second Android alert would replace an unanswered first one.
-const approvalPrompts = createApprovalPromptQueue<QueuedApprovalPrompt>((prompt, answer) => {
+// nuko: shown by the one queue below
+const showApproval = (prompt: QueuedApprovalPrompt, answer: Answer) => {
   const m = prompt.resolve;
-  const respond = (action: () => Promise<ApprovalAnswer>, failure: string) => () =>
-    void action().then((outcome) => {
+  const respond = (action: () => Promise<ApprovalAnswer>, failure: string) => () => {
+    const reply = action(); // nuko:
+    noteAnswer(
+      prompt.pairingLinkId,
+      reply.then((outcome) => outcome !== "failed"),
+    ); // nuko:
+    void reply.then((outcome) => {
       // A host that went away or lost access cannot be retried; let the next prompt show.
       if (outcome === "done" || !watchedEnvironments.has(prompt.environmentId)) {
         return answer("done");
@@ -251,7 +259,7 @@ const approvalPrompts = createApprovalPromptQueue<QueuedApprovalPrompt>((prompt,
         return Dialog.alert(
           m(msg("Request no longer waiting")),
           m(msg("It expired or was answered elsewhere.")),
-          [{ text: m(msg("OK")), onPress: () => answer("done") }],
+          [{ text: m(msg("OK")), onPress: afterOk(() => answer("done")) }], // nuko:
           { onDismiss: () => answer("done") },
         );
       }
@@ -260,11 +268,12 @@ const approvalPrompts = createApprovalPromptQueue<QueuedApprovalPrompt>((prompt,
       Dialog.alert(
         failure,
         m(msg("The request is still waiting. Try again.")),
-        [{ text: m(msg("OK")), onPress: retryIfWatched }],
+        [{ text: m(msg("OK")), onPress: afterOk(retryIfWatched) }], // nuko:
         // Another dialog took the screen; offer the request again on the next update.
         { onDismiss: () => answer("later") },
       );
     });
+  };
   Dialog.alert(
     prompt.title,
     prompt.message,
@@ -281,7 +290,14 @@ const approvalPrompts = createApprovalPromptQueue<QueuedApprovalPrompt>((prompt,
     // Another dialog took the screen; offer the request again on the next update.
     { cancelable: false, onDismiss: () => answer("later") },
   );
-});
+};
+
+// One queue for every host: a second Android alert would replace an unanswered first one.
+// nuko: approvals and notices share it, and none opens under a finger that just answered something
+const deviceAlerts = createApprovalPromptQueue<QueuedApprovalPrompt | NewDeviceNotice>(
+  (alert, answer) => ("approve" in alert ? showApproval(alert, answer) : showNewDevices(answer)),
+  whenGuardEnds,
+);
 
 function EnvironmentApprovalWatcher(props: {
   readonly environmentId: EnvironmentId;
@@ -301,11 +317,11 @@ function EnvironmentApprovalWatcher(props: {
       {
         environmentLabel: props.environmentLabel,
         pairingLinks: links,
-        shownIds: approvalPrompts.known,
+        shownIds: deviceAlerts.known, // nuko:
       },
       m,
     );
-    approvalPrompts.offer(
+    deviceAlerts.offer(
       prompts.map((prompt) => ({
         ...prompt,
         resolve: m,
@@ -331,7 +347,7 @@ function EnvironmentApprovalWatcher(props: {
     watchedEnvironments.add(environmentId);
     return () => {
       watchedEnvironments.delete(environmentId);
-      approvalPrompts.drop((prompt) => prompt.environmentId === environmentId);
+      deviceAlerts.drop((alert) => "approve" in alert && alert.environmentId === environmentId); // nuko:
     };
   }, [props.environmentId]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a new request on the access stream opens a native alert

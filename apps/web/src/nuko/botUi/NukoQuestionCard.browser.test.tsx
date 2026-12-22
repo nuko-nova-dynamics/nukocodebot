@@ -11,7 +11,7 @@ import {
   type NukoQuestionAnswerInput,
   type NukoQuestionAnswerResult,
   type NukoQuestionDismissInput,
-  type ThreadId,
+  ThreadId,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
@@ -28,6 +28,7 @@ import { usePromptStashStore, writePromptStashStorageForTest } from "~/promptSta
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import stylesheet from "~/index.css?inline";
 import { getRouter } from "~/router";
+import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import {
   ENVIRONMENT_ID,
   answerRpc,
@@ -228,6 +229,29 @@ describe("Bot question card draft targeting on web", () => {
         }),
       ]),
     );
+  });
+
+  it("moves the cursor to the pop-out's own message box for Something else", async () => {
+    const card = question("card-popout", "Ship tonight?", "2026-12-04T02:00:00.000Z", {
+      unanchored: true,
+    });
+    await using _ctx = await openBotChat("bot-something-else-popout", [card]);
+    const threadRef = scopeThreadRef(ENVIRONMENT_ID, ThreadId.make("bot-something-else-popout"));
+    const chat = () => import("~/components/threadPopoutChat");
+    expect(await openThreadPopout(threadRef, chat)).toBe(true);
+    const popout = threadPopoutWindow(threadRef)!.document;
+    const somethingElse = await vi.waitFor(() => {
+      const card = popout.querySelector('[data-nuko-question-card="card-popout"]');
+      const button = [...(card?.querySelectorAll("button") ?? [])].at(-1);
+      expect(button?.textContent).toContain("Something else");
+      return button!;
+    });
+    const inMessageBox = () => popout.activeElement?.getAttribute("contenteditable") === "true";
+    await vi.waitFor(() => expect(inMessageBox()).toBe(true));
+    somethingElse.focus();
+    expect(inMessageBox()).toBe(false);
+    somethingElse.click();
+    await vi.waitFor(() => expect(inMessageBox()).toBe(true));
   });
 
   it("answers via Something else and clears the target so a follow-up message stays plain while another card is open", async () => {

@@ -3001,6 +3001,24 @@
     ]
   ],
   "5906e2d9c2a37c35": ["'", ["name"], "' exceeds the ", ["size"], " attachment limit."],
+  "ba3ab98175c29df9": [
+    "'",
+    ["name"],
+    "' exceeds the ",
+    ["limit"],
+    " MB attachment limit over Nuko Connect. Connect over LAN or Tailscale to attach files up to ",
+    ["directLimit"],
+    " GB."
+  ],
+  "41bbc658cf19dbe0": [
+    "'",
+    ["name"],
+    "' exceeds the ",
+    ["limit"],
+    " MB attachment limit on this connection. Connect over LAN or Tailscale to attach files up to ",
+    ["directLimit"],
+    " GB."
+  ],
   "b4761d662bed1fc9": "Cannot fork from the last response.",
   "2cab5cc58b8bf952": "Device tool versions have not been checked.",
   "faf9a54c3da0cfa0": "Device hub",
@@ -3491,6 +3509,7 @@
   "b194c0c461e28712": ["Feedback sent to OpenAI.\n\nThread ID: `", ["feedbackId"], "`"],
   "a1dbcb6bfbe48af8": ["Could not send feedback to OpenAI.\n\n", ["errorMessage"]],
   "4f6f8b15315d1da7": "An error occurred.",
+  "24d9cbd49d4a3685": "The connection dropped before this finished.",
   "99176868269d7231": "More",
   "768276567a03861e": "Settle",
   "9d8419ae066f8832": "Reorder",
@@ -6610,22 +6629,10 @@
     ]
   ],
   "2e884d1919abbaa9": [["device"], " connected through ", ["product"], ". Not you? Review it."],
-  "90cc5d5cf1ea1132": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " device"],
-        "other": [["count"], " devices"]
-      }
-    ],
-    " connected through ",
-    ["product"],
-    ". Not you? Review them."
-  ],
+  "b5ef4c7c55e99c7d": [["devices"], " connected through ", ["product"], ". Not you? Review them."],
   "941b1f45b9de79b4": "Review",
-  "c9ae01efe6a2940b": ["A device wants to connect to ", ["environmentLabel"]],
-  "ea9f59d3a7aa3392": [["device"], ". Approve only if it shows code ", ["code"], "."],
+  "3358c66feca6fbd3": [["device"], " wants to connect to ", ["environmentLabel"]],
+  "8349daddf75bf599": ["Approve only if it shows code ", ["code"], "."],
   "24cb27df6ff1c9fc": "Approve",
   "72291148e8383f9f": "Could not approve the device",
   "1b724aa461039271": "Deny",
@@ -8665,6 +8672,7 @@
   "d76787f796274a3c": ["Unpin thread \"", ["title"], "\"?"],
   "6695b76e97426e7a": "This will move the thread out of your pinned section.",
   "705d2c620bd5c963": "Thread deleted, but navigation failed",
+  "4c0c891c91aca1dd": "Could not mark thread unread",
   "e7948a6f2bea1555": "Failed to undo archive",
   "99a1e8b0fadf39c2": "This thread is the only one linked to this worktree:",
   "82c8341b89d7abbf": "Delete the worktree too?",
@@ -11843,6 +11851,7 @@
   "d0cb6c38a4897276": "This file is too large to show in full. Counts include all changes.",
   "0b4cc8a51ae0f25f": "Collapse all folders",
   "da8a86d407f89058": "Expand all folders",
+  "9e0d01a5e08c6f0a": "This line is too long for screen readers. Disable line wrapping to read it.",
   "7e23a7462deca63c": "Removed",
   "9aea542ec6a53fc9": "Added",
   "3f2254956e8df58c": "Show Mermaid source",
@@ -11931,6 +11940,16 @@
       {
         "one": [["formatted"], " column"],
         "other": [["formatted"], " columns"]
+      }
+    ]
+  ],
+  "09f1f528b665c4e2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["[blob: ", ["count"], " byte]"],
+        "other": ["[blob: ", ["count"], " bytes]"]
       }
     ]
   ],
@@ -12183,6 +12202,10 @@
   "aaf2510c07249f3b": "The path resolves to a location outside the workspace.",
   "18f26fa9b4f77e2a": "The workspace folder could not be accessed.",
   "623482ca8f86ccef": "The file could not be accessed or read. It may be missing or inaccessible.",
+  "f05f9e7ce750bfdf": [
+    ["path"],
+    " changed on disk while you were editing. Open it again to choose which version to keep."
+  ],
   "ae5369a4ed8ad286": "Loading file",
   "e94ce5cca0d498b3": "Load anyway",
   "f1437ead1647b865": "The file could not be loaded. Close it and try again.",
@@ -12394,7 +12417,15 @@
   "9d82ebf35bfb4043": "Nothing has happened here yet.",
   "72676bb6ee0259c2": "State",
   "b41dac24853bef0c": "Involvement",
-  "5bcb1854d06fdb27": [["hidden"], " hidden"],
+  "eeb78eea8e8a26a5": [
+    [
+      "hidden",
+      "plural",
+      {
+        "other": [["hidden"], " hidden"]
+      }
+    ]
+  ],
   "e339f34bb2e4ad66": "Any",
   "2b234896c0ffea22": [
     [
@@ -13339,7 +13370,16 @@
       }
     ]
   ],
-  "ddadb39f4b251309": [["count"], "+ files"],
+  "4b385e7de73cb88a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], "+ files"],
+        "other": [["count"], "+ files"]
+      }
+    ]
+  ],
   "f192df1431dc553d": ["viewed in ", ["app"]],
   "b220feac2662ad6e": "viewed",
   "5ed25b84783d8069": "These ticks are kept here, not on the host",
@@ -16056,7 +16096,7 @@
   "8eb707d9834e4ba3": ["Reachable at ", ["url"]],
   "ceb45e2895196b36": ["Exposed on all interfaces. Pairing links use ", ["host"], "."],
   "366db3049be070cc": "Exposed on all interfaces.",
-  "e296d3b314d1ec4c": "Limited to this machine.",
+  "6279f84ceadef81d": "Only this machine can connect, plus your own devices when Nuko Connect is on.",
   "792ac45bbfe850bd": "This connection cannot view or change network exposure.",
   "95fdc73f6ac30759": "Remote access is already configured. Change network exposure where the server starts.",
   "a85d67300d52c648": "Only this machine can connect. Restart with a non-loopback host for remote pairing.",
@@ -17006,6 +17046,7 @@
   "8c876bf61f962449": "Show a predicted next message in the empty composer after a turn, for providers that support it. Tab uses it on web and desktop, Space on mobile. Each is an extra cached request on your plan. Open threads may need a restart to pick up a change.",
   "ab8c13ed56c1c28b": "Suggest next prompt",
   "bfe8496c33b2169d": "Background compaction",
+  "c15d41d3be84322f": "Nuko handles HTTP MCP sign-in. Sign in again here if you signed in elsewhere. Once Nuko knows the tools, Claude starts command servers on first use. To start a server every session, use Settings → Tools. Changes apply when the agent restarts.",
   "889c35cc22f62748": "MCP gateway",
   "a9a30551ce8c448f": "Simlock device hosts",
   "852caba091be79ab": "On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.",
@@ -18442,7 +18483,6 @@
   "4289aa2fe13992f5": "Language",
   "3ac964c639e5b2de": "Time format",
   "652e3e4292197762": "Only when a thread needs you",
-  "6145fbf6d9cfc811": "Nuko Connect join requests",
   "6a994710fa6038b8": "In-app notifications",
   "34e6a30e96e3a25c": "Project Grouping",
   "c1ad7ceaf68ebad5": "Project order",
@@ -20012,6 +20052,7 @@
   "66029954dc3532cb": "MCP servers",
   "1ed037385c0ab77b": "This project's servers",
   "c05d6d0dace18dc4": "Only agents working in this project get these.",
+  "e3dc3aec2178d44a": "Start with every Claude session",
   "a9a28873cfcc18bd": "These servers apply to the whole environment. Select All projects to change them.",
   "87fb3f6be3f8e816": ["Revoke approval for ", ["tool"]],
   "f0636125267e255b": ["Couldn't sign out of ", ["server"]],
@@ -20039,7 +20080,6 @@
   "0462bb0803bc46c8": "Local",
   "4fb23f60717d69d3": "Plain HTTP",
   "500ee9f256ddaf2f": "Untrusted certificate",
-  "b342281878b243fd": "Nuko couldn't verify the MCP server's TLS certificate when checking for sign-in. If you use a private CA, set NODE_EXTRA_CA_CERTS to its PEM file and restart the Nuko server.",
   "eb18941d08cbd941": "Unreachable",
   "56f2dbd498ad43c7": "Couldn't reach it to check for a sign-in.",
   "6e26e63dc5feafca": "Uses headers",
@@ -20048,7 +20088,7 @@
   "599789f783e8fee1": "No sign-in",
   "9eac33b5dfe37339": "Needs no sign-in. Every agent gets it.",
   "c81395b5770debd2": "Needs no sign-in. Every agent in this project gets it.",
-  "df44fd2648fe2216": "Runs on this machine; agents start it themselves.",
+  "ad480c858a398334": "Runs on this machine.",
   "87f474254f5564fe": "Turned off in settings.",
   "d7bf7c4fdd617190": "Checking your MCP servers…",
   "0b5843cf39b250c2": "Couldn't check your MCP servers",
@@ -22092,6 +22132,9 @@
   "eeb1387135b7fac1": "Timed out waiting for authenticated session after bootstrap.",
   "aee0d3fc14ca731a": "Enter a pairing token to continue.",
   "819c3ca502415a0b": "The local environment is disabled.",
+  "56bad31fa5eab8ba": "The rule was not saved.",
+  "60846ed4b323df0b": "The rule was not saved. Open the thread to check, or try again.",
+  "cc467700dd6911fe": "The worker has not confirmed your answer yet",
   "79183ccad52902e4": "Terminal input",
   "44d5235a44eca3e1": "Terminal scrollback",
   "b10c32722fb81062": ["Slide ", ["number"]],
@@ -22262,8 +22305,6 @@
   "f86e7e678621647e": "Could not add machine",
   "8b883c038d6b98a6": "Could not reject machine",
   "d87189f4efe88d9a": "Try again in a moment.",
-  "4d30d274d7a5936c": "Add machine to Nuko Connect?",
-  "4b59a0a1df5b5f1f": "Review",
   "cd54512f1e4f9f95": "Machines waiting to join",
   "e68641b96cc3941d": [
     "Seen from ",
@@ -23066,6 +23107,10 @@
   "af82430ae1f4707a": "Show a notification when a machine asks to join. Dismissing or rejecting a request silences new notifications for 24 hours.",
   "01a419e11bbdf6df": "Add machine",
   "db97f5806fa2df30": "Reported name",
+  "6145fbf6d9cfc811": "Nuko Connect join requests",
+  "b342281878b243fd": "Nuko couldn't verify the MCP server's TLS certificate when checking for sign-in. If you use a private CA, set NODE_EXTRA_CA_CERTS to its PEM file and restart the Nuko server.",
+  "4d30d274d7a5936c": "Add machine to Nuko Connect?",
+  "4b59a0a1df5b5f1f": "Review",
   "c855d0b989254d34": [
     "Reported: ",
     {
@@ -23619,6 +23664,7 @@
   "c6cc0ba30e36e9fa": "System activity · System notification",
   "8c5d71a623ab4169": "System activity · Background activity",
   "29a0ef2e54ca8aec": "System activity · Context compaction",
+  "c09e0c422b37dfff": [["count"], " more"],
   "51414a3775da96a0": "Running",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",
@@ -24083,7 +24129,12 @@
   "04e5bf4b9b7ce3b8": "Has a guest message",
   "372cc27a0f17fce0": "Asks you something",
   "1b7c524fccf06537": "Needs you",
+  "674019ef96b258f5": "This button just changed. Click or press again to use it.",
   "ecbe60943980c872": "has not checked for updates yet",
+  "5df205afd1dc987d": "Your answer did not reach the worker",
+  "93b44d6e0b4296c5": "It may still be waiting. Open the thread to check.",
+  "bbcf1355f1553d46": "Your answer may not have gone through",
+  "4311e9da3ec167bf": "Open the thread to check, or try again.",
   "4b6d01a576252f2a": "Open Nuko in the desktop app to use the in-app preview.",
   "40946aebdbe91b05": "Nuko Connect sign-in did not load. Check your connection, then try again.",
   "2b6768c717799568": "Connecting to Nuko Connect",
@@ -24375,7 +24426,6 @@
   "0b339a272b71174f": "Nuko does not recognize this condition yet. It can still be saved, but it may not match unless the runtime provides it.",
   "b1aa7f0e5d4a5f24": "Agents also report Nuko problems they hit on their own, such as a T3 tool that failed.",
   "f1f8762549f54817": "Share a thread with a guest who watches it live in a browser and sends messages you approve. Sign in to Nuko Connect to use guest links.",
-  "a3d68aefd6a5c38c": "Agents reach HTTP MCP servers through Nuko, which signs them in and keeps the sign-in out of the agent's config. Servers signed in elsewhere sign in again here. Open threads switch over when their agent restarts.",
   "f8573eb12b9709a1": [
     "Share a thread with a guest who follows in a browser and sends messages you approve. Needs Nuko Connect: sign in and link this machine in",
     " ",
@@ -24551,7 +24601,6 @@
   "555a2fd34dbe7b9c": "Asks Grok Build for your account's usage, using the API key you gave Nuko.",
   "d7e79e6b5b571d4b": "Nuko cannot show limits for ChatGPT connections. View your usage in ChatGPT, or use a Codex CLI subscription login to see limits here.",
   "5d6c1ddca1dade9f": "Environment",
-  "83056c02103998af": "Could not approve this request",
   "b1ccc504b90fad9d": "Approved this request, but the rule was not saved",
   "519752c238eb6174": "Approved, and saved a rule for next time",
   "89e4c5c259270e26": "Edit rule",
@@ -24606,9 +24655,6 @@
   "17894372adb439a9": "Add rule",
   "a34e3943096fcdfd": "Only a device that can change settings can add or edit rules.",
   "721e2bfd10f8bd14": "Failed to update the approval rules",
-  "e2cddb8992fe0309": "Recommended",
-  "92ebcea9ed9a3625": "Send it",
-  "9c86c5a43dea8e7c": "Discard it",
   "4bd91fe7a9ced9c6": "Saved to memory",
   "c57dada4c69c8cc2": ["Suggestion from ", ["name"]],
   "cbac6a59ac4d66d2": "Changes to its instructions",
@@ -24991,7 +25037,6 @@
   "8023339b50b840a9": ["Question: ", ["question"]],
   "7fe71aca8a6f731a": "Dismiss question",
   "36b4db9a66848337": "Dismiss",
-  "cd42349c1ff887e4": "Something else",
   "13ef0f12bf2c7b9a": ["Answered by ", ["name"]],
   "0db63416fa1a188e": ["Answered by ", ["name"], ". Waiting for the Bot."],
   "1bbca67735093132": [["name"], "'s answer did not reach the Bot."],
@@ -25033,7 +25078,6 @@
       }
     ]
   ],
-  "7ba304df92bea820": ["Handling an approval: ", ["title"]],
   "7cda14a9e8aaefb0": "Stopped",
   "55a6c05d1e9b90fb": "Stopped. Open its chat to see what failed.",
   "f4d4483a48cbef00": [
@@ -25044,8 +25088,6 @@
     " is working…"
   ],
   "bc975d9ae412d9e4": "New message",
-  "c9c3590863143853": ["and ", ["count"], " more"],
-  "96d9ec7c52e6d56d": "Stopped. Open its chat to see what failed.",
   "1acc10c693475d05": "The Bot's machine",
   "c831431c28a962c5": "Unpin",
   "d8efb431c88cac4b": "Pin",
@@ -25057,13 +25099,6 @@
   "45efdb7c1d96be2e": "Copy conversation ID",
   "b986c0982880f74e": "The Bot sidebar is still loading",
   "c7e57412c22fa661": "Could not save the Bot sidebar",
-  "146af13f35ad0a48": "May I change my instructions?",
-  "7a3e441305f799c8": ["Approve routine: ", ["title"]],
-  "3e939c0ebbcb481a": ["Needs your input: ", ["title"]],
-  "830cf437f48bfe74": ["Your step: ", ["task"]],
-  "f8f745a50f4800a4": ["Approve: ", ["title"]],
-  "f1538fd40d991f7a": ["Guest message: ", ["title"]],
-  "a7f4c7f15b1d5ff2": ["Question about: ", ["title"]],
   "01eed713ceced2ae": "Could not switch the Bot's model",
   "b6235e42480fefd9": ["Checking this Bot's tools on ", ["provider"], "…"],
   "ded7f81226573348": ["Couldn't check this Bot's tools on ", ["provider"], ": ", ["error"]],
@@ -25132,7 +25167,6 @@
   "f9649beeafec6e58": "Keep using instaboxes for its new work",
   "6a77dacb8b08077b": "Keep using instaboxes in this project",
   "80f48b43a49cbd81": "Stop using instaboxes",
-  "3ef6ddaaf9da3575": "Bots",
   "c217dc5d1a28d92c": "Home",
   "137bdeba9d9fb504": "No Bots yet",
   "79883c3019d76eec": "A Bot keeps a chat with you and runs threads for you. Make one to start.",
@@ -25147,7 +25181,6 @@
   "1d14756c198f2f4b": "Declined",
   "8e4dcfa37c997fac": "Dismissed",
   "8a1ae8e114974461": "Dismiss",
-  "b62f112a3b0d75ae": [["name"], ": ", ["answer"]],
   "1cfa1348897a7559": ["Answered ", ["name"]],
   "1559d08dd752146e": "Sent again",
   "d9802316d50bf810": "Out of date: the instructions changed",
@@ -25986,5 +26019,21 @@
       "t": "RelativeTime",
       "i": 1
     }
-  ]
+  ],
+  "e2cddb8992fe0309": "Recommended",
+  "92ebcea9ed9a3625": "Send it",
+  "9c86c5a43dea8e7c": "Discard it",
+  "cd42349c1ff887e4": "Something else",
+  "7ba304df92bea820": ["Handling an approval: ", ["title"]],
+  "c9c3590863143853": ["and ", ["count"], " more"],
+  "96d9ec7c52e6d56d": "Stopped. Open its chat to see what failed.",
+  "146af13f35ad0a48": "May I change my instructions?",
+  "7a3e441305f799c8": ["Approve routine: ", ["title"]],
+  "3e939c0ebbcb481a": ["Needs your input: ", ["title"]],
+  "830cf437f48bfe74": ["Your step: ", ["task"]],
+  "f8f745a50f4800a4": ["Approve: ", ["title"]],
+  "f1538fd40d991f7a": ["Guest message: ", ["title"]],
+  "a7f4c7f15b1d5ff2": ["Question about: ", ["title"]],
+  "3ef6ddaaf9da3575": "Bots",
+  "b62f112a3b0d75ae": [["name"], ": ", ["answer"]]
 }

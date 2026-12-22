@@ -4911,7 +4911,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup", (it) => {
         assert.isFalse(nukoIsOwnerMessage({ ...message, scheduledTaskId: undefined }));
         assert.match(
           withMessageSenderNote(message, message.text),
-          /^\[T3 Code: the agent in T3 thread "thread:film"( on linked environment "environment:mac")? sent this message, not the user\.\]\n\n> \[T3 Code, Bot turn attested/u,
+          /^\[T3 Code: the agent in T3 thread "thread:film"( on linked environment "environment:mac")? sent this message, not the user\.\]\n\[T3 Code: your closing text goes back to this thread as its answer\. [^\n]+\]\n\n> \[T3 Code, Bot turn attested/u,
         );
       }
       assert.equal(here?.senderThreadId, film.id);

@@ -12,6 +12,7 @@ import type {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { getModelSelectionStringOptionValue, trimMessageText } from "@t3tools/shared/model";
+import { nukoOwnCommandText } from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import { causeErrorTag } from "@t3tools/shared/observability";
 import {
   type AgentFeedbackMode,
@@ -1439,8 +1440,12 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                   reasonCount: cause.reasons.length,
                 }),
               ),
+              // OpenCode answers when the server is up, or after 30 seconds or more. The session waits
+              // as long as Codex does for a cold npx or uvx server, a later one still joins.
+              Effect.forkIn(scope, { startImmediately: true }),
+              Effect.flatMap((start) => Effect.timeoutOption(Fiber.await(start), "10 seconds")),
             ),
-          { concurrency: 8, discard: true },
+          { concurrency: "unbounded", discard: true },
         );
 
         const now = yield* DateTime.now;
@@ -5219,7 +5224,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                   parts,
                 },
                 admissionAbortController!,
-                turnInput.message.text,
+                nukoOwnCommandText(turnInput.message), // nuko:
               ).pipe(
                 Effect.tapError((cause) =>
                   admissionAbortController!.signal.aborted
@@ -5368,7 +5373,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                   parts,
                 },
                 admissionAbortController!,
-                steerInput.message.text,
+                nukoOwnCommandText(steerInput.message), // nuko:
               ).pipe(
                 Effect.tapError((error) => {
                   if (!promptAdmissionIsCurrent(state, turn, generation)) return Effect.void;

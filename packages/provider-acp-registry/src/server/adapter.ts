@@ -348,6 +348,13 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
               options.instanceId,
               normalizeAcpRegistryCommands(commands),
             ),
+          // nuko: any listed command or skill, with either sigil: Gemini runs `$name` like `/name`,
+          // and Codex-based agents list `$name`. Until an agent lists its commands, any name may be one.
+          nukoStartsSkill: ({ commands }) =>
+            Effect.map(commands, (listed = []) => {
+              const names = new Set(listed.map(({ name }) => name.replace(/^\$/, "")));
+              return (name) => names.size === 0 || names.has(name);
+            }),
           ...(isDevin
             ? {
                 rewriteUserText: (text) =>

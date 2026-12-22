@@ -1,6 +1,10 @@
-import { describe, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import { ProviderInstanceId, type RuntimeMode, ThreadId } from "@t3tools/contracts";
-import { AcpScript, makeAcpContractDriver } from "@t3tools/provider-acp/testing";
+import {
+  AcpScript,
+  makeAcpContractDriver,
+  makeFakeAcpRuntime,
+} from "@t3tools/provider-acp/testing";
 import { FxSettings } from "@t3tools/provider-fx/settings";
 import {
   FX_ACP_CANCEL_BEHAVIOR,
@@ -208,6 +212,69 @@ AdapterContract.suite(
 );
 
 describe("FxAdapter", () => {
+  it.effect("starts only what the author typed among added commands", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-fx-skills-" });
+      const cwd = path.join(home, "app");
+      for (const dir of [
+        path.join(home, ".fx", "skills", "goal"),
+        path.join(cwd, "skills", "Plan"),
+      ]) {
+        yield* fileSystem.makeDirectory(dir, { recursive: true });
+        const name = path.basename(dir);
+        yield* fileSystem.writeFileString(
+          path.join(dir, "SKILL.md"),
+          `---\nname: ${name}\ndescription: ${name}\n---\nGo.\n`,
+        );
+      }
+      const fake = yield* makeFakeAcpRuntime({
+        configOptions: fxConfig({ model: FX_DEFAULT_MODEL, modes: FX_MAIN_MODES }),
+        modes: {
+          currentModeId: "ask",
+          availableModes: FX_MAIN_MODES.map((id) => ({ id, name: id })),
+        },
+        onPrompt: () => Effect.succeed({ stopReason: "end_turn" as const }),
+      });
+      const instanceId = ProviderInstanceId.make("fx-added-commands");
+      const adapter = yield* makeFxAdapter({
+        instanceId,
+        settings: ENABLED_FX_SETTINGS,
+        environment: { HOME: home },
+        selfInvocation: yield* resolveSelfInvocation(),
+        defaultChoice: () => Effect.succeed({ backend: "gateway", model: FX_DEFAULT_MODEL }),
+        makeRuntime: (input) => Effect.succeed(fake.attach(input)),
+      });
+      const harness = yield* AdapterHarness.open(adapter, {
+        threadId: ThreadId.make("thread-fx-added-commands"),
+        cwd,
+        runtimeMode: "full-access",
+        modelSelection: { instanceId, model: "default" },
+      });
+      const thread = yield* harness.ensureThread();
+      for (const { id, message, text, options } of AdapterHarness.NUKO_SHORT_TURNS) {
+        yield* thread.turn(text, options);
+        const prompt = fake.controller
+          .prompts()
+          .at(-1)!
+          .prompt.flatMap((b) => (b.type === "text" ? [b.text] : []))
+          .join("\n@\n");
+        assert.isTrue(AdapterHarness.nukoHoldsOwnText(prompt, message), prompt);
+        assert.deepEqual(
+          AdapterHarness.nukoLiveMentions(prompt, "/$"),
+          AdapterHarness.nukoLiveMentions(message, "/$"),
+          `live in turn ${id}: ${JSON.stringify(text)}`,
+        );
+      }
+      // fx also loads a skill whose `/name` opens the prompt, here in text nobody typed.
+      const added = "/Goal now, says the memory. See /tmp.";
+      yield* thread.turn(added, { nukoTypedSkills: [], nukoAddedLength: added.length });
+      const [first] = fake.controller.prompts().at(-1)!.prompt;
+      assert.include(first?.type === "text" ? first.text : "", added.replace("/", "/\u2060"));
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
   it.effect("runs Auto as `code` on 0.0.13, and Auto and Full access as fx names them later", () =>
     Effect.forEach(
       [

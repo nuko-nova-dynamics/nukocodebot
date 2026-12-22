@@ -54,6 +54,7 @@ import {
 import { useNukoComposerQuoteTarget } from "../chat/nukoComposerQuote";
 import { DecisionOption } from "../home/DecisionOption";
 import { useNukoLayout } from "../layout/nukoLayout";
+import { noteReply, useAnswerGuard } from "../useAnswerGuard";
 import { botChatEnvironment } from "./botChatState";
 import { NukoDraftCard } from "./NukoDraftCard";
 import { persistNukoQuestionTicks } from "./questionTicksFile";
@@ -86,6 +87,7 @@ function OptionRow(props: {
   readonly ticked?: boolean;
   readonly muted?: boolean;
   readonly disabled?: boolean;
+  readonly hint?: string | undefined;
   readonly onPick?: () => void;
   readonly children: ReactNode;
 }) {
@@ -144,6 +146,7 @@ function OptionRow(props: {
     <Pressable
       accessibilityRole={checkbox ? "checkbox" : "button"}
       accessibilityLabel={props.label}
+      accessibilityHint={props.hint}
       accessibilityState={{
         disabled: props.disabled === true,
         ...(checkbox ? { checked: props.ticked === true } : {}),
@@ -254,6 +257,7 @@ function QuestionCard(props: {
   const view = nukoQuestionCardView(question);
   const open = view.status === "open";
   const canDismiss = open || (view.status === "answered" && view.delivery === "failed");
+  const guard = useAnswerGuard(props.questionId, canDismiss);
   const ticks = useSyncExternalStore(nukoQuestionTicks.subscribe, () =>
     nukoQuestionTicks.get(props.questionId),
   );
@@ -262,7 +266,7 @@ function QuestionCard(props: {
     sending.current = true;
     setBusy(true);
     setSent("options" in picked ? picked.options : "option" in picked ? [picked.option] : []);
-    void answer({
+    return answer({
       environmentId: props.environmentId,
       input: {
         threadId: props.botThreadId,
@@ -292,6 +296,7 @@ function QuestionCard(props: {
             ? Haptics.NotificationFeedbackType.Success
             : Haptics.NotificationFeedbackType.Error,
         );
+        return accepted;
       })
       .finally(() => {
         sending.current = false;
@@ -300,19 +305,19 @@ function QuestionCard(props: {
   };
   const pick = (option: number) => {
     void Haptics.selectionAsync();
-    if (props.multiSelect) nukoQuestionTicks.toggle(props.questionId, option);
-    else send({ option });
+    if (!props.multiSelect) return send({ option });
+    nukoQuestionTicks.toggle(props.questionId, option);
   };
   const sendAgain = () => {
     setBusy(true);
-    void retry({
+    return retry({
       environmentId: props.environmentId,
       input: { threadId: props.botThreadId, questionId: props.questionId },
     }).finally(() => setBusy(false));
   };
   const dismissCard = () => {
     setBusy(true);
-    void dismiss({
+    return dismiss({
       environmentId: props.environmentId,
       input: { threadId: props.botThreadId, questionId: props.questionId },
     })
@@ -324,6 +329,7 @@ function QuestionCard(props: {
         void Haptics.notificationAsync(
           ok ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Error,
         );
+        return ok;
       })
       .finally(() => setBusy(false));
   };
@@ -382,9 +388,11 @@ function QuestionCard(props: {
             accessibilityState={{ disabled: !canDismissOperate || busy }}
             disabled={!canDismissOperate || busy}
             hitSlop={8}
-            onPress={dismissCard}
+            accessibilityHint={guard.hint}
+            onPress={() => guard.press(dismissCard)}
             className={cn(
               "-me-1 -mt-1 size-8 items-center justify-center rounded-lg active:bg-subtle",
+              guard.dimmed,
               (!canDismissOperate || busy) && "opacity-40",
             )}
           >
@@ -397,125 +405,131 @@ function QuestionCard(props: {
           </Pressable>
         ) : null}
       </View>
-      {botsFirst ? (
-        <>
-          {props.multiSelect ? (
-            <Text className="-mt-2 px-1 text-sm text-foreground-secondary">
+      <View className={cn(botsFirst || props.bare ? "gap-2" : "gap-0.5", guard.dimmed)}>
+        {botsFirst ? (
+          <>
+            {props.multiSelect ? (
+              <Text className="-mt-2 px-1 text-sm text-foreground-secondary">
+                <T context="a Bot's multiple-choice question card: the owner may tick several options">
+                  Pick any that apply
+                </T>
+              </Text>
+            ) : null}
+            {props.options.map((option, index) => (
+              <DecisionOption
+                key={option.label}
+                label={option.label}
+                detail={option.detail}
+                chosen={isChosen(index)}
+                ticked={
+                  props.multiSelect && view.status !== "unknown"
+                    ? isChosen(index) || (open && ticks.includes(index))
+                    : undefined
+                }
+                faded={settled && !isChosen(index)}
+                disabled={!canOperate || busy}
+                hint={guard.hint}
+                onPick={open ? () => guard.press(() => pick(index)) : undefined}
+              />
+            ))}
+            {view.status === "answered" && view.text !== null ? (
+              <DecisionOption label={view.text} chosen />
+            ) : props.bare ? null : (
+              <DecisionOption
+                label={somethingElse}
+                muted
+                faded={settled}
+                disabled={!canOperate || busy}
+                onPick={pickOther}
+              />
+            )}
+          </>
+        ) : (
+          <>
+            {props.options.map((option, index) => (
+              <OptionRow
+                key={option.label}
+                letter={nukoOptionLetter(index)}
+                label={option.label}
+                chosen={view.status === "answered" && view.picked.includes(index)}
+                {...(props.multiSelect && view.status !== "unknown"
+                  ? {
+                      ticked:
+                        view.status === "answered"
+                          ? view.picked.includes(index)
+                          : ticks.includes(index),
+                    }
+                  : {})}
+                disabled={!canOperate || busy}
+                hint={guard.hint}
+                {...(open ? { onPick: () => guard.press(() => pick(index)) } : {})}
+              >
+                <Text className="font-sans text-[15px] text-foreground">{option.label}</Text>
+                {option.detail === undefined ? null : (
+                  <Text className="font-sans text-xs text-foreground-muted">{option.detail}</Text>
+                )}
+              </OptionRow>
+            ))}
+            {view.status === "answered" && view.text !== null ? (
+              <OptionRow letter={otherLetter} label={view.text} chosen>
+                <Text selectable className="font-sans text-[15px] text-foreground">
+                  {view.text}
+                </Text>
+              </OptionRow>
+            ) : (
+              <OptionRow
+                letter={otherLetter}
+                label={somethingElse}
+                muted
+                disabled={!canOperate}
+                {...(pickOther === undefined ? {} : { onPick: pickOther })}
+              >
+                <Text className="font-sans text-[15px] text-foreground-muted">{somethingElse}</Text>
+              </OptionRow>
+            )}
+          </>
+        )}
+        {open && props.multiSelect && botsFirst ? (
+          <View className="gap-2 pt-1">
+            <Button
+              fullWidth
+              tone="primary"
+              label={gt({
+                context: "button on a Bot's multiple-choice question card: send the ticked options",
+              })`Send`}
+              loading={busy}
+              disabled={!canOperate || ticks.length === 0}
+              accessibilityHint={guard.hint}
+              onPress={() => guard.press(() => send({ options: [...ticks] }))}
+            />
+          </View>
+        ) : open && props.multiSelect ? (
+          <View className="flex-row items-center justify-end gap-3 px-1 pt-1">
+            <Text className="min-w-0 flex-1 font-sans text-xs text-foreground-muted">
               <T context="a Bot's multiple-choice question card: the owner may tick several options">
                 Pick any that apply
               </T>
             </Text>
-          ) : null}
-          {props.options.map((option, index) => (
-            <DecisionOption
-              key={option.label}
-              label={option.label}
-              detail={option.detail}
-              chosen={isChosen(index)}
-              ticked={
-                props.multiSelect && view.status !== "unknown"
-                  ? isChosen(index) || (open && ticks.includes(index))
-                  : undefined
-              }
-              faded={settled && !isChosen(index)}
-              disabled={!canOperate || busy}
-              onPick={open ? () => pick(index) : undefined}
-            />
-          ))}
-          {view.status === "answered" && view.text !== null ? (
-            <DecisionOption label={view.text} chosen />
-          ) : props.bare ? null : (
-            <DecisionOption
-              label={somethingElse}
-              muted
-              faded={settled}
-              disabled={!canOperate || busy}
-              onPick={pickOther}
-            />
-          )}
-        </>
-      ) : (
-        <>
-          {props.options.map((option, index) => (
-            <OptionRow
-              key={option.label}
-              letter={nukoOptionLetter(index)}
-              label={option.label}
-              chosen={view.status === "answered" && view.picked.includes(index)}
-              {...(props.multiSelect && view.status !== "unknown"
-                ? {
-                    ticked:
-                      view.status === "answered"
-                        ? view.picked.includes(index)
-                        : ticks.includes(index),
-                  }
-                : {})}
-              disabled={!canOperate || busy}
-              {...(open ? { onPick: () => pick(index) } : {})}
-            >
-              <Text className="font-sans text-[15px] text-foreground">{option.label}</Text>
-              {option.detail === undefined ? null : (
-                <Text className="font-sans text-xs text-foreground-muted">{option.detail}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ disabled: !canOperate || busy || ticks.length === 0 }}
+              disabled={!canOperate || busy || ticks.length === 0}
+              accessibilityHint={guard.hint}
+              onPress={() => guard.press(() => send({ options: [...ticks] }))}
+              className={cn(
+                "min-h-11 justify-center rounded-xl bg-primary px-4 active:opacity-70",
+                (!canOperate || busy || ticks.length === 0) && "opacity-40",
               )}
-            </OptionRow>
-          ))}
-          {view.status === "answered" && view.text !== null ? (
-            <OptionRow letter={otherLetter} label={view.text} chosen>
-              <Text selectable className="font-sans text-[15px] text-foreground">
-                {view.text}
-              </Text>
-            </OptionRow>
-          ) : (
-            <OptionRow
-              letter={otherLetter}
-              label={somethingElse}
-              muted
-              disabled={!canOperate}
-              {...(pickOther === undefined ? {} : { onPick: pickOther })}
             >
-              <Text className="font-sans text-[15px] text-foreground-muted">{somethingElse}</Text>
-            </OptionRow>
-          )}
-        </>
-      )}
-      {open && props.multiSelect && botsFirst ? (
-        <View className="gap-2 pt-1">
-          <Button
-            fullWidth
-            tone="primary"
-            label={gt({
-              context: "button on a Bot's multiple-choice question card: send the ticked options",
-            })`Send`}
-            loading={busy}
-            disabled={!canOperate || ticks.length === 0}
-            onPress={() => send({ options: [...ticks] })}
-          />
-        </View>
-      ) : open && props.multiSelect ? (
-        <View className="flex-row items-center justify-end gap-3 px-1 pt-1">
-          <Text className="min-w-0 flex-1 font-sans text-xs text-foreground-muted">
-            <T context="a Bot's multiple-choice question card: the owner may tick several options">
-              Pick any that apply
-            </T>
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ disabled: !canOperate || busy || ticks.length === 0 }}
-            disabled={!canOperate || busy || ticks.length === 0}
-            onPress={() => send({ options: [...ticks] })}
-            className={cn(
-              "min-h-11 justify-center rounded-xl bg-primary px-4 active:opacity-70",
-              (!canOperate || busy || ticks.length === 0) && "opacity-40",
-            )}
-          >
-            <Text className="font-t3-bold text-[14px] text-primary-foreground">
-              <T context="button on a Bot's multiple-choice question card: send the ticked options">
-                Send
-              </T>
-            </Text>
-          </Pressable>
-        </View>
-      ) : null}
+              <Text className="font-t3-bold text-[14px] text-primary-foreground">
+                <T context="button on a Bot's multiple-choice question card: send the ticked options">
+                  Send
+                </T>
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
       {view.status === "answered" && view.delivery === "delivered" && !props.bare ? (
         <Text className="px-1 pt-0.5 font-sans text-xs text-foreground-muted">
           {view.answeredBy !== null ? (
@@ -559,8 +573,9 @@ function QuestionCard(props: {
             accessibilityRole="button"
             accessibilityState={{ disabled: !canOperate || busy }}
             disabled={!canOperate || busy}
-            onPress={sendAgain}
-            className="min-h-11 justify-center rounded-xl px-3 active:bg-subtle"
+            accessibilityHint={guard.hint}
+            onPress={() => guard.press(sendAgain)}
+            className={cn("min-h-11 justify-center rounded-xl px-3 active:bg-subtle", guard.dimmed)}
           >
             <Text className="font-t3-bold text-[13px] text-foreground">
               <T context="button on a Bot's question card: send the owner's same answer to the Bot again">
@@ -934,15 +949,18 @@ export function useNukoAnswerFromComposer(environmentId: EnvironmentId, threadId
     if (draft.nukoAnswer?.kind !== "question" || draft.nukoAnswer.explicit !== true) return false;
     // Stale closure guard: never answer a different card or silently fall through to a message.
     if (draft.nukoAnswer.questionId !== questionId) return true;
-    const result = await answer({
-      environmentId,
-      input: {
-        threadId,
-        questionId,
-        answer: nukoTypedAnswer(nukoQuestionTicks.get(questionId), text),
-        client: CLIENT,
-      },
-    });
+    const result = await noteReply(
+      questionId,
+      answer({
+        environmentId,
+        input: {
+          threadId,
+          questionId,
+          answer: nukoTypedAnswer(nukoQuestionTicks.get(questionId), text),
+          client: CLIENT,
+        },
+      }),
+    );
     if (result._tag !== "Success" || !result.value.accepted) return true;
     nukoQuestionTicks.clear(questionId);
     clearNukoAnswerChoice(draftKey, questionId);
