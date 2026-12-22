@@ -599,6 +599,7 @@ export const OpenCodeDriver: ProviderDriver<
       resolveRuntime,
       yield* makeLazyProviderTextGeneration({
         driver: DRIVER_KIND,
+        nukoIsolation: "isolatedJson", // nuko:
         load: Effect.promise(() => import("./textGeneration.ts")).pipe(
           Effect.flatMap(({ makeOpenCodeTextGeneration }) =>
             makeOpenCodeTextGeneration(effectiveConfig, processEnv).pipe(
@@ -609,6 +610,7 @@ export const OpenCodeDriver: ProviderDriver<
       }),
       yield* makeLazyProviderTextGeneration({
         driver: DRIVER_KIND,
+        nukoIsolation: "isolatedJson", // nuko:
         load: Effect.promise(() => import("./v2/textGeneration.ts")).pipe(
           Effect.flatMap(({ make }) =>
             make().pipe(Effect.provideService(OpenCode2Server.OpenCode2Server, openCode2Server)),

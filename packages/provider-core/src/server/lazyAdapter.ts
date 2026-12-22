@@ -168,6 +168,11 @@ export const makeLazyProviderAdapter = Effect.fn("ProviderAdapter.makeLazy")(fun
 export interface LazyProviderTextGenerationOptions<E, R> {
   readonly driver: ProviderDriverKind;
   readonly load: Effect.Effect<ProviderTextGeneration, E, R | Scope.Scope>;
+  /**
+   * nuko: The isolation the loaded runner passes to `fromRunner`, or `none`. Callers look for the
+   * tool-free operations before anything loads, so an undeclared one reads as unsupported.
+   */
+  readonly nukoIsolation: "toolFree" | "isolatedJson" | "none";
 }
 
 /**
@@ -209,7 +214,27 @@ export const makeLazyProviderTextGeneration = Effect.fn("ProviderTextGeneration.
         ),
       );
 
-    return {
+    // nuko:
+    const notOffered = (operation: string) =>
+      Effect.fail(
+        new TextGenerationError({
+          operation,
+          detail: `${options.driver} text generation does not offer ${operation}.`,
+        }),
+      );
+    // nuko: `Required` makes an operation added to the interface but not forwarded here a type error.
+    const { generateStandbySummary, generateDayReview, ...operations } = {
+      generateStandbySummary: (input) =>
+        Effect.flatMap(
+          resolve("generateStandbySummary"),
+          (service) =>
+            service.generateStandbySummary?.(input) ?? notOffered("generateStandbySummary"),
+        ),
+      generateDayReview: (input) =>
+        Effect.flatMap(
+          resolve("generateDayReview"),
+          (service) => service.generateDayReview?.(input) ?? notOffered("generateDayReview"),
+        ),
       generateTranscriptionPostProcessing: (input) =>
         Effect.flatMap(resolve("generateTranscriptionPostProcessing"), (service) =>
           service.generateTranscriptionPostProcessing(input),
@@ -232,6 +257,12 @@ export const makeLazyProviderTextGeneration = Effect.fn("ProviderTextGeneration.
         Effect.flatMap(resolve("generateReviewGuide"), (service) =>
           service.generateReviewGuide(input),
         ),
+    } satisfies Required<ProviderTextGeneration>; // nuko:
+    // nuko:
+    return {
+      ...operations,
+      ...(options.nukoIsolation === "toolFree" ? { generateStandbySummary } : {}),
+      ...(options.nukoIsolation === "none" ? {} : { generateDayReview }),
     } satisfies ProviderTextGeneration;
   },
 );
