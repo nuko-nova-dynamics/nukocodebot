@@ -8,7 +8,7 @@ import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { BotAvatar } from "~/components/bot/BotAvatar";
 import { Button } from "~/components/ui/button";
@@ -85,10 +85,18 @@ function NextBot(props: { readonly chat: ScopedThreadRef; readonly asks: Readonl
   );
 }
 
-const typesElsewhere = (target: EventTarget | null) =>
-  target instanceof HTMLElement &&
-  target.matches("input, textarea, select, [contenteditable=true]") &&
-  !target.matches("[data-chat-composer-stack] [contenteditable=true]");
+function isThisChats(target: EventTarget | null, bar: HTMLElement | null) {
+  if (!(target instanceof HTMLElement) || bar === null) return false;
+  if (target === target.ownerDocument.body || target.closest("[data-nuko-bot-key]") !== null)
+    return true;
+  const column = target.closest("[data-chat-column]");
+  if (column === null || column !== bar.closest("[data-chat-column]")) return false;
+  if (target.closest("[data-side-chat-pane]") !== null) return false;
+  return (
+    !target.matches("input, textarea, select, [contenteditable=true]") ||
+    target.matches("[data-chat-composer-stack] [contenteditable=true]")
+  );
+}
 
 function Offer(props: {
   readonly chat: ScopedThreadRef;
@@ -107,6 +115,7 @@ function Offer(props: {
     botChatEnvironment.live({ environmentId: bot.environmentId, input: { threadId: bot.id } }),
   );
   const [shownAt] = useState(() => performance.now());
+  const bar = useRef<HTMLDivElement>(null);
   const go = useStableCallback(() => {
     if (!props.waits || performance.now() - shownAt < STEADY_MS) return;
     void navigate({
@@ -123,7 +132,7 @@ function Offer(props: {
       !event.altKey &&
       !event.repeat &&
       !event.isComposing;
-    if (!chord || typesElsewhere(event.target)) return;
+    if (!chord || !isThisChats(event.target, bar.current)) return;
     const draft = useComposerDraftStore.getState().getComposerDraft(props.chat);
     if (composerDraftHasUserContent(draft)) return;
     event.preventDefault();
@@ -143,7 +152,7 @@ function Offer(props: {
   };
   if (props.skipping)
     return (
-      <div className="flex justify-end px-2 pb-1.5" {...pointer}>
+      <div ref={bar} className="flex justify-end px-2 pb-1.5" {...pointer}>
         <Button variant="ghost-muted" size="sm" disabled={!props.waits} onClick={go}>
           <span className="max-w-64 truncate">
             {gt({
@@ -157,6 +166,7 @@ function Offer(props: {
     );
   return (
     <div
+      ref={bar}
       data-nuko-next-bot=""
       className="mb-2 flex items-center gap-1 rounded-2xl border bg-popover p-1.5 text-popover-foreground"
       {...pointer}

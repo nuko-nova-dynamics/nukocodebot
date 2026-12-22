@@ -140,10 +140,11 @@ export function NukoBotRail() {
   const someoneAsks = conversations && asks.size > 0;
   if (isMobile) return null;
   if (open) return <CollapseHandle onCollapse={() => setOpen(false)} />;
-  const speaks = ({ bot, key }: (typeof roster.hidden)[number]) =>
-    asks.has(key) ||
-    (!lost.has(bot.environmentId) &&
-      resolveBotStatus(bot, botWorkersBoard(botGroups, key)).state === "blocked");
+  const hasStopped = (bot: EnvironmentThreadShell) =>
+    conversations &&
+    !lost.has(bot.environmentId) &&
+    resolveBotStatus(bot, botWorkersBoard(botGroups, botKeyOf(bot))).state === "blocked";
+  const speaks = ({ bot, key }: (typeof roster.hidden)[number]) => asks.has(key) || hasStopped(bot);
   const rest = [
     ...roster.sections.flatMap((section) => section.entries),
     ...roster.unassigned,
@@ -171,6 +172,8 @@ export function NukoBotRail() {
         : gt({
             context: "a Bot's row: this app has no connection to the computer the Bot runs on",
           })`Can't reach ${{ machine }}`;
+    const trouble =
+      reach ?? (hasStopped(bot) ? gt`Stopped. Open its chat to see what failed.` : null);
     return (
       <li key={key} data-nuko-bot-key={key}>
         <SharedTooltipTrigger
@@ -180,9 +183,9 @@ export function NukoBotRail() {
               aria-label={
                 ask !== undefined
                   ? gt`${{ name: bot.title }} asks something`
-                  : reach === null
+                  : trouble === null
                     ? bot.title
-                    : `${bot.title}. ${reach}`
+                    : `${bot.title}. ${trouble}`
               }
               data-nuko-rail-asks={ask === undefined ? undefined : ""}
               aria-current={active ? "page" : undefined}
@@ -196,12 +199,12 @@ export function NukoBotRail() {
           label={
             ask !== undefined ? (
               <RailAsk ask={ask} />
-            ) : reach === null ? (
+            ) : trouble === null ? (
               bot.title
             ) : (
               <span className="block max-w-72">
                 <span className="block font-medium">{bot.title}</span>
-                {reach}
+                {trouble}
               </span>
             )
           }
@@ -212,7 +215,7 @@ export function NukoBotRail() {
               "relative flex transition-opacity duration-300 motion-reduce:transition-none",
               NUKO_AVATAR_EDGE_CLASS,
               reach !== null && "opacity-40",
-              reach === null &&
+              trouble === null &&
                 someoneAsks &&
                 ask === undefined &&
                 "opacity-50 group-hover/rail-bot:opacity-100 group-focus-visible/rail-bot:opacity-100",
@@ -252,7 +255,15 @@ export function NukoBotRail() {
             <li aria-hidden className="my-1 h-px w-6 bg-sidebar-border" />
           ) : null}
           {rest.map(avatar)}
-          {conversations ? <OutOfSight column asks={asks} order={order} onOpen={openBot} /> : null}
+          {conversations ? (
+            <OutOfSight
+              column
+              asks={asks}
+              stopped={botGroups.bots.filter(hasStopped)}
+              order={order}
+              onOpen={openBot}
+            />
+          ) : null}
         </ul>
       </div>
       <div className="flex flex-col items-center gap-1 pt-2">

@@ -16,7 +16,7 @@ import { useScratchProject } from "~/hooks/useScratchProject";
 import { cn } from "~/lib/utils";
 import { botFilesEnvironment } from "~/state/botFiles";
 import { BotAvatar } from "../bot/BotAvatar";
-import { resolveBotStatus } from "../bot/botStatus";
+import { type BotStatus, resolveBotStatus } from "../bot/botStatus";
 import { useBotFidget } from "../bot/useBotFidget";
 import { useBotAvatarReaction } from "../bot/useBotAvatarReaction";
 import { openNewBotDialog } from "../chat/NewBotDialog";
@@ -73,14 +73,17 @@ function BotRow(props: {
   onContextMenu: ThreadContextMenuHandler;
 }) {
   const threadRef = scopeThreadRef(props.bot.environmentId, props.bot.id);
-  const status = resolveBotStatus(props.bot, props.board);
+  const contact = props.needsYouCount !== undefined; // nuko:
+  const lost = useLostMachines().has(props.bot.environmentId); // nuko:
+  const known = resolveBotStatus(props.bot, props.board);
+  // nuko: what an unreachable Bot last did is old news
+  const status: BotStatus =
+    contact && lost ? { ...known, state: "idle", mood: "neutral", needsYou: 0 } : known;
   const [hovered, setHovered] = useState(false);
   const reaction = useBotAvatarReaction(scopedThreadKey(threadRef), status.state); // nuko: a finished Bot celebrates once
   // nuko: now and then the avatar plays one of its acts, and greets the pointer.
   const fidgeting = useBotFidget(status.state !== "thinking" && status.state !== "blocked");
-  const contact = props.needsYouCount !== undefined; // nuko:
-  const lost = useLostMachines().has(props.bot.environmentId); // nuko:
-  const stopped = contact && !lost && props.ask === undefined && status.state === "blocked"; // nuko:
+  const stopped = contact && props.ask === undefined && status.state === "blocked"; // nuko:
   const speaks = props.ask !== undefined || stopped; // nuko:
   const nudge = useAskNudge(speaks); // nuko: one small rise when it begins to ask, then still
   const avatarPx = speaks ? SPEAKING_AVATAR_PX : NukoBotRow.nukoBotAvatarSize(props.tile, contact); // nuko:
@@ -231,7 +234,13 @@ export function SidebarBotBlock(props: {
         depth={conversations ? 0 : entry.depth}
         guide={tile || conversations ? undefined : guideOf.get(entry.key)}
         tile={tile}
-        needsYouCount={conversations ? (needsYou?.countByBot.get(entry.key) ?? 0) : undefined}
+        needsYouCount={
+          conversations && !lost.has(entry.bot.environmentId)
+            ? (needsYou?.countByBot.get(entry.key) ?? 0)
+            : conversations
+              ? 0
+              : undefined
+        }
         ask={asks.get(entry.key)} // nuko:
         handling={conversations ? nukoHandledApproval(board) : null} // nuko:
         isActive={isActive}
@@ -284,6 +293,7 @@ export function SidebarBotBlock(props: {
             conversations ? (
               <OutOfSight
                 asks={asks}
+                stopped={stopped}
                 order={order}
                 onOpen={(bot) => props.onNavigate(scopeThreadRef(bot.environmentId, bot.id))}
               />

@@ -8,6 +8,7 @@ import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
+import { botKeyOf } from "~/nuko/layout/useNeedsYou";
 
 import { NUKO_AVATAR_EDGE_CLASS } from "./NukoBotAvatarPicker";
 import type { BotAsk } from "./NukoSpeakingBot";
@@ -68,23 +69,44 @@ function useOutOfSight(keys: ReadonlyArray<string>) {
   return { mark, scroller, sides: JSON.parse(seen) as Readonly<Record<string, Side>> };
 }
 
-function Face(props: {
-  readonly ask: BotAsk;
+interface FaceProps {
   readonly alone: boolean;
   readonly onOpen: () => void;
-}) {
+}
+
+function AskingFace(props: FaceProps & { readonly ask: BotAsk }) {
   const gt = useGT();
-  const { bot } = props.ask.first;
-  const line = useAskLine(props.ask.first);
+  const { ask, ...face } = props;
+  const { bot } = ask.first;
+  const line = useAskLine(ask.first);
+  const name = gt({
+    context: "button at the edge of the Bot list: a Bot further along that asks something",
+  })`${{ name: bot.title }} asks: ${{ ask: line }}`;
+  return <Face {...face} bot={bot} line={line} name={name} state="waiting" />;
+}
+
+function StoppedFace(props: FaceProps & { readonly bot: EnvironmentThreadShell }) {
+  const gt = useGT();
+  const line = gt`Stopped. Open its chat to see what failed.`;
+  return <Face {...props} line={line} name={`${props.bot.title}. ${line}`} state="blocked" />;
+}
+
+function Face(
+  props: FaceProps & {
+    readonly bot: EnvironmentThreadShell;
+    readonly line: string;
+    readonly name: string;
+    readonly state: "waiting" | "blocked";
+  },
+) {
+  const { bot, line } = props;
   return (
     <SharedTooltipTrigger
       render={
         <button
           type="button"
           onClick={props.onOpen}
-          aria-label={gt({
-            context: "button at the edge of the Bot list: a Bot further along that asks something",
-          })`${{ name: bot.title }} asks: ${{ ask: line }}`}
+          aria-label={props.name}
           className={cn(
             "flex min-w-0 items-center gap-2 rounded-xl p-1 text-start text-xs font-semibold text-sidebar-foreground outline-none",
             "hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
@@ -99,7 +121,7 @@ function Face(props: {
         <BotAvatar
           threadId={bot.id}
           choice={bot.botConfig?.avatar}
-          state="waiting"
+          state={props.state}
           mood="neutral"
           size={28}
           live
@@ -112,11 +134,13 @@ function Face(props: {
 
 export function OutOfSight(props: {
   readonly asks: ReadonlyMap<string, BotAsk>;
+  readonly stopped: ReadonlyArray<EnvironmentThreadShell>;
   readonly order: ReadonlyArray<string>;
   readonly column?: boolean;
   readonly onOpen: (bot: EnvironmentThreadShell) => void;
 }) {
-  const waiting = props.order.filter((key) => props.asks.has(key));
+  const stopped = new Map(props.stopped.map((bot) => [botKeyOf(bot), bot] as const));
+  const waiting = props.order.filter((key) => props.asks.has(key) || stopped.has(key));
   const { mark, scroller, sides } = useOutOfSight(waiting);
   const edge = (side: Side) => {
     const keys = waiting.filter((key) => sides[key] === side);
@@ -131,17 +155,19 @@ export function OutOfSight(props: {
         )}
       >
         {keys.map((key) => {
-          const ask = props.asks.get(key)!;
-          return (
-            <Face
-              key={key}
-              ask={ask}
-              alone={keys.length === 1 && props.column !== true}
-              onOpen={() => {
-                rowOf(scroller, key)?.scrollIntoView({ block: "center" });
-                props.onOpen(ask.first.bot);
-              }}
-            />
+          const ask = props.asks.get(key);
+          const bot = ask?.first.bot ?? stopped.get(key)!;
+          const face = {
+            alone: keys.length === 1 && props.column !== true,
+            onOpen: () => {
+              rowOf(scroller, key)?.scrollIntoView({ block: "center" });
+              props.onOpen(bot);
+            },
+          };
+          return ask === undefined ? (
+            <StoppedFace key={key} {...face} bot={bot} />
+          ) : (
+            <AskingFace key={key} {...face} ask={ask} />
           );
         })}
       </div>,

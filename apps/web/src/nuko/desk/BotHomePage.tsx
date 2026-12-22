@@ -78,14 +78,16 @@ export function BotHomePage() {
         <WorkspacePageHeader electron={isElectron}>
           <h1 className="min-w-0 truncate text-sm font-medium">{title}</h1>
         </WorkspacePageHeader>
-        <div className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-2 pt-2 pb-24">
-          {chief === null ? (
-            <div className="mx-auto w-full max-w-[46rem] px-4 pt-8">
-              <NoBots />
-            </div>
-          ) : (
-            <PhoneBotList groups={groups} />
-          )}
+        <div className="relative min-h-0 flex-1">
+          <div className="scrollbar-gutter-both h-full overflow-y-auto px-2 pt-2 pb-24">
+            {chief === null ? (
+              <div className="mx-auto w-full max-w-[46rem] px-4 pt-8">
+                <NoBots />
+              </div>
+            ) : (
+              <PhoneBotList groups={groups} />
+            )}
+          </div>
         </div>
       </div>
     </SidebarInset>

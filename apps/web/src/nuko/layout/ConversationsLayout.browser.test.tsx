@@ -295,6 +295,38 @@ describe("Bots-first layout", () => {
     await expect.element(face).not.toBeInTheDocument();
   });
 
+  it("keeps the faces at a phone list's edges clear of the page header and the tab bar", async () => {
+    using _style = useStylesheet();
+    const resting = Array.from({ length: 16 }, (_, index) => ({
+      ...threadWithHistory(`resting-${index}`, 1),
+      title: `Resting ${index}`,
+      botConfig: BOT,
+    }));
+    using _env = installFakeEnvironment([...resting, botAskingThread()], { acceptCommands: true });
+    using _layout = useLayout("conversations");
+    await page.viewport(390, 600);
+    const { screen } = await openApp("/bots");
+    await using _screen = screen;
+
+    const asking = () => document.querySelector<HTMLElement>('[data-nuko-bot-key$="bot-asking"]')!;
+    await vi.waitFor(() => expect(asking()).not.toBeNull());
+    const scroller = asking().closest<HTMLElement>(".overflow-y-auto")!;
+    const face = page.getByRole("button", { name: /^Acme Ops asks: / });
+    const facing = async (top: number) => {
+      scroller.scrollTop = top;
+      await expect.element(face).toBeVisible();
+      const box = face.element().getBoundingClientRect();
+      const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      expect(face.element().contains(hit)).toBe(true);
+      return box;
+    };
+    const middle = asking().offsetTop > scroller.scrollHeight / 2;
+    const box = await facing(middle ? 0 : scroller.scrollHeight);
+    const tabBar = document.querySelector("[data-nuko-tabbar]")!.getBoundingClientRect();
+    expect(box.bottom).toBeLessThanOrEqual(tabBar.top);
+    expect(box.top).toBeGreaterThanOrEqual(scroller.getBoundingClientRect().top);
+  });
+
   it("returns to the Bot chat from the back pill after the switch", async () => {
     using _style = useStylesheet();
     using _env = installFakeEnvironment([botThread(), plainThread()], { acceptCommands: true });
@@ -789,6 +821,26 @@ describe("Bots-first layout", () => {
     await using _screen = screen;
 
     await expect.element(page.getByRole("button", { name: /Later, open Remi/ })).toBeVisible();
+    const chord = "{ControlOrMeta>}{Enter}{/ControlOrMeta}";
+    const elsewhere = document.createElement("div");
+    elsewhere.innerHTML = `<div data-side-chat-pane><div data-chat-column><div data-chat-composer-stack>
+      <div contenteditable="true">For the worker</div></div></div></div><button>In a dialog</button>`;
+    document.body.append(elsewhere);
+    const takesTheKey = (target: Element) =>
+      !target.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          [isMac ? "metaKey" : "ctrlKey"]: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    for (const target of elsewhere.querySelectorAll("[contenteditable], button"))
+      expect(takesTheKey(target)).toBe(false);
+    expect(
+      takesTheKey(document.querySelector("[data-chat-composer-stack] [contenteditable]")!),
+    ).toBe(true);
+    elsewhere.remove();
     const pressUntilIn = (bot: string, press: () => Promise<void>) =>
       vi.waitFor(
         async () => {
@@ -799,9 +851,7 @@ describe("Bots-first layout", () => {
         },
         { timeout: 10_000 },
       );
-    await pressUntilIn("round-remi", () =>
-      userEvent.keyboard("{ControlOrMeta>}{Enter}{/ControlOrMeta}"),
-    );
+    await pressUntilIn("round-remi", () => userEvent.keyboard(chord));
     await expect.element(page.getByRole("button", { name: /Later, open Scout/ })).toBeVisible();
 
     replaceFakeThread({
