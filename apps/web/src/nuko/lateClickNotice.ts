@@ -8,14 +8,14 @@ import { onLateClickStopped, stopLateClicks } from "./lateClick";
 export function startLateClickGuard(m: MessageResolver): () => void {
   const stopTelling = onLateClickStopped((card) => {
     const title = m(msg("This button just changed. Click or press again to use it."));
-    const wouldMoveTheAlerts = card.closest("[data-slot=toast-viewport]") !== null;
-    if (wouldMoveTheAlerts)
+    const alertItIsOn = card.closest("[data-slot=toast-viewport] > *");
+    if (alertItIsOn !== null)
       anchoredToastManager.add({
         id: "nuko-late-click",
         title,
         priority: "high",
         timeout: 4_000,
-        positionerProps: { anchor: card, side: "bottom", align: "end", sideOffset: 8 },
+        positionerProps: { anchor: alertItIsOn, side: "left", sideOffset: 8 },
         data: { tooltipStyle: true },
       });
     else toastManager.add({ id: "nuko-late-click", type: "info", title });
