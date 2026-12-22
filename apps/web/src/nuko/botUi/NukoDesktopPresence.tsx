@@ -152,7 +152,7 @@ export function NukoDesktopPresence(props: { readonly threadRef: ScopedThreadRef
 
     syncActivity();
     const stopActivity = subscribeDocumentActivity(syncActivity, view);
-    const stopReturn = subscribeDocumentReturn(syncActivity);
+    const stopReturn = subscribeDocumentReturn(syncActivity, view);
     for (const eventName of ACTIVITY_EVENTS) {
       view.addEventListener(eventName, onUserInput, { capture: true, passive: true });
     }
