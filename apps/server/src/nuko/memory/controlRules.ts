@@ -774,6 +774,64 @@ export function isClaimSuppressedByControlRules(
   return false;
 }
 
+const DATE_OR_REFERENCE =
+  /\b\d{4}-\d{2}-\d{2}\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2}(?:st|nd|rd|th)?\b|\b\d{1,2} (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\b\d{1,2}:\d{2}\b|\b(?:19|20)\d{2}\b|#\d+|\b(?:pr|v|version|build|run) ?\d[\d.]*/giu;
+
+const VERSIONED_NAME = /\b(?=[^\s,;"']*\d)[a-z][a-z0-9.]*(?:[-_/][a-z0-9.]*[a-z0-9])+/giu;
+
+const versionedNames = (text: string) =>
+  (text.match(VERSIONED_NAME) ?? []).map((name) => name.toLowerCase());
+
+const splitValues = (text: string) => ({
+  dates: (text.match(DATE_OR_REFERENCE) ?? []).map((date) => date.toLowerCase()),
+  amounts: (text.replace(DATE_OR_REFERENCE, " ").match(/\d+(?:[.,:]\d+)*/gu) ?? []).map(String),
+});
+
+const statesAnotherValue = (rule: MemoryControlRule, text: string): boolean => {
+  const forgotten = splitValues(stripMemoryEnvelope(rule.rawClaim));
+  const stated = splitValues(stripMemoryEnvelope(stripRecallMetaSuffix(text)));
+  const kind = forgotten.amounts.length > 0 ? "amounts" : "dates";
+  return (
+    forgotten[kind].length > 0 &&
+    stated[kind].length > 0 &&
+    !stated[kind].some((value) => forgotten[kind].includes(value))
+  );
+};
+
+const LONG_CLAIM_CHARS = 400;
+
+const couldMatch = (rule: MemoryControlRule, lowered: string, normalized: string): boolean => {
+  if (rule.normalizedClaim.includes(normalized)) return true;
+  const tokens = rule.topicTokens;
+  const enough =
+    rule.normalizedClaim.length > LONG_CLAIM_CHARS ? 2 : Math.max(2, Math.ceil(tokens.length / 3));
+  const shared = tokens.filter((token) => lowered.includes(token)).length;
+  return shared >= Math.min(enough, tokens.length);
+};
+
+export function isHiddenFromSearch(
+  rules: ReadonlyArray<MemoryControlRule>,
+  text: string,
+  scope: MemoryScope | undefined,
+  nowMs: number,
+): boolean {
+  if (rules.length === 0) return false;
+  const lowered = text.toLowerCase().replace(/’/gu, "'");
+  const normalized = normalizeClaimText(text);
+  return rules.some((rule) => {
+    if (!couldMatch(rule, lowered, normalized)) return false;
+    if (matchesControlRule(rule, text, scope, undefined, nowMs)) return true;
+    if (rule.mode !== "forget" || statesAnotherValue(rule, text)) return false;
+    if (!versionedNames(rule.rawClaim).every((name) => lowered.includes(name))) return false;
+    const words = rule.topicTokens.filter((token) => !/^[\d.,:%$#]+$/u.test(token));
+    const topicTokens = words.length >= 2 ? words : rule.topicTokens;
+    return (
+      topicTokens.length >= 2 &&
+      matchesControlRule({ ...rule, mode: "withhold", topicTokens }, text, scope, undefined, nowMs)
+    );
+  });
+}
+
 // Whole tokens with operators kept, so "3000" is not "30001" and "< 500 ms" is not "> 500 ms".
 // List markers go only at the start of a line. Paired bold marks are formatting; inline code
 // keeps its text as written (so a glob's "**" stays) and loses only its backticks.

@@ -31,6 +31,7 @@ import { setNukoOwner, swapNukoOwner } from "../owner.ts";
 import { TEST_OWNER } from "../testOwner.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { readHonchoConfig, readMemoryConfig } from "./config.ts";
+import { addMemoryControlRule, resetMemoryControlStoreForTest } from "./controlRules.ts";
 import { recordMemoryExpiry, resetMemoryExpiriesForTest } from "./expiries.ts";
 import { isoDayEndMs } from "./hygiene.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
@@ -44,6 +45,7 @@ import { makeSteerObserver, makeTurnMemory, nukoTurnPrompt } from "./turnMemory.
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 afterEach(() => {
+  resetMemoryControlStoreForTest();
   resetRetiredObservationsForTest();
 });
 const threadId = ThreadId.make("bot-acme");
@@ -417,6 +419,31 @@ it.live("lets the chief, and only the chief, recall another bot's own bank", () 
       matches: [own("Acme first"), own("Acme second")],
       unavailable: [],
     });
+  }),
+);
+
+it.live("keeps every copy of what a Bot forgot out of the chief's search", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    const forgotten = "The Acme launch budget is $900.";
+    hindsight.texts.set("acme", [forgotten]);
+    hindsight.texts.set("team", [forgotten, "The Acme launch is in Miami."]);
+    hindsight.texts.set("other", []);
+    hindsight.texts.set("old", []);
+    const memory = BotMemory.make({ hindsight: hindsight.config }, (caller) =>
+      Effect.succeed(caller === otherId ? chief : bot),
+    );
+    yield* addMemoryControlRule({ botThreadId: threadId, mode: "forget", claim: forgotten });
+
+    expect((yield* memory.recall(otherId, "Acme launch")).matches).toEqual([
+      shared("The Acme launch is in Miami."),
+    ]);
+    expect((yield* memory.recall(otherId, "Acme launch", threadId)).matches).toEqual([]);
+
+    hindsight.texts.set("other", [forgotten]);
+    expect((yield* memory.recall(otherId, "Acme launch")).matches).toContainEqual(
+      own(forgotten, otherId),
+    );
   }),
 );
 

@@ -31,6 +31,7 @@ import {
   clearForgetTombstonesForClaim,
   getAttachedMemoryControlSql,
   isClaimSuppressedByControlRules,
+  isHiddenFromSearch,
   listActiveControlRules,
   recordForgetTombstone,
 } from "./controlRules.ts";
@@ -432,11 +433,34 @@ export function make(
     const scope: RecallScope = options?.restrictToOwner
       ? { caller, own: [caller], shared: true, archives: true }
       : yield* scopeFor(caller, bot, otherBot);
-    const recalls = yield* Effect.forEach(
+    const answers = yield* Effect.forEach(
       engines,
       (engine) => engine.recall(scope, query, EXPLICIT_BUDGET),
       { concurrency: "unbounded" },
     );
+    const answeredAt = yield* Clock.currentTimeMillis;
+    const rulesByBot = new Map(
+      [...new Set([caller, ...scope.own])].map((id) => [
+        id,
+        options?.includeControlSuppressed === true
+          ? []
+          : listActiveControlRules(id, { modes: ["forget", "withhold"], nowMs: answeredAt }),
+      ]),
+    );
+    const everyRule = [...rulesByBot.values()].flat();
+    const isVisible = (match: RecallResult["matches"][number]) =>
+      !isHiddenFromSearch(
+        match.bot === undefined
+          ? everyRule
+          : [caller, match.bot].flatMap((id) => rulesByBot.get(id) ?? []),
+        match.text,
+        match.scope,
+        answeredAt,
+      );
+    const recalls = answers.map((answer) => ({
+      ...answer,
+      groups: answer.groups.map((group) => group.filter(isVisible)),
+    }));
     // An earlier engine can finish just before its fact ages out. Rank at the shared finish.
     const settledAt = yield* Clock.currentTimeMillis;
     const merged = mergeRecalls(
@@ -488,25 +512,7 @@ export function make(
         };
       },
     );
-    const activeControlRules =
-      options?.includeControlSuppressed === true
-        ? []
-        : listActiveControlRules(caller, {
-            modes: ["forget", "withhold"],
-            nowMs: settledAt,
-          });
-    const visibleAnnotated =
-      activeControlRules.length === 0
-        ? annotated
-        : annotated.filter(
-            (match) =>
-              !isClaimSuppressedByControlRules(
-                activeControlRules,
-                match.text,
-                match.scope,
-                settledAt,
-              ),
-          );
+    const visibleAnnotated = annotated.filter(isVisible);
     // Keep applicable current lines ahead of out-of-scope current lines, and stale lines last.
     const orderedAll = [
       ...visibleAnnotated.filter((m) => m.stale === undefined && m.applicable !== false),
