@@ -48,6 +48,17 @@ export function homeFailures<T extends EnvironmentThreadShell>(
     .sort(newestFirst);
 }
 
+export function nukoHandledApproval(board: {
+  readonly needsYou: ReadonlyArray<
+    Pick<EnvironmentThreadShell, "title" | "hasPendingApprovals" | "hasPendingUserInput">
+  >;
+}): string | null {
+  const worker = board.needsYou.find(
+    (candidate) => candidate.hasPendingApprovals && !candidate.hasPendingUserInput,
+  );
+  return worker?.title ?? null;
+}
+
 export function userWroteSinceFailure<T extends EnvironmentThreadShell>(
   failure: Pick<HomeFailure<T>, "bot" | "at">,
 ): boolean {

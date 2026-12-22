@@ -23670,6 +23670,8 @@
   "a34e3943096fcdfd": "설정을 변경할 수 있는 기기만 규칙을 추가하거나 편집할 수 있습니다.",
   "721e2bfd10f8bd14": "승인 규칙을 업데이트하지 못했습니다",
   "e2cddb8992fe0309": "Recommended",
+  "92ebcea9ed9a3625": "Send it",
+  "9c86c5a43dea8e7c": "Discard it",
   "4bd91fe7a9ced9c6": "Saved to memory",
   "c57dada4c69c8cc2": ["Suggestion from ", ["name"]],
   "cbac6a59ac4d66d2": "Changes to its instructions",
@@ -24092,6 +24094,7 @@
       }
     ]
   ],
+  "7ba304df92bea820": ["Handling an approval: ", ["title"]],
   "7cda14a9e8aaefb0": "중지됨",
   "55a6c05d1e9b90fb": "중지되었습니다. 채팅을 열어 무엇이 실패했는지 확인하세요.",
   "f4d4483a48cbef00": [

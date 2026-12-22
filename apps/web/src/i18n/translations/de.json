@@ -24980,6 +24980,8 @@
   "a34e3943096fcdfd": "Nur ein Gerät, das Einstellungen ändern darf, kann Regeln hinzufügen oder bearbeiten.",
   "721e2bfd10f8bd14": "Die Genehmigungsregeln konnten nicht aktualisiert werden",
   "e2cddb8992fe0309": "Recommended",
+  "92ebcea9ed9a3625": "Send it",
+  "9c86c5a43dea8e7c": "Discard it",
   "4bd91fe7a9ced9c6": "Saved to memory",
   "c57dada4c69c8cc2": ["Suggestion from ", ["name"]],
   "cbac6a59ac4d66d2": "Changes to its instructions",
@@ -25404,6 +25406,7 @@
       }
     ]
   ],
+  "7ba304df92bea820": ["Handling an approval: ", ["title"]],
   "7cda14a9e8aaefb0": "Gestoppt",
   "55a6c05d1e9b90fb": "Gestoppt. Öffne den Chat, um zu sehen, was fehlgeschlagen ist.",
   "f4d4483a48cbef00": [

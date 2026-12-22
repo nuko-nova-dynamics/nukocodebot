@@ -1000,6 +1000,10 @@
       "types": "./src/nuko/desk.ts",
       "default": "./src/nuko/desk.ts"
     },
+    "./nuko/answer-reading": {
+      "types": "./src/nuko/answerReading.ts",
+      "default": "./src/nuko/answerReading.ts"
+    },
     "./nuko/speaking-first": {
       "types": "./src/nuko/speakingFirst.ts",
       "default": "./src/nuko/speakingFirst.ts"

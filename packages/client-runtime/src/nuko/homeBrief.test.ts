@@ -8,6 +8,7 @@ import {
   homeDecisions,
   homeFailures,
   homeFinished,
+  nukoHandledApproval,
   nukoOptionLabel,
   userWroteSinceFailure,
 } from "./homeBrief.ts";
@@ -62,6 +63,19 @@ describe("Home's brief", () => {
     expect(
       homeFinished(groups, Date.parse("2026-11-02T12:00:00.000Z")).map(({ worker }) => worker.id),
     ).toEqual(["fresh"]);
+  });
+
+  it("names the worker whose approval the Bot handles, but not one that asks a question", () => {
+    const worker = (title: string, hasPendingApprovals: boolean, hasPendingUserInput: boolean) => ({
+      title,
+      hasPendingApprovals,
+      hasPendingUserInput,
+    });
+    const asks = worker("Pick a style", true, true);
+    expect(nukoHandledApproval({ needsYou: [asks, worker("Migrate", true, false)] })).toBe(
+      "Migrate",
+    );
+    expect(nukoHandledApproval({ needsYou: [asks] })).toBeNull();
   });
 
   it("drops a failure's card once the user has written to the Bot after it", () => {

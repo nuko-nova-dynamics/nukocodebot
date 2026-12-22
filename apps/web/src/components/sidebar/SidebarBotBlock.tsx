@@ -37,7 +37,7 @@ import { sortPinnedThreadsByOrderKey } from "@t3tools/client-runtime/state/threa
 import { useNukoConversations } from "~/nuko/layout/nukoLayout";
 import { chatsLeadBot, isPinnedBot, sortChatsPinned } from "~/nuko/layout/navModel.logic";
 import { botKeyOf, useSharedNeedsYou } from "~/nuko/layout/useNeedsYou";
-import { homeDecisions } from "@t3tools/client-runtime/nuko/home-brief"; // nuko:
+import { homeDecisions, nukoHandledApproval } from "@t3tools/client-runtime/nuko/home-brief"; // nuko:
 import { nukoSpeakingFirst } from "@t3tools/client-runtime/nuko/speaking-first"; // nuko:
 import { type BotAsk, NukoAskingBot, NukoStoppedBot } from "~/nuko/botUi/NukoSpeakingBot"; // nuko:
 import { useSteadyBotOrder } from "~/nuko/botUi/useSteadyBotOrder"; // nuko:
@@ -69,8 +69,10 @@ function BotRow(props: {
   depth?: number; // nuko:
   guide?: NukoTreeGuide | undefined; // nuko: lines to its manager and reports
   tile?: boolean; // nuko: a pinned Bot shows as a tile
+  handling?: string | null; // nuko: the worker whose approval the Bot is dealing with itself
   needsYouCount?: number | undefined; // nuko: Conversations counts what needs the owner
   ask?: BotAsk | undefined; // nuko: a Bot that needs the owner says what it wants
+  arriving?: boolean | undefined; // nuko: it began to ask while the pointer was on the list, so its row keeps its height
   isActive: boolean;
   rename: SidebarRename;
   onNavigate: (threadRef: ScopedThreadRef) => void;
@@ -143,15 +145,21 @@ function BotRow(props: {
       {
         // nuko: avatar and name with the time and the start of the last message, or a tile.
         props.ask !== undefined ? (
-          <NukoAskingBot bot={props.bot} avatar={avatar} ask={props.ask} />
+          <NukoAskingBot
+            bot={props.bot}
+            avatar={avatar}
+            ask={props.ask}
+            arriving={props.arriving}
+          />
         ) : stopped ? (
-          <NukoStoppedBot bot={props.bot} avatar={avatar} />
+          <NukoStoppedBot bot={props.bot} avatar={avatar} arriving={props.arriving} />
         ) : (
           <Body
             bot={props.bot}
             threadRef={threadRef}
             avatar={avatar}
             status={status}
+            handling={props.handling}
             {...(props.needsYouCount === undefined ? {} : { needsYouCount: props.needsYouCount })}
           />
         )
@@ -264,6 +272,8 @@ export function SidebarBotBlock(props: {
         tile={tile}
         needsYouCount={conversations ? (needsYou?.countByBot.get(entry.key) ?? 0) : undefined}
         ask={asks.get(entry.key)} // nuko:
+        arriving={conversations && !speaking.includes(entry.key)} // nuko:
+        handling={conversations ? nukoHandledApproval(board) : null} // nuko:
         isActive={isActive}
         rename={props.rename}
         onNavigate={props.onNavigate}

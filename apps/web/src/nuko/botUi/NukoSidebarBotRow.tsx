@@ -247,6 +247,7 @@ type RowBodyProps = {
    * count. Classic leaves it out and shows the "Needs you" badge.
    */
   needsYouCount?: number;
+  handling?: string | null | undefined;
 };
 
 /** How many things need the owner, as a screen reader hears it with the count. */
@@ -286,12 +287,14 @@ export function NukoSidebarBotRowBody(props: RowBodyProps) {
 }
 
 function RowBody(props: RowBodyProps) {
+  const gt = useGT();
+  const handling = props.handling ?? null;
   const line = nukoBotLatestLine(props.bot.botConfig);
   const contact = props.needsYouCount !== undefined;
   const count = props.needsYouCount ?? 0;
   const countLabel = useNeedsYouLabel(count);
   const unread = contact
-    ? count === 0 && botHasUnseenMessage(props.bot)
+    ? count === 0 && handling === null && botHasUnseenMessage(props.bot)
     : nukoBotRowUnread(props.bot, props.status);
   return (
     <>
@@ -322,7 +325,15 @@ function RowBody(props: RowBodyProps) {
               unread ? "text-sidebar-foreground" : "text-sidebar-muted-foreground",
             )}
           >
-            {line?.text === undefined ? " " : <LatestLineText line={line} />}
+            {handling !== null ? (
+              gt({
+                context: "a Bot's row: the Bot deals with a worker's approval itself",
+              })`Handling an approval: ${{ title: handling }}`
+            ) : line?.text === undefined ? (
+              " "
+            ) : (
+              <LatestLineText line={line} />
+            )}
           </span>
           {contact ? (
             <NavCountBadge count={count} {...(countLabel ? { label: countLabel } : {})} />

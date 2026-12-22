@@ -389,11 +389,20 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
   const sidebar = props.pane === "sidebar";
   const appearance = botRowAppearance(props.pane, props.selected);
   const botsFirst = useNukoLayout().layout === "conversations";
-  const view = nukoBotRowView(props.row, botsFirst ? 0 : undefined);
+  const handling = botsFirst && speech === undefined ? (props.row.nuko?.handling ?? null) : null;
+  const latest = nukoBotRowView(props.row, botsFirst ? 0 : undefined);
+  const view = handling === null ? latest : { ...latest, unread: false };
   const markText = useMarkText(view.mark);
-  const previewText = usePreviewText(view);
+  const latestText = usePreviewText(view);
+  const previewText =
+    handling === null
+      ? latestText
+      : gt({
+          context: "a Bot's row: the Bot deals with a worker's approval itself",
+        })`Handling an approval: ${{ title: handling }}`;
   const doing = useDoingText(props.row);
-  const work = botsFirst && view.mark === null ? (props.row.nuko?.working ?? []) : [];
+  const work =
+    botsFirst && handling === null && view.mark === null ? (props.row.nuko?.working ?? []) : [];
   const failedText = useFailedWorkersText(work.length > 0 ? 0 : view.unseenFailedWorkers);
   const title = bot.botConfig?.title;
   // At the largest text sizes the name needs the whole line; the title stays in the label.

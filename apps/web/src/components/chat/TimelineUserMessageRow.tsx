@@ -1,4 +1,5 @@
 import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards"; // nuko:
+import { NukoAnsweredQuestion } from "~/nuko/botUi/NukoAnsweredQuestion"; // nuko:
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { copySnapshot as copySnapshotToClipboard } from "./copySnapshot";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
@@ -434,7 +435,10 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
       ) : resolveUserMessagePresentation(row.message).attribution === "automation" ? (
         <AutomationMessageRow row={row} note={note} />
       ) : (
-        <UserTimelineRow row={row} note={note} />
+        // nuko: an answer to a Bot's question reads as chat
+        <NukoAnsweredQuestion row={row} chat={ctx.threadRef}>
+          {(shown) => <UserTimelineRow row={shown} note={note} />}
+        </NukoAnsweredQuestion>
       )}
     </>
   );

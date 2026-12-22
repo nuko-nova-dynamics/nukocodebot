@@ -17,6 +17,7 @@ export interface BotAsk {
 interface BubbleProps {
   readonly bot: EnvironmentThreadShell;
   readonly avatar: ReactNode;
+  readonly arriving?: boolean | undefined;
 }
 
 function Bubble(props: BubbleProps & { readonly text: string; readonly others: string | null }) {
@@ -28,7 +29,10 @@ function Bubble(props: BubbleProps & { readonly text: string; readonly others: s
         render={
           <span
             data-nuko-speaking=""
-            className="-ms-1 -me-1 flex min-w-0 flex-1 flex-col rounded-2xl rounded-es-sm px-3 py-1.5"
+            className={cn(
+              "-ms-1 -me-1 flex min-w-0 flex-1 flex-col justify-center rounded-2xl rounded-es-sm px-3",
+              props.arriving === true ? "h-12" : "h-[4.25rem]",
+            )}
           />
         }
         label={<span className="block max-w-72">{props.text}</span>}
@@ -39,7 +43,12 @@ function Bubble(props: BubbleProps & { readonly text: string; readonly others: s
           <span className="sr-only">{gt`Needs you`}</span>
           {props.others === null ? null : <span className="shrink-0">{props.others}</span>}
         </span>
-        <span className="truncate text-sm leading-5 font-semibold text-sidebar-foreground">
+        <span
+          className={cn(
+            "text-sm leading-5 font-semibold text-sidebar-foreground",
+            props.arriving === true ? "truncate" : "line-clamp-2 break-words",
+          )}
+        >
           {props.text}
         </span>
       </SharedTooltipTrigger>

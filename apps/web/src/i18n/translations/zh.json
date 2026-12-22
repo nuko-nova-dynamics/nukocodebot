@@ -23265,6 +23265,8 @@
   "a34e3943096fcdfd": "只有可以更改设置的设备才能添加或编辑规则。",
   "721e2bfd10f8bd14": "更新批准规则失败",
   "e2cddb8992fe0309": "Recommended",
+  "92ebcea9ed9a3625": "Send it",
+  "9c86c5a43dea8e7c": "Discard it",
   "4bd91fe7a9ced9c6": "Saved to memory",
   "c57dada4c69c8cc2": ["Suggestion from ", ["name"]],
   "cbac6a59ac4d66d2": "Changes to its instructions",
@@ -23687,6 +23689,7 @@
       }
     ]
   ],
+  "7ba304df92bea820": ["Handling an approval: ", ["title"]],
   "7cda14a9e8aaefb0": "已停止",
   "55a6c05d1e9b90fb": "已停止。打开它的聊天，查看哪里失败了。",
   "f4d4483a48cbef00": [
