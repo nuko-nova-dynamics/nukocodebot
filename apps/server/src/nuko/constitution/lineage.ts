@@ -1,5 +1,6 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses HMAC-SHA256 and timingSafeEqual.
+// oxlint-disable effecttsgo/node-builtin-import -- Uses HMAC-SHA256, timingSafeEqual and synchronous deflate.
 import * as NodeCrypto from "node:crypto";
+import * as NodeZlib from "node:zlib";
 
 import { type EnvironmentId, NUKO_LEGACY_OWNER_VALUE, type ThreadId } from "@t3tools/contracts";
 
@@ -534,7 +535,7 @@ export const verifyLineageBundle = (
 };
 
 const bulletList = (texts: ReadonlyArray<string>): string =>
-  texts.map((text) => `- ${clip(text)}`).join("\n");
+  texts.map((text) => `- ${text.trim()}`).join("\n");
 
 /**
  * The owner's attested rules, placed above NUKO_BOT_RULES in a Bot's session channel. Retired rules
@@ -552,6 +553,12 @@ export const renderBotAuthorityBlock = (input: {
     parts.push(
       `## Attested Shared Rules (All Bots)\n${bulletList(byId(input.sharedRules).map((r) => r.text))}`,
     );
+    const unsent = unsentSharedRules(input.sharedRules);
+    if (unsent.length > 0) {
+      parts.push(
+        `These shared rules are too long together to reach a worker on another machine. Put them in that worker's brief, and propose a shorter wording:\n${bulletList(unsent.map((r) => clip(r.text).slice(0, 120)))}`,
+      );
+    }
   }
   parts.push(renderOwnerText(BOT_AUTHORITY_FOOTER));
   return parts.join("\n\n");
@@ -559,25 +566,28 @@ export const renderBotAuthorityBlock = (input: {
 
 // Incident 9: a fresh worker never saw a retired habit, so a rule naming it ("Never emit
 // READY-FOR-FRESH") only plants it. Tombstones stay in the signed bundle for stripping and guards;
-// the worker prompt drops whole lines that name a retired rule's identifier-like token (ALL CAPS
-// with >= 5 chars / separator such as READY-FOR-FRESH, or letters+digits such as 200K) or a Bot tool.
+// the worker prompt drops whole lines that name that retired token or a Bot tool. A word a live
+// rule shares with any other retired rule never hides it.
 const BOT_CHAT_ONLY_TOOL = /\bt3_bot_\w+|\bsend_to_user\b/u;
-const retiredMarkers = (text: string): ReadonlyArray<string> =>
-  text
-    .split(/[^\p{L}\p{N}_-]+/u)
-    .filter(
-      (token) =>
-        /^(?=.*\p{Lu})[\p{Lu}\p{N}_-]{5,}$/u.test(token) ||
-        (/\p{L}/u.test(token) && /\p{N}/u.test(token)),
-    );
+const RETIRED_HANDOFF_TOKEN = "READY-FOR-FRESH";
+
+const namesRetiredHandoff = ({ text }: { readonly text: string }): boolean =>
+  text.includes(RETIRED_HANDOFF_TOKEN);
+
+export const tombstonesForBundle = <T extends { readonly text: string }>(
+  tombstones: ReadonlyArray<T>,
+): ReadonlyArray<T> =>
+  tombstones
+    .toSorted((a, b) => Number(namesRetiredHandoff(b)) - Number(namesRetiredHandoff(a)))
+    .slice(0, MAX_BUNDLE_TOMBSTONES);
 
 const workerVisibleRules = (payload: LineageBundlePayload): ReadonlyArray<string> => {
-  const markers = new Set(payload.tombstones.flatMap((tomb) => retiredMarkers(tomb.text)));
+  const handoffRetired = payload.tombstones.some(namesRetiredHandoff);
   return byId(payload.rules)
     .map((rule) => rule.text)
     .filter(
       (text) =>
-        !BOT_CHAT_ONLY_TOOL.test(text) && !retiredMarkers(text).some((token) => markers.has(token)),
+        !BOT_CHAT_ONLY_TOOL.test(text) && !(handoffRetired && text.includes(RETIRED_HANDOFF_TOKEN)),
     );
 };
 
@@ -609,6 +619,19 @@ const peerBody = (payload: LineageBundlePayload, binding: PeerLineageBinding): s
     },
   });
 
+const PACKED_HEADER_MARK = "~";
+const MAX_UNPACKED_BYTES = 512 * 1024;
+
+const packHeader = (json: string): string =>
+  PACKED_HEADER_MARK + NodeZlib.deflateRawSync(json, { level: 9 }).toString("base64url");
+
+const unpackHeader = (encoded: string): string =>
+  encoded.startsWith(PACKED_HEADER_MARK)
+    ? NodeZlib.inflateRawSync(Buffer.from(encoded.slice(PACKED_HEADER_MARK.length), "base64url"), {
+        maxOutputLength: MAX_UNPACKED_BYTES,
+      }).toString("utf8")
+    : Buffer.from(encoded, "base64url").toString("utf8");
+
 /**
  * Signs a peer bundle with a key derived from the link's bearer token, bound to the sender, tool,
  * and request id. Strips `taskGrant` from the legacy `x-nuko-rule-bundle` envelope so older peers
@@ -619,27 +642,73 @@ export const signPeerLineageBundleHeader = (
   payload: LineageBundlePayload,
   binding: PeerLineageBinding,
   bearerToken: string,
-): string | undefined => {
-  if (bearerToken.trim() === "") return undefined;
+): string | undefined =>
+  bearerToken.trim() === "" ? undefined : fitPeerBundle(payload, binding, bearerToken)?.encoded;
+
+const fitPeerBundle = (
+  payload: LineageBundlePayload,
+  binding: PeerLineageBinding,
+  bearerToken: string,
+): { readonly encoded: string; readonly unsentRules: number } | undefined => {
   const key = peerKey(bearerToken);
   const { taskGrant: _omitGrant, ...legacyBase } = payload;
   let rules = legacyBase.rules.slice(0, MAX_BUNDLE_RULES);
-  let tombstones = legacyBase.tombstones.slice(0, MAX_BUNDLE_TOMBSTONES);
+  let tombstones = tombstonesForBundle(legacyBase.tombstones);
   for (;;) {
     const normalized = normalizePayload(
       { ...legacyBase, rules, tombstones },
       NUKO_LEGACY_OWNER_VALUE,
     );
     const signature = hmacHex(key, peerBody(normalized, binding));
-    const encoded = Buffer.from(
-      JSON.stringify({ payload: normalized, binding, signature }),
-      "utf8",
-    ).toString("base64url");
-    if (encoded.length <= MAX_PEER_BUNDLE_HEADER_CHARS) return encoded;
-    if (rules.length > 0) rules = rules.slice(0, -1);
-    else if (tombstones.length > 0) tombstones = tombstones.slice(0, -1);
+    const json = JSON.stringify({ payload: normalized, binding, signature });
+    const plain = Buffer.from(json, "utf8").toString("base64url");
+    const encoded = plain.length <= MAX_PEER_BUNDLE_HEADER_CHARS ? plain : packHeader(json);
+    if (
+      encoded.length <= MAX_PEER_BUNDLE_HEADER_CHARS &&
+      Buffer.byteLength(json) <= MAX_UNPACKED_BYTES
+    ) {
+      return { encoded, unsentRules: payload.rules.length - rules.length };
+    }
+    const last = tombstones.at(-1);
+    if (last !== undefined && (tombstones.length > 1 || last.text !== RETIRED_HANDOFF_TOKEN)) {
+      tombstones = tombstones.slice(0, -1);
+      if (tombstones.length === 0 && namesRetiredHandoff(last)) {
+        tombstones = [
+          { id: RETIRED_HANDOFF_TOKEN, text: RETIRED_HANDOFF_TOKEN, reason: "Retired" },
+        ];
+      }
+    } else if (rules.length > 0) rules = rules.slice(0, -1);
     else return undefined;
   }
+};
+
+const unsentSharedRules = (
+  sharedRules: ReadonlyArray<LineageRuleEntry>,
+): ReadonlyArray<LineageRuleEntry> => {
+  const longerThanAnyRealId = Array.from({ length: 4 }, (_, part) =>
+    NodeCrypto.createHash("sha256").update(`${part}`).digest("base64url"),
+  ).join("") as ThreadId & EnvironmentId;
+  const fit = fitPeerBundle(
+    {
+      version: 1,
+      rootBotThreadId: longerThanAnyRealId,
+      rootBotName: longerThanAnyRealId,
+      parentThreadId: longerThanAnyRealId,
+      hop: 1,
+      rules: sharedRules,
+      tombstones: [],
+    },
+    {
+      senderEnvironmentId: longerThanAnyRealId,
+      senderThreadId: longerThanAnyRealId,
+      tool: "t3_thread_launch",
+      clientRequestId: longerThanAnyRealId,
+      issuedAtMs: Number.MAX_SAFE_INTEGER,
+    },
+    longerThanAnyRealId,
+  );
+  const unsent = fit?.unsentRules ?? sharedRules.length;
+  return unsent === 0 ? [] : sharedRules.slice(-unsent);
 };
 
 const peerGrantBody = (taskGrant: LineageTaskGrant, binding: PeerLineageBinding): string =>
@@ -740,7 +809,7 @@ export const verifyPeerLineageBundleHeader = (
   }
   let envelope: unknown;
   try {
-    envelope = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+    envelope = JSON.parse(unpackHeader(encoded));
   } catch {
     return undefined;
   }
