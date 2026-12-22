@@ -1,0 +1,222 @@
+import { assert, it } from "@effect/vitest";
+import {
+  MessageId,
+  OrchestrationV2ConversationMessageJson,
+  ProviderInstanceId,
+  RunId,
+  TextGenerationError,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { setNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
+import { type DayReviewInput, runDayReviewStage } from "./dayReview.ts";
+import type { DayReviewGenerate } from "./model.ts";
+import { findDayReview } from "./store.ts";
+
+const encode = Schema.encodeEffect(Schema.fromJsonString(OrchestrationV2ConversationMessageJson));
+
+const chat = Effect.fn("chat")(function* (
+  bot: string,
+  lines: ReadonlyArray<readonly ["owner" | "bot", string]>,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_threads (
+      thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+      created_at, updated_at, payload_json, provider_instance_id
+    ) VALUES (${bot}, 'project:demo', ${bot}, 'opencode', 'full-access', 'default',
+      '2026-12-01T00:00:00.000Z', '2026-12-17T09:00:00.000Z',
+      '{"botConfig":{"enabled":true}}', 'opencode')
+  `;
+  for (const [index, [who, text]] of lines.entries()) {
+    const at = DateTime.makeUnsafe(`2026-12-17T09:${String(index).padStart(2, "0")}:00.000Z`);
+    const message = {
+      id: MessageId.make(`${bot}-${index}`),
+      threadId: ThreadId.make(bot),
+      runId: RunId.make(`run:${bot}-${index}`),
+      nodeId: null,
+      role: who === "owner" ? ("user" as const) : ("assistant" as const),
+      text,
+      attachments: [],
+      streaming: false,
+      createdBy: who === "owner" ? ("user" as const) : ("agent" as const),
+      creationSource: who === "owner" ? ("web" as const) : ("provider" as const),
+      createdAt: at,
+      updatedAt: at,
+    };
+    yield* sql`INSERT INTO orchestration_v2_projection_messages
+      (message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json)
+      VALUES (${message.id}, ${bot}, ${message.runId}, NULL, ${message.role}, 0,
+        ${DateTime.formatIso(at)}, ${DateTime.formatIso(at)}, ${yield* encode(message)})`;
+  }
+});
+
+type Said = { readonly owner: string; readonly kind: string; readonly quote?: string };
+
+const reads = (...passes: ReadonlyArray<ReadonlyArray<Said & { readonly sure: number }>>) => {
+  const asked: Array<string> = [];
+  const generate: DayReviewGenerate = ({ prompt }) =>
+    Effect.sync(() => {
+      if (!prompt.startsWith("[Corrections, from Nuko]")) return { findings: [] };
+      const pass = passes[Math.min(asked.length, passes.length - 1)]!;
+      asked.push(prompt);
+      return {
+        findings: pass.flatMap(({ owner, kind, quote, sure }) => {
+          const line = prompt.split("\n").find((entry) => entry.includes(`"owner":"${owner}`));
+          const id = line === undefined ? null : /"id":"(m\d+)"/u.exec(line)?.[1];
+          return id == null
+            ? []
+            : [
+                {
+                  kind,
+                  severity: sure,
+                  machine: "",
+                  threadId: id,
+                  evidence: quote ?? owner,
+                  suggestedAction: "",
+                },
+              ];
+        }),
+      };
+    });
+  return { generate, asked };
+};
+
+const review = Effect.fn("review")(function* (bot: string, generate: DayReviewGenerate) {
+  const sql = yield* SqlClient.SqlClient;
+  const input: DayReviewInput = {
+    sql,
+    occurrenceId: `occ:${bot}`,
+    taskId: `dream:${bot}`,
+    botThreadId: bot,
+    startedAt: "2026-12-17T10:15:00.000Z",
+    windowStart: "2026-12-16T10:15:00.000Z",
+    machine: "laptop",
+    environmentId: null,
+    primary: { instanceId: ProviderInstanceId.make("opencode"), model: "demo/model" },
+    fallback: null,
+    generate,
+    linked: null,
+    standingRules: "",
+  };
+  return yield* runDayReviewStage(input);
+});
+
+const recorded = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  return yield* sql<{ readonly bot: string; readonly title: string; readonly frequency: number }>`
+    SELECT bot_thread_id AS bot, title, frequency FROM nuko_rsi_weaknesses
+    WHERE source = 'correction' ORDER BY bot_thread_id, title
+  `;
+});
+
+const run = <A, E>(test: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+  Effect.suspend(() => {
+    setNukoOwner(TEST_OWNER);
+    return test;
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+
+const ANSWERED = "I already answered that in the thread";
+const AGAIN = "again you ask me what I settled yesterday";
+const REQUEST = "send the report to Mira";
+
+it.effect(
+  "records each correction by cause for the Bot it was said to, and shows only that Bot",
+  () =>
+    run(
+      Effect.gen(function* () {
+        yield* chat("bot:a", [
+          ["bot", "Which plan should I use?"],
+          ["owner", ANSWERED],
+          ["owner", REQUEST],
+          ["owner", AGAIN],
+        ]);
+        yield* chat("bot:b", [["owner", "you never told me it finished"]]);
+        const { generate } = reads([
+          { owner: ANSWERED, kind: "asked_again", sure: 90 },
+          { owner: AGAIN, kind: "asked_again", sure: 80 },
+          { owner: "you never told me it finished", kind: "no_follow_up", sure: 85 },
+        ]);
+        const own = yield* review("bot:a", generate);
+        assert.deepEqual(yield* recorded, [
+          {
+            bot: "bot:a",
+            title: "Owner correction: asked for something already settled",
+            frequency: 2,
+          },
+          { bot: "bot:b", title: "Owner correction: did not answer or report back", frequency: 1 },
+        ]);
+        assert.include(
+          own,
+          `Alex corrected you (asked for something already settled): "${ANSWERED}"`,
+        );
+        assert.notInclude(own, "you never told me it finished");
+      }),
+    ),
+);
+
+it.effect("records nothing the two passes disagree on, are unsure of, or do not quote", () =>
+  run(
+    Effect.gen(function* () {
+      yield* chat("bot:a", [
+        ["owner", REQUEST],
+        ["owner", ANSWERED],
+        ["owner", AGAIN],
+      ]);
+      const doubtful = { owner: ANSWERED, kind: "asked_again", sure: 70 };
+      const misquoted = { owner: AGAIN, kind: "asked_again", quote: "you are useless", sure: 95 };
+      const { generate } = reads(
+        [{ owner: REQUEST, kind: "pushed_back", sure: 95 }, doubtful, misquoted],
+        [doubtful, misquoted],
+      );
+      yield* review("bot:a", generate);
+      assert.deepEqual(yield* recorded, []);
+    }),
+  ),
+);
+
+it.effect("reads a night's messages once, however many Bots dream", () =>
+  run(
+    Effect.gen(function* () {
+      yield* chat("bot:a", [["owner", ANSWERED]]);
+      yield* chat("bot:b", [["owner", AGAIN]]);
+      const { generate, asked } = reads([
+        { owner: ANSWERED, kind: "asked_again", sure: 90 },
+        { owner: AGAIN, kind: "asked_again", sure: 90 },
+      ]);
+      yield* review("bot:a", generate);
+      const second = yield* review("bot:b", generate);
+      assert.lengthOf(asked, 2);
+      assert.include(second, AGAIN);
+      assert.notInclude(second, ANSWERED);
+      assert.deepEqual(
+        (yield* recorded).map(({ frequency }) => frequency),
+        [1, 1],
+      );
+    }),
+  ),
+);
+
+it.effect("a failed reading is reported and leaves the review standing", () =>
+  run(
+    Effect.gen(function* () {
+      yield* chat("bot:a", [["owner", ANSWERED]]);
+      const section = yield* review("bot:a", ({ prompt }) =>
+        prompt.startsWith("[Corrections, from Nuko]")
+          ? Effect.fail(
+              new TextGenerationError({ operation: "generateDayReview", detail: "no route" }),
+            )
+          : Effect.succeed({ findings: [] }),
+      );
+      const saved = yield* findDayReview(yield* SqlClient.SqlClient, "occ:bot:a");
+      assert.strictEqual(saved?.status, "completed");
+      assert.include(section, "not checked: Alex's corrections:");
+    }),
+  ),
+);
