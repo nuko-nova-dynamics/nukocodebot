@@ -28,6 +28,7 @@ import {
 import { RsiService } from "../rsi/RsiService.ts";
 import { recordCorrectionOnce } from "../rsi/store.ts";
 import { nukoAlreadyHandledTurnNote } from "../alreadyHandled/hooks.ts";
+import { deferredToOwnerNote } from "../deferredToOwner.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { nukoOwner, ownerWords } from "../owner.ts";
 import { nukoFormatSenderDeviceContext } from "../clientDevice.ts";
@@ -2376,13 +2377,17 @@ export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(funct
     thread.botConfig as OrchestrationV2AppThread["botConfig"],
     sql,
   );
+  const deferred =
+    deviceContext === null || sql === undefined
+      ? ""
+      : yield* deferredToOwnerNote(sql, threadId, message.id);
   return {
     text:
       deviceContext === null
         ? text
         : text.trim() === ""
           ? deviceContext
-          : `${text}\n\n${deviceContext}`,
+          : `${text}${deferred}\n\n${deviceContext}`,
     hasOwnerCorrection,
     onSteerAccepted: commit,
     onSteerCancelled: Effect.void,
@@ -2552,7 +2557,8 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
       Effect.asVoid,
     );
   const earlierWords = yield* earlierOwnerWords(thread.id, message, turnHistory, sql);
-  const deviceBlock = `${earlierWords}\n\n${deviceContext}`;
+  const deferred = sql === undefined ? "" : yield* deferredToOwnerNote(sql, thread.id, message.id);
+  const deviceBlock = `${earlierWords}${deferred}\n\n${deviceContext}`;
   return {
     text: withAlreadyHandled(withMemory) + deviceBlock,
     fullText: withAlreadyHandled(fullWithMemory) + deviceBlock,
