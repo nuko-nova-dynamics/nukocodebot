@@ -4,7 +4,11 @@ import {
   nukoAnswersInChat,
   nukoChatTellsAnswer,
 } from "@t3tools/client-runtime/nuko/answer-reading";
-import { deskDecisionKey, type DeskItem } from "@t3tools/client-runtime/nuko/desk";
+import {
+  deskCardsForOwner,
+  deskDecisionKey,
+  type DeskItem,
+} from "@t3tools/client-runtime/nuko/desk";
 import {
   type HomeFailure,
   homeDecisions,
@@ -45,7 +49,7 @@ export interface BotDesk {
 }
 
 export function useBotDesk(botRef: ScopedThreadRef): BotDesk {
-  const { groups, shellByKey, queue } = useNukoDecisions();
+  const { groups, shellByKey, queue, questionsWaiting } = useNukoDecisions();
   const requests = useAtomValue(botWorkerRequestsAtom(botRef));
   const chat = useEnvironmentQuery(
     botChatEnvironment.live({
@@ -104,20 +108,19 @@ export function useBotDesk(botRef: ScopedThreadRef): BotDesk {
       item.worker.environmentId !== botRef.environmentId &&
       !requests.some(({ approval }) => approval.requestId === item.requestId),
   );
-  const questions = (chat?.questions ?? [])
-    .filter(
-      (card) => card.closed === undefined && (card.status === "open" || card.delivery === "failed"),
-    )
-    .map((card): Item => ({
-      key: `question:${card.questionId}`,
-      bot,
-      worker: null,
-      kind: "question",
-      since: card.createdAt,
-      question: card.question,
-      questionId: card.questionId,
-      card,
-    }));
+  const counted = questionsWaiting.find(
+    (entry) => entry.threadId === botRef.threadId && entry.environmentId === botRef.environmentId,
+  );
+  const questions = deskCardsForOwner(chat?.questions ?? [], counted).map((card): Item => ({
+    key: `question:${card.questionId}`,
+    bot,
+    worker: null,
+    kind: "question",
+    since: card.createdAt,
+    question: card.question,
+    questionId: card.questionId,
+    card,
+  }));
   const proposals = (chat?.proposals ?? [])
     .filter((proposal) => proposal.status === "open")
     .map((proposal): Item => ({

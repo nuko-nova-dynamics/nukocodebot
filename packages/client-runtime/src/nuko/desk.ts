@@ -65,6 +65,20 @@ const isNamedOpenCard = (
   counted: NukoBotQuestionsWaiting | undefined,
 ) => counted?.newest != null && card.questionId === counted.newest.questionId;
 
+export function deskCardsForOwner(
+  cards: ReadonlyArray<NukoBotQuestion>,
+  counted: NukoBotQuestionsWaiting | undefined,
+): ReadonlyArray<NukoBotQuestion> {
+  const live = cards.filter((card) => card.closed === undefined);
+  const open = live.filter((card) => card.status === "open");
+  const allCount = counted !== undefined && open.length <= counted.count - counted.failed;
+  return live.filter((card) =>
+    card.status === "open"
+      ? allCount || isNamedOpenCard(card, counted)
+      : card.delivery === "failed",
+  );
+}
+
 /** A Needs you row that stands for a Bot's question cards as a whole: the newest one, or a count. */
 const isQuestionSummary = <T>(item: DeskItem<T>) =>
   item.kind === "question" &&

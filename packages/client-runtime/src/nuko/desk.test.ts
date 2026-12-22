@@ -1,5 +1,5 @@
 import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
-import type { NukoNeedsYouItem } from "./botChain.ts";
+import type { NukoBotQuestionsWaiting, NukoNeedsYouItem } from "./botChain.ts";
 import type { EnvironmentThreadShell } from "../state/models.ts";
 import { groupBots } from "../state/threadGrouping.ts";
 import {
@@ -13,6 +13,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildDeskQueue,
+  deskCardsForOwner,
   deskChatShowsItem,
   mergeBotCards,
   buildMovingNow,
@@ -236,6 +237,19 @@ describe("buildDeskQueue with a linked worker's shell", () => {
       queue.map((entry) => [entry.kind, entry.waitingOn, entry.since, entry.work?.thread.threadId]),
     ).toEqual([["action", "Sign the acme CLI in", "2026-11-01T15:00:00.000Z", worker.id]]);
   });
+});
+
+it("shows the owner only the cards the server counts for them", () => {
+  const card = (questionId: string, extra: object = {}) =>
+    ({ questionId, status: "open", delivery: null, ...extra }) as unknown as NukoBotQuestion;
+  const counted = (count: number, newest: string) =>
+    ({ count, failed: 0, newest: { questionId: newest } }) as unknown as NukoBotQuestionsWaiting;
+  const cards = [card("a"), card("b"), card("c", { status: "answered", closed: { by: "bot" } })];
+  const shown = (waiting: NukoBotQuestionsWaiting | undefined) =>
+    deskCardsForOwner(cards, waiting).map(({ questionId }) => questionId);
+  expect(shown(counted(2, "b"))).toEqual(["a", "b"]);
+  expect(shown(counted(1, "b"))).toEqual(["b"]);
+  expect(shown(undefined)).toEqual([]);
 });
 
 it("leaves a worker's approval to its Bot's chat, unless the worker is on another machine", () => {

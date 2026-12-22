@@ -379,7 +379,7 @@ function QuestionCard(props: {
         >
           {props.question}
         </Text>
-        {canDismiss && !props.bare ? (
+        {canDismiss ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={gt({
