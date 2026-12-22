@@ -876,6 +876,7 @@ export function DeskCard(props: {
 }
 
 function DeskCardBody(props: {
+  decision: string;
   item: Item;
   approval: ThreadPendingApproval | null;
   question: ReturnType<typeof useDeskQuestionRequests>;
@@ -897,7 +898,11 @@ function DeskCardBody(props: {
   const resolved = props.resolvedLabel !== null;
   const compact = useDeskDensity() === "compact";
   return (
-    <li className="group/card relative" data-nuko-desk-card={item.kind}>
+    <li
+      className="group/card relative"
+      data-nuko-desk-card={item.kind}
+      data-nuko-request={props.decision}
+    >
       <span
         aria-hidden
         className={cn(

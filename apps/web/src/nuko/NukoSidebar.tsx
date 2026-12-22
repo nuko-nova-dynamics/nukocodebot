@@ -138,7 +138,7 @@ function AnswerApproval(props: { approval: NonNullable<NukoNeedsYouItem<unknown>
     setResponding(false);
   };
   return (
-    <div className="flex flex-wrap gap-1.5 ps-8 pe-2 pb-1.5">
+    <div className="flex flex-wrap gap-1.5 ps-8 pe-2 pb-1.5" data-nuko-request={requestId}>
       {props.approval.yes ? (
         <Button
           size="compact"
@@ -188,6 +188,7 @@ function DismissQuestionButton(props: { bot: EnvironmentThreadShell; questionId:
   const [busy, setBusy] = useState(false);
   return (
     <Button
+      data-nuko-request={questionId}
       size="icon-xs"
       variant="ghost-muted"
       aria-label={gt({

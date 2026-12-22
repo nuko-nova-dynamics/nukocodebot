@@ -103,7 +103,10 @@ export function NukoAlwaysAllowButton(props: {
     }
   };
   return (
-    <div className={props.className ?? "mt-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"}>
+    <div
+      className={props.className ?? "mt-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"}
+      data-nuko-request={props.approval.requestId}
+    >
       <Button size="compact" variant="outline" disabled={busy} onClick={() => void click()}>
         <T>Always allow next time</T>
       </Button>

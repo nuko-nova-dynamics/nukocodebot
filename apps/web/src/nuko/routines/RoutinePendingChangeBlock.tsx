@@ -52,7 +52,10 @@ export function RoutinePendingChangeBlock(props: {
       <p className="text-2xs text-muted-foreground">
         <T>Until you decide, it keeps its current settings, or stays off if it is new.</T>
       </p>
-      <div className="mt-0.5 flex items-center gap-1.5">
+      <div
+        className="mt-0.5 flex items-center gap-1.5"
+        data-nuko-request={change.requestId ?? change.requestedAt}
+      >
         <Button
           size="xs"
           disabled={props.disabled}

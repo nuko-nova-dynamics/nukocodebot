@@ -13,6 +13,7 @@ import { installChatRouteCommands } from "./shortcuts/chatRouteCommands";
 import { installCommandPaletteCommands } from "./shortcuts/commandPaletteCommands";
 import { useStableCallback } from "./hooks/useStableCallback";
 import { appAtomRegistry } from "./rpc/atomRegistry";
+import { stopLateClicks } from "./nuko/lateClick"; // nuko:
 import { startNukoNeedsYouNotifications } from "./nuko/notifications/needsYouNotifications"; // nuko:
 
 import { ElectronBrowserHost } from "./browser/ElectronBrowserHost";
@@ -34,6 +35,7 @@ function AppNotifications({ router }: { readonly router: AppRouter }) {
       startPermissionUpdateNotices(router, m),
       startGuideRunNotifications(appAtomRegistry, router, m),
       startNukoNeedsYouNotifications(appAtomRegistry, router, m), // nuko: what waits for the owner
+      stopLateClicks(document), // nuko: a second click never answers the next request
     ];
     if (isElectron) stop.push(startDesktopUpdateLaunchNotice(m));
     return () => {
