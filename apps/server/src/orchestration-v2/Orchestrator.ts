@@ -8525,11 +8525,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly ordinal?: number;
       }) {
         // nuko: an asker that joins someone else's turn gets its answer only through a tool.
-        const sharedTurn = nukoSharedTurnField(
-          input.projection.thread,
-          input.projection.messages.filter(({ runId }) => runId === targetRun.id),
-          { ...input, id: input.messageId },
-        );
+        const sharedTurn = yield* nukoSharedTurnField({
+          self: input.projection.thread,
+          runs: input.projection.runs,
+          target: targetRun,
+          joining: input,
+          readMessages: (messageRunIds) =>
+            projectionStore
+              .getThreadRecords(input.command.threadId, ["messages"], { messageRunIds })
+              .pipe(
+                Effect.map(({ messages }) => messages),
+                Effect.orElseSucceed(() => input.projection.messages),
+              ),
+        });
         const message: OrchestrationV2ConversationMessage = {
           createdBy: input.createdBy,
           creationSource: input.creationSource,

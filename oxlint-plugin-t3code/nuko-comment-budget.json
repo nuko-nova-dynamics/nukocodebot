@@ -208,7 +208,7 @@
   "apps/server/src/nuko/botChat/refusedAnswers.test.ts": 18,
   "apps/server/src/nuko/botChat/refusedAnswers.ts": 4,
   "apps/server/src/nuko/botChat/replyToSender.testkit.ts": 10,
-  "apps/server/src/nuko/botChat/replyToSender.ts": 34,
+  "apps/server/src/nuko/botChat/replyToSender.ts": 33,
   "apps/server/src/nuko/botChat/rpc.test.ts": 3,
   "apps/server/src/nuko/botChat/rpc.ts": 5,
   "apps/server/src/nuko/botChat/seen.test.ts": 2,

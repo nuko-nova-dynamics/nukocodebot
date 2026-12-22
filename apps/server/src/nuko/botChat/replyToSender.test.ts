@@ -91,52 +91,57 @@ describe("Bot reply delivery gaps", () => {
     });
   });
 
-  it.effect("#66 carries only unanswered requests into a background wake", () => {
-    const wakeRun = RunId.make("run-health-wake");
-    const askA = fromBot(chief, {
-      id: MessageId.make("ask-nico"),
-      nukoBotTurn: { bot: "Nico" },
-    });
-    const askB = fromBot(peer, {
-      id: MessageId.make("ask-peer"),
-      runId,
-      nukoBotTurn: { bot: "Peer" },
-    });
-    const wake = {
-      id: MessageId.make("message-wake"),
-      runId: wakeRun,
-      role: "user",
-      text: "Background task completed.",
-      createdBy: "agent",
-      creationSource: "server",
-    };
-    const final = answer("Peer's final answer.", "message-final", wakeRun);
-    const { threads, sent } = world({
-      messages: [askA, answer("Nico's answer.", "message-answer-a"), askB, wake, final],
-      runs: [
-        { id: runId, status: "completed", userMessageId: askA.id },
-        {
-          id: wakeRun,
-          status: "completed",
-          userMessageId: wake.id,
-          backgroundContinuationOfRunId: runId,
-        },
-      ],
-    });
-    return Effect.gen(function* () {
-      yield* reply(threads, wakeRun);
-      assert.deepStrictEqual(
-        sent.map((send) => [send.threadId, send.messageId, send.text]),
-        [
-          [
-            peer,
-            `nuko-bot-reply:${wakeRun}:${peer}`,
-            `SH Example Health finished the turn your message joined. It also answered other requests in it, so read it with t3_thread_read, threadId ${report}.`,
-          ],
+  it.effect(
+    "#66 tells both askers when a background wake ends their turn, without its text",
+    () => {
+      const wakeRun = RunId.make("run-health-wake");
+      const askA = fromBot(chief, {
+        id: MessageId.make("ask-nico"),
+        nukoBotTurn: { bot: "Nico" },
+      });
+      const askB = fromBot(peer, {
+        id: MessageId.make("ask-peer"),
+        runId,
+        nukoBotTurn: { bot: "Peer" },
+      });
+      const wake = {
+        id: MessageId.make("message-wake"),
+        runId: wakeRun,
+        role: "user",
+        text: "Background task completed.",
+        createdBy: "agent",
+        creationSource: "server",
+      };
+      const final = answer("Peer's final answer.", "message-final", wakeRun);
+      const { threads, sent, toldBot } = world({
+        messages: [askA, answer("Nico's answer.", "message-answer-a"), askB, wake, final],
+        runs: [
+          { id: runId, status: "completed", userMessageId: askA.id },
+          {
+            id: wakeRun,
+            status: "completed",
+            userMessageId: wake.id,
+            backgroundContinuationOfRunId: runId,
+          },
         ],
-      );
-    });
-  });
+      });
+      return Effect.gen(function* () {
+        yield* reply(threads, wakeRun);
+        assert.deepStrictEqual(
+          sent.map((send) => [send.threadId, send.messageId, send.text]),
+          [
+            [chief, "started"],
+            [peer, "joined"],
+          ].map(([asker, how]) => [
+            asker,
+            `nuko-bot-reply:${wakeRun}:${asker}`,
+            `SH Example Health finished the turn your message ${how}. It also answered other requests in it, so read it with t3_thread_read, threadId ${report}.`,
+          ]),
+        );
+        assert.strictEqual(toldBot.length, 2);
+      });
+    },
+  );
 
   it.effect("#66 orders same-time answer segments by turn item ordinal", () => {
     const second = answer("Second.", "message-a");

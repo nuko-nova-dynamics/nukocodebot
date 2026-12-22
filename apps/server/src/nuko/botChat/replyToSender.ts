@@ -41,7 +41,9 @@ import {
   type NukoAsker,
   nukoAskerKey,
   nukoAskerOf,
+  nukoContinues,
   nukoIsHandoff,
+  nukoIsSameTurn,
   nukoIsSharedTurn,
   nukoUnsentAnswerNotice,
   nukoWithoutOwnerPart,
@@ -185,12 +187,9 @@ function repliesByRequest(
   shared: boolean,
 ) {
   const requests = new Map<string, Request>();
-  const pending = new Map<string | undefined, Request | undefined>();
+  const pending = new Map<string, Request>();
   const ask = (message: OrchestrationV2ConversationMessage) => {
-    if (!nukoIsHandoff(self, message)) {
-      if (shared) pending.set(undefined, undefined);
-      return;
-    }
+    if (!nukoIsHandoff(self, message)) return;
     const asker = nukoAskerOf(message);
     const turn = message.nukoBotTurn;
     // A steer from the same Bot can add to an unanswered request. Keep its owner route,
@@ -210,9 +209,9 @@ function repliesByRequest(
     request.name = turn?.bot ?? message.linkedSender?.title ?? request.name;
   };
   const answer = (text: string) => {
-    if (pending.size !== 1) return;
+    if (shared || pending.size !== 1) return;
     const request = pending.values().next().value;
-    const part = shared || request === undefined ? "" : nukoWithoutOwnerPart(text, request.name);
+    const part = request === undefined ? "" : nukoWithoutOwnerPart(text, request.name);
     if (part !== "") request?.parts.push(part);
     pending.clear();
   };
@@ -301,13 +300,6 @@ const sentText = (input: unknown): string =>
     : "";
 
 const plain = (text: string) => text.replace(/\s+/g, " ").trim();
-
-/** The turn this one continues: after a restart, a usage limit, or a failure (Nuko's backup). */
-const continues = (run: OrchestrationV2Run) =>
-  run.restartContinuationOfRunId ??
-  run.usageLimitContinuationOfRunId ??
-  run.manualContinuationOfRunId ??
-  run.backgroundContinuationOfRunId;
 
 const runProgressText = (
   messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
@@ -440,16 +432,10 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       const found = runs.find((candidate) => candidate.id === wanted);
       // A turn that completed answered its own askers, unless a restart cut the background work it
       // awaited: its continuation carries that work and the answer.
-      if (
-        found === undefined ||
-        (from !== undefined &&
-          runOutcome(found) === "completed" &&
-          from.backgroundContinuationOfRunId !== found.id)
-      )
-        break;
+      if (found === undefined || (from !== undefined && !nukoIsSameTurn(found, from))) break;
       chain.push(found);
       from = found;
-      next = continues(found);
+      next = nukoContinues(found);
     }
     const run = chain[0];
     if (run === undefined || run.status !== "completed") return;
@@ -481,13 +467,13 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     );
     const prompts = new Set(
       chain.flatMap((candidate) =>
-        continues(candidate) === undefined ? [] : [candidate.userMessageId],
+        nukoContinues(candidate) === undefined ? [] : [candidate.userMessageId],
       ),
     );
     const messages = records.messages.filter(
       (message) => !unread.has(message.id) && !prompts.has(message.id),
     );
-    const shared = nukoIsSharedTurn(bot.id, messages, turnItems);
+    const shared = nukoIsSharedTurn(bot.id, runIds, messages, turnItems);
     const recipients = repliesByRequest(bot.id, chain.toReversed(), messages, turnItems, shared);
     if (recipients.length === 0) return;
     const starter = messages.find((message) => message.id === chain.at(-1)!.userMessageId);
@@ -556,12 +542,12 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         : `${bot.title}'s answer to your message, cut at ${REPLY_TEXT_MAX} characters (${read} for the rest):\n\n${nukoClip(reply, REPLY_TEXT_MAX)}`;
     };
     const tellBotUnsent = Effect.fn("Nuko.tellBotUnsentAnswer")(function* (asker: NukoAsker) {
-      if (!shared || stillWorking || bot.archivedAt != null || sentToAsker(asker).length > 0)
-        return;
+      if (!shared || bot.archivedAt != null || sentToAsker(asker).length > 0) return;
       const notice = nukoUnsentAnswerNotice({
         botThreadId: bot.id,
         turnId: chain.at(-1)!.id,
         asker,
+        stillWorking,
       });
       const { messages: told } = yield* threads.getThreadRecords(bot.id, ["messages"], {
         messageIds: [notice.messageId],
