@@ -109,7 +109,8 @@ function readWorkspace() {
     packages.push({
       name: manifest.name,
       dir,
-      hasTest: Boolean(manifest.scripts?.test),
+      // nuko: mobile-nitro's test task is in its vite.config.ts, which CI does not check out here.
+      hasTest: Boolean(manifest.scripts?.test) || manifest.name === "@t3tools/mobile-nitro",
       deps: Object.keys(deps).filter(
         (dep) =>
           String(deps[dep]).startsWith("workspace:") &&

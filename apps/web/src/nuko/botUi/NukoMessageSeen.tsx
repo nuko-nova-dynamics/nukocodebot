@@ -10,6 +10,7 @@ import { TimelineRowCtx, type TimelineRow } from "~/components/chat/timelineRowC
 import { APP_VERSION } from "~/branding";
 import { isElectron } from "~/env";
 import { getDocumentActivity, subscribeDocumentActivity } from "~/lib/documentActivity";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { observeResize } from "~/lib/observeResize";
 import { nukoBubbleOnScreen, nukoIsSentMessageRow, nukoSeenRatio } from "./sentMessageRows.logic";
 import { botChatEnvironment } from "./state";
@@ -33,6 +34,7 @@ function scrollPaneOf(element: HTMLElement): HTMLElement | null {
 function SeenWatcher(props: { readonly message: NukoSeenMessage }) {
   const marker = useRef<HTMLSpanElement>(null);
   const registry = use(RegistryContext);
+  const view = useOwnerWindow();
   const { environmentId, threadId, itemId } = props.message;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the bubble's on-screen geometry and the window's focus, both outside React
   useEffect(() => {
@@ -40,7 +42,7 @@ function SeenWatcher(props: { readonly message: NukoSeenMessage }) {
     if (!row) return;
     let onScreen = false;
     const check = () => {
-      const activity = getDocumentActivity();
+      const activity = getDocumentActivity(view);
       if (onScreen && activity.visible && activity.focused) {
         report(registry, { environmentId, threadId, itemId });
       }
@@ -66,13 +68,13 @@ function SeenWatcher(props: { readonly message: NukoSeenMessage }) {
     };
     observe();
     const stopResizes = observeResize(root ? [row, root] : row, observe);
-    const stop = subscribeDocumentActivity(check);
+    const stop = subscribeDocumentActivity(check, view);
     return () => {
       observer?.disconnect();
       stopResizes();
       stop();
     };
-  }, [registry, environmentId, threadId, itemId]);
+  }, [registry, environmentId, threadId, itemId, view]);
   return <span ref={marker} hidden />;
 }
 
