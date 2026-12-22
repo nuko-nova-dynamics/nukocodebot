@@ -13,6 +13,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildDeskQueue,
+  deskChatShowsItem,
   mergeBotCards,
   buildMovingNow,
   deskBotsToLoad,
@@ -235,6 +236,15 @@ describe("buildDeskQueue with a linked worker's shell", () => {
       queue.map((entry) => [entry.kind, entry.waitingOn, entry.since, entry.work?.thread.threadId]),
     ).toEqual([["action", "Sign the acme CLI in", "2026-11-01T15:00:00.000Z", worker.id]]);
   });
+});
+
+it("leaves a worker's approval to its Bot's chat, unless the worker is on another machine", () => {
+  const scout = shell("scout", { bot: true });
+  const asks = (worker: EnvironmentThreadShell | null) =>
+    deskChatShowsItem(item(scout, "approval", "2026-11-01T14:00:00.000Z", worker));
+  expect(asks(null)).toBe(true);
+  expect(asks(shell("near", { under: "scout" }))).toBe(true);
+  expect(asks(shell("far", { environment: MAC, under: "scout" }))).toBe(false);
 });
 
 describe("buildMovingNow", () => {

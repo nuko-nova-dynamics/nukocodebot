@@ -1,3 +1,4 @@
+import { deskChatShowsItem } from "@t3tools/client-runtime/nuko/desk";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 
@@ -7,18 +8,10 @@ import { useDeskConfirmations } from "./deskDecisions";
 import type { DeskCardItem } from "./deskParts";
 import { useDeskQueue } from "./useDeskQueue";
 
-const chatShowsIt = (item: DeskCardItem) =>
-  item.kind === "approval" ||
-  item.kind === "message" ||
-  item.questionId !== undefined ||
-  item.answerFailed === true ||
-  (item.worker === null &&
-    (item.kind === "question" || item.kind === "action" || item.kind === "guest"));
-
 const needsCard = (item: DeskCardItem, chat: ScopedThreadRef) =>
   item.bot.id === chat.threadId &&
   item.bot.environmentId === chat.environmentId &&
-  !chatShowsIt(item);
+  !deskChatShowsItem(item);
 
 export function useNukoChatDeskCount(chat: ScopedThreadRef | null): number {
   const waiting = useSharedNeedsYou()?.items;

@@ -6,6 +6,7 @@ import {
   type EnvironmentId,
   type NukoBotDraft,
   type NukoBotDraftMail,
+  type NukoBotQuestion,
   type NukoBotQuestionAnswer,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -94,6 +95,19 @@ function MailLine(props: {
         </T>
       );
   }
+}
+
+export function NukoMailOutcome(props: { question: NukoBotQuestion }) {
+  const { draft } = props.question;
+  if (draft === undefined) return null;
+  const view = nukoDraftCardView(props.question, draft);
+  if (view.status !== "sent" || view.mail === null || view.mail.state === "sent") return null;
+  const problem = view.mail.state === "failed" || view.mail.state === "unsure";
+  return (
+    <p className={problem ? "text-warning-foreground" : "text-muted-foreground"}>
+      <MailLine mail={view.mail} from={view.draft.mail?.from.address ?? ""} edited={view.edited} />
+    </p>
+  );
 }
 
 function DeliveryLine(props: {

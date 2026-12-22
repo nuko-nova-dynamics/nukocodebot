@@ -287,25 +287,27 @@ describe("Bot draft card", () => {
 
   it("tells the chat in plain words that the email went out, and still shows exactly what went", async () => {
     const sentDraft = { ...draft, body: "Hi Dana, yes. See you Sunday." };
-    await using _ctx = await openDraftChat(
-      "bot-draft-told",
-      {
-        ...draftCard("draft-told"),
-        status: "answered",
-        answer: { option: 0 },
-        picked: [0],
-        sentDraft,
-        answeredAt: "2026-12-09T15:01:00.000Z",
-        delivery: "delivered",
-      },
-      { answeredInBotsFirst: true },
-    );
+    const told: NukoBotQuestion = {
+      ...draftCard("draft-told"),
+      status: "answered",
+      answer: { option: 0 },
+      picked: [0],
+      sentDraft,
+      mail: { state: "sent" },
+      answeredAt: "2026-12-09T15:01:00.000Z",
+      delivery: "delivered",
+    };
+    await using ctx = await openDraftChat("bot-draft-told", told, { answeredInBotsFirst: true });
     await expect.element(page.getByText("Send it", { exact: true })).toBeVisible();
     expect(document.body.textContent).not.toContain("pressed Send");
     expect(document.body.textContent).not.toContain(sentDraft.body);
     await userEvent.click(page.getByRole("button", { name: "Show what was sent" }));
     await expect.element(page.getByText(sentDraft.body)).toBeVisible();
     await expect.element(page.getByText(draft.to)).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Hide it" }));
+    ctx.push({ ...told, mail: { state: "failed", reason: "the mailbox refused it" } });
+    await expect.element(page.getByText("Not sent: the mailbox refused it")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Show the draft" })).toBeVisible();
   });
 
   it("discards the draft without sending it", async () => {

@@ -8,7 +8,7 @@ import { InlineButton } from "~/components/ui/button";
 import { useNukoConversations } from "~/nuko/layout/nukoLayout";
 import { useEnvironmentQuery } from "~/state/query";
 
-import { NukoDraftCard } from "./NukoDraftCard";
+import { NukoDraftCard, NukoMailOutcome } from "./NukoDraftCard";
 import { botChatEnvironment } from "./state";
 
 interface AnswerRow {
@@ -72,10 +72,11 @@ function Answered<Row extends AnswerRow>(props: {
         </p>
         {question.draft === undefined ? null : (
           <div className="mx-2 w-full max-w-xl text-sm">
+            <NukoMailOutcome question={question} />
             <InlineButton tone="muted" aria-expanded={reading} onClick={() => setReading(!reading)}>
               {reading ? (
                 <T context="hide a Bot's draft that the owner sent or discarded">Hide it</T>
-              ) : answer.kind === "send" ? (
+              ) : question.mail?.state === "sent" ? (
                 <T context="show the email or message that the owner approved">
                   Show what was sent
                 </T>

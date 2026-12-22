@@ -339,6 +339,17 @@ export function deskConfirmationsNextChange<T extends EnvironmentThreadShell>(
   return times.length === 0 ? null : Math.min(...times);
 }
 
+export function deskChatShowsItem<T extends EnvironmentThreadShell>(item: DeskItem<T>): boolean {
+  const { bot, kind, worker } = item;
+  if (kind === "approval") return worker === null || worker.environmentId === bot.environmentId;
+  return (
+    kind === "message" ||
+    item.questionId !== undefined ||
+    item.answerFailed === true ||
+    (worker === null && (kind === "question" || kind === "action" || kind === "guest"))
+  );
+}
+
 /** The queue's order: decisions before news, newest first within each. */
 export const deskQueueOrder = <T>(left: DeskItem<T>, right: DeskItem<T>) => {
   const rank = Number(INFORMATIONAL.has(left.kind)) - Number(INFORMATIONAL.has(right.kind));
