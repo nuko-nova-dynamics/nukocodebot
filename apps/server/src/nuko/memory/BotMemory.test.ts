@@ -30,6 +30,7 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { setNukoOwner, swapNukoOwner } from "../owner.ts";
 import { TEST_OWNER } from "../testOwner.ts";
 import * as BotMemory from "./BotMemory.ts";
+import { rankByQuestion } from "./recallRanking.ts";
 import { readHonchoConfig, readMemoryConfig } from "./config.ts";
 import {
   addMemoryControlRule,
@@ -59,6 +60,7 @@ afterEach(() => {
 });
 const threadId = ThreadId.make("bot-acme");
 const otherId = ThreadId.make("bot-other");
+const chiefId = ThreadId.make("bot-chief");
 const bot: ThreadBotConfig = { enabled: true, muteChildren: false };
 const chief: ThreadBotConfig = { enabled: true, muteChildren: true, chief: true };
 
@@ -276,9 +278,9 @@ it.live(
       expect(yield* memory.recall(threadId, "What did Acme decide?")).toEqual({
         matches: [
           own("Acme first"),
+          own("Acme second"),
           shared("Shared fact"),
           archive("Archived fact"),
-          own("Acme second"),
         ],
         unavailable: [],
       });
@@ -671,7 +673,7 @@ it.live("routes a configured bot's MCP recall to Hindsight and refuses a plain t
         Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
       );
       expect(recall.structuredContent).toMatchObject({
-        matches: [own("Acme first"), shared("Shared fact"), own("Acme second")],
+        matches: [own("Acme first"), own("Acme second"), shared("Shared fact")],
         unavailable: ["hindsight: old"],
       });
       const plain = { ...scope, thread: { ...scope.thread, bot: false } };
@@ -812,6 +814,7 @@ it.live("leaves out of a turn what stopped being true and says a repeated fact o
     ).recall(threadId, "What is going on with Acme?");
     expect(search.matches.at(-1)).toEqual({
       ...own("Deletion of the staging cluster is running."),
+      said: "2026-01-01",
       stale: "old status",
     });
   }),
@@ -1184,13 +1187,50 @@ it.effect("drops stalled Honcho after its 5s budget while keeping Hindsight", ()
   }),
 );
 
+it.live("ranks a line by what is left of it, and says when each line was saved", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    hindsight.texts.set("team", []);
+    hindsight.texts.set("old", []);
+    hindsight.texts.set("acme", [
+      {
+        text: "Cloudflare Spectrum for live ingest is not yet set up. The office moved on 22 December 2025.",
+        mentioned_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        text: "Cloudflare Spectrum for live ingest is live.",
+        mentioned_at: "2026-01-02T00:00:00Z",
+      },
+      { text: "Marketing 2 is the new channel.", mentioned_at: "2026-01-03T00:00:00Z" },
+    ]);
+    const memory = BotMemory.make({ hindsight: hindsight.config }, () => Effect.succeed(bot));
+    const { matches } = yield* memory.recall(threadId, "Is Cloudflare Spectrum set up?");
+    expect(matches.map(({ text, said }) => [text, said])).toEqual([
+      ["Cloudflare Spectrum for live ingest is live.", "2026-01-02"],
+      ["The office moved on 22 December 2025.", "2026-01-01"],
+      ["Marketing 2 is the new channel.", "2026-01-03"],
+    ]);
+  }),
+);
+
+it("puts a line about the question before every bank's unrelated first hit", () => {
+  const ranked = rankByQuestion(
+    [
+      { text: "The office opens at nine.", engineRank: 0 },
+      { text: "The printer needs paper.", engineRank: 0 },
+      { text: "Acme paused.", engineRank: 1 },
+    ],
+    "What is the Acme launch schedule, budget, staffing, venue, sponsor and catering plan?",
+  );
+  expect(ranked[0]?.text).toBe("Acme paused.");
+});
+
 it.live(
   "gives the chief every Bot's memory including unbanked Honcho Bots and respects deadline",
   () =>
     Effect.gen(function* () {
       const hindsight = yield* hindsightFixture;
       const honcho = yield* honchoFixture;
-      const chiefId = ThreadId.make("bot-chief");
       const memory = BotMemory.make(
         { hindsight: hindsight.config, honcho: honcho.config },
         (caller) => Effect.succeed(caller === chiefId ? chief : bot),
@@ -1200,16 +1240,19 @@ it.live(
         ({ engine: "honcho", memory: "shared", ...(from ? { bot: from } : {}), text }) as const;
 
       expect((yield* memory.recall(chiefId, "Alex")).matches).toEqual([
+        fromHoncho("Alex takes his coffee black.", threadId),
+        fromHoncho("Alex lives in Miami.", otherId),
         own("Acme first"),
         own("Private fact", otherId),
         shared("Shared fact"),
-        fromHoncho("Alex takes his coffee black.", threadId),
         own("Acme second"),
-        fromHoncho("Alex lives in Miami.", otherId),
       ]);
+      expect(
+        (yield* memory.recall(chiefId, "Is Alex in Miami?", undefined, { limit: 1 })).matches,
+      ).toEqual([fromHoncho("Alex lives in Miami.", otherId)]);
       expect((yield* memory.recall(chiefId, "Alex", otherId)).matches).toEqual([
-        own("Private fact", otherId),
         fromHoncho("Alex lives in Miami.", otherId),
+        own("Private fact", otherId),
       ]);
 
       // Chief can still search an unbanked Bot's Honcho chat.
@@ -1232,7 +1275,6 @@ it.effect("returns the chief's search at its 10s deadline with unavailable banks
   Effect.gen(function* () {
     const hindsight = yield* hindsightFixture;
     hindsight.stalled.add("other");
-    const chiefId = ThreadId.make("bot-chief");
     const memory = BotMemory.make(
       { hindsight: hindsight.config },
       (caller) => Effect.succeed(caller === chiefId ? chief : bot),

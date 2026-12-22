@@ -11,9 +11,14 @@ import { useEffect, useSyncExternalStore } from "react";
 
 const answerWent = async (reply: Promise<unknown>): Promise<boolean> => {
   const result = await reply;
-  return (
-    result === true ||
-    (typeof result === "object" && result !== null && "_tag" in result && result._tag === "Success")
+  if (typeof result !== "object" || result === null || !("_tag" in result)) return result === true;
+  if (result._tag !== "Success") return false;
+  const value = "value" in result ? result.value : undefined;
+  return !(
+    typeof value === "object" &&
+    value !== null &&
+    "accepted" in value &&
+    value.accepted === false
   );
 };
 

@@ -60,6 +60,7 @@ import {
   resolveForgetQuote,
   sourceScopeCoveredByTarget,
 } from "./scope.ts";
+import { rankByQuestion } from "./recallRanking.ts";
 import { restoreRetiredObservations } from "./retiredObservations.ts";
 import { holdsSecret } from "./secrets.ts";
 import { honchoEngine } from "./honcho.ts";
@@ -472,39 +473,48 @@ export function make(
         ),
       );
     };
+    const lines = recalls.flatMap((recall) =>
+      recall.groups.flatMap((group) =>
+        group.map(({ stalenessWitness, ...found }, engineRank) => {
+          const match = { ...found, engineRank };
+          if (stalenessWitness === undefined || match.stale === "ended") return match;
+          // A wall-clock adjustment must not promote already-observed stale evidence.
+          const stale = staleness(stalenessWitness, settledAt) ?? match.stale;
+          return stale === match.stale
+            ? match
+            : {
+                ...match,
+                stale,
+                ...(stale === "ended" && match.endedAt === undefined && match.expiresAt != null
+                  ? { endedAt: match.expiresAt }
+                  : {}),
+              };
+        }),
+      ),
+    );
     const merged = mergeRecalls(
-      recalls.map((recall) => ({
-        ...recall,
-        groups: recall.groups.map((group) =>
-          group.map(({ stalenessWitness, ...match }) => {
-            if (stalenessWitness === undefined || match.stale === "ended") return match;
-            // A wall-clock adjustment must not promote already-observed stale evidence.
-            const stale = staleness(stalenessWitness, settledAt) ?? match.stale;
-            return stale === match.stale
-              ? match
-              : {
-                  ...match,
-                  stale,
-                  ...(stale === "ended" && match.endedAt === undefined && match.expiresAt != null
-                    ? { endedAt: match.expiresAt }
-                    : {}),
-                };
-          }),
-        ),
-      })),
+      [
+        {
+          groups: [rankByQuestion(lines, query)],
+          unavailable: recalls.flatMap(({ unavailable }) => unavailable),
+          down: recalls.every(({ down }) => down),
+        },
+      ],
       "all",
       isVisible,
       settledAt,
     );
-    const annotated = merged.matches.map(
+    const shown = merged.matches as ReadonlyArray<(typeof lines)[number]>;
+    const annotated = rankByQuestion(shown, query).map(
       ({
+        engineRank: _engineRank,
         validFrom: _validFrom,
-        reportedAt: _reportedAt,
+        reportedAt,
         expiresAt: _expiresAt,
         endedAt: _endedAt,
         observedAt: _observedAt,
         ...match
-      }: (typeof merged.matches)[number] & {
+      }: (typeof lines)[number] & {
         readonly endedAt?: number | undefined;
         readonly observedAt?: number | undefined;
       }) => {
@@ -515,6 +525,9 @@ export function make(
           evalResult.status === "unscoped" ? parsed.source : (evalResult.source ?? parsed.source);
         return {
           ...match,
+          ...(reportedAt === undefined
+            ? {}
+            : { said: DateTime.formatIsoDateUtc(DateTime.makeUnsafe(reportedAt)) }),
           ...(matchScope === undefined ? {} : { scope: matchScope }),
           ...(matchSource === undefined ? {} : { source: matchSource }),
           ...(evalResult.status === "out_of_scope" ? { applicable: false } : {}),

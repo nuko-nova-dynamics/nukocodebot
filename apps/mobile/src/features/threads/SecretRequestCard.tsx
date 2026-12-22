@@ -317,14 +317,17 @@ function PendingSecretRequestForm(props: {
           {error}
         </Text>
       ) : null}
-      <Button
-        label={gt`Save securely`}
-        tone="primary"
-        fullWidth
-        disabled={submitting || !canSave}
-        accessibilityHint={guard.hint} // nuko:
-        onPress={() => guard.press(() => save(values))}
-      />
+      {/* nuko: dimmed while another request was just answered */}
+      <View className={cn(guard.dimmed)}>
+        <Button
+          label={gt`Save securely`}
+          tone="primary"
+          fullWidth
+          disabled={submitting || !canSave}
+          accessibilityHint={guard.hint} // nuko:
+          onPress={() => guard.press(() => save(values))}
+        />
+      </View>
       <View className={cn("flex-row items-center justify-between gap-2", guard.dimmed)}>
         <Pressable
           accessibilityRole="button"

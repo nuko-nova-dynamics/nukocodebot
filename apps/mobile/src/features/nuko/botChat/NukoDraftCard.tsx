@@ -1152,7 +1152,7 @@ export function NukoDraftCard(props: {
               error={replyError}
               text={replyText}
               onChangeText={setReplyText}
-              onSend={() => guard.press(submitReply)}
+              onSend={() => void submitReply()}
               onClose={() => setReplying(false)}
             />
           </>

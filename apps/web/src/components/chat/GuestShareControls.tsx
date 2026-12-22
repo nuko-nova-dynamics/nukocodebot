@@ -315,7 +315,11 @@ export function GuestPendingMessages({
       {pending.map((message) => {
         const busy = busyIds.has(message.id);
         return (
-          <li key={message.id} className="flex flex-col items-end gap-1">
+          <li
+            key={message.id}
+            className="flex flex-col items-end gap-1"
+            data-nuko-request={message.id} // nuko:
+          >
             <GuestMessageName name={guestName} />
             <div
               className={cn(

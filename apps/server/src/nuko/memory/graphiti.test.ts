@@ -176,19 +176,29 @@ it.live(
 
       const recalled = yield* memory.recall(threadId, "When did the deploy target change?");
       expect(recalled.matches).toEqual([
-        fromGraphiti("own", "The deploy target is Railway. (true since 2026-11-20)", threadId),
-        fromGraphiti(
-          "shared",
-          "Releases ship on Thursdays. (learned 2026-11-28 10:00 UTC)",
-          otherId,
-        ),
-        fromGraphiti("shared", "The production migration is running. (true since 2026-01-01)"),
+        {
+          ...fromGraphiti("own", "The deploy target is Railway. (true since 2026-11-20)", threadId),
+          said: "2026-11-29",
+        },
+        {
+          ...fromGraphiti(
+            "shared",
+            "Releases ship on Thursdays. (learned 2026-11-28 10:00 UTC)",
+            otherId,
+          ),
+          said: "2026-11-28",
+        },
+        {
+          ...fromGraphiti("shared", "The production migration is running. (true since 2026-01-01)"),
+          said: "2099-01-01",
+        },
         {
           ...fromGraphiti(
             "own",
             "The deploy target is Fly.io. (true from 2026-11-01 15:00 UTC until 2026-11-20)",
             threadId,
           ),
+          said: "2026-11-29",
           stale: "ended",
         },
       ]);
@@ -203,6 +213,7 @@ it.live(
           "Tom booked the plumber. (no longer true since 2026-11-27)",
           otherId,
         ),
+        said: "2026-11-26",
         stale: "ended",
       };
       expect((yield* memory.recall(chiefId, "Plumber")).matches).toContainEqual(plumber);

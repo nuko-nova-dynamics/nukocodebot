@@ -149,7 +149,7 @@ function HostRequestWatcher({ accountId }: { readonly accountId: string }) {
           if (!open && !busy) mute();
         }}
       >
-        <AlertDialogPopup>
+        <AlertDialogPopup data-nuko-request={`${request.requestId}:${request.status}`} /* nuko: */>
           <AlertDialogHeader>
             <AlertDialogTitle>{title}</AlertDialogTitle>
             <AlertDialogDescription render={<div />}>
@@ -237,7 +237,10 @@ export function T3ConnectHostRequests() {
                     </T>
                   </p>
                 </div>
-                <div className="flex shrink-0 gap-2">
+                <div
+                  className="flex shrink-0 gap-2"
+                  data-nuko-request={`${request.requestId}:${request.status}`} // nuko:
+                >
                   <Button
                     size="sm"
                     variant="ghost"

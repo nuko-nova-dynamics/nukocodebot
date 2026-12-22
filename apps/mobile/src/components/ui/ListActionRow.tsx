@@ -10,6 +10,7 @@ export function ListActionRow(
     readonly tone?: "default" | "danger";
     readonly loading?: boolean;
     readonly onPress: () => void;
+    readonly accessibilityHint?: string | undefined; // nuko:
   },
 ) {
   const rippleStyle = useResolveClassNames("bg-subtle-strong");
@@ -18,7 +19,7 @@ export function ListActionRow(
     <RowPressable
       accessibilityRole="button"
       accessibilityLabel={props.label}
-      accessibilityHint={props.description}
+      accessibilityHint={props.accessibilityHint ?? props.description} // nuko:
       accessibilityState={{ disabled, busy: Boolean(props.loading) }}
       disabled={disabled}
       onPress={props.onPress}

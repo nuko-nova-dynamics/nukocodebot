@@ -611,7 +611,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
           "Cloudflare Pro churchtraining Spectrum purchased live",
         );
         expect(before.matches.every((m) => m.stale === undefined)).toBe(true);
-        expect(before.matches[0]?.text).toContain("will not handle live ingest");
+        expect(before.matches[0]?.text).toContain("excludes Cloudflare Spectrum, live ingest");
 
         // Linked orchestrator on laptop Mac (NOT watched by Acme Bot anymore) completed a go-live run.
         let readCalls = 0;

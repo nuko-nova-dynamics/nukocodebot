@@ -164,7 +164,11 @@ it.effect.each([
     }
     expect(recalled.unavailable).toEqual([]);
     for (const match of recalled.matches) {
-      expect(Object.keys(match).toSorted()).toEqual(
+      expect(
+        Object.keys(match)
+          .filter((key) => key !== "said")
+          .toSorted(),
+      ).toEqual(
         [
           "engine",
           "memory",
@@ -180,9 +184,9 @@ it.effect.each([
     ).toEqual(
       crossed
         ? [
+            [sharedCurrent, "current"],
             ...(withHindsight ? [[hindsightCurrent, "current"]] : []),
             [graphitiCurrent, "current"],
-            [sharedCurrent, "current"],
             ...(withHindsight ? [[hindsightOld, "old status"]] : []),
             [ended, "ended"],
             [old, "old status"],

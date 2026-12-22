@@ -65,6 +65,13 @@ export function recordDeskConfirmation(
   });
 }
 
+export function forgetDeskConfirmation(key: string): void {
+  if (!state.confirmations.has(key)) return;
+  const confirmations = new Map(state.confirmations);
+  confirmations.delete(key);
+  update({ ...state, confirmations });
+}
+
 /** The decision the card around it stands for; set by DeskCard. */
 export const DeskDecisionContext = createContext<string | null>(null);
 

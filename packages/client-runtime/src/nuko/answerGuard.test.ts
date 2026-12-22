@@ -66,7 +66,6 @@ describe("the answer guard", () => {
     tapRequest("refund");
     await vi.advanceTimersByTimeAsync(ANSWER_WAKE_MS);
     noteAnswer("refund", went);
-    expect(tapRequest("migrate")).toBe(true);
     hideRefund();
     await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MS + 1_000);
     hideMigrate();
@@ -75,11 +74,50 @@ describe("the answer guard", () => {
     expect(tapRequest("erase")).toBe(true);
   });
 
+  it("puts an earlier answered request to sleep too while its card is still there", async () => {
+    showRequest("migrate");
+    noteAnswer("migrate", went);
+    await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MS);
+    tapRequest("refund");
+    await vi.advanceTimersByTimeAsync(ANSWER_WAKE_MS);
+    noteAnswer("refund", went);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(tapRequest("migrate")).toBe(false);
+  });
+
   it("counts from a failed answer, whose card stays", async () => {
     showRequest("migrate");
     noteAnswer("migrate", failed);
     await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MS);
     expect(requestSleeps("refund")).toBe(false);
+  });
+
+  it("takes one answer at a time for a request, and another after a failure", async () => {
+    let fail = (_went: boolean) => {};
+    noteAnswer("migrate", new Promise((resolve) => (fail = resolve)));
+    expect(tapRequest("migrate")).toBe(false);
+    fail(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tapRequest("migrate")).toBe(true);
+  });
+
+  it("does not take a second answer while the answered card is still there", async () => {
+    showRequest("migrate");
+    noteAnswer("migrate", went);
+    await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MS - 1);
+    expect(tapRequest("migrate")).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(tapRequest("migrate")).toBe(true);
+  });
+
+  it("takes an answer again in the end when a card closed and came back without a reply", async () => {
+    showRequest("stuck")();
+    noteAnswer("stuck", new Promise(() => {}));
+    showRequest("stuck")();
+    await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MAX_MS - 1);
+    expect(tapRequest("stuck")).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(tapRequest("stuck")).toBe(true);
   });
 
   it("ends by itself when no reply ever comes", async () => {
