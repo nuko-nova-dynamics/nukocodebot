@@ -11,6 +11,7 @@ import {
   type NukoAlwaysAllowApproval as NukoAlwaysAllowRequest,
   nukoAlwaysAllow,
   nukoAlwaysAllowOffer,
+  nukoApprovalDeliveryStatus,
   nukoWaitForApprovalDelivery,
 } from "@t3tools/client-runtime/nuko/approval-rules";
 import { T, useGT, Var } from "gt-react";
@@ -85,8 +86,24 @@ export function NukoAlwaysAllowButton(props: {
       addRule: (text) => editor.add("allow", text),
     });
     setBusy(false);
-    if (outcome.kind === "not-approved" || outcome.kind === "not-delivered")
-      toastManager.add({ type: "error", title: gt`Could not approve this request` });
+    const unsaved = exists ? undefined : gt`The rule was not saved.`;
+    if (outcome.kind === "not-approved")
+      toastManager.add({
+        type: "error",
+        title: gt`Your answer may not have gone through`,
+        description: gt`Open the thread to check, or try again.`,
+      });
+    if (outcome.kind === "not-delivered") {
+      const detail = appAtomRegistry.get(environmentThreadDetails.threadAtom(props.worker));
+      const failed = nukoApprovalDeliveryStatus(detail, props.approval.requestId) === "failed";
+      toastManager.add({
+        type: failed ? "error" : "warning",
+        title: failed
+          ? gt`Your answer did not reach the worker`
+          : gt`The worker has not confirmed your answer yet`,
+        description: unsaved,
+      });
+    }
     if (outcome.kind === "unsaved")
       toastManager.add({
         type: "warning",
@@ -103,7 +120,10 @@ export function NukoAlwaysAllowButton(props: {
     }
   };
   return (
-    <div className={props.className ?? "mt-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"}>
+    <div
+      className={props.className ?? "mt-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"}
+      data-nuko-request={props.approval.requestId}
+    >
       <Button size="compact" variant="outline" disabled={busy} onClick={() => void click()}>
         <T>Always allow next time</T>
       </Button>

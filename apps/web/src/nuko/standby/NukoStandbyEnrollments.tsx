@@ -120,7 +120,7 @@ function NukoStandbyEnrollments(props: {
           title={enrollment.name}
           description={gt`Home: ${{ home: enrollment.homeLabel }} · ${{ status: enrollmentStatusLabel(enrollment.status, messages) }}`}
           control={
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2" data-nuko-request={enrollment.enrollmentId}>
               {enrollmentActions(enrollment.status).map((action) => (
                 <Button
                   key={action}

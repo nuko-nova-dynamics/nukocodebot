@@ -16,7 +16,7 @@ import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { part, plural, T, useGT, Var } from "gt-react";
 import { CheckIcon, ChevronDownIcon } from "lucide-react";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, use, useId, useState } from "react";
 
 import { BotAvatar } from "~/components/bot/BotAvatar";
 import { ApprovalText } from "~/components/chat/ApprovalText";
@@ -35,6 +35,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 
 import { NUKO_DECISION_CARD_SURFACE } from "~/nuko/layout/decisionCard";
 import { NukoApprovalDetails, useNukoApprovalAsk } from "~/nuko/layout/NukoApprovalDetails";
+import { useAnswerApproval } from "~/nuko/useAnswerApproval";
 
 import { deskPendingApproval, deskPreviewMessage } from "./desk.logic";
 import {
@@ -47,7 +48,7 @@ import {
   type DeskOpenThread,
   useDeskDensity,
 } from "./deskParts";
-import { DeskDecisionContext, useDeskDecision } from "./deskDecisions";
+import { DeskDecisionContext, forgetDeskConfirmation, useDeskDecision } from "./deskDecisions";
 import { DeskPendingQuestion, useDeskQuestionRequests } from "./DeskQuestion";
 
 export type { DeskOpenThread } from "./deskParts";
@@ -316,19 +317,16 @@ function ApprovalActions(props: ActionsProps & { loaded: boolean }) {
     connected &&
     approval.live &&
     props.loaded;
-  const respond = useAtomCommand(threadEnvironment.respondToApproval);
+  const key = use(DeskDecisionContext);
+  const respond = useAnswerApproval(thread, requestId, () => {
+    if (key !== null) forgetDeskConfirmation(key);
+  });
   const { busy, run } = useDeskDecision();
   const answer = async (decision: ProviderApprovalDecision) => {
     if (!canRespond) return;
-    const sent = run(() =>
-      respond({
-        environmentId: thread.environmentId,
-        input: { threadId: thread.threadId, requestId, decision },
-      }),
-    );
+    const sent = run(() => respond(decision));
     if (sent === null) return;
-    const result = await sent;
-    if (result._tag === "Success")
+    if (await sent)
       props.onResolved(
         decision === "accept"
           ? gt({ context: "an approval request was answered" })`Approved`
@@ -876,6 +874,7 @@ export function DeskCard(props: {
 }
 
 function DeskCardBody(props: {
+  decision: string;
   item: Item;
   approval: ThreadPendingApproval | null;
   question: ReturnType<typeof useDeskQuestionRequests>;
@@ -897,7 +896,11 @@ function DeskCardBody(props: {
   const resolved = props.resolvedLabel !== null;
   const compact = useDeskDensity() === "compact";
   return (
-    <li className="group/card relative" data-nuko-desk-card={item.kind}>
+    <li
+      className="group/card relative"
+      data-nuko-desk-card={item.kind}
+      data-nuko-request={props.decision}
+    >
       <span
         aria-hidden
         className={cn(

@@ -5060,6 +5060,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerForm = (
     <form
       ref={composerFormRef}
+      data-nuko-request={activePendingUserInput?.requestId} // nuko:
       onSubmit={submitComposerStable}
       onKeyDown={(event) => {
         if (
