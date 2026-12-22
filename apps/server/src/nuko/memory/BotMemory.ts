@@ -15,7 +15,6 @@ import {
   type EngineName,
   guardSecrets,
   invalidateTurnRecallCache,
-  matchTimestampMs,
   type MemoryEngine,
   mergeRecalls,
   type RecallResult,
@@ -175,12 +174,6 @@ export interface BotMemoryRecallOptions {
   readonly includeControlSuppressed?: boolean | undefined;
 }
 
-const MONTH =
-  "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
-const NAMES_A_DAY = new RegExp(
-  String.raw`\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{4}|${MONTH}\.? \d{1,2}(?:st|nd|rd|th)?|\d{1,2}(?:st|nd|rd|th)? ${MONTH})(?![a-z0-9]*[a-su-z0-9])`,
-  "iu",
-);
 const DEFAULT_RECALL_LIMIT = 25;
 const MAX_RECALL_LIMIT = 50;
 const DEFAULT_RECALL_MAX_CHARS = 12_000;
@@ -512,7 +505,7 @@ export function make(
         reportedAt,
         expiresAt: _expiresAt,
         endedAt: _endedAt,
-        observedAt,
+        observedAt: _observedAt,
         ...match
       }: (typeof lines)[number] & {
         readonly endedAt?: number | undefined;
@@ -523,12 +516,11 @@ export function make(
         const matchScope = evalResult.status === "unscoped" ? parsed.scope : evalResult.scope;
         const matchSource =
           evalResult.status === "unscoped" ? parsed.source : (evalResult.source ?? parsed.source);
-        const saidAt = matchTimestampMs({ reportedAt, observedAt });
         return {
           ...match,
-          ...(saidAt === undefined || NAMES_A_DAY.test(match.text)
+          ...(reportedAt === undefined
             ? {}
-            : { said: DateTime.formatIsoDateUtc(DateTime.makeUnsafe(saidAt)) }),
+            : { said: DateTime.formatIsoDateUtc(DateTime.makeUnsafe(reportedAt)) }),
           ...(matchScope === undefined ? {} : { scope: matchScope }),
           ...(matchSource === undefined ? {} : { source: matchSource }),
           ...(evalResult.status === "out_of_scope" ? { applicable: false } : {}),

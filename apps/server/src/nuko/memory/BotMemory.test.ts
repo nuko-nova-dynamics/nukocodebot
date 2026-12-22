@@ -1154,7 +1154,7 @@ it.effect("drops stalled Honcho after its 5s budget while keeping Hindsight", ()
   }),
 );
 
-it.live("ranks a line by what is left of it, and dates only a line that names no day", () =>
+it.live("ranks a line by what is left of it, and says when each line was saved", () =>
   Effect.gen(function* () {
     const hindsight = yield* hindsightFixture;
     hindsight.texts.set("team", []);
@@ -1174,7 +1174,7 @@ it.live("ranks a line by what is left of it, and dates only a line that names no
     const { matches } = yield* memory.recall(threadId, "Is Cloudflare Spectrum set up?");
     expect(matches.map(({ text, said }) => [text, said])).toEqual([
       ["Cloudflare Spectrum for live ingest is live.", "2026-01-02"],
-      ["The office moved on 22 December 2025.", undefined],
+      ["The office moved on 22 December 2025.", "2026-01-01"],
       ["Marketing 2 is the new channel.", "2026-01-03"],
     ]);
   }),

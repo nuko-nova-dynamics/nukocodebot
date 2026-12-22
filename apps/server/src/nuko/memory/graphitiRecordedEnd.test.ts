@@ -54,7 +54,6 @@ interface Expected {
   readonly text: string;
   readonly memory?: "shared";
   readonly stale?: Staleness;
-  readonly said?: string;
 }
 
 it.effect.each([
@@ -112,7 +111,7 @@ it.effect.each([
       const expected: readonly Expected[] = atEnd
         ? [
             sharedMatch,
-            { text: invalidUnchanged, said: "2026-12-04" },
+            { text: invalidUnchanged },
             { text: learned(noEnd) },
             { text: ended, stale: "ended" },
             { text: bounded, stale: "ended" },
@@ -122,7 +121,7 @@ it.effect.each([
             { text: neutral },
             sharedMatch,
             { text: bounded },
-            { text: invalidUnchanged, said: "2026-12-04" },
+            { text: invalidUnchanged },
             { text: learned(noEnd) },
             { text: previousUnchanged, stale: "ended" },
           ];
@@ -134,13 +133,13 @@ it.effect.each([
         promptFacts: prompt.split("\n").filter((line) => line.startsWith('"')),
       }).toEqual({
         search: {
-          matches: expected.map(({ text, memory, stale, said }) => ({
+          matches: expected.map(({ text, memory, stale }) => ({
             engine: "graphiti",
             text,
             memory: memory ?? "own",
             ...(memory === "shared" ? {} : { bot: botId }),
             ...(stale === undefined ? {} : { stale }),
-            ...(said === undefined ? {} : { said }),
+            said: "2026-12-04",
           })),
           unavailable: [],
         },
