@@ -125,6 +125,10 @@ const ownerLabels = [
   "## Alex\n",
   "**Alex**\n",
   "**For Alex Kim**\n\n",
+  "**Alex\u00a0Kim:** ",
+  "Alex  Kim: ",
+  "A\u200Blex: ",
+  "Ａｌｅｘ： ",
   "Alex,\n",
 ];
 
@@ -217,6 +221,8 @@ const generate = (seed: number) => {
         part.gap,
     );
   }
+  if (chance(0.3))
+    for (const [index, part] of texts.entries()) texts[index] = part.replaceAll("\n", "\r\n");
   const text = texts.join("");
   const byTool = asked.filter(() => chance(0.3));
   const at = count(users.length);

@@ -247,8 +247,8 @@ function repliesByRequest(
       );
       const forAsker = written.map((message) => ({ ...message, text: kept.get(message.id) ?? "" }));
       const visible = (pick: (from: typeof forAsker) => string | undefined) => {
-        const whole = pick(written)?.trim();
-        const part = pick(forAsker)?.trim();
+        const whole = pick(written)?.replace(/\r\n/gu, "\n").trim();
+        const part = pick(forAsker)?.replace(/\r\n/gu, "\n").trim();
         if (whole === undefined) return undefined;
         return part !== undefined && whole.startsWith(part) ? part : "";
       };

@@ -116,7 +116,12 @@ export const nukoAnswerByField = Effect.fnUntraced(function* <E>(input: {
 
 const plainName = (name: string) =>
   name
+    .normalize("NFKC")
     .toLowerCase()
+    .replace(/\p{Cf}/gu, "")
+    .replace(/[\u2018\u2019\u201B\u2032\u02BC]/gu, "'")
+    .replace(/[\u2010-\u2015]/gu, "-")
+    .replace(/\s+/gu, " ")
     .replace(/[*_`~]/gu, "")
     .replace(/^(?:[^\p{L}\p{N}]|\d+[.)])+|[^\p{L}\p{N}]+$/gu, "");
 
