@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { NukoNeedsYouItem } from "@t3tools/client-runtime/nuko/bot-chain";
+import type { DeskItem } from "@t3tools/client-runtime/nuko/desk";
 import { setNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
@@ -28,12 +29,20 @@ import { PendingApprovalCard } from "../../threads/PendingApprovalCard";
 import { NukoAlwaysAllowButton } from "../approvalRules/NukoApprovalRuleActions";
 import { useNukoWorkerBot } from "../approvalRules/useNukoApprovalRules";
 import { botChatEnvironment } from "../botChat/botChatState";
+import { NukoProposalCard } from "../botChat/NukoBotActionRow";
 import { NukoQuestionCard } from "../botChat/NukoQuestionCard";
 
-type Item = NukoNeedsYouItem<EnvironmentThreadShell>;
+type Item = Omit<DeskItem<EnvironmentThreadShell>, "kind"> & {
+  readonly kind: NukoNeedsYouItem<EnvironmentThreadShell>["kind"] | "work" | "proposal";
+};
+type OnDecided = ((label: string) => void) | undefined;
 
 export function nukoDecidesInPlace(item: Item): boolean {
-  return item.kind === "approval" || (item.kind === "question" && item.questionId !== undefined);
+  return (
+    item.kind === "approval" ||
+    (item.kind === "question" && item.questionId !== undefined) ||
+    (item.kind === "proposal" && item.proposalId !== undefined)
+  );
 }
 
 export function nukoApprovalRequestOf(
@@ -56,9 +65,30 @@ function Loading() {
   return <Text className="px-4 py-3 text-sm text-foreground-muted">{gt`Loading…`}</Text>;
 }
 
+function useApprovalTitle(requestKind: string | undefined): string {
+  const gt = useGT();
+  switch (requestKind) {
+    case "command":
+      return gt`Run this command?`;
+    case "file-change":
+      return gt`Change this file?`;
+    case "file-read":
+      return gt`Read this file?`;
+    case "permission":
+      return gt`Grant this permission?`;
+    case "mcp-elicitation":
+      return gt`Give this app access?`;
+    default:
+      return gt`Needs an approval`;
+  }
+}
+
 function ApprovalDecision(props: {
   readonly request: NonNullable<ReturnType<typeof nukoApprovalRequestOf>>;
+  readonly bare: boolean;
+  readonly onDecided: OnDecided;
 }) {
+  const gt = useGT();
   const { thread, requestId } = props.request;
   const requests = useAtomValue(environmentThreadDetails.pendingRequestsAtom(thread));
   const approval = requests?.approvals.find((candidate) => candidate.requestId === requestId);
@@ -69,6 +99,7 @@ function ApprovalDecision(props: {
   const botRef = useNukoWorkerBot(thread);
   const answering = useRef(false);
   const [responding, setResponding] = useState(false);
+  const title = useApprovalTitle(approval?.requestKind);
   if (approval === undefined) return <Loading />;
   const answer = async (_requestId: RuntimeRequestId, decision: ProviderApprovalDecision) => {
     if (answering.current) return;
@@ -84,7 +115,14 @@ function ApprovalDecision(props: {
         ? Haptics.NotificationFeedbackType.Success
         : Haptics.NotificationFeedbackType.Error,
     );
-    if (result._tag === "Success") return;
+    if (result._tag === "Success") {
+      props.onDecided?.(
+        decision === "decline" || decision === "cancel"
+          ? gt({ context: "an approval request was answered" })`Declined`
+          : gt({ context: "an approval request was answered" })`Approved`,
+      );
+      return;
+    }
     answering.current = false;
     setResponding(false);
   };
@@ -96,6 +134,7 @@ function ApprovalDecision(props: {
         approval={approval}
         respondingApprovalId={responding ? requestId : null}
         onRespond={answer}
+        {...(props.bare ? { nukoTitle: approval.appName ?? title } : {})}
       />
       <NukoAlwaysAllowButton
         botRef={botRef}
@@ -115,8 +154,11 @@ function ApprovalDecision(props: {
 function QuestionDecision(props: {
   readonly item: Item;
   readonly questionId: string;
+  readonly bare: boolean;
+  readonly onDecided: OnDecided;
   readonly onOpenChat: () => void;
 }) {
+  const gt = useGT();
   const { bot } = props.item;
   const chat = useEnvironmentQuery(
     botChatEnvironment.live({ environmentId: bot.environmentId, input: { threadId: bot.id } }),
@@ -136,6 +178,16 @@ function QuestionDecision(props: {
         ...(card.draft === undefined ? {} : { draft: card.draft }),
       }}
       wholeDraft
+      bare={props.bare}
+      onAnswered={(label) =>
+        props.onDecided?.(
+          card.draft === undefined
+            ? gt({
+                context: "a Bot's question was answered, then the answer",
+              })`${{ name: bot.title }}: ${{ answer: label }}`
+            : label,
+        )
+      }
       onSomethingElse={() => {
         const key = scopedThreadKey(bot.environmentId, bot.id);
         setNukoAnswerChoice(key, { kind: "card", questionId: card.questionId });
@@ -151,26 +203,86 @@ function QuestionDecision(props: {
   );
 }
 
+function ProposalDecision(props: {
+  readonly item: Item;
+  readonly proposalId: string;
+  readonly bare: boolean;
+  readonly onDecided: OnDecided;
+}) {
+  const { bot } = props.item;
+  const chat = useEnvironmentQuery(
+    botChatEnvironment.live({ environmentId: bot.environmentId, input: { threadId: bot.id } }),
+  ).data;
+  const proposal = chat?.proposals.find((entry) => entry.proposalId === props.proposalId);
+  if (proposal === undefined) return <Loading />;
+  return (
+    <NukoProposalCard
+      environmentId={bot.environmentId}
+      botThreadId={bot.id}
+      botName={bot.title}
+      bare={props.bare}
+      onDecided={props.onDecided}
+      event={{
+        kind: "instructions",
+        proposalId: proposal.proposalId,
+        reason: proposal.reason,
+        ...(proposal.forAllBots === undefined ? {} : { forAllBots: proposal.forAllBots }),
+        ...(proposal.target === undefined ? {} : { target: proposal.target }),
+      }}
+    />
+  );
+}
+
+export function NukoDecisionBody(props: {
+  readonly item: Item;
+  readonly bare: boolean;
+  readonly onOpen: () => void;
+  readonly onDecided?: OnDecided;
+}) {
+  const { item, bare, onDecided } = props;
+  const request = nukoApprovalRequestOf(item);
+  if (request !== null)
+    return (
+      <ApprovalDecision
+        key={request.requestId}
+        request={request}
+        bare={bare}
+        onDecided={onDecided}
+      />
+    );
+  if (item.questionId !== undefined)
+    return (
+      <QuestionDecision
+        key={item.questionId}
+        item={item}
+        questionId={item.questionId}
+        bare={bare}
+        onDecided={onDecided}
+        onOpenChat={props.onOpen}
+      />
+    );
+  if (item.proposalId !== undefined)
+    return (
+      <ProposalDecision
+        key={item.proposalId}
+        item={item}
+        proposalId={item.proposalId}
+        bare={bare}
+        onDecided={onDecided}
+      />
+    );
+  return null;
+}
+
 export function NukoDecision(props: { readonly item: Item; readonly onOpen: () => void }) {
   const gt = useGT();
-  const { item } = props;
-  const request = nukoApprovalRequestOf(item);
   return (
     <View className="gap-1 px-4 pb-3">
-      {request !== null ? (
-        <ApprovalDecision key={request.requestId} request={request} />
-      ) : item.questionId === undefined ? null : (
-        <QuestionDecision
-          key={item.questionId}
-          item={item}
-          questionId={item.questionId}
-          onOpenChat={props.onOpen}
-        />
-      )}
+      <NukoDecisionBody item={props.item} bare={false} onOpen={props.onOpen} />
       <Button
         size="compact"
         tone="text"
-        label={item.worker === null ? gt`Open chat` : gt`Open thread`}
+        label={props.item.worker === null ? gt`Open chat` : gt`Open thread`}
         onPress={props.onOpen}
       />
     </View>

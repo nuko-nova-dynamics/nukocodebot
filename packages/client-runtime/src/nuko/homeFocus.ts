@@ -1,6 +1,4 @@
-import { useSyncExternalStore } from "react";
-
-interface HomeFocus {
+export interface HomeFocus {
   readonly chosen: string | null;
   readonly skipped: ReadonlyArray<string>;
 }
@@ -13,26 +11,23 @@ function update(next: HomeFocus): void {
   for (const listener of listeners) listener();
 }
 
-const subscribe = (listener: () => void) => {
+export const getHomeFocus = (): HomeFocus => state;
+
+export const subscribeHomeFocus = (listener: () => void): (() => void) => {
   listeners.add(listener);
   return () => void listeners.delete(listener);
 };
 
-export const useHomeFocus = (): HomeFocus =>
-  useSyncExternalStore(
-    subscribe,
-    () => state,
-    () => state,
-  );
-
-export const openHomeDecision = (decision: string) =>
+export const openHomeDecision = (decision: string): void =>
   update({
     chosen: decision,
     skipped: state.skipped.filter((key) => key !== decision),
   });
 
-export const skipHomeDecision = (decision: string) =>
+export const skipHomeDecision = (decision: string): void =>
   update({
     chosen: null,
     skipped: [...state.skipped.filter((key) => key !== decision), decision],
   });
+
+export const HOME_TAP_GUARD_MS = 400;

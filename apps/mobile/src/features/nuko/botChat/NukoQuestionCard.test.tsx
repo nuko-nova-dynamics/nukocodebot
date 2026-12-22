@@ -108,7 +108,12 @@ const mocks = vi.hoisted(() => {
   };
 });
 
+vi.mock("../../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ themeAppearance: "light" }),
+}));
+vi.mock("../layout/nukoLayout", () => ({ useNukoLayout: () => ({ layout: "classic" }) }));
 vi.mock("react-native", () => ({
+  ActivityIndicator: () => null,
   Platform: { OS: "ios" },
   useWindowDimensions: () => ({ width: 320, height: 600, fontScale: 1 }),
   View: (p: {

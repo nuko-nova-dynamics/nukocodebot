@@ -1,10 +1,24 @@
 import { deskDecisionKey } from "@t3tools/client-runtime/nuko/desk";
 import { homeDecisions, isDecision } from "@t3tools/client-runtime/nuko/home-brief";
+import {
+  getHomeFocus,
+  HOME_TAP_GUARD_MS,
+  openHomeDecision,
+  skipHomeDecision,
+  subscribeHomeFocus,
+} from "@t3tools/client-runtime/nuko/home-focus";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { CheckIcon } from "lucide-react";
-import { type KeyboardEvent, useRef } from "react";
+import {
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { BotAvatar } from "~/components/bot/BotAvatar";
 import { RelativeTime } from "~/components/RelativeTime";
@@ -12,8 +26,9 @@ import { Button } from "~/components/ui/button";
 
 import { DeskFocusCard, useStatement } from "./DeskCard";
 import type { DeskCardItem } from "./deskParts";
-import { openHomeDecision, skipHomeDecision, useHomeFocus } from "./homeFocus";
 import { useDeskQueue, useMachineById, useOpenDeskThread } from "./useDeskQueue";
+
+const useHomeFocus = () => useSyncExternalStore(subscribeHomeFocus, getHomeFocus, getHomeFocus);
 
 export interface HomeDeckState {
   readonly waiting: ReadonlyArray<DeskCardItem>;
@@ -65,6 +80,33 @@ function focusByLetter(event: KeyboardEvent<HTMLElement>) {
   option.focus();
 }
 
+function DecisionCard(props: {
+  kind: DeskCardItem["kind"];
+  label: string;
+  onShown: (card: HTMLElement) => void;
+  children: ReactNode;
+}) {
+  const [shownAt] = useState(() => performance.now());
+  return (
+    <article
+      ref={(node) => {
+        if (node !== null) props.onShown(node);
+      }}
+      tabIndex={-1}
+      aria-label={props.label}
+      data-nuko-decision={props.kind}
+      onKeyDown={focusByLetter}
+      onClickCapture={(event: MouseEvent) => {
+        if (event.detail === 0 || event.timeStamp - shownAt > HOME_TAP_GUARD_MS) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+    >
+      {props.children}
+    </article>
+  );
+}
+
 function WaitingRow(props: { item: DeskCardItem; skipped: boolean }) {
   const { item } = props;
   const statement = useStatement(item);
@@ -99,16 +141,41 @@ function WaitingRow(props: { item: DeskCardItem; skipped: boolean }) {
   );
 }
 
+export function HomeReceipt(props: { receipt: HomeDeckState["receipt"] }) {
+  const { receipt } = props;
+  return (
+    <div role="status" className="min-w-0 flex-1">
+      {receipt === null ? null : (
+        <p
+          key={receipt.decidedAt}
+          data-nuko-receipt=""
+          className="flex items-center gap-2 text-sm text-muted-foreground"
+        >
+          <CheckIcon
+            aria-hidden
+            strokeWidth={2.25}
+            className="size-4 shrink-0 text-(--nuko-working)"
+          />
+          <span className="min-w-0 truncate">{receipt.label}</span>
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function HomeDeck(props: { deck: HomeDeckState }) {
   const gt = useGT();
   const openThread = useOpenDeskThread();
   const machines = useMachineById();
   const { chosen, skipped } = useHomeFocus();
-  const { waiting, receipt, resolve } = props.deck;
+  const { waiting, resolve } = props.deck;
   const focusNext = useRef(false);
-  const open = waiting.find((item) => deskDecisionKey(item) === chosen) ?? waiting[0];
+  const [shown, setShown] = useState<string | null>(null);
+  const find = (key: string | null) => waiting.find((item) => deskDecisionKey(item) === key);
+  const open = find(chosen) ?? find(shown) ?? waiting[0];
   const rest = waiting.filter((item) => item !== open);
   const decision = open === undefined ? null : deskDecisionKey(open);
+  if (decision !== shown) setShown(decision);
   const work = open?.worker?.title ?? open?.work?.title ?? open?.routine?.title ?? null;
   const machine =
     open === undefined || machines.size < 2
@@ -116,36 +183,18 @@ export function HomeDeck(props: { deck: HomeDeckState }) {
       : (open.machine ?? machines.get((open.worker ?? open.bot).environmentId));
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <div role="status" className="empty:hidden">
-        {receipt === null ? null : (
-          <p
-            key={receipt.decidedAt}
-            data-nuko-receipt=""
-            className="flex items-center gap-2 text-sm text-muted-foreground"
-          >
-            <CheckIcon
-              aria-hidden
-              strokeWidth={2.25}
-              className="size-4 shrink-0 text-(--nuko-working)"
-            />
-            <span className="min-w-0 truncate">{receipt.label}</span>
-          </p>
-        )}
-      </div>
       {open === undefined || decision === null ? null : (
-        <article
+        <DecisionCard
           key={decision}
-          ref={(node) => {
-            if (node === null || !focusNext.current) return;
+          onShown={(card) => {
+            if (!focusNext.current) return;
             focusNext.current = false;
-            node.focus({ preventScroll: true });
+            card.focus({ preventScroll: true });
           }}
-          tabIndex={-1}
-          aria-label={gt({
+          label={gt({
             context: "the open decision on Home, then the Bot that asks",
           })`Decision for ${{ name: open.bot.title }}`}
-          data-nuko-decision={open.kind}
-          onKeyDown={focusByLetter}
+          kind={open.kind}
         >
           <header className="flex min-w-0 items-center gap-3">
             <BotAvatar
@@ -184,6 +233,7 @@ export function HomeDeck(props: { deck: HomeDeckState }) {
                     variant="ghost-muted"
                     onClick={() => {
                       focusNext.current = true;
+                      setShown(null);
                       skipHomeDecision(decision);
                     }}
                   >
@@ -200,7 +250,7 @@ export function HomeDeck(props: { deck: HomeDeckState }) {
               </>
             }
           />
-        </article>
+        </DecisionCard>
       )}
       {rest.length === 0 ? null : (
         <ul aria-label={gt`Waiting`} className="flex flex-col">

@@ -1004,6 +1004,10 @@
       "types": "./src/nuko/homeBrief.ts",
       "default": "./src/nuko/homeBrief.ts"
     },
+    "./nuko/home-focus": {
+      "types": "./src/nuko/homeFocus.ts",
+      "default": "./src/nuko/homeFocus.ts"
+    },
     "./nuko/worker-outcome": {
       "types": "./src/nuko/workerOutcome.ts",
       "default": "./src/nuko/workerOutcome.ts"

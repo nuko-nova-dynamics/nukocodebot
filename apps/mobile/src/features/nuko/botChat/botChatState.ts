@@ -22,3 +22,17 @@ export const questionsWaitingAtom = Atom.family((key: string) => {
     ),
   );
 });
+
+export const proposalsWaitingAtom = Atom.family((key: string) => {
+  const environmentIds = JSON.parse(key) as ReadonlyArray<EnvironmentId>;
+  return Atom.make((get) =>
+    environmentIds.flatMap((environmentId) =>
+      (
+        AsyncResult.getOrElse(
+          get(botChatEnvironment.proposalsWaiting({ environmentId, input: {} })),
+          () => null,
+        ) ?? []
+      ).map((entry) => ({ ...entry, environmentId })),
+    ),
+  );
+});

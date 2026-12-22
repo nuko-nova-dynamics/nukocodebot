@@ -38,7 +38,7 @@ import { buildThreadRouteParams } from "~/threadRoutes";
 
 import { DeskControls } from "./deskParts";
 import { HomeActivity } from "./HomeActivity";
-import { HomeDeck, useHomeDeck } from "./HomeDeck";
+import { HomeDeck, HomeReceipt, useHomeDeck } from "./HomeDeck";
 import { useMachineById } from "./useDeskQueue";
 
 function useHeadline(decisions: number): string {
@@ -379,17 +379,16 @@ export function BotHomePage() {
           ) : (
             <div data-nuko-home-grid="">
               <section aria-labelledby="home-needs-you" className="flex min-w-0 flex-col gap-4">
-                <h2
-                  id="home-needs-you"
-                  className="text-2xl leading-8 font-semibold tracking-tight text-foreground tabular-nums"
-                >
-                  {headline}
-                </h2>
-                {deck.waiting.length === 0 && deck.receipt === null ? (
-                  <CalmHome chief={chief} />
-                ) : (
-                  <HomeDeck deck={deck} />
-                )}
+                <div className="flex min-w-0 items-center gap-5">
+                  <h2
+                    id="home-needs-you"
+                    className="shrink-0 text-2xl leading-8 font-semibold tracking-tight text-foreground tabular-nums"
+                  >
+                    {headline}
+                  </h2>
+                  <HomeReceipt receipt={deck.receipt} />
+                </div>
+                {deck.waiting.length === 0 ? <CalmHome chief={chief} /> : <HomeDeck deck={deck} />}
               </section>
               <HomeActivity groups={groups} threads={threads} />
               {contacts.length === 0 ? null : (

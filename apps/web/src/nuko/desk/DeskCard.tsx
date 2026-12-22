@@ -1064,8 +1064,8 @@ function DraftFocus(props: { item: Item; onResolved: (label: string) => void }) 
           props.onResolved(
             sent
               ? gt({
-                  context: "an email or message a Bot drafted was sent, then who gets it",
-                })`Sent to ${{ to: card.draft?.to ?? "" }}`
+                  context: "receipt: the owner approved a Bot's draft to its recipient",
+                })`Approved to send to ${{ to: card.draft?.to ?? "" }}`
               : gt({ context: "an email or message a Bot drafted was not sent" })`Discarded`,
           )
         }

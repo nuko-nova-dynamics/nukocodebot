@@ -19,7 +19,7 @@ import {
 } from "@t3tools/shared/nuko/chatCards";
 import type { NukoBotAction } from "@t3tools/shared/nuko/chatEvent";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react-native";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { SymbolView, type AppSymbolName } from "../../../components/ui/AppSymbol";
@@ -316,9 +316,13 @@ function memoryOutcome(outcome: NukoMemoryOutcome, gt: ReturnType<typeof useGT>)
 }
 
 /** A card with a border, as the phone draws cards in a thread. */
-function Card(props: { readonly children: ReactNode }) {
+function Card(props: { readonly children: ReactNode; readonly bare?: boolean }) {
   return (
-    <View className="mb-3 gap-2 rounded-[20px] border border-border bg-card-alt p-4">
+    <View
+      className={
+        props.bare ? "gap-3" : "mb-3 gap-2 rounded-[20px] border border-border bg-card-alt p-4"
+      }
+    >
       {props.children}
     </View>
   );
@@ -459,11 +463,13 @@ function proposalStatus(
 const DIFF_MAX_HEIGHT = 288;
 
 /** A change the Bot suggests to its own instructions, with Update and Not now. */
-function ProposalCard(props: {
+export function NukoProposalCard(props: {
   readonly environmentId: EnvironmentId;
   readonly botThreadId: ThreadId;
   readonly botName: string;
   readonly event: Extract<NukoBotChatEvent, { kind: "instructions" }>;
+  readonly bare?: boolean;
+  readonly onDecided?: ((label: string) => void) | undefined;
 }) {
   const gt = useGT();
   const live = useBotChatState(props.environmentId, props.botThreadId);
@@ -479,7 +485,10 @@ function ProposalCard(props: {
   const [busy, setBusy] = useState<"update" | "dismiss" | null>(null);
   const [diffHeight, setDiffHeight] = useState<number | null>(null);
   const proposal = state?.proposals.find((p) => p.proposalId === props.event.proposalId);
+  const deciding = useRef(false);
   const answer = (decision: "update" | "dismiss") => {
+    if (deciding.current) return;
+    deciding.current = true;
     setBusy(decision);
     void request
       .send(
@@ -492,18 +501,38 @@ function ProposalCard(props: {
             // The card shows that Update also saves the rule to shared memory.
             ...(props.event.forAllBots === true ? { sharedMemory: true } : {}),
           },
+        }).then((result) => {
+          if (result._tag === "Success")
+            props.onDecided?.(
+              result.value.status === "outdated"
+                ? gt`Out of date: the instructions changed`
+                : result.value.status === "applied"
+                  ? gt({ context: "a Bot's instructions were changed" })`Updated`
+                  : gt({ context: "a suggested change was put off" })`Not now`,
+            );
+          return result;
         }),
       )
-      .finally(() => setBusy(null));
+      .finally(() => {
+        deciding.current = false;
+        setBusy(null);
+      });
   };
+  const lineClass = props.bare ? "font-sans text-base" : "font-mono text-xs";
   const status = proposal === undefined ? null : proposalStatus(proposal, gt);
   return (
-    <Card>
-      <CardTitle icon="square.and.pencil">
-        <T>
-          Suggestion from <Var>{props.botName}</Var>
-        </T>
-      </CardTitle>
+    <Card bare={props.bare === true}>
+      {props.bare ? (
+        <Text accessibilityRole="header" className="px-1 font-t3-bold text-xl text-foreground">
+          <T>Change its instructions?</T>
+        </Text>
+      ) : (
+        <CardTitle icon="square.and.pencil">
+          <T>
+            Suggestion from <Var>{props.botName}</Var>
+          </T>
+        </CardTitle>
+      )}
       {proposal?.removes === undefined ? null : (
         <Text className="font-sans text-sm font-medium text-danger-foreground">
           <T>
@@ -513,7 +542,11 @@ function ProposalCard(props: {
         </Text>
       )}
       {props.event.reason === "" ? null : (
-        <Text className="font-sans text-sm text-foreground">{props.event.reason}</Text>
+        <Text
+          className={cn("font-sans text-foreground", props.bare ? "px-1 text-base" : "text-sm")}
+        >
+          {props.event.reason}
+        </Text>
       )}
       {props.event.corrections === undefined ? null : (
         <View className="gap-0.5">
@@ -544,7 +577,7 @@ function ProposalCard(props: {
           nestedScrollEnabled
           accessibilityLabel={gt`Changes to its instructions`}
           style={{ height: Math.min(diffHeight ?? DIFF_MAX_HEIGHT, DIFF_MAX_HEIGHT) }}
-          className="rounded-xl bg-screen"
+          className={cn("rounded-xl", props.bare ? "bg-subtle" : "bg-screen")}
           contentContainerClassName="px-3 py-2"
           onContentSizeChange={(_width, height) => setDiffHeight(height)}
         >
@@ -553,7 +586,7 @@ function ProposalCard(props: {
               key={key}
               selectable
               accessibilityLabel={gt`Removed: ${{ line }}`}
-              className="font-mono text-xs text-danger-foreground line-through"
+              className={cn(lineClass, "text-danger-foreground line-through")}
             >
               {line}
             </Text>
@@ -563,7 +596,7 @@ function ProposalCard(props: {
               key={key}
               selectable
               accessibilityLabel={gt`Added: ${{ line }}`}
-              className="font-mono text-xs text-adaptive-emerald-600-400"
+              className={cn(lineClass, "text-adaptive-emerald-600-400")}
             >
               {line}
             </Text>
@@ -578,9 +611,10 @@ function ProposalCard(props: {
       {request.unknown ? (
         <UnknownOutcome />
       ) : proposal?.status === "open" ? (
-        <View className="flex-row flex-wrap items-center gap-2 pt-1">
+        <View className={props.bare ? "gap-2" : "flex-row flex-wrap items-center gap-2 pt-1"}>
           <Button
-            size="compact"
+            size={props.bare ? "default" : "compact"}
+            fullWidth={props.bare === true}
             tone="primary"
             label={gt({ context: "apply a suggested change to a Bot's instructions" })`Update`}
             disabled={!canOperate || busy !== null}
@@ -588,7 +622,8 @@ function ProposalCard(props: {
             onPress={() => answer("update")}
           />
           <Button
-            size="compact"
+            size={props.bare ? "default" : "compact"}
+            fullWidth={props.bare === true}
             tone="secondary"
             label={gt`Not now`}
             disabled={!canOperate || busy !== null}
@@ -666,7 +701,7 @@ export function NukoBotActionRow(props: {
       );
     case "instructions":
       return (
-        <ProposalCard
+        <NukoProposalCard
           environmentId={environmentId}
           botThreadId={bot.threadId}
           botName={bot.name}

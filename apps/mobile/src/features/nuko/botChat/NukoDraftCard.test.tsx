@@ -31,7 +31,9 @@ const mocks = vi.hoisted(() => {
   };
 });
 
+vi.mock("../layout/nukoLayout", () => ({ useNukoLayout: () => ({ layout: "classic" }) }));
 vi.mock("react-native", () => ({
+  ActivityIndicator: () => null,
   Platform: { OS: "ios" },
   View: (p: { children?: ReactNode }) => <div>{p.children}</div>,
   ScrollView: (p: { children?: ReactNode }) => <div>{p.children}</div>,

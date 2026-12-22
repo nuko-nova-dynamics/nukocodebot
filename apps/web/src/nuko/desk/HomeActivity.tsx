@@ -20,6 +20,7 @@ import { type ReactNode, useId, useState } from "react";
 import { BotAvatar } from "~/components/bot/BotAvatar";
 import { RelativeTime } from "~/components/RelativeTime";
 import { Button } from "~/components/ui/button";
+import { useNowMinute } from "~/hooks/useNowMinute";
 import { newMessageId } from "~/lib/utils";
 import { WorkElapsed } from "~/nuko/layout/BotsSidebarSections";
 import { useEnvironmentScope } from "~/state/session";
@@ -224,7 +225,7 @@ function FinishedRow(props: { row: HomeFinished<Shell> }) {
 
 export function HomeActivity(props: { groups: BotGroups<Shell>; threads: ReadonlyArray<Shell> }) {
   const machineById = useMachineById();
-  const [openedAt] = useState(() => Date.now());
+  const now = Date.parse(`${useNowMinute()}:00Z`);
   const { groups, threads } = props;
   const shellByKey = new Map(
     threads.map(
@@ -234,7 +235,7 @@ export function HomeActivity(props: { groups: BotGroups<Shell>; threads: Readonl
   );
   const failures = homeFailures(groups);
   const running = buildMovingNow({ groups, shellByKey, machineById });
-  const finished = homeFinished(groups, openedAt);
+  const finished = homeFinished(groups, now);
   return (
     <div data-nuko-home-activity="">
       <ActivitySection title={<T>Went wrong</T>} rows={failures}>

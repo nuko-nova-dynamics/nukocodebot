@@ -20,6 +20,7 @@ import { type ComponentRef, useRef, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { cn } from "../../lib/cn";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import type { PendingApproval } from "@t3tools/client-runtime/work-log/thread-feed";
 import { useEnvironmentScope } from "../../state/session";
@@ -31,6 +32,7 @@ export interface PendingApprovalCardProps {
   readonly respondingApprovalId: RuntimeRequestId | null;
   /** Why it cannot be answered from here, in place of the missing-permission line. */
   readonly unavailableNotice?: string;
+  readonly nukoTitle?: string; // nuko: drawn on Home's open decision, which has its own frame
   readonly onRespond: (
     requestId: RuntimeRequestId,
     decision: ProviderApprovalDecision,
@@ -58,15 +60,23 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
   const { pushHooks } = props.approval;
   const detail =
     !pushHooks && props.approval.detail ? approvalTextParts(props.approval.detail) : null;
+  const focus = props.nukoTitle !== undefined; // nuko:
+  const command = focus && props.approval.requestKind === "command"; // nuko:
   return (
-    <View className="gap-2.5 rounded-[20px] border border-border bg-card-alt p-4">
-      <Text className="font-t3-bold text-2xs uppercase tracking-[1.1px] text-foreground-secondary">
-        <T>Approval needed</T>
-      </Text>
-      <Text className="font-t3-bold text-lg text-foreground">
+    <View
+      className={
+        focus ? "gap-3" : "gap-2.5 rounded-[20px] border border-border bg-card-alt p-4" // nuko:
+      }
+    >
+      {focus ? null : ( // nuko:
+        <Text className="font-t3-bold text-2xs uppercase tracking-[1.1px] text-foreground-secondary">
+          <T>Approval needed</T>
+        </Text>
+      )}
+      <Text className={cn("font-t3-bold text-foreground", focus ? "px-1 text-xl" : "text-lg")}>
         {pushHooks
           ? m(PUSH_HOOKS_APPROVAL_QUESTION)
-          : (props.approval.appName ?? props.approval.requestKind)}
+          : (props.nukoTitle ?? props.approval.appName ?? props.approval.requestKind)}
       </Text>
       {pushHooks ? (
         <View className="gap-1.5">
@@ -82,8 +92,8 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
           ))}
         </View>
       ) : detail ? (
-        <>
-          <ApprovalTextScroll parts={detail.parts} />
+        <View className={focus ? "gap-2 rounded-[16px] bg-subtle px-3.5 py-3" : "gap-2.5"}>
+          <ApprovalTextScroll parts={detail.parts} code={command} />
           {detail.hiddenLength > 0 ? (
             <>
               <Text className="font-sans text-xs leading-normal text-warning-foreground">
@@ -95,10 +105,10 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
                   },
                 )} The text ends with:`}
               </Text>
-              <ApprovalTextScroll parts={detail.tail} fromEnd />
+              <ApprovalTextScroll parts={detail.tail} fromEnd code={command} />
             </>
           ) : null}
-        </>
+        </View>
       ) : null}
       {props.approval.reason ? (
         <Text className="font-sans text-xs leading-normal text-warning-foreground">
@@ -132,24 +142,30 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
       {warning ? (
         <Text className="font-sans text-xs leading-normal text-warning-foreground">{warning}</Text>
       ) : null}
-      <View className="gap-2">
+      <View className={focus ? "flex-row flex-wrap gap-2" : "gap-2"}>
         {options
           .filter((option) => option.scope !== "project" || canRememberApproval)
           .map((option) => (
-            <Button
+            <View
               key={option.decision}
-              label={option.scope === "project" ? m(PROJECT_APPROVAL_LABEL) : option.label}
-              tone={
-                option.decision === "accept"
-                  ? "primary"
-                  : option.decision === "decline"
-                    ? "danger"
-                    : "secondary"
-              }
-              disabled={disabled || !props.canOperateThread}
-              onPress={() => void props.onRespond(props.approval.requestId, option.decision)}
-              fullWidth
-            />
+              className={
+                focus ? (option.decision === "accept" ? "w-full" : "min-w-[45%] flex-1") : undefined
+              } // nuko:
+            >
+              <Button
+                label={option.scope === "project" ? m(PROJECT_APPROVAL_LABEL) : option.label}
+                tone={
+                  option.decision === "accept"
+                    ? "primary"
+                    : option.decision === "decline" && !focus // nuko:
+                      ? "danger"
+                      : "secondary"
+                }
+                disabled={disabled || !props.canOperateThread}
+                onPress={() => void props.onRespond(props.approval.requestId, option.decision)}
+                fullWidth
+              />
+            </View>
           ))}
       </View>
       {!props.canOperateThread ? (
@@ -168,6 +184,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
 function ApprovalTextScroll(props: {
   readonly parts: ReadonlyArray<ApprovalTextPart>;
   readonly fromEnd?: boolean;
+  readonly code?: boolean; // nuko:
 }) {
   const box = useRef<ComponentRef<typeof ScrollView>>(null);
   return (
@@ -180,14 +197,24 @@ function ApprovalTextScroll(props: {
         props.fromEnd ? () => box.current?.scrollToEnd({ animated: false }) : undefined
       }
     >
-      <ApprovalTextParts parts={props.parts} />
+      <ApprovalTextParts parts={props.parts} code={props.code === true} />
     </ScrollView>
   );
 }
 
-function ApprovalTextParts(props: { readonly parts: ReadonlyArray<ApprovalTextPart> }) {
+function ApprovalTextParts(props: {
+  readonly parts: ReadonlyArray<ApprovalTextPart>;
+  readonly code: boolean; // nuko:
+}) {
   return (
-    <Text className="font-sans text-sm leading-normal text-foreground-secondary">
+    <Text
+      className={cn(
+        "leading-normal",
+        props.code
+          ? "font-mono text-base text-foreground"
+          : "font-sans text-sm text-foreground-secondary",
+      )}
+    >
       {props.parts.map((part, index) =>
         part.named ? (
           // Tinted only: a second font inside wrapped lines makes Android lay the text out shorter

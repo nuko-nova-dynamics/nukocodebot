@@ -254,6 +254,8 @@ const modeSwitch = () => document.querySelector("[data-nuko-mode-switch]");
 const segment = (name: RegExp) =>
   page.getByRole("radiogroup", { name: "Show" }).getByRole("radio", { name });
 
+const openDecision = (bot: string) => page.getByRole("article", { name: `Decision for ${bot}` });
+
 const isMac = isMacPlatform(navigator.platform);
 const navKey = (digit: 1 | 2) =>
   isMac ? `{Meta>}${digit}{/Meta}` : `{Control>}${digit}{/Control}`;
@@ -293,7 +295,9 @@ describe("Bots-first layout", () => {
     await using _screen = screen;
 
     await vi.waitFor(() => expect(router.state.location.pathname).toBe("/bots"));
-    await expect.element(page.getByRole("heading", { name: /Needs you/ })).toBeVisible();
+    await expect
+      .element(page.getByRole("heading", { name: "Nothing needs you right now." }))
+      .toBeVisible();
     await expect.element(page.getByRole("textbox", { name: "Message Acme Ops" })).toBeVisible();
     expect(document.documentElement.dataset.nukoLayout).toBe("conversations");
     await expect.element(segment(/^Bots/)).toHaveAttribute("aria-checked", "true");
@@ -385,7 +389,7 @@ describe("Bots-first layout", () => {
     await expect.element(page.getByRole("region", { name: "Workers" })).toBeVisible();
   });
 
-  it("answers another Bot's question on its sidebar card", async () => {
+  it("opens another Bot's question from its sidebar row and answers it there", async () => {
     using _style = useStylesheet();
     using _env = installFakeEnvironment([botAskingThread(), botThread()], {
       acceptCommands: true,
@@ -396,6 +400,12 @@ describe("Bots-first layout", () => {
     await using _screen = screen;
 
     const sidebarCards = page.getByRole("region", { name: "Needs you" });
+    const row = sidebarCards.getByRole("button", { name: /Acme Ops/ });
+    await expect.element(row).toHaveAttribute("aria-expanded", "false");
+    await expect
+      .element(sidebarCards.getByRole("button", { name: /Strict schemas/ }))
+      .not.toBeInTheDocument();
+    await userEvent.click(row);
     await expect.element(sidebarCards.getByText(QUESTION)).toBeVisible();
     await userEvent.click(sidebarCards.getByRole("button", { name: /Strict schemas/ }));
     await vi.waitFor(() =>
@@ -420,16 +430,27 @@ describe("Bots-first layout", () => {
     const { screen } = await openApp("/bots");
     await using _screen = screen;
 
-    // The card shows the question itself and its options, not "Asks you something".
-    await expect.element(page.getByText(QUESTION)).toBeVisible();
-    await expect.element(page.getByText("Fewer surprises")).toBeVisible();
-    // One list, shared: the question counts once on the switch, on Home, on the Bot and here.
-    await expect.element(segment(/^Bots, 1 need you$/)).toBeVisible();
+    // The open decision shows the question itself and its options, not "Asks you something".
+    const decision = openDecision("Acme Ops");
+    await expect.element(decision.getByText(QUESTION)).toBeVisible();
+    await expect.element(decision.getByText("Fewer surprises")).toBeVisible();
+    // One list, shared: the question counts once on Home and here. The switch repeats no count
+    // while Bots shows.
     await expect.element(page.getByRole("button", { name: "Home, 1 need you" })).toBeVisible();
-    await expect.element(page.getByRole("heading", { name: "Needs you 1" })).toBeVisible();
-    // Bot home lists the cards itself; the sidebar does not repeat them.
+    await expect.element(page.getByRole("heading", { name: "One thing needs you." })).toBeVisible();
+    await expect.element(segment(/^Bots$/)).toBeVisible();
+    // Bot home lists the decisions itself; the sidebar does not repeat them.
     expect(document.querySelector("[data-nuko-sidebar-needs-you]")).toBeNull();
-    await userEvent.click(page.getByRole("button", { name: /Strict schemas/ }));
+
+    (decision.element() as HTMLElement).focus();
+    await userEvent.keyboard("b");
+    await expect.element(decision.getByRole("button", { name: /UI flexibility/ })).toHaveFocus();
+    await userEvent.keyboard("a");
+    await expect.element(decision.getByRole("button", { name: /Strict schemas/ })).toHaveFocus();
+    expect(dispatchedCommands().some((command) => command.type === "runtime-request.respond")).toBe(
+      false,
+    );
+    await userEvent.keyboard("{Enter}");
 
     await vi.waitFor(() =>
       expect(
@@ -440,15 +461,15 @@ describe("Bots-first layout", () => {
         answers: { choice: "strict" },
       }),
     );
-    // The card folds into one line that says what was answered.
+    // One line says what was answered, and nothing is left to answer twice.
     await expect.element(page.getByText("Answered: Strict schemas (Recommended)")).toBeVisible();
-    // Folded, its options are inert: they cannot be pressed twice.
-    expect(
-      page
-        .getByRole("button", { name: /UI flexibility/ })
-        .element()
-        .closest("[inert]"),
-    ).not.toBeNull();
+    await expect
+      .element(page.getByRole("heading", { name: "Nothing needs you right now." }))
+      .toBeVisible();
+    await expect.element(decision).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: /UI flexibility/ }))
+      .not.toBeInTheDocument();
   });
 
   it("sends a message to the chief from Bot home and opens its chat", async () => {
@@ -599,10 +620,8 @@ describe("Bots-first layout", () => {
     const { screen } = await openApp("/bots");
     await using _screen = screen;
 
-    const card = page
-      .getByRole("listitem")
-      .filter({ hasText: "Run this repository's push hooks?" });
-    await expect.element(card).toBeVisible();
+    const card = openDecision("Acme Ops");
+    await expect.element(card.getByText("Run this repository's push hooks?")).toBeVisible();
     await expect.element(card.getByText("release/1.4")).toBeVisible();
     await expect.element(card.getByText(".husky/pre-push")).toBeVisible();
     await expect.element(card.getByText(PUSH_REASON)).toBeVisible();
@@ -973,10 +992,9 @@ describe("Bots-first layout", () => {
       // In Acme Ops's chat, a card for Scout's worker opens the worker; the pill leads to Scout.
       const { router, screen } = await openApp(`/${ENVIRONMENT_ID}/bot-layout`);
       await using _screen = screen;
-      const card = page
-        .getByRole("region", { name: "Needs you" })
-        .getByRole("listitem")
-        .filter({ hasText: QUESTION });
+      const card = page.getByRole("region", { name: "Needs you" });
+      await userEvent.click(card.getByRole("button", { name: /Scout/ }));
+      await expect.element(card.getByText(QUESTION)).toBeVisible();
       await userEvent.click(card.getByRole("button", { name: "Details" }));
       await userEvent.click(card.getByRole("button", { name: "Open thread" }));
       await vi.waitFor(() => expect(router.state.location.pathname).toContain("worker-asking"));
@@ -1021,7 +1039,7 @@ describe("Bots-first layout", () => {
     );
   });
 
-  it("closes a phone's list when a Needs you card's Details opens a chat", async () => {
+  it("closes a phone's list when a Needs you card opens a chat", async () => {
     using _style = useStylesheet();
     const asking = { ...botAskingThread("phone-asking"), title: "Scout" };
     using _env = installFakeEnvironment([botThread(), asking], { acceptCommands: true });
@@ -1032,6 +1050,7 @@ describe("Bots-first layout", () => {
 
     await userEvent.click(page.getByRole("button", { name: "Toggle main sidebar" }));
     const cards = page.getByRole("region", { name: "Needs you" });
+    await userEvent.click(cards.getByRole("button", { name: /Scout/ }));
     await expect.element(cards.getByText(QUESTION)).toBeVisible();
     await userEvent.click(cards.getByRole("button", { name: "Details" }));
     await userEvent.click(cards.getByRole("button", { name: "Open chat" }));
@@ -1041,33 +1060,42 @@ describe("Bots-first layout", () => {
     await vi.waitFor(() => expect(sheet?.hasAttribute("data-open")).toBe(false));
   });
 
-  it("dismisses a Bot's message from Needs you, with one Open chat on its card", async () => {
+  it("keeps a Bot's message out of Needs you and its count, and marks the Bot unread", async () => {
     using _style = useStylesheet();
-    const messagedAt = "2026-03-17T19:30:00.000Z";
     const news = {
       ...threadWithHistory("bot-news", 1),
       title: "Remi",
-      botConfig: { ...BOT, messagedAt, messagePreview: "Two npm emails came in." },
+      botConfig: {
+        ...BOT,
+        messagedAt: "2026-03-17T19:30:00.000Z",
+        messagePreview: "Two npm emails came in.",
+      },
     };
-    using _env = installFakeEnvironment([botThread(), news], { acceptCommands: true });
+    const asking = { ...botAskingThread("news-asking"), title: "Scout" };
+    using _env = installFakeEnvironment([botThread(), news, asking], { acceptCommands: true });
     using _layout = useLayout("conversations");
     await page.viewport(1280, 760);
-    const { screen } = await openApp("/bots");
+    const { router, screen } = await openApp("/bots");
     await using _screen = screen;
 
-    const card = page.getByRole("list", { name: "Needs you" });
-    await expect.element(card.getByText("Two npm emails came in.")).toBeVisible();
-    await userEvent.click(card.getByRole("button", { name: "Details" }));
-    expect(card.getByRole("button", { name: "Open chat" }).elements()).toHaveLength(1);
-    await userEvent.click(card.getByRole("button", { name: "Dismiss" }));
-    await vi.waitFor(() =>
-      expect(
-        dispatchedCommands().find(
-          (command) => command.type === "thread.visit" && command.threadId === "bot-news",
-        ),
-      ).toMatchObject({ visitedAt: messagedAt }),
-    );
-    await expect.element(card.getByText("Dismissed")).toBeVisible();
+    // Scout's question is the one decision on Home; Remi's message is not a second.
+    await expect.element(page.getByRole("heading", { name: "One thing needs you." })).toBeVisible();
+    await expect.element(openDecision("Scout")).toBeVisible();
+    await expect.element(page.getByRole("list", { name: "Waiting" })).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Home, 1 need you" })).toBeVisible();
+    const unreadRemi = page
+      .getByRole("region", { name: "Bots" })
+      .getByRole("button", { name: /New message.*Remi/ });
+    await expect.element(unreadRemi.getByText("Two npm emails came in.")).toBeVisible();
+
+    await router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: "bot-layout" },
+    });
+    const needsYou = page.getByRole("region", { name: "Needs you" });
+    await expect.element(needsYou.getByRole("button", { name: /Scout/ })).toBeVisible();
+    expect(needsYou.getByRole("listitem").elements()).toHaveLength(1);
+    await expect.element(unreadRemi).toBeVisible();
   });
 
   it("keeps an answer on its way busy everywhere, so Bot home cannot send it again", async () => {
@@ -1083,19 +1111,22 @@ describe("Bots-first layout", () => {
     await using _screen = screen;
 
     const sidebarCards = page.getByRole("region", { name: "Needs you" });
+    await userEvent.click(sidebarCards.getByRole("button", { name: /Scout/ }));
     await userEvent.click(sidebarCards.getByRole("button", { name: /Strict schemas/ }));
     await vi.waitFor(() =>
       expect(
         dispatchedCommands().filter((command) => command.type === "runtime-request.respond"),
       ).toHaveLength(1),
     );
-    // Home before the server's update: the same card, busy.
+    // Home before the server's update: the same decision, busy.
     await router.navigate({ to: "/bots" });
-    await expect.element(page.getByRole("button", { name: /Strict schemas/ })).toBeDisabled();
-    await expect.element(page.getByRole("button", { name: /UI flexibility/ })).toBeDisabled();
+    const decision = openDecision("Scout");
+    await expect.element(decision.getByRole("button", { name: /Strict schemas/ })).toBeDisabled();
+    await expect.element(decision.getByRole("button", { name: /UI flexibility/ })).toBeDisabled();
     await acceptPendingCommand();
-    // Once it lands, Home shows the decision too.
+    // Once it lands, Home says so and offers it no more.
     await expect.element(page.getByText("Answered: Strict schemas (Recommended)")).toBeVisible();
+    await expect.element(decision).not.toBeInTheDocument();
     expect(
       dispatchedCommands().filter((command) => command.type === "runtime-request.respond"),
     ).toHaveLength(1);

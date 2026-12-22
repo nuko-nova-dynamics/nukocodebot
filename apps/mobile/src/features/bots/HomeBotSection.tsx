@@ -14,7 +14,9 @@ import {
   NukoPinnedBots,
   NukoRosterSectionHeader,
 } from "../nuko/home/NukoBotHome";
+import { NukoPhoneHome } from "../nuko/home/NukoPhoneHome";
 import { useNukoBotRoster } from "../nuko/home/useNukoBotRoster";
+import { useNukoLayout } from "../nuko/layout/nukoLayout";
 
 type Pane = "screen" | "sidebar";
 
@@ -128,8 +130,10 @@ export function HomeBotSection(props: {
   readonly hidden: boolean;
   readonly onSelectBot: (bot: EnvironmentThreadShell) => void;
   readonly onNewBot: (environmentId: EnvironmentId) => void;
+  readonly onShowTop: () => void;
 }) {
   const machines = useBotMachines();
+  const botsFirst = useNukoLayout().layout === "conversations";
   const newBotEnvironmentId =
     props.environmentId === null
       ? (machines[0]?.environmentId ?? null)
@@ -139,6 +143,9 @@ export function HomeBotSection(props: {
   if (props.hidden || (props.rows.length === 0 && newBotEnvironmentId === null)) return null;
   return (
     <View>
+      {botsFirst ? (
+        <NukoPhoneHome pane={props.pane} onSelect={props.onSelectBot} onShowTop={props.onShowTop} />
+      ) : null}
       <NukoBotRoster
         rows={props.rows}
         pane={props.pane}
@@ -147,7 +154,9 @@ export function HomeBotSection(props: {
         onNewBot={newBotEnvironmentId === null ? null : () => props.onNewBot(newBotEnvironmentId)}
         belowPinned={
           // nuko:
-          <NukoNeedsYou pane={props.pane} onSelect={props.onSelectBot} omitMessages />
+          botsFirst ? null : (
+            <NukoNeedsYou pane={props.pane} onSelect={props.onSelectBot} omitMessages />
+          )
         }
       />
       {

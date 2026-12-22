@@ -1,16 +1,10 @@
-import { useAtomValue } from "@effect/atom-react";
 import {
-  createNukoBotsWorkerRequestsAtom,
   nukoDismissMessageVisit,
-  nukoNeedsYou,
-  nukoLinkedWorkerApprovalItems,
   type NukoNeedsYouItem,
-  nukoWorkerApprovalItems,
 } from "@t3tools/client-runtime/nuko/bot-chain";
-import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { part, plural, useGT } from "gt-react-native";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { View } from "react-native";
 
 import { RelativeTime } from "../../components/RelativeTime";
@@ -22,15 +16,10 @@ import { ThreadListSectionDivider } from "../threads/thread-list-items";
 import { THREAD_LIST_ROW_CONTENT_CLASS_NAME } from "../threads/thread-list-row-appearance";
 import { BotAvatar } from "../bots/BotAvatar";
 import { botRowAppearance } from "../bots/bot-row-appearance";
-import {
-  botWorkerRequestsAtom,
-  environmentThreadShells,
-  threadEnvironment,
-} from "../../state/threads";
+import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { questionsWaitingAtom } from "./botChat/botChatState";
 import { nukoDecidesInPlace, NukoDecision } from "./home/NukoDecision";
-import { routineApprovalsAtom } from "./routines/routinesState";
+import { useNukoNeedsYouItems } from "./home/useNukoDecisions";
 
 type Pane = "screen" | "sidebar";
 
@@ -185,20 +174,6 @@ export function NeedsYouRow(props: {
   );
 }
 
-const botsWorkerRequestsAtom = createNukoBotsWorkerRequestsAtom(botWorkerRequestsAtom);
-
-/** The current time, moved on when the next worker approval comes due. */
-function useNow(nextChangeAt: number | null) {
-  const [now, setNow] = useState(() => Date.now());
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the clock is outside React: a row appears when the Bot's time to answer runs out
-  useEffect(() => {
-    if (nextChangeAt === null) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, nextChangeAt - Date.now()) + 50);
-    return () => clearTimeout(timer);
-  }, [nextChangeAt]);
-  return now;
-}
-
 /**
  * Everything that waits on the owner across every Bot on every connected machine, newest first,
  * whatever machine the list below is filtered to. A row opens its Bot.
@@ -210,30 +185,11 @@ export function NukoNeedsYou(props: {
   readonly omitMessages?: boolean;
 }) {
   const gt = useGT();
-  const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
-  const groups = groupBots(shells);
-  // Only machines with a Bot can hold a routine; sorted so the key is stable.
-  const environmentIds = [...new Set(groups.bots.map((bot) => bot.environmentId))].sort();
-  const approvals = useAtomValue(routineApprovalsAtom(JSON.stringify(environmentIds)));
-  const questionsWaiting = useAtomValue(questionsWaitingAtom(JSON.stringify(environmentIds)));
-  const workerRequests = useAtomValue(botsWorkerRequestsAtom(groups.bots));
-  const [nextChangeAt, setNextChangeAt] = useState<number | null>(null);
   const [chosenKey, setChosenKey] = useState<string | null>(null);
   const [closed, setClosed] = useState(false);
-  const now = useNow(nextChangeAt);
-  const workerApprovals = nukoWorkerApprovalItems(groups, workerRequests, now);
-  const linkedApprovals = nukoLinkedWorkerApprovalItems(groups, shells, now);
-  const deadlines = [workerApprovals.nextChangeAt, linkedApprovals.nextChangeAt].filter(
-    (time) => time !== null,
+  const items = useNukoNeedsYouItems().items.filter(
+    (item) => !props.omitMessages || item.kind !== "message",
   );
-  const deadline = deadlines.length === 0 ? null : Math.min(...deadlines);
-  if (deadline !== nextChangeAt) setNextChangeAt(deadline);
-  const items = nukoNeedsYou(
-    groups,
-    approvals,
-    [...workerApprovals.items, ...linkedApprovals.items],
-    questionsWaiting,
-  ).filter((item) => !props.omitMessages || item.kind !== "message");
   if (items.length === 0) return null;
   const inPlace = items.filter(nukoDecidesInPlace);
   const openItem = closed

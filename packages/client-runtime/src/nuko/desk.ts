@@ -43,6 +43,7 @@ export type DeskItem<T> = Omit<NukoNeedsYouItem<T>, "kind"> & {
   readonly card?: NukoBotQuestion;
   /** For `proposal`: the change to its instructions. */
   readonly proposal?: NukoInstructionsProposal;
+  readonly proposalId?: string;
   /**
    * For a question asked through a pending request: the request its card shows, the thread's
    * oldest. The shell names only the newest, so the card and its confirmation are tied to this.
@@ -93,6 +94,7 @@ export function proposalNeedsYouItems<T extends EnvironmentThreadShell>(
       worker: null,
       kind: "proposal",
       since: proposal.createdAt,
+      proposalId: proposal.proposalId,
     }));
   });
 }
