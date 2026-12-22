@@ -5,6 +5,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { fakeTimers, render } from "../../../test/render";
 import { RightPanelSheet } from "../../components/RightPanelSheet";
 import { HiddenThreadContext } from "../../components/chat/backgroundThread";
+import { OwnerWindowContext } from "../../lib/ownerWindow";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 
 const mocks = vi.hoisted(() => ({
@@ -105,6 +106,32 @@ it("reports presence on focus, clears on blur/idle/unmount, ignores programmatic
   }
 
   expect(calls()).toEqual([id, null, id, id, id, null, id, null]);
+});
+
+it("follows the window its chat is drawn in, not the main one", async () => {
+  resetEnv();
+  using _timers = fakeTimers();
+  using _main = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  const popout = frame.contentWindow!;
+  using focus = vi.spyOn(popout.document, "hasFocus").mockReturnValue(false);
+  const id = threadRef.threadId;
+  {
+    await using _screen = await render(
+      <AppAtomRegistryProvider>
+        <OwnerWindowContext value={popout}>
+          <NukoDesktopPresence threadRef={threadRef} />
+        </OwnerWindowContext>
+      </AppAtomRegistryProvider>,
+    );
+    window.dispatchEvent(new Event("pointerdown"));
+    expect(calls()).toEqual([]);
+
+    focus.mockReturnValue(true);
+    popout.dispatchEvent(new Event("focus"));
+    expect(calls()).toEqual([id]);
+  }
+  frame.remove();
 });
 
 it("clears presence when covered by maximized right panel, HiddenThreadContext, or RightPanelSheet, and restores when uncovered", async () => {
