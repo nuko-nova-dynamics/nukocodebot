@@ -30,6 +30,7 @@ import { nukoShowRoutine } from "../routines/routineFocus";
 import { askLater, askTurns } from "./askTurns";
 import { askRequest, askWay } from "./askWay";
 import { heldRoutineAsk, type RoutineAsk, routineAsk } from "./routineAsk";
+import { useDeskOnScreen } from "./useAskPlace";
 import { askKey, useBotDesk } from "./useBotDesk";
 import { useReadyChat } from "./useReadyChat";
 
@@ -309,6 +310,7 @@ export function NukoChatAsks(props: { readonly botRef: ScopedThreadRef }) {
   const [later, setLater] = useState(false);
   const [skipped, setSkipped] = useState<ReadonlyArray<string>>([]);
   const settling = useRef<{ key: string; timer: ReturnType<typeof setTimeout> }>(undefined);
+  useDeskOnScreen(props.botRef, bot !== null && ready);
   if (bot === null || !ready) return null;
   const answered = new Set(said.map((entry) => entry.key));
   const waiting = asks.filter(

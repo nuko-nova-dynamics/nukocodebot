@@ -16,7 +16,7 @@ import { NukoDraftCard, NukoMailOutcome } from "../botChat/NukoDraftCard";
 import { feedGivesWay } from "./askPlace";
 import { NukoOwnBubble } from "./NukoOwnBubble";
 import { useAnswersInChat } from "./useAnswersInChat";
-import { useAskPlace } from "./useBotDesk";
+import { useAskPlace } from "./useAskPlace";
 import { NukoSaidLine } from "./NukoSaidLine";
 
 function useAnswerText(question: NukoBotQuestion | undefined): string | null {

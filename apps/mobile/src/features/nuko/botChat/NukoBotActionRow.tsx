@@ -33,7 +33,7 @@ import { useAtomCommand } from "../../../state/use-atom-command";
 import { useOpenBotThread } from "../../bots/BotHeaderAvatar";
 import { alertOnFailure } from "../routines/routineFailure";
 import { feedGivesWay } from "../chat/askPlace";
-import { useAskPlace } from "../chat/useBotDesk";
+import { useAskPlace } from "../chat/useAskPlace";
 import { useAnswerGuard } from "../useAnswerGuard";
 import { nukoShowRoutine } from "../routines/routineFocus";
 import { routineEnvironment } from "../routines/routinesState";
