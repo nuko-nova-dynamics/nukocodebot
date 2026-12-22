@@ -157,6 +157,8 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("react-native-reanimated", () => ({
   default: { View: (p: { children?: ReactNode }) => <div>{p.children}</div> },
+  ReduceMotion: { System: "system" },
+  ZoomIn: { duration: () => ({ reduceMotion: () => undefined }) },
   useAnimatedStyle: () => ({}),
   useDerivedValue: () => ({ value: 0 }),
   useSharedValue: <T,>(initial: T) => ({ value: initial, set: () => {} }),

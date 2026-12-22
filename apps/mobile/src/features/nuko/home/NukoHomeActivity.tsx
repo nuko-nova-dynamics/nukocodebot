@@ -18,8 +18,7 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { BotGroups } from "@t3tools/client-runtime/state/thread-grouping";
-import { AuthOrchestrationOperateScope, type EnvironmentId, MessageId } from "@t3tools/contracts";
-import * as Haptics from "expo-haptics";
+import type { EnvironmentId } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react-native";
 import { type ReactNode, useState } from "react";
 import { Pressable, View } from "react-native";
@@ -31,11 +30,8 @@ import { Button } from "../../../components/ui/Button";
 import { RowPressable } from "../../../components/ui/RowPressable";
 import { cn } from "../../../lib/cn";
 import { useNowMinuteMs } from "../../../lib/clock";
-import { uuidv4 } from "../../../lib/uuid";
-import { useEnvironmentScope } from "../../../state/session";
-import { threadEnvironment } from "../../../state/threads";
-import { useAtomCommand } from "../../../state/use-atom-command";
 import { BotAvatar } from "../../bots/BotAvatar";
+import { useTryAgain } from "./useTryAgain";
 import { useVisibleSecondClock } from "../../threads/use-visible-second-clock";
 
 type Shell = EnvironmentThreadShell;
@@ -92,28 +88,7 @@ function FailureRow(props: {
 }) {
   const gt = useGT();
   const { bot, worker, reason, at, botIsWorking } = props.row;
-  const can = useEnvironmentScope(worker.environmentId, AuthOrchestrationOperateScope);
-  const startTurn = useAtomCommand(threadEnvironment.startTurn, { label: "try again" });
-  const visit = useAtomCommand(threadEnvironment.visit, { label: "clear a failure" });
-  const [asking, setAsking] = useState(false);
-  const text = gt({ context: "message sent to a worker thread that failed" })`Try again.`;
-  const tryAgain = async () => {
-    void Haptics.selectionAsync();
-    setAsking(true);
-    const result = await startTurn({
-      environmentId: worker.environmentId,
-      input: {
-        creationSource: "mobile",
-        threadId: worker.id,
-        modelSelection: worker.modelSelection,
-        message: { messageId: MessageId.make(uuidv4()), role: "user", text, attachments: [] },
-        runtimeMode: worker.runtimeMode,
-        interactionMode: worker.interactionMode,
-        dispatchMode: "start",
-      },
-    });
-    if (result._tag !== "Success") setAsking(false);
-  };
+  const { can, asking, tryAgain, clear } = useTryAgain(worker, at);
   return (
     <View className="pb-2">
       <ActivityRow
@@ -146,13 +121,7 @@ function FailureRow(props: {
           accessibilityRole="button"
           accessibilityLabel={gt`Clear ${{ title: worker.title }}`}
           className="size-11 items-center justify-center rounded-full active:bg-subtle"
-          onPress={() => {
-            void Haptics.selectionAsync();
-            void visit({
-              environmentId: worker.environmentId,
-              input: { threadId: worker.id, visitedAt: at },
-            });
-          }}
+          onPress={clear}
         >
           <SymbolView
             name="xmark"

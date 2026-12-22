@@ -30,7 +30,10 @@ export function asksByBot(items: ReadonlyArray<Item>): ReadonlyArray<BotAsk> {
   for (const item of items) {
     const key = scopedThreadKey(scopeThreadRef(item.bot.environmentId, item.bot.id));
     const ask = asks.get(key);
-    asks.set(key, ask === undefined ? { key, first: item, more: 0 } : { ...ask, more: ask.more + 1 });
+    asks.set(
+      key,
+      ask === undefined ? { key, first: item, more: 0 } : { ...ask, more: ask.more + 1 },
+    );
   }
   return [...asks.values()];
 }
@@ -69,7 +72,10 @@ function AskRow(props: {
         />
         <View className="min-w-0 flex-1 gap-0.5">
           <View className="flex-row items-baseline gap-2">
-            <Text className="min-w-0 shrink font-t3-bold text-base text-foreground" numberOfLines={1}>
+            <Text
+              className="min-w-0 shrink font-t3-bold text-base text-foreground"
+              numberOfLines={1}
+            >
               {first.bot.title}
             </Text>
             <Text className="shrink-0 text-sm text-foreground-muted">
@@ -79,9 +85,7 @@ function AskRow(props: {
           <Text className="text-base text-foreground-secondary" numberOfLines={2}>
             {statement}
           </Text>
-          {others === null ? null : (
-            <Text className="text-sm text-foreground-muted">{others}</Text>
-          )}
+          {others === null ? null : <Text className="text-sm text-foreground-muted">{others}</Text>}
         </View>
         <SymbolView
           name="chevron.right"

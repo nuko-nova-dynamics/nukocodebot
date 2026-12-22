@@ -193,6 +193,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
               label={gt({
                 context: "button: show the wider permissions an approval offers",
               })`More ways to allow`}
+              fullWidth
               onPress={() => setMoreOpen(true)}
             />
           </View>
