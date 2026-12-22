@@ -27,9 +27,10 @@ const said = "2026-12-04T07:00:00.000Z";
 const errand = "alex wants a status update on the gallery move.";
 const preference = "alex wants gallery updates sent as one short message.";
 const fact = "alex has a gallery in Miami.";
+const long = `alex wants the gallery invoice sent. ${"It lists each frame. ".repeat(25)}Invoices always go out by email.`;
 const query = "What is new with the gallery?";
 
-const conclusions = [errand, preference, fact].map((content, index) => ({
+const conclusions = [errand, preference, fact, long].map((content, index) => ({
   id: `c${index + 1}`,
   content,
   created_at: said,
@@ -79,7 +80,11 @@ it.effect("stops showing the owner's one-time request after two days, and nothin
     yield* TestClock.setTime(Date.parse("2026-12-05T07:00:00.000Z"));
     expect(yield* shown).toEqual([errand, preference, fact]);
     yield* labelWaitingRequests(sql, [model], modelIsDown);
-    yield* labelWaitingRequests(sql, [model], modelFinds({ [errand]: 90, [preference]: 89 }));
+    yield* labelWaitingRequests(
+      sql,
+      [model],
+      modelFinds({ [errand]: 90, [preference]: 89, [long]: 95 }),
+    );
     expect(yield* shown).toEqual([errand, preference, fact]);
 
     yield* TestClock.setTime(Date.parse("2026-12-06T07:00:00.000Z"));
@@ -88,6 +93,7 @@ it.effect("stops showing the owner's one-time request after two days, and nothin
       .recall(botId, query)
       .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
     expect(search.matches.at(-1)).toMatchObject({ text: errand, stale: "old status" });
+    expect(search.matches.find(({ text }) => text === long)?.stale).toBeUndefined();
 
     yield* attachOwnerRequestStore(sql);
     expect(yield* shown).toEqual([preference, fact]);
