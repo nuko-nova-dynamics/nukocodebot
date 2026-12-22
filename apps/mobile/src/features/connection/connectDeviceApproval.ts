@@ -42,13 +42,16 @@ export function connectDeviceApprovalPrompts(
     }));
 }
 
+/** nuko: "behind" is "later" for a notice, which never holds back a request waiting after it. */
+export type ApprovalPromptOutcome = "done" | "retry" | "later" | "behind";
+
 /**
  * Shows approval prompts one at a time: an Android alert replaces the one on screen, which
  * would drop an unanswered request. A prompt answered with "retry" goes back to the front;
  * "later" puts it back without showing anything until the next offer.
  */
 export function createApprovalPromptQueue<P extends { readonly pairingLinkId: string }>(
-  present: (prompt: P, answer: (outcome: "done" | "retry" | "later") => void) => void,
+  present: (prompt: P, answer: (outcome: ApprovalPromptOutcome) => void) => void,
   whenReady: (open: () => void) => void = (open) => open(), // nuko: may hold the next one back
 ) {
   const known = new Set<string>();
@@ -73,8 +76,11 @@ export function createApprovalPromptQueue<P extends { readonly pairingLinkId: st
       answered = true;
       showing = null;
       // A dropped prompt is forgotten, so its host can offer it again when it comes back.
-      if (outcome !== "done" && !current.dropped) waiting.unshift(prompt);
-      if (outcome !== "later") next();
+      // nuko: "behind" lets what waits after it go first
+      const steppedBehind = outcome === "behind" && !current.dropped;
+      if (steppedBehind) waiting.push(prompt);
+      else if (outcome !== "done" && !current.dropped) waiting.unshift(prompt);
+      if (outcome !== "later" && !(steppedBehind && waiting.length === 1)) next();
     });
   };
   return {

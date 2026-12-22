@@ -21,6 +21,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
+  type ApprovalPromptOutcome, // nuko:
   type ConnectDeviceApprovalPrompt,
   connectDeviceApprovalPrompts,
   createApprovalPromptQueue,
@@ -107,7 +108,7 @@ const afterOk = (next: () => void) => () => {
   next();
 };
 
-type Answer = (outcome: "done" | "retry" | "later") => void; // nuko:
+type Answer = (outcome: ApprovalPromptOutcome) => void; // nuko:
 
 // One alert covers every host, so a device that signed in to all of them is announced once.
 // The notices still queued behind it then find nothing unseen and end without an alert.
@@ -173,7 +174,7 @@ const showNewDevices = (answer: Answer) => {
         },
       ],
       // Another dialog took the screen; the notice shows again on the next update.
-      { onDismiss: () => answer("later") },
+      { onDismiss: () => answer("behind") }, // nuko:
     );
   })();
 }; // nuko:
