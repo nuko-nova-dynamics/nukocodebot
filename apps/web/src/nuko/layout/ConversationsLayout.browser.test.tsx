@@ -559,11 +559,14 @@ describe("Bots-first layout", () => {
     await expect.element(ship).toBeEnabled();
     expect(ship.element().closest("[inert]")).toBeNull();
     await expect.element(page.getByText("Answered: Strict schemas (Recommended)")).toBeVisible();
+    const answers = () =>
+      dispatchedCommands().filter((command) => command.type === "runtime-request.respond");
+    await userEvent.click(ship);
+    expect(answers()).toHaveLength(1);
+    await userEvent.hover(page.getByText(NEXT_QUESTION));
     await userEvent.click(ship);
     await vi.waitFor(() =>
-      expect(
-        dispatchedCommands().filter((command) => command.type === "runtime-request.respond"),
-      ).toMatchObject([
+      expect(answers()).toMatchObject([
         { requestId: "bot-asking-request" },
         { requestId: "bot-asking-next", answers: { ship: "today" } },
       ]),

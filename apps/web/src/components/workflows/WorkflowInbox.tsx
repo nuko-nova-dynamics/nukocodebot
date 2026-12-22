@@ -1762,7 +1762,10 @@ function InboxPreview({
           </p>
         ) : (
           <>
-            <div className="grid gap-2 sm:grid-cols-[repeat(auto-fit,minmax(11rem,1fr))]">
+            <div
+              className="grid gap-2 sm:grid-cols-[repeat(auto-fit,minmax(11rem,1fr))]"
+              data-nuko-request={ask.key} // nuko:
+            >
               {view.choices.map((choice, index) => {
                 const isArmed = choice.value === armed;
                 const isPending = choice.value === pending;

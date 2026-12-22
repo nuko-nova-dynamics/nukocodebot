@@ -147,7 +147,9 @@ it("Always allow next time saves no rule and reports no approval when delivery f
   );
   await screen.getByRole("button", { name: "Always allow next time" }).click();
   await vi.waitFor(() =>
-    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ type: "error" })),
+    expect(toast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "The worker has not confirmed your answer yet" }),
+    ),
   );
   expect(mocks.add).not.toHaveBeenCalled();
   expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ type: "success" }));

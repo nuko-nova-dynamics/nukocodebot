@@ -33,6 +33,7 @@ import { Button } from "~/components/ui/button";
 import { useEnvironmentScope, usePreparedConnection } from "~/state/session";
 import { botWorkerRequestsAtom, environmentThreadShells, threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { useAnswerApproval } from "~/nuko/useAnswerApproval";
 import { environmentAtomList, environmentIdsKey } from "~/state/environmentAtomList";
 import { cn } from "~/lib/utils";
 import { botChatEnvironment } from "./botUi/state";
@@ -126,15 +127,12 @@ function AnswerApproval(props: { approval: NonNullable<NukoNeedsYouItem<unknown>
     useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope) &&
     connected &&
     props.approval.live;
-  const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
+  const respond = useAnswerApproval(thread, requestId);
   const [responding, setResponding] = useState(false);
   const answer = async (decision: ProviderApprovalDecision) => {
     if (!canRespond || responding) return;
     setResponding(true);
-    await respond({
-      environmentId: thread.environmentId,
-      input: { threadId: thread.threadId, requestId, decision },
-    });
+    await respond(decision);
     setResponding(false);
   };
   return (
@@ -188,7 +186,6 @@ function DismissQuestionButton(props: { bot: EnvironmentThreadShell; questionId:
   const [busy, setBusy] = useState(false);
   return (
     <Button
-      data-nuko-request={questionId}
       size="icon-xs"
       variant="ghost-muted"
       aria-label={gt({
