@@ -14593,7 +14593,10 @@
   "816ef1d3aed6f78b": "Bot にどう動いてほしいか。",
   "5d70d8f4b4a9f151": "ノート",
   "8aee23987f89a680": "新しいノート",
-  "6ec30ce0d6ff3436": ["完了 · ", ["count"]],
+  "ecb183a1c608add7": "Ended",
+  "1769417df58dd477": ["Ended (", ["count"], ")"],
+  "bcfdb45e93f05515": "Failed",
+  "8da00e1c0c4010be": ["Failed: ", ["reason"]],
   "1208b38c79edb762": ["Tools: ", ["names"]],
   "cce49a6819116ac9": "メモを編集",
   "58946ec66c244662": "ノートにタイトルを付けてください。",
@@ -15263,6 +15266,16 @@
       {
         "=1": "対応待ち",
         "other": [["count"], " 件が対応待ち"]
+      }
+    ]
+  ],
+  "eb4331902d895b04": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Worker failed",
+        "other": [["count"], " workers failed"]
       }
     ]
   ],
