@@ -3325,21 +3325,21 @@ export const deleteForgottenRecallCases = Effect.fn("NukoRsi.deleteForgottenReca
     const rows = yield* sql<LiveEvalCaseRow>`
       SELECT * FROM nuko_rsi_live_eval_cases WHERE bot_thread_id = ${botThreadId}
     `;
-    const ids = rows.flatMap((row) => {
+    const matching = rows.filter((row) => {
       const payload = liveEvalCaseFromRow(row)?.payload;
-      return payload?.kind === "memory_recall" &&
+      return (
+        payload?.kind === "memory_recall" &&
         (statesForgotten(payload.query, LIVE_RECALL_QUERY_CHARS) ||
           payload.candidates.some(({ text }) => statesForgotten(text, LIVE_RECALL_LINE_CHARS)))
-        ? [row.id]
-        : [];
+      );
     });
-    if (ids.length > 0) {
+    for (const row of matching) {
       yield* sql`
         DELETE FROM nuko_rsi_live_eval_cases
-        WHERE bot_thread_id = ${botThreadId} AND ${sql.in("id", ids)}
+        WHERE id = ${row.id} AND bot_thread_id = ${botThreadId}
+          AND payload_json = ${row.payload_json}
       `;
     }
-    return ids.length;
   },
 );
 

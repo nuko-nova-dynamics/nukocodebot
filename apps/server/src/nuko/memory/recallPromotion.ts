@@ -352,7 +352,6 @@ export const deleteForgottenRecallStats = Effect.fn("RecallPromotion.deleteForgo
       WHERE bot_thread_id = ${botThreadId} AND ${sql.in("claim_hash", hashes)}
     `;
   }
-  return hashes.length;
 });
 
 /** Marks a recall-tracked claim as graduated so dream doesn't repeatedly suggest it. */

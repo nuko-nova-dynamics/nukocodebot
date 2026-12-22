@@ -1,12 +1,21 @@
+import * as NodeSqlite from "node:sqlite";
+
 import { expect, it } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ThreadId, type ThreadBotConfig } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Logger from "effect/Logger";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import type { RsiLiveEvalPayload } from "../rsi/liveReplay.ts";
-import { ensureRsiTables, upsertLiveEvalCase } from "../rsi/store.ts";
+import {
+  deleteForgottenRecallCases,
+  encodeRsiJson,
+  ensureRsiTables,
+  upsertLiveEvalCase,
+} from "../rsi/store.ts";
 import * as BotMemory from "./BotMemory.ts";
 import {
   attachMemoryControlStore,
@@ -210,6 +219,51 @@ it.effect("deletes a copy that was cut in the middle of a word", () =>
       expect(yield* statLines(sql, botId)).toEqual([]);
     }),
   ),
+);
+
+it.effect.each([{ cutAt: 280 }, { cutAt: 380 }, { cutAt: 500 }])(
+  "leaves a line of exactly $cutAt characters that ends in another number",
+  ({ cutAt }) =>
+    withStores(({ sql, forget }) =>
+      Effect.gen(function* () {
+        const ending = (extension: string) => ` alarm calls extension ${extension}`;
+        const start = "The greenhouse irrigation controller has a long description here. ".repeat(
+          9,
+        );
+        const line = (extension: string) =>
+          `${start.slice(0, cutAt - ending(extension).length - 1)}x${ending(extension)}`;
+        expect(line("4420")).toHaveLength(cutAt);
+        yield* addCase(sql, botId, "line", recallCase("alarm phone", line("4420")));
+        yield* addCase(sql, botId, "question", recallCase(line("4420"), similar));
+        yield* addStats(sql, botId, line("4420"));
+
+        yield* forget(line("4410"));
+
+        expect(yield* caseIds(sql)).toEqual(["line", "question"]);
+        expect(yield* statLines(sql, botId)).toEqual([line("4420")]);
+      }),
+    ),
+);
+
+it.effect("leaves a case that was replaced after it was read", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const filename = `${yield* fs.makeTempDirectoryScoped()}/cases.sqlite`;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureRsiTables(sql);
+      yield* addCase(sql, botId, "same-question", recallCase("alarm phone", forgotten));
+      const other = new NodeSqlite.DatabaseSync(filename);
+      yield* deleteForgottenRecallCases(sql, botId, (text) => {
+        other
+          .prepare("UPDATE nuko_rsi_live_eval_cases SET payload_json = ?")
+          .run(encodeRsiJson(recallCase("alarm phone", similar)));
+        return text === forgotten;
+      });
+      other.close();
+      expect(yield* caseIds(sql)).toEqual(["same-question"]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename })));
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect.each([

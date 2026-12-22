@@ -502,8 +502,10 @@ const deleteForgottenCopies = Effect.fn("MemoryControl.deleteForgottenCopies")(f
   sql: SqlClient.SqlClient,
   rule: MemoryControlRule,
 ) {
+  const claimKey = exactClaimKey(rule.rawClaim);
   const statesForgotten = (text: string, cutAt: number): boolean => {
-    const whole = text.length < cutAt ? text : text.replace(/\S+$/u, "");
+    const cutFromClaim = text.length >= cutAt && claimKey.includes(exactClaimKey(text));
+    const whole = cutFromClaim ? text.replace(/\S+$/u, "") : text;
     return isClaimSuppressedByControlRules([rule], whole) && isClaimForgotten([rule], whole);
   };
   const cleaned = yield* Effect.forEach(
