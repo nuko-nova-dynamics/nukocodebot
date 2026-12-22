@@ -1,5 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
-import { AVAILABLE_CONNECTION_STATE } from "@t3tools/client-runtime/connection";
 import { botHasUnseenMessage, botProgressLine } from "@t3tools/client-runtime/state/bot-avatar";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
@@ -9,16 +7,15 @@ import {
   nukoWaitingOnCount,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
 import { part, plural, T, useGT, Var } from "gt-react";
 import { type ReactNode, useState, useSyncExternalStore } from "react";
 
 import type { BotStatus } from "~/components/bot/botStatus";
 import { botMarkClass, useBotMarkPresence } from "~/components/bot/useBotMarkPresence";
 import { Badge } from "~/components/ui/badge";
-import { environmentCatalog } from "~/connection/catalog";
 import { cn } from "~/lib/utils";
 import { NukoStandbyRowLabel } from "../standby/NukoStandbyChat";
+import { useLostMachines } from "./lostMachines";
 import { NUKO_AVATAR_EDGE_CLASS } from "./NukoBotAvatarPicker";
 import { nukoChatDayKey } from "./botChatTimes.logic";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
@@ -293,16 +290,11 @@ export function NukoSidebarBotRowBody(props: RowBodyProps) {
 
 function useLostMachine(environmentId: EnvironmentId, ask: boolean): string | null {
   const gt = useGT();
-  const state = AsyncResult.getOrElse(
-    useAtomValue(environmentCatalog.stateAtom(environmentId)),
-    () => AVAILABLE_CONNECTION_STATE,
-  );
-  const entry = useAtomValue(environmentCatalog.catalogValueAtom).entries.get(environmentId);
-  const starting = state.phase === "connecting" && state.lastFailure === null;
-  if (!ask || entry === undefined || state.phase === "connected" || starting) return null;
+  const machine = useLostMachines().get(environmentId);
+  if (!ask || machine === undefined) return null;
   return gt({
     context: "a Bot's row: this app has no connection to the computer the Bot runs on",
-  })`Can't reach ${{ machine: entry.target.label }}`;
+  })`Can't reach ${{ machine }}`;
 }
 
 function RowBody(props: RowBodyProps) {

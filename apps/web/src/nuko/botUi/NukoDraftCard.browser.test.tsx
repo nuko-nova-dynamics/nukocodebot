@@ -31,6 +31,7 @@ import {
   answerRpc,
   installFakeEnvironment,
   threadWithHistory,
+  threadWithQuestion,
   type FakeDriver,
 } from "../../../test/fakeEnvironment";
 import { render } from "../../../test/render";
@@ -82,13 +83,17 @@ async function openDraftChat(
   options?: {
     readonly timeline?: boolean;
     readonly answeredInBotsFirst?: boolean;
+    readonly nextBotWaits?: boolean;
     readonly contacts?: ReadonlyArray<{ readonly name: string; readonly address: string }>;
   },
 ) {
   const style = document.createElement("style");
   style.textContent = stylesheet;
   document.head.append(style);
-  const base = threadWithHistory(name, 1);
+  const base =
+    options?.nextBotWaits === true
+      ? { ...threadWithQuestion(name, "Which day?"), pendingInShell: true as const }
+      : threadWithHistory(name, 1);
   const anchor = base.items[0]!;
   const timelineItem: OrchestrationV2TurnItem = {
     id: TurnItemId.make(`${name}-ask`),
@@ -137,7 +142,15 @@ async function openDraftChat(
     title: "Nico",
     botConfig: { enabled: true as const, muteChildren: false },
   };
-  const env = installFakeEnvironment([bot], { acceptCommands: true });
+  const next = {
+    ...threadWithQuestion(`${name}-next`, "Which room?"),
+    pendingInShell: true as const,
+    title: "Remi",
+    botConfig: bot.botConfig,
+  };
+  const env = installFakeEnvironment(options?.nextBotWaits === true ? [bot, next] : [bot], {
+    acceptCommands: true,
+  });
   let current: NukoBotQuestion = card;
   const queues = new Set<Queue.Queue<NukoBotChatState>>();
   const push = (next: NukoBotQuestion) => {
@@ -210,7 +223,9 @@ async function openDraftChat(
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-    ...(options?.answeredInBotsFirst === true ? { nukoLayout: "conversations" as const } : {}),
+    ...(options?.answeredInBotsFirst === true || options?.nextBotWaits === true
+      ? { nukoLayout: "conversations" as const }
+      : {}),
   });
   await page.viewport(1280, 860);
   const router = getRouter(
@@ -219,6 +234,7 @@ async function openDraftChat(
   await router.load();
   const screen = await render(<AppRoot router={router} />, { router: false });
   return {
+    router,
     answers,
     replies,
     push,
@@ -327,6 +343,38 @@ describe("Bot draft card", () => {
     await expect.element(card.getByRole("textbox", { name: "Email body" })).toHaveValue(draft.body);
     await expect.element(card.getByRole("button", { name: "Send", exact: true })).toBeVisible();
     await expect.element(card.getByRole("button", { name: "Discard" })).toBeVisible();
+  });
+
+  it("keeps Alex's edits and reply while Alex looks at the next Bot, and sends the reply by key", async () => {
+    await using ctx = await openDraftChat("bot-draft-later", draftCard("draft-later"), {
+      nextBotWaits: true,
+    });
+    const body = page.getByRole("textbox", { name: "Email body" });
+    const reply = page.getByRole("textbox", { name: "Reply to the Bot" });
+    await userEvent.fill(body, "Hi Dana, Sunday works.");
+    await userEvent.click(ctx.card().getByRole("button", { name: "Reply", exact: true }));
+    await userEvent.fill(reply, "Add the address.");
+    const arrived = () => expect(ctx.router.state.location.pathname).toContain("-next");
+    await vi.waitFor(
+      async () => {
+        await userEvent.click(page.getByRole("button", { name: /^Later, open Remi/ }), {
+          timeout: 1_000,
+        });
+        await vi.waitFor(arrived, { timeout: 500 });
+      },
+      { timeout: 10_000 },
+    );
+    await ctx.router.navigate({ to: `/${ENVIRONMENT_ID}/bot-draft-later` });
+    await expect.element(body).toHaveValue("Hi Dana, Sunday works.");
+    await expect.element(reply).toHaveValue("Add the address.");
+
+    await expect.element(page.getByRole("button", { name: /^Later, open Remi/ })).toBeVisible();
+    await userEvent.click(reply);
+    await userEvent.keyboard("{ControlOrMeta>}{Enter}{/ControlOrMeta}");
+    await vi.waitFor(() =>
+      expect(ctx.replies).toMatchObject([{ questionId: "draft-later", text: "Add the address." }]),
+    );
+    expect(ctx.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/bot-draft-later`);
   });
 
   it("updates when Alex sends it from another device", async () => {

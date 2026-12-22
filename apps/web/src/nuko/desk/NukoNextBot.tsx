@@ -16,6 +16,7 @@ import { Kbd } from "~/components/ui/kbd";
 import { composerDraftHasUserContent, useComposerDraftStore } from "~/composerDraftStore";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn, isMacPlatform } from "~/lib/utils";
+import { useLostMachines } from "~/nuko/botUi/lostMachines";
 import { useAskLine } from "~/nuko/botUi/useAskLine";
 import { botChatEnvironment } from "~/nuko/botUi/state";
 import { useBotList } from "~/nuko/botUi/useBotList";
@@ -45,7 +46,13 @@ export function NukoNextBot(props: { readonly chat: ScopedThreadRef | null }) {
 function NextBot(props: { readonly chat: ScopedThreadRef; readonly asks: ReadonlyArray<Ask> }) {
   const here = scopedThreadKey(props.chat);
   const { order } = useBotList(groupBots(useQuietThreadShells()).bots);
-  const askOf = new Map(props.asks.toReversed().map((ask) => [botKeyOf(ask.bot), ask] as const));
+  const lost = useLostMachines();
+  const askOf = new Map(
+    props.asks
+      .filter(({ bot }) => botKeyOf(bot) === here || !lost.has(bot.environmentId))
+      .toReversed()
+      .map((ask) => [botKeyOf(ask.bot), ask] as const),
+  );
   const waiting = new Set(askOf.keys());
   const asksHere = waiting.has(here);
   const [askedHere, setAskedHere] = useState(asksHere);
@@ -81,7 +88,7 @@ function NextBot(props: { readonly chat: ScopedThreadRef; readonly asks: Readonl
 const typesElsewhere = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
   target.matches("input, textarea, select, [contenteditable=true]") &&
-  target.closest("[data-chat-composer-stack]") === null;
+  !target.matches("[data-chat-composer-stack] [contenteditable=true]");
 
 function Offer(props: {
   readonly chat: ScopedThreadRef;

@@ -32,6 +32,7 @@ import type { NukoRosterEntry } from "@t3tools/client-runtime/nuko/bot-roster"; 
 import { useNukoConversations } from "~/nuko/layout/nukoLayout";
 import { botKeyOf, useSharedNeedsYou } from "~/nuko/layout/useNeedsYou";
 import { nukoHandledApproval } from "@t3tools/client-runtime/nuko/home-brief"; // nuko:
+import { useLostMachines } from "~/nuko/botUi/lostMachines"; // nuko:
 import { type BotAsk, NukoAskingBot, NukoStoppedBot } from "~/nuko/botUi/NukoSpeakingBot"; // nuko:
 import { useAskNudge } from "~/nuko/botUi/useAskNudge"; // nuko:
 import { OutOfSight } from "~/nuko/botUi/OutOfSight"; // nuko:
@@ -78,7 +79,8 @@ function BotRow(props: {
   // nuko: now and then the avatar plays one of its acts, and greets the pointer.
   const fidgeting = useBotFidget(status.state !== "thinking" && status.state !== "blocked");
   const contact = props.needsYouCount !== undefined; // nuko:
-  const stopped = contact && props.ask === undefined && status.state === "blocked"; // nuko:
+  const lost = useLostMachines().has(props.bot.environmentId); // nuko:
+  const stopped = contact && !lost && props.ask === undefined && status.state === "blocked"; // nuko:
   const speaks = props.ask !== undefined || stopped; // nuko:
   const nudge = useAskNudge(speaks); // nuko: one small rise when it begins to ask, then still
   const avatarPx = speaks ? SPEAKING_AVATAR_PX : NukoBotRow.nukoBotAvatarSize(props.tile, contact); // nuko:
@@ -198,11 +200,13 @@ export function SidebarBotBlock(props: {
   const needsYou = useSharedNeedsYou(); // null in Classic: it counts nothing here
   // nuko: in Bots first, what each Bot wants from the owner, said in its own row and place.
   const asks = useBotAsks();
+  const lost = useLostMachines(); // nuko:
   const stopped = conversations
     ? bots.filter(
         (bot) =>
+          !lost.has(bot.environmentId) &&
           resolveBotStatus(bot, botWorkersBoard(props.botGroups, botKeyOf(bot))).state ===
-          "blocked",
+            "blocked",
       )
     : [];
   const speaking = new Set([...asks.keys(), ...stopped.map(botKeyOf)]); // nuko:

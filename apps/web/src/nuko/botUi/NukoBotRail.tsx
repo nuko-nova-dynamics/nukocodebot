@@ -138,7 +138,13 @@ export function NukoBotRail() {
   const someoneAsks = conversations && asks.size > 0;
   if (isMobile) return null;
   if (open) return <CollapseHandle onCollapse={() => setOpen(false)} />;
-  const rest = [...roster.sections.flatMap((section) => section.entries), ...roster.unassigned];
+  const speaks = ({ bot, key }: (typeof roster.hidden)[number]) =>
+    asks.has(key) || resolveBotStatus(bot, botWorkersBoard(botGroups, key)).state === "blocked";
+  const rest = [
+    ...roster.sections.flatMap((section) => section.entries),
+    ...roster.unassigned,
+    ...(conversations ? roster.hidden.filter(speaks) : []),
+  ];
   const pinned = [
     ...(lead === null ? [] : [{ bot: lead, key: botKeyOf(lead), depth: 0 }]),
     ...roster.pinned,

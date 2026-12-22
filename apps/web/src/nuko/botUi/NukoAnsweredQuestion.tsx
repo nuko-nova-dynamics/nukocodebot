@@ -38,12 +38,20 @@ function Answered<Row extends AnswerRow>(props: {
   const gt = useGT();
   const { row, chat } = props;
   const [reading, setReading] = useState(false);
-  const question = useEnvironmentQuery(
-    botChatEnvironment.live({
-      environmentId: chat.environmentId,
-      input: { threadId: chat.threadId },
-    }),
-  ).data?.questions?.find((entry) => entry.questionId === props.questionId);
+  const input = { threadId: chat.threadId };
+  const listed = useEnvironmentQuery(
+    botChatEnvironment.live({ environmentId: chat.environmentId, input }),
+  ).data?.questions;
+  const recent = listed?.find((entry) => entry.questionId === props.questionId);
+  const older = useEnvironmentQuery(
+    listed !== undefined && recent === undefined
+      ? botChatEnvironment.questionState({
+          environmentId: chat.environmentId,
+          input: { ...input, questionId: props.questionId },
+        })
+      : null,
+  ).data;
+  const question = recent ?? older ?? undefined;
   const answer = nukoAnswerReading(question);
   if (question === undefined || answer === null) return props.children(row);
   const text =
