@@ -528,7 +528,7 @@ export function buildSupersededResolver(
 export function mergeRecalls(
   recalls: ReadonlyArray<EngineRecall>,
   keep: "all" | "current" = "all",
-  acceptCurrent?: (match: MemoryMatch) => boolean,
+  accept?: (match: MemoryMatch) => boolean,
   nowMs?: number,
 ): RecallResult {
   const groups = recalls.flatMap(({ groups }) => groups);
@@ -545,7 +545,7 @@ export function mergeRecalls(
       }),
     ),
     [],
-    acceptCurrent,
+    accept,
   );
   return {
     matches:
@@ -562,6 +562,7 @@ export function mergeRecalls(
               }),
             ),
             current,
+            accept,
           ),
     unavailable: recalls.flatMap(({ unavailable }) => unavailable),
   };

@@ -864,7 +864,7 @@ interface StatedDay {
 
 interface StatedTime {
   readonly minute: number;
-  readonly halfKnown: boolean;
+  readonly hasHalf: boolean;
 }
 
 const makeComparable = (text: string) => {
@@ -889,7 +889,7 @@ const makeComparable = (text: string) => {
     const half = found[3] === undefined ? hour : (hour % 12) + (found[3] === "p" ? 12 : 0);
     times.push({
       minute: half * 60 + Number(found[2] ?? found[5] ?? 0),
-      halfKnown: found[3] !== undefined || hour === 0 || hour > 12,
+      hasHalf: found[3] !== undefined,
     });
     return " ";
   });
@@ -926,47 +926,49 @@ const sameDay = (a: StatedDay, b: StatedDay): boolean => {
   return a.day === b.day || a.end === b.day || a.day === b.end;
 };
 
-const sameTime = (a: StatedTime, b: StatedTime): boolean =>
-  a.halfKnown && b.halfKnown ? a.minute === b.minute : a.minute % 720 === b.minute % 720;
+const sameTime = (a: StatedTime, b: StatedTime): boolean => {
+  if (a.minute === b.minute || a.hasHalf === b.hasHalf) return a.minute === b.minute;
+  const bare = a.hasHalf ? b.minute : a.minute;
+  return bare >= 60 && bare < 780 && a.minute % 720 === b.minute % 720;
+};
 
 const digits = (value: string): number => value.replace(/\D/gu, "").length;
 
-const statesValue = (forgotten: Comparable, line: Comparable): "same" | "other" | "none" => {
-  const compare = <T>(
+const holdsValue = ({ amounts, days, times, versions, years }: Comparable): boolean =>
+  [amounts, days, times, versions, years].some((values) => values.length > 0);
+
+const repeatsValue = (forgotten: Comparable, line: Comparable): boolean => {
+  const shared = <T>(
     a: ReadonlyArray<T>,
     b: ReadonlyArray<T>,
     same: (a: T, b: T) => boolean = (left, right) => left === right,
-  ) =>
-    a.length === 0 || b.length === 0
-      ? undefined
-      : a.some((left) => b.some((right) => same(left, right)))
-        ? "same"
-        : "other";
-  const isPackage = (version: string) => version.includes("/");
-  const packages = forgotten.versions.filter(isPackage);
-  if (compare(packages, line.versions.filter(isPackage)) === "other") return "other";
+  ) => a.some((left) => b.some((right) => same(left, right)));
+  const packagesOf = ({ versions }: Comparable) => versions.filter((name) => name.includes("/"));
+  const packages = packagesOf(forgotten);
+  const linePackages = packagesOf(line);
+  if (packages.length > 0 && linePackages.length > 0 && !shared(packages, linePackages)) {
+    return false;
+  }
   const longest = Math.max(0, ...forgotten.amounts.map(digits));
   const main =
     forgotten.money.length > 0
       ? forgotten.money
       : forgotten.amounts.filter((amount) => digits(amount) === longest);
-  const amount = main.some((value) => line.numbers.includes(` ${value} `))
-    ? "same"
-    : main.length > 0 && line.amounts.length > 0
-      ? "other"
-      : undefined;
-  if (amount !== undefined && (forgotten.money.length > 0 || longest >= 3)) return amount;
-  if (packages.some((name) => !line.versions.includes(name))) return "other";
-  const day = compare(forgotten.days, line.days, sameDay);
-  const time = compare(forgotten.times, line.times, sameTime);
-  if (day === "other" || time === "other") return "other";
+  const sameAmount = main.some((value) => line.numbers.includes(` ${value} `));
+  const amountDecides = sameAmount || (main.length > 0 && line.amounts.length > 0);
+  if (amountDecides && (forgotten.money.length > 0 || longest >= 3)) return sameAmount;
+  if (packages.some((name) => !linePackages.includes(name))) return false;
+  const onSameDay = shared(forgotten.days, line.days, sameDay);
+  const atSameTime = shared(forgotten.times, line.times, sameTime);
+  if (forgotten.days.length > 0 && line.days.length > 0 && !onSameDay) return false;
+  if (forgotten.times.length > 0 && line.times.length > 0 && !atSameTime) return false;
+  if (onSameDay) return true;
+  if (amountDecides) return sameAmount;
   return (
-    day ??
-    amount ??
-    time ??
-    compare(forgotten.versions, line.versions) ??
-    compare(forgotten.years, line.years) ??
-    (forgotten.years.some((year) => line.numbers.includes(` ${year} `)) ? "same" : "none")
+    atSameTime ||
+    shared(forgotten.versions, line.versions) ||
+    shared(forgotten.years, line.years) ||
+    forgotten.years.some((year) => line.numbers.includes(` ${year} `))
   );
 };
 
@@ -989,13 +991,12 @@ const searchForm = (rule: MemoryControlRule) => {
 
 const restatesForgotten = (rule: MemoryControlRule, line: Comparable): boolean => {
   const { claim, topic } = searchForm(rule);
-  const value = statesValue(claim, line);
-  if (value === "other") return false;
+  const valued = holdsValue(claim);
+  if (valued && !repeatsValue(claim, line)) return false;
   const words = topic.length === 1 ? line.words.split(" ") : line.words;
-  const found = topic.filter((word) => words.includes(word)).length;
-  const sameValue = value === "same" ? 1 : 0;
-  const total = topic.length + sameValue;
-  return topic.length > 0 && total >= 2 && found + sameValue >= Math.ceil(total * 0.75);
+  const found = topic.filter((word) => words.includes(word)).length + (valued ? 1 : 0);
+  const total = topic.length + (valued ? 1 : 0);
+  return topic.length > 0 && total >= 2 && found >= Math.ceil(total * 0.75);
 };
 
 export function isHiddenFromSearch(

@@ -451,6 +451,13 @@ it.live("keeps every copy of what a Bot forgot out of the chief's search", () =>
       own(forgotten, otherId),
     );
 
+    const outdated = `${forgotten} (until 2020-01-01)`;
+    hindsight.texts.set("acme", [outdated]);
+    hindsight.texts.set("other", ["The old venue is booked. (until 2020-01-01)", outdated]);
+    expect((yield* memory.recall(otherId, "Acme launch")).matches).toContainEqual(
+      expect.objectContaining({ ...own(outdated, otherId), stale: "ended" }),
+    );
+
     yield* addMemoryControlRule({
       botThreadId: threadId,
       mode: "forget",

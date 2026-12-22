@@ -146,6 +146,7 @@ describe("Unified Memory Control Rules (MemCtrl + Faithful Forget Tombstones)", 
     ["API retry limit is 500 for 4 users", "API retry limit is 500, checked in 2 weeks."],
     ["Appointment: March 15, 2026", "Appointment on 3/15/26, room 2."],
     ["Alice meeting is at 9:00 AM", "Alice meeting is at 09:00, room 3."],
+    ["Surgery for Alice is on March 15, 2026", "Alice has surgery at Mercy Hospital on March 15."],
     ["Budget: $2,000.50", "Budget: USD2,000.5, 3 people."],
   ] as const)("hides a forgotten fact however its value is written: %s | %s", ([claim, text]) =>
     withTestDb(() =>
@@ -173,8 +174,11 @@ describe("Unified Memory Control Rules (MemCtrl + Faithful Forget Tombstones)", 
     ["API retry limit is 500 for 4 users", "API retry limit is 600 for 4 users"],
     ["Alice appointment March 15", "Alice appointment on 3/20."],
     ["Surgery for Alice is on March 15, 2026", "Surgery for Alice is in 2027."],
+    ["Surgery for Alice is on March 15, 2026", "Surgery for Alice is at Mercy Hospital."],
+    ["Dilution ratio is 1:10", "Dilution ratio is 13:10"],
+    ["Alice rated the demo 9/10", "Alice rated the demo 20/20"],
     ["Alice meeting March 15 at 9 AM", "Alice meeting March 15 at 11am"],
-  ] as const)("shows a line that states another value: %s | %s", ([claim, text]) =>
+  ] as const)("shows a line that doesn't repeat the value: %s | %s", ([claim, text]) =>
     withTestDb(() =>
       Effect.gen(function* () {
         expect(isHiddenFromSearch([yield* forgetRule(claim)], text, undefined)).toBe(false);
