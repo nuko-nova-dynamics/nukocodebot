@@ -1,16 +1,16 @@
-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
 import {
   type NukoBotQuestionsWaiting,
   type NukoNeedsYouItem,
   nukoUserActionWait,
-} from "@t3tools/client-runtime/nuko/bot-chain";
-import { botProgressLine } from "@t3tools/client-runtime/state/bot-avatar";
+} from "./botChain.ts";
+import { botProgressLine } from "../state/botAvatar.ts";
 import {
   type EnvironmentThreadShell,
   resolveThreadWorkingStartedAt,
   threadRuntimeIsActive,
-} from "@t3tools/client-runtime/state/models";
-import { type BotGroups, botWorkersBoard } from "@t3tools/client-runtime/state/thread-grouping";
+} from "../state/models.ts";
+import { type BotGroups, botWorkersBoard } from "../state/threadGrouping.ts";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import {
   type EnvironmentId,
@@ -43,6 +43,7 @@ export type DeskItem<T> = Omit<NukoNeedsYouItem<T>, "kind"> & {
   readonly card?: NukoBotQuestion;
   /** For `proposal`: the change to its instructions. */
   readonly proposal?: NukoInstructionsProposal;
+  readonly proposalId?: string;
   /**
    * For a question asked through a pending request: the request its card shows, the thread's
    * oldest. The shell names only the newest, so the card and its confirmation are tied to this.
@@ -93,6 +94,7 @@ export function proposalNeedsYouItems<T extends EnvironmentThreadShell>(
       worker: null,
       kind: "proposal",
       since: proposal.createdAt,
+      proposalId: proposal.proposalId,
     }));
   });
 }
@@ -215,7 +217,7 @@ export function buildDeskQueue<T extends EnvironmentThreadShell>(input: {
       });
     }
   }
-  return queue.toSorted(deskQueueOrder);
+  return queue.sort(deskQueueOrder);
 }
 
 /**
@@ -317,7 +319,7 @@ export function deskConfirmationsNextChange<T extends EnvironmentThreadShell>(
   // time; failed answers and items that left run out on the full time.
   // The first item per decision, as deskConfirmationPhase finds it.
   const listedByKey = new Map(
-    queue.toReversed().map((item) => [deskDecisionKey(item), item] as const),
+    [...queue].reverse().map((item) => [deskDecisionKey(item), item] as const),
   );
   const times = [...confirmations.values()]
     .flatMap((confirmation) => {
@@ -335,6 +337,17 @@ export function deskConfirmationsNextChange<T extends EnvironmentThreadShell>(
     })
     .filter((time) => time > now);
   return times.length === 0 ? null : Math.min(...times);
+}
+
+export function deskChatShowsItem<T extends EnvironmentThreadShell>(item: DeskItem<T>): boolean {
+  const { bot, kind, worker } = item;
+  if (kind === "approval") return worker === null || worker.environmentId === bot.environmentId;
+  return (
+    kind === "message" ||
+    item.questionId !== undefined ||
+    item.answerFailed === true ||
+    (worker === null && (kind === "question" || kind === "action" || kind === "guest"))
+  );
 }
 
 /** The queue's order: decisions before news, newest first within each. */
@@ -392,7 +405,7 @@ export function deskPendingQuestion<R extends DeskQuestionRequest>(
   userInputs: ReadonlyArray<R>,
   questionIndex: number,
 ): { readonly request: R; readonly index: number; readonly more: number } | null {
-  const ordered = userInputs.toSorted((left, right) =>
+  const ordered = [...userInputs].sort((left, right) =>
     left.createdAt.localeCompare(right.createdAt),
   );
   const request = ordered[0];
@@ -415,7 +428,7 @@ export function deskQuestionThreads<T extends EnvironmentThreadShell>(
     if (thread !== null) byKey.set(scopedThreadKey(thread), thread);
   }
   return [...byKey.entries()]
-    .toSorted(([left], [right]) => left.localeCompare(right))
+    .sort(([left], [right]) => left.localeCompare(right))
     .map(([, thread]) => thread);
 }
 
@@ -444,7 +457,7 @@ export function withDeskQuestionRequests<T extends EnvironmentThreadShell>(
         questionRequest: { thread, requestId: shown.request.requestId },
       };
     })
-    .toSorted(deskQueueOrder);
+    .sort(deskQueueOrder);
 }
 
 /**
@@ -590,7 +603,7 @@ export function buildMovingNow<T extends EnvironmentThreadShell>(input: {
       });
     }
   }
-  return [...rows.values()].toSorted((left, right) => startedMs(right) - startedMs(left));
+  return [...rows.values()].sort((left, right) => startedMs(right) - startedMs(left));
 }
 
 /**
@@ -636,7 +649,7 @@ export function deskPreviewMessage(
 ): string | null {
   if (preview === undefined) return null;
   const ordered = turnItems.every((item) => typeof item.ordinal === "number")
-    ? turnItems.toSorted((left, right) => left.ordinal - right.ordinal)
+    ? [...turnItems].sort((left, right) => left.ordinal - right.ordinal)
     : turnItems;
   // The server decides who a reply answers within each run.
   let owner: ReplyOwner | undefined;

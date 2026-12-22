@@ -25262,6 +25262,7 @@
   "f3053df2ecad8b42": "Réflexion en cours",
   "0cf014590d69a488": "Écrit…",
   "1c1683f3c66cfd96": "Waiting for you",
+  "683c61791070cccc": [["name"], " asks something"],
   "ad1b88ca3ccd3468": "Open sidebar",
   "a222cc03044c6df6": "Réduire la barre latérale",
   "064031158ffb297d": "Nom de la section",
@@ -25485,6 +25486,7 @@
       }
     ]
   ],
+  "b0ebe4cb0544607f": ["Can't reach ", ["machine"]],
   "7cda14a9e8aaefb0": "Stopped",
   "55a6c05d1e9b90fb": "Arrêté. Ouvrez sa conversation pour voir ce qui a échoué.",
   "f4d4483a48cbef00": [
@@ -25506,6 +25508,7 @@
   "45efdb7c1d96be2e": "Copier l’ID de la conversation",
   "b986c0982880f74e": "La barre latérale des Bots est encore en chargement",
   "c7e57412c22fa661": "Impossible d’enregistrer la barre latérale des Bots",
+  "22a10a34c750b11d": "Change my instructions?",
   "01eed713ceced2ae": "Impossible de changer le modèle du Bot",
   "b6235e42480fefd9": ["Checking this Bot's tools on ", ["provider"], "…"],
   "ded7f81226573348": ["Couldn't check this Bot's tools on ", ["provider"], ": ", ["error"]],
@@ -25574,46 +25577,9 @@
   "f9649beeafec6e58": "Continuer à utiliser des instaboxes pour son nouveau travail",
   "6a77dacb8b08077b": "Continuer à utiliser des instaboxes dans ce projet",
   "80f48b43a49cbd81": "Ne plus utiliser d’instaboxes",
-  "a59b666a4750fc28": "Rien ne vous attend pour le moment.",
-  "c2c09d04e04c26bc": [
-    [
-      "count",
-      "plural",
-      {
-        "one": "Une chose vous attend.",
-        "other": [["count"], " choses vous attendent."]
-      }
-    ]
-  ],
-  "7f4e1a520bf41973": "Aucun exécutant en cours.",
-  "ce6aea161c6944c1": [
-    [
-      "count",
-      "plural",
-      {
-        "one": "Un exécutant est en cours.",
-        "other": [["count"], " exécutants sont en cours."]
-      }
-    ]
-  ],
-  "b69b776e2ea82a64": ["Impossible d’envoyer à ", ["name"]],
-  "92403d398e73b3ef": ["Écrire à ", ["name"]],
-  "3c1b66a2c683daa3": "Envoyer",
-  "176f6bfdfddaaa0c": ["Un autre Bot nommé ", ["name"], " reçoit désormais ce message."],
-  "5b1b77c1ccb409d8": ["Ce message va maintenant à ", ["name"], ", pas à ", ["previous"], "."],
-  "9052ba265117e4c0": ["Envoyer à ", ["name"]],
-  "d9a65df12368f472": [["name"], ", en attente : ", ["count"]],
-  "7b095dc4fe960a03": ["A terminé ", ["title"]],
-  "c7a2198ca8d269b4": ["Failed: ", ["title"]],
-  "ce973128d75935f6": ["Stopped ", ["title"]],
-  "b390d301bd6f98f3": ["A lancé ", ["title"]],
   "c217dc5d1a28d92c": "Accueil",
-  "420495e182c8f41c": ["Écrire à ", ["name"]],
   "137bdeba9d9fb504": "Pas encore de Bot",
   "79883c3019d76eec": "Un Bot discute avec vous et lance des conversations pour vous. Créez-en un pour commencer.",
-  "c7db85f39cf0644e": "Les Bots apporteront ici la prochaine décision.",
-  "b6363a52eb8619d8": "Bots",
-  "41557df2d71f4807": "Ce qui s’est passé",
   "ce97bf46c897b503": [["title"], " attend votre réponse"],
   "eb535a7c68d647a0": "Propose une modification de ses instructions",
   "cb1114b72cd05d06": "Exécuter cette commande ?",
@@ -25652,6 +25618,10 @@
   "6830f355054728df": "Retour",
   "dca9524a6b823630": "Cette réponse a une pièce jointe dans sa discussion. Envoyez-la depuis là.",
   "d18cf680ff3692ff": "Il ne peut plus recevoir de réponse. Ouvrez sa discussion pour savoir pourquoi.",
+  "e3988b3a9e888fbe": ["Later, open ", ["name"]],
+  "60a0654abe9e8675": ["Next: ", ["name"], ". ", ["ask"]],
+  "05274fefc5f0d5cd": ["Next: ", ["name"]],
+  "afd5138eaa91b2fb": "Later",
   "ec71cad63a8c1070": "Verre",
   "429439bf4bb0264b": "Choisissez un préréglage, puis personnalisez-le. Enregistré sur cet appareil.",
   "d764368f0faeeb7f": "Préréglage",
@@ -25678,11 +25648,10 @@
   "1e8441d730a3aadf": ["Valeur hex : ", ["color"]],
   "95109fa805df43dc": "Rétablir le préréglage",
   "a43810c30daffbf9": "Aa",
-  "728f7e43435562f6": [["label"], ", en attente : ", ["count"]],
-  "fbe03f1483cba4b3": ["Tout voir (", ["count"], ")"],
   "5a06944b3cd8eb05": "Bloqué",
   "622a159ad0eabdcb": "En cours",
   "07666d7c51844529": "Principal",
+  "3cb8c4d8866f8b79": [["label"], ". Asking: ", ["names"]],
   "191733cdbbea0571": "Plus",
   "d654e0bcbe068dc1": "Afficher",
   "0ed8f70f9943d977": "Exécuter cette commande ?",
@@ -25691,26 +25660,6 @@
   "f080ad587feca762": "Accorder cette autorisation ?",
   "7cd8ec01c4402f4c": "Donner l'accès à cette app ?",
   "e33903826a4fe292": ["Revenir à ", ["name"]],
-  "7414087d2cdf7d41": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " en cours"],
-        "other": [["count"], " en cours"]
-      }
-    ]
-  ],
-  "81ee74c391234be9": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " vous attend"],
-        "other": [["count"], " vous attendent"]
-      }
-    ]
-  ],
   "620619f0624c69cc": "Approuvé",
   "ae0873fbed218eb3": "Autorisé pour cette session",
   "7ccb515f53b87857": "Autorisé désormais",
@@ -25731,13 +25680,12 @@
   "ace106ddac0c2838": "Rétablir la disposition par défaut",
   "c68cec0232ee1b47": "Disposition",
   "e50b22eaface7bf6": "Classique (par défaut)",
-  "b124cc433f991635": "Vous attend",
+  "cd9b7db8f51a320f": "Waiting",
   "d3a9b42748b79f97": "En cours",
   "ec46074081542d54": "Stopped",
   "2df96870c7fd7fe0": "Terminé",
   "5f208a8252ef5eca": [["title"], ", ", ["status"], ". Ouvrir dans Conversations"],
   "7d9b15e50fc24d43": "Ouvrir dans Conversations",
-  "e553843281c38de5": "Aucun exécutant en cours pour ce Bot.",
   "ea631f078c020e9b": "Ended",
   "7330cc484fedcba6": [["seconds"], " s"],
   "4631b8f5367da3b9": [["minutes"], " min"],
@@ -26464,5 +26412,24 @@
       "t": "RelativeTime",
       "i": 1
     }
-  ]
+  ],
+  "e2cddb8992fe0309": "Recommended",
+  "92ebcea9ed9a3625": "Send it",
+  "9c86c5a43dea8e7c": "Discard it",
+  "c338e08eb92dbcbe": "Hide it",
+  "f72e0b5d98e8efe9": "Show what was sent",
+  "53c4fa6009079e5f": "Show the draft",
+  "cd42349c1ff887e4": "Something else",
+  "7ba304df92bea820": ["Handling an approval: ", ["title"]],
+  "c9c3590863143853": ["and ", ["count"], " more"],
+  "96d9ec7c52e6d56d": "Stopped. Open its chat to see what failed.",
+  "0a0aa38317833f47": [["name"], " asks: ", ["ask"]],
+  "7a3e441305f799c8": ["Approve routine: ", ["title"]],
+  "3e939c0ebbcb481a": ["Needs your input: ", ["title"]],
+  "830cf437f48bfe74": ["Your step: ", ["task"]],
+  "f8f745a50f4800a4": ["Approve: ", ["title"]],
+  "f1538fd40d991f7a": ["Guest message: ", ["title"]],
+  "a7f4c7f15b1d5ff2": ["Question about: ", ["title"]],
+  "3ef6ddaaf9da3575": "Bots",
+  "b62f112a3b0d75ae": [["name"], ": ", ["answer"]]
 }

@@ -70,7 +70,7 @@ function expectReadable(look: GlassModeLook, mode: GlassAppearance, vibrancy = f
         expect(contrastRatio(rgbFromHex(body), surface)).toBeGreaterThanOrEqual(4.5);
       }
       for (const secondary of [look.colors.textMuted, look.colors.sidebarMutedForeground]) {
-        expect(contrastRatio(rgbFromHex(secondary), surface)).toBeGreaterThanOrEqual(3);
+        expect(contrastRatio(rgbFromHex(secondary), surface)).toBeGreaterThanOrEqual(4.5);
       }
     }
   }
@@ -142,7 +142,7 @@ describe("Glass presets", () => {
 });
 
 describe("Glass readability", () => {
-  it("keeps body text at 4.5:1 and secondary text at 3:1 in the default preset, light and dark", () => {
+  it("keeps body and quiet text at 4.5:1 in the default preset, light and dark", () => {
     const look = resolveGlassLook(DEFAULT_GLASS_PICKS);
     for (const mode of APPEARANCES) expectReadable(look[mode], mode);
   });
@@ -174,7 +174,7 @@ describe("Glass readability", () => {
           const surface = over(tint as [number, number, number], alpha, backdrop);
           const colors = look[mode].colors;
           expect(contrastRatio(rgbFromHex(colors.text), surface)).toBeGreaterThanOrEqual(4.5);
-          expect(contrastRatio(rgbFromHex(colors.textMuted), surface)).toBeGreaterThanOrEqual(3);
+          expect(contrastRatio(rgbFromHex(colors.textMuted), surface)).toBeGreaterThanOrEqual(4.5);
         }
       }
     }

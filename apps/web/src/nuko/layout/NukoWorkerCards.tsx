@@ -15,7 +15,7 @@ import { useBotBoard } from "~/components/bot/useBotBoard";
 import { RelativeTime } from "~/components/RelativeTime";
 import { useSidebar } from "~/components/ui/sidebar";
 import { cn } from "~/lib/utils";
-import { deskShortMachine } from "~/nuko/desk/desk.logic";
+import { deskShortMachine } from "@t3tools/client-runtime/nuko/desk";
 import { useMachineById } from "~/nuko/desk/useDeskQueue";
 import { useNukoWorkerTools } from "~/nuko/botUi/workerTools";
 import { useQuietThreadShell } from "~/state/entities";
@@ -25,19 +25,11 @@ import { useNukoConversations } from "./nukoLayout";
 
 type WorkerStatus = "needsYou" | "working" | "failed" | "stopped" | "finished";
 
-const STATUS_DOT: Record<WorkerStatus, string> = {
-  needsYou: "bg-(--nuko-count)",
-  working: "bg-(--nuko-working)",
-  failed: "bg-destructive",
-  stopped: "bg-muted-foreground/45",
-  finished: "bg-muted-foreground/45",
-};
-
 function useStatusLabel(status: WorkerStatus): string {
   const gt = useGT();
   switch (status) {
     case "needsYou":
-      return gt({ context: "a worker thread's status" })`Needs you`;
+      return gt({ context: "a worker thread's status: it waits for an answer" })`Waiting`;
     case "working":
       return gt({ context: "a worker thread's status" })`Working`;
     case "failed":
@@ -89,23 +81,21 @@ function WorkerCard(props: {
       aria-label={gt`${{ title: worker.title }}, ${{ status: statusLabel }}. Open in Threads`}
       onClick={() => props.onOpen(worker)}
       className={cn(
-        "group/worker flex w-full min-w-0 flex-col gap-1.5 rounded-md border border-border bg-card px-3 py-2.5 text-left text-card-foreground outline-none transition-colors duration-150 ease-out hover:border-(--nuko-focus-edge) focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset motion-reduce:transition-none",
+        "group/worker flex w-full min-w-0 flex-col gap-1.5 rounded-xl border border-border bg-card px-3 py-2.5 text-left text-card-foreground outline-none transition-colors duration-150 ease-out hover:border-(--nuko-focus-edge) focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset motion-reduce:transition-none",
         props.className,
       )}
     >
       <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
-        <span
-          aria-hidden
-          className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT[props.status])}
-        />
-        <span
-          className={cn(
-            "shrink-0 font-medium",
-            props.status === "failed" ? "text-destructive-foreground" : "text-foreground",
-          )}
-        >
-          {statusLabel}
-        </span>
+        {props.status === "working" || props.status === "finished" ? null : (
+          <span
+            className={cn(
+              "shrink-0 font-medium",
+              props.status === "failed" ? "text-destructive-foreground" : "text-foreground",
+            )}
+          >
+            {statusLabel}
+          </span>
+        )}
         <span className="min-w-0 truncate">
           <RelativeTime timestamp={at} />
         </span>
@@ -208,6 +198,7 @@ export function NukoWorkerCards(props: { threadRef: ScopedThreadRef }) {
   const [endedOpen, setEndedOpen] = useState(false);
   const active = workersInView(board);
   const ended = nukoEndedWorkers(board.done).rest;
+  if (active.length === 0 && ended.length === 0) return null;
   return (
     <section
       aria-label={gt`Workers`}
@@ -218,11 +209,7 @@ export function NukoWorkerCards(props: { threadRef: ScopedThreadRef }) {
         <T>Workers</T>
         {active.length === 0 ? null : <span className="tabular-nums">{active.length}</span>}
       </h3>
-      {active.length === 0 ? (
-        <p className="px-1 text-sm text-muted-foreground">
-          <T>No workers are running for this Bot.</T>
-        </p>
-      ) : (
+      {active.length === 0 ? null : (
         <ul className="flex flex-col gap-2">
           <WorkerCardItems botRef={props.threadRef} rows={active} />
         </ul>

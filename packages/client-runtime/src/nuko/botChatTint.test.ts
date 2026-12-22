@@ -7,7 +7,7 @@ import {
 } from "@t3tools/shared/themePalettes";
 import { describe, expect, it } from "vite-plus/test";
 
-import { contrastRatio, nukoBotTint, parseCssColor } from "./botChatTint.ts";
+import { contrastRatio, nukoBotTint, nukoOwnBubble, parseCssColor } from "./botChatTint.ts";
 
 const palettes = [
   { name: "t3-code light", colors: T3_CODE_LIGHT_THEME_COLORS },
@@ -43,6 +43,19 @@ describe("nukoBotTint", () => {
     expect(nukoBotTint("#ffffff", surface, text)).toBeNull();
     expect(nukoBotTint("#f4f4f4", surface, text)).toBeNull();
     expect(nukoBotTint("#000000", surface, text)).toBeNull();
+  });
+
+  it("gives the owner's bubble each Bot's own color with readable text, and no two the same", () => {
+    for (const appearance of ["light", "dark"] as const) {
+      const bubbles = BOT_AVATAR_COLORS.flatMap((color) => nukoOwnBubble(color, appearance) ?? []);
+      for (const { background, text } of bubbles)
+        expect(
+          contrastRatio(parseCssColor(background)!, parseCssColor(text)!),
+          `${text} on ${background}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      expect(new Set(bubbles.map(({ background }) => background)).size).toBe(bubbles.length);
+    }
+    expect(nukoOwnBubble("#f4f4f4", "dark")).toBeNull();
   });
 
   it("reads the color forms computed styles return", () => {

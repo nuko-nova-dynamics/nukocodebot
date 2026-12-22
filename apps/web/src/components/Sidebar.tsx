@@ -317,7 +317,7 @@ import * as NukoBotMenu from "~/nuko/botUi/botMenu"; // nuko: the Bot right-clic
 import * as NukoBoxMenu from "~/nuko/boxes/boxMenu"; // nuko: the instabox switch in project menus
 import { NukoNeedsYou } from "~/nuko/NukoSidebar"; // nuko:
 import { useNukoSidebarSections } from "~/nuko/layout/ConversationsSidebar"; // nuko: Bots first shows one mode
-import { BotsSidebarRunning, BotsSidebarTop } from "~/nuko/layout/BotsSidebarSections"; // nuko:
+import { BotsSidebarRunning } from "~/nuko/layout/BotsSidebarSections"; // nuko:
 import { NavModeSwitch } from "~/nuko/layout/NavModeSwitch"; // nuko:
 import { SidebarWorkersBlock } from "./sidebar/SidebarWorkersBlock";
 import {
@@ -4011,7 +4011,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               <NukoNeedsYou botGroups={botGroups} onNavigate={navigateToThread} />
             )
           }
-          {!showThreadList || !nukoSections.botsTop ? null : <BotsSidebarTop /> /* nuko: */}
           {!showThreadList || !nukoSections.bots /* nuko: */ ? null : (
             <SidebarBotBlock
               botGroups={botGroups}

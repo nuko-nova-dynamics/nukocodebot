@@ -196,17 +196,19 @@ export function DraftRecipientField(props: {
   mailboxId: string;
   label: string;
   addresses: ReadonlyArray<string>;
+  text: string;
   disabled: boolean;
   onChange: (addresses: ReadonlyArray<string>) => void;
+  onText: (text: string) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const listId = useId();
-  const [text, setText] = useState("");
+  const { text, onText: setText } = props;
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [focused, setFocused] = useState(false);
-  const [invalid, setInvalid] = useState(false);
+  const [invalid, setInvalid] = useState(() => nukoDraftSplitAddresses(props.text).rest !== "");
   const inputRef = useRef<HTMLInputElement>(null);
   const fieldRef = useRef<HTMLDivElement>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a debounce timer, so contacts are read once typing pauses

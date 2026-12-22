@@ -6,12 +6,13 @@ import {
   type EnvironmentId,
   type NukoBotDraft,
   type NukoBotDraftMail,
+  type NukoBotQuestion,
   type NukoBotQuestionAnswer,
   type ThreadId,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { MailIcon, MessageSquareIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
@@ -22,15 +23,18 @@ import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
 import {
   NUKO_DRAFT_DISCARD_ANSWER,
+  nukoDraftAddressKey,
   nukoDraftCardView,
   nukoDraftEditOf,
   nukoDraftSendAnswer,
   nukoDraftSendBlock,
+  nukoDraftSplitAddresses,
   type NukoDraftCardView,
   type NukoDraftEdit,
   type NukoDraftMailEdit,
 } from "@t3tools/shared/nuko/draftCard";
 import { uploadDraftFile } from "./draftFileUpload";
+import { useDraftWork } from "./draftWork";
 import {
   DraftContextLine,
   DraftFileTray,
@@ -91,6 +95,19 @@ function MailLine(props: {
         </T>
       );
   }
+}
+
+export function NukoMailOutcome(props: { question: NukoBotQuestion }) {
+  const { draft } = props.question;
+  if (draft === undefined) return null;
+  const view = nukoDraftCardView(props.question, draft);
+  if (view.status !== "sent" || view.mail === null || view.mail.state === "sent") return null;
+  const problem = view.mail.state === "failed" || view.mail.state === "unsure";
+  return (
+    <p className={problem ? "text-warning-foreground" : "text-muted-foreground"}>
+      <MailLine mail={view.mail} from={view.draft.mail?.from.address ?? ""} edited={view.edited} />
+    </p>
+  );
 }
 
 function DeliveryLine(props: {
@@ -207,6 +224,18 @@ function SentMailRows(props: { mail: NukoBotDraftMail; struck: boolean }) {
   );
 }
 
+let addedFiles = 0;
+
+function withTyped(addresses: ReadonlyArray<string>, text: string): ReadonlyArray<string> {
+  const { addresses: typed, rest } = nukoDraftSplitAddresses(text);
+  const taken = new Set(addresses.map(nukoDraftAddressKey));
+  return [
+    ...addresses,
+    ...typed.filter((address) => !taken.has(nukoDraftAddressKey(address))),
+    ...(rest === "" ? [] : [rest]),
+  ];
+}
+
 const botFiles = (draft: NukoBotDraft): NukoDraftCardFile[] =>
   (draft.mail?.attachments ?? []).map((attachment, index) => ({
     key: `bot-${index}`,
@@ -256,27 +285,50 @@ export function NukoDraftCard(props: {
   const canOperate = useAtomValue(
     botChatEnvironment.answerQuestion.permissionAtom(props.environmentId),
   );
-  const [edit, setEdit] = useState<NukoDraftEdit>(() => nukoDraftEditOf(draft));
-  const [files, setFiles] = useState<NukoDraftCardFile[]>(() => botFiles(draft));
+  const kept = useDraftWork(
+    `${scopedThreadKey(scopeThreadRef(props.environmentId, props.botThreadId))}:${props.questionId}`,
+    () => ({
+      edit: nukoDraftEditOf(draft),
+      files: botFiles(draft),
+      typed: { to: "", cc: "", bcc: "" },
+      replying: false,
+      replyText: "",
+      replied: false,
+      busy: false,
+      error: null,
+    }),
+  );
+  const { edit, files, typed, replying, replyText, replied, busy, error } = kept.work;
+  const setEdit = (next: NukoDraftEdit) => kept.change(() => ({ edit: next }));
+  const setFiles = (
+    next: (files: ReadonlyArray<NukoDraftCardFile>) => ReadonlyArray<NukoDraftCardFile>,
+  ) => kept.change((work) => ({ files: next(work.files) }));
+  const setReplying = (next: boolean) => kept.change(() => ({ replying: next }));
+  const setReplyText = (next: string) => kept.change(() => ({ replyText: next }));
+  const setReplied = (next: boolean) => kept.change(() => ({ replied: next }));
+  const setBusy = (next: boolean) => kept.change(() => ({ busy: next }));
+  const setError = (next: string | null) => kept.change(() => ({ error: next }));
+  const typing = (field: keyof typeof typed) => ({
+    text: typed[field],
+    onText: (next: string) => kept.change((work) => ({ typed: { ...work.typed, [field]: next } })),
+  });
   const [copies, setCopies] = useState(
-    () => (draft.mail?.cc?.length ?? 0) > 0 || (draft.mail?.bcc?.length ?? 0) > 0,
+    () =>
+      (edit.mail?.cc.length ?? 0) > 0 ||
+      (edit.mail?.bcc.length ?? 0) > 0 ||
+      `${typed.cc}${typed.bcc}` !== "",
   );
   const [dragging, setDragging] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [replying, setReplying] = useState(false);
-  const [replyText, setReplyText] = useState("");
-  const [replied, setReplied] = useState(false);
-  const previews = useRef<string[]>([]);
-  const added = useRef(0);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- frees the image previews' object URLs on unmount
-  useEffect(() => () => previews.current.forEach((url) => URL.revokeObjectURL(url)), []);
   const open = view.status === "open";
+  const fieldsDisabled = !open || !canOperate || busy;
   const mail: NukoDraftMailEdit | undefined =
     edit.mail === undefined
       ? undefined
       : {
           ...edit.mail,
+          to: withTyped(edit.mail.to, typed.to),
+          cc: withTyped(edit.mail.cc, typed.cc),
+          bcc: withTyped(edit.mail.bcc, typed.bcc),
           attachments: files.flatMap((file) => (file.status === "ready" ? [file.attachment] : [])),
         };
   const current: NukoDraftEdit = mail === undefined ? edit : { ...edit, mail };
@@ -349,7 +401,7 @@ export function NukoDraftCard(props: {
     if (edit.mail !== undefined) setEdit({ ...edit, mail: { ...edit.mail, ...change } });
   };
   const addFiles = (picked: ReadonlyArray<File>) => {
-    if (!open || draft.mail === undefined || !canOperate) return;
+    if (fieldsDisabled || draft.mail === undefined) return;
     const oversized = nukoDraftOversized(picked);
     setError(
       oversized.length === 0
@@ -360,10 +412,8 @@ export function NukoDraftCard(props: {
     );
     for (const file of picked) {
       if (oversized.includes(file.name)) continue;
-      added.current += 1;
-      const key = `local-${added.current}`;
+      const key = `local-${(addedFiles += 1)}`;
       const previewUrl = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined;
-      if (previewUrl !== undefined) previews.current.push(previewUrl);
       const shown = previewUrl === undefined ? {} : { previewUrl };
       setFiles((kept) => [
         ...kept,
@@ -398,7 +448,6 @@ export function NukoDraftCard(props: {
   const shown = view.status === "sent" ? view.draft : draft;
   const email = draft.kind === "email";
   const Icon = email ? MailIcon : MessageSquareIcon;
-  const fieldsDisabled = !open || !canOperate || busy;
   const struck = view.status === "discarded" || view.status === "closed";
   const editingMail = open && edit.mail !== undefined;
   const context = draft.mail?.context;
@@ -461,7 +510,7 @@ export function NukoDraftCard(props: {
         dragging && "border-primary/60 ring-2 ring-primary/20",
       )}
       onDragOver={(event) => {
-        if (!editingMail || !event.dataTransfer.types.includes("Files")) return;
+        if (!editingMail || fieldsDisabled || !event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
         setDragging(true);
       }}
@@ -469,9 +518,9 @@ export function NukoDraftCard(props: {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
       }}
       onDrop={(event) => {
-        if (!editingMail) return;
         event.preventDefault();
         setDragging(false);
+        if (!editingMail) return;
         addFiles(Array.from(event.dataTransfer.files));
       }}
     >
@@ -560,6 +609,7 @@ export function NukoDraftCard(props: {
                   <DraftRecipientField
                     {...recipientProps}
                     label={labels.to}
+                    {...typing("to")}
                     addresses={edit.mail!.to}
                     onChange={(to) => setMail({ to })}
                   />
@@ -576,6 +626,7 @@ export function NukoDraftCard(props: {
                     <DraftRecipientField
                       {...recipientProps}
                       label={labels.cc}
+                      {...typing("cc")}
                       addresses={edit.mail!.cc}
                       onChange={(cc) => setMail({ cc })}
                     />
@@ -584,6 +635,7 @@ export function NukoDraftCard(props: {
                     <DraftRecipientField
                       {...recipientProps}
                       label={labels.bcc}
+                      {...typing("bcc")}
                       addresses={edit.mail!.bcc}
                       onChange={(bcc) => setMail({ bcc })}
                     />

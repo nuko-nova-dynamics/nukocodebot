@@ -64,9 +64,7 @@ describe("Glass thread pop-out", () => {
     expect(frost.zIndex).toBe("-1");
     expect(frost.pointerEvents).toBe("none");
     expect(frost.backgroundColor).not.toBe(TRANSPARENT);
-    if (CSS.supports("backdrop-filter", "blur(1px)")) {
-      expect(frost.backdropFilter).toContain("blur");
-    }
+    expect(frost.backdropFilter).toBe("none");
 
     for (const selector of ['[data-testid="layout"]', "[data-workspace-area]"]) {
       expect(getComputedStyle(host.querySelector(selector)!).backgroundColor, selector).toBe(

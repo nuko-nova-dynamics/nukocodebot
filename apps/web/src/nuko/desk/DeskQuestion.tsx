@@ -12,6 +12,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-requests";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
+
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { T, useGT } from "gt-react";
@@ -29,7 +30,7 @@ import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 
 import { nukoAnswerText } from "~/nuko/layout/botReceipts.logic";
 
-import { deskPendingQuestion, deskQuestionThread } from "./desk.logic";
+import { deskPendingQuestion, deskQuestionThread } from "@t3tools/client-runtime/nuko/desk";
 import { useDeskDecision } from "./deskDecisions";
 import {
   ActionRow,
@@ -254,12 +255,14 @@ export function DeskPendingQuestion(props: {
       {last ? <T>Send</T> : <T context="button: go to the next question">Next</T>}
     </DeskButton>
   ) : null;
-  const secondary =
+  const back =
     shown.index > 0 ? (
       <DeskButton variant="ghost-muted" disabled={busy} onClick={() => setIndex(shown.index - 1)}>
         <T context="button: go back to the previous question">Back</T>
       </DeskButton>
-    ) : request.dismissible ? (
+    ) : null;
+  const dismissButton =
+    back === null && request.dismissible ? (
       <DeskButton
         variant="ghost-muted"
         disabled={!canAnswer}
@@ -304,7 +307,7 @@ export function DeskPendingQuestion(props: {
           </p>
         )}
       </div>
-      <ActionRow details={details} primary={primary} secondary={secondary} />
+      <ActionRow details={details} primary={primary} secondary={back ?? dismissButton} />
     </div>
   );
 }

@@ -699,7 +699,7 @@ describe("deriveBotTimelineRows", () => {
         } as never,
       });
 
-    const rows = chatRows({
+    const input = {
       timelineEntries: [
         message("setup", "user", 0),
         message("ask", "user", 0, "Check instabox", askRun),
@@ -739,7 +739,8 @@ describe("deriveBotTimelineRows", () => {
         message("reply-unanchored", "assistant", 10, "Noted.", unanchoredRun),
       ],
       isWorking: false,
-    });
+    };
+    const rows = chatRows(input);
 
     expect(rows.map((row) => row.id)).toEqual([
       "ask",
@@ -751,6 +752,22 @@ describe("deriveBotTimelineRows", () => {
       "nuko-question-answer:q-above-page",
       "reply-unanchored",
     ]);
+
+    const botsFirst = deriveBotTimelineRows(
+      input,
+      null,
+      undefined,
+      new Set(["q-above-page"]),
+      undefined,
+      false,
+      undefined,
+      false,
+      true,
+    ).map((row) => row.id);
+    expect(botsFirst).toContain("nuko-question-answer:q-free");
+    expect(botsFirst).toContain("nuko-question-answer:q-above-page");
+    expect(botsFirst).toContain("nuko-question-answer:q-opt:1");
+    expect(botsFirst).not.toContain("nuko-question-answer:q-opt");
 
     // A folded card answer that carries a modelSwitch divider stays divider-only so the divider survives.
     const switchedAnswer = message(
