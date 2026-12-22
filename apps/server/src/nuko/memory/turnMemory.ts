@@ -32,6 +32,7 @@ import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { nukoOwner, ownerWords } from "../owner.ts";
 import { nukoFormatSenderDeviceContext } from "../clientDevice.ts";
 import * as BotMemory from "./BotMemory.ts";
+import { noteShownRequests } from "./ownerRequests.ts";
 import { memoryEngines } from "./BotMemory.ts";
 import { configuredSettings, type MemorySettings } from "./config.ts";
 import {
@@ -1689,6 +1690,10 @@ export function makeTurnMemory(
         forkWithServices(
           persistRecallPromotionStats(updatedStats, knowledgeSql).pipe(Effect.ignore),
         );
+      }
+      const aboutOwner = accepted.filter(({ engine }) => engine === "honcho");
+      if (aboutOwner.length > 0) {
+        forkWithServices(noteShownRequests(aboutOwner.map(({ text }) => text)).pipe(Effect.ignore));
       }
       if (session !== undefined) {
         if (session.deferCommit !== undefined) {

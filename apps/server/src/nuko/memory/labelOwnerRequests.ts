@@ -41,7 +41,7 @@ export const labelWaitingRequests = Effect.fn("OwnerRequests.labelWaiting")(func
   const waiting = yield* waitingRequests(sql, LINES_PER_NIGHT);
   for (let start = 0; start < waiting.length; start += LINES_PER_CALL) {
     const batch = waiting.slice(start, start + LINES_PER_CALL);
-    const prompt = requestLabelPrompt(batch.map(({ text }) => text));
+    const prompt = requestLabelPrompt(batch);
     const reply = yield* Effect.firstSuccessOf(
       models.map((modelSelection) =>
         callModel({ modelSelection, prompt, timeoutMs: CALL_TIMEOUT_MS }).pipe(
@@ -55,8 +55,8 @@ export const labelWaitingRequests = Effect.fn("OwnerRequests.labelWaiting")(func
         .filter(({ kind }) => kind.trim().toLowerCase() === "once")
         .map(({ threadId }) => Number.parseInt(threadId, 10)),
     );
-    yield* Effect.forEach(batch, ({ id }, index) =>
-      labelRequest(sql, id, once.has(index + 1) ? "once" : "lasting"),
+    yield* Effect.forEach(batch, (text, index) =>
+      labelRequest(sql, text, once.has(index + 1) ? "once" : "lasting"),
     );
   }
 });

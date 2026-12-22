@@ -17,11 +17,10 @@ import {
 import { sendJson } from "./http.ts";
 import { clipMemoryText } from "./hygiene.ts";
 import { makeOutboxes } from "./outbox.ts";
-import { isOldRequest, noteShownRequest } from "./ownerRequests.ts";
+import { isOldRequest } from "./ownerRequests.ts";
 
 const Conclusions = Schema.Array(
   Schema.Struct({
-    id: Schema.optional(Schema.String),
     content: Schema.String,
     created_at: Schema.optional(Schema.String),
     session_id: Schema.optional(Schema.NullOr(Schema.String)),
@@ -109,16 +108,11 @@ export function honchoEngine(config: HonchoConfig): MemoryEngine {
     const now = yield* Clock.currentTimeMillis;
     for (const result of results) {
       if (result._tag === "None") continue;
-      yield* Effect.forEach(result.value, ({ id, content }) =>
-        id === undefined ? Effect.void : noteShownRequest(id, content),
-      );
       groups.push(
-        result.value.map(({ id, content, created_at, session_id }) => {
+        result.value.map(({ content, created_at, session_id }) => {
           const bot = session_id == null ? undefined : botsBySession.get(session_id);
           const old =
-            id !== undefined &&
-            created_at !== undefined &&
-            isOldRequest(id, Date.parse(created_at), now);
+            created_at !== undefined && isOldRequest(content, Date.parse(created_at), now);
           return {
             engine: "honcho" as const,
             memory: "shared" as const,

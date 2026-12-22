@@ -15,43 +15,43 @@ export const attachOwnerRequestStore = Effect.fn("OwnerRequests.attachStore")(fu
 ) {
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_owner_requests (
-      id TEXT PRIMARY KEY,
-      text TEXT NOT NULL,
+      text TEXT PRIMARY KEY,
       label TEXT NOT NULL
     )
   `;
-  const rows = yield* sql<{ readonly id: string; readonly label: RequestLabel | "waiting" }>`
-    SELECT id, label FROM nuko_owner_requests
+  const rows = yield* sql<{ readonly text: string; readonly label: RequestLabel | "waiting" }>`
+    SELECT text, label FROM nuko_owner_requests
   `;
   attachedSql = sql;
   labels.clear();
-  for (const { id, label } of rows) labels.set(id, label);
+  for (const { text, label } of rows) labels.set(text, label);
 });
 
-export const noteShownRequest = Effect.fn("OwnerRequests.noteShown")(function* (
-  id: string,
-  text: string,
+export const noteShownRequests = Effect.fn("OwnerRequests.noteShown")(function* (
+  shown: ReadonlyArray<string>,
 ) {
-  if (attachedSql === undefined || labels.has(id) || !REQUEST.test(text)) return;
-  labels.set(id, "waiting");
-  yield* attachedSql`
-    INSERT OR IGNORE INTO nuko_owner_requests (id, text, label) VALUES (${id}, ${text}, 'waiting')
-  `.pipe(Effect.ignore);
+  const sql = attachedSql;
+  if (sql === undefined) return;
+  for (const text of shown) {
+    if (labels.has(text) || !REQUEST.test(text)) continue;
+    yield* sql`INSERT OR IGNORE INTO nuko_owner_requests (text, label) VALUES (${text}, 'waiting')`;
+    if (!labels.has(text)) labels.set(text, "waiting");
+  }
 });
 
-export const isOldRequest = (id: string, saidAtMs: number, nowMs: number): boolean =>
-  labels.get(id) === "once" && nowMs - saidAtMs >= REQUEST_LIFETIME_MS;
+export const isOldRequest = (text: string, saidAtMs: number, nowMs: number): boolean =>
+  labels.get(text) === "once" && nowMs - saidAtMs >= REQUEST_LIFETIME_MS;
 
 export const waitingRequests = (sql: SqlClient.SqlClient, limit: number) =>
-  sql<{ readonly id: string; readonly text: string }>`
-    SELECT id, text FROM nuko_owner_requests WHERE label = 'waiting' ORDER BY rowid LIMIT ${limit}
-  `;
+  sql<{ readonly text: string }>`
+    SELECT text FROM nuko_owner_requests WHERE label = 'waiting' ORDER BY rowid LIMIT ${limit}
+  `.pipe(Effect.map((rows) => rows.map(({ text }) => text)));
 
 export const labelRequest = Effect.fn("OwnerRequests.label")(function* (
   sql: SqlClient.SqlClient,
-  id: string,
+  text: string,
   label: RequestLabel,
 ) {
-  yield* sql`UPDATE nuko_owner_requests SET label = ${label} WHERE id = ${id}`;
-  labels.set(id, label);
+  yield* sql`UPDATE nuko_owner_requests SET label = ${label} WHERE text = ${text}`;
+  labels.set(text, label);
 });
