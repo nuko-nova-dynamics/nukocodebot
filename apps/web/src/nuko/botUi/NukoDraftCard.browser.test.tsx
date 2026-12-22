@@ -502,7 +502,11 @@ describe("Bot draft card", () => {
     await userEvent.click(card.getByRole("button", { name: "Cc and Bcc" }));
     await userEvent.type(card.getByRole("combobox", { name: "Cc" }), "ana");
     await userEvent.click(page.getByRole("option", { name: /Ana Ruiz/ }));
-    await userEvent.type(card.getByRole("combobox", { name: "Bcc" }), "me@example.com,");
+    const send = card.getByRole("button", { name: "Send", exact: true });
+    await userEvent.type(card.getByRole("combobox", { name: "Bcc" }), "me@");
+    await expect.element(send).toBeDisabled();
+    await userEvent.type(card.getByRole("combobox", { name: "Bcc" }), "example.com");
+    await expect.element(send).toBeEnabled();
     await userEvent.click(card.getByRole("button", { name: "Remove form.pdf" }));
     const body = card.getByRole("textbox", { name: "Email body" });
     await userEvent.click(body);
@@ -517,7 +521,7 @@ describe("Bot draft card", () => {
         new ClipboardEvent("paste", { clipboardData: paste, bubbles: true, cancelable: true }),
       );
     await expect.element(card.getByText("receipt.png")).toBeVisible();
-    await userEvent.click(card.getByRole("button", { name: "Send", exact: true }));
+    await userEvent.click(send);
 
     await vi.waitFor(() =>
       expect(ctx.answers).toEqual([

@@ -208,7 +208,7 @@ export function DraftRecipientField(props: {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [focused, setFocused] = useState(false);
-  const [invalid, setInvalid] = useState(false);
+  const [invalid, setInvalid] = useState(() => nukoDraftSplitAddresses(props.text).rest !== "");
   const inputRef = useRef<HTMLInputElement>(null);
   const fieldRef = useRef<HTMLDivElement>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a debounce timer, so contacts are read once typing pauses

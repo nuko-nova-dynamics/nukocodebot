@@ -22,10 +22,12 @@ import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
 import {
   NUKO_DRAFT_DISCARD_ANSWER,
+  nukoDraftAddressKey,
   nukoDraftCardView,
   nukoDraftEditOf,
   nukoDraftSendAnswer,
   nukoDraftSendBlock,
+  nukoDraftSplitAddresses,
   type NukoDraftCardView,
   type NukoDraftEdit,
   type NukoDraftMailEdit,
@@ -210,6 +212,16 @@ function SentMailRows(props: { mail: NukoBotDraftMail; struck: boolean }) {
 
 let addedFiles = 0;
 
+function withTyped(addresses: ReadonlyArray<string>, text: string): ReadonlyArray<string> {
+  const { addresses: typed, rest } = nukoDraftSplitAddresses(text);
+  const taken = new Set(addresses.map(nukoDraftAddressKey));
+  return [
+    ...addresses,
+    ...typed.filter((address) => !taken.has(nukoDraftAddressKey(address))),
+    ...(rest === "" ? [] : [rest]),
+  ];
+}
+
 const botFiles = (draft: NukoBotDraft): NukoDraftCardFile[] =>
   (draft.mail?.attachments ?? []).map((attachment, index) => ({
     key: `bot-${index}`,
@@ -294,11 +306,15 @@ export function NukoDraftCard(props: {
   );
   const [dragging, setDragging] = useState(false);
   const open = view.status === "open";
+  const fieldsDisabled = !open || !canOperate || busy;
   const mail: NukoDraftMailEdit | undefined =
     edit.mail === undefined
       ? undefined
       : {
           ...edit.mail,
+          to: withTyped(edit.mail.to, typed.to),
+          cc: withTyped(edit.mail.cc, typed.cc),
+          bcc: withTyped(edit.mail.bcc, typed.bcc),
           attachments: files.flatMap((file) => (file.status === "ready" ? [file.attachment] : [])),
         };
   const current: NukoDraftEdit = mail === undefined ? edit : { ...edit, mail };
@@ -371,7 +387,7 @@ export function NukoDraftCard(props: {
     if (edit.mail !== undefined) setEdit({ ...edit, mail: { ...edit.mail, ...change } });
   };
   const addFiles = (picked: ReadonlyArray<File>) => {
-    if (!open || draft.mail === undefined || !canOperate) return;
+    if (fieldsDisabled || draft.mail === undefined) return;
     const oversized = nukoDraftOversized(picked);
     setError(
       oversized.length === 0
@@ -418,7 +434,6 @@ export function NukoDraftCard(props: {
   const shown = view.status === "sent" ? view.draft : draft;
   const email = draft.kind === "email";
   const Icon = email ? MailIcon : MessageSquareIcon;
-  const fieldsDisabled = !open || !canOperate || busy;
   const struck = view.status === "discarded" || view.status === "closed";
   const editingMail = open && edit.mail !== undefined;
   const context = draft.mail?.context;
@@ -481,7 +496,7 @@ export function NukoDraftCard(props: {
         dragging && "border-primary/60 ring-2 ring-primary/20",
       )}
       onDragOver={(event) => {
-        if (!editingMail || !event.dataTransfer.types.includes("Files")) return;
+        if (!editingMail || fieldsDisabled || !event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
         setDragging(true);
       }}
@@ -489,9 +504,9 @@ export function NukoDraftCard(props: {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
       }}
       onDrop={(event) => {
-        if (!editingMail) return;
         event.preventDefault();
         setDragging(false);
+        if (!editingMail) return;
         addFiles(Array.from(event.dataTransfer.files));
       }}
     >
