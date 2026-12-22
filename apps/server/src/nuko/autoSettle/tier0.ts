@@ -36,6 +36,33 @@ const GRAY_SIGNAL_PATTERNS: ReadonlyArray<{ readonly label: string; readonly re:
   },
 ];
 
+const ASKS_SOMETHING = /\?[\s"'”’)*_`]*(?:$|\n)/u;
+const NOTHING_FAILED =
+  /\b(?:0|no|none|zero|nothing|never|without|any)\s+(?:\w+\s+){0,2}(?:fail\w*|errors?)/giu;
+const WHAT_FAILS = String.raw`\b(?:deploy(?:ment)?|build|merge|push|install|migration|publish|release|upload|update|rollback|restart|sign-?in|login|job|run|checks?|CI|suite|tests?)\s+(?:(?:has|have|is|are|still|just|also|then|now)\s+){0,2}`;
+const BEFORE_THE_FIX = String.raw`\s+(?:before(?=\s*(?:$|[.,;:)]|(?:the|this|my|our)\s+(?:fix|change|patch|update)\b))|without|earlier|at\s+first|the\s+same|as\s+(?:expected|intended|before)|and\s+(?:is|was|now|then)\s+(?:fixed|passed|passes)|(?:on|with)\s+(?:the\s+)?["'\x60]?(?:origin\/)?(?:main|master|base|upstream|old|previous|original|unpatched|unchanged)\b)`;
+const FAILED_NOW = new RegExp(
+  [
+    `${WHAT_FAILS}(?:failed|failing|broke|crashed)\\b(?!${BEFORE_THE_FIX})`,
+    `${WHAT_FAILS}fails?\\b(?!${BEFORE_THE_FIX}|\\s+(?:when|if|until|unless)\\b)`,
+    String.raw`\bstill\s+(?:fail\w*|broken|blocked)`,
+    String.raw`\b(?:I|we)\s+(?:could\s*n(?:o|['’])t|can(?:no|['’])t|was\s*n(?:o|['’])t\s+able\s+to|am\s+unable\s+to|am\s+blocked|am\s+stuck)\b`,
+    String.raw`\b(?:I|we)['’](?:m|re)\s+(?:unable\s+to|blocked|stuck)\b`,
+    String.raw`\bblocked\s+(?:on|by)\b`,
+  ].join("|"),
+  "iu",
+);
+const NEEDS_A_YES =
+  /\bplease\s+(?:approve|confirm|decide|choose|pick|review|answer|reply|tell\s+me|let\s+me\s+know)\b|\blet\s+me\s+know\s+(?:if|whether|which|what|when|how)\b|\b(?:needs?|awaits?|requires?|wants?)\s+(?!no\b)(?:\w+\s+){0,2}(?:approval|permission|confirmation|decision|go-ahead|sign-?off)\b/iu;
+const openSignalOf = (report: string) =>
+  ASKS_SOMETHING.test(report)
+    ? "asks_something"
+    : NEEDS_A_YES.test(report)
+      ? "needs_a_yes"
+      : FAILED_NOW.test(report.replace(NOTHING_FAILED, " "))
+        ? "reports_a_failure"
+        : undefined;
+
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
 const needsDecisionPatterns = new Map<string, RegExp>();
@@ -92,11 +119,12 @@ const isAutoBotReplyUserMessage = (message: {
 export interface SubstantiveRunExtraction {
   readonly substantiveCompletedAt: string | null;
   readonly finalReportText: string;
+  readonly unclearFollowUp?: true;
 }
 
 /**
- * Finds the last substantive (non-`/compact`, non-auto-reply-ack) completed run's timestamp and
- * assistant report text so idle compaction never hides a worker's real report or resets the quiet clock.
+ * The worker's newest report, past `/compact` runs. A turn a Bot's automatic answer started counts
+ * too, and the last report before such turns comes along, so neither hides the other.
  */
 export const extractLastSubstantiveReport = (
   runs: ReadonlyArray<{
@@ -144,13 +172,30 @@ export const extractLastSubstantiveReport = (
     };
   }
 
+  let followUp: { readonly completedAt: string | null; readonly text: string } | undefined;
+  const withFollowUp = (earlier: string | undefined, later: string) =>
+    [earlier ?? "", later].join("\n\n").trim();
   for (const run of completedRuns) {
     const starter =
       (run.userMessageId != null ? userMsgById.get(run.userMessageId) : undefined) ??
       userMsgByRun.get(run.id);
     if (starter !== undefined && isCompactUserMessage(starter)) continue;
-    if (starter !== undefined && isAutoBotReplyUserMessage(starter)) continue;
     const texts = assistantTextByRun.get(run.id) ?? [];
+    if (starter !== undefined && isAutoBotReplyUserMessage(starter)) {
+      followUp = {
+        completedAt: followUp === undefined ? run.completedAt : followUp.completedAt,
+        text: withFollowUp(texts.at(-1), followUp?.text ?? ""),
+      };
+      continue;
+    }
+    if (followUp !== undefined) {
+      if (texts.length === 0) continue;
+      return {
+        substantiveCompletedAt: followUp.completedAt,
+        finalReportText: withFollowUp(texts.at(-1), followUp.text),
+        unclearFollowUp: true,
+      };
+    }
     if (texts.length > 0) {
       return {
         substantiveCompletedAt: run.completedAt,
@@ -168,7 +213,15 @@ export const extractLastSubstantiveReport = (
     };
   }
 
-  // Every completed run was `/compact` or an auto-reply ack; fall back to the newest completed run.
+  if (followUp !== undefined) {
+    return {
+      substantiveCompletedAt: followUp.completedAt,
+      finalReportText: followUp.text,
+      unclearFollowUp: true,
+    };
+  }
+
+  // Every completed run was `/compact`; fall back to the newest completed run.
   const newest = completedRuns[0]!;
   const fallbackAssistant = [...messages]
     .reverse()
@@ -329,6 +382,17 @@ export const evaluateTier0 = (
         matchedSignal: pattern.label,
       };
     }
+  }
+
+  const openSignal =
+    openSignalOf(report) ?? (candidate.unclearFollowUp === true ? "unclear_follow_up" : undefined);
+  if (openSignal !== undefined) {
+    return {
+      action: "gray",
+      tier: 0,
+      reason: `gray:${openSignal}`,
+      matchedSignal: openSignal,
+    };
   }
 
   return {
