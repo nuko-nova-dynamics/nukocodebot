@@ -139,6 +139,14 @@ describe("turnMemory hygiene", () => {
     );
     expect(alex).toBe("- Deploy the docs site ended.");
     expect(TURN_RECALL_FRAME.aboutOwner()).toBe("About Alex:\n");
+    for (const line of [
+      'Linked worker\'s turn completed. Read it with t3_thread_read using threadId "worker-1".',
+      "Linked worker replied and is still working. It is waiting on a delegated task and a background command. It replied to your message.",
+      "Linked worker replied and is still working. It replied to a message Alex typed in the worker’s thread.",
+      "Linked worker requested a user-only approval.",
+    ]) {
+      expect(turnRecallQuery(wake(line))).toBe("");
+    }
 
     const restore = swapNukoOwner({ name: "Riley", pronouns: "they" });
     try {

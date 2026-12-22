@@ -10,7 +10,6 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { ownerWords } from "../owner.ts";
 import { maskActivityText } from "./masking.ts";
 import {
-  checkAlreadyHandledFromCacheOnly,
   runFleetAlreadyHandledCheck,
   type AlreadyHandledCandidateSummary,
   type AlreadyHandledCheckResult,
@@ -193,6 +192,7 @@ const runBoundedFleetCheck = Effect.fn("AlreadyHandledHooks.runBoundedFleetCheck
     runFleetAlreadyHandledCheck(sqlOpt.value, scopeOpt.value, {
       topic,
       mode: "full",
+      modelMustConfirm: true,
       ...(excludeThreadIds === undefined || excludeThreadIds.size === 0
         ? {}
         : { excludeThreadIds }),
@@ -207,38 +207,6 @@ const runBoundedFleetCheck = Effect.fn("AlreadyHandledHooks.runBoundedFleetCheck
     return null;
   }
   return Exit.isSuccess(timed.value) ? timed.value.value : null;
-});
-
-/**
- * Cache-only (<1 ms, zero network/model) advisory block appended to Bot turns (both owner
- * messages and routine/watch wakes) only when cached fleet activity matches the topic.
- * Returns `null` when no match exists, cache is empty, or an error occurs so prompts stay
- * byte-identical everywhere else.
- */
-export const nukoAlreadyHandledTurnNote = Effect.fn("AlreadyHandledHooks.turnNote")(function* (
-  sql: SqlClient.SqlClient | undefined,
-  topic: string,
-  nowMs?: number,
-): Effect.fn.Return<string | null> {
-  if (sql === undefined) return null;
-  const trimmed = topic.trim();
-  if (trimmed.length < MIN_HOOK_TOPIC_CHARS) return null;
-  const result = yield* checkAlreadyHandledFromCacheOnly(sql, {
-    topic: trimmed,
-    ...(nowMs === undefined ? {} : { nowMs }),
-  }).pipe(Effect.catchCause(() => Effect.succeed(null)));
-  if (!isPositiveMatch(result)) return null;
-
-  const owner = ownerWords();
-  const statusPhrase =
-    result.verdict === "in_progress" ? "an active thread for this" : "already handled this";
-  return [
-    "",
-    "",
-    `[Already-handled check (cached, advisory only): ${owner.Name} may have ${statusPhrase}.`,
-    formatUntrustedMatchBlock(result.matched),
-    `Verify with t3_bot_already_handled before duplicating work, launching a thread, or posting a card to ${owner.name}.]`,
-  ].join("\n");
 });
 
 const buildRefusalMessage = (
