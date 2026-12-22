@@ -238,7 +238,11 @@ export function RoutineApprovalCard(props: {
           </View>
         </>
       ) : (
-        <Text className="font-sans text-xs text-foreground-muted">{status}</Text>
+        <Text
+          className={cn("font-sans text-foreground-muted", bare ? "px-1 text-base" : "text-xs")}
+        >
+          {status}
+        </Text>
       )}
     </Card>
   );

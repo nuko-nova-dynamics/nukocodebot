@@ -28,7 +28,8 @@ import { NukoSaidLine } from "./NukoSaidLine";
 import { RoutineApprovalCard } from "../botChat/NukoBotActionRow";
 import { nukoShowRoutine } from "../routines/routineFocus";
 import { askLater, askTurns } from "./askTurns";
-import { askWay } from "./askWay";
+import { askRequest, askWay } from "./askWay";
+import { heldRoutineAsk, type RoutineAsk, routineAsk } from "./routineAsk";
 import { askKey, useBotDesk } from "./useBotDesk";
 import { useReadyChat } from "./useReadyChat";
 
@@ -49,7 +50,7 @@ const LEAVE = FadeOut.duration(80).reduceMotion(ReduceMotion.System);
 const threadOf = (thread: Shell) => scopeThreadRef(thread.environmentId, thread.id);
 
 function noteNext(item: Item) {
-  const request = item.questionId ?? item.proposalId ?? heldRequest(item)?.requestId;
+  const request = askRequest(item) ?? heldRequest(item)?.requestId;
   if (request !== undefined) tapRequest(request);
 }
 
@@ -71,6 +72,33 @@ function BotCard(props: { readonly children: ReactNode }) {
     >
       {props.children}
     </Animated.View>
+  );
+}
+
+function RoutineAskCard(props: { readonly bot: Shell; readonly now: RoutineAsk }) {
+  const gt = useGT();
+  const { bot, now } = props;
+  const [shown, setShown] = useState(now);
+  const { ask, newer } = heldRoutineAsk(shown, now);
+  return (
+    <BotCard>
+      <RoutineApprovalCard
+        bare
+        environmentId={bot.environmentId}
+        event={ask}
+        onOpen={() => nukoShowRoutine(threadOf(bot), ask.routineId)}
+      />
+      {newer ? (
+        <Button
+          fullWidth
+          tone="secondary"
+          label={gt({
+            context: "button: another request came in the same row; show it instead of this one",
+          })`Show the newer one`}
+          onPress={() => setShown(now)}
+        />
+      ) : null}
+    </BotCard>
   );
 }
 
@@ -115,18 +143,8 @@ function AskCard(props: {
         />
       </BotCard>
     );
-  const routineId = item.routine?.id;
-  if (item.routine !== undefined && routineId !== undefined)
-    return (
-      <BotCard>
-        <RoutineApprovalCard
-          bare
-          environmentId={item.bot.environmentId}
-          event={{ routineId, title: item.routine.title, requestedAt: item.since }}
-          onOpen={() => nukoShowRoutine(threadOf(item.bot), routineId)}
-        />
-      </BotCard>
-    );
+  const routine = routineAsk(item);
+  if (routine !== null) return <RoutineAskCard bot={item.bot} now={routine} />;
   const ownWords = (writeAnswer: (() => void) | null) =>
     writeAnswer === null ? null : (
       <View className="-mt-1 -mb-2 items-center">

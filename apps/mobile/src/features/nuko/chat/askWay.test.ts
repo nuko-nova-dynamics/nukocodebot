@@ -3,7 +3,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { EnvironmentId, ScheduledTaskId, ThreadId } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
 
-import { askWay } from "./askWay";
+import { askRequest, askWay } from "./askWay";
 
 type Item = DeskItem<EnvironmentThreadShell>;
 
@@ -42,6 +42,12 @@ it("answers a routine on its card, and opens work on another computer where it r
   expect(askWay(item("routine", { routine }))).toEqual({ kind: "answer" });
   const work = { id: "w", title: "Far away", thread };
   expect(askWay(item("work", { work }))).toEqual(thereabouts);
+});
+
+it("names the request a routine's buttons wait on, so going to it wakes them", () => {
+  const routine = { title: "Every minute", id: routineId };
+  expect(askRequest(item("routine", { routine: { ...routine, requestId: "r" } }))).toBe("r");
+  expect(askRequest(item("routine", { routine }))).toBe(routineId);
 });
 
 it("answers a Bot's question card and proposal on their cards", () => {

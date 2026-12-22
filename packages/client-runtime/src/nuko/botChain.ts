@@ -206,7 +206,11 @@ export interface NukoNeedsYouItem<T> {
   /** For `tools`, one item per Bot: how many of its own skills and tools need the user. */
   readonly toolsCount?: number;
   /** The routine that waits, for `routine`. */
-  readonly routine?: { readonly title: string; readonly id?: ScheduledTaskId };
+  readonly routine?: {
+    readonly title: string;
+    readonly id?: ScheduledTaskId;
+    readonly requestId?: string;
+  };
   /** When the request or message arrived; the thread's last change when the shell has no time. */
   readonly since: string;
   /** The Bot's question to the user about its worker's approval. */
@@ -346,7 +350,11 @@ export function nukoNeedsYou<T extends EnvironmentThreadShell>(
       bot,
       worker: null,
       kind: "routine",
-      routine: { title: approval.title, id: approval.taskId },
+      routine: {
+        title: approval.title,
+        id: approval.taskId,
+        ...(approval.requestId === undefined ? {} : { requestId: approval.requestId }),
+      },
       since: approval.requestedAt,
     });
   }

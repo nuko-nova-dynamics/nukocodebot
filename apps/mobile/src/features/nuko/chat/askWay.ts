@@ -5,6 +5,14 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 
 type Item = DeskItem<EnvironmentThreadShell>;
 
+export const askRequest = (item: Item): string | undefined =>
+  item.questionId ??
+  item.proposalId ??
+  item.approval?.requestId ??
+  item.requestId ??
+  item.routine?.requestId ??
+  item.routine?.id;
+
 export type AskWay =
   | { readonly kind: "answer" }
   | { readonly kind: "chat" }
