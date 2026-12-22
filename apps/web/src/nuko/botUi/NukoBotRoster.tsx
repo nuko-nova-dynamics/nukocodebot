@@ -268,10 +268,14 @@ export function NukoBotRoster(props: {
   /** A still tile ahead of the pinned Bots that never takes part in pin reordering. */
   pinnedLead?: ReactNode;
   oneList?: boolean;
+  speaking?: ReadonlySet<string>;
 }) {
   const gt = useGT();
   const tiles = props.oneList !== true;
   const { roster, canEdit } = props;
+  const asking = (entries: ReadonlyArray<Entry>) =>
+    entries.filter((entry) => props.speaking?.has(entry.key));
+  const hiddenAsking = asking(roster.hidden);
   const reduceMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const { pinThread, reorderPinnedThread } = useThreadActions();
   const [activeKey, setActiveKey] = useState<string | null>(null);
@@ -616,7 +620,9 @@ export function NukoBotRoster(props: {
                 onContextMenu={(event) => void onSectionContextMenu(event, section.id)}
               />
               <DropList container={container} label={section.name} highlight={crossDrop(container)}>
-                {canEdit && section.collapsed ? null : section.entries.length === 0 ? (
+                {canEdit && section.collapsed ? (
+                  list(container, asking(section.entries))
+                ) : section.entries.length === 0 ? (
                   <EmptyDrop />
                 ) : (
                   list(container, section.entries)
@@ -649,9 +655,9 @@ export function NukoBotRoster(props: {
               count={roster.hidden.length}
               onToggle={() => setShowHidden(!showHidden)}
             />
-            {showHidden ? (
-              <ul className="flex flex-col gap-px opacity-70">
-                {roster.hidden.map((entry) => (
+            {showHidden || hiddenAsking.length > 0 ? (
+              <ul className={cn("flex flex-col gap-px", showHidden && "opacity-70")}>
+                {(showHidden ? roster.hidden : hiddenAsking).map((entry) => (
                   <DraggableBot key={entry.key} id={entry.key}>
                     {props.render.bot(entry, false)}
                   </DraggableBot>

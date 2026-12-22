@@ -733,6 +733,12 @@ describe("Bots-first layout", () => {
     const row = page.getByRole("button", { name: /Scout/ });
     await expect.element(row.getByText(QUESTION)).toBeVisible();
     expect(speaking()).toHaveLength(1);
+    const rows = [...document.querySelectorAll<HTMLElement>("[data-nuko-bot-key]")];
+    expect(rows.map((bot) => bot.dataset.nukoBotKey?.split(":").at(-1))).toEqual([
+      "bot-layout",
+      "bot-asking",
+    ]);
+    expect(new Set(rows.map((bot) => bot.offsetHeight)).size).toBe(1);
     await userEvent.click(row);
     await vi.waitFor(() => expect(router.state.location.pathname).toContain("bot-asking"));
     await expect.element(page.getByText(QUESTION).first()).toBeVisible();
