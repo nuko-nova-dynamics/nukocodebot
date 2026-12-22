@@ -235,6 +235,18 @@ it.layer(layerTest)("PiDriver workspace discovery", (it) => {
 });
 
 it.layer(layerTest)("PiDriver maintenance", (it) => {
+  // nuko: callers check for these before the text generation module loads.
+  it.effect("offers the tool-free operations", () =>
+    Effect.gen(function* () {
+      const { spawner } = yield* makePiSpawner();
+      const { textGeneration } = yield* create({}, false).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      assert.isDefined(textGeneration.generateDayReview);
+      assert.isDefined(textGeneration.generateStandbySummary);
+    }),
+  );
+
   // Arch-style packages ship Pi's standalone release under /usr/lib and launch it from a
   // /usr/bin wrapper script; that build refuses `pi update --self`.
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(

@@ -1349,6 +1349,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       orchestrationAdapter,
       textGeneration: yield* makeLazyProviderTextGeneration({
         driver: DRIVER_KIND,
+        nukoIsolation: "none", // nuko:
         load: Effect.promise(() => import("./textGeneration.ts")).pipe(
           Effect.flatMap(({ makeAcpRegistryTextGeneration }) =>
             makeAcpRegistryTextGeneration({

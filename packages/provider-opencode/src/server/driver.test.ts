@@ -195,6 +195,27 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
     }),
   );
 
+  // nuko: the nightly day review and the RSI verifier look for this before anything loads.
+  it.effect("offers the day review's tool-free call and runs it on the OpenCode 2 server", () =>
+    Effect.gen(function* () {
+      const instance = yield* create({}, noHttp);
+      yield* Effect.yieldNow;
+      yield* instance.snapshot.refresh;
+      serverStarts.length = 0;
+      const generateDayReview = instance.textGeneration.generateDayReview;
+      assert.isDefined(generateDayReview);
+      yield* Effect.flip(
+        generateDayReview!({
+          cwd: process.cwd(),
+          prompt: "Review the day.",
+          modelSelection: { instanceId: instance.instanceId, model: "opencode/big-pickle" },
+        }),
+      );
+      assert.deepStrictEqual(serverStarts, ["start"]);
+      assert.isUndefined(instance.textGeneration.generateStandbySummary);
+    }),
+  );
+
   it.effect.each([
     { version: "2.3.0", enabled: false, config: '{"compaction":{"auto":true}}' },
     { version: "2.3.1", enabled: true, config: '{"compaction":{"background":false}}' },
