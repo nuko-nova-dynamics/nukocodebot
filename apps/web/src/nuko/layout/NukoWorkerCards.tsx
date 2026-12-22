@@ -29,7 +29,7 @@ function useStatusLabel(status: WorkerStatus): string {
   const gt = useGT();
   switch (status) {
     case "needsYou":
-      return gt({ context: "a worker thread's status" })`Needs you`;
+      return gt({ context: "a worker thread's status: it waits for an answer" })`Waiting`;
     case "working":
       return gt({ context: "a worker thread's status" })`Working`;
     case "failed":
@@ -198,6 +198,7 @@ export function NukoWorkerCards(props: { threadRef: ScopedThreadRef }) {
   const [endedOpen, setEndedOpen] = useState(false);
   const active = workersInView(board);
   const ended = nukoEndedWorkers(board.done).rest;
+  if (active.length === 0 && ended.length === 0) return null;
   return (
     <section
       aria-label={gt`Workers`}
