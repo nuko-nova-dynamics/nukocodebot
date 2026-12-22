@@ -3,8 +3,9 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { useGT } from "gt-react";
 import type { ReactNode } from "react";
 
+import { useAskLine } from "./useAskLine";
+
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
-import { useStatement } from "~/nuko/desk/DeskCard";
 
 export interface BotAsk {
   readonly first: DeskItem<EnvironmentThreadShell>;
@@ -47,7 +48,7 @@ function Bubble(props: BubbleProps & { readonly text: string; readonly others: s
 export function NukoAskingBot(props: BubbleProps & { readonly ask: BotAsk }) {
   const gt = useGT();
   const { ask, ...bubble } = props;
-  const statement = useStatement(ask.first);
+  const statement = useAskLine(ask.first);
   return (
     <Bubble
       {...bubble}

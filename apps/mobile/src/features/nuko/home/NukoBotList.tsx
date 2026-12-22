@@ -15,7 +15,7 @@ import { ThreadListSectionDivider } from "../../threads/thread-list-items";
 import { type BotAsk, asksByBot } from "./botAsks";
 import { nukoBotRowView } from "./botHomeView";
 import { type NukoBotSpeech, NukoBotMessageRow, NukoRosterSectionHeader } from "./NukoBotHome";
-import { useDecisionStatement } from "./useDecisionStatement";
+import { useAskLine } from "./useAskLine";
 import { useNukoBotRoster } from "./useNukoBotRoster";
 import { useNukoDecisions } from "./useNukoDecisions";
 import { useSteadyOrder } from "./useSteadyOrder";
@@ -28,7 +28,7 @@ const EMPTY_LINE = "\u00a0";
 
 function AskingBotRow(props: RowProps & { readonly ask: BotAsk }) {
   const { ask, ...row } = props;
-  const statement = useDecisionStatement(ask.first);
+  const statement = useAskLine(ask.first);
   return <NukoBotMessageRow {...row} speech={{ text: statement || EMPTY_LINE, more: ask.more }} />;
 }
 

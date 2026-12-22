@@ -11,6 +11,7 @@ import Animated, {
   ZoomOut,
 } from "react-native-reanimated";
 
+import { NUKO_GLASS_THEME_ID } from "@t3tools/shared/themePalettes";
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import * as Dialog from "../../../components/ui/Dialog";
@@ -27,6 +28,7 @@ import { THREAD_LIST_ROW_CONTENT_CLASS_NAME } from "../../threads/thread-list-ro
 import { BotAvatar } from "../../bots/BotAvatar";
 import { botRowAppearance } from "../../bots/bot-row-appearance";
 import type { HomeBotRow } from "../../bots/homeBots";
+import { useAppearancePreferences } from "../../settings/appearance/AppearancePreferencesProvider";
 import { NukoStandbyRowLabel } from "../standby/NukoStandbyChat";
 import { type BotAvatarStatus, botProgressLine } from "@t3tools/client-runtime/state/bot-avatar";
 import { useBotAvatarReaction } from "../../bots/useBotAvatarReaction";
@@ -321,6 +323,8 @@ function SpeakingRow(props: {
   readonly others: string | null;
 }) {
   const { bot, speech, others } = props;
+  const { themeId, themeAppearance } = useAppearancePreferences();
+  const onLightGlass = themeId === NUKO_GLASS_THEME_ID && themeAppearance === "light";
   return (
     <>
       <View className="w-12 items-center">
@@ -332,7 +336,12 @@ function SpeakingRow(props: {
           live
         />
       </View>
-      <View className="min-w-0 flex-1 rounded-[22px] rounded-bl-md bg-foreground/15 px-4 py-2">
+      <View
+        className={cn(
+          "min-w-0 flex-1 rounded-[22px] rounded-bl-md px-4 py-2",
+          onLightGlass ? "bg-white/75" : "bg-foreground/15",
+        )}
+      >
         <View className="flex-row items-baseline gap-2">
           <Text
             className="min-w-0 shrink font-t3-medium text-sm text-foreground/80"
@@ -379,12 +388,12 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
   const { greeting, greet } = useBotPressGreet();
   const sidebar = props.pane === "sidebar";
   const appearance = botRowAppearance(props.pane, props.selected);
-  const view = nukoBotRowView(props.row);
+  const botsFirst = useNukoLayout().layout === "conversations";
+  const view = nukoBotRowView(props.row, botsFirst ? 0 : undefined);
   const markText = useMarkText(view.mark);
   const failedText = useFailedWorkersText(view.unseenFailedWorkers);
   const previewText = usePreviewText(view);
   const doing = useDoingText(props.row);
-  const botsFirst = useNukoLayout().layout === "conversations";
   const work = botsFirst && view.mark === null ? (props.row.nuko?.working ?? []) : [];
   const title = bot.botConfig?.title;
   // At the largest text sizes the name needs the whole line; the title stays in the label.
@@ -436,7 +445,7 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
           className={cn(
             THREAD_LIST_ROW_CONTENT_CLASS_NAME,
             "min-h-[68px] flex-row items-center gap-3",
-            speech === undefined ? "py-2.5" : "py-0.5",
+            speech === undefined ? "py-2.5" : "py-1.5",
             sidebar && "px-3",
           )}
         >
