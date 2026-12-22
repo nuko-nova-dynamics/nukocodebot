@@ -17,7 +17,9 @@ import {
   upsertLiveEvalCase,
 } from "../rsi/store.ts";
 import * as BotMemory from "./BotMemory.ts";
+import { reconcileOwnerMemoryCorrection } from "./corrections.ts";
 import type { MemoryEngine } from "./engines.ts";
+import { nearDuplicate } from "./hygiene.ts";
 import {
   attachMemoryControlStore,
   clearForgetTombstonesForClaim,
@@ -44,9 +46,6 @@ const forgotten = "The greenhouse alarm calls extension 4410 after 9 PM.";
 const similar = "The greenhouse alarm calls extension 4420 after 9 PM.";
 const related = "The greenhouse alarm calls another extension after dark.";
 
-const saysSame = (a: string, b: string) =>
-  a.toLowerCase().replace(/\.$/u, "") === b.toLowerCase().replace(/\.$/u, "");
-
 const engineHolding = (held: Array<string>): MemoryEngine => ({
   name: "hindsight",
   recall: () => Effect.succeed({ groups: [], down: false, unavailable: [] }),
@@ -55,7 +54,7 @@ const engineHolding = (held: Array<string>): MemoryEngine => ({
       const lines = memory === "own" ? held.map(parseScopedMemory) : [];
       const candidates = lines.map(({ scope, body }) => ({
         scope,
-        sameWords: saysSame(body, parseScopedMemory(quote).body),
+        sameWords: nearDuplicate(body, parseScopedMemory(quote).body),
       }));
       const named =
         options?.resolveQuote === undefined
@@ -64,7 +63,7 @@ const engineHolding = (held: Array<string>): MemoryEngine => ({
       if (named.kind === "stop") return { retired: [], failure: named.failure };
       const retired = lines.filter(
         ({ scope, body }) =>
-          saysSame(body, parseScopedMemory(named.text).body) &&
+          nearDuplicate(body, parseScopedMemory(named.text).body) &&
           scopesEqualForRetire(scope, parseScopedMemory(named.text).scope),
       );
       for (const line of retired) held.splice(lines.indexOf(line), 1);
@@ -78,6 +77,7 @@ const withStores = <A, E>(
     readonly held: Array<string>;
     readonly forget: (line: string) => ReturnType<BotMemory.BotMemory["Service"]["forget"]>;
     readonly warnings: ReadonlyArray<string>;
+    readonly memory: BotMemory.BotMemory["Service"];
   }) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* () {
@@ -97,6 +97,7 @@ const withStores = <A, E>(
       forget: (line) =>
         memory.forget(botId, line, "The extension changed.", { quoteMayOmitScope: true }),
       warnings,
+      memory,
     }).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
   }).pipe(
     Effect.ensuring(
@@ -242,12 +243,22 @@ const sentences = [
   "Do not deploy the greenhouse app on Fridays.",
   "Call Robin Alvarez after 9 PM.",
   "greenhouse alarm",
+  "The greenhouse alarm.",
   "Greenhouse alarm",
   `North: ${"The irrigation controller waters bed seven at dawn and bed nine at dusk. ".repeat(8)}Ask Robin.`,
   "https://example.com/alarm/greenhouse",
 ];
-const lines = [undefined, "Main alarm", "Backup alarm"].flatMap((service) =>
-  sentences.map((text) => (service === undefined ? text : `[Scope: service=${service}] ${text}`)),
+const endings = ["4420.", "4420", "44201", "44201.", "4410.", "4410 east"];
+const atLimits = [280, 380, 500].flatMap((limit) => {
+  const start = `${limit}: ${"The orchard pump has a long description here. ".repeat(12)}`;
+  const end = " extension ";
+  const base = `${start.slice(0, limit - end.length - "4420.".length - 1)}x${end}`;
+  return endings.map((ending) => `${base}${ending}`);
+});
+const allLines = [undefined, "Main alarm", "Backup alarm"].flatMap((service) =>
+  [...sentences, ...atLimits].map((text) =>
+    service === undefined ? text : `[Scope: service=${service}] ${text}`,
+  ),
 );
 
 const randomFrom = (seed: number) => {
@@ -259,12 +270,18 @@ const randomFrom = (seed: number) => {
   return { next, pick: <T>(from: ReadonlyArray<T>): T => from[next(from.length)]! };
 };
 
+const storedTexts = (payload: RsiLiveEvalPayload): ReadonlyArray<string> =>
+  payload.kind === "memory_recall"
+    ? [payload.query, ...payload.candidates.map(({ text }) => text)]
+    : [];
+
 const tables = ["nuko_rsi_live_eval_cases", "nuko_memory_recall_stats"] as const;
 
 const generatedForgets = (seed: number, copies: boolean) =>
   withStores(({ sql, held, forget }) =>
     Effect.gen(function* () {
       const steps = randomFrom(seed);
+      const lines = allLines.filter(() => steps.next(5) === 0);
       const stored = randomFrom(seed + 50_000);
       held.push(...lines.filter(() => steps.next(3) === 0));
       for (const [index, claim] of lines.entries()) {
@@ -285,14 +302,22 @@ const generatedForgets = (seed: number, copies: boolean) =>
         `;
       }
       const rowsOf = Effect.fnUntraced(function* () {
-        const cases = yield* caseIds(sql);
-        const mine = yield* statLines(sql, botId);
-        const others = yield* statLines(sql, otherBot);
-        return [
-          ...cases,
-          ...mine.map((line) => `${botId}|${line}`),
-          ...others.map((line) => `${otherBot}|${line}`),
-        ];
+        const cases = yield* sql<{ id: string; bot: string; payload: string }>`
+          SELECT id, bot_thread_id AS bot, payload_json AS payload FROM nuko_rsi_live_eval_cases
+        `;
+        const stats = yield* sql<{ id: string; bot: string; text: string }>`
+          SELECT claim_hash AS id, bot_thread_id AS bot, claim_text AS text
+          FROM nuko_memory_recall_stats
+        `;
+        return new Map([
+          ...cases.map(({ id, bot, payload }) => {
+            const stored = JSON.parse(payload) as ReturnType<typeof recallCase>;
+            return [`case ${id}`, { bot, stored: storedTexts(stored) }] as const;
+          }),
+          ...stats.map(
+            ({ id, bot, text }) => [`stat ${bot} ${id}`, { bot, stored: [text] }] as const,
+          ),
+        ]);
       });
       const seen: Array<unknown> = [];
       let refused: string | undefined;
@@ -325,38 +350,38 @@ const generatedForgets = (seed: number, copies: boolean) =>
             const payload = question
               ? recallCase(line.slice(0, 280), "Bed nine is dry.")
               : recallCase("What is new?", "Bed nine is dry.", line.slice(0, 380));
-            yield* addCase(sql, bot, `${bot}|${line}`, payload);
+            yield* addCase(sql, bot, `${bot} ${lines.indexOf(line)}`, payload);
             yield* addStats(sql, bot, line);
           }
         }
 
         const before = yield* rowsOf();
-        const { forgotten: retired, unavailable } = yield* forget(quote);
-        const after = new Set(yield* rowsOf());
+        const { forgotten: retired, unavailable, copyNotices } = yield* forget(quote);
+        const after = yield* rowsOf();
 
         const rules = listActiveControlRules(botId, { modes: ["forget"] });
-        const hidden = lines.filter((line) => isClaimSuppressedByControlRules(rules, line));
-        const hiddenRows = new Set(
-          hidden.flatMap((line) => [`${botId}|${line}`, `${botId}|${line.slice(0, 500)}`]),
+        const isHidden = (text: string) => isClaimSuppressedByControlRules(rules, text);
+        const hidden = lines.filter(isHidden);
+        const wrong = [...before].filter(
+          ([id, row]) => !after.has(id) && (row.bot !== botId || !row.stored.some(isHidden)),
         );
-        const deleted = before.filter((row) => !after.has(row));
-        expect(deleted.filter((row) => !hiddenRows.has(row))).toEqual([]);
-        const { body, scope } = parseScopedMemory(quote);
-        const sameFact = lines.filter((line) => {
-          const other = parseScopedMemory(line);
-          return (
-            other.body === body &&
-            (scope === undefined ||
-              other.scope === undefined ||
-              scopesEqualForRetire(scope, other.scope))
+        expect(wrong).toEqual([]);
+        if (unavailable.length === 0 && copyNotices === undefined) {
+          const { body, scope } = parseScopedMemory(quote);
+          const left = [...after.values()].filter(
+            (row) =>
+              row.bot === botId &&
+              row.stored.some((text) => {
+                const other = parseScopedMemory(text);
+                return (
+                  other.body === body &&
+                  (scope === undefined ||
+                    other.scope === undefined ||
+                    scopesEqualForRetire(scope, other.scope))
+                );
+              }),
           );
-        });
-        if (unavailable.length === 0) {
-          const left = sameFact.flatMap((line) => [
-            `${botId}|${line}`,
-            `${botId}|${line.slice(0, 500)}`,
-          ]);
-          expect(left.filter((row) => after.has(row))).toEqual([]);
+          expect(left).toEqual([]);
         }
         const knowledge = yield* sql`
           SELECT id, status FROM nuko_rsi_knowledge ORDER BY id
@@ -396,16 +421,16 @@ it.effect.each([{ word: "greenhouse" }, { word: "irrigation controller" }])(
         yield* addCase(sql, botId, "mentions", recallCase("alarm phone", mentions));
         yield* addStats(sql, botId, `${word}.`, mentions);
 
-        expect((yield* forget(word)).unavailable).toEqual([
+        expect((yield* forget(word)).copyNotices).toEqual([
           "Forgotten, but other copies that mention it, kept for evaluation or recall statistics, were not deleted because the text is too general; quote the whole line to delete its copies.",
         ]);
 
         expect(yield* caseIds(sql)).toEqual(["mentions"]);
         expect(yield* statLines(sql, botId)).toEqual([mentions]);
-        expect((yield* forget(word)).unavailable).toHaveLength(1);
-        expect((yield* forget(mentions)).unavailable).toEqual([]);
+        expect((yield* forget(word)).copyNotices).toHaveLength(1);
+        expect(yield* forget(mentions)).toEqual({ forgotten: [], unavailable: [] });
         expect(yield* caseIds(sql)).toEqual([]);
-        expect((yield* forget(word)).unavailable).toEqual([]);
+        expect(yield* forget(word)).toEqual({ forgotten: [], unavailable: [] });
       }),
     ),
 );
@@ -420,6 +445,67 @@ it.effect("keeps longer lines when the engine writes a general word with a capit
       expect((yield* forget("greenhouse")).forgotten).toHaveLength(1);
 
       expect(yield* caseIds(sql)).toEqual(["mentions"]);
+    }),
+  ),
+);
+
+it.effect("does not mention copies when the engine's own line was the only one", () =>
+  withStores(({ sql, held, forget }) =>
+    Effect.gen(function* () {
+      held.push("The greenhouse alarm.");
+      yield* addCase(sql, botId, "only", recallCase("alarm phone", "The greenhouse alarm."));
+
+      const receipt = yield* forget("greenhouse alarm");
+
+      expect(receipt.forgotten).toHaveLength(1);
+      expect(receipt.copyNotices).toBeUndefined();
+      expect(yield* caseIds(sql)).toEqual([]);
+      const rules = listActiveControlRules(botId, { modes: ["forget"] });
+      expect(rules.map(({ rawClaim }) => rawClaim)).toEqual([
+        "greenhouse alarm",
+        "The greenhouse alarm.",
+      ]);
+    }),
+  ),
+);
+
+it.effect("marks an owner's correction as handled when only the copies could not be deleted", () =>
+  withStores(({ sql, held, memory }) =>
+    Effect.gen(function* () {
+      const wrong = "Run cua.getState() before browser actions and select the ops@ Chrome profile.";
+      held.push(wrong);
+      yield* addCase(sql, botId, "line", recallCase("browser", wrong));
+      yield* sql.unsafe(
+        "CREATE TRIGGER refuse BEFORE DELETE ON nuko_rsi_live_eval_cases BEGIN SELECT RAISE(ABORT, 'refused'); END",
+      );
+      let recalls = 0;
+      const correct = reconcileOwnerMemoryCorrection({
+        botThreadId: botId,
+        messageText:
+          "ops@ Chrome is only for Google, YouTube and Gmail on the laptop; for Clerk use Ardia.",
+        messageId: "forgotten-copies-correction",
+        mappings: [],
+        memory: {
+          recall: () =>
+            Effect.sync(() => {
+              recalls += 1;
+              return {
+                matches: held.map(
+                  (text) => ({ engine: "hindsight", memory: "own", text }) as const,
+                ),
+              };
+            }),
+          forget: memory.forget,
+          remember: () => Effect.void,
+          share: () => Effect.void,
+        },
+      });
+
+      expect((yield* correct).retired).toEqual([wrong]);
+      expect(yield* caseIds(sql)).toEqual(["line"]);
+      const handled = recalls;
+      expect((yield* correct).applied).toBe(false);
+      expect(recalls).toBe(handled);
     }),
   ),
 );
@@ -491,8 +577,8 @@ it.effect("leaves lines that only mention a forgotten word", () =>
       yield* addCase(sql, botId, "mentions", recallCase("alarm phone", similar));
       yield* addStats(sql, botId, similar);
 
-      expect((yield* forget("alarm")).unavailable).toHaveLength(1);
-      expect((yield* forget("4420")).unavailable).toEqual([]);
+      expect((yield* forget("alarm")).copyNotices).toHaveLength(1);
+      expect((yield* forget("4420")).copyNotices).toBeUndefined();
 
       expect(yield* caseIds(sql)).toEqual(["mentions"]);
       expect(yield* statLines(sql, botId)).toEqual([similar]);
@@ -555,6 +641,43 @@ it.effect.each([{ cutAt: 280 }, { cutAt: 380 }, { cutAt: 500 }])(
     ),
 );
 
+it.effect.each([{ cutAt: 280 }, { cutAt: 380 }, { cutAt: 500 }])(
+  "leaves a line of exactly $cutAt characters whose number only starts like the forgotten one",
+  ({ cutAt }) =>
+    withStores(({ sql, forget }) =>
+      Effect.gen(function* () {
+        const end = " alarm calls extension 4420.";
+        const start = "The greenhouse irrigation controller has a long description. ".repeat(9);
+        const stored = `${start.slice(0, cutAt - end.length - 1)}x${end}`;
+        yield* addCase(sql, botId, "line", recallCase("alarm phone", stored));
+        yield* addCase(sql, botId, "question", recallCase(stored, similar));
+        yield* addStats(sql, botId, stored);
+
+        yield* forget(stored.replace("4420.", "44201"));
+
+        expect(yield* caseIds(sql)).toEqual(["line", "question"]);
+        expect(yield* statLines(sql, botId)).toEqual([stored]);
+      }),
+    ),
+);
+
+it.effect("leaves a line of exactly the limit that ends in another word", () =>
+  withStores(({ sql, forget }) =>
+    Effect.gen(function* () {
+      const end = " alarm always calls the porter";
+      const start = "The greenhouse irrigation controller has a long description. ".repeat(9);
+      const stored = `${start.slice(0, 380 - end.length - 1)}x${end}`;
+      yield* addCase(sql, botId, "line", recallCase("alarm phone", stored));
+
+      yield* forget(stored.replace("porter", "doctor"));
+
+      const rules = listActiveControlRules(botId, { modes: ["forget"] });
+      expect(isClaimSuppressedByControlRules(rules, stored)).toBe(true);
+      expect(yield* caseIds(sql)).toEqual(["line"]);
+    }),
+  ),
+);
+
 it.effect("leaves a case that was replaced after it was read", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -592,7 +715,8 @@ it.effect.each([
 
         const receipt = yield* forget(forgotten);
 
-        expect(receipt.unavailable).toEqual([
+        expect(receipt.unavailable).toEqual([]);
+        expect(receipt.copyNotices).toEqual([
           "Forgotten, but copies kept for evaluation or recall statistics could not be deleted; forget the same line again to retry.",
         ]);
         expect(warnings.join("\n")).toContain("Copies of a forgotten fact could not be deleted.");
@@ -601,7 +725,7 @@ it.effect.each([
         expect(yield* statLines(sql, botId)).toEqual(stats);
 
         yield* sql.unsafe("DROP TRIGGER refuse");
-        expect((yield* forget(forgotten)).unavailable).toEqual([]);
+        expect(yield* forget(forgotten)).toEqual({ forgotten: [], unavailable: [] });
         expect(yield* caseIds(sql)).toEqual([]);
         expect(yield* statLines(sql, botId)).toEqual([]);
       }),

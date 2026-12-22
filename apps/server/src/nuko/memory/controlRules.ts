@@ -515,8 +515,6 @@ const deleteForgottenCopies = Effect.fn("MemoryControl.deleteForgottenCopies")(f
   const claimRule = { ...rule, rawClaim: claimText.trim().slice(0, 1_000) };
   const claimKey = exactClaimKey(claimRule.rawClaim);
   let copiesKept = false;
-  const states = (text: string) =>
-    isClaimSuppressedByControlRules([rule], text) && isClaimForgotten([claimRule], text);
   const statesForgotten = (text: string, cutAt: number): boolean => {
     const key = exactClaimKey(text);
     if (exactOnly && key !== claimKey) {
@@ -524,7 +522,11 @@ const deleteForgottenCopies = Effect.fn("MemoryControl.deleteForgottenCopies")(f
       return false;
     }
     const cutFromClaim = text.length >= cutAt && key !== claimKey && claimKey.includes(key);
-    return states(text) || (cutFromClaim && states(text.replace(/\S+$/u, "")));
+    return (
+      isClaimSuppressedByControlRules([rule], text) &&
+      (isClaimForgotten([claimRule], text) ||
+        (cutFromClaim && isClaimForgotten([claimRule], text.replace(/\S+$/u, ""))))
+    );
   };
   const cleaned = yield* Effect.forEach(
     [

@@ -83,6 +83,7 @@ export interface ForgetReceipt {
   }>;
   /** What could not be done, such as an engine that did not answer. */
   readonly unavailable: ReadonlyArray<string>;
+  readonly copyNotices?: ReadonlyArray<string> | undefined;
 }
 
 const REPLACED = "Replaced by a newer save in the same words.";
@@ -853,6 +854,8 @@ export function make(
     ];
     const blockedByScopeAmbiguity =
       unavailable.includes(SCOPES_DIFFER) || unavailable.includes(SCOPE_UNCHECKED);
+    let copiesLeft = false;
+    let copiesKept = false;
     if (!blockedByScopeAmbiguity) {
       const explicitScope = parseScopedMemory(text).scope;
       const forgottenScopes = forgotten
@@ -871,12 +874,10 @@ export function make(
           ownOnly: options?.ownOnly,
           exactCopiesOnly: isGeneralText(text),
         }).pipe(
-          Effect.tap(({ copiesDeleted, copiesKept }) =>
+          Effect.tap((recorded) =>
             Effect.sync(() => {
-              if (!copiesDeleted && !unavailable.includes(COPIES_LEFT)) {
-                unavailable.push(COPIES_LEFT);
-              }
-              if (copiesKept && !unavailable.includes(COPIES_KEPT)) unavailable.push(COPIES_KEPT);
+              copiesLeft ||= !recorded.copiesDeleted;
+              copiesKept ||= recorded.copiesKept;
             }),
           ),
           Effect.ignoreCause({ log: true }),
@@ -887,13 +888,22 @@ export function make(
           yield* record(item.text, parseScopedMemory(item.text).scope ?? resolvedScope);
         }
       }
+      if (copiesKept && forgotten.some((item) => item.text !== text)) {
+        copiesKept = false;
+        yield* record(text, resolvedScope);
+      }
     }
     if (forgotten.length > 0 || !blockedByScopeAmbiguity) {
       invalidateTurnRecallCache(caller, options?.ownOnly === true ? "own" : "both");
     }
+    const copyNotices = [
+      ...(copiesLeft ? [COPIES_LEFT] : []),
+      ...(copiesKept ? [COPIES_KEPT] : []),
+    ];
     return {
       forgotten,
       unavailable,
+      ...(copyNotices.length === 0 ? {} : { copyNotices }),
     } satisfies ForgetReceipt;
   });
 

@@ -31,11 +31,20 @@ import { setNukoOwner, swapNukoOwner } from "../owner.ts";
 import { TEST_OWNER } from "../testOwner.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { readHonchoConfig, readMemoryConfig } from "./config.ts";
-import { addMemoryControlRule, resetMemoryControlStoreForTest } from "./controlRules.ts";
+import {
+  addMemoryControlRule,
+  attachMemoryControlStore,
+  resetMemoryControlStoreForTest,
+} from "./controlRules.ts";
 import { recordMemoryExpiry, resetMemoryExpiriesForTest } from "./expiries.ts";
 import { isoDayEndMs } from "./hygiene.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
 import { retireInBank } from "./hindsight.ts";
+import {
+  persistRecallPromotionStats,
+  recordRecallPromotionHitsSync,
+  resetRecallPromotionStoreForTest,
+} from "./recallPromotion.ts";
 import { resetRetiredObservationsForTest } from "./retiredObservations.ts";
 import { formatMemoryWithScope, parseScopedMemory } from "./scope.ts";
 import { recentMessagesBefore } from "./recentMessages.ts";
@@ -678,7 +687,31 @@ it.live("routes a configured bot's MCP recall to Hindsight and refuses a plain t
         call.pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, plain)),
       );
       expect(denied._tag === "Failure" || denied.success.isError).toBe(true);
-    }).pipe(Effect.provide(layer));
+
+      const sql = yield* SqlClient.SqlClient;
+      yield* attachMemoryControlStore(sql);
+      yield* persistRecallPromotionStats(
+        recordRecallPromotionHitsSync({
+          botThreadId: threadId,
+          query: "invoices",
+          matches: [{ text: "Acme sends vendor invoices on Fridays.", engine: "hindsight" }],
+        }),
+        sql,
+      );
+      const forgot = yield* server
+        .callTool({
+          name: "t3_bot_forget",
+          arguments: { text: "vendor invoices", reason: "Too broad." },
+        })
+        .pipe(
+          Effect.provideService(McpSchema.McpServerClient, client),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        );
+      expect(forgot.structuredContent).toMatchObject({
+        unavailable: [expect.stringContaining("were not deleted because the text is too general")],
+      });
+      resetRecallPromotionStoreForTest();
+    }).pipe(Effect.provide(Layer.mergeAll(layer, SqlitePersistence.layerMemory)));
   }),
 );
 
