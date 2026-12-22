@@ -457,10 +457,14 @@ it.live("keeps every copy of what a Bot forgot out of the chief's search", () =>
       claim: "Use the work browser profile.",
       scope: { service: "gmail" },
     });
-    hindsight.texts.set("acme", ["For YouTube, use the work browser profile."]);
-    expect((yield* memory.recall(threadId, "Which browser profile?")).matches).toContainEqual(
-      expect.objectContaining({ text: "For YouTube, use the work browser profile." }),
-    );
+    hindsight.texts.set("acme", [
+      "For YouTube, use the work browser profile.",
+      "For Gmail billing, use the work browser profile.",
+    ]);
+    const { matches } = yield* memory.recall(threadId, "Which browser profile?");
+    const texts = matches.map(({ text }) => text);
+    expect(texts).toContain("For YouTube, use the work browser profile.");
+    expect(texts).not.toContain("For Gmail billing, use the work browser profile.");
   }),
 );
 

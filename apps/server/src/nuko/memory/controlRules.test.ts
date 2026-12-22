@@ -36,6 +36,9 @@ const withTestDb = <A, E>(run: (sql: SqlClient.SqlClient) => Effect.Effect<A, E>
     Effect.scoped,
   );
 
+const forgetRule = (claim: string) =>
+  addMemoryControlRule({ botThreadId: ThreadId.make("bot-search"), mode: "forget", claim });
+
 describe("Unified Memory Control Rules (MemCtrl + Faithful Forget Tombstones)", () => {
   it.effect(
     "records forget tombstones, cascades retraction to nuko_rsi_knowledge, and clears only on explicit re-save",
@@ -130,39 +133,34 @@ describe("Unified Memory Control Rules (MemCtrl + Faithful Forget Tombstones)", 
       ),
   );
 
-  it.effect("hides a forgotten fact however its value is written, and shows another value", () =>
+  it.effect.each([
+    ["The Acme launch budget is $900.", "Acme launch budget: 900 (confirmed), review in 2 weeks."],
+    ["Salary: $150,000", "Salary is 150k since March 2024."],
+    ["PIN: 2025", "Locker 3 has PIN #2025."],
+    ["caf\u00e9 budget: USD 1,200", "The cafe\u0301 budget is $1200.00."],
+    ["Client-123 owes Acme money", "Client 123 owes Acme money since 2024."],
+    ["Surgery for Alice is on Mar-15", "Alice has the surgery on 03/15/2026."],
+    ["Acme-2.0 launch budget is $900", "Launch budget for Acme 2.0 is $900, review in 2 weeks."],
+  ] as const)("hides a forgotten fact however its value is written: %s | %s", ([claim, text]) =>
     withTestDb(() =>
       Effect.gen(function* () {
-        const hidden = Effect.fn(function* (claim: string, text: string) {
-          const rule = yield* addMemoryControlRule({
-            botThreadId: ThreadId.make("bot-search"),
-            mode: "forget",
-            claim,
-          });
-          return isHiddenFromSearch([rule], text, undefined);
-        });
-        for (const [claim, text] of [
-          ["The Acme launch budget is $900.", "Acme launch budget: $900, next review in 2 weeks."],
-          ["budget: $900", "Notes: budget: 900 (confirmed)"],
-          ["Salary: $150,000", "Salary is 150k since March 2024."],
-          ["PIN: 2025", "PIN is 2025 for locker 3."],
-          ["caf\u00e9 budget: USD 1,200", "The cafe\u0301 budget is $1200.00."],
-          ["Client-123 owes Acme money", "Client 123 owes Acme money since 2024."],
-          ["Surgery for Alice is on Mar-15", "Alice has the surgery on 15 March."],
-        ] as const) {
-          expect([text, yield* hidden(claim, text)]).toEqual([text, true]);
-        }
-        for (const [claim, text] of [
-          ["The Acme launch budget is $900.", "The Acme launch budget is USD 2,000."],
-          ["Salary: $150,000", "Salary is 160k since March 2024."],
-          ["Surgery for Alice is on March 15, 2026", "Alice has the surgery on March 20, 2026."],
-          [
-            "Alpha workers use relay/alpha-ember-1.1-free.",
-            "Alpha workers use gateway/alpha-ember-1.1-free.",
-          ],
-        ] as const) {
-          expect([text, yield* hidden(claim, text)]).toEqual([text, false]);
-        }
+        expect(isHiddenFromSearch([yield* forgetRule(claim)], text, undefined)).toBe(true);
+      }),
+    ),
+  );
+
+  it.effect.each([
+    ["Acme launch budget: $900", "Acme launch budget for March USD 2,000."],
+    ["Acme launch budget: $900", "Acme launch budget: $9,000"],
+    ["Rent: $2,000", "Rent: $2000.50"],
+    ["My appointment is on March 1", "My appointment is on 2026-03-15"],
+    ["Surgery for Alice is on March 15, 2026", "Alice has the surgery on March 15, 2027."],
+    ["La cirug\u00eda de Ana es el 2026-03-15", "La cirug\u00eda de Ana es el 20 de marzo de 2026"],
+    ["Alpha workers use relay/alpha-1.1-free.", "Alpha workers use gateway/alpha-1.1-free."],
+  ] as const)("shows a line that states another value: %s | %s", ([claim, text]) =>
+    withTestDb(() =>
+      Effect.gen(function* () {
+        expect(isHiddenFromSearch([yield* forgetRule(claim)], text, undefined)).toBe(false);
       }),
     ),
   );

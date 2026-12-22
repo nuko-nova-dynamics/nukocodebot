@@ -16,6 +16,7 @@ import {
   normalizeMemoryScope,
   parseScopedMemory,
   scopesEqualForRetire,
+  sourceScopeCoveredByTarget,
   stripMemoryEnvelope,
 } from "./scope.ts";
 
@@ -812,120 +813,132 @@ export function isClaimSuppressedByControlRules(
   return false;
 }
 
-const MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
-const MONTH =
-  "(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
-const MONTH_DAY = new RegExp(String.raw`\b${MONTH}\.?[ -](\d{1,2})(?:st|nd|rd|th)?\b`, "gu");
-const DAY_MONTH = new RegExp(String.raw`\b(\d{1,2})(?:st|nd|rd|th)?[ -](?:of )?${MONTH}\b`, "gu");
-const DATE_OR_REFERENCE = new RegExp(
-  [
-    String.raw`\b(?:${MONTHS.join("|")}) \d{1,2}\b`,
-    String.raw`\b\d{1,2}:\d{2}\b`,
-    String.raw`(?<=\b(?:in|since|until|during|early|late|mid|en|desde|q[1-4]|${MONTH}|\d{1,2},?)[ -])(?:19|20)\d{2}\b`,
-    String.raw`#\d+`,
-    String.raw`\b(?:pr|v|version|build|run) ?\d[\d.]*`,
-  ].join("|"),
+const MONTHS = [
+  "jan(?:uary)?|enero",
+  "feb(?:ruary)?|febrero",
+  "mar(?:ch)?|marzo",
+  "apr(?:il)?|abril",
+  "mayo?",
+  "june?|junio",
+  "july?|julio",
+  "aug(?:ust)?|agosto",
+  "sept?(?:ember)?|septiembre",
+  "oct(?:ober)?|octubre",
+  "nov(?:ember)?|noviembre",
+  "dec(?:ember)?|diciembre",
+].map((names) => new RegExp(`^(?:${names})$`, "u"));
+const MONTH = `(${MONTHS.map(({ source }) => source.slice(1, -1)).join("|")})\\b`;
+const DAY = "(0?[1-9]|[12][0-9]|3[01])(?:st|nd|rd|th)?";
+const YEAR = "((?:19|20)[0-9]{2})";
+const DATE = new RegExp(
+  `\\b(?:${[
+    `${YEAR}-(\\d{2})-(\\d{2})`,
+    `(\\d{1,2})/(\\d{1,2})/${YEAR}`,
+    `${MONTH}\\.?[ -]${DAY}(?:,? ${YEAR})?`,
+    `${DAY}[ -](?:of |de )?${MONTH}\\.?(?:,?(?: of| de)? ${YEAR})?`,
+  ].join("|")})(?!\\d|\\.\\d)`,
   "gu",
 );
-const DAY = new RegExp(`^(?:${MONTHS.join("|")}) `, "u");
-const MONTH_NAME = new RegExp(`^${MONTH}$`, "u");
-const VERSIONED_NAME = /(?<![\w./-])[a-z][\w/-]*\d\.\d(?:[\w./-]*\w)?/gu;
-const VALUE_WORD = /^(?:[\d.,:%#]+|dollars?|euros?|pounds?|usd|eur|gbp)$/u;
+const IN_YEAR = new RegExp(
+  `(?<=\\b(?:in|since|until|during|early|late|mid|en|desde|q[1-4]|${MONTH})[ -])${YEAR}\\b`,
+  "gu",
+);
+const NUMBER = /\d+(?:[.,:]\d+)*/gu;
+const VERSION = /(?:[a-z][\w.-]*\/[\w./-]*\d\.\d(?:[\w./-]*\w)?|\bv\d+(?:\.\d+)*\b)/gu;
+const VALUE_WORD = /^(?:[\d.,:%#$]+|dollars?|euros?|usd|eur)$/u;
 
-const comparableText = (text: string): string =>
-  stripMemoryEnvelope(stripRecallMetaSuffix(text))
+const monthOf = (name: string | undefined): number =>
+  name === undefined ? 0 : MONTHS.findIndex((month) => month.test(name)) + 1;
+
+const every = (text: string, pattern: RegExp): ReadonlyArray<string> => text.match(pattern) ?? [];
+
+const makeComparable = (text: string) => {
+  const plain = stripMemoryEnvelope(stripRecallMetaSuffix(text))
     .normalize("NFKD")
     .replace(/\p{M}+/gu, "")
     .toLowerCase()
-    .replace(/[\u2018\u2019]/gu, "'")
-    .replace(/[*`~]/gu, "")
-    .replace(/(?:[$€£]|\b(?:usd|eur|gbp))\s*(?=\d)/gu, "")
-    .replace(/(\d),(?=\d{3}(?!\d))/gu, "$1")
+    .replace(
+      /(?<![\w.,])\d{1,3}(?:,\d{3})+(?!\d)/gu,
+      (grouped) => `$${grouped.replaceAll(",", "")}`,
+    )
     .replace(/(\d)\.00(?!\d)/gu, "$1")
-    .replace(/\b(\d+(?:\.\d+)?)k\b/gu, (_, count: string) => String(Number(count) * 1000))
-    .replace(/(\d)\s*(?:dollars?|euros?|pounds?|usd|eur|gbp)\b/gu, "$1")
-    .replace(/\b(\d{4})-(\d{2})-(\d{2})\b/gu, (iso, year: string, month: string, day: string) => {
-      const name = MONTHS[Number(month) - 1];
-      return name === undefined ? iso : `${name} ${Number(day)} ${year}`;
-    })
-    .replace(DAY_MONTH, (_, day: string, month: string) => `${month.slice(0, 3)} ${Number(day)}`)
-    .replace(MONTH_DAY, (_, month: string, day: string) => `${month.slice(0, 3)} ${Number(day)}`);
-
-interface Comparable {
-  readonly days: ReadonlyArray<string>;
-  readonly dates: ReadonlyArray<string>;
-  readonly amounts: ReadonlyArray<string>;
-  readonly versions: ReadonlyArray<string>;
-  readonly written: string;
-  readonly normalized: string;
-  readonly tokens: ReadonlySet<string>;
-}
-
-const makeComparable = (text: string): Comparable => {
-  const written = comparableText(text);
-  const plain = written.replace(/-(?=\d)/gu, " ");
-  const dates = plain.match(DATE_OR_REFERENCE) ?? [];
+    .replace(/(?<![\w.])(\d+(?:\.\d+)?)k\b/gu, (_, count: string) => `$${Number(count) * 1000}`)
+    .replace(/(?:[$€]|\b(?:usd|eur))\s*\$?(?=\d)/gu, " $$")
+    .replace(/(?<![\w.$])(\d[\d.]*)\s*(?:dollars?|euros?|usd|eur)\b/gu, "$$$1");
+  const days: Array<{ readonly day: string; readonly year: string | undefined }> = [];
+  const undated = plain.replace(DATE, (...found: ReadonlyArray<string | undefined>) => {
+    const month = Number(found[2] ?? found[4] ?? monthOf(found[7] ?? found[11]));
+    const day = Number(found[3] ?? found[5] ?? found[8] ?? found[10]);
+    days.push({
+      day: month > 12 ? `${day}-${month}` : `${month}-${day}`,
+      year: found[1] ?? found[6] ?? found[9] ?? found[12],
+    });
+    return " ";
+  });
+  const numbered = undated.replace(VERSION, " ");
   return {
-    days: dates.filter((date) => DAY.test(date)),
-    dates,
-    amounts: plain.replace(DATE_OR_REFERENCE, " ").match(/\d+(?:[.,:]\d+)*/gu) ?? [],
-    versions: written.match(VERSIONED_NAME) ?? [],
-    written,
-    normalized: normalizeClaimText(plain),
-    tokens: new Set(factWords(plain)),
+    words: factWords(undated.replace(/-(?=\d)/gu, " ")).join(" "),
+    numbers: new Set(every(numbered, NUMBER)),
+    money: every(numbered, /(?<=\$)\d[\d.]*(?<!\.)/gu),
+    amounts: every(numbered.replace(IN_YEAR, " "), NUMBER),
+    versions: every(undated, VERSION).map((version) => version.replace(/(?:\.0)+$/u, "")),
+    days,
+    years: every(numbered, IN_YEAR),
   };
 };
+type Comparable = ReturnType<typeof makeComparable>;
 
-const makeSearchForm = (rule: MemoryControlRule) => {
-  const claim = makeComparable(rule.rawClaim || rule.normalizedClaim);
-  const words = [...makeComparable(rule.topicTokens.join(" ")).tokens];
-  return {
-    claim,
-    words: words.filter(
-      (word) => !VALUE_WORD.test(word) && !(claim.days.length > 0 && MONTH_NAME.test(word)),
-    ),
-  };
+const statesValue = (forgotten: Comparable, line: Comparable): "same" | "other" | "none" => {
+  const verdict = (same: boolean) => (same ? "same" : "other");
+  const amounts = forgotten.money.length > 0 ? forgotten.money : forgotten.amounts;
+  if (amounts.some((amount) => line.numbers.has(amount))) return "same";
+  const packages = forgotten.versions.filter((version) => version.includes("/"));
+  if (packages.some((name) => !line.versions.includes(name))) return "other";
+  if (amounts.length > 0 && line.amounts.length > 0) return "other";
+  if (forgotten.versions.length > 0 && line.versions.length > 0) {
+    return verdict(forgotten.versions.some((version) => line.versions.includes(version)));
+  }
+  if (forgotten.days.length > 0 && line.days.length > 0) {
+    return verdict(
+      forgotten.days.some(({ day, year }) =>
+        line.days.some(
+          (stated) => stated.day === day && (stated.year ?? year) === (year ?? stated.year),
+        ),
+      ),
+    );
+  }
+  if (forgotten.years.length > 0 && line.years.length > 0) {
+    return verdict(forgotten.years.some((year) => line.years.includes(year)));
+  }
+  return "none";
 };
-const searchForms = new WeakMap<MemoryControlRule, ReturnType<typeof makeSearchForm>>();
+
+const searchForms = new WeakMap<
+  MemoryControlRule,
+  { readonly claim: Comparable; readonly topic: ReadonlyArray<string> }
+>();
 const searchForm = (rule: MemoryControlRule) => {
   const known = searchForms.get(rule);
   if (known !== undefined) return known;
-  const form = makeSearchForm(rule);
+  const claim = makeComparable(rule.rawClaim || rule.normalizedClaim);
+  const topic = makeComparable(rule.topicTokens.join(" "))
+    .words.split(" ")
+    .filter((word) => word !== "" && !VALUE_WORD.test(word))
+    .filter((word) => claim.days.length === 0 || monthOf(word) === 0);
+  const form = { claim, topic };
   searchForms.set(rule, form);
   return form;
 };
 
-const statesAnotherValue = (forgotten: Comparable, stated: Comparable): boolean => {
-  const kind =
-    forgotten.amounts.length > 0
-      ? "amounts"
-      : forgotten.days.length > 0 && stated.days.length > 0
-        ? "days"
-        : "dates";
-  return (
-    forgotten[kind].length > 0 &&
-    stated[kind].length > 0 &&
-    !stated[kind].some((value) => forgotten[kind].includes(value))
-  );
-};
-
 const restatesForgotten = (rule: MemoryControlRule, line: Comparable): boolean => {
-  const { claim, words } = searchForm(rule);
-  if (claim.normalized.length >= 10 && line.normalized.includes(claim.normalized)) return true;
-  if (statesAnotherValue(claim, line)) return false;
-  if (!claim.versions.every((name) => line.written.includes(name))) return false;
-  if (words.length < 2) {
-    const all = [...words, ...claim.dates, ...claim.amounts];
-    return (
-      all.length >= 2 &&
-      words.every((word) => line.tokens.has(word)) &&
-      [...claim.dates, ...claim.amounts].every((value) => line.normalized.includes(value))
-    );
-  }
-  const found = words.filter(
-    (word) => line.tokens.has(word) || line.normalized.includes(word),
-  ).length;
-  return found >= (words.length === 2 ? 2 : Math.ceil(words.length * 0.75));
+  const { claim, topic } = searchForm(rule);
+  const value = statesValue(claim, line);
+  if (value === "other") return false;
+  const words = topic.length === 1 ? line.words.split(" ") : line.words;
+  const found = topic.filter((word) => words.includes(word)).length;
+  const sameValue = value === "same" ? 1 : 0;
+  const total = topic.length + sameValue;
+  return topic.length > 0 && total >= 2 && found + sameValue >= Math.ceil(total * 0.75);
 };
 
 export function isHiddenFromSearch(
@@ -936,11 +949,14 @@ export function isHiddenFromSearch(
   if (rules.length === 0) return false;
   const candidate = candidateOf(text);
   const line = makeComparable(text);
-  return rules.some(
-    (rule) =>
-      matchesCandidate(rule, candidate, scope) ||
-      (rule.mode === "forget" && sameRuleScope(rule, scope, text) && restatesForgotten(rule, line)),
-  );
+  return rules.some((rule) => {
+    if (matchesCandidate(rule, candidate, scope)) return true;
+    const narrower = scope !== undefined && sourceScopeCoveredByTarget(scope, rule.scope);
+    if (!narrower && !sameRuleScope(rule, scope, text)) return false;
+    return rule.mode === "forget"
+      ? restatesForgotten(rule, line)
+      : narrower && matchesCandidate(rule, candidate, rule.scope);
+  });
 }
 
 // Whole tokens with operators kept, so "3000" is not "30001" and "< 500 ms" is not "> 500 ms".
