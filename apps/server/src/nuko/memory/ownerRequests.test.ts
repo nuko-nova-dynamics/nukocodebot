@@ -46,7 +46,7 @@ const modelFinds =
         .filter((row) => row.endsWith(`. ${line}`))
         .map((row) => ({
           kind: "once",
-          severity: 1,
+          severity: 95,
           machine: "none",
           threadId: row.split(".")[0]!,
           evidence: "once",
