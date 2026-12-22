@@ -571,8 +571,18 @@ export const renderBotAuthorityBlock = (input: {
 const BOT_CHAT_ONLY_TOOL = /\bt3_bot_\w+|\bsend_to_user\b/u;
 const RETIRED_HANDOFF_TOKEN = "READY-FOR-FRESH";
 
+const namesRetiredHandoff = ({ text }: { readonly text: string }): boolean =>
+  text.includes(RETIRED_HANDOFF_TOKEN);
+
+export const tombstonesForBundle = <T extends { readonly text: string }>(
+  tombstones: ReadonlyArray<T>,
+): ReadonlyArray<T> =>
+  tombstones
+    .toSorted((a, b) => Number(namesRetiredHandoff(b)) - Number(namesRetiredHandoff(a)))
+    .slice(0, MAX_BUNDLE_TOMBSTONES);
+
 const workerVisibleRules = (payload: LineageBundlePayload): ReadonlyArray<string> => {
-  const handoffRetired = payload.tombstones.some((t) => t.text.includes(RETIRED_HANDOFF_TOKEN));
+  const handoffRetired = payload.tombstones.some(namesRetiredHandoff);
   return byId(payload.rules)
     .map((rule) => rule.text)
     .filter(
@@ -643,7 +653,7 @@ const fitPeerBundle = (
   const key = peerKey(bearerToken);
   const { taskGrant: _omitGrant, ...legacyBase } = payload;
   let rules = legacyBase.rules.slice(0, MAX_BUNDLE_RULES);
-  let tombstones = legacyBase.tombstones.slice(0, MAX_BUNDLE_TOMBSTONES);
+  let tombstones = tombstonesForBundle(legacyBase.tombstones);
   for (;;) {
     const normalized = normalizePayload(
       { ...legacyBase, rules, tombstones },
@@ -653,11 +663,21 @@ const fitPeerBundle = (
     const json = JSON.stringify({ payload: normalized, binding, signature });
     const plain = Buffer.from(json, "utf8").toString("base64url");
     const encoded = plain.length <= MAX_PEER_BUNDLE_HEADER_CHARS ? plain : packHeader(json);
-    if (encoded.length <= MAX_PEER_BUNDLE_HEADER_CHARS) {
+    if (
+      encoded.length <= MAX_PEER_BUNDLE_HEADER_CHARS &&
+      Buffer.byteLength(json) <= MAX_UNPACKED_BYTES
+    ) {
       return { encoded, unsentRules: payload.rules.length - rules.length };
     }
-    if (tombstones.length > 0) tombstones = tombstones.slice(0, -1);
-    else if (rules.length > 0) rules = rules.slice(0, -1);
+    const last = tombstones.at(-1);
+    if (last !== undefined && (tombstones.length > 1 || last.text !== RETIRED_HANDOFF_TOKEN)) {
+      tombstones = tombstones.slice(0, -1);
+      if (tombstones.length === 0 && namesRetiredHandoff(last)) {
+        tombstones = [
+          { id: RETIRED_HANDOFF_TOKEN, text: RETIRED_HANDOFF_TOKEN, reason: "Retired" },
+        ];
+      }
+    } else if (rules.length > 0) rules = rules.slice(0, -1);
     else return undefined;
   }
 };

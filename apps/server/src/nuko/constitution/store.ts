@@ -32,6 +32,7 @@ import {
   MAX_LINEAGE_HOP,
   mergeTaskGrants,
   ruleIdFor,
+  tombstonesForBundle,
   ruleKey,
   type SignedLineageBundle,
   signLineageBundle,
@@ -561,10 +562,20 @@ function makeInternalConstitutionStore(
     added: ReadonlyArray<string>,
     cardText: string,
   ): { readonly nextText: string; readonly removedAttested: ReadonlyArray<string> } => {
-    const remaining = lines(attested);
+    const before = lines(attested);
     const removedAttested: Array<string> = [];
     const keptByCard = new Set(lines(cardText).map(ruleKey));
+    const addedKeys = new Set(added.filter(isRuleLine).map(ruleKey));
+    let remaining = before.filter((candidate) => !addedKeys.has(ruleKey(candidate)));
     for (const line of removed) {
+      const key = ruleKey(line);
+      const copies = before.filter((candidate) => ruleKey(candidate) === key);
+      if (copies.length > 0) {
+        if (keptByCard.has(key)) continue;
+        removedAttested.push(...copies);
+        remaining = remaining.filter((candidate) => ruleKey(candidate) !== key);
+        continue;
+      }
       const old = sameOrReworded(
         line,
         remaining.filter((candidate) => !keptByCard.has(ruleKey(candidate))),
@@ -657,9 +668,9 @@ function makeInternalConstitutionStore(
     ])
       .filter((rule) => !retired.has(ruleKey(rule.text)))
       .slice(0, MAX_BUNDLE_RULES);
-    const keptTombstones = (
-      fromPeer && !includeLocalTombstones ? peerTombstones : tombstones
-    ).slice(0, MAX_BUNDLE_TOMBSTONES);
+    const keptTombstones = tombstonesForBundle(
+      fromPeer && !includeLocalTombstones ? peerTombstones : tombstones,
+    );
     // An empty bundle is still kept: it binds the worker to its origin Bot, so a later merge hold
     // or task grant from that Bot can attach to it (see reconcileLocalTaskGrant).
     return { ...payload, rules: active, tombstones: keptTombstones };

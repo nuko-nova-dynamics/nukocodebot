@@ -782,6 +782,142 @@ describe("Nuko constitution authority and lineage", () => {
       }),
   );
 
+  it.effect("keeps one copy of an instruction an approved card only moves or reformats", () =>
+    Effect.gen(function* () {
+      const store = createConstitutionStore({ readPreferences: () => "" });
+      const card = (baseText: string, proposedText: string) =>
+        store.commitInstructionCardApproval({
+          botThreadId: botId,
+          baseText,
+          proposedText,
+          forAllBots: true,
+        });
+      yield* card("", "- Verify tests.\n- Report results.");
+      yield* card("- Verify tests.\n- Report results.", "- Report results.\n- Verify tests.");
+      yield* card("- Report results.\n- Verify tests.", "- Report results.\n* Verify tests.");
+      expect(store.readAttestedPreferences(botId)?.trim().split("\n")).toEqual([
+        "- Report results.",
+        "* Verify tests.",
+      ]);
+      expect(store.listActiveSharedRules()).toHaveLength(2);
+
+      yield* store.attestPreferencesSnapshot(
+        botId,
+        "",
+        "- Verify tests.\n- Report results.\n- Verify tests.",
+      );
+      yield* card("- Verify tests.", "* Verify tests.");
+      expect(store.readAttestedPreferences(botId)?.trim().split("\n")).toEqual([
+        "- Report results.",
+        "* Verify tests.",
+      ]);
+
+      yield* store.attestPreferencesSnapshot(
+        botId,
+        "",
+        "- Verify tests.\n- Report results.\n- Verify tests.",
+      );
+      yield* card("- Verify tests.\n- Report results.", "- Report results.");
+      expect(store.readAttestedPreferences(botId)?.trim()).toBe("- Report results.");
+
+      yield* card("", "* Report results.");
+      expect(store.readAttestedPreferences(botId)?.trim()).toBe("* Report results.");
+    }),
+  );
+
+  const overLink = (rules: ReadonlyArray<string>, retired: ReadonlyArray<string>) => {
+    const binding = {
+      senderEnvironmentId: EnvironmentId.make("env-a"),
+      senderThreadId: botId,
+      tool: "t3_thread_launch" as const,
+      clientRequestId: "req",
+      issuedAtMs: 1_000,
+    };
+    const entry = (kind: string) => (text: string, idx: number) => ({ id: `${kind}-${idx}`, text });
+    const encoded = signPeerLineageBundleHeader(
+      {
+        version: 1,
+        rootBotThreadId: botId,
+        rootBotName: "Nico",
+        parentThreadId: botId,
+        hop: 1,
+        rules: rules.map(entry("rule")).map((rule) => ({
+          ...rule,
+          scope: "shared" as const,
+          origin: "owner" as const,
+        })),
+        tombstones: retired.map(entry("tomb")).map((tomb) => ({ ...tomb, reason: "Superseded" })),
+      },
+      binding,
+      "token",
+    )!;
+    return verifyPeerLineageBundleHeader(encoded, {
+      bearerToken: "token",
+      senderEnvironmentId: binding.senderEnvironmentId,
+      senderThreadId: botId,
+      nowMs: 1_000,
+    })?.payload;
+  };
+
+  it("never shows a linked worker the retired handoff habit, however full the header is", () => {
+    const noise = (idx: number, bytes: number) =>
+      NodeCrypto.createHash("shake256", { outputLength: bytes }).update(`${idx}`).digest("hex");
+    const naming = "No context caps. Never emit READY-FOR-FRESH.";
+    for (const retired of ["Emit READY-FOR-FRESH.", `Emit READY-FOR-FRESH. ${noise(0, 4_000)}`]) {
+      const received = overLink(
+        [naming, ...Array.from({ length: 79 }, (_, idx) => `Rule ${idx}: ${noise(idx, 60)}`)],
+        [...Array.from({ length: 30 }, (_, idx) => `Retired ${idx}: ${noise(idx, 40)}`), retired],
+      )!;
+      expect(received.tombstones.some(({ text }) => text.includes("READY-FOR-FRESH"))).toBe(true);
+      const shown = renderWorkerLineageBlock(received)!;
+      expect(shown).toContain("Rule 0: ");
+      expect(shown).not.toContain("READY-FOR-FRESH");
+    }
+  });
+
+  it.effect("keeps the retired handoff habit hidden after many newer lines were retired", () =>
+    Effect.gen(function* () {
+      const store = createConstitutionStore({ readPreferences: () => "" });
+      const card = (baseText: string, proposedText: string) =>
+        store.commitInstructionCardApproval({
+          botThreadId: botId,
+          baseText,
+          proposedText,
+          forAllBots: true,
+        });
+      yield* card("", "Emit READY-FOR-FRESH.");
+      yield* card("Emit READY-FOR-FRESH.", "No context caps. Never emit READY-FOR-FRESH.");
+      const old = Array.from({ length: 30 }, (_, idx) => `Old habit number ${idx}.`).join("\n");
+      yield* TestClock.adjust("1 hour");
+      yield* card("", `${old}\nReport results.`);
+      yield* card(`${old}\nReport results.`, "Report results.");
+      const payload = store.buildForwardedBundlePayload({
+        callerThreadId: botId,
+        callerIsBot: true,
+        callerName: "Nico",
+      })!;
+      const shown = renderWorkerLineageBlock(payload)!;
+      expect(shown).toContain("Report results.");
+      expect(shown).not.toContain("READY-FOR-FRESH");
+    }),
+  );
+
+  it("sends only what the receiver can unpack, and tells the Bot what stays behind", () => {
+    const rules = Array.from({ length: 60 }, (_, idx) => `Rule ${idx}: ${"same ".repeat(2_000)}`);
+    const received = overLink(rules, [])!;
+    expect(received.rules.length).toBeGreaterThan(40);
+    expect(received.rules.length).toBeLessThan(60);
+    const block = renderBotAuthorityBlock({
+      preferences: "",
+      sharedRules: rules.map((text, idx) => ({
+        id: `rule-${idx}`,
+        scope: "shared" as const,
+        text,
+      })),
+    } as never)!;
+    expect(block.slice(block.indexOf("worker on another machine"))).toContain("- Rule 59: ");
+  });
+
   it("drops retired lines before rules when a peer header is full, and tells the Bot which rules stay behind", () => {
     const long = (label: string, idx: number) =>
       `${label} ${idx}: ${NodeCrypto.randomBytes(280).toString("hex")}`;
