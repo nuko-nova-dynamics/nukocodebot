@@ -164,7 +164,7 @@ const seedLocalUserThread = Effect.fn("HooksTest.seedLocalUserThread")(function*
   `;
 });
 
-const modelSaysOfTheTopMatch = (kind: string) =>
+const modelSaysOfTheTopMatch = (kind: string, confidence = 95) =>
   Layer.mergeAll(
     Layer.mock(ProviderRegistry.ProviderRegistry)({
       getProviders: Effect.succeed([
@@ -182,7 +182,7 @@ const modelSaysOfTheTopMatch = (kind: string) =>
           findings: [
             {
               kind,
-              severity: 95,
+              severity: confidence,
               machine: "home-server",
               threadId: /"rank":1,"id":"([^"]+)"/u.exec(prompt)?.[1] ?? "",
               evidence: "Same June customs forms.",
@@ -244,6 +244,7 @@ describe("AlreadyHandled advisory hooks (PR 4)", () => {
         for (const unconfirmed of [
           withoutModel,
           Layer.mergeAll(withoutModel, modelSaysOfTheTopMatch("related_but_different")),
+          Layer.mergeAll(withoutModel, modelSaysOfTheTopMatch("already_handled", 85)),
         ]) {
           yield* nukoGuardAlreadyHandledLaunch({
             callerIsBot: true,

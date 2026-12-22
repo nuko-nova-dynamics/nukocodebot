@@ -19,6 +19,7 @@ import {
 const ALREADY_HANDLED_HOOK_TIMEOUT_MS = 12_000;
 const MIN_HOOK_TOPIC_CHARS = 20;
 const MATCH_SNIPPET_CHARS = 160;
+const MIN_REFUSAL_CONFIDENCE = 0.9;
 
 // Only permit canonical t3-thread://v2/<env>/<thread> links (allowing escaped brackets in labels).
 const VALID_THREAD_LINK_PATTERN =
@@ -177,6 +178,7 @@ const isPositiveMatch = (
 } =>
   result !== null &&
   (result.verdict === "already_handled" || result.verdict === "in_progress") &&
+  result.confidence >= MIN_REFUSAL_CONFIDENCE &&
   result.matched !== null;
 
 const runBoundedFleetCheck = Effect.fn("AlreadyHandledHooks.runBoundedFleetCheck")(function* (
