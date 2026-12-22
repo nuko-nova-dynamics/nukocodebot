@@ -831,19 +831,22 @@ const MONTH = `(${MONTHS.map(({ source }) => source.slice(1, -1)).join("|")})\\b
 const DAY = "(0?[1-9]|[12][0-9]|3[01])(?:st|nd|rd|th)?";
 const YEAR = "((?:19|20)[0-9]{2})";
 const DATE = new RegExp(
-  `\\b(?:${[
+  `(?<!\\d-)\\b(?:${[
     `${YEAR}-(\\d{2})-(\\d{2})`,
     `(\\d{1,2})/(\\d{1,2})/${YEAR}`,
-    `${MONTH}\\.?[ -]${DAY}(?:,? ${YEAR})?`,
+    `${MONTH}\\.?[ -]${DAY}(?:(?:-| to )${DAY})?(?:,? ${YEAR})?`,
     `${DAY}[ -](?:of |de )?${MONTH}\\.?(?:,?(?: of| de)? ${YEAR})?`,
-  ].join("|")})(?!\\d|\\.\\d)`,
+  ].join("|")})(?!-?\\d|\\.\\d)`,
   "gu",
 );
 const IN_YEAR = new RegExp(
-  `(?<=\\b(?:in|since|until|during|early|late|mid|en|desde|q[1-4]|${MONTH})[ -])${YEAR}\\b`,
+  `(?<=^|\\b(?:in|since|until|during|early|late|mid|en|desde|q[1-4]|${MONTH})[ -])${YEAR}\\b`,
   "gu",
 );
+const TIME = /\b\d{1,2}:\d{2}\b/gu;
+const PHONE = /\(?\b(\d{3})\)?[ .-]?(\d{3})[ .-](\d{4})\b/gu;
 const NUMBER = /\d+(?:[.,:]\d+)*/gu;
+const JOINED_NUMBER = /\d+(?:[.,:]\d+)*(?:-\d+(?:[.,:]\d+)*)*/gu;
 const VERSION = /(?:[a-z][\w.-]*\/[\w./-]*\d\.\d(?:[\w./-]*\w)?|\bv\d+(?:\.\d+)*\b)/gu;
 const VALUE_WORD = /^(?:[\d.,:%#$]+|dollars?|euros?|usd|eur)$/u;
 
@@ -852,11 +855,19 @@ const monthOf = (name: string | undefined): number =>
 
 const every = (text: string, pattern: RegExp): ReadonlyArray<string> => text.match(pattern) ?? [];
 
+interface StatedDay {
+  readonly day: string;
+  readonly end: string | undefined;
+  readonly year: string | undefined;
+}
+
 const makeComparable = (text: string) => {
   const plain = stripMemoryEnvelope(stripRecallMetaSuffix(text))
     .normalize("NFKD")
     .replace(/\p{M}+/gu, "")
+    .replace(/[\u2010-\u2015]/gu, "-")
     .toLowerCase()
+    .replace(PHONE, "$1-$2-$3")
     .replace(
       /(?<![\w.,])\d{1,3}(?:,\d{3})+(?!\d)/gu,
       (grouped) => `$${grouped.replaceAll(",", "")}`,
@@ -865,22 +876,25 @@ const makeComparable = (text: string) => {
     .replace(/(?<![\w.])(\d+(?:\.\d+)?)k\b/gu, (_, count: string) => `$${Number(count) * 1000}`)
     .replace(/(?:[$€]|\b(?:usd|eur))\s*\$?(?=\d)/gu, " $$")
     .replace(/(?<![\w.$])(\d[\d.]*)\s*(?:dollars?|euros?|usd|eur)\b/gu, "$$$1");
-  const days: Array<{ readonly day: string; readonly year: string | undefined }> = [];
+  const days: Array<StatedDay> = [];
   const undated = plain.replace(DATE, (...found: ReadonlyArray<string | undefined>) => {
-    const month = Number(found[2] ?? found[4] ?? monthOf(found[7] ?? found[11]));
-    const day = Number(found[3] ?? found[5] ?? found[8] ?? found[10]);
+    const month = Number(found[2] ?? found[4] ?? monthOf(found[7] ?? found[12]));
+    const day = Number(found[3] ?? found[5] ?? found[8] ?? found[11]);
     days.push({
       day: month > 12 ? `${day}-${month}` : `${month}-${day}`,
-      year: found[1] ?? found[6] ?? found[9] ?? found[12],
+      end: found[9] === undefined ? undefined : `${month}-${Number(found[9])}`,
+      year: found[1] ?? found[6] ?? found[10] ?? found[13],
     });
     return " ";
   });
   const numbered = undated.replace(VERSION, " ");
+  const amounts = every(numbered.replace(IN_YEAR, " ").replace(TIME, " "), JOINED_NUMBER);
   return {
     words: factWords(undated.replace(/-(?=\d)/gu, " ")).join(" "),
-    numbers: new Set(every(numbered, NUMBER)),
+    numbers: ` ${every(numbered, NUMBER).join(" ")} `,
     money: every(numbered, /(?<=\$)\d[\d.]*(?<!\.)/gu),
-    amounts: every(numbered.replace(IN_YEAR, " "), NUMBER),
+    amounts: amounts.map((amount) => amount.replaceAll("-", " ")),
+    times: every(numbered, TIME),
     versions: every(undated, VERSION).map((version) => version.replace(/(?:\.0)+$/u, "")),
     days,
     years: every(numbered, IN_YEAR),
@@ -888,29 +902,49 @@ const makeComparable = (text: string) => {
 };
 type Comparable = ReturnType<typeof makeComparable>;
 
+const sameDay = (a: StatedDay, b: StatedDay): boolean => {
+  if (a.year !== undefined && b.year !== undefined && a.year !== b.year) return false;
+  if (a.end !== undefined && b.end !== undefined) return a.day === b.day && a.end === b.end;
+  return a.day === b.day || a.end === b.day || a.day === b.end;
+};
+
+const digits = (value: string): number => value.replace(/\D/gu, "").length;
+
 const statesValue = (forgotten: Comparable, line: Comparable): "same" | "other" | "none" => {
-  const verdict = (same: boolean) => (same ? "same" : "other");
-  const amounts = forgotten.money.length > 0 ? forgotten.money : forgotten.amounts;
-  if (amounts.some((amount) => line.numbers.has(amount))) return "same";
+  const compare = <T>(
+    a: ReadonlyArray<T>,
+    b: ReadonlyArray<T>,
+    same: (a: T, b: T) => boolean = (left, right) => left === right,
+  ) =>
+    a.length === 0 || b.length === 0
+      ? undefined
+      : a.some((left) => b.some((right) => same(left, right)))
+        ? "same"
+        : "other";
+  const longest = Math.max(0, ...forgotten.amounts.map(digits));
+  const main =
+    forgotten.money.length > 0
+      ? forgotten.money
+      : forgotten.amounts.filter((amount) => digits(amount) === longest);
+  const amount = main.some((value) => line.numbers.includes(` ${value} `))
+    ? "same"
+    : main.length > 0 && line.amounts.length > 0
+      ? "other"
+      : undefined;
+  if (amount !== undefined && (forgotten.money.length > 0 || longest >= 3)) return amount;
   const packages = forgotten.versions.filter((version) => version.includes("/"));
   if (packages.some((name) => !line.versions.includes(name))) return "other";
-  if (amounts.length > 0 && line.amounts.length > 0) return "other";
-  if (forgotten.versions.length > 0 && line.versions.length > 0) {
-    return verdict(forgotten.versions.some((version) => line.versions.includes(version)));
-  }
-  if (forgotten.days.length > 0 && line.days.length > 0) {
-    return verdict(
-      forgotten.days.some(({ day, year }) =>
-        line.days.some(
-          (stated) => stated.day === day && (stated.year ?? year) === (year ?? stated.year),
-        ),
-      ),
-    );
-  }
-  if (forgotten.years.length > 0 && line.years.length > 0) {
-    return verdict(forgotten.years.some((year) => line.years.includes(year)));
-  }
-  return "none";
+  const day = compare(forgotten.days, line.days, sameDay);
+  const time = compare(forgotten.times, line.times);
+  if (day === "other" || time === "other") return "other";
+  return (
+    day ??
+    amount ??
+    time ??
+    compare(forgotten.versions, line.versions) ??
+    compare(forgotten.years, line.years) ??
+    (forgotten.years.some((year) => line.numbers.includes(` ${year} `)) ? "same" : "none")
+  );
 };
 
 const searchForms = new WeakMap<

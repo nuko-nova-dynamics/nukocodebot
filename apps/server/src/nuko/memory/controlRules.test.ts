@@ -141,6 +141,9 @@ describe("Unified Memory Control Rules (MemCtrl + Faithful Forget Tombstones)", 
     ["Client-123 owes Acme money", "Client 123 owes Acme money since 2024."],
     ["Surgery for Alice is on Mar-15", "Alice has the surgery on 03/15/2026."],
     ["Acme-2.0 launch budget is $900", "Launch budget for Acme 2.0 is $900, review in 2 weeks."],
+    ["Alice phone number is 305-555-0101 as of March 3", "Alice phone number is (305) 555-0101."],
+    ["Meeting with Alice is on March 15, 2026 at 10:30", "Meeting with Alice is on March 15."],
+    ["API retry limit is 500 for 4 users", "API retry limit is 500, checked in 2 weeks."],
   ] as const)("hides a forgotten fact however its value is written: %s | %s", ([claim, text]) =>
     withTestDb(() =>
       Effect.gen(function* () {
@@ -157,6 +160,13 @@ describe("Unified Memory Control Rules (MemCtrl + Faithful Forget Tombstones)", 
     ["Surgery for Alice is on March 15, 2026", "Alice has the surgery on March 15, 2027."],
     ["La cirug\u00eda de Ana es el 2026-03-15", "La cirug\u00eda de Ana es el 20 de marzo de 2026"],
     ["Alpha workers use relay/alpha-1.1-free.", "Alpha workers use gateway/alpha-1.1-free."],
+    ["Alice phone number is 305-555-0101", "Alice phone number is 305-555-0199"],
+    [
+      "Meeting with Alice is on March 15, 2026 at 10:30",
+      "Meeting with Alice is on March 20, 2026 at 10:30",
+    ],
+    ["Vacation in Miami is March 10-15, 2026", "Vacation in Miami is March 20-25, 2026"],
+    ["API retry limit is 500 for 4 users", "API retry limit is 600 for 4 users"],
   ] as const)("shows a line that states another value: %s | %s", ([claim, text]) =>
     withTestDb(() =>
       Effect.gen(function* () {
