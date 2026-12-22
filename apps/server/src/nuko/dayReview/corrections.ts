@@ -8,6 +8,7 @@ import type {
   TextGenerationUsage,
 } from "@t3tools/provider-core/server/textGeneration";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -85,8 +86,10 @@ interface OwnerMessage {
   readonly botThreadId: string;
   readonly bot: string;
   readonly at: string;
+  readonly revision: string;
   readonly before: string;
   readonly owner: string;
+  readonly heard: ReadonlyArray<{ readonly id: string; readonly text: string }>;
 }
 
 interface Reading {
@@ -132,10 +135,7 @@ const ownWords = (text: string) =>
     .trim();
 
 const comparable = (text: string) =>
-  text
-    .replace(/\s+/gu, " ")
-    .replace(/^["'“”‘’….\s]+|["'“”‘’….\s]+$/gu, "")
-    .toLowerCase();
+  text.replace(/\s+/gu, " ").replace(/^["'“”‘’….\s]+|["'“”‘’….\s]+$/gu, "");
 
 const isCause = (kind: string): kind is Cause => Object.hasOwn(CAUSES, kind);
 
@@ -146,6 +146,7 @@ const ensureCorrectionsTable = (sql: SqlClient.SqlClient) => sql`
     cause TEXT NOT NULL,
     quote_start INTEGER NOT NULL,
     quote_length INTEGER NOT NULL,
+    revision TEXT NOT NULL,
     said_at TEXT NOT NULL,
     night TEXT NOT NULL
   )
@@ -173,15 +174,37 @@ const usableWords = Effect.fn("DayReview.usableOwnerWords")(function* (
   sql: SqlClient.SqlClient,
   botThreadId: string,
   messageId: string,
+  revision: string,
 ) {
   const [row] = yield* sql<{ readonly payload_json: string }>`
     SELECT payload_json FROM orchestration_v2_projection_messages WHERE message_id = ${messageId}
   `;
   const message = Option.getOrNull(decodeMessage(row?.payload_json));
   const rules = yield* loadActiveControlRulesReadOnly(sql, ThreadId.make(botThreadId));
-  return message === null || isPrivate(rules, message.id, message.text)
+  return message === null ||
+    DateTime.formatIso(message.updatedAt) !== revision ||
+    isPrivate(rules, message.id, message.text)
     ? null
     : ownWords(message.text);
+});
+
+const stillReadable = Effect.fn("DayReview.stillReadableMessages")(function* (
+  sql: SqlClient.SqlClient,
+  batch: ReadonlyArray<OwnerMessage>,
+) {
+  const rules = new Map<string, Rules>();
+  const readable: Array<OwnerMessage> = [];
+  for (const message of batch) {
+    const { botThreadId, messageId, revision, heard } = message;
+    if ((yield* usableWords(sql, botThreadId, messageId, revision)) === null) continue;
+    const botRules =
+      rules.get(botThreadId) ??
+      (yield* loadActiveControlRulesReadOnly(sql, ThreadId.make(botThreadId)));
+    rules.set(botThreadId, botRules);
+    const hideBefore = heard.some(({ id, text }) => isPrivate(botRules, id, text));
+    readable.push(hideBefore ? { ...message, before: "" } : message);
+  }
+  return readable;
 });
 
 const ownerMessages = Effect.fn("DayReview.ownerMessages")(function* (input: CorrectionsInput) {
@@ -229,9 +252,6 @@ const ownerMessages = Effect.fn("DayReview.ownerMessages")(function* (input: Cor
     LEFT JOIN orchestration_v2_projection_messages b ON b.message_id = p.reply_id
     ORDER BY p.thread_id, p.created_at, p.message_id
   `;
-  const rules = new Map<string, Rules>();
-  for (const threadId of new Set(rows.map((row) => row.thread_id)))
-    rules.set(threadId, yield* loadActiveControlRulesReadOnly(input.sql, ThreadId.make(threadId)));
   const readUntil =
     rows.length < MESSAGES_A_NIGHT
       ? input.windowEnd
@@ -240,25 +260,24 @@ const ownerMessages = Effect.fn("DayReview.ownerMessages")(function* (input: Cor
     .flatMap((row): ReadonlyArray<Omit<OwnerMessage, "label">> => {
       const message = Option.getOrNull(decodeMessage(row.payload_json));
       if (message === null || !nukoIsOwnerMessage(message)) return [];
-      const botRules = rules.get(row.thread_id) ?? [];
-      if (isPrivate(botRules, message.id, message.text)) return [];
       const owner = ownWords(message.text);
       const onlyAttached = owner.startsWith("[User attached one or more files");
       if (owner.length < 4 || owner.startsWith("/") || onlyAttached) return [];
       const before = (row.bot_said ?? "").replace(/\s+/gu, " ").trim();
       const asked = Option.getOrNull(decodeAsked(row.asked));
-      const hideBefore =
-        asked === null ||
-        isPrivate(botRules, row.reply_id ?? undefined, before) ||
-        asked.some(({ id, text }) => isPrivate(botRules, id, text ?? ""));
       return [
         {
           messageId: message.id,
           botThreadId: row.thread_id,
           bot: holdsSecret(row.title) ? "" : row.title,
           at: row.created_at,
-          before: hideBefore ? "" : before.slice(-BEFORE_CHARS),
+          revision: DateTime.formatIso(message.updatedAt),
+          before: asked === null ? "" : before.slice(-BEFORE_CHARS),
           owner: owner.slice(0, OWNER_CHARS),
+          heard: [
+            { id: row.reply_id ?? "", text: before },
+            ...(asked ?? []).map(({ id, text }) => ({ id, text: text ?? "" })),
+          ],
         },
       ];
     })
@@ -271,23 +290,27 @@ const batchesOf = (messages: ReadonlyArray<OwnerMessage>, size: number) =>
     messages.slice(index * size, (index + 1) * size),
   );
 
+const placeOf = (quote: string, words: string) =>
+  quote === ""
+    ? null
+    : new RegExp(quote.replace(/[$()*+./?[\\\]^{|}]/gu, "\\$&"), "iu").exec(words);
+
 const readingsIn = (
   batch: ReadonlyArray<OwnerMessage>,
   findings: ReadonlyArray<DayReviewModelFinding>,
 ) =>
   findings.flatMap((finding): ReadonlyArray<readonly [string, Reading]> => {
     const message = batch.find(({ label }) => label === finding.threadId.trim());
-    const quote = comparable(finding.evidence);
-    const at = quote === "" ? -1 : (message?.owner.toLowerCase().indexOf(quote) ?? -1);
-    if (message === undefined || !isCause(finding.kind) || at === -1) return [];
+    const place = placeOf(comparable(finding.evidence), message?.owner ?? "");
+    if (message === undefined || !isCause(finding.kind) || place === null) return [];
     return [
       [
         message.messageId,
         {
           cause: finding.kind,
           confidence: Math.min(100, Math.max(0, finding.severity)),
-          quoteStart: at,
-          quoteLength: quote.length,
+          quoteStart: place.index,
+          quoteLength: place[0].length,
         },
       ],
     ];
@@ -313,9 +336,9 @@ const save = Effect.fn("DayReview.saveCorrection")(function* (
   const botThreadId = ThreadId.make(message.botThreadId);
   const saved = yield* input.sql<{ readonly message_id: string }>`
     INSERT INTO nuko_rsi_corrections
-      (message_id, bot_thread_id, cause, quote_start, quote_length, said_at, night)
+      (message_id, bot_thread_id, cause, quote_start, quote_length, revision, said_at, night)
     VALUES (${message.messageId}, ${botThreadId}, ${cause}, ${quoteStart}, ${quoteLength},
-      ${message.at}, ${input.night})
+      ${message.revision}, ${message.at}, ${input.night})
     ON CONFLICT (message_id) DO NOTHING RETURNING message_id
   `;
   if (saved.length === 0) return;
@@ -343,14 +366,16 @@ export const readOwnerCorrections = Effect.fn("DayReview.readOwnerCorrections")(
   const { generate, primary, fallback } = input;
   if (messages.length === 0) return yield* markReadUntil(input.sql, readUntil);
   if (generate === null || primary === null) return yield* Effect.fail("no model is available");
-  const ask = (batch: ReadonlyArray<OwnerMessage>, chunk: number) => {
-    const prompt = [
-      PROMPT,
-      ...batch.map(({ label, bot, before, owner }) =>
-        JSON.stringify({ id: label, bot, before, owner }),
-      ),
-    ].join("\n");
+  const ask = (planned: ReadonlyArray<OwnerMessage>, chunk: number) => {
     const on = Effect.fnUntraced(function* (model: ModelSelection, isFallback: boolean) {
+      const batch = yield* stillReadable(input.sql, planned);
+      if (batch.length === 0) return [];
+      const prompt = [
+        PROMPT,
+        ...batch.map(({ label, bot, before, owner }) =>
+          JSON.stringify({ id: label, bot, before, owner }),
+        ),
+      ].join("\n");
       const selection = clampDayReviewModel(model);
       let usage: TextGenerationUsage = {};
       const started = yield* Clock.currentTimeMillis;
@@ -388,8 +413,8 @@ export const readOwnerCorrections = Effect.fn("DayReview.readOwnerCorrections")(
     { concurrency: 2 },
   );
   for (const correction of agreed(messages, first, second)) {
-    const { botThreadId, messageId } = correction.message;
-    if ((yield* usableWords(input.sql, botThreadId, messageId)) !== null)
+    const { botThreadId, messageId, revision } = correction.message;
+    if ((yield* usableWords(input.sql, botThreadId, messageId, revision)) !== null)
       yield* input.sql.withTransaction(save(input, correction));
   }
   yield* markReadUntil(input.sql, readUntil);
@@ -407,14 +432,15 @@ export const withOwnCorrections = Effect.fn("DayReview.withOwnCorrections")(func
     readonly cause: string;
     readonly quote_start: number;
     readonly quote_length: number;
+    readonly revision: string;
   }>`
-    SELECT message_id, cause, quote_start, quote_length FROM nuko_rsi_corrections
+    SELECT message_id, cause, quote_start, quote_length, revision FROM nuko_rsi_corrections
     WHERE bot_thread_id = ${botThreadId} AND night = ${night}
     ORDER BY said_at DESC
   `.pipe(
     Effect.flatMap(
       Effect.forEach((row) =>
-        usableWords(sql, botThreadId, row.message_id).pipe(
+        usableWords(sql, botThreadId, row.message_id, row.revision).pipe(
           Effect.map((words) =>
             words === null
               ? []

@@ -95,7 +95,12 @@ const reads = (...passes: ReadonlyArray<ReadonlyArray<Said & { readonly sure: nu
   return { generate, asked };
 };
 
-const review = Effect.fn("review")(function* (bot: string, generate: DayReviewGenerate, day = 17) {
+const review = Effect.fn("review")(function* (
+  bot: string,
+  generate: DayReviewGenerate,
+  day = 17,
+  fallback: DayReviewInput["fallback"] = null,
+) {
   const sql = yield* SqlClient.SqlClient;
   const input: DayReviewInput = {
     sql,
@@ -107,7 +112,7 @@ const review = Effect.fn("review")(function* (bot: string, generate: DayReviewGe
     machine: "laptop",
     environmentId: null,
     primary: { instanceId: ProviderInstanceId.make("opencode"), model: "demo/model" },
-    fallback: null,
+    fallback,
     generate,
     linked: null,
     standingRules: "",
@@ -361,5 +366,66 @@ it.effect("does not show a correction the owner had forgotten after it was read"
       assert.include(section, AGAIN);
       assert.notInclude(section, "lighthouse");
     }).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
+  ),
+);
+
+it.effect("stops sending a message the owner has forgotten while the reading runs", () =>
+  run(
+    Effect.gen(function* () {
+      const party = "you brought up the lighthouse party again";
+      yield* chat("bot:a", [
+        ["owner", party],
+        ["owner", ANSWERED],
+      ]);
+      const sql = yield* SqlClient.SqlClient;
+      const prompts: Array<string> = [];
+      const retries: Array<string> = [];
+      const generate: DayReviewGenerate = ({ prompt, modelSelection }) =>
+        Effect.gen(function* () {
+          if (!prompt.startsWith("[Corrections, from Nuko]")) return { findings: [] };
+          if (modelSelection.model === "demo/second") {
+            retries.push(prompt);
+            return { findings: [] };
+          }
+          prompts.push(prompt);
+          yield* addMemoryControlRule(
+            { botThreadId: ThreadId.make("bot:a"), mode: "forget", claim: "lighthouse party" },
+            sql,
+          ).pipe(Effect.ignore);
+          return yield* new TextGenerationError({
+            operation: "generateDayReview",
+            detail: "no route",
+          });
+        });
+      yield* review("bot:a", generate, 17, {
+        instanceId: ProviderInstanceId.make("opencode"),
+        model: "demo/second",
+      });
+      assert.include(prompts[0]!, party);
+      assert.lengthOf(retries, 2);
+      for (const retry of retries) {
+        assert.include(retry, ANSWERED);
+        assert.notInclude(retry, "lighthouse");
+      }
+    }).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
+  ),
+);
+
+it.effect("quotes the owner's exact words, and nothing once the message was edited", () =>
+  run(
+    Effect.gen(function* () {
+      const said = "İstanbul: you asked again (twice)!";
+      yield* chat("bot:a", [["owner", said]]);
+      const { generate } = reads([
+        { owner: said, kind: "asked_again", quote: "YOU asked again (twice)", sure: 90 },
+      ]);
+      assert.include(yield* review("bot:a", generate), ': "you asked again (twice)"');
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE orchestration_v2_projection_messages
+        SET payload_json = json_set(payload_json, '$.text', 'please book the flight to Lima now',
+          '$.updatedAt', '2026-12-17T09:30:00.000Z')`;
+      const later = yield* withOwnCorrections(sql, "bot:a", "2026-12-17", "head", 4_000);
+      assert.strictEqual(later, "head");
+    }),
   ),
 );
