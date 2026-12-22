@@ -506,6 +506,11 @@ export const isGeneralText = (claimText: string): boolean =>
     ),
   );
 
+const COPY_TABLES = [
+  { table: "nuko_rsi_live_eval_cases", remove: deleteForgottenRecallCases },
+  { table: "nuko_memory_recall_stats", remove: deleteForgottenRecallStats },
+];
+
 const deleteForgottenCopies = Effect.fn("MemoryControl.deleteForgottenCopies")(function* (
   sql: SqlClient.SqlClient,
   rule: MemoryControlRule,
@@ -514,13 +519,9 @@ const deleteForgottenCopies = Effect.fn("MemoryControl.deleteForgottenCopies")(f
 ) {
   const claimRule = { ...rule, rawClaim: claimText.trim().slice(0, 1_000) };
   const claimKey = exactClaimKey(claimRule.rawClaim);
-  let copiesKept = false;
   const statesForgotten = (text: string, cutAt: number): boolean => {
     const key = exactClaimKey(text);
-    if (exactOnly && key !== claimKey) {
-      copiesKept ||= isClaimForgotten([claimRule], text);
-      return false;
-    }
+    if (exactOnly && key !== claimKey) return false;
     const cutFromClaim = text.length >= cutAt && key !== claimKey && claimKey.includes(key);
     return (
       isClaimSuppressedByControlRules([rule], text) &&
@@ -528,28 +529,43 @@ const deleteForgottenCopies = Effect.fn("MemoryControl.deleteForgottenCopies")(f
         (cutFromClaim && isClaimForgotten([claimRule], text.replace(/\S+$/u, ""))))
     );
   };
-  const cleaned = yield* Effect.forEach(
-    [
-      { table: "nuko_rsi_live_eval_cases", remove: deleteForgottenRecallCases },
-      { table: "nuko_memory_recall_stats", remove: deleteForgottenRecallStats },
-    ],
-    ({ table, remove }) =>
-      sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ${table}`.pipe(
-        Effect.flatMap((found) =>
-          found.length === 0 ? Effect.void : remove(sql, rule.botThreadId, statesForgotten),
-        ),
-        Effect.as(true),
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Copies of a forgotten fact could not be deleted.", {
-            botThreadId: rule.botThreadId,
-            table,
-            cause,
-          }).pipe(Effect.as(false)),
-        ),
+  const cleaned = yield* Effect.forEach(COPY_TABLES, ({ table, remove }) =>
+    sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ${table}`.pipe(
+      Effect.flatMap((found) =>
+        found.length === 0 ? Effect.void : remove(sql, rule.botThreadId, statesForgotten),
       ),
+      Effect.as(true),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Copies of a forgotten fact could not be deleted.", {
+          botThreadId: rule.botThreadId,
+          table,
+          cause,
+        }).pipe(Effect.as(false)),
+      ),
+    ),
   );
-  return { copiesDeleted: cleaned.every(Boolean), copiesKept };
+  return cleaned.every(Boolean);
 });
+
+export const mentionsForgottenClaims = Effect.fn("MemoryControl.mentionsForgottenClaims")(
+  function* (
+    botThreadId: ThreadId,
+    recorded: ReadonlyArray<{ readonly rule: MemoryControlRule; readonly claim: string }>,
+  ) {
+    const sql = attachedSql;
+    if (sql === undefined) return false;
+    const claimRules = recorded.map(({ rule, claim }) => ({ ...rule, rawClaim: claim }));
+    let mentioned = false;
+    const look = (text: string) => {
+      mentioned ||= isClaimForgotten(claimRules, text);
+      return false;
+    };
+    yield* Effect.forEach(COPY_TABLES, ({ remove }) =>
+      remove(sql, botThreadId, look).pipe(Effect.ignoreCause({ log: true })),
+    );
+    return mentioned;
+  },
+);
 
 /**
  * Records a persistent `forget` tombstone, cascades retraction to `nuko_rsi_knowledge`, and deletes
@@ -582,7 +598,7 @@ export const recordForgetTombstone = Effect.fn("MemoryControl.recordForgetTombst
   );
   const sql = sqlOverride ?? attachedSql;
   let knowledgeRetracted = 0;
-  let copies = { copiesDeleted: true, copiesKept: false };
+  let copiesDeleted = true;
   if (sql !== undefined) {
     knowledgeRetracted = yield* retractKnowledgeMatchingForgetClaim(
       sql,
@@ -592,14 +608,14 @@ export const recordForgetTombstone = Effect.fn("MemoryControl.recordForgetTombst
       input.reason,
       input.ownOnly === true,
     ).pipe(Effect.orElseSucceed(() => 0));
-    copies = yield* deleteForgottenCopies(
+    copiesDeleted = yield* deleteForgottenCopies(
       sql,
       rule,
       input.claim,
       input.exactCopiesOnly === true || isGeneralText(input.claim),
     );
   }
-  return { rule, knowledgeRetracted, ...copies };
+  return { rule, knowledgeRetracted, copiesDeleted };
 });
 
 /**

@@ -33,6 +33,7 @@ import {
   isClaimSuppressedByControlRules,
   isGeneralText,
   listActiveControlRules,
+  mentionsForgottenClaims,
   recordForgetTombstone,
 } from "./controlRules.ts";
 import { recordMemoryExpiry } from "./expiries.ts";
@@ -869,6 +870,7 @@ export function make(
       unavailable.includes(SCOPES_DIFFER) || unavailable.includes(SCOPE_UNCHECKED);
     let copiesLeft = false;
     let copiesKept = false;
+    const generalText = isGeneralText(text);
     if (!blockedByScopeAmbiguity) {
       const explicitScope = parseScopedMemory(text).scope;
       const forgottenScopes = forgotten
@@ -878,6 +880,7 @@ export function make(
         explicitScope ?? (forgottenScopes.length === 1 ? forgottenScopes[0] : undefined);
       // Persist unified forget tombstone (and cascade retraction into nuko_rsi_knowledge) so
       // history search, dreaming, compaction, and Tier-0 recall never resurrect forgotten facts.
+      const kept: Array<Parameters<typeof mentionsForgottenClaims>[1][number]> = [];
       const record = (claim: string, scope: MemoryScope | undefined) =>
         recordForgetTombstone({
           botThreadId: caller,
@@ -885,28 +888,24 @@ export function make(
           scope,
           reason,
           ownOnly: options?.ownOnly,
-          exactCopiesOnly: isGeneralText(text),
+          exactCopiesOnly: generalText,
         }).pipe(
-          Effect.tap((recorded) =>
+          Effect.tap(({ rule, copiesDeleted }) =>
             Effect.sync(() => {
-              copiesLeft ||= !recorded.copiesDeleted;
-              copiesKept ||= recorded.copiesKept;
+              copiesLeft ||= !copiesDeleted;
+              if (generalText || isGeneralText(claim)) kept.push({ rule, claim });
             }),
           ),
           Effect.ignoreCause({ log: true }),
         );
-      const recordAll = Effect.gen(function* () {
-        yield* record(text, resolvedScope);
-        for (const item of forgotten) {
-          if (item.text !== text) {
-            yield* record(item.text, parseScopedMemory(item.text).scope ?? resolvedScope);
-          }
+      yield* record(text, resolvedScope);
+      for (const item of forgotten) {
+        if (item.text !== text) {
+          yield* record(item.text, parseScopedMemory(item.text).scope ?? resolvedScope);
         }
-      });
-      yield* recordAll;
-      if (copiesKept && forgotten.some((item) => item.text !== text)) {
-        copiesKept = false;
-        yield* recordAll;
+      }
+      if (kept.length > 0 && !copiesLeft) {
+        copiesKept = yield* mentionsForgottenClaims(caller, kept);
       }
     }
     if (forgotten.length > 0 || !blockedByScopeAmbiguity) {

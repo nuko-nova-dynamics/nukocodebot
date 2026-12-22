@@ -26,6 +26,8 @@ import {
   formatForgetTombstonesForCompaction,
   isClaimSuppressedByControlRules,
   listActiveControlRules,
+  mentionsForgottenClaims,
+  recordForgetTombstone,
   resetMemoryControlStoreForTest,
 } from "./controlRules.ts";
 import {
@@ -491,6 +493,73 @@ it.effect("mentions a kept copy that only the engine's wording matches", () =>
         "deploy staging",
         "Deploy to staging.",
       ]);
+    }),
+  ),
+);
+
+it.effect("mentions a kept copy when only the engine's own line is a general word", () =>
+  withStores(({ sql, held, forget }) =>
+    Effect.gen(function* () {
+      held.push("greenhouse alarm");
+      const longer = similar.replace("The", "Our");
+      yield* addCase(sql, botId, "longer", recallCase("alarm phone", longer));
+
+      const receipt = yield* forget("The greenhouse alarm");
+
+      expect(receipt.forgotten).toHaveLength(1);
+      expect(yield* caseIds(sql)).toEqual(["longer"]);
+      expect(receipt.copyNotices).toHaveLength(1);
+    }),
+  ),
+);
+
+const ruleRows = (sql: SqlClient.SqlClient) =>
+  sql`SELECT * FROM nuko_memory_control_rules ORDER BY rowid`;
+
+it.effect("leaves a fact visible that is saved again before the check for kept copies", () =>
+  withStores(({ sql }) =>
+    Effect.gen(function* () {
+      yield* addCase(sql, botId, "longer", recallCase("alarm phone", similar));
+      const claim = "greenhouse alarm";
+      const { rule } = yield* recordForgetTombstone(
+        { botThreadId: botId, claim, reason: "Too broad.", exactCopiesOnly: true },
+        sql,
+      );
+      yield* clearForgetTombstonesForClaim(botId, claim, undefined, sql);
+      const saved = yield* ruleRows(sql);
+
+      expect(yield* mentionsForgottenClaims(botId, [{ rule, claim }])).toBe(true);
+
+      const rules = listActiveControlRules(botId, { modes: ["forget"] });
+      expect(isClaimSuppressedByControlRules(rules, claim)).toBe(false);
+      expect(yield* ruleRows(sql)).toEqual(saved);
+      expect(yield* caseIds(sql)).toEqual(["longer"]);
+    }),
+  ),
+);
+
+it.effect("writes each forget rule once, also when it reports kept copies", () =>
+  withStores(({ sql, held, memory }) =>
+    Effect.gen(function* () {
+      held.push("The greenhouse alarm.");
+      yield* addCase(sql, botId, "longer", recallCase("alarm phone", similar));
+      yield* sql.unsafe("CREATE TABLE rule_writes (kind TEXT)");
+      for (const kind of ["INSERT", "UPDATE", "DELETE"])
+        yield* sql.unsafe(
+          `CREATE TRIGGER rule_${kind} AFTER ${kind} ON nuko_memory_control_rules BEGIN INSERT INTO rule_writes VALUES ('${kind}'); END`,
+        );
+
+      const receipt = yield* memory.forget(botId, "greenhouse alarm", "r".repeat(500), {
+        quoteMayOmitScope: true,
+      });
+
+      expect(receipt.copyNotices).toHaveLength(1);
+      expect(yield* sql`SELECT kind FROM rule_writes`).toEqual([
+        { kind: "INSERT" },
+        { kind: "INSERT" },
+      ]);
+      const rules = listActiveControlRules(botId, { modes: ["forget"] });
+      expect(rules.map(({ reason }) => reason.length)).toEqual([400, 400]);
     }),
   ),
 );
