@@ -140,6 +140,7 @@ export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, PiUsageReaderEnv>
     });
     const textGeneration = yield* makeLazyProviderTextGeneration({
       driver: DRIVER_KIND,
+      nukoIsolation: "toolFree", // nuko:
       load: Effect.promise(() => import("./textGeneration.ts")).pipe(
         Effect.flatMap(({ makePiTextGeneration }) =>
           makePiTextGeneration(effectiveConfig, processEnv, host.compatibility),

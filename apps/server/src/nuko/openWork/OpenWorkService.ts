@@ -72,7 +72,7 @@ import {
 import { reachedOwnerAfter, type SentToOwner } from "./reported.ts";
 import { workerStillWorking } from "./stillWorking.ts";
 import { OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
-import { workerEndReachedBot } from "../workerRunTold.ts";
+import { botTookReplyOfEndedRun, workerEndReachedBot } from "../workerRunTold.ts";
 
 type CallerRun = { readonly id: RunId; readonly enteredAt: number } | null;
 
@@ -1368,17 +1368,33 @@ const make = Effect.gen(function* () {
     return delivered;
   });
 
-  const endReachedBot = (row: OpenWorkRow) => {
-    const runId = row.ended_run_id ?? row.run_id;
-    if (runId === null) return Effect.succeed(false);
-    return workerEndReachedBot(sql, {
-      botThreadId: ThreadId.make(row.bot_thread_id),
-      local: row.environment_id === HOME,
-      environmentId: row.environment_id as EnvironmentId,
-      threadId: ThreadId.make(row.thread_id),
-      runId: RunId.make(runId),
-    }).pipe(Effect.orElseSucceed(() => false));
-  };
+  const endReachedBot = Effect.fn("OpenWork.endReachedBot")(
+    function* (row: OpenWorkRow) {
+      const ended = row.ended_run_id ?? row.run_id;
+      if (ended === null) return false;
+      const botThreadId = ThreadId.make(row.bot_thread_id);
+      const runId = RunId.make(ended);
+      const local = row.environment_id === HOME;
+      if (
+        yield* workerEndReachedBot(sql, {
+          botThreadId,
+          local,
+          environmentId: row.environment_id as EnvironmentId,
+          threadId: ThreadId.make(row.thread_id),
+          runId,
+        })
+      )
+        return true;
+      const closesItself = row.by_owner === OPEN_WORK_NOT_OWNER;
+      return (
+        local &&
+        closesItself &&
+        row.ended_at !== null &&
+        (yield* botTookReplyOfEndedRun(sql, { botThreadId, runId, endedAtMs: ms(row.ended_at) }))
+      );
+    },
+    Effect.orElseSucceed(() => false),
+  );
 
   const settleOverdue = (row: OpenWorkRow, now: number) =>
     row.by_owner === OPEN_WORK_NOT_OWNER

@@ -186,6 +186,21 @@ it.layer(layerTest)("CursorDriver", (it) => {
       }),
   );
 
+  // nuko: callers check for these before the text generation module loads.
+  it.effect("offers the tool-free operations", () =>
+    Effect.gen(function* () {
+      const { textGeneration } = yield* CursorDriver.create({
+        instanceId: ProviderInstanceId.make("cursor-tool-free"),
+        displayName: "Cursor",
+        enabled: false,
+        environment: [],
+        config: CursorDriver.defaultConfig(),
+      });
+      expect(textGeneration.generateDayReview).toBeDefined();
+      expect(textGeneration.generateStandbySummary).toBeDefined();
+    }),
+  );
+
   it.effect("keeps the SDK session open after a turn start's own scope ends", () =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("cursor-turn-start-scope");
