@@ -33,6 +33,7 @@ import { useBotAsks } from "./useBotAsks";
 import { useBotList } from "./useBotList";
 
 const RAIL_AVATAR_PX = 28;
+const RAIL_ASKING_PX = 36;
 
 const railButtonClass =
   "flex size-9 items-center justify-center rounded-lg text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
@@ -134,6 +135,7 @@ export function NukoBotRail() {
   const { lead, arranged: roster, order } = useBotList(botGroups.bots);
   const conversations = useNukoConversations();
   const asks = useBotAsks();
+  const someoneAsks = conversations && asks.size > 0;
   if (isMobile) return null;
   if (open) return <CollapseHandle onCollapse={() => setOpen(false)} />;
   const rest = [...roster.sections.flatMap((section) => section.entries), ...roster.unassigned];
@@ -159,10 +161,10 @@ export function NukoBotRail() {
             <button
               type="button"
               aria-label={ask === undefined ? bot.title : gt`${{ name: bot.title }} asks something`}
-              data-nuko-speaking={ask === undefined ? undefined : ""}
+              data-nuko-rail-asks={ask === undefined ? undefined : ""}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "relative flex size-10 items-center justify-center rounded-xl outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                "group/rail-bot relative flex size-10 items-center justify-center rounded-xl outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                 active && "bg-sidebar-row-active",
               )}
               onClick={() => openBot(bot)}
@@ -171,8 +173,27 @@ export function NukoBotRail() {
           label={ask === undefined ? bot.title : <RailAsk ask={ask} />}
           side="right"
         >
-          <span className={cn("relative flex", NUKO_AVATAR_EDGE_CLASS)}>
-            <RailBotAvatar bot={bot} state={status.state} mood={status.mood} />
+          <span
+            className={cn(
+              "relative flex transition-opacity duration-300 motion-reduce:transition-none",
+              NUKO_AVATAR_EDGE_CLASS,
+              someoneAsks &&
+                ask === undefined &&
+                "opacity-50 group-hover/rail-bot:opacity-100 group-focus-visible/rail-bot:opacity-100",
+            )}
+          >
+            {ask === undefined ? (
+              <RailBotAvatar bot={bot} state={status.state} mood={status.mood} />
+            ) : (
+              <BotAvatar
+                threadId={bot.id}
+                choice={bot.botConfig?.avatar}
+                state="waiting"
+                mood="neutral"
+                size={RAIL_ASKING_PX}
+                live
+              />
+            )}
             {conversations ? null : <RailDot unread={unread} needsYou={status.needsYou > 0} />}
           </span>
         </SharedTooltipTrigger>

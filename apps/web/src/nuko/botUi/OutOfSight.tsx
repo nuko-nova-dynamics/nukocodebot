@@ -127,7 +127,7 @@ export function OutOfSight(props: {
         className={cn(
           "absolute z-10 flex items-center overflow-hidden rounded-2xl border bg-popover",
           props.column ? "inset-x-1.5 flex-col py-0.5" : "inset-x-2 gap-1 p-1",
-          side === "below" ? "bottom-0" : "top-0",
+          side === "below" ? (props.column ? "-bottom-1" : "bottom-0") : "top-0",
         )}
       >
         {keys.map((key) => {
