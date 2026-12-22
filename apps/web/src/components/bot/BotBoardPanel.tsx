@@ -45,11 +45,13 @@ function WorkerRow(props: {
   const project = useProject(scopeProjectRef(props.thread.environmentId, props.thread.projectId));
   const projectName = project?.isScratch ? gt`No project` : (project?.title ?? null);
   const handed = props.handed ?? []; // nuko:
+  const reason = nukoWorkerFailureReason(props.thread);
   const failed =
-    props.status === "failed"
-      ? (nukoWorkerFailureReason(props.thread) ??
-        gt({ context: "a worker thread's status" })`Failed`)
-      : null;
+    props.status !== "failed"
+      ? null
+      : reason === null
+        ? gt({ context: "a worker thread's status" })`Failed`
+        : gt({ context: "a failed worker thread and why it failed" })`Failed: ${{ reason }}`;
   return (
     <li>
       <ThreadDetailsControl

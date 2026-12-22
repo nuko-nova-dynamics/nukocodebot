@@ -77,11 +77,15 @@ describe("nukoBotRowView", () => {
           assistantMessageId: null,
         },
       } as unknown as Parameters<typeof makeThreadShellFixture>[0]);
-    expect(nukoBotRowView(rows([captain, broken(null)])[0]!).mark).toEqual({
-      kind: "workers-failed",
-      count: 1,
+    const waiting = bot("captain", messaged, { hasPendingUserInput: true });
+    expect(nukoBotRowView(rows([waiting, broken(null)])[0]!)).toMatchObject({
+      mark: { kind: "needs-you", count: 1 },
+      unseenFailedWorkers: 1,
     });
-    expect(nukoBotRowView(rows([captain, broken("2026-12-06T04:30:00.000Z")])[0]!).mark).toBeNull();
+    expect(nukoBotRowView(rows([captain, broken("2026-12-06T04:30:00.000Z")])[0]!)).toMatchObject({
+      mark: null,
+      unseenFailedWorkers: 0,
+    });
   });
 
   it("keeps the time but no words when the server withheld the line", () => {

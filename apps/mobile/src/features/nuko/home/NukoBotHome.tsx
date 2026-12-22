@@ -82,13 +82,18 @@ export function NukoAvatarPlate(props: {
 function useMarkText(mark: NukoBotRowMark | null): string | null {
   const gt = useGT();
   if (mark === null) return null;
-  if (mark.kind === "needs-you")
-    return gt`${plural({ count: mark.count }, { one: gtPart`Needs you`, other: gtPart`${{ count: mark.count }} need you` })}`;
-  return mark.kind === "workers-failed"
-    ? gt({
-        context: "a Bot's row: how many of its worker threads failed",
-      })`${plural({ count: mark.count }, { one: gtPart`Worker failed`, other: gtPart`${{ count: mark.count }} workers failed` })}`
+  return mark.kind === "needs-you"
+    ? gt`${plural({ count: mark.count }, { one: gtPart`Needs you`, other: gtPart`${{ count: mark.count }} need you` })}`
     : gt({ context: "a Bot's status: it failed and stopped" })`Stopped`;
+}
+
+function useFailedWorkersText(count: number): string | null {
+  const gt = useGT();
+  return count === 0
+    ? null
+    : gt({
+        context: "a Bot's row: how many of its worker threads failed",
+      })`${plural({ count }, { one: gtPart`Worker failed`, other: gtPart`${{ count }} workers failed` })}`;
 }
 
 /** The start of the chat's newest line, after "You:" when the user wrote it. */
@@ -323,18 +328,21 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
   const appearance = botRowAppearance(props.pane, props.selected);
   const view = nukoBotRowView(props.row);
   const markText = useMarkText(view.mark);
+  const failedText = useFailedWorkersText(view.unseenFailedWorkers);
   const previewText = usePreviewText(view);
   const doing = useDoingText(props.row);
   const title = bot.botConfig?.title;
   // At the largest text sizes the name needs the whole line; the title stays in the label.
   const showsTitle = useWindowDimensions().fontScale < LARGE_TEXT_SCALE;
-  const hasDetailLine = markText !== null || previewText !== null || view.unread;
+  const hasDetailLine =
+    markText !== null || failedText !== null || previewText !== null || view.unread;
   // The row shows the chat's newest line; what a working Bot does is read after it.
   const label = [
     bot.title,
     title,
     view.unread ? gt`Unread` : null,
     markText,
+    failedText,
     previewText,
     view.working ? doing : null,
   ]
@@ -421,6 +429,11 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
                     {markText}
                   </Text>
                 )}
+                {failedText === null ? null : (
+                  <Text className="shrink-0 text-sm text-danger-foreground" numberOfLines={1}>
+                    {failedText}
+                  </Text>
+                )}
                 <NukoStandbyRowLabel
                   threadRef={scopeThreadRef(bot.environmentId, bot.id)}
                   className={appearance.mutedForegroundClassName}
@@ -476,6 +489,7 @@ export const NukoBotTile = memo(function NukoBotTile(props: {
   const appearance = botRowAppearance(props.pane, props.selected);
   const view = nukoBotRowView(props.row);
   const markText = useMarkText(view.mark);
+  const failedText = useFailedWorkersText(view.unseenFailedWorkers);
   const previewText = usePreviewText(view);
   const doing = useDoingText(props.row);
   const label = [
@@ -484,6 +498,7 @@ export const NukoBotTile = memo(function NukoBotTile(props: {
     gt({ context: "a Bot pinned to the top of the list" })`Pinned`,
     view.unread ? gt`Unread` : null,
     markText,
+    failedText,
     previewText,
     view.working ? doing : null,
   ]
@@ -531,7 +546,7 @@ export const NukoBotTile = memo(function NukoBotTile(props: {
               view.unread ? "font-t3-bold" : "font-t3-medium",
               view.mark?.kind === "needs-you"
                 ? "text-warning-foreground"
-                : view.mark !== null
+                : view.mark?.kind === "stopped"
                   ? "text-danger-foreground"
                   : appearance.foregroundClassName,
             )}
@@ -540,6 +555,14 @@ export const NukoBotTile = memo(function NukoBotTile(props: {
           >
             {bot.title}
           </Text>
+          {failedText === null ? null : (
+            <Text
+              className="max-w-full text-center text-xs text-danger-foreground"
+              numberOfLines={2}
+            >
+              {failedText}
+            </Text>
+          )}
         </View>
       </RowPressable>
     </BotRowMenu>

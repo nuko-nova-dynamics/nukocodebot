@@ -5,8 +5,7 @@ import type { HomeBotRow } from "../../bots/homeBots";
 
 export type NukoBotRowMark =
   | { readonly kind: "needs-you"; readonly count: number }
-  | { readonly kind: "stopped" }
-  | { readonly kind: "workers-failed"; readonly count: number };
+  | { readonly kind: "stopped" };
 
 export interface NukoBotRowView {
   /**
@@ -15,6 +14,7 @@ export interface NukoBotRowView {
    */
   readonly unread: boolean;
   readonly mark: NukoBotRowMark | null;
+  readonly unseenFailedWorkers: number;
   /** The Bot is thinking or working. A long press says what it is doing. */
   readonly working: boolean;
   /**
@@ -34,21 +34,17 @@ export interface NukoBotRowView {
  */
 export function nukoBotRowView(row: HomeBotRow): NukoBotRowView {
   const line = nukoBotLatestLine(row.bot.botConfig);
-  const failedWorkers = row.nuko?.failedWorkers ?? 0;
   const mark: NukoBotRowMark | null =
     row.status.needsYou > 0
       ? { kind: "needs-you", count: row.status.needsYou }
       : row.status.state === "blocked"
         ? { kind: "stopped" }
-        : failedWorkers > 0
-          ? { kind: "workers-failed", count: failedWorkers }
-          : null;
+        : null;
   return {
     unread: row.status.needsYou === 0 && botHasUnseenMessage(row.bot),
     mark,
-    working:
-      (mark === null || mark.kind === "workers-failed") &&
-      (row.status.state === "thinking" || row.status.state === "working"),
+    unseenFailedWorkers: row.nuko?.failedWorkers ?? 0,
+    working: mark === null && (row.status.state === "thinking" || row.status.state === "working"),
     preview: line?.text ?? null,
     previewByUser: line?.byUser === true,
     at: line?.at ?? null,
