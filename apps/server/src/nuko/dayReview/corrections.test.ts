@@ -310,20 +310,48 @@ it.effect("keeps the section within its limit, corrections before other findings
         said.map((owner) => ({ owner, kind: "asked_again", quote: owner.slice(0, 390), sure: 90 })),
       );
       yield* review("bot:a", generate);
-      const findings = Array.from({ length: 30 }, (_, index) =>
-        `- [2] finding ${index} `.padEnd(120, "y"),
-      );
-      const section = yield* withOwnCorrections(
-        yield* SqlClient.SqlClient,
-        "bot:a",
-        "2026-12-17",
-        `head\n\n${findings.join("\n")}`,
-        DAY_REVIEW_SECTION_MAX_CHARS,
-      );
-      assert.isAtMost(section.length, DAY_REVIEW_SECTION_MAX_CHARS);
-      assert.lengthOf(section.match(/Alex corrected you/gu) ?? [], 8);
-      assert.include(section, findings[0]!);
-      assert.isTrue(section.endsWith("y\n…and more findings."));
+      for (let width = 60; width <= 160; width += 1) {
+        const findings = Array.from({ length: 40 }, (_, index) =>
+          `- [2] finding ${index} `.padEnd(width, "y"),
+        );
+        const section = yield* withOwnCorrections(
+          yield* SqlClient.SqlClient,
+          "bot:a",
+          "2026-12-17",
+          `head\n\n${findings.join("\n")}`,
+          DAY_REVIEW_SECTION_MAX_CHARS,
+        );
+        assert.isAtMost(section.length, DAY_REVIEW_SECTION_MAX_CHARS);
+        assert.lengthOf(section.match(/Alex corrected you/gu) ?? [], 8);
+        assert.include(section, findings[0]!);
+        assert.isTrue(section.endsWith("y\n…and more findings."));
+      }
     }),
+  ),
+);
+
+it.effect("does not show a correction the owner had forgotten after it was read", () =>
+  run(
+    Effect.gen(function* () {
+      yield* chat("bot:a", [["owner", ANSWERED]]);
+      yield* chat("bot:b", [
+        ["owner", "you brought up the lighthouse party again"],
+        ["owner", AGAIN],
+      ]);
+      const { generate } = reads([
+        { owner: "you brought up the lighthouse party again", kind: "came_back", sure: 90 },
+        { owner: AGAIN, kind: "asked_again", sure: 90 },
+      ]);
+      yield* review("bot:a", generate);
+      assert.lengthOf(yield* recorded, 2);
+      yield* addMemoryControlRule({
+        botThreadId: ThreadId.make("bot:b"),
+        mode: "forget",
+        claim: "lighthouse party",
+      });
+      const section = yield* review("bot:b", generate);
+      assert.include(section, AGAIN);
+      assert.notInclude(section, "lighthouse");
+    }).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
   ),
 );

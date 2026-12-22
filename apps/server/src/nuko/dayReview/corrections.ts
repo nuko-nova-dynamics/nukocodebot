@@ -167,6 +167,19 @@ const isPrivate = (rules: Rules, messageId: string | undefined, text: string) =>
   detectIncognitoDirective(text) ||
   isMessageSuppressedByControlRules(rules, messageId, text);
 
+const mayStillUse = Effect.fn("DayReview.mayStillUseMessage")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: string,
+  messageId: string,
+) {
+  const [row] = yield* sql<{ readonly payload_json: string }>`
+    SELECT payload_json FROM orchestration_v2_projection_messages WHERE message_id = ${messageId}
+  `;
+  const message = Option.getOrNull(decodeMessage(row?.payload_json));
+  const rules = yield* loadActiveControlRulesReadOnly(sql, ThreadId.make(botThreadId));
+  return message !== null && !isPrivate(rules, message.id, message.text);
+});
+
 const ownerMessages = Effect.fn("DayReview.ownerMessages")(function* (input: CorrectionsInput) {
   yield* input.sql`
     INSERT INTO nuko_rsi_corrections_read (id, read_until) VALUES (1, ${input.windowStart})
@@ -369,7 +382,9 @@ export const readOwnerCorrections = Effect.fn("DayReview.readOwnerCorrections")(
     { concurrency: 2 },
   );
   for (const correction of agreed(messages, first, second)) {
-    yield* input.sql.withTransaction(save(input, correction));
+    const { botThreadId, messageId } = correction.message;
+    if (yield* mayStillUse(input.sql, botThreadId, messageId))
+      yield* input.sql.withTransaction(save(input, correction));
   }
   yield* markReadUntil(input.sql, readUntil);
 });
@@ -381,11 +396,19 @@ export const withOwnCorrections = Effect.fn("DayReview.withOwnCorrections")(func
   section: string,
   maxChars: number,
 ) {
-  const rows = yield* sql<{ readonly cause: string; readonly quote: string }>`
-    SELECT cause, quote FROM nuko_rsi_corrections
+  const rows = yield* sql<{
+    readonly message_id: string;
+    readonly cause: string;
+    readonly quote: string;
+  }>`
+    SELECT message_id, cause, quote FROM nuko_rsi_corrections
     WHERE bot_thread_id = ${botThreadId} AND night = ${night}
-    ORDER BY said_at DESC LIMIT ${QUOTES_SHOWN}
-  `.pipe(Effect.orElseSucceed(() => []));
+    ORDER BY said_at DESC
+  `.pipe(
+    Effect.flatMap(Effect.filter((row) => mayStillUse(sql, botThreadId, row.message_id))),
+    Effect.map((usable) => usable.slice(0, QUOTES_SHOWN)),
+    Effect.orElseSucceed(() => []),
+  );
   if (rows.length === 0) return section;
   const lines = rows.map(
     ({ cause, quote }) =>
@@ -396,7 +419,7 @@ export const withOwnCorrections = Effect.fn("DayReview.withOwnCorrections")(func
   const others = findings.join("\n\n");
   if (others === "" || own.length + 2 + others.length <= maxChars)
     return [own, ...findings].join("\n\n");
-  const room = maxChars - own.length - 2 - LEFT_OUT.length;
+  const room = maxChars - own.length - 3 - LEFT_OUT.length;
   const fits = others.lastIndexOf("\n", Math.max(0, room));
   return `${own}\n\n${fits <= 0 ? "" : `${others.slice(0, fits)}\n`}${LEFT_OUT}`;
 });
