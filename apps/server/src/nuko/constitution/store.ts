@@ -22,7 +22,6 @@ import {
   type AttestedRuleScope,
   clipRuleEntry,
   extractPreferenceRules,
-  isRewordedRule,
   isRuleLine,
   type LineageBundlePayload,
   type LineageRuleEntry,
@@ -225,6 +224,32 @@ const parseJson = (text: string): unknown => {
     return null;
   }
 };
+
+const SAME_OPENING_WORDS = 4;
+const MIN_WORDS_TO_COMPARE = 8;
+const SAME_RULE_SHARED_WORDS = 0.7;
+
+const ruleWords = (text: string): ReadonlyArray<string> =>
+  text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+const sharedWordsOfReworded = (left: string, right: string): number => {
+  const [a, b] = [ruleWords(left), ruleWords(right)];
+  const opening = (words: ReadonlyArray<string>) => words.slice(0, SAME_OPENING_WORDS).join(" ");
+  const [wordsA, wordsB] = [new Set(a), new Set(b)];
+  const shorter = Math.min(wordsA.size, wordsB.size);
+  if (opening(a) !== opening(b) || shorter < MIN_WORDS_TO_COMPARE) return 0;
+  const shared = [...wordsA].filter((word) => wordsB.has(word)).length;
+  return shared / shorter < SAME_RULE_SHARED_WORDS
+    ? 0
+    : shared / (wordsA.size + wordsB.size - shared);
+};
+
+const sameOrReworded = (text: string, candidates: ReadonlyArray<string>): string | undefined =>
+  candidates.find((candidate) => ruleKey(candidate) === ruleKey(text)) ??
+  candidates
+    .map((candidate) => ({ candidate, overlap: sharedWordsOfReworded(candidate, text) }))
+    .filter(({ overlap }) => overlap > 0)
+    .toSorted((left, right) => right.overlap - left.overlap)[0]?.candidate;
 
 const firstById = <T extends { readonly id: string }>(entries: ReadonlyArray<T>): Array<T> => {
   const kept = new Map<string, T>();
@@ -455,6 +480,7 @@ function makeInternalConstitutionStore(
     readonly added: ReadonlyArray<string>;
     readonly shareAdded: boolean;
     readonly retireShared: boolean;
+    readonly cardText?: string | undefined;
     readonly onCommitInTransaction?: Effect.Effect<void, SqlError.SqlError> | undefined;
   }) {
     const nowMs = yield* Clock.currentTimeMillis;
@@ -481,28 +507,33 @@ function makeInternalConstitutionStore(
       });
     };
 
-    const addedKeys = new Set(input.added.filter(isRuleLine).map(ruleKey));
     for (const line of input.added.filter(isRuleLine)) {
       const text = ruleKey(line);
       if (holdsSecret(text)) continue;
       // The owner adding a line back un-retires it.
       const botTombstone = ruleIdFor("bot", input.botThreadId, text);
       if (rules.has(botTombstone)) deletes.add(botTombstone);
-      if (!input.shareAdded) continue;
-      for (const { text: olderWording } of listActiveSharedRules()) {
-        if (!addedKeys.has(olderWording) && isRewordedRule(olderWording, text)) {
-          upsert("shared", olderWording, "tombstoned", retiredByOwner());
-        }
-      }
-      upsert("shared", text, "active", null);
+      if (input.shareAdded) upsert("shared", text, "active", null);
     }
-    const kept = new Set(lines(input.nextText).filter(isRuleLine).map(ruleKey));
+    const kept = new Set(
+      [...lines(input.nextText), ...lines(input.cardText ?? "")].filter(isRuleLine).map(ruleKey),
+    );
     for (const line of input.removed.filter(isRuleLine)) {
       const text = ruleKey(line);
       if (kept.has(text) || holdsSecret(text)) continue;
       upsert("bot", text, "tombstoned", "Removed from preferences.md");
-      if (input.retireShared && isAttestedSharedRule(text)) {
-        upsert("shared", text, "tombstoned", retiredByOwner());
+      const shared = input.shareAdded
+        ? sameOrReworded(
+            text,
+            listActiveSharedRules()
+              .map((rule) => rule.text)
+              .filter((rule) => !kept.has(rule)),
+          )
+        : isAttestedSharedRule(text)
+          ? text
+          : undefined;
+      if (input.retireShared && shared !== undefined) {
+        upsert("shared", shared, "tombstoned", retiredByOwner());
       }
     }
 
@@ -541,11 +572,16 @@ function makeInternalConstitutionStore(
     attested: string,
     removed: ReadonlyArray<string>,
     added: ReadonlyArray<string>,
+    cardText: string,
   ): string => {
     const remaining = lines(attested);
+    const keptByCard = new Set(lines(cardText).map(ruleKey));
     for (const line of removed) {
-      const idx = remaining.findIndex((candidate) => ruleKey(candidate) === ruleKey(line));
-      if (idx !== -1) remaining.splice(idx, 1);
+      const old = sameOrReworded(
+        line,
+        remaining.filter((candidate) => !keptByCard.has(ruleKey(candidate))),
+      );
+      if (old !== undefined) remaining.splice(remaining.indexOf(old), 1);
     }
     const next = [...remaining, ...added].join("\n").trim();
     return next === "" ? "" : `${next}\n`;
@@ -559,7 +595,10 @@ function makeInternalConstitutionStore(
     return attestPreferences({
       botThreadId: input.botThreadId,
       nextText:
-        attested === undefined ? input.proposedText : applyCardDiff(attested, removed, added),
+        attested === undefined
+          ? input.proposedText
+          : applyCardDiff(attested, removed, added, input.proposedText),
+      cardText: input.proposedText,
       removed,
       added,
       shareAdded: input.forAllBots,

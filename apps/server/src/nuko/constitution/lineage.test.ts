@@ -727,8 +727,17 @@ describe("Nuko constitution authority and lineage", () => {
         yield* card(retired.join("\n"), "");
         const botsOwnEditedCopy = `${models("opus-5-5")} Ask Alex if unsure.`;
         yield* card(botsOwnEditedCopy, models("opus-5-6"));
+        expect(store.readAttestedPreferences(botId)).toContain("opus-5-6");
+        expect(store.readAttestedPreferences(botId)).not.toContain("opus-5-5");
 
-        const live = [models("opus-5-6"), ...others].toSorted();
+        const tests = (kind: string) =>
+          `Run the ${kind} checks on every change you make, and paste the result in the report.`;
+        yield* card("", tests("mobile"));
+        const withBotsOwnLine = `${tests("mobile")}\n${tests("server")}`;
+        yield* card(withBotsOwnLine, `${tests("mobile")}\n${tests("web")}`);
+        expect(store.readAttestedPreferences(botId)).toContain(tests("mobile"));
+
+        const live = [models("opus-5-6"), ...others, tests("mobile"), tests("web")].toSorted();
         expect(
           store
             .listActiveSharedRules()

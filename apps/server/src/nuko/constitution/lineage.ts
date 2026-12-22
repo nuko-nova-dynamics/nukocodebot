@@ -363,26 +363,6 @@ const clip = (text: string): string => {
 
 export const clipRuleEntry = clip;
 
-const ruleWords = (text: string): ReadonlyArray<string> =>
-  ruleKey(text)
-    .toLowerCase()
-    .match(/[\p{L}\p{N}]+/gu) ?? [];
-
-const SAME_OPENING_WORDS = 4;
-const MIN_WORDS_TO_COMPARE = 8;
-const REWORDED_SHARED_WORDS = 0.7;
-
-export const isRewordedRule = (left: string, right: string): boolean => {
-  const [a, b] = [ruleWords(left), ruleWords(right)];
-  const opening = (words: ReadonlyArray<string>) => words.slice(0, SAME_OPENING_WORDS).join(" ");
-  if (opening(a) !== opening(b)) return false;
-  const [wordsA, wordsB] = [new Set(a), new Set(b)];
-  const shorter = Math.min(wordsA.size, wordsB.size);
-  if (shorter < MIN_WORDS_TO_COMPARE) return false;
-  const shared = [...wordsA].filter((word) => wordsB.has(word)).length;
-  return shared / shorter >= REWORDED_SHARED_WORDS;
-};
-
 export const extractPreferenceRules = (
   botThreadId: ThreadId,
   preferencesText: string,
@@ -586,29 +566,14 @@ export const renderBotAuthorityBlock = (input: {
 
 // Incident 9: a fresh worker never saw a retired habit, so a rule naming it ("Never emit
 // READY-FOR-FRESH") only plants it. Tombstones stay in the signed bundle for stripping and guards;
-// the worker prompt drops whole lines that name a retired rule's identifier-like token (ALL CAPS
-// with >= 5 chars / separator such as READY-FOR-FRESH, or letters+digits such as 200K) or a Bot tool.
+// the worker prompt drops whole lines that name a retired rule's joined ALL CAPS token, such as
+// READY-FOR-FRESH, or a Bot tool. A shared word or number such as v4 never hides a live rule.
 const BOT_CHAT_ONLY_TOOL = /\bt3_bot_\w+|\bsend_to_user\b/u;
 const retiredMarkers = (text: string): ReadonlyArray<string> =>
-  text
-    .split(/[^\p{L}\p{N}_-]+/u)
-    .filter(
-      (token) =>
-        /^(?=.*\p{Lu})[\p{Lu}\p{N}_-]{5,}$/u.test(token) ||
-        (/\p{L}/u.test(token) && /\p{N}/u.test(token)),
-    );
+  text.split(/[^\p{L}\p{N}_-]+/u).filter((token) => /^\p{Lu}+(?:[_-]\p{Lu}+)+$/u.test(token));
 
 const workerVisibleRules = (payload: LineageBundlePayload): ReadonlyArray<string> => {
-  const markers = new Set(
-    payload.tombstones.flatMap((tomb) => {
-      const keptInCurrentWording = new Set(
-        payload.rules
-          .filter((rule) => isRewordedRule(rule.text, tomb.text))
-          .flatMap((rule) => retiredMarkers(rule.text)),
-      );
-      return retiredMarkers(tomb.text).filter((token) => !keptInCurrentWording.has(token));
-    }),
-  );
+  const markers = new Set(payload.tombstones.flatMap((tomb) => retiredMarkers(tomb.text)));
   return byId(payload.rules)
     .map((rule) => rule.text)
     .filter(
@@ -701,7 +666,9 @@ const fitPeerBundle = (
 const unsentSharedRules = (
   sharedRules: ReadonlyArray<LineageRuleEntry>,
 ): ReadonlyArray<LineageRuleEntry> => {
-  const longerThanAnyRealId = "x".repeat(200) as ThreadId & EnvironmentId;
+  const longerThanAnyRealId = Array.from({ length: 4 }, (_, part) =>
+    NodeCrypto.createHash("sha256").update(`${part}`).digest("base64url"),
+  ).join("") as ThreadId & EnvironmentId;
   const fit = fitPeerBundle(
     {
       version: 1,
