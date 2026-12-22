@@ -567,8 +567,8 @@ function ThemeImportBody({
                 <p className="text-sm font-medium">
                   <T>Theme file</T>
                 </p>
-                <p className="truncate text-xs text-muted-foreground">
-                  {fileName ?? gt`Drop Nuko or VS Code .json files`}
+                <p dir="ltr" className="truncate text-xs text-muted-foreground">
+                  {fileName ?? gt`Drop T3 Code or VS Code .json files`}
                 </p>
               </div>
               {chooseButton()}
