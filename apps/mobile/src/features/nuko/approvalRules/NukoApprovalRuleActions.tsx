@@ -1,4 +1,3 @@
-import { noteAnswer } from "@t3tools/client-runtime/nuko/answer-guard";
 import {
   NUKO_APPROVAL_DELIVERY_WAIT_MS,
   type NukoAlwaysAllowApproval,
@@ -26,7 +25,7 @@ import { appAtomRegistry } from "../../../state/atom-registry";
 import { useEnvironmentScope, usePreparedConnection } from "../../../state/session";
 import { environmentThreadDetails, threadEnvironment } from "../../../state/threads";
 import { useAtomCommand } from "../../../state/use-atom-command";
-import { AnswerGuard } from "../AnswerGuard";
+import { useAnswerGuard } from "../useAnswerGuard";
 import { NukoApprovalRuleSheet } from "./NukoApprovalRuleSheet";
 import { useNukoApprovalRules } from "./useNukoApprovalRules";
 
@@ -47,14 +46,14 @@ export function NukoAlwaysAllowButton(props: {
   const canRespond = useEnvironmentScope(props.worker.environmentId, AuthOrchestrationOperateScope);
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
   const [busy, setBusy] = useState(false);
+  const guard = useAnswerGuard(props.approval.requestId);
   const offer =
     props.botRef === null || !editor.isBot || !editor.canEdit || !canRespond || !connected
       ? null
       : nukoAlwaysAllowOffer(editor.rules, props.approval);
   if (offer === null) return null;
   const tap = async () => {
-    if (busy) return;
-    noteAnswer(props.approval.requestId);
+    if (busy) return false;
     setBusy(true);
     const outcome = await nukoAlwaysAllow(offer, {
       approve: () =>
@@ -85,19 +84,21 @@ export function NukoAlwaysAllowButton(props: {
     } else {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     }
+    return outcome.kind !== "not-approved" && outcome.kind !== "not-delivered";
   };
   return (
     <View className={cn("gap-1.5", props.className)}>
-      <AnswerGuard request={props.approval.requestId} className="flex-row">
+      <View className={cn("flex-row", guard.dimmed)}>
         <Button
           size="compact"
           tone="secondary"
           icon="checkmark.shield"
           label={gt`Always allow next time`}
           loading={busy}
-          onPress={() => void tap()}
+          accessibilityHint={guard.hint}
+          onPress={() => guard.press(tap)}
         />
-      </AnswerGuard>
+      </View>
       <Text textRole="label" className="text-foreground-muted">
         {offer.exists ? (
           <T>

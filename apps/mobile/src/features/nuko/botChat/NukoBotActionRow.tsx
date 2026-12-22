@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { noteAnswer } from "@t3tools/client-runtime/nuko/answer-guard";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   type NukoRoutineRun,
@@ -33,7 +32,7 @@ import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { useOpenBotThread } from "../../bots/BotHeaderAvatar";
 import { alertOnFailure } from "../routines/routineFailure";
-import { AnswerGuard } from "../AnswerGuard";
+import { useAnswerGuard } from "../useAnswerGuard";
 import { nukoShowRoutine } from "../routines/routineFocus";
 import { routineEnvironment } from "../routines/routinesState";
 import { describeTrigger, webhookRateLabel } from "../routines/routineTrigger";
@@ -132,13 +131,15 @@ function RoutineApprovalCard(props: {
   });
   const canOperate = useAtomValue(routineEnvironment.decide.permissionAtom(props.environmentId));
   const [busy, setBusy] = useState<"allow" | "notNow" | null>(null);
-  if (live.data == null) return null;
-  const routine = live.data.routines.find((r) => r.task.id === props.event.routineId);
+  const routine = live.data?.routines.find((r) => r.task.id === props.event.routineId);
   const state = routineApprovalCardState(routine, props.event);
+  const guard = useAnswerGuard(
+    (state.kind === "open" ? state.change.requestId : undefined) ?? props.event.routineId,
+    state.kind === "open",
+  );
+  if (live.data == null) return null;
   const title = state.kind === "open" ? state.change.title : props.event.title;
-  const request = (state.kind === "open" && state.change.requestId) || props.event.routineId;
   const answer = async (approve: boolean) => {
-    noteAnswer(request);
     setBusy(approve ? "allow" : "notNow");
     const result = await decide({
       environmentId: props.environmentId,
@@ -153,6 +154,7 @@ function RoutineApprovalCard(props: {
     });
     setBusy(null);
     alertOnFailure(approve ? gt`Could not approve routine` : gt`Could not decline routine`, result);
+    return result;
   };
   const status =
     state.kind === "allowed"
@@ -187,14 +189,15 @@ function RoutineApprovalCard(props: {
                   : webhookRateLabel(state.change.webhookEveryMs, m),
             }}. Until you allow it, the routine keeps its current settings.`}
           </Text>
-          <AnswerGuard request={request} className="flex-row flex-wrap items-center gap-2 pt-1">
+          <View className={cn("flex-row flex-wrap items-center gap-2 pt-1", guard.dimmed)}>
             <Button
               size="compact"
               tone="primary"
               label={gt({ context: "let a Bot's routine run faster" })`Allow`}
               disabled={!canOperate || busy !== null}
               loading={busy === "allow"}
-              onPress={() => void answer(true)}
+              accessibilityHint={guard.hint}
+              onPress={() => guard.press(() => answer(true))}
             />
             <Button
               size="compact"
@@ -202,9 +205,10 @@ function RoutineApprovalCard(props: {
               label={gt`Not now`}
               disabled={!canOperate || busy !== null}
               loading={busy === "notNow"}
-              onPress={() => void answer(false)}
+              accessibilityHint={guard.hint}
+              onPress={() => guard.press(() => answer(false))}
             />
-          </AnswerGuard>
+          </View>
         </>
       ) : (
         <Text className="font-sans text-xs text-foreground-muted">{status}</Text>
@@ -289,10 +293,11 @@ function useCardAnswer(state: ReturnType<typeof useBotChatState>) {
     return request.then((result) => {
       if (result._tag === "Success") {
         setFailure(null);
-        return;
+        return result;
       }
       setFailure({ seen });
       state.refresh();
+      return result;
     });
   };
   return { unknown, send };
@@ -483,10 +488,10 @@ function ProposalCard(props: {
   const [busy, setBusy] = useState<"update" | "dismiss" | null>(null);
   const [diffHeight, setDiffHeight] = useState<number | null>(null);
   const proposal = state?.proposals.find((p) => p.proposalId === props.event.proposalId);
+  const guard = useAnswerGuard(props.event.proposalId, proposal?.status === "open");
   const answer = (decision: "update" | "dismiss") => {
-    noteAnswer(props.event.proposalId);
     setBusy(decision);
-    void request
+    return request
       .send(
         decide({
           environmentId: props.environmentId,
@@ -583,17 +588,15 @@ function ProposalCard(props: {
       {request.unknown ? (
         <UnknownOutcome />
       ) : proposal?.status === "open" ? (
-        <AnswerGuard
-          request={props.event.proposalId}
-          className="flex-row flex-wrap items-center gap-2 pt-1"
-        >
+        <View className={cn("flex-row flex-wrap items-center gap-2 pt-1", guard.dimmed)}>
           <Button
             size="compact"
             tone="primary"
             label={gt({ context: "apply a suggested change to a Bot's instructions" })`Update`}
             disabled={!canOperate || busy !== null}
             loading={busy === "update"}
-            onPress={() => answer("update")}
+            accessibilityHint={guard.hint}
+            onPress={() => guard.press(() => answer("update"))}
           />
           <Button
             size="compact"
@@ -601,9 +604,10 @@ function ProposalCard(props: {
             label={gt`Not now`}
             disabled={!canOperate || busy !== null}
             loading={busy === "dismiss"}
-            onPress={() => answer("dismiss")}
+            accessibilityHint={guard.hint}
+            onPress={() => guard.press(() => answer("dismiss"))}
           />
-        </AnswerGuard>
+        </View>
       ) : status === null ? null : (
         <Text className="font-sans text-xs text-foreground-muted">{status}</Text>
       )}

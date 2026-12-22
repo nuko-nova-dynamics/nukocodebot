@@ -51,6 +51,8 @@ import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoi
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { Button } from "../../components/ui/Button";
 import { Sheet } from "../../components/ui/Sheet";
+import { cn } from "../../lib/cn"; // nuko:
+import { useAnswerGuard } from "../nuko/useAnswerGuard"; // nuko:
 import { RUNTIME_MODE_CHOICES } from "./thread-settings-options";
 
 /** The same five levels as web's access picker: read-only, then the runtime modes. */
@@ -121,6 +123,7 @@ function PendingLinkRequest(props: {
   const { item } = props;
   const [open, setOpen] = useState(false);
   const [declining, setDeclining] = useState(false);
+  const guard = useAnswerGuard(item.id); // nuko:
   const [error, setError] = useState<string | null>(null);
   const answer = useAtomCommand(peerLinkEnvironment.answerRequest, {
     label: "decline link request",
@@ -141,6 +144,7 @@ function PendingLinkRequest(props: {
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       setError(linkRequestFailureMessage(squashAtomCommandFailure(result), m));
     }
+    return result; // nuko:
   };
 
   return (
@@ -173,14 +177,15 @@ function PendingLinkRequest(props: {
             tone="primary"
             fullWidth
           />
-          <View className="flex-row justify-end">
+          <View className={cn("flex-row justify-end", guard.dimmed)}>
             <Pressable
               accessibilityRole="button"
+              accessibilityHint={guard.hint} // nuko:
               accessibilityState={{ disabled: declining }}
               disabled={declining}
               hitSlop={8}
               className="px-1 py-1 active:opacity-60 disabled:opacity-50"
-              onPress={() => void decline()}
+              onPress={() => guard.press(decline)}
             >
               <Text className="font-sans text-xs text-foreground-muted">
                 {gt({ context: "verb, refuses the link request" })`Decline`}

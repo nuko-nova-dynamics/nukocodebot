@@ -1,36 +1,75 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { ANSWER_GUARD_MS, noteAnswer, requestSleeps, wakeRequest } from "./answerGuard.ts";
+import {
+  ANSWER_GUARD_MAX_MS,
+  ANSWER_GUARD_MS,
+  ANSWER_WAKE_MS,
+  noteAnswer,
+  requestSleeps,
+  resetAnswerGuardForTests,
+  showRequest,
+  tapRequest,
+} from "./answerGuard.ts";
+
+const went = Promise.resolve(true);
+const failed = Promise.resolve(false);
 
 describe("the answer guard", () => {
   beforeEach(() => void vi.useFakeTimers());
   afterEach(() => {
-    vi.runAllTimers();
+    resetAnswerGuardForTests();
     vi.useRealTimers();
   });
 
-  it("keeps a late second tap from answering a request it did not open", () => {
-    expect(requestSleeps("refund")).toBe(false);
-    noteAnswer("migrate");
-    vi.advanceTimersByTime(3_000);
+  it("keeps a late second tap from answering a request it did not open", async () => {
+    expect(tapRequest("refund")).toBe(true);
+    noteAnswer("migrate", went);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(tapRequest("refund")).toBe(false);
+    expect(tapRequest("migrate")).toBe(true);
+  });
+
+  it("ignores the second half of a double tap on a sleeping request", async () => {
+    noteAnswer("migrate", went);
+    expect(tapRequest("refund")).toBe(false);
+    await vi.advanceTimersByTimeAsync(ANSWER_WAKE_MS - 1);
+    expect(tapRequest("refund")).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(tapRequest("refund")).toBe(true);
+    expect(tapRequest("erase")).toBe(false);
+  });
+
+  it("does not let a double tap through as the guard ends", async () => {
+    noteAnswer("migrate", went);
+    await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MS - 100);
+    expect(tapRequest("refund")).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(tapRequest("refund")).toBe(false);
+  });
+
+  it("counts from when the answered card is gone, however slow the connection", async () => {
+    const hide = showRequest("migrate");
+    noteAnswer("migrate", went);
+    await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MS * 2);
     expect(requestSleeps("refund")).toBe(true);
-    expect(requestSleeps("migrate")).toBe(false);
-  });
-
-  it("wakes only the request that was tapped", () => {
-    noteAnswer("migrate");
-    wakeRequest("refund");
+    hide();
+    await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MS - 1);
+    expect(requestSleeps("refund")).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
     expect(requestSleeps("refund")).toBe(false);
-    expect(requestSleeps("erase")).toBe(true);
   });
 
-  it("ends by itself, counted from the last answer", () => {
-    noteAnswer("migrate");
-    vi.advanceTimersByTime(ANSWER_GUARD_MS - 1);
-    noteAnswer("refund");
-    vi.advanceTimersByTime(ANSWER_GUARD_MS - 1);
-    expect(requestSleeps("erase")).toBe(true);
-    vi.advanceTimersByTime(1);
-    expect(requestSleeps("erase")).toBe(false);
+  it("counts from a failed answer, whose card stays", async () => {
+    showRequest("migrate");
+    noteAnswer("migrate", failed);
+    await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MS);
+    expect(requestSleeps("refund")).toBe(false);
+  });
+
+  it("ends by itself when no reply ever comes", async () => {
+    showRequest("stuck");
+    noteAnswer("stuck", new Promise(() => {}));
+    await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MAX_MS);
+    expect(requestSleeps("refund")).toBe(false);
   });
 });

@@ -7,7 +7,6 @@ import {
   type NukoBotQuestionAnswer,
   type ThreadId,
 } from "@t3tools/contracts";
-import { noteAnswer } from "@t3tools/client-runtime/nuko/answer-guard";
 import { clearNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing";
 import {
   NUKO_DRAFT_DISCARD_ANSWER,
@@ -42,7 +41,7 @@ import { cn } from "../../../lib/cn";
 import { scopedThreadKey } from "../../../lib/scopedEntities";
 import { useEnvironmentQuery } from "../../../state/query";
 import { useAtomCommand } from "../../../state/use-atom-command";
-import { AnswerGuard } from "../AnswerGuard";
+import { useAnswerGuard } from "../useAnswerGuard";
 import { botChatEnvironment } from "./botChatState";
 import {
   changeDraftWork,
@@ -496,10 +495,11 @@ function DeliveryLine(props: {
   readonly view: Extract<NukoDraftCardView, { delivery: unknown }>;
   readonly canOperate: boolean;
   readonly busy: boolean;
-  readonly onSendAgain: () => void;
-  readonly onDismiss: () => void;
+  readonly guard: ReturnType<typeof useAnswerGuard>;
+  readonly onSendAgain: () => Promise<unknown>;
+  readonly onDismiss: () => Promise<unknown>;
 }) {
-  const { view } = props;
+  const { view, guard } = props;
   const waiting = view.delivery === "waiting";
   // One sentence each, so every state translates whole. Approved, not Sent: the Bot sends it, and
   // the mail service may still refuse it.
@@ -560,7 +560,7 @@ function DeliveryLine(props: {
     );
   }
   return (
-    <View className="flex-row items-center gap-3 px-1 pt-0.5">
+    <View className={cn("flex-row items-center gap-3 px-1 pt-0.5", guard.dimmed)}>
       <Text className="min-w-0 flex-1 font-sans text-xs text-warning-foreground">
         <T context="a Bot's draft card: the owner's Send or Discard did not reach the Bot">
           Your answer did not reach the Bot.
@@ -570,7 +570,8 @@ function DeliveryLine(props: {
         accessibilityRole="button"
         accessibilityState={{ disabled: !props.canOperate || props.busy }}
         disabled={!props.canOperate || props.busy}
-        onPress={props.onSendAgain}
+        accessibilityHint={guard.hint}
+        onPress={() => guard.press(props.onSendAgain)}
         className="min-h-11 justify-center rounded-xl px-3 active:bg-subtle"
       >
         <Text className="font-t3-bold text-[13px] text-foreground">
@@ -583,7 +584,8 @@ function DeliveryLine(props: {
         accessibilityRole="button"
         accessibilityState={{ disabled: !props.canOperate || props.busy }}
         disabled={!props.canOperate || props.busy}
-        onPress={props.onDismiss}
+        accessibilityHint={guard.hint}
+        onPress={() => guard.press(props.onDismiss)}
         className="min-h-11 justify-center rounded-xl px-3 active:bg-subtle"
       >
         <Text className="font-t3-bold text-[13px] text-foreground-muted">
@@ -723,15 +725,18 @@ export function NukoDraftCard(props: {
   const [replied, setReplied] = useState(false);
   const open = view.status === "open";
   const block = nukoDraftSendBlock(draft, edit);
+  const guard = useAnswerGuard(
+    questionId,
+    open || ("delivery" in view && view.delivery === "failed"),
+  );
 
   const answering = useRef(false);
   const reply = (picked: NukoBotQuestionAnswer) => {
     if (answering.current) return;
     answering.current = true;
-    noteAnswer(questionId);
     setBusy(true);
     setError(null);
-    void answer({
+    return answer({
       environmentId: props.environmentId,
       input: {
         threadId: props.botThreadId,
@@ -760,6 +765,7 @@ export function NukoDraftCard(props: {
             ? Haptics.NotificationFeedbackType.Success
             : Haptics.NotificationFeedbackType.Error,
         );
+        return accepted;
       })
       .finally(() => {
         answering.current = false;
@@ -853,7 +859,7 @@ export function NukoDraftCard(props: {
     if (text === "" || busy) return;
     setBusy(true);
     setReplyError(null);
-    void sendReply({
+    return sendReply({
       environmentId: props.environmentId,
       input: { threadId: props.botThreadId, questionId: props.questionId, text, client: CLIENT },
     })
@@ -873,22 +879,21 @@ export function NukoDraftCard(props: {
         void Haptics.notificationAsync(
           sent ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Error,
         );
+        return sent;
       })
       .finally(() => setBusy(false));
   };
   const sendAgain = () => {
-    noteAnswer(questionId);
     setBusy(true);
-    void retry({
+    return retry({
       environmentId: props.environmentId,
       input: { threadId: props.botThreadId, questionId: props.questionId },
     }).finally(() => setBusy(false));
   };
 
   const dismissCard = () => {
-    noteAnswer(questionId);
     setBusy(true);
-    void dismiss({
+    return dismiss({
       environmentId: props.environmentId,
       input: { threadId: props.botThreadId, questionId },
     })
@@ -898,6 +903,7 @@ export function NukoDraftCard(props: {
         void Haptics.notificationAsync(
           ok ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Error,
         );
+        return ok;
       })
       .finally(() => setBusy(false));
   };
@@ -1028,21 +1034,24 @@ export function NukoDraftCard(props: {
               </Text>
             ) : null}
             {/* Above the message box the buttons keep to one row, so the footer always fits. */}
-            <AnswerGuard
-              request={questionId}
+            <View
               className={cn(
                 "flex-row items-center justify-end gap-2",
                 placement === "feed" && "flex-wrap",
+                guard.dimmed,
               )}
             >
               <Pressable
                 accessibilityRole="button"
                 accessibilityState={{ disabled: !canOperate || busy }}
                 disabled={!canOperate || busy}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setEditing(true);
-                }}
+                accessibilityHint={guard.hint}
+                onPress={() =>
+                  guard.press(() => {
+                    void Haptics.selectionAsync();
+                    setEditing(true);
+                  })
+                }
                 className={cn(
                   "mr-auto min-h-11 shrink flex-row items-center gap-1.5 rounded-xl px-3 active:bg-subtle",
                   (!canOperate || busy) && "opacity-40",
@@ -1064,11 +1073,14 @@ export function NukoDraftCard(props: {
                 accessibilityRole="button"
                 accessibilityState={{ disabled: !canOperate || busy }}
                 disabled={!canOperate || busy}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setReplyError(null);
-                  setReplying(true);
-                }}
+                accessibilityHint={guard.hint}
+                onPress={() =>
+                  guard.press(() => {
+                    void Haptics.selectionAsync();
+                    setReplyError(null);
+                    setReplying(true);
+                  })
+                }
                 className={cn(
                   "min-h-11 shrink justify-center rounded-xl px-3 active:bg-subtle",
                   (!canOperate || busy) && "opacity-40",
@@ -1084,7 +1096,8 @@ export function NukoDraftCard(props: {
                 accessibilityRole="button"
                 accessibilityState={{ disabled: !canOperate || busy }}
                 disabled={!canOperate || busy}
-                onPress={() => reply(NUKO_DRAFT_DISCARD_ANSWER)}
+                accessibilityHint={guard.hint}
+                onPress={() => guard.press(() => reply(NUKO_DRAFT_DISCARD_ANSWER))}
                 className={cn(
                   "min-h-11 shrink justify-center rounded-xl px-3 active:bg-subtle",
                   (!canOperate || busy) && "opacity-40",
@@ -1100,7 +1113,8 @@ export function NukoDraftCard(props: {
                 accessibilityRole="button"
                 accessibilityState={{ disabled: sendDisabled }}
                 disabled={sendDisabled}
-                onPress={() => reply(nukoDraftSendAnswer(draft, edit))}
+                accessibilityHint={guard.hint}
+                onPress={() => guard.press(() => reply(nukoDraftSendAnswer(draft, edit)))}
                 className={cn(
                   "ms-3 min-h-11 shrink justify-center rounded-xl bg-primary px-4 active:opacity-70",
                   sendDisabled && "opacity-40",
@@ -1115,7 +1129,7 @@ export function NukoDraftCard(props: {
                   </T>
                 </Text>
               </Pressable>
-            </AnswerGuard>
+            </View>
             <DraftEditorSheet
               visible={editing}
               environmentId={props.environmentId}
@@ -1138,7 +1152,7 @@ export function NukoDraftCard(props: {
               error={replyError}
               text={replyText}
               onChangeText={setReplyText}
-              onSend={submitReply}
+              onSend={() => guard.press(submitReply)}
               onClose={() => setReplying(false)}
             />
           </>
@@ -1163,15 +1177,14 @@ export function NukoDraftCard(props: {
                 {view.text}
               </Text>
             ) : null}
-            <AnswerGuard request={questionId} open={view.delivery === "failed"}>
-              <DeliveryLine
-                view={view}
-                canOperate={canOperate}
-                busy={busy}
-                onSendAgain={sendAgain}
-                onDismiss={dismissCard}
-              />
-            </AnswerGuard>
+            <DeliveryLine
+              view={view}
+              canOperate={canOperate}
+              busy={busy}
+              guard={guard}
+              onSendAgain={sendAgain}
+              onDismiss={dismissCard}
+            />
           </>
         )}
       </View>

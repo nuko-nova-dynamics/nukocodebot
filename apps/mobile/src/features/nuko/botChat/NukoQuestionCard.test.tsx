@@ -1,3 +1,4 @@
+import { resetAnswerGuardForTests } from "@t3tools/client-runtime/nuko/answer-guard";
 import {
   EnvironmentId,
   ThreadId,
@@ -345,6 +346,7 @@ function mountComposer(threadId: ThreadId, options?: { readonly renderCards?: bo
 }
 
 afterEach(() => {
+  resetAnswerGuardForTests();
   mocks.answers.length = 0;
   mocks.dismissals.length = 0;
   mocks.resetAnswerHandler();

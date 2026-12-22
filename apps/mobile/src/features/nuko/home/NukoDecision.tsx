@@ -1,4 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  nukoApprovalDeliveryStatus,
+  nukoWaitForApprovalDelivery,
+} from "@t3tools/client-runtime/nuko/approval-rules";
 import type { NukoNeedsYouItem } from "@t3tools/client-runtime/nuko/bot-chain";
 import { setNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -16,7 +20,9 @@ import { View } from "react-native";
 
 import { AppText as Text } from "../../../components/ui/AppText";
 import { Button } from "../../../components/ui/Button";
+import * as Dialog from "../../../components/ui/Dialog";
 import { scopedThreadKey } from "../../../lib/scopedEntities";
+import { appAtomRegistry } from "../../../state/atom-registry";
 import { useEnvironmentQuery } from "../../../state/query";
 import { useEnvironmentScope, usePreparedConnection } from "../../../state/session";
 import { environmentThreadDetails, threadEnvironment } from "../../../state/threads";
@@ -27,6 +33,7 @@ import { NukoAlwaysAllowButton } from "../approvalRules/NukoApprovalRuleActions"
 import { useNukoWorkerBot } from "../approvalRules/useNukoApprovalRules";
 import { botChatEnvironment } from "../botChat/botChatState";
 import { NukoQuestionCard } from "../botChat/NukoQuestionCard";
+import { checkApproval } from "../push/pushResponseRuntime";
 import { heldApproval, type HeldDecision, type HeldRequest } from "./heldDecision";
 
 type Item = NukoNeedsYouItem<EnvironmentThreadShell>;
@@ -40,7 +47,7 @@ function Loading() {
   return <Text className="px-4 py-3 text-sm text-foreground-muted">{gt`Loading…`}</Text>;
 }
 
-function ApprovalDecision(props: { readonly request: HeldRequest }) {
+function ApprovalDecision(props: { readonly request: HeldRequest; readonly onOpen: () => void }) {
   const gt = useGT();
   const { thread, requestId } = props.request;
   const approval = heldApproval(
@@ -50,13 +57,13 @@ function ApprovalDecision(props: { readonly request: HeldRequest }) {
   const connected = Option.isSome(usePreparedConnection(thread.environmentId));
   const canOperate =
     useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope) && connected;
-  const respond = useAtomCommand(threadEnvironment.respondToApproval);
+  const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
   const botRef = useNukoWorkerBot(thread);
   const answering = useRef(false);
   const [responding, setResponding] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [problem, setProblem] = useState<"failed" | "unsure" | "elsewhere" | null>(null);
   if (approval === "loading") return <Loading />;
-  if (approval === "gone")
+  if (approval === "gone" || problem === "elsewhere")
     return (
       <Text className="px-4 py-3 text-sm text-foreground-muted">
         {responding
@@ -64,25 +71,49 @@ function ApprovalDecision(props: { readonly request: HeldRequest }) {
           : gt`This item is no longer waiting for you.`}
       </Text>
     );
-  const answer = async (_requestId: RuntimeRequestId, decision: ProviderApprovalDecision) => {
-    if (answering.current) return;
-    answering.current = true;
-    setResponding(true);
-    setFailed(false);
-    void Haptics.selectionAsync();
-    const result = await respond({
-      environmentId: thread.environmentId,
-      input: { threadId: thread.threadId, requestId, decision },
-    });
-    void Haptics.notificationAsync(
-      result._tag === "Success"
-        ? Haptics.NotificationFeedbackType.Success
-        : Haptics.NotificationFeedbackType.Error,
-    );
-    if (result._tag === "Success") return;
+  const finish = () => {
     answering.current = false;
     setResponding(false);
-    setFailed(true);
+  };
+  const watchDelivery = async () => {
+    const atom = environmentThreadDetails.threadAtom(thread);
+    const delivered = await nukoWaitForApprovalDelivery({
+      registry: appAtomRegistry,
+      atom,
+      requestId,
+    });
+    if (delivered) return;
+    finish();
+    if (nukoApprovalDeliveryStatus(appAtomRegistry.get(atom), requestId) !== "failed") return;
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    Dialog.alert(
+      gt`Your answer did not reach the worker`,
+      gt`It may still be waiting. Open the thread to check.`,
+      [
+        { text: gt`OK`, style: "cancel" },
+        { text: gt`Open thread`, onPress: props.onOpen },
+      ],
+    );
+  };
+  const answer = async (_requestId: RuntimeRequestId, decision: ProviderApprovalDecision) => {
+    if (answering.current) return false;
+    answering.current = true;
+    setResponding(true);
+    setProblem(null);
+    void Haptics.selectionAsync();
+    const { environmentId, threadId } = thread;
+    const result = await respond({ environmentId, input: { threadId, requestId, decision } });
+    if (result._tag === "Success") {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      void watchDelivery();
+      return true;
+    }
+    const now = await checkApproval(environmentId, threadId, requestId);
+    finish();
+    setProblem(now === "answered" ? "elsewhere" : now === "open" ? "failed" : "unsure");
+    if (now === "answered") return true;
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    return false;
   };
   return (
     <View className="gap-2">
@@ -93,13 +124,15 @@ function ApprovalDecision(props: { readonly request: HeldRequest }) {
         respondingApprovalId={responding ? requestId : null}
         onRespond={answer}
       />
-      {failed ? (
+      {problem !== null ? (
         <Text
           accessibilityRole="alert"
           accessibilityLiveRegion="polite"
           className="px-4 text-sm text-danger-foreground"
         >
-          {gt`Your answer did not go through. Try again, or open the thread.`}
+          {problem === "failed"
+            ? gt`Your answer did not go through. Try again, or open the thread.`
+            : gt`The connection dropped, so your answer may not have gone through. Open the thread to check.`}
         </Text>
       ) : null}
       <NukoAlwaysAllowButton
@@ -166,7 +199,7 @@ export function NukoDecision(props: {
   return (
     <View className="gap-1 px-4 pb-3">
       {request !== null ? (
-        <ApprovalDecision key={request.requestId} request={request} />
+        <ApprovalDecision key={request.requestId} request={request} onOpen={props.onOpen} />
       ) : item.questionId === undefined ? null : (
         <QuestionDecision
           key={item.questionId}

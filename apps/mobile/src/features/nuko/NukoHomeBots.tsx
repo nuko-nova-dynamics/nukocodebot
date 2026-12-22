@@ -7,7 +7,7 @@ import {
   type NukoNeedsYouItem,
   nukoWorkerApprovalItems,
 } from "@t3tools/client-runtime/nuko/bot-chain";
-import { wakeRequest } from "@t3tools/client-runtime/nuko/answer-guard";
+import { tapRequest } from "@t3tools/client-runtime/nuko/answer-guard";
 import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { part, plural, useGT } from "gt-react-native";
@@ -68,7 +68,7 @@ export function NukoBotTitle(props: {
 
 function wakeDecision({ item, request }: HeldDecision) {
   const id = item.questionId ?? request?.requestId;
-  if (id !== undefined) wakeRequest(id);
+  if (id !== undefined) tapRequest(id);
 }
 
 function DismissMessageAction(props: {

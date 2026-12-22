@@ -9,8 +9,11 @@ import {
 import { ThreadSnapshotLoader } from "@t3tools/client-runtime/state/threads";
 import {
   AuthOrchestrationOperateScope,
+  type EnvironmentId,
   NUKO_ROUTINE_WS_METHODS,
+  type RuntimeRequestId,
   sessionGrantsScope,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -24,7 +27,7 @@ import { connectionAtomRuntime } from "../../../connection/runtime";
 import { appAtomRegistry } from "../../../state/atom-registry";
 import { environmentSession } from "../../../state/session";
 import { threadEnvironment } from "../../../state/threads";
-import { checkPushRequest, type PushResponse } from "./pushNotificationResponse";
+import { checkPushRequest, type PushRequest, type PushResponse } from "./pushNotificationResponse";
 
 const FIRST_CONNECTION_TIMEOUT = "7 seconds";
 const PUSH_READ_TIMEOUT = "7 seconds";
@@ -141,7 +144,8 @@ export const pushResponseCommand = {
             return "offline";
           }
 
-          noteAnswer(target.requestId);
+          let sent: (went: boolean) => void = () => {};
+          noteAnswer(target.requestId, new Promise((resolve) => (sent = resolve)));
           const answer = yield* threadEnvironment.respondToApproval
             .run(atoms, {
               environmentId: target.environmentId,
@@ -161,6 +165,7 @@ export const pushResponseCommand = {
               ),
               Effect.exit,
             );
+          sent(Exit.isSuccess(answer) && Option.isSome(answer.value));
           if (Exit.isSuccess(answer) && Option.isSome(answer.value)) return "answered";
           // A request can resolve on another device between the read and the send.
           const after = yield* SubscriptionRef.get(supervisor.state);
@@ -176,6 +181,39 @@ export const pushResponseCommand = {
 };
 
 const lookupPush = createRuntimeCommand(connectionAtomRuntime, pushResponseCommand);
+
+const lookupApproval = createRuntimeCommand(connectionAtomRuntime, {
+  label: "nuko:approval-check",
+  execute: Effect.fn("NukoPush.checkApproval")(function* (target: PushRequest) {
+    const registry = yield* EnvironmentConnection.EnvironmentRegistry.EnvironmentRegistry;
+    return yield* registry
+      .run(
+        target.environmentId,
+        Effect.gen(function* () {
+          const supervisor =
+            yield* EnvironmentConnection.EnvironmentSupervisor.EnvironmentSupervisor;
+          const prepared = yield* SubscriptionRef.get(supervisor.prepared);
+          return Option.isNone(prepared) ? undefined : yield* loadRequest(prepared.value, target);
+        }),
+      )
+      .pipe(Effect.timeout(PUSH_READ_TIMEOUT));
+  }),
+});
+
+export async function checkApproval(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  requestId: RuntimeRequestId,
+): Promise<"open" | "answered" | "unknown"> {
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    lookupApproval,
+    { kind: "approval", environmentId, threadId, botThreadId: threadId, requestId },
+    { reportFailure: false },
+  );
+  if (result._tag !== "Success" || result.value === undefined) return "unknown";
+  return result.value === null ? "answered" : "open";
+}
 
 export async function resolvePushResponse(
   response: PushResponse,
