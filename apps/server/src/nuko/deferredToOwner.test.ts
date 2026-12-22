@@ -12,6 +12,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { deferredLines } from "./deferredToOwner.ts";
+import { addMemoryControlRule, resetMemoryControlStoreForTest } from "./memory/controlRules.ts";
 import { nukoPrepareSteerPrompt, nukoPrepareTurnPrompt } from "./memory/turnMemory.ts";
 import { swapNukoOwner } from "./owner.ts";
 import { TEST_OWNER } from "./testOwner.ts";
@@ -160,5 +161,102 @@ it.effect("reaches the owner's first message to a Bot", () =>
       message("m2", 2, "user", "Hi, what are you working on?"),
     );
     assert.include(text, JSON.stringify(SIMULATORS));
+  }),
+);
+
+const run = Effect.fn("run")(function* (id: string, status: string, payload = "{}") {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`INSERT INTO orchestration_v2_projection_runs
+    (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+    VALUES (${id}, ${threadId}, (SELECT COUNT(*) FROM orchestration_v2_projection_runs), 'opencode',
+      ${status}, '2026-12-20T09:00:00.000Z', ${payload})`;
+});
+
+const noteAfter = <E>(
+  asked: string,
+  before: Effect.Effect<unknown, E, SqlClient.SqlClient>,
+  answeredIn = "run:ask",
+) =>
+  Effect.gen(function* () {
+    const last = message("now", 9, "user", "How is the build going?");
+    const sql = yield* store([
+      { ...message("ask", 1, "user", asked), runId: RunId.make("run:ask") },
+      { ...message("reply", 2, "assistant", SIMULATORS), runId: RunId.make(answeredIn) },
+      last,
+    ]);
+    yield* before;
+    return (yield* nukoPrepareTurnPrompt(bot, false, last, [], last.text, undefined, sql)).text;
+  }).pipe(
+    Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest)),
+    Effect.provide(SqlitePersistence.layerMemory),
+  );
+
+const forget = (claim: string) =>
+  addMemoryControlRule({ botThreadId: threadId, mode: "forget", claim });
+
+it.effect("never brings back a turn the owner removed", () =>
+  Effect.gen(function* () {
+    assert.include(yield* noteAfter("Any news?", run("run:ask", "completed")), "You put these off");
+    const removed = yield* noteAfter("Any news?", run("run:ask", "rolled_back"));
+    assert.notInclude(removed, "You put these off");
+  }),
+);
+
+it.effect("never brings back what the owner asked to forget or withhold", () =>
+  Effect.gen(function* () {
+    const forgotten = yield* noteAfter("Any news?", forget("iOS simulators"));
+    assert.notInclude(forgotten, "You put these off");
+    const withheld = yield* noteAfter(
+      "Any news?",
+      addMemoryControlRule({
+        botThreadId: threadId,
+        mode: "withhold",
+        excludedMessageIds: ["reply"],
+      }),
+    );
+    assert.notInclude(withheld, "You put these off");
+    const other = yield* noteAfter("Any news?", forget("lighthouse party"));
+    assert.include(other, "You put these off");
+  }),
+);
+
+it.effect("never brings back an answer to something private, even after a restart", () =>
+  Effect.gen(function* () {
+    for (const [asked, rule] of [
+      ["Off the record: is the disk full?", Effect.void],
+      ["What about the lighthouse party?", forget("lighthouse party")],
+    ] as const) {
+      assert.notInclude(yield* noteAfter(asked, rule), "You put these off", asked);
+      const resumed = rule.pipe(
+        Effect.andThen(run("run:ask", "interrupted")),
+        Effect.andThen(run("run:resumed", "completed", '{"restartContinuationOfRunId":"run:ask"}')),
+      );
+      const text = yield* noteAfter(asked, resumed, "run:resumed");
+      assert.notInclude(text, "You put these off", `${asked} (resumed)`);
+    }
+  }),
+);
+
+it.effect("never brings back a wake that also reported on a turn it did not record", () =>
+  Effect.gen(function* () {
+    const wake = Effect.andThen(
+      run("run:ask", "completed"),
+      run(
+        "run:wake",
+        "completed",
+        '{"backgroundContinuationOfRunId":"run:ask","nukoMixedOriginWake":true}',
+      ),
+    );
+    const resumed = Effect.andThen(
+      wake,
+      run("run:resumed", "completed", '{"restartContinuationOfRunId":"run:wake"}'),
+    );
+    assert.notInclude(yield* noteAfter("Any news?", wake, "run:wake"), "You put these off");
+    assert.notInclude(yield* noteAfter("Any news?", resumed, "run:resumed"), "You put these off");
+    const oneOrigin = Effect.andThen(
+      run("run:ask", "completed"),
+      run("run:wake", "completed", '{"backgroundContinuationOfRunId":"run:ask"}'),
+    );
+    assert.include(yield* noteAfter("Any news?", oneOrigin, "run:wake"), "You put these off");
   }),
 );
