@@ -10,9 +10,6 @@ export const BOTS_HOME_PATH = "/bots";
 /** Take 4's Desk, kept as a path that leads to Bot home. */
 export const DESK_PATH = "/desk";
 
-/** How many Needs you cards the sidebar shows before "See all". */
-export const SIDEBAR_NEEDS_YOU_LIMIT = 3;
-
 // v2 keeps typed targets; v1's raw paths are not read back.
 export const NAV_MODE_LAST_ROUTES_STORAGE_KEY = "nuko:nav-mode-last-routes:v2";
 

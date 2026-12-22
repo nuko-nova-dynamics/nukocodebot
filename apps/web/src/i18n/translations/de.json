@@ -25414,6 +25414,8 @@
     " is working…"
   ],
   "bc975d9ae412d9e4": "New message",
+  "c9c3590863143853": ["and ", ["count"], " more"],
+  "96d9ec7c52e6d56d": "Stopped. Open its chat to see what failed.",
   "1acc10c693475d05": "Der Rechner des Bots",
   "c831431c28a962c5": "Loslösen",
   "d8efb431c88cac4b": "Anheften",
@@ -25493,37 +25495,10 @@
   "f9649beeafec6e58": "Für neue Arbeit weiter Instaboxen nutzen",
   "6a77dacb8b08077b": "In diesem Projekt weiter Instaboxen nutzen",
   "80f48b43a49cbd81": "Keine Instaboxen mehr nutzen",
-  "a59b666a4750fc28": "Gerade braucht dich nichts.",
-  "c2c09d04e04c26bc": [
-    [
-      "count",
-      "plural",
-      {
-        "one": "Eine Sache braucht dich.",
-        "other": [["count"], " Dinge brauchen dich."]
-      }
-    ]
-  ],
-  "b69b776e2ea82a64": ["Konnte nicht an ", ["name"], " senden"],
-  "92403d398e73b3ef": [["name"], " schreiben"],
-  "3c1b66a2c683daa3": "Senden",
-  "176f6bfdfddaaa0c": ["Ein anderer Bot namens ", ["name"], " erhält das jetzt."],
-  "5b1b77c1ccb409d8": ["Das geht jetzt an ", ["name"], ", nicht an ", ["previous"], "."],
-  "9052ba265117e4c0": ["An ", ["name"], " senden"],
-  "d9a65df12368f472": [["name"], ", braucht dich: ", ["count"]],
+  "3ef6ddaaf9da3575": "Bots",
   "c217dc5d1a28d92c": "Start",
-  "420495e182c8f41c": [["name"], " schreiben"],
   "137bdeba9d9fb504": "Noch keine Bots",
   "79883c3019d76eec": "Ein Bot führt einen Chat mit dir und startet Threads für dich. Erstelle einen, um loszulegen.",
-  "6c032f5255007ee0": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " brings the next decision here. You can close this window."
-  ],
-  "b6363a52eb8619d8": "Bots",
-  "ca8993637e579d9c": "Skipped",
   "ce97bf46c897b503": [["title"], " wartet auf deine Eingabe"],
   "eb535a7c68d647a0": "Schlägt eine Änderung seiner Anweisungen vor",
   "cb1114b72cd05d06": "Diesen Befehl ausführen?",
@@ -25543,8 +25518,6 @@
   "c842ad1c82fba522": "Nicht jetzt",
   "ef82e97e915dc485": "Chat öffnen",
   "a79ed0a130d1c8ec": "Thread öffnen",
-  "b476d1179972a3b5": ["Approved to send to ", ["to"]],
-  "1e255c72c862fb6b": "Discarded",
   "6b67d75d1ab8e512": [
     "An ",
     {
@@ -25565,14 +25538,6 @@
   "6830f355054728df": "Zurück",
   "dca9524a6b823630": "Diese Antwort hat einen Anhang in ihrem Chat. Sende sie von dort.",
   "d18cf680ff3692ff": "Es kann keine Antwort mehr annehmen. Öffne seinen Chat, um zu sehen, warum.",
-  "557302853a6fc25b": ["Show all ", ["count"]],
-  "3dbf976cba995c46": "Try again.",
-  "d4606e5a6f10b69d": [["name"], " is on it"],
-  "2e84de87cad7ede1": ["Clear ", ["title"]],
-  "e81d7b3dc6deb6e0": "No activity for a while",
-  "e3ad423ac0e70b69": "It stopped without saying why.",
-  "d7a50097f2281587": "Trying again",
-  "f8a2eb20191404d7": "Went wrong",
   "ec71cad63a8c1070": "Glas",
   "429439bf4bb0264b": "Wähle eine Vorlage und passe sie an. Wird auf diesem Gerät gespeichert.",
   "d764368f0faeeb7f": "Vorlage",
@@ -25600,12 +25565,8 @@
   "95109fa805df43dc": "Auf Vorlage zurücksetzen",
   "a43810c30daffbf9": "Aa",
   "728f7e43435562f6": [["label"], ", braucht dich: ", ["count"]],
-  "fbe03f1483cba4b3": ["Alle ", ["count"], " ansehen"],
   "5a06944b3cd8eb05": "Stockt",
   "622a159ad0eabdcb": "Läuft",
-  "712923861780e8df": "Finished today",
-  "cdd7b3c52b50c2c9": ["Decision for ", ["name"]],
-  "bcd5040ceae8f129": "Skip for now",
   "07666d7c51844529": "Hauptmenü",
   "191733cdbbea0571": "Mehr",
   "d654e0bcbe068dc1": "Anzeigen",

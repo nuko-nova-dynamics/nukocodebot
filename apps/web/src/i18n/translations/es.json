@@ -25332,6 +25332,8 @@
     " is working…"
   ],
   "bc975d9ae412d9e4": "New message",
+  "c9c3590863143853": ["and ", ["count"], " more"],
+  "96d9ec7c52e6d56d": "Stopped. Open its chat to see what failed.",
   "1acc10c693475d05": "La máquina del Bot",
   "c831431c28a962c5": "Desfijar",
   "d8efb431c88cac4b": "Fijar",
@@ -25411,37 +25413,10 @@
   "f9649beeafec6e58": "Seguir usando instaboxes para su trabajo nuevo",
   "6a77dacb8b08077b": "Seguir usando instaboxes en este proyecto",
   "80f48b43a49cbd81": "Dejar de usar instaboxes",
-  "a59b666a4750fc28": "Nada te necesita ahora.",
-  "c2c09d04e04c26bc": [
-    [
-      "count",
-      "plural",
-      {
-        "one": "Una cosa te necesita.",
-        "other": [["count"], " cosas te necesitan."]
-      }
-    ]
-  ],
-  "b69b776e2ea82a64": ["No se pudo enviar a ", ["name"]],
-  "92403d398e73b3ef": ["Escribir a ", ["name"]],
-  "3c1b66a2c683daa3": "Enviar",
-  "176f6bfdfddaaa0c": ["Ahora lo recibe otro Bot llamado ", ["name"], "."],
-  "5b1b77c1ccb409d8": ["Esto ahora va a ", ["name"], ", no a ", ["previous"], "."],
-  "9052ba265117e4c0": ["Enviar a ", ["name"]],
-  "d9a65df12368f472": [["name"], ", te necesitan: ", ["count"]],
+  "3ef6ddaaf9da3575": "Bots",
   "c217dc5d1a28d92c": "Inicio",
-  "420495e182c8f41c": ["Escribir a ", ["name"]],
   "137bdeba9d9fb504": "Aún no hay Bots",
   "79883c3019d76eec": "Un Bot mantiene un chat contigo y lanza hilos por ti. Crea uno para empezar.",
-  "6c032f5255007ee0": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " brings the next decision here. You can close this window."
-  ],
-  "b6363a52eb8619d8": "Bots",
-  "ca8993637e579d9c": "Skipped",
   "ce97bf46c897b503": [["title"], " espera tu respuesta"],
   "eb535a7c68d647a0": "Propone un cambio en sus instrucciones",
   "cb1114b72cd05d06": "¿Ejecutar este comando?",
@@ -25461,8 +25436,6 @@
   "c842ad1c82fba522": "Ahora no",
   "ef82e97e915dc485": "Abrir chat",
   "a79ed0a130d1c8ec": "Abrir hilo",
-  "b476d1179972a3b5": ["Approved to send to ", ["to"]],
-  "1e255c72c862fb6b": "Discarded",
   "6b67d75d1ab8e512": [
     "Para ",
     {
@@ -25483,14 +25456,6 @@
   "6830f355054728df": "Atrás",
   "dca9524a6b823630": "Esta respuesta tiene un adjunto en su chat. Envíala desde allí.",
   "d18cf680ff3692ff": "Ya no puede recibir una respuesta. Abre su chat para ver por qué.",
-  "557302853a6fc25b": ["Show all ", ["count"]],
-  "3dbf976cba995c46": "Try again.",
-  "d4606e5a6f10b69d": [["name"], " is on it"],
-  "2e84de87cad7ede1": ["Clear ", ["title"]],
-  "e81d7b3dc6deb6e0": "No activity for a while",
-  "e3ad423ac0e70b69": "It stopped without saying why.",
-  "d7a50097f2281587": "Trying again",
-  "f8a2eb20191404d7": "Went wrong",
   "ec71cad63a8c1070": "Cristal",
   "429439bf4bb0264b": "Elige un ajuste predefinido y hazlo tuyo. Se guarda en este dispositivo.",
   "d764368f0faeeb7f": "Ajuste predefinido",
@@ -25518,12 +25483,8 @@
   "95109fa805df43dc": "Restablecer al ajuste predefinido",
   "a43810c30daffbf9": "Aa",
   "728f7e43435562f6": [["label"], ", te necesitan: ", ["count"]],
-  "fbe03f1483cba4b3": ["Ver las ", ["count"]],
   "5a06944b3cd8eb05": "Detenido",
   "622a159ad0eabdcb": "En marcha",
-  "712923861780e8df": "Finished today",
-  "cdd7b3c52b50c2c9": ["Decision for ", ["name"]],
-  "bcd5040ceae8f129": "Skip for now",
   "07666d7c51844529": "Principal",
   "191733cdbbea0571": "Más",
   "d654e0bcbe068dc1": "Mostrar",

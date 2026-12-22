@@ -24259,6 +24259,8 @@
     " is working…"
   ],
   "bc975d9ae412d9e4": "New message",
+  "c9c3590863143853": ["and ", ["count"], " more"],
+  "96d9ec7c52e6d56d": "Stopped. Open its chat to see what failed.",
   "1acc10c693475d05": "Bot のマシン",
   "c831431c28a962c5": "ピン留めを解除",
   "d8efb431c88cac4b": "ピン留め",
@@ -24338,36 +24340,10 @@
   "f9649beeafec6e58": "新しい作業で instabox を使い続ける",
   "6a77dacb8b08077b": "このプロジェクトで instabox を使い続ける",
   "80f48b43a49cbd81": "instabox の使用をやめる",
-  "a59b666a4750fc28": "今は対応が必要なものはありません。",
-  "c2c09d04e04c26bc": [
-    [
-      "count",
-      "plural",
-      {
-        "other": ["対応が必要な項目が ", ["count"], " 件あります。"]
-      }
-    ]
-  ],
-  "b69b776e2ea82a64": [["name"], " に送信できませんでした"],
-  "92403d398e73b3ef": [["name"], " にメッセージ"],
-  "3c1b66a2c683daa3": "送信",
-  "176f6bfdfddaaa0c": ["同じ名前の別の Bot、", ["name"], " がこれを受け取ります。"],
-  "5b1b77c1ccb409d8": ["この内容は ", ["previous"], " ではなく ", ["name"], " に送られます。"],
-  "9052ba265117e4c0": [["name"], " に送信"],
-  "d9a65df12368f472": [["name"], "、要対応 ", ["count"], " 件"],
+  "3ef6ddaaf9da3575": "Bots",
   "c217dc5d1a28d92c": "ホーム",
-  "420495e182c8f41c": [["name"], " にメッセージ"],
   "137bdeba9d9fb504": "まだ Bot がありません",
   "79883c3019d76eec": "Bot はあなたとチャットし、代わりにスレッドを実行します。まず 1 つ作成してください。",
-  "6c032f5255007ee0": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " brings the next decision here. You can close this window."
-  ],
-  "b6363a52eb8619d8": "Bot",
-  "ca8993637e579d9c": "Skipped",
   "ce97bf46c897b503": [["title"], " があなたの入力を待っています"],
   "eb535a7c68d647a0": "指示の変更を提案しています",
   "cb1114b72cd05d06": "このコマンドを実行しますか？",
@@ -24387,8 +24363,6 @@
   "c842ad1c82fba522": "今はしない",
   "ef82e97e915dc485": "チャットを開く",
   "a79ed0a130d1c8ec": "スレッドを開く",
-  "b476d1179972a3b5": ["Approved to send to ", ["to"]],
-  "1e255c72c862fb6b": "Discarded",
   "6b67d75d1ab8e512": [
     "宛先: ",
     {
@@ -24409,14 +24383,6 @@
   "6830f355054728df": "戻る",
   "dca9524a6b823630": "この回答にはチャット内に添付ファイルがあります。チャットから送信してください。",
   "d18cf680ff3692ff": "回答を受け付けられなくなりました。理由はチャットで確認してください。",
-  "557302853a6fc25b": ["Show all ", ["count"]],
-  "3dbf976cba995c46": "Try again.",
-  "d4606e5a6f10b69d": [["name"], " is on it"],
-  "2e84de87cad7ede1": ["Clear ", ["title"]],
-  "e81d7b3dc6deb6e0": "No activity for a while",
-  "e3ad423ac0e70b69": "It stopped without saying why.",
-  "d7a50097f2281587": "Trying again",
-  "f8a2eb20191404d7": "Went wrong",
   "ec71cad63a8c1070": "ガラス",
   "429439bf4bb0264b": "プリセットを選んで、好みに調整できます。このデバイスに保存されます。",
   "d764368f0faeeb7f": "プリセット",
@@ -24444,12 +24410,8 @@
   "95109fa805df43dc": "プリセットに戻す",
   "a43810c30daffbf9": "Aa",
   "728f7e43435562f6": [["label"], "、要対応 ", ["count"], " 件"],
-  "fbe03f1483cba4b3": ["すべて表示 (", ["count"], ")"],
   "5a06944b3cd8eb05": "停滞中",
   "622a159ad0eabdcb": "実行中",
-  "712923861780e8df": "Finished today",
-  "cdd7b3c52b50c2c9": ["Decision for ", ["name"]],
-  "bcd5040ceae8f129": "Skip for now",
   "07666d7c51844529": "メイン",
   "191733cdbbea0571": "その他",
   "d654e0bcbe068dc1": "表示",

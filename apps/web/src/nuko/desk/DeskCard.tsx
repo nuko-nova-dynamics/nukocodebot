@@ -20,7 +20,7 @@ import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { part, plural, T, useGT, Var } from "gt-react";
 import { CheckIcon, ChevronDownIcon } from "lucide-react";
-import { type ReactNode, use, useId, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 
 import { BotAvatar } from "~/components/bot/BotAvatar";
 import { ApprovalText } from "~/components/chat/ApprovalText";
@@ -34,7 +34,6 @@ import {
   useNukoWorkerBot,
 } from "~/nuko/approvalRules/NukoApprovalRuleActions";
 import { DecisionOption } from "~/nuko/botUi/DecisionOption";
-import { NukoDraftCard } from "~/nuko/botUi/NukoDraftCard";
 import { botChatEnvironment } from "~/nuko/botUi/state";
 import { useEnvironmentScope, usePreparedConnection } from "~/state/session";
 import { environmentThreadDetails, threadEnvironment, useEnvironmentThread } from "~/state/threads";
@@ -48,8 +47,6 @@ import {
   ActionRow,
   Clamp,
   DeskAnswerButton,
-  DeskDensityContext,
-  DeskFooterContext,
   type DeskCardItem as Item,
   DeskButton,
   DeskControls,
@@ -1044,95 +1041,5 @@ function DeskCardBody(props: {
         </div>
       </div>
     </li>
-  );
-}
-
-function DraftFocus(props: { item: Item; onResolved: (label: string) => void }) {
-  const gt = useGT();
-  const { bot, card } = props.item;
-  const footer = use(DeskFooterContext);
-  if (card?.draft === undefined) return null;
-  return (
-    <div className="flex flex-col gap-4">
-      <NukoDraftCard
-        environmentId={bot.environmentId}
-        botThreadId={bot.id}
-        questionId={card.questionId}
-        question={card.question}
-        draft={card.draft}
-        onAnswered={(sent) =>
-          props.onResolved(
-            sent
-              ? gt({
-                  context: "receipt: the owner approved a Bot's draft to its recipient",
-                })`Approved to send to ${{ to: card.draft?.to ?? "" }}`
-              : gt({ context: "an email or message a Bot drafted was not sent" })`Discarded`,
-          )
-        }
-      />
-      <DeskControls className="flex flex-wrap items-center gap-1">{footer}</DeskControls>
-    </div>
-  );
-}
-
-export function DeskFocusCard(props: {
-  decision: string;
-  item: Item;
-  onResolved: (label: string) => void;
-  onOpen: DeskOpenThread;
-  footer: ReactNode;
-}) {
-  const { item, pending } = useApprovalRequest(props.item);
-  const question = useDeskQuestionRequests(item);
-  return (
-    <DeskDecisionContext value={props.decision}>
-      <DeskDensityContext value="focus">
-        <DeskFooterContext value={props.footer}>
-          {item.card?.draft !== undefined && item.answerFailed !== true ? (
-            <DraftFocus item={item} onResolved={props.onResolved} />
-          ) : (
-            <FocusBody {...props} item={item} approval={pending} question={question} />
-          )}
-        </DeskFooterContext>
-      </DeskDensityContext>
-    </DeskDecisionContext>
-  );
-}
-
-function FocusBody(props: {
-  item: Item;
-  approval: ThreadPendingApproval | null;
-  question: ReturnType<typeof useDeskQuestionRequests>;
-  onResolved: (label: string) => void;
-  onOpen: DeskOpenThread;
-}) {
-  const { item, approval, question } = props;
-  const { busy } = useDeskDecision();
-  const details = useDetails(item, props.onOpen, busy, null);
-  return (
-    <div className="flex flex-col gap-4" data-nuko-decision-body="">
-      {question === null ? (
-        <>
-          <DeskContent item={item} open approval={approval} />
-          <DeskActions
-            item={item}
-            onResolved={props.onResolved}
-            onOpen={props.onOpen}
-            details={details}
-            approvalLoaded={approval !== null}
-          />
-        </>
-      ) : (
-        <DeskPendingQuestion
-          key={question.firstRequestId}
-          item={item}
-          thread={question.thread}
-          inputs={question.inputs}
-          details={details}
-          onResolved={props.onResolved}
-          onOpen={props.onOpen}
-        />
-      )}
-    </div>
   );
 }

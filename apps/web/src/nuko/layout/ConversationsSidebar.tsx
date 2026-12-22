@@ -76,8 +76,6 @@ export function NukoSidebarBody(props: { children: ReactNode }) {
 export interface NukoSidebarSections {
   /** Classic's Needs you rows; Bots first answers on cards instead. */
   readonly needsYou: boolean;
-  /** Bots first's Home row and Needs you cards, above the Bots. */
-  readonly botsTop: boolean;
   readonly bots: boolean;
   /** Bots first's live workers, under the Bots. */
   readonly running: boolean;
@@ -88,7 +86,6 @@ export interface NukoSidebarSections {
 
 const CLASSIC_SECTIONS: NukoSidebarSections = {
   needsYou: true,
-  botsTop: false,
   bots: true,
   running: false,
   threads: true,
@@ -106,7 +103,6 @@ export function useNukoSidebarSections(): NukoSidebarSections {
   const bots = mode === "bots";
   return {
     needsYou: false,
-    botsTop: bots,
     bots,
     running: bots,
     threads: !bots,

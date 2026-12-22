@@ -25041,6 +25041,8 @@
     " is working…"
   ],
   "bc975d9ae412d9e4": "New message",
+  "c9c3590863143853": ["and ", ["count"], " more"],
+  "96d9ec7c52e6d56d": "Stopped. Open its chat to see what failed.",
   "1acc10c693475d05": "The Bot's machine",
   "c831431c28a962c5": "Unpin",
   "d8efb431c88cac4b": "Pin",
@@ -25120,37 +25122,10 @@
   "f9649beeafec6e58": "Keep using instaboxes for its new work",
   "6a77dacb8b08077b": "Keep using instaboxes in this project",
   "80f48b43a49cbd81": "Stop using instaboxes",
-  "a59b666a4750fc28": "Nothing needs you right now.",
-  "c2c09d04e04c26bc": [
-    [
-      "count",
-      "plural",
-      {
-        "one": "One thing needs you.",
-        "other": [["count"], " things need you."]
-      }
-    ]
-  ],
-  "b69b776e2ea82a64": ["Could not send to ", ["name"]],
-  "92403d398e73b3ef": ["Message ", ["name"]],
-  "3c1b66a2c683daa3": "Send",
-  "176f6bfdfddaaa0c": ["A different Bot named ", ["name"], " now gets this."],
-  "5b1b77c1ccb409d8": ["This now goes to ", ["name"], ", not ", ["previous"], "."],
-  "9052ba265117e4c0": ["Send to ", ["name"]],
-  "d9a65df12368f472": [["name"], ", ", ["count"], " need you"],
+  "3ef6ddaaf9da3575": "Bots",
   "c217dc5d1a28d92c": "Home",
-  "420495e182c8f41c": ["Message ", ["name"]],
   "137bdeba9d9fb504": "No Bots yet",
   "79883c3019d76eec": "A Bot keeps a chat with you and runs threads for you. Make one to start.",
-  "6c032f5255007ee0": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " brings the next decision here. You can close this window."
-  ],
-  "b6363a52eb8619d8": "Bots",
-  "ca8993637e579d9c": "Skipped",
   "ce97bf46c897b503": [["title"], " waits for your input"],
   "eb535a7c68d647a0": "Proposes a change to its instructions",
   "cb1114b72cd05d06": "Run this command?",
@@ -25170,8 +25145,6 @@
   "c842ad1c82fba522": "Not now",
   "ef82e97e915dc485": "Open chat",
   "a79ed0a130d1c8ec": "Open thread",
-  "b476d1179972a3b5": ["Approved to send to ", ["to"]],
-  "1e255c72c862fb6b": "Discarded",
   "6b67d75d1ab8e512": [
     "To ",
     {
@@ -25192,14 +25165,6 @@
   "6830f355054728df": "Back",
   "dca9524a6b823630": "This answer has an attachment in its chat. Send it from there.",
   "d18cf680ff3692ff": "It can no longer take an answer. Open its chat to see why.",
-  "557302853a6fc25b": ["Show all ", ["count"]],
-  "3dbf976cba995c46": "Try again.",
-  "d4606e5a6f10b69d": [["name"], " is on it"],
-  "2e84de87cad7ede1": ["Clear ", ["title"]],
-  "e81d7b3dc6deb6e0": "No activity for a while",
-  "e3ad423ac0e70b69": "It stopped without saying why.",
-  "d7a50097f2281587": "Trying again",
-  "f8a2eb20191404d7": "Went wrong",
   "ec71cad63a8c1070": "Glass",
   "429439bf4bb0264b": "Pick a preset, then make it your own. Saved on this device.",
   "d764368f0faeeb7f": "Preset",
@@ -25227,12 +25192,8 @@
   "95109fa805df43dc": "Reset to preset",
   "a43810c30daffbf9": "Aa",
   "728f7e43435562f6": [["label"], ", ", ["count"], " need you"],
-  "fbe03f1483cba4b3": ["See all ", ["count"]],
   "5a06944b3cd8eb05": "Stalled",
   "622a159ad0eabdcb": "Running",
-  "712923861780e8df": "Finished today",
-  "cdd7b3c52b50c2c9": ["Decision for ", ["name"]],
-  "bcd5040ceae8f129": "Skip for now",
   "07666d7c51844529": "Main",
   "191733cdbbea0571": "More",
   "d654e0bcbe068dc1": "Show",

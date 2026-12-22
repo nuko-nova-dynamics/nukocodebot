@@ -27060,6 +27060,8 @@
     " is working…"
   ],
   "bc975d9ae412d9e4": "New message",
+  "c9c3590863143853": ["and ", ["count"], " more"],
+  "96d9ec7c52e6d56d": "Stopped. Open its chat to see what failed.",
   "1acc10c693475d05": "Komputer Bota",
   "c831431c28a962c5": "Odepnij",
   "d8efb431c88cac4b": "Przypnij",
@@ -27139,39 +27141,10 @@
   "f9649beeafec6e58": "Używaj dalej instaboxów do nowej pracy",
   "6a77dacb8b08077b": "Używaj dalej instaboxów w tym projekcie",
   "80f48b43a49cbd81": "Przestań używać instaboxów",
-  "a59b666a4750fc28": "Nic na Ciebie teraz nie czeka.",
-  "c2c09d04e04c26bc": [
-    [
-      "count",
-      "plural",
-      {
-        "few": [["count"], " rzeczy na Ciebie czekają."],
-        "many": [["count"], " rzeczy na Ciebie czeka."],
-        "one": "Jedna rzecz na Ciebie czeka.",
-        "other": [["count"], " rzeczy na Ciebie czeka."]
-      }
-    ]
-  ],
-  "b69b776e2ea82a64": ["Nie udało się wysłać do: ", ["name"]],
-  "92403d398e73b3ef": ["Napisz do: ", ["name"]],
-  "3c1b66a2c683daa3": "Wyślij",
-  "176f6bfdfddaaa0c": ["Teraz otrzyma to inny Bot o nazwie ", ["name"], "."],
-  "5b1b77c1ccb409d8": ["Ta wiadomość trafi teraz do: ", ["name"], ", nie do: ", ["previous"], "."],
-  "9052ba265117e4c0": ["Wyślij do: ", ["name"]],
-  "d9a65df12368f472": [["name"], ", czeka na Ciebie: ", ["count"]],
+  "3ef6ddaaf9da3575": "Bots",
   "c217dc5d1a28d92c": "Start",
-  "420495e182c8f41c": ["Napisz do: ", ["name"]],
   "137bdeba9d9fb504": "Nie ma jeszcze botów",
   "79883c3019d76eec": "Bot rozmawia z Tobą i uruchamia dla Ciebie wątki. Utwórz go, aby zacząć.",
-  "6c032f5255007ee0": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " brings the next decision here. You can close this window."
-  ],
-  "b6363a52eb8619d8": "Boty",
-  "ca8993637e579d9c": "Skipped",
   "ce97bf46c897b503": [["title"], " czeka na Twoją odpowiedź"],
   "eb535a7c68d647a0": "Proponuje zmianę swoich instrukcji",
   "cb1114b72cd05d06": "Uruchomić to polecenie?",
@@ -27191,8 +27164,6 @@
   "c842ad1c82fba522": "Nie teraz",
   "ef82e97e915dc485": "Otwórz czat",
   "a79ed0a130d1c8ec": "Otwórz wątek",
-  "b476d1179972a3b5": ["Approved to send to ", ["to"]],
-  "1e255c72c862fb6b": "Discarded",
   "6b67d75d1ab8e512": [
     "Do ",
     {
@@ -27213,14 +27184,6 @@
   "6830f355054728df": "Wstecz",
   "dca9524a6b823630": "Ta odpowiedź ma załącznik w swoim czacie. Wyślij ją stamtąd.",
   "d18cf680ff3692ff": "Nie może już przyjąć odpowiedzi. Otwórz jego czat, aby zobaczyć dlaczego.",
-  "557302853a6fc25b": ["Show all ", ["count"]],
-  "3dbf976cba995c46": "Try again.",
-  "d4606e5a6f10b69d": [["name"], " is on it"],
-  "2e84de87cad7ede1": ["Clear ", ["title"]],
-  "e81d7b3dc6deb6e0": "No activity for a while",
-  "e3ad423ac0e70b69": "It stopped without saying why.",
-  "d7a50097f2281587": "Trying again",
-  "f8a2eb20191404d7": "Went wrong",
   "ec71cad63a8c1070": "Szkło",
   "429439bf4bb0264b": "Wybierz ustawienie wstępne i dostosuj je. Zapisywane na tym urządzeniu.",
   "d764368f0faeeb7f": "Ustawienie wstępne",
@@ -27248,12 +27211,8 @@
   "95109fa805df43dc": "Przywróć ustawienie wstępne",
   "a43810c30daffbf9": "Aa",
   "728f7e43435562f6": [["label"], ", czeka na Ciebie: ", ["count"]],
-  "fbe03f1483cba4b3": ["Pokaż wszystkie (", ["count"], ")"],
   "5a06944b3cd8eb05": "Utknął",
   "622a159ad0eabdcb": "W toku",
-  "712923861780e8df": "Finished today",
-  "cdd7b3c52b50c2c9": ["Decision for ", ["name"]],
-  "bcd5040ceae8f129": "Skip for now",
   "07666d7c51844529": "Główne",
   "191733cdbbea0571": "Więcej",
   "d654e0bcbe068dc1": "Pokaż",

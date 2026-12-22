@@ -23697,6 +23697,8 @@
     " is working…"
   ],
   "bc975d9ae412d9e4": "New message",
+  "c9c3590863143853": ["and ", ["count"], " more"],
+  "96d9ec7c52e6d56d": "Stopped. Open its chat to see what failed.",
   "1acc10c693475d05": "Bot 的机器",
   "c831431c28a962c5": "取消置顶",
   "d8efb431c88cac4b": "置顶",
@@ -23776,36 +23778,10 @@
   "f9649beeafec6e58": "新工作继续使用 instabox",
   "6a77dacb8b08077b": "此项目继续使用 instabox",
   "80f48b43a49cbd81": "停止使用 instabox",
-  "a59b666a4750fc28": "目前没有需要你处理的事项。",
-  "c2c09d04e04c26bc": [
-    [
-      "count",
-      "plural",
-      {
-        "other": ["有 ", ["count"], " 件事等你处理。"]
-      }
-    ]
-  ],
-  "b69b776e2ea82a64": ["无法发送给 ", ["name"]],
-  "92403d398e73b3ef": ["给 ", ["name"], " 发消息"],
-  "3c1b66a2c683daa3": "发送",
-  "176f6bfdfddaaa0c": ["现在由另一个同名 Bot ", ["name"], " 接收。"],
-  "5b1b77c1ccb409d8": ["这条消息现在会发给 ", ["name"], "，而不是 ", ["previous"], "。"],
-  "9052ba265117e4c0": ["发送给 ", ["name"]],
-  "d9a65df12368f472": [["name"], "，", ["count"], " 项等你处理"],
+  "3ef6ddaaf9da3575": "Bots",
   "c217dc5d1a28d92c": "首页",
-  "420495e182c8f41c": ["给 ", ["name"], " 发消息"],
   "137bdeba9d9fb504": "还没有 Bot",
   "79883c3019d76eec": "Bot 与你聊天，并替你运行会话。先创建一个吧。",
-  "6c032f5255007ee0": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " brings the next decision here. You can close this window."
-  ],
-  "b6363a52eb8619d8": "Bot",
-  "ca8993637e579d9c": "Skipped",
   "ce97bf46c897b503": [["title"], " 等待你的输入"],
   "eb535a7c68d647a0": "建议修改它的指令",
   "cb1114b72cd05d06": "运行此命令？",
@@ -23825,8 +23801,6 @@
   "c842ad1c82fba522": "暂不",
   "ef82e97e915dc485": "打开聊天",
   "a79ed0a130d1c8ec": "打开会话",
-  "b476d1179972a3b5": ["Approved to send to ", ["to"]],
-  "1e255c72c862fb6b": "Discarded",
   "6b67d75d1ab8e512": [
     "收件人：",
     {
@@ -23847,14 +23821,6 @@
   "6830f355054728df": "返回",
   "dca9524a6b823630": "此回答在聊天中有附件，请在聊天中发送。",
   "d18cf680ff3692ff": "它已无法接收回答。打开它的聊天查看原因。",
-  "557302853a6fc25b": ["Show all ", ["count"]],
-  "3dbf976cba995c46": "Try again.",
-  "d4606e5a6f10b69d": [["name"], " is on it"],
-  "2e84de87cad7ede1": ["Clear ", ["title"]],
-  "e81d7b3dc6deb6e0": "No activity for a while",
-  "e3ad423ac0e70b69": "It stopped without saying why.",
-  "d7a50097f2281587": "Trying again",
-  "f8a2eb20191404d7": "Went wrong",
   "ec71cad63a8c1070": "玻璃",
   "429439bf4bb0264b": "选择一个预设，再按喜好调整。保存在此设备上。",
   "d764368f0faeeb7f": "预设",
@@ -23882,12 +23848,8 @@
   "95109fa805df43dc": "重置为预设",
   "a43810c30daffbf9": "Aa",
   "728f7e43435562f6": [["label"], "，", ["count"], " 项等你处理"],
-  "fbe03f1483cba4b3": ["查看全部 (", ["count"], ")"],
   "5a06944b3cd8eb05": "已停滞",
   "622a159ad0eabdcb": "运行中",
-  "712923861780e8df": "Finished today",
-  "cdd7b3c52b50c2c9": ["Decision for ", ["name"]],
-  "bcd5040ceae8f129": "Skip for now",
   "07666d7c51844529": "主导航",
   "191733cdbbea0571": "更多",
   "d654e0bcbe068dc1": "显示",
