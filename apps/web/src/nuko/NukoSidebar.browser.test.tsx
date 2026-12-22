@@ -206,6 +206,11 @@ describe("Nuko sidebar Needs you question dismissal", () => {
       await userEvent.click(
         needsYou.getByRole("button", { name: "Dismiss question from Acme Ops" }),
       );
+      expect(dismissals).toHaveLength(1);
+      await userEvent.hover(needsYou.getByText("Answer did not reach it: Retry webhook setup?"));
+      await userEvent.click(
+        needsYou.getByRole("button", { name: "Dismiss question from Acme Ops" }),
+      );
       await vi.waitFor(() =>
         expect(dismissals).toEqual([
           { threadId: bot.id, questionId: "card-invite" },

@@ -7,8 +7,10 @@ import type {
   RuntimeRequestId,
   ScopedThreadRef,
 } from "@t3tools/contracts";
+import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
+import { useRef } from "react";
 
 import { toastManager } from "~/components/ui/toast";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -63,12 +65,17 @@ export function useAnswerApproval(
       gt`It may still be waiting. Open the thread to check.`,
     );
   };
+  const sending = useRef(false);
   return async (decision) => {
+    if (sending.current) return false;
+    sending.current = true;
     const result = await respond({
       environmentId: thread.environmentId,
       input: { threadId: thread.threadId, requestId, decision },
     });
+    sending.current = false;
     if (result._tag === "Failure") {
+      if (isAtomCommandInterrupted(result)) return false;
       tell(gt`Your answer may not have gone through`, gt`Open the thread to check, or try again.`);
       return false;
     }
