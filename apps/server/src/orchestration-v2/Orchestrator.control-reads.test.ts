@@ -5547,24 +5547,6 @@ it.effect(
         assert.isTrue(Result.isFailure(staleAttempt));
       }
 
-      // Automatic Bot reply to the sending Bot's own worker is rejected under the lock.
-      const ownWorkerReply = yield* orchestrator
-        .dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make("auto-reply-own-worker"),
-          threadId,
-          messageId: MessageId.make("msg-auto-reply-own"),
-          text: "Nico's answer to your message:\n\nDone.",
-          attachments: [],
-          dispatchMode: { type: "defer_start" },
-          senderThreadId: botId,
-          nukoAutoBotReply: true,
-          createdBy: "agent",
-          creationSource: "mcp",
-        })
-        .pipe(Effect.result);
-      assert.isTrue(Result.isFailure(ownWorkerReply));
-
       // A newly scheduled reminder in SQLite blocks strictAutoSettle under the lock even when
       // neither updatedAt nor latestRunId changed.
       const sql = yield* SqlClient.SqlClient;

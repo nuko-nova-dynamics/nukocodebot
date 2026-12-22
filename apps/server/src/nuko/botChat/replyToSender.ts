@@ -635,11 +635,12 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     const deliverLinked = Effect.fn("Nuko.replyToLinkedSender")(function* (
       asker: Asker & { readonly environmentId: EnvironmentId },
       text: string,
+      nothingNew: boolean,
     ) {
       if (linked.send === undefined)
         return yield* new NukoBotReplyNotDeliveredError({ recipients: [asker.key] });
-      // As here: the Bot's own workers on that machine hear from it through its own sends.
       if (
+        nothingNew &&
         linked.ownsLinkedWorker !== undefined &&
         (yield* linked.ownsLinkedWorker(bot.id, asker.environmentId, asker.threadId))
       )
@@ -665,7 +666,11 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       if (reply !== undefined && sentToAsker(asker).some((text) => plain(text) === plain(reply)))
         return;
       const answered = textFor(asker, reply, progress);
-      if (asker.environmentId !== undefined) return yield* deliverLinked(asker, answered);
+      // The Bot's own worker needs only a written answer the Bot did not already send it: the Bot
+      // often sends the answer and then writes a summary of it, which would tell the worker twice.
+      const nothingNew = reply === undefined || sentToAsker(asker).length > 0;
+      if (asker.environmentId !== undefined)
+        return yield* deliverLinked(asker, answered, nothingNew);
       const recipientId = asker.threadId;
       const recipient = yield* threads.getThreadShell(recipientId);
       if (
@@ -676,9 +681,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         recipient.settledAt != null
       )
         return;
-      // The Bot's own workers hear from it through its own sends, and it hears them through
-      // watches, so an answer pushed after each of their messages would only repeat itself.
-      if (!nukoIsBot(recipient) && recipient.groupedUnderThreadId === bot.id) return;
+      if (nothingNew && !nukoIsBot(recipient) && recipient.groupedUnderThreadId === bot.id) return;
       // One id per run and recipient, so a retried or replayed effect sends it once.
       const relayed = ownerRelay && nukoIsBot(recipient);
       const prefix = relayed ? NUKO_OWNER_RELAY_PREFIX : "nuko-bot-reply:";
