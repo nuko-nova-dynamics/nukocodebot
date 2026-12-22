@@ -58,8 +58,13 @@ export function loadVideoThumbnail(
   if (signal.aborted) return Promise.resolve(null);
   const cached = cachedVideoThumbnail(key);
   if (cached) return Promise.resolve(cached);
+  // nuko: a slow video goes on for 45 seconds, and lets the next one start after 15.
+  let letNextStart = () => {};
+  const slow = new Promise<void>((resolve) => (letNextStart = resolve));
+  let slowTimer: ReturnType<typeof setTimeout> | undefined; // nuko:
   const load = pending
     .then(async () => {
+      slowTimer = setTimeout(letNextStart, 15_000); // nuko:
       if (signal.aborted) return null;
       const cached = cachedVideoThumbnail(key);
       if (cached) return cached;
@@ -81,7 +86,8 @@ export function loadVideoThumbnail(
         source.dispose();
       }
     })
-    .catch(() => null);
-  pending = load;
+    .catch(() => null)
+    .finally(() => clearTimeout(slowTimer)); // nuko:
+  pending = Promise.race([load, slow]); // nuko:
   return load;
 }

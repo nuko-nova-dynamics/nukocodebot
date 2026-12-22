@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   appStateListeners: new Set<(state: AppStateStatus) => void>(),
   players: [] as ReturnType<typeof createPlayer>[],
   refresh: vi.fn<() => Promise<string | null>>(),
+  renewImage: undefined as (() => Promise<string | null>) | undefined, // nuko:
   replace: vi.fn<() => Promise<void>>(),
   thumbnail: vi.fn<(key: string, source: unknown, signal: AbortSignal) => Promise<object | null>>(), // nuko:
 }));
@@ -109,7 +110,13 @@ vi.mock("../components/ui/FilePreviewGallery", () => ({
 }));
 vi.mock("../components/ui/FilePreviewModal", () => ({ FilePreviewModal: () => null }));
 vi.mock("../components/ui/VideoPreviewModal", () => ({ VideoPreviewModal: () => null }));
-vi.mock("../features/threads/ThreadMarkdownImage", () => ({ ThreadMarkdownImageView: () => null }));
+vi.mock("../features/threads/ThreadMarkdownImage", () => ({
+  // nuko:
+  ThreadMarkdownImageView: (props: { nukoRenewUri?: () => Promise<string | null> }) => {
+    mocks.renewImage = props.nukoRenewUri;
+    return null;
+  },
+}));
 
 import {
   ThreadMarkdownVideo,
@@ -151,7 +158,11 @@ function createPlayer() {
   };
 }
 
-function setup(kind: "thread" | "PR" | "files", compact = false) {
+function setup(
+  kind: "thread" | "PR" | "files",
+  compact = false,
+  media: "video" | "image" = "video",
+) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   mocks.focused = true;
   mocks.appState = "active";
@@ -202,7 +213,7 @@ function setup(kind: "thread" | "PR" | "files", compact = false) {
                 <PullRequestMediaVisibleContext value={visible}>
                   <PullRequestMedia
                     url="https://github.com/user-attachments/assets/video"
-                    kind="video"
+                    kind={media} // nuko:
                     compact={compact}
                   />
                 </PullRequestMediaVisibleContext>
@@ -272,6 +283,14 @@ it("offers Retry on a video that did not load, and reads the file again", async 
   );
   expect(player.playing).toBe(true);
   expect(screen.text()).not.toContain("Video unavailable");
+});
+
+// nuko: Retry on a pull request's picture gets a new address.
+it("renews a pull request picture's address", async () => {
+  using screen = setup("PR", false, "image");
+  screen.render();
+  mocks.refresh.mockResolvedValue("https://media.example/shot.png?fresh");
+  expect(await mocks.renewImage?.()).toBe("https://media.example/shot.png?fresh");
 });
 
 // nuko: a preview that hangs says so after 20 seconds, and a late first frame replaces the message.

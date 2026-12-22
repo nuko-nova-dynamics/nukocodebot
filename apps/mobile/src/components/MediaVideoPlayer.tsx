@@ -73,6 +73,9 @@ function LoadedMediaVideo(props: {
   }, [active, fullscreen, player, playback]);
   const { status } = useEvent(player, "statusChange", { status: player.status });
   const tooLong = useNukoLoadTimeout(String(attempt), status === "readyToPlay"); // nuko:
+  const [readyAttempt, setReadyAttempt] = useState<number | null>(null); // nuko:
+  if (status === "readyToPlay" && readyAttempt !== attempt) setReadyAttempt(attempt); // nuko:
+  const starting = status === "idle" && readyAttempt !== attempt; // nuko: Android is idle again at the end
   const failed = loadState === "error" || (loadState === "complete" && status === "error"); // nuko:
   const loadSource = useEffectEvent(async (signal: AbortSignal) => {
     const playIfUninterrupted = createPlayRequest();
@@ -133,7 +136,7 @@ function LoadedMediaVideo(props: {
             </AppText>
           </Pressable>
         </View>
-      ) : loadState === "pending" || status === "loading" ? (
+      ) : loadState === "pending" || status === "loading" || starting /* nuko: */ ? (
         <View pointerEvents="none" className="absolute inset-0 items-center justify-center">
           <AppActivityIndicator color="#ffffff" accessibilityLabel={gt`Loading video`} />
         </View>

@@ -74,12 +74,13 @@ vi.mock("react-native-reanimated", async () => {
 });
 vi.mock("expo-image", () => ({
   Image: (props: {
+    source: { uri: string };
     onError: () => void;
     onLoad: (event: { source: { width: number; height: number } }) => void;
   }) => {
     harness.failImage = props.onError;
     harness.loadImage = props.onLoad;
-    return <img alt="" />;
+    return <img alt="" src={props.source.uri} />;
   },
 }));
 vi.mock("expo/fetch", () => ({ fetch: vi.fn() }));
@@ -178,7 +179,8 @@ it("retries a failed image once its URI comes back through null", async () => {
 it.each(["refused", "hanging"])("asks for a %s image again when it is tapped", async (download) => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
-  const renew = vi.fn(async () => null);
+  const fresh = Promise.withResolvers<string>();
+  const renew = vi.fn(() => fresh.promise);
   const openPreview = vi.fn();
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -209,8 +211,14 @@ it.each(["refused", "hanging"])("asks for a %s image again when it is tapped", a
 
     await act(async () => harness.pressable.onPress!({ nativeEvent: {} }));
     expect(renew).toHaveBeenCalledTimes(1);
-    expect(openPreview).not.toHaveBeenCalled();
     expect(container.textContent).toContain("Loading image…");
+    expect(container.querySelector("img"), "waits for the new address").toBeNull();
+
+    await act(async () => fresh.resolve("https://example.test/banner.png?fresh"));
+    expect(container.querySelector("img")?.src).toBe("https://example.test/banner.png?fresh");
+    await act(async () => harness.pressable.onPress!({ nativeEvent: {} }));
+    expect(renew, "a second tap").toHaveBeenCalledTimes(1);
+    expect(openPreview, "a second tap").not.toHaveBeenCalled();
 
     await act(async () => harness.loadImage({ source: { width: 1000, height: 585 } }));
     expect(container.textContent).toBe("The banner");
