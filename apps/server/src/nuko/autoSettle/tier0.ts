@@ -39,9 +39,12 @@ const GRAY_SIGNAL_PATTERNS: ReadonlyArray<{ readonly label: string; readonly re:
 const ASKS_SOMETHING = /\?[\s"'”’)*_`]*(?:$|\n)/u;
 const NOTHING_FAILED =
   /\b(?:0|no|none|zero|nothing|never|without|any)\s+(?:\w+\s+){0,2}(?:fail\w*|errors?)/giu;
+const WHAT_FAILS = String.raw`\b(?:deploy(?:ment)?|build|merge|push|install|migration|publish|release|upload|update|rollback|restart|sign-?in|login|job|run|checks?|CI|suite|tests?)\s+(?:(?:has|have|is|are|still|just|also|then|now)\s+){0,2}`;
+const BEFORE_THE_FIX = String.raw`\s+(?:before|without|earlier|at\s+first|the\s+same|as\s+(?:expected|intended|before)|and\s+(?:is|was|now|then)\s+(?:fixed|passed|passes)|(?:on|with)\s+(?:the\s+)?["'\x60]?(?:origin\/)?(?:main|master|base|upstream|old|previous|original|unpatched|unchanged)\b)`;
 const FAILED_NOW = new RegExp(
   [
-    String.raw`\b(?:deploy(?:ment)?|build|merge|push|install|migration|publish|release|upload|update|rollback|restart|sign-?in|login|job|run|checks?|CI|suite|tests?)\s+(?:(?:has|have|is|are|still|just|also|then|now)\s+){0,2}(?:failed|failing|fails?|broke|crashed)\b(?!\s+(?:on|before|without|earlier|at\s+first|the\s+same|when|if|until|with|as|there|once|twice|and\s+(?:is|was|now)\s+fixed))`,
+    `${WHAT_FAILS}(?:failed|failing|broke|crashed)\\b(?!${BEFORE_THE_FIX})`,
+    `${WHAT_FAILS}fails?\\b(?!${BEFORE_THE_FIX}|\\s+(?:when|if|until|unless)\\b)`,
     String.raw`\bstill\s+(?:fail\w*|broken|blocked)`,
     String.raw`\b(?:I|we)\s+(?:could\s*n(?:o|['’])t|can(?:no|['’])t|was\s*n(?:o|['’])t\s+able\s+to|am\s+unable\s+to|am\s+blocked|am\s+stuck)\b`,
     String.raw`\b(?:I|we)['’](?:m|re)\s+(?:unable\s+to|blocked|stuck)\b`,
@@ -49,15 +52,19 @@ const FAILED_NOW = new RegExp(
   ].join("|"),
   "iu",
 );
+const NEEDS_A_YES =
+  /\b(?:needs?|awaits?|requires?|wants?)\s+(?!no\b)(?:\w+\s+){0,2}(?:approval|permission|confirmation|decision|go-ahead|sign-?off)\b/iu;
 const SAYS_DONE =
-  /(?<!\b(?:not|never|isn['’]t|aren['’]t|wasn['’]t|hasn['’]t|haven['’]t|until|once|when)\s+(?:\w+\s+){0,2})\b(?:done|finished|completed?|merged|shipped|deployed|published|released|fixed|resolved|all\s+(?:good|set|green|passed|clean))\b/iu;
+  /(?<!\b(?:not|never|isn['’]t|aren['’]t|wasn['’]t|hasn['’]t|haven['’]t|until|once|when|if|be|get|will|should|must|can|to)\s+(?:\w+\s+){0,2})\b(?:done|finished|completed|merged|shipped|deployed|published|released|fixed|resolved|(?:is|are|now)\s+complete|all\s+(?:good|set|green|passed|clean))\b/iu;
 
 const openSignalOf = (report: string) =>
   ASKS_SOMETHING.test(report)
     ? "asks_something"
-    : FAILED_NOW.test(report.replace(NOTHING_FAILED, " "))
-      ? "reports_a_failure"
-      : undefined;
+    : NEEDS_A_YES.test(report)
+      ? "needs_a_yes"
+      : FAILED_NOW.test(report.replace(NOTHING_FAILED, " "))
+        ? "reports_a_failure"
+        : undefined;
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
@@ -176,19 +183,19 @@ export const extractLastSubstantiveReport = (
       userMsgByRun.get(run.id);
     if (starter !== undefined && isCompactUserMessage(starter)) continue;
     const texts = assistantTextByRun.get(run.id) ?? [];
-    if (starter !== undefined && isAutoBotReplyUserMessage(starter)) {
-      const text = texts.at(-1) ?? "";
-      if (followUp === undefined && SAYS_DONE.test(text))
-        return { substantiveCompletedAt: run.completedAt, finalReportText: text };
-      followUp ??= { completedAt: run.completedAt, text };
-      continue;
-    }
     if (followUp !== undefined) {
       return {
         substantiveCompletedAt: followUp.completedAt,
         finalReportText: [texts.at(-1) ?? "", followUp.text].join("\n\n").trim(),
         unclearFollowUp: true,
       };
+    }
+    if (starter !== undefined && isAutoBotReplyUserMessage(starter)) {
+      const text = texts.at(-1) ?? "";
+      if (SAYS_DONE.test(text))
+        return { substantiveCompletedAt: run.completedAt, finalReportText: text };
+      followUp = { completedAt: run.completedAt, text };
+      continue;
     }
     if (texts.length > 0) {
       return {

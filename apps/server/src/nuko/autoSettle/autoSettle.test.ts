@@ -213,7 +213,7 @@ describe("BotAutoSettle Tier 0", () => {
   });
 
   it("decides on what a worker wrote after its Bot's automatic answer", () => {
-    const decide = (first: string, later: string) => {
+    const decide = (first: string, ...later: ReadonlyArray<string>) => {
       const run = (ordinal: number, completedAt: string) => ({
         id: `run-${ordinal}`,
         ordinal,
@@ -230,12 +230,19 @@ describe("BotAutoSettle Tier 0", () => {
         creationSource: role === "user" ? "mcp" : "provider",
       });
       const extracted = extractLastSubstantiveReport(
-        [run(1, "2026-12-11T00:10:00.000Z"), run(2, "2026-12-11T01:00:00.000Z")],
+        [first, ...later].map((_, index) =>
+          run(
+            index + 1,
+            index === later.length ? "2026-12-11T01:00:00.000Z" : `2026-12-11T00:1${index}:00.000Z`,
+          ),
+        ),
         [
           said(1, "user", "Ship it"),
           said(1, "assistant", first),
-          said(2, "user", "Nico's answer to your message:\n\nGo, merge it."),
-          said(2, "assistant", later),
+          ...later.flatMap((text, index) => [
+            said(index + 2, "user", "Nico's answer to your message:\n\nGo, merge it."),
+            said(index + 2, "assistant", text),
+          ]),
         ],
       );
       const at = (iso: string) =>
@@ -258,8 +265,17 @@ describe("BotAutoSettle Tier 0", () => {
       ["Merged. I couldn't reach the server.", "gray:reports_a_failure"],
       ["Thanks.", "gray:unclear_follow_up"],
       ["It isn't merged yet.", "gray:unclear_follow_up"],
+      ["Ready to be merged.", "gray:unclear_follow_up"],
+      ["I need approval to complete the rollout.", "gray:needs_a_yes"],
+      ["Merged, but the deploy failed with HTTP 403.", "gray:reports_a_failure"],
+      ["Merged. CI failed on this branch.", "gray:reports_a_failure"],
+      ["Merged. The upload failed when I retried it.", "gray:reports_a_failure"],
     ] as const)
       assert.deepStrictEqual(decide(ready, later), ["gray", reason], later);
+    assert.deepStrictEqual(decide("Done.", "The migration failed.", "Thanks."), [
+      "gray",
+      "gray:reports_a_failure",
+    ]);
     assert.deepStrictEqual(decide(`${ready} May I merge?`, "Thanks."), [
       "gray",
       "gray:asks_something",
@@ -271,6 +287,8 @@ describe("BotAutoSettle Tier 0", () => {
       "Merged. 40 tests passed, 0 failed.",
       "Fixed and merged. The new tests fail on main and pass on the branch.",
       "Released. No tests failed.",
+      "Merged. The deploy needs no approval.",
+      "Fixed and merged. The test failed on `main` before and the run fails when the file is missing.",
     ])
       assert.strictEqual(
         evaluateTier0(baseCandidate({ finalReportText }), NOW_MS, { sweepBotThreadId: BOT_A })

@@ -957,6 +957,19 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
   );
 
   // Regression for #223
+  it.effect("#223 leaves a settled Bot with wider modes closed", () => {
+    const { threads, sent } = world({
+      messages: [fromBot(chief), answer("Done.")],
+      reportMode: "auto",
+      chiefSettled: true,
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads);
+      assert.deepStrictEqual(sent, []);
+    });
+  });
+
+  // Regression for #223
   it.effect("#223 reaches a thread the sweep settled while its question was open", () => {
     const { threads, sent } = world({
       messages: [fromBot(filmThread), answer("Take the second fix.")],

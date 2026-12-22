@@ -86,9 +86,10 @@ export const world = (input: {
   readonly liveTurn?: { readonly threadId: ThreadId; readonly runtimeMode: RuntimeMode };
   readonly filmSettled?: boolean;
   readonly filmSettledBySweep?: boolean;
+  readonly chiefSettled?: boolean;
 }) => {
   const shells = new Map([
-    [chief, shell(chief, "Nico")],
+    [chief, shell(chief, "Nico", { settled: input.chiefSettled ?? false })],
     [peer, shell(peer, "Peer")],
     [
       report,
