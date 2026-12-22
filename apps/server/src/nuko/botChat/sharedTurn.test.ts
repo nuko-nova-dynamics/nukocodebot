@@ -508,6 +508,19 @@ describe("a Bot's closing text", () => {
         "Alex\u2122: private",
       ],
     },
+    {
+      owner: "Alex",
+      labels: [
+        "\u24B6\u24DB\u24D4\u24E7: private",
+        "\u{1F130}\u{1F13B}\u{1F134}\u{1F147}: private",
+        "\u{1F170}\uFE0F Alex: private",
+        "For Alex \u24C2\uFE0F: private",
+      ],
+    },
+    {
+      owner: "Νίκος Παππάς",
+      labels: ["ΝίκοςΠαππάς: private", "ΝΙΚΟΣ ΠΑΠΠΑΣ: private", "Νίκος: private"],
+    },
     { owner: "Para Singh", labels: ["Para: private", "For Para Singh: private"] },
   ])("cuts at every spelling of the owner's label for $owner", ({ owner, labels }) => {
     const restore = swapNukoOwner({ name: owner, pronouns: "they", timeZone: "" });
