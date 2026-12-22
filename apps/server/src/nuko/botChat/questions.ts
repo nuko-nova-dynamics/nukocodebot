@@ -250,16 +250,13 @@ function nukoDraftChangeText(
   card: { readonly question: string; readonly questionId: string },
   changeId: string,
   text: string,
-  edited: NukoBotDraft | null,
+  shown: NukoBotDraft,
+  edited: boolean,
 ): string {
   const owner = ownerWords();
   const note = [
     `Nuko: ${owner.Name} ${owner.verb("asks", "ask")} for this change on the draft card (questionId ${card.questionId}). Nothing went out, and Send rests on the card until your turn ends. Post the whole changed draft once with t3_bot_ask and replaces: ${changeId}. It takes the card's place, and mail fields you leave out stay as they are. If nothing in the draft changes, answer in words and leave the card. Send nothing until ${owner.they} ${owner.verb("presses", "press")} Send on a card.`,
-    ...(edited === null
-      ? []
-      : [
-          `${owner.Name} edited the draft by hand first. Start from this text:\n\n${onScreen(edited)}`,
-        ]),
+    `${edited ? `${owner.Name} edited the draft by hand first. ` : ""}Start from this text:\n\n${onScreen(shown)}`,
   ].join("\n");
   return `${quote(card.question)}\n\n${text.trim()}\n\n${quote(note)}`;
 }
@@ -1271,7 +1268,8 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
               question,
               messageId,
               input.text,
-              sameDraft(shown, question.draft) ? null : shown,
+              shown,
+              !sameDraft(shown, question.draft),
             ),
       attachments: [],
       dispatchMode: { type: "queue_after_active" },

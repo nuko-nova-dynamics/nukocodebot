@@ -957,6 +957,7 @@ it.effect("Send rests while the Bot changes a draft, until Alex keeps it as it w
     });
     assert.isDefined((yield* change("Offer Monday")).change);
     assert.include(world.state.texts[0], "> Hi Dana,\n>\n> It works.");
+    assert.include(world.state.texts[0], "edited the draft by hand first");
     const changeId = (yield* chat.questionState(questionId))!.change!.id;
     assert.include(world.state.texts[0], `replaces: ${changeId}.`);
     assert.include((yield* Effect.flip(send)).message, "is changing this draft");
@@ -1049,11 +1050,10 @@ it.effect("a late answer to an earlier request never takes the place of the newe
     const world = deliveryWorld();
     const delivery = yield* world.deps(chat);
     const questionId = yield* askDraft(chat, mailDraft);
-    const onScreen = { ...mailDraft, body: "Please freeze it." };
     const change = Effect.fnUntraced(function* (text: string) {
       yield* TestClock.adjust(1_000);
       const input = { threadId: botId, questionId, text, client: "web" as const };
-      return (yield* delivery.reply({ ...input, draft: onScreen })).change!.id;
+      return (yield* delivery.reply({ ...input, draft: mailDraft })).change!.id;
     });
     const version = (replaces: string, body: string) =>
       toolWorld(true)(
@@ -1062,6 +1062,8 @@ it.effect("a late answer to an earlier request never takes the place of the newe
     const first = yield* change("Offer Monday");
     assert.include(world.state.texts[0], "> From: alex@acme.test");
     assert.include(world.state.texts[0], "> Files: form.pdf");
+    assert.include(world.state.texts[0], "> Please freeze my membership for December.");
+    assert.notInclude(world.state.texts[0], "by hand");
     yield* delivery.keep({ threadId: botId, questionId, changeId: first });
     const second = yield* change("Offer Tuesday");
     assert.notStrictEqual(second, first);
