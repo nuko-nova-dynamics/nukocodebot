@@ -3,11 +3,13 @@ import type { ComposerContextRecord, OrchestrationV2ConversationMessage } from "
 import { collectAssistantCitations } from "../assistantCitations.ts";
 import { collectComposerContextReferences } from "../composerContextReferences.ts";
 import { SCRIPT_PUNCTUATION } from "../markdownLinks.ts";
+const BEFORE_SLASH = String.raw`^|\s|${SCRIPT_PUNCTUATION.source}|(?<!=)["']|(?<!\])\(|[“”‘’‚‛«»„‟‹›[{]`;
 const MENTION_ANYWHERE = new RegExp(
-  String.raw`(\p{Sc}|(?<=^|\s|${SCRIPT_PUNCTUATION.source})\/)(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9_-]*(?::[a-zA-Z0-9_-]+)*)`,
+  String.raw`(\p{Sc}|(?<=${BEFORE_SLASH})\/)(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9_-]*(?::[a-zA-Z0-9_-]+)*)`,
   "gu",
 );
 const LINK_TARGET = /\]\s*\(([^)]*)\)/y;
+const DOTTED_REST = /(?:\.[a-zA-Z0-9_-]+)*/y;
 
 const WORD_JOINER = "\u2060";
 const MASK = "\uE000";
@@ -100,6 +102,14 @@ export interface NukoAuthoredMentions {
 
 export const NUKO_NOTHING_AUTHORED: NukoAuthoredMentions = { text: "", nukoTypedSkills: [] };
 
+export const nukoOwnCommandText = (message: NukoAuthoredMentions): string => {
+  const { text } = message;
+  const addedFrom = text.trimEnd().length - (message.nukoAddedLength ?? 0);
+  const isAdded = message.nukoTypedSkills !== undefined && text.search(/\S/) >= addedFrom;
+  const inert = nukoInertSkills(text, message, () => true).trimStart();
+  return isAdded || inert.startsWith(`/${WORD_JOINER}`) ? "" : text;
+};
+
 export const nukoMentionsIn = (text: string): ReadonlyArray<number> =>
   nukoWithQuotedMentions((quote) => quote(text)).quotedAt;
 
@@ -134,10 +144,16 @@ export function nukoInertSkills(
     const end = index + match.length;
     const isAuthored =
       index < addedFrom && !quotedAt.has(index) && typed.includes(mentionOf(sigil, name));
-    if (isAuthored || isPath(text, sigil, end)) return match;
+    DOTTED_REST.lastIndex = end;
+    const dotted = DOTTED_REST.exec(text)?.[0] ?? "";
+    if (isAuthored || isPath(text, sigil, end + dotted.length)) return match;
     LINK_TARGET.lastIndex = end;
-    return isSkill(name, sigil, LINK_TARGET.exec(text)?.[1]?.trim())
-      ? `${sigil}${WORD_JOINER}${name}`
-      : match;
+    const link = LINK_TARGET.exec(text)?.[1]?.trim();
+    const known = dotted
+      .split(".")
+      .some((_part, last, parts) =>
+        isSkill(name + parts.slice(0, last + 1).join("."), sigil, link),
+      );
+    return known ? `${sigil}${WORD_JOINER}${name}` : match;
   });
 }

@@ -526,12 +526,13 @@ export interface AcpAdapterFlavor {
     turnInput: ProviderAdapter.ProviderAdapterTurnInput,
   ) => Effect.Effect<string, never, ChildProcessSpawner.ChildProcessSpawner>;
   /**
-   * nuko: which mentions the agent starts wherever they sit in the prompt, from the commands its
-   * session listed, or undefined when it listed none in time.
+   * nuko: which mentions the agent may start. `commands` waits for the list its session sends, and
+   * is undefined when none came in time.
    */
-  readonly nukoStartsSkill?: (
-    commands: ReadonlyArray<EffectAcpSchema.AvailableCommand> | undefined,
-  ) => (name: string, sigil: string) => boolean;
+  readonly nukoStartsSkill?: (session: {
+    readonly cwd: string;
+    readonly commands: Effect.Effect<ReadonlyArray<EffectAcpSchema.AvailableCommand> | undefined>;
+  }) => Effect.Effect<(name: string, sigil: string) => boolean>;
   readonly driver: ProviderDriverKind;
   readonly capabilities: OrchestrationV2ProviderCapabilities;
   readonly supportsNativeGoals?: Effect.Effect<boolean>;
@@ -12553,7 +12554,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           if (startsSkill === undefined || nukoInertSkills(text, message, () => true) === text) {
             return text;
           }
-          return nukoInertSkills(text, message, startsSkill(yield* nukoCommandsOf(sessionId)));
+          const isSkill = yield* startsSkill({
+            cwd: input.runtimePolicy.cwd ?? process.cwd(),
+            commands: nukoCommandsOf(sessionId),
+          });
+          return nukoInertSkills(text, message, isSkill);
         });
         // nuko: text this adapter adds is filtered piece by piece, before it joins the message.
         const nukoInertAdded = (sessionId: string, added: string) =>

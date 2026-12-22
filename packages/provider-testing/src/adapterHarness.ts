@@ -23,11 +23,7 @@ import {
   type ProviderInteractionMode,
   ThreadId,
 } from "@t3tools/contracts";
-import {
-  NUKO_NOTHING_AUTHORED,
-  nukoInertSkills,
-  nukoTypedSkills,
-} from "@t3tools/shared/nuko/typedSkills"; // nuko:
+import { nukoTypedSkills } from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -128,7 +124,7 @@ const NUKO_SHORT_MESSAGES = [
 ];
 // Commands come first and last, so finding the message by its text would land inside one.
 const NUKO_ADDED_COMMANDS =
-  'Run /goal go, then $goal now. [Thread "Skills like /goal and $plan in Bot turns" on x] Done. /plan a / $ go. Rules: $plan, $goal, /plan and /goal';
+  'Run /goal go, then $goal now. [Thread "Skills like /goal and $plan in Bot turns" on x] Done. /plan a / $ go. Say "/goal", (/plan) or [/goal go]. Rules: $plan, $goal, /plan and /goal';
 
 /** nuko: each short message, alone and with a recalled line after it, among added parts that all hold commands. */
 export const NUKO_SHORT_TURNS = NUKO_SHORT_MESSAGES.flatMap((message) =>
@@ -159,15 +155,14 @@ export const NUKO_SHORT_TURNS = NUKO_SHORT_MESSAGES.flatMap((message) =>
 export const nukoHoldsOwnText = (sent: string, own: string) =>
   own === "" || `\n${sent}\n`.includes(`\n${own}\n`);
 
-/** nuko: the commands and skills in `text` that an agent reading these sigils would start. */
-export const nukoLiveMentions = (text: string, sigils: string): ReadonlyArray<string> => {
-  const live: string[] = [];
-  nukoInertSkills(text, NUKO_NOTHING_AUTHORED, (name, sigil) => {
-    if (sigils.includes(sigil) && ["goal", "plan"].includes(name)) live.push(name);
-    return false;
-  });
-  return live;
-};
+/**
+ * nuko: the commands and skills in `text` that an agent reading these sigils could start. It asks
+ * no product code, and is wider than any agent we know: a sigil and a whole name, not in a path.
+ */
+export const nukoLiveMentions = (text: string, sigils: string): ReadonlyArray<string> =>
+  [...text.matchAll(/(?<![\w/-])([/$])(goal|plan)(?![\w/-])/gu)].flatMap(([, sigil, name]) =>
+    sigils.includes(sigil!) ? [name!] : [],
+  );
 
 export const nukoCapturedWindow = (accessibleText: string, mimeType = "image/png") =>
   ChatImageAttachment.make({

@@ -87,6 +87,32 @@ describe("nukoInertSkills", () => {
     );
   });
 
+  it("breaks a command that touches a quote or bracket, but no path, link or closing tag", () => {
+    const quoted = `"/deploy it" '/deploy' “/deploy” (/deploy) [/deploy]`;
+    expect(inert(quoted, { nukoTypedSkills: [] })).toBe(
+      quoted.replaceAll("/deploy", "/\u2060deploy"),
+    );
+    const plain = `"/deploy/app" (/tmp) [a](/deploy) <a href="/deploy">b</deploy> src/deploy "/srv"`;
+    expect(inert(plain, { nukoTypedSkills: [] })).toBe(plain);
+  });
+
+  it("breaks a dotted name only when that whole name is a skill", () => {
+    const text =
+      "/git.review it, /git.review. /git, $git.other, /git.config/file, /git.review/a.md";
+    expect(
+      nukoInertSkills(text, { text, nukoTypedSkills: [] }, (name) => name === "git.review"),
+    ).toBe(
+      text.replace("/git.review it, /git.review.", "/\u2060git.review it, /\u2060git.review."),
+    );
+  });
+
+  it("leaves a path alone whose first part has a dot, also when any name may be a command", () => {
+    const text = "cat /acme.config/file and /name.ext/more";
+    for (const isSkill of [(name: string) => name === "acme", () => true]) {
+      expect(nukoInertSkills(text, { text, nukoTypedSkills: [] }, isSkill)).toBe(text);
+    }
+  });
+
   it("changes nothing when the author is unknown", () => {
     expect(inert("$review", {})).toBe("$review");
   });

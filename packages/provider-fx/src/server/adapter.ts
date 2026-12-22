@@ -3,6 +3,7 @@ import { resolveSelfInvocation, type SelfInvocation } from "@t3tools/shared/node
 import type { FxSettings } from "../settings.ts";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import type * as Context from "effect/Context";
 import type * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import type * as Path from "effect/Path";
@@ -48,6 +49,7 @@ import type { AcpToolCallState } from "@t3tools/provider-acp/server/runtimeModel
 
 import { FxProviderCapabilities } from "./constants.ts";
 export { FX_DRIVER_KIND } from "./constants.ts";
+import { discoverFxSkills } from "./skills.ts"; // nuko:
 
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
 const decodeFxSteeringCapability = Schema.decodeUnknownOption(
@@ -208,7 +210,10 @@ export interface FxAdapterOptions {
   readonly assertComplete?: Effect.Effect<void, EffectAcpErrors.AcpError>;
 }
 
-function makeFxAcpAdapterFlavor(options: FxAdapterOptions): AcpAdapterFlavor {
+function makeFxAcpAdapterFlavor(
+  options: FxAdapterOptions,
+  files: Context.Context<FileSystem.FileSystem | Path.Path>, // nuko:
+): AcpAdapterFlavor {
   const makeRuntime =
     options.makeRuntime ??
     (({ runtimePolicy: _runtimePolicy, processEnvironment, ...input }: AcpAdapterRuntimeInput) =>
@@ -257,6 +262,18 @@ function makeFxAcpAdapterFlavor(options: FxAdapterOptions): AcpAdapterFlavor {
     closeSessionOnStop: true,
     isCancelledToolCall: fxToolCallWasCancelled,
     steersWithPrompt: fxSteersWithPrompt,
+    // nuko: fx loads a skill for `$name`, or for `/name` that opens the prompt, in any case. It
+    // lists its skills only in their folders.
+    nukoStartsSkill: ({ cwd }) =>
+      discoverFxSkills({ cwd, environment: options.environment }).pipe(
+        Effect.provideContext(files),
+        Effect.map((skills) => {
+          const names = new Set(skills.map((skill) => skill.name.toLowerCase()));
+          // Its match ends before a colon, so `$name:part` still loads `name`.
+          return (name) =>
+            names.has(name.toLowerCase()) || names.has(name.toLowerCase().split(":")[0]!);
+        }),
+      ),
     steerPromptMeta: { fx: { steer: true } },
     ...(options.assertComplete === undefined ? {} : { assertComplete: options.assertComplete }),
   };
@@ -265,7 +282,10 @@ function makeFxAcpAdapterFlavor(options: FxAdapterOptions): AcpAdapterFlavor {
 export const makeFxAdapter = Effect.fn("makeFxAdapter")(function* (options: FxAdapterOptions) {
   return yield* makeAcpAdapter({
     instanceId: options.instanceId,
-    flavor: makeFxAcpAdapterFlavor(options),
+    flavor: makeFxAcpAdapterFlavor(
+      options,
+      yield* Effect.context<FileSystem.FileSystem | Path.Path>(), // nuko:
+    ),
     selfInvocation: options.selfInvocation,
     ...(options.nativeLogging === undefined ? {} : { nativeLogging: options.nativeLogging }),
     ...(options.testHooks === undefined ? {} : { testHooks: options.testHooks }),
