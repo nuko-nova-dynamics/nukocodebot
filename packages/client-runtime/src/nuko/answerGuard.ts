@@ -6,6 +6,7 @@ export const ANSWER_GUARD_MAX_MS = 60_000;
 let awake: ReadonlySet<string> | null = null;
 let ending: ReturnType<typeof setTimeout> | undefined;
 const outstanding = new Map<string, ReturnType<typeof setTimeout>>();
+const sending = new Map<string, ReturnType<typeof setTimeout>>();
 const waking = new Map<string, ReturnType<typeof setTimeout>>();
 const shown = new Map<string, number>();
 const listeners = new Set<() => void>();
@@ -23,6 +24,18 @@ function endIn(ms: number): void {
 function finish(request: string): void {
   clearTimeout(outstanding.get(request));
   if (outstanding.delete(request) && outstanding.size === 0) endIn(ANSWER_GUARD_MS);
+}
+
+function release(request: string): void {
+  clearTimeout(sending.get(request));
+  sending.delete(request);
+}
+
+function lock(request: string, ms: number): ReturnType<typeof setTimeout> {
+  release(request);
+  const timer = setTimeout(() => sending.delete(request), ms);
+  sending.set(request, timer);
+  return timer;
 }
 
 export const subscribeAnswerGuard = (listener: () => void): (() => void) => {
@@ -49,14 +62,20 @@ export function noteAnswer(request: string, accepted: Promise<boolean>): void {
   clearTimeout(outstanding.get(request));
   const limit = setTimeout(() => finish(request), ANSWER_GUARD_MAX_MS);
   outstanding.set(request, limit);
-  change(new Set(outstanding.keys()));
+  const locked = lock(request, ANSWER_GUARD_MAX_MS);
+  change(new Set([request]));
   const settle = (went: boolean) => {
+    if (sending.get(request) === locked) {
+      if (went && shown.has(request)) lock(request, ANSWER_GUARD_MS);
+      else release(request);
+    }
     if (outstanding.get(request) === limit && !(went && shown.has(request))) finish(request);
   };
   void accepted.then(settle, () => settle(false));
 }
 
 export function tapRequest(request: string): boolean {
+  if (sending.has(request)) return false;
   if (!requestSleeps(request)) return true;
   if (!waking.has(request))
     waking.set(
@@ -71,9 +90,11 @@ export function tapRequest(request: string): boolean {
 
 export function resetAnswerGuardForTests(): void {
   clearTimeout(ending);
-  for (const timer of [...waking.values(), ...outstanding.values()]) clearTimeout(timer);
+  for (const timer of [...waking.values(), ...outstanding.values(), ...sending.values()])
+    clearTimeout(timer);
   waking.clear();
   outstanding.clear();
+  sending.clear();
   shown.clear();
   change(null);
 }

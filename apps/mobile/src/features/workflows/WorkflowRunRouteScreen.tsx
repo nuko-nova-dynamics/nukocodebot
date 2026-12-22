@@ -33,6 +33,8 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentSessionId } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { AnswerGuard } from "../nuko/AnswerGuard"; // nuko:
+import { useAnswerGuard } from "../nuko/useAnswerGuard"; // nuko:
 import {
   Card,
   Facts,
@@ -69,6 +71,7 @@ function QuestionCard(props: {
   const view = readWorkflowQuestion(question);
   const gt = useGT();
   const [busy, setBusy] = useState<string | null>(null);
+  const guard = useAnswerGuard(`${question.runId}:${question.name}:${question.askedAt}`); // nuko:
   const answer = useAtomCommand(serverEnvironment.answerWorkflowQuestion, {
     label: "workflow answer",
     reportFailure: false,
@@ -92,6 +95,7 @@ function QuestionCard(props: {
     });
     setBusy(null);
     reportFailure(gt`Could not send the answer`, result);
+    return result; // nuko:
   };
   const thread = question.thread;
   return (
@@ -120,14 +124,15 @@ function QuestionCard(props: {
       ))}
       <View className="gap-2 pt-1">
         {view.choices.map((choice, index) => (
-          <View key={choice.value} className="gap-1">
+          <View key={choice.value} className={cn("gap-1", guard.dimmed)}>
             <Button
               label={choice.value}
               tone={index === 0 ? "primary" : "secondary"}
               fullWidth
               disabled={!props.canAnswer || (busy !== null && busy !== choice.value)}
               loading={busy === choice.value}
-              onPress={() => void choose(choice)}
+              accessibilityHint={guard.hint} // nuko:
+              onPress={() => guard.press(() => choose(choice))}
             />
             {choice.description === null ? null : (
               <Text className="text-xs text-foreground-muted">{choice.description}</Text>
@@ -199,17 +204,23 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
   const [openedAtMs] = useState(() => Date.now());
   // Taken in the handler itself: a second tap can land before the busy state renders.
   const acting = useRef(false);
-  const act = async (work: () => Promise<void>) => {
+  // nuko: hands back what the work returned, for the answer guard
+  const act = async <Done,>(work: () => Promise<Done>) => {
     if (acting.current) return;
     acting.current = true;
     setBusy(true);
-    await work();
+    const done = await work(); // nuko:
     acting.current = false;
     setBusy(false);
+    return done; // nuko:
   };
   const target = { environmentId, input: { runId: run.runId } };
   const resumeRun = () =>
-    act(async () => reportFailure(gt`Could not resume the run`, await resume(target)));
+    act(async () => {
+      const result = await resume(target); // nuko:
+      reportFailure(gt`Could not resume the run`, result);
+      return result; // nuko:
+    });
   const cancelRun = () =>
     act(
       () =>
@@ -285,13 +296,21 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
             ? gt`It waits for you to resume it.`
             : gt`It tries again by itself, or resume it now.`}
       </Text>
-      <Button
-        label={gt`Resume now`}
-        tone="primary"
-        disabled={busy || !canOperate || run.retired}
-        loading={busy}
-        onPress={() => void resumeRun()}
-      />
+      {/* nuko: dimmed while another request was just answered */}
+      <AnswerGuard request={`resume:${run.runId}:${run.updatedAt}`}>
+        {(guard) => (
+          <View className={cn(guard.dimmed)}>
+            <Button
+              label={gt`Resume now`}
+              tone="primary"
+              disabled={busy || !canOperate || run.retired}
+              loading={busy}
+              accessibilityHint={guard.hint}
+              onPress={() => guard.press(resumeRun)}
+            />
+          </View>
+        )}
+      </AnswerGuard>
     </Card>
   );
   const ended = run.endedAt !== null;
