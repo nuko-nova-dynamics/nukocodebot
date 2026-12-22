@@ -33,17 +33,13 @@ const samePress = (one: Press, other: Press) =>
     ? other.kind === "key" && one.code === other.code
     : other.kind === "pointer" && Math.hypot(one.x - other.x, one.y - other.y) < SAME_SPOT_PX;
 
-function cardOfNumberKey(page: Document, event: KeyboardEvent): Element | null {
-  const number = /^(?:Digit|Numpad)([1-9])$/.exec(event.code)?.[1];
-  if (number === undefined || event.metaKey || event.ctrlKey) return null;
-  const typing =
-    event.target instanceof HTMLElement &&
-    (event.target.isContentEditable || event.target.matches("input, textarea, select"));
-  if (typing !== event.altKey) return null;
-  const options = page.querySelector("[data-pending-user-input-options]");
-  if (Number(options?.getAttribute("data-pending-user-input-options")) < Number(number))
-    return null;
-  return options?.closest("[data-nuko-request]") ?? null;
+const guards = new WeakMap<Document, (event: Event, card: Element, press: Press) => boolean>();
+
+export function isLateKey(event: KeyboardEvent, control: Element | null): boolean {
+  const card = control?.closest("[data-nuko-request]");
+  if (card == null) return false;
+  const press: Press = { kind: "key", code: event.code, held: event.repeat };
+  return guards.get(card.ownerDocument)?.(event, card, press) ?? false;
 }
 
 export function stopLateClicks(page: Document): () => void {
@@ -75,23 +71,27 @@ export function stopLateClicks(page: Document): () => void {
     performance.now() - answer.at < LIMIT_MS &&
     (answer.goneAt === null || performance.now() - answer.goneAt < LATE_MS);
 
-  const check = (event: Event, card: Element, press: Press) => {
+  const check = (event: Event, card: Element, press: Press): boolean => {
     const request = card.getAttribute("data-nuko-request")!;
     const now = performance.now();
     const held = press.kind === "key" && press.held;
     const awake = !held && stopped?.request === request && now - stopped.at >= WAKE_MS;
-    if (awake || (!held && !isLate(request, press))) return remember(request, press);
+    if (awake || (!held && !isLate(request, press))) {
+      remember(request, press);
+      return false;
+    }
     event.preventDefault();
     event.stopPropagation();
-    if (answer?.request === request) return;
+    if (answer?.request === request) return true;
     const again = stopped?.request === request;
     if (held || !again) stopped = { request, at: now };
-    if (held && again) return;
+    if (held && again) return true;
     card.animate([{ outline: "2px solid var(--ring)" }, { outline: "2px solid transparent" }], {
       duration: 900,
       easing: "ease-out",
     });
     tell(card);
+    return true;
   };
 
   const onMove = (event: PointerEvent) => {
@@ -102,8 +102,6 @@ export function stopLateClicks(page: Document): () => void {
     if (MODIFIERS.has(event.key)) return;
     key = { code: event.code, held: event.repeat, upAt: null };
     if (answer?.press.kind === "key" && answer.press.code !== event.code) forget();
-    const card = cardOfNumberKey(page, event);
-    if (card !== null) check(event, card, { kind: "key", code: key.code, held: key.held });
   };
   const onKeyUp = (event: KeyboardEvent) => {
     if (key?.code === event.code) key.upAt = performance.now();
@@ -113,17 +111,21 @@ export function stopLateClicks(page: Document): () => void {
     const control = event.target.closest("button, [role=button], [role=menuitem]");
     const card = control?.closest("[data-nuko-request]");
     if (card == null) return;
-    if (event.detail > 0)
-      return check(event, card, { kind: "pointer", x: event.clientX, y: event.clientY });
+    if (event.detail > 0) {
+      check(event, card, { kind: "pointer", x: event.clientX, y: event.clientY });
+      return;
+    }
     if (key === null || (key.upAt !== null && performance.now() - key.upAt > KEY_CLICK_MS)) return;
     check(event, card, { kind: "key", code: key.code, held: key.held });
   };
+  guards.set(page, check);
   page.addEventListener("pointermove", onMove, { capture: true, passive: true });
   page.addEventListener("keydown", onKeyDown, true);
   page.addEventListener("keyup", onKeyUp, true);
   page.addEventListener("click", onClick, true);
   return () => {
     forget();
+    guards.delete(page);
     page.removeEventListener("pointermove", onMove, true);
     page.removeEventListener("keydown", onKeyDown, true);
     page.removeEventListener("keyup", onKeyUp, true);

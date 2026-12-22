@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, fakeTimers, render } from "../../test/render";
-import { onLateClickStopped, stopLateClicks } from "./lateClick";
+import { isLateKey, onLateClickStopped, stopLateClicks } from "./lateClick";
 
 const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
@@ -145,9 +145,10 @@ it("does not answer the next part of a question with a second press of its numbe
   const picked: Array<number> = [];
   function Parts() {
     const [part, setPart] = useState(0);
+    const card = useRef<HTMLDivElement>(null);
     useEffect(() => {
       const onKey = (event: KeyboardEvent) => {
-        if (event.key !== "1") return;
+        if (event.key !== "1" || isLateKey(event, card.current)) return;
         picked.push(part);
         setPart(part + 1);
       };
@@ -155,8 +156,8 @@ it("does not answer the next part of a question with a second press of its numbe
       return () => document.removeEventListener("keydown", onKey);
     }, [part]);
     return (
-      <div data-nuko-request={`release:${part}`}>
-        <div data-pending-user-input-options={2}>Part {part}</div>
+      <div ref={card} data-nuko-request={`release:${part}`}>
+        Part {part}
       </div>
     );
   }

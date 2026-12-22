@@ -229,7 +229,7 @@ function DismissMessageButton(props: { item: NukoNeedsYouItem<EnvironmentThreadS
         context: "button: dismiss a Bot's message from the Needs you list",
       })`Dismiss message from ${{ name: bot.title }}`}
       title={gt({ context: "button: remove an item from the Needs you list" })`Dismiss`}
-      data-nuko-request={`message:${bot.id}`}
+      data-nuko-request={`message:${bot.id}:${props.item.since}`}
       disabled={busy}
       onClick={() => {
         setBusy(true);
