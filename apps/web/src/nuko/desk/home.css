@@ -37,12 +37,7 @@
 }
 
 :root:not(.dark)
-  :is(
-    [data-nuko-bot-in-line] > button,
-    [data-nuko-team],
-    [data-nuko-activity-row],
-    [data-nuko-speaking]
-  )
+  :is([data-nuko-bot-in-line] > button, [data-nuko-team], [data-nuko-activity-row])
   > span:first-child {
   filter: drop-shadow(0 1px 1px rgb(0 0 0 / 38%));
 }

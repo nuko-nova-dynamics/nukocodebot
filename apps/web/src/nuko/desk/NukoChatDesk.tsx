@@ -9,7 +9,6 @@ import { useDeskQueue } from "./useDeskQueue";
 
 const chatShowsIt = (item: DeskCardItem) =>
   item.kind === "approval" ||
-  item.kind === "proposal" ||
   item.kind === "message" ||
   item.questionId !== undefined ||
   item.answerFailed === true ||

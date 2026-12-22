@@ -3,6 +3,8 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { useGT } from "gt-react";
 import type { ReactNode } from "react";
 
+import { cn } from "~/lib/utils";
+import { NUKO_AVATAR_EDGE_CLASS } from "./NukoBotAvatarPicker";
 import { useAskLine } from "./useAskLine";
 
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
@@ -21,7 +23,7 @@ function Bubble(props: BubbleProps & { readonly text: string; readonly others: s
   const gt = useGT();
   return (
     <>
-      <span className="-mx-1 flex shrink-0">{props.avatar}</span>
+      <span className={cn("-mx-1 flex shrink-0", NUKO_AVATAR_EDGE_CLASS)}>{props.avatar}</span>
       <SharedTooltipTrigger
         render={
           <span
