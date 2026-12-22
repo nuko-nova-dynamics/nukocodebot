@@ -21,6 +21,7 @@ import { attachRetiredObservationStore } from "./retiredObservations.ts";
 import { nukoGuardDreamSharedWrite, nukoIsDreamWakeTurn, nukoIsServerWakeTurn } from "./dream.ts";
 import { formatWithUntil } from "./hygiene.ts";
 import { attachOutboxStore, makeOutboxStore } from "./outbox.ts";
+import { attachOwnerRequestStore } from "./ownerRequests.ts";
 import { formatMemoryWithScope } from "./scope.ts";
 import { BotMemoryToolkit } from "./tools.ts";
 
@@ -170,6 +171,7 @@ export const memoryOutboxLayer = Layer.effectDiscard(
     yield* attachExpiryStore(sql);
     yield* attachRetiredObservationStore(sql);
     yield* attachContentHashStore(sql);
+    yield* attachOwnerRequestStore(sql);
     yield* attachMemoryControlStore(sql);
     yield* attachMemoryProvenanceStore(sql);
     yield* attachRecallPromotionStore(sql);

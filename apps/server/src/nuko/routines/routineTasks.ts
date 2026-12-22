@@ -75,6 +75,7 @@ import {
   removeRoutinePreCheckBinding,
 } from "../rsi/store.ts";
 import { makeDayReviewRunner } from "../dayReview/routine.ts";
+import { makeOwnerRequestLabeller } from "../memory/labelOwnerRequests.ts";
 import { makeNightlyCleanupRunner } from "../memory/nightlyCleanup/routine.ts";
 import {
   DREAM_MANAGED_HOOKS_REASON,
@@ -378,6 +379,7 @@ export const routineLaunches = Layer.effect(
     );
     const dayReview = yield* makeDayReviewRunner;
     const nightlyCleanup = yield* makeNightlyCleanupRunner;
+    const labelOwnerRequests = yield* makeOwnerRequestLabeller;
     yield* ensureRoutineTables(sql);
     yield* ensureDreamTable(sql);
     yield* ensureMorningBriefTable(sql);
@@ -938,6 +940,7 @@ export const routineLaunches = Layer.effect(
                         ownerProviderInstanceId: bot.modelSelection.instanceId,
                       }),
                     ),
+                    Effect.tap(() => labelOwnerRequests(sql)),
                   ),
                 }),
               ),
