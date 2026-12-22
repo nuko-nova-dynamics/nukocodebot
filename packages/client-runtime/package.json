@@ -1028,6 +1028,10 @@
       "types": "./src/nuko/botPeerChat.ts",
       "default": "./src/nuko/botPeerChat.ts"
     },
+    "./nuko/answer-guard": {
+      "types": "./src/nuko/answerGuard.ts",
+      "default": "./src/nuko/answerGuard.ts"
+    },
     "./nuko/composer-typing": {
       "types": "./src/nuko/composerTyping.ts",
       "default": "./src/nuko/composerTyping.ts"

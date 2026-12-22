@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 
+import { useOwnerWindow } from "~/lib/ownerWindow";
+
 const PULSE_MS = 300;
 /** At most this many avatars start an act within ACT_WINDOW_MS of each other, page-wide. */
 const MAX_ACTING = 2;
@@ -24,6 +26,7 @@ function takeActSlot(): boolean {
  */
 export function useBotFidget(enabled: boolean, everyMs = 9000, spreadMs = 8000): boolean {
   const [fidgeting, setFidgeting] = useState(false);
+  const view = useOwnerWindow();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a timer chain cues an idle act every few seconds, and stops on cleanup
   useEffect(() => {
     if (!enabled) return;
@@ -33,8 +36,8 @@ export function useBotFidget(enabled: boolean, everyMs = 9000, spreadMs = 8000):
     };
     const wake = () => {
       if (
-        document.hidden ||
-        !document.hasFocus() ||
+        view.document.hidden ||
+        !view.document.hasFocus() ||
         matchMedia("(prefers-reduced-motion: reduce)").matches ||
         !takeActSlot()
       ) {
@@ -52,6 +55,6 @@ export function useBotFidget(enabled: boolean, everyMs = 9000, spreadMs = 8000):
       clearTimeout(timer);
       setFidgeting(false);
     };
-  }, [enabled, everyMs, spreadMs]);
+  }, [enabled, everyMs, spreadMs, view]);
   return fidgeting;
 }

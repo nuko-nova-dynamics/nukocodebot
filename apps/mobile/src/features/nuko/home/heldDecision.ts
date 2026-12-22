@@ -67,3 +67,11 @@ export function heldInRow(
   if (opened === null) return { shown: current, newer: null };
   return { shown: opened, newer: current.id === opened.id ? null : current };
 }
+
+export type OpenRow = "first" | "none" | { readonly key: string };
+
+export function keepOpenRow(open: OpenRow, keys: ReadonlyArray<string>): OpenRow {
+  if (open === "none") return open;
+  if (open === "first") return keys[0] === undefined ? open : { key: keys[0] };
+  return keys.includes(open.key) ? open : "none";
+}

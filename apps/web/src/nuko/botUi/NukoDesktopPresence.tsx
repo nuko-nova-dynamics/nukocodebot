@@ -11,6 +11,7 @@ import {
   subscribeDocumentActivity,
   subscribeDocumentReturn,
 } from "~/lib/documentActivity";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { botChatEnvironment } from "./state";
 
 const IDLE_TIMEOUT_MS = 60_000;
@@ -41,6 +42,7 @@ export function NukoDesktopPresence(props: { readonly threadRef: ScopedThreadRef
   const registry = use(RegistryContext);
   const hiddenThread = use(HiddenThreadContext);
   const markerRef = useRef<HTMLSpanElement>(null);
+  const view = useOwnerWindow();
   const { environmentId, threadId } = props.threadRef;
   const canReport = useAtomValue(
     botChatEnvironment.setDesktopPresence.permissionAtom(environmentId),
@@ -56,7 +58,7 @@ export function NukoDesktopPresence(props: { readonly threadRef: ScopedThreadRef
     let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
     const isVisibleAndFocused = () => {
-      const activity = getDocumentActivity();
+      const activity = getDocumentActivity(view);
       return activity.visible && activity.focused && !isCoveredInDom(marker);
     };
 
@@ -149,10 +151,10 @@ export function NukoDesktopPresence(props: { readonly threadRef: ScopedThreadRef
     });
 
     syncActivity();
-    const stopActivity = subscribeDocumentActivity(syncActivity);
-    const stopReturn = subscribeDocumentReturn(syncActivity);
+    const stopActivity = subscribeDocumentActivity(syncActivity, view);
+    const stopReturn = subscribeDocumentReturn(syncActivity, view);
     for (const eventName of ACTIVITY_EVENTS) {
-      window.addEventListener(eventName, onUserInput, { capture: true, passive: true });
+      view.addEventListener(eventName, onUserInput, { capture: true, passive: true });
     }
     return () => {
       observer.disconnect();
@@ -161,11 +163,11 @@ export function NukoDesktopPresence(props: { readonly threadRef: ScopedThreadRef
       stopActivity();
       stopReturn();
       for (const eventName of ACTIVITY_EVENTS) {
-        window.removeEventListener(eventName, onUserInput, { capture: true });
+        view.removeEventListener(eventName, onUserInput, { capture: true });
       }
       sendInactive();
     };
-  }, [registry, environmentId, threadId, canReport, hiddenThread]);
+  }, [registry, environmentId, threadId, canReport, hiddenThread, view]);
 
   return <span ref={markerRef} hidden />;
 }

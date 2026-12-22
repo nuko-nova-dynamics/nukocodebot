@@ -107,6 +107,13 @@ describe("check:changed", () => {
     // A script-only change still builds the app it opens.
     assert.isTrue(decide(["scripts/smoke-desktop-app.ts"], packages, false).outputs.build);
   });
+
+  // nuko: its test task is in its vite.config.ts, so it has no `test` script to find.
+  it("runs mobile-nitro's own tests for a change to that app alone", () => {
+    const { outputs } = decide(["apps/mobile-nitro/src/App.tsx"], readWorkspace(), false);
+    assert.strictEqual(outputs.test_packages, "@t3tools/mobile-nitro");
+    assert.isTrue(outputs.test);
+  });
 });
 
 // Hooks export GIT_DIR and GIT_INDEX_FILE, and user config or the default

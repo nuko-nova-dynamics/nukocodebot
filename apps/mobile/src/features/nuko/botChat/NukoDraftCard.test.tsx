@@ -1,3 +1,4 @@
+import { resetAnswerGuardForTests } from "@t3tools/client-runtime/nuko/answer-guard";
 import {
   EnvironmentId,
   NUKO_BOT_DRAFT_BODY_MAX_CHARS,
@@ -259,6 +260,7 @@ function mount(question: NukoBotQuestion, options: { readonly composer?: boolean
 }
 
 afterEach(() => {
+  resetAnswerGuardForTests();
   mocks.answers.length = 0;
   mocks.dismissed.length = 0;
   clearDraftWork("draft-1");
