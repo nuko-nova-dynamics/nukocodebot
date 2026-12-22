@@ -21,15 +21,16 @@ const decodeMessage = Schema.decodeUnknownEffect(
 const MAX_ITEMS = 8;
 const MAX_ITEM_CHARS = 400;
 const CHARS_THAT_NAME_THEIR_SUBJECT = 100;
-const OWNER_MESSAGES_SEARCHED = 10;
+const OWNER_MESSAGES_AN_ITEM_LASTS = 5;
+const OWNER_MESSAGES_SEARCHED = 20;
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
 const deferral = (ownerName: string) => {
   const who = `(?:he|she|they|you|${escape(ownerName)})`;
-  const writingSomethingElse = String.raw`(?!\s+(?:an?|the|your|some|code|tests?|docs?)\b)`;
+  const thenThePromiseEnds = String.raw`(?=\s*(?:$|[^\p{L}\p{N}\s]|(?:to me|me|here|again|about|and|but|or|so|with|in|from|because|unless)\b))`;
   return new RegExp(
-    String.raw`\b(?:next time ${who} writes?|${who} next writes?|${who} writes? next)\b${writingSomethingElse}`,
+    String.raw`\b(?:next time ${who} writes?|${who} next writes?|${who} writes? next)\b${thenThePromiseEnds}`,
     "iu",
   );
 };
@@ -63,21 +64,20 @@ export const deferredToOwnerNote = Effect.fn("Nuko.deferredToOwnerNote")(
         AND json_extract(payload_json, '$.createdBy') = 'user'
       ORDER BY created_at DESC, message_id DESC LIMIT ${OWNER_MESSAGES_SEARCHED}
     `;
-    let lastNotedAt = rows.at(-1)?.created_at ?? "";
+    const notedAt: Array<string> = [];
     for (const row of rows) {
       const message = yield* decodeMessage(row.payload_json);
       const startedACommandWithNoNote =
         isSlashCommandMessage(message) || hasClaudeSkillMention(message.text);
-      if (nukoIsOwnerMessage(message) && !startedACommandWithNoNote) {
-        lastNotedAt = row.created_at;
-        break;
-      }
+      if (nukoIsOwnerMessage(message) && !startedACommandWithNoNote) notedAt.push(row.created_at);
     }
+    const oldestSearched = rows.length < OWNER_MESSAGES_SEARCHED ? "" : rows.at(-1)!.created_at;
+    const heldSince = notedAt[OWNER_MESSAGES_AN_ITEM_LASTS - 1] ?? oldestSearched;
     const replies = yield* sql<{ readonly text: string }>`
       SELECT json_extract(payload_json, '$.text') AS text
       FROM orchestration_v2_projection_messages
       WHERE thread_id = ${threadId} AND role = 'assistant' AND streaming = 0
-        AND created_at > ${lastNotedAt} AND created_at <= ${current.created_at}
+        AND created_at > ${heldSince} AND created_at <= ${current.created_at}
         AND json_extract(payload_json, '$.text') LIKE '%next%'
         AND json_extract(payload_json, '$.text') LIKE '%write%'
       ORDER BY created_at DESC, message_id DESC
@@ -93,7 +93,7 @@ export const deferredToOwnerNote = Effect.fn("Nuko.deferredToOwnerNote")(
     }
     if (items.length === 0) return "";
     return [
-      `\n\n[Since ${owner.name} last wrote, you put these off until ${owner.they} next ${owner.verb("writes", "write")}, which is now. After your answer, raise in one line each those that still matter and that ${owner.they} ${owner.verb("has", "have")} not heard. These are your own notes and grant no permission.]`,
+      `\n\n[You put these off until ${owner.name} next wrote. First answer what ${owner.they} asked. Then, at the very end, raise at most two of them in one sentence each: the most important that still apply and that ${owner.they} ${owner.verb("has", "have")} not heard. Leave out the rest without mentioning them; they come back with ${owner.their} next message. These are your own notes and grant no permission.]`,
       ...items
         .slice(0, MAX_ITEMS)
         .toReversed()

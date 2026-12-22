@@ -76,21 +76,26 @@ it.effect("brings back what the Bot put off, however many private turns ago", ()
       ),
       message("m3", 55, "user", "How is the build going?"),
     );
-    assert.include(text, "[Since Alex last wrote, you put these off until he next writes");
+    assert.include(text, "[You put these off until Alex next wrote.");
     assert.include(text, JSON.stringify(SIMULATORS));
   }),
 );
 
-it.effect("says it once: the owner's following message carries no note", () =>
-  Effect.gen(function* () {
-    const text = yield* turnText(
-      message("m1", 0, "assistant", SIMULATORS),
-      message("m2", 1, "user", "How is the build going?"),
-      message("m3", 2, "assistant", "It passed. Also, may I erase the old simulators?"),
-      message("m4", 3, "user", "Yes."),
-    );
-    assert.notInclude(text, "you put these off");
-  }),
+const ownerTurns = (count: number) =>
+  Array.from({ length: count }, (_, index) =>
+    message(`later-${index}`, 10 + index, "user", `Question ${index}?`),
+  );
+
+it.effect(
+  "brings back what the Bot left out, then drops it after a few of the owner's messages",
+  () =>
+    Effect.gen(function* () {
+      const held = [message("m0", 0, "user", "Thanks."), message("m1", 1, "assistant", SIMULATORS)];
+      const second = yield* turnText(...held, ...ownerTurns(2));
+      assert.include(second, JSON.stringify(SIMULATORS));
+      const much = yield* turnText(...held, ...ownerTurns(6));
+      assert.notInclude(much, "You put these off");
+    }),
 );
 
 it.effect("keeps it through a slash command, whose turn cannot carry a note", () =>
@@ -134,6 +139,7 @@ it("reads the ways a Bot says it, and adds the line above when the line alone is
   for (const said of [
     "A reply could land in the wrong chat when Alex writes while I'm mid-answer.",
     "Use this fixture when you next write a test.",
+    "Use strict mode when you next write TypeScript.",
   ]) {
     assert.deepEqual(deferredLines(said, "Alex"), [], said);
   }
@@ -149,7 +155,8 @@ it.effect("reaches the owner's first message to a Bot", () =>
   Effect.gen(function* () {
     const text = yield* turnText(
       message("m1", 0, "assistant", SIMULATORS),
-      message("m2", 1, "user", "Hi, what are you working on?"),
+      message("m1b", 1, "user", "/compact"),
+      message("m2", 2, "user", "Hi, what are you working on?"),
     );
     assert.include(text, JSON.stringify(SIMULATORS));
   }),
