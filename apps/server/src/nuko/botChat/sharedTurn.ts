@@ -129,7 +129,8 @@ const LIST_ITEM = /^[\s>]*(?:[-+•*]|\d+[.)])\s/u;
 
 const ownerPartStart = (lines: ReadonlyArray<string>) => {
   const name = nukoOwner().name.trim() || ownerWords().name;
-  const owner = new Set([name, name === "the user" ? name : name.split(/\s+/u)[0]!].map(plainName));
+  const names = [name, name === "the user" ? name : name.split(/\s+/u)[0]!].map(plainName);
+  const owner = new Set(names.filter((label) => label !== ""));
   return lines.findIndex((line) => {
     const [label = "", ...rest] = line.split(/[:：]/u);
     return (

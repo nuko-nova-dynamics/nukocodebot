@@ -487,6 +487,14 @@ describe("a Bot's closing text", () => {
       );
   });
 
+  it("keeps the whole answer when the owner's name has no letters or digits", () => {
+    const restore = swapNukoOwner({ name: "🦊", pronouns: "they", timeZone: "" });
+    const messages = [{ role: "assistant", text: "Take 2.\n\nIt is on the shelf." }];
+    const kept = nukoWithoutOwnerPart(messages);
+    restore();
+    assert.deepStrictEqual(kept, { messages, owners: false });
+  });
+
   it.effect("holds back a lone asker's progress after the owner's part, and tells the Bot", () =>
     Effect.gen(function* () {
       const { threads, sent, toldBot } = world({
