@@ -10,6 +10,6 @@ export const startLateClickGuard = (m: MessageResolver): (() => void) =>
     toastManager.add({
       id: "nuko-late-click",
       type: "info",
-      title: m(msg("Nothing was sent. Click again to answer this request.")),
+      title: m(msg("This is another request. Click again to answer it.")),
     });
   });
