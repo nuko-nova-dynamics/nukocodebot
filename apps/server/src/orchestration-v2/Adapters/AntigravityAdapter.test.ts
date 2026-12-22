@@ -1387,6 +1387,7 @@ describe("AntigravityAdapter commands nobody typed", () => {
   it.effect.each([
     { list: "its session's list", commands: ["review", "deploy"], unasked: "deploy" },
     { list: "agy's built-ins when no list came", commands: undefined, unasked: "compact" },
+    { list: "agy's built-ins when an empty list came", commands: [], unasked: "compact" },
   ])("keeps them from running, by $list, and leaves paths alone", ({ commands, unasked }) =>
     Effect.gen(function* () {
       const prompts: Array<string> = [];

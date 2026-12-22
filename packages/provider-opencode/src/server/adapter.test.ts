@@ -2583,12 +2583,13 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
   // nuko: a prompt can open with text its author did not write.
   it.effect("runs a leading command only when the message's author typed it", () =>
     Effect.gen(function* () {
+      const names = ["triage", "git.review", "git/review", "123", "_private", "レビュー"];
       const commands: Array<string> = [];
       const prompts: Array<string> = [];
       const { thread } = yield* openHarness({
         suffix: "native-command-author",
         sid: "native-command-author",
-        sdk: { command: { list: async () => ok([{ name: "triage" }, { name: "git.review" }]) } },
+        sdk: { command: { list: async () => ok(names.map((name) => ({ name }))) } },
         session: {
           command: async (input: { command: string }) => (commands.push(input.command), ok(true)),
           promptAsync: async (input: { parts?: ReadonlyArray<{ text?: string }> }) => (
@@ -2597,17 +2598,17 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
           ),
         },
       });
-      const text = "/triage inbox";
-      const turn = yield* thread.startTurn(text, {
-        nukoTypedSkills: [],
-        nukoAddedLength: text.length,
+      const added = names.map((name) => `/${name} inbox`);
+      const by = (text: string, nukoAddedLength: number) => ({
+        nukoTypedSkills: nukoAddedLength > 0 ? [] : nukoTypedSkills({ text }),
+        nukoAddedLength,
       });
+      const turn = yield* thread.startTurn(added[0]!, by(added[0]!, added[0]!.length));
       yield* turn.awaitStarted();
-      assert.deepEqual([commands, prompts], [[], [text]]);
-      for (const own of [text, "/git.review now"]) {
-        yield* turn.steer(own, { nukoTypedSkills: nukoTypedSkills({ text: own }) });
-      }
-      assert.deepEqual(commands, ["triage", "git.review"]);
+      for (const text of added.slice(1)) yield* turn.steer(text, by(text, text.length));
+      assert.deepEqual([commands, prompts], [[], added]);
+      for (const text of added) yield* turn.steer(text, by(text, 0));
+      assert.deepEqual(commands, names);
     }),
   );
 

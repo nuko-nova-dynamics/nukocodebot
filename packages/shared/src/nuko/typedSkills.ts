@@ -9,6 +9,7 @@ const MENTION_ANYWHERE = new RegExp(
   "gu",
 );
 const LINK_TARGET = /\]\s*\(([^)]*)\)/y;
+const DOTTED_REST = /(?:\.[a-zA-Z0-9_-]+)*/y;
 
 const WORD_JOINER = "\u2060";
 const MASK = "\uE000";
@@ -101,17 +102,13 @@ export interface NukoAuthoredMentions {
 
 export const NUKO_NOTHING_AUTHORED: NukoAuthoredMentions = { text: "", nukoTypedSkills: [] };
 
-export const nukoNamesCommand = (names: ReadonlyArray<string>) => (mention: string) =>
-  names.some(
-    (name) => name === mention || name.startsWith(`${mention}.`) || mention.startsWith(`${name}:`),
-  );
-
-export const nukoOwnCommandText = (message: NukoAuthoredMentions): string =>
-  nukoInertSkills(message.text, message, () => true)
-    .trimStart()
-    .startsWith(`/${WORD_JOINER}`)
-    ? ""
-    : message.text;
+export const nukoOwnCommandText = (message: NukoAuthoredMentions): string => {
+  const { text } = message;
+  const addedFrom = text.trimEnd().length - (message.nukoAddedLength ?? 0);
+  const isAdded = message.nukoTypedSkills !== undefined && text.search(/\S/) >= addedFrom;
+  const inert = nukoInertSkills(text, message, () => true).trimStart();
+  return isAdded || inert.startsWith(`/${WORD_JOINER}`) ? "" : text;
+};
 
 export const nukoMentionsIn = (text: string): ReadonlyArray<number> =>
   nukoWithQuotedMentions((quote) => quote(text)).quotedAt;
@@ -149,8 +146,13 @@ export function nukoInertSkills(
       index < addedFrom && !quotedAt.has(index) && typed.includes(mentionOf(sigil, name));
     if (isAuthored || isPath(text, sigil, end)) return match;
     LINK_TARGET.lastIndex = end;
-    return isSkill(name, sigil, LINK_TARGET.exec(text)?.[1]?.trim())
-      ? `${sigil}${WORD_JOINER}${name}`
-      : match;
+    const link = LINK_TARGET.exec(text)?.[1]?.trim();
+    DOTTED_REST.lastIndex = end;
+    const parts = (DOTTED_REST.exec(text)?.[0] ?? "").split(".");
+    const known = parts.some((_part, last) => {
+      const rest = parts.slice(0, last + 1).join(".");
+      return !isPath(text, sigil, end + rest.length) && isSkill(name + rest, sigil, link);
+    });
+    return known ? `${sigil}${WORD_JOINER}${name}` : match;
   });
 }

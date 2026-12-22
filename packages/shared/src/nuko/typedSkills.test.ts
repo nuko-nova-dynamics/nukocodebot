@@ -96,6 +96,16 @@ describe("nukoInertSkills", () => {
     expect(inert(plain, { nukoTypedSkills: [] })).toBe(plain);
   });
 
+  it("breaks a dotted name only when that whole name is a skill", () => {
+    const text =
+      "/git.review it, /git.review. /git, $git.other, /git.config/file, /git.review/a.md";
+    expect(
+      nukoInertSkills(text, { text, nukoTypedSkills: [] }, (name) => name === "git.review"),
+    ).toBe(
+      text.replace("/git.review it, /git.review.", "/\u2060git.review it, /\u2060git.review."),
+    );
+  });
+
   it("changes nothing when the author is unknown", () => {
     expect(inert("$review", {})).toBe("$review");
   });

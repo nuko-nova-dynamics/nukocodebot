@@ -1,6 +1,5 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSelfInvocation, type SelfInvocation } from "@t3tools/shared/nodeRuntime";
-import { nukoNamesCommand } from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import type { FxSettings } from "../settings.ts";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -268,8 +267,11 @@ function makeFxAcpAdapterFlavor(
       discoverFxSkills({ cwd, environment: options.environment }).pipe(
         Effect.provideContext(files),
         Effect.map((skills) => {
-          const isSkill = nukoNamesCommand(skills.map((skill) => skill.name.toLowerCase()));
-          return (name, sigil) => sigil === "$" && isSkill(name.toLowerCase());
+          const names = new Set(skills.map((skill) => skill.name.toLowerCase()));
+          // Its match ends before a colon, so `$name:part` still loads `name`.
+          return (name, sigil) =>
+            sigil === "$" &&
+            (names.has(name.toLowerCase()) || names.has(name.toLowerCase().split(":")[0]!));
         }),
       ),
     steerPromptMeta: { fx: { steer: true } },

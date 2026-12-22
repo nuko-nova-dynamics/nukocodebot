@@ -499,8 +499,10 @@ export function makeAntigravityAcpAdapterFlavor(
     runtimeHarness: "Antigravity",
     // nuko: agy runs a known command found anywhere in the prompt.
     nukoStartsSkill: ({ commands }) =>
-      Effect.map(commands, (listed) => {
-        const names = new Set(listed?.map((command) => command.name) ?? AGY_BUILTIN_COMMANDS);
+      Effect.map(commands, (listed = []) => {
+        const names = new Set(
+          listed.length > 0 ? listed.map((command) => command.name) : AGY_BUILTIN_COMMANDS,
+        );
         return (name, sigil) => sigil === "/" && names.has(name);
       }),
     capabilities: AntigravityProviderCapabilities,
