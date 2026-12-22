@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore, type RefObject } from "react";
 
-import type { ComposerEditorHandle } from "../../../components/ComposerEditor";
+import type { ComposerEditorHandle } from "../../../native/T3ComposerEditor.types";
 import { assistantCitationDraftWithinLimit } from "../../../lib/composerContext";
 import {
   captureComposerDraftInsertion,
