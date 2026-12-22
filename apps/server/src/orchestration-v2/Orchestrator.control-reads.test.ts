@@ -5734,6 +5734,14 @@ it.effect("lets a whole automatic answer through, also to a thread the sweep set
     });
     assert.isTrue(Result.isSuccess(yield* Effect.result(answer("whole-after-sweep", true, other))));
     assert.isNull((yield* projections.getThread(other)).settledAt);
+    yield* orchestrator.dispatch({
+      type: "thread.archive",
+      commandId: CommandId.make("archive-after-answer"),
+      threadId: other,
+    });
+    assert.isTrue((yield* answer("whole-after-sweep", true, other)).replayed);
+    assert.isTrue(Result.isFailure(yield* Effect.result(answer("whole-archived", true, other))));
+    assert.isNotNull((yield* projections.getThread(other)).archivedAt);
   }).pipe(Effect.provide(layerTest)),
 );
 

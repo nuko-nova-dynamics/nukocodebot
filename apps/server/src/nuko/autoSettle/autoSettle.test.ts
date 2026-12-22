@@ -260,11 +260,10 @@ describe("BotAutoSettle Tier 0", () => {
     ]);
     for (const later of [
       "Merged.",
-      "PR #701 is merged, and the deploy is done.",
-      "Done. Tests passed!",
-      "Merged to main as abdd6e593e. All 40 tests passed.",
-      "The fix is released in v1.4.2 — everything is live.",
-      "**PR [#701](https://example.com/pull/701) is merged** and deployed ✅",
+      "The PR is merged, and the deploy is done.",
+      "Merged to main and deployed to production.",
+      "The fix is released — everything is live.",
+      "**The PR is merged** and deployed ✅",
     ])
       assert.strictEqual(decide(ready, later)[0], "settle", later);
     for (const [later, reason] of [
@@ -285,6 +284,11 @@ describe("BotAutoSettle Tier 0", () => {
       ["Is it merged", "gray:unclear_follow_up"],
       ["Deployment completed with errors.", "gray:unclear_follow_up"],
       ["Only 3 of 5 tests passed.", "gray:unclear_follow_up"],
+      ["Merged. 0 tests passed.", "gray:unclear_follow_up"],
+      ["Merged. Zero tests passed.", "gray:unclear_follow_up"],
+      ["Merged to main as abdd6e593e. All 40 tests passed.", "gray:unclear_follow_up"],
+      ["Done. Tests passed!", "gray:unclear_follow_up"],
+      ["PR #701 is merged.", "gray:unclear_follow_up"],
       ["Merged with CI still pending.", "gray:unclear_follow_up"],
       ["Confirm the fix is deployed.", "gray:unclear_follow_up"],
       ["Merged. The tests are finished.", "gray:unclear_follow_up"],

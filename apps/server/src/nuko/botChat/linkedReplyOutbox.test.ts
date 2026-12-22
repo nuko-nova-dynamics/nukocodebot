@@ -1,7 +1,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Logger from "effect/Logger";
 
@@ -77,6 +79,40 @@ describe("makeLinkedReplyOutbox", () => {
         assert.deepStrictEqual(after.pending(), []);
         assert.strictEqual(asked, 1);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("lets no second attempt in until the refusal is saved and its note sent", () =>
+    Effect.gen(function* () {
+      const writing = yield* Deferred.make<void>();
+      const written = yield* Deferred.make<void>();
+      let asked = 0;
+      let told = 0;
+      const outbox = yield* makeLinkedReplyOutbox(
+        undefined,
+        () =>
+          Effect.suspend(() => {
+            asked += 1;
+            return refuses();
+          }),
+        () =>
+          Effect.gen(function* () {
+            told += 1;
+            yield* Deferred.succeed(writing, undefined);
+            yield* Deferred.await(written);
+            return true;
+          }),
+      );
+      yield* outbox.send({ ...reply, whole: true });
+      const first = yield* Effect.forkChild(outbox.attempt(reply.requestId));
+      yield* Deferred.await(writing);
+      const second = yield* Effect.forkChild(outbox.attempt(reply.requestId));
+      yield* Effect.yieldNow;
+      yield* Deferred.succeed(written, undefined);
+      yield* Fiber.join(first);
+      yield* Fiber.join(second);
+      assert.deepStrictEqual([asked, told], [1, 1]);
+      assert.deepStrictEqual(outbox.pending(), []);
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it("names the thread, the reason and how to send the answer anyway", () => {

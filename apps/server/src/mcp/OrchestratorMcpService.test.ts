@@ -4959,6 +4959,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup", (it) => {
         const replyTo = (
           target: typeof settledWorker | typeof ownLinkedWorker,
           nukoWholeReply: boolean,
+          arrived = false,
         ) =>
           Effect.gen(function* () {
             const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
@@ -4973,6 +4974,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup", (it) => {
             Effect.provide(
               service([target], sent, {
                 getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(target)),
+                hasAcceptedReceipt: () => Effect.succeed(arrived),
                 sendToThread: () =>
                   Ref.update(sent, (count) => count + 1).pipe(
                     Effect.as({
@@ -4995,6 +4997,9 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup", (it) => {
         const settledBySweep = { nukoSettledBySweep: true };
         yield* replyTo({ ...settledWorker, ...settledBySweep }, true);
         assert.equal(yield* Ref.get(sent), 2);
+        // Its confirmation was lost, and the thread was closed before the retry.
+        yield* replyTo(settledWorker, true, true);
+        assert.equal(yield* Ref.get(sent), 3);
       }),
   );
 

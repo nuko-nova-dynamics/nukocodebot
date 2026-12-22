@@ -4415,7 +4415,19 @@ const make = Effect.gen(function* () {
           const senderBotId = parent?.thread.id ?? scope.client?.senderThread?.threadId;
           const whole = input.nukoWholeReply === true;
           const refusal = nukoAutoReplyRefusal(target.thread, { senderBotId, whole });
-          if (refusal !== undefined) return yield* failure("thread_not_sendable", refusal);
+          // An answer that already arrived replays its receipt, even if the thread closed since.
+          const arrived =
+            refusal !== undefined &&
+            input.clientRequestId !== undefined &&
+            (yield* threadManagement.hasAcceptedReceipt(
+              stableCommandId({
+                scope,
+                requestKey: input.clientRequestId,
+                operation: "thread-send",
+              }),
+            ));
+          if (refusal !== undefined && !arrived)
+            return yield* failure("thread_not_sendable", refusal);
         }
 
         const mode = input.mode ?? "auto";

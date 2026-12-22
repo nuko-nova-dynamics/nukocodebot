@@ -54,26 +54,18 @@ const FAILED_NOW = new RegExp(
 );
 const NEEDS_A_YES =
   /\bplease\s+(?:approve|confirm|decide|choose|pick|review|answer|reply|tell\s+me|let\s+me\s+know)\b|\blet\s+me\s+know\s+(?:if|whether|which|what|when|how)\b|\b(?:needs?|awaits?|requires?|wants?)\s+(?!no\b)(?:\w+\s+){0,2}(?:approval|permission|confirmation|decision|go-ahead|sign-?off)\b/iu;
-const NUMBER_OR_VERSION = String.raw`(?:#?\d+|v?\d+(?:\.\d+)+|[0-9a-f]{7,40})`;
-const CHECKS = String.raw`(?:tests?|checks?|suite|ci|build)`;
-const WORK = String.raw`(?:everything|it|prs?|pull\s+requests?|deploy(?:ment)?|release|changes?|fix(?:es)?|branch|work|task|migration)`;
-const SUCCEEDED = String.raw`(?:passed|passing|green|clean|fixed)`;
-const finishedStatement = (what: string, state: string) =>
-  [
-    String.raw`(?:(?:the|this|all|both|my)\s+){0,2}(?:${NUMBER_OR_VERSION}\s+)?${what}`,
-    String.raw`(?:(?:is|are|was|were|has\s+been|have\s+been|has|have)\s+)?(?:(?:now|all|both|successfully)\s+){0,2}${state}`,
-    String.raw`(?:\s+(?:to|into|in|as|on)\s+(?:main|master|production|(?:pr\s+)?${NUMBER_OR_VERSION})){0,2}`,
-  ].join("");
 const FINISHED_STATEMENT = new RegExp(
-  `^(?:and\\s+)?(?:${finishedStatement(String.raw`${CHECKS}\s+`, SUCCEEDED)}|${finishedStatement(
-    String.raw`(?:${WORK}\s+(?:${NUMBER_OR_VERSION}\s+)?)?`,
-    String.raw`(?:${SUCCEEDED}|done|finished|completed?|merged|shipped|deployed|published|released|resolved|live|good|set)`,
-  )})$`,
+  [
+    String.raw`^(?:and\s+)?(?:(?:the|this|all|both|my)\s+){0,2}`,
+    String.raw`(?:(?:everything|it|prs?|pull\s+requests?|deploy(?:ment)?|release|changes?|fix(?:es)?|branch|work|task|migration)\s+)?`,
+    String.raw`(?:(?:is|are|was|were|has\s+been|have\s+been|has|have)\s+)?(?:(?:now|all|both|successfully)\s+){0,2}`,
+    String.raw`(?:fixed|done|finished|completed?|merged|shipped|deployed|published|released|resolved|live|good|set)`,
+    String.raw`(?:\s+(?:to|into|in|on)\s+(?:main|master|production)){0,2}$`,
+  ].join(""),
   "iu",
 );
 const saysOnlyFinished = (report: string) => {
   const statements = report
-    .replace(/\[([^\]]*)\]\([^)\s]*\)/gu, "$1")
     .replace(/[`*"✅🎉👍]/gu, "")
     .split(/[.,;:!()—–](?:\s+|$)|\s[-—–]\s|\n+|\s+and\s+/iu)
     .map((statement) => statement.trim())

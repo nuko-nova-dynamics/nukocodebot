@@ -112,17 +112,9 @@ export const makeLinkedReplyOutbox = Effect.fn("Nuko.makeLinkedReplyOutbox")(fun
     yield* retryLater(key, entry, now);
   });
 
-  const attempt = Effect.fn("Nuko.deliverLinkedReply")(function* (key: string) {
-    const entry = entries.get(key);
-    if (entry === undefined || inFlight.has(key)) return;
-    inFlight.add(key);
-    if (entry.refusal !== undefined)
-      return yield* tellOfRefusal(key, entry, entry.refusal).pipe(
-        Effect.ensuring(Effect.sync(() => inFlight.delete(key))),
-      );
-    const result = yield* Effect.exit(deliver(entry)).pipe(
-      Effect.ensuring(Effect.sync(() => inFlight.delete(key))),
-    );
+  const deliverEntry = Effect.fn("Nuko.deliverLinkedReply")(function* (key: string, entry: Entry) {
+    if (entry.refusal !== undefined) return yield* tellOfRefusal(key, entry, entry.refusal);
+    const result = yield* Effect.exit(deliver(entry));
     const now = yield* Clock.currentTimeMillis;
     if (result._tag === "Success") return yield* put(key, undefined);
     const failure = result.cause.reasons.find((reason) => reason._tag === "Fail")?.error;
@@ -148,6 +140,16 @@ export const makeLinkedReplyOutbox = Effect.fn("Nuko.makeLinkedReplyOutbox")(fun
     }
     yield* retryLater(key, entry, now);
   });
+
+  const attempt = (key: string) =>
+    Effect.suspend(() => {
+      const entry = entries.get(key);
+      if (entry === undefined || inFlight.has(key)) return Effect.void;
+      inFlight.add(key);
+      return deliverEntry(key, entry).pipe(
+        Effect.ensuring(Effect.sync(() => inFlight.delete(key))),
+      );
+    });
 
   return {
     /** Saves the answer, then tries it once; resolves once it is saved. */
