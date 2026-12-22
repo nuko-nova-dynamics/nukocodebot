@@ -30,7 +30,13 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import {
+  chromium,
+  type Browser,
+  type BrowserContext,
+  type CDPSession,
+  type Page,
+} from "playwright-core";
 import { beforeEach, expect, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
@@ -4196,6 +4202,7 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         );
         const context = yield* Effect.promise(() => chromiumBrowser.newContext());
         realContextOverride = context;
+        const sessions = vi.spyOn(context, "newCDPSession");
         const now = vi.spyOn(Date, "now").mockReturnValue(0);
         yield* Effect.addFinalizer(() => Effect.sync(() => now.mockRestore()));
         const { browser, broker, tabId } = yield* ready;
@@ -4251,16 +4258,27 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         expect(yield* Effect.promise(() => page.title())).toBe("clicked");
         yield* leaveAlone;
 
-        // Its clock includes the wake-up, about half a second, so less is left for the dropdown.
-        const select = { locator: "select", values: ["b"] };
+        // Its clock includes the wake-up, which takes 500 ms here, so 400 ms are left for the dropdown.
+        const cdp = yield* Effect.promise(
+          () => sessions.mock.results[0]!.value as Promise<CDPSession>,
+        );
+        let elapsed = 0;
+        const clock = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+        yield* Effect.addFinalizer(() => Effect.sync(() => clock.mockRestore()));
+        const send = cdp.send.bind(cdp);
+        const wake = vi.spyOn(cdp, "send").mockImplementationOnce((method, params) => {
+          elapsed += 500;
+          return send(method, params);
+        });
         const dropdown = page.locator("select");
-        const choose = vi.spyOn(dropdown, "selectOption");
+        const firstStep = vi.spyOn(dropdown, "evaluate");
         const locate = vi.spyOn(page, "locator").mockReturnValue(dropdown);
+        const select = { locator: "select", values: ["b"] };
         yield* broker
           .invoke<void>({ scope, tabId, operation: "select", input: select, timeoutMs: 900 })
           .pipe(Effect.flip);
-        locate.mockRestore();
-        for (const [, options] of choose.mock.calls) expect(options?.timeout).toBeLessThan(800);
+        for (const spy of [locate, wake, clock]) spy.mockRestore();
+        expect(firstStep.mock.calls.map(([, , options]) => options?.timeout)).toEqual([400]);
         yield* leaveAlone;
 
         const viewer = yield* browser.attachViewer(viewerInput(tabId, false));
