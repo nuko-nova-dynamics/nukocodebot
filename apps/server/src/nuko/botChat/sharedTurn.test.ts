@@ -123,6 +123,11 @@ const ownerLabels = [
   "`Alex`: ",
   "Alex Kim: ",
   "   1. **Alex**: ",
+  "## Alex\n",
+  "**Alex**\n",
+  "**For Alex Kim**\n\n",
+  "Alex,\n",
+  "1. Alex\n",
 ];
 
 const run = <A, E>(
@@ -371,10 +376,11 @@ describe("a Bot's closing text", () => {
   );
 
   it("cuts the owner's part by the configured name only", () => {
-    const text = "Use take 2.\nJulio: file it.\nAlex: the rent is due.\nPeer: and take 3.";
+    const text =
+      "Use take 2.\nJulio: file it.\nAlex approved it.\nAlex: the rent is due.\nPeer: and take 3.";
     assert.strictEqual(
       nukoWithoutOwnerPart(text, "Peer"),
-      "Use take 2.\nJulio: file it.\nPeer: and take 3.",
+      "Use take 2.\nJulio: file it.\nAlex approved it.\nPeer: and take 3.",
     );
   });
 

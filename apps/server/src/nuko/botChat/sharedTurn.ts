@@ -110,24 +110,24 @@ export const nukoSharedTurnField = Effect.fnUntraced(function* <E>(input: {
   return nukoIsSharedTurn(self.id, runIds, [...written, joining]) ? { nukoSharedTurn: true } : {};
 });
 
+const plainName = (name: string) =>
+  name
+    .toLowerCase()
+    .replace(/[*_`~]/gu, "")
+    .replace(/^(?:[^\p{L}\p{N}]|\d+[.)])+|[^\p{L}\p{N}]+$/gu, "");
+
 const labelOf = (line: string) =>
-  /^(?:[-+•]|\d+[.)])?\s*(?:for\s+)?([^:]{1,120}?)\s*:/u
-    .exec(
-      line
-        .replace(/[*_`#>~]/gu, "")
-        .trim()
-        .toLowerCase(),
-    )?.[1]
-    ?.trim();
+  plainName(line.split(/[:：]/u, 1)[0] ?? "").replace(/^for\s+/u, "");
 
 export const nukoWithoutOwnerPart = (text: string, askerName: string | undefined) => {
-  const name = (nukoOwner().name.trim() || ownerWords().name).toLowerCase();
-  const owner = new Set([name, name === "the user" ? name : name.split(/\s+/u)[0]]);
+  const name = nukoOwner().name.trim() || ownerWords().name;
+  const owner = new Set([name, name === "the user" ? name : name.split(/\s+/u)[0]!].map(plainName));
+  const asker = plainName(askerName ?? "");
   let owners = false;
   const kept = text.split(/\r?\n/u).filter((line) => {
     const label = labelOf(line);
-    if (label !== undefined && owner.has(label)) owners = true;
-    else if (label !== undefined && label === askerName?.trim().toLowerCase()) owners = false;
+    if (owner.has(label)) owners = true;
+    else if (label !== "" && label === asker) owners = false;
     return !owners;
   });
   return kept.join("\n").trim();
