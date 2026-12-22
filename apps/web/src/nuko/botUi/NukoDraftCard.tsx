@@ -264,24 +264,35 @@ export function NukoDraftCard(props: {
     () => ({
       edit: nukoDraftEditOf(draft),
       files: botFiles(draft),
+      typed: { to: "", cc: "", bcc: "" },
       replying: false,
       replyText: "",
+      replied: false,
+      busy: false,
+      error: null,
     }),
   );
-  const { edit, files, replying, replyText } = kept.work;
+  const { edit, files, typed, replying, replyText, replied, busy, error } = kept.work;
   const setEdit = (next: NukoDraftEdit) => kept.change(() => ({ edit: next }));
   const setFiles = (
     next: (files: ReadonlyArray<NukoDraftCardFile>) => ReadonlyArray<NukoDraftCardFile>,
   ) => kept.change((work) => ({ files: next(work.files) }));
   const setReplying = (next: boolean) => kept.change(() => ({ replying: next }));
   const setReplyText = (next: string) => kept.change(() => ({ replyText: next }));
+  const setReplied = (next: boolean) => kept.change(() => ({ replied: next }));
+  const setBusy = (next: boolean) => kept.change(() => ({ busy: next }));
+  const setError = (next: string | null) => kept.change(() => ({ error: next }));
+  const typing = (field: keyof typeof typed) => ({
+    text: typed[field],
+    onText: (next: string) => kept.change((work) => ({ typed: { ...work.typed, [field]: next } })),
+  });
   const [copies, setCopies] = useState(
-    () => (edit.mail?.cc.length ?? 0) > 0 || (edit.mail?.bcc.length ?? 0) > 0,
+    () =>
+      (edit.mail?.cc.length ?? 0) > 0 ||
+      (edit.mail?.bcc.length ?? 0) > 0 ||
+      `${typed.cc}${typed.bcc}` !== "",
   );
   const [dragging, setDragging] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [replied, setReplied] = useState(false);
   const open = view.status === "open";
   const mail: NukoDraftMailEdit | undefined =
     edit.mail === undefined
@@ -569,6 +580,7 @@ export function NukoDraftCard(props: {
                   <DraftRecipientField
                     {...recipientProps}
                     label={labels.to}
+                    {...typing("to")}
                     addresses={edit.mail!.to}
                     onChange={(to) => setMail({ to })}
                   />
@@ -585,6 +597,7 @@ export function NukoDraftCard(props: {
                     <DraftRecipientField
                       {...recipientProps}
                       label={labels.cc}
+                      {...typing("cc")}
                       addresses={edit.mail!.cc}
                       onChange={(cc) => setMail({ cc })}
                     />
@@ -593,6 +606,7 @@ export function NukoDraftCard(props: {
                     <DraftRecipientField
                       {...recipientProps}
                       label={labels.bcc}
+                      {...typing("bcc")}
                       addresses={edit.mail!.bcc}
                       onChange={(bcc) => setMail({ bcc })}
                     />

@@ -196,13 +196,15 @@ export function DraftRecipientField(props: {
   mailboxId: string;
   label: string;
   addresses: ReadonlyArray<string>;
+  text: string;
   disabled: boolean;
   onChange: (addresses: ReadonlyArray<string>) => void;
+  onText: (text: string) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const listId = useId();
-  const [text, setText] = useState("");
+  const { text, onText: setText } = props;
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [focused, setFocused] = useState(false);

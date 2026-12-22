@@ -6,8 +6,12 @@ import type { NukoDraftCardFile } from "./NukoDraftMailFields";
 export interface DraftWork {
   readonly edit: NukoDraftEdit;
   readonly files: ReadonlyArray<NukoDraftCardFile>;
+  readonly typed: Readonly<Record<"to" | "cc" | "bcc", string>>;
   readonly replying: boolean;
   readonly replyText: string;
+  readonly replied: boolean;
+  readonly busy: boolean;
+  readonly error: string | null;
 }
 
 const KEPT_MAX = 50;

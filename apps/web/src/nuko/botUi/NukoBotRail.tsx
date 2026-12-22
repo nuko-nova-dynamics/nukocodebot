@@ -27,6 +27,7 @@ import { botKeyOf } from "~/nuko/layout/useNeedsYou";
 import { environmentThreadShells } from "~/state/threads";
 import { NUKO_AVATAR_EDGE_CLASS } from "./NukoBotAvatarPicker";
 import type { BotAsk } from "./NukoSpeakingBot";
+import { useLostMachines } from "./lostMachines";
 import { OutOfSight } from "./OutOfSight";
 import { useAskLine } from "./useAskLine";
 import { useBotAsks } from "./useBotAsks";
@@ -135,11 +136,14 @@ export function NukoBotRail() {
   const { lead, arranged: roster, order } = useBotList(botGroups.bots);
   const conversations = useNukoConversations();
   const asks = useBotAsks();
+  const lost = useLostMachines();
   const someoneAsks = conversations && asks.size > 0;
   if (isMobile) return null;
   if (open) return <CollapseHandle onCollapse={() => setOpen(false)} />;
   const speaks = ({ bot, key }: (typeof roster.hidden)[number]) =>
-    asks.has(key) || resolveBotStatus(bot, botWorkersBoard(botGroups, key)).state === "blocked";
+    asks.has(key) ||
+    (!lost.has(bot.environmentId) &&
+      resolveBotStatus(bot, botWorkersBoard(botGroups, key)).state === "blocked");
   const rest = [
     ...roster.sections.flatMap((section) => section.entries),
     ...roster.unassigned,
@@ -160,13 +164,26 @@ export function NukoBotRail() {
     const unread = status.needsYou > 0 || botHasUnseenMessage(bot);
     const active = routeThreadId === bot.id;
     const ask = asks.get(key);
+    const machine = conversations ? lost.get(bot.environmentId) : undefined;
+    const reach =
+      machine === undefined
+        ? null
+        : gt({
+            context: "a Bot's row: this app has no connection to the computer the Bot runs on",
+          })`Can't reach ${{ machine }}`;
     return (
       <li key={key} data-nuko-bot-key={key}>
         <SharedTooltipTrigger
           render={
             <button
               type="button"
-              aria-label={ask === undefined ? bot.title : gt`${{ name: bot.title }} asks something`}
+              aria-label={
+                ask !== undefined
+                  ? gt`${{ name: bot.title }} asks something`
+                  : reach === null
+                    ? bot.title
+                    : `${bot.title}. ${reach}`
+              }
               data-nuko-rail-asks={ask === undefined ? undefined : ""}
               aria-current={active ? "page" : undefined}
               className={cn(
@@ -176,20 +193,37 @@ export function NukoBotRail() {
               onClick={() => openBot(bot)}
             />
           }
-          label={ask === undefined ? bot.title : <RailAsk ask={ask} />}
+          label={
+            ask !== undefined ? (
+              <RailAsk ask={ask} />
+            ) : reach === null ? (
+              bot.title
+            ) : (
+              <span className="block max-w-72">
+                <span className="block font-medium">{bot.title}</span>
+                {reach}
+              </span>
+            )
+          }
           side="right"
         >
           <span
             className={cn(
               "relative flex transition-opacity duration-300 motion-reduce:transition-none",
               NUKO_AVATAR_EDGE_CLASS,
-              someoneAsks &&
+              reach !== null && "opacity-40",
+              reach === null &&
+                someoneAsks &&
                 ask === undefined &&
                 "opacity-50 group-hover/rail-bot:opacity-100 group-focus-visible/rail-bot:opacity-100",
             )}
           >
             {ask === undefined ? (
-              <RailBotAvatar bot={bot} state={status.state} mood={status.mood} />
+              <RailBotAvatar
+                bot={bot}
+                state={reach === null ? status.state : "idle"}
+                mood={reach === null ? status.mood : "neutral"}
+              />
             ) : (
               <BotAvatar
                 threadId={bot.id}
