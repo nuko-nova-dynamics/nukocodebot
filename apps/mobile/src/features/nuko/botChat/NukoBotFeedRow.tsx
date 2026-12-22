@@ -2,7 +2,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 
 import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
 import { nukoBotFeedAction, nukoBotRowIsMeasured } from "../../bots/botFeed.logic";
-import { NukoAskedInFeed } from "../chat/NukoAnsweredQuestion";
+import { NukoAskedInFeed, NukoProposedInFeed } from "../chat/NukoAnsweredQuestion";
 import { NukoBotActionRow } from "./NukoBotActionRow";
 
 export { nukoBotFeedAction, nukoBotRowIsMeasured };
@@ -18,6 +18,16 @@ export function NukoBotFeedRow(props: {
   const row = (
     <NukoBotActionRow environmentId={props.environmentId} bot={props.bot} action={action} />
   );
+  if (action.kind === "instructions")
+    return (
+      <NukoProposedInFeed
+        environmentId={props.environmentId}
+        botThreadId={props.bot.threadId}
+        proposalId={action.proposalId}
+      >
+        {row}
+      </NukoProposedInFeed>
+    );
   return action.kind === "question" ? (
     <NukoAskedInFeed
       environmentId={props.environmentId}

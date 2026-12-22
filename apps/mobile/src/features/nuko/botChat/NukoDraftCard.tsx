@@ -787,7 +787,7 @@ export function NukoDraftCard(props: {
               ? gt({ context: "receipt: the owner discarded a Bot's draft" })`Discarded`
               : gt({
                   context: "receipt: the owner approved a Bot's draft to its recipient",
-                })`Approved to send to ${{ to: draft.to }}`,
+                })`Approved to send to ${{ to: nukoDraftWithEdit(draft, edit).to }}`,
           );
           clearDraftWork(questionId);
           clearNukoAnswerChoice(

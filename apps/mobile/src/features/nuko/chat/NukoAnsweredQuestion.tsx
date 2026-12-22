@@ -53,6 +53,20 @@ export function NukoAskedInFeed(props: {
   return asksInChat && !endsElsewhere ? null : props.children;
 }
 
+export function NukoProposedInFeed(props: {
+  readonly environmentId: EnvironmentId;
+  readonly botThreadId: ThreadId;
+  readonly proposalId: string;
+  readonly children: ReactNode;
+}) {
+  const asksInChat = useNukoLayout().layout === "conversations";
+  const input = { threadId: props.botThreadId };
+  const proposal = useEnvironmentQuery(
+    botChatEnvironment.live({ environmentId: props.environmentId, input }),
+  ).data?.proposals.find((entry) => entry.proposalId === props.proposalId);
+  return asksInChat && proposal?.status === "open" ? null : props.children;
+}
+
 export function NukoAnswerOnItsWay(props: {
   readonly bot: Parameters<typeof NukoOwnBubble>[0]["bot"];
   readonly question: NukoBotQuestion;

@@ -16,7 +16,7 @@ import { AppText as Text } from "../../../components/ui/AppText";
 import { Button } from "../../../components/ui/Button";
 import { scopedThreadKey } from "../../../lib/scopedEntities";
 import { BotAvatar } from "../../bots/BotAvatar";
-import { NukoDecisionBody, nukoDecidesInPlace } from "../home/NukoDecision";
+import { NukoDecisionBody } from "../home/NukoDecision";
 import { heldRequest } from "../home/heldDecision";
 import { EASE_OUT, SETTLE } from "../home/settle";
 import { useDecisionStatement } from "../home/useDecisionStatement";
@@ -25,6 +25,8 @@ import { useNukoComposerQuoteTarget } from "./nukoComposerQuote";
 import { NukoAnswerOnItsWay } from "./NukoAnsweredQuestion";
 import { NukoOwnBubble } from "./NukoOwnBubble";
 import { NukoSaidLine } from "./NukoSaidLine";
+import { nukoShowRoutine } from "../routines/routineFocus";
+import { askWay } from "./askWay";
 import { askKey, useBotDesk } from "./useBotDesk";
 import { useReadyChat } from "./useReadyChat";
 
@@ -43,6 +45,11 @@ const HOLD_MS = 340;
 const LEAVE = FadeOut.duration(80).reduceMotion(ReduceMotion.System);
 
 const threadOf = (thread: Shell) => scopeThreadRef(thread.environmentId, thread.id);
+
+function noteNext(item: Item) {
+  const request = item.questionId ?? item.proposalId ?? heldRequest(item)?.requestId;
+  if (request !== undefined) tapRequest(request);
+}
 
 interface Said {
   readonly key: string;
@@ -69,28 +76,45 @@ function AskCard(props: {
   readonly item: Item;
   readonly onAnswer: (about: string, answer: string | null) => void;
   readonly onOpen: (thread: ScopedThreadRef) => void;
+  readonly onStep: () => void;
 }) {
   const gt = useGT();
   const { item } = props;
   const statement = useDecisionStatement(item);
   const composer = useNukoComposerQuoteTarget(scopedThreadKey(item.bot.environmentId, item.bot.id));
   const about = item.worker?.title ?? item.work?.title;
-  const place =
-    heldRequest(item)?.thread ?? (item.worker === null ? item.work?.thread : threadOf(item.worker));
-  if (!nukoDecidesInPlace(item))
+  const way = askWay(item);
+  const place = heldRequest(item)?.thread;
+  if (way.kind !== "answer")
     return (
       <BotCard>
         <Text accessibilityRole="header" className="font-t3-bold text-lg text-foreground">
           {statement}
         </Text>
-        {place === undefined ? null : (
-          <Button
-            fullWidth
-            tone="primary"
-            label={gt`Open thread`}
-            onPress={() => props.onOpen(place)}
-          />
-        )}
+        <Button
+          fullWidth
+          tone="primary"
+          label={
+            way.kind === "thread"
+              ? gt`Open thread`
+              : way.kind !== "page"
+                ? gt({
+                    context: "button: open the details of a step the user has to do",
+                  })`Show the step`
+                : way.routineId === null
+                  ? gt({
+                      context: "button: open the page with a Bot's settings and tools",
+                    })`Open settings`
+                  : gt({
+                      context: "button: open one of a Bot's routines to approve it",
+                    })`Open routine`
+          }
+          onPress={() => {
+            if (way.kind === "thread") props.onOpen(way.thread);
+            else if (way.kind === "page") nukoShowRoutine(threadOf(item.bot), way.routineId);
+            else props.onStep();
+          }}
+        />
       </BotCard>
     );
   const ownWords = (writeAnswer: (() => void) | null) =>
@@ -115,7 +139,7 @@ function AskCard(props: {
         item={item}
         bare
         onOpen={() =>
-          item.kind === "approval" && place !== undefined
+          place !== undefined
             ? props.onOpen(place)
             : requestAnimationFrame(() => composer?.editorRef.current?.focus())
         }
@@ -191,9 +215,7 @@ function NextBot(props: {
     if (leaving.current) return;
     leaving.current = true;
     void Haptics.selectionAsync();
-    const { questionId, proposalId } = props.item;
-    const request = questionId ?? proposalId ?? heldRequest(props.item)?.requestId;
-    if (request !== undefined) tapRequest(request);
+    noteNext(props.item);
     props.onOpen(threadOf(bot));
   };
   if (props.skipping)
@@ -251,20 +273,32 @@ function NextBot(props: {
 export function NukoChatAsks(props: { readonly botRef: ScopedThreadRef }) {
   const gt = useGT();
   const navigation = useNavigation();
-  const { bot, ready, asks, onTheWay, failures, next } = useBotDesk(props.botRef);
+  const { bot, ready, asks, ownControls, onTheWay, failures, next } = useBotDesk(props.botRef);
   const [said, setSaid] = useState<ReadonlyArray<Said>>([]);
   const [held, setHeld] = useState<Item | null>(null);
   const [asked, setAsked] = useState(false);
   const [later, setLater] = useState(false);
+  const [skipped, setSkipped] = useState<ReadonlyArray<string>>([]);
   const settling = useRef<{ key: string; timer: ReturnType<typeof setTimeout> }>(undefined);
   if (bot === null || !ready) return null;
   const answered = new Set(said.map((entry) => entry.key));
   const waiting = asks.filter(
     (item) => !answered.has(askKey(item)) || item.card?.delivery === "failed",
   );
-  const open = held ?? waiting[0];
-  if (open !== undefined && !asked) setAsked(true);
-  if (open !== undefined && later) setLater(false);
+  const fresh = waiting.filter((item) => !skipped.includes(askKey(item)));
+  const open = held ?? fresh[0] ?? waiting[0];
+  const others = (list: ReadonlyArray<Item>) => list.find((item) => item !== open) ?? null;
+  const nextHere = others(fresh) ?? (next === null ? others(waiting) : null);
+  const busy = open !== undefined || ownControls;
+  const skip = () => {
+    if (open === undefined || nextHere === null) return;
+    void Haptics.selectionAsync();
+    noteNext(nextHere);
+    const shown = askKey(nextHere);
+    setSkipped([...skipped.filter((key) => key !== shown), askKey(open)]);
+  };
+  if (busy && !asked) setAsked(true);
+  if (busy && later) setLater(false);
   const push = (thread: ScopedThreadRef) =>
     navigation.dispatch(StackActions.push("Thread", { ...thread }));
   const replace = (thread: ScopedThreadRef) =>
@@ -291,6 +325,7 @@ export function NukoChatAsks(props: { readonly botRef: ScopedThreadRef }) {
           key={askKey(open)}
           item={open}
           onOpen={push}
+          onStep={() => navigation.navigate("ThreadBackgroundWork", { ...props.botRef })}
           onAnswer={(about, answer) => {
             const key = askKey(open);
             if (answer === null) {
@@ -314,18 +349,24 @@ export function NukoChatAsks(props: { readonly botRef: ScopedThreadRef }) {
           }}
         />
       )}
-      {waiting.length < 2 ? null : (
-        <Text className="mb-2 text-center text-sm text-foreground-muted">
-          {gt({
-            context: "under a Bot's request: how many more it has after this one",
-          })`${{ count: waiting.length - 1 }} more after this`}
-        </Text>
+      {nextHere === null ? null : (
+        <View className="mb-1 items-center">
+          <Button
+            tone="text"
+            fullWidth
+            label={gt({
+              context:
+                "button under a Bot's request: leave it for later and show the next thing this Bot needs",
+            })`Later, show the next of ${{ count: waiting.length }}`}
+            onPress={skip}
+          />
+        </View>
       )}
-      {next === null || !asked || later ? null : (
+      {next === null || !asked || later || nextHere !== null ? null : (
         <NextBot
-          key={`${open === undefined}:${next.bot.id}`}
+          key={`${busy}:${next.bot.id}`}
           item={next}
-          skipping={open !== undefined}
+          skipping={busy}
           onOpen={replace}
           onLater={() => setLater(true)}
         />

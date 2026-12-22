@@ -16982,6 +16982,9 @@
     "."
   ],
   "fa99e3f48e12bedf": "Не удалось скопировать сообщение",
+  "aad5f7655abeec86": "Show the step",
+  "d0a33dac75cc3f54": "Open settings",
+  "742a2f8636588ccb": "Open routine",
   "8b56f8718d0cd534": "Вчера",
   "9544a2196a5527ec": ["Сегодня, ", ["time"]],
   "cd278159c6ea394d": ["Вчера, ", ["time"]],
@@ -17635,7 +17638,7 @@
   "60a0654abe9e8675": ["Next: ", ["name"], ". ", ["ask"]],
   "05274fefc5f0d5cd": ["Next: ", ["name"]],
   "3ba9fb4a33ba8960": "Later",
-  "44a68da8cfbaadf2": [["count"], " more after this"],
+  "d899817462033653": ["Later, show the next of ", ["count"]],
   "e3ad423ac0e70b69": "It stopped without saying why.",
   "41b8a40d1e882fdb": ["Recommended: ", ["text"]],
   "e2cddb8992fe0309": "Recommended",

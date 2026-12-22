@@ -51,15 +51,13 @@ function NukoHomeModeSwitch(props: {
   const gt = useGT();
   const asks = useWaitingBots();
   const asking = asks.map(({ first }) => first.bot);
+  const botsLabel = gt({ context: "home switch, the user's Bots" })`Bots`;
   const shows = props.state.mode === "threads" && asking.length > 0;
   return (
     <View className={props.pane === "sidebar" ? "px-1 pb-2 pt-1" : "px-4 pb-3 pt-1"}>
       <SegmentedControl<NukoHomeMode>
         options={[
-          {
-            value: "bots",
-            label: gt({ context: "home switch, the user's Bots" })`Bots`,
-          },
+          { value: "bots", label: botsLabel },
           { value: "threads", label: gt({ context: "home switch, coding threads" })`Threads` },
         ]}
         selected={props.state.mode}
@@ -73,12 +71,16 @@ function NukoHomeModeSwitch(props: {
             context: "beside the home switch's Bots: names of the Bots that ask something",
           })`Asking: ${{ names: asking.map((bot) => bot.title).join(", ") }}`}
           pointerEvents="none"
-          className="absolute bottom-3 left-[34%] top-1 justify-center"
+          className={
+            props.pane === "sidebar"
+              ? "absolute bottom-2 end-1/2 start-1 top-1"
+              : "absolute bottom-3 end-1/2 start-4 top-1"
+          }
         >
           {asks.map((ask) => (
             <WaitingAtSwitch key={ask.key} ask={ask} onOpen={props.onSelectBot ?? noBot} />
           ))}
-          <WaitingFaces bots={asking} />
+          <WaitingFaces label={botsLabel} bots={asking} />
         </View>
       ) : null}
     </View>

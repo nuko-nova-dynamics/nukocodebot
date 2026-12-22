@@ -45,6 +45,17 @@ function AskingBotRow(props: RowProps & { readonly ask: BotAsk }) {
   );
 }
 
+function StoppedBotRow(props: RowProps & { readonly speech: NukoBotSpeech }) {
+  const { row, pane, speech, onSelect } = props;
+  const edge = { bot: row.bot, line: speech.text, stopped: true, onOpen: onSelect };
+  const view = useWaitingRow(row.key, edge);
+  return (
+    <View ref={pane === "screen" ? view : undefined} collapsable={false}>
+      <NukoBotMessageRow {...props} />
+    </View>
+  );
+}
+
 function NewBotRow(props: { readonly pane: Pane; readonly onPress: () => void }) {
   const gt = useGT();
   const appearance = botRowAppearance(props.pane, false);
@@ -116,12 +127,10 @@ export function NukoBotList(props: {
       const ask = askOf(row);
       return ask !== null ? (
         <AskingBotRow key={row.key} {...shared} ask={ask} />
+      ) : isStopped(row) ? (
+        <StoppedBotRow key={row.key} {...shared} speech={stopped} />
       ) : (
-        <NukoBotMessageRow
-          key={row.key}
-          {...shared}
-          speech={isStopped(row) ? stopped : undefined}
-        />
+        <NukoBotMessageRow key={row.key} {...shared} />
       );
     });
   return (

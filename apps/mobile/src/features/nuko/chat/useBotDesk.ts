@@ -21,11 +21,16 @@ import { AsyncResult } from "effect/reactivity";
 import { useState } from "react";
 
 import { useEnvironmentQuery } from "../../../state/query";
-import { botWorkerRequestsAtom, environmentThreads } from "../../../state/threads";
+import {
+  botWorkerRequestsAtom,
+  environmentThreads,
+  environmentThreadShells,
+} from "../../../state/threads";
 import { botChatEnvironment } from "../botChat/botChatState";
 import { useLostMachines } from "../home/lostMachines";
 import { useNukoBotOrder } from "../home/useNukoBotRoster";
 import { useNukoDecisions } from "../home/useNukoDecisions";
+import { askWay } from "./askWay";
 import { useAnswersInChat } from "./useAnswersInChat";
 
 type Shell = EnvironmentThreadShell;
@@ -37,6 +42,7 @@ export interface BotDesk {
   readonly bot: Shell | null;
   readonly ready: boolean;
   readonly asks: ReadonlyArray<Item>;
+  readonly ownControls: boolean;
   readonly onTheWay: ReadonlyArray<NukoBotQuestion>;
   readonly failures: ReadonlyArray<HomeFailure<Shell>>;
   readonly next: Item | null;
@@ -52,8 +58,7 @@ export function useBotDesk(botRef: ScopedThreadRef): BotDesk {
     }),
   ).data;
   const answersInChat = useAnswersInChat(botRef);
-  const thread = useAtomValue(environmentThreads.stateAtom(botRef.environmentId, botRef.threadId));
-  const ready = Option.exists(AsyncResult.value(thread), ({ data }) => Option.isSome(data));
+  const ready = useChatIsReady(botRef);
   const botKey = scopedThreadKey(botRef);
   const bot = shellByKey.get(botKey) ?? null;
   const decisions = homeDecisions(queue, NONE);
@@ -70,7 +75,8 @@ export function useBotDesk(botRef: ScopedThreadRef): BotDesk {
   const offer = nukoHeldOffer({ held, next: nextKey, waiting, pointing: false });
   if (offer !== held) setHeld(offer);
   const next = reachable.find((item) => keyOfBot(item) === offer) ?? null;
-  if (bot === null) return { bot, ready, asks: [], onTheWay: [], failures: [], next };
+  if (bot === null)
+    return { bot, ready, asks: [], ownControls: false, onTheWay: [], failures: [], next };
   const approvals = requests.map(({ thread, title, approval }): Item => {
     const worker = shellByKey.get(scopedThreadKey(thread)) ?? null;
     return {
@@ -128,10 +134,18 @@ export function useBotDesk(botRef: ScopedThreadRef): BotDesk {
       item.questionId === undefined &&
       item.answerFailed !== true,
   );
+  const inChat = (item: Item) => askWay(item).kind === "chat";
   return {
     bot,
     ready,
-    asks: [...approvals, ...linkedApprovals, ...questions, ...proposals, ...others],
+    asks: [
+      ...approvals,
+      ...linkedApprovals,
+      ...questions,
+      ...proposals,
+      ...others.filter((item) => !inChat(item)),
+    ],
+    ownControls: decisions.some((item) => isHere(item) && inChat(item)),
     onTheWay: (chat?.questions ?? []).filter(
       (card) =>
         card.closed === undefined &&
@@ -150,3 +164,18 @@ export function useBotDesk(botRef: ScopedThreadRef): BotDesk {
 }
 
 export const askKey = (item: Item) => `${deskDecisionKey(item)}:${item.key}`;
+
+function useChatIsReady(chat: ScopedThreadRef): boolean {
+  const thread = useAtomValue(environmentThreads.stateAtom(chat.environmentId, chat.threadId));
+  return Option.exists(AsyncResult.value(thread), ({ data }) => Option.isSome(data));
+}
+
+export function useBotDeskShows(chat: ScopedThreadRef): boolean {
+  const ready = useChatIsReady(chat);
+  const listed = useAtomValue(environmentThreadShells.quietThreadShellsAtom, (shells) =>
+    shells.some(
+      ({ environmentId, id }) => id === chat.threadId && environmentId === chat.environmentId,
+    ),
+  );
+  return ready && listed;
+}

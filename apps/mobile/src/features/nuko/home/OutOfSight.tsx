@@ -17,6 +17,7 @@ interface WaitingRow {
   readonly view: RefObject<ViewInstance | null>;
   readonly onOpen: (bot: EnvironmentThreadShell) => void;
   readonly covers: number;
+  readonly stopped: boolean;
 }
 
 const EDGE = -8;
@@ -30,21 +31,25 @@ export function nukoListMoved() {
 
 export function useWaitingRow(
   key: string,
-  row: Omit<WaitingRow, "view" | "covers"> & { readonly covers?: number },
+  row: Omit<WaitingRow, "view" | "covers" | "stopped"> & {
+    readonly covers?: number;
+    readonly stopped?: boolean;
+  },
 ) {
   const view = useRef<ViewInstance>(null);
   const { bot, line } = row;
   const covers = row.covers ?? COVERS;
+  const stopped = row.stopped === true;
   const onOpen = useStableCallback(row.onOpen);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the edge of the list which rows wait while they are mounted
   useEffect(() => {
-    rows.set(key, { bot, line, view, onOpen, covers });
+    rows.set(key, { bot, line, view, onOpen, covers, stopped });
     for (const listener of listeners) listener();
     return () => {
       rows.delete(key);
       for (const listener of listeners) listener();
     };
-  }, [key, bot, line, onOpen, covers]);
+  }, [key, bot, line, onOpen, covers, stopped]);
   return view;
 }
 
@@ -86,14 +91,18 @@ export function NukoOutOfSight(props: { readonly top: number; readonly bottom: n
         style={side === "above" ? { top: props.top } : { bottom: props.bottom + EDGE }}
       >
         <View className="max-w-full flex-row items-center rounded-[22px] border border-border bg-card-alt px-1.5 py-0.5">
-          {waiting.map(([key, { bot, line, onOpen }]) => (
+          {waiting.map(([key, { bot, line, onOpen, stopped }]) => (
             <Pressable
               key={key}
               accessibilityRole="button"
-              accessibilityLabel={gt({
-                context:
-                  "button at the edge of the Bot list: a Bot further along that asks something",
-              })`${{ name: bot.title }} asks: ${{ ask: line }}`}
+              accessibilityLabel={
+                stopped
+                  ? `${bot.title}. ${line}`
+                  : gt({
+                      context:
+                        "button at the edge of the Bot list: a Bot further along that asks something",
+                    })`${{ name: bot.title }} asks: ${{ ask: line }}`
+              }
               className={cn(
                 "min-h-11 min-w-11 flex-row items-center justify-center gap-2 rounded-[20px] active:opacity-60",
                 waiting.length === 1 && "shrink pe-3",
@@ -103,7 +112,7 @@ export function NukoOutOfSight(props: { readonly top: number; readonly bottom: n
               <BotAvatar
                 threadId={bot.id}
                 choice={bot.botConfig?.avatar}
-                state="waiting"
+                state={stopped ? "blocked" : "waiting"}
                 size={32}
                 live
               />
