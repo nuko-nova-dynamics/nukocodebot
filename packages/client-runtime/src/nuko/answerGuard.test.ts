@@ -59,6 +59,22 @@ describe("the answer guard", () => {
     expect(requestSleeps("refund")).toBe(false);
   });
 
+  it("waits for every answer still on its way, not only the last one", async () => {
+    const hideMigrate = showRequest("migrate");
+    const hideRefund = showRequest("refund");
+    noteAnswer("migrate", went);
+    tapRequest("refund");
+    await vi.advanceTimersByTimeAsync(ANSWER_WAKE_MS);
+    noteAnswer("refund", went);
+    expect(tapRequest("migrate")).toBe(true);
+    hideRefund();
+    await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MS + 1_000);
+    hideMigrate();
+    expect(tapRequest("erase")).toBe(false);
+    await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MS + ANSWER_WAKE_MS);
+    expect(tapRequest("erase")).toBe(true);
+  });
+
   it("counts from a failed answer, whose card stays", async () => {
     showRequest("migrate");
     noteAnswer("migrate", failed);
@@ -69,7 +85,7 @@ describe("the answer guard", () => {
   it("ends by itself when no reply ever comes", async () => {
     showRequest("stuck");
     noteAnswer("stuck", new Promise(() => {}));
-    await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MAX_MS);
+    await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MAX_MS + ANSWER_GUARD_MS);
     expect(requestSleeps("refund")).toBe(false);
   });
 });

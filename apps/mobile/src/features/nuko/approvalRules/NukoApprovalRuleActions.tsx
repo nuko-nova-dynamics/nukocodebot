@@ -3,6 +3,7 @@ import {
   type NukoAlwaysAllowApproval,
   nukoAlwaysAllow,
   nukoAlwaysAllowOffer,
+  nukoApprovalDeliveryStatus,
   nukoWaitForApprovalDelivery,
 } from "@t3tools/client-runtime/nuko/approval-rules";
 import {
@@ -25,6 +26,7 @@ import { appAtomRegistry } from "../../../state/atom-registry";
 import { useEnvironmentScope, usePreparedConnection } from "../../../state/session";
 import { environmentThreadDetails, threadEnvironment } from "../../../state/threads";
 import { useAtomCommand } from "../../../state/use-atom-command";
+import { checkApproval } from "../push/pushResponseRuntime";
 import { useAnswerGuard } from "../useAnswerGuard";
 import { NukoApprovalRuleSheet } from "./NukoApprovalRuleSheet";
 import { useNukoApprovalRules } from "./useNukoApprovalRules";
@@ -75,16 +77,37 @@ export function NukoAlwaysAllowButton(props: {
       addRule: (text) => editor.add("allow", text),
     });
     setBusy(false);
-    if (outcome.kind === "not-approved" || outcome.kind === "not-delivered") {
+    if (outcome.kind === "not-approved") {
+      const { environmentId, threadId } = props.worker;
+      const now = await checkApproval(environmentId, threadId, props.approval.requestId);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      Dialog.alert(gt`Could not approve this request`);
+      if (now === "open") Dialog.alert(gt`Could not approve this request`);
+      else
+        Dialog.alert(
+          now === "answered"
+            ? gt`This request was already answered`
+            : gt`The connection dropped, so your answer may not have gone through. Open the thread to check.`,
+          gt`The rule was not saved.`,
+        );
+      return now === "answered";
+    }
+    if (outcome.kind === "not-delivered") {
+      const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(props.worker));
+      const failed = nukoApprovalDeliveryStatus(thread, props.approval.requestId) === "failed";
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      Dialog.alert(
+        failed
+          ? gt`Your answer did not reach the worker`
+          : gt`The worker has not confirmed your answer yet`,
+        gt`The rule was not saved.`,
+      );
     } else if (outcome.kind === "unsaved") {
       // The rule's own failure alert names the cause; the request itself went through.
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     } else {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     }
-    return outcome.kind !== "not-approved" && outcome.kind !== "not-delivered";
+    return outcome.kind !== "not-delivered";
   };
   return (
     <View className={cn("gap-1.5", props.className)}>

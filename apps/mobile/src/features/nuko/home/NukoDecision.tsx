@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  NUKO_APPROVAL_DELIVERY_WAIT_MS,
   nukoApprovalDeliveryStatus,
   nukoWaitForApprovalDelivery,
 } from "@t3tools/client-runtime/nuko/approval-rules";
@@ -47,6 +48,8 @@ function Loading() {
   return <Text className="px-4 py-3 text-sm text-foreground-muted">{gt`Loading…`}</Text>;
 }
 
+const DELIVERY_WATCH_MS = 15 * 60_000;
+
 function ApprovalDecision(props: { readonly request: HeldRequest; readonly onOpen: () => void }) {
   const gt = useGT();
   const { thread, requestId } = props.request;
@@ -77,11 +80,14 @@ function ApprovalDecision(props: { readonly request: HeldRequest; readonly onOpe
   };
   const watchDelivery = async () => {
     const atom = environmentThreadDetails.threadAtom(thread);
+    const retry = setTimeout(finish, NUKO_APPROVAL_DELIVERY_WAIT_MS);
     const delivered = await nukoWaitForApprovalDelivery({
       registry: appAtomRegistry,
       atom,
       requestId,
+      timeoutMs: DELIVERY_WATCH_MS,
     });
+    clearTimeout(retry);
     if (delivered) return;
     finish();
     if (nukoApprovalDeliveryStatus(appAtomRegistry.get(atom), requestId) !== "failed") return;
