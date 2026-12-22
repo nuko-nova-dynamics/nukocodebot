@@ -768,11 +768,17 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
         Effect.fnUntraced(
           function* (reply, refusal) {
             const bot = yield* threads.getThreadShell(reply.botThreadId);
-            if (bot === null) return;
-            const notice = nukoRefusedAnswerNotice({ ...reply, refusal });
+            if (bot === null) return true;
+            const here = linkedReply.environmentId;
+            const notice = nukoRefusedAnswerNotice({ ...reply, here, refusal });
             yield* threads.sendToThread({ projectId: bot.projectId, ...notice });
+            return true;
           },
-          Effect.ignoreCause({ log: true }),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not tell a Bot that its answer was refused.", { cause }).pipe(
+              Effect.as(false),
+            ),
+          ),
         ),
       );
       linkedReply.send = (reply) =>

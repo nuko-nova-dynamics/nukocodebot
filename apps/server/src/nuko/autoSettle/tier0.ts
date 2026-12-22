@@ -54,20 +54,31 @@ const FAILED_NOW = new RegExp(
 );
 const NEEDS_A_YES =
   /\bplease\s+(?:approve|confirm|decide|choose|pick|review|answer|reply|tell\s+me|let\s+me\s+know)\b|\blet\s+me\s+know\s+(?:if|whether|which|what|when|how)\b|\b(?:needs?|awaits?|requires?|wants?)\s+(?!no\b)(?:\w+\s+){0,2}(?:approval|permission|confirmation|decision|go-ahead|sign-?off)\b/iu;
-const CLAUSE_END =
-  /[^\p{L}\p{N}\s'’#/_@%&+.-]+|\.(?=\s|$)|\s-+\s|\n+|\s+(?:and|but|although|however|though|so|then|while|because)\s+/iu;
-const LEAVES_SOMETHING_OPEN =
-  /\b(?:you|yours?|needs?|wants?|wanted|should|must|can|could|please|wait\w*|until|unless|if|except|not|never)\b/iu;
-const FINISHED =
-  /(?<!\b(?:not|never|isn['’]t|aren['’]t|wasn['’]t|hasn['’]t|haven['’]t|until|once|when|if|be|get|will|should|must|can|to)\s+(?:\w+\s+){0,2})\b(?:done|finished|completed|merged|shipped|deployed|published|released|fixed|resolved|(?:is|are|now)\s+complete|passed|all\s+(?:good|set|green|clean))\b/iu;
-const saysOnlyDone = (report: string) => {
-  const plain = report.replace(/\[([^\]]*)\]\([^)\s]*\)/gu, "$1").replace(/[`*"]/gu, "");
-  const clauses = plain.split(CLAUSE_END).filter((clause) => /\p{L}/u.test(clause));
-  return (
-    clauses.length > 0 &&
-    !LEAVES_SOMETHING_OPEN.test(plain) &&
-    clauses.every((clause) => FINISHED.test(clause))
-  );
+const NUMBER_OR_VERSION = String.raw`(?:#?\d+|v?\d+(?:\.\d+)+|[0-9a-f]{7,40})`;
+const CHECKS = String.raw`(?:tests?|checks?|suite|ci|build)`;
+const WORK = String.raw`(?:everything|it|prs?|pull\s+requests?|deploy(?:ment)?|release|changes?|fix(?:es)?|branch|work|task|migration)`;
+const SUCCEEDED = String.raw`(?:passed|passing|green|clean|fixed)`;
+const finishedStatement = (what: string, state: string) =>
+  [
+    String.raw`(?:(?:the|this|all|both|my)\s+){0,2}(?:${NUMBER_OR_VERSION}\s+)?${what}`,
+    String.raw`(?:(?:is|are|was|were|has\s+been|have\s+been|has|have)\s+)?(?:(?:now|all|both|successfully)\s+){0,2}${state}`,
+    String.raw`(?:\s+(?:to|into|in|as|on)\s+(?:main|master|production|(?:pr\s+)?${NUMBER_OR_VERSION})){0,2}`,
+  ].join("");
+const FINISHED_STATEMENT = new RegExp(
+  `^(?:and\\s+)?(?:${finishedStatement(String.raw`${CHECKS}\s+`, SUCCEEDED)}|${finishedStatement(
+    String.raw`(?:${WORK}\s+(?:${NUMBER_OR_VERSION}\s+)?)?`,
+    String.raw`(?:${SUCCEEDED}|done|finished|completed?|merged|shipped|deployed|published|released|resolved|live|good|set)`,
+  )})$`,
+  "iu",
+);
+const saysOnlyFinished = (report: string) => {
+  const statements = report
+    .replace(/\[([^\]]*)\]\([^)\s]*\)/gu, "$1")
+    .replace(/[`*"✅🎉👍]/gu, "")
+    .split(/[.,;:!()—–](?:\s+|$)|\s[-—–]\s|\n+|\s+and\s+/iu)
+    .map((statement) => statement.trim())
+    .filter((statement) => statement !== "");
+  return statements.length > 0 && statements.every((said) => FINISHED_STATEMENT.test(said));
 };
 
 const openSignalOf = (report: string) =>
@@ -140,7 +151,7 @@ export interface SubstantiveRunExtraction {
 
 /**
  * The worker's newest report, past `/compact` runs. A turn its Bot's automatic answer started counts
- * too. Unless every part of that turn's report says the work is done, the report before it comes
+ * too. Unless that turn's report is nothing but finished statements, the report before it comes
  * along, so neither hides the other.
  */
 export const extractLastSubstantiveReport = (
@@ -205,7 +216,7 @@ export const extractLastSubstantiveReport = (
     }
     if (starter !== undefined && isAutoBotReplyUserMessage(starter)) {
       const text = texts.at(-1) ?? "";
-      if (saysOnlyDone(text))
+      if (saysOnlyFinished(text))
         return { substantiveCompletedAt: run.completedAt, finalReportText: text };
       followUp = { completedAt: run.completedAt, text };
       continue;

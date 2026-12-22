@@ -42,13 +42,15 @@ export const nukoRefusedAnswerNotice = (answer: {
   readonly requestId: string;
   readonly botThreadId: ThreadId;
   readonly threadId: ThreadId;
-  readonly environmentId?: EnvironmentId | undefined;
+  readonly environmentId: EnvironmentId;
+  readonly here: EnvironmentId | undefined;
   readonly refusal: string;
 }) => {
   const id = `refused:${answer.requestId}`;
   const why = answer.refusal.includes("archived") ? "archived" : "settled";
   const fromOlderVersion = answer.refusal.includes("settled or owned by this Bot");
-  const where = answer.environmentId === undefined ? "" : `, environmentId ${answer.environmentId}`;
+  const where =
+    answer.environmentId === answer.here ? "" : `, environmentId ${answer.environmentId}`;
   const summary = fromOlderVersion
     ? "Your answer was not delivered: the thread is settled, or its machine runs an older Nuko"
     : `Your answer was not delivered: the thread is ${why}`;

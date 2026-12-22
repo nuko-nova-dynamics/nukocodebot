@@ -35,7 +35,7 @@ import {
 import { runOutcome } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { ownerWords } from "../owner.ts";
-import { nukoAutoReplySkipped, nukoRefusedAnswerNotice } from "./autoReplyGuard.ts";
+import { nukoAutoReplySkipped } from "./autoReplyGuard.ts";
 import { nukoClip } from "./clip.ts";
 import { NukoLinkedBotReplyHolder } from "./linkedReply.ts";
 
@@ -701,33 +701,36 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       const recipientId = asker.threadId;
       const recipient = yield* threads.getThreadShell(recipientId);
       if (recipient === null || recipient.deletedAt != null) return;
-      const tellBot = (refusal: string) =>
-        nothingNew || closedInThisTurn.has(asker.key)
-          ? Effect.void
-          : threads.sendToThread({
-              projectId: bot.projectId,
-              ...nukoRefusedAnswerNotice({
-                requestId: `nuko-bot-reply:${runId}:${recipientId}`,
-                botThreadId: bot.id,
-                threadId: recipientId,
-                refusal,
-              }),
-            });
-      const settled = recipient.settledOverride === "settled" || recipient.settledAt != null;
-      if (recipient.archivedAt != null) return yield* tellBot("archived");
-      if (settled && (nothingNew || nukoIsBot(recipient))) return yield* tellBot("settled");
-      if (nothingNew && !nukoIsBot(recipient) && recipient.groupedUnderThreadId === bot.id) return;
       // One id per run and recipient, so a retried or replayed effect sends it once.
       const relayed = ownerRelay && nukoIsBot(recipient);
       const prefix = relayed ? NUKO_OWNER_RELAY_PREFIX : "nuko-bot-reply:";
       const id = MessageId.make(`${prefix}${runId}:${recipientId}`);
-      const text = relayed
-        ? `${answered}\n\nNuko: your reply to this goes to ${ownerWords().name}, not to ${bot.title}. To answer ${bot.title}, message it with t3_bot_message.`
-        : answered;
       const { messages: delivered } = yield* threads.getThreadRecords(recipientId, ["messages"], {
         messageIds: [id],
       });
       if (delivered.length > 0) return;
+      const tellBot = Effect.fnUntraced(function* (refusal: string) {
+        if (nothingNew || closedInThisTurn.has(asker.key)) return;
+        const { send: saveAndTell, environmentId } = linked;
+        if (saveAndTell === undefined || environmentId === undefined)
+          return yield* new NukoBotReplyNotDeliveredError({ recipients: [recipientId] });
+        yield* saveAndTell({
+          botThreadId: bot.id,
+          providerInstanceId: bot.providerInstanceId,
+          environmentId,
+          threadId: recipientId,
+          text: "",
+          refusal,
+          requestId: id,
+        });
+      });
+      const settled = recipient.settledOverride === "settled" || recipient.settledAt != null;
+      if (recipient.archivedAt != null) return yield* tellBot("archived");
+      if (settled && (nothingNew || nukoIsBot(recipient))) return yield* tellBot("settled");
+      if (nothingNew && !nukoIsBot(recipient) && recipient.groupedUnderThreadId === bot.id) return;
+      const text = relayed
+        ? `${answered}\n\nNuko: your reply to this goes to ${ownerWords().name}, not to ${bot.title}. To answer ${bot.title}, message it with t3_bot_message.`
+        : answered;
       // As t3_thread_send would: a message from a thread with narrower modes cannot drive a broader
       // one. A Bot gets the answer as data, like a worker's reply in a watch update; any other
       // thread would start a turn from it, so it gets nothing and reads the Bot's thread instead.
@@ -780,15 +783,15 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
             interactionMode: bot.interactionMode,
             refused,
           }),
-          Effect.catch((error) =>
-            Effect.flatMap(Ref.get(refused), (refusal) => {
-              if (refusal !== undefined) return asData;
+          Effect.catch(
+            Effect.fnUntraced(function* (error) {
+              if ((yield* Ref.get(refused)) !== undefined) return yield* asData;
               const cause =
                 typeof error === "object" && error !== null && "cause" in error
                   ? String((error as { readonly cause: unknown }).cause ?? "")
                   : "";
-              if (nukoAutoReplySkipped(cause)) return tellBot(cause);
-              return Effect.fail(error);
+              if (nukoAutoReplySkipped(cause)) return yield* tellBot(cause);
+              return yield* error;
             }),
           ),
         );

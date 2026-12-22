@@ -194,7 +194,14 @@ export const world = (input: {
         return {} as never;
       }),
   } as unknown as Parameters<typeof nukoDeliverBotReply>[0];
-  return { threads, sent };
+  const closeFilm = () => {
+    const film = shells.get(filmThread)!;
+    shells.set(filmThread, {
+      ...film,
+      archivedAt: DateTime.makeUnsafe("2026-12-11T00:00:00.000Z"),
+    } as never);
+  };
+  return { threads, sent, closeFilm };
 };
 
 export const fromBot = (sender: ThreadId, fields: Fake = {}) => ({
