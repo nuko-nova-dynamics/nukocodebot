@@ -357,6 +357,7 @@ import { NukoBotPresenceRow } from "../nuko/chat/NukoBotPresence"; // nuko:
 import { useNukoLoadTurnStart } from "../nuko/chat/useNukoLoadTurnStart"; // nuko:
 import { nukoBubbleMarkdown, nukoTintedBubble } from "../nuko/chat/bubbleTint"; // nuko:
 import { nukoBotRows } from "../nuko/chat/nukoBotRows"; // nuko:
+import { NukoBotBubble } from "../nuko/chat/NukoBotBubble"; // nuko:
 import { nukoRowViewAmount, useNukoFeed } from "../nuko/chat/NukoMessageSeen"; // nuko:
 import { NukoChatBarBackdrop } from "../nuko/chat/NukoChatBarBackdrop"; // nuko:
 import {
@@ -2258,37 +2259,57 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
   const content = (
     <Animated.View
       className={cn(
-        showAssistantMeta && !failedRun ? "mb-5 px-1" : "mb-1 px-1",
+        // nuko: a messaging app keeps a Bot's bubbles close, with no row of buttons under them.
+        props.bot === null && showAssistantMeta && !failedRun ? "mb-5 px-1" : "mb-1 px-1",
         hasWideBlock && "w-full",
       )}
       {...(enterAnimated ? { entering: FadeIn.duration(220) } : {})}
     >
-      {props.bot !== null ? <BotNameLine bot={props.bot} /> : null}
-      {renderedText.trim().length > 0 ? (
-        <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
-          <AssistantMarkdownContent
-            markdown={renderedText}
-            environmentId={props.environmentId}
-            citationSource={{ threadId: props.threadId, messageId: message.id }}
-            onCiteAssistantText={props.onCiteAssistantText}
-            markdownStyles={props.markdownStyles}
-            linkHandlers={props.markdownLinkHandlers}
-            reply={message.projectedItem}
-            onUseArtifactTemplate={props.onUseArtifactTemplate}
-            renderImage={props.renderMarkdownImage}
-            skills={props.skills}
-            readAloudId={readAloudId}
-            readAloudReadable={showAssistantMeta}
-          />
-        </MarkdownImageAvailableWidthContext>
-      ) : null}
-      <MessageAttachmentList
-        attachments={attachments}
+      <NukoBotBubble
+        // nuko:
+        bot={props.bot}
+        wide={hasWideBlock}
+        text={renderedText}
         environmentId={props.environmentId}
-        onPressPreview={props.onPressPreview}
-        onPlaybackStart={props.onPlaybackStart}
-      />
-      {showAssistantMeta ? (
+        threadId={props.threadId}
+        messageId={message.id}
+        reply={message.projectedItem}
+        threadTitle={props.threadTitle}
+        readAloud={
+          showAssistantMeta
+            ? {
+                id: readAloudId,
+                windowsDrivePaths: props.markdownLinkHandlers.windowsDrivePaths,
+              }
+            : undefined
+        }
+      >
+        {renderedText.trim().length > 0 ? (
+          <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
+            <AssistantMarkdownContent
+              markdown={renderedText}
+              environmentId={props.environmentId}
+              citationSource={{ threadId: props.threadId, messageId: message.id }}
+              onCiteAssistantText={props.onCiteAssistantText}
+              markdownStyles={props.markdownStyles}
+              linkHandlers={props.markdownLinkHandlers}
+              reply={message.projectedItem}
+              onUseArtifactTemplate={props.onUseArtifactTemplate}
+              renderImage={props.renderMarkdownImage}
+              skills={props.skills}
+              readAloudId={readAloudId}
+              readAloudReadable={showAssistantMeta}
+            />
+          </MarkdownImageAvailableWidthContext>
+        ) : null}
+        <MessageAttachmentList
+          attachments={attachments}
+          environmentId={props.environmentId}
+          onPressPreview={props.onPressPreview}
+          onPlaybackStart={props.onPlaybackStart}
+        />
+      </NukoBotBubble>
+      {showAssistantMeta && props.bot === null ? (
         <View className="mt-1 flex-row items-center gap-1">
           <CopyTextButton
             accessibilityLabel={m(msg("Copy message"))}

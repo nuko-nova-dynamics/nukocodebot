@@ -368,7 +368,7 @@ describe("Bots-first layout", () => {
     await expect.element(workers).toBeVisible();
     // Its tabs sit behind the profile.
     await expect.element(page.getByRole("tab", { name: "Activity" })).not.toBeInTheDocument();
-    await userEvent.click(workers.getByRole("button", { name: /Done/ }));
+    await userEvent.click(workers.getByRole("button", { name: /Ended/ }));
     await userEvent.click(page.getByRole("button", { name: /Rename the schema fields, Done/ }));
     await vi.waitFor(() => expect(router.state.location.pathname).toContain("worker-layout"));
     await expect.element(segment(/^Threads/)).toHaveAttribute("aria-checked", "true");
@@ -1127,7 +1127,7 @@ describe("Bots-first layout", () => {
     await using _screen = screen;
 
     const workers = page.getByRole("region", { name: "Workers" });
-    await userEvent.click(workers.getByRole("button", { name: /Done/ }));
+    await userEvent.click(workers.getByRole("button", { name: /Ended/ }));
     await expect
       .element(
         page

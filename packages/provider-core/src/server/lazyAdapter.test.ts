@@ -277,6 +277,7 @@ it.effect(
 
       const textGen = yield* makeLazyProviderTextGeneration({
         driver: DRIVER,
+        nukoIsolation: "none", // nuko:
         load: Effect.gen(function* () {
           loadAttempts += 1;
           const attempt = loadAttempts;

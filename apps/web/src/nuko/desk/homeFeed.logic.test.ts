@@ -14,6 +14,7 @@ function shell(
     readonly under?: string;
     readonly running?: string;
     readonly finishedAt?: string;
+    readonly failed?: string;
     readonly createdAt?: string;
   } = {},
 ): EnvironmentThreadShell {
@@ -54,16 +55,23 @@ function shell(
         ? null
         : {
             runId: `run-${id}`,
-            status: options.running === undefined ? "completed" : "running",
+            status:
+              options.failed !== undefined
+                ? "failed"
+                : options.running === undefined
+                  ? "completed"
+                  : "running",
             requestedAt: null,
             startedAt: options.running ?? null,
             completedAt: options.finishedAt ?? null,
             assistantMessageId: null,
           },
     runtime:
-      options.running === undefined
-        ? null
-        : { status: "running", activeRunId: `run-${id}`, activityStartedAt: options.running },
+      options.failed !== undefined
+        ? { status: "failed", lastError: options.failed }
+        : options.running === undefined
+          ? null
+          : { status: "running", activeRunId: `run-${id}`, activityStartedAt: options.running },
     source: { pendingRuntimeRequest: null },
   } as unknown as EnvironmentThreadShell;
 }
@@ -80,6 +88,20 @@ describe("Bot home's feed", () => {
       ["message", "The deploy is green."],
       ["finished", "Title done"],
     ]);
+  });
+
+  it("says a worker failed, and why, instead of calling it finished", () => {
+    const groups = groupBots([
+      shell("scout", { bot: {} }),
+      shell("broken", {
+        under: "scout",
+        finishedAt: "2026-11-01T09:00:00.000Z",
+        failed: "The upload timed out.",
+      }),
+    ]);
+    expect(
+      buildHomeFeed(groups).map((event) => [event.kind, "reason" in event && event.reason]),
+    ).toEqual([["failed", "The upload timed out."]]);
   });
 
   it("leaves out the user's own last line and caps the list", () => {

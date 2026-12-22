@@ -732,41 +732,36 @@ describe("nukoDeliverBotReply", () => {
   );
 
   // Regression for e14fee4cf8
-  it.effect(
-    "e14fee4cf8 skips a Bot it wrote to, a worker sender and a failed turn, not a refused send",
-    () => {
-      const wrote = world({
-        messages: [fromBot(chief), answer("Done.")],
-        toolCalls: [{ toolName: "t3_thread_send", input: { threadId: chief, message: "Done." } }],
-      });
-      const fromWorker = world({ messages: [fromBot(worker), answer("Done.")] });
-      const failed = world({ messages: [fromBot(chief), answer("Partway.")], status: "failed" });
-      // One provider marks the refused call failed, another completed with an error result.
-      const refused = world({
-        messages: [fromBot(chief), answer("Done.")],
-        toolCalls: [
-          {
-            toolName: "t3_thread_send",
-            status: "failed",
-            input: { threadId: chief, message: "x" },
-          },
-          {
-            toolName: "t3_thread_send",
-            input: { threadId: chief, message: "x" },
-            output: { isError: true, content: [{ type: "text", text: "Steer refused: idle." }] },
-          },
-        ],
-      });
-      return Effect.gen(function* () {
-        yield* reply(wrote.threads);
-        yield* reply(fromWorker.threads);
-        yield* reply(failed.threads);
-        yield* reply(refused.threads);
-        assert.deepStrictEqual([...wrote.sent, ...fromWorker.sent, ...failed.sent], []);
-        assert.strictEqual(refused.sent.length, 1);
-      });
-    },
-  );
+  it.effect("e14fee4cf8 skips a Bot it wrote to and a failed turn, not a refused send", () => {
+    const wrote = world({
+      messages: [fromBot(chief), answer("Done.")],
+      toolCalls: [{ toolName: "t3_thread_send", input: { threadId: chief, message: "Done." } }],
+    });
+    const failed = world({ messages: [fromBot(chief), answer("Partway.")], status: "failed" });
+    // One provider marks the refused call failed, another completed with an error result.
+    const refused = world({
+      messages: [fromBot(chief), answer("Done.")],
+      toolCalls: [
+        {
+          toolName: "t3_thread_send",
+          status: "failed",
+          input: { threadId: chief, message: "x" },
+        },
+        {
+          toolName: "t3_thread_send",
+          input: { threadId: chief, message: "x" },
+          output: { isError: true, content: [{ type: "text", text: "Steer refused: idle." }] },
+        },
+      ],
+    });
+    return Effect.gen(function* () {
+      yield* reply(wrote.threads);
+      yield* reply(failed.threads);
+      yield* reply(refused.threads);
+      assert.deepStrictEqual([...wrote.sent, ...failed.sent], []);
+      assert.strictEqual(refused.sent.length, 1);
+    });
+  });
 });
 
 describe("nukoDeliverBotReply to threads that are not Bots", () => {
@@ -848,31 +843,99 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
   });
 
   // Regression for a87c89fef1
+  it.effect("a87c89fef1 leaves a linked Bot to its watch", () => {
+    const linkedBot = world({
+      messages: [
+        fromLinked({
+          linkedSender: {
+            environmentId: mac,
+            threadId: macThread,
+            title: "Example Church",
+            nukoBot: {},
+          },
+        }),
+        answer("Done."),
+      ],
+    });
+    let calls = 0;
+    return withLinkedSender(
+      Effect.gen(function* () {
+        yield* reply(linkedBot.threads);
+        assert.strictEqual(calls, 0);
+      }),
+      () => Effect.sync(() => void (calls += 1)),
+    );
+  });
+
+  // Regression for #215
+  it.effect("#215 marks an answer whole only when nobody else asked in the turn", () => {
+    const pushed: Array<NukoLinkedBotReply> = [];
+    const text = "**Launch film:** Use the second box.\n\nAlex, your account is ready.";
+    return withLinkedSender(
+      Effect.gen(function* () {
+        yield* reply(world({ messages: [fromLinked(), answer(text)] }).threads);
+        const alexToo = { ...fromOwner, id: "message-owner-steer" };
+        yield* reply(world({ messages: [fromLinked(), alexToo, answer(text)] }).threads);
+        assert.deepStrictEqual(
+          pushed.map((sent) => sent.whole),
+          [true, undefined],
+        );
+      }),
+      (linkedReply) => Effect.sync(() => void pushed.push(linkedReply)),
+    );
+  });
+
+  // Regression for #215
   it.effect(
-    "a87c89fef1 leaves a linked Bot to its watch and the Bot's own linked worker to the Bot",
+    "#215 gives the Bot's own worker, here or on a linked machine, its written answer once",
     () => {
-      const linkedBot = world({
-        messages: [
-          fromLinked({
-            linkedSender: {
-              environmentId: mac,
-              threadId: macThread,
-              title: "Example Church",
-              nukoBot: {},
-            },
-          }),
-          answer("Done."),
+      const text = "Use the second box.";
+      const sentIt = (threadId: ThreadId, environmentId?: EnvironmentId) => ({
+        toolCalls: [
+          {
+            toolName: "t3_thread_send",
+            input: { threadId, environmentId, message: "Second box, please." },
+          },
         ],
       });
-      const ownWorker = world({ messages: [fromLinked(), answer("Done.")] });
-      let calls = 0;
+      const here = [fromBot(worker), answer(text)];
+      const there = [fromLinked(), answer(text)];
+      const pushed: Array<NukoLinkedBotReply> = [];
       return withLinkedSender(
         Effect.gen(function* () {
-          yield* reply(linkedBot.threads);
-          yield* reply(ownWorker.threads);
-          assert.strictEqual(calls, 0);
+          const local = world({ messages: here });
+          yield* reply(local.threads);
+          yield* reply(local.threads);
+          assert.deepStrictEqual(
+            local.sent.map((send) => [send.threadId, send.text]),
+            [[worker, `SH Example Health's answer to your message:\n\n${text}`]],
+          );
+          yield* reply(world({ messages: there }).threads);
+          assert.deepStrictEqual(
+            pushed.map((sent) => [sent.threadId, sent.text, sent.whole]),
+            [[macThread, `SH Example Health's answer to your message:\n\n${text}`, true]],
+          );
+
+          const alreadySent = world({ messages: here, ...sentIt(worker) });
+          yield* reply(alreadySent.threads);
+          const unwritten = world({ messages: [fromBot(worker)] });
+          yield* reply(unwritten.threads);
+          const forAlex = world({
+            messages: [fromOwner, fromBot(worker, { id: "message-steer" }), answer("Filed, Alex.")],
+          });
+          yield* reply(forAlex.threads);
+          assert.deepStrictEqual([...alreadySent.sent, ...unwritten.sent, ...forAlex.sent], []);
+          yield* reply(world({ messages: there, ...sentIt(macThread, mac) }).threads);
+          const shared = "**Launch film:** Use the second box.\n\n- Alex, your account is ready.";
+          for (const other of [
+            { ...fromOwner, id: "message-owner-steer" },
+            fromBot(chief, { id: "message-chief-steer" }),
+          ])
+            yield* reply(world({ messages: [fromLinked(), other, answer(shared)] }).threads);
+          yield* reply(world({ messages: [fromLinked()] }).threads);
+          assert.strictEqual(pushed.length, 1);
         }),
-        () => Effect.sync(() => void (calls += 1)),
+        (linkedReply) => Effect.sync(() => void pushed.push(linkedReply)),
         macThread,
       );
     },

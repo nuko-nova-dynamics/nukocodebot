@@ -1008,6 +1008,10 @@
       "types": "./src/nuko/botRoster.ts",
       "default": "./src/nuko/botRoster.ts"
     },
+    "./nuko/worker-outcome": {
+      "types": "./src/nuko/workerOutcome.ts",
+      "default": "./src/nuko/workerOutcome.ts"
+    },
     "./nuko/bot-failure": {
       "types": "./src/nuko/botFailure.ts",
       "default": "./src/nuko/botFailure.ts"

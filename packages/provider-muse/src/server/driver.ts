@@ -236,6 +236,7 @@ export const MuseDriver: ProviderDriver<
     });
     const textGeneration = yield* makeLazyProviderTextGeneration({
       driver: DRIVER_KIND,
+      nukoIsolation: "none", // nuko:
       load: Effect.promise(() => import("./textGeneration.ts")).pipe(
         Effect.flatMap(({ makeMuseTextGeneration }) =>
           makeMuseTextGeneration(effectiveConfig, {

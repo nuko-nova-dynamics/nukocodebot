@@ -20,7 +20,7 @@ import {
 } from "@t3tools/shared/nuko/chatCards";
 import * as Haptics from "expo-haptics";
 import { T, useGT } from "gt-react-native";
-import { type ReactNode, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useRef, useState, useSyncExternalStore } from "react";
 import {
   type LayoutChangeEvent,
   Platform,
@@ -165,6 +165,8 @@ export function NukoQuestionCard(props: {
   readonly environmentId: EnvironmentId;
   readonly botThreadId: ThreadId;
   readonly event: Extract<NukoBotChatEvent, { kind: "question" }>;
+  readonly wholeDraft?: boolean;
+  readonly onSomethingElse?: () => void;
 }) {
   if (props.event.draft !== undefined) {
     return (
@@ -174,6 +176,7 @@ export function NukoQuestionCard(props: {
         questionId={props.event.questionId}
         question={props.event.question}
         draft={props.event.draft}
+        wholeBody={props.wholeDraft === true}
       />
     );
   }
@@ -185,6 +188,7 @@ export function NukoQuestionCard(props: {
       question={props.event.question}
       options={props.event.options}
       multiSelect={props.event.multiSelect === true}
+      {...(props.onSomethingElse === undefined ? {} : { onSomethingElse: props.onSomethingElse })}
     />
   );
 }
@@ -196,6 +200,7 @@ function QuestionCard(props: {
   readonly question: string;
   readonly options: ReadonlyArray<NukoBotQuestionOption>;
   readonly multiSelect: boolean;
+  readonly onSomethingElse?: () => void;
 }) {
   const gt = useGT();
   // "Something else" puts the caret in the message box so typed words answer this card.
@@ -220,6 +225,7 @@ function QuestionCard(props: {
     botChatEnvironment.dismissQuestion.permissionAtom(props.environmentId),
   );
   const [busy, setBusy] = useState(false);
+  const sending = useRef(false);
   const listed = state?.questions?.find((q) => q.questionId === props.questionId);
   // The live state lists the newest answered cards only; an older one reads its own.
   const older = useEnvironmentQuery(
@@ -238,6 +244,8 @@ function QuestionCard(props: {
     nukoQuestionTicks.get(props.questionId),
   );
   const send = (picked: NukoBotQuestionAnswer) => {
+    if (sending.current) return;
+    sending.current = true;
     setBusy(true);
     void answer({
       environmentId: props.environmentId,
@@ -263,7 +271,10 @@ function QuestionCard(props: {
             : Haptics.NotificationFeedbackType.Error,
         );
       })
-      .finally(() => setBusy(false));
+      .finally(() => {
+        sending.current = false;
+        setBusy(false);
+      });
   };
   const pick = (option: number) => {
     void Haptics.selectionAsync();
@@ -361,23 +372,25 @@ function QuestionCard(props: {
           label={somethingElse}
           muted
           disabled={!canOperate}
-          {...(open && composer !== null
-            ? {
-                onPick: () => {
-                  const key = scopedThreadKey(props.environmentId, props.botThreadId);
-                  setChoice(key, { kind: "card", questionId: props.questionId });
-                  // Words already in the message box now answer this card.
-                  setComposerDraftNukoAnswer(key, {
-                    kind: "question",
-                    questionId: props.questionId,
-                    question: props.question,
-                    explicit: true,
-                  });
-                  // The tap's own end can take focus back; focus on the next frame, after it.
-                  requestAnimationFrame(() => composer.editorRef.current?.focus());
-                },
-              }
-            : {})}
+          {...(open && props.onSomethingElse !== undefined
+            ? { onPick: props.onSomethingElse }
+            : open && composer !== null
+              ? {
+                  onPick: () => {
+                    const key = scopedThreadKey(props.environmentId, props.botThreadId);
+                    setChoice(key, { kind: "card", questionId: props.questionId });
+                    // Words already in the message box now answer this card.
+                    setComposerDraftNukoAnswer(key, {
+                      kind: "question",
+                      questionId: props.questionId,
+                      question: props.question,
+                      explicit: true,
+                    });
+                    // The tap's own end can take focus back; focus on the next frame, after it.
+                    requestAnimationFrame(() => composer.editorRef.current?.focus());
+                  },
+                }
+              : {})}
         >
           <Text className="font-sans text-[15px] text-foreground-muted">{somethingElse}</Text>
         </OptionRow>

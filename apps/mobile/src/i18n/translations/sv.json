@@ -15255,7 +15255,10 @@
   "816ef1d3aed6f78b": "Hur du vill att Bot ska arbeta.",
   "5d70d8f4b4a9f151": "Anteckningar",
   "8aee23987f89a680": "Ny anteckning",
-  "6ec30ce0d6ff3436": ["Klara · ", ["count"]],
+  "ecb183a1c608add7": "Ended",
+  "1769417df58dd477": ["Ended (", ["count"], ")"],
+  "bcfdb45e93f05515": "Failed",
+  "8da00e1c0c4010be": ["Failed: ", ["reason"]],
   "1208b38c79edb762": ["Tools: ", ["names"]],
   "cce49a6819116ac9": "Redigera anteckning",
   "58946ec66c244662": "Ge anteckningen en titel.",
@@ -15717,6 +15720,7 @@
   "4215d54c1a995c2e": "Besvarad",
   "13f4de901c1a54e6": "Ditt svar nådde inte boten.",
   "e66340293d61c040": "Skicka igen",
+  "aa7365d03218cd33": "Dismiss",
   "4bd8ae105f92e834": "En fil laddades inte upp. Ta bort den för att skicka.",
   "263139b18958d976": "Laddar upp filer",
   "f8ab63a41b6131a6": "Ditt svar skickades till boten.",
@@ -15930,6 +15934,16 @@
       }
     ]
   ],
+  "eb4331902d895b04": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Worker failed",
+        "other": [["count"], " workers failed"]
+      }
+    ]
+  ],
   "4232d46be6c70c39": ["Du: ", ["text"]],
   "96d9ec7c52e6d56d": "Stoppad. Öppna chatten för att se vad som misslyckades.",
   "2f168900c4f4007b": [["name"], " arbetar…"],
@@ -15975,6 +15989,7 @@
   "995bde0f4c631d87": "Döljer sektionens Bots.",
   "37218b887422b855": "Visar sektionens Bot. Håll ned för mer.",
   "a7eac65414d6c7b1": "Döljer sektionens Bot. Håll ned för mer.",
+  "cf4f298e320aef39": "Answered",
   "669a5b69611c8546": "Trådar",
   "c30cb67979e08474": "Kodtrådar som du startar med skrivknappen visas här.",
   "11b39d76dab0b8e3": "Bottar",
@@ -16032,6 +16047,7 @@
   "881bfe32d590a89b": "Väntar på avregistrering",
   "7d2be6d6a4d008e3": "Notiser kan fortfarande komma tills den här iPhonen har avregistrerats.",
   "c13666e0c9dc13b6": "Det här ärendet väntar inte längre på ditt svar.",
+  "bb14f3690a6eaf94": "Show the newer one",
   "79759058ff45fea1": "Öppna chatten för att granska ärendet.",
   "ffcfc3d5389fdadb": "Öppna chatt",
   "a5fa15aff094ebb7": "Nuko kunde inte nå den här miljön.",

@@ -15443,7 +15443,10 @@
   "816ef1d3aed6f78b": "Wie der Bot arbeiten soll.",
   "5d70d8f4b4a9f151": "Notizen",
   "8aee23987f89a680": "Neue Notiz",
-  "6ec30ce0d6ff3436": ["Erledigt · ", ["count"]],
+  "ecb183a1c608add7": "Ended",
+  "1769417df58dd477": ["Ended (", ["count"], ")"],
+  "bcfdb45e93f05515": "Failed",
+  "8da00e1c0c4010be": ["Failed: ", ["reason"]],
   "1208b38c79edb762": ["Tools: ", ["names"]],
   "cce49a6819116ac9": "Notiz bearbeiten",
   "58946ec66c244662": "Gib der Notiz einen Titel.",
@@ -15907,6 +15910,7 @@
   "4215d54c1a995c2e": "Beantwortet",
   "13f4de901c1a54e6": "Deine Antwort hat den Bot nicht erreicht.",
   "e66340293d61c040": "Erneut senden",
+  "aa7365d03218cd33": "Dismiss",
   "4bd8ae105f92e834": "Eine Datei wurde nicht hochgeladen. Entferne sie, um zu senden.",
   "263139b18958d976": "Dateien werden hochgeladen",
   "f8ab63a41b6131a6": "Deine Antwort ist beim Bot.",
@@ -16120,6 +16124,16 @@
       }
     ]
   ],
+  "eb4331902d895b04": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Worker failed",
+        "other": [["count"], " workers failed"]
+      }
+    ]
+  ],
   "4232d46be6c70c39": ["Du: ", ["text"]],
   "96d9ec7c52e6d56d": "Gestoppt. Öffne den Chat, um zu sehen, was fehlgeschlagen ist.",
   "2f168900c4f4007b": [["name"], " arbeitet…"],
@@ -16165,6 +16179,7 @@
   "995bde0f4c631d87": "Blendet die Bots des Bereichs aus.",
   "37218b887422b855": "Zeigt die Bots des Abschnitts. Halten für mehr.",
   "a7eac65414d6c7b1": "Blendet die Bots des Abschnitts aus. Halten für mehr.",
+  "cf4f298e320aef39": "Answered",
   "669a5b69611c8546": "Threads",
   "c30cb67979e08474": "Coding-Threads, die du mit der Schaltfläche zum Verfassen startest, erscheinen hier.",
   "11b39d76dab0b8e3": "Bots",
@@ -16222,6 +16237,7 @@
   "881bfe32d590a89b": "Abmeldung ausstehend",
   "7d2be6d6a4d008e3": "Mitteilungen können weiterhin ankommen, bis dieses iPhone abgemeldet ist.",
   "c13666e0c9dc13b6": "Dieser Eintrag wartet nicht mehr auf dich.",
+  "bb14f3690a6eaf94": "Show the newer one",
   "79759058ff45fea1": "Öffne den Chat, um diesen Eintrag zu prüfen.",
   "ffcfc3d5389fdadb": "Chat öffnen",
   "a5fa15aff094ebb7": "Nuko konnte diese Umgebung nicht erreichen.",

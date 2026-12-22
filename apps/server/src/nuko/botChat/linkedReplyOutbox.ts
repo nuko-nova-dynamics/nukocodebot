@@ -19,6 +19,7 @@ const Entry = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
   text: Schema.String,
+  whole: Schema.optional(Schema.Boolean),
   requestId: Schema.String,
   firstAt: Schema.Number,
   attempts: Schema.Number,
