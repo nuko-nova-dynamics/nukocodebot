@@ -7,7 +7,7 @@ const card = (extra: Record<string, unknown>) =>
   ({
     questionId: "q",
     question: "Which of these should I stop reporting?",
-    options: ["Weather (Recommended)", "Store ranking"],
+    options: [{ label: "Weather (Recommended)" }, { label: "Store ranking" }],
     createdAt: "2026-12-01T10:00:00.000Z",
     status: "answered",
     answer: null,
