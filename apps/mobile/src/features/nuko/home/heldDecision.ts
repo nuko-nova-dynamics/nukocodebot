@@ -46,12 +46,24 @@ export function heldApproval<Approval extends { readonly requestId: RuntimeReque
   return pending.approvals.find((approval) => approval.requestId === held.requestId) ?? "gone";
 }
 
+const answersInPlace = (held: HeldDecision) =>
+  held.request !== null || held.item.questionId !== undefined;
+
+export function openedInRow(
+  opened: HeldDecision | null,
+  listed: Item,
+  open: boolean,
+): HeldDecision | null {
+  const current = holdDecision(listed);
+  if (!answersInPlace(current)) return null;
+  return opened ?? (open ? current : null);
+}
+
 export function heldInRow(
   opened: HeldDecision | null,
   listed: Item,
 ): { readonly shown: HeldDecision; readonly newer: HeldDecision | null } {
   const current = holdDecision(listed);
-  const answersHere = current.request !== null || current.item.questionId !== undefined;
-  if (opened === null || !answersHere) return { shown: current, newer: null };
+  if (opened === null) return { shown: current, newer: null };
   return { shown: opened, newer: current.id === opened.id ? null : current };
 }

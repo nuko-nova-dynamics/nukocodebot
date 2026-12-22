@@ -29,7 +29,7 @@ import {
 } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { questionsWaitingAtom } from "./botChat/botChatState";
-import { type HeldDecision, heldInRow } from "./home/heldDecision";
+import { type HeldDecision, heldInRow, openedInRow } from "./home/heldDecision";
 import { nukoDecidesInPlace, NukoDecision } from "./home/NukoDecision";
 import { routineApprovalsAtom } from "./routines/routinesState";
 
@@ -99,8 +99,9 @@ export function NeedsYouRow(props: {
   const gt = useGT();
   const appearance = botRowAppearance(props.pane, false);
   const [opened, setOpened] = useState<HeldDecision | null>(null);
-  const { shown: held, newer } = heldInRow(opened, props.item);
-  if (opened === null ? props.open : opened !== held) setOpened(opened === null ? held : null);
+  const nowOpened = openedInRow(opened, props.item, props.open);
+  if (nowOpened !== opened) setOpened(nowOpened);
+  const { shown: held, newer } = heldInRow(nowOpened, props.item);
   const { item } = held;
   const { bot, worker, kind } = item;
   const detail = item.answerFailed // nuko: a card's answer that did not reach the Bot

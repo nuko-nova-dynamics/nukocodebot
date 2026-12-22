@@ -3,7 +3,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { heldApproval, heldInRow, holdDecision } from "./heldDecision";
+import { heldApproval, heldInRow, holdDecision, openedInRow } from "./heldDecision";
 
 type Item = NukoNeedsYouItem<EnvironmentThreadShell>;
 
@@ -65,7 +65,14 @@ describe("a decision held in its row", () => {
   it("lets go when the row comes to stand for something answered elsewhere", () => {
     const opened = holdDecision(waiting(older));
     const step = waiting(older, { kind: "action", waitingOn: "Sign in to the bank" });
-    expect(heldInRow(opened, step).shown.item).toBe(step);
-    expect(heldInRow(opened, step).newer).toBeNull();
+    expect(openedInRow(opened, step, false)).toBeNull();
+  });
+
+  it("settles after one step, also for a question opened from its notification", () => {
+    const fromNotification = waiting(older, { kind: "question" });
+    expect(openedInRow(null, fromNotification, true)).toBeNull();
+    const opened = openedInRow(null, waiting(older), true);
+    expect(openedInRow(opened, waiting(older), true)).toBe(opened);
+    expect(openedInRow(opened, waiting(newer), false)).toBe(opened);
   });
 });
