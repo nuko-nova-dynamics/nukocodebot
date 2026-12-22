@@ -207,6 +207,7 @@ function NewConnectDeviceWatcher(props: {
       }
       return;
     }
+    // nuko: one queue for every alert
     deviceAlerts.offer([
       { pairingLinkId: `${props.environmentId}:${newest}`, environmentId: props.environmentId },
     ]);
