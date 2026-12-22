@@ -12567,21 +12567,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         ) {
           const startsSkill = flavor.nukoStartsSkill;
           if (startsSkill === undefined) return blocks;
-          const files = blocks.flatMap((block) =>
-            block.type === "resource" && "text" in block.resource ? [block.resource.text] : [],
-          );
-          yield* nukoInertText(sessionId, [...varying, ...files].join("\n"), NUKO_NOTHING_AUTHORED);
+          yield* nukoInertText(sessionId, varying.join("\n"), NUKO_NOTHING_AUTHORED);
           const commands = (yield* SubscriptionRef.get(nukoSessionCommands)).get(sessionId);
           const inert = (added: string) =>
             nukoInertSkills(added, NUKO_NOTHING_AUTHORED, startsSkill(commands));
+          // An attached file stays byte for byte: agy 1.6.1 starts no command found inside one.
           return blocks.map((block): EffectAcpSchema.ContentBlock => {
-            if (block.type === "text") {
-              const [before, own, after] = nukoSplitAround(block.text, authored);
-              return { ...block, text: inert(before) + own + inert(after) };
-            }
-            return block.type === "resource" && "text" in block.resource
-              ? { ...block, resource: { ...block.resource, text: inert(block.resource.text) } }
-              : block;
+            if (block.type !== "text") return block;
+            const [before, own, after] = nukoSplitAround(block.text, authored);
+            return { ...block, text: inert(before) + own + inert(after) };
           });
         });
         const nukoSteerText = (steer: ProviderAdapter.ProviderAdapterSteerInput, full: string) =>

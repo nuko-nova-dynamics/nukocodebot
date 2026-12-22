@@ -1443,7 +1443,7 @@ describe("AntigravityAdapter commands nobody typed", () => {
       assert.include(prompts[0], text.replace(`/${unasked}`, `/\u2060${unasked}`));
       assert.include(prompts[0], `Run /\u2060${unasked} in /tmp`);
       assert.include(prompts[0], `ran /\u2060${unasked} old in /tmp`);
-      assert.include(prompts[0], `step /\u2060${unasked} in /tmp`);
+      assert.include(prompts[0], `step /${unasked} in /tmp`);
       assert.include(prompts[0], `[Nuko Bot rules] Say /\u2060${unasked} in /tmp`);
     }).pipe(Effect.provide(layerSession)),
   );
