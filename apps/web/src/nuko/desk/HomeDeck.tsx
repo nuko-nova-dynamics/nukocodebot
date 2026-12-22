@@ -91,6 +91,7 @@ function focusByLetter(event: KeyboardEvent<HTMLElement>) {
 function DecisionCard(props: {
   kind: DeskCardItem["kind"];
   settled: boolean;
+  followed: boolean;
   label: string;
   onShown: (card: HTMLElement) => void;
   children: ReactNode;
@@ -107,7 +108,8 @@ function DecisionCard(props: {
       inert={props.settled}
       onKeyDown={focusByLetter}
       onClickCapture={(event: MouseEvent) => {
-        if (event.detail === 0 || event.timeStamp - shownAt > HOME_TAP_GUARD_MS) return;
+        if (!props.followed || event.detail === 0) return;
+        if (event.timeStamp - shownAt > HOME_TAP_GUARD_MS) return;
         event.preventDefault();
         event.stopPropagation();
       }}
@@ -147,6 +149,7 @@ export function HomeDeck(props: { deck: HomeDeckState }) {
   const { waiting, held, settle } = props.deck;
   const focusNext = useRef(false);
   const [shown, setShown] = useState<string | null>(null);
+  const [moved, setMoved] = useState(false);
   const find = (key: string | null) => waiting.find((item) => deskDecisionKey(item) === key);
   const open = held ?? find(chosen) ?? find(shown) ?? waiting[0];
   const rest = waiting.filter((item) => item !== open);
@@ -154,6 +157,7 @@ export function HomeDeck(props: { deck: HomeDeckState }) {
   if (decision !== shown) setShown(decision);
   const moveOn = (update: () => void) => {
     focusNext.current = true;
+    setMoved(true);
     moveDeck("aside", update);
   };
   const work = open?.worker?.title ?? open?.work?.title ?? open?.routine?.title ?? null;
@@ -184,6 +188,7 @@ export function HomeDeck(props: { deck: HomeDeckState }) {
           })`Decision for ${{ name: open.bot.title }}`}
           kind={open.kind}
           settled={held !== null}
+          followed={moved}
         >
           <header className="flex min-w-0 items-center gap-3">
             <span className="min-w-0 flex-1">
@@ -205,6 +210,7 @@ export function HomeDeck(props: { deck: HomeDeckState }) {
             onOpen={openThread}
             onResolved={(label) => {
               focusNext.current = true;
+              setMoved(true);
               settle(open, label);
             }}
             footer={

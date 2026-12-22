@@ -142,9 +142,7 @@ export function HomeBotSection(props: {
   if (props.hidden || (props.rows.length === 0 && newBotEnvironmentId === null)) return null;
   return (
     <View>
-      {botsFirst ? (
-        <NukoPhoneHome pane={props.pane} onSelect={props.onSelectBot} />
-      ) : null}
+      {botsFirst ? <NukoPhoneHome pane={props.pane} onSelect={props.onSelectBot} /> : null}
       <NukoBotRoster
         rows={props.rows}
         pane={props.pane}

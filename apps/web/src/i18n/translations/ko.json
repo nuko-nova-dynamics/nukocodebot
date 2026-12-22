@@ -23669,6 +23669,7 @@
   "17894372adb439a9": "규칙 추가",
   "a34e3943096fcdfd": "설정을 변경할 수 있는 기기만 규칙을 추가하거나 편집할 수 있습니다.",
   "721e2bfd10f8bd14": "승인 규칙을 업데이트하지 못했습니다",
+  "e2cddb8992fe0309": "Recommended",
   "4bd91fe7a9ced9c6": "Saved to memory",
   "c57dada4c69c8cc2": ["Suggestion from ", ["name"]],
   "cbac6a59ac4d66d2": "Changes to its instructions",
@@ -24050,6 +24051,7 @@
   "8023339b50b840a9": ["질문: ", ["question"]],
   "7fe71aca8a6f731a": "질문 닫기",
   "36b4db9a66848337": "Dismiss",
+  "cd42349c1ff887e4": "Something else",
   "13ef0f12bf2c7b9a": ["Answered by ", ["name"]],
   "0db63416fa1a188e": ["Answered by ", ["name"], ". Waiting for the Bot."],
   "1bbca67735093132": [["name"], "'s answer did not reach the Bot."],
@@ -24189,16 +24191,6 @@
       }
     ]
   ],
-  "7f4e1a520bf41973": "실행 중인 워커가 없습니다.",
-  "ce6aea161c6944c1": [
-    [
-      "count",
-      "plural",
-      {
-        "other": ["워커 ", ["count"], "개가 실행 중입니다."]
-      }
-    ]
-  ],
   "b69b776e2ea82a64": [["name"], "에게 보내지 못했습니다"],
   "92403d398e73b3ef": [["name"], "에게 메시지"],
   "3c1b66a2c683daa3": "보내기",
@@ -24206,17 +24198,19 @@
   "5b1b77c1ccb409d8": ["이제 ", ["previous"], "이(가) 아니라 ", ["name"], "에게 보내집니다."],
   "9052ba265117e4c0": [["name"], "에게 보내기"],
   "d9a65df12368f472": [["name"], ", 확인 필요 ", ["count"], "건"],
-  "7b095dc4fe960a03": [["title"], " 완료"],
-  "c7a2198ca8d269b4": ["Failed: ", ["title"]],
-  "ce973128d75935f6": ["Stopped ", ["title"]],
-  "b390d301bd6f98f3": [["title"], " 시작"],
   "c217dc5d1a28d92c": "홈",
   "420495e182c8f41c": [["name"], "에게 메시지"],
   "137bdeba9d9fb504": "아직 Bot이 없습니다",
   "79883c3019d76eec": "Bot은 나와 채팅하고 대신 스레드를 실행합니다. 시작하려면 하나 만드세요.",
-  "c7db85f39cf0644e": "다음 결정이 필요하면 Bot이 여기로 가져옵니다.",
+  "6c032f5255007ee0": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " brings the next decision here. You can close this window."
+  ],
   "b6363a52eb8619d8": "Bot",
-  "41557df2d71f4807": "최근 활동",
+  "ca8993637e579d9c": "Skipped",
   "ce97bf46c897b503": [["title"], "이(가) 입력을 기다립니다"],
   "eb535a7c68d647a0": "지시 사항 변경을 제안합니다",
   "cb1114b72cd05d06": "이 명령을 실행할까요?",
@@ -24228,6 +24222,7 @@
   "1d14756c198f2f4b": "거부됨",
   "8e4dcfa37c997fac": "닫힘",
   "8a1ae8e114974461": "닫기",
+  "b62f112a3b0d75ae": [["name"], ": ", ["answer"]],
   "1cfa1348897a7559": [["name"], "에게 답변함"],
   "1559d08dd752146e": "다시 보냄",
   "d9802316d50bf810": "오래됨: 지시 사항이 바뀌었습니다",
@@ -24235,6 +24230,8 @@
   "c842ad1c82fba522": "나중에",
   "ef82e97e915dc485": "채팅 열기",
   "a79ed0a130d1c8ec": "스레드 열기",
+  "b476d1179972a3b5": ["Approved to send to ", ["to"]],
+  "1e255c72c862fb6b": "Discarded",
   "6b67d75d1ab8e512": [
     "받는 사람: ",
     {
@@ -24255,6 +24252,14 @@
   "6830f355054728df": "뒤로",
   "dca9524a6b823630": "이 답변에는 채팅에 첨부 파일이 있습니다. 채팅에서 보내세요.",
   "d18cf680ff3692ff": "더 이상 답변을 받을 수 없습니다. 이유는 채팅에서 확인하세요.",
+  "557302853a6fc25b": ["Show all ", ["count"]],
+  "3dbf976cba995c46": "Try again.",
+  "d4606e5a6f10b69d": [["name"], " is on it"],
+  "2e84de87cad7ede1": ["Clear ", ["title"]],
+  "e81d7b3dc6deb6e0": "No activity for a while",
+  "e3ad423ac0e70b69": "It stopped without saying why.",
+  "d7a50097f2281587": "Trying again",
+  "f8a2eb20191404d7": "Went wrong",
   "ec71cad63a8c1070": "글래스",
   "429439bf4bb0264b": "프리셋을 고른 뒤 원하는 대로 바꾸세요. 이 기기에 저장됩니다.",
   "d764368f0faeeb7f": "프리셋",
@@ -24285,6 +24290,9 @@
   "fbe03f1483cba4b3": ["모두 보기 (", ["count"], ")"],
   "5a06944b3cd8eb05": "멈춤",
   "622a159ad0eabdcb": "실행 중",
+  "712923861780e8df": "Finished today",
+  "cdd7b3c52b50c2c9": ["Decision for ", ["name"]],
+  "bcd5040ceae8f129": "Skip for now",
   "07666d7c51844529": "메인",
   "191733cdbbea0571": "더 보기",
   "d654e0bcbe068dc1": "보기",

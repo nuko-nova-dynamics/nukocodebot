@@ -1081,7 +1081,9 @@ describe("Bots-first layout", () => {
     // Scout's question is the one decision on Home; Remi's message is not a second.
     await expect.element(page.getByRole("heading", { name: "One thing needs you." })).toBeVisible();
     await expect.element(openDecision("Scout")).toBeVisible();
-    await expect.element(page.getByRole("list", { name: "Waiting" })).not.toBeInTheDocument();
+    const waiting = page.getByRole("list", { name: "Waiting" });
+    await expect.element(waiting.getByRole("button", { name: /Scout/ })).toBeVisible();
+    expect(waiting.getByRole("listitem").elements()).toHaveLength(1);
     await expect.element(page.getByRole("button", { name: "Home, 1 need you" })).toBeVisible();
     const unreadRemi = page
       .getByRole("region", { name: "Bots" })

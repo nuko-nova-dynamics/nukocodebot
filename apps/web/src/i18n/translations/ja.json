@@ -23826,6 +23826,7 @@
   "17894372adb439a9": "ルールを追加",
   "a34e3943096fcdfd": "ルールを追加・編集できるのは、設定を変更できるデバイスだけです。",
   "721e2bfd10f8bd14": "承認ルールを更新できませんでした",
+  "e2cddb8992fe0309": "Recommended",
   "4bd91fe7a9ced9c6": "Saved to memory",
   "c57dada4c69c8cc2": ["Suggestion from ", ["name"]],
   "cbac6a59ac4d66d2": "Changes to its instructions",
@@ -24207,6 +24208,7 @@
   "8023339b50b840a9": ["質問: ", ["question"]],
   "7fe71aca8a6f731a": "質問を閉じる",
   "36b4db9a66848337": "Dismiss",
+  "cd42349c1ff887e4": "Something else",
   "13ef0f12bf2c7b9a": ["Answered by ", ["name"]],
   "0db63416fa1a188e": ["Answered by ", ["name"], ". Waiting for the Bot."],
   "1bbca67735093132": [["name"], "'s answer did not reach the Bot."],
@@ -24346,16 +24348,6 @@
       }
     ]
   ],
-  "7f4e1a520bf41973": "実行中のワーカーはありません。",
-  "ce6aea161c6944c1": [
-    [
-      "count",
-      "plural",
-      {
-        "other": ["ワーカーが ", ["count"], " 件実行中です。"]
-      }
-    ]
-  ],
   "b69b776e2ea82a64": [["name"], " に送信できませんでした"],
   "92403d398e73b3ef": [["name"], " にメッセージ"],
   "3c1b66a2c683daa3": "送信",
@@ -24363,17 +24355,19 @@
   "5b1b77c1ccb409d8": ["この内容は ", ["previous"], " ではなく ", ["name"], " に送られます。"],
   "9052ba265117e4c0": [["name"], " に送信"],
   "d9a65df12368f472": [["name"], "、要対応 ", ["count"], " 件"],
-  "7b095dc4fe960a03": [["title"], " を完了"],
-  "c7a2198ca8d269b4": ["Failed: ", ["title"]],
-  "ce973128d75935f6": ["Stopped ", ["title"]],
-  "b390d301bd6f98f3": [["title"], " を開始"],
   "c217dc5d1a28d92c": "ホーム",
   "420495e182c8f41c": [["name"], " にメッセージ"],
   "137bdeba9d9fb504": "まだ Bot がありません",
   "79883c3019d76eec": "Bot はあなたとチャットし、代わりにスレッドを実行します。まず 1 つ作成してください。",
-  "c7db85f39cf0644e": "次の判断が必要になると Bot がここに届けます。",
+  "6c032f5255007ee0": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " brings the next decision here. You can close this window."
+  ],
   "b6363a52eb8619d8": "Bot",
-  "41557df2d71f4807": "最近の動き",
+  "ca8993637e579d9c": "Skipped",
   "ce97bf46c897b503": [["title"], " があなたの入力を待っています"],
   "eb535a7c68d647a0": "指示の変更を提案しています",
   "cb1114b72cd05d06": "このコマンドを実行しますか？",
@@ -24385,6 +24379,7 @@
   "1d14756c198f2f4b": "拒否済み",
   "8e4dcfa37c997fac": "閉じました",
   "8a1ae8e114974461": "閉じる",
+  "b62f112a3b0d75ae": [["name"], ": ", ["answer"]],
   "1cfa1348897a7559": [["name"], " に回答しました"],
   "1559d08dd752146e": "再送信しました",
   "d9802316d50bf810": "古くなりました: 指示が変更されました",
@@ -24392,6 +24387,8 @@
   "c842ad1c82fba522": "今はしない",
   "ef82e97e915dc485": "チャットを開く",
   "a79ed0a130d1c8ec": "スレッドを開く",
+  "b476d1179972a3b5": ["Approved to send to ", ["to"]],
+  "1e255c72c862fb6b": "Discarded",
   "6b67d75d1ab8e512": [
     "宛先: ",
     {
@@ -24412,6 +24409,14 @@
   "6830f355054728df": "戻る",
   "dca9524a6b823630": "この回答にはチャット内に添付ファイルがあります。チャットから送信してください。",
   "d18cf680ff3692ff": "回答を受け付けられなくなりました。理由はチャットで確認してください。",
+  "557302853a6fc25b": ["Show all ", ["count"]],
+  "3dbf976cba995c46": "Try again.",
+  "d4606e5a6f10b69d": [["name"], " is on it"],
+  "2e84de87cad7ede1": ["Clear ", ["title"]],
+  "e81d7b3dc6deb6e0": "No activity for a while",
+  "e3ad423ac0e70b69": "It stopped without saying why.",
+  "d7a50097f2281587": "Trying again",
+  "f8a2eb20191404d7": "Went wrong",
   "ec71cad63a8c1070": "ガラス",
   "429439bf4bb0264b": "プリセットを選んで、好みに調整できます。このデバイスに保存されます。",
   "d764368f0faeeb7f": "プリセット",
@@ -24442,6 +24447,9 @@
   "fbe03f1483cba4b3": ["すべて表示 (", ["count"], ")"],
   "5a06944b3cd8eb05": "停滞中",
   "622a159ad0eabdcb": "実行中",
+  "712923861780e8df": "Finished today",
+  "cdd7b3c52b50c2c9": ["Decision for ", ["name"]],
+  "bcd5040ceae8f129": "Skip for now",
   "07666d7c51844529": "メイン",
   "191733cdbbea0571": "その他",
   "d654e0bcbe068dc1": "表示",
