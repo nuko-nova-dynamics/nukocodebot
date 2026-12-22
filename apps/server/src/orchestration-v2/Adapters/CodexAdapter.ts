@@ -4862,10 +4862,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             .request("skills/list", cwd === null ? {} : { cwds: [cwd] })
             .pipe(
               Effect.timeout("10 seconds"),
-              Effect.map(
-                ({ data }) =>
-                  new Set(data.flatMap((e) => e.skills.flatMap((s) => [s.name, s.path]))),
-              ),
+              Effect.map(({ data }) => data.flatMap((entry) => entry.skills)),
               Effect.orElseSucceed(() => null),
             );
           return nukoInertSkills(
@@ -4874,8 +4871,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             (name, sigil, link) =>
               sigil === "$" &&
               (skills === null ||
-                skills.has(name) ||
-                (link !== undefined && skills.has(link.replace(/^skill:\/\//, "")))),
+                skills.some(
+                  (skill) => skill.name === name || skill.path === link?.replace(/^skill:\/\//, ""),
+                )),
           );
         });
 

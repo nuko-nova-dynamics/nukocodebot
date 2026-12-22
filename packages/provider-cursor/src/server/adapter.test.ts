@@ -1,5 +1,11 @@
 // oxlint-disable effecttsgo/node-builtin-import -- A loopback fake of Cursor's backend drives the real SDK.
-import { NUKO_PLAIN_TEXT, nukoCapturedWindow } from "@t3tools/provider-testing/adapterHarness"; // nuko:
+import {
+  NUKO_PLAIN_TEXT,
+  NUKO_SHORT_TURNS,
+  nukoCapturedWindow,
+  nukoHoldsOwnText,
+  nukoLiveMentions,
+} from "@t3tools/provider-testing/adapterHarness"; // nuko:
 import * as NodeHttp from "node:http";
 
 import { Agent, type InteractionUpdate } from "@cursor/sdk";
@@ -2391,6 +2397,48 @@ describe("CursorAdapter", () => {
 
         yield* turn.interrupt();
         assert.equal(cancelled, 1);
+      }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
+  it.effect.each(NUKO_SHORT_TURNS)(
+    "starts only what the author typed among added commands and a replayed request, turn $id: $message",
+    ({ id, message, text, options }) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sent: Array<string> = [];
+        const { workspace, thread } = yield* openCursorHarness({
+          agentId: "native-cursor-short",
+          onSend: Effect.fnUntraced(function* ({ agentId, input }) {
+            sent.push(typeof input.message === "string" ? input.message : input.message.text);
+            const id = `native-cursor-short-${sent.length}`;
+            const done = yield* Deferred.make<ReturnType<typeof cursorRunResult>>();
+            return {
+              agentId,
+              runId: id,
+              wait: Deferred.await(done),
+              cancel: Deferred.succeed(done, cursorRunResult("cancelled", { id })),
+            };
+          }),
+        });
+        for (const name of ["goal", "plan"]) {
+          const dir = path.join(workspace, ".cursor", "skills", name);
+          yield* fileSystem.makeDirectory(dir, { recursive: true });
+          yield* fileSystem.writeFileString(path.join(dir, "SKILL.md"), `# ${name}\nGo.`);
+        }
+        const stopped = yield* thread.startTurn("Earlier: $goal go and /plan a", {
+          nukoTypedSkills: ["$goal", "/plan"],
+        });
+        yield* stopped.awaitStarted();
+        yield* stopped.interrupt();
+        yield* stopped.awaitTerminal();
+
+        yield* thread.startTurn(text, options);
+        assert.include(sent[1], "Earlier: /\u2060goal go and /\u2060plan a");
+        assert.include(sent[1], `Rules ${id}: Run /\u2060goal go`);
+        const own = message.replaceAll(/\$(goal|plan)/gu, "/$1");
+        assert.isTrue(nukoHoldsOwnText(sent[1]!, own), sent[1]);
+        assert.deepEqual(nukoLiveMentions(sent[1]!, "/$"), nukoLiveMentions(message, "/$"));
       }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 

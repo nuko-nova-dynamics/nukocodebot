@@ -3975,6 +3975,43 @@ describe("PiAdapter", () => {
   );
 
   piTest(
+    "starts only what the author typed among added commands",
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi({
+        override: (request, response) =>
+          Effect.succeed(
+            request["type"] === "get_commands"
+              ? {
+                  ...response,
+                  data: {
+                    commands: ["goal", "plan"].map((n) => ({
+                      name: `skill:${n}`,
+                      source: "skill",
+                    })),
+                  },
+                }
+              : response,
+          ),
+      });
+      const { thread } = yield* openPi({ fake });
+      const turn = yield* beginTurn(thread, fake);
+      for (const { id, message, text, options } of AdapterHarness.NUKO_SHORT_TURNS) {
+        yield* turn.steer(text, {
+          nukoTypedSkills: options.nukoTypedSkills,
+          nukoAddedLength: options.nukoAddedLength,
+        });
+        const sent = String((yield* fake.takeRequest("prompt"))["message"]);
+        assert.isTrue(AdapterHarness.nukoHoldsOwnText(sent, message), sent);
+        assert.deepEqual(
+          AdapterHarness.nukoLiveMentions(sent, "$"),
+          AdapterHarness.nukoLiveMentions(message, "$"),
+          `live in steer ${id}: ${JSON.stringify(text)}`,
+        );
+      }
+    }),
+  );
+
+  piTest(
     "delivers a steer sent during in-turn compaction once it ends",
     Effect.gen(function* () {
       const { fake, harness, thread } = yield* openPi();

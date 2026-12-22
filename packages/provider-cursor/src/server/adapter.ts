@@ -74,7 +74,6 @@ import {
   NUKO_NOTHING_AUTHORED,
   type NukoAuthoredMentions,
   nukoInertSkills,
-  nukoSplitAround,
 } from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -3090,6 +3089,13 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             turnInput.runtimePolicy.cwd ?? undefined,
             turnInput.message,
           );
+          // nuko: text this adapter adds is filtered piece by piece, before it joins the message.
+          const nukoInertAdded = (added: string) =>
+            resolveCursorSkillText(
+              added,
+              turnInput.runtimePolicy.cwd ?? undefined,
+              NUKO_NOTHING_AUTHORED,
+            );
           const newText = t3OrchestrationPrompt({
             prompt: nukoMessageText,
             hasT3Mcp: mcpServers !== undefined,
@@ -3101,13 +3107,16 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             providerInstructions: CURSOR_BACKGROUND_WAIT_INSTRUCTIONS,
             providerInstructionsDelivered: delivered.backgroundWait,
             // nuko: a Bot's rules, tracked apart from the orchestration text.
-            nukoSessionInstructions: turnInput.nukoSessionInstructions,
+            nukoSessionInstructions:
+              turnInput.nukoSessionInstructions === undefined
+                ? undefined
+                : yield* nukoInertAdded(turnInput.nukoSessionInstructions),
             nukoSessionInstructionsDelivered: delivered.nukoRules === true,
           });
           const userText =
             interrupted === undefined
               ? newText
-              : `Your previous turn was interrupted and is missing from your history. Some of its work may already be done. Its request was:\n\n${interrupted}\n\nThe new message, which may continue or change that request:\n\n${newText}`;
+              : `Your previous turn was interrupted and is missing from your history. Some of its work may already be done. Its request was:\n\n${yield* nukoInertAdded(interrupted)}\n\nThe new message, which may continue or change that request:\n\n${newText}`;
           const images = yield* Effect.forEach(
             turnInput.message.attachments.filter(isProviderNativeImageAttachment),
             (attachment: ChatAttachment) =>
@@ -3154,20 +3163,12 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           });
           // Resend only on a new/compacted/rewound conversation or when the instructions change.
           const sendRuntimeInstructions = delivered.runtime !== runtimeInstructions;
-          const allText = sendRuntimeInstructions
+          const nukoRuntimeText = yield* nukoInertAdded(runtimeInstructions);
+          const text = sendRuntimeInstructions
             ? userText.length === 0
-              ? runtimeInstructions
-              : `${userText}\n\n${runtimeInstructions}`
+              ? nukoRuntimeText
+              : `${userText}\n\n${nukoRuntimeText}` // nuko:
             : userText;
-          // nuko: the last step before sending, so text added by any earlier step starts no skill.
-          const [before, own, after] = nukoSplitAround(allText, nukoMessageText);
-          const nukoInert = (added: string) =>
-            resolveCursorSkillText(
-              added,
-              turnInput.runtimePolicy.cwd ?? undefined,
-              NUKO_NOTHING_AUTHORED,
-            );
-          const text = (yield* nukoInert(before)) + own + (yield* nukoInert(after));
           return {
             message: images.length === 0 ? text : ({ text, images } satisfies SDKUserMessage),
             prompt: userText,

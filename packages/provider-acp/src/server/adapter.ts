@@ -100,7 +100,6 @@ import {
   NUKO_NOTHING_AUTHORED,
   type NukoAuthoredMentions,
   nukoInertSkills,
-  nukoSplitAround,
 } from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import {
@@ -12556,28 +12555,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           }
           return nukoInertSkills(text, message, startsSkill(yield* nukoCommandsOf(sessionId)));
         });
-        // nuko: the last step before sending, so text added by any earlier step starts no skill.
-        // `authored` is the message with its attachments, which is filtered by position already.
-        const nukoFilterLast = Effect.fnUntraced(function* (
+        // nuko: text this adapter adds is filtered piece by piece, before it joins the message.
+        const nukoInertAdded = (sessionId: string, added: string) =>
+          nukoInertText(sessionId, added, NUKO_NOTHING_AUTHORED);
+        const nukoAppContextTexts = (
           sessionId: string,
-          blocks: ReadonlyArray<EffectAcpSchema.ContentBlock>,
-          authored: string,
-          /** Text that varies, so it is worth a wait for the session's commands. */
-          varying: ReadonlyArray<string>,
-        ) {
-          const startsSkill = flavor.nukoStartsSkill;
-          if (startsSkill === undefined) return blocks;
-          yield* nukoInertText(sessionId, varying.join("\n"), NUKO_NOTHING_AUTHORED);
-          const commands = (yield* SubscriptionRef.get(nukoSessionCommands)).get(sessionId);
-          const inert = (added: string) =>
-            nukoInertSkills(added, NUKO_NOTHING_AUTHORED, startsSkill(commands));
-          // An attached file stays byte for byte: agy 1.6.1 starts no command found inside one.
-          return blocks.map((block): EffectAcpSchema.ContentBlock => {
-            if (block.type !== "text") return block;
-            const [before, own, after] = nukoSplitAround(block.text, authored);
-            return { ...block, text: inert(before) + own + inert(after) };
-          });
-        });
+          entries: ReadonlyArray<AcpAppContextEntry>,
+        ) =>
+          Effect.forEach(entries, (entry) =>
+            nukoInertAdded(sessionId, formatAcpAppContextEntry(entry)),
+          );
         const nukoSteerText = (steer: ProviderAdapter.ProviderAdapterSteerInput, full: string) =>
           nativeThreadId(driver, steer.providerThread).pipe(
             Effect.flatMap((sessionId) => nukoInertText(sessionId, full, steer.message)),
@@ -12597,7 +12584,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ...(toolExposure === undefined ? {} : { toolExposure }),
             ...(turnInput.nukoSessionInstructions === undefined
               ? {}
-              : { nukoSessionInstructions: turnInput.nukoSessionInstructions }), // nuko:
+              : {
+                  nukoSessionInstructions: yield* nukoInertAdded(
+                    sessionId,
+                    turnInput.nukoSessionInstructions,
+                  ),
+                }), // nuko:
           } satisfies T3AcpInstructionState;
           const nukoText = yield* nukoInertText(
             sessionId,
@@ -12621,9 +12613,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             resolveAttachmentPath: host.resolveAttachmentPath,
             resolveExtractedTextPath: host.resolveExtractedTextPath,
           }).pipe(
-            Effect.flatMap((full) =>
-              nukoInertText(sessionId, full.slice(userText.length), NUKO_NOTHING_AUTHORED),
-            ),
+            Effect.flatMap((full) => nukoInertAdded(sessionId, full.slice(userText.length))),
             Effect.map((attached) => userText + attached),
           ); // nuko:
           const isNativeSlashCommand = SLASH_COMMAND_PATTERN.test(userText.trimStart());
@@ -12682,20 +12672,20 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           }
           if (appContextEntries.length > 0) {
             prompt.unshift(
-              ...appContextEntries.map((entry) => ({
+              ...(yield* nukoAppContextTexts(sessionId, appContextEntries)).map((text) => ({
                 type: "text" as const,
-                text: formatAcpAppContextEntry(entry),
-              })),
+                text,
+              })), // nuko:
             );
           }
           if (sendRuntimeInstructions) {
-            prompt.push({ type: "text", text: runtimeInstructions });
+            prompt.push({
+              type: "text",
+              text: yield* nukoInertAdded(sessionId, runtimeInstructions), // nuko:
+            });
           }
           return {
-            prompt: yield* nukoFilterLast(sessionId, prompt, messageText, [
-              turnInput.nukoSessionInstructions ?? "",
-              ...appContextEntries.map((entry) => entry.text),
-            ]), // nuko:
+            prompt,
             // nuko: an agent may run a slash command itself (Gemini's /about), so rules it carried
             // count as delivered only once a message reaches the model.
             instructionState:
@@ -13737,19 +13727,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   if (appContextOffered !== undefined) {
                     context.appContextOffered = appContextOffered;
                   }
-                  const steerPrompt = yield* nukoFilterLast(
-                    context.nativeThreadId,
-                    [
-                      ...appContextEntries.map((entry) => ({
+                  const steerPrompt: Array<EffectAcpSchema.ContentBlock> = [
+                    ...(yield* nukoAppContextTexts(context.nativeThreadId, appContextEntries)).map(
+                      (text) => ({
                         type: "text" as const,
-                        text: formatAcpAppContextEntry(entry),
-                      })),
-                      { type: "text", text },
-                      ...attachmentBlocks,
-                    ],
-                    text,
-                    appContextEntries.map((entry) => entry.text),
-                  ); // nuko:
+                        text,
+                      }),
+                    ), // nuko:
+                    { type: "text", text },
+                    ...attachmentBlocks,
+                  ];
                   // The steer prompt carries the turn on, also past a prompt that already settled.
                   context.turnOutcomeCheck ??= checkPromptOutcome;
                   const released = context.foregroundIdle;
@@ -14336,24 +14323,22 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 seenAppContext,
                 isNativeSlashCommand,
               );
+              const appContextText = (yield* nukoAppContextTexts(
+                context.nativeThreadId,
+                appContextEntries,
+              )).join("\n"); // nuko:
               const steerText =
                 appContextEntries.length === 0
                   ? text
                   : text.length > 0
-                    ? `${appContextEntries.map(formatAcpAppContextEntry).join("\n")}\n\n${text}`
-                    : appContextEntries.map(formatAcpAppContextEntry).join("\n");
-              const [nukoSteer] = yield* nukoFilterLast(
-                context.nativeThreadId,
-                [{ type: "text", text: steerText }],
-                text,
-                appContextEntries.map((entry) => entry.text),
-              ); // nuko:
+                    ? `${appContextText}\n\n${text}`
+                    : appContextText;
               const appContextSequence =
                 appContextEntries.length === 0 ? 0 : ++context.appContextSequence;
               const steerId = yield* steering.send(
                 runtime,
                 context.nativeThreadId,
-                nukoSteer?.type === "text" ? nukoSteer.text : steerText,
+                steerText,
                 images,
               );
               let steerConfirmed = true;

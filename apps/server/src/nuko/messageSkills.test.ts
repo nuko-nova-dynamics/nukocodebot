@@ -1,4 +1,5 @@
 import { ThreadId } from "@t3tools/contracts";
+import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import { nukoAppendText, nukoInertSkills } from "@t3tools/shared/nuko/typedSkills";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -63,3 +64,31 @@ it("keeps only the author's mention when history, recall and a goal surround it"
     "Earlier: /\u2060deploy old\n\nUser message:\n/deploy now\n\nRecalled: /\u2060deploy it\n\nThe goal is: /\u2060deploy all",
   );
 });
+
+it.each(AdapterHarness.NUKO_SHORT_TURNS)(
+  "gives Claude only the author's own command and words among added commands, turn $id: $message",
+  ({ message, recalled, text, options }) => {
+    const skills = new Map(
+      ["goal", "plan"]
+        .filter((name) => options.nukoTypedSkills.includes(`$${name}`))
+        .map((name) => [name, { path: `/skills/${name}/SKILL.md` }]),
+    );
+    const { content } = makeClaudeUserMessage({
+      text,
+      skills,
+      nukoAddedLength: options.nukoAddedLength,
+    }).message;
+    const blocks =
+      typeof content === "string"
+        ? [content]
+        : content.map((block) => (block.type === "text" ? block.text : ""));
+    const last = message.lastIndexOf("$goal") > message.lastIndexOf("$plan") ? "$goal" : "$plan";
+    const typed = skills.size === 0 ? undefined : message.slice(message.lastIndexOf(last));
+    expect(blocks.at(-1)).toBe(
+      typed === undefined
+        ? text
+        : typed.replace(/^\$(goal|plan)(?=\S)/u, "/$1 ").replace(/^\$/u, "/"),
+    );
+    expect(blocks.join("\n")).toContain(recalled);
+  },
+);

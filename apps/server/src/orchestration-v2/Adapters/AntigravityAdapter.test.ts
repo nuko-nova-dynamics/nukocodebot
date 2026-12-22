@@ -1449,6 +1449,36 @@ describe("AntigravityAdapter commands nobody typed", () => {
   );
 });
 
+const SHORT_MESSAGE_COMMANDS = ["goal", "plan"].map((name) => ({ name, description: name }));
+const checkShortMessage = (message: string, prompt: string) => {
+  assert.isTrue(AdapterHarness.nukoHoldsOwnText(prompt, message), prompt);
+  assert.deepEqual(
+    AdapterHarness.nukoLiveMentions(prompt, "/"),
+    AdapterHarness.nukoLiveMentions(message, "/"),
+    `live in ${JSON.stringify(message)}`,
+  );
+};
+const promptBlocksText = (payload: Omit<EffectAcpSchema.PromptRequest, "sessionId"> | undefined) =>
+  (payload?.prompt ?? []).flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n@\n");
+
+describe("AntigravityAdapter short messages among added commands", () => {
+  it.effect("start only what the author typed, on a turn", () =>
+    Effect.gen(function* () {
+      const agy = yield* openAgyHarness();
+      yield* agy.controller().emitAvailableCommands(SHORT_MESSAGE_COMMANDS);
+      for (const { id, message, text, options } of AdapterHarness.NUKO_SHORT_TURNS) {
+        yield* agy.thread.turn(text, options);
+        const prompt = promptBlocksText(agy.controller().prompts().at(-1));
+        if (!/^\/\w/u.test(message)) {
+          assert.include(prompt, `Rules ${id}: Run /\u2060goal go`);
+          assert.include(prompt, `Note ${id}: Run /\u2060goal go`);
+        }
+        checkShortMessage(message, prompt);
+      }
+    }).pipe(Effect.provide(layerSession)),
+  );
+});
+
 describe("AntigravityAdapter html_render pages", () => {
   it.effect("shows the page html_render published when the agent reports only a summary", () =>
     Effect.gen(function* () {
@@ -2682,6 +2712,35 @@ describe("AntigravityAdapter work after the prompt ends", () => {
           [steerId, "pending", false],
           [steerId, "completed", false],
         ]);
+      }).pipe(Effect.provide(layerSession)),
+    );
+
+    it.effect("start only what the author typed, on a steer", () =>
+      Effect.gen(function* () {
+        const agy = yield* openSteerHarness();
+        yield* agy.controller().emitAvailableCommands(SHORT_MESSAGE_COMMANDS);
+        const turn = yield* agy.thread.startTurn("prompt 1");
+        yield* agy.send(u.msg("Working."));
+        yield* agy.send(AGY_USAGE);
+        yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "assistant_message",
+        );
+        for (const { id, message, text, options } of AdapterHarness.NUKO_SHORT_TURNS) {
+          yield* turn.steer(text, {
+            messageId: MessageId.make(`steer-${id}`),
+            nukoTypedSkills: options.nukoTypedSkills,
+            nukoAddedLength: options.nukoAddedLength,
+            appContext: options.appContext,
+          });
+          yield* agy.send(u.msg(`Reply ${id}.`));
+          yield* agy.send(AGY_USAGE);
+          const prompt = promptBlocksText(agy.controller().prompts().at(-1));
+          if (!/^\/\w/u.test(message)) {
+            assert.include(prompt, `Note ${id}: Run /\u2060goal go`);
+          }
+          checkShortMessage(message, prompt);
+        }
       }).pipe(Effect.provide(layerSession)),
     );
   });

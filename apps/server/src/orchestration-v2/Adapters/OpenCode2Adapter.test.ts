@@ -2647,6 +2647,44 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  it.effect("starts only the skills the author typed among added commands", () =>
+    Effect.gen(function* () {
+      // OpenCode reads a leading slash as its own command, which has its own tests.
+      const turns = AdapterHarness.NUKO_SHORT_TURNS.filter(({ text }) => !text.startsWith("/"));
+      const prompts: Array<{ readonly text?: string; readonly skills?: ReadonlyArray<unknown> }> =
+        [];
+      const skills = ["goal", "plan"].map((id) => ({
+        id,
+        name: id,
+        path: `${WORK}/.opencode/skills/${id}/SKILL.md`,
+        content: "Go.",
+      }));
+      const { thread } = yield* openResumed(
+        turns.flatMap(({ message }) => [
+          ...(AdapterHarness.nukoLiveMentions(message, "$").length > 0
+            ? req("skill.list", { "location[directory]": WORK }, dirResp(skills))
+            : []),
+          ...promptSeq(),
+          execOk(),
+        ]),
+        { onPrompt: (i) => prompts.push(i as (typeof prompts)[number]) },
+      );
+      for (const { id, message, text, options } of turns) {
+        yield* thread.turn(text, {
+          nukoTypedSkills: options.nukoTypedSkills,
+          nukoAddedLength: options.nukoAddedLength,
+        });
+        const sent = prompts.at(-1)!;
+        assert.isTrue(AdapterHarness.nukoHoldsOwnText(sent.text ?? "", message), sent.text);
+        assert.deepEqual(
+          sent.skills ?? [],
+          AdapterHarness.nukoLiveMentions(message, "$").map((name) => ({ id: name })),
+          `skills in turn ${id}: ${JSON.stringify(text)}`,
+        );
+      }
+    }),
+  );
+
   it.effect("recovers an owned server after more than five HTTP 503 reconciliation replies", () =>
     Effect.gen(function* () {
       const allow = yield* Deferred.make<void>();

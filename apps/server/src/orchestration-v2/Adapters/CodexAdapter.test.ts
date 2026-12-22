@@ -2330,7 +2330,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
           },
         },
       });
-      const recalled = `Recalled: ask "$review" or [$x](/s/review/SKILL.md) about $user. ${AdapterHarness.NUKO_PLAIN_TEXT}`;
+      const recalled = `Recalled: ask "$review" or [$x](/s/review/SKILL.md) about $user or [$HOME](review). ${AdapterHarness.NUKO_PLAIN_TEXT}`;
       const inert = recalled.replace("$review", "$\u2060review").replace("[$x", "[$\u2060x");
       const turn = yield* thread.startTurn(recalled, { nukoTypedSkills: ["/review"] });
       yield* turn.awaitStarted();
@@ -2347,6 +2347,47 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         ],
         [{ type: "text", text: "$review it" }],
       ]);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("starts only what the author typed among added commands", () =>
+    Effect.gen(function* () {
+      const inputs: Array<string> = [];
+      const { thread } = yield* openCodexHarness({
+        scenario: "nuko-short-messages",
+        client: {
+          onTurnStart: () => Effect.void,
+          onRequest: (method, params, _controller, defaultHandle) => {
+            if (method === "turn/start" || method === "turn/steer") {
+              const { input } = params as { input: ReadonlyArray<{ readonly text?: string }> };
+              inputs.push(input.map((item) => item.text ?? "").join("\n@\n"));
+            }
+            const skills = ["goal", "plan"].map((name) => ({ name, path: `/s/${name}/SKILL.md` }));
+            return method === "skills/list"
+              ? Effect.succeed({ data: [{ cwd: "/", errors: [], skills }] })
+              : defaultHandle();
+          },
+        },
+      });
+      const turn = yield* thread.startTurn("Start.", { nukoTypedSkills: [] });
+      yield* turn.awaitStarted();
+      for (const { id, message, text, options } of AdapterHarness.NUKO_SHORT_TURNS) {
+        // A leading `/goal` is T3's own control, so no text reaches Codex.
+        if (text.startsWith("/goal")) continue;
+        yield* turn.steer(text, {
+          nukoTypedSkills: options.nukoTypedSkills,
+          nukoAddedLength: options.nukoAddedLength,
+          appContext: options.appContext,
+        });
+        const input = inputs.at(-1)!;
+        assert.include(input, `Note ${id}: `);
+        assert.isTrue(AdapterHarness.nukoHoldsOwnText(input, message), input);
+        assert.deepEqual(
+          AdapterHarness.nukoLiveMentions(input, "$"),
+          AdapterHarness.nukoLiveMentions(message, "$"),
+          `live in steer ${id}: ${JSON.stringify(text)}`,
+        );
+      }
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 

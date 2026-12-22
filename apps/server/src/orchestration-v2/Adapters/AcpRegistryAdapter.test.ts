@@ -1891,6 +1891,45 @@ describe("AcpRegistryAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.each([
+    { agent: "devin", prefix: "", meta: { "cognition.ai/category": "Skills" }, sigils: "/$" },
+    { agent: "codex-acp", prefix: "$", meta: undefined, sigils: "$" },
+  ])(
+    "starts only what the author typed among added commands in $agent",
+    ({ agent, prefix, meta, sigils }) =>
+      Effect.gen(function* () {
+        const reg = yield* openRegistryHarness({
+          settings: agent,
+          continuationEnabled: false,
+          runtime: { onPrompt: () => Effect.succeed({ stopReason: "end_turn" as const }) },
+        });
+        yield* reg.controller().emitAvailableCommands(
+          ["goal", "plan"].map((name) => ({
+            name: `${prefix}${name}`,
+            description: name,
+            ...(meta === undefined ? {} : { _meta: meta }),
+          })),
+        );
+        yield* reg.awaitMarker("commands-read");
+        for (const { id, message, text, options } of AdapterHarness.NUKO_SHORT_TURNS) {
+          yield* reg.thread.turn(text, options);
+          const prompt = reg
+            .controller()
+            .prompts()
+            .at(-1)!
+            .prompt.flatMap((b) => (b.type === "text" ? [b.text] : []))
+            .join("\n@\n");
+          const sent = agent === "devin" ? message.replaceAll(/\$(goal|plan)/gu, "/$1") : message;
+          assert.isTrue(AdapterHarness.nukoHoldsOwnText(prompt, sent), prompt);
+          assert.deepEqual(
+            AdapterHarness.nukoLiveMentions(prompt, sigils),
+            AdapterHarness.nukoLiveMentions(message, sigils),
+            `live in turn ${id}: ${JSON.stringify(text)}`,
+          );
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("approves Devin's plan without choosing a bypass option it lists first", () =>
     Effect.gen(function* () {
       let recordedOutcome: unknown;
