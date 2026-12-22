@@ -834,7 +834,7 @@
   "apps/web/src/nuko/layout/NukoLayoutSettingRow.tsx": 1,
   "apps/web/src/nuko/layout/NukoWorkerCards.tsx": 8,
   "apps/web/src/nuko/layout/useNavMode.ts": 5,
-  "apps/web/src/nuko/layout/useNeedsYou.ts": 6,
+  "apps/web/src/nuko/layout/useNeedsYou.ts": 5,
   "apps/web/src/nuko/layout/useProposalsWaiting.ts": 1,
   "apps/web/src/nuko/menuBar/menuBar.logic.test.ts": 1,
   "apps/web/src/nuko/menuBar/menuBar.logic.ts": 1,

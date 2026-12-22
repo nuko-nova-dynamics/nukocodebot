@@ -146,7 +146,7 @@ const SHEEN_ALPHA: Record<GlassAppearance, number> = { light: 0.4, dark: 0.07 };
 /* How strongly the sky tints the native vibrancy material on the Mac; glass.css's --glass-wash. */
 export const GLASS_VIBRANCY_WASH: Record<GlassAppearance, number> = { light: 0.58, dark: 0.5 };
 /* How much more colorful the sky is painted over vibrancy, against the material's grey. */
-const VIBRANCY_SKY_CHROMA = 1.55;
+const VIBRANCY_SKY_CHROMA: Record<GlassAppearance, number> = { light: 1.55, dark: 2.6 };
 /*
  * The range the macOS under-window material spans over any desktop (it is never fully clear). The
  * Mac check confirms these; they bound the pane tints over vibrancy.
@@ -289,9 +289,9 @@ function vibrancyTintOf(mode: GlassAppearance, hue: number, chroma: number): str
 }
 
 /** A sky color made more colorful for the wash over the Mac's grey material. */
-function vibrancyWashOf(hex: string): string {
+function vibrancyWashOf(hex: string, mode: GlassAppearance): string {
   const lch = toOklch(rgbFromHex(hex));
-  return toHex(fromOklch({ ...lch, c: lch.c * VIBRANCY_SKY_CHROMA }));
+  return toHex(fromOklch({ ...lch, c: lch.c * VIBRANCY_SKY_CHROMA[mode] }));
 }
 
 function retint(hex: string, hue: number, chromaScale: number): string {
@@ -590,8 +590,8 @@ function resolveMode(
   const overlays = paneOverlays(mode, colors);
   const frost = frostBackdrops(shape);
   const vibrancyShape = {
-    sky: sky.map(vibrancyWashOf) as unknown as SkyStops,
-    glow: vibrancyWashOf(shape.glow),
+    sky: sky.map((color) => vibrancyWashOf(color, mode)) as unknown as SkyStops,
+    glow: vibrancyWashOf(shape.glow, mode),
     tint: vibrancyTintOf(mode, character.hue, character.chroma),
   };
   const vibrancyTintRgb = rgbFromHex(vibrancyShape.tint);

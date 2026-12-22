@@ -22,14 +22,7 @@ export interface SharedNeedsYou extends NeedsYouSummary {
 /** Set by NukoNeedsYouScope while Conversations is on; null in Classic. */
 export const NeedsYouContext = createContext<SharedNeedsYou | null>(null);
 
-const NOTHING: NeedsYouSummary = { total: 0, countByBot: new Map() };
-
 /** The shared needs-you list; null in Classic, which keeps its own Needs you section. */
 export function useSharedNeedsYou(): SharedNeedsYou | null {
   return use(NeedsYouContext);
-}
-
-/** How much waits on the user, in all and per Bot: the Desk's queue, counted. */
-export function useNeedsYouCounts(): NeedsYouSummary {
-  return use(NeedsYouContext) ?? NOTHING;
 }
