@@ -101,7 +101,7 @@
   "apps/mobile/src/features/nuko/NukoBotOpenWorkSection.tsx": 4,
   "apps/mobile/src/features/nuko/NukoBotProjectsSection.tsx": 2,
   "apps/mobile/src/features/nuko/NukoBotToolsSection.tsx": 17,
-  "apps/mobile/src/features/nuko/NukoHomeBots.tsx": 11,
+  "apps/mobile/src/features/nuko/NukoHomeBots.tsx": 9,
   "apps/mobile/src/features/nuko/nukoHomeRows.ts": 2,
   "apps/mobile/src/features/nuko/NukoProjectBotsSection.tsx": 1,
   "apps/mobile/src/features/nuko/push/apnsEnvironment.ts": 1,

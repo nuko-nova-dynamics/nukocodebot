@@ -81,6 +81,8 @@ function RequestReview(props: { readonly target: PushRequest; readonly openThrea
         ...(question === undefined ? {} : { question }),
       }}
       pane="screen"
+      open
+      onToggle={openChat}
       onSelect={openChat}
     />
   );
@@ -119,6 +121,8 @@ function RoutineReview(props: { readonly target: PushRoutine; readonly openThrea
             since: pending.requestedAt,
           }}
           pane="screen"
+          open={false}
+          onToggle={openChat}
           onSelect={openChat}
         />
       ) : null}

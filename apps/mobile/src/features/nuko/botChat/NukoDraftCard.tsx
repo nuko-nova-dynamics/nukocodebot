@@ -90,9 +90,10 @@ function DraftBody(props: {
   readonly body: string;
   readonly muted: boolean;
   readonly placement: NukoDraftCardPlacement;
+  readonly whole: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const long = props.placement === "feed" && isLongBody(props.body);
+  const long = props.placement === "feed" && !props.whole && isLongBody(props.body);
   return (
     <View className="gap-1">
       <View className="rounded-xl bg-subtle px-3 py-2">
@@ -630,6 +631,7 @@ export function NukoDraftCard(props: {
   readonly draft: NukoBotDraft;
   /** Above the message box: the room the stack of cards has there. */
   readonly composerMaxHeight?: DerivedValue<number>;
+  readonly wholeBody?: boolean;
 }) {
   const gt = useGT();
   const placement: NukoDraftCardPlacement =
@@ -696,7 +698,10 @@ export function NukoDraftCard(props: {
   const open = view.status === "open";
   const block = nukoDraftSendBlock(draft, edit);
 
+  const answering = useRef(false);
   const reply = (picked: NukoBotQuestionAnswer) => {
+    if (answering.current) return;
+    answering.current = true;
     setBusy(true);
     setError(null);
     void answer({
@@ -728,7 +733,10 @@ export function NukoDraftCard(props: {
             : Haptics.NotificationFeedbackType.Error,
         );
       })
-      .finally(() => setBusy(false));
+      .finally(() => {
+        answering.current = false;
+        setBusy(false);
+      });
   };
   const addFiles = (
     picked: ReadonlyArray<DraftComposerAttachment>,
@@ -940,7 +948,12 @@ export function NukoDraftCard(props: {
             </View>
           )}
         </View>
-        <DraftBody body={shown.body} muted={struck} placement={placement} />
+        <DraftBody
+          body={shown.body}
+          muted={struck}
+          placement={placement}
+          whole={props.wholeBody === true}
+        />
         {shown.mail === undefined ? null : <DraftFileList files={shownFiles} />}
       </DraftPreview>
       <View
@@ -1052,7 +1065,7 @@ export function NukoDraftCard(props: {
                 disabled={sendDisabled}
                 onPress={() => reply(nukoDraftSendAnswer(draft, edit))}
                 className={cn(
-                  "min-h-11 shrink justify-center rounded-xl bg-primary px-4 active:opacity-70",
+                  "ms-3 min-h-11 shrink justify-center rounded-xl bg-primary px-4 active:opacity-70",
                   sendDisabled && "opacity-40",
                 )}
               >
