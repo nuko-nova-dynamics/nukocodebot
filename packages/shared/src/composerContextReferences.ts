@@ -523,9 +523,9 @@ function formatEnvelopeEntry(
 export function projectComposerContextForProvider(input: {
   text: string;
   records: ReadonlyArray<ComposerContextRecord>;
-  nukoQuote?: (added: string) => string; // nuko: reads each piece this adds to the prompt
+  nukoQuote?: (quoted: string) => string; // nuko: rewrites labels and citations
 }): string {
-  const nukoQuote = input.nukoQuote ?? ((added: string) => added);
+  const nukoQuote = input.nukoQuote ?? ((quoted: string) => quoted);
   const occurrences = collectComposerContextReferences(input.text);
   if (occurrences.length === 0) return expandAssistantCitationsForProvider(input.text, nukoQuote);
   const recordsById = new Map<ComposerContextId, ComposerContextRecord | undefined>();
@@ -561,7 +561,7 @@ export function projectComposerContextForProvider(input: {
       occurrence.contextId,
       record,
     );
-    entries.push(nukoQuote(entry));
+    entries.push(entry);
   }
   if (entries.length === 0) return body;
   return `${body}\n\n<${CONTEXT_ENVELOPE_TAG} version="1">\n${entries.join("\n")}\n</${CONTEXT_ENVELOPE_TAG}>`;

@@ -8,7 +8,7 @@ import { projectComposerContextForProvider } from "@t3tools/shared/composerConte
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import {
   nukoInertSkills,
-  nukoSkillsInOwnWords,
+  nukoQuoteRecord,
   nukoTypedSkills,
 } from "@t3tools/shared/nuko/typedSkills";
 
@@ -42,21 +42,16 @@ export const nukoMessagePrompt = (
   message: NukoSkillMessage,
   promptSkills = nukoMessageSkills(thread, message),
 ): string => {
-  const ownWords = nukoSkillsInOwnWords(message.text);
-  const typed = nukoTypedSkills(message);
+  const quote = (quoted: string) =>
+    nukoInertSkills(quoted, [], (name) => promptSkills.includes(name));
   const text = projectComposerContextForProvider({
     text: message.text,
-    records: message.context?.records ?? [],
-    nukoQuote: (added) =>
-      nukoInertSkills(
-        added,
-        [],
-        (name) => promptSkills.includes(name) && (ownWords.includes(name) || !typed.includes(name)),
-      ),
+    records: (message.context?.records ?? []).map((record) => nukoQuoteRecord(record, quote)),
+    nukoQuote: quote,
   });
   if (canStartSkills(thread, message) || isProviderCommand(message)) {
     return withMessageSenderNote(message, text);
   }
-  const inert = nukoInertSkills(text, [], (name) => promptSkills.includes(name));
+  const inert = quote(text);
   return withMessageSenderNote(message, LEADING_COMMAND.test(text) ? `Message:\n${inert}` : inert);
 };

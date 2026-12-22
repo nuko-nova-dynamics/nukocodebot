@@ -1,4 +1,4 @@
-import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts";
+import type { ComposerContextRecord, OrchestrationV2ConversationMessage } from "@t3tools/contracts";
 
 import { collectAssistantCitations } from "../assistantCitations.ts";
 import { collectComposerContextReferences } from "../composerContextReferences.ts";
@@ -11,43 +11,59 @@ const CODEX_SKILL_LINK_TARGET = /\]\s*\(/y;
 
 const WORD_JOINER = "\u2060";
 
-type SkillMessage = Pick<OrchestrationV2ConversationMessage, "text" | "context">;
+const AUTHORED_FIELD: Readonly<Record<string, string>> = {
+  "review-comment": "text",
+  "preview-annotation": "comment",
+};
 
-const skillNames = (parts: ReadonlyArray<string>): ReadonlyArray<string> => [
-  ...new Set(
-    parts.flatMap((part) =>
-      [...part.matchAll(MENTION_ANYWHERE)].flatMap((match) =>
-        isPath(part, match[1]!, match.index + match[0].length) ? [] : [match[2]!],
-      ),
-    ),
-  ),
-];
+const mapStrings = (value: unknown, map: (text: string) => string): unknown => {
+  if (typeof value === "string") return map(value);
+  if (Array.isArray(value)) return value.map((item) => mapStrings(item, map));
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, mapStrings(item, map)]),
+  );
+};
 
-export function nukoSkillsInOwnWords(text: string): ReadonlyArray<string> {
-  const own: string[] = [];
+export function nukoQuoteRecord(
+  record: ComposerContextRecord,
+  quote: (text: string) => string,
+): ComposerContextRecord {
+  const { kind, contextId } = record;
+  const field = AUTHORED_FIELD[kind];
+  const authored = Object.entries(record).filter(([key]) => key === field);
+  return {
+    ...(mapStrings(record, quote) as ComposerContextRecord),
+    ...Object.fromEntries(authored),
+    kind,
+    contextId,
+  } as ComposerContextRecord;
+}
+
+export function nukoTypedSkills({
+  text,
+  context,
+}: Pick<OrchestrationV2ConversationMessage, "text" | "context">): ReadonlyArray<string> {
+  const typed: string[] = [];
   let cursor = 0;
-  const quotes = [...collectComposerContextReferences(text), ...collectAssistantCitations(text)];
+  const citations = collectAssistantCitations(text);
+  const quotes = [...collectComposerContextReferences(text), ...citations];
   for (const quote of quotes.sort((a, b) => a.start - b.start)) {
-    own.push(text.slice(cursor, quote.start));
+    typed.push(text.slice(cursor, quote.start));
     cursor = quote.end;
   }
-  return skillNames([...own, text.slice(cursor)]);
+  typed.push(text.slice(cursor), ...citations.map(({ citation }) => citation.comment ?? ""));
+  for (const record of context?.records ?? []) {
+    const authored = Object.entries(record).find(([key]) => key === AUTHORED_FIELD[record.kind]);
+    if (typeof authored?.[1] === "string") typed.push(authored[1]);
+  }
+  const names = typed.flatMap((part) =>
+    [...part.matchAll(MENTION_ANYWHERE)].flatMap((match) =>
+      isPath(part, match[1]!, match.index + match[0].length) ? [] : [match[2]!],
+    ),
+  );
+  return [...new Set(names)];
 }
-
-export function nukoSkillsInComments({ text, context }: SkillMessage): ReadonlyArray<string> {
-  return skillNames([
-    ...collectAssistantCitations(text).map(({ citation }) => citation.comment ?? ""),
-    ...(context?.records ?? []).map((record) => {
-      if ("payload" in record) return "";
-      if (record.kind === "review-comment") return record.text;
-      return record.kind === "preview-annotation" ? record.comment : "";
-    }),
-  ]);
-}
-
-export const nukoTypedSkills = (message: SkillMessage): ReadonlyArray<string> => [
-  ...new Set([...nukoSkillsInOwnWords(message.text), ...nukoSkillsInComments(message)]),
-];
 
 const isPath = (text: string, sigil: string, end: number) => sigil === "/" && text[end] === "/";
 

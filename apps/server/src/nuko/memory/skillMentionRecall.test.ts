@@ -217,6 +217,34 @@ describe("skills a message starts on Claude", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.live("a skill named only in a review comment ignores the diff under it", () =>
+    Effect.gen(function* () {
+      const { blocks } = yield* firstTurn(true, "See [L1](t3-context://v1/review-comment/ctx_1)", {
+        context: {
+          version: 1,
+          records: [
+            {
+              version: 1,
+              kind: "review-comment",
+              contextId: ComposerContextId.make("ctx_1"),
+              label: "L1",
+              sectionId: "section",
+              sectionTitle: "Diff",
+              filePath: "a.sh",
+              startIndex: 0,
+              endIndex: 1,
+              rangeLabel: "L1",
+              text: "$review the patch",
+              diff: "+ run $review old task for $user",
+            },
+          ],
+        },
+      });
+      assert.isTrue(blocks.at(-1)!.startsWith("/review the patch"));
+      assert.include(blocks.at(-1), "old task for $user");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.live("an agent's kickoff still starts its skill in an ordinary thread", () =>
     Effect.gen(function* () {
       const { blocks } = yield* firstTurn(false, "Fix it, then $review the diff", watchUpdate);
