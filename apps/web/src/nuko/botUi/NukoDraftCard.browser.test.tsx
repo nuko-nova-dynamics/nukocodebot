@@ -357,6 +357,7 @@ describe("Bot draft card", () => {
     const arrived = () => expect(ctx.router.state.location.pathname).toContain("-next");
     await vi.waitFor(
       async () => {
+        if (ctx.router.state.location.pathname.includes("-next")) return;
         await userEvent.click(page.getByRole("button", { name: /^Later, open Remi/ }), {
           timeout: 1_000,
         });
