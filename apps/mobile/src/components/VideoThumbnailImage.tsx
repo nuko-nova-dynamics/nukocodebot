@@ -10,6 +10,7 @@ import { StyleSheet } from "react-native";
 import type { DraftComposerFileAttachment } from "../lib/composerImages";
 import { loadLocalAttachmentPreview } from "../lib/localAttachmentPreview";
 import { cachedVideoThumbnail, loadVideoThumbnail } from "../lib/videoThumbnails";
+import { nukoPosterState, type NukoPosterState } from "../features/nuko/media/nukoPosterState"; // nuko:
 
 interface VideoThumbnailTarget {
   readonly cacheKey: string;
@@ -35,6 +36,15 @@ const videoThumbnailAtom = Atom.family((target: VideoThumbnailTarget) =>
 const noVideoThumbnail = Atom.make(AsyncResult.initial<VideoThumbnail | null>()).pipe(
   Atom.withLabel("video-thumbnail:none"),
 );
+
+// nuko: a video whose file cannot be read says so instead of staying black.
+export function useNukoPosterState(cacheKey: string, source: string | null): NukoPosterState {
+  const requested = useIsFocused() && source !== null;
+  const result = useAtomValue(
+    requested ? videoThumbnailAtom({ cacheKey, source }) : noVideoThumbnail,
+  );
+  return nukoPosterState({ requested, result, cached: cachedVideoThumbnail(cacheKey) !== null });
+}
 
 export function VideoThumbnailImage(props: {
   readonly cacheKey: string;

@@ -106,6 +106,7 @@ export function PullRequestMedia(props: {
           cacheKey={media.cacheKey}
           unavailable={media.unavailable}
           alt={name}
+          nukoRenewUri={media.resolvePlaybackUri} // nuko:
           onPressPreview={(source) =>
             setImage(
               withGallery({

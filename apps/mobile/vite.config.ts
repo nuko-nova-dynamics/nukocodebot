@@ -32,6 +32,7 @@ const reactTests = [
   "src/features/bots/BotInspectorPane.test.tsx", // nuko: Bot open work on mobile
   "src/features/nuko/botChat/NukoQuestionCard.test.tsx", // nuko: question card draft targeting
   "src/features/nuko/botChat/NukoDraftCard.test.tsx", // nuko: email and message draft cards
+  "src/features/nuko/media/useNukoLoadTimeout.test.tsx", // nuko: a download that hangs
   "src/features/voice-input/useVoiceInputController.test.tsx", // nuko: dictation draft writer update
   "src/features/pull-requests/usePullRequestList.test.tsx",
   "src/features/pull-requests/PullRequestInlineCommentScreen.test.tsx",
