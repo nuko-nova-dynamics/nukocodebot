@@ -4414,7 +4414,7 @@ const make = Effect.gen(function* () {
           const senderBotId = parent?.thread.id ?? scope.client?.senderThread?.threadId;
           const ownedBySenderBot =
             senderBotId !== undefined &&
-            input.nukoWholeReply !== true &&
+            input.nukoWholeReply !== true && // nuko:
             !nukoIsBot(target.thread) &&
             (target.thread.groupedUnderThreadId === senderBotId ||
               target.thread.linkOrigin?.nukoBotThreadId === senderBotId);
