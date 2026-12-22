@@ -16,7 +16,7 @@ import {
   pushHooksApprovalRows,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { T, useGT, useMessages, plural, part as gtPart } from "gt-react-native";
-import { type ComponentRef, useRef, useState } from "react";
+import { type ComponentRef, type ReactNode, useRef, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -33,11 +33,17 @@ export interface PendingApprovalCardProps {
   /** Why it cannot be answered from here, in place of the missing-permission line. */
   readonly unavailableNotice?: string;
   readonly nukoTitle?: string; // nuko: drawn on Home's open decision, which has its own frame
+  readonly nukoMore?: ReactNode;
+  readonly nukoPicked?: ProviderApprovalDecision | null;
   readonly onRespond: (
     requestId: RuntimeRequestId,
     decision: ProviderApprovalDecision,
   ) => Promise<unknown>;
 }
+
+// nuko: Home shows yes and no first; wider permissions sit behind one line.
+const isPlainAnswer = (option: ProviderApprovalOption) =>
+  option.decision === "accept" || option.decision === "decline" || option.decision === "cancel";
 
 export function PendingApprovalCard(props: PendingApprovalCardProps) {
   const gt = useGT();
@@ -61,6 +67,8 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
   const detail =
     !pushHooks && props.approval.detail ? approvalTextParts(props.approval.detail) : null;
   const focus = props.nukoTitle !== undefined; // nuko:
+  const picked = props.nukoPicked ?? null; // nuko:
+  const [moreOpen, setMoreOpen] = useState(false); // nuko:
   const command = focus && props.approval.requestKind === "command"; // nuko:
   return (
     <View
@@ -145,6 +153,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
       <View className={focus ? "flex-row flex-wrap gap-2" : "gap-2"}>
         {options
           .filter((option) => option.scope !== "project" || canRememberApproval)
+          .filter((option) => !focus || moreOpen || isPlainAnswer(option)) // nuko:
           .map((option) => (
             <View
               key={option.decision}
@@ -161,13 +170,34 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
                       ? "danger"
                       : "secondary"
                 }
-                disabled={disabled || !props.canOperateThread}
+                {...(picked === option.decision ? { icon: "checkmark" as const } : {})} // nuko:
+                disabled={
+                  (disabled && picked !== option.decision) || !props.canOperateThread // nuko:
+                }
                 onPress={() => void props.onRespond(props.approval.requestId, option.decision)}
                 fullWidth
               />
             </View>
           ))}
       </View>
+      {
+        // nuko:
+        focus && moreOpen ? props.nukoMore : null
+      }
+      {
+        // nuko:
+        focus && !moreOpen && canRespond ? (
+          <View className="-mb-2 items-center">
+            <Button
+              tone="text"
+              label={gt({
+                context: "button: show the wider permissions an approval offers",
+              })`More ways to allow`}
+              onPress={() => setMoreOpen(true)}
+            />
+          </View>
+        ) : null
+      }
       {!props.canOperateThread ? (
         <Text className="font-sans text-xs text-foreground-muted">
           {props.unavailableNotice ?? <T>This connection cannot respond to approvals.</T>}

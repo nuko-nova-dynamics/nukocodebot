@@ -21,7 +21,6 @@ import Animated, {
 
 import { RelativeTime } from "../../../components/RelativeTime";
 import { AppText as Text } from "../../../components/ui/AppText";
-import { useDecisionStatement } from "./useDecisionStatement";
 
 type Item = DeskItem<EnvironmentThreadShell>;
 
@@ -69,18 +68,6 @@ export function DeckCardHeader(props: { readonly item: Item }) {
   );
 }
 
-function CardBehind(props: { readonly item: Item }) {
-  const statement = useDecisionStatement(props.item);
-  return (
-    <View className="gap-3 px-4 pt-4">
-      <DeckCardHeader item={props.item} />
-      <Text className="px-1 font-t3-bold text-xl text-foreground" numberOfLines={4}>
-        {statement}
-      </Text>
-    </View>
-  );
-}
-
 export function DeckBase(props: { readonly behind: number }) {
   return (
     <>
@@ -109,7 +96,7 @@ export function DeckBase(props: { readonly behind: number }) {
 
 export function DeckCard(props: {
   readonly decision: string;
-  readonly behind: Item | null;
+  readonly behind: ReactNode;
   readonly leaving: "answered" | "aside" | null;
   readonly onSwiped: () => void;
   readonly onGone: (decision: string) => void;
@@ -163,7 +150,7 @@ export function DeckCard(props: {
     ...(leaving === null || height.value === 0 ? {} : { height: height.value }),
   }));
   const backingStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(Math.abs(x.value), [0, 10], [0, 1], "clamp"),
+    opacity: Math.abs(x.value) > 0.5 ? 1 : 0,
   }));
   const behindStyle = useAnimatedStyle(() => {
     const near = interpolate(Math.abs(x.value), [0, travel * 0.7], [0, 1], "clamp");
@@ -182,7 +169,7 @@ export function DeckCard(props: {
           style={[StyleSheet.absoluteFill, behindStyle]}
           className="overflow-hidden rounded-[28px]"
         >
-          <CardBehind item={behind} />
+          <View className="gap-3 px-4 pt-4 pb-2">{behind}</View>
         </Animated.View>
       )}
       <GestureDetector gesture={pan}>

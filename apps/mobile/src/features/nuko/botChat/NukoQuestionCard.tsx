@@ -373,7 +373,7 @@ function QuestionCard(props: {
         >
           {props.question}
         </Text>
-        {canDismiss ? (
+        {canDismiss && !props.bare ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={gt({
@@ -399,10 +399,16 @@ function QuestionCard(props: {
       </View>
       {botsFirst ? (
         <>
+          {props.multiSelect ? (
+            <Text className="-mt-2 px-1 text-sm text-foreground-secondary">
+              <T context="a Bot's multiple-choice question card: the owner may tick several options">
+                Pick any that apply
+              </T>
+            </Text>
+          ) : null}
           {props.options.map((option, index) => (
             <DecisionOption
               key={option.label}
-              letter={nukoOptionLetter(index)}
               label={option.label}
               detail={option.detail}
               chosen={isChosen(index)}
@@ -417,10 +423,9 @@ function QuestionCard(props: {
             />
           ))}
           {view.status === "answered" && view.text !== null ? (
-            <DecisionOption letter={otherLetter} label={view.text} chosen />
-          ) : (
+            <DecisionOption label={view.text} chosen />
+          ) : props.bare ? null : (
             <DecisionOption
-              letter={otherLetter}
               label={somethingElse}
               muted
               faded={settled}
@@ -475,11 +480,6 @@ function QuestionCard(props: {
       )}
       {open && props.multiSelect && botsFirst ? (
         <View className="gap-2 pt-1">
-          <Text className="px-1 text-sm text-foreground-secondary">
-            <T context="a Bot's multiple-choice question card: the owner may tick several options">
-              Pick any that apply
-            </T>
-          </Text>
           <Button
             fullWidth
             tone="primary"
@@ -516,7 +516,7 @@ function QuestionCard(props: {
           </Pressable>
         </View>
       ) : null}
-      {view.status === "answered" && view.delivery === "delivered" ? (
+      {view.status === "answered" && view.delivery === "delivered" && !props.bare ? (
         <Text className="px-1 pt-0.5 font-sans text-xs text-foreground-muted">
           {view.answeredBy !== null ? (
             gt({
@@ -527,7 +527,7 @@ function QuestionCard(props: {
           )}
         </Text>
       ) : null}
-      {view.status === "answered" && view.delivery === "waiting" ? (
+      {view.status === "answered" && view.delivery === "waiting" && !props.bare ? (
         <Text className="px-1 pt-0.5 font-sans text-xs text-foreground-muted">
           {view.answeredBy !== null ? (
             gt({

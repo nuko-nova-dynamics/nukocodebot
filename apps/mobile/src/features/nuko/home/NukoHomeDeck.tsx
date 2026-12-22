@@ -33,7 +33,11 @@ const SWAP_OUT = FadeOut.duration(140).reduceMotion(ReduceMotion.System);
 
 const threadOf = (item: Item): Shell => item.worker ?? item.bot;
 
-function ElsewhereDecision(props: { readonly item: Item; readonly onOpen: () => void }) {
+function ElsewhereDecision(props: {
+  readonly item: Item;
+  readonly onOpen: () => void;
+  readonly footer: ReactNode;
+}) {
   const gt = useGT();
   const statement = useDecisionStatement(props.item);
   return (
@@ -47,7 +51,79 @@ function ElsewhereDecision(props: { readonly item: Item; readonly onOpen: () => 
         label={props.item.worker === null ? gt`Open chat` : gt`Open thread`}
         onPress={props.onOpen}
       />
+      {props.footer}
     </View>
+  );
+}
+
+function CardContent(props: {
+  readonly item: Item;
+  readonly canSkip: boolean;
+  readonly onSelect: (thread: Shell) => void;
+  readonly onSkip?: () => void;
+  readonly onDecided?: (outcome: string) => void;
+}) {
+  const gt = useGT();
+  const { item } = props;
+  const footer = (writeAnswer: (() => void) | null) => (
+    <View className="-mx-2 flex-row flex-wrap items-center justify-between">
+      {props.canSkip ? (
+        <Button
+          tone="text"
+          label={gt({
+            context: "button: put off a decision and see the next one",
+          })`Skip for now`}
+          onPress={() => props.onSkip?.()}
+        />
+      ) : null}
+      {writeAnswer !== null ? (
+        <Button
+          tone="text"
+          label={gt({
+            context: "button: open the chat to answer a Bot's question in your own words",
+          })`Write my own answer`}
+          onPress={writeAnswer}
+        />
+      ) : (
+        <Button
+          tone="text"
+          label={item.worker === null ? gt`Open chat` : gt`Open thread`}
+          onPress={() => props.onSelect(threadOf(item))}
+        />
+      )}
+    </View>
+  );
+  return (
+    <>
+      <DeckCardHeader item={item} />
+      {nukoDecidesInPlace(item) ? (
+        <NukoDecisionBody
+          item={item}
+          bare
+          onOpen={() => props.onSelect(item.bot)}
+          onDecided={props.onDecided}
+          footer={footer}
+        />
+      ) : (
+        <ElsewhereDecision
+          item={item}
+          onOpen={() => props.onSelect(threadOf(item))}
+          footer={
+            props.canSkip ? (
+              <View className="-mx-2">
+                <Button
+                  tone="text"
+                  label={gt({
+                    context: "button: put off a decision and see the next one",
+                  })`Skip for now`}
+                  onPress={() => props.onSkip?.()}
+                />
+              </View>
+            ) : null
+          }
+        />
+      )}
+    </>
   );
 }
 
@@ -130,7 +206,7 @@ export function NukoHomeDeck(props: {
         : item.kind === "proposal"
           ? item.bot.title
           : undefined;
-    const label = about === undefined ? outcome : `${about}: ${outcome}`;
+    const label = about === undefined ? outcome : `${outcome}: ${about}`;
     setReceipt(label);
     props.onShowTop();
     AccessibilityInfo.announceForAccessibility(label);
@@ -149,7 +225,6 @@ export function NukoHomeDeck(props: {
     leader === null
       ? []
       : [leader, ...waiting.filter((entry) => deskDecisionKey(entry) !== deskDecisionKey(leader))];
-  const inPlace = item !== null && nukoDecidesInPlace(item);
   const sidebar = props.pane === "sidebar";
   const calm = waiting.length === 0 && item === null;
   return (
@@ -201,42 +276,27 @@ export function NukoHomeDeck(props: {
           <DeckCard
             key={frontKey}
             decision={frontKey}
-            behind={behind}
+            behind={
+              behind === null ? null : (
+                <CardContent
+                  key={deskDecisionKey(behind)}
+                  item={behind}
+                  canSkip
+                  onSelect={props.onSelect}
+                />
+              )
+            }
             leaving={leaving}
             onSwiped={() => moveOn(null)}
             onGone={setGone}
           >
-            <DeckCardHeader item={item} />
-            {inPlace ? (
-              <NukoDecisionBody
-                item={item}
-                bare
-                onOpen={() => props.onSelect(item.bot)}
-                onDecided={decided}
-              />
-            ) : (
-              <ElsewhereDecision item={item} onOpen={() => props.onSelect(threadOf(item))} />
-            )}
-            <View className="-mx-2 flex-row flex-wrap items-center justify-between">
-              {behind === null ? (
-                <View />
-              ) : (
-                <Button
-                  tone="text"
-                  label={gt({
-                    context: "button: put off a decision and see the next one",
-                  })`Skip for now`}
-                  onPress={() => moveOn(null)}
-                />
-              )}
-              {inPlace ? (
-                <Button
-                  tone="text"
-                  label={item.worker === null ? gt`Open chat` : gt`Open thread`}
-                  onPress={() => props.onSelect(threadOf(item))}
-                />
-              ) : null}
-            </View>
+            <CardContent
+              item={item}
+              canSkip={behind !== null}
+              onSelect={props.onSelect}
+              onSkip={() => moveOn(null)}
+              onDecided={decided}
+            />
           </DeckCard>
         </Animated.View>
       )}
