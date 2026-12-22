@@ -179,12 +179,14 @@ export const correctionsFailingSince = Effect.fn("DayReview.correctionsFailingSi
   return read?.failing_since ?? night;
 });
 
-const markReadUntil = (sql: SqlClient.SqlClient, { at, messageId }: ReadPosition) =>
-  Effect.andThen(
-    sql`UPDATE nuko_rsi_corrections_read SET failing_since = NULL WHERE id = 1`,
-    sql`UPDATE nuko_rsi_corrections_read SET read_until = ${at}, read_message_id = ${messageId}
-      WHERE id = 1 AND (read_until, read_message_id) < (${at}, ${messageId})`,
-  );
+const markReadUntil = (sql: SqlClient.SqlClient, { at, messageId }: ReadPosition) => sql`
+  UPDATE nuko_rsi_corrections_read SET
+    failing_since = NULL,
+    read_message_id = CASE WHEN (read_until, read_message_id) < (${at}, ${messageId})
+      THEN ${messageId} ELSE read_message_id END,
+    read_until = MAX(read_until, ${at})
+  WHERE id = 1
+`;
 
 type Rules = Effect.Success<ReturnType<typeof loadActiveControlRulesReadOnly>>;
 
