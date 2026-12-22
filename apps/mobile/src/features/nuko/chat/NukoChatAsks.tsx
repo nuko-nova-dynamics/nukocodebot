@@ -27,6 +27,7 @@ import { NukoOwnBubble } from "./NukoOwnBubble";
 import { NukoSaidLine } from "./NukoSaidLine";
 import { RoutineApprovalCard } from "../botChat/NukoBotActionRow";
 import { nukoShowRoutine } from "../routines/routineFocus";
+import { askLater, askTurns } from "./askTurns";
 import { askWay } from "./askWay";
 import { askKey, useBotDesk } from "./useBotDesk";
 import { useReadyChat } from "./useReadyChat";
@@ -294,17 +295,16 @@ export function NukoChatAsks(props: { readonly botRef: ScopedThreadRef }) {
   const waiting = asks.filter(
     (item) => !answered.has(askKey(item)) || item.card?.delivery === "failed",
   );
-  const fresh = waiting.filter((item) => !skipped.includes(askKey(item)));
-  const open = held ?? fresh[0] ?? waiting[0];
+  const { fresh, order } = askTurns(waiting, skipped, askKey);
+  const open = held ?? order[0];
   const others = (list: ReadonlyArray<Item>) => list.find((item) => item !== open) ?? null;
-  const nextHere = others(fresh) ?? (next === null ? others(waiting) : null);
+  const nextHere = others(fresh) ?? (next === null ? others(order) : null);
   const busy = open !== undefined || ownControls;
   const skip = () => {
     if (open === undefined || nextHere === null) return;
     void Haptics.selectionAsync();
     noteNext(nextHere);
-    const shown = askKey(nextHere);
-    setSkipped([...skipped.filter((key) => key !== shown), askKey(open)]);
+    setSkipped(askLater(skipped, askKey(open)));
   };
   if (busy && !asked) setAsked(true);
   if (busy && later) setLater(false);

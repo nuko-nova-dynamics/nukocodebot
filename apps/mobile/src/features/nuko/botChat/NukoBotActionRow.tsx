@@ -20,7 +20,7 @@ import {
 import type { NukoBotAction } from "@t3tools/shared/nuko/chatEvent";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react-native";
 import { type ReactNode, useRef, useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { Pressable, ScrollView, type ScrollViewInstance, View } from "react-native";
 
 import { SymbolView, type AppSymbolName } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
@@ -195,9 +195,7 @@ export function RoutineApprovalCard(props: {
       {state.kind === "open" ? (
         <>
           {bare ? (
-            <Text className="rounded-xl bg-subtle p-3 text-base text-foreground" numberOfLines={8}>
-              {state.change.prompt}
-            </Text>
+            <WholeText label={gt`What the routine does`}>{state.change.prompt}</WholeText>
           ) : null}
           <Text className={cn("font-sans text-foreground", bare ? "px-1 text-base" : "text-sm")}>
             {gt`${{
@@ -363,6 +361,29 @@ function Card(props: { readonly children: ReactNode; readonly bare?: boolean }) 
     >
       {props.children}
     </View>
+  );
+}
+
+const CUT_MID_LINE = 266;
+
+function WholeText(props: { readonly label: string; readonly children: string }) {
+  const [height, setHeight] = useState(CUT_MID_LINE);
+  const box = useRef<ScrollViewInstance>(null);
+  return (
+    <ScrollView
+      ref={box}
+      nestedScrollEnabled
+      accessibilityLabel={props.label}
+      style={{ height: Math.min(height, CUT_MID_LINE) }}
+      className="rounded-xl bg-subtle"
+      contentContainerClassName="px-3 py-2"
+      onContentSizeChange={(_width, content) => {
+        setHeight(content);
+        if (content > CUT_MID_LINE) box.current?.flashScrollIndicators();
+      }}
+    >
+      <Text className="text-base text-foreground">{props.children}</Text>
+    </ScrollView>
   );
 }
 
