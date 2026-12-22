@@ -2,6 +2,7 @@ import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { BotWorkerRequests } from "../bots/BotWorkerRequests";
 import { NukoApprovalLapses } from "../nuko/approvalRules/NukoApprovalRuleActions"; // nuko:
 import { NukoThreadBoxStrip } from "../nuko/boxes/NukoBoxBadge"; // nuko:
+import { nukoComposerSpace } from "../nuko/composerSpace"; // nuko:
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
@@ -1391,7 +1392,12 @@ function ThreadDetailBody(
     if (overlay === null) return;
     const row = measure(composerRowRef);
     contentInsetEndAdjustment.set(
-      overlay.height + (row === null ? 0 : composerRowHeight.get() - row.height),
+      // nuko: the row's height is still 0 when a chat opens and this runs before the composer
+      nukoComposerSpace({
+        overlayHeight: overlay.height,
+        rowHeight: row?.height ?? null,
+        animatedRowHeight: composerRowHeight.get(),
+      }),
     );
   };
   useAnimatedReaction(
