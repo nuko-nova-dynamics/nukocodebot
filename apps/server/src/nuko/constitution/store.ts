@@ -480,7 +480,6 @@ function makeInternalConstitutionStore(
     readonly added: ReadonlyArray<string>;
     readonly shareAdded: boolean;
     readonly retireShared: boolean;
-    readonly cardText?: string | undefined;
     readonly onCommitInTransaction?: Effect.Effect<void, SqlError.SqlError> | undefined;
   }) {
     const nowMs = yield* Clock.currentTimeMillis;
@@ -515,25 +514,13 @@ function makeInternalConstitutionStore(
       if (rules.has(botTombstone)) deletes.add(botTombstone);
       if (input.shareAdded) upsert("shared", text, "active", null);
     }
-    const kept = new Set(
-      [...lines(input.nextText), ...lines(input.cardText ?? "")].filter(isRuleLine).map(ruleKey),
-    );
+    const kept = new Set(lines(input.nextText).filter(isRuleLine).map(ruleKey));
     for (const line of input.removed.filter(isRuleLine)) {
       const text = ruleKey(line);
       if (kept.has(text) || holdsSecret(text)) continue;
       upsert("bot", text, "tombstoned", "Removed from preferences.md");
-      const shared = input.shareAdded
-        ? sameOrReworded(
-            text,
-            listActiveSharedRules()
-              .map((rule) => rule.text)
-              .filter((rule) => !kept.has(rule)),
-          )
-        : isAttestedSharedRule(text)
-          ? text
-          : undefined;
-      if (input.retireShared && shared !== undefined) {
-        upsert("shared", shared, "tombstoned", retiredByOwner());
+      if (input.retireShared && isAttestedSharedRule(text)) {
+        upsert("shared", text, "tombstoned", retiredByOwner());
       }
     }
 
@@ -573,18 +560,19 @@ function makeInternalConstitutionStore(
     removed: ReadonlyArray<string>,
     added: ReadonlyArray<string>,
     cardText: string,
-  ): string => {
+  ): { readonly nextText: string; readonly removedAttested: ReadonlyArray<string> } => {
     const remaining = lines(attested);
+    const removedAttested: Array<string> = [];
     const keptByCard = new Set(lines(cardText).map(ruleKey));
     for (const line of removed) {
       const old = sameOrReworded(
         line,
         remaining.filter((candidate) => !keptByCard.has(ruleKey(candidate))),
       );
-      if (old !== undefined) remaining.splice(remaining.indexOf(old), 1);
+      if (old !== undefined) removedAttested.push(...remaining.splice(remaining.indexOf(old), 1));
     }
     const next = [...remaining, ...added].join("\n").trim();
-    return next === "" ? "" : `${next}\n`;
+    return { nextText: next === "" ? "" : `${next}\n`, removedAttested };
   };
 
   const commitInstructionCardApproval: ConstitutionStore["commitInstructionCardApproval"] = (
@@ -592,14 +580,14 @@ function makeInternalConstitutionStore(
   ) => {
     const { removed, added } = lineDiff(lines(input.baseText), lines(input.proposedText));
     const attested = attestedPreferences.get(input.botThreadId);
+    const applied =
+      attested === undefined
+        ? { nextText: input.proposedText, removedAttested: [] }
+        : applyCardDiff(attested, removed, added, input.proposedText);
     return attestPreferences({
       botThreadId: input.botThreadId,
-      nextText:
-        attested === undefined
-          ? input.proposedText
-          : applyCardDiff(attested, removed, added, input.proposedText),
-      cardText: input.proposedText,
-      removed,
+      nextText: applied.nextText,
+      removed: [...removed, ...applied.removedAttested],
       added,
       shareAdded: input.forAllBots,
       retireShared: input.forAllBots,

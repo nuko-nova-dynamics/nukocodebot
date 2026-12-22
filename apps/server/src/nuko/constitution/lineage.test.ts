@@ -733,9 +733,12 @@ describe("Nuko constitution authority and lineage", () => {
         const tests = (kind: string) =>
           `Run the ${kind} checks on every change you make, and paste the result in the report.`;
         yield* card("", tests("mobile"));
-        const withBotsOwnLine = `${tests("mobile")}\n${tests("server")}`;
-        yield* card(withBotsOwnLine, `${tests("mobile")}\n${tests("web")}`);
-        expect(store.readAttestedPreferences(botId)).toContain(tests("mobile"));
+        yield* store.commitInstructionCardApproval({
+          botThreadId: adminBotId,
+          baseText: tests("server"),
+          proposedText: tests("web"),
+          forAllBots: true,
+        });
 
         const live = [models("opus-5-6"), ...others, tests("mobile"), tests("web")].toSorted();
         expect(

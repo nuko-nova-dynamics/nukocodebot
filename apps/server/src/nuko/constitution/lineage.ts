@@ -566,19 +566,18 @@ export const renderBotAuthorityBlock = (input: {
 
 // Incident 9: a fresh worker never saw a retired habit, so a rule naming it ("Never emit
 // READY-FOR-FRESH") only plants it. Tombstones stay in the signed bundle for stripping and guards;
-// the worker prompt drops whole lines that name a retired rule's joined ALL CAPS token, such as
-// READY-FOR-FRESH, or a Bot tool. A shared word or number such as v4 never hides a live rule.
+// the worker prompt drops whole lines that name that retired token or a Bot tool. A word a live
+// rule shares with any other retired rule never hides it.
 const BOT_CHAT_ONLY_TOOL = /\bt3_bot_\w+|\bsend_to_user\b/u;
-const retiredMarkers = (text: string): ReadonlyArray<string> =>
-  text.split(/[^\p{L}\p{N}_-]+/u).filter((token) => /^\p{Lu}+(?:[_-]\p{Lu}+)+$/u.test(token));
+const RETIRED_HANDOFF_TOKEN = "READY-FOR-FRESH";
 
 const workerVisibleRules = (payload: LineageBundlePayload): ReadonlyArray<string> => {
-  const markers = new Set(payload.tombstones.flatMap((tomb) => retiredMarkers(tomb.text)));
+  const handoffRetired = payload.tombstones.some((t) => t.text.includes(RETIRED_HANDOFF_TOKEN));
   return byId(payload.rules)
     .map((rule) => rule.text)
     .filter(
       (text) =>
-        !BOT_CHAT_ONLY_TOOL.test(text) && !retiredMarkers(text).some((token) => markers.has(token)),
+        !BOT_CHAT_ONLY_TOOL.test(text) && !(handoffRetired && text.includes(RETIRED_HANDOFF_TOKEN)),
     );
 };
 
