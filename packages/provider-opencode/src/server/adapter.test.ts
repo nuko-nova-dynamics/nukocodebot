@@ -34,6 +34,7 @@ import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import { nukoTypedSkills } from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -2576,6 +2577,37 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
       const call = yield* Queue.take(calls);
       assert.equal(call.command, "triage");
       assert.equal(call.arguments, `inbox\n\n${rules}`);
+    }),
+  );
+
+  // nuko: a prompt can open with text its author did not write.
+  it.effect("runs a leading command only when the message's author typed it", () =>
+    Effect.gen(function* () {
+      const commands: Array<string> = [];
+      const prompts: Array<string> = [];
+      const { thread } = yield* openHarness({
+        suffix: "native-command-author",
+        sid: "native-command-author",
+        sdk: { command: { list: async () => ok([{ name: "triage" }, { name: "git.review" }]) } },
+        session: {
+          command: async (input: { command: string }) => (commands.push(input.command), ok(true)),
+          promptAsync: async (input: { parts?: ReadonlyArray<{ text?: string }> }) => (
+            prompts.push(input.parts?.[0]?.text ?? ""),
+            ok(true)
+          ),
+        },
+      });
+      const text = "/triage inbox";
+      const turn = yield* thread.startTurn(text, {
+        nukoTypedSkills: [],
+        nukoAddedLength: text.length,
+      });
+      yield* turn.awaitStarted();
+      assert.deepEqual([commands, prompts], [[], [text]]);
+      for (const own of [text, "/git.review now"]) {
+        yield* turn.steer(own, { nukoTypedSkills: nukoTypedSkills({ text: own }) });
+      }
+      assert.deepEqual(commands, ["triage", "git.review"]);
     }),
   );
 

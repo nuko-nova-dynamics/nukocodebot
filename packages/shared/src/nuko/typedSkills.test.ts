@@ -87,6 +87,15 @@ describe("nukoInertSkills", () => {
     );
   });
 
+  it("breaks a command that touches a quote or bracket, but no path, link or closing tag", () => {
+    const quoted = `"/deploy it" '/deploy' “/deploy” (/deploy) [/deploy]`;
+    expect(inert(quoted, { nukoTypedSkills: [] })).toBe(
+      quoted.replaceAll("/deploy", "/\u2060deploy"),
+    );
+    const plain = `"/deploy/app" (/tmp) [a](/deploy) <a href="/deploy">b</deploy> src/deploy "/srv"`;
+    expect(inert(plain, { nukoTypedSkills: [] })).toBe(plain);
+  });
+
   it("changes nothing when the author is unknown", () => {
     expect(inert("$review", {})).toBe("$review");
   });

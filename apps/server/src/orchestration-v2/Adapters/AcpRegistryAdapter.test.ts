@@ -1894,6 +1894,8 @@ describe("AcpRegistryAdapter", () => {
   it.effect.each([
     { agent: "devin", prefix: "", meta: { "cognition.ai/category": "Skills" }, sigils: "/$" },
     { agent: "codex-acp", prefix: "$", meta: undefined, sigils: "$" },
+    // Gemini runs a listed command when the prompt opens with either sigil.
+    { agent: "gemini", prefix: "", meta: undefined, sigils: "/$" },
   ])(
     "starts only what the author typed among added commands in $agent",
     ({ agent, prefix, meta, sigils }) =>
@@ -1928,6 +1930,36 @@ describe("AcpRegistryAdapter", () => {
           );
         }
       }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("breaks every command in added text while an agent has listed none", () =>
+    Effect.gen(function* () {
+      const reg = yield* openRegistryHarness({
+        settings: "goose",
+        continuationEnabled: false,
+        runtime: { onPrompt: () => Effect.succeed({ stopReason: "end_turn" as const }) },
+      });
+      const own = "/compact $plan now";
+      const added = "Recalled: /compact it, then $plan. See /srv/app.";
+      const turn = yield* reg.thread
+        .turn(`${own}\n\n${added}`, {
+          nukoTypedSkills: ["/compact", "$plan"],
+          nukoAddedLength: added.length + 2,
+        })
+        .pipe(Effect.forkScoped);
+      yield* TestClock.adjust("2 seconds");
+      yield* Fiber.join(turn);
+      const text = reg
+        .controller()
+        .prompts()
+        .at(-1)!
+        .prompt.flatMap((b) => (b.type === "text" ? [b.text] : []))
+        .join("\n");
+      assert.include(
+        text,
+        `${own}\n\nRecalled: /\u2060compact it, then $\u2060plan. See /srv/app.`,
+      );
+    }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("approves Devin's plan without choosing a bypass option it lists first", () =>

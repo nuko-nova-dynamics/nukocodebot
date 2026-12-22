@@ -3,8 +3,9 @@ import type { ComposerContextRecord, OrchestrationV2ConversationMessage } from "
 import { collectAssistantCitations } from "../assistantCitations.ts";
 import { collectComposerContextReferences } from "../composerContextReferences.ts";
 import { SCRIPT_PUNCTUATION } from "../markdownLinks.ts";
+const BEFORE_SLASH = String.raw`^|\s|${SCRIPT_PUNCTUATION.source}|(?<!=)["']|(?<!\])\(|[“”‘’‚‛«»„‟‹›[{]`;
 const MENTION_ANYWHERE = new RegExp(
-  String.raw`(\p{Sc}|(?<=^|\s|${SCRIPT_PUNCTUATION.source})\/)(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9_-]*(?::[a-zA-Z0-9_-]+)*)`,
+  String.raw`(\p{Sc}|(?<=${BEFORE_SLASH})\/)(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9_-]*(?::[a-zA-Z0-9_-]+)*)`,
   "gu",
 );
 const LINK_TARGET = /\]\s*\(([^)]*)\)/y;
@@ -99,6 +100,18 @@ export interface NukoAuthoredMentions {
 }
 
 export const NUKO_NOTHING_AUTHORED: NukoAuthoredMentions = { text: "", nukoTypedSkills: [] };
+
+export const nukoNamesCommand = (names: ReadonlyArray<string>) => (mention: string) =>
+  names.some(
+    (name) => name === mention || name.startsWith(`${mention}.`) || mention.startsWith(`${name}:`),
+  );
+
+export const nukoOwnCommandText = (message: NukoAuthoredMentions): string =>
+  nukoInertSkills(message.text, message, () => true)
+    .trimStart()
+    .startsWith(`/${WORD_JOINER}`)
+    ? ""
+    : message.text;
 
 export const nukoMentionsIn = (text: string): ReadonlyArray<number> =>
   nukoWithQuotedMentions((quote) => quote(text)).quotedAt;

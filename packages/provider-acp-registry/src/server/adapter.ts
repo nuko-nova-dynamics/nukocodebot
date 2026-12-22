@@ -23,6 +23,7 @@ import { readCustomModelEntries } from "@t3tools/shared/model";
 import type { AcpRegistrySettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSelfInvocation, type SelfInvocation } from "@t3tools/shared/nodeRuntime";
+import { nukoNamesCommand } from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -348,12 +349,14 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
               options.instanceId,
               normalizeAcpRegistryCommands(commands),
             ),
-          // nuko: Codex-based agents advertise skills as `$name`, Devin as `/name`.
-          nukoStartsSkill: (commands = []) => {
-            const { skills } = normalizeAcpRegistryCommands(commands);
-            const names = new Set(skills.map((skill) => skill.name));
-            return (name) => names.has(name);
-          },
+          // nuko: any listed command or skill, with either sigil: Gemini runs `$name` like `/name`,
+          // and Codex-based agents list `$name`. Until an agent lists its commands, any name may be one.
+          nukoStartsSkill: ({ commands }) =>
+            Effect.map(commands, (listed) =>
+              listed === undefined
+                ? () => true
+                : nukoNamesCommand(listed.map(({ name }) => name.replace(/^\$/, ""))),
+            ),
           ...(isDevin
             ? {
                 rewriteUserText: (text) =>
