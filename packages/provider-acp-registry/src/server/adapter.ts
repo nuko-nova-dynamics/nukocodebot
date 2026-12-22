@@ -348,6 +348,12 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
               options.instanceId,
               normalizeAcpRegistryCommands(commands),
             ),
+          // nuko: Codex-based agents advertise skills as `$name`, Devin as `/name`.
+          nukoStartsSkill: (commands = []) => {
+            const { skills } = normalizeAcpRegistryCommands(commands);
+            const names = new Set(skills.map((skill) => skill.name));
+            return (name) => names.has(name);
+          },
           ...(isDevin
             ? {
                 rewriteUserText: (text) =>

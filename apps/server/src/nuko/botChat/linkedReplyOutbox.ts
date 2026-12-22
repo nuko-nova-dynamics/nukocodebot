@@ -11,7 +11,6 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
-import { nukoAutoReplySkipped } from "./autoReplyGuard.ts";
 import type { NukoLinkedBotReply } from "./linkedReply.ts";
 
 const Entry = Schema.Struct({
@@ -21,8 +20,6 @@ const Entry = Schema.Struct({
   threadId: ThreadId,
   text: Schema.String,
   whole: Schema.optional(Schema.Boolean),
-  closedByBot: Schema.optional(Schema.Boolean),
-  refusal: Schema.optional(Schema.String),
   requestId: Schema.String,
   firstAt: Schema.Number,
   attempts: Schema.Number,
@@ -46,8 +43,6 @@ const MAX_RETRY_MS = 15 * 60_000;
 export const makeLinkedReplyOutbox = Effect.fn("Nuko.makeLinkedReplyOutbox")(function* (
   dir: string | undefined,
   deliver: (reply: NukoLinkedBotReply) => Effect.Effect<unknown, OrchestratorMcpFailure>,
-  tellBotRefused: (reply: NukoLinkedBotReply, refusal: string) => Effect.Effect<boolean> = () =>
-    Effect.succeed(true),
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -68,7 +63,9 @@ export const makeLinkedReplyOutbox = Effect.fn("Nuko.makeLinkedReplyOutbox")(fun
             ),
           ),
         );
-  let entries: ReadonlyMap<string, Entry> = new Map(Object.entries(stored));
+  let entries: ReadonlyMap<string, Entry> = new Map(
+    Object.entries(stored).filter(([, entry]) => entry.whole !== true),
+  );
   const inFlight = new Set<string>();
 
   const save = Effect.fn("Nuko.saveLinkedReplies")(function* (next: Map<string, Entry>) {
@@ -96,25 +93,13 @@ export const makeLinkedReplyOutbox = Effect.fn("Nuko.makeLinkedReplyOutbox")(fun
     );
   const put = (key: string, entry: Entry | undefined) => change(key, () => entry);
 
-  const retryLater = (key: string, entry: Entry, now: number) => {
-    const delay = Math.min(MAX_RETRY_MS, FIRST_RETRY_MS * 2 ** entry.attempts);
-    return put(key, { ...entry, attempts: entry.attempts + 1, nextAt: now + delay });
-  };
-
-  const tellOfRefusal = Effect.fn("Nuko.tellBotOfRefusal")(function* (
-    key: string,
-    entry: Entry,
-    refusal: string,
-  ) {
-    const told = yield* tellBotRefused(entry, refusal);
-    const now = yield* Clock.currentTimeMillis;
-    if (told || now - entry.firstAt >= LINKED_REPLY_GIVE_UP_MS) return yield* put(key, undefined);
-    yield* retryLater(key, entry, now);
-  });
-
-  const deliverEntry = Effect.fn("Nuko.deliverLinkedReply")(function* (key: string, entry: Entry) {
-    if (entry.refusal !== undefined) return yield* tellOfRefusal(key, entry, entry.refusal);
-    const result = yield* Effect.exit(deliver(entry));
+  const attempt = Effect.fn("Nuko.deliverLinkedReply")(function* (key: string) {
+    const entry = entries.get(key);
+    if (entry === undefined || inFlight.has(key)) return;
+    inFlight.add(key);
+    const result = yield* Effect.exit(deliver(entry)).pipe(
+      Effect.ensuring(Effect.sync(() => inFlight.delete(key))),
+    );
     const now = yield* Clock.currentTimeMillis;
     if (result._tag === "Success") return yield* put(key, undefined);
     const failure = result.cause.reasons.find((reason) => reason._tag === "Fail")?.error;
@@ -122,14 +107,9 @@ export const makeLinkedReplyOutbox = Effect.fn("Nuko.makeLinkedReplyOutbox")(fun
     const transient = failure === undefined || failure.code === "orchestration_error";
     if (!transient || now - entry.firstAt >= LINKED_REPLY_GIVE_UP_MS) {
       const skipped =
-        failure?.code === "thread_not_sendable" && nukoAutoReplySkipped(failure.message);
-      if (skipped) {
-        if (entry.whole === true && entry.closedByBot !== true) {
-          const refused = { ...entry, refusal: failure.message, firstAt: now, attempts: 0 };
-          yield* put(key, refused);
-          return yield* tellOfRefusal(key, refused, failure.message);
-        }
-      } else {
+        failure?.code === "thread_not_sendable" &&
+        failure.message.startsWith("Skipped automatic Bot reply:");
+      if (!skipped) {
         yield* Effect.logWarning("A Bot's answer did not reach a thread on a linked machine.", {
           environmentId: entry.environmentId,
           threadId: entry.threadId,
@@ -138,18 +118,9 @@ export const makeLinkedReplyOutbox = Effect.fn("Nuko.makeLinkedReplyOutbox")(fun
       }
       return yield* put(key, undefined);
     }
-    yield* retryLater(key, entry, now);
+    const delay = Math.min(MAX_RETRY_MS, FIRST_RETRY_MS * 2 ** entry.attempts);
+    yield* put(key, { ...entry, attempts: entry.attempts + 1, nextAt: now + delay });
   });
-
-  const attempt = (key: string) =>
-    Effect.suspend(() => {
-      const entry = entries.get(key);
-      if (entry === undefined || inFlight.has(key)) return Effect.void;
-      inFlight.add(key);
-      return deliverEntry(key, entry).pipe(
-        Effect.ensuring(Effect.sync(() => inFlight.delete(key))),
-      );
-    });
 
   return {
     /** Saves the answer, then tries it once; resolves once it is saved. */

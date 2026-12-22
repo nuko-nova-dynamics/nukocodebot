@@ -4911,7 +4911,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup", (it) => {
         assert.isFalse(nukoIsOwnerMessage({ ...message, scheduledTaskId: undefined }));
         assert.match(
           withMessageSenderNote(message, message.text),
-          /^\[T3 Code: the agent in T3 thread "thread:film"( on linked environment "environment:mac")? sent this message, not the user\.\]\n\n> \[T3 Code, Bot turn attested/u,
+          /^\[T3 Code: the agent in T3 thread "thread:film"( on linked environment "environment:mac")? sent this message, not the user\.\]\n\[T3 Code: your closing text goes back to this thread as its answer\. [^\n]+\]\n\n> \[T3 Code, Bot turn attested/u,
         );
       }
       assert.equal(here?.senderThreadId, film.id);
@@ -4920,7 +4920,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup", (it) => {
   );
 
   it.effect(
-    "skips automatic nuko-bot-reply sends to already-settled threads, or the Bot's own linked worker unless the whole answer is for it",
+    "skips automatic nuko-bot-reply sends to already-settled threads or the Bot's own linked worker",
     () =>
       Effect.gen(function* () {
         const botId = ThreadId.make("bot:nico");
@@ -4956,50 +4956,28 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup", (it) => {
             },
           },
         };
-        const replyTo = (
-          target: typeof settledWorker | typeof ownLinkedWorker,
-          nukoWholeReply: boolean,
-          arrived = false,
-        ) =>
-          Effect.gen(function* () {
+        for (const target of [settledWorker, ownLinkedWorker]) {
+          const error = yield* Effect.gen(function* () {
             const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
-            return yield* mcp.sendToThread(linkedScope, {
-              threadId: target.id,
-              message: "Nico's answer to your message:\n\nDone.",
-              clientRequestId: `fwd:hashed-request-id-${target.id}`,
-              nukoAutoBotReply: true,
-              nukoWholeReply,
-            });
+            return yield* mcp
+              .sendToThread(linkedScope, {
+                threadId: target.id,
+                message: "Nico's answer to your message:\n\nDone.",
+                clientRequestId: `fwd:hashed-request-id-${target.id}`,
+                nukoAutoBotReply: true,
+              })
+              .pipe(Effect.flip);
           }).pipe(
             Effect.provide(
               service([target], sent, {
                 getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(target)),
-                hasAcceptedReceipt: () => Effect.succeed(arrived),
-                sendToThread: () =>
-                  Ref.update(sent, (count) => count + 1).pipe(
-                    Effect.as({
-                      dispatch: { sequence: 1, storedEvents: [] },
-                      run: { id: RunId.make("run:worker"), status: "running" },
-                      delivery: "started",
-                    } as never),
-                  ),
               }),
             ),
           );
-        for (const refused of [replyTo(settledWorker, true), replyTo(ownLinkedWorker, false)]) {
-          const error = yield* Effect.flip(refused);
-          assert.propertyVal(error, "code", "thread_not_sendable");
-          assert.include(String(error), "Skipped automatic Bot reply:");
+          assert.equal(error.code, "thread_not_sendable");
+          assert.include(error.message, "Skipped automatic Bot reply:");
         }
         assert.equal(yield* Ref.get(sent), 0);
-        yield* replyTo(ownLinkedWorker, true);
-        assert.equal(yield* Ref.get(sent), 1);
-        const settledBySweep = { nukoSettledBySweep: true };
-        yield* replyTo({ ...settledWorker, ...settledBySweep }, true);
-        assert.equal(yield* Ref.get(sent), 2);
-        // Its confirmation was lost, and the thread was closed before the retry.
-        yield* replyTo(settledWorker, true, true);
-        assert.equal(yield* Ref.get(sent), 3);
       }),
   );
 

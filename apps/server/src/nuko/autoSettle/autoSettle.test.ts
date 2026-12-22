@@ -212,110 +212,59 @@ describe("BotAutoSettle Tier 0", () => {
     });
   });
 
-  it("decides on what a worker wrote after its Bot's automatic answer", () => {
-    const decide = (first: string, ...later: ReadonlyArray<string>) => {
-      const run = (ordinal: number, completedAt: string) => ({
-        id: `run-${ordinal}`,
-        ordinal,
-        status: "completed",
-        completedAt,
-        userMessageId: `u${ordinal}`,
-      });
-      const said = (ordinal: number, role: "user" | "assistant", text: string) => ({
-        id: `${role === "user" ? "u" : "a"}${ordinal}`,
-        runId: `run-${ordinal}`,
-        role,
-        text,
-        createdBy: "agent",
-        creationSource: role === "user" ? "mcp" : "provider",
-      });
+  it("decides on what a worker wrote last, whoever's answer started the turn", () => {
+    const decide = (answer: string, ...reports: ReadonlyArray<string>) => {
       const extracted = extractLastSubstantiveReport(
-        [first, ...later].map((_, index) =>
-          run(
-            index + 1,
-            index === later.length ? "2026-12-11T01:00:00.000Z" : `2026-12-11T00:1${index}:00.000Z`,
-          ),
-        ),
-        [
-          said(1, "user", "Ship it"),
-          said(1, "assistant", first),
-          ...later.flatMap((text, index) => [
-            said(index + 2, "user", "Nico's answer to your message:\n\nGo, merge it."),
-            said(index + 2, "assistant", text),
-          ]),
-        ],
+        reports.map((_, index) => ({
+          id: `run-${index}`,
+          ordinal: index,
+          status: "completed",
+          completedAt:
+            index === reports.length - 1
+              ? "2026-12-11T01:00:00.000Z"
+              : `2026-12-11T00:1${index}:00.000Z`,
+          userMessageId: `u${index}`,
+        })),
+        reports.flatMap((text, index) => [
+          {
+            id: `u${index}`,
+            runId: `run-${index}`,
+            role: "user",
+            text: index === 0 ? "Ship it" : answer,
+            createdBy: "agent",
+            creationSource: "mcp",
+          },
+          { id: `a${index}`, runId: `run-${index}`, role: "assistant", text },
+        ]),
       );
       const at = (iso: string) =>
         evaluateTier0(baseCandidate({ ...extracted, deliveredAt: null }), Date.parse(iso), {
           sweepBotThreadId: BOT_A,
         });
       assert.strictEqual(at("2026-12-11T01:09:00.000Z").reason, "quiet_period_not_elapsed");
-      const { action, reason } = at("2026-12-11T01:11:00.000Z");
-      return [action, reason];
+      return at("2026-12-11T01:11:00.000Z").reason;
     };
+    const sent = "Go, merge it.";
+    const automatic = `Peer's answer to your message:\n\n${sent}`;
     const ready = "PR #701 is ready.";
-    assert.deepStrictEqual(decide(`${ready} May I merge?`, "Merged, all good."), [
-      "settle",
-      "worker_reported_and_quiet",
-    ]);
-    for (const later of [
-      "Merged.",
-      "The PR is merged, and the deploy is done.",
-      "Merged to main and deployed to production.",
-      "The fix is released — everything is live.",
-      "**The PR is merged** and deployed ✅",
-    ])
-      assert.strictEqual(decide(ready, later)[0], "settle", later);
-    for (const [later, reason] of [
-      ["Merged. Please approve the production deploy.", "gray:needs_a_yes"],
-      ["Merged. The deployment failed before reaching production.", "gray:reports_a_failure"],
-      ["Merged. Someone with access has to flip the switch.", "gray:unclear_follow_up"],
-      ["Merged but the switch is yours.", "gray:unclear_follow_up"],
-      ["Merged — I need your OK to deploy.", "gray:unclear_follow_up"],
-      ["Merged – the copy is still open.", "gray:unclear_follow_up"],
-      ["Merged (the deploy waits for a green light).", "gray:unclear_follow_up"],
-      ["It is merged once you flip the switch.", "gray:unclear_follow_up"],
-      ["I will get it deployed tomorrow.", "gray:unclear_follow_up"],
-      ["Merged. I'll have it deployed tonight.", "gray:unclear_follow_up"],
-      ["Merged, deployed tomorrow.", "gray:unclear_follow_up"],
-      ["Merged, half the tests passed.", "gray:unclear_follow_up"],
-      ["Merged, but nothing deployed.", "gray:unclear_follow_up"],
-      ["Someone else merged a conflicting fix.", "gray:unclear_follow_up"],
-      ["Is it merged", "gray:unclear_follow_up"],
-      ["Deployment completed with errors.", "gray:unclear_follow_up"],
-      ["Only 3 of 5 tests passed.", "gray:unclear_follow_up"],
-      ["Merged. 0 tests passed.", "gray:unclear_follow_up"],
-      ["Merged. Zero tests passed.", "gray:unclear_follow_up"],
-      ["Merged to main as abdd6e593e. All 40 tests passed.", "gray:unclear_follow_up"],
-      ["Done. Tests passed!", "gray:unclear_follow_up"],
-      ["PR #701 is merged.", "gray:unclear_follow_up"],
-      ["Merged with CI still pending.", "gray:unclear_follow_up"],
-      ["Confirm the fix is deployed.", "gray:unclear_follow_up"],
-      ["Merged. The tests are finished.", "gray:unclear_follow_up"],
-      ["Merged. CI completed.", "gray:unclear_follow_up"],
-      ["Merged? Done.", "gray:unclear_follow_up"],
-      ["Merged and I'd like your view on the copy.", "gray:unclear_follow_up"],
+    for (const [report, reason] of [
       ["Merged, but the deploy failed. Which fix do you want?", "gray:asks_something"],
-      ["Merged, but the deploy failed.", "gray:reports_a_failure"],
-      ["Merged. The deploy is still running.", "gray:still_running"],
-      ["Merged. I couldn't reach the server.", "gray:reports_a_failure"],
-      ["Thanks.", "gray:unclear_follow_up"],
-      ["It isn't merged yet.", "gray:unclear_follow_up"],
-      ["Ready to be merged.", "gray:unclear_follow_up"],
+      ["Merged. Please approve the production deploy.", "gray:needs_a_yes"],
       ["I need approval to complete the rollout.", "gray:needs_a_yes"],
+      ["Merged. The deployment failed before reaching production.", "gray:reports_a_failure"],
       ["Merged, but the deploy failed with HTTP 403.", "gray:reports_a_failure"],
       ["Merged. CI failed on this branch.", "gray:reports_a_failure"],
       ["Merged. The upload failed when I retried it.", "gray:reports_a_failure"],
+      ["Merged. I couldn't reach the server.", "gray:reports_a_failure"],
+      ["Merged. The deploy is still running.", "gray:still_running"],
     ] as const)
-      assert.deepStrictEqual(decide(ready, later), ["gray", reason], later);
-    assert.deepStrictEqual(decide("Done.", "The migration failed.", "Thanks."), [
-      "gray",
-      "gray:reports_a_failure",
-    ]);
-    assert.deepStrictEqual(decide(`${ready} May I merge?`, "Thanks."), [
-      "gray",
-      "gray:asks_something",
-    ]);
+      for (const answer of [sent, automatic])
+        assert.strictEqual(decide(answer, ready, report), reason, report);
+
+    assert.strictEqual(decide(sent, ready, "Merged, all good."), "worker_reported_and_quiet");
+    assert.strictEqual(decide(automatic, ready, "Merged, all good."), "gray:unclear_follow_up");
+    assert.strictEqual(decide(automatic, "The migration failed.", "Ok."), "gray:reports_a_failure");
+    assert.strictEqual(decide(automatic, `${ready} May I merge?`, "Ok."), "gray:asks_something");
   });
 
   it("does not read a finished report's test counts or old failures as a failure", () => {

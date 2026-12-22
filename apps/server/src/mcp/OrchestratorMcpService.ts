@@ -1,7 +1,6 @@
 import { nukoWorkerReplyFields } from "../nuko/workerReplies.ts"; // nuko:
-import { nukoAgentText } from "@t3tools/contracts"; // nuko:
+import { nukoAgentText, nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { NUKO_BOT_REPLY_NAMESPACE } from "../nuko/botChat/linkedReply.ts"; // nuko:
-import { nukoAutoReplyRefusal } from "../nuko/botChat/autoReplyGuard.ts"; // nuko:
 import { nukoBotTurn, nukoIncomingBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoMessageSeenOnItems } from "../nuko/botChat/seen.ts"; // nuko:
 import { nukoHandToolsAroundLaunch } from "../nuko/botTools/handTools.ts"; // nuko:
@@ -9,7 +8,7 @@ import { nukoPropagateRuleBundleAroundLaunch } from "../nuko/constitution/propag
 import { formatLaunchedAs, nukoGuardThreadLaunch } from "../nuko/constitution/preAction.ts"; // nuko:
 import { nukoRegisterLaunchEffectProbe } from "../nuko/constitution/verifyEffect.ts"; // nuko:
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator"; // nuko:
-import { graphemePrefix, graphemeSegmenter } from "../utils/graphemePrefix.ts";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 import {
   CommandId,
@@ -88,6 +87,7 @@ import {
 } from "@t3tools/contracts";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
+import { foldSearchText } from "@t3tools/shared/path";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -213,15 +213,7 @@ const THREAD_PULL_REQUEST_PREVIEW_LIMIT = 5;
 const THREAD_RESULT_MAX_BYTES = 30_000;
 
 function promptTitle(prompt: string): string {
-  const line = firstLineTitle(prompt) ?? "";
-  if (line.length <= 80) return line;
-  // Cut between grapheme clusters so a flag or joined emoji is never left half drawn.
-  let title = "";
-  for (const { segment } of graphemeSegmenter().segment(line)) {
-    if (title.length + segment.length > 80) break;
-    title += segment;
-  }
-  return title;
+  return graphemePrefix(firstLineTitle(prompt) ?? "", 80);
 }
 
 interface ResolvedTarget {
@@ -413,16 +405,14 @@ function listCapabilityModels(input: {
 }) {
   const visible = visibleModels(input.provider, input.preferences);
   const { instanceId, driver, displayName } = input.provider;
-  const providerText = `${instanceId} ${driver} ${displayName ?? ""}`
-    .normalize("NFD")
-    .toLowerCase();
+  const providerText = foldSearchText(`${instanceId} ${driver} ${displayName ?? ""}`);
   // Whole ids like "codex-work" and their parts both name the provider.
   const providerWords = new Set([
     ...providerText.split(/\s+/),
     ...providerText.split(/[^\p{L}\p{N}\p{M}]+/u),
   ]);
   const modelText = (model: ServerProviderModel) =>
-    `${model.slug} ${model.name} ${model.subProvider ?? ""}`.normalize("NFD").toLowerCase();
+    foldSearchText(`${model.slug} ${model.name} ${model.subProvider ?? ""}`);
   // Part of a provider word ("agent" in "claudeAgent") names the provider unless a model matches it.
   const modelTerms = input.searchTerms.filter(
     (term) =>
@@ -1024,21 +1014,7 @@ function threadTitle(input: {
       .split(/[\r\n\u2028\u2029]/, 1)[0]
       ?.trim();
   if (!detail) return placeholderThreadTitle(input.parentTitle, input.index);
-  if (detail.length <= 80) return detail;
-  const kept: string[] = [];
-  let length = 0;
-  let next = "";
-  for (const { segment } of graphemeSegmenter().segment(detail)) {
-    if (length + segment.length > 77) {
-      next = segment;
-      break;
-    }
-    kept.push(segment);
-    length += segment.length;
-  }
-  // Segmenter splits some dependent vowel signs (Myanmar ါ) off their letter; drop the letter too.
-  while (kept.length > 0 && /^\p{M}/u.test(next)) next = kept.pop() ?? "";
-  return `${kept.join("")}...`;
+  return detail.length <= 80 ? detail : `${graphemePrefix(detail, 77)}...`;
 }
 
 function threadSettlement(
@@ -3293,8 +3269,9 @@ const make = Effect.gen(function* () {
         cwd,
       );
       const inherited = parent?.thread.modelSelection;
-      const searchTerms =
-        input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      const searchTerms = foldSearchText(input.search ?? "")
+        .split(/\s+/)
+        .filter(Boolean);
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -4405,29 +4382,29 @@ const make = Effect.gen(function* () {
         yield* assertSendableThread(target.thread, parent?.thread.id);
 
         // nuko: an automatic Bot reply ("<Bot>'s answer to your message") must never wake or
-        // unsettle a thread closed on purpose, nor the sending Bot's own linked worker unless the
-        // whole answer is for it.
+        // unsettle an already-settled/archived thread, nor the sending Bot's own linked worker.
         const isAutoBotReply =
           input.nukoAutoBotReply === true ||
           scope.requestNamespace.startsWith(NUKO_BOT_REPLY_NAMESPACE) ||
           input.clientRequestId?.startsWith(NUKO_BOT_REPLY_NAMESPACE) === true;
         if (isAutoBotReply) {
           const senderBotId = parent?.thread.id ?? scope.client?.senderThread?.threadId;
-          const whole = input.nukoWholeReply === true;
-          const refusal = nukoAutoReplyRefusal(target.thread, { senderBotId, whole });
-          // An answer that already arrived replays its receipt, even if the thread closed since.
-          const arrived =
-            refusal !== undefined &&
-            input.clientRequestId !== undefined &&
-            (yield* threadManagement.hasAcceptedReceipt(
-              stableCommandId({
-                scope,
-                requestKey: input.clientRequestId,
-                operation: "thread-send",
-              }),
-            ));
-          if (refusal !== undefined && !arrived)
-            return yield* failure("thread_not_sendable", refusal);
+          const ownedBySenderBot =
+            senderBotId !== undefined &&
+            !nukoIsBot(target.thread) &&
+            (target.thread.groupedUnderThreadId === senderBotId ||
+              target.thread.linkOrigin?.nukoBotThreadId === senderBotId);
+          if (
+            target.thread.settledOverride === "settled" ||
+            target.thread.settledAt != null ||
+            target.thread.archivedAt != null ||
+            ownedBySenderBot
+          ) {
+            return yield* failure(
+              "thread_not_sendable",
+              `Skipped automatic Bot reply: thread ${input.threadId} is already settled or owned by this Bot.`,
+            );
+          }
         }
 
         const mode = input.mode ?? "auto";
@@ -4469,7 +4446,6 @@ const make = Effect.gen(function* () {
               ? {}
               : { ifLatestMessageId: input.ifLatestMessageId }), // nuko:
             ...(isAutoBotReply ? { nukoAutoBotReply: true } : {}), // nuko:
-            ...(input.nukoWholeReply === true ? { nukoWholeReply: true } : {}), // nuko:
             createdBy: "agent",
             creationSource: "mcp",
           })

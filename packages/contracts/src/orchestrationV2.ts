@@ -661,7 +661,6 @@ export const OrchestrationV2AppThread = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
-  nukoSettledBySweep: Schema.optional(Schema.Literal(true)), // nuko: a Bot's whole answer may reopen it
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -793,6 +792,7 @@ export function withMessageSenderNote(
     readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
     readonly nukoBotTurn?: NukoBotTurn | undefined;
     readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
+    readonly nukoAnswerBy?: "reply" | "tool" | undefined; // nuko:
   },
   text: string,
 ): string {
@@ -1669,7 +1669,10 @@ const SubagentNotificationSource = Schema.Struct({
   kind: Schema.Literal("subagent"),
   childThreadId: Schema.optional(ThreadId),
 });
-const CommandNotificationSource = Schema.Struct({ kind: Schema.Literal("command") });
+const CommandNotificationSource = Schema.Struct({
+  kind: Schema.Literal("command"),
+  commandCount: Schema.optional(PositiveInt),
+});
 const OrchestrationV2NotificationOutcome = Schema.Literals([
   "completed",
   "failed",
@@ -1719,7 +1722,10 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
         })),
       }),
     ),
-    Schema.Struct({ kind: Schema.Literal("background_command").transform("command") }),
+    Schema.Struct({
+      ...CommandNotificationSource.fields,
+      kind: Schema.Literal("background_command").transform("command"),
+    }),
     SubagentNotificationSource,
     CommandNotificationSource,
     Schema.Struct({
@@ -2486,6 +2492,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       type: Schema.Literal("dynamic_tool"),
       toolName: Schema.NullOr(TrimmedNonEmptyString),
       viewedImagePath: Schema.optional(TrimmedNonEmptyString),
+      /** Read when the tool finished, so clients reserve the image's space before it loads. */
+      viewedImageDimensions: Schema.optional(AssetImageDimensions),
       input: Schema.Unknown,
       output: Schema.optional(Schema.Unknown),
       /** Set on the wire when output was withheld; fetch it with getTurnItem. */
@@ -3979,8 +3987,6 @@ export const OrchestrationV2Command = Schema.Union([
     requireOwnerBotThreadId: Schema.optional(ThreadId),
     /** nuko: automatic Bot reply marker; refused under lock when target is settled/archived/owned. */
     nukoAutoBotReply: Schema.optional(Schema.Boolean),
-    /** nuko: the automatic reply answers only this thread, so the Bot's own worker may get it. */
-    nukoWholeReply: Schema.optional(Schema.Boolean),
     commandId: CommandId,
     threadId: ThreadId,
     messageId: MessageId,

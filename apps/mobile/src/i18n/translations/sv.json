@@ -2173,9 +2173,9 @@
   "db330a304b3c7a17": "Inte ansluten",
   "f642a2c310cf519a": "Rensad.",
   "cb3de01825167957": "Kunde inte rensa cachen.",
-  "bb9c3e90a29d5145": "This device caches each environment's thread list, opened threads and server config in the app cache directory so threads paint before they load. Clearing it keeps your environments, sign-ins and settings; the cache refills as you use the app. Android may also clear it when storage runs low.",
-  "fc4c03fcf791c13d": [
-    "Den här enheten cachar varje miljös trådlista, öppnade trådar och serverkonfiguration under ",
+  "9e2624f11f648c4c": "Den här enheten cachar varje miljös trådlista, öppnade trådar, deras bilder och serverkonfiguration i appens cachekatalog så att trådar visas innan de läses in. Att rensa den behåller dina miljöer, inloggningar och inställningar; cachen fylls på igen när du använder appen. Android kan också rensa den när lagringsutrymmet tar slut.",
+  "e82d9cb4f8739fb0": [
+    "Den här enheten cachar varje miljös trådlista, öppnade trådar, deras bilder och serverkonfiguration under ",
     ["path"],
     " så att trådar visas innan de läses in. Att rensa den behåller dina miljöer, inloggningar och inställningar; cachen fylls på igen när du använder appen. iOS kan också rensa den när lagringsutrymmet tar slut."
   ],
@@ -2231,6 +2231,7 @@
   "c6dc5a0c83a29571": "Logga in en gång för att ansluta till alla dina datorer.",
   "7359ca37864018a9": "Anslut lokalt i stället",
   "099277a4acd415fa": "Parkoppla med QR-kod eller adress",
+  "ba030a9dc9c91072": ["Approve ", ["device"], "?"],
   "51152091b17b1cf2": "Anslut automatiskt till alla dina datorer.",
   "f98291ef4a631feb": ["Öppna Delning och åtkomst på datorn eller kör ", ["command"], "."],
   "be83fe1c42b81898": "Eller ange adress och kod",
@@ -2427,7 +2428,7 @@
   "852caba091be79ab": "På en Mac klonas nya worktrees från en utcheckning som cachas i T3-hemmappen i stället för att varje fil skrivs. Använder Gits vanliga utcheckning när det inte går. Om du stänger av det tas cachen bort.",
   "bfe8496c33b2169d": "Komprimering i bakgrunden",
   "889c35cc22f62748": "MCP-gateway",
-  "4674823505f89562": "Agenter når HTTP MCP-servrar via T3 Code, som loggar in på dem och håller inloggningen borta från agentens konfiguration. Servrar som är inloggade någon annanstans loggar in här igen. Öppna trådar byter när deras agent startar om.",
+  "26cd67453faa971d": "T3 Code hanterar inloggning på MCP-servrar via HTTP. Om du loggade in någon annanstans loggar du in igen här. När T3 Code känner till verktygen startar Claude kommandoservrar vid första användningen. Om en server ska starta vid varje session väljer du Inställningar → Verktyg. Ändringarna gäller när agenten startas om.",
   "6bcab932555ed08c": "Rapporter skickas till T3-teamet. En rapport du ber om visas för dig först i ett kort med en översikt över de senaste omgångarna. Slå på Ta med konversationen där för att lägga till meddelandena från de omgångar rapporten gäller.",
   "e16a9dad2a2b646f": "Anslut en miljö för att prova dess betafunktioner.",
   "2e9a0d339c3466d9": "The bottom bar shows the first three enabled sections alongside Settings. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
@@ -7168,13 +7169,9 @@
   "ebdbdde697bb064d": "MCP-gatewayen är avstängd, så agenter använder inte de här inloggningarna.",
   "8fe865d8891b046f": "MCP-gatewayen är avstängd. Slå på den i Labs för att använda inloggningar här.",
   "62f675cebd956a18": "Avstängd",
-  "15ac6e240605267a": "Turned off in settings. Nuko still holds its sign-in.",
   "0462bb0803bc46c8": "Lokal",
-  "32e7861e8e788a08": "Runs on this machine. Nuko still holds its sign-in.",
   "4fb23f60717d69d3": "Okrypterad HTTP",
-  "fec15484c5932244": "Plain HTTP to another machine; Nuko won't send it a sign-in. Nuko still holds its sign-in.",
   "500ee9f256ddaf2f": "Certifikatet är inte betrott",
-  "b342281878b243fd": "Nuko couldn't verify the MCP server's TLS certificate when checking for sign-in. If you use a private CA, set NODE_EXTRA_CA_CERTS to its PEM file and restart the Nuko server.",
   "eb18941d08cbd941": "Inte nåbar",
   "56f2dbd498ad43c7": "Kunde inte nå den för att kontrollera inloggning.",
   "6e26e63dc5feafca": "Använder HTTP-huvuden",
@@ -7183,8 +7180,7 @@
   "599789f783e8fee1": "Ingen inloggning",
   "c81395b5770debd2": "Behöver ingen inloggning. Alla agenter i det här projektet får den.",
   "9eac33b5dfe37339": "Behöver ingen inloggning. Alla agenter får den.",
-  "df44fd2648fe2216": "Körs på den här datorn; agenter startar den själva.",
-  "7651eb51ac212334": "Plain HTTP to another machine; Nuko won't send it a sign-in.",
+  "ad480c858a398334": "Körs på den här datorn.",
   "87f474254f5564fe": "Avstängd i inställningarna.",
   "d6064ab3de2ceb9b": "Glöm det här sändningsförsöket?",
   "95f6e6eb39eb739a": "Leveransen har inte bekräftats. Det ursprungliga meddelandet kan fortfarande komma fram.",
@@ -7566,6 +7562,24 @@
     ]
   ],
   "5906e2d9c2a37c35": ["”", ["name"], "” överskrider gränsen på ", ["size"], " för bilagor."],
+  "ba3ab98175c29df9": [
+    "'",
+    ["name"],
+    "' exceeds the ",
+    ["limit"],
+    " MB attachment limit over Nuko Connect. Connect over LAN or Tailscale to attach files up to ",
+    ["directLimit"],
+    " GB."
+  ],
+  "41bbc658cf19dbe0": [
+    "”",
+    ["name"],
+    "” överskrider gränsen på ",
+    ["limit"],
+    " MB för bilagor på den här anslutningen. Anslut via LAN eller Tailscale för att bifoga filer på upp till ",
+    ["directLimit"],
+    " GB."
+  ],
   "b4761d662bed1fc9": "Det går inte att forka från det senaste svaret.",
   "2cab5cc58b8bf952": "Versionerna av enhetsverktygen har inte kontrollerats.",
   "faf9a54c3da0cfa0": "Enhetshubb",
@@ -11352,6 +11366,7 @@
   "4d8592f80d61f581": "Inga filer hittades",
   "a8241e5e113bd569": "Välj rad",
   "3febc68d653d9a80": "Välj radintervall",
+  "9e0d01a5e08c6f0a": "Den här raden är för lång för skärmläsare. Inaktivera radbrytning för att läsa den.",
   "bbb646ab4aec078f": "Markera text",
   "0894d32c42fe7e31": "Oformaterad text",
   "f6709876b351298a": "Stäng filsökningen",
@@ -12188,6 +12203,7 @@
   "44b60fcd0e8fdf12": "Den här anslutningen saknar behörighet att ändra inställningar i den valda miljön.",
   "a9a28873cfcc18bd": "De här servrarna gäller hela miljön. Välj Alla projekt för att ändra dem.",
   "b8b32c36a22b96b2": [["title"], " · ", ["label"]],
+  "737cf82c622fa96f": "Starta med varje Claude-session",
   "ed16b7112186fcee": "Hittade i dina agenter",
   "8459848bb2b3b3ec": "Kontrollerar dina MCP-servrar …",
   "01d3bf21b276a7dc": "Kunde inte kontrollera dina MCP-servrar",
@@ -12216,14 +12232,8 @@
   "c47dc3908b63dd1e": "Radbryt till två rader",
   "e829707b333ba513": ["Visa ", ["item"], " som"],
   "7eb7d22f232d5a47": ["Dölj ", ["item"]],
-  "c66bf510730f5e35": "Nuko signs out unless another configuration uses this sign-in.",
-  "6a077241a994af54": "Agents stop getting it from Nuko.",
   "3945df5ce3096fc9": ["Logga ut från ", ["server"]],
   "ca1bdac0c5379462": ["Kontrollera ", ["server"], " igen"],
-  "b7d545bc8542ba87": ["Turn ", ["server"], " back on for agents in Nuko"],
-  "0091f5f231c52bd1": ["Remove ", ["server"], " from Nuko"],
-  "ca9a4c3a7758318b": "Servers from your agents' own configs. Add one to Nuko from web or desktop.",
-  "9bb33b74817c7213": "Added",
   "51193c00b6c7443c": "Den här miljön",
   "8fad9df87dfc16db": "Sök modeller eller språk",
   "840f960ceb691cbb": "Stäng transkriberingsmodeller",
@@ -12254,7 +12264,7 @@
   "1c86fec6cd534e04": ["Flytta ", ["item"], " senare"],
   "7a9aecbb0df4bf6b": ["Flytta ", ["item"], " till ", ["line"]],
   "2c1b72057929c0eb": ["Ta bort ", ["item"]],
-  "a3d68aefd6a5c38c": "Agents reach HTTP MCP servers through Nuko, which signs them in and keeps the sign-in out of the agent's config. Servers signed in elsewhere sign in again here. Open threads switch over when their agent restarts.",
+  "c15d41d3be84322f": "Nuko handles HTTP MCP sign-in. Sign in again here if you signed in elsewhere. Once Nuko knows the tools, Claude starts command servers on first use. To start a server every session, use Settings → Tools. Changes apply when the agent restarts.",
   "c8c52fccfab3ed12": "Inaktiva dagar",
   "bd1801b4c1402c9f": "Standardvärdena för automatisk markering som klar skiljer sig åt",
   "a39859173ceced06": "Fäll in arbetande och övervakande trådar i avsnittet Arbetar. De återvänder överst i listan när de behöver dig. När detta är på sorteras aktiva trådar efter tid och kan inte flyttas.",
@@ -14448,6 +14458,17 @@
   "eb1790e015a8b351": ["+", ["percent"], " % Återställs strax"],
   "8e371011c030c973": ["+", ["percent"], " % om ", ["duration"]],
   "69b9a667f6add019": ["Referens i ", ["source"]],
+  "15ac6e240605267a": "Turned off in settings. Nuko still holds its sign-in.",
+  "32e7861e8e788a08": "Runs on this machine. Nuko still holds its sign-in.",
+  "fec15484c5932244": "Plain HTTP to another machine; Nuko won't send it a sign-in. Nuko still holds its sign-in.",
+  "b342281878b243fd": "Nuko couldn't verify the MCP server's TLS certificate when checking for sign-in. If you use a private CA, set NODE_EXTRA_CA_CERTS to its PEM file and restart the Nuko server.",
+  "7651eb51ac212334": "Plain HTTP to another machine; Nuko won't send it a sign-in.",
+  "c66bf510730f5e35": "Nuko signs out unless another configuration uses this sign-in.",
+  "6a077241a994af54": "Agents stop getting it from Nuko.",
+  "b7d545bc8542ba87": ["Turn ", ["server"], " back on for agents in Nuko"],
+  "0091f5f231c52bd1": ["Remove ", ["server"], " from Nuko"],
+  "ca9a4c3a7758318b": "Servers from your agents' own configs. Add one to Nuko from web or desktop.",
+  "9bb33b74817c7213": "Added",
   "12d3e08ad6562215": "Hur många arbetsrutor som kan köras samtidigt i hela organisationen. På servern åsidosätter NUKO_BOX_MAX_LIVE den här inställningen när det är satt till ett giltigt värde.",
   "252c20f0bd6f766d": "Nya arbetsrutor slutar skapas när dagens rutkostnad når detta belopp; rutor som körs fortsätter. På servern åsidosätter NUKO_BOX_DAILY_SPEND_USD den här inställningen när det är satt till ett giltigt värde.",
   "9a3ab7df12f8422e": "Maximalt antal aktiva arbetsrutor",
@@ -14994,6 +15015,7 @@
   "c6cc0ba30e36e9fa": "Systemaktivitet · Systemavisering",
   "8c5d71a623ab4169": "Systemaktivitet · Bakgrundsaktivitet",
   "29a0ef2e54ca8aec": "Systemaktivitet · Kontextkomprimering",
+  "c09e0c422b37dfff": [["count"], " more"],
   "51414a3775da96a0": "Körs",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",
@@ -15282,18 +15304,11 @@
     ["product"],
     ". Om det inte var du, ta bort den under Inställningar → Åtkomst i Nuko på den datorn."
   ],
-  "88d28449f8633846": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " enhet"],
-        "other": [["count"], " enheter"]
-      }
-    ],
-    " anslöt via ",
+  "2c30e07e744b4797": [
+    ["devices"],
+    " connected through ",
     ["product"],
-    ". Om det inte var du, ta bort dem under Inställningar → Åtkomst i Nuko på den datorn."
+    ". If this was not you, remove them in Settings → Access in Nuko on that computer."
   ],
   "91d6d28077edff34": [
     ["device"],
@@ -15301,15 +15316,8 @@
     ["product"],
     ". If this was not you, remove it in Settings → Access in Nuko on each computer."
   ],
-  "993a2e5c2be0d765": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " device"],
-        "other": [["count"], " devices"]
-      }
-    ],
+  "02236bddff1dcc85": [
+    ["devices"],
     " connected through ",
     ["product"],
     ". If this was not you, remove them in Settings → Access in Nuko on each computer."
@@ -15487,6 +15495,7 @@
   "78247486af7674b0": "Lägg till det från en Bots sida, under Projekt. Alla Bots kan fortfarande arbeta i det.",
   "1acc10c693475d05": "Botens dator",
   "24d9585faad8e4c3": "Inte nu",
+  "82746038168812af": "You just answered another request. The first tap only gets this one ready.",
   "e41a7ef846f33694": "Removed when you sign out of Nuko Connect or switch accounts.",
   "5169246ba8e3a085": "This is Nuko. Your agent’s response is ready to read aloud.",
   "d0f46caa445aa144": [
@@ -15514,6 +15523,7 @@
   "3d44efe73d11e396": "Nuko läser det här från varje agent, i hela systemet. Välj vilka agenter du tillåter.",
   "ae68bf208d3174a8": "Uppdatera Nuko för att transkribera i en miljö.",
   "83056c02103998af": "Det gick inte att godkänna den här begäran",
+  "bcaed0c77ce6daca": "This request was already answered",
   "11cfd2da4049c197": "Tillåt alltid från och med nu",
   "04a04f5b23095d79": [["title"], ": godkänd automatiskt av din sparade regel"],
   "89e4c5c259270e26": "Redigera regel",
@@ -16027,6 +16037,12 @@
   "881bfe32d590a89b": "Väntar på avregistrering",
   "7d2be6d6a4d008e3": "Notiser kan fortfarande komma tills den här iPhonen har avregistrerats.",
   "c13666e0c9dc13b6": "Det här ärendet väntar inte längre på ditt svar.",
+  "5df205afd1dc987d": "Your answer did not reach the worker",
+  "cc467700dd6911fe": "The worker has not confirmed your answer yet",
+  "93b44d6e0b4296c5": "It may still be waiting. Open the thread to check.",
+  "c463386f0300ccd0": "Your answer did not go through. Try again, or open the thread.",
+  "c5d64c289b6fd471": "The connection dropped, so your answer may not have gone through. Open the thread to check.",
+  "56bad31fa5eab8ba": "The rule was not saved.",
   "bb14f3690a6eaf94": "Show the newer one",
   "79759058ff45fea1": "Öppna chatten för att granska ärendet.",
   "ffcfc3d5389fdadb": "Öppna chatt",

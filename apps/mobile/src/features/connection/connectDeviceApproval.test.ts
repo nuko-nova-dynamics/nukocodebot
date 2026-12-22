@@ -2,7 +2,11 @@ import type { AuthPairingLink } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { connectDeviceApprovalPrompts, createApprovalPromptQueue } from "./connectDeviceApproval";
+import {
+  type ApprovalPromptOutcome,
+  connectDeviceApprovalPrompts,
+  createApprovalPromptQueue,
+} from "./connectDeviceApproval";
 
 const link = (id: string, createdAtMs: number, request?: AuthPairingLink["connectDeviceRequest"]) =>
   ({
@@ -40,7 +44,7 @@ describe("connectDeviceApprovalPrompts", () => {
 describe("createApprovalPromptQueue", () => {
   it("shows one prompt at a time and offers a failed one again before the rest", () => {
     const shown: string[] = [];
-    const answers: Array<(outcome: "done" | "retry" | "later") => void> = [];
+    const answers: Array<(outcome: ApprovalPromptOutcome) => void> = [];
     const queue = createApprovalPromptQueue<{ pairingLinkId: string }>((prompt, answer) => {
       shown.push(prompt.pairingLinkId);
       answers.push(answer);
@@ -54,5 +58,42 @@ describe("createApprovalPromptQueue", () => {
     expect(shown).toEqual(["a", "a"]);
     answers.at(-1)!("done");
     expect(shown).toEqual(["a", "a", "b"]);
+  });
+
+  it("shows a request once when its host comes back while the queue waits", () => {
+    const shown: string[] = [];
+    let ready = () => {};
+    const queue = createApprovalPromptQueue<{ pairingLinkId: string }>(
+      (prompt) => shown.push(prompt.pairingLinkId),
+      (open) => {
+        ready = open;
+      },
+    );
+    queue.offer([{ pairingLinkId: "a" }]);
+    queue.drop(() => true);
+    queue.offer([{ pairingLinkId: "a" }]);
+    expect(shown).toEqual([]);
+    ready();
+    expect(shown).toEqual(["a"]);
+  });
+
+  it("shows the request behind a notice that another dialog replaced, then the notice", () => {
+    const shown: string[] = [];
+    const answers: Array<(outcome: ApprovalPromptOutcome) => void> = [];
+    const queue = createApprovalPromptQueue<{ pairingLinkId: string }>((prompt, answer) => {
+      shown.push(prompt.pairingLinkId);
+      answers.push(answer);
+    });
+    queue.offer([{ pairingLinkId: "notice" }]);
+    answers.at(-1)!("behind");
+    expect(shown).toEqual(["notice"]);
+    queue.offer([{ pairingLinkId: "request" }]);
+    answers.at(-1)!("behind");
+    answers.at(-1)!("done");
+    expect(shown).toEqual(["notice", "notice", "request", "notice"]);
+    queue.offer([{ pairingLinkId: "next" }]);
+    queue.drop((prompt) => prompt.pairingLinkId === "notice");
+    answers.at(-1)!("behind");
+    expect(shown.at(-1)).toBe("next");
   });
 });

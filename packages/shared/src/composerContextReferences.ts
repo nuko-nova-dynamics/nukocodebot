@@ -369,9 +369,13 @@ function formatComposerContextProviderMarker(
 }
 
 // Escape envelope tags so payload text cannot close the envelope and forge records.
+// `.`, `:` and `-` continue a tag name, so `<Context.Provider>` and `<context-menu>` stay as written.
 function escapeComposerContextPayloadText(text: string): string {
   return text.replace(
-    new RegExp(String.raw`<(?=/?(?:${CONTEXT_ENVELOPE_TAG}|${CONTEXT_ENTRY_TAG})\b)`, "gi"),
+    new RegExp(
+      String.raw`<(?=/?(?:${CONTEXT_ENVELOPE_TAG}|${CONTEXT_ENTRY_TAG})(?![\w.:-]))`,
+      "gi",
+    ),
     "&lt;",
   );
 }
@@ -519,9 +523,11 @@ function formatEnvelopeEntry(
 export function projectComposerContextForProvider(input: {
   text: string;
   records: ReadonlyArray<ComposerContextRecord>;
+  nukoQuote?: (quoted: string) => string; // nuko: rewrites labels and citations
 }): string {
+  const nukoQuote = input.nukoQuote ?? ((quoted: string) => quoted);
   const occurrences = collectComposerContextReferences(input.text);
-  if (occurrences.length === 0) return expandAssistantCitationsForProvider(input.text);
+  if (occurrences.length === 0) return expandAssistantCitationsForProvider(input.text, nukoQuote);
   const recordsById = new Map<ComposerContextId, ComposerContextRecord | undefined>();
   for (const record of input.records) {
     recordsById.set(record.contextId, recordsById.has(record.contextId) ? undefined : record);
@@ -534,12 +540,16 @@ export function projectComposerContextForProvider(input: {
     replaceComposerContextReferences(input.text, (occurrence) =>
       isExample(occurrence)
         ? occurrence.source
-        : formatComposerContextProviderMarker(
-            recordsById.get(occurrence.contextId)?.kind ?? occurrence.kind,
-            occurrence.label,
-            occurrence.contextId,
+        : // nuko: `nukoQuote`
+          nukoQuote(
+            formatComposerContextProviderMarker(
+              recordsById.get(occurrence.contextId)?.kind ?? occurrence.kind,
+              occurrence.label,
+              occurrence.contextId,
+            ),
           ),
     ),
+    nukoQuote,
   );
   const seen = new Set<ComposerContextId>();
   const entries: string[] = [];

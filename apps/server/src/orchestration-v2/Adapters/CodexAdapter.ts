@@ -71,6 +71,12 @@ import {
 } from "@t3tools/contracts";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
+import {
+  NUKO_NOTHING_AUTHORED,
+  type NukoAuthoredMentions,
+  nukoAppendText,
+  nukoInertSkills,
+} from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import { trackAgentProcess, AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
@@ -545,8 +551,13 @@ function codexItemStatus(status: "inProgress" | "completed" | "failed" | "declin
  * The composers let a skill be typed with any currency sigil (`€review`), but
  * Codex only parses `$name` as a skill mention.
  */
-function codexSkillMentionText(text: string): string {
-  return text.replace(SKILL_MENTION_PATTERN, "$1$$$2");
+function codexSkillMentionText(
+  text: string,
+  typed: ReadonlyArray<string> | undefined, // nuko:
+): string {
+  return text.replace(SKILL_MENTION_PATTERN, (match, prefix: string, name: string) =>
+    typed === undefined || typed.includes(`$${name}`) ? `${prefix}$${name}` : match,
+  );
 }
 
 const BACKGROUND_COMMAND_DETAIL_COMMAND_MAX_LENGTH = 200;
@@ -1252,10 +1263,7 @@ function withRestartGoalContext(
   goal: OrchestrationV2ProviderGoal,
 ) {
   const context = `This thread's goal was not paused or changed, and it is still active. Do not call create_goal. For context, the goal is: ${goal.objective}`;
-  return {
-    ...message,
-    text: message.text === "" ? context : `${message.text}\n\n${context}`,
-  };
+  return nukoAppendText(message, message.text === "" ? context : `${message.text}\n\n${context}`); // nuko:
 }
 
 // Codex starts the next goal turn milliseconds after the last one completes.
@@ -1843,9 +1851,44 @@ const CODEX_T3_MCP_SERVERS: ReadonlySet<string> = new Set([
 ]);
 const CODEX_DIRECT_ONLY_T3_TOOLS = [...McpProviderSession.CODEX_DIRECT_ONLY_T3_TOOLS];
 
+/**
+ * A command and its arguments, one per line, where a package runner starts the Playwright or Chrome
+ * DevTools MCP server itself: only flags without a value stand before the package. A gateway that
+ * gets the package as an argument, or as the value of an option, is another server.
+ */
+const BROWSER_MCP_START =
+  /^(?:.*[\\/])?(?:npx|bunx|(?:pnpm|yarn)\ndlx|npm\nexec)\n(?:(?:-y|--yes|-q|--quiet|--bun|--)\n)*(?:@playwright\/mcp|chrome-devtools-mcp)(?:@[\w.^~-]+)?(?:\n|$)/;
+/**
+ * Codex saves a server's tool list under its env and then starts it only when an agent calls it,
+ * but a thread's id in the env hides that list from every other thread. These two never read the
+ * id. All others keep it: servers made for T3 Code read it, and it ties a dev server that one of
+ * them starts to its thread.
+ */
+const isBrowserMcpServer = (server: { readonly command?: unknown; readonly args?: unknown }) =>
+  Array.isArray(server.args) &&
+  BROWSER_MCP_START.test(
+    [String(server.command).replace(/\.(?:cmd|exe)$/, ""), ...server.args].join("\n"),
+  );
+
+/** One number per thread. Entries are never removed, so no number is given twice. */
+const browserThreads = new Map<ThreadId, number>();
+/**
+ * Keeps a browser server private to its thread, as the id does for the others. Codex shares a
+ * server that speaks MCP 2026-07-28 between threads with equal settings for it. The start limit
+ * counts for that, but not for the saved list, so each thread adds its number in microseconds to
+ * the limit its config sets, or to Codex's 30 seconds.
+ */
+const ownStartLimit = (threadId: ThreadId, seconds = 30) => {
+  const number = browserThreads.get(threadId) ?? browserThreads.size + 1;
+  browserThreads.set(threadId, number);
+  return seconds + number / 1e6;
+};
+
 interface CodexMcpServerNames {
   /** The stdio servers, the ones Codex starts per thread. */
   readonly stdio: ReadonlyArray<string>;
+  /** The browser servers, with the start limit in seconds that their config sets. */
+  readonly browsers?: ReadonlyMap<string, number | undefined>;
   /** Every server, the ones a per-name override can reach. */
   readonly all: ReadonlyArray<string>;
   /**
@@ -1878,6 +1921,15 @@ function codexMcpServerNames(config: {
     stdio: entries
       .filter(([, server]) => typeof Reflect.get(server, "command") === "string")
       .map(([name]) => name),
+    browsers: new Map(
+      entries
+        .filter(([, server]) => isBrowserMcpServer(server))
+        .map(([name, server]) => [
+          name,
+          Reflect.get(server, "startup_timeout_sec") ??
+            (Reflect.get(server, "startup_timeout_ms") / 1000 || undefined),
+        ]),
+    ),
     all: entries.map(([name]) => name),
     defaultCompactLimit,
   };
@@ -1897,7 +1949,7 @@ function codexThreadRuntimeParams(input: {
   readonly model?: string;
   readonly config: Readonly<Record<string, Schema.Json>>;
 } {
-  const { mcpSession } = input;
+  const { mcpSession, threadId } = input;
   const t3Server =
     mcpSession === undefined
       ? undefined
@@ -1913,7 +1965,7 @@ function codexThreadRuntimeParams(input: {
       : {
           // Override only T3's servers so launch-argument MCP servers survive;
           // the user's servers go in the same way, one key each.
-          ...codexUserMcpServers(tools.servers, input.threadId),
+          ...codexUserMcpServers(tools.servers, threadId),
           [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
             ...t3Server,
             disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
@@ -1944,10 +1996,10 @@ function codexThreadRuntimeParams(input: {
         ? {}
         : { model_reasoning_effort: input.reasoningEffort }),
       // One app-server serves many threads, so the id goes in per-thread shell config, not its env.
-      ...(input.threadId === null
+      ...(threadId === null
         ? {}
         : {
-            [`shell_environment_policy.set.${PortScanner.AGENT_THREAD_ENV}`]: input.threadId,
+            [`shell_environment_policy.set.${PortScanner.AGENT_THREAD_ENV}`]: threadId,
             // The workspace's own variables, such as the GitHub login for its repository. Protocol
             // logging redacts keys that end in a secret's name, as `GH_TOKEN` does.
             ...Object.fromEntries(
@@ -1961,7 +2013,12 @@ function codexThreadRuntimeParams(input: {
                 // Codex can apply overlapping parent and child overrides in either order.
                 .filter((name) => !Object.hasOwn(mcpServerConfig, `mcp_servers.${name}`))
                 .flatMap((name) => [
-                  [`mcp_servers.${name}.env.${PortScanner.AGENT_THREAD_ENV}`, input.threadId],
+                  input.mcpServerNames?.browsers?.has(name)
+                    ? [
+                        `mcp_servers.${name}.startup_timeout_sec`,
+                        ownStartLimit(threadId, input.mcpServerNames.browsers.get(name)),
+                      ]
+                    : [`mcp_servers.${name}.env.${PortScanner.AGENT_THREAD_ENV}`, threadId],
                   // Codex gives each one a process group of its own; this tells its ports apart.
                   [`mcp_servers.${name}.env.${PortScanner.AGENT_MCP_SERVER_ENV}`, "1"],
                 ]),
@@ -2009,10 +2066,15 @@ function codexUserMcpServers(
               ...(threadId === null
                 ? {}
                 : {
-                    [PortScanner.AGENT_THREAD_ENV]: threadId,
+                    ...(isBrowserMcpServer(server.transport)
+                      ? {}
+                      : { [PortScanner.AGENT_THREAD_ENV]: threadId }),
                     [PortScanner.AGENT_MCP_SERVER_ENV]: "1",
                   }),
             },
+            ...(threadId !== null && isBrowserMcpServer(server.transport)
+              ? { startup_timeout_sec: ownStartLimit(threadId) }
+              : {}),
           }
         : {
             url: server.transport.url,
@@ -4787,13 +4849,42 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           Effect.orElseSucceed(() => undefined),
         );
 
+        // nuko: Codex starts any skill whose `$name`, or `[$name](path to its SKILL.md)`, the text
+        // holds, so the ones nobody typed are made inert. Without Codex's list, every such name is.
+        const nukoInertCodexSkills = Effect.fnUntraced(function* (
+          text: string,
+          message: NukoAuthoredMentions,
+          cwd: string | null,
+        ) {
+          const isMention = (_name: string, sigil: string) => sigil === "$";
+          if (nukoInertSkills(text, message, isMention) === text) return text;
+          const skills = yield* client
+            .request("skills/list", cwd === null ? {} : { cwds: [cwd] })
+            .pipe(
+              Effect.timeout("10 seconds"),
+              Effect.map(({ data }) => data.flatMap((entry) => entry.skills)),
+              Effect.orElseSucceed(() => null),
+            );
+          return nukoInertSkills(
+            text,
+            message,
+            (name, sigil, link) =>
+              sigil === "$" &&
+              (skills === null ||
+                skills.some(
+                  (skill) => skill.name === name || skill.path === link?.replace(/^skill:\/\//, ""),
+                )),
+          );
+        });
+
         const toCodexInput = Effect.fn("CodexAdapter.toCodexInput")(function* (
           message: ProviderAdapter.ProviderAdapterTurnMessage,
           model: string,
+          cwd: string | null, // nuko:
         ) {
           const inputItems: Array<CodexSchema.V2TurnStartParams__UserInput> = [];
           const text = yield* providerMessageTextWithAttachmentPaths({
-            text: codexSkillMentionText(message.text),
+            text: codexSkillMentionText(message.text, message.nukoTypedSkills), // nuko:
             attachments: message.attachments,
             resolveExtractedTextPath: (path) =>
               DocumentText.resolveExtractedTextPath(path).pipe(
@@ -4805,7 +4896,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           if (text.length > 0) {
             inputItems.push({
               type: "text",
-              text,
+              text: yield* nukoInertCodexSkills(text, message, cwd), // nuko:
             });
           }
           let sendAudio: boolean | undefined;
@@ -9428,6 +9519,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   : yield* toCodexInput(
                       withRestartGoalContext(turnInput.message, activeGoal),
                       turnInput.modelSelection.model,
+                      turnInput.runtimePolicy.cwd, // nuko:
                     );
             }
             pendingTurn.hasPrompt = input.length > 0;
@@ -9736,6 +9828,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                       text: `This thread's goal is already set. Do not call create_goal. Start working on it now: ${command.objective}`,
                     },
                     turnInput.modelSelection.model,
+                    turnInput.runtimePolicy.cwd, // nuko:
                   )
                 : Effect.succeed([]),
             );
@@ -10286,7 +10379,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 return yield* activateGoal(
                   turnInput,
                   nativeThreadId,
-                  toCodexInput(turnInput.message, turnInput.modelSelection.model),
+                  toCodexInput(
+                    turnInput.message,
+                    turnInput.modelSelection.model,
+                    turnInput.runtimePolicy.cwd, // nuko:
+                  ),
                 );
               }
               // Not in startNativeTurn: a retry would replay its captured, possibly stale title.
@@ -10296,7 +10393,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               yield* startNativeTurn(
                 turnInput,
                 turnInput.resume !== true
-                  ? yield* toCodexInput(turnInput.message, turnInput.modelSelection.model)
+                  ? yield* toCodexInput(
+                      turnInput.message,
+                      turnInput.modelSelection.model,
+                      turnInput.runtimePolicy.cwd, // nuko:
+                    )
                   : [],
                 continuesRestartGoal,
               );
@@ -10349,6 +10450,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 turnInput.message,
                 reroutedTurnModels.get(activeTurn.nativeTurnId) ??
                   activeTurn.input.modelSelection.model,
+                activeTurn.input.runtimePolicy.cwd, // nuko:
               );
               // turn/steer takes no additionalContext, so notes the thread has not been sent go
               // as quoted user input, the way restoreAdditionalContext resends them.
@@ -10356,6 +10458,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const unsentNotes = (turnInput.appContext ?? []).filter(
                 (entry) => sentContext?.[entry.key]?.value !== entry.text,
               );
+              const unsentNoteItems = yield* Effect.forEach(unsentNotes, (entry) =>
+                nukoInertCodexSkills(
+                  `<external_${entry.key}>${entry.text}</external_${entry.key}>`,
+                  NUKO_NOTHING_AUTHORED,
+                  activeTurn.input.runtimePolicy.cwd,
+                ).pipe(Effect.map((text) => ({ type: "text" as const, text }))),
+              ); // nuko:
               // Register before sending: Codex can record the steer before it answers the request.
               const clientUserMessageId = turnInput.message.messageId;
               const pendingSteers = (activeTurn.pendingSteers ??= new Map());
@@ -10377,10 +10486,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   clientUserMessageId,
                   expectedTurnId: activeTurn.nativeTurnId,
                   input: [
-                    ...unsentNotes.map((entry) => ({
-                      type: "text" as const,
-                      text: `<external_${entry.key}>${entry.text}</external_${entry.key}>`,
-                    })),
+                    ...unsentNoteItems, // nuko:
                     ...codexInput,
                   ],
                   threadId,

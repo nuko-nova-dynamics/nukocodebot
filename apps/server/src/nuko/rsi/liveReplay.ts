@@ -14,6 +14,9 @@ import type { RsiBenchmarkDomain } from "./holdoutCases.ts";
 import { detectClaimRelationship, tokenizeForMatching } from "./knowledge.ts";
 import { type MemoryCandidate, rankAndReconcileMemories } from "./memoryOptimizer.ts";
 
+export const LIVE_RECALL_QUERY_CHARS = 280;
+export const LIVE_RECALL_LINE_CHARS = 380;
+
 export type RsiLiveEvalSource = "turn_failure" | "tool_error" | "recall_miss" | "owner_correction";
 
 export interface LiveMemoryReplayCandidate {

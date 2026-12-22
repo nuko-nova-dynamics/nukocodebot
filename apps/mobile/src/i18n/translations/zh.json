@@ -2086,9 +2086,9 @@
   "db330a304b3c7a17": "未连接",
   "f642a2c310cf519a": "已清除。",
   "cb3de01825167957": "无法清除缓存。",
-  "bb9c3e90a29d5145": "This device caches each environment's thread list, opened threads and server config in the app cache directory so threads paint before they load. Clearing it keeps your environments, sign-ins and settings; the cache refills as you use the app. Android may also clear it when storage runs low.",
-  "fc4c03fcf791c13d": [
-    "此设备会将每个环境的会话列表、已打开的会话和服务器配置缓存在 ",
+  "9e2624f11f648c4c": "此设备会将每个环境的会话列表、已打开的会话及其图片和服务器配置缓存在应用的缓存目录中，以便会话在加载完成前就能显示。清除缓存会保留你的环境、登录信息和设置；缓存会随着使用重新填充。存储空间不足时，Android 也可能会清除它。",
+  "e82d9cb4f8739fb0": [
+    "此设备会将每个环境的会话列表、已打开的会话及其图片和服务器配置缓存在 ",
     ["path"],
     " 下，以便会话在加载完成前就能显示。清除缓存会保留你的环境、登录信息和设置；缓存会随着使用重新填充。存储空间不足时，iOS 也可能会清除它。"
   ],
@@ -2144,6 +2144,7 @@
   "c6dc5a0c83a29571": "只需登录一次，即可连接到你的所有电脑。",
   "7359ca37864018a9": "改为本地连接",
   "099277a4acd415fa": "通过二维码或地址配对",
+  "ba030a9dc9c91072": ["Approve ", ["device"], "?"],
   "51152091b17b1cf2": "自动连接到你的所有电脑。",
   "f98291ef4a631feb": ["在电脑上打开“共享与访问”或运行 ", ["command"], "。"],
   "be83fe1c42b81898": "或输入地址和配对码",
@@ -2336,7 +2337,7 @@
   "852caba091be79ab": "在 Mac 上，从缓存在 T3 主目录中的工作副本克隆新的工作树，无需逐个写入每个文件。无法使用时改为 Git 的常规检出。关闭后会删除缓存。",
   "bfe8496c33b2169d": "后台压缩",
   "889c35cc22f62748": "MCP 网关",
-  "4674823505f89562": "智能体通过 T3 Code 访问 HTTP MCP 服务器，由 T3 Code 登录，并且不把登录信息放进智能体的配置。在别处登录过的服务器需要在这里重新登录。已打开的会话会在其智能体重启后切换。",
+  "26cd67453faa971d": "T3 Code 负责登录 HTTP MCP 服务器。如果已在其他地方登录，请在此重新登录。T3 Code 获取工具列表后，Claude 会在首次使用时启动命令服务器。如需每次会话都启动某个服务器，请在“设置 → 工具”中指定。更改将在智能体重启后生效。",
   "6bcab932555ed08c": "报告会发送给 T3 团队。你要求的报告会先以卡片形式展示给你，并附上最近几轮的概要。在卡片中打开“包含对话”即可加入报告所涉及轮次的消息正文。",
   "e16a9dad2a2b646f": "连接一个环境以试用其测试版功能。",
   "2e9a0d339c3466d9": "The bottom bar shows the first three enabled sections alongside Settings. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
@@ -6590,13 +6591,9 @@
   "ebdbdde697bb064d": "MCP 网关已关闭，因此智能体不会使用这些登录信息。",
   "8fe865d8891b046f": "MCP 网关已关闭。在实验功能中开启后即可在此使用登录信息。",
   "62f675cebd956a18": "已停用",
-  "15ac6e240605267a": "Turned off in settings. Nuko still holds its sign-in.",
   "0462bb0803bc46c8": "本地",
-  "32e7861e8e788a08": "Runs on this machine. Nuko still holds its sign-in.",
   "4fb23f60717d69d3": "明文 HTTP",
-  "fec15484c5932244": "Plain HTTP to another machine; Nuko won't send it a sign-in. Nuko still holds its sign-in.",
   "500ee9f256ddaf2f": "不受信任的证书",
-  "b342281878b243fd": "Nuko couldn't verify the MCP server's TLS certificate when checking for sign-in. If you use a private CA, set NODE_EXTRA_CA_CERTS to its PEM file and restart the Nuko server.",
   "eb18941d08cbd941": "无法访问",
   "56f2dbd498ad43c7": "无法连接到它以检查是否需要登录。",
   "6e26e63dc5feafca": "使用标头",
@@ -6605,8 +6602,7 @@
   "599789f783e8fee1": "无需登录",
   "c81395b5770debd2": "无需登录。此项目中的每个智能体都会获取它。",
   "9eac33b5dfe37339": "无需登录。每个智能体都会获取它。",
-  "df44fd2648fe2216": "在本机运行，由智能体自行启动。",
-  "7651eb51ac212334": "Plain HTTP to another machine; Nuko won't send it a sign-in.",
+  "ad480c858a398334": "在此计算机上运行。",
   "87f474254f5564fe": "已在设置中关闭。",
   "d6064ab3de2ceb9b": "忘记本次发送尝试吗？",
   "95f6e6eb39eb739a": "尚未确认送达。原消息仍有可能送达。",
@@ -6916,6 +6912,24 @@
     ]
   ],
   "5906e2d9c2a37c35": ["“", ["name"], "”超出了 ", ["size"], " 的附件大小限制。"],
+  "ba3ab98175c29df9": [
+    "'",
+    ["name"],
+    "' exceeds the ",
+    ["limit"],
+    " MB attachment limit over Nuko Connect. Connect over LAN or Tailscale to attach files up to ",
+    ["directLimit"],
+    " GB."
+  ],
+  "41bbc658cf19dbe0": [
+    "“",
+    ["name"],
+    "”超出了此连接 ",
+    ["limit"],
+    " MB 的附件大小限制。通过局域网或 Tailscale 连接可附加最大 ",
+    ["directLimit"],
+    " GB 的文件。"
+  ],
   "b4761d662bed1fc9": "无法从最后一条回复分叉。",
   "2cab5cc58b8bf952": "尚未检查设备工具版本。",
   "faf9a54c3da0cfa0": "设备中心",
@@ -10473,6 +10487,7 @@
   "4d8592f80d61f581": "未找到文件",
   "a8241e5e113bd569": "选择行",
   "3febc68d653d9a80": "选择行范围",
+  "9e0d01a5e08c6f0a": "此行过长，屏幕阅读器无法读取。关闭自动换行即可阅读。",
   "bbb646ab4aec078f": "选择文本",
   "0894d32c42fe7e31": "纯文本",
   "f6709876b351298a": "关闭文件搜索",
@@ -11270,6 +11285,7 @@
   "44b60fcd0e8fdf12": "此连接无权更改所选环境上的设置。",
   "a9a28873cfcc18bd": "这些服务器适用于整个环境。选择“所有项目”即可更改。",
   "b8b32c36a22b96b2": [["title"], " · ", ["label"]],
+  "737cf82c622fa96f": "每次 Claude 会话开始时启动",
   "ed16b7112186fcee": "在你的智能体中找到",
   "8459848bb2b3b3ec": "正在检查你的 MCP 服务器…",
   "01d3bf21b276a7dc": "无法检查你的 MCP 服务器",
@@ -11298,14 +11314,8 @@
   "c47dc3908b63dd1e": "换行至两行",
   "e829707b333ba513": [["item"], " 显示方式"],
   "7eb7d22f232d5a47": ["隐藏", ["item"]],
-  "c66bf510730f5e35": "Nuko signs out unless another configuration uses this sign-in.",
-  "6a077241a994af54": "Agents stop getting it from Nuko.",
   "3945df5ce3096fc9": ["退出登录：", ["server"]],
   "ca1bdac0c5379462": ["重新检查 ", ["server"]],
-  "b7d545bc8542ba87": ["Turn ", ["server"], " back on for agents in Nuko"],
-  "0091f5f231c52bd1": ["Remove ", ["server"], " from Nuko"],
-  "ca9a4c3a7758318b": "Servers from your agents' own configs. Add one to Nuko from web or desktop.",
-  "9bb33b74817c7213": "Added",
   "51193c00b6c7443c": "此环境",
   "8fad9df87dfc16db": "搜索模型或语言",
   "840f960ceb691cbb": "关闭转写模型",
@@ -11336,7 +11346,7 @@
   "1c86fec6cd534e04": ["将 ", ["item"], " 后移"],
   "7a9aecbb0df4bf6b": ["将", ["item"], "移到", ["line"]],
   "2c1b72057929c0eb": ["移除", ["item"]],
-  "a3d68aefd6a5c38c": "Agents reach HTTP MCP servers through Nuko, which signs them in and keeps the sign-in out of the agent's config. Servers signed in elsewhere sign in again here. Open threads switch over when their agent restarts.",
+  "c15d41d3be84322f": "Nuko handles HTTP MCP sign-in. Sign in again here if you signed in elsewhere. Once Nuko knows the tools, Claude starts command servers on first use. To start a server every session, use Settings → Tools. Changes apply when the agent restarts.",
   "c8c52fccfab3ed12": "不活跃天数",
   "bd1801b4c1402c9f": "自动搞定默认值不一致",
   "a39859173ceced06": "将正在执行和监控的会话折叠到“工作中”分组。需要你处理时，它们会回到列表顶部。开启后，活跃会话按时间排序，且无法移动。",
@@ -13439,6 +13449,17 @@
   "eb1790e015a8b351": ["+", ["percent"], "% 即将重置"],
   "8e371011c030c973": [["duration"], " 后 +", ["percent"], "%"],
   "69b9a667f6add019": [["source"], "中的引用"],
+  "15ac6e240605267a": "Turned off in settings. Nuko still holds its sign-in.",
+  "32e7861e8e788a08": "Runs on this machine. Nuko still holds its sign-in.",
+  "fec15484c5932244": "Plain HTTP to another machine; Nuko won't send it a sign-in. Nuko still holds its sign-in.",
+  "b342281878b243fd": "Nuko couldn't verify the MCP server's TLS certificate when checking for sign-in. If you use a private CA, set NODE_EXTRA_CA_CERTS to its PEM file and restart the Nuko server.",
+  "7651eb51ac212334": "Plain HTTP to another machine; Nuko won't send it a sign-in.",
+  "c66bf510730f5e35": "Nuko signs out unless another configuration uses this sign-in.",
+  "6a077241a994af54": "Agents stop getting it from Nuko.",
+  "b7d545bc8542ba87": ["Turn ", ["server"], " back on for agents in Nuko"],
+  "0091f5f231c52bd1": ["Remove ", ["server"], " from Nuko"],
+  "ca9a4c3a7758318b": "Servers from your agents' own configs. Add one to Nuko from web or desktop.",
+  "9bb33b74817c7213": "Added",
   "12d3e08ad6562215": "整个组织可同时运行的工作箱最大数量。在服务器上，当 NUKO_BOX_MAX_LIVE 设为有效值时，它会覆盖此设置。",
   "252c20f0bd6f766d": "当今日工作箱支出达到此金额时，不再创建新的工作箱；正在运行的工作箱会继续。在服务器上，当 NUKO_BOX_DAILY_SPEND_USD 设为有效值时，它会覆盖此设置。",
   "9a3ab7df12f8422e": "最大同时运行工作箱数",
@@ -13942,6 +13963,7 @@
   "c6cc0ba30e36e9fa": "系统活动 · 系统通知",
   "8c5d71a623ab4169": "系统活动 · 后台活动",
   "29a0ef2e54ca8aec": "系统活动 · 上下文压缩",
+  "c09e0c422b37dfff": [["count"], " more"],
   "51414a3775da96a0": "运行中",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",
@@ -14230,17 +14252,11 @@
     ["product"],
     " 连接。如果不是你本人，请在那台电脑的 Nuko 中前往 设置 → 访问权限 将其移除。"
   ],
-  "88d28449f8633846": [
-    [
-      "count",
-      "plural",
-      {
-        "other": [["count"], " 台设备"]
-      }
-    ],
-    "已通过 ",
+  "2c30e07e744b4797": [
+    ["devices"],
+    " connected through ",
     ["product"],
-    " 连接。如果不是你本人，请在那台电脑的 Nuko 中前往 设置 → 访问权限 将其移除。"
+    ". If this was not you, remove them in Settings → Access in Nuko on that computer."
   ],
   "91d6d28077edff34": [
     ["device"],
@@ -14248,15 +14264,8 @@
     ["product"],
     ". If this was not you, remove it in Settings → Access in Nuko on each computer."
   ],
-  "993a2e5c2be0d765": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " device"],
-        "other": [["count"], " devices"]
-      }
-    ],
+  "02236bddff1dcc85": [
+    ["devices"],
     " connected through ",
     ["product"],
     ". If this was not you, remove them in Settings → Access in Nuko on each computer."
@@ -14435,6 +14444,7 @@
   "78247486af7674b0": "在 Bot 页面的“项目”下添加。任何 Bot 仍可在其中工作。",
   "1acc10c693475d05": "Bot 的机器",
   "24d9585faad8e4c3": "以后再说",
+  "82746038168812af": "You just answered another request. The first tap only gets this one ready.",
   "e41a7ef846f33694": "Removed when you sign out of Nuko Connect or switch accounts.",
   "5169246ba8e3a085": "This is Nuko. Your agent’s response is ready to read aloud.",
   "d0f46caa445aa144": [
@@ -14462,6 +14472,7 @@
   "3d44efe73d11e396": "Nuko 会在整个系统范围内读取每个智能体的这些内容。请选择允许哪些智能体。",
   "ae68bf208d3174a8": "更新 Nuko 以在环境上转写。",
   "83056c02103998af": "无法批准此请求",
+  "bcaed0c77ce6daca": "This request was already answered",
   "11cfd2da4049c197": "以后始终允许",
   "04a04f5b23095d79": [["title"], "：已按你保存的规则自动批准"],
   "89e4c5c259270e26": "编辑规则",
@@ -14966,6 +14977,12 @@
   "881bfe32d590a89b": "等待注销",
   "7d2be6d6a4d008e3": "此 iPhone 注销前仍可能收到通知。",
   "c13666e0c9dc13b6": "此事项不再等待你的回复。",
+  "5df205afd1dc987d": "Your answer did not reach the worker",
+  "cc467700dd6911fe": "The worker has not confirmed your answer yet",
+  "93b44d6e0b4296c5": "It may still be waiting. Open the thread to check.",
+  "c463386f0300ccd0": "Your answer did not go through. Try again, or open the thread.",
+  "c5d64c289b6fd471": "The connection dropped, so your answer may not have gone through. Open the thread to check.",
+  "56bad31fa5eab8ba": "The rule was not saved.",
   "bb14f3690a6eaf94": "Show the newer one",
   "79759058ff45fea1": "打开聊天查看此事项。",
   "ffcfc3d5389fdadb": "打开聊天",

@@ -136,8 +136,8 @@ it("uploads a picked attachment once, after its environment has reconnected", ()
 
   atoms.set(phase, "reconnecting");
   atoms.set(config, null);
-  atoms.set(config, serverConfig);
   atoms.set(phase, "connected");
+  atoms.set(config, serverConfig);
   expect(runAttachmentUploadCycle).toHaveBeenCalledTimes(1);
 });
 
@@ -304,6 +304,8 @@ vi.mock("./threads.ts", () => ({
 
 const runId = RunId.make("queued");
 let saved: EditQueuedRunInput | undefined;
+// nuko: loaded before the tests, so its load time on a slow runner does not count against one.
+await import("./threadRun.ts");
 
 it("saves without the queued file after deleting its last inline chip", async () => {
   const { beginQueuedRunEdit, composerDraftKey, saveQueuedRunEdit } =

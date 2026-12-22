@@ -1048,7 +1048,10 @@ export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
               </span>
             </div>
             {canOperate ? (
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div
+                className="flex flex-wrap items-center gap-1.5"
+                data-nuko-request={`away-pause:${threadId}`}
+              >
                 <Button
                   size="xs"
                   variant="default"

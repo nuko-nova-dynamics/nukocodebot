@@ -3,7 +3,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { heldApproval, heldInRow, holdDecision, openedInRow } from "./heldDecision";
+import { heldApproval, heldInRow, holdDecision, keepOpenRow, openedInRow } from "./heldDecision";
 
 type Item = NukoNeedsYouItem<EnvironmentThreadShell>;
 
@@ -74,5 +74,20 @@ describe("a decision held in its row", () => {
     const opened = openedInRow(null, waiting(older), true);
     expect(openedInRow(opened, waiting(older), true)).toBe(opened);
     expect(openedInRow(opened, waiting(newer), false)).toBe(opened);
+  });
+});
+
+describe("the open row", () => {
+  it("never becomes the next request once its own is answered", () => {
+    const first = keepOpenRow("first", ["migrate", "refund"]);
+    expect(first).toEqual({ key: "migrate" });
+    expect(keepOpenRow(first, ["refund"])).toBe("none");
+    expect(keepOpenRow("none", ["refund", "newer"])).toBe("none");
+  });
+
+  it("stays on its own row when a newer request comes in above it", () => {
+    const open = { key: "migrate" };
+    expect(keepOpenRow(open, ["newer", "migrate"])).toBe(open);
+    expect(keepOpenRow("first", [])).toBe("first");
   });
 });

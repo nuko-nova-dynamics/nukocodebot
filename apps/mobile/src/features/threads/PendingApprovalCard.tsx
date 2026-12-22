@@ -23,6 +23,8 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import type { PendingApproval } from "@t3tools/client-runtime/work-log/thread-feed";
 import { useEnvironmentScope } from "../../state/session";
+import { cn } from "../../lib/cn"; // nuko:
+import { useAnswerGuard } from "../nuko/useAnswerGuard"; // nuko:
 
 export interface PendingApprovalCardProps {
   readonly environmentId: EnvironmentId;
@@ -54,6 +56,8 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
   const canRespond = props.approval.responseCapability === "live";
   const disabled = !canRespond || props.respondingApprovalId === props.approval.requestId;
   const [explanationOpen, setExplanationOpen] = useState(false);
+  // nuko: a tap meant for the request just answered never answers this one.
+  const guard = useAnswerGuard(props.approval.requestId);
   // T3 Code's own question reads as the app asking: a plain sentence, then what it names.
   const { pushHooks } = props.approval;
   const detail =
@@ -132,7 +136,8 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
       {warning ? (
         <Text className="font-sans text-xs leading-normal text-warning-foreground">{warning}</Text>
       ) : null}
-      <View className="gap-2">
+      {/* nuko: dimmed while another request was just answered */}
+      <View className={cn("gap-2", guard.dimmed)}>
         {options
           .filter((option) => option.scope !== "project" || canRememberApproval)
           .map((option) => (
@@ -147,7 +152,10 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
                     : "secondary"
               }
               disabled={disabled || !props.canOperateThread}
-              onPress={() => void props.onRespond(props.approval.requestId, option.decision)}
+              accessibilityHint={guard.hint} // nuko:
+              onPress={() =>
+                guard.press(() => props.onRespond(props.approval.requestId, option.decision))
+              }
               fullWidth
             />
           ))}

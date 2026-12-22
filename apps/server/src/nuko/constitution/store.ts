@@ -32,6 +32,7 @@ import {
   MAX_LINEAGE_HOP,
   mergeTaskGrants,
   ruleIdFor,
+  tombstonesForBundle,
   ruleKey,
   type SignedLineageBundle,
   signLineageBundle,
@@ -224,6 +225,32 @@ const parseJson = (text: string): unknown => {
     return null;
   }
 };
+
+const SAME_OPENING_WORDS = 4;
+const MIN_WORDS_TO_COMPARE = 8;
+const SAME_RULE_SHARED_WORDS = 0.7;
+
+const ruleWords = (text: string): ReadonlyArray<string> =>
+  text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+const sharedWordsOfReworded = (left: string, right: string): number => {
+  const [a, b] = [ruleWords(left), ruleWords(right)];
+  const opening = (words: ReadonlyArray<string>) => words.slice(0, SAME_OPENING_WORDS).join(" ");
+  const [wordsA, wordsB] = [new Set(a), new Set(b)];
+  const shorter = Math.min(wordsA.size, wordsB.size);
+  if (opening(a) !== opening(b) || shorter < MIN_WORDS_TO_COMPARE) return 0;
+  const shared = [...wordsA].filter((word) => wordsB.has(word)).length;
+  return shared / shorter < SAME_RULE_SHARED_WORDS
+    ? 0
+    : shared / (wordsA.size + wordsB.size - shared);
+};
+
+const sameOrReworded = (text: string, candidates: ReadonlyArray<string>): string | undefined =>
+  candidates.find((candidate) => ruleKey(candidate) === ruleKey(text)) ??
+  candidates
+    .map((candidate) => ({ candidate, overlap: sharedWordsOfReworded(candidate, text) }))
+    .filter(({ overlap }) => overlap > 0)
+    .toSorted((left, right) => right.overlap - left.overlap)[0]?.candidate;
 
 const firstById = <T extends { readonly id: string }>(entries: ReadonlyArray<T>): Array<T> => {
   const kept = new Map<string, T>();
@@ -533,14 +560,37 @@ function makeInternalConstitutionStore(
     attested: string,
     removed: ReadonlyArray<string>,
     added: ReadonlyArray<string>,
-  ): string => {
-    const remaining = lines(attested);
+    cardText: string,
+  ): { readonly nextText: string; readonly removedAttested: ReadonlyArray<string> } => {
+    const before = lines(attested);
+    const removedAttested: Array<string> = [];
+    const keptByCard = new Set(lines(cardText).map(ruleKey));
+    const isFirstCopy = (line: string, idx: number, all: ReadonlyArray<string>) =>
+      !isRuleLine(line) || all.findIndex((other) => ruleKey(other) === ruleKey(line)) === idx;
+    const addedKeys = new Set(added.filter(isRuleLine).map(ruleKey));
+    let remaining = before.filter((candidate) => !addedKeys.has(ruleKey(candidate)));
     for (const line of removed) {
-      const idx = remaining.findIndex((candidate) => ruleKey(candidate) === ruleKey(line));
-      if (idx !== -1) remaining.splice(idx, 1);
+      const key = ruleKey(line);
+      const copies = before.filter((candidate) => ruleKey(candidate) === key);
+      if (copies.length > 0) {
+        if (keptByCard.has(key)) {
+          remaining = remaining.filter(
+            (candidate, idx, all) => ruleKey(candidate) !== key || isFirstCopy(candidate, idx, all),
+          );
+          continue;
+        }
+        removedAttested.push(...copies);
+        remaining = remaining.filter((candidate) => ruleKey(candidate) !== key);
+        continue;
+      }
+      const old = sameOrReworded(
+        line,
+        remaining.filter((candidate) => !keptByCard.has(ruleKey(candidate))),
+      );
+      if (old !== undefined) removedAttested.push(...remaining.splice(remaining.indexOf(old), 1));
     }
-    const next = [...remaining, ...added].join("\n").trim();
-    return next === "" ? "" : `${next}\n`;
+    const next = [...remaining, ...added.filter(isFirstCopy)].join("\n").trim();
+    return { nextText: next === "" ? "" : `${next}\n`, removedAttested };
   };
 
   const commitInstructionCardApproval: ConstitutionStore["commitInstructionCardApproval"] = (
@@ -548,11 +598,14 @@ function makeInternalConstitutionStore(
   ) => {
     const { removed, added } = lineDiff(lines(input.baseText), lines(input.proposedText));
     const attested = attestedPreferences.get(input.botThreadId);
+    const applied =
+      attested === undefined
+        ? { nextText: input.proposedText, removedAttested: [] }
+        : applyCardDiff(attested, removed, added, input.proposedText);
     return attestPreferences({
       botThreadId: input.botThreadId,
-      nextText:
-        attested === undefined ? input.proposedText : applyCardDiff(attested, removed, added),
-      removed,
+      nextText: applied.nextText,
+      removed: [...removed, ...applied.removedAttested],
       added,
       shareAdded: input.forAllBots,
       retireShared: input.forAllBots,
@@ -622,9 +675,9 @@ function makeInternalConstitutionStore(
     ])
       .filter((rule) => !retired.has(ruleKey(rule.text)))
       .slice(0, MAX_BUNDLE_RULES);
-    const keptTombstones = (
-      fromPeer && !includeLocalTombstones ? peerTombstones : tombstones
-    ).slice(0, MAX_BUNDLE_TOMBSTONES);
+    const keptTombstones = tombstonesForBundle(
+      fromPeer && !includeLocalTombstones ? peerTombstones : tombstones,
+    );
     // An empty bundle is still kept: it binds the worker to its origin Bot, so a later merge hold
     // or task grant from that Bot can attach to it (see reconcileLocalTaskGrant).
     return { ...payload, rules: active, tombstones: keptTombstones };

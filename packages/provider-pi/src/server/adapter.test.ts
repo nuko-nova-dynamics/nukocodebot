@@ -3953,6 +3953,65 @@ describe("PiAdapter", () => {
   );
 
   piTest(
+    "keeps a skill nobody typed from loading, and leaves code alone",
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi({
+        override: (request, response) =>
+          Effect.succeed(
+            request["type"] === "get_commands"
+              ? { ...response, data: { commands: [{ name: "skill:review", source: "skill" }] } }
+              : response,
+          ),
+      });
+      const { thread } = yield* openPi({ fake });
+      const recalled = `Recalled: $review the $user code. ${AdapterHarness.NUKO_PLAIN_TEXT}`;
+      const inert = recalled.replace("$review", "$\u2060review");
+      const turn = yield* thread.startTurn(recalled, { nukoTypedSkills: [] });
+      assert.equal((yield* fake.takeRequest("prompt"))["message"], inert);
+      yield* fake.emit(pi.agentStart);
+      yield* turn.steer(recalled, { nukoTypedSkills: [] });
+      assert.equal((yield* fake.takeRequest("prompt"))["message"], inert);
+    }),
+  );
+
+  piTest(
+    "starts only what the author typed among added commands",
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi({
+        override: (request, response) =>
+          Effect.succeed(
+            request["type"] === "get_commands"
+              ? {
+                  ...response,
+                  data: {
+                    commands: ["goal", "plan"].map((n) => ({
+                      name: `skill:${n}`,
+                      source: "skill",
+                    })),
+                  },
+                }
+              : response,
+          ),
+      });
+      const { thread } = yield* openPi({ fake });
+      const turn = yield* beginTurn(thread, fake);
+      for (const { id, message, text, options } of AdapterHarness.NUKO_SHORT_TURNS) {
+        yield* turn.steer(text, {
+          nukoTypedSkills: options.nukoTypedSkills,
+          nukoAddedLength: options.nukoAddedLength,
+        });
+        const sent = String((yield* fake.takeRequest("prompt"))["message"]);
+        assert.isTrue(AdapterHarness.nukoHoldsOwnText(sent, message), sent);
+        assert.deepEqual(
+          AdapterHarness.nukoLiveMentions(sent, "$"),
+          AdapterHarness.nukoLiveMentions(message, "$"),
+          `live in steer ${id}: ${JSON.stringify(text)}`,
+        );
+      }
+    }),
+  );
+
+  piTest(
     "delivers a steer sent during in-turn compaction once it ends",
     Effect.gen(function* () {
       const { fake, harness, thread } = yield* openPi();
