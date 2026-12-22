@@ -30,7 +30,7 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { setNukoOwner, swapNukoOwner } from "../owner.ts";
 import { TEST_OWNER } from "../testOwner.ts";
 import * as BotMemory from "./BotMemory.ts";
-import { rankAcrossBanks } from "./recallRanking.ts";
+import { rankByQuestion } from "./recallRanking.ts";
 import { readHonchoConfig, readMemoryConfig } from "./config.ts";
 import { addMemoryControlRule, resetMemoryControlStoreForTest } from "./controlRules.ts";
 import { recordMemoryExpiry, resetMemoryExpiriesForTest } from "./expiries.ts";
@@ -1154,11 +1154,38 @@ it.effect("drops stalled Honcho after its 5s budget while keeping Hindsight", ()
   }),
 );
 
+it.live("ranks a line by what is left of it, and dates only a line that names no day", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    hindsight.texts.set("team", []);
+    hindsight.texts.set("old", []);
+    hindsight.texts.set("acme", [
+      {
+        text: "Cloudflare Spectrum for live ingest is not yet set up. The office moved on 22 December 2025.",
+        mentioned_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        text: "Cloudflare Spectrum for live ingest is live.",
+        mentioned_at: "2026-01-02T00:00:00Z",
+      },
+      { text: "Marketing 2 is the new channel.", mentioned_at: "2026-01-03T00:00:00Z" },
+    ]);
+    const memory = BotMemory.make({ hindsight: hindsight.config }, () => Effect.succeed(bot));
+    const { matches } = yield* memory.recall(threadId, "Is Cloudflare Spectrum set up?");
+    expect(matches.map(({ text, said }) => [text, said])).toEqual([
+      ["Cloudflare Spectrum for live ingest is live.", "2026-01-02"],
+      ["The office moved on 22 December 2025.", undefined],
+      ["Marketing 2 is the new channel.", "2026-01-03"],
+    ]);
+  }),
+);
+
 it("puts a line about the question before every bank's unrelated first hit", () => {
-  const ranked = rankAcrossBanks(
+  const ranked = rankByQuestion(
     [
-      [{ text: "The office opens at nine." }],
-      [{ text: "The printer needs paper." }, { text: "Acme paused." }],
+      { text: "The office opens at nine.", engineRank: 0 },
+      { text: "The printer needs paper.", engineRank: 0 },
+      { text: "Acme paused.", engineRank: 1 },
     ],
     "What is the Acme launch schedule, budget, staffing, venue, sponsor and catering plan?",
   );

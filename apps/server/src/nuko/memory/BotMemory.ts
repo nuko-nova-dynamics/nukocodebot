@@ -60,7 +60,7 @@ import {
   resolveForgetQuote,
   sourceScopeCoveredByTarget,
 } from "./scope.ts";
-import { rankAcrossBanks } from "./recallRanking.ts";
+import { rankByQuestion } from "./recallRanking.ts";
 import { restoreRetiredObservations } from "./retiredObservations.ts";
 import { holdsSecret } from "./secrets.ts";
 import { honchoEngine } from "./honcho.ts";
@@ -175,8 +175,12 @@ export interface BotMemoryRecallOptions {
   readonly includeControlSuppressed?: boolean | undefined;
 }
 
-const NAMES_A_DAY =
-  /\b(?:\d{4}-\d{2}-\d{2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? \d{1,2})\b/u;
+const MONTH =
+  "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+const NAMES_A_DAY = new RegExp(
+  String.raw`\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{4}|${MONTH}\.? \d{1,2}(?:st|nd|rd|th)?|\d{1,2}(?:st|nd|rd|th)? ${MONTH})(?![a-z0-9]*[a-su-z0-9])`,
+  "iu",
+);
 const DEFAULT_RECALL_LIMIT = 25;
 const MAX_RECALL_LIMIT = 50;
 const DEFAULT_RECALL_MAX_CHARS = 12_000;
@@ -469,9 +473,10 @@ export function make(
         ),
       );
     };
-    const groups = recalls.flatMap((recall) =>
-      recall.groups.map((group) =>
-        group.map(({ stalenessWitness, ...match }) => {
+    const lines = recalls.flatMap((recall) =>
+      recall.groups.flatMap((group) =>
+        group.map(({ stalenessWitness, ...found }, engineRank) => {
+          const match = { ...found, engineRank };
           if (stalenessWitness === undefined || match.stale === "ended") return match;
           // A wall-clock adjustment must not promote already-observed stale evidence.
           const stale = staleness(stalenessWitness, settledAt) ?? match.stale;
@@ -490,7 +495,7 @@ export function make(
     const merged = mergeRecalls(
       [
         {
-          groups: [rankAcrossBanks(groups, query)],
+          groups: [rankByQuestion(lines, query)],
           unavailable: recalls.flatMap(({ unavailable }) => unavailable),
           down: recalls.every(({ down }) => down),
         },
@@ -499,15 +504,17 @@ export function make(
       isVisible,
       settledAt,
     );
-    const annotated = merged.matches.map(
+    const shown = merged.matches as ReadonlyArray<(typeof lines)[number]>;
+    const annotated = rankByQuestion(shown, query).map(
       ({
+        engineRank: _engineRank,
         validFrom: _validFrom,
         reportedAt,
         expiresAt: _expiresAt,
         endedAt: _endedAt,
         observedAt,
         ...match
-      }: (typeof merged.matches)[number] & {
+      }: (typeof lines)[number] & {
         readonly endedAt?: number | undefined;
         readonly observedAt?: number | undefined;
       }) => {
