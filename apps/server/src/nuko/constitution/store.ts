@@ -22,6 +22,7 @@ import {
   type AttestedRuleScope,
   clipRuleEntry,
   extractPreferenceRules,
+  isRewordedRule,
   isRuleLine,
   type LineageBundlePayload,
   type LineageRuleEntry,
@@ -480,13 +481,20 @@ function makeInternalConstitutionStore(
       });
     };
 
+    const addedKeys = new Set(input.added.filter(isRuleLine).map(ruleKey));
     for (const line of input.added.filter(isRuleLine)) {
       const text = ruleKey(line);
       if (holdsSecret(text)) continue;
       // The owner adding a line back un-retires it.
       const botTombstone = ruleIdFor("bot", input.botThreadId, text);
       if (rules.has(botTombstone)) deletes.add(botTombstone);
-      if (input.shareAdded) upsert("shared", text, "active", null);
+      if (!input.shareAdded) continue;
+      for (const { text: olderWording } of listActiveSharedRules()) {
+        if (!addedKeys.has(olderWording) && isRewordedRule(olderWording, text)) {
+          upsert("shared", olderWording, "tombstoned", retiredByOwner());
+        }
+      }
+      upsert("shared", text, "active", null);
     }
     const kept = new Set(lines(input.nextText).filter(isRuleLine).map(ruleKey));
     for (const line of input.removed.filter(isRuleLine)) {

@@ -34,6 +34,7 @@ import {
   PEER_TASK_GRANT_HEADER,
   isValidTaskGrant,
   renderBotAuthorityBlock,
+  renderWorkerLineageBlock,
   signLineageBundle,
   signPeerLineageBundleHeader,
   signPeerTaskGrantHeader,
@@ -695,8 +696,83 @@ describe("Nuko constitution authority and lineage", () => {
     });
   });
 
-  it("drops rules, then tombstones, until a peer header fits the header budget", () => {
-    const long = (label: string, idx: number) => `${label} ${idx}: ${"policy ".repeat(80)}`.trim();
+  it.effect(
+    "gives a worker on a linked machine every live shared rule whole, and only the current wording",
+    () =>
+      Effect.gen(function* () {
+        const store = createConstitutionStore({ readPreferences: () => "" });
+        const card = (baseText: string, proposedText: string) =>
+          store.commitInstructionCardApproval({
+            botThreadId: botId,
+            baseText,
+            proposedText,
+            forAllBots: true,
+          });
+        const incompressible = (seed: string, chars: number) =>
+          Array.from({ length: Math.ceil(chars / 65) }, (_, idx) =>
+            NodeCrypto.createHash("sha256").update(`${seed}${idx}`).digest("hex"),
+          ).join(" ");
+        const models = (opus: string) =>
+          `When Alex names a model for a worker, run exactly that model: Opus is ${opus}, Flash is flash-v4. ${"Check the launched worker before you report it. ".repeat(12)}Never fall back to another model.`;
+        const others = Array.from(
+          { length: 7 },
+          (_, idx) => `Rule ${idx} says ${incompressible(`r${idx}`, 200)}`,
+        );
+        const retired = Array.from(
+          { length: 8 },
+          (_, idx) => `Old ${idx} said ${incompressible(`t${idx}`, 700)}`,
+        );
+
+        yield* card("", [models("opus-5-5"), ...others, ...retired].join("\n"));
+        yield* card(retired.join("\n"), "");
+        const botsOwnEditedCopy = `${models("opus-5-5")} Ask Alex if unsure.`;
+        yield* card(botsOwnEditedCopy, models("opus-5-6"));
+
+        const live = [models("opus-5-6"), ...others].toSorted();
+        expect(
+          store
+            .listActiveSharedRules()
+            .map((rule) => rule.text)
+            .toSorted(),
+        ).toEqual(live);
+
+        const payload = store.buildForwardedBundlePayload({
+          callerThreadId: botId,
+          callerIsBot: true,
+          callerName: "Nico",
+        })!;
+        const binding = {
+          senderEnvironmentId: EnvironmentId.make("env-a"),
+          senderThreadId: botId,
+          tool: "t3_thread_launch" as const,
+          clientRequestId: "req",
+          issuedAtMs: 1_000,
+        };
+        const encoded = signPeerLineageBundleHeader(payload, binding, "token")!;
+        expect(encoded.length).toBeLessThanOrEqual(MAX_PEER_BUNDLE_HEADER_CHARS);
+        const received = verifyPeerLineageBundleHeader(encoded, {
+          bearerToken: "token",
+          senderEnvironmentId: binding.senderEnvironmentId,
+          senderThreadId: botId,
+          nowMs: 1_000,
+        })!;
+        const workerRules = renderWorkerLineageBlock(received.payload) ?? "";
+        const botRules = renderBotAuthorityBlock({
+          preferences: "",
+          sharedRules: store.listActiveSharedRules(),
+        })!;
+        for (const rule of live) {
+          expect(workerRules).toContain(`- ${rule}\n`);
+          expect(botRules).toContain(`- ${rule}\n`);
+        }
+        expect(workerRules).not.toContain("opus-5-5");
+        expect(botRules).not.toContain("worker on another machine");
+      }),
+  );
+
+  it("drops retired lines before rules when a peer header is full, and tells the Bot which rules stay behind", () => {
+    const long = (label: string, idx: number) =>
+      `${label} ${idx}: ${NodeCrypto.randomBytes(280).toString("hex")}`;
     const payload: LineageBundlePayload = {
       version: 1,
       rootBotThreadId: botId,
@@ -730,8 +806,17 @@ describe("Nuko constitution authority and lineage", () => {
       senderThreadId: botId,
       nowMs: 1_000,
     });
-    expect(verified?.payload.rules).toEqual([]);
-    expect(verified?.payload.tombstones.length).toBeGreaterThan(0);
+    expect(verified?.payload.tombstones).toEqual([]);
+    const sent = verified?.payload.rules.length ?? 0;
+    expect(sent).toBeGreaterThan(0);
+
+    const block = renderBotAuthorityBlock({
+      preferences: "",
+      sharedRules: payload.rules.map((rule) => ({ ...rule, scope: "shared" as const })),
+    })!;
+    const notice = block.slice(block.indexOf("worker on another machine"));
+    expect(notice).toContain("- Rule 79: ");
+    expect(notice).not.toContain("- Rule 0: ");
   });
 
   it.effect("fails instead of publishing in-memory state when SQLite persistence fails", () =>
