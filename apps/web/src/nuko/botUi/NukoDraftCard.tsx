@@ -225,6 +225,7 @@ export function NukoDraftCard(props: {
   questionId: string;
   question: string;
   draft: NukoBotDraft;
+  onAnswered?: (sent: boolean) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -303,6 +304,7 @@ export function NukoDraftCard(props: {
             scopedThreadKey(scopeThreadRef(props.environmentId, props.botThreadId)),
             props.questionId,
           );
+          props.onAnswered?.(picked !== NUKO_DRAFT_DISCARD_ANSWER);
         } else if (result._tag !== "Success") {
           setError(
             gt({

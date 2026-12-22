@@ -15,7 +15,7 @@ import { useBotBoard } from "~/components/bot/useBotBoard";
 import { RelativeTime } from "~/components/RelativeTime";
 import { useSidebar } from "~/components/ui/sidebar";
 import { cn } from "~/lib/utils";
-import { deskShortMachine } from "~/nuko/desk/desk.logic";
+import { deskShortMachine } from "@t3tools/client-runtime/nuko/desk";
 import { useMachineById } from "~/nuko/desk/useDeskQueue";
 import { useNukoWorkerTools } from "~/nuko/botUi/workerTools";
 import { useQuietThreadShell } from "~/state/entities";
@@ -89,7 +89,7 @@ function WorkerCard(props: {
       aria-label={gt`${{ title: worker.title }}, ${{ status: statusLabel }}. Open in Threads`}
       onClick={() => props.onOpen(worker)}
       className={cn(
-        "group/worker flex w-full min-w-0 flex-col gap-1.5 rounded-md border border-border bg-card px-3 py-2.5 text-left text-card-foreground outline-none transition-colors duration-150 ease-out hover:border-(--nuko-focus-edge) focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset motion-reduce:transition-none",
+        "group/worker flex w-full min-w-0 flex-col gap-1.5 rounded-xl border border-border bg-card px-3 py-2.5 text-left text-card-foreground outline-none transition-colors duration-150 ease-out hover:border-(--nuko-focus-edge) focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset motion-reduce:transition-none",
         props.className,
       )}
     >

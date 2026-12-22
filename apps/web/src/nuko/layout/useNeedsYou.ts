@@ -2,7 +2,7 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { createContext, use } from "react";
 
-import type { DeskItem } from "~/nuko/desk/desk.logic";
+import type { DeskItem } from "@t3tools/client-runtime/nuko/desk";
 
 export const botKeyOf = (bot: EnvironmentThreadShell) =>
   scopedThreadKey(scopeThreadRef(bot.environmentId, bot.id));

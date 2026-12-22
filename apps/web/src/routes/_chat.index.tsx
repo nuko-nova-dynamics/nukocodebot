@@ -29,7 +29,7 @@ import {
   usePrimaryEnvironment,
 } from "../state/environments";
 import { expectsPrimaryEnvironment, useEnvironmentShellHasSnapshot } from "../state/shell";
-import { indexOpensDesk } from "~/nuko/desk/desk.logic"; // nuko:
+import { indexOpensDesk } from "@t3tools/client-runtime/nuko/desk"; // nuko:
 import { useNukoConversations } from "~/nuko/layout/nukoLayout"; // nuko:
 import { useNavMode } from "~/nuko/layout/useNavMode"; // nuko:
 

@@ -15,8 +15,15 @@ import { useState, useSyncExternalStore } from "react";
 import { BotAvatar } from "~/components/bot/BotAvatar";
 import { useSidebar } from "~/components/ui/sidebar";
 import { cn } from "~/lib/utils";
-import { buildMovingNow, type DeskMovingRow, deskMovingDoing } from "~/nuko/desk/desk.logic";
+import {
+  buildMovingNow,
+  deskDecisionKey,
+  type DeskMovingRow,
+  deskMovingDoing,
+} from "@t3tools/client-runtime/nuko/desk";
+import { isDecision } from "@t3tools/client-runtime/nuko/home-brief";
 import { type DeskCardItem, DeskDensityContext } from "~/nuko/desk/deskParts";
+import { useStatement } from "~/nuko/desk/DeskCard";
 import { useDeskQueue, useMachineById, useOpenDeskThread } from "~/nuko/desk/useDeskQueue";
 import { useQuietThreadShells } from "~/state/entities";
 import { NavCountBadge } from "./navEntries";
@@ -69,14 +76,38 @@ export function BotsSidebarTop() {
   );
 }
 
+function SidebarAsk(props: { item: DeskCardItem; onOpen: () => void }) {
+  const { item } = props;
+  const statement = useStatement(item);
+  return (
+    <li>
+      <button type="button" data-nuko-sidebar-ask="" aria-expanded={false} onClick={props.onOpen}>
+        <BotAvatar
+          threadId={item.bot.id}
+          choice={item.bot.botConfig?.avatar}
+          state="waiting"
+          size={20}
+        />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="line-clamp-2 text-sm leading-5 break-words text-sidebar-foreground">
+            {item.proposal?.reason ?? statement}
+          </span>
+          <span className="truncate text-2xs text-sidebar-muted-foreground">{item.bot.title}</span>
+        </span>
+      </button>
+    </li>
+  );
+}
+
 function SidebarNeedsYou() {
   const gt = useGT();
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebar();
   const routeThreadId = useParams({ strict: false, select: (params) => params.threadId });
-  const { queue: allQueued, shown: allShown, card } = useDeskQueue();
+  const { queue: allQueued, shown: allShown, card, confirmationOf } = useDeskQueue();
+  const [openKey, setOpenKey] = useState<string | null>(null);
   // The open Bot's own requests already sit in its chat, above the composer.
-  const elsewhere = (item: DeskCardItem) => item.bot.id !== routeThreadId;
+  const elsewhere = (item: DeskCardItem) => isDecision(item) && item.bot.id !== routeThreadId;
   const queue = allQueued.filter(elsewhere);
   const shown = allShown.filter(elsewhere);
   if (shown.length === 0) return null;
@@ -107,8 +138,15 @@ function SidebarNeedsYou() {
         ) : null}
       </div>
       <DeskDensityContext value="compact">
-        <ul aria-label={gt`Needs you`} className="flex flex-col gap-2">
-          {shown.slice(0, SIDEBAR_NEEDS_YOU_LIMIT).map(card)}
+        <ul aria-label={gt`Needs you`} className="flex flex-col gap-0.5">
+          {shown.slice(0, SIDEBAR_NEEDS_YOU_LIMIT).map((item) => {
+            const key = deskDecisionKey(item);
+            return key === openKey || confirmationOf(item) !== null ? (
+              card(item)
+            ) : (
+              <SidebarAsk key={key} item={item} onOpen={() => setOpenKey(key)} />
+            );
+          })}
         </ul>
       </DeskDensityContext>
     </section>
@@ -116,7 +154,7 @@ function SidebarNeedsYou() {
 }
 
 /** Time at work, redrawn only when the shown duration changes; the same clock the sidebar uses. */
-function Elapsed(props: { environmentId: EnvironmentId; startedAt: string | null }) {
+export function WorkElapsed(props: { environmentId: EnvironmentId; startedAt: string | null }) {
   const startedMs = props.startedAt === null ? Number.NaN : Date.parse(props.startedAt);
   const readShownMs = () =>
     workingDurationShownMs(
@@ -157,7 +195,7 @@ function RunningRow(props: { row: DeskMovingRow<EnvironmentThreadShell> }) {
           <span className="flex min-w-0 items-baseline gap-2 text-2xs text-sidebar-muted-foreground tabular-nums">
             <span className="min-w-0 truncate">{ownRun ? row.title : row.bot.title}</span>
             {doing?.kind === "stalled" ? <span className="shrink-0">{gt`Stalled`}</span> : null}
-            <Elapsed environmentId={row.clockEnvironmentId} startedAt={row.startedAt} />
+            <WorkElapsed environmentId={row.clockEnvironmentId} startedAt={row.startedAt} />
           </span>
         </span>
       </button>

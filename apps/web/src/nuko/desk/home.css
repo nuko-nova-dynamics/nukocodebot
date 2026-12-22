@@ -1,0 +1,338 @@
+/* nuko: Bot home. Only the Bots-first layout mounts it. */
+[data-nuko-home-scroll] {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent);
+}
+
+[data-nuko-home-grid] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2.5rem 3.5rem;
+  width: 100%;
+  max-width: 76rem;
+  margin-inline: auto;
+  padding: 1.25rem clamp(1rem, 4%, 2.5rem) 2.5rem;
+}
+
+[data-nuko-home-activity] {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1.75rem;
+}
+
+@media (min-width: 1180px) {
+  [data-nuko-home-grid] {
+    grid-template-columns: minmax(0, 1fr) minmax(17rem, 21rem);
+    padding-top: 2.25rem;
+  }
+}
+
+:root[data-nuko-layout] [data-nuko-home-scroll] [data-nuko-controls],
+:root[data-nuko-layout] [data-nuko-decision] {
+  --control-radius: 0.75rem;
+}
+
+:root[data-nuko-layout] [data-nuko-home-dock] [data-nuko-controls] {
+  --control-radius: 999px;
+}
+
+:root:not(.dark)
+  :is(
+    [data-nuko-decision] > header,
+    [data-nuko-waiting-row],
+    [data-nuko-activity-row],
+    [data-nuko-sidebar-ask]
+  )
+  > span:first-child {
+  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 38%));
+}
+
+[data-nuko-home-dock] {
+  width: 100%;
+  max-width: 76rem;
+  margin-inline: auto;
+  padding: 0.25rem clamp(1rem, 4%, 2.5rem) 1rem;
+}
+
+[data-nuko-home-composer],
+[data-nuko-decision] {
+  border: 1px solid var(--border);
+  background-color: var(--card);
+  color: var(--card-foreground);
+}
+
+[data-nuko-home-composer] {
+  border-radius: 1.25rem;
+  transition: border-color 150ms ease-out;
+}
+
+[data-nuko-home-composer]:focus-within {
+  border-color: var(--nuko-focus-edge);
+}
+
+[data-nuko-decision] {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1rem;
+  border-radius: 1.5rem;
+  padding: 1.25rem 1.25rem 0.75rem;
+  outline: none;
+  animation: nuko-decision-in var(--nuko-spring-gentle-duration, 260ms)
+    var(--nuko-spring-gentle, ease-out);
+}
+
+[data-nuko-decision]:focus-visible {
+  box-shadow: 0 0 0 2px var(--ring);
+}
+
+@keyframes nuko-decision-in {
+  from {
+    opacity: 0;
+    transform: translateY(1.25rem) scale(0.985);
+  }
+}
+
+[data-nuko-receipt] {
+  animation: nuko-receipt-in 220ms ease-out;
+}
+
+@keyframes nuko-receipt-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.75rem);
+  }
+}
+
+[data-nuko-decision-body] > div > .bg-muted {
+  border-radius: 0.875rem;
+  background-color: color-mix(in srgb, var(--foreground) 6%, transparent);
+  padding: 0.75rem 0.875rem;
+}
+
+/* The draft is the card's own content here, so its frame goes. */
+[data-nuko-decision] [data-nuko-draft-card] {
+  max-width: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  box-shadow: none;
+}
+
+[data-nuko-ask] {
+  font-size: 1.1875rem;
+  font-weight: 600;
+  letter-spacing: -0.011em;
+  line-height: 1.625rem;
+  text-wrap: pretty;
+}
+
+[data-nuko-options] {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+[data-nuko-option] {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 0.875rem;
+  border-radius: 0.875rem;
+  padding: 0.75rem 0.875rem;
+  background-color: color-mix(in srgb, var(--foreground) 5%, transparent);
+  color: var(--foreground);
+  font-size: 0.9375rem;
+  line-height: 1.375rem;
+  text-align: start;
+  outline: 2px solid transparent;
+  transition:
+    background-color 140ms ease-out,
+    color 140ms ease-out,
+    opacity 200ms ease-out,
+    transform 140ms ease-out;
+}
+
+button[data-nuko-option]:hover {
+  background-color: color-mix(in srgb, var(--foreground) 9%, transparent);
+}
+
+button[data-nuko-option]:active {
+  transform: scale(0.99);
+}
+
+button[data-nuko-option]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+[data-nuko-option="other"] {
+  background-color: transparent;
+  color: var(--muted-foreground);
+}
+
+[data-nuko-option-detail] {
+  color: color-mix(in srgb, currentcolor 78%, transparent);
+}
+
+[data-nuko-option-key] {
+  display: grid;
+  width: 1.375rem;
+  height: 1.375rem;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: 0.4375rem;
+  background-color: color-mix(in srgb, var(--foreground) 9%, transparent);
+  color: color-mix(in srgb, var(--foreground) 78%, transparent);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1;
+}
+
+[data-nuko-option][data-recommended] {
+  --raised: color-mix(in srgb, var(--card) 40%, #fff);
+
+  background-color: var(--raised);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--primary) 34%, transparent),
+    0 6px 16px -10px color-mix(in srgb, var(--foreground) 45%, transparent);
+}
+
+.dark [data-nuko-option][data-recommended] {
+  --raised: color-mix(in srgb, var(--primary) 16%, transparent);
+}
+
+button[data-nuko-option][data-recommended]:hover {
+  background-color: color-mix(in srgb, var(--primary) 7%, var(--raised));
+}
+
+[data-nuko-option-recommended] {
+  color: var(--nuko-recommended, var(--primary));
+}
+
+[data-nuko-options][data-sent] [data-nuko-option-recommended] {
+  color: inherit;
+}
+
+[data-nuko-option][data-recommended] [data-nuko-option-key],
+[data-nuko-option-key][data-filled] {
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+}
+
+[data-nuko-options][data-sent] [data-nuko-option][data-chosen] {
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+}
+
+[data-nuko-options][data-sent] [data-nuko-option][data-chosen] [data-nuko-option-key] {
+  background-color: var(--primary-foreground);
+  color: var(--primary);
+}
+
+[data-nuko-options][data-sent] [data-nuko-option]:not([data-chosen]),
+[data-nuko-option][data-settled]:not([data-chosen]) {
+  opacity: 0.5;
+}
+
+[data-nuko-waiting-row],
+[data-nuko-activity-row] {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  gap: 0.75rem;
+  border-radius: 0.75rem;
+  padding: 0.5rem;
+  text-align: start;
+  outline: none;
+  transition: background-color 140ms ease-out;
+}
+
+[data-nuko-waiting-row] {
+  align-items: center;
+  padding: 0.625rem 1.25rem;
+}
+
+[data-nuko-waiting-row]:hover,
+[data-nuko-activity-row]:hover {
+  background-color: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+
+[data-nuko-waiting-row]:focus-visible,
+[data-nuko-activity-row]:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--ring);
+}
+
+:root[data-nuko-glass] {
+  --nuko-recommended: var(--app-theme-accent);
+}
+
+@media not (prefers-reduced-transparency: reduce) {
+  @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+    :root[data-nuko-glass]
+      :is(
+        [data-nuko-decision],
+        [data-nuko-home-composer],
+        [data-nuko-composer-cards] > [data-nuko-question-card]
+      ) {
+      border-color: transparent;
+      background-color: var(--glass-pane-dense);
+      background-image: linear-gradient(180deg, var(--glass-sheen), transparent 6rem);
+      box-shadow:
+        inset 0 1px 0 0 var(--glass-rim-top),
+        inset 0 0 0 1px var(--glass-edge-light),
+        0 24px 48px -28px var(--glass-shadow);
+      -webkit-backdrop-filter: var(--glass-frost);
+      backdrop-filter: var(--glass-frost);
+    }
+  }
+}
+
+:root[data-nuko-glass] [data-nuko-composer-cards] > [data-nuko-question-card] {
+  box-shadow:
+    inset 0 1px 0 0 var(--glass-rim-top),
+    inset 0 0 0 1px var(--glass-edge-light) !important;
+}
+
+[data-nuko-sidebar-ask] {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 0.625rem;
+  border-radius: 0.75rem;
+  padding: 0.5rem;
+  text-align: start;
+  outline: none;
+  transition: background-color 140ms ease-out;
+}
+
+[data-nuko-sidebar-ask]:hover {
+  background-color: var(--sidebar-row-hover);
+}
+
+[data-nuko-sidebar-ask]:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--ring);
+}
+
+:root[data-nuko-glass] [data-nuko-decision]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-nuko-decision],
+  [data-nuko-receipt] {
+    animation: none;
+  }
+
+  [data-nuko-option] {
+    transition: none;
+  }
+
+  button[data-nuko-option]:active {
+    transform: none;
+  }
+}

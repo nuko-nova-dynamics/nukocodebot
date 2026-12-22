@@ -59,7 +59,7 @@ function NavModeSegments() {
       >
         {MODES.map((value) => {
           const current = mode === value;
-          const count = value === "bots" ? needsYou.total : 0;
+          const count = value === "bots" && !current ? needsYou.total : 0;
           return (
             <SharedTooltipTrigger
               key={value}

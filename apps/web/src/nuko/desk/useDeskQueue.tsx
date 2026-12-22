@@ -26,7 +26,7 @@ import {
   mergeBotCards,
   pruneDeskConfirmations,
   withDeskQuestionRequests,
-} from "./desk.logic";
+} from "@t3tools/client-runtime/nuko/desk";
 import { recordDeskConfirmation, useDeskConfirmations } from "./deskDecisions";
 import { useDeskQuestionRequestsByThread } from "./DeskQuestion";
 import type { DeskCardItem } from "./deskParts";
@@ -93,6 +93,10 @@ export interface DeskQueue {
   /** The queue with the confirmations of decisions taken here, in place. */
   readonly shown: ReadonlyArray<DeskCardItem>;
   readonly card: (item: DeskCardItem) => ReactElement;
+  readonly confirmationOf: (
+    item: DeskCardItem,
+  ) => { readonly label: string; readonly decidedAt: number } | null;
+  readonly resolve: (item: DeskCardItem, label: string) => void;
 }
 
 /**
@@ -157,5 +161,11 @@ export function useDeskQueue(): DeskQueue {
       />
     );
   };
-  return { queue, shown, card };
+  return {
+    queue,
+    shown,
+    card,
+    confirmationOf: (item) => shownConfirmations.get(deskDecisionKey(item)) ?? null,
+    resolve: (item, label) => recordDeskConfirmation(item, label, queue),
+  };
 }

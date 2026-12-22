@@ -46,6 +46,8 @@ import {
   setNukoAnswerChoice,
   subscribeNukoAnswerChoice,
 } from "@t3tools/client-runtime/nuko/composer-typing";
+import { useNukoConversations } from "~/nuko/layout/nukoLayout";
+import { DecisionOption } from "./DecisionOption";
 import { NukoDraftCard } from "./NukoDraftCard";
 import { botChatEnvironment } from "./state";
 
@@ -189,6 +191,8 @@ function QuestionCard(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const conversations = useNukoConversations();
+  const [sent, setSent] = useState<number | null>(null);
   const state = useEnvironmentQuery(
     botChatEnvironment.live({
       environmentId: props.environmentId,
@@ -248,8 +252,15 @@ function QuestionCard(props: {
       })
       .finally(() => setBusy(false));
   };
-  const pick = (option: number) =>
-    props.multiSelect ? nukoQuestionTicks.toggle(props.questionId, option) : send({ option });
+  const pick = (option: number) => {
+    if (props.multiSelect) return nukoQuestionTicks.toggle(props.questionId, option);
+    setSent(option);
+    send({ option });
+  };
+  const tickedAt = (index: number) =>
+    props.multiSelect && view.status !== "unknown"
+      ? { ticked: view.status === "answered" ? view.picked.includes(index) : ticks.includes(index) }
+      : {};
   const sendAgain = () => {
     setBusy(true);
     void retry({
@@ -271,6 +282,23 @@ function QuestionCard(props: {
       .finally(() => setBusy(false));
   };
   const otherLetter = nukoOptionLetter(props.options.length);
+  const answerInComposer = () => {
+    const threadRef = scopeThreadRef(props.environmentId, props.botThreadId);
+    setChoice(scopedThreadKey(threadRef), {
+      kind: "card",
+      questionId: props.questionId,
+    });
+    // Words already in the composer now answer this card.
+    useComposerDraftStore.getState().setNukoAnswer(threadRef, {
+      kind: "question",
+      questionId: props.questionId,
+      question: props.question,
+      explicit: true,
+    });
+    focusComposer(
+      document.querySelector(`[data-nuko-question-card="${CSS.escape(props.questionId)}"]`),
+    );
+  };
   return (
     <div
       role="group"
@@ -296,58 +324,61 @@ function QuestionCard(props: {
           </Button>
         ) : null}
       </div>
-      {props.options.map((option, index) => (
-        <OptionRow
-          key={option.label}
-          letter={nukoOptionLetter(index)}
-          chosen={view.status === "answered" && view.picked.includes(index)}
-          {...(props.multiSelect && view.status !== "unknown"
-            ? {
-                ticked:
-                  view.status === "answered" ? view.picked.includes(index) : ticks.includes(index),
+      {conversations ? (
+        <div data-nuko-options="" data-sent={busy && sent !== null ? "" : undefined}>
+          {props.options.map((option, index) => (
+            <DecisionOption
+              key={option.label}
+              letter={nukoOptionLetter(index)}
+              label={option.label}
+              detail={option.detail}
+              chosen={
+                (view.status === "answered" && view.picked.includes(index)) ||
+                (busy && sent === index)
               }
-            : {})}
-          disabled={!canOperate || busy}
-          {...(open ? { onPick: () => pick(index) } : {})}
-        >
-          <span className="block">{option.label}</span>
-          {option.detail === undefined ? null : (
-            <span className="block text-xs text-muted-foreground">{option.detail}</span>
-          )}
-        </OptionRow>
-      ))}
+              {...tickedAt(index)}
+              disabled={!canOperate || busy}
+              {...(open ? { onPick: () => pick(index) } : {})}
+            />
+          ))}
+        </div>
+      ) : (
+        props.options.map((option, index) => (
+          <OptionRow
+            key={option.label}
+            letter={nukoOptionLetter(index)}
+            chosen={view.status === "answered" && view.picked.includes(index)}
+            {...tickedAt(index)}
+            disabled={!canOperate || busy}
+            {...(open ? { onPick: () => pick(index) } : {})}
+          >
+            <span className="block">{option.label}</span>
+            {option.detail === undefined ? null : (
+              <span className="block text-xs text-muted-foreground">{option.detail}</span>
+            )}
+          </OptionRow>
+        ))
+      )}
       {view.status === "answered" && view.text !== null ? (
         <OptionRow letter={otherLetter} chosen>
           <span className="block whitespace-pre-line">{view.text}</span>
         </OptionRow>
+      ) : conversations ? (
+        <DecisionOption
+          letter={otherLetter}
+          label={gt({
+            context: "the last choice on a Bot's question card; it moves to the message box",
+          })`Something else`}
+          muted
+          disabled={!canOperate}
+          {...(open ? { onPick: answerInComposer } : {})}
+        />
       ) : (
         <OptionRow
           letter={otherLetter}
           muted
           disabled={!canOperate}
-          {...(open
-            ? {
-                onPick: () => {
-                  const threadRef = scopeThreadRef(props.environmentId, props.botThreadId);
-                  setChoice(scopedThreadKey(threadRef), {
-                    kind: "card",
-                    questionId: props.questionId,
-                  });
-                  // Words already in the composer now answer this card.
-                  useComposerDraftStore.getState().setNukoAnswer(threadRef, {
-                    kind: "question",
-                    questionId: props.questionId,
-                    question: props.question,
-                    explicit: true,
-                  });
-                  focusComposer(
-                    document.querySelector(
-                      `[data-nuko-question-card="${CSS.escape(props.questionId)}"]`,
-                    ),
-                  );
-                },
-              }
-            : {})}
+          {...(open ? { onPick: answerInComposer } : {})}
         >
           <T context="the last choice on a Bot's question card; it moves to the message box">
             Something else
@@ -459,7 +490,10 @@ export function NukoComposerQuestionCards(props: {
   const cards = nukoComposerQuestions(state?.questions);
   if (cards.length === 0) return null;
   return (
-    <div className="flex max-h-[40vh] flex-col gap-2 overflow-y-auto border-t border-border bg-background p-4">
+    <div
+      data-nuko-composer-cards=""
+      className="flex max-h-[40vh] flex-col gap-2 overflow-y-auto border-t border-border bg-background p-4"
+    >
       {cards.map((card) =>
         card.draft !== undefined ? (
           <NukoDraftCard

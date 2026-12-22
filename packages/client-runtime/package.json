@@ -996,6 +996,14 @@
       "types": "./src/nuko/botRoster.ts",
       "default": "./src/nuko/botRoster.ts"
     },
+    "./nuko/desk": {
+      "types": "./src/nuko/desk.ts",
+      "default": "./src/nuko/desk.ts"
+    },
+    "./nuko/home-brief": {
+      "types": "./src/nuko/homeBrief.ts",
+      "default": "./src/nuko/homeBrief.ts"
+    },
     "./nuko/worker-outcome": {
       "types": "./src/nuko/workerOutcome.ts",
       "default": "./src/nuko/workerOutcome.ts"

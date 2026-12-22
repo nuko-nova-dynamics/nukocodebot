@@ -12,6 +12,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-requests";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
+import { nukoOptionLetter } from "@t3tools/shared/nuko/chatCards";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { T, useGT } from "gt-react";
@@ -27,9 +28,10 @@ import { environmentThreadDetails, threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 
+import { DecisionOption } from "~/nuko/botUi/DecisionOption";
 import { nukoAnswerText } from "~/nuko/layout/botReceipts.logic";
 
-import { deskPendingQuestion, deskQuestionThread } from "./desk.logic";
+import { deskPendingQuestion, deskQuestionThread } from "@t3tools/client-runtime/nuko/desk";
 import { useDeskDecision } from "./deskDecisions";
 import {
   ActionRow,
@@ -38,6 +40,7 @@ import {
   type DeskCardItem,
   type DeskDetails,
   type DeskOpenThread,
+  useDeskDensity,
 } from "./deskParts";
 
 const NO_REQUESTS_ATOM = Atom.make(null).pipe(Atom.withLabel("web-desk-no-pending-questions"));
@@ -133,6 +136,7 @@ export function DeskPendingQuestion(props: {
   const gt = useGT();
   const { thread, details } = props;
   const [index, setIndex] = useState(0);
+  const focus = useDeskDensity() === "focus";
   const [drafts, setDrafts] = useState<Record<string, PendingUserInputDraftAnswer>>({});
   const { busy, run } = useDeskDecision();
   const respond = useOrchestrationCommand(threadEnvironment.respondToUserInput, {
@@ -201,7 +205,25 @@ export function DeskPendingQuestion(props: {
   };
   const ready = resolvePendingUserInputAnswer(question, seeded[question.id]) !== null;
 
-  const options = (
+  const options = focus ? (
+    <div data-nuko-options="">
+      {question.options.map((option, place) => {
+        const value = option.value ?? option.label;
+        const selected = isPendingUserInputOptionSelected(question, seeded[question.id], value);
+        return (
+          <DecisionOption
+            key={value}
+            letter={nukoOptionLetter(place)}
+            label={option.label}
+            detail={option.description === option.label ? undefined : option.description}
+            {...(question.multiSelect ? { ticked: selected } : { chosen: busy && selected })}
+            disabled={!canAnswer || !answersHere}
+            onPick={() => pick(value)}
+          />
+        );
+      })}
+    </div>
+  ) : (
     <ul aria-label={gt`Options`} className="m-0 flex list-none flex-col gap-1.5 p-0">
       {question.options.map((option) => {
         const value = option.value ?? option.label;
@@ -254,12 +276,14 @@ export function DeskPendingQuestion(props: {
       {last ? <T>Send</T> : <T context="button: go to the next question">Next</T>}
     </DeskButton>
   ) : null;
-  const secondary =
+  const back =
     shown.index > 0 ? (
       <DeskButton variant="ghost-muted" disabled={busy} onClick={() => setIndex(shown.index - 1)}>
         <T context="button: go back to the previous question">Back</T>
       </DeskButton>
-    ) : request.dismissible ? (
+    ) : null;
+  const dismissButton =
+    back === null && request.dismissible ? (
       <DeskButton
         variant="ghost-muted"
         disabled={!canAnswer}
@@ -282,7 +306,7 @@ export function DeskPendingQuestion(props: {
   return (
     <>
       <div className="flex flex-col gap-3" data-nuko-desk-question={request.requestId}>
-        <Clamp open={details.open} lines={3} className="text-sm font-semibold text-foreground">
+        <Clamp ask open={details.open} lines={3} className="text-sm font-semibold text-foreground">
           <span dir={textDirection(question.question)}>{question.question}</span>
           {more > 0 ? (
             <span className="ms-1.5 font-normal text-muted-foreground tabular-nums">
@@ -304,7 +328,12 @@ export function DeskPendingQuestion(props: {
           </p>
         )}
       </div>
-      <ActionRow details={details} primary={primary} secondary={secondary} />
+      <ActionRow
+        details={details}
+        primary={primary}
+        {...(back === null ? {} : { secondary: back })}
+        dismiss={dismissButton}
+      />
     </>
   );
 }

@@ -8,7 +8,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-grouping";
 import { AuthOrchestrationOperateScope, nukoBotLatestLine } from "@t3tools/contracts";
 import { useNavigate, useRouter } from "@tanstack/react-router";
-import { part, plural, T, useGT } from "gt-react";
+import { part, plural, T, useGT, Var } from "gt-react";
 import { ArrowUpIcon, PlusIcon } from "lucide-react";
 import { type KeyboardEvent, useRef, useState } from "react";
 
@@ -36,35 +36,16 @@ import { threadEnvironment } from "~/state/threads";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 
-import { DeskControls, DeskDensityContext } from "./deskParts";
-import { buildHomeFeed, type HomeFeedEvent } from "./homeFeed.logic";
-import { useDeskQueue, useMachineById, useOpenDeskThread } from "./useDeskQueue";
+import { DeskControls } from "./deskParts";
+import { HomeActivity } from "./HomeActivity";
+import { HomeDeck, useHomeDeck } from "./HomeDeck";
+import { useMachineById } from "./useDeskQueue";
 
-/** How many of the Bots' workers are at work now. */
-function countRunning(groups: BotGroups<EnvironmentThreadShell>): number {
-  return groups.bots.reduce(
-    (sum, bot) => sum + botWorkersBoard(groups, botKeyOf(bot)).working.length,
-    0,
-  );
-}
-
-/** The first line: what needs the user, then what runs. Plain words, no tally tiles. */
-function HomeStatus(props: { needs: number; running: number }) {
+function useHeadline(decisions: number): string {
   const gt = useGT();
-  return (
-    <div className="flex min-w-0 flex-col gap-0.5">
-      <h2 className="text-lg font-semibold text-foreground text-balance">
-        {props.needs === 0
-          ? gt`Nothing needs you right now.`
-          : gt`${plural({ count: props.needs }, { one: part`One thing needs you.`, other: part`${{ count: props.needs }} things need you.` })}`}
-      </h2>
-      <p className="text-sm text-muted-foreground">
-        {props.running === 0
-          ? gt`No workers are running.`
-          : gt`${plural({ count: props.running }, { one: part`One worker is running.`, other: part`${{ count: props.running }} workers are running.` })}`}
-      </p>
-    </div>
-  );
+  return decisions === 0
+    ? gt`Nothing needs you right now.`
+    : gt`${plural({ count: decisions }, { one: part`One thing needs you.`, other: part`${{ count: decisions }} things need you.` })}`;
 }
 
 /** What the user wrote on Bot home, and the Bot it was written to: its environment and thread. */
@@ -162,7 +143,7 @@ function HomeComposer(props: { bot: EnvironmentThreadShell }) {
     <div className="flex flex-col gap-2">
       <form
         data-nuko-home-composer=""
-        className="group/composer flex items-end gap-2 rounded-xl border border-border bg-card py-2 ps-3.5 pe-2 transition-[border-color,box-shadow] duration-150 ease-out focus-within:border-(--nuko-focus-edge) motion-reduce:transition-none"
+        className="group/composer flex items-end gap-2 py-2 ps-4.5 pe-2"
         onSubmit={(event) => {
           event.preventDefault();
           if (!moved) void send();
@@ -319,67 +300,6 @@ function ContactRow(props: {
   );
 }
 
-function FeedLine(props: { event: HomeFeedEvent<EnvironmentThreadShell> }) {
-  const gt = useGT();
-  const openThread = useOpenDeskThread();
-  const { event } = props;
-  const what =
-    event.kind === "message"
-      ? event.text
-      : event.kind === "finished"
-        ? gt({
-            context: "Bot home feed: a worker thread finished",
-          })`Finished ${{ title: event.text }}`
-        : event.kind === "failed"
-          ? gt({
-              context: "Bot home feed: a worker thread failed",
-            })`Failed: ${{ title: event.text }}`
-          : event.kind === "stopped"
-            ? gt({
-                context: "Bot home feed: a worker thread was stopped before it finished",
-              })`Stopped ${{ title: event.text }}`
-            : gt({
-                context: "Bot home feed: a Bot started a worker thread",
-              })`Started ${{ title: event.text }}`;
-  return (
-    <li>
-      <button
-        type="button"
-        onClick={() => openThread(event.opens, event.bot)}
-        className="grid w-full min-w-0 grid-cols-[4.5rem_1.5rem_minmax(0,1fr)] items-start gap-x-3 rounded-md px-2 py-2.5 text-left outline-none transition-colors duration-150 ease-out hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset motion-reduce:transition-none"
-      >
-        <span className="pt-0.5 text-xs text-muted-foreground tabular-nums">
-          <RelativeTime timestamp={event.at} />
-        </span>
-        <span className="flex pt-px">
-          <BotAvatar
-            threadId={event.bot.id}
-            choice={event.bot.botConfig?.avatar}
-            state="idle"
-            size={20}
-          />
-        </span>
-        <span className="flex min-w-0 flex-col gap-0.5">
-          <span className="truncate text-sm font-medium text-foreground">{event.bot.title}</span>
-          <span
-            className={cn(
-              "line-clamp-2 text-sm break-words",
-              event.kind === "failed" ? "text-destructive-foreground" : "text-muted-foreground",
-            )}
-          >
-            {what}
-          </span>
-          {event.kind === "failed" && event.reason !== undefined ? (
-            <span className="line-clamp-2 text-sm break-words text-muted-foreground">
-              {event.reason}
-            </span>
-          ) : null}
-        </span>
-      </button>
-    </li>
-  );
-}
-
 function NoBots() {
   const gt = useGT();
   const { scratchEnvironmentId } = useScratchProject();
@@ -405,11 +325,26 @@ function NoBots() {
   );
 }
 
-/**
- * Bot home: the page the Bots-first layout opens on. A message line to the chief, everything that
- * needs the user as cards that answer in place, and what the Bots did lately. On a phone it is the
- * Bots tab, so the Bots themselves list here too, under what needs the user.
- */
+function CalmHome(props: { chief: EnvironmentThreadShell }) {
+  return (
+    <div data-nuko-calm="" className="flex items-center gap-5 py-6">
+      <BotAvatar
+        threadId={props.chief.id}
+        choice={props.chief.botConfig?.avatar}
+        state="idle"
+        mood="happy"
+        size={88}
+        live
+      />
+      <p className="max-w-[34ch] text-base leading-6 text-muted-foreground">
+        <T>
+          <Var>{props.chief.title}</Var> brings the next decision here. You can close this window.
+        </T>
+      </p>
+    </div>
+  );
+}
+
 export function BotHomePage() {
   const gt = useGT();
   const threads = useQuietThreadShells();
@@ -417,13 +352,12 @@ export function BotHomePage() {
   const chief = homeBot(groups.bots);
   const { layout } = useNukoSidebarLayout();
   const hidden = new Set(layout?.hidden ?? []);
-  // The chief first, as the sidebar lists them; hidden Bots stay hidden here too.
   const contacts = (
     chief === null ? [] : [chief, ...groups.bots.filter((bot) => bot !== chief)]
   ).filter((bot) => !hidden.has(botKeyOf(bot)));
   const needsYou = useNeedsYouCounts();
-  const { queue, shown, card } = useDeskQueue();
-  const feed = buildHomeFeed(groups);
+  const deck = useHomeDeck();
+  const headline = useHeadline(deck.waiting.length);
   const title = gt({ context: "page title: the Bots-first layout's overview" })`Home`;
   return (
     <SidebarInset
@@ -431,90 +365,62 @@ export function BotHomePage() {
       className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-        <WorkspacePageHeader electron={isElectron} className="border-b">
+        <WorkspacePageHeader electron={isElectron}>
           <h1 className="min-w-0 truncate text-sm font-medium">{title}</h1>
         </WorkspacePageHeader>
-        <div className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto flex w-full max-w-[46rem] flex-col gap-10 px-4 pt-8 pb-12 sm:px-8 md:pt-12">
-            {chief === null ? (
+        <div
+          data-nuko-home-scroll=""
+          className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto"
+        >
+          {chief === null ? (
+            <div className="mx-auto w-full max-w-[46rem] px-4 pt-8 sm:px-8">
               <NoBots />
-            ) : (
-              <section
-                aria-label={gt`Message ${{ name: chief.title }}`}
-                className="flex flex-col gap-5"
-              >
-                <div className="flex items-center gap-3.5">
-                  <span className="flex shrink-0">
-                    <BotAvatar
-                      threadId={chief.id}
-                      choice={chief.botConfig?.avatar}
-                      state={
-                        resolveBotStatus(chief, botWorkersBoard(groups, botKeyOf(chief))).state
-                      }
-                      size={44}
-                      live
-                    />
-                  </span>
-                  <HomeStatus needs={queue.length} running={countRunning(groups)} />
-                </div>
-                <HomeComposer bot={chief} />
-              </section>
-            )}
-            <section aria-labelledby="home-needs-you" className="flex flex-col gap-4">
-              <h2
-                id="home-needs-you"
-                className="flex items-baseline gap-2.5 text-base font-semibold"
-              >
-                <T>Needs you</T>
-                {queue.length === 0 ? null : (
-                  <span className="font-normal text-muted-foreground tabular-nums">
-                    {queue.length}
-                  </span>
+            </div>
+          ) : (
+            <div data-nuko-home-grid="">
+              <section aria-labelledby="home-needs-you" className="flex min-w-0 flex-col gap-4">
+                <h2
+                  id="home-needs-you"
+                  className="text-2xl leading-8 font-semibold tracking-tight text-foreground tabular-nums"
+                >
+                  {headline}
+                </h2>
+                {deck.waiting.length === 0 && deck.receipt === null ? (
+                  <CalmHome chief={chief} />
+                ) : (
+                  <HomeDeck deck={deck} />
                 )}
-              </h2>
-              {shown.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  <T>Bots will bring the next decision here.</T>
-                </p>
-              ) : (
-                <DeskDensityContext value="full">
-                  <ul aria-label={gt`Needs you`} className="flex flex-col gap-3">
-                    {shown.map(card)}
+              </section>
+              <HomeActivity groups={groups} threads={threads} />
+              {contacts.length === 0 ? null : (
+                <section aria-labelledby="home-bots" className="flex flex-col gap-2 md:hidden">
+                  <h2 id="home-bots" className="text-sm font-semibold">
+                    <T>Bots</T>
+                  </h2>
+                  <ul className="-mx-3 flex flex-col">
+                    {contacts.map((bot) => (
+                      <ContactRow
+                        key={scopedThreadKey(scopeThreadRef(bot.environmentId, bot.id))}
+                        bot={bot}
+                        groups={groups}
+                        count={needsYou.countByBot.get(botKeyOf(bot)) ?? 0}
+                      />
+                    ))}
                   </ul>
-                </DeskDensityContext>
+                </section>
               )}
-            </section>
-            {contacts.length === 0 ? null : (
-              <section aria-labelledby="home-bots" className="flex flex-col gap-2 md:hidden">
-                <h2 id="home-bots" className="text-base font-semibold">
-                  <T>Bots</T>
-                </h2>
-                <ul className="-mx-3 flex flex-col">
-                  {contacts.map((bot) => (
-                    <ContactRow
-                      key={scopedThreadKey(scopeThreadRef(bot.environmentId, bot.id))}
-                      bot={bot}
-                      groups={groups}
-                      count={needsYou.countByBot.get(botKeyOf(bot)) ?? 0}
-                    />
-                  ))}
-                </ul>
-              </section>
-            )}
-            {feed.length === 0 ? null : (
-              <section aria-labelledby="home-happening" className="flex flex-col gap-2">
-                <h2 id="home-happening" className="text-base font-semibold">
-                  <T>What's been happening</T>
-                </h2>
-                <ul className="-mx-2 flex flex-col">
-                  {feed.map((event) => (
-                    <FeedLine key={event.key} event={event} />
-                  ))}
-                </ul>
-              </section>
-            )}
-          </div>
+            </div>
+          )}
         </div>
+        {chief === null ? null : (
+          <section
+            aria-label={gt`Message ${{ name: chief.title }}`}
+            data-nuko-home-dock=""
+            className="scrollbar-gutter-both overflow-hidden"
+          >
+            <HomeComposer bot={chief} />
+          </section>
+        )}
       </div>
     </SidebarInset>
   );
