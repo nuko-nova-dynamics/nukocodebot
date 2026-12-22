@@ -766,6 +766,8 @@ describe("deriveBotTimelineRows", () => {
     ).map((row) => row.id);
     expect(botsFirst).toContain("nuko-question-answer:q-free");
     expect(botsFirst).toContain("nuko-question-answer:q-above-page");
+    expect(botsFirst).toContain("nuko-question-answer:q-opt:1");
+    expect(botsFirst).not.toContain("nuko-question-answer:q-opt");
 
     // A folded card answer that carries a modelSwitch divider stays divider-only so the divider survives.
     const switchedAnswer = message(

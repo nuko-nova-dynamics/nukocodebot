@@ -5,7 +5,6 @@ import {
   type EnvironmentId,
   NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
   type NukoBotChatEvent,
-  type NukoBotQuestion,
   type NukoBotQuestionAnswer,
   type NukoBotQuestionOption,
   type ThreadId,
@@ -48,10 +47,12 @@ import {
   setNukoAnswerChoice,
   subscribeNukoAnswerChoice,
 } from "@t3tools/client-runtime/nuko/composer-typing";
+import { nukoChatTellsAnswer } from "@t3tools/client-runtime/nuko/answer-reading";
 import { useNukoConversations } from "~/nuko/layout/nukoLayout";
 import { DecisionOption } from "./DecisionOption";
 import { NukoDraftCard } from "./NukoDraftCard";
 import { botChatEnvironment } from "./state";
+import { useAnswersInChat } from "./useAnswersInChat";
 
 const CLIENT = isElectron ? "desktop" : "web";
 const setChoice = setNukoAnswerChoice;
@@ -183,9 +184,6 @@ export function NukoQuestionCard(props: {
   );
 }
 
-const answerIsInChat = (question: NukoBotQuestion | undefined) =>
-  question?.delivery === "sent" || question?.delivery === "delivered";
-
 function QuestionCard(props: {
   environmentId: EnvironmentId;
   botThreadId: ThreadId;
@@ -198,6 +196,7 @@ function QuestionCard(props: {
   const gt = useGT();
   const m = useMessages();
   const conversations = useNukoConversations();
+  const answersInChat = useAnswersInChat(scopeThreadRef(props.environmentId, props.botThreadId));
   const [sent, setSent] = useState<number | null>(null);
   const state = useEnvironmentQuery(
     botChatEnvironment.live({
@@ -311,7 +310,7 @@ function QuestionCard(props: {
     conversations &&
     view.status === "answered" &&
     view.answeredBy === null &&
-    answerIsInChat(question);
+    nukoChatTellsAnswer(question, answersInChat);
   if (toldInChat) return null;
   return (
     <div
@@ -503,8 +502,9 @@ export function NukoComposerQuestionCards(props: {
     m,
   ).data;
   const conversations = useNukoConversations();
+  const answersInChat = useAnswersInChat(scopeThreadRef(props.environmentId, props.botThreadId));
   const cards = nukoComposerQuestions(state?.questions).filter(
-    (card) => !conversations || card.status === "open" || !answerIsInChat(card),
+    (card) => !conversations || card.status === "open" || !nukoChatTellsAnswer(card, answersInChat),
   );
   if (cards.length === 0) return null;
   return (

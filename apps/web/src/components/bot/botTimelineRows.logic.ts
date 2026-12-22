@@ -521,7 +521,10 @@ export function deriveBotTimelineRows(
   // nuko: a drawn card (in-window or earlier) already displays its answer, so the delivery message
   // folds. Bots first draws an answered question at its answer, so there only a draft's card folds it.
   const drawnQuestionIds = new Set<string>(foldTurns ? [] : knownFoldedQuestionIds);
+  const lastAnswerIds = new Map<string | null, string>();
   for (const entry of input.timelineEntries) {
+    if (entry.kind === "message")
+      lastAnswerIds.set(nukoQuestionAnswerQuestionId(entry.message.id), entry.message.id);
     const item =
       entry.kind === "work"
         ? entry.entry.projectedItem?.item
@@ -634,7 +637,8 @@ export function deriveBotTimelineRows(
         humanJoinedRuns.add(entry.message.runId);
       }
       const answerQuestionId = nukoQuestionAnswerQuestionId(entry.message.id);
-      if (answerQuestionId !== null && drawnQuestionIds.has(answerQuestionId)) {
+      const sentAgain = foldTurns && lastAnswerIds.get(answerQuestionId) !== entry.message.id;
+      if (answerQuestionId !== null && (drawnQuestionIds.has(answerQuestionId) || sentAgain)) {
         const item = entry.projectedItem?.item;
         const hasDivider =
           item?.type === "user_message" &&

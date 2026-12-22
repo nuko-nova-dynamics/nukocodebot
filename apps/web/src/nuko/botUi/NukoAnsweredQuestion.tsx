@@ -54,6 +54,7 @@ function Answered<Row extends AnswerRow>(props: {
   const question = recent ?? older ?? undefined;
   const answer = nukoAnswerReading(question);
   if (question === undefined || answer === null) return props.children(row);
+  if (question.delivery === "failed") return null;
   const text =
     answer.kind === "text"
       ? answer.text

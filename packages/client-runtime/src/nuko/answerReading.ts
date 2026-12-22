@@ -1,7 +1,8 @@
 import { type NukoBotQuestion, nukoQuestionOptions } from "@t3tools/contracts";
-import { nukoQuestionCardView } from "@t3tools/shared/nuko/chatCards";
+import { nukoQuestionAnswerQuestionId, nukoQuestionCardView } from "@t3tools/shared/nuko/chatCards";
 import { nukoDraftCardView } from "@t3tools/shared/nuko/draftCard";
 
+import type { ThreadStructureVisibleTurnItem } from "../state/models.ts";
 import { nukoOptionLabel } from "./homeBrief.ts";
 
 export type NukoAnswerReading =
@@ -11,6 +12,24 @@ export type NukoAnswerReading =
 
 const said = (text: string | undefined): NukoAnswerReading | null =>
   text === undefined || text.trim() === "" ? null : { kind: "text", text };
+
+export function nukoAnswersInChat(
+  rows: ReadonlyArray<Pick<ThreadStructureVisibleTurnItem, "item">>,
+): ReadonlyArray<string> {
+  return rows.flatMap(({ item }) => {
+    if (item.type !== "user_message") return [];
+    if (item.inputIntent === "queued_turn" && item.status === "pending") return [];
+    return nukoQuestionAnswerQuestionId(item.messageId) ?? [];
+  });
+}
+
+export const nukoChatTellsAnswer = (
+  question: Pick<NukoBotQuestion, "questionId" | "delivery"> | undefined,
+  answersInChat: ReadonlyArray<string>,
+) =>
+  question !== undefined &&
+  (question.delivery === "delivered" ||
+    (question.delivery !== "failed" && answersInChat.includes(question.questionId)));
 
 export function nukoAnswerReading(question: NukoBotQuestion | undefined): NukoAnswerReading | null {
   if (question === undefined) return null;
