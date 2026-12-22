@@ -1,0 +1,69 @@
+import type { DeskItem } from "@t3tools/client-runtime/nuko/desk";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { useGT } from "gt-react";
+import type { ReactNode } from "react";
+
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { useStatement } from "~/nuko/desk/DeskCard";
+
+export interface BotAsk {
+  readonly first: DeskItem<EnvironmentThreadShell>;
+  readonly more: number;
+}
+
+interface BubbleProps {
+  readonly bot: EnvironmentThreadShell;
+  readonly avatar: ReactNode;
+}
+
+function Bubble(props: BubbleProps & { readonly text: string; readonly others: string | null }) {
+  const gt = useGT();
+  return (
+    <>
+      <span className="-mx-1 flex shrink-0">{props.avatar}</span>
+      <SharedTooltipTrigger
+        render={
+          <span
+            data-nuko-speaking=""
+            className="flex min-w-0 flex-1 flex-col rounded-2xl rounded-es-sm bg-sidebar-foreground/14 px-3 py-1.5"
+          />
+        }
+        label={<span className="block max-w-72">{props.text}</span>}
+        side="right"
+      >
+        <span className="flex min-w-0 items-baseline gap-1.5 text-xs text-sidebar-foreground/80">
+          <span className="min-w-0 truncate font-medium">{props.bot.title}</span>
+          <span className="sr-only">{gt`Needs you`}</span>
+          {props.others === null ? null : <span className="shrink-0">{props.others}</span>}
+        </span>
+        <span className="truncate text-sm leading-5 font-semibold text-sidebar-foreground">
+          {props.text}
+        </span>
+      </SharedTooltipTrigger>
+    </>
+  );
+}
+
+export function NukoAskingBot(props: BubbleProps & { readonly ask: BotAsk }) {
+  const gt = useGT();
+  const { ask, ...bubble } = props;
+  const statement = useStatement(ask.first);
+  return (
+    <Bubble
+      {...bubble}
+      text={statement}
+      others={
+        ask.more === 0
+          ? null
+          : gt({
+              context: "a Bot's row: how many further things it needs from the user",
+            })`and ${{ count: ask.more }} more`
+      }
+    />
+  );
+}
+
+export function NukoStoppedBot(props: BubbleProps) {
+  const gt = useGT();
+  return <Bubble {...props} text={gt`Stopped. Open its chat to see what failed.`} others={null} />;
+}

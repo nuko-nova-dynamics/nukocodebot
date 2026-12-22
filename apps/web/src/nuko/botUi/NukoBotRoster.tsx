@@ -267,8 +267,10 @@ export function NukoBotRoster(props: {
   footer: ReactNode;
   /** A still tile ahead of the pinned Bots that never takes part in pin reordering. */
   pinnedLead?: ReactNode;
+  oneList?: boolean;
 }) {
   const gt = useGT();
+  const tiles = props.oneList !== true;
   const { roster, canEdit } = props;
   const reduceMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const { pinThread, reorderPinnedThread } = useThreadActions();
@@ -571,10 +573,15 @@ export function NukoBotRoster(props: {
         {roster.pinned.length > 0 ||
         props.pinnedLead !== undefined ||
         (activeKey !== null && !contextDrag) ? (
-          <DropList container={PINNED} tile label={gt`Pinned Bots`} highlight={crossDrop(PINNED)}>
+          <DropList
+            container={PINNED}
+            tile={tiles}
+            label={gt`Pinned Bots`}
+            highlight={crossDrop(PINNED)}
+          >
             {props.pinnedLead}
             {roster.pinned.length > 0 ? (
-              list(PINNED, roster.pinned, true)
+              list(PINNED, roster.pinned, tiles)
             ) : activeKey !== null && !contextDrag ? (
               <li className="w-full rounded-lg border border-dashed border-sidebar-border px-2 py-3 text-center text-2xs text-sidebar-muted-foreground">
                 <T>Drop here to pin</T>

@@ -6,7 +6,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
 import { T, useGT } from "gt-react-native";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { AccessibilityInfo, Pressable, View } from "react-native";
 import Animated, { FadeInDown, FadeOut, ReduceMotion } from "react-native-reanimated";
 
@@ -171,6 +171,7 @@ function NextBot(props: { readonly item: Item; readonly onOpen: (thread: Shell) 
   const gt = useGT();
   const { bot } = props.item;
   const statement = useDecisionStatement(props.item);
+  const leaving = useRef(false);
   useAtomMount(environmentThreads.stateAtom(bot.environmentId, bot.id));
   useAtomMount(
     botChatEnvironment.live({ environmentId: bot.environmentId, input: { threadId: bot.id } }),
@@ -182,8 +183,10 @@ function NextBot(props: { readonly item: Item; readonly onOpen: (thread: Shell) 
         accessibilityLabel={gt({
           context: "button in a Bot's chat: go to the next Bot that needs the user",
         })`Next: ${{ name: bot.title }}. ${{ ask: statement }}`}
-        className="min-h-12 max-w-full flex-row items-center gap-2.5 rounded-full border border-border bg-card py-1.5 ps-3 pe-4 active:opacity-70"
+        className="min-h-12 w-72 max-w-full flex-row items-center gap-2.5 rounded-full border border-border bg-card py-1.5 ps-3 pe-4 active:opacity-70"
         onPress={() => {
+          if (leaving.current) return;
+          leaving.current = true;
           void Haptics.selectionAsync();
           props.onOpen(bot);
         }}
@@ -195,7 +198,7 @@ function NextBot(props: { readonly item: Item; readonly onOpen: (thread: Shell) 
           size={30}
           live
         />
-        <Text className="min-w-0 shrink text-base text-foreground" numberOfLines={1}>
+        <Text className="min-w-0 flex-1 text-base text-foreground" numberOfLines={1}>
           {gt({
             context: "button in a Bot's chat: the next Bot that needs the user",
           })`Next: ${{ name: bot.title }}`}

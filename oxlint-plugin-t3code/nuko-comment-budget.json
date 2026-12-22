@@ -789,7 +789,7 @@
   "apps/web/src/nuko/botUi/workerTools.ts": 2,
   "apps/web/src/nuko/boxes/BoxBadge.tsx": 2,
   "apps/web/src/nuko/boxes/boxMenu.ts": 6,
-  "apps/web/src/nuko/desk/BotHomePage.tsx": 11,
+  "apps/web/src/nuko/desk/BotHomePage.tsx": 0,
   "packages/client-runtime/src/nuko/desk.test.ts": 17,
   "packages/client-runtime/src/nuko/desk.ts": 52,
   "apps/web/src/nuko/desk/DeskCard.tsx": 32,

@@ -37,12 +37,19 @@ import { sortPinnedThreadsByOrderKey } from "@t3tools/client-runtime/state/threa
 import { useNukoConversations } from "~/nuko/layout/nukoLayout";
 import { chatsLeadBot, isPinnedBot, sortChatsPinned } from "~/nuko/layout/navModel.logic";
 import { botKeyOf, useSharedNeedsYou } from "~/nuko/layout/useNeedsYou";
+import { homeDecisions } from "@t3tools/client-runtime/nuko/home-brief"; // nuko:
+import { nukoSpeakingFirst } from "@t3tools/client-runtime/nuko/speaking-first"; // nuko:
+import { type BotAsk, NukoAskingBot, NukoStoppedBot } from "~/nuko/botUi/NukoSpeakingBot"; // nuko:
+import { useSteadyBotOrder } from "~/nuko/botUi/useSteadyBotOrder"; // nuko:
 
 type ThreadContextMenuHandler = (
   threadRef: ScopedThreadRef,
   position: { x: number; y: number },
   source: ContextMenuSource,
 ) => void;
+
+const NO_KEYS: ReadonlyArray<string> = []; // nuko:
+const SPEAKING_AVATAR_PX = 48; // nuko:
 
 const ROW_CLASS =
   "flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
@@ -63,6 +70,7 @@ function BotRow(props: {
   guide?: NukoTreeGuide | undefined; // nuko: lines to its manager and reports
   tile?: boolean; // nuko: a pinned Bot shows as a tile
   needsYouCount?: number | undefined; // nuko: Conversations counts what needs the owner
+  ask?: BotAsk | undefined; // nuko: a Bot that needs the owner says what it wants
   isActive: boolean;
   rename: SidebarRename;
   onNavigate: (threadRef: ScopedThreadRef) => void;
@@ -75,7 +83,9 @@ function BotRow(props: {
   // nuko: now and then the avatar plays one of its acts, and greets the pointer.
   const fidgeting = useBotFidget(status.state !== "thinking" && status.state !== "blocked");
   const contact = props.needsYouCount !== undefined; // nuko:
-  const avatarPx = NukoBotRow.nukoBotAvatarSize(props.tile, contact); // nuko:
+  const stopped = contact && props.ask === undefined && status.state === "blocked"; // nuko:
+  const speaks = props.ask !== undefined || stopped; // nuko:
+  const avatarPx = speaks ? SPEAKING_AVATAR_PX : NukoBotRow.nukoBotAvatarSize(props.tile, contact); // nuko:
   const guides = <NukoTreeGuides guide={props.guide} avatarPx={avatarPx} />; // nuko:
   const avatar = nukoTreeIndent(
     props.depth, // nuko:
@@ -85,7 +95,7 @@ function BotRow(props: {
       state={reaction.pose}
       mood={status.mood}
       size={avatarPx} // nuko:
-      live={hovered || reaction.reacting}
+      live={hovered || reaction.reacting || speaks} // nuko:
       act={hovered ? "greet" : fidgeting ? "idle" : null}
     />,
   );
@@ -123,6 +133,7 @@ function BotRow(props: {
       className={cn(
         NukoBotRow.nukoBotRowClass(props.tile, contact), // nuko:
         "relative", // nuko: for the tree lines
+        speaks && "py-1",
         props.isActive
           ? "bg-sidebar-row-active text-sidebar-foreground"
           : "text-sidebar-foreground hover:bg-sidebar-row-hover",
@@ -131,13 +142,19 @@ function BotRow(props: {
       {guides}
       {
         // nuko: avatar and name with the time and the start of the last message, or a tile.
-        <Body
-          bot={props.bot}
-          threadRef={threadRef}
-          avatar={avatar}
-          status={status}
-          {...(props.needsYouCount === undefined ? {} : { needsYouCount: props.needsYouCount })}
-        />
+        props.ask !== undefined ? (
+          <NukoAskingBot bot={props.bot} avatar={avatar} ask={props.ask} />
+        ) : stopped ? (
+          <NukoStoppedBot bot={props.bot} avatar={avatar} />
+        ) : (
+          <Body
+            bot={props.bot}
+            threadRef={threadRef}
+            avatar={avatar}
+            status={status}
+            {...(props.needsYouCount === undefined ? {} : { needsYouCount: props.needsYouCount })}
+          />
+        )
       }
     </button>
   );
@@ -185,7 +202,27 @@ export function SidebarBotBlock(props: {
   const needsYou = useSharedNeedsYou(); // null in Classic: it counts nothing here
   const hiddenKeys = new Set(layout?.hidden ?? []);
   const lead = conversations ? chatsLeadBot(bots, (bot) => hiddenKeys.has(botKeyOf(bot))) : null;
-  const roster = nukoArrangeRoster({
+  // nuko: in Bots first, what each Bot wants from the owner, and the Bots that ask first.
+  const asks = new Map<string, BotAsk>();
+  for (const item of conversations ? homeDecisions(needsYou?.items ?? [], NO_KEYS) : []) {
+    const key = botKeyOf(item.bot);
+    const ask = asks.get(key);
+    asks.set(
+      key,
+      ask === undefined ? { first: item, more: 0 } : { first: ask.first, more: ask.more + 1 },
+    );
+  }
+  const stopped = conversations
+    ? bots
+        .filter((bot) => {
+          const key = botKeyOf(bot);
+          const board = botWorkersBoard(props.botGroups, key);
+          return !asks.has(key) && resolveBotStatus(bot, board).state === "blocked";
+        })
+        .map(botKeyOf)
+    : [];
+  const { order: speaking, listProps } = useSteadyBotOrder([...asks.keys(), ...stopped]);
+  const arranged = nukoArrangeRoster({
     tree: nukoSidebarBotTree(bots).filter((entry) => entry.bot !== lead),
     layout,
     keyOf: (bot) => scopedThreadKey(scopeThreadRef(bot.environmentId, bot.id)),
@@ -194,6 +231,17 @@ export function SidebarBotBlock(props: {
       ? (pinned) => sortChatsPinned(pinned, sortPinnedThreadsByOrderKey)
       : sortPinnedThreadsByOrderKey,
   });
+  // nuko: Bots first is one list: Bots that ask, the chief and the pinned Bots, then the rest.
+  const leadEntry = lead === null ? [] : [{ bot: lead, key: botKeyOf(lead), depth: 0 }];
+  const list = nukoSpeakingFirst(
+    { ...arranged, pinned: [...leadEntry, ...arranged.pinned] },
+    conversations ? speaking : NO_KEYS,
+  );
+  const still = new Set([...speaking, ...leadEntry.map((entry) => entry.key)]);
+  const leading = list.top.filter((entry) => still.has(entry.key));
+  const roster = conversations
+    ? { ...list, pinned: list.top.filter((entry) => !still.has(entry.key)) }
+    : arranged;
   // nuko: only the list in reporting order steps Bots in.
   const guides = nukoTreeGuides(roster.unassigned.map((entry) => entry.depth));
   const guideOf = new Map(roster.unassigned.map((entry, index) => [entry.key, guides[index]]));
@@ -207,7 +255,7 @@ export function SidebarBotBlock(props: {
         [...board.needsYou, ...board.working, ...board.done].some(
           (member) => scopedThreadKey(scopeThreadRef(member.environmentId, member.id)) === routeKey,
         ));
-    return (
+    const row = (
       <BotRow
         bot={entry.bot}
         board={board}
@@ -215,20 +263,25 @@ export function SidebarBotBlock(props: {
         guide={tile || conversations ? undefined : guideOf.get(entry.key)}
         tile={tile}
         needsYouCount={conversations ? (needsYou?.countByBot.get(entry.key) ?? 0) : undefined}
+        ask={asks.get(entry.key)} // nuko:
         isActive={isActive}
         rename={props.rename}
         onNavigate={props.onNavigate}
         onContextMenu={props.onContextMenu}
       />
     );
+    return conversations ? <div data-nuko-bot-key={entry.key}>{row}</div> : row; // nuko:
   };
-  return (
+  const block = (
     <NukoBotRoster
       roster={roster}
       canEdit={canEdit}
-      {...(lead === null
+      oneList={conversations} // nuko:
+      {...(leading.length === 0
         ? {}
-        : { pinnedLead: <li>{renderBot({ bot: lead, key: botKeyOf(lead), depth: 0 }, true)}</li> })}
+        : {
+            pinnedLead: leading.map((entry) => <li key={entry.key}>{renderBot(entry, false)}</li>),
+          })}
       render={{
         bot: renderBot,
         dragged: (bot) => (
@@ -259,4 +312,5 @@ export function SidebarBotBlock(props: {
       }
     />
   );
+  return conversations ? <div {...listProps}>{block}</div> : block; // nuko:
 }
