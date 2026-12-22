@@ -48,6 +48,13 @@ export function homeFailures<T extends EnvironmentThreadShell>(
     .sort(newestFirst);
 }
 
+export function userWroteSinceFailure<T extends EnvironmentThreadShell>(
+  failure: Pick<HomeFailure<T>, "bot" | "at">,
+): boolean {
+  const wrote = failure.bot.latestUserAuthoredMessageAt ?? failure.bot.latestUserMessageAt;
+  return wrote !== null && Date.parse(wrote) > Date.parse(failure.at);
+}
+
 export function homeFinished<T extends EnvironmentThreadShell>(
   groups: BotGroups<T>,
   now: number,

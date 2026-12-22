@@ -12,6 +12,7 @@ import { cn } from "../../../lib/cn";
 import { botRowAppearance } from "../../bots/bot-row-appearance";
 import type { HomeBotRow } from "../../bots/homeBots";
 import { ThreadListSectionDivider } from "../../threads/thread-list-items";
+import { useReadyChat } from "../chat/useReadyChat";
 import { type BotAsk, asksByBot } from "./botAsks";
 import { nukoBotRowView } from "./botHomeView";
 import { type NukoBotSpeech, NukoBotMessageRow, NukoRosterSectionHeader } from "./NukoBotHome";
@@ -29,6 +30,7 @@ const EMPTY_LINE = "\u00a0";
 function AskingBotRow(props: RowProps & { readonly ask: BotAsk }) {
   const { ask, ...row } = props;
   const statement = useAskLine(ask.first);
+  useReadyChat(ask.first.bot);
   return <NukoBotMessageRow {...row} speech={{ text: statement || EMPTY_LINE, more: ask.more }} />;
 }
 

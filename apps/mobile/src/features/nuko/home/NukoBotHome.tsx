@@ -391,10 +391,10 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
   const botsFirst = useNukoLayout().layout === "conversations";
   const view = nukoBotRowView(props.row, botsFirst ? 0 : undefined);
   const markText = useMarkText(view.mark);
-  const failedText = useFailedWorkersText(view.unseenFailedWorkers);
   const previewText = usePreviewText(view);
   const doing = useDoingText(props.row);
   const work = botsFirst && view.mark === null ? (props.row.nuko?.working ?? []) : [];
+  const failedText = useFailedWorkersText(work.length > 0 ? 0 : view.unseenFailedWorkers);
   const title = bot.botConfig?.title;
   // At the largest text sizes the name needs the whole line; the title stays in the label.
   const showsTitle = useWindowDimensions().fontScale < LARGE_TEXT_SCALE;

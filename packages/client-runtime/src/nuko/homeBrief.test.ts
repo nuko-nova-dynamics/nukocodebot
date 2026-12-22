@@ -4,7 +4,13 @@ import { describe, expect, it } from "vite-plus/test";
 import type { EnvironmentThreadShell } from "../state/models.ts";
 import { groupBots } from "../state/threadGrouping.ts";
 import type { DeskItem } from "./desk.ts";
-import { homeDecisions, homeFailures, homeFinished, nukoOptionLabel } from "./homeBrief.ts";
+import {
+  homeDecisions,
+  homeFailures,
+  homeFinished,
+  nukoOptionLabel,
+  userWroteSinceFailure,
+} from "./homeBrief.ts";
 
 const shell = (id: string, extra: Record<string, unknown> = {}) =>
   ({
@@ -56,6 +62,16 @@ describe("Home's brief", () => {
     expect(
       homeFinished(groups, Date.parse("2026-11-02T12:00:00.000Z")).map(({ worker }) => worker.id),
     ).toEqual(["fresh"]);
+  });
+
+  it("drops a failure's card once the user has written to the Bot after it", () => {
+    const failure = (latestUserAuthoredMessageAt: string | null) => ({
+      bot: shell("scout", { latestUserMessageAt: null, latestUserAuthoredMessageAt }),
+      at: "2026-11-02T09:00:00.000Z",
+    });
+    expect(userWroteSinceFailure(failure(null))).toBe(false);
+    expect(userWroteSinceFailure(failure("2026-11-02T08:59:00.000Z"))).toBe(false);
+    expect(userWroteSinceFailure(failure("2026-11-02T09:01:00.000Z"))).toBe(true);
   });
 
   it("asks what holds up a worker first, leaves out messages, and sends a skipped one last", () => {
