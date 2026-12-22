@@ -3220,6 +3220,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       if (!intent) return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (isLateKey(event, composerFormRef.current)) return; // nuko: it answered another part
       submitComposer(
         undefined,
         resolveComposerDispatchMode({
