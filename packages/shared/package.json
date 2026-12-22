@@ -845,6 +845,7 @@
     "./nuko/boxBadge": "./src/nuko/boxBadge.ts",
     "./nuko/backgroundWait": "./src/nuko/backgroundWait.ts",
     "./nuko/usageReview": "./src/nuko/usageReview.ts",
+    "./nuko/typedSkills": "./src/nuko/typedSkills.ts",
     "./nukoGlass/glassColor": {
       "types": "./src/nukoGlass/glassColor.ts",
       "import": "./src/nukoGlass/glassColor.ts"

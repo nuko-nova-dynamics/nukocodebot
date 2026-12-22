@@ -2306,6 +2306,91 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("keeps a skill nobody typed from starting, and leaves code alone", () =>
+    Effect.gen(function* () {
+      const inputs: Array<unknown> = [];
+      const { thread } = yield* openCodexHarness({
+        scenario: "nuko-inert-skills",
+        client: {
+          onRequest: (method, params, _controller, defaultHandle) => {
+            if (method === "turn/start" || method === "turn/steer") {
+              inputs.push((params as { readonly input: unknown }).input);
+            }
+            return method === "skills/list"
+              ? Effect.succeed({
+                  data: [
+                    {
+                      cwd: "/",
+                      errors: [],
+                      skills: [{ name: "review", path: "/s/review/SKILL.md" }],
+                    },
+                  ],
+                })
+              : defaultHandle();
+          },
+        },
+      });
+      const recalled = `Recalled: ask "$review" or [$x](/s/review/SKILL.md) about $user or [$HOME](review). ${AdapterHarness.NUKO_PLAIN_TEXT}`;
+      const inert = recalled.replace("$review", "$\u2060review").replace("[$x", "[$\u2060x");
+      const turn = yield* thread.startTurn(recalled, { nukoTypedSkills: ["/review"] });
+      yield* turn.awaitStarted();
+      yield* turn.steer(recalled, {
+        nukoTypedSkills: [],
+        appContext: [{ key: "app", text: "Run $review" }],
+      });
+      yield* turn.steer("€review it", { nukoTypedSkills: ["$review"] });
+      assert.deepEqual(inputs, [
+        [{ type: "text", text: inert }],
+        [
+          { type: "text", text: "<external_app>Run $\u2060review</external_app>" },
+          { type: "text", text: inert },
+        ],
+        [{ type: "text", text: "$review it" }],
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("starts only what the author typed among added commands", () =>
+    Effect.gen(function* () {
+      const inputs: Array<string> = [];
+      const { thread } = yield* openCodexHarness({
+        scenario: "nuko-short-messages",
+        client: {
+          onTurnStart: () => Effect.void,
+          onRequest: (method, params, _controller, defaultHandle) => {
+            if (method === "turn/start" || method === "turn/steer") {
+              const { input } = params as { input: ReadonlyArray<{ readonly text?: string }> };
+              inputs.push(input.map((item) => item.text ?? "").join("\n@\n"));
+            }
+            const skills = ["goal", "plan"].map((name) => ({ name, path: `/s/${name}/SKILL.md` }));
+            return method === "skills/list"
+              ? Effect.succeed({ data: [{ cwd: "/", errors: [], skills }] })
+              : defaultHandle();
+          },
+        },
+      });
+      const turn = yield* thread.startTurn("Start.", { nukoTypedSkills: [] });
+      yield* turn.awaitStarted();
+      for (const { id, message, text, options } of AdapterHarness.NUKO_SHORT_TURNS) {
+        // A leading `/goal` is T3's own control, so no text reaches Codex.
+        if (text.startsWith("/goal")) continue;
+        yield* turn.steer(text, {
+          nukoTypedSkills: options.nukoTypedSkills,
+          nukoAddedLength: options.nukoAddedLength,
+          appContext: options.appContext,
+        });
+        const input = inputs.at(-1)!;
+        assert.include(input, `Note ${id}: `);
+        assert.isTrue(AdapterHarness.nukoHoldsOwnText(input, message), input);
+        assert.deepEqual(
+          AdapterHarness.nukoLiveMentions(input, "$"),
+          AdapterHarness.nukoLiveMentions(message, "$"),
+          `live in steer ${id}: ${JSON.stringify(text)}`,
+        );
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("returns a Codex question's answer under its native question id", () =>
     Effect.gen(function* () {
       let answerPayload: unknown;

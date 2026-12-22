@@ -99,6 +99,7 @@ import {
 import { prepareStandbyDelivery } from "../nuko/standby/handBackDelivery.ts"; // nuko:
 import { recentMessagesBefore } from "../nuko/memory/recentMessages.ts"; // nuko:
 import { nukoPrepareTurnPrompt } from "../nuko/memory/turnMemory.ts"; // nuko:
+import { nukoSkillRanges } from "../nuko/messageSkills.ts"; // nuko:
 import { nukoDrainBotCalls } from "../nuko/botCallsInFlight.ts"; // nuko:
 import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
@@ -1889,7 +1890,14 @@ export const layer: Layer.Layer<
                 ? { ...item, text: promptMessage.text }
                 : item,
             );
-      const { promptText, promptAttachments, carriedSteerMessageIds } = yield* restartSteerPrompt({
+      const {
+        promptText,
+        promptAttachments,
+        carriedSteerMessageIds,
+        nukoTypedSkills, // nuko:
+        nukoQuotedAt,
+      } = yield* restartSteerPrompt({
+        thread: projection.thread, // nuko:
         attempt,
         attempts: projection.attempts,
         providerMessage: promptMessage,
@@ -1935,8 +1943,7 @@ export const layer: Layer.Layer<
         recentMessagesBefore(sql, projection.thread.id, providerMessage.id),
         nukoPromptText,
         nukoToolsNote,
-        sql,
-        session.driver,
+        sql, // nuko:
         {
           providerSessionId,
           nativeThreadId: nukoNativeThreadId,
@@ -3500,6 +3507,12 @@ export const layer: Layer.Layer<
                   message: {
                     ...turnInput.message,
                     text,
+                    ...nukoSkillRanges(
+                      promptText,
+                      nukoQuotedAt,
+                      effectiveUserText,
+                      text.slice(0, text.length - effectiveUserText.length),
+                    ), // nuko:
                     ...(missedAttachments.length === 0
                       ? {}
                       : { attachments: [...missedAttachments, ...turnInput.message.attachments] }),
@@ -3759,6 +3772,8 @@ export const layer: Layer.Layer<
         message: {
           messageId: message.id,
           text: userText,
+          nukoTypedSkills,
+          ...nukoSkillRanges(promptText, nukoQuotedAt, userText), // nuko:
           attachments: promptAttachments,
           ...(carriedSteerMessageIds.length === 0 ? {} : { carriedSteerMessageIds }),
           createdBy: message.createdBy,

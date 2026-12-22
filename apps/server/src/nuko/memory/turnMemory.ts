@@ -2422,7 +2422,6 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
   /** A Bot's own names missing here, and the skills Nuko carries for it. */
   skillsNote?: string | undefined,
   sql?: SqlClient.SqlClient | undefined,
-  driver?: string,
   context?: NukoTurnPromptContext,
 ) {
   yield* nukoDropPendingSteerCommit(thread.id, message.id);
@@ -2438,13 +2437,9 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
         Effect.void,
     };
   }
-  // A skill command takes all text after it as its ARGUMENTS, so Nuko appends nothing to one.
-  // Claude also makes the last `$name` naming one of its skills the command, anywhere in the
-  // prompt, from a scan at turn time that can find a skill the server has not seen yet, with any
-  // casing. So any `$name`, even `$HOME`, counts.
-  const slashCommand =
-    isSlashCommandMessage(message) ||
-    (driver === "claudeAgent" && hasClaudeSkillMention(message.text));
+  // A slash command takes all text after it as its ARGUMENTS, so Nuko appends nothing to one. A
+  // `$name` does not: the Claude adapter keeps what follows the message out of its ARGUMENTS.
+  const slashCommand = isSlashCommandMessage(message);
   const includeSkillsNote = skillsNote !== undefined && prompt.trim() !== "" && !slashCommand;
   const fullSkillsNote = context?.fullSkillsNote ?? skillsNote;
   const includeFullSkillsNote =

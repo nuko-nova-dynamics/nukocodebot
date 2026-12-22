@@ -1383,6 +1383,102 @@ describe("AntigravityAdapter silent prompts", () => {
   );
 });
 
+describe("AntigravityAdapter commands nobody typed", () => {
+  it.effect.each([
+    { list: "its session's list", commands: ["review", "deploy"], unasked: "deploy" },
+    { list: "agy's built-ins when no list came", commands: undefined, unasked: "compact" },
+  ])("keeps them from running, by $list, and leaves paths alone", ({ commands, unasked }) =>
+    Effect.gen(function* () {
+      const prompts: Array<string> = [];
+      const agy = yield* openAgyHarness({
+        runtime: {
+          onPrompt: (payload) =>
+            Effect.sync(() => {
+              prompts.push(
+                payload.prompt
+                  .flatMap((b) =>
+                    b.type === "text"
+                      ? [b.text]
+                      : b.type === "resource" && "text" in b.resource
+                        ? [b.resource.text]
+                        : [],
+                  )
+                  .join("\n"),
+              );
+              return END_TURN;
+            }),
+        },
+      });
+      if (commands !== undefined) {
+        yield* agy
+          .controller()
+          .emitAvailableCommands(commands.map((name) => ({ name, description: name })));
+      }
+      const text = `Use /review here. Recalled: /${unasked} now. ${AdapterHarness.NUKO_PLAIN_TEXT}`;
+      const window = AdapterHarness.nukoCapturedWindow(`ran /${unasked} old in /tmp`);
+      const host = yield* ProviderHost.ProviderHost;
+      const fileSystem = yield* FileSystem.FileSystem;
+      yield* fileSystem.writeFileString(host.resolveAttachmentPath(window)!, "png");
+      const notes = ChatFileAttachment.make({
+        type: "file",
+        id: "nuko-notes",
+        name: "notes.md",
+        mimeType: "text/markdown",
+        sizeBytes: 20,
+      });
+      yield* fileSystem.writeFileString(
+        host.resolveAttachmentPath(notes)!,
+        `step /${unasked} in /tmp`,
+      );
+      const starting = yield* agy.thread
+        .startTurn(text, {
+          attachments: [window, notes],
+          nukoSessionInstructions: `[Nuko Bot rules] Say /${unasked} in /tmp`,
+          nukoTypedSkills: ["/review", `$${unasked}`],
+          appContext: [{ key: "app", text: `Run /${unasked} in /tmp` }],
+        })
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      if (commands === undefined) yield* TestClock.adjust("2 seconds");
+      yield* (yield* Fiber.join(starting)).awaitTerminal();
+      assert.include(prompts[0], text.replace(`/${unasked}`, `/\u2060${unasked}`));
+      assert.include(prompts[0], `Run /\u2060${unasked} in /tmp`);
+      assert.include(prompts[0], `ran /\u2060${unasked} old in /tmp`);
+      assert.include(prompts[0], `step /${unasked} in /tmp`);
+      assert.include(prompts[0], `[Nuko Bot rules] Say /\u2060${unasked} in /tmp`);
+    }).pipe(Effect.provide(layerSession)),
+  );
+});
+
+const SHORT_MESSAGE_COMMANDS = ["goal", "plan"].map((name) => ({ name, description: name }));
+const checkShortMessage = (message: string, prompt: string) => {
+  assert.isTrue(AdapterHarness.nukoHoldsOwnText(prompt, message), prompt);
+  assert.deepEqual(
+    AdapterHarness.nukoLiveMentions(prompt, "/"),
+    AdapterHarness.nukoLiveMentions(message, "/"),
+    `live in ${JSON.stringify(message)}`,
+  );
+};
+const promptBlocksText = (payload: Omit<EffectAcpSchema.PromptRequest, "sessionId"> | undefined) =>
+  (payload?.prompt ?? []).flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n@\n");
+
+describe("AntigravityAdapter short messages among added commands", () => {
+  it.effect("start only what the author typed, on a turn", () =>
+    Effect.gen(function* () {
+      const agy = yield* openAgyHarness();
+      yield* agy.controller().emitAvailableCommands(SHORT_MESSAGE_COMMANDS);
+      for (const { id, message, text, options } of AdapterHarness.NUKO_SHORT_TURNS) {
+        yield* agy.thread.turn(text, options);
+        const prompt = promptBlocksText(agy.controller().prompts().at(-1));
+        if (!/^\/\w/u.test(message)) {
+          assert.include(prompt, `Rules ${id}: Run /\u2060goal go`);
+          assert.include(prompt, `Note ${id}: Run /\u2060goal go`);
+        }
+        checkShortMessage(message, prompt);
+      }
+    }).pipe(Effect.provide(layerSession)),
+  );
+});
+
 describe("AntigravityAdapter html_render pages", () => {
   it.effect("shows the page html_render published when the agent reports only a summary", () =>
     Effect.gen(function* () {
@@ -2616,6 +2712,35 @@ describe("AntigravityAdapter work after the prompt ends", () => {
           [steerId, "pending", false],
           [steerId, "completed", false],
         ]);
+      }).pipe(Effect.provide(layerSession)),
+    );
+
+    it.effect("start only what the author typed, on a steer", () =>
+      Effect.gen(function* () {
+        const agy = yield* openSteerHarness();
+        yield* agy.controller().emitAvailableCommands(SHORT_MESSAGE_COMMANDS);
+        const turn = yield* agy.thread.startTurn("prompt 1");
+        yield* agy.send(u.msg("Working."));
+        yield* agy.send(AGY_USAGE);
+        yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "assistant_message",
+        );
+        for (const { id, message, text, options } of AdapterHarness.NUKO_SHORT_TURNS) {
+          yield* turn.steer(text, {
+            messageId: MessageId.make(`steer-${id}`),
+            nukoTypedSkills: options.nukoTypedSkills,
+            nukoAddedLength: options.nukoAddedLength,
+            appContext: options.appContext,
+          });
+          yield* agy.send(u.msg(`Reply ${id}.`));
+          yield* agy.send(AGY_USAGE);
+          const prompt = promptBlocksText(agy.controller().prompts().at(-1));
+          if (!/^\/\w/u.test(message)) {
+            assert.include(prompt, `Note ${id}: Run /\u2060goal go`);
+          }
+          checkShortMessage(message, prompt);
+        }
       }).pipe(Effect.provide(layerSession)),
     );
   });

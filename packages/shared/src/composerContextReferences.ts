@@ -523,9 +523,11 @@ function formatEnvelopeEntry(
 export function projectComposerContextForProvider(input: {
   text: string;
   records: ReadonlyArray<ComposerContextRecord>;
+  nukoQuote?: (quoted: string) => string; // nuko: rewrites labels and citations
 }): string {
+  const nukoQuote = input.nukoQuote ?? ((quoted: string) => quoted);
   const occurrences = collectComposerContextReferences(input.text);
-  if (occurrences.length === 0) return expandAssistantCitationsForProvider(input.text);
+  if (occurrences.length === 0) return expandAssistantCitationsForProvider(input.text, nukoQuote);
   const recordsById = new Map<ComposerContextId, ComposerContextRecord | undefined>();
   for (const record of input.records) {
     recordsById.set(record.contextId, recordsById.has(record.contextId) ? undefined : record);
@@ -538,12 +540,16 @@ export function projectComposerContextForProvider(input: {
     replaceComposerContextReferences(input.text, (occurrence) =>
       isExample(occurrence)
         ? occurrence.source
-        : formatComposerContextProviderMarker(
-            recordsById.get(occurrence.contextId)?.kind ?? occurrence.kind,
-            occurrence.label,
-            occurrence.contextId,
+        : // nuko: `nukoQuote`
+          nukoQuote(
+            formatComposerContextProviderMarker(
+              recordsById.get(occurrence.contextId)?.kind ?? occurrence.kind,
+              occurrence.label,
+              occurrence.contextId,
+            ),
           ),
     ),
+    nukoQuote,
   );
   const seen = new Set<ComposerContextId>();
   const entries: string[] = [];

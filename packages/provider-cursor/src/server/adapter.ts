@@ -70,6 +70,11 @@ import {
 } from "./skills.ts";
 import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
 import { t3OrchestrationPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
+import {
+  NUKO_NOTHING_AUTHORED,
+  type NukoAuthoredMentions,
+  nukoInertSkills,
+} from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
@@ -3014,6 +3019,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
         const resolveCursorSkillText = Effect.fn("CursorAdapter.resolveCursorSkillText")(function* (
           rawText: string,
           cwd: string | undefined,
+          message: NukoAuthoredMentions, // nuko:
         ) {
           if (
             cursorSkills === undefined &&
@@ -3031,12 +3037,22 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           }
           if (cursorSkills === undefined) return rawText;
           const skillsByName = cursorSkills;
-          const text = rewriteCursorSkillMentions(rawText, new Set(skillsByName.keys()));
+          const text = rewriteCursorSkillMentions(
+            nukoInertSkills(rawText, message, (name) => skillsByName.has(name)), // nuko:
+            new Set(skillsByName.keys()),
+          );
           const invoked = yield* Effect.forEach(cursorSlashSkillNames(text), (name) => {
             const skill = skillsByName.get(name);
             return skill?.userInvocationOnly === true
               ? fileSystem.readFileString(skill.path).pipe(
-                  Effect.map((contents) => [{ name, contents }]),
+                  Effect.map((contents) => [
+                    {
+                      name,
+                      contents: nukoInertSkills(contents, NUKO_NOTHING_AUTHORED, (skillName) =>
+                        skillsByName.has(skillName),
+                      ), // nuko:
+                    },
+                  ]),
                   Effect.orElseSucceed(() => []),
                 )
               : Effect.succeed([]);
@@ -3062,16 +3078,26 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           if (rawText.trim() === "/compress" && turnInput.message.attachments.length === 0) {
             return { message: "/compress", prompt: undefined, runtimeInstructions: undefined };
           }
-          const newText = t3OrchestrationPrompt({
-            prompt: yield* providerMessageTextWithAttachmentPaths({
-              text: yield* resolveCursorSkillText(
-                rawText,
-                turnInput.runtimePolicy.cwd ?? undefined,
-              ),
+          // nuko: skills are resolved after attachments, so captured text starts none.
+          const nukoMessageText = yield* resolveCursorSkillText(
+            yield* providerMessageTextWithAttachmentPaths({
+              text: rawText,
               attachments: turnInput.message.attachments,
               resolveAttachmentPath: host.resolveAttachmentPath,
               resolveExtractedTextPath: host.resolveExtractedTextPath,
             }),
+            turnInput.runtimePolicy.cwd ?? undefined,
+            turnInput.message,
+          );
+          // nuko: text this adapter adds is filtered piece by piece, before it joins the message.
+          const nukoInertAdded = (added: string) =>
+            resolveCursorSkillText(
+              added,
+              turnInput.runtimePolicy.cwd ?? undefined,
+              NUKO_NOTHING_AUTHORED,
+            );
+          const newText = t3OrchestrationPrompt({
+            prompt: nukoMessageText,
             hasT3Mcp: mcpServers !== undefined,
             hasDeviceTools,
             hasBrowserTools,
@@ -3081,13 +3107,16 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             providerInstructions: CURSOR_BACKGROUND_WAIT_INSTRUCTIONS,
             providerInstructionsDelivered: delivered.backgroundWait,
             // nuko: a Bot's rules, tracked apart from the orchestration text.
-            nukoSessionInstructions: turnInput.nukoSessionInstructions,
+            nukoSessionInstructions:
+              turnInput.nukoSessionInstructions === undefined
+                ? undefined
+                : yield* nukoInertAdded(turnInput.nukoSessionInstructions),
             nukoSessionInstructionsDelivered: delivered.nukoRules === true,
           });
           const userText =
             interrupted === undefined
               ? newText
-              : `Your previous turn was interrupted and is missing from your history. Some of its work may already be done. Its request was:\n\n${interrupted}\n\nThe new message, which may continue or change that request:\n\n${newText}`;
+              : `Your previous turn was interrupted and is missing from your history. Some of its work may already be done. Its request was:\n\n${yield* nukoInertAdded(interrupted)}\n\nThe new message, which may continue or change that request:\n\n${newText}`;
           const images = yield* Effect.forEach(
             turnInput.message.attachments.filter(isProviderNativeImageAttachment),
             (attachment: ChatAttachment) =>
@@ -3134,10 +3163,11 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           });
           // Resend only on a new/compacted/rewound conversation or when the instructions change.
           const sendRuntimeInstructions = delivered.runtime !== runtimeInstructions;
+          const nukoRuntimeText = yield* nukoInertAdded(runtimeInstructions);
           const text = sendRuntimeInstructions
             ? userText.length === 0
-              ? runtimeInstructions
-              : `${userText}\n\n${runtimeInstructions}`
+              ? nukoRuntimeText
+              : `${userText}\n\n${nukoRuntimeText}` // nuko:
             : userText;
           return {
             message: images.length === 0 ? text : ({ text, images } satisfies SDKUserMessage),
@@ -3703,15 +3733,16 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 });
               }
               // The live run already has the runtime instructions from startTurn.
-              const text = yield* providerMessageTextWithAttachmentPaths({
-                text: yield* resolveCursorSkillText(
-                  turnInput.message.text,
-                  context.input.runtimePolicy.cwd ?? undefined,
-                ),
-                attachments: turnInput.message.attachments,
-                resolveAttachmentPath: host.resolveAttachmentPath,
-                resolveExtractedTextPath: host.resolveExtractedTextPath,
-              });
+              const text = yield* resolveCursorSkillText(
+                yield* providerMessageTextWithAttachmentPaths({
+                  text: turnInput.message.text,
+                  attachments: turnInput.message.attachments,
+                  resolveAttachmentPath: host.resolveAttachmentPath,
+                  resolveExtractedTextPath: host.resolveExtractedTextPath,
+                }),
+                context.input.runtimePolicy.cwd ?? undefined,
+                turnInput.message,
+              ); // nuko:
               if (text.trim().length === 0) {
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                   driver: CursorAgentSdk.CURSOR_PROVIDER,

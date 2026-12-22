@@ -96,6 +96,11 @@ import {
   searchToolLabelParts,
 } from "@t3tools/shared/toolActivity";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
+import {
+  NUKO_NOTHING_AUTHORED,
+  type NukoAuthoredMentions,
+  nukoInertSkills,
+} from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import {
   canSuggestPrompt,
@@ -520,6 +525,13 @@ export interface AcpAdapterFlavor {
     text: string,
     turnInput: ProviderAdapter.ProviderAdapterTurnInput,
   ) => Effect.Effect<string, never, ChildProcessSpawner.ChildProcessSpawner>;
+  /**
+   * nuko: which mentions the agent starts wherever they sit in the prompt, from the commands its
+   * session listed, or undefined when it listed none in time.
+   */
+  readonly nukoStartsSkill?: (
+    commands: ReadonlyArray<EffectAcpSchema.AvailableCommand> | undefined,
+  ) => (name: string, sigil: string) => boolean;
   readonly driver: ProviderDriverKind;
   readonly capabilities: OrchestrationV2ProviderCapabilities;
   readonly supportsNativeGoals?: Effect.Effect<boolean>;
@@ -3317,6 +3329,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         });
         const advertisedCommandNames = yield* SubscriptionRef.make(
           new Map<string, ReadonlySet<string>>(),
+        );
+        // nuko: a session that listed nothing in time holds undefined, so only its first prompt waits.
+        const nukoSessionCommands = yield* SubscriptionRef.make(
+          new Map<string, ReadonlyArray<EffectAcpSchema.AvailableCommand> | undefined>(),
         );
         const compactsContext =
           flavor.supportsCompaction === true ||
@@ -9939,6 +9955,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               if (notification.update.sessionUpdate === "available_commands_update") {
                 const sessionId = rawNotification.sessionId;
                 const advertisedCommands = notification.update.availableCommands;
+                yield* SubscriptionRef.update(nukoSessionCommands, (current) =>
+                  new Map(current).set(sessionId, advertisedCommands),
+                ); // nuko:
                 yield* SubscriptionRef.update(advertisedCommandNames, (current) => {
                   const updated = new Map(current);
                   updated.set(
@@ -12513,6 +12532,44 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             );
         });
 
+        const nukoCommandsOf = Effect.fnUntraced(function* (sessionId: string) {
+          yield* SubscriptionRef.changes(nukoSessionCommands).pipe(
+            Stream.filter((commands) => commands.has(sessionId)),
+            Stream.runHead,
+            Effect.timeoutOption(ACP_LOADED_COMMANDS_WAIT),
+          );
+          return yield* SubscriptionRef.modify(nukoSessionCommands, (current) => [
+            current.get(sessionId),
+            current.has(sessionId) ? current : new Map(current).set(sessionId, undefined),
+          ]);
+        });
+        // nuko: keeps skills the message's author did not type from starting.
+        const nukoInertText = Effect.fnUntraced(function* (
+          sessionId: string,
+          text: string,
+          message: NukoAuthoredMentions,
+        ) {
+          const startsSkill = flavor.nukoStartsSkill;
+          if (startsSkill === undefined || nukoInertSkills(text, message, () => true) === text) {
+            return text;
+          }
+          return nukoInertSkills(text, message, startsSkill(yield* nukoCommandsOf(sessionId)));
+        });
+        // nuko: text this adapter adds is filtered piece by piece, before it joins the message.
+        const nukoInertAdded = (sessionId: string, added: string) =>
+          nukoInertText(sessionId, added, NUKO_NOTHING_AUTHORED);
+        const nukoAppContextTexts = (
+          sessionId: string,
+          entries: ReadonlyArray<AcpAppContextEntry>,
+        ) =>
+          Effect.forEach(entries, (entry) =>
+            nukoInertAdded(sessionId, formatAcpAppContextEntry(entry)),
+          );
+        const nukoSteerText = (steer: ProviderAdapter.ProviderAdapterSteerInput, full: string) =>
+          nativeThreadId(driver, steer.providerThread).pipe(
+            Effect.flatMap((sessionId) => nukoInertText(sessionId, full, steer.message)),
+          );
+
         const resolvePromptParts = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
           sessionId: string,
@@ -12527,13 +12584,23 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ...(toolExposure === undefined ? {} : { toolExposure }),
             ...(turnInput.nukoSessionInstructions === undefined
               ? {}
-              : { nukoSessionInstructions: turnInput.nukoSessionInstructions }), // nuko:
+              : {
+                  nukoSessionInstructions: yield* nukoInertAdded(
+                    sessionId,
+                    turnInput.nukoSessionInstructions,
+                  ),
+                }), // nuko:
           } satisfies T3AcpInstructionState;
+          const nukoText = yield* nukoInertText(
+            sessionId,
+            turnInput.message.text,
+            turnInput.message,
+          ); // nuko:
           const userText =
             flavor.rewriteUserText === undefined
-              ? turnInput.message.text
+              ? nukoText
               : yield* flavor
-                  .rewriteUserText(turnInput.message.text, turnInput)
+                  .rewriteUserText(nukoText, turnInput)
                   .pipe(
                     Effect.provideService(
                       ChildProcessSpawner.ChildProcessSpawner,
@@ -12545,7 +12612,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             attachments: turnInput.message.attachments,
             resolveAttachmentPath: host.resolveAttachmentPath,
             resolveExtractedTextPath: host.resolveExtractedTextPath,
-          });
+          }).pipe(
+            Effect.flatMap((full) => nukoInertAdded(sessionId, full.slice(userText.length))),
+            Effect.map((attached) => userText + attached),
+          ); // nuko:
           const isNativeSlashCommand = SLASH_COMMAND_PATTERN.test(userText.trimStart());
           const attachmentBlocks = yield* promptAttachmentBlocks(
             messageText,
@@ -12602,14 +12672,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           }
           if (appContextEntries.length > 0) {
             prompt.unshift(
-              ...appContextEntries.map((entry) => ({
+              ...(yield* nukoAppContextTexts(sessionId, appContextEntries)).map((text) => ({
                 type: "text" as const,
-                text: formatAcpAppContextEntry(entry),
-              })),
+                text,
+              })), // nuko:
             );
           }
           if (sendRuntimeInstructions) {
-            prompt.push({ type: "text", text: runtimeInstructions });
+            prompt.push({
+              type: "text",
+              text: yield* nukoInertAdded(sessionId, runtimeInstructions), // nuko:
+            });
           }
           return {
             prompt,
@@ -12854,7 +12927,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                         runId: context.input.runId,
                         providerThread: context.input.providerThread,
                         providerTurnId: context.providerTurnId,
-                        message: { ...context.input.message, text: resumeWith, attachments: [] },
+                        message: {
+                          ...context.input.message,
+                          ...NUKO_NOTHING_AUTHORED, // nuko:
+                          text: resumeWith,
+                          attachments: [],
+                        },
                       },
                       false,
                     ).pipe(
@@ -13577,7 +13655,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             attachments: turnInput.message.attachments,
             resolveAttachmentPath: host.resolveAttachmentPath,
             resolveExtractedTextPath: host.resolveExtractedTextPath,
-          });
+          }).pipe(Effect.flatMap((full) => nukoSteerText(turnInput, full))); // nuko:
           const attachmentBlocks = yield* promptAttachmentBlocks(
             text,
             turnInput.message.attachments,
@@ -13650,10 +13728,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     context.appContextOffered = appContextOffered;
                   }
                   const steerPrompt: Array<EffectAcpSchema.ContentBlock> = [
-                    ...appContextEntries.map((entry) => ({
-                      type: "text" as const,
-                      text: formatAcpAppContextEntry(entry),
-                    })),
+                    ...(yield* nukoAppContextTexts(context.nativeThreadId, appContextEntries)).map(
+                      (text) => ({
+                        type: "text" as const,
+                        text,
+                      }),
+                    ), // nuko:
                     { type: "text", text },
                     ...attachmentBlocks,
                   ];
@@ -14178,7 +14258,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 ) {
                   return yield* startTurn({
                     ...turnInput,
-                    message: { ...turnInput.message, text: "/compact" },
+                    message: {
+                      ...turnInput.message,
+                      text: "/compact",
+                      nukoTypedSkills: ["/compact"],
+                      nukoAddedLength: 0,
+                      nukoQuotedMentions: [], // nuko:
+                    },
                   });
                 }),
               }
@@ -14221,7 +14307,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 attachments: turnInput.message.attachments,
                 resolveAttachmentPath: host.resolveAttachmentPath,
                 resolveExtractedTextPath: host.resolveExtractedTextPath,
-              });
+              }).pipe(Effect.flatMap((full) => nukoSteerText(turnInput, full))); // nuko:
               const images = yield* imageAttachmentBlocks(turnInput.message.attachments);
               const isNativeSlashCommand = SLASH_COMMAND_PATTERN.test(
                 turnInput.message.text.trimStart(),
@@ -14237,12 +14323,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 seenAppContext,
                 isNativeSlashCommand,
               );
+              const appContextText = (yield* nukoAppContextTexts(
+                context.nativeThreadId,
+                appContextEntries,
+              )).join("\n"); // nuko:
               const steerText =
                 appContextEntries.length === 0
                   ? text
                   : text.length > 0
-                    ? `${appContextEntries.map(formatAcpAppContextEntry).join("\n")}\n\n${text}`
-                    : appContextEntries.map(formatAcpAppContextEntry).join("\n");
+                    ? `${appContextText}\n\n${text}`
+                    : appContextText;
               const appContextSequence =
                 appContextEntries.length === 0 ? 0 : ++context.appContextSequence;
               const steerId = yield* steering.send(
