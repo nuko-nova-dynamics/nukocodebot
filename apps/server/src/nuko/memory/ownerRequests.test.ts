@@ -38,20 +38,21 @@ const fetch: typeof globalThis.fetch = async () => Response.json(conclusions);
 
 const model = { instanceId: ProviderInstanceId.make("opencode"), model: "small" };
 const modelFinds =
-  (line: string): ToolFreeClassifierCall =>
+  (certainty: Readonly<Record<string, number>>): ToolFreeClassifierCall =>
   ({ prompt }) =>
     Effect.succeed({
-      findings: prompt
-        .split("\n")
-        .filter((row) => row.endsWith(`. ${line}`))
-        .map((row) => ({
-          kind: "once",
-          severity: 95,
-          machine: "none",
-          threadId: row.split(".")[0]!,
-          evidence: "once",
-          suggestedAction: "none",
-        })),
+      findings: prompt.split("\n").flatMap((row) =>
+        Object.entries(certainty)
+          .filter(([line]) => row.endsWith(`. ${line}`))
+          .map(([, severity]) => ({
+            kind: "once",
+            severity,
+            machine: "none",
+            threadId: row.split(".")[0]!,
+            evidence: "once",
+            suggestedAction: "none",
+          })),
+      ),
     });
 const modelIsDown: ToolFreeClassifierCall = () =>
   Effect.fail(new TextGenerationError({ operation: "generateDayReview", detail: "down" }));
@@ -78,7 +79,7 @@ it.effect("stops showing the owner's one-time request after two days, and nothin
     yield* TestClock.setTime(Date.parse("2026-12-05T07:00:00.000Z"));
     expect(yield* shown).toEqual([errand, preference, fact]);
     yield* labelWaitingRequests(sql, [model], modelIsDown);
-    yield* labelWaitingRequests(sql, [model], modelFinds(errand));
+    yield* labelWaitingRequests(sql, [model], modelFinds({ [errand]: 90, [preference]: 89 }));
     expect(yield* shown).toEqual([errand, preference, fact]);
 
     yield* TestClock.setTime(Date.parse("2026-12-06T07:00:00.000Z"));
