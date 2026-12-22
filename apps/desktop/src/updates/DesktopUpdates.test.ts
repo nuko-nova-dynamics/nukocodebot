@@ -242,7 +242,7 @@ describe("DesktopUpdates", () => {
         yield* TestClock.adjust("15 seconds");
         harness.emit("resume");
         yield* TestClock.adjust("1 hour");
-        assert.equal(harness.checkCount(), 3);
+        assert.equal(harness.checkCount(), 4); // nuko: polls every 30 minutes.
         assert.equal(harness.downloadCount(), 0);
         assert.equal((yield* updates.getState).availableVersion, "1.2.4");
 
@@ -1121,6 +1121,25 @@ describe("DesktopUpdates under a managed policy", () => {
         harness.setIdleSeconds(30);
         yield* TestClock.adjust("10 seconds");
         assert.equal(harness.quitAndInstalls(), 1);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("offers but does not download a tailnet update on a metered network", () => {
+    const harness = makeHarness({
+      metered: true,
+      appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/arm64/\n",
+      env: { T3CODE_DESKTOP_MOCK_UPDATES: undefined },
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        harness.emit("update-available", { version: "1.2.4" });
+        yield* flushCallbacks;
+        assert.equal(harness.downloadCount(), 0);
+        assert.equal((yield* updates.getState).availableVersion, "1.2.4");
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });

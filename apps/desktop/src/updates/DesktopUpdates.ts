@@ -1748,7 +1748,9 @@ export const make = Effect.gen(function* () {
                 Option.getOrUndefined(appUpdateYmlConfig),
                 policy.feedUrl,
                 !mockUpdates && policy.mode === "auto",
-                downloadAvailableUpdate("background"),
+                Effect.flatMap(networkCost.isMetered(), (metered) =>
+                  metered ? Effect.void : Effect.asVoid(downloadAvailableUpdate("background")),
+                ),
               ),
             ), // nuko: download private updates before offering a restart.
           ),

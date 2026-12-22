@@ -723,7 +723,7 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(evaluatePullRequestWatch(report.next, detail(), comments).changes, []);
   });
 
-  it("records Codex progress without waking the agent and reports findings and the edited result", () => {
+  it("records Codex progress, findings and the edited result without waking the agent", () => {
     const codexSummary = (
       status: "running" | "completed",
       findings: boolean | null,
@@ -763,18 +763,17 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(first.changes, []);
     assert.equal(first.next.wakes, 0);
 
+    // nuko: findings wake the agent as review comments, so the summary itself stays quiet.
     const finding = codexSummary("running", true, "🔄 Running");
-    assert.deepEqual(evaluatePullRequestWatch(watch(), detail(), [finding]).changes, [
-      { kind: "remarks", remarks: [finding] },
-    ]);
+    assert.deepEqual(evaluatePullRequestWatch(watch(), detail(), [finding]).changes, []);
 
     const completed = {
       ...codexSummary("completed", false, "✅ Completed"),
       editedAt: "2026-10-02T12:06:00Z",
     };
     const result = evaluatePullRequestWatch(first.next, detail(), [completed]);
-    assert.deepEqual(result.changes, [{ kind: "remarks", remarks: [completed] }]);
-    assert.deepEqual(evaluatePullRequestWatch(result.next, detail(), [completed]).changes, []);
+    assert.deepEqual(result.changes, []);
+    assert.equal(result.next.remarksThrough, completed.editedAt);
   });
 
   it("keeps other replies and outcomes actionable beside CodeRabbit review progress", () => {

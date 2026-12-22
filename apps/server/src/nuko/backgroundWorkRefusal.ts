@@ -6,9 +6,8 @@
 export const NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE =
   "Claude has background or scheduled work that this model or setting change would cancel. Wait for it to finish, or press Stop, then send the message again.";
 
-/** Runs refused before the text changed keep the old one. */
-const EARLIER_MESSAGE =
+const SAVED_RUN_REFUSAL_MESSAGE =
   "Claude is still running background agents or commands, and this model or setting change would end them. Wait for them to finish, or press Stop, then send the message again.";
 
 export const nukoIsBackgroundWorkRefusal = (message: string | undefined) =>
-  message === NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE || message === EARLIER_MESSAGE;
+  message === NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE || message === SAVED_RUN_REFUSAL_MESSAGE;

@@ -293,7 +293,7 @@ export function uploadTooLargeMessage(
 ): string {
   if (
     indirectRoute === null ||
-    maxUploadBytes !== PROVIDER_SEND_TURN_MAX_FILE_BYTES ||
+    maxUploadBytes !== ATTACHMENT_UPLOAD_MAX_FILE_BYTES ||
     file.sizeBytes > PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES
   ) {
     return fileAttachmentTooLargeMessage(file.name, maxUploadBytes, resolve);

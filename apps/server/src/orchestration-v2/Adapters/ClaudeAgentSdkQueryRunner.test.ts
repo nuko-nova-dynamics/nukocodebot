@@ -5,6 +5,7 @@ import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeStream from "node:stream";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -433,7 +434,8 @@ it.effect("starts the next CLI of a session once the closed one has exited", () 
     const { mcpServers: _mcpServers, ...options } = resumedMcpQueryInput.options;
     const spawnClaudeCodeProcess = () => {
       const pid: number | undefined = Number.MAX_SAFE_INTEGER;
-      const cli = Object.assign(new NodeEvents.EventEmitter(), { exitCode: null, pid });
+      const stdin = new NodeStream.PassThrough(); // nuko: its control responses are watched.
+      const cli = Object.assign(new NodeEvents.EventEmitter(), { exitCode: null, pid, stdin });
       clis.push(cli);
       return cli as unknown as ClaudeSdk.SpawnedProcess;
     };
