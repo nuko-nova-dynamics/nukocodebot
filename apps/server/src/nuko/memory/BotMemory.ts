@@ -31,7 +31,6 @@ import {
   clearForgetTombstonesForClaim,
   getAttachedMemoryControlSql,
   isClaimSuppressedByControlRules,
-  isHiddenFromSearch,
   listActiveControlRules,
   recordForgetTombstone,
 } from "./controlRules.ts";
@@ -58,6 +57,7 @@ import {
   type MemoryScope,
   parseScopedMemory,
   resolveForgetQuote,
+  sourceScopeCoveredByTarget,
 } from "./scope.ts";
 import { restoreRetiredObservations } from "./retiredObservations.ts";
 import { holdsSecret } from "./secrets.ts";
@@ -450,13 +450,19 @@ export function make(
     );
     const everyRule = [...rulesByBot.values()].flat();
     const isVisible = (match: RecallResult["matches"][number]) => {
-      const inferred = evaluateMemoryScope(match.text, query);
-      return !isHiddenFromSearch(
+      const rules =
         match.memory === "own" && match.bot !== undefined
           ? [caller, match.bot].flatMap((id) => rulesByBot.get(id) ?? [])
-          : everyRule,
-        match.text,
-        inferred.status === "unscoped" ? match.scope : inferred.scope,
+          : everyRule;
+      const inferred = evaluateMemoryScope(match.text, query);
+      const scope = inferred.status === "unscoped" ? match.scope : inferred.scope;
+      return !rules.some((rule) =>
+        isClaimSuppressedByControlRules(
+          [rule],
+          match.text,
+          scope !== undefined && sourceScopeCoveredByTarget(scope, rule.scope) ? rule.scope : scope,
+          settledAt,
+        ),
       );
     };
     const merged = mergeRecalls(
@@ -508,14 +514,11 @@ export function make(
         };
       },
     );
-    const visibleAnnotated = annotated.filter(isVisible);
     // Keep applicable current lines ahead of out-of-scope current lines, and stale lines last.
     const orderedAll = [
-      ...visibleAnnotated.filter((m) => m.stale === undefined && m.applicable !== false),
-      ...visibleAnnotated.filter((m) => m.stale === undefined && m.applicable === false),
-      ...(options?.includeStale === false
-        ? []
-        : visibleAnnotated.filter((m) => m.stale !== undefined)),
+      ...annotated.filter((m) => m.stale === undefined && m.applicable !== false),
+      ...annotated.filter((m) => m.stale === undefined && m.applicable === false),
+      ...(options?.includeStale === false ? [] : annotated.filter((m) => m.stale !== undefined)),
     ];
     const limit = Math.max(1, Math.min(MAX_RECALL_LIMIT, options?.limit ?? DEFAULT_RECALL_LIMIT));
     const maxChars = Math.max(

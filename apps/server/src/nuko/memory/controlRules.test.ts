@@ -15,7 +15,6 @@ import {
   detectIncognitoDirective,
   formatForgetTombstonesForCompaction,
   isClaimSuppressedByControlRules,
-  isHiddenFromSearch,
   isIncognitoActiveForTurn,
   isMessageSuppressedByControlRules,
   listActiveControlRules,
@@ -35,9 +34,6 @@ const withTestDb = <A, E>(run: (sql: SqlClient.SqlClient) => Effect.Effect<A, E>
     Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
     Effect.scoped,
   );
-
-const forgetRule = (claim: string) =>
-  addMemoryControlRule({ botThreadId: ThreadId.make("bot-search"), mode: "forget", claim });
 
 describe("Unified Memory Control Rules (MemCtrl + Faithful Forget Tombstones)", () => {
   it.effect(
@@ -131,63 +127,6 @@ describe("Unified Memory Control Rules (MemCtrl + Faithful Forget Tombstones)", 
           expect(listActiveControlRules(botId, { modes: ["forget"] }).length).toBe(0);
         }),
       ),
-  );
-
-  it.effect.each([
-    ["The Acme launch budget is $900.", "Acme launch budget: 900 (confirmed), review in 2 weeks."],
-    ["Salary: $150,000", "Salary is 150k since March 2024."],
-    ["PIN: 2025", "Locker 3 has PIN #2025."],
-    ["caf\u00e9 budget: USD 1,200", "The cafe\u0301 budget is $1200.00."],
-    ["Client-123 owes Acme money", "Client 123 owes Acme money since 2024."],
-    ["Surgery for Alice is on Mar-15", "Alice has the surgery on 03/15/2026."],
-    ["Acme-2.0 launch budget is $900", "Launch budget for Acme 2.0 is $900, review in 2 weeks."],
-    ["Alice phone number is 305-555-0101 as of March 3", "Alice phone number is (305) 555-0101."],
-    ["Meeting with Alice is on March 15, 2026 at 10:30", "Meeting with Alice is on March 15."],
-    ["API retry limit is 500 for 4 users", "API retry limit is 500, checked in 2 weeks."],
-    ["Appointment: March 15, 2026", "Appointment on 3/15/26, room 2."],
-    ["Alice meeting is at 9:00 AM", "Alice meeting is at 09:00, room 3."],
-    ["Alice runs service v1.2 on March 15", "Alice runs service v1.2, daily."],
-    ["Surgery for Alice is on March 15, 2026", "Alice has surgery at Mercy Hospital on March 15."],
-    ["Budget: $2,000.50", "Budget: USD2,000.5, 3 people."],
-  ] as const)("hides a forgotten fact however its value is written: %s | %s", ([claim, text]) =>
-    withTestDb(() =>
-      Effect.gen(function* () {
-        expect(isHiddenFromSearch([yield* forgetRule(claim)], text, undefined)).toBe(true);
-      }),
-    ),
-  );
-
-  it.effect.each([
-    ["Acme launch budget: $900", "Acme launch budget for March USD 2,000."],
-    ["Acme launch budget: $900", "Acme launch budget: $9,000"],
-    ["Rent: $2,000", "Rent: $2000.50"],
-    ["My appointment is on March 1", "My appointment is on 2026-03-15"],
-    ["Surgery for Alice is on March 15, 2026", "Alice has the surgery on March 15, 2027."],
-    ["La cirug\u00eda de Ana es el 2026-03-15", "La cirug\u00eda de Ana es el 20 de marzo de 2026"],
-    ["Alpha workers use relay/alpha-1.1-free.", "Alpha workers use gateway/alpha-1.1-free."],
-    ["Alpha uses relay/alpha-1.1 at $900.", "Alpha uses gateway/alpha-1.1 at $900, 2 seats."],
-    ["Alice phone number is 305-555-0101", "Alice phone number is 305-555-0199"],
-    [
-      "Meeting with Alice is on March 15, 2026 at 10:30",
-      "Meeting with Alice is on March 20, 2026 at 10:30",
-    ],
-    ["Vacation in Miami is March 10-15, 2026", "Vacation in Miami is March 20-25, 2026"],
-    ["API retry limit is 500 for 4 users", "API retry limit is 600 for 4 users"],
-    ["Alice appointment March 15", "Alice appointment on 3/20."],
-    ["Surgery for Alice is on March 15, 2026", "Surgery for Alice is in 2027."],
-    ["Surgery for Alice is on March 15, 2026", "Surgery for Alice is at Mercy Hospital."],
-    ["Dilution ratio is 1:10", "Dilution ratio is 13:10"],
-    ["Alice meeting is in 2026 at 9am", "Alice meeting is in 2027 at 9am, room 2."],
-    ["Alice runs service v1.2 on March 15", "Alice runs service v2.0 on March 15, daily."],
-    ["Alice takes 2 pills in 2026", "Alice takes 2 pills in 2027."],
-    ["Alice rated the demo 9/10", "Alice rated the demo 20/20"],
-    ["Alice meeting March 15 at 9 AM", "Alice meeting March 15 at 11am"],
-  ] as const)("shows a line that doesn't repeat the value: %s | %s", ([claim, text]) =>
-    withTestDb(() =>
-      Effect.gen(function* () {
-        expect(isHiddenFromSearch([yield* forgetRule(claim)], text, undefined)).toBe(false);
-      }),
-    ),
   );
 
   it.effect("respects scope boundaries on forget tombstones so other scopes stay intact", () =>
