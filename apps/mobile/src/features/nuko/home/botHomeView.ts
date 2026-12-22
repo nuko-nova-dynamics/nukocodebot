@@ -3,10 +3,10 @@ import { nukoBotLatestLine } from "@t3tools/contracts";
 
 import type { HomeBotRow } from "../../bots/homeBots";
 
-/** What needs the user, or that the Bot stopped, at the start of its row's preview line. */
 export type NukoBotRowMark =
   | { readonly kind: "needs-you"; readonly count: number }
-  | { readonly kind: "stopped" };
+  | { readonly kind: "stopped" }
+  | { readonly kind: "workers-failed"; readonly count: number };
 
 export interface NukoBotRowView {
   /**
@@ -34,16 +34,21 @@ export interface NukoBotRowView {
  */
 export function nukoBotRowView(row: HomeBotRow): NukoBotRowView {
   const line = nukoBotLatestLine(row.bot.botConfig);
+  const failedWorkers = row.nuko?.failedWorkers ?? 0;
   const mark: NukoBotRowMark | null =
     row.status.needsYou > 0
       ? { kind: "needs-you", count: row.status.needsYou }
       : row.status.state === "blocked"
         ? { kind: "stopped" }
-        : null;
+        : failedWorkers > 0
+          ? { kind: "workers-failed", count: failedWorkers }
+          : null;
   return {
     unread: row.status.needsYou === 0 && botHasUnseenMessage(row.bot),
     mark,
-    working: mark === null && (row.status.state === "thinking" || row.status.state === "working"),
+    working:
+      (mark === null || mark.kind === "workers-failed") &&
+      (row.status.state === "thinking" || row.status.state === "working"),
     preview: line?.text ?? null,
     previewByUser: line?.byUser === true,
     at: line?.at ?? null,

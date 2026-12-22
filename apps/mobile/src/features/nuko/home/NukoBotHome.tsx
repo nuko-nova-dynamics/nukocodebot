@@ -82,8 +82,12 @@ export function NukoAvatarPlate(props: {
 function useMarkText(mark: NukoBotRowMark | null): string | null {
   const gt = useGT();
   if (mark === null) return null;
-  return mark.kind === "needs-you"
-    ? gt`${plural({ count: mark.count }, { one: gtPart`Needs you`, other: gtPart`${{ count: mark.count }} need you` })}`
+  if (mark.kind === "needs-you")
+    return gt`${plural({ count: mark.count }, { one: gtPart`Needs you`, other: gtPart`${{ count: mark.count }} need you` })}`;
+  return mark.kind === "workers-failed"
+    ? gt({
+        context: "a Bot's row: how many of its worker threads failed",
+      })`${plural({ count: mark.count }, { one: gtPart`Worker failed`, other: gtPart`${{ count: mark.count }} workers failed` })}`
     : gt({ context: "a Bot's status: it failed and stopped" })`Stopped`;
 }
 
@@ -527,7 +531,7 @@ export const NukoBotTile = memo(function NukoBotTile(props: {
               view.unread ? "font-t3-bold" : "font-t3-medium",
               view.mark?.kind === "needs-you"
                 ? "text-warning-foreground"
-                : view.mark?.kind === "stopped"
+                : view.mark !== null
                   ? "text-danger-foreground"
                   : appearance.foregroundClassName,
             )}

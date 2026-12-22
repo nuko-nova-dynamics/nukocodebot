@@ -1,4 +1,9 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  nukoEndedWorkers,
+  nukoWorkerFailureReason,
+  nukoWorkerOutcome,
+} from "@t3tools/client-runtime/nuko/worker-outcome";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { nukoWorkerToolsBatches, type ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
@@ -25,7 +30,9 @@ import { useBotBoard } from "./useBotBoard";
 const STATUS_DOT = {
   needsYou: "bg-warning",
   working: "bg-info",
-  done: "bg-muted-foreground/40",
+  failed: "bg-destructive",
+  stopped: "bg-muted-foreground/40",
+  finished: "bg-muted-foreground/40",
 } as const;
 
 function WorkerRow(props: {
@@ -38,10 +45,15 @@ function WorkerRow(props: {
   const project = useProject(scopeProjectRef(props.thread.environmentId, props.thread.projectId));
   const projectName = project?.isScratch ? gt`No project` : (project?.title ?? null);
   const handed = props.handed ?? []; // nuko:
+  const failed =
+    props.status === "failed"
+      ? (nukoWorkerFailureReason(props.thread) ??
+        gt({ context: "a worker thread's status" })`Failed`)
+      : null;
   return (
     <li>
       <ThreadDetailsControl
-        multiline={handed.length > 0} // nuko:
+        multiline={handed.length > 0 || failed !== null} // nuko:
         onClick={() => props.onOpen(scopeThreadRef(props.thread.environmentId, props.thread.id))}
       >
         <span className="flex size-4 shrink-0 items-center justify-center">
@@ -52,6 +64,11 @@ function WorkerRow(props: {
           <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 truncate")}>
             {props.thread.title}
           </span>
+          {failed === null ? null : (
+            <span className="block min-w-0 truncate text-xs font-normal text-destructive-foreground">
+              {failed}
+            </span>
+          )}
           {handed.length === 0 ? null : (
             <span className="block min-w-0 truncate text-xs font-normal text-muted-foreground">
               {gt`Tools: ${{ names: handed.join(", ") }}`}
@@ -121,27 +138,34 @@ function BotWorkers(props: {
   const gt = useGT();
   const [doneOpen, setDoneOpen] = useState(false);
   const { needsYou, working, done } = props.board;
+  const ended = nukoEndedWorkers(done);
   return (
     <div>
-      {needsYou.length + working.length === 0 ? null : (
+      {needsYou.length + working.length + ended.failed.length === 0 ? null : (
         <ul aria-label={gt`Active workers`} className="m-0 list-none p-0">
           <WorkerRows
             botRef={props.botRef}
-            rows={[...entries("needsYou", needsYou), ...entries("working", working)]}
+            rows={[
+              ...entries("needsYou", needsYou),
+              ...entries("failed", ended.failed),
+              ...entries("working", working),
+            ]}
             onOpen={props.onOpen}
           />
         </ul>
       )}
-      {done.length === 0 ? null : (
+      {ended.rest.length === 0 ? null : (
         <>
           <ThreadDetailsControl aria-expanded={doneOpen} onClick={() => setDoneOpen(!doneOpen)}>
             <CheckIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
             <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate")}>
-              {gt`Done`}
+              {gt({
+                context: "fold of worker threads that finished, failed or were stopped",
+              })`Ended`}
             </span>
             {doneOpen ? null : (
               <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground">
-                {done.length}
+                {ended.rest.length}
               </span>
             )}
             <ChevronDownIcon
@@ -155,12 +179,12 @@ function BotWorkers(props: {
           </ThreadDetailsControl>
           {doneOpen ? (
             <ul
-              aria-label={gt`Finished workers`}
+              aria-label={gt`Ended workers`}
               className="m-0 max-h-[13.5rem] list-none overflow-y-auto p-0"
             >
               <WorkerRows
                 botRef={props.botRef}
-                rows={entries("done", done)}
+                rows={ended.rest.map((thread) => ({ thread, status: nukoWorkerOutcome(thread) }))}
                 onOpen={props.onOpen}
               />
             </ul>
