@@ -2,6 +2,7 @@ import {
   compositeOver,
   contrastRatio,
   nukoBotTint,
+  nukoOwnBubble,
   parseCssColor,
   type Rgb,
 } from "@t3tools/client-runtime/nuko/bot-chat-tint";
@@ -72,19 +73,31 @@ function untilReadable(color: Rgb, surface: Rgb, target: number): string {
   return toHex([towards, towards, towards]);
 }
 
+function ownBubble(color: string, text: Rgb): string | null {
+  const onDark = luminance(text) > contrastRatio([0.5, 0.5, 0.5], [0, 0, 0]);
+  const background = nukoOwnBubble(color, onDark ? "dark" : "light")?.background ?? null;
+  const painted = background === null ? null : parseCssColor(background);
+  return painted !== null && contrastRatio(text, painted) >= MIN_CONTRAST ? background : null;
+}
+
 /**
  * The user's bubble in a Bot's chat takes the Bot's color (web's rule, `nukoBotTint`, limited by
  * the message text at 4.5:1). The secondary colors on it (muted text and inline code, skills,
  * links) are then re-derived against the tinted bubble until each reads at 4.5:1, or at the
  * theme's own contrast on its plain bubble when that is lower. Null keeps the theme's bubble.
  */
-export function nukoBubbleColors(bot: BubbleBot, theme: NukoBubbleTheme): NukoBubbleColors | null {
+export function nukoBubbleColors(
+  bot: BubbleBot,
+  theme: NukoBubbleTheme,
+  botsFirst = false,
+): NukoBubbleColors | null {
   if (bot === null) return null;
   const base = parseCssColor(theme["--color-user-bubble"]);
   const text = parseCssColor(theme["--color-user-bubble-foreground"]);
   if (base === null || text === null) return null;
   const color = botAvatarFor(bot.threadId, bot.avatar).color;
-  const bubble = nukoBotTint(color, base, text);
+  const own = botsFirst ? ownBubble(color, text) : null;
+  const bubble = own ?? nukoBotTint(color, base, text);
   const tinted = bubble === null ? null : parseCssColor(bubble);
   if (bubble === null || tinted === null) return null;
   const derive = (token: string, atLeast = 0): string | null => {
@@ -103,8 +116,12 @@ export function nukoBubbleColors(bot: BubbleBot, theme: NukoBubbleTheme): NukoBu
 }
 
 /** The user's bubble color: tinted in a Bot's chat, the theme's otherwise. */
-export function nukoTintedBubble(bot: BubbleBot, theme: NukoBubbleTheme): string {
-  return nukoBubbleColors(bot, theme)?.bubble ?? theme["--color-user-bubble"];
+export function nukoTintedBubble(
+  bot: BubbleBot,
+  theme: NukoBubbleTheme,
+  botsFirst = false,
+): string {
+  return nukoBubbleColors(bot, theme, botsFirst)?.bubble ?? theme["--color-user-bubble"];
 }
 
 interface BubbleMarkdownStyles {
@@ -120,6 +137,7 @@ export function nukoBubbleMarkdown<Styles extends BubbleMarkdownStyles>(
   bot: BubbleBot,
   styles: Styles,
   theme: NukoBubbleTheme,
+  botsFirst = false,
 ): Styles {
   if (bot === null) return styles;
   const replies = {
@@ -132,7 +150,7 @@ export function nukoBubbleMarkdown<Styles extends BubbleMarkdownStyles>(
       },
     },
   };
-  const colors = nukoBubbleColors(bot, theme);
+  const colors = nukoBubbleColors(bot, theme, botsFirst);
   if (colors === null) return replies;
   return {
     ...replies,

@@ -316,6 +316,16 @@ describe("createBotFeedDeriver", () => {
       { ...settled, foldedQuestionIds: new Set(["q-aged-out"]) },
     );
     expect(agedOut.rows.map((row) => row.id)).toEqual(["nuko-question-answer:q-truly-unanchored"]);
+
+    const botsFirst = createBotFeedDeriver()(
+      [
+        message("setup", "user", 0),
+        message("nuko-question-answer:q-aged-out", "user", 1, "> Deploy now?\n\nYes", replyRun),
+        message("nuko-question-answer:q-aged-out:1", "user", 2, "> Deploy now?\n\nYes", replyRun),
+      ],
+      { ...settled, asksInChat: true, foldedQuestionIds: new Set(["q-aged-out"]) },
+    );
+    expect(botsFirst.rows.map((row) => row.id)).toEqual(["nuko-question-answer:q-aged-out:1"]);
   });
 
   it("preserves presence row identity for unchanged running state and tracks waiting/typing", () => {

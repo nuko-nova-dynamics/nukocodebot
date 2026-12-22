@@ -13,6 +13,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildDeskQueue,
+  deskCardsForOwner,
   deskChatShowsItem,
   mergeBotCards,
   buildMovingNow,
@@ -236,6 +237,24 @@ describe("buildDeskQueue with a linked worker's shell", () => {
       queue.map((entry) => [entry.kind, entry.waitingOn, entry.since, entry.work?.thread.threadId]),
     ).toEqual([["action", "Sign the acme CLI in", "2026-11-01T15:00:00.000Z", worker.id]]);
   });
+});
+
+it("shows the owner every open or failed card but the ones the server still holds", () => {
+  const card = (questionId: string, extra: object = {}) =>
+    ({ questionId, status: "open", delivery: null, ...extra }) as unknown as NukoBotQuestion;
+  const cards = [
+    card("older"),
+    card("chief reads it", { held: true }),
+    card("newer"),
+    card("lost", { status: "answered", delivery: "failed" }),
+    card("done", { status: "answered", delivery: "delivered" }),
+    card("closed", { status: "answered", delivery: "delivered", closed: { by: "bot" } }),
+  ];
+  expect(deskCardsForOwner(cards).map(({ questionId }) => questionId)).toEqual([
+    "older",
+    "newer",
+    "lost",
+  ]);
 });
 
 it("leaves a worker's approval to its Bot's chat, unless the worker is on another machine", () => {

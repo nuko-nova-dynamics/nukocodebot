@@ -14,6 +14,9 @@ import {
   nukoSetBotHidden,
   nukoSetSectionCollapsed,
 } from "@t3tools/client-runtime/nuko/bot-roster";
+import { nukoBotTreeOf } from "@t3tools/client-runtime/nuko/bot-chain";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { sortPinnedThreadsByOrderKey } from "@t3tools/client-runtime/state/thread-sort";
@@ -34,7 +37,13 @@ import { useAtomCommand } from "../../../state/use-atom-command";
 import type { HomeBotRow } from "../../bots/homeBots";
 import { useThreadListActions } from "../../home/useThreadListActions";
 import { botChatEnvironment } from "../botChat/botChatState";
-import { nukoLayoutStamp, nukoMoveBotToGroup, nukoSectionOf, nukoShownLayout } from "./botRoster";
+import {
+  nukoChiefFirst,
+  nukoLayoutStamp,
+  nukoMoveBotToGroup,
+  nukoSectionOf,
+  nukoShownLayout,
+} from "./botRoster";
 
 /** Each server's copy of the layout, for the machines in `key`, a JSON array of ids. */
 const serverLayoutsAtom = Atom.family((key: string) => {
@@ -149,6 +158,36 @@ const sortPinnedRows = (rows: ReadonlyArray<HomeBotRow>) => {
   });
 };
 
+function useShownLayout() {
+  const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
+  const environmentsKey = JSON.stringify([...enabledEnvironmentIds(catalog)].sort());
+  const servers = useAtomValue(serverLayoutsAtom(environmentsKey));
+  const local = useAtomValue(localLayoutAtom);
+  return { environmentsKey, layout: nukoShownLayout(nukoNewestSidebarLayout(servers), local) };
+}
+
+export function useNukoBotOrder(
+  bots: ReadonlyArray<EnvironmentThreadShell>,
+): ReadonlyArray<string> {
+  const { layout } = useShownLayout();
+  const roster = nukoChiefFirst(
+    nukoArrangeRoster({
+      tree: nukoBotTreeOf(bots),
+      layout,
+      keyOf: (bot) => scopedThreadKey(scopeThreadRef(bot.environmentId, bot.id)),
+      isPinned: (bot) => bot.pinnedAt != null,
+      sortPinned: sortPinnedThreadsByOrderKey,
+    }),
+    (bot) => bot.botConfig?.chief === true,
+  );
+  return [
+    ...roster.pinned,
+    ...roster.sections.flatMap((section) => section.entries),
+    ...roster.unassigned,
+    ...roster.hidden,
+  ].map((entry) => entry.key);
+}
+
 /**
  * The Bot roster as the owner arranged it on any of his machines, and the edits a long press makes.
  * Every machine keeps a copy of the layout, so an edit goes to each of them.
@@ -157,12 +196,9 @@ export function useNukoBotRoster(rows: ReadonlyArray<HomeBotRow>): NukoBotRoster
   const m = useMessages();
   const registry = useContext(RegistryContext);
   // Every machine this phone uses keeps a copy; one still listing its Bots may hold the newest.
-  const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
-  const environmentsKey = JSON.stringify([...enabledEnvironmentIds(catalog)].sort());
-  const servers = useAtomValue(serverLayoutsAtom(environmentsKey));
+  const { environmentsKey, layout } = useShownLayout();
   const writable = useAtomValue(writableAtom(environmentsKey));
   const ready = useAtomValue(layoutsReadyAtom(environmentsKey));
-  const local = useAtomValue(localLayoutAtom);
   const answered = useAtomValue(answeredCopiesAtom(environmentsKey));
   // A server that missed an edit while away gets the newest layout when it answers again, so a
   // client that reaches only that server sees the owner's arrangement too.
@@ -186,7 +222,6 @@ export function useNukoBotRoster(rows: ReadonlyArray<HomeBotRow>): NukoBotRoster
       ).then(() => healing.delete(attempt));
     });
   }, [answered, writable, environmentsKey, registry]);
-  const layout = nukoShownLayout(nukoNewestSidebarLayout(servers), local);
   const roster = nukoArrangeRoster({
     tree: rows.map((row) => ({ bot: row, depth: row.nuko?.depth ?? 0 })),
     layout,

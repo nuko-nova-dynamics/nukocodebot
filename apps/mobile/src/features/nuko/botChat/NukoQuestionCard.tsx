@@ -9,6 +9,7 @@ import {
   type ThreadId,
   nukoQuestionOptions,
 } from "@t3tools/contracts";
+import { nukoOptionLabel } from "@t3tools/client-runtime/nuko/home-brief";
 import {
   nukoComposerAnswerState,
   nukoComposerQuestions,
@@ -39,6 +40,7 @@ import Animated, {
 
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
+import { Button } from "../../../components/ui/Button";
 import { cn } from "../../../lib/cn";
 import { scopedThreadKey } from "../../../lib/scopedEntities";
 import { useEnvironmentQuery } from "../../../state/query";
@@ -50,6 +52,8 @@ import {
   useComposerDraftNukoAnswerSummary,
 } from "../../../state/use-composer-drafts";
 import { useNukoComposerQuoteTarget } from "../chat/nukoComposerQuote";
+import { DecisionOption } from "../home/DecisionOption";
+import { useNukoLayout } from "../layout/nukoLayout";
 import { noteReply, useAnswerGuard } from "../useAnswerGuard";
 import { botChatEnvironment } from "./botChatState";
 import { NukoDraftCard } from "./NukoDraftCard";
@@ -169,6 +173,8 @@ export function NukoQuestionCard(props: {
   readonly botThreadId: ThreadId;
   readonly event: Extract<NukoBotChatEvent, { kind: "question" }>;
   readonly wholeDraft?: boolean;
+  readonly bare?: boolean;
+  readonly onAnswered?: ((label: string) => void) | undefined;
   readonly onSomethingElse?: () => void;
 }) {
   if (props.event.draft !== undefined) {
@@ -180,6 +186,8 @@ export function NukoQuestionCard(props: {
         question={props.event.question}
         draft={props.event.draft}
         wholeBody={props.wholeDraft === true}
+        bare={props.bare === true}
+        onAnswered={props.onAnswered}
       />
     );
   }
@@ -191,6 +199,8 @@ export function NukoQuestionCard(props: {
       question={props.event.question}
       options={props.event.options}
       multiSelect={props.event.multiSelect === true}
+      bare={props.bare === true}
+      onAnswered={props.onAnswered}
       {...(props.onSomethingElse === undefined ? {} : { onSomethingElse: props.onSomethingElse })}
     />
   );
@@ -203,9 +213,13 @@ function QuestionCard(props: {
   readonly question: string;
   readonly options: ReadonlyArray<NukoBotQuestionOption>;
   readonly multiSelect: boolean;
+  readonly bare?: boolean;
+  readonly onAnswered?: ((label: string) => void) | undefined;
   readonly onSomethingElse?: () => void;
 }) {
   const gt = useGT();
+  const botsFirst = useNukoLayout().layout === "conversations";
+  const [sent, setSent] = useState<ReadonlyArray<number>>([]);
   // "Something else" puts the caret in the message box so typed words answer this card.
   const composer = useNukoComposerQuoteTarget(
     scopedThreadKey(props.environmentId, props.botThreadId),
@@ -251,6 +265,7 @@ function QuestionCard(props: {
     if (sending.current) return;
     sending.current = true;
     setBusy(true);
+    setSent("options" in picked ? picked.options : "option" in picked ? [picked.option] : []);
     return answer({
       environmentId: props.environmentId,
       input: {
@@ -262,6 +277,13 @@ function QuestionCard(props: {
     })
       .then((result) => {
         const accepted = result._tag === "Success" && result.value.accepted;
+        if (!accepted) setSent([]);
+        else if ("option" in picked || "options" in picked)
+          props.onAnswered?.(
+            ("options" in picked ? picked.options : [picked.option])
+              .map((index) => nukoOptionLabel(props.options[index]?.label ?? "").text)
+              .join(", "),
+          );
         if (accepted) {
           nukoQuestionTicks.clear(props.questionId);
           clearNukoAnswerChoice(
@@ -315,10 +337,46 @@ function QuestionCard(props: {
   const somethingElse = gt({
     context: "the last choice on a Bot's question card; it moves to the message box",
   })`Something else`;
+  const pickOther = !open
+    ? undefined
+    : (props.onSomethingElse ??
+      (composer === null
+        ? undefined
+        : () => {
+            const key = scopedThreadKey(props.environmentId, props.botThreadId);
+            setChoice(key, { kind: "card", questionId: props.questionId });
+            // Words already in the message box now answer this card.
+            setComposerDraftNukoAnswer(key, {
+              kind: "question",
+              questionId: props.questionId,
+              question: props.question,
+              explicit: true,
+            });
+            // The tap's own end can take focus back; focus on the next frame, after it.
+            requestAnimationFrame(() => composer.editorRef.current?.focus());
+          }));
+  const settled = sent.length > 0 || !open;
+  const isChosen = (index: number) =>
+    view.status === "answered" ? view.picked.includes(index) : sent.includes(index);
   return (
-    <View className="mb-3 gap-0.5 rounded-[20px] border border-border bg-card-alt px-3 pt-3.5 pb-2">
+    <View
+      className={cn(
+        props.bare
+          ? "gap-2"
+          : botsFirst
+            ? "mb-3 gap-2 rounded-[26px] border border-border bg-card p-3.5"
+            : "mb-3 gap-0.5 rounded-[20px] border border-border bg-card-alt px-3 pt-3.5 pb-2",
+      )}
+    >
       <View className="flex-row items-start gap-2 px-1 pb-1.5">
-        <Text selectable className="min-w-0 flex-1 font-t3-bold text-[15px] text-foreground">
+        <Text
+          selectable
+          accessibilityRole={botsFirst ? "header" : undefined}
+          className={cn(
+            "min-w-0 flex-1 font-t3-bold text-foreground",
+            props.bare ? "text-xl" : botsFirst ? "text-lg" : "text-[15px]",
+          )}
+        >
           {props.question}
         </Text>
         {canDismiss ? (
@@ -347,67 +405,105 @@ function QuestionCard(props: {
           </Pressable>
         ) : null}
       </View>
-      <View className={cn("gap-0.5", guard.dimmed)}>
-        {props.options.map((option, index) => (
-          <OptionRow
-            key={option.label}
-            letter={nukoOptionLetter(index)}
-            label={option.label}
-            chosen={view.status === "answered" && view.picked.includes(index)}
-            {...(props.multiSelect && view.status !== "unknown"
-              ? {
-                  ticked:
-                    view.status === "answered"
-                      ? view.picked.includes(index)
-                      : ticks.includes(index),
+      <View className={cn(botsFirst || props.bare ? "gap-2" : "gap-0.5", guard.dimmed)}>
+        {botsFirst ? (
+          <>
+            {props.multiSelect ? (
+              <Text className="-mt-2 px-1 text-sm text-foreground-secondary">
+                <T context="a Bot's multiple-choice question card: the owner may tick several options">
+                  Pick any that apply
+                </T>
+              </Text>
+            ) : null}
+            {props.options.map((option, index) => (
+              <DecisionOption
+                key={option.label}
+                label={option.label}
+                detail={option.detail}
+                chosen={isChosen(index)}
+                ticked={
+                  props.multiSelect && view.status !== "unknown"
+                    ? isChosen(index) || (open && ticks.includes(index))
+                    : undefined
                 }
-              : {})}
-            disabled={!canOperate || busy}
-            hint={guard.hint}
-            {...(open ? { onPick: () => guard.press(() => pick(index)) } : {})}
-          >
-            <Text className="font-sans text-[15px] text-foreground">{option.label}</Text>
-            {option.detail === undefined ? null : (
-              <Text className="font-sans text-xs text-foreground-muted">{option.detail}</Text>
+                faded={settled && !isChosen(index)}
+                disabled={!canOperate || busy}
+                hint={guard.hint}
+                onPick={open ? () => guard.press(() => pick(index)) : undefined}
+              />
+            ))}
+            {view.status === "answered" && view.text !== null ? (
+              <DecisionOption label={view.text} chosen />
+            ) : props.bare ? null : (
+              <DecisionOption
+                label={somethingElse}
+                muted
+                faded={settled}
+                disabled={!canOperate || busy}
+                onPick={pickOther}
+              />
             )}
-          </OptionRow>
-        ))}
-        {view.status === "answered" && view.text !== null ? (
-          <OptionRow letter={otherLetter} label={view.text} chosen>
-            <Text selectable className="font-sans text-[15px] text-foreground">
-              {view.text}
-            </Text>
-          </OptionRow>
+          </>
         ) : (
-          <OptionRow
-            letter={otherLetter}
-            label={somethingElse}
-            muted
-            disabled={!canOperate}
-            {...(open && props.onSomethingElse !== undefined
-              ? { onPick: props.onSomethingElse }
-              : open && composer !== null
-                ? {
-                    onPick: () => {
-                      const key = scopedThreadKey(props.environmentId, props.botThreadId);
-                      setChoice(key, { kind: "card", questionId: props.questionId });
-                      // Words already in the message box now answer this card.
-                      setComposerDraftNukoAnswer(key, {
-                        kind: "question",
-                        questionId: props.questionId,
-                        question: props.question,
-                        explicit: true,
-                      });
-                      // The tap's own end can take focus back; focus on the next frame, after it.
-                      requestAnimationFrame(() => composer.editorRef.current?.focus());
-                    },
-                  }
-                : {})}
-          >
-            <Text className="font-sans text-[15px] text-foreground-muted">{somethingElse}</Text>
-          </OptionRow>
+          <>
+            {props.options.map((option, index) => (
+              <OptionRow
+                key={option.label}
+                letter={nukoOptionLetter(index)}
+                label={option.label}
+                chosen={view.status === "answered" && view.picked.includes(index)}
+                {...(props.multiSelect && view.status !== "unknown"
+                  ? {
+                      ticked:
+                        view.status === "answered"
+                          ? view.picked.includes(index)
+                          : ticks.includes(index),
+                    }
+                  : {})}
+                disabled={!canOperate || busy}
+                hint={guard.hint}
+                {...(open ? { onPick: () => guard.press(() => pick(index)) } : {})}
+              >
+                <Text className="font-sans text-[15px] text-foreground">{option.label}</Text>
+                {option.detail === undefined ? null : (
+                  <Text className="font-sans text-xs text-foreground-muted">{option.detail}</Text>
+                )}
+              </OptionRow>
+            ))}
+            {view.status === "answered" && view.text !== null ? (
+              <OptionRow letter={otherLetter} label={view.text} chosen>
+                <Text selectable className="font-sans text-[15px] text-foreground">
+                  {view.text}
+                </Text>
+              </OptionRow>
+            ) : (
+              <OptionRow
+                letter={otherLetter}
+                label={somethingElse}
+                muted
+                disabled={!canOperate}
+                {...(pickOther === undefined ? {} : { onPick: pickOther })}
+              >
+                <Text className="font-sans text-[15px] text-foreground-muted">{somethingElse}</Text>
+              </OptionRow>
+            )}
+          </>
         )}
-        {open && props.multiSelect ? (
+        {open && props.multiSelect && botsFirst ? (
+          <View className="gap-2 pt-1">
+            <Button
+              fullWidth
+              tone="primary"
+              label={gt({
+                context: "button on a Bot's multiple-choice question card: send the ticked options",
+              })`Send`}
+              loading={busy}
+              disabled={!canOperate || ticks.length === 0}
+              accessibilityHint={guard.hint}
+              onPress={() => guard.press(() => send({ options: [...ticks] }))}
+            />
+          </View>
+        ) : open && props.multiSelect ? (
           <View className="flex-row items-center justify-end gap-3 px-1 pt-1">
             <Text className="min-w-0 flex-1 font-sans text-xs text-foreground-muted">
               <T context="a Bot's multiple-choice question card: the owner may tick several options">
@@ -434,7 +530,7 @@ function QuestionCard(props: {
           </View>
         ) : null}
       </View>
-      {view.status === "answered" && view.delivery === "delivered" ? (
+      {view.status === "answered" && view.delivery === "delivered" && !props.bare ? (
         <Text className="px-1 pt-0.5 font-sans text-xs text-foreground-muted">
           {view.answeredBy !== null ? (
             gt({
@@ -445,7 +541,7 @@ function QuestionCard(props: {
           )}
         </Text>
       ) : null}
-      {view.status === "answered" && view.delivery === "waiting" ? (
+      {view.status === "answered" && view.delivery === "waiting" && !props.bare ? (
         <Text className="px-1 pt-0.5 font-sans text-xs text-foreground-muted">
           {view.answeredBy !== null ? (
             gt({

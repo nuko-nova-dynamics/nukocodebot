@@ -19,8 +19,8 @@ import {
 } from "@t3tools/shared/nuko/chatCards";
 import type { NukoBotAction } from "@t3tools/shared/nuko/chatEvent";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react-native";
-import { type ReactNode, useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { type ReactNode, useRef, useState } from "react";
+import { Pressable, ScrollView, type ScrollViewInstance, View } from "react-native";
 
 import { SymbolView, type AppSymbolName } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
@@ -32,6 +32,8 @@ import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { useOpenBotThread } from "../../bots/BotHeaderAvatar";
 import { alertOnFailure } from "../routines/routineFailure";
+import { feedGivesWay } from "../chat/askPlace";
+import { useAskPlace } from "../chat/useAskPlace";
 import { useAnswerGuard } from "../useAnswerGuard";
 import { nukoShowRoutine } from "../routines/routineFocus";
 import { routineEnvironment } from "../routines/routinesState";
@@ -114,12 +116,18 @@ function RoutineLine(props: {
 }
 
 /** A Bot's request to run a routine faster than hourly, with Allow and Not now. */
-function RoutineApprovalCard(props: {
+export function RoutineApprovalCard(props: {
   readonly environmentId: EnvironmentId;
-  readonly event: Extract<NukoBotChatEvent, { kind: "routine" }>;
+  readonly botThreadId: ThreadId;
+  readonly event: Pick<
+    Extract<NukoBotChatEvent, { kind: "routine" }>,
+    "routineId" | "title" | "requestId" | "requestedAt"
+  >;
   readonly onOpen: () => void;
+  readonly bare?: boolean;
 }) {
   const gt = useGT();
+  const place = useAskPlace(scopeThreadRef(props.environmentId, props.botThreadId));
   const m = useMessages();
   const locale = useLocale();
   const live = useEnvironmentQuery(
@@ -138,6 +146,9 @@ function RoutineApprovalCard(props: {
     state.kind === "open",
   );
   if (live.data == null) return null;
+  if (props.bare !== true && feedGivesWay(place, { waits: state.kind === "open" })) return null;
+  const bare = props.bare === true;
+  const size = bare ? "default" : "compact";
   const title = state.kind === "open" ? state.change.title : props.event.title;
   const answer = async (approve: boolean) => {
     setBusy(approve ? "allow" : "notNow");
@@ -167,17 +178,28 @@ function RoutineApprovalCard(props: {
             ? gt`Not now. It keeps its current settings.`
             : null;
   return (
-    <Card>
+    <Card bare={bare}>
       <Pressable accessibilityRole="button" onPress={props.onOpen}>
-        <CardTitle icon="calendar.badge.clock">
-          <T>
-            Run <Var>{title}</Var> more often?
-          </T>
-        </CardTitle>
+        {bare ? (
+          <Text className="px-1 font-t3-bold text-lg text-foreground">
+            <T>
+              Run <Var>{title}</Var> more often?
+            </T>
+          </Text>
+        ) : (
+          <CardTitle icon="calendar.badge.clock">
+            <T>
+              Run <Var>{title}</Var> more often?
+            </T>
+          </CardTitle>
+        )}
       </Pressable>
       {state.kind === "open" ? (
         <>
-          <Text className="font-sans text-sm text-foreground">
+          {bare ? (
+            <WholeText label={gt`What the routine does`}>{state.change.prompt}</WholeText>
+          ) : null}
+          <Text className={cn("font-sans text-foreground", bare ? "px-1 text-base" : "text-sm")}>
             {gt`${{
               rate:
                 state.change.webhookEveryMs === undefined
@@ -189,9 +211,15 @@ function RoutineApprovalCard(props: {
                   : webhookRateLabel(state.change.webhookEveryMs, m),
             }}. Until you allow it, the routine keeps its current settings.`}
           </Text>
-          <View className={cn("flex-row flex-wrap items-center gap-2 pt-1", guard.dimmed)}>
+          <View
+            className={cn(
+              bare ? "gap-2" : "flex-row flex-wrap items-center gap-2 pt-1",
+              guard.dimmed,
+            )}
+          >
             <Button
-              size="compact"
+              size={size}
+              fullWidth={bare}
               tone="primary"
               label={gt({ context: "let a Bot's routine run faster" })`Allow`}
               disabled={!canOperate || busy !== null}
@@ -200,7 +228,8 @@ function RoutineApprovalCard(props: {
               onPress={() => guard.press(() => answer(true))}
             />
             <Button
-              size="compact"
+              size={size}
+              fullWidth={bare}
               tone="secondary"
               label={gt`Not now`}
               disabled={!canOperate || busy !== null}
@@ -211,7 +240,11 @@ function RoutineApprovalCard(props: {
           </View>
         </>
       ) : (
-        <Text className="font-sans text-xs text-foreground-muted">{status}</Text>
+        <Text
+          className={cn("font-sans text-foreground-muted", bare ? "px-1 text-base" : "text-xs")}
+        >
+          {status}
+        </Text>
       )}
     </Card>
   );
@@ -325,11 +358,38 @@ function memoryOutcome(outcome: NukoMemoryOutcome, gt: ReturnType<typeof useGT>)
 }
 
 /** A card with a border, as the phone draws cards in a thread. */
-function Card(props: { readonly children: ReactNode }) {
+function Card(props: { readonly children: ReactNode; readonly bare?: boolean }) {
   return (
-    <View className="mb-3 gap-2 rounded-[20px] border border-border bg-card-alt p-4">
+    <View
+      className={
+        props.bare ? "gap-3" : "mb-3 gap-2 rounded-[20px] border border-border bg-card-alt p-4"
+      }
+    >
       {props.children}
     </View>
+  );
+}
+
+const CUT_MID_LINE = 266;
+
+function WholeText(props: { readonly label: string; readonly children: string }) {
+  const [height, setHeight] = useState(CUT_MID_LINE);
+  const box = useRef<ScrollViewInstance>(null);
+  return (
+    <ScrollView
+      ref={box}
+      nestedScrollEnabled
+      accessibilityLabel={props.label}
+      style={{ height: Math.min(height, CUT_MID_LINE) }}
+      className="rounded-xl bg-subtle"
+      contentContainerClassName="px-3 py-2"
+      onContentSizeChange={(_width, content) => {
+        setHeight(content);
+        if (content > CUT_MID_LINE) box.current?.flashScrollIndicators();
+      }}
+    >
+      <Text className="text-base text-foreground">{props.children}</Text>
+    </ScrollView>
   );
 }
 
@@ -468,11 +528,13 @@ function proposalStatus(
 const DIFF_MAX_HEIGHT = 288;
 
 /** A change the Bot suggests to its own instructions, with Update and Not now. */
-function ProposalCard(props: {
+export function NukoProposalCard(props: {
   readonly environmentId: EnvironmentId;
   readonly botThreadId: ThreadId;
   readonly botName: string;
   readonly event: Extract<NukoBotChatEvent, { kind: "instructions" }>;
+  readonly bare?: boolean;
+  readonly onDecided?: ((label: string) => void) | undefined;
 }) {
   const gt = useGT();
   const live = useBotChatState(props.environmentId, props.botThreadId);
@@ -488,8 +550,11 @@ function ProposalCard(props: {
   const [busy, setBusy] = useState<"update" | "dismiss" | null>(null);
   const [diffHeight, setDiffHeight] = useState<number | null>(null);
   const proposal = state?.proposals.find((p) => p.proposalId === props.event.proposalId);
+  const deciding = useRef(false);
   const guard = useAnswerGuard(props.event.proposalId, proposal?.status === "open");
   const answer = (decision: "update" | "dismiss") => {
+    if (deciding.current) return;
+    deciding.current = true;
     setBusy(decision);
     return request
       .send(
@@ -502,18 +567,38 @@ function ProposalCard(props: {
             // The card shows that Update also saves the rule to shared memory.
             ...(props.event.forAllBots === true ? { sharedMemory: true } : {}),
           },
+        }).then((result) => {
+          if (result._tag === "Success")
+            props.onDecided?.(
+              result.value.status === "outdated"
+                ? gt`Out of date: the instructions changed`
+                : result.value.status === "applied"
+                  ? gt({ context: "a Bot's instructions were changed" })`Updated`
+                  : gt({ context: "a suggested change was put off" })`Not now`,
+            );
+          return result;
         }),
       )
-      .finally(() => setBusy(null));
+      .finally(() => {
+        deciding.current = false;
+        setBusy(null);
+      });
   };
+  const lineClass = props.bare ? "font-sans text-base" : "font-mono text-xs";
   const status = proposal === undefined ? null : proposalStatus(proposal, gt);
   return (
-    <Card>
-      <CardTitle icon="square.and.pencil">
-        <T>
-          Suggestion from <Var>{props.botName}</Var>
-        </T>
-      </CardTitle>
+    <Card bare={props.bare === true}>
+      {props.bare ? (
+        <Text accessibilityRole="header" className="px-1 font-t3-bold text-xl text-foreground">
+          <T>Change its instructions?</T>
+        </Text>
+      ) : (
+        <CardTitle icon="square.and.pencil">
+          <T>
+            Suggestion from <Var>{props.botName}</Var>
+          </T>
+        </CardTitle>
+      )}
       {proposal?.removes === undefined ? null : (
         <Text className="font-sans text-sm font-medium text-danger-foreground">
           <T>
@@ -523,7 +608,11 @@ function ProposalCard(props: {
         </Text>
       )}
       {props.event.reason === "" ? null : (
-        <Text className="font-sans text-sm text-foreground">{props.event.reason}</Text>
+        <Text
+          className={cn("font-sans text-foreground", props.bare ? "px-1 text-base" : "text-sm")}
+        >
+          {props.event.reason}
+        </Text>
       )}
       {props.event.corrections === undefined ? null : (
         <View className="gap-0.5">
@@ -554,7 +643,7 @@ function ProposalCard(props: {
           nestedScrollEnabled
           accessibilityLabel={gt`Changes to its instructions`}
           style={{ height: Math.min(diffHeight ?? DIFF_MAX_HEIGHT, DIFF_MAX_HEIGHT) }}
-          className="rounded-xl bg-screen"
+          className={cn("rounded-xl", props.bare ? "bg-subtle" : "bg-screen")}
           contentContainerClassName="px-3 py-2"
           onContentSizeChange={(_width, height) => setDiffHeight(height)}
         >
@@ -563,7 +652,7 @@ function ProposalCard(props: {
               key={key}
               selectable
               accessibilityLabel={gt`Removed: ${{ line }}`}
-              className="font-mono text-xs text-danger-foreground line-through"
+              className={cn(lineClass, "text-danger-foreground line-through")}
             >
               {line}
             </Text>
@@ -573,7 +662,7 @@ function ProposalCard(props: {
               key={key}
               selectable
               accessibilityLabel={gt`Added: ${{ line }}`}
-              className="font-mono text-xs text-adaptive-emerald-600-400"
+              className={cn(lineClass, "text-adaptive-emerald-600-400")}
             >
               {line}
             </Text>
@@ -588,9 +677,15 @@ function ProposalCard(props: {
       {request.unknown ? (
         <UnknownOutcome />
       ) : proposal?.status === "open" ? (
-        <View className={cn("flex-row flex-wrap items-center gap-2 pt-1", guard.dimmed)}>
+        <View
+          className={cn(
+            props.bare ? "gap-2" : "flex-row flex-wrap items-center gap-2 pt-1",
+            guard.dimmed,
+          )}
+        >
           <Button
-            size="compact"
+            size={props.bare ? "default" : "compact"}
+            fullWidth={props.bare === true}
             tone="primary"
             label={gt({ context: "apply a suggested change to a Bot's instructions" })`Update`}
             disabled={!canOperate || busy !== null}
@@ -599,7 +694,8 @@ function ProposalCard(props: {
             onPress={() => guard.press(() => answer("update"))}
           />
           <Button
-            size="compact"
+            size={props.bare ? "default" : "compact"}
+            fullWidth={props.bare === true}
             tone="secondary"
             label={gt`Not now`}
             disabled={!canOperate || busy !== null}
@@ -630,6 +726,7 @@ export function NukoBotActionRow(props: {
       return action.action === "waiting" ? (
         <RoutineApprovalCard
           environmentId={environmentId}
+          botThreadId={bot.threadId}
           event={action}
           onOpen={() =>
             nukoShowRoutine(scopeThreadRef(environmentId, bot.threadId), action.routineId)
@@ -678,7 +775,7 @@ export function NukoBotActionRow(props: {
       );
     case "instructions":
       return (
-        <ProposalCard
+        <NukoProposalCard
           environmentId={environmentId}
           botThreadId={bot.threadId}
           botName={bot.name}

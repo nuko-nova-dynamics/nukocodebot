@@ -7,7 +7,7 @@ import type { ScrollViewInstance } from "react-native";
 /** A routine a row in a Bot's chat asked the Bot's page to show. */
 interface Focus {
   readonly botKey: string;
-  readonly routineId: ScheduledTaskId;
+  readonly routineId: ScheduledTaskId | null;
   readonly at: number;
 }
 
@@ -24,7 +24,7 @@ const subscribe = (listener: () => void) => {
 };
 
 /** Opens the Bot's page at one routine, expanded. */
-export function nukoShowRoutine(botRef: ScopedThreadRef, routineId: ScheduledTaskId): void {
+export function nukoShowRoutine(botRef: ScopedThreadRef, routineId: ScheduledTaskId | null): void {
   focus = { botKey: scopedThreadKey(botRef), routineId, at: Date.now() };
   for (const listener of listeners) listener();
 }

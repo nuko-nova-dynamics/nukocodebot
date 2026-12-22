@@ -85,6 +85,7 @@ export interface NukoRoutineApproval {
   readonly taskId: ScheduledTaskId;
   readonly title: string;
   readonly requestedAt: string;
+  readonly requestId?: string;
 }
 
 export function routineApprovals(
@@ -101,6 +102,9 @@ export function routineApprovals(
             taskId: routine.task.id,
             title: routine.pendingChange.title,
             requestedAt: routine.pendingChange.requestedAt,
+            ...(routine.pendingChange.requestId === undefined
+              ? {}
+              : { requestId: routine.pendingChange.requestId }),
           },
         ],
   );

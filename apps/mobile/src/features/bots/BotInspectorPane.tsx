@@ -198,11 +198,12 @@ function BotOverview(props: {
   // nuko: a routine being edited takes Back first, so a draft is not dropped silently.
   const backGuardRef = useNukoBackGuardHolder();
   // nuko: a routine's row in the chat opens this page on that routine.
-  const routineFocus = useNukoRoutineFocus(props.threadRef)?.at ?? null;
+  const focus = useNukoRoutineFocus(props.threadRef);
+  const routineFocus = focus?.at ?? null;
   const [shownFocus, setShownFocus] = useState<number | null>(null);
   if (routineFocus !== null && routineFocus !== shownFocus) {
     setShownFocus(routineFocus);
-    setPage("routines");
+    setPage(focus?.routineId === null ? null : "routines");
   }
   const setMuteChildren = useAtomCommand(threadEnvironment.setBotMuteChildren, {
     reportFailure: false,

@@ -65,6 +65,13 @@ const isNamedOpenCard = (
   counted: NukoBotQuestionsWaiting | undefined,
 ) => counted?.newest != null && card.questionId === counted.newest.questionId;
 
+export const deskCardsForOwner = (cards: ReadonlyArray<NukoBotQuestion>) =>
+  cards.filter(
+    (card) =>
+      card.closed === undefined &&
+      (card.status === "open" ? card.held !== true : card.delivery === "failed"),
+  );
+
 /** A Needs you row that stands for a Bot's question cards as a whole: the newest one, or a count. */
 const isQuestionSummary = <T>(item: DeskItem<T>) =>
   item.kind === "question" &&

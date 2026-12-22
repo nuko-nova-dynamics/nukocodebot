@@ -838,6 +838,9 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
           },
         }
       : {}),
+    ...(row.status === "open" && (row.announce_pending === 1 || row.chief_review_bot_id !== null)
+      ? { held: true }
+      : {}),
     answeredAt: row.status === "open" ? null : row.answered_at,
     delivery: row.status === "open" ? null : (row.delivery ?? "delivered"),
     ...(row.status === "closed"

@@ -19,7 +19,10 @@ import { useMessages } from "gt-react-native";
 
 import { nukoBotSystemActivityLabel } from "@t3tools/client-runtime/nuko/bot-transcript";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
-import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
+import {
+  nukoIsFoldedCardAnswerMessage,
+  nukoQuestionAnswerQuestionId,
+} from "@t3tools/shared/nuko/chatCards";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { writeComposerContextClipboard } from "../../../lib/composerContextClipboard";
 import { BotNameLine } from "../../bots/BotFeedRows";
@@ -34,6 +37,7 @@ import { NukoRoutineRunRow } from "../botChat/NukoBotActionRow";
 import { NukoPeerChatRow } from "../botChat/NukoPeerChat";
 import type { BotIdentity } from "../../bots/useBotSenders";
 import { nukoReplyKind } from "./bubbleMenu";
+import { NukoAnsweredQuestion } from "./NukoAnsweredQuestion";
 import { NukoBubbleMenu, type NukoMessageQuote } from "./NukoBubbleMenu";
 import { NukoChatTime } from "./NukoChatTime";
 import { NukoSentMessageSeen } from "./NukoMessageSeen";
@@ -215,6 +219,7 @@ export function nukoBotRows<
   info: Info,
   props: Props & {
     readonly nukoFeed: string;
+    readonly nukoAsksInChat?: boolean;
     readonly onOpenPeerChat?: ((peerKey: string, anchorMessageId?: string) => void) | undefined;
     /** Peer keys of the group chats burning tokens quickly. */
     readonly nukoPeerHighBurnKeys?: ReadonlySet<string> | undefined;
@@ -257,6 +262,16 @@ export function nukoBotRows<
     }
     const rendered = render(info, props);
     if (props.bot === null) return rendered;
+    const answers = message === undefined ? null : nukoQuestionAnswerQuestionId(message.id);
+    if (props.nukoAsksInChat === true && answers !== null)
+      return (
+        <NukoAnsweredQuestion
+          environmentId={props.environmentId}
+          bot={props.bot}
+          questionId={answers}
+          fallback={nukoBotRow(props.bot, info.item as unknown as FeedRow, rendered, props)}
+        />
+      );
     // Only message rows are reshaped, and those carry every field `FeedRow` reads.
     const body = nukoBotRow(props.bot, info.item as unknown as FeedRow, rendered, props);
     const systemActivity = nukoSystemActivityOf(info.item);

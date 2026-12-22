@@ -8,6 +8,7 @@ export interface DraftWork {
   readonly files: ReadonlyArray<NukoDraftCardFile> | null;
   readonly recipients: Readonly<Record<NukoDraftRecipientField, string>>;
   readonly reply: string;
+  readonly busy: boolean;
 }
 
 const UNTOUCHED: DraftWork = {
@@ -15,6 +16,7 @@ const UNTOUCHED: DraftWork = {
   files: null,
   recipients: { to: "", cc: "", bcc: "" },
   reply: "",
+  busy: false,
 };
 const work = new Map<string, DraftWork>();
 let filesAdded = 0;
