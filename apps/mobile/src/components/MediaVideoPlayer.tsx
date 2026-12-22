@@ -8,7 +8,9 @@ import { Platform, Pressable, View } from "react-native";
 import { AppActivityIndicator } from "./ui/AppActivityIndicator";
 import { AppText } from "./ui/AppText";
 import { SymbolView } from "./ui/AppSymbol";
-import { VideoThumbnailImage } from "./VideoThumbnailImage";
+import { useNukoPosterState, VideoThumbnailImage } from "./VideoThumbnailImage"; // nuko:
+import { NukoMediaNotice } from "../features/nuko/media/NukoMediaNotice"; // nuko:
+import { useNukoLoadTimeout } from "../features/nuko/media/useNukoLoadTimeout"; // nuko:
 import { useMediaActions } from "../state/mediaActions";
 import { fitVideoFrame } from "../lib/videoFrameFit";
 import { loadVideoThumbnail } from "../lib/videoThumbnails";
@@ -70,6 +72,8 @@ function LoadedMediaVideo(props: {
     };
   }, [active, fullscreen, player, playback]);
   const { status } = useEvent(player, "statusChange", { status: player.status });
+  const tooLong = useNukoLoadTimeout(String(attempt), status === "readyToPlay"); // nuko:
+  const failed = loadState === "error" || (loadState === "complete" && status === "error"); // nuko:
   const loadSource = useEffectEvent(async (signal: AbortSignal) => {
     const playIfUninterrupted = createPlayRequest();
     const uri = props.resolvePlaybackUri ? await props.resolvePlaybackUri() : props.uri;
@@ -112,10 +116,11 @@ function LoadedMediaVideo(props: {
         onFullscreenExit={onFullscreenExit}
         allowsPictureInPicture={false}
       />
-      {loadState === "error" || (loadState === "complete" && status === "error") ? (
+      {/* nuko: a download that hangs says so too. */}
+      {failed || tooLong ? (
         <View className="absolute inset-0 items-center justify-center gap-2 bg-black px-4">
           <AppText className="text-center text-sm text-white/80">
-            <T>Video unavailable</T>
+            {failed ? <T>Video unavailable</T> : <T>The video is taking too long to load.</T>}
           </AppText>
           <Pressable
             accessibilityRole="button"
@@ -314,6 +319,18 @@ function MediaVideoPlayerContent(props: MediaVideoPlayerProps) {
   const unavailableText = props.unavailableDetail
     ? gt`Video unavailable. ${{ detail: props.unavailableDetail }}`
     : gt`Video unavailable`;
+  // nuko: the poster says when its video is loading or did not load.
+  const poster = useNukoPosterState(
+    props.thumbnailKey,
+    playbackUri !== null || props.unavailable || props.thumbnailVisible === false
+      ? null
+      : props.uri,
+  );
+  const posterFailed = poster === "failed";
+  const posterLate = useNukoLoadTimeout(
+    poster === "loading" ? props.thumbnailKey : null,
+    poster === "ready",
+  );
   const [videoSize, setVideoSize] = useState<{ width: number; height: number } | null>(null);
   const [bounds, setBounds] = useState<{ width: number; height: number } | null>(null);
   const sizeSource = props.fitToVideo && isFocused && videoSize === null ? props.uri : null;
@@ -364,7 +381,11 @@ function MediaVideoPlayerContent(props: MediaVideoPlayerProps) {
             accessibilityLabel={
               props.unavailable
                 ? `${props.name}. ${unavailableText}`
-                : gt`Play ${{ name: props.name }}`
+                : posterFailed
+                  ? gt`${{ name: props.name }}. Video unavailable. Retry` // nuko:
+                  : posterLate
+                    ? gt`${{ name: props.name }}. The video is taking too long to load. Retry` // nuko:
+                    : gt`Play ${{ name: props.name }}`
             }
             accessibilityHint={
               mediaActions.actions.length > 0 ? gt`Touch and hold for media actions` : undefined
@@ -388,8 +409,20 @@ function MediaVideoPlayerContent(props: MediaVideoPlayerProps) {
             ) : null}
             {props.unavailable ? (
               <AppText className="text-center text-sm text-white/80">{unavailableText}</AppText>
-            ) : props.uri === null ? (
-              <AppActivityIndicator color="#ffffff" accessibilityLabel={gt`Loading video`} />
+            ) : props.uri === null || (poster === "loading" && !posterLate) /* nuko: */ ? (
+              <View className="items-center gap-2">
+                <AppActivityIndicator color="#ffffff" accessibilityLabel={gt`Loading video`} />
+                <AppText className="text-xs text-white/80">
+                  <T>Loading video…</T>
+                </AppText>
+              </View>
+            ) : posterFailed || posterLate /* nuko: */ ? (
+              <NukoMediaNotice
+                text={
+                  posterFailed ? gt`Video unavailable` : gt`The video is taking too long to load.`
+                }
+                onBlack
+              />
             ) : (
               <View className="size-12 items-center justify-center rounded-full bg-black/60">
                 <SymbolView name="play" size={28} tintColor="#ffffff" type="monochrome" />

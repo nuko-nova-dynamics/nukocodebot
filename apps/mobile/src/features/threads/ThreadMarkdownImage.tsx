@@ -1,4 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react"; // nuko:
 import { assetImageCacheKey } from "@t3tools/client-runtime/state/asset-image-cache-key";
 import type { AssetResource, EnvironmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -19,7 +19,9 @@ import { MediaActionsMenu } from "../../components/MediaActionsMenu";
 import { PresentationSource } from "../../components/ui/NativePresentation";
 import { useMediaActions } from "../../state/mediaActions";
 import type { MediaActionsSource } from "../../lib/mediaActionsSource";
-import { useImageAssetUrlState } from "../../state/assets";
+import { useImageAssetUrlState, useRefreshAssetUrl } from "../../state/assets"; // nuko:
+import { NukoMediaNotice } from "../nuko/media/NukoMediaNotice"; // nuko:
+import { useNukoLoadTimeout } from "../nuko/media/useNukoLoadTimeout"; // nuko:
 import { WorkspaceMutationIdContext } from "./workspaceMutationIdContext";
 import { ZoomableImagePressable } from "./ZoomableImagePressable";
 import { filePreviewSourceIdentifier } from "../../lib/filePreviewGallery";
@@ -106,6 +108,7 @@ export function ThreadMarkdownImageView(props: {
   readonly format?: "svg";
   readonly actionsSource?: MediaActionsSource;
   readonly onPressPreview: (source: FilePreviewSource) => void;
+  readonly nukoRenewUri?: () => Promise<unknown>; // nuko:
 }) {
   const gt = useGT();
   const withGallery = useFilePreviewGallery();
@@ -117,9 +120,10 @@ export function ThreadMarkdownImageView(props: {
     measuredWidth > 0 && contextWidth > 0
       ? Math.min(contextWidth, measuredWidth)
       : contextWidth || measuredWidth;
-  const svg = useAtomValue(
-    props.format === "svg" && props.uri !== null ? svgDocumentAtom(props.uri) : noSvgDocumentAtom,
-  );
+  const svgAtom =
+    props.format === "svg" && props.uri !== null ? svgDocumentAtom(props.uri) : noSvgDocumentAtom;
+  const svg = useAtomValue(svgAtom);
+  const refreshSvg = useAtomRefresh(svgAtom); // nuko:
   const svgDocument = AsyncResult.isSuccess(svg) ? svg.value : null;
   // Keyed by source so a new source drops the previous image's decoded dimensions.
   const [decoded, setDecoded] = useState<{ sourceKey: string; size: ImageSize } | null>(null);
@@ -128,6 +132,19 @@ export function ThreadMarkdownImageView(props: {
   // A failure belongs to one URI; any URI change, including through null, retries.
   const [failure, setFailure] = useState({ uri: props.uri, failed: false });
   if (failure.uri !== props.uri) setFailure({ uri: props.uri, failed: false });
+
+  // nuko: a picture that failed, or that has not come after 20 seconds, is asked for again on tap.
+  const [attempt, setAttempt] = useState(0);
+  const load = props.uri === null ? null : `${props.uri}|${attempt}`;
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const tooLong = useNukoLoadTimeout(load, svgDocument !== null || loadedKey === props.sourceKey);
+  const retry = () => {
+    setLoadedKey(null);
+    setFailure({ uri: props.uri, failed: false });
+    setAttempt((value) => value + 1);
+    refreshSvg();
+    void props.nukoRenewUri?.();
+  };
 
   const sourceSize = decodedSize ?? props.knownSize ?? null;
   const displaySize: MarkdownImageDisplaySize | null =
@@ -144,7 +161,15 @@ export function ThreadMarkdownImageView(props: {
     AsyncResult.isFailure(svg);
   const placeholderWidth: ViewStyle["width"] =
     availableWidth > 0 ? Math.min(availableWidth, MARKDOWN_IMAGE_MAX_WIDTH) : "100%";
-  const frameStyle: ViewStyle = displaySize ?? { width: placeholderWidth, aspectRatio: 16 / 9 };
+  const canRetry = failed && !props.unavailable; // nuko:
+  // nuko: a small or flat picture makes room for its message and Retry.
+  const noticeSize = (canRetry || tooLong) &&
+    displaySize !== null && {
+      width: Math.min(availableWidth, Math.max(displaySize.width, 220)),
+      height: Math.max(displaySize.height, 104),
+    };
+  const frameStyle: ViewStyle = noticeSize ||
+    displaySize || { width: placeholderWidth, aspectRatio: 16 / 9 };
 
   return (
     <View
@@ -154,15 +179,23 @@ export function ThreadMarkdownImageView(props: {
       {props.uri === null || failed ? (
         <MediaActionsMenu media={mediaActions}>
           <Pressable
+            onPress={canRetry ? retry : undefined} // nuko:
             accessibilityRole="imagebutton"
-            accessibilityLabel={props.alt ?? gt`Markdown image`}
+            // nuko: says why the picture is missing.
+            accessibilityLabel={
+              canRetry
+                ? gt`${{ name: props.alt ?? gt`Markdown image` }}. Image unavailable. Retry`
+                : (props.alt ?? gt`Markdown image`)
+            }
             accessibilityHint={
               mediaActions.actions.length > 0 ? gt`Touch and hold for media actions` : undefined
             }
             className="items-center justify-center rounded-[10px] bg-md-code-bg"
             style={frameStyle}
           >
-            {failed ? (
+            {canRetry /* nuko: */ ? (
+              <NukoMediaNotice text={gt`Image unavailable`} />
+            ) : failed ? (
               <Text className="px-3 text-center text-xs text-foreground-muted">
                 {props.unavailableDetail
                   ? gt`Image unavailable. ${{ detail: props.unavailableDetail }}`
@@ -180,11 +213,17 @@ export function ThreadMarkdownImageView(props: {
               <ZoomableImagePressable
                 key={props.sourceKey}
                 accessibilityRole="imagebutton"
-                accessibilityLabel={props.alt ?? gt`Markdown image`}
+                // nuko: says why the picture is missing.
+                accessibilityLabel={
+                  tooLong
+                    ? gt`${{ name: props.alt ?? gt`Markdown image` }}. The image is taking too long to load. Retry`
+                    : (props.alt ?? gt`Markdown image`)
+                }
                 accessibilityHint={
                   mediaActions.actions.length > 0 ? gt`Touch and hold for media actions` : undefined
                 }
-                onPress={() =>
+                onPress={() => {
+                  if (tooLong) return retry(); // nuko:
                   props.onPressPreview(
                     withGallery({
                       kind: "image",
@@ -193,18 +232,21 @@ export function ThreadMarkdownImageView(props: {
                       sourceIdentifier,
                       actionsSource: props.actionsSource,
                     }),
-                  )
-                }
+                  );
+                }}
                 className="overflow-hidden rounded-[10px] bg-md-code-bg"
                 style={{ alignSelf: "flex-start", ...frameStyle }}
               >
                 {props.format === "svg" ? (
-                  <ThreadMarkdownSvg ast={svgDocument?.ast ?? null} />
+                  <ThreadMarkdownSvg ast={svgDocument?.ast ?? null} tooLong={tooLong} /> // nuko:
                 ) : (
                   <ThreadMarkdownImageRequest
+                    key={attempt} // nuko:
+                    tooLong={tooLong} // nuko:
                     uri={props.uri}
                     cacheKey={props.cacheKey}
-                    onLoad={(size) =>
+                    onLoad={(size) => {
+                      setLoadedKey(props.sourceKey); // nuko:
                       // Only the first decode counts: later loads report the bitmap
                       // downsampled for the current frame (969 vs 970 wide), so keeping
                       // them resizes the frame, which reloads the image, and so on.
@@ -212,8 +254,8 @@ export function ThreadMarkdownImageView(props: {
                         current?.sourceKey === props.sourceKey
                           ? current
                           : { sourceKey: props.sourceKey, size },
-                      )
-                    }
+                      );
+                    }} // nuko:
                     onError={() => setFailure({ uri: props.uri, failed: true })}
                   />
                 )}
@@ -247,6 +289,7 @@ function GalleryPresentationSource(props: {
 }
 
 function ThreadMarkdownImageRequest(props: {
+  readonly tooLong: boolean; // nuko:
   readonly uri: string;
   readonly cacheKey: string | undefined;
   readonly onLoad: (sourceSize: ImageSize) => void;
@@ -268,27 +311,36 @@ function ThreadMarkdownImageRequest(props: {
         onError={props.onError}
         style={{ width: "100%", height: "100%", opacity: loaded ? 1 : 0 }}
       />
-      {loaded ? null : <ThreadMarkdownImageLoading />}
+      {loaded ? null : <ThreadMarkdownImageLoading tooLong={props.tooLong} />}
     </>
   );
 }
 
-function ThreadMarkdownImageLoading() {
+function ThreadMarkdownImageLoading(props: { readonly tooLong: boolean /* nuko: */ }) {
+  const gt = useGT(); // nuko:
   return (
     <View
       pointerEvents="none"
       style={[StyleSheet.absoluteFill, { alignItems: "center", justifyContent: "center" }]}
     >
-      <Text className="text-xs text-foreground-muted">
-        <T>Loading image…</T>
-      </Text>
+      {/* nuko: a download that hangs says so. */}
+      {props.tooLong ? (
+        <NukoMediaNotice text={gt`The image is taking too long to load.`} />
+      ) : (
+        <Text className="text-xs text-foreground-muted">
+          <T>Loading image…</T>
+        </Text>
+      )}
     </View>
   );
 }
 
-function ThreadMarkdownSvg(props: { readonly ast: JsxAST | null }) {
+function ThreadMarkdownSvg(props: {
+  readonly ast: JsxAST | null;
+  readonly tooLong: boolean; // nuko:
+}) {
   return props.ast === null ? (
-    <ThreadMarkdownImageLoading />
+    <ThreadMarkdownImageLoading tooLong={props.tooLong} />
   ) : (
     <SvgAst ast={props.ast} override={{ width: "100%", height: "100%", accessible: false }} />
   );
@@ -315,6 +367,7 @@ export function ThreadMarkdownImage(props: {
     props.resource,
     props.resource._tag === "media-file" ? workspaceMutationId : undefined,
   );
+  const nukoRenewUri = useRefreshAssetUrl(props.environmentId, props.resource); // nuko:
   const resourceKey =
     props.resource._tag === "attachment"
       ? `attachment:${props.resource.attachmentId}`
@@ -337,6 +390,7 @@ export function ThreadMarkdownImage(props: {
           : undefined
       }
       sourceKey={sourceKey}
+      nukoRenewUri={nukoRenewUri} // nuko:
       galleryIdentifier={filePreviewSourceIdentifier({
         kind: "image",
         environmentId: props.environmentId,

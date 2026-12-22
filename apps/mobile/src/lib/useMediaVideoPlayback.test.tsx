@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   players: [] as ReturnType<typeof createPlayer>[],
   refresh: vi.fn<() => Promise<string | null>>(),
   replace: vi.fn<() => Promise<void>>(),
-  thumbnail: vi.fn<(key: string, source: unknown, signal: AbortSignal) => Promise<null>>(),
+  thumbnail: vi.fn<(key: string, source: unknown, signal: AbortSignal) => Promise<object | null>>(), // nuko:
 }));
 vi.mock("@react-navigation/native", () => ({ useIsFocused: () => mocks.focused }));
 vi.mock("react-native", () => ({
@@ -212,6 +212,7 @@ function setup(kind: "thread" | "PR" | "files", compact = false) {
         ),
       );
     },
+    text: () => container.textContent, // nuko:
     async open() {
       const button = container.querySelector("button");
       expect(button).not.toBeNull();
@@ -256,6 +257,43 @@ it.each(["thread"] as const)(
     expect(player.playing).toBe(false);
   },
 );
+
+// nuko: a video whose first frame cannot be read says so, and Retry plays it from a fresh URL.
+it("offers Retry on a video that did not load, and reads the file again", async () => {
+  using screen = setup("thread");
+  screen.render();
+  await act(async () => {});
+  expect(screen.text()).toContain("Video unavailable");
+  expect(screen.text()).toContain("Retry");
+  mocks.refresh.mockResolvedValue("https://media.example/clip.mp4?fresh");
+  const player = await screen.open();
+  expect(player.replaceAsync).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ uri: "https://media.example/clip.mp4?fresh" }),
+  );
+  expect(player.playing).toBe(true);
+  expect(screen.text()).not.toContain("Video unavailable");
+});
+
+// nuko: a preview that hangs says so after 20 seconds, and a late first frame replaces the message.
+it("says when a video takes too long, and shows it when it still arrives", async () => {
+  vi.useFakeTimers();
+  try {
+    using screen = setup("thread");
+    const frame = Promise.withResolvers<object>();
+    mocks.thumbnail.mockReturnValue(frame.promise);
+    screen.render();
+    await act(async () => vi.advanceTimersByTimeAsync(19_000));
+    expect(screen.text()).not.toContain("too long");
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(screen.text()).toContain("The video is taking too long to load.");
+    expect(screen.text()).toContain("Retry");
+    await act(async () => frame.resolve({ width: 480, height: 270 }));
+    expect(screen.text()).not.toContain("too long");
+    expect(screen.text()).not.toContain("Retry");
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it("pauses on screen blur and app inactivity without resuming on return", async () => {
   using screen = setup("thread");

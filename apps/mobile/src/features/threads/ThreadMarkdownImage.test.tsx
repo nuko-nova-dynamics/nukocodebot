@@ -96,7 +96,10 @@ vi.mock("../../components/ui/NativePresentation", () => ({
   },
 }));
 vi.mock("../../state/mediaActions", () => ({ useMediaActions: () => ({ actions: [] }) }));
-vi.mock("../../state/assets", () => ({ useImageAssetUrlState: vi.fn() }));
+vi.mock("../../state/assets", () => ({
+  useImageAssetUrlState: vi.fn(),
+  useRefreshAssetUrl: () => async () => null, // nuko:
+}));
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 
 import { FilePreviewGallery } from "../../components/ui/FilePreviewGallery";
@@ -168,6 +171,52 @@ it("retries a failed image once its URI comes back through null", async () => {
     expect(container.querySelector("img")).not.toBeNull();
   } finally {
     await act(async () => root.unmount());
+  }
+});
+
+// nuko: a refused or hanging download says so, and a tap asks for the file again.
+it.each(["refused", "hanging"])("asks for a %s image again when it is tapped", async (download) => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.useFakeTimers();
+  const renew = vi.fn(async () => null);
+  const openPreview = vi.fn();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        <MarkdownImageAvailableWidthContext value={345}>
+          <ThreadMarkdownImageView
+            uri="https://example.test/banner.png"
+            sourceKey="workspace:banner.png"
+            unavailable={false}
+            alt="The banner"
+            knownSize={{ width: 1000, height: 60 }}
+            onPressPreview={openPreview}
+            nukoRenewUri={renew}
+          />
+        </MarkdownImageAvailableWidthContext>,
+      ),
+    );
+    expect(container.textContent).toContain("Loading image…");
+    if (download === "refused") await act(async () => harness.failImage());
+    else await act(async () => vi.advanceTimersByTimeAsync(20_000));
+    expect(container.textContent).toContain(
+      download === "refused" ? "Image unavailable" : "The image is taking too long to load.",
+    );
+    expect(container.textContent).toContain("Retry");
+    expect(harness.pressable.style, "room for the message").toMatchObject({ height: 104 });
+
+    await act(async () => harness.pressable.onPress!({ nativeEvent: {} }));
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(openPreview).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Loading image…");
+
+    await act(async () => harness.loadImage({ source: { width: 1000, height: 585 } }));
+    expect(container.textContent).toBe("The banner");
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
   }
 });
 

@@ -82,7 +82,7 @@ describe("video thumbnails", () => {
       async () => source(),
       new AbortController().signal,
     );
-    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.advanceTimersByTimeAsync(45_000); // nuko:
     expect(await stuck).toBeNull();
     expect(first.generateThumbnailsAsync).not.toHaveBeenCalled();
     expect(subscriptions[0]!.remove).toHaveBeenCalledTimes(1);

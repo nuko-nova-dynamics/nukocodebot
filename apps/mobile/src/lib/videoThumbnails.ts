@@ -20,7 +20,7 @@ async function extractFrame(uri: string) {
     // Never play or change audio settings: thumbnails must leave the shared audio session alone.
     player.bufferOptions = { preferredForwardBufferDuration: 1 };
     const timedOut = new Promise<null>((resolve) => {
-      timeout = setTimeout(() => resolve(null), 15_000);
+      timeout = setTimeout(() => resolve(null), 45_000); // nuko: three requests in a row, up to 9 s each on a slow link
     });
     // iOS resolves replaceAsync before the main thread attaches the item, and until then
     // generateThumbnailsAsync finds no asset and returns no frames.
