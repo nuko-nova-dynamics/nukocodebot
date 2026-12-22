@@ -3848,11 +3848,11 @@ function isSupportedClaudeImageMimeType(
 const nukoAddedFrom = (input: {
   readonly text: string;
   readonly nukoAddedLength?: number | undefined;
-}) => (input.nukoAddedLength ? input.text.length - input.nukoAddedLength : undefined);
+}) => (input.nukoAddedLength ? input.text.trimEnd().length - input.nukoAddedLength : undefined);
 const nukoQuotedAt = (input: {
   readonly text: string;
   readonly nukoQuotedMentions?: ReadonlyArray<number> | undefined;
-}) => input.nukoQuotedMentions?.map((fromEnd) => input.text.length - fromEnd);
+}) => input.nukoQuotedMentions?.map((fromEnd) => input.text.trimEnd().length - fromEnd);
 
 // nuko: only the skills the message's author typed can start.
 const nukoStartableSkills = <Skill>(

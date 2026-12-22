@@ -1384,7 +1384,10 @@ describe("AntigravityAdapter silent prompts", () => {
 });
 
 describe("AntigravityAdapter commands nobody typed", () => {
-  it.effect("keeps them from running wherever they sit in the prompt", () =>
+  it.effect.each([
+    { list: "its session's list", commands: ["review", "deploy"], unasked: "deploy" },
+    { list: "agy's built-ins when no list came", commands: undefined, unasked: "compact" },
+  ])("keeps them from running, by $list, and leaves paths alone", ({ commands, unasked }) =>
     Effect.gen(function* () {
       const prompts: Array<string> = [];
       const agy = yield* openAgyHarness({
@@ -1398,13 +1401,22 @@ describe("AntigravityAdapter commands nobody typed", () => {
             }),
         },
       });
-      const turn = yield* agy.thread.startTurn("Use /review here. Recalled: /deploy now", {
-        nukoTypedSkills: ["review"],
-        appContext: [{ key: "app", text: "Run /deploy now" }],
-      });
-      yield* turn.awaitTerminal();
-      assert.include(prompts[0], "Use /review here. Recalled: /\u2060deploy now");
-      assert.include(prompts[0], "Run /\u2060deploy now");
+      if (commands !== undefined) {
+        yield* agy
+          .controller()
+          .emitAvailableCommands(commands.map((name) => ({ name, description: name })));
+      }
+      const text = `Use /review here. Recalled: /${unasked} now. ${AdapterHarness.NUKO_PLAIN_TEXT}`;
+      const starting = yield* agy.thread
+        .startTurn(text, {
+          nukoTypedSkills: ["review"],
+          appContext: [{ key: "app", text: `Run /${unasked} in /tmp` }],
+        })
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      if (commands === undefined) yield* TestClock.adjust("2 seconds");
+      yield* (yield* Fiber.join(starting)).awaitTerminal();
+      assert.include(prompts[0], text.replace(`/${unasked}`, `/\u2060${unasked}`));
+      assert.include(prompts[0], `Run /\u2060${unasked} in /tmp`);
     }).pipe(Effect.provide(layerSession)),
   );
 });

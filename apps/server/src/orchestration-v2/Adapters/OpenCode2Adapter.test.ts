@@ -2640,8 +2640,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         assert.equal((yield* thread.turn("$greet again")).terminal.status, "completed");
         assert.deepInclude(prompts[0], { skills: [{ id: "greet" }] });
 
-        yield* thread.turn("Recalled: $greet again", { nukoTypedSkills: [] });
-        assert.deepInclude(prompts[1], { text: "Recalled: $greet again" });
+        const recalled = `Recalled: $greet again. ${AdapterHarness.NUKO_PLAIN_TEXT}`;
+        yield* thread.turn(recalled, { nukoTypedSkills: [] });
+        assert.deepInclude(prompts[1], { text: recalled });
         assert.notDeepInclude(prompts[1], { skills: [{ id: "greet" }] });
       }),
   );

@@ -2322,9 +2322,8 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
           },
         },
       });
-      const recalled = 'Recalled: ask "$review" or [$x](/s/review/SKILL.md) about `$user`.';
-      const inert =
-        'Recalled: ask "$\u2060review" or [$\u2060x](/s/review/SKILL.md) about `$user`.';
+      const recalled = `Recalled: ask "$review" or [$x](/s/review/SKILL.md) about $user. ${AdapterHarness.NUKO_PLAIN_TEXT}`;
+      const inert = recalled.replace("$review", "$\u2060review").replace("[$x", "[$\u2060x");
       const turn = yield* thread.startTurn(recalled, { nukoTypedSkills: [] });
       yield* turn.awaitStarted();
       yield* turn.steer(recalled, {

@@ -90,6 +90,10 @@ const runtimePolicy = (
   ...overrides,
 });
 
+// nuko: added text that names no command or skill, so every adapter must send it unchanged.
+export const NUKO_PLAIN_TEXT =
+  "ls /tmp && cp /opt/a.sh /tmp/b; curl -s http://localhost:3000/api?x=1 > /ws; GET /api, echo $PWD";
+
 export const turnMessage = (
   text: string,
   overrides: Partial<ProviderAdapter.ProviderAdapterTurnMessage> = {},

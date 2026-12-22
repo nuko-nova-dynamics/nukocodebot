@@ -58,6 +58,6 @@ export const nukoSkillRanges = (
   quotedAt: ReadonlyArray<number>,
   prompt: string,
 ) => ({
-  nukoAddedLength: prompt.length - message.length,
+  nukoAddedLength: Math.max(0, prompt.trimEnd().length - message.length),
   nukoQuotedMentions: quotedAt.map((at) => prompt.trimEnd().length - at),
 });

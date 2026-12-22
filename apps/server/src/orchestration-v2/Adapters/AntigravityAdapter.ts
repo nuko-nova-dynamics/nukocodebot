@@ -150,6 +150,20 @@ function readExternalOnlyAntigravityToken(
 
 const ANTIGRAVITY_IDLE_TIMEOUT_MS = 30 * 60_000;
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
+// nuko: what agy 1.6.1 lists besides skills, for a session whose list has not arrived.
+const AGY_BUILTIN_COMMANDS = [
+  "goal",
+  "compact",
+  "schedule",
+  "browser",
+  "plan",
+  "grill-me",
+  "teamwork",
+  "learn",
+  "boost",
+  "usage",
+];
+
 // Updates agy sends only once it works on a prompt, unlike session metadata.
 const ANTIGRAVITY_PROMPT_ACTIVITY: ReadonlySet<string> = new Set([
   "user_message_chunk",
@@ -484,7 +498,10 @@ export function makeAntigravityAcpAdapterFlavor(
     driver: ANTIGRAVITY_PROVIDER,
     runtimeHarness: "Antigravity",
     // nuko: agy runs a known command found anywhere in the prompt.
-    nukoStartsSkill: Effect.succeed((_name, sigil) => sigil === "/"),
+    nukoStartsSkill: (commands) => {
+      const names = new Set(commands?.map((command) => command.name) ?? AGY_BUILTIN_COMMANDS);
+      return (name, sigil) => sigil === "/" && names.has(name);
+    },
     capabilities: AntigravityProviderCapabilities,
     supportsNativeGoals: options.supportsNativeGoals ?? Effect.succeed(false),
     // Agents that advertise HTTP MCP skip the stdio bridge process; others keep stdio.

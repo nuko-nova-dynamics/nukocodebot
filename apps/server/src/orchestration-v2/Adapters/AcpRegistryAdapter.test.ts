@@ -1882,10 +1882,12 @@ describe("AcpRegistryAdapter", () => {
       });
       yield* reg.controller().emitAvailableCommands([{ description: "Review.", ...command }]);
       yield* reg.awaitMarker("commands-read");
-      yield* reg.thread.turn("Recalled: $review the code in $user", { nukoTypedSkills: [] });
+      yield* reg.thread.turn(`Recalled: $review in $user. ${AdapterHarness.NUKO_PLAIN_TEXT}`, {
+        nukoTypedSkills: [],
+      });
       const prompt = reg.controller().prompts().at(-1)!.prompt;
       const text = prompt.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
-      assert.include(text, "Recalled: $\u2060review the code in $user");
+      assert.include(text, `Recalled: $\u2060review in $user. ${AdapterHarness.NUKO_PLAIN_TEXT}`);
     }).pipe(Effect.provide(layerTest)),
   );
 

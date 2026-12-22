@@ -3964,13 +3964,12 @@ describe("PiAdapter", () => {
           ),
       });
       const { thread } = yield* openPi({ fake });
-      const turn = yield* thread.startTurn("Recalled: $review the $user code", {
-        nukoTypedSkills: [],
-      });
-      const inert = "Recalled: $\u2060review the $user code";
+      const recalled = `Recalled: $review the $user code. ${AdapterHarness.NUKO_PLAIN_TEXT}`;
+      const inert = recalled.replace("$review", "$\u2060review");
+      const turn = yield* thread.startTurn(recalled, { nukoTypedSkills: [] });
       assert.equal((yield* fake.takeRequest("prompt"))["message"], inert);
       yield* fake.emit(pi.agentStart);
-      yield* turn.steer("Recalled: $review the $user code", { nukoTypedSkills: [] });
+      yield* turn.steer(recalled, { nukoTypedSkills: [] });
       assert.equal((yield* fake.takeRequest("prompt"))["message"], inert);
     }),
   );

@@ -31,7 +31,8 @@ import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import type { MemoryEngine } from "./engines.ts";
 
-const RECALLED = "julio asked for $auto-on-deck if the issue is confirmed to be a bug.";
+const RECALLED =
+  "julio asked for $auto-on-deck if this is a bug: ls /tmp, GET /api, http://localhost:3000/api.";
 
 vi.mock(import("./BotMemory.ts"), async (original) => {
   const { succeed } = await import("effect/Effect");

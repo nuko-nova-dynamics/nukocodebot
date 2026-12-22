@@ -122,9 +122,9 @@ export const ProviderAdapterTurnMessage = Schema.Struct({
   carriedSteerMessageIds: Schema.optional(Schema.Array(MessageId)),
   /** nuko: the only skills this prompt may start: those its author typed. Unset, any mention can. */
   nukoTypedSkills: Schema.optional(Schema.Array(Schema.String)),
-  /** nuko: trailing characters of `text` that Nuko added after the message, such as recall. */
+  /** nuko: trailing characters of `text.trimEnd()` that Nuko added after the message, such as recall. */
   nukoAddedLength: Schema.optional(Schema.Number),
-  /** nuko: `$name` mentions in quoted text, each as its distance from the end of `text`. */
+  /** nuko: `$name` mentions in quoted text, each as its distance from the end of `text.trimEnd()`. */
   nukoQuotedMentions: Schema.optional(Schema.Array(Schema.Number)),
 });
 export type ProviderAdapterTurnMessage = typeof ProviderAdapterTurnMessage.Type;

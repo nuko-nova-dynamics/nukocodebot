@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- A loopback fake of Cursor's backend drives the real SDK.
+import { NUKO_PLAIN_TEXT } from "@t3tools/provider-testing/adapterHarness"; // nuko:
 import * as NodeHttp from "node:http";
 
 import { Agent, type InteractionUpdate } from "@cursor/sdk";
@@ -2361,9 +2362,12 @@ describe("CursorAdapter", () => {
         // Cursor hides `disable-model-invocation` skills from the model, so the SDK prompt carries them.
         assert.include(steered.at(-1), "Ask one question at a time.");
 
-        const unasked = "Recalled: $grill-me then /grill-me about $user.";
+        const unasked = `Recalled: $grill-me then /grill-me. ${NUKO_PLAIN_TEXT}`;
         yield* turn.steer(unasked, { nukoTypedSkills: [] });
-        assert.equal(steered.at(-1), "Recalled: $\u2060grill-me then /\u2060grill-me about $user.");
+        assert.equal(
+          steered.at(-1),
+          unasked.replace("$grill-me", "$\u2060grill-me").replace("/grill-me", "/\u2060grill-me"),
+        );
 
         outcome = "revert_to_followup";
         const declined = yield* Effect.exit(turn.steer("Stop and do this."));
