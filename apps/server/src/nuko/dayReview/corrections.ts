@@ -18,7 +18,7 @@ import {
   detectIncognitoDirective,
   loadActiveControlRulesReadOnly,
 } from "../memory/controlRules.ts";
-import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
+import { holdsSecret } from "../memory/secrets.ts";
 import { ownerWords } from "../owner.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { ensureRsiTables, recordCorrectionOnce, upsertWeakness } from "../rsi/store.ts";
@@ -92,7 +92,8 @@ interface OwnerMessage {
 interface Reading {
   readonly cause: Cause;
   readonly confidence: number;
-  readonly quote: string;
+  readonly quoteStart: number;
+  readonly quoteLength: number;
 }
 
 interface Correction extends Reading {
@@ -143,7 +144,8 @@ const ensureCorrectionsTable = (sql: SqlClient.SqlClient) => sql`
     message_id TEXT PRIMARY KEY,
     bot_thread_id TEXT NOT NULL,
     cause TEXT NOT NULL,
-    quote TEXT NOT NULL,
+    quote_start INTEGER NOT NULL,
+    quote_length INTEGER NOT NULL,
     said_at TEXT NOT NULL,
     night TEXT NOT NULL
   )
@@ -167,7 +169,7 @@ const isPrivate = (rules: Rules, messageId: string | undefined, text: string) =>
   detectIncognitoDirective(text) ||
   isMessageSuppressedByControlRules(rules, messageId, text);
 
-const mayStillUse = Effect.fn("DayReview.mayStillUseMessage")(function* (
+const usableWords = Effect.fn("DayReview.usableOwnerWords")(function* (
   sql: SqlClient.SqlClient,
   botThreadId: string,
   messageId: string,
@@ -177,7 +179,9 @@ const mayStillUse = Effect.fn("DayReview.mayStillUseMessage")(function* (
   `;
   const message = Option.getOrNull(decodeMessage(row?.payload_json));
   const rules = yield* loadActiveControlRulesReadOnly(sql, ThreadId.make(botThreadId));
-  return message !== null && !isPrivate(rules, message.id, message.text);
+  return message === null || isPrivate(rules, message.id, message.text)
+    ? null
+    : ownWords(message.text);
 });
 
 const ownerMessages = Effect.fn("DayReview.ownerMessages")(function* (input: CorrectionsInput) {
@@ -282,7 +286,8 @@ const readingsIn = (
         {
           cause: finding.kind,
           confidence: Math.min(100, Math.max(0, finding.severity)),
-          quote: message.owner.slice(at, at + quote.length),
+          quoteStart: at,
+          quoteLength: quote.length,
         },
       ],
     ];
@@ -303,13 +308,14 @@ const agreed = (
 
 const save = Effect.fn("DayReview.saveCorrection")(function* (
   input: CorrectionsInput,
-  { message, cause, quote }: Correction,
+  { message, cause, quoteStart, quoteLength }: Correction,
 ) {
   const botThreadId = ThreadId.make(message.botThreadId);
   const saved = yield* input.sql<{ readonly message_id: string }>`
-    INSERT INTO nuko_rsi_corrections (message_id, bot_thread_id, cause, quote, said_at, night)
-    VALUES (${message.messageId}, ${botThreadId}, ${cause},
-      ${maskSecretsIn(quote).text.slice(0, 300)}, ${message.at}, ${input.night})
+    INSERT INTO nuko_rsi_corrections
+      (message_id, bot_thread_id, cause, quote_start, quote_length, said_at, night)
+    VALUES (${message.messageId}, ${botThreadId}, ${cause}, ${quoteStart}, ${quoteLength},
+      ${message.at}, ${input.night})
     ON CONFLICT (message_id) DO NOTHING RETURNING message_id
   `;
   if (saved.length === 0) return;
@@ -320,7 +326,7 @@ const save = Effect.fn("DayReview.saveCorrection")(function* (
     domain: "behavior",
     source: "correction",
     title: `Owner correction: ${CAUSES[cause]}`,
-    evidence: `${formatOwnerTime(message.at)}: ${maskSecretsIn(quote).text.slice(0, 300)}`,
+    evidence: `${formatOwnerTime(message.at)}: message ${message.messageId}`,
     fingerprint: `owner_correction:${cause}`,
     severity: 4,
     nowIso: input.windowEnd,
@@ -383,7 +389,7 @@ export const readOwnerCorrections = Effect.fn("DayReview.readOwnerCorrections")(
   );
   for (const correction of agreed(messages, first, second)) {
     const { botThreadId, messageId } = correction.message;
-    if (yield* mayStillUse(input.sql, botThreadId, messageId))
+    if ((yield* usableWords(input.sql, botThreadId, messageId)) !== null)
       yield* input.sql.withTransaction(save(input, correction));
   }
   yield* markReadUntil(input.sql, readUntil);
@@ -399,20 +405,39 @@ export const withOwnCorrections = Effect.fn("DayReview.withOwnCorrections")(func
   const rows = yield* sql<{
     readonly message_id: string;
     readonly cause: string;
-    readonly quote: string;
+    readonly quote_start: number;
+    readonly quote_length: number;
   }>`
-    SELECT message_id, cause, quote FROM nuko_rsi_corrections
+    SELECT message_id, cause, quote_start, quote_length FROM nuko_rsi_corrections
     WHERE bot_thread_id = ${botThreadId} AND night = ${night}
     ORDER BY said_at DESC
   `.pipe(
-    Effect.flatMap(Effect.filter((row) => mayStillUse(sql, botThreadId, row.message_id))),
-    Effect.map((usable) => usable.slice(0, QUOTES_SHOWN)),
+    Effect.flatMap(
+      Effect.forEach((row) =>
+        usableWords(sql, botThreadId, row.message_id).pipe(
+          Effect.map((words) =>
+            words === null
+              ? []
+              : [
+                  {
+                    cause: row.cause,
+                    quote: words.slice(
+                      row.quote_start,
+                      row.quote_start + Math.min(row.quote_length, QUOTE_SHOWN_CHARS),
+                    ),
+                  },
+                ],
+          ),
+        ),
+      ),
+    ),
+    Effect.map((usable) => usable.flat().slice(0, QUOTES_SHOWN)),
     Effect.orElseSucceed(() => []),
   );
   if (rows.length === 0) return section;
   const lines = rows.map(
     ({ cause, quote }) =>
-      `- [3] ${ownerWords().Name} corrected you (${isCause(cause) ? CAUSES[cause] : cause}): "${quote.slice(0, QUOTE_SHOWN_CHARS)}"`,
+      `- [3] ${ownerWords().Name} corrected you (${isCause(cause) ? CAUSES[cause] : cause}): "${quote}"`,
   );
   const [head = "", ...findings] = section.split("\n\n");
   const own = `${head}\n\n${lines.join("\n")}`;

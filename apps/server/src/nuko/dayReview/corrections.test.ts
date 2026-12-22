@@ -164,6 +164,14 @@ it.effect(
           `Alex corrected you (asked for something already settled): "${ANSWERED}"`,
         );
         assert.notInclude(own, "you never told me it finished");
+        const sql = yield* SqlClient.SqlClient;
+        const kept = [
+          ...(yield* sql`SELECT * FROM nuko_rsi_corrections`),
+          ...(yield* sql`SELECT * FROM nuko_rsi_weaknesses`),
+          ...(yield* sql`SELECT * FROM nuko_rsi_telemetry`),
+        ].flatMap((row) => Object.values(row));
+        for (const said of [ANSWERED, AGAIN, "you never told me it finished"])
+          assert.isFalse(kept.some((value) => String(value).includes(said)));
         const saved = yield* findDayReview(yield* SqlClient.SqlClient, "occ:bot:a");
         assert.deepEqual(
           saved?.calls.map((call) => [call.inputTokens, call.outputTokens, call.findings]),
