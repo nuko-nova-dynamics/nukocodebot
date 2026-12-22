@@ -17,12 +17,14 @@ const mocks = vi.hoisted(() => {
   const answers: Array<NukoQuestionAnswerInput> = [];
   /** The latest props of each text field, by its accessibility label, so a test can type. */
   const inputs = new Map<string, { onChangeText: (text: string) => void; value: string }>();
+  const dismissed: Array<string> = [];
   const paste = { handler: null as ((uris: ReadonlyArray<string>) => void) | null };
   const converting = { resolve: null as ((value: unknown) => void) | null };
   return {
     paste,
     converting,
     answers,
+    dismissed,
     inputs,
     getLiveState: () => liveState,
     setLiveState: (next: NukoBotChatState | undefined) => {
@@ -167,6 +169,7 @@ vi.mock("./botChatState", () => ({
     answerQuestion: { kind: "answer", permissionAtom: () => Symbol("perm") },
     retryAnswer: { kind: "retry" },
     replyToQuestion: { kind: "reply" },
+    dismissQuestion: { kind: "dismiss" },
     questionState: () => Symbol("question-state"),
   },
 }));
@@ -180,13 +183,15 @@ vi.mock("../../../state/query", () => ({
 }));
 vi.mock("../../../state/use-atom-command", () => ({
   useAtomCommand:
-    () =>
+    (command: { kind: string }) =>
     async ({ input }: { input: NukoQuestionAnswerInput }) => {
+      if (command.kind === "dismiss") mocks.dismissed.push(input.questionId);
       mocks.answers.push(input);
       return { _tag: "Success", value: { accepted: true } };
     },
 }));
 
+import { clearDraftWork } from "./draftWork";
 import { NukoDraftCard } from "./NukoDraftCard";
 
 const envId = EnvironmentId.make("env-mobile-draft");
@@ -255,6 +260,8 @@ function mount(question: NukoBotQuestion, options: { readonly composer?: boolean
 
 afterEach(() => {
   mocks.answers.length = 0;
+  mocks.dismissed.length = 0;
+  clearDraftWork("draft-1");
   mocks.inputs.clear();
   mocks.setLiveState(undefined);
 });
@@ -281,6 +288,36 @@ describe("NukoDraftCard (mobile)", () => {
       answer: { option: 0, draft: { kind: "email", to: "dana@acme.example", ...edit } },
       client: "ios",
     });
+    ui.unmount();
+  });
+
+  it("keeps what Alex typed when the card leaves the screen and comes back", async () => {
+    const first = mount(card());
+    await first.press("Edit");
+    first.type("Email body", "Hi Dana,\n\nHalf-written.");
+    first.unmount();
+
+    const again = mount(card());
+    expect(again.container.textContent).toContain("Half-written.");
+    await again.press("Send");
+    expect(mocks.answers[0]?.answer).toMatchObject({
+      draft: { body: "Hi Dana,\n\nHalf-written." },
+    });
+    again.unmount();
+  });
+
+  it("offers Send again and Dismiss when the answer did not reach the Bot", async () => {
+    const ui = mount(
+      card({
+        status: "answered",
+        answer: { option: 0 },
+        answeredAt: "2026-12-09T02:01:00.000Z",
+        delivery: "failed",
+      }),
+    );
+    expect(ui.button("Send again")).toBeDefined();
+    await ui.press("Dismiss");
+    expect(mocks.dismissed).toEqual(["draft-1"]);
     ui.unmount();
   });
 

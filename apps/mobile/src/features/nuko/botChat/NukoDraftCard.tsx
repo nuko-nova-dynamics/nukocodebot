@@ -42,6 +42,7 @@ import { scopedThreadKey } from "../../../lib/scopedEntities";
 import { useEnvironmentQuery } from "../../../state/query";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { botChatEnvironment } from "./botChatState";
+import { changeDraftWork, clearDraftWork, useDraftWork } from "./draftWork";
 import {
   removePersistedComposerAttachmentFile,
   type DraftComposerAttachment,
@@ -486,6 +487,7 @@ function DeliveryLine(props: {
   readonly canOperate: boolean;
   readonly busy: boolean;
   readonly onSendAgain: () => void;
+  readonly onDismiss: () => void;
 }) {
   const { view } = props;
   const waiting = view.delivery === "waiting";
@@ -564,6 +566,19 @@ function DeliveryLine(props: {
         <Text className="font-t3-bold text-[13px] text-foreground">
           <T context="button on a Bot's draft card: send the owner's same answer to the Bot again">
             Send again
+          </T>
+        </Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ disabled: !props.canOperate || props.busy }}
+        disabled={!props.canOperate || props.busy}
+        onPress={props.onDismiss}
+        className="min-h-11 justify-center rounded-xl px-3 active:bg-subtle"
+      >
+        <Text className="font-t3-bold text-[13px] text-foreground-muted">
+          <T context="button on a Bot's draft card whose answer did not reach the Bot: clear the card">
+            Dismiss
           </T>
         </Text>
       </Pressable>
@@ -659,16 +674,21 @@ export function NukoDraftCard(props: {
   const view = nukoDraftCardView(question, draft);
   const answer = useAtomCommand(botChatEnvironment.answerQuestion, { label: "draft answer" });
   const retry = useAtomCommand(botChatEnvironment.retryAnswer, { label: "draft answer retry" });
+  const dismiss = useAtomCommand(botChatEnvironment.dismissQuestion, { label: "draft dismiss" });
   const sendReply = useAtomCommand(botChatEnvironment.replyToQuestion, { label: "draft reply" });
   const canOperate = useAtomValue(
     botChatEnvironment.answerQuestion.permissionAtom(props.environmentId),
   );
   // Null until the owner edits: the card shows, and Send sends, the draft as it stands, even when the
   // stored draft arrives after the card first drew.
-  const [edited, setEdited] = useState<NukoDraftEdit | null>(null);
+  const { questionId } = props;
+  const { edit: edited, files: changedFiles, reply: replyText } = useDraftWork(questionId);
+  const setEdited = (next: NukoDraftEdit) => changeDraftWork(questionId, () => ({ edit: next }));
+  const setFiles = (
+    change: (current: ReadonlyArray<NukoDraftCardFile> | null) => ReadonlyArray<NukoDraftCardFile>,
+  ) => changeDraftWork(questionId, (current) => ({ files: change(current.files) }));
+  const setReplyText = (reply: string) => changeDraftWork(questionId, () => ({ reply }));
   const baseEdit = edited ?? nukoDraftEditOf(draft);
-  // Null until the owner adds or removes one: until then the files are the Bot's.
-  const [changedFiles, setFiles] = useState<ReadonlyArray<NukoDraftCardFile> | null>(null);
   const files = changedFiles ?? botFiles(draft);
   const added = useRef(0);
   /** Pastes the owner removed before their images were in. */
@@ -692,7 +712,6 @@ export function NukoDraftCard(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [replying, setReplying] = useState(false);
-  const [replyText, setReplyText] = useState("");
   const [replyError, setReplyError] = useState<string | null>(null);
   const [replied, setReplied] = useState(false);
   const open = view.status === "open";
@@ -716,6 +735,7 @@ export function NukoDraftCard(props: {
       .then((result) => {
         const accepted = result._tag === "Success" && result.value.accepted;
         if (accepted) {
+          clearDraftWork(questionId);
           clearNukoAnswerChoice(
             scopedThreadKey(props.environmentId, props.botThreadId),
             props.questionId,
@@ -864,6 +884,22 @@ export function NukoDraftCard(props: {
       environmentId: props.environmentId,
       input: { threadId: props.botThreadId, questionId: props.questionId },
     }).finally(() => setBusy(false));
+  };
+
+  const dismissCard = () => {
+    setBusy(true);
+    void dismiss({
+      environmentId: props.environmentId,
+      input: { threadId: props.botThreadId, questionId },
+    })
+      .then((result) => {
+        const ok = result._tag === "Success";
+        if (ok) clearDraftWork(questionId);
+        void Haptics.notificationAsync(
+          ok ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Error,
+        );
+      })
+      .finally(() => setBusy(false));
   };
 
   const email = draft.kind === "email";
@@ -1126,7 +1162,13 @@ export function NukoDraftCard(props: {
                 {view.text}
               </Text>
             ) : null}
-            <DeliveryLine view={view} canOperate={canOperate} busy={busy} onSendAgain={sendAgain} />
+            <DeliveryLine
+              view={view}
+              canOperate={canOperate}
+              busy={busy}
+              onSendAgain={sendAgain}
+              onDismiss={dismissCard}
+            />
           </>
         )}
       </View>

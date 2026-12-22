@@ -29,6 +29,7 @@ import {
 } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { questionsWaitingAtom } from "./botChat/botChatState";
+import { type HeldDecision, heldInRow } from "./home/heldDecision";
 import { nukoDecidesInPlace, NukoDecision } from "./home/NukoDecision";
 import { routineApprovalsAtom } from "./routines/routinesState";
 
@@ -97,24 +98,28 @@ export function NeedsYouRow(props: {
 }) {
   const gt = useGT();
   const appearance = botRowAppearance(props.pane, false);
-  const { bot, worker, kind } = props.item;
-  const detail = props.item.answerFailed // nuko: a card's answer that did not reach the Bot
-    ? props.item.question === undefined
+  const [opened, setOpened] = useState<HeldDecision | null>(null);
+  const { shown: held, newer } = heldInRow(opened, props.item);
+  if (props.open && opened === null) setOpened(held);
+  const { item } = held;
+  const { bot, worker, kind } = item;
+  const detail = item.answerFailed // nuko: a card's answer that did not reach the Bot
+    ? item.question === undefined
       ? gt`Your answer did not reach it`
-      : gt`Answer did not reach it: ${{ question: props.item.question }}`
-    : (props.item.question ??
+      : gt`Answer did not reach it: ${{ question: item.question }}`
+    : (item.question ??
       (kind === "routine"
-        ? gt`Routine "${{ title: props.item.routine?.title ?? "" }}" waits for your OK`
+        ? gt`Routine "${{ title: item.routine?.title ?? "" }}" waits for your OK`
         : kind === "tools"
-          ? gt`${plural({ count: props.item.toolsCount ?? 1 }, { one: part`A skill or tool needs you`, other: part`${{ count: props.item.toolsCount ?? 1 }} skills or tools need you` })}`
+          ? gt`${plural({ count: item.toolsCount ?? 1 }, { one: part`A skill or tool needs you`, other: part`${{ count: item.toolsCount ?? 1 }} skills or tools need you` })}`
           : kind === "action"
-            ? props.item.waitingOn === undefined
+            ? item.waitingOn === undefined
               ? worker === null
                 ? gt`Waiting on you to finish a step`
                 : gt`${{ title: worker.title }} waits on you to finish a step`
               : worker === null
-                ? gt`Waiting on you: ${{ task: props.item.waitingOn }}`
-                : gt`${{ title: worker.title }} waits on you: ${{ task: props.item.waitingOn }}`
+                ? gt`Waiting on you: ${{ task: item.waitingOn }}`
+                : gt`${{ title: worker.title }} waits on you: ${{ task: item.waitingOn }}`
             : worker !== null
               ? kind === "approval"
                 ? gt`${{ title: worker.title }} needs an approval`
@@ -130,9 +135,7 @@ export function NeedsYouRow(props: {
                     : gt`Asks you something`));
   // A worker's approval opens the worker, where every choice the request offers is shown, and a
   // worker's wait opens the worker, which says what to do.
-  const inPlace = nukoDecidesInPlace(props.item);
-  const [everOpen, setEverOpen] = useState(props.open);
-  if (props.open && !everOpen) setEverOpen(true);
+  const inPlace = nukoDecidesInPlace(item);
   const opens = (kind === "approval" || kind === "action") && worker !== null ? worker : bot;
   return (
     <View>
@@ -141,7 +144,7 @@ export function NeedsYouRow(props: {
         interactionOpacity={appearance.interactionOpacity}
         className={appearance.className}
         accessibilityRole="button"
-        accessibilityLabel={[bot.title, detail, props.item.machine].filter(Boolean).join(", ")}
+        accessibilityLabel={[bot.title, detail, item.machine].filter(Boolean).join(", ")}
         {...(inPlace ? { accessibilityState: { expanded: props.open } } : {})}
         onPress={() => (inPlace ? props.onToggle() : props.onSelect(opens))}
       >
@@ -166,21 +169,25 @@ export function NeedsYouRow(props: {
                 numberOfLines={props.open ? undefined : 3}
               >
                 {detail}
-                {props.item.machine === undefined ? null : ` · ${props.item.machine}`}
+                {item.machine === undefined ? null : ` · ${item.machine}`}
               </Text>
             )}
           </View>
           <Text className={cn("shrink-0 text-xs", appearance.mutedForegroundClassName)}>
-            <RelativeTime timestamp={props.item.since} />
+            <RelativeTime timestamp={item.since} />
           </Text>
         </View>
       </RowPressable>
-      {inPlace && everOpen ? (
+      {inPlace && opened !== null ? (
         <View className={props.open ? undefined : "hidden"}>
-          <NukoDecision item={props.item} onOpen={() => props.onSelect(opens)} />
+          <NukoDecision
+            held={held}
+            onOpen={() => props.onSelect(opens)}
+            onShowNewer={newer === null ? null : () => setOpened(newer)}
+          />
         </View>
       ) : null}
-      <DismissMessageAction item={props.item} pane={props.pane} />
+      <DismissMessageAction item={item} pane={props.pane} />
     </View>
   );
 }
@@ -239,6 +246,7 @@ export function NukoNeedsYou(props: {
   const openItem = closed
     ? undefined
     : (inPlace.find((item) => item.key === chosenKey) ?? inPlace[0]);
+  if (openItem !== undefined && openItem.key !== chosenKey) setChosenKey(openItem.key);
   return (
     <View>
       <ThreadListSectionDivider label={gt`Needs you`} pane={props.pane} />

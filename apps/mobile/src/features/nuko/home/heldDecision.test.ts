@@ -1,0 +1,64 @@
+import type { NukoNeedsYouItem } from "@t3tools/client-runtime/nuko/bot-chain";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import { heldApproval, heldInRow, holdDecision } from "./heldDecision";
+
+type Item = NukoNeedsYouItem<EnvironmentThreadShell>;
+
+const environmentId = EnvironmentId.make("home");
+const older = RuntimeRequestId.make("request-older");
+const newer = RuntimeRequestId.make("request-newer");
+const migrate = { requestId: older, detail: "Migrate the staging database" };
+const erase = { requestId: newer, detail: "Delete the old snapshots" };
+
+const thread = (id: string, newest: RuntimeRequestId | null) =>
+  ({
+    id: ThreadId.make(id),
+    environmentId,
+    source: { pendingRuntimeRequest: newest === null ? null : { id: newest } },
+  }) as unknown as EnvironmentThreadShell;
+
+const waiting = (newest: RuntimeRequestId, over: Partial<Item> = {}): Item => ({
+  key: "worker",
+  bot: thread("bot", null),
+  worker: thread("worker", newest),
+  kind: "approval",
+  since: "2026-12-22T08:00:00.000Z",
+  ...over,
+});
+
+describe("a decision held in its row", () => {
+  it("is the request the notification named, not the thread's newest one", () => {
+    const { request } = holdDecision(waiting(newer, { requestId: older }));
+    expect(request).toEqual({
+      thread: { environmentId, threadId: ThreadId.make("worker") },
+      requestId: older,
+    });
+    expect(heldApproval(request!, { approvals: [erase, migrate] })).toBe(migrate);
+  });
+
+  it("is gone once answered, and never becomes the next request", () => {
+    const { request } = holdDecision(waiting(newer, { requestId: older }));
+    expect(heldApproval(request!, { approvals: [erase] })).toBe("gone");
+    expect(heldApproval(request!, null)).toBe("loading");
+  });
+
+  it("stays when a newer request takes the row, which is offered apart", () => {
+    const opened = holdDecision(waiting(older));
+    const row = heldInRow(opened, waiting(newer));
+    expect(row.shown).toBe(opened);
+    expect(row.newer?.request?.requestId).toBe(newer);
+    expect(heldInRow(opened, waiting(older)).newer).toBeNull();
+  });
+
+  it("stays when a newer question of the same Bot takes the row", () => {
+    const question = (questionId: string) =>
+      waiting(older, { kind: "question", worker: null, questionId });
+    const opened = holdDecision(question("draft-being-edited"));
+    const row = heldInRow(opened, question("asked-later"));
+    expect(row.shown.item.questionId).toBe("draft-being-edited");
+    expect(row.newer?.item.questionId).toBe("asked-later");
+  });
+});

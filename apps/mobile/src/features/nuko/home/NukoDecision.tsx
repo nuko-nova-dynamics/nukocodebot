@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { NukoNeedsYouItem } from "@t3tools/client-runtime/nuko/bot-chain";
 import { setNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -8,7 +7,6 @@ import {
   nukoQuestionOptions,
   type ProviderApprovalDecision,
   type RuntimeRequestId,
-  type ScopedThreadRef,
 } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
 import * as Option from "effect/Option";
@@ -29,6 +27,7 @@ import { NukoAlwaysAllowButton } from "../approvalRules/NukoApprovalRuleActions"
 import { useNukoWorkerBot } from "../approvalRules/useNukoApprovalRules";
 import { botChatEnvironment } from "../botChat/botChatState";
 import { NukoQuestionCard } from "../botChat/NukoQuestionCard";
+import { heldApproval, type HeldDecision, type HeldRequest } from "./heldDecision";
 
 type Item = NukoNeedsYouItem<EnvironmentThreadShell>;
 
@@ -36,32 +35,18 @@ export function nukoDecidesInPlace(item: Item): boolean {
   return item.kind === "approval" || (item.kind === "question" && item.questionId !== undefined);
 }
 
-export function nukoApprovalRequestOf(
-  item: Item,
-): { readonly thread: ScopedThreadRef; readonly requestId: RuntimeRequestId } | null {
-  if (item.kind !== "approval") return null;
-  const waiting = item.worker ?? item.bot;
-  const requestId =
-    item.approval?.requestId ?? item.requestId ?? waiting.source.pendingRuntimeRequest?.id;
-  return requestId === undefined
-    ? null
-    : {
-        thread: item.approval?.thread ?? scopeThreadRef(waiting.environmentId, waiting.id),
-        requestId,
-      };
-}
-
 function Loading() {
   const gt = useGT();
   return <Text className="px-4 py-3 text-sm text-foreground-muted">{gt`Loading…`}</Text>;
 }
 
-function ApprovalDecision(props: {
-  readonly request: NonNullable<ReturnType<typeof nukoApprovalRequestOf>>;
-}) {
+function ApprovalDecision(props: { readonly request: HeldRequest }) {
+  const gt = useGT();
   const { thread, requestId } = props.request;
-  const requests = useAtomValue(environmentThreadDetails.pendingRequestsAtom(thread));
-  const approval = requests?.approvals.find((candidate) => candidate.requestId === requestId);
+  const approval = heldApproval(
+    props.request,
+    useAtomValue(environmentThreadDetails.pendingRequestsAtom(thread)),
+  );
   const connected = Option.isSome(usePreparedConnection(thread.environmentId));
   const canOperate =
     useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope) && connected;
@@ -69,7 +54,15 @@ function ApprovalDecision(props: {
   const botRef = useNukoWorkerBot(thread);
   const answering = useRef(false);
   const [responding, setResponding] = useState(false);
-  if (approval === undefined) return <Loading />;
+  if (approval === "loading") return <Loading />;
+  if (approval === "gone")
+    return (
+      <Text className="px-4 py-3 text-sm text-foreground-muted">
+        {responding
+          ? gt({ context: "an approval request was answered" })`Answered`
+          : gt`This item is no longer waiting for you.`}
+      </Text>
+    );
   const answer = async (_requestId: RuntimeRequestId, decision: ProviderApprovalDecision) => {
     if (answering.current) return;
     answering.current = true;
@@ -151,10 +144,13 @@ function QuestionDecision(props: {
   );
 }
 
-export function NukoDecision(props: { readonly item: Item; readonly onOpen: () => void }) {
+export function NukoDecision(props: {
+  readonly held: HeldDecision;
+  readonly onOpen: () => void;
+  readonly onShowNewer: (() => void) | null;
+}) {
   const gt = useGT();
-  const { item } = props;
-  const request = nukoApprovalRequestOf(item);
+  const { item, request } = props.held;
   return (
     <View className="gap-1 px-4 pb-3">
       {request !== null ? (
@@ -165,6 +161,17 @@ export function NukoDecision(props: { readonly item: Item; readonly onOpen: () =
           item={item}
           questionId={item.questionId}
           onOpenChat={props.onOpen}
+        />
+      )}
+      {props.onShowNewer === null ? null : (
+        <Button
+          size="compact"
+          tone="secondary"
+          fullWidth
+          label={gt({
+            context: "button: another request came in the same row; show it instead of this one",
+          })`Show the newer one`}
+          onPress={props.onShowNewer}
         />
       )}
       <Button
