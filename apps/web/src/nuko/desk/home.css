@@ -38,8 +38,8 @@
 
 :root:not(.dark)
   :is(
-    [data-nuko-decision] > header,
-    [data-nuko-waiting-row],
+    [data-nuko-bot-in-line] > button,
+    [data-nuko-team],
     [data-nuko-activity-row],
     [data-nuko-sidebar-ask]
   )
@@ -78,18 +78,122 @@
   border-radius: 1.5rem;
   padding: 1.25rem 1.25rem 0.75rem;
   outline: none;
-  animation: nuko-decision-in var(--nuko-spring-gentle-duration, 260ms)
-    var(--nuko-spring-gentle, ease-out);
 }
 
 [data-nuko-decision]:focus-visible {
   box-shadow: 0 0 0 2px var(--ring);
 }
 
-@keyframes nuko-decision-in {
-  from {
+[data-nuko-bot-line],
+[data-nuko-team] {
+  display: flex;
+  align-items: flex-end;
+}
+
+[data-nuko-bot-line] {
+  position: relative;
+  z-index: 1;
+  min-height: 4.5rem;
+  gap: 0.25rem;
+  margin-block-end: -0.3rem;
+  padding-inline: 0.875rem;
+}
+
+[data-nuko-team] {
+  gap: 0.75rem;
+}
+
+[data-nuko-bot-in-line] > button {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  min-width: 3rem;
+  min-height: 3rem;
+  border-radius: 0.75rem;
+  outline: none;
+}
+
+[data-nuko-bot-in-line="behind"] > button {
+  opacity: 0.8;
+  transition:
+    opacity 140ms ease-out,
+    transform 140ms ease-out;
+}
+
+[data-nuko-bot-in-line="behind"] > button:hover {
+  opacity: 1;
+  transform: translateY(-0.1875rem);
+}
+
+[data-nuko-bot-in-line] > button:focus-visible {
+  box-shadow: 0 0 0 2px var(--ring);
+}
+
+/* While a decision moves: only the card and the Bots take part, and the page stays live. */
+:root[data-nuko-deck] {
+  view-transition-name: none;
+}
+
+:root[data-nuko-deck] [data-nuko-decision] {
+  view-transition-name: nuko-decision;
+}
+
+:root[data-nuko-deck] [data-nuko-bot-in-line] {
+  view-transition-name: var(--nuko-bot-name);
+}
+
+:root[data-nuko-deck]::view-transition {
+  pointer-events: none;
+}
+
+:root[data-nuko-deck]::view-transition-group(*) {
+  animation-duration: 420ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root[data-nuko-deck]::view-transition-old(nuko-decision),
+:root[data-nuko-deck]::view-transition-new(nuko-decision) {
+  mix-blend-mode: normal;
+}
+
+:root[data-nuko-deck]::view-transition-old(nuko-decision) {
+  z-index: 1;
+  animation: nuko-decision-answered 340ms cubic-bezier(0.5, 0, 0.2, 1) both;
+}
+
+:root[data-nuko-deck="aside"]::view-transition-old(nuko-decision) {
+  animation-name: nuko-decision-aside;
+}
+
+:root[data-nuko-deck]::view-transition-new(nuko-decision) {
+  animation: nuko-decision-next 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes nuko-decision-answered {
+  80% {
+    opacity: 1;
+  }
+
+  to {
     opacity: 0;
-    transform: translateY(1.25rem) scale(0.985);
+    transform: translateX(62%) rotate(4deg);
+  }
+}
+
+@keyframes nuko-decision-aside {
+  80% {
+    opacity: 1;
+  }
+
+  to {
+    opacity: 0;
+    transform: translateX(-62%) rotate(-4deg);
+  }
+}
+
+@keyframes nuko-decision-next {
+  from {
+    transform: scale(0.965);
   }
 }
 
@@ -237,7 +341,6 @@ button[data-nuko-option][data-recommended]:hover {
   opacity: 0.5;
 }
 
-[data-nuko-waiting-row],
 [data-nuko-activity-row] {
   display: flex;
   width: 100%;
@@ -250,17 +353,10 @@ button[data-nuko-option][data-recommended]:hover {
   transition: background-color 140ms ease-out;
 }
 
-[data-nuko-waiting-row] {
-  align-items: center;
-  padding: 0.625rem 1.25rem;
-}
-
-[data-nuko-waiting-row]:hover,
 [data-nuko-activity-row]:hover {
   background-color: color-mix(in srgb, var(--foreground) 6%, transparent);
 }
 
-[data-nuko-waiting-row]:focus-visible,
 [data-nuko-activity-row]:focus-visible {
   box-shadow: inset 0 0 0 2px var(--ring);
 }
@@ -323,7 +419,6 @@ button[data-nuko-option][data-recommended]:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-nuko-decision],
   [data-nuko-receipt] {
     animation: none;
   }

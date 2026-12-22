@@ -13,6 +13,7 @@ import { ArrowUpIcon, PlusIcon } from "lucide-react";
 import { type KeyboardEvent, useRef, useState } from "react";
 
 import { BotAvatar } from "~/components/bot/BotAvatar";
+import { useBotFidget } from "~/components/bot/useBotFidget";
 import { resolveBotStatus } from "~/components/bot/botStatus";
 import { openNewBotDialog } from "~/components/chat/NewBotDialog";
 import { RelativeTime } from "~/components/RelativeTime";
@@ -325,20 +326,48 @@ function NoBots() {
   );
 }
 
-function CalmHome(props: { chief: EnvironmentThreadShell }) {
+const TEAM_MAX = 7;
+
+function Teammate(props: { bot: EnvironmentThreadShell; busy: boolean; size: number }) {
+  const { bot, busy, size } = props;
+  const fidgeting = useBotFidget(!busy, 7000, 9000);
   return (
-    <div data-nuko-calm="" className="flex items-center gap-5 py-6">
-      <BotAvatar
-        threadId={props.chief.id}
-        choice={props.chief.botConfig?.avatar}
-        state="idle"
-        mood="happy"
-        size={88}
-        live
-      />
-      <p className="max-w-[34ch] text-base leading-6 text-muted-foreground">
+    <BotAvatar
+      threadId={bot.id}
+      choice={bot.botConfig?.avatar}
+      state={busy ? "working" : "idle"}
+      mood={busy ? "neutral" : "happy"}
+      size={size}
+      live={busy}
+      act={fidgeting ? "idle" : null}
+    />
+  );
+}
+
+function CalmHome(props: {
+  chief: EnvironmentThreadShell;
+  groups: BotGroups<EnvironmentThreadShell>;
+}) {
+  const { chief, groups } = props;
+  const isBusy = (bot: EnvironmentThreadShell) => {
+    const { state } = resolveBotStatus(bot, botWorkersBoard(groups, botKeyOf(bot)));
+    return state === "working" || state === "thinking";
+  };
+  const others = groups.bots
+    .filter((bot) => bot !== chief)
+    .toSorted((left, right) => Number(isBusy(right)) - Number(isBusy(left)))
+    .slice(0, TEAM_MAX - 1);
+  return (
+    <div data-nuko-calm="" className="flex flex-col gap-6 pt-6 pb-2">
+      <div aria-hidden data-nuko-team="">
+        <Teammate bot={chief} busy={isBusy(chief)} size={104} />
+        {others.map((bot) => (
+          <Teammate key={botKeyOf(bot)} bot={bot} busy={isBusy(bot)} size={48} />
+        ))}
+      </div>
+      <p className="max-w-[44ch] text-base leading-6 text-muted-foreground">
         <T>
-          <Var>{props.chief.title}</Var> brings the next decision here. You can close this window.
+          <Var>{chief.title}</Var> brings the next decision here. You can close this window.
         </T>
       </p>
     </div>
@@ -388,7 +417,11 @@ export function BotHomePage() {
                   </h2>
                   <HomeReceipt receipt={deck.receipt} />
                 </div>
-                {deck.waiting.length === 0 ? <CalmHome chief={chief} /> : <HomeDeck deck={deck} />}
+                {deck.waiting.length === 0 && deck.held === null ? (
+                  <CalmHome chief={chief} groups={groups} />
+                ) : (
+                  <HomeDeck deck={deck} />
+                )}
               </section>
               <HomeActivity groups={groups} threads={threads} />
               {contacts.length === 0 ? null : (

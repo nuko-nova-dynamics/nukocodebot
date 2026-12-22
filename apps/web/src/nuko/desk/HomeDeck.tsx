@@ -20,11 +20,12 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { BotAvatar } from "~/components/bot/BotAvatar";
 import { RelativeTime } from "~/components/RelativeTime";
 import { Button } from "~/components/ui/button";
 
-import { DeskFocusCard, useStatement } from "./DeskCard";
+import { BotLine } from "./BotLine";
+import { DECK_HOLD_MS, moveDeck } from "./deckMotion";
+import { DeskFocusCard } from "./DeskCard";
 import type { DeskCardItem } from "./deskParts";
 import { useDeskQueue, useMachineById, useOpenDeskThread } from "./useDeskQueue";
 
@@ -33,12 +34,14 @@ const useHomeFocus = () => useSyncExternalStore(subscribeHomeFocus, getHomeFocus
 export interface HomeDeckState {
   readonly waiting: ReadonlyArray<DeskCardItem>;
   readonly receipt: { readonly label: string; readonly decidedAt: number } | null;
-  readonly resolve: (item: DeskCardItem, label: string) => void;
+  readonly held: DeskCardItem | null;
+  readonly settle: (item: DeskCardItem, label: string) => void;
 }
 
 export function useHomeDeck(): HomeDeckState {
   const { shown, confirmationOf, resolve } = useDeskQueue();
   const { skipped } = useHomeFocus();
+  const [held, setHeld] = useState<DeskCardItem | null>(null);
   const decisions = homeDecisions(shown, skipped);
   const decided = shown.filter(isDecision).flatMap((item) => {
     const confirmation = confirmationOf(item);
@@ -51,7 +54,12 @@ export function useHomeDeck(): HomeDeckState {
   return {
     waiting: decisions.filter((item) => confirmationOf(item) === null),
     receipt: latest,
-    resolve,
+    held,
+    settle: (item, label) => {
+      setHeld(item);
+      resolve(item, label);
+      setTimeout(() => moveDeck("answered", () => setHeld(null)), DECK_HOLD_MS);
+    },
   };
 }
 
@@ -82,6 +90,7 @@ function focusByLetter(event: KeyboardEvent<HTMLElement>) {
 
 function DecisionCard(props: {
   kind: DeskCardItem["kind"];
+  settled: boolean;
   label: string;
   onShown: (card: HTMLElement) => void;
   children: ReactNode;
@@ -95,6 +104,7 @@ function DecisionCard(props: {
       tabIndex={-1}
       aria-label={props.label}
       data-nuko-decision={props.kind}
+      inert={props.settled}
       onKeyDown={focusByLetter}
       onClickCapture={(event: MouseEvent) => {
         if (event.detail === 0 || event.timeStamp - shownAt > HOME_TAP_GUARD_MS) return;
@@ -104,40 +114,6 @@ function DecisionCard(props: {
     >
       {props.children}
     </article>
-  );
-}
-
-function WaitingRow(props: { item: DeskCardItem; skipped: boolean }) {
-  const { item } = props;
-  const statement = useStatement(item);
-  return (
-    <li>
-      <button
-        type="button"
-        data-nuko-waiting-row=""
-        onClick={() => openHomeDecision(deskDecisionKey(item))}
-      >
-        <BotAvatar
-          threadId={item.bot.id}
-          choice={item.bot.botConfig?.avatar}
-          state="waiting"
-          size={24}
-        />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm text-foreground">
-            {item.kind === "proposal" ? (item.proposal?.reason ?? statement) : statement}
-          </span>
-          <span className="block truncate text-xs text-muted-foreground">{item.bot.title}</span>
-        </span>
-        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-          {props.skipped ? (
-            <T context="a decision the user put off for now">Skipped</T>
-          ) : (
-            <RelativeTime timestamp={item.since} />
-          )}
-        </span>
-      </button>
-    </li>
   );
 }
 
@@ -168,21 +144,33 @@ export function HomeDeck(props: { deck: HomeDeckState }) {
   const openThread = useOpenDeskThread();
   const machines = useMachineById();
   const { chosen, skipped } = useHomeFocus();
-  const { waiting, resolve } = props.deck;
+  const { waiting, held, settle } = props.deck;
   const focusNext = useRef(false);
   const [shown, setShown] = useState<string | null>(null);
   const find = (key: string | null) => waiting.find((item) => deskDecisionKey(item) === key);
-  const open = find(chosen) ?? find(shown) ?? waiting[0];
+  const open = held ?? find(chosen) ?? find(shown) ?? waiting[0];
   const rest = waiting.filter((item) => item !== open);
   const decision = open === undefined ? null : deskDecisionKey(open);
   if (decision !== shown) setShown(decision);
+  const moveOn = (update: () => void) => {
+    focusNext.current = true;
+    moveDeck("aside", update);
+  };
   const work = open?.worker?.title ?? open?.work?.title ?? open?.routine?.title ?? null;
   const machine =
     open === undefined || machines.size < 2
       ? undefined
       : (open.machine ?? machines.get((open.worker ?? open.bot).environmentId));
   return (
-    <div className="flex min-w-0 flex-col gap-3">
+    <div className="flex min-w-0 flex-col">
+      {open === undefined ? null : (
+        <BotLine
+          items={[open, ...rest]}
+          answered={held !== null}
+          skipped={skipped}
+          onPick={(key) => moveOn(() => openHomeDecision(key))}
+        />
+      )}
       {open === undefined || decision === null ? null : (
         <DecisionCard
           key={decision}
@@ -195,15 +183,9 @@ export function HomeDeck(props: { deck: HomeDeckState }) {
             context: "the open decision on Home, then the Bot that asks",
           })`Decision for ${{ name: open.bot.title }}`}
           kind={open.kind}
+          settled={held !== null}
         >
           <header className="flex min-w-0 items-center gap-3">
-            <BotAvatar
-              threadId={open.bot.id}
-              choice={open.bot.botConfig?.avatar}
-              state="waiting"
-              size={40}
-              live
-            />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-sm font-semibold text-foreground">
                 {open.bot.title}
@@ -223,7 +205,7 @@ export function HomeDeck(props: { deck: HomeDeckState }) {
             onOpen={openThread}
             onResolved={(label) => {
               focusNext.current = true;
-              resolve(open, label);
+              settle(open, label);
             }}
             footer={
               <>
@@ -231,11 +213,12 @@ export function HomeDeck(props: { deck: HomeDeckState }) {
                   <Button
                     size="sm"
                     variant="ghost-muted"
-                    onClick={() => {
-                      focusNext.current = true;
-                      setShown(null);
-                      skipHomeDecision(decision);
-                    }}
+                    onClick={() =>
+                      moveOn(() => {
+                        setShown(null);
+                        skipHomeDecision(decision);
+                      })
+                    }
                   >
                     <T context="button: put off a decision and see the next one">Skip for now</T>
                   </Button>
@@ -251,17 +234,6 @@ export function HomeDeck(props: { deck: HomeDeckState }) {
             }
           />
         </DecisionCard>
-      )}
-      {rest.length === 0 ? null : (
-        <ul aria-label={gt`Waiting`} className="flex flex-col">
-          {rest.map((item) => (
-            <WaitingRow
-              key={deskDecisionKey(item)}
-              item={item}
-              skipped={skipped.includes(deskDecisionKey(item))}
-            />
-          ))}
-        </ul>
       )}
     </div>
   );
