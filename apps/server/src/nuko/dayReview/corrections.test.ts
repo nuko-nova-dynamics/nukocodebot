@@ -435,3 +435,61 @@ it.effect("quotes the owner's exact words, and nothing once the message was edit
     }),
   ),
 );
+
+it.effect("reads every message when a full page ends between two sent at the same moment", () =>
+  run(
+    Effect.gen(function* () {
+      yield* chat("bot:b", [
+        ...Array.from({ length: 399 }, () => ["owner", REQUEST] as const),
+        ["owner", ANSWERED],
+        ["owner", AGAIN],
+      ]);
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE orchestration_v2_projection_messages
+        SET created_at = (SELECT created_at FROM orchestration_v2_projection_messages
+          WHERE message_id = 'bot:b-399') WHERE message_id = 'bot:b-400'`;
+      const { generate } = reads([
+        { owner: ANSWERED, kind: "asked_again", sure: 90 },
+        { owner: AGAIN, kind: "asked_again", sure: 90 },
+      ]);
+      const found = Effect.map(recorded, ([row]) => row?.frequency);
+      yield* review("bot:b", generate);
+      assert.strictEqual(yield* found, 1);
+      yield* review("bot:b", generate, 18);
+      assert.strictEqual(yield* found, 2);
+    }),
+  ),
+);
+
+it.effect("reopens a resolved weakness only for a correction made after it was resolved", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const resolveAt = (at: string) => sql`UPDATE nuko_rsi_weaknesses
+        SET status = 'resolved', updated_at = ${at}`;
+      const status = Effect.map(
+        sql<{ readonly status: string }>`SELECT status FROM nuko_rsi_weaknesses`,
+        ([row]) => row?.status,
+      );
+      yield* chat("bot:a", [
+        ["owner", ANSWERED],
+        ["owner", AGAIN],
+      ]);
+      yield* sql`UPDATE orchestration_v2_projection_messages
+        SET created_at = '2026-12-17T20:00:00.000Z' WHERE message_id = 'bot:a-1'`;
+      const { generate } = reads([
+        { owner: ANSWERED, kind: "asked_again", sure: 90 },
+        { owner: AGAIN, kind: "asked_again", sure: 90 },
+      ]);
+      yield* review("bot:a", generate);
+      yield* resolveAt("2026-12-17T21:00:00.000Z");
+      yield* review("bot:a", generate, 18);
+      assert.strictEqual(yield* status, "resolved");
+      yield* sql`DELETE FROM nuko_rsi_corrections WHERE message_id = 'bot:a-1'`;
+      yield* sql`UPDATE nuko_rsi_corrections_read SET read_until = '2026-12-17T10:15:00.000Z'`;
+      yield* resolveAt("2026-12-17T19:00:00.000Z");
+      yield* review("bot:a", generate, 19);
+      assert.strictEqual(yield* status, "open");
+    }),
+  ),
+);
