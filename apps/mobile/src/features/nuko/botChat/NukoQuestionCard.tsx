@@ -285,6 +285,7 @@ function QuestionCard(props: {
     else send({ option });
   };
   const sendAgain = () => {
+    noteAnswer(props.questionId);
     setBusy(true);
     void retry({
       environmentId: props.environmentId,
@@ -316,7 +317,7 @@ function QuestionCard(props: {
   return (
     <AnswerGuard
       request={props.questionId}
-      open={open}
+      open={canDismiss}
       className="mb-3 gap-0.5 rounded-[20px] border border-border bg-card-alt px-3 pt-3.5 pb-2"
     >
       <View className="flex-row items-start gap-2 px-1 pb-1.5">
@@ -846,6 +847,7 @@ export function useNukoAnswerFromComposer(environmentId: EnvironmentId, threadId
     if (draft.nukoAnswer?.kind !== "question" || draft.nukoAnswer.explicit !== true) return false;
     // Stale closure guard: never answer a different card or silently fall through to a message.
     if (draft.nukoAnswer.questionId !== questionId) return true;
+    noteAnswer(questionId);
     const result = await answer({
       environmentId,
       input: {

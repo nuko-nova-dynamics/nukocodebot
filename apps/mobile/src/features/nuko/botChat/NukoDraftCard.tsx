@@ -877,6 +877,7 @@ export function NukoDraftCard(props: {
       .finally(() => setBusy(false));
   };
   const sendAgain = () => {
+    noteAnswer(questionId);
     setBusy(true);
     void retry({
       environmentId: props.environmentId,
@@ -1162,13 +1163,15 @@ export function NukoDraftCard(props: {
                 {view.text}
               </Text>
             ) : null}
-            <DeliveryLine
-              view={view}
-              canOperate={canOperate}
-              busy={busy}
-              onSendAgain={sendAgain}
-              onDismiss={dismissCard}
-            />
+            <AnswerGuard request={questionId} open={view.delivery === "failed"}>
+              <DeliveryLine
+                view={view}
+                canOperate={canOperate}
+                busy={busy}
+                onSendAgain={sendAgain}
+                onDismiss={dismissCard}
+              />
+            </AnswerGuard>
           </>
         )}
       </View>

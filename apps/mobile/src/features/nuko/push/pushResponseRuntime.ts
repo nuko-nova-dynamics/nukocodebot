@@ -1,3 +1,4 @@
+import { noteAnswer } from "@t3tools/client-runtime/nuko/answer-guard";
 import * as EnvironmentConnection from "@t3tools/client-runtime/connection";
 import { subscribe } from "@t3tools/client-runtime/rpc";
 import {
@@ -140,6 +141,7 @@ export const pushResponseCommand = {
             return "offline";
           }
 
+          noteAnswer(target.requestId);
           const answer = yield* threadEnvironment.respondToApproval
             .run(atoms, {
               environmentId: target.environmentId,

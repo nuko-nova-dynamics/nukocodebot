@@ -66,6 +66,11 @@ export function NukoBotTitle(props: {
   );
 }
 
+function wakeDecision({ item, request }: HeldDecision) {
+  const id = item.questionId ?? request?.requestId;
+  if (id !== undefined) wakeRequest(id);
+}
+
 function DismissMessageAction(props: {
   readonly item: NukoNeedsYouItem<EnvironmentThreadShell>;
   readonly pane: Pane;
@@ -192,7 +197,14 @@ export function NeedsYouRow(props: {
           <NukoDecision
             held={held}
             onOpen={() => props.onSelect(opens)}
-            onShowNewer={newer === null ? null : () => setOpened(newer)}
+            onShowNewer={
+              newer === null
+                ? null
+                : () => {
+                    wakeDecision(newer);
+                    setOpened(newer);
+                  }
+            }
           />
         </View>
       ) : null}
@@ -266,8 +278,7 @@ export function NukoNeedsYou(props: {
           pane={props.pane}
           open={item.key === openKey}
           onToggle={() => {
-            const request = item.questionId ?? holdDecision(item).request?.requestId;
-            if (request !== undefined) wakeRequest(request);
+            wakeDecision(holdDecision(item));
             setOpenRow(item.key === openKey ? "none" : { key: item.key });
           }}
           onSelect={props.onSelect}

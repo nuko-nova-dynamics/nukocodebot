@@ -136,8 +136,9 @@ function RoutineApprovalCard(props: {
   const routine = live.data.routines.find((r) => r.task.id === props.event.routineId);
   const state = routineApprovalCardState(routine, props.event);
   const title = state.kind === "open" ? state.change.title : props.event.title;
+  const request = (state.kind === "open" && state.change.requestId) || props.event.routineId;
   const answer = async (approve: boolean) => {
-    noteAnswer(props.event.routineId);
+    noteAnswer(request);
     setBusy(approve ? "allow" : "notNow");
     const result = await decide({
       environmentId: props.environmentId,
@@ -186,10 +187,7 @@ function RoutineApprovalCard(props: {
                   : webhookRateLabel(state.change.webhookEveryMs, m),
             }}. Until you allow it, the routine keeps its current settings.`}
           </Text>
-          <AnswerGuard
-            request={props.event.routineId}
-            className="flex-row flex-wrap items-center gap-2 pt-1"
-          >
+          <AnswerGuard request={request} className="flex-row flex-wrap items-center gap-2 pt-1">
             <Button
               size="compact"
               tone="primary"
