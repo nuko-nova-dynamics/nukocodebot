@@ -118,6 +118,12 @@
   border-radius: 1.125rem;
 }
 
+:root[data-nuko-layout]
+  [data-chat-column]:has(> [data-chat-header] [data-nuko-bot-chat])
+  [data-timeline-row-kind="message"]:not([data-side-chat-pane] *) {
+  padding-bottom: 0;
+}
+
 /* A phone keeps room on each bubble's far side, so the two senders stay apart. */
 @media (max-width: 480px) {
   :root[data-nuko-layout]
