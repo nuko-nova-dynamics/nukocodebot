@@ -67,9 +67,8 @@ export const deferredToOwnerNote = Effect.fn("Nuko.deferredToOwnerNote")(
     const notedAt: Array<string> = [];
     for (const row of rows) {
       const message = yield* decodeMessage(row.payload_json);
-      const startedACommandWithNoNote =
-        isSlashCommandMessage(message) || hasClaudeSkillMention(message.text);
-      if (nukoIsOwnerMessage(message) && !startedACommandWithNoNote) notedAt.push(row.created_at);
+      if (nukoIsOwnerMessage(message) && !isSlashCommandMessage(message))
+        notedAt.push(row.created_at);
     }
     const oldestSearched = rows.length < OWNER_MESSAGES_SEARCHED ? "" : rows.at(-1)!.created_at;
     const heldSince = notedAt[OWNER_MESSAGES_AN_ITEM_LASTS - 1] ?? oldestSearched;

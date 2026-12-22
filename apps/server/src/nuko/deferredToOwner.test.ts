@@ -93,7 +93,8 @@ it.effect(
       const held = [message("m0", 0, "user", "Thanks."), message("m1", 1, "assistant", SIMULATORS)];
       const second = yield* turnText(...held, ...ownerTurns(2));
       assert.include(second, JSON.stringify(SIMULATORS));
-      const much = yield* turnText(...held, ...ownerTurns(6));
+      const withSkillLikeWord = message("home", 9, "user", "Is $HOME set there?");
+      const much = yield* turnText(...held, withSkillLikeWord, ...ownerTurns(5));
       assert.notInclude(much, "You put these off");
     }),
 );
