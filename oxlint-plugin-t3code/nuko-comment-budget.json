@@ -794,7 +794,7 @@
   "packages/client-runtime/src/nuko/desk.ts": 52,
   "apps/web/src/nuko/desk/DeskCard.tsx": 32,
   "apps/web/src/nuko/desk/deskDecisions.ts": 8,
-  "apps/web/src/nuko/desk/deskParts.tsx": 7,
+  "apps/web/src/nuko/desk/deskParts.tsx": 5,
   "apps/web/src/nuko/desk/DeskQuestion.tsx": 10,
   "apps/web/src/nuko/desk/useDeskBotCards.ts": 1,
   "apps/web/src/nuko/desk/useDeskQueue.tsx": 9,

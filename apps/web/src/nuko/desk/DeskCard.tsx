@@ -1,10 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { nukoDismissMessageVisit } from "@t3tools/client-runtime/nuko/bot-chain";
-import {
-  clearNukoAnswerChoice,
-  setNukoAnswerChoice,
-} from "@t3tools/client-runtime/nuko/composer-typing";
+import { clearNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing";
 import { nukoOptionLabel } from "@t3tools/client-runtime/nuko/home-brief";
 import type { ThreadPendingApproval } from "@t3tools/client-runtime/state/thread-requests";
 import {
@@ -15,7 +12,7 @@ import {
   nukoApprovalOffers,
   nukoQuestionOptions,
 } from "@t3tools/contracts";
-import { nukoOptionLetter, nukoQuestionTicks } from "@t3tools/shared/nuko/chatCards";
+import { nukoQuestionTicks } from "@t3tools/shared/nuko/chatCards";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { part, plural, T, useGT, Var } from "gt-react";
@@ -26,14 +23,14 @@ import { BotAvatar } from "~/components/bot/BotAvatar";
 import { ApprovalText } from "~/components/chat/ApprovalText";
 import { RelativeTime } from "~/components/RelativeTime";
 import { Button, InlineButton } from "~/components/ui/button";
-import { useComposerDraftStore } from "~/composerDraftStore";
+
 import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
 import {
   NukoAlwaysAllowButton,
   useNukoWorkerBot,
 } from "~/nuko/approvalRules/NukoApprovalRuleActions";
-import { DecisionOption } from "~/nuko/botUi/DecisionOption";
+
 import { botChatEnvironment } from "~/nuko/botUi/state";
 import { useEnvironmentScope, usePreparedConnection } from "~/state/session";
 import { environmentThreadDetails, threadEnvironment, useEnvironmentThread } from "~/state/threads";
@@ -46,13 +43,11 @@ import { deskPendingApproval, deskPreviewMessage } from "@t3tools/client-runtime
 import {
   ActionRow,
   Clamp,
-  DeskAnswerButton,
   type DeskCardItem as Item,
   DeskButton,
   DeskControls,
   type DeskDetails,
   type DeskOpenThread,
-  useDeskDensity,
 } from "./deskParts";
 import { DeskDecisionContext, useDeskDecision } from "./deskDecisions";
 import { DeskPendingQuestion, useDeskQuestionRequests } from "./DeskQuestion";
@@ -209,7 +204,7 @@ function DeskContent(props: { item: Item; open: boolean; approval: ThreadPending
     const { proposal } = item;
     return (
       <div className="flex flex-col gap-2">
-        <Clamp ask open={open} lines={3} className="text-sm font-semibold text-foreground">
+        <Clamp open={open} lines={3} className="text-sm font-semibold text-foreground">
           {proposal.reason}
         </Clamp>
         {proposal.added.length === 0 ? null : (
@@ -242,7 +237,7 @@ function DeskContent(props: { item: Item; open: boolean; approval: ThreadPending
   if (draft !== undefined) {
     return (
       <div className="flex flex-col gap-2">
-        <Clamp ask open={open} lines={2} className="text-sm font-semibold text-foreground">
+        <Clamp open={open} lines={2} className="text-sm font-semibold text-foreground">
           {statement}
         </Clamp>
         <div className="flex flex-col gap-1 border-s border-border ps-3">
@@ -280,7 +275,7 @@ function DeskContent(props: { item: Item; open: boolean; approval: ThreadPending
     // The request as its chat shows it: what it runs, the provider's reason, why it asks.
     return (
       <div className="flex flex-col gap-2">
-        <Clamp ask open={open} lines={3} className="text-sm font-semibold text-foreground">
+        <Clamp open={open} lines={3} className="text-sm font-semibold text-foreground">
           {item.question === undefined ? <DeskApprovalAsk approval={approval} /> : statement}
         </Clamp>
         <NukoApprovalDetails approval={approval} />
@@ -289,7 +284,7 @@ function DeskContent(props: { item: Item; open: boolean; approval: ThreadPending
   }
   return (
     <div className="flex flex-col gap-2">
-      <Clamp ask open={open} lines={3} className="text-sm font-semibold text-foreground">
+      <Clamp open={open} lines={3} className="text-sm font-semibold text-foreground">
         {statement}
       </Clamp>
       {item.approval?.detail === undefined ? null : (
@@ -325,7 +320,6 @@ function ApprovalActions(props: ActionsProps & { loaded: boolean }) {
     props.loaded;
   const respond = useAtomCommand(threadEnvironment.respondToApproval);
   const { busy, run } = useDeskDecision();
-  const focus = useDeskDensity() === "focus";
   const answer = async (decision: ProviderApprovalDecision) => {
     if (!canRespond) return;
     const sent = run(() =>
@@ -348,24 +342,24 @@ function ApprovalActions(props: ActionsProps & { loaded: boolean }) {
       details={props.details}
       primary={
         approval.yes ? (
-          <DeskAnswerButton disabled={!canRespond || busy} onClick={() => void answer("accept")}>
+          <DeskButton disabled={!canRespond || busy} onClick={() => void answer("accept")}>
             <T>Approve</T>
-          </DeskAnswerButton>
+          </DeskButton>
         ) : (
-          <DeskAnswerButton disabled={!canRespond || busy} onClick={() => void answer("decline")}>
+          <DeskButton disabled={!canRespond || busy} onClick={() => void answer("decline")}>
             <T>Decline</T>
-          </DeskAnswerButton>
+          </DeskButton>
         )
       }
       secondary={
         approval.yes && approval.no ? (
-          <DeskAnswerButton
-            variant={focus ? "outline" : "ghost-muted"}
+          <DeskButton
+            variant="ghost-muted"
             disabled={!canRespond || busy}
             onClick={() => void answer("decline")}
           >
             <T>Decline</T>
-          </DeskAnswerButton>
+          </DeskButton>
         ) : null
       }
     />
@@ -419,9 +413,7 @@ function QuestionActions(props: ActionsProps) {
     botChatEnvironment.answerQuestion.permissionAtom(bot.environmentId),
   );
   const { busy, run } = useDeskDecision();
-  const focus = useDeskDensity() === "focus";
   const [ticked, setTicked] = useState<ReadonlyArray<number>>([]);
-  const [sent, setSent] = useState<number | null>(null);
   const dismissButton = useDismissQuestion(props.item, props.onResolved);
   const botRef = botRefOf(props.item);
   const options = card === undefined ? [] : nukoQuestionOptions(card);
@@ -474,64 +466,6 @@ function QuestionActions(props: ActionsProps) {
         ? ticked.filter((picked) => picked !== index)
         : [...ticked, index].toSorted((left, right) => left - right),
     );
-  if (focus) {
-    const several = card.multiSelect === true;
-    return (
-      <ActionRow
-        details={props.details}
-        dismiss={dismissButton}
-        primary={
-          <div className="flex w-full min-w-0 flex-col items-start gap-3">
-            <div data-nuko-options="" data-sent={busy && sent !== null ? "" : undefined}>
-              {options.map((option, index) => (
-                <DecisionOption
-                  // oxlint-disable-next-line react/no-array-index-key -- an option is its place on the card
-                  key={index}
-                  letter={nukoOptionLetter(index)}
-                  label={option.label}
-                  detail={option.detail}
-                  chosen={busy && sent === index}
-                  {...(several ? { ticked: ticked.includes(index) } : {})}
-                  disabled={!canAnswer || busy}
-                  onPick={() => {
-                    if (several) return toggle(index);
-                    setSent(index);
-                    send({ option: index });
-                  }}
-                />
-              ))}
-              <DecisionOption
-                letter={nukoOptionLetter(options.length)}
-                label={gt({
-                  context: "the last choice on a Bot's question card; it moves to the message box",
-                })`Something else`}
-                muted
-                disabled={busy}
-                onPick={() => {
-                  setNukoAnswerChoice(scopedThreadKey(botRef), { kind: "card", questionId });
-                  useComposerDraftStore.getState().setNukoAnswer(botRef, {
-                    kind: "question",
-                    questionId,
-                    question: card.question,
-                    explicit: true,
-                  });
-                  props.onOpen(botRef, bot);
-                }}
-              />
-            </div>
-            {several ? (
-              <DeskAnswerButton
-                disabled={!canAnswer || busy || ticked.length === 0}
-                onClick={() => send({ options: ticked })}
-              >
-                <T>Send</T>
-              </DeskAnswerButton>
-            ) : null}
-          </div>
-        }
-      />
-    );
-  }
   if (card.multiSelect === true) {
     return (
       <ActionRow
@@ -688,18 +622,18 @@ function ProposalActions(props: ActionsProps) {
       details={props.details}
       extra={diff}
       primary={
-        <DeskAnswerButton disabled={!canDecide || busy} onClick={() => answer("update")}>
+        <DeskButton disabled={!canDecide || busy} onClick={() => answer("update")}>
           <T>Update</T>
-        </DeskAnswerButton>
+        </DeskButton>
       }
       secondary={
-        <DeskAnswerButton
+        <DeskButton
           variant="ghost-muted"
           disabled={!canDecide || busy}
           onClick={() => answer("dismiss")}
         >
           <T>Not now</T>
-        </DeskAnswerButton>
+        </DeskButton>
       }
     />
   );
@@ -776,9 +710,7 @@ function useDetails(
   rowOpen: ScopedThreadRef | null,
 ): DeskDetails {
   const gt = useGT();
-  const focus = useDeskDensity() === "focus";
-  const [opened, setOpen] = useState(false);
-  const open = focus || opened;
+  const [open, setOpen] = useState(false);
   const panelId = useId();
   const exact = exactThread(item);
   const botRef = useNukoWorkerBot(item.approval?.thread ?? exact);
@@ -824,7 +756,6 @@ function useDetails(
         </fieldset>
       </DeskControls>
     ) : null;
-  if (focus) return { open, toggle: null, panel: () => alwaysAllow };
   const panel = (extra: ReactNode) => (
     <div
       id={panelId}
@@ -863,7 +794,6 @@ function useDetails(
  */
 function DeskCardMeta(props: { item: Item; machine: string | undefined }) {
   const { bot } = props.item;
-  const avatarPx = useDeskDensity() === "compact" ? 20 : 24;
   return (
     <div className="flex min-w-0 items-center gap-2.5">
       <span className="flex shrink-0">
@@ -871,7 +801,7 @@ function DeskCardMeta(props: { item: Item; machine: string | undefined }) {
           threadId={bot.id}
           choice={bot.botConfig?.avatar}
           state={isInformational(props.item) ? "idle" : "waiting"}
-          size={avatarPx}
+          size={24}
         />
       </span>
       <span className="text-xs text-muted-foreground tabular-nums min-w-0 truncate font-medium text-foreground">
@@ -972,7 +902,6 @@ function DeskCardBody(props: {
     question === null ? rowOpens(item) : null,
   );
   const resolved = props.resolvedLabel !== null;
-  const compact = useDeskDensity() === "compact";
   return (
     <li className="group/card relative" data-nuko-desk-card={item.kind}>
       <span
@@ -984,7 +913,7 @@ function DeskCardBody(props: {
           resolved && "opacity-0",
         )}
       />
-      <div className={cn("relative", compact ? "px-3 py-3" : "px-4 py-4 md:px-6 md:py-5")}>
+      <div className="relative px-4 py-4 md:px-6 md:py-5">
         <div
           inert={resolved}
           className={cn(
@@ -993,7 +922,7 @@ function DeskCardBody(props: {
           )}
         >
           <div className="min-h-0 overflow-hidden">
-            <div className={cn("flex flex-col", compact ? "gap-3" : "gap-4")}>
+            <div className="flex flex-col gap-4">
               <DeskCardMeta item={item} machine={props.machine} />
               {question === null ? (
                 <>

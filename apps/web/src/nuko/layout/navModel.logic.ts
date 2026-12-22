@@ -8,7 +8,7 @@ export type NavTabId = "bots" | "threads" | "more";
 export const BOTS_HOME_PATH = "/bots";
 
 /** Take 4's Desk, kept as a path that leads to Bot home. */
-export const DESK_PATH = "/desk";
+const DESK_PATH = "/desk";
 
 // v2 keeps typed targets; v1's raw paths are not read back.
 export const NAV_MODE_LAST_ROUTES_STORAGE_KEY = "nuko:nav-mode-last-routes:v2";

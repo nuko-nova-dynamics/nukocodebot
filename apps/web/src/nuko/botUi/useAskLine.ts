@@ -1,14 +1,18 @@
-import type { DeskItem } from "@t3tools/client-runtime/nuko/desk";
+import { type DeskItem, deskPendingQuestion } from "@t3tools/client-runtime/nuko/desk";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { useGT } from "gt-react";
 
 import { useStatement } from "~/nuko/desk/DeskCard";
+import { useDeskQuestionRequests } from "~/nuko/desk/DeskQuestion";
 
 export function useAskLine(item: DeskItem<EnvironmentThreadShell>): string {
   const gt = useGT();
   const statement = useStatement(item);
   const title = item.worker?.title;
+  const pending = deskPendingQuestion(useDeskQuestionRequests(item)?.inputs ?? [], 0);
+  const asked = pending?.request.questions[pending.index]?.question;
   if (item.answerFailed === true || item.question !== undefined) return statement;
+  if (asked !== undefined) return asked;
   if (item.kind === "proposal") return gt`May I change my instructions?`;
   if (item.kind === "routine") return gt`Approve routine: ${{ title: item.routine?.title ?? "" }}`;
   if (item.kind === "work") return gt`Needs your input: ${{ title: item.work?.title ?? "" }}`;
