@@ -49,12 +49,20 @@ export function connectDeviceApprovalPrompts(
  */
 export function createApprovalPromptQueue<P extends { readonly pairingLinkId: string }>(
   present: (prompt: P, answer: (outcome: "done" | "retry" | "later") => void) => void,
+  whenReady: (open: () => void) => void = (open) => open(), // nuko: may hold the next one back
 ) {
   const known = new Set<string>();
   const waiting: P[] = [];
   let showing: { readonly prompt: P; dropped: boolean } | null = null;
+  let opening = false; // nuko:
   const next = () => {
-    if (showing) return;
+    if (showing || opening || waiting.length === 0) return;
+    opening = true;
+    whenReady(open);
+  };
+  // nuko: takes its prompt only now, so one dropped during the wait is not shown
+  const open = () => {
+    opening = false;
     const prompt = waiting.shift();
     if (prompt === undefined) return;
     const current = { prompt, dropped: false };

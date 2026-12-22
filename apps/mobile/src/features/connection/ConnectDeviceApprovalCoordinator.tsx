@@ -101,11 +101,19 @@ const markConnectDevicesSeen = (
     },
   })).catch(() => undefined);
 
+// nuko: an OK is a tap too, so what comes next waits for it as well
+const afterOk = (next: () => void) => () => {
+  noteAnswer("sign-in-ok", Promise.resolve(true));
+  next();
+};
+
+type Answer = (outcome: "done" | "retry" | "later") => void; // nuko:
+
 // One alert covers every host, so a device that signed in to all of them is announced once.
 // The notices still queued behind it then find nothing unseen and end without an alert.
-// nuko: never opens under a finger that just answered something
-const newDeviceNotices = createApprovalPromptQueue<NewDeviceNotice>((_notice, answer) => {
-  const open = async () => {
+// nuko: shown by the one queue below
+const showNewDevices = (answer: Answer) => {
+  void (async () => {
     const m = await getMessages();
     const seen = await loadSeenThrough();
     if (seen === null) return answer("done");
@@ -158,18 +166,17 @@ const newDeviceNotices = createApprovalPromptQueue<NewDeviceNotice>((_notice, an
       [
         {
           text: m(msg("OK")),
-          onPress: () => {
-            noteAnswer("sign-in-notice", Promise.resolve(true)); // nuko:
+          // nuko:
+          onPress: afterOk(() => {
             void markConnectDevicesSeen(notice.hosts).then(() => answer("done"));
-          },
+          }),
         },
       ],
       // Another dialog took the screen; the notice shows again on the next update.
       { onDismiss: () => answer("later") },
     );
-  };
-  whenGuardEnds(() => void open()); // nuko:
-});
+  })();
+}; // nuko:
 
 /** Devices approved by hand are already known, so only `announce` hosts that skip approval. */
 function NewConnectDeviceWatcher(props: {
@@ -200,7 +207,7 @@ function NewConnectDeviceWatcher(props: {
       }
       return;
     }
-    newDeviceNotices.offer([
+    deviceAlerts.offer([
       { pairingLinkId: `${props.environmentId}:${newest}`, environmentId: props.environmentId },
     ]);
   });
@@ -213,7 +220,7 @@ function NewConnectDeviceWatcher(props: {
     const environmentId = props.environmentId;
     return () => {
       announcedHosts.delete(environmentId);
-      newDeviceNotices.drop((notice) => notice.environmentId === environmentId);
+      deviceAlerts.drop((alert) => !("approve" in alert) && alert.environmentId === environmentId); // nuko:
     };
   }, [props.environmentId]);
 
@@ -232,8 +239,8 @@ interface QueuedApprovalPrompt extends ConnectDeviceApprovalPrompt {
 
 const watchedEnvironments = new Set<EnvironmentId>();
 
-// One queue for every host: a second Android alert would replace an unanswered first one.
-const approvalPrompts = createApprovalPromptQueue<QueuedApprovalPrompt>((prompt, answer) => {
+// nuko: shown by the one queue below
+const showApproval = (prompt: QueuedApprovalPrompt, answer: Answer) => {
   const m = prompt.resolve;
   const respond = (action: () => Promise<ApprovalAnswer>, failure: string) => () => {
     const reply = action(); // nuko:
@@ -250,7 +257,7 @@ const approvalPrompts = createApprovalPromptQueue<QueuedApprovalPrompt>((prompt,
         return Dialog.alert(
           m(msg("Request no longer waiting")),
           m(msg("It expired or was answered elsewhere.")),
-          [{ text: m(msg("OK")), onPress: () => answer("done") }],
+          [{ text: m(msg("OK")), onPress: afterOk(() => answer("done")) }], // nuko:
           { onDismiss: () => answer("done") },
         );
       }
@@ -259,33 +266,36 @@ const approvalPrompts = createApprovalPromptQueue<QueuedApprovalPrompt>((prompt,
       Dialog.alert(
         failure,
         m(msg("The request is still waiting. Try again.")),
-        [{ text: m(msg("OK")), onPress: retryIfWatched }],
+        [{ text: m(msg("OK")), onPress: afterOk(retryIfWatched) }], // nuko:
         // Another dialog took the screen; offer the request again on the next update.
         { onDismiss: () => answer("later") },
       );
     });
   };
-  // nuko: never opens under a finger that just answered something
-  whenGuardEnds(() => {
-    if (!watchedEnvironments.has(prompt.environmentId)) return answer("done"); // nuko:
-    Dialog.alert(
-      prompt.title,
-      prompt.message,
-      [
-        {
-          text: m(msg("Deny")),
-          onPress: respond(prompt.deny, m(msg("Could not deny the device"))),
-        },
-        {
-          text: m(msg("Approve")),
-          onPress: respond(prompt.approve, m(msg("Could not approve the device"))),
-        },
-      ],
-      // Another dialog took the screen; offer the request again on the next update.
-      { cancelable: false, onDismiss: () => answer("later") },
-    );
-  });
-});
+  Dialog.alert(
+    prompt.title,
+    prompt.message,
+    [
+      {
+        text: m(msg("Deny")),
+        onPress: respond(prompt.deny, m(msg("Could not deny the device"))),
+      },
+      {
+        text: m(msg("Approve")),
+        onPress: respond(prompt.approve, m(msg("Could not approve the device"))),
+      },
+    ],
+    // Another dialog took the screen; offer the request again on the next update.
+    { cancelable: false, onDismiss: () => answer("later") },
+  );
+};
+
+// One queue for every host: a second Android alert would replace an unanswered first one.
+// nuko: approvals and notices share it, and none opens under a finger that just answered something
+const deviceAlerts = createApprovalPromptQueue<QueuedApprovalPrompt | NewDeviceNotice>(
+  (alert, answer) => ("approve" in alert ? showApproval(alert, answer) : showNewDevices(answer)),
+  whenGuardEnds,
+);
 
 function EnvironmentApprovalWatcher(props: {
   readonly environmentId: EnvironmentId;
@@ -305,11 +315,11 @@ function EnvironmentApprovalWatcher(props: {
       {
         environmentLabel: props.environmentLabel,
         pairingLinks: links,
-        shownIds: approvalPrompts.known,
+        shownIds: deviceAlerts.known, // nuko:
       },
       m,
     );
-    approvalPrompts.offer(
+    deviceAlerts.offer(
       prompts.map((prompt) => ({
         ...prompt,
         resolve: m,
@@ -335,7 +345,7 @@ function EnvironmentApprovalWatcher(props: {
     watchedEnvironments.add(environmentId);
     return () => {
       watchedEnvironments.delete(environmentId);
-      approvalPrompts.drop((prompt) => prompt.environmentId === environmentId);
+      deviceAlerts.drop((alert) => "approve" in alert && alert.environmentId === environmentId); // nuko:
     };
   }, [props.environmentId]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a new request on the access stream opens a native alert

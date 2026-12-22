@@ -55,4 +55,21 @@ describe("createApprovalPromptQueue", () => {
     answers.at(-1)!("done");
     expect(shown).toEqual(["a", "a", "b"]);
   });
+
+  it("shows a request once when its host comes back while the queue waits", () => {
+    const shown: string[] = [];
+    let ready = () => {};
+    const queue = createApprovalPromptQueue<{ pairingLinkId: string }>(
+      (prompt) => shown.push(prompt.pairingLinkId),
+      (open) => {
+        ready = open;
+      },
+    );
+    queue.offer([{ pairingLinkId: "a" }]);
+    queue.drop(() => true);
+    queue.offer([{ pairingLinkId: "a" }]);
+    expect(shown).toEqual([]);
+    ready();
+    expect(shown).toEqual(["a"]);
+  });
 });
