@@ -9,6 +9,7 @@ export function useAskLine(item: DeskItem<EnvironmentThreadShell>): string {
   const statement = useDecisionStatement(item);
   const title = item.worker?.title;
   if (item.answerFailed === true || item.question !== undefined) return statement;
+  if (item.kind === "proposal") return gt`May I change my instructions?`;
   if (item.kind === "routine") return gt`Approve routine: ${{ title: item.routine?.title ?? "" }}`;
   if (item.kind === "work") return gt`Needs your input: ${{ title: item.work?.title ?? "" }}`;
   if (item.kind === "action" && item.waitingOn !== undefined)
