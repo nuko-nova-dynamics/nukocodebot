@@ -82,6 +82,15 @@ describe("the answer guard", () => {
     expect(requestSleeps("refund")).toBe(false);
   });
 
+  it("takes one answer at a time for a request, and another after a failure", async () => {
+    let fail = (_went: boolean) => {};
+    noteAnswer("migrate", new Promise((resolve) => (fail = resolve)));
+    expect(tapRequest("migrate")).toBe(false);
+    fail(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tapRequest("migrate")).toBe(true);
+  });
+
   it("ends by itself when no reply ever comes", async () => {
     showRequest("stuck");
     noteAnswer("stuck", new Promise(() => {}));

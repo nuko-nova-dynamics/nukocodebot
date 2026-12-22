@@ -6,6 +6,7 @@ export const ANSWER_GUARD_MAX_MS = 60_000;
 let awake: ReadonlySet<string> | null = null;
 let ending: ReturnType<typeof setTimeout> | undefined;
 const outstanding = new Map<string, ReturnType<typeof setTimeout>>();
+const sending = new Map<string, ReturnType<typeof setTimeout>>();
 const waking = new Map<string, ReturnType<typeof setTimeout>>();
 const shown = new Map<string, number>();
 const listeners = new Set<() => void>();
@@ -47,16 +48,22 @@ export function noteAnswer(request: string, accepted: Promise<boolean>): void {
   waking.clear();
   clearTimeout(ending);
   clearTimeout(outstanding.get(request));
-  const limit = setTimeout(() => finish(request), ANSWER_GUARD_MAX_MS);
+  const limit = setTimeout(() => {
+    sending.delete(request);
+    finish(request);
+  }, ANSWER_GUARD_MAX_MS);
   outstanding.set(request, limit);
+  sending.set(request, limit);
   change(new Set(outstanding.keys()));
   const settle = (went: boolean) => {
+    if (sending.get(request) === limit) sending.delete(request);
     if (outstanding.get(request) === limit && !(went && shown.has(request))) finish(request);
   };
   void accepted.then(settle, () => settle(false));
 }
 
 export function tapRequest(request: string): boolean {
+  if (sending.has(request)) return false;
   if (!requestSleeps(request)) return true;
   if (!waking.has(request))
     waking.set(
@@ -74,6 +81,7 @@ export function resetAnswerGuardForTests(): void {
   for (const timer of [...waking.values(), ...outstanding.values()]) clearTimeout(timer);
   waking.clear();
   outstanding.clear();
+  sending.clear();
   shown.clear();
   change(null);
 }

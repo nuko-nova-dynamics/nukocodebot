@@ -114,12 +114,15 @@ export function HostRequestsSection() {
               </Text>
             )}
             <View className="flex-row items-center justify-end gap-6">
-              {pendingId === request.requestId ? (
-                <AppActivityIndicator colorClassName="accent-clerk-foreground-muted" size="small" />
-              ) : (
-                // nuko: an added machine stays listed, so its status makes it a new request.
-                <AnswerGuard request={`${request.requestId}:${request.status}`}>
-                  {(guard) => (
+              {/* nuko: an added machine stays listed, so its status makes it a new request. */}
+              <AnswerGuard request={`${request.requestId}:${request.status}`}>
+                {(guard) =>
+                  pendingId === request.requestId ? (
+                    <AppActivityIndicator
+                      colorClassName="accent-clerk-foreground-muted"
+                      size="small"
+                    />
+                  ) : (
                     <>
                       <Pressable
                         accessibilityRole="button"
@@ -150,9 +153,9 @@ export function HostRequestsSection() {
                         </Pressable>
                       ) : null}
                     </>
-                  )}
-                </AnswerGuard>
-              )}
+                  )
+                }
+              </AnswerGuard>
             </View>
           </View>
         );

@@ -4,7 +4,8 @@ import * as NodePath from "node:path";
 import { expect, it } from "vite-plus/test";
 
 const SOURCE = NodePath.resolve(import.meta.dirname, "../..");
-const ANSWERS = /^(answer|approve|decide|decline|deny|dismiss|reject|resolve|respond)/;
+const ANSWERS =
+  /^(threadHandoffEnvironment\.(start|cancel)$|(\w+\.)*(answer|approve|decide|decline|deny|dismiss|reject|resolve|respond))/;
 const COMMAND = /useAtomCommand\(\s*([\w.]+)/g;
 const GUARD = /\b(useAnswerGuard|AnswerGuard|noteReply)\b/;
 
@@ -14,8 +15,11 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
   "features/nuko/NukoBotOpenWorkSection.tsx":
     "dismisses a line of finished or stalled work, nothing runs",
   "features/nuko/home/NukoDecision.tsx": "PendingApprovalCard holds the guard",
+  "features/projects/AddProjectScreen.tsx": "a move the owner started",
   "features/settings/SettingsProviderAccountsRouteScreen.tsx": "a sign-in form the owner opened",
   "features/threads/ChildThreadApprovals.tsx": "PendingApprovalCard holds the guard",
+  "features/threads/ThreadHandoffCard.tsx": "stops a move already under way",
+  "features/threads/ThreadHandoffSheet.tsx": "a sheet the owner opened",
   "state/use-selected-thread-requests.ts": "its cards hold the guard",
 };
 
@@ -25,9 +29,7 @@ const answering = NodeFS.readdirSync(SOURCE, { recursive: true, encoding: "utf8"
     file: file.replaceAll("\\", "/"),
     text: NodeFS.readFileSync(NodePath.join(SOURCE, file), "utf8"),
   }))
-  .filter(({ text }) =>
-    [...text.matchAll(COMMAND)].some((match) => ANSWERS.test(match[1]!.split(".").at(-1)!)),
-  );
+  .filter(({ text }) => [...text.matchAll(COMMAND)].some((match) => ANSWERS.test(match[1]!)));
 
 it("guards every control that answers a request against a late second tap", () => {
   const open = answering

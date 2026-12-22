@@ -57,14 +57,14 @@ function useResolveAwayPause(environmentId: EnvironmentId) {
 }
 
 function AwayPauseActions(props: {
-  readonly environmentId: EnvironmentId;
+  readonly request: string;
   readonly busy: boolean;
   readonly keepLabel: string;
   readonly onResume: () => Promise<boolean>;
   readonly onKeep: () => Promise<boolean>;
 }) {
   const gt = useGT();
-  const guard = useAnswerGuard(`away-pause:${props.environmentId}`);
+  const guard = useAnswerGuard(props.request);
   return (
     <View className={cn("flex-row flex-wrap gap-2", guard.dimmed)}>
       <Button
@@ -117,7 +117,7 @@ export function NukoAwayPauseNotice(props: { readonly environmentId: Environment
       </Text>
       {canOperate ? (
         <AwayPauseActions
-          environmentId={props.environmentId}
+          request={`away-pause:${props.environmentId}`}
           busy={busy}
           keepLabel={gt`Keep them paused`}
           onResume={() => run("resume")}
@@ -154,7 +154,7 @@ export function AwayPausedRoutinesCard(props: {
       </View>
       {canOperate ? (
         <AwayPauseActions
-          environmentId={props.environmentId}
+          request={`away-pause:${props.environmentId}:${props.botThreadId}`}
           busy={busy}
           keepLabel={gt`Keep paused`}
           onResume={() => run("resume", props.botThreadId)}
