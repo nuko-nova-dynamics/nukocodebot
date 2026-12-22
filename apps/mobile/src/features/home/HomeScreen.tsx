@@ -141,6 +141,7 @@ import {
 import { buildHomeBots } from "../bots/homeBots";
 import { HomeBotSection } from "../bots/HomeBotSection";
 import { nukoHome } from "../nuko/home/NukoThreadsSection"; // nuko:
+import { NukoOutOfSight, nukoListMoved } from "../nuko/home/OutOfSight"; // nuko:
 import { useNukoHomeMode } from "../nuko/layout/nukoLayout"; // nuko:
 
 interface HomeScreenProps {
@@ -374,6 +375,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const hasSearchQuery = props.searchQuery.trim().length > 0;
   const handleListScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     onFabScroll?.(event);
+    nukoListMoved(); // nuko:
     // A shrinking result list clamps the offset; keep the pre-search position for the list's remount.
     if (!hasSearchQuery) {
       workspace?.recordScrollOffset(
@@ -1217,6 +1219,8 @@ export function HomeScreen(props: HomeScreenProps) {
               />
             </GestureDetector>
           </SwipeableScrollGateProvider>
+          {/* nuko: */}
+          <NukoOutOfSight top={contentTopInset} bottom={listPaddingBottom} />
           {recentSearchesOverlay}
         </View>
       </ScreenContent>

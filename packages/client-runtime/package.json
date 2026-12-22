@@ -1016,6 +1016,10 @@
       "types": "./src/nuko/answerReading.ts",
       "default": "./src/nuko/answerReading.ts"
     },
+    "./nuko/lost-machines": {
+      "types": "./src/nuko/lostMachines.ts",
+      "default": "./src/nuko/lostMachines.ts"
+    },
     "./nuko/next-bot": {
       "types": "./src/nuko/nextBot.ts",
       "default": "./src/nuko/nextBot.ts"

@@ -358,6 +358,7 @@ import { useNukoLoadTurnStart } from "../nuko/chat/useNukoLoadTurnStart"; // nuk
 import { nukoBubbleMarkdown, nukoTintedBubble } from "../nuko/chat/bubbleTint"; // nuko:
 import { nukoBotRows } from "../nuko/chat/nukoBotRows"; // nuko:
 import { NukoBotBubble } from "../nuko/chat/NukoBotBubble"; // nuko:
+import { useNukoLayout } from "../nuko/layout/nukoLayout"; // nuko:
 import { nukoRowViewAmount, useNukoFeed } from "../nuko/chat/NukoMessageSeen"; // nuko:
 import { NukoChatBarBackdrop } from "../nuko/chat/NukoChatBarBackdrop"; // nuko:
 import {
@@ -3791,6 +3792,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     isBot,
   ); // nuko:
   const botFoldedQuestionIds = useBotFoldedQuestionIds(props.environmentId, props.threadId, isBot);
+  const nukoAsksInChat = useNukoLayout().layout === "conversations"; // nuko:
   const botFeedInput: BotFeedInput | null =
     bot === null || threadShell === null
       ? null
@@ -3801,6 +3803,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           chatRunIds: botChatRunIds,
           finalAnswerOnlyRunIds: botFinalAnswerOnlyRunIds, // nuko:
           foldedQuestionIds: botFoldedQuestionIds,
+          asksInChat: nukoAsksInChat, // nuko:
           developerView: props.botDeveloperView === true,
           awaitingUser: threadShell.hasPendingApprovals || threadShell.hasPendingUserInput,
           greeting:
@@ -3981,7 +3984,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     [androidButtonSize, androidIconSize],
   );
   const screenColor = theme["--color-screen"];
-  const userBubbleColor = nukoTintedBubble(bot, theme); // nuko: the Bot's color in its chat
+  const userBubbleColor = nukoTintedBubble(bot, theme, nukoAsksInChat); // nuko: the Bot's color in its chat
   const openSkillInstructions = (path: string) => {
     void Haptics.selectionAsync();
     navigation.navigate("ThreadFile", {
@@ -4614,7 +4617,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       </MarkdownImageAvailableWidthContext>
     ) : null;
   };
-  const markdownStyles = nukoBubbleMarkdown(bot, useMarkdownStyles(), theme); // nuko:
+  const markdownStyles = nukoBubbleMarkdown(bot, useMarkdownStyles(), theme, nukoAsksInChat); // nuko:
   const renderReasoning: RenderReasoning = (text, options) => (
     <AssistantMarkdownContent
       markdown={text}
@@ -5604,6 +5607,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           {nukoRenderFeedEntry(info, {
             // nuko: a Bot's chat as a messaging app
             nukoFeed,
+            nukoAsksInChat,
             m,
             bot,
             onOpenPeerChat: bot === null ? undefined : onOpenPeerChat,

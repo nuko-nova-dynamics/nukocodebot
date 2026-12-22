@@ -143,6 +143,7 @@ export interface BotFeedInput {
   readonly finalAnswerOnlyRunIds?: ReadonlySet<string>;
   /** Question ids whose drawn card lies above the loaded rows. */
   readonly foldedQuestionIds?: ReadonlySet<string>;
+  readonly asksInChat?: boolean;
   /** When true, surfaces background Nuko/system activity and its replies clearly marked for debugging. */
   readonly developerView?: boolean;
 }
@@ -716,9 +717,12 @@ export function createBotFeedDeriver() {
     });
     // nuko: a card already displays the question, selected option(s), and any typed answer; fold
     // its delivery user message whenever its card is drawn in this thread (in-feed or earlier).
-    const drawnQuestionIds = new Set<string>(input.foldedQuestionIds);
+    const drawnQuestionIds = new Set<string>(input.asksInChat ? [] : input.foldedQuestionIds);
+    const lastAnswerIds = new Map<string | null, string>();
     for (const entry of feed) {
-      if (entry.type !== "activity-group") continue;
+      if (entry.type === "message")
+        lastAnswerIds.set(nukoQuestionAnswerQuestionId(entry.message.id), entry.message.id);
+      if (input.asksInChat || entry.type !== "activity-group") continue;
       for (const activity of entry.activities) {
         const action = nukoBotActionOf(activity.projectedItem.item);
         if (action?.kind === "question") drawnQuestionIds.add(action.questionId);
@@ -796,7 +800,8 @@ export function createBotFeedDeriver() {
             humanJoinedRuns.add(message.runId);
           }
           const answerQuestionId = nukoQuestionAnswerQuestionId(message.id);
-          if (answerQuestionId !== null && drawnQuestionIds.has(answerQuestionId)) {
+          const sentAgain = input.asksInChat && lastAnswerIds.get(answerQuestionId) !== message.id;
+          if (answerQuestionId !== null && (drawnQuestionIds.has(answerQuestionId) || sentAgain)) {
             const item = message.projectedItem?.item;
             const hasDivider =
               item?.type === "user_message" &&

@@ -4,6 +4,7 @@ import {
   type EnvironmentId,
   type NukoBotDraft,
   type NukoBotDraftMailState,
+  type NukoBotQuestion,
   type NukoBotQuestionAnswer,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -16,6 +17,7 @@ import {
   nukoDraftAddressKey,
   nukoDraftSendBlock,
   nukoDraftSplitAddresses,
+  nukoDraftWithTyped,
   nukoDraftWithEdit,
   type NukoDraftCardView,
   type NukoDraftEdit,
@@ -36,11 +38,13 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../../components/ui/AppText";
+import { Button } from "../../../components/ui/Button";
 import { SheetHeader } from "../../../components/ui/SheetHeader";
 import { cn } from "../../../lib/cn";
 import { scopedThreadKey } from "../../../lib/scopedEntities";
 import { useEnvironmentQuery } from "../../../state/query";
 import { useAtomCommand } from "../../../state/use-atom-command";
+import { useNukoLayout } from "../layout/nukoLayout";
 import { useAnswerGuard } from "../useAnswerGuard";
 import { botChatEnvironment } from "./botChatState";
 import {
@@ -491,6 +495,24 @@ function MailLine(props: {
   }
 }
 
+export function NukoMailOutcome(props: { readonly question: NukoBotQuestion }) {
+  const { draft } = props.question;
+  if (draft === undefined) return null;
+  const view = nukoDraftCardView(props.question, draft);
+  if (view.status !== "sent" || view.mail === null || view.mail.state === "sent") return null;
+  const problem = view.mail.state === "failed" || view.mail.state === "unsure";
+  return (
+    <Text
+      className={cn(
+        "mx-2 mb-2 text-sm",
+        problem ? "text-warning-foreground" : "text-foreground-muted",
+      )}
+    >
+      <MailLine mail={view.mail} from={view.draft.mail?.from.address ?? ""} edited={view.edited} />
+    </Text>
+  );
+}
+
 function DeliveryLine(props: {
   readonly view: Extract<NukoDraftCardView, { delivery: unknown }>;
   readonly canOperate: boolean;
@@ -659,8 +681,11 @@ export function NukoDraftCard(props: {
   /** Above the message box: the room the stack of cards has there. */
   readonly composerMaxHeight?: DerivedValue<number>;
   readonly wholeBody?: boolean;
+  readonly bare?: boolean;
+  readonly onAnswered?: ((label: string) => void) | undefined;
 }) {
   const gt = useGT();
+  const botsFirst = useNukoLayout().layout === "conversations";
   const placement: NukoDraftCardPlacement =
     props.composerMaxHeight === undefined ? "feed" : "composer";
   const footerHeight = useSharedValue(FOOTER_GUESS);
@@ -694,7 +719,13 @@ export function NukoDraftCard(props: {
   // Null until the owner edits: the card shows, and Send sends, the draft as it stands, even when the
   // stored draft arrives after the card first drew.
   const { questionId } = props;
-  const { edit: edited, files: changedFiles, reply: replyText } = useDraftWork(questionId);
+  const {
+    edit: edited,
+    files: changedFiles,
+    recipients: typed,
+    reply: replyText,
+    busy,
+  } = useDraftWork(questionId);
   const setEdited = (next: NukoDraftEdit) => changeDraftWork(questionId, () => ({ edit: next }));
   const setFiles = (
     change: (current: ReadonlyArray<NukoDraftCardFile> | null) => ReadonlyArray<NukoDraftCardFile>,
@@ -709,6 +740,9 @@ export function NukoDraftCard(props: {
           ...baseEdit,
           mail: {
             ...baseEdit.mail,
+            to: nukoDraftWithTyped(baseEdit.mail.to, typed.to),
+            cc: nukoDraftWithTyped(baseEdit.mail.cc, typed.cc),
+            bcc: nukoDraftWithTyped(baseEdit.mail.bcc, typed.bcc),
             attachments: files.flatMap((file) =>
               file.status === "ready" ? [file.attachment] : [],
             ),
@@ -718,7 +752,7 @@ export function NukoDraftCard(props: {
   // A file that did not upload would be left out silently: Send waits until he removes it.
   const failedFile = files.some((file) => file.status === "failed");
   const [editing, setEditing] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const setBusy = (next: boolean) => changeDraftWork(questionId, () => ({ busy: next }));
   const [error, setError] = useState<string | null>(null);
   const [replying, setReplying] = useState(false);
   const [replyError, setReplyError] = useState<string | null>(null);
@@ -732,7 +766,7 @@ export function NukoDraftCard(props: {
 
   const answering = useRef(false);
   const reply = (picked: NukoBotQuestionAnswer) => {
-    if (answering.current) return;
+    if (answering.current || busy) return;
     answering.current = true;
     setBusy(true);
     setError(null);
@@ -748,6 +782,13 @@ export function NukoDraftCard(props: {
       .then((result) => {
         const accepted = result._tag === "Success" && result.value.accepted;
         if (accepted) {
+          props.onAnswered?.(
+            picked === NUKO_DRAFT_DISCARD_ANSWER
+              ? gt({ context: "receipt: the owner discarded a Bot's draft" })`Discarded`
+              : gt({
+                  context: "receipt: the owner approved a Bot's draft to its recipient",
+                })`Approved to send to ${{ to: draft.to }}`,
+          );
           clearDraftWork(questionId);
           clearNukoAnswerChoice(
             scopedThreadKey(props.environmentId, props.botThreadId),
@@ -913,6 +954,10 @@ export function NukoDraftCard(props: {
   const shown: NukoBotDraft =
     view.status === "sent" ? view.draft : open ? nukoDraftWithEdit(draft, edit) : draft;
   const struck = view.status === "discarded" || view.status === "closed";
+  const bigSend = botsFirst && placement === "feed";
+  const sendLabel = gt({
+    context: "button on a Bot's email or message draft card: approve and send it as shown",
+  })`Send`;
   const sendDisabled = !canOperate || busy || block !== null || uploading || failedFile;
   const shownFiles: ReadonlyArray<NukoDraftCardFile> = open
     ? files
@@ -932,11 +977,17 @@ export function NukoDraftCard(props: {
               context: "a Bot's message draft card",
             })`Message draft: ${{ question: props.question }}`
       }
-      className="mb-3 gap-2 rounded-[20px] border border-border bg-card-alt px-3 pt-3.5 pb-2"
+      className={cn(
+        props.bare
+          ? "gap-3"
+          : botsFirst
+            ? "mb-3 gap-3 rounded-[26px] border border-border bg-card p-3.5"
+            : "mb-3 gap-2 rounded-[20px] border border-border bg-card-alt px-3 pt-3.5 pb-2",
+      )}
     >
       <DraftPreview maxHeight={props.composerMaxHeight} footerHeight={footerHeight}>
         <View className="flex-row items-start gap-2 px-1">
-          <View className="pt-0.5">
+          <View className={props.bare ? "hidden" : "pt-0.5"}>
             <SymbolView
               name={email ? "envelope" : "bubble.left"}
               size={15}
@@ -944,7 +995,13 @@ export function NukoDraftCard(props: {
               type="monochrome"
             />
           </View>
-          <Text selectable className="min-w-0 flex-1 font-t3-bold text-[15px] text-foreground">
+          <Text
+            selectable
+            className={cn(
+              "min-w-0 flex-1 font-t3-bold text-foreground",
+              props.bare ? "text-xl" : botsFirst ? "text-lg" : "text-[15px]",
+            )}
+          >
             {props.question}
           </Text>
         </View>
@@ -1033,6 +1090,17 @@ export function NukoDraftCard(props: {
                 </T>
               </Text>
             ) : null}
+            {bigSend ? (
+              <Button
+                fullWidth
+                tone="primary"
+                label={sendLabel}
+                loading={busy}
+                disabled={sendDisabled && !busy}
+                accessibilityHint={guard.hint}
+                onPress={() => guard.press(() => reply(nukoDraftSendAnswer(draft, edit)))}
+              />
+            ) : null}
             {/* Above the message box the buttons keep to one row, so the footer always fits. */}
             <View
               className={cn(
@@ -1116,6 +1184,7 @@ export function NukoDraftCard(props: {
                 accessibilityHint={guard.hint}
                 onPress={() => guard.press(() => reply(nukoDraftSendAnswer(draft, edit)))}
                 className={cn(
+                  bigSend && "hidden",
                   "ms-3 min-h-11 shrink justify-center rounded-xl bg-primary px-4 active:opacity-70",
                   sendDisabled && "opacity-40",
                 )}
@@ -1136,7 +1205,7 @@ export function NukoDraftCard(props: {
               botThreadId={props.botThreadId}
               questionId={props.questionId}
               draft={draft}
-              edit={edit}
+              edit={baseEdit}
               files={files}
               block={block}
               onChange={setEdited}

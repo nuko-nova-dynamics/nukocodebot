@@ -98,6 +98,19 @@ export function nukoDraftSplitAddresses(text: string): {
   return { addresses, rest: rest.join(", ") };
 }
 
+export function nukoDraftWithTyped(
+  addresses: ReadonlyArray<string>,
+  text: string,
+): ReadonlyArray<string> {
+  const { addresses: typed, rest } = nukoDraftSplitAddresses(text);
+  const taken = new Set(addresses.map(nukoDraftAddressKey));
+  return [
+    ...addresses,
+    ...typed.filter((address) => !taken.has(nukoDraftAddressKey(address))),
+    ...(rest === "" ? [] : [rest]),
+  ];
+}
+
 const TO_LINE_MAX = 480;
 
 /** The one-line `to` of an email the server sends, for apps that show only it. */

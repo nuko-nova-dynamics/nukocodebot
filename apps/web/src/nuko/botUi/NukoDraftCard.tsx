@@ -23,12 +23,11 @@ import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
 import {
   NUKO_DRAFT_DISCARD_ANSWER,
-  nukoDraftAddressKey,
   nukoDraftCardView,
   nukoDraftEditOf,
   nukoDraftSendAnswer,
   nukoDraftSendBlock,
-  nukoDraftSplitAddresses,
+  nukoDraftWithTyped,
   type NukoDraftCardView,
   type NukoDraftEdit,
   type NukoDraftMailEdit,
@@ -226,16 +225,6 @@ function SentMailRows(props: { mail: NukoBotDraftMail; struck: boolean }) {
 
 let addedFiles = 0;
 
-function withTyped(addresses: ReadonlyArray<string>, text: string): ReadonlyArray<string> {
-  const { addresses: typed, rest } = nukoDraftSplitAddresses(text);
-  const taken = new Set(addresses.map(nukoDraftAddressKey));
-  return [
-    ...addresses,
-    ...typed.filter((address) => !taken.has(nukoDraftAddressKey(address))),
-    ...(rest === "" ? [] : [rest]),
-  ];
-}
-
 const botFiles = (draft: NukoBotDraft): NukoDraftCardFile[] =>
   (draft.mail?.attachments ?? []).map((attachment, index) => ({
     key: `bot-${index}`,
@@ -326,9 +315,9 @@ export function NukoDraftCard(props: {
       ? undefined
       : {
           ...edit.mail,
-          to: withTyped(edit.mail.to, typed.to),
-          cc: withTyped(edit.mail.cc, typed.cc),
-          bcc: withTyped(edit.mail.bcc, typed.bcc),
+          to: nukoDraftWithTyped(edit.mail.to, typed.to),
+          cc: nukoDraftWithTyped(edit.mail.cc, typed.cc),
+          bcc: nukoDraftWithTyped(edit.mail.bcc, typed.bcc),
           attachments: files.flatMap((file) => (file.status === "ready" ? [file.attachment] : [])),
         };
   const current: NukoDraftEdit = mail === undefined ? edit : { ...edit, mail };

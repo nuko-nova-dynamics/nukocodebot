@@ -286,6 +286,8 @@ import {
   useNukoAnswerTarget,
 } from "../nuko/botChat/NukoQuestionCard"; // nuko:
 import { useNukoComposerQuote } from "../nuko/chat/nukoComposerQuote"; // nuko:
+import { NukoChatAsks } from "../nuko/chat/NukoChatAsks"; // nuko:
+import { useNukoLayout } from "../nuko/layout/nukoLayout"; // nuko:
 import { nukoFeedHoldsSentMessage } from "../nuko/chat/sentMessageId"; // nuko:
 import { threadOpens } from "../../state/threadOpens";
 import { McpServerIconsProvider } from "./McpServerIconsContext";
@@ -1646,6 +1648,9 @@ function ThreadDetailBody(
       : (appAtomRegistry.get(
           environmentThreadDetails.pendingRequestsAtom(props.selectedThreadDetailRef),
         )?.approvals ?? []);
+  // nuko: Bots first shows what a Bot needs inside the conversation.
+  const nukoAsksInChat =
+    useNukoLayout().layout === "conversations" && nukoIsBot(props.selectedThread, true);
   // nuko: the question card typed words answer, if any.
   const nukoAnswerTarget = useNukoAnswerTarget(
     props.environmentId,
@@ -1950,6 +1955,11 @@ function ThreadDetailBody(
     statusLines,
     footer: props.missingWorkspace ? (
       <MissingWorkspaceCard thread={props.selectedThread} workspace={props.missingWorkspace} />
+    ) : nukoAsksInChat ? ( // nuko: what the Bot needs, as its latest messages
+      <NukoChatAsks
+        key={selectedThreadKey}
+        botRef={scopeThreadRef(props.environmentId, props.selectedThread.id)}
+      />
     ) : null,
     worktreeSetup: props.worktreeSetup,
     preparingWorktree:
@@ -2226,7 +2236,7 @@ function ThreadDetailBody(
                     />
                     <BotWorkerRequests
                       botRef={
-                        props.selectedThread.botConfig != null
+                        props.selectedThread.botConfig != null && !nukoAsksInChat // nuko:
                           ? props.selectedThreadDetailRef
                           : null
                       }
@@ -2456,7 +2466,7 @@ function ThreadDetailBody(
                         nukoIsBot(props.selectedThread, true) ? nukoCards.slotStyle : undefined
                       }
                     >
-                      {nukoIsBot(props.selectedThread, true) ? (
+                      {nukoIsBot(props.selectedThread, true) && !nukoAsksInChat ? (
                         // nuko: question cards whose place in the chat was never saved
                         <NukoComposerQuestionCards
                           environmentId={props.environmentId}

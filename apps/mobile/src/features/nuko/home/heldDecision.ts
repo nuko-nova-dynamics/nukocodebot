@@ -16,21 +16,24 @@ export interface HeldDecision {
   readonly id: string;
 }
 
-export function holdDecision(item: Item): HeldDecision {
-  if (item.kind === "approval") {
-    const waiting = item.worker ?? item.bot;
-    const requestId =
-      item.approval?.requestId ?? item.requestId ?? waiting.source.pendingRuntimeRequest?.id;
-    if (requestId !== undefined)
-      return {
-        item,
-        request: {
-          thread: item.approval?.thread ?? scopeThreadRef(waiting.environmentId, waiting.id),
-          requestId,
-        },
-        id: `request:${requestId}`,
+export function heldRequest(
+  item: Omit<Item, "kind"> & { readonly kind: string },
+): HeldRequest | null {
+  if (item.kind !== "approval") return null;
+  const waiting = item.worker ?? item.bot;
+  const requestId =
+    item.approval?.requestId ?? item.requestId ?? waiting.source.pendingRuntimeRequest?.id;
+  return requestId === undefined
+    ? null
+    : {
+        thread: item.approval?.thread ?? scopeThreadRef(waiting.environmentId, waiting.id),
+        requestId,
       };
-  }
+}
+
+export function holdDecision(item: Item): HeldDecision {
+  const request = heldRequest(item);
+  if (request !== null) return { item, request, id: `request:${request.requestId}` };
   return {
     item,
     request: null,

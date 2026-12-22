@@ -109,7 +109,12 @@ const mocks = vi.hoisted(() => {
   };
 });
 
+vi.mock("../../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ themeAppearance: "light" }),
+}));
+vi.mock("../layout/nukoLayout", () => ({ useNukoLayout: () => ({ layout: "classic" }) }));
 vi.mock("react-native", () => ({
+  ActivityIndicator: () => null,
   Platform: { OS: "ios" },
   useWindowDimensions: () => ({ width: 320, height: 600, fontScale: 1 }),
   View: (p: {
@@ -155,6 +160,8 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("react-native-reanimated", () => ({
   default: { View: (p: { children?: ReactNode }) => <div>{p.children}</div> },
+  ReduceMotion: { System: "system" },
+  ZoomIn: { duration: () => ({ reduceMotion: () => undefined }) },
   useAnimatedStyle: () => ({}),
   useDerivedValue: () => ({ value: 0 }),
   useSharedValue: <T,>(initial: T) => ({ value: initial, set: () => {} }),

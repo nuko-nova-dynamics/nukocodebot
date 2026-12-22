@@ -56,3 +56,24 @@ export function nukoMoveBotToGroup<T>(input: {
     stamp,
   );
 }
+
+export function nukoChiefFirst<T>(
+  roster: NukoRoster<T>,
+  isChief: (bot: T) => boolean,
+): NukoRoster<T> {
+  const shown = [
+    ...roster.pinned,
+    ...roster.sections.flatMap((section) => section.entries),
+    ...roster.unassigned,
+  ];
+  const chief = shown.find((entry) => isChief(entry.bot));
+  if (chief === undefined) return roster;
+  const others = (entries: NukoRoster<T>["pinned"]) =>
+    entries.filter((entry) => entry.key !== chief.key);
+  return {
+    pinned: [chief, ...others(roster.pinned)],
+    sections: roster.sections.map((section) => ({ ...section, entries: others(section.entries) })),
+    unassigned: others(roster.unassigned),
+    hidden: roster.hidden,
+  };
+}
