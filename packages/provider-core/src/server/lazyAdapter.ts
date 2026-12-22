@@ -257,7 +257,8 @@ export const makeLazyProviderTextGeneration = Effect.fn("ProviderTextGeneration.
         Effect.flatMap(resolve("generateReviewGuide"), (service) =>
           service.generateReviewGuide(input),
         ),
-    } satisfies Required<ProviderTextGeneration>;
+    } satisfies Required<ProviderTextGeneration>; // nuko:
+    // nuko:
     return {
       ...operations,
       ...(options.nukoIsolation === "toolFree" ? { generateStandbySummary } : {}),
