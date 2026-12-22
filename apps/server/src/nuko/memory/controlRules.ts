@@ -775,17 +775,23 @@ export function isClaimSuppressedByControlRules(
 }
 
 const DATE_OR_REFERENCE =
-  /\b\d{4}-\d{2}-\d{2}\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2}(?:st|nd|rd|th)?\b|\b\d{1,2} (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\b\d{1,2}:\d{2}\b|\b(?:19|20)\d{2}\b|#\d+|\b(?:pr|v|version|build|run) ?\d[\d.]*/giu;
+  /\b\d{4}-\d{2}-\d{2}\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2}(?:st|nd|rd|th)?\b|\b\d{1,2} (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\b\d{1,2}:\d{2}\b|(?<![$€£]\s?)\b(?:19|20)\d{2}\b(?!\s?(?:dollars|euros|usd|eur)\b)|#\d+|\b(?:pr|v|version|build|run) ?\d[\d.]*/giu;
 
 const VERSIONED_NAME = /\b(?=[^\s,;"']*\d)[a-z][a-z0-9.]*(?:[-_/][a-z0-9.]*[a-z0-9])+/giu;
 
 const versionedNames = (text: string) =>
   (text.match(VERSIONED_NAME) ?? []).map((name) => name.toLowerCase());
 
-const splitValues = (text: string) => ({
-  dates: (text.match(DATE_OR_REFERENCE) ?? []).map((date) => date.toLowerCase()),
-  amounts: (text.replace(DATE_OR_REFERENCE, " ").match(/\d+(?:[.,:]\d+)*/gu) ?? []).map(String),
-});
+const plainAmounts = (text: string) =>
+  text.replace(/(\d),(?=\d{3}\b)/gu, "$1").replace(/(\d)\.00\b/gu, "$1");
+
+const splitValues = (text: string) => {
+  const plain = plainAmounts(text);
+  return {
+    dates: (plain.match(DATE_OR_REFERENCE) ?? []).map((date) => date.toLowerCase()),
+    amounts: (plain.replace(DATE_OR_REFERENCE, " ").match(/\d+(?:[.,:]\d+)*/gu) ?? []).map(String),
+  };
+};
 
 const statesAnotherValue = (rule: MemoryControlRule, text: string): boolean => {
   const forgotten = splitValues(stripMemoryEnvelope(rule.rawClaim));
@@ -798,14 +804,19 @@ const statesAnotherValue = (rule: MemoryControlRule, text: string): boolean => {
   );
 };
 
+const NUMBER_TOKEN = /^[\d.,:%$#]+$/u;
 const LONG_CLAIM_CHARS = 400;
 
 const couldMatch = (rule: MemoryControlRule, lowered: string, normalized: string): boolean => {
-  if (rule.normalizedClaim.includes(normalized)) return true;
+  if (rule.normalizedClaim.includes(normalized) || normalized.includes(rule.normalizedClaim)) {
+    return true;
+  }
   const tokens = rule.topicTokens;
   const enough =
     rule.normalizedClaim.length > LONG_CLAIM_CHARS ? 2 : Math.max(2, Math.ceil(tokens.length / 3));
-  const shared = tokens.filter((token) => lowered.includes(token)).length;
+  const shared = tokens.filter(
+    (token) => NUMBER_TOKEN.test(token) || lowered.includes(token) || normalized.includes(token),
+  ).length;
   return shared >= Math.min(enough, tokens.length);
 };
 
@@ -823,11 +834,18 @@ export function isHiddenFromSearch(
     if (matchesControlRule(rule, text, scope, undefined, nowMs)) return true;
     if (rule.mode !== "forget" || statesAnotherValue(rule, text)) return false;
     if (!versionedNames(rule.rawClaim).every((name) => lowered.includes(name))) return false;
-    const words = rule.topicTokens.filter((token) => !/^[\d.,:%$#]+$/u.test(token));
-    const topicTokens = words.length >= 2 ? words : rule.topicTokens;
+    const words = rule.topicTokens.filter((token) => !NUMBER_TOKEN.test(token));
+    const topicTokens =
+      words.length >= 2 ? words : [...words, ...splitValues(rule.rawClaim).amounts];
     return (
       topicTokens.length >= 2 &&
-      matchesControlRule({ ...rule, mode: "withhold", topicTokens }, text, scope, undefined, nowMs)
+      matchesControlRule(
+        { ...rule, mode: "withhold", topicTokens },
+        plainAmounts(text),
+        scope,
+        undefined,
+        nowMs,
+      )
     );
   });
 }

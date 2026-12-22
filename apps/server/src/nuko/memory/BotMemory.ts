@@ -450,9 +450,9 @@ export function make(
     const everyRule = [...rulesByBot.values()].flat();
     const isVisible = (match: RecallResult["matches"][number]) =>
       !isHiddenFromSearch(
-        match.bot === undefined
-          ? everyRule
-          : [caller, match.bot].flatMap((id) => rulesByBot.get(id) ?? []),
+        match.memory === "own" && match.bot !== undefined
+          ? [caller, match.bot].flatMap((id) => rulesByBot.get(id) ?? [])
+          : everyRule,
         match.text,
         match.scope,
         answeredAt,

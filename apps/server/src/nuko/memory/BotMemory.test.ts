@@ -429,8 +429,14 @@ it.live("keeps every copy of what a Bot forgot out of the chief's search", () =>
     hindsight.texts.set("acme", [forgotten]);
     hindsight.texts.set("team", [forgotten, "The Acme launch is in Miami."]);
     hindsight.texts.set("other", []);
-    hindsight.texts.set("old", []);
-    const memory = BotMemory.make({ hindsight: hindsight.config }, (caller) =>
+    hindsight.texts.set("old", [forgotten]);
+    const config = hindsight.configure({
+      NUKO_HINDSIGHT_BOT_BANKS: JSON.stringify({
+        [threadId]: { own: "acme" },
+        [otherId]: { own: "other", archives: ["old"] },
+      }),
+    });
+    const memory = BotMemory.make({ hindsight: config }, (caller) =>
       Effect.succeed(caller === otherId ? chief : bot),
     );
     yield* addMemoryControlRule({ botThreadId: threadId, mode: "forget", claim: forgotten });

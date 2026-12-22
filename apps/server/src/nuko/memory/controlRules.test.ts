@@ -136,14 +136,14 @@ describe("Unified Memory Control Rules (MemCtrl + Faithful Forget Tombstones)", 
         const forget = (claim: string) =>
           addMemoryControlRule({ botThreadId: ThreadId.make("bot-search"), mode: "forget", claim });
         const budget = yield* forget("The Acme launch budget is $900.");
-        const salary = yield* forget("Salary: 90000");
+        const salary = yield* forget("Salary: $90,000");
         const model = yield* forget("Alpha workers use the free model relay/alpha-ember-1.1-free.");
         const hidden = (rule: typeof budget, text: string) =>
           isHiddenFromSearch([rule], text, undefined, Date.parse("2026-12-22T12:00:00Z"));
 
         expect(hidden(budget, "Acme launch budget: $900, next review in 2 weeks.")).toBe(true);
         expect(hidden(budget, "On 2026-12-01 the Acme launch budget was agreed.")).toBe(true);
-        expect(hidden(budget, "The Acme launch budget is $1,200.")).toBe(false);
+        expect(hidden(budget, "The Acme launch budget is $2000.")).toBe(false);
         expect(hidden(salary, "Salary is 90000 since March 2024.")).toBe(true);
         expect(hidden(salary, "Salary is 95000 since March 2024.")).toBe(false);
         expect(
