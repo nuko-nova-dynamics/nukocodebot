@@ -31,6 +31,7 @@ import { setNukoOwner, swapNukoOwner } from "../owner.ts";
 import { TEST_OWNER } from "../testOwner.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { readHonchoConfig, readMemoryConfig } from "./config.ts";
+import { addMemoryControlRule, resetMemoryControlStoreForTest } from "./controlRules.ts";
 import { recordMemoryExpiry, resetMemoryExpiriesForTest } from "./expiries.ts";
 import { isoDayEndMs } from "./hygiene.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
@@ -44,6 +45,7 @@ import { makeSteerObserver, makeTurnMemory, nukoTurnPrompt } from "./turnMemory.
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 afterEach(() => {
+  resetMemoryControlStoreForTest();
   resetRetiredObservationsForTest();
 });
 const threadId = ThreadId.make("bot-acme");
@@ -417,6 +419,73 @@ it.live("lets the chief, and only the chief, recall another bot's own bank", () 
       matches: [own("Acme first"), own("Acme second")],
       unavailable: [],
     });
+  }),
+);
+
+it.live("keeps every copy of what a Bot forgot out of the chief's search", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    const forgotten = "The Acme launch budget is $900.";
+    hindsight.texts.set("acme", [forgotten]);
+    hindsight.texts.set("team", [forgotten, "The Acme launch is in Miami."]);
+    hindsight.texts.set("other", []);
+    hindsight.texts.set("old", [forgotten]);
+    const config = hindsight.configure({
+      NUKO_HINDSIGHT_BOT_BANKS: JSON.stringify({
+        [threadId]: { own: "acme" },
+        [otherId]: { own: "other", archives: ["old"] },
+      }),
+    });
+    const memory = BotMemory.make({ hindsight: config }, (caller) =>
+      Effect.succeed(caller === otherId ? chief : bot),
+    );
+    yield* addMemoryControlRule({ botThreadId: threadId, mode: "forget", claim: forgotten });
+
+    expect((yield* memory.recall(otherId, "Acme launch")).matches).toEqual([
+      shared("The Acme launch is in Miami."),
+    ]);
+    expect((yield* memory.recall(otherId, "Acme launch", threadId)).matches).toEqual([]);
+
+    hindsight.texts.set("other", [forgotten]);
+    expect((yield* memory.recall(otherId, "Acme launch")).matches).toContainEqual(
+      own(forgotten, otherId),
+    );
+
+    const outdated = `${forgotten} (until 2020-01-01)`;
+    hindsight.texts.set("acme", [outdated]);
+    hindsight.texts.set("other", ["The old venue is booked. (until 2020-01-01)", outdated]);
+    expect((yield* memory.recall(otherId, "Acme launch")).matches).toContainEqual(
+      expect.objectContaining({ ...own(outdated, otherId), stale: "ended" }),
+    );
+
+    yield* addMemoryControlRule({
+      botThreadId: threadId,
+      mode: "forget",
+      claim: "The upload worker is live.",
+    });
+    hindsight.texts.set("acme", [
+      { text: "The upload worker is not yet set up.", mentioned_at: "2026-01-01T00:00:00Z" },
+      { text: "The upload worker is live.", mentioned_at: "2026-01-02T00:00:00Z" },
+    ]);
+    const worker = yield* memory.recall(threadId, "upload worker", undefined, {
+      includeStale: false,
+    });
+    expect(worker.matches.filter(({ text }) => text.includes("upload worker"))).toEqual([]);
+
+    yield* addMemoryControlRule({
+      botThreadId: threadId,
+      mode: "forget",
+      claim: "Use the work browser profile.",
+      scope: { service: "gmail" },
+    });
+    hindsight.texts.set("acme", [
+      "For YouTube, use the work browser profile.",
+      "For Gmail billing, use the work browser profile.",
+    ]);
+    const { matches } = yield* memory.recall(threadId, "Which browser profile?");
+    const texts = matches.map(({ text }) => text);
+    expect(texts).toContain("For YouTube, use the work browser profile.");
+    expect(texts).not.toContain("For Gmail billing, use the work browser profile.");
   }),
 );
 

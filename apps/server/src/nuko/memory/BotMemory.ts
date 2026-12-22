@@ -57,6 +57,7 @@ import {
   type MemoryScope,
   parseScopedMemory,
   resolveForgetQuote,
+  sourceScopeCoveredByTarget,
 } from "./scope.ts";
 import { restoreRetiredObservations } from "./retiredObservations.ts";
 import { holdsSecret } from "./secrets.ts";
@@ -439,6 +440,31 @@ export function make(
     );
     // An earlier engine can finish just before its fact ages out. Rank at the shared finish.
     const settledAt = yield* Clock.currentTimeMillis;
+    const rulesByBot = new Map(
+      [...new Set([caller, ...scope.own])].map((id) => [
+        id,
+        options?.includeControlSuppressed === true
+          ? []
+          : listActiveControlRules(id, { modes: ["forget", "withhold"], nowMs: settledAt }),
+      ]),
+    );
+    const everyRule = [...rulesByBot.values()].flat();
+    const isVisible = (match: RecallResult["matches"][number]) => {
+      const rules =
+        match.memory === "own" && match.bot !== undefined
+          ? [caller, match.bot].flatMap((id) => rulesByBot.get(id) ?? [])
+          : everyRule;
+      const inferred = evaluateMemoryScope(match.text, query);
+      const scope = inferred.status === "unscoped" ? match.scope : inferred.scope;
+      return !rules.some((rule) =>
+        isClaimSuppressedByControlRules(
+          [rule],
+          match.text,
+          scope !== undefined && sourceScopeCoveredByTarget(scope, rule.scope) ? rule.scope : scope,
+          settledAt,
+        ),
+      );
+    };
     const merged = mergeRecalls(
       recalls.map((recall) => ({
         ...recall,
@@ -460,7 +486,7 @@ export function make(
         ),
       })),
       "all",
-      undefined,
+      isVisible,
       settledAt,
     );
     const annotated = merged.matches.map(
@@ -488,32 +514,11 @@ export function make(
         };
       },
     );
-    const activeControlRules =
-      options?.includeControlSuppressed === true
-        ? []
-        : listActiveControlRules(caller, {
-            modes: ["forget", "withhold"],
-            nowMs: settledAt,
-          });
-    const visibleAnnotated =
-      activeControlRules.length === 0
-        ? annotated
-        : annotated.filter(
-            (match) =>
-              !isClaimSuppressedByControlRules(
-                activeControlRules,
-                match.text,
-                match.scope,
-                settledAt,
-              ),
-          );
     // Keep applicable current lines ahead of out-of-scope current lines, and stale lines last.
     const orderedAll = [
-      ...visibleAnnotated.filter((m) => m.stale === undefined && m.applicable !== false),
-      ...visibleAnnotated.filter((m) => m.stale === undefined && m.applicable === false),
-      ...(options?.includeStale === false
-        ? []
-        : visibleAnnotated.filter((m) => m.stale !== undefined)),
+      ...annotated.filter((m) => m.stale === undefined && m.applicable !== false),
+      ...annotated.filter((m) => m.stale === undefined && m.applicable === false),
+      ...(options?.includeStale === false ? [] : annotated.filter((m) => m.stale !== undefined)),
     ];
     const limit = Math.max(1, Math.min(MAX_RECALL_LIMIT, options?.limit ?? DEFAULT_RECALL_LIMIT));
     const maxChars = Math.max(
