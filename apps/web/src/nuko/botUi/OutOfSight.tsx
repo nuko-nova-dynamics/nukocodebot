@@ -17,6 +17,7 @@ import { useAskLine } from "./useAskLine";
 type Side = "above" | "below";
 
 const EDGE_PX = 52;
+const STACKED_FACE_PX = 38;
 
 const rowOf = (scroller: Element, key: string) =>
   scroller.querySelector<HTMLElement>(`[data-nuko-bot-key="${CSS.escape(key)}"]`);
@@ -27,26 +28,40 @@ function scrollerOf(element: Element | null): HTMLElement | null {
   return null;
 }
 
-function sideOf(list: HTMLElement, row: HTMLElement): Side | null {
+function sideOf(
+  list: HTMLElement,
+  row: HTMLElement,
+  covered: Readonly<Record<Side, number>>,
+): Side | null {
   const box = list.getBoundingClientRect();
   const rect = row.getBoundingClientRect();
   const middle = rect.top + rect.height / 2 - box.top;
-  if (list.scrollTop > 0 && middle < EDGE_PX) return "above";
+  if (list.scrollTop > 0 && middle < covered.above) return "above";
   const more = list.scrollHeight - list.clientHeight - list.scrollTop > 1;
-  return more && middle > list.clientHeight - EDGE_PX ? "below" : null;
+  return more && middle > list.clientHeight - covered.below ? "below" : null;
 }
 
-function useOutOfSight(keys: ReadonlyArray<string>) {
+function useOutOfSight(keys: ReadonlyArray<string>, stacks: boolean) {
   const mark = useRef<HTMLSpanElement>(null);
   const [scroller, setScroller] = useState<HTMLElement | null>(null);
   const [seen, setSeen] = useState("{}");
   const measure = useStableCallback(() => {
     if (scroller === null) return;
     const sides: Record<string, Side> = {};
-    for (const key of keys) {
-      const row = rowOf(scroller, key);
-      const side = row === null ? null : sideOf(scroller, row);
-      if (side !== null) sides[key] = side;
+    for (let faces = -1; Object.keys(sides).length > faces;) {
+      const known = Object.values(sides);
+      faces = known.length;
+      const covers = (side: Side) =>
+        Math.max(
+          EDGE_PX,
+          stacks ? known.filter((other) => other === side).length * STACKED_FACE_PX : 0,
+        );
+      const covered = { above: covers("above"), below: covers("below") };
+      for (const key of keys) {
+        const row = rowOf(scroller, key);
+        const side = row === null ? null : sideOf(scroller, row, covered);
+        if (side !== null) sides[key] ??= side;
+      }
     }
     setSeen(JSON.stringify(sides));
   });
@@ -141,7 +156,7 @@ export function OutOfSight(props: {
 }) {
   const stopped = new Map(props.stopped.map((bot) => [botKeyOf(bot), bot] as const));
   const waiting = props.order.filter((key) => props.asks.has(key) || stopped.has(key));
-  const { mark, scroller, sides } = useOutOfSight(waiting);
+  const { mark, scroller, sides } = useOutOfSight(waiting, props.column === true);
   const edge = (side: Side) => {
     const keys = waiting.filter((key) => sides[key] === side);
     if (keys.length === 0 || scroller?.parentElement == null) return null;

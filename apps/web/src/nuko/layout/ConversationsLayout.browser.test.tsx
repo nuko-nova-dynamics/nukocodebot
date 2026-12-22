@@ -824,7 +824,8 @@ describe("Bots-first layout", () => {
     const chord = "{ControlOrMeta>}{Enter}{/ControlOrMeta}";
     const elsewhere = document.createElement("div");
     elsewhere.innerHTML = `<div data-side-chat-pane><div data-chat-column><div data-chat-composer-stack>
-      <div contenteditable="true">For the worker</div></div></div></div><button>In a dialog</button>`;
+      <div contenteditable="true">For the worker</div></div></div></div><button>In a dialog</button>
+      <div data-nuko-bot-key="renamed"><input value="Scout" /></div>`;
     document.body.append(elsewhere);
     const takesTheKey = (target: Element) =>
       !target.dispatchEvent(
@@ -835,7 +836,7 @@ describe("Bots-first layout", () => {
           cancelable: true,
         }),
       );
-    for (const target of elsewhere.querySelectorAll("[contenteditable], button"))
+    for (const target of elsewhere.querySelectorAll("[contenteditable], button, input"))
       expect(takesTheKey(target)).toBe(false);
     expect(
       takesTheKey(document.querySelector("[data-chat-composer-stack] [contenteditable]")!),

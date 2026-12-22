@@ -87,14 +87,18 @@ function NextBot(props: { readonly chat: ScopedThreadRef; readonly asks: Readonl
 
 function isThisChats(target: EventTarget | null, bar: HTMLElement | null) {
   if (!(target instanceof HTMLElement) || bar === null) return false;
+  if (
+    target.matches("input, textarea, select, [contenteditable=true]") &&
+    !target.matches("[data-chat-composer-stack] [contenteditable=true]")
+  )
+    return false;
   if (target === target.ownerDocument.body || target.closest("[data-nuko-bot-key]") !== null)
     return true;
   const column = target.closest("[data-chat-column]");
-  if (column === null || column !== bar.closest("[data-chat-column]")) return false;
-  if (target.closest("[data-side-chat-pane]") !== null) return false;
   return (
-    !target.matches("input, textarea, select, [contenteditable=true]") ||
-    target.matches("[data-chat-composer-stack] [contenteditable=true]")
+    column !== null &&
+    column === bar.closest("[data-chat-column]") &&
+    target.closest("[data-side-chat-pane]") === null
   );
 }
 
