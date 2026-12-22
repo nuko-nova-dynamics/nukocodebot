@@ -164,9 +164,8 @@ it.effect("reaches the owner's first message to a Bot", () =>
   }),
 );
 
-const run = Effect.fn("run")(function* (id: string, status: string, continues?: string) {
+const run = Effect.fn("run")(function* (id: string, status: string, payload = "{}") {
   const sql = yield* SqlClient.SqlClient;
-  const payload = continues === undefined ? "{}" : `{"restartContinuationOfRunId":"${continues}"}`;
   yield* sql`INSERT INTO orchestration_v2_projection_runs
     (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
     VALUES (${id}, ${threadId}, (SELECT COUNT(*) FROM orchestration_v2_projection_runs), 'opencode',
@@ -230,10 +229,34 @@ it.effect("never brings back an answer to something private, even after a restar
       assert.notInclude(yield* noteAfter(asked, rule), "You put these off", asked);
       const resumed = rule.pipe(
         Effect.andThen(run("run:ask", "interrupted")),
-        Effect.andThen(run("run:resumed", "completed", "run:ask")),
+        Effect.andThen(run("run:resumed", "completed", '{"restartContinuationOfRunId":"run:ask"}')),
       );
       const text = yield* noteAfter(asked, resumed, "run:resumed");
       assert.notInclude(text, "You put these off", `${asked} (resumed)`);
     }
+  }),
+);
+
+it.effect("never brings back a wake that also reported on a turn it did not record", () =>
+  Effect.gen(function* () {
+    const wake = Effect.andThen(
+      run("run:ask", "completed"),
+      run(
+        "run:wake",
+        "completed",
+        '{"backgroundContinuationOfRunId":"run:ask","nukoMixedOriginWake":true}',
+      ),
+    );
+    const resumed = Effect.andThen(
+      wake,
+      run("run:resumed", "completed", '{"restartContinuationOfRunId":"run:wake"}'),
+    );
+    assert.notInclude(yield* noteAfter("Any news?", wake, "run:wake"), "You put these off");
+    assert.notInclude(yield* noteAfter("Any news?", resumed, "run:resumed"), "You put these off");
+    const oneOrigin = Effect.andThen(
+      run("run:ask", "completed"),
+      run("run:wake", "completed", '{"backgroundContinuationOfRunId":"run:ask"}'),
+    );
+    assert.include(yield* noteAfter("Any news?", oneOrigin, "run:wake"), "You put these off");
   }),
 );

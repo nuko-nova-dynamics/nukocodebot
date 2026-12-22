@@ -81,10 +81,15 @@ const askedInTurn = (sql: SqlClient.SqlClient) => {
       SELECT ${continued} FROM orchestration_v2_projection_runs r
       JOIN turn ON r.run_id = turn.run_id WHERE ${continued} IS NOT NULL
     )
-    SELECT json_group_array(json_object(
-      'id', a.message_id, 'text', json_extract(a.payload_json, '$.text')))
-    FROM orchestration_v2_projection_messages a
-    WHERE a.role = 'user' AND a.run_id IN (SELECT run_id FROM turn)
+    SELECT CASE WHEN EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_runs r JOIN turn ON r.run_id = turn.run_id
+      WHERE json_extract(r.payload_json, '$.nukoMixedOriginWake') = 1
+    ) THEN NULL ELSE (
+      SELECT json_group_array(json_object(
+        'id', a.message_id, 'text', json_extract(a.payload_json, '$.text')))
+      FROM orchestration_v2_projection_messages a
+      WHERE a.role = 'user' AND a.run_id IN (SELECT run_id FROM turn)
+    ) END
   )`;
 };
 
@@ -114,7 +119,7 @@ export const deferredToOwnerNote = Effect.fn("Nuko.deferredToOwnerNote")(
     const replies = yield* sql<{
       readonly message_id: string;
       readonly text: string;
-      readonly asked: string;
+      readonly asked: string | null;
     }>`
       SELECT message_id, json_extract(payload_json, '$.text') AS text, ${askedInTurn(sql)} AS asked
       FROM orchestration_v2_projection_messages m
@@ -135,6 +140,8 @@ export const deferredToOwnerNote = Effect.fn("Nuko.deferredToOwnerNote")(
       isMessageSuppressedByControlRules(rules, id, text, undefined, nowMs);
     for (const { message_id, text, asked } of replies) {
       if (isMessageSuppressedByControlRules(rules, message_id, text, undefined, nowMs)) continue;
+      const someSourceIsUnknown = asked === null;
+      if (someSourceIsUnknown) continue;
       const askedWith = yield* decodeAsked(asked);
       if (askedWith.some((question) => isPrivate(question.id, question.text ?? ""))) continue;
       for (const item of deferredLines(text, owner.name)) {
