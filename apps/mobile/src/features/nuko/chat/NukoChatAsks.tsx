@@ -1,3 +1,4 @@
+import { useAtomMount } from "@effect/atom-react";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import type { DeskItem } from "@t3tools/client-runtime/nuko/desk";
 import type { HomeFailure } from "@t3tools/client-runtime/nuko/home-brief";
@@ -13,7 +14,9 @@ import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { Button } from "../../../components/ui/Button";
 import { scopedThreadKey } from "../../../lib/scopedEntities";
+import { environmentThreads } from "../../../state/threads";
 import { BotAvatar } from "../../bots/BotAvatar";
+import { botChatEnvironment } from "../botChat/botChatState";
 import { NukoDecisionBody, nukoDecidesInPlace } from "../home/NukoDecision";
 import { EASE_OUT, SETTLE } from "../home/settle";
 import { useDecisionStatement } from "../home/useDecisionStatement";
@@ -168,6 +171,10 @@ function NextBot(props: { readonly item: Item; readonly onOpen: (thread: Shell) 
   const gt = useGT();
   const { bot } = props.item;
   const statement = useDecisionStatement(props.item);
+  useAtomMount(environmentThreads.stateAtom(bot.environmentId, bot.id));
+  useAtomMount(
+    botChatEnvironment.live({ environmentId: bot.environmentId, input: { threadId: bot.id } }),
+  );
   return (
     <Animated.View layout={SETTLE} entering={FOLLOW} className="mt-3 mb-1 items-center">
       <Pressable
