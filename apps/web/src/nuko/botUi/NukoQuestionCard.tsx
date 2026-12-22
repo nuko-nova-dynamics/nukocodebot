@@ -5,6 +5,7 @@ import {
   type EnvironmentId,
   NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
   type NukoBotChatEvent,
+  type NukoBotQuestion,
   type NukoBotQuestionAnswer,
   type NukoBotQuestionOption,
   type ThreadId,
@@ -182,6 +183,9 @@ export function NukoQuestionCard(props: {
   );
 }
 
+const answerIsInChat = (question: NukoBotQuestion | undefined) =>
+  question?.delivery === "sent" || question?.delivery === "delivered";
+
 function QuestionCard(props: {
   environmentId: EnvironmentId;
   botThreadId: ThreadId;
@@ -307,7 +311,7 @@ function QuestionCard(props: {
     conversations &&
     view.status === "answered" &&
     view.answeredBy === null &&
-    view.delivery !== "failed";
+    answerIsInChat(question);
   if (toldInChat) return null;
   return (
     <div
@@ -500,7 +504,7 @@ export function NukoComposerQuestionCards(props: {
   ).data;
   const conversations = useNukoConversations();
   const cards = nukoComposerQuestions(state?.questions).filter(
-    (card) => !conversations || card.status === "open" || card.delivery === "failed",
+    (card) => !conversations || card.status === "open" || !answerIsInChat(card),
   );
   if (cards.length === 0) return null;
   return (

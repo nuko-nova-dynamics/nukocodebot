@@ -307,12 +307,7 @@ export function DeskPendingQuestion(props: {
           </p>
         )}
       </div>
-      <ActionRow
-        details={details}
-        primary={primary}
-        {...(back === null ? {} : { secondary: back })}
-        secondary={dismissButton}
-      />
+      <ActionRow details={details} primary={primary} secondary={back ?? dismissButton} />
     </div>
   );
 }

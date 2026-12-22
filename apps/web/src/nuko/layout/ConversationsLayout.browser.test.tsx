@@ -848,6 +848,73 @@ describe("Bots-first layout", () => {
     await expect.element(card.getByText("Answered: Strict schemas (Recommended)")).toBeVisible();
   });
 
+  it("goes back to a worker's first question from its second", async () => {
+    using _style = useStylesheet();
+    const scout = { ...threadWithHistory("bot-scout", 1), title: "Scout", botConfig: BOT };
+    const asking = botAskingThread("worker-asking");
+    const worker = {
+      ...asking,
+      botConfig: undefined,
+      workerOf: ThreadId.make("bot-scout"),
+      items: asking.items.map((item) =>
+        item.type === "user_input_request"
+          ? {
+              ...item,
+              questions: item.questions.flatMap((question) => [
+                question,
+                { ...question, id: "second", question: "Which table goes first?" },
+              ]),
+            }
+          : item,
+      ),
+    };
+    using _env = installFakeEnvironment([scout, worker], { acceptCommands: true });
+    using _layout = useLayout("conversations");
+    await page.viewport(1280, 900);
+    const { screen } = await openApp(`/${ENVIRONMENT_ID}/bot-scout`);
+    await using _screen = screen;
+
+    const card = page.getByRole("list", { name: "Needs you" });
+    await userEvent.click(card.getByRole("button", { name: /Strict schemas/ }));
+    await expect.element(card.getByText("Which table goes first?")).toBeVisible();
+    await userEvent.click(card.getByRole("button", { name: "Back" }));
+    await expect.element(card.getByText(QUESTION)).toBeVisible();
+  });
+
+  it("says in the Bot's row and chat that its worker on another computer waits", async () => {
+    using _style = useStylesheet();
+    const scout = {
+      ...threadWithHistory("bot-scout", 1),
+      title: "Scout",
+      botConfig: {
+        ...BOT,
+        openWork: [
+          {
+            id: "far",
+            title: "Sort the invoices",
+            threadId: ThreadId.make("far-worker"),
+            environmentId: EnvironmentId.make("far-computer"),
+            machine: "Workshop PC",
+            state: "needsInput" as const,
+            startedAt: "2026-01-01T00:00:00.000Z",
+            changedAt: "2026-01-01T00:00:00.000Z",
+          },
+        ],
+      },
+    };
+    using _env = installFakeEnvironment([botThread(), scout]);
+    using _layout = useLayout("conversations");
+    await page.viewport(1280, 900);
+    const { screen } = await openApp(`/${ENVIRONMENT_ID}/bot-layout`);
+    await using _screen = screen;
+
+    const row = page.getByRole("button", { name: /^Scout/ });
+    await expect.element(row.getByText("Needs your input: Sort the invoices")).toBeVisible();
+    await userEvent.click(row);
+    const card = page.getByRole("list", { name: "Needs you" });
+    await expect.element(card.getByText(/Sort the invoices/).first()).toBeVisible();
+  });
+
   it("shows an approval's push hooks and reason in the chat before it can be approved", async () => {
     using _style = useStylesheet();
     using _env = installFakeEnvironment([botApprovingThread()], { acceptCommands: true });

@@ -6,7 +6,7 @@ import { Atom } from "effect/reactivity";
 import type { ReactNode } from "react";
 
 import { useSidebar } from "~/components/ui/sidebar";
-import { proposalNeedsYouItems } from "@t3tools/client-runtime/nuko/desk";
+import { buildDeskQueue, proposalNeedsYouItems } from "@t3tools/client-runtime/nuko/desk";
 import { useNukoNeedsYouItems } from "~/nuko/NukoSidebar";
 import { environmentThreadShells } from "~/state/threads";
 import { ConversationsTabBar } from "./ConversationsTabBar";
@@ -35,9 +35,11 @@ export function NukoNeedsYouScope(props: { children: ReactNode }) {
   const groups = groupBots(shells);
   const needsYou = useNukoNeedsYouItems(groups);
   const proposals = proposalNeedsYouItems(groups.bots, useNukoProposalsWaiting(groups.bots));
-  const items = [...needsYou, ...proposals].toSorted((left, right) =>
-    right.since.localeCompare(left.since),
-  );
+  const items = buildDeskQueue({
+    items: [...needsYou, ...proposals],
+    groups,
+    shellByKey: new Map(shells.map((shell) => [botKeyOf(shell), shell])),
+  });
   const decisions = items.filter(isDecision);
   return (
     <NeedsYouContext
