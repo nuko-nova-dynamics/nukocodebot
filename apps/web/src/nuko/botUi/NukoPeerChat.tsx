@@ -29,6 +29,7 @@ import ChatMarkdown from "~/components/ChatMarkdown";
 import { TimelineRowCtx, type TimelineRow } from "~/components/chat/timelineRowContext";
 import { Button } from "~/components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
 import { useQuietThreadShell, useThreadVisibleTurnItems } from "~/state/entities";
 import { formatDayAwareTimestamp } from "~/timestampFormat";
@@ -551,6 +552,7 @@ export function NukoPeerChatOverlay(props: {
   );
 
   const { anchorMessageId, onClose } = props;
+  const view = useOwnerWindow();
   const activePeerKey = activeConversation?.peer.key;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to window Escape keydown while the Bot-to-Bot overlay is mounted
@@ -561,9 +563,9 @@ export function NukoPeerChatOverlay(props: {
         onClose();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+    view.addEventListener("keydown", onKeyDown);
+    return () => view.removeEventListener("keydown", onKeyDown);
+  }, [onClose, view]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- aligns the DOM scroll position to the clicked exchange message or latest message when switching peer conversations
   useEffect(() => {

@@ -41,6 +41,7 @@ import { useEnvironmentQuery } from "../../../state/query";
 import { serverEnvironment } from "../../../state/server";
 import { readEnvironmentScope } from "../../../state/session";
 import { useAtomCommand } from "../../../state/use-atom-command";
+import { useAnswerGuard } from "../useAnswerGuard";
 import { AwayPausedRoutinesCard } from "./awayPause";
 import { alertOnFailure } from "./routineFailure";
 import { RoutineEditor } from "./RoutineEditor";
@@ -739,6 +740,7 @@ export function PendingRoutineChange(props: {
   const m = useMessages();
   const locale = useLocale();
   const { change, environmentId } = props;
+  const guard = useAnswerGuard(change.requestId ?? props.taskId);
   const projects = useProjects();
   const [deciding, setDeciding] = useState(false);
   const decide = useAtomCommand(routineEnvironment.decide, {
@@ -761,7 +763,8 @@ export function PendingRoutineChange(props: {
       : webhookRateLabel(change.webhookEveryMs, m);
 
   const answer = async (approve: boolean) => {
-    if (deciding || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
+    if (deciding || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
+      return false;
     setDeciding(true);
     const result = await decide({
       environmentId,
@@ -773,6 +776,7 @@ export function PendingRoutineChange(props: {
     });
     setDeciding(false);
     alertOnFailure(approve ? gt`Could not approve routine` : gt`Could not decline routine`, result);
+    return result;
   };
 
   return (
@@ -793,19 +797,21 @@ export function PendingRoutineChange(props: {
             : gt`${{ trigger }} · ${{ project: projectLabel }} · Paused`}
         </Text>
       </View>
-      <View className="flex-row gap-2">
+      <View className={cn("flex-row gap-2", guard.dimmed)}>
         <Button
           size="compact"
           label={gt`Approve`}
           disabled={!props.canDecide || deciding}
-          onPress={() => void answer(true)}
+          accessibilityHint={guard.hint}
+          onPress={() => guard.press(() => answer(true))}
         />
         <Button
           size="compact"
           tone="secondary"
           label={gt`Decline`}
           disabled={!props.canDecide || deciding}
-          onPress={() => void answer(false)}
+          accessibilityHint={guard.hint}
+          onPress={() => guard.press(() => answer(false))}
         />
       </View>
     </View>

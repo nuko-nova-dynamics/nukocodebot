@@ -1,10 +1,12 @@
 import { EnvironmentId, type ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
+import { createPortal } from "react-dom";
 import { expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, render } from "../../../test/render";
 import { RightPanelSheet } from "../../components/RightPanelSheet";
 import { HiddenThreadContext } from "../../components/chat/backgroundThread";
+import { OwnerWindowContext } from "../../lib/ownerWindow";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 
 const mocks = vi.hoisted(() => ({
@@ -105,6 +107,38 @@ it("reports presence on focus, clears on blur/idle/unmount, ignores programmatic
   }
 
   expect(calls()).toEqual([id, null, id, id, id, null, id, null]);
+});
+
+it("follows the pop-out its chat is drawn in, also when coming back to it after idling", async () => {
+  resetEnv();
+  using _timers = fakeTimers();
+  using _main = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const popout = window.open("about:blank", "", "popup")!;
+  using focus = vi.spyOn(popout.document, "hasFocus").mockReturnValue(false);
+  const id = threadRef.threadId;
+  {
+    await using _screen = await render(
+      <AppAtomRegistryProvider>
+        <OwnerWindowContext value={popout}>
+          {createPortal(<NukoDesktopPresence threadRef={threadRef} />, popout.document.body)}
+        </OwnerWindowContext>
+      </AppAtomRegistryProvider>,
+    );
+    window.dispatchEvent(new Event("pointerdown"));
+    window.dispatchEvent(new Event("focus"));
+    expect(calls()).toEqual([]);
+
+    focus.mockReturnValue(true);
+    popout.dispatchEvent(new Event("focus"));
+    vi.advanceTimersByTime(30_000);
+    expect(calls().every((call) => call === id)).toBe(true);
+    vi.advanceTimersByTime(30_000);
+    expect(calls().at(-1)).toBe(null);
+
+    popout.dispatchEvent(new Event("focus"));
+    expect(calls().at(-1)).toBe(id);
+  }
+  popout.close();
 });
 
 it("clears presence when covered by maximized right panel, HiddenThreadContext, or RightPanelSheet, and restores when uncovered", async () => {

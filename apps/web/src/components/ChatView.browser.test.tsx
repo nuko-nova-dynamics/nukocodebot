@@ -804,6 +804,35 @@ it("/fork from the command menu leaves a draft with an image alone, as sending /
   await expect.element(page.getByRole("img", { name: "shot.png" })).toBeVisible();
 });
 
+// nuko: the phone's worker strip needs the main window's sidebar, which a pop-out does not have.
+it("a Bot's chat opens in a thread pop-out", async () => {
+  const thread = {
+    ...threadWithHistory("bot-popout", 1),
+    title: "Nico",
+    botConfig: { enabled: true as const, muteChildren: false },
+  };
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+
+  expect(await openThreadPopout(threadRef, () => import("./threadPopoutChat"))).toBe(true);
+  const popout = threadPopoutWindow(threadRef)!.document;
+  await vi.waitFor(() => {
+    expect(popout.body.textContent).toContain(`Answer 0 for ${thread.id}.`);
+    expect(popout.querySelector('button[type="submit"]')).not.toBeNull();
+  });
+  expect(document.body.textContent).toContain("This thread is in its own window");
+});
+
 it("/side in a thread pop-out starts nothing and keeps the draft", async () => {
   const thread = threadWithHistory("side-popout", 1);
   const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);

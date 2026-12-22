@@ -4438,7 +4438,7 @@ export default function ChatView(props: ChatViewProps) {
             />
           </header>
         )}
-        {isBotThread && activeThreadRef && !embedded ? (
+        {isBotThread && activeThreadRef && !embedded && !poppedOut ? (
           <NukoPhoneWorkerStrip threadRef={activeThreadRef} /> // nuko: a phone's worker cards
         ) : null}
 
