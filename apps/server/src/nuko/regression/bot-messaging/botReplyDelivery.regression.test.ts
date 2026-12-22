@@ -868,6 +868,24 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
   });
 
   // Regression for #215
+  it.effect("#215 marks an answer whole only when nobody else asked in the turn", () => {
+    const pushed: Array<NukoLinkedBotReply> = [];
+    const text = "**Launch film:** Use the second box.\n\nAlex, your account is ready.";
+    return withLinkedSender(
+      Effect.gen(function* () {
+        yield* reply(world({ messages: [fromLinked(), answer(text)] }).threads);
+        const alexToo = { ...fromOwner, id: "message-owner-steer" };
+        yield* reply(world({ messages: [fromLinked(), alexToo, answer(text)] }).threads);
+        assert.deepStrictEqual(
+          pushed.map((sent) => sent.whole),
+          [true, undefined],
+        );
+      }),
+      (linkedReply) => Effect.sync(() => void pushed.push(linkedReply)),
+    );
+  });
+
+  // Regression for #215
   it.effect(
     "#215 gives the Bot's own worker, here or on a linked machine, its written answer once",
     () => {
@@ -894,8 +912,8 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
           );
           yield* reply(world({ messages: there }).threads);
           assert.deepStrictEqual(
-            pushed.map((sent) => [sent.threadId, sent.text]),
-            [[macThread, `SH Example Health's answer to your message:\n\n${text}`]],
+            pushed.map((sent) => [sent.threadId, sent.text, sent.whole]),
+            [[macThread, `SH Example Health's answer to your message:\n\n${text}`, true]],
           );
 
           const alreadySent = world({ messages: here, ...sentIt(worker) });

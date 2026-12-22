@@ -9275,17 +9275,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
     // nuko: Automatic Bot replies ("<Bot>'s answer to your message") must never wake or unsettle
-    // an already-settled/archived thread, checked under lock.
+    // an already-settled/archived thread, nor the sending Bot's own worker unless the whole answer
+    // is for it, checked under lock.
     if (command.nukoAutoBotReply === true) {
+      const senderBotId = command.senderThreadId ?? command.linkedSender?.threadId;
+      const ownedBySenderBot =
+        senderBotId !== undefined &&
+        command.nukoWholeReply !== true &&
+        !nukoIsBot(projection.thread) &&
+        (projection.thread.groupedUnderThreadId === senderBotId ||
+          projection.thread.linkOrigin?.nukoBotThreadId === senderBotId);
       if (
         projection.thread.settledOverride === "settled" ||
         projection.thread.settledAt != null ||
-        projection.thread.archivedAt != null
+        projection.thread.archivedAt != null ||
+        ownedBySenderBot
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: `Skipped automatic Bot reply: thread ${command.threadId} is already settled.`,
+          cause: `Skipped automatic Bot reply: thread ${command.threadId} is already settled or owned by this Bot.`,
         });
       }
     }

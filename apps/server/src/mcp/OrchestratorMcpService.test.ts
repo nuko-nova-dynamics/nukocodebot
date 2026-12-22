@@ -4920,7 +4920,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup", (it) => {
   );
 
   it.effect(
-    "skips automatic nuko-bot-reply sends to already-settled threads, not to the Bot's own linked worker",
+    "skips automatic nuko-bot-reply sends to already-settled threads, or the Bot's own linked worker unless the whole answer is for it",
     () =>
       Effect.gen(function* () {
         const botId = ThreadId.make("bot:nico");
@@ -4956,7 +4956,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup", (it) => {
             },
           },
         };
-        const replyTo = (target: typeof settledWorker | typeof ownLinkedWorker) =>
+        const replyTo = (
+          target: typeof settledWorker | typeof ownLinkedWorker,
+          nukoWholeReply: boolean,
+        ) =>
           Effect.gen(function* () {
             const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
             return yield* mcp.sendToThread(linkedScope, {
@@ -4964,6 +4967,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup", (it) => {
               message: "Nico's answer to your message:\n\nDone.",
               clientRequestId: `fwd:hashed-request-id-${target.id}`,
               nukoAutoBotReply: true,
+              nukoWholeReply,
             });
           }).pipe(
             Effect.provide(
@@ -4980,11 +4984,13 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup", (it) => {
               }),
             ),
           );
-        const error = yield* Effect.flip(replyTo(settledWorker));
-        assert.propertyVal(error, "code", "thread_not_sendable");
-        assert.include(String(error), "Skipped automatic Bot reply:");
+        for (const refused of [replyTo(settledWorker, true), replyTo(ownLinkedWorker, false)]) {
+          const error = yield* Effect.flip(refused);
+          assert.propertyVal(error, "code", "thread_not_sendable");
+          assert.include(String(error), "Skipped automatic Bot reply:");
+        }
         assert.equal(yield* Ref.get(sent), 0);
-        yield* replyTo(ownLinkedWorker);
+        yield* replyTo(ownLinkedWorker, true);
         assert.equal(yield* Ref.get(sent), 1);
       }),
   );

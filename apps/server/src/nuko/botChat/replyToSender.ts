@@ -653,6 +653,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         environmentId: asker.environmentId,
         threadId: asker.threadId,
         text,
+        ...(nothingNew ? {} : { whole: true }),
         requestId: `nuko-bot-reply:${runId}:${asker.key}`,
       });
     });
@@ -743,6 +744,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
           creationSource: "server",
           senderThreadId: bot.id,
           nukoAutoBotReply: true,
+          ...(nothingNew ? {} : { nukoWholeReply: true }),
           text,
           mode,
         })

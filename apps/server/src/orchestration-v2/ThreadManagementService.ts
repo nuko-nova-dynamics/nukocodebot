@@ -200,6 +200,8 @@ export interface ThreadManagementSendInput {
   readonly requireOwnerBotThreadId?: ThreadId;
   /** nuko: automatic Bot reply marker; refused under lock when target is settled/archived/owned. */
   readonly nukoAutoBotReply?: boolean;
+  /** nuko: the automatic reply answers only this thread, so the Bot's own worker may get it. */
+  readonly nukoWholeReply?: boolean;
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
 }
@@ -1113,6 +1115,7 @@ const make = Effect.gen(function* () {
         ? {}
         : { requireOwnerBotThreadId: input.requireOwnerBotThreadId }),
       ...(input.nukoAutoBotReply === true ? { nukoAutoBotReply: true } : {}),
+      ...(input.nukoWholeReply === true ? { nukoWholeReply: true } : {}), // nuko:
       dispatchMode,
       ...(mode === "auto" ? { deliveryIntent: "auto" } : {}),
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),

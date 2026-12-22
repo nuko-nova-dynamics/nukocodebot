@@ -1,5 +1,5 @@
 import { nukoWorkerReplyFields } from "../nuko/workerReplies.ts"; // nuko:
-import { nukoAgentText } from "@t3tools/contracts"; // nuko:
+import { nukoAgentText, nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { NUKO_BOT_REPLY_NAMESPACE } from "../nuko/botChat/linkedReply.ts"; // nuko:
 import { nukoBotTurn, nukoIncomingBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoMessageSeenOnItems } from "../nuko/botChat/seen.ts"; // nuko:
@@ -4404,20 +4404,29 @@ const make = Effect.gen(function* () {
         yield* assertSendableThread(target.thread, parent?.thread.id);
 
         // nuko: an automatic Bot reply ("<Bot>'s answer to your message") must never wake or
-        // unsettle an already-settled/archived thread.
+        // unsettle an already-settled/archived thread, nor the sending Bot's own linked worker
+        // unless the whole answer is for it.
         const isAutoBotReply =
           input.nukoAutoBotReply === true ||
           scope.requestNamespace.startsWith(NUKO_BOT_REPLY_NAMESPACE) ||
           input.clientRequestId?.startsWith(NUKO_BOT_REPLY_NAMESPACE) === true;
         if (isAutoBotReply) {
+          const senderBotId = parent?.thread.id ?? scope.client?.senderThread?.threadId;
+          const ownedBySenderBot =
+            senderBotId !== undefined &&
+            input.nukoWholeReply !== true &&
+            !nukoIsBot(target.thread) &&
+            (target.thread.groupedUnderThreadId === senderBotId ||
+              target.thread.linkOrigin?.nukoBotThreadId === senderBotId);
           if (
             target.thread.settledOverride === "settled" ||
             target.thread.settledAt != null ||
-            target.thread.archivedAt != null
+            target.thread.archivedAt != null ||
+            ownedBySenderBot
           ) {
             return yield* failure(
               "thread_not_sendable",
-              `Skipped automatic Bot reply: thread ${input.threadId} is already settled.`,
+              `Skipped automatic Bot reply: thread ${input.threadId} is already settled or owned by this Bot.`,
             );
           }
         }
@@ -4461,6 +4470,7 @@ const make = Effect.gen(function* () {
               ? {}
               : { ifLatestMessageId: input.ifLatestMessageId }), // nuko:
             ...(isAutoBotReply ? { nukoAutoBotReply: true } : {}), // nuko:
+            ...(input.nukoWholeReply === true ? { nukoWholeReply: true } : {}), // nuko:
             createdBy: "agent",
             creationSource: "mcp",
           })
