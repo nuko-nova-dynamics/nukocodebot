@@ -7,6 +7,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { BotWorkerRequests } from "./bot/BotWorkerRequests";
 import { NukoChatDesk, useNukoChatDeskCount } from "~/nuko/desk/NukoChatDesk"; // nuko:
+import { NukoNextBot } from "~/nuko/desk/NukoNextBot"; // nuko:
 import {
   NukoApprovalLapses,
   useNukoApprovalLapseCount,
@@ -4703,6 +4704,10 @@ export default function ChatView(props: ChatViewProps) {
                           botThreadId={threadId}
                         />
                       ) : null
+                    }
+                    {
+                      // nuko: the next Bot that waits, right where this one was answered.
+                      isBotThread ? <NukoNextBot chat={activeThreadRef} /> : null
                     }
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>

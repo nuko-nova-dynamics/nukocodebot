@@ -43,6 +43,7 @@ import {
   ENVIRONMENT_ID,
   type FakeThread,
   installFakeEnvironment,
+  replaceFakeThread,
   PROJECT_ID,
   threadWithApproval,
   threadWithHistory,
@@ -743,6 +744,39 @@ describe("Bots-first layout", () => {
     await vi.waitFor(() => expect(router.state.location.pathname).toContain("bot-asking"));
     await expect.element(page.getByText(QUESTION).first()).toBeVisible();
     await expect.element(page.getByText("Fewer surprises")).toBeVisible();
+  });
+
+  it("offers the next Bot that waits in the chat, by key and by click, and answers nothing itself", async () => {
+    using _style = useStylesheet();
+    const scout = { ...botAskingThread("round-scout"), title: "Scout" };
+    const remi = { ...botAskingThread("round-remi"), title: "Remi" };
+    using _env = installFakeEnvironment([scout, remi], { acceptCommands: true });
+    using _layout = useLayout("conversations");
+    await page.viewport(1280, 900);
+    const { router, screen } = await openApp(`/${ENVIRONMENT_ID}/round-scout`);
+    await using _screen = screen;
+
+    await expect.element(page.getByRole("button", { name: /Later, open Remi/ })).toBeVisible();
+    await vi.waitFor(async () => {
+      await userEvent.keyboard("{ControlOrMeta>}{Enter}{/ControlOrMeta}");
+      expect(router.state.location.pathname).toContain("round-remi");
+    });
+    await expect.element(page.getByRole("button", { name: /Later, open Scout/ })).toBeVisible();
+
+    replaceFakeThread({
+      ...threadWithHistory("round-remi", 1),
+      title: "Remi",
+      botConfig: remi.botConfig,
+    });
+    const next = page.getByRole("button", { name: /Next: Scout/ });
+    await expect.element(next).toBeVisible();
+    await vi.waitFor(async () => {
+      await userEvent.click(next);
+      expect(router.state.location.pathname).toContain("round-scout");
+    });
+    expect(dispatchedCommands().some((command) => command.type === "runtime-request.respond")).toBe(
+      false,
+    );
   });
 
   it("answers a worker's question from its Bot's chat, and opens the worker with a way back", async () => {

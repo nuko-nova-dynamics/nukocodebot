@@ -303,6 +303,12 @@ function QuestionCard(props: {
       ),
     );
   };
+  const toldInChat =
+    conversations &&
+    view.status === "answered" &&
+    view.answeredBy === null &&
+    view.delivery !== "failed";
+  if (toldInChat) return null;
   return (
     <div
       role="group"
@@ -492,7 +498,10 @@ export function NukoComposerQuestionCards(props: {
     }),
     m,
   ).data;
-  const cards = nukoComposerQuestions(state?.questions);
+  const conversations = useNukoConversations();
+  const cards = nukoComposerQuestions(state?.questions).filter(
+    (card) => !conversations || card.status === "open" || card.delivery === "failed",
+  );
   if (cards.length === 0) return null;
   return (
     <div

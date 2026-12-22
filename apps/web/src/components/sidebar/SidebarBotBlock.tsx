@@ -24,18 +24,12 @@ import { ThreadRenameInput } from "./SidebarThreadRow";
 import { NukoTreeGuides, nukoTreeIndent } from "~/nuko/NukoSidebar"; // nuko:
 import { NukoStandbyOnlyRows } from "~/nuko/standby/NukoStandbyChat"; // nuko:
 import * as NukoBotRow from "~/nuko/botUi/NukoSidebarBotRow"; // nuko: roster rows with a message line and its time
-import {
-  type NukoTreeGuide,
-  nukoSidebarBotTree,
-  nukoTreeGuides,
-} from "~/nuko/botUi/sidebarBotTree.logic"; // nuko:
+import { type NukoTreeGuide, nukoTreeGuides } from "~/nuko/botUi/sidebarBotTree.logic"; // nuko:
 import { NukoBotRoster } from "~/nuko/botUi/NukoBotRoster"; // nuko: pinned tiles, sections, drag and drop
-import { useNukoSidebarLayout } from "~/nuko/botUi/sidebarLayout"; // nuko:
-import { nukoArrangeRoster, type NukoRosterEntry } from "@t3tools/client-runtime/nuko/bot-roster"; // nuko:
-import { sortPinnedThreadsByOrderKey } from "@t3tools/client-runtime/state/thread-sort"; // nuko:
+import { useBotList } from "~/nuko/botUi/useBotList"; // nuko:
+import type { NukoRosterEntry } from "@t3tools/client-runtime/nuko/bot-roster"; // nuko:
 // nuko: the Conversations layout's Chats: the chief first, flat rows, counts of what needs the owner.
 import { useNukoConversations } from "~/nuko/layout/nukoLayout";
-import { chatsLeadBot, isPinnedBot, sortChatsPinned } from "~/nuko/layout/navModel.logic";
 import { botKeyOf, useSharedNeedsYou } from "~/nuko/layout/useNeedsYou";
 import { homeDecisions, nukoHandledApproval } from "@t3tools/client-runtime/nuko/home-brief"; // nuko:
 import { type BotAsk, NukoAskingBot, NukoStoppedBot } from "~/nuko/botUi/NukoSpeakingBot"; // nuko:
@@ -196,14 +190,10 @@ export function SidebarBotBlock(props: {
   onContextMenu: ThreadContextMenuHandler;
 }) {
   const bots = props.botGroups.bots;
-  // nuko: the arrangement the owner made, kept on every machine with a Bot.
-  const { layout, canEdit } = useNukoSidebarLayout();
-  // nuko: in Conversations an unpinned chief still heads Chats, as a still tile; only real pins
-  // reorder, and the list no longer steps reports in.
+  // nuko: the owner's arrangement, kept on every machine with a Bot; in Bots first the chief leads it.
+  const { canEdit, lead, arranged } = useBotList(bots);
   const conversations = useNukoConversations();
   const needsYou = useSharedNeedsYou(); // null in Classic: it counts nothing here
-  const hiddenKeys = new Set(layout?.hidden ?? []);
-  const lead = conversations ? chatsLeadBot(bots, (bot) => hiddenKeys.has(botKeyOf(bot))) : null;
   // nuko: in Bots first, what each Bot wants from the owner, said in its own row and place.
   const asks = new Map<string, BotAsk>();
   for (const item of conversations ? homeDecisions(needsYou?.items ?? [], NO_KEYS) : []) {
@@ -222,15 +212,6 @@ export function SidebarBotBlock(props: {
       )
     : [];
   const speaking = new Set([...asks.keys(), ...stopped.map(botKeyOf)]); // nuko:
-  const arranged = nukoArrangeRoster({
-    tree: nukoSidebarBotTree(bots).filter((entry) => entry.bot !== lead),
-    layout,
-    keyOf: (bot) => scopedThreadKey(scopeThreadRef(bot.environmentId, bot.id)),
-    isPinned: isPinnedBot,
-    sortPinned: conversations
-      ? (pinned) => sortChatsPinned(pinned, sortPinnedThreadsByOrderKey)
-      : sortPinnedThreadsByOrderKey,
-  });
   const leading = lead === null ? [] : [{ bot: lead, key: botKeyOf(lead), depth: 0 }];
   // nuko: only the list in reporting order steps Bots in.
   const guides = nukoTreeGuides(arranged.unassigned.map((entry) => entry.depth));

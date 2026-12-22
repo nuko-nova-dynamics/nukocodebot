@@ -1,4 +1,5 @@
 import { StackActions, useNavigation } from "@react-navigation/native";
+import { tapRequest } from "@t3tools/client-runtime/nuko/answer-guard";
 import type { DeskItem } from "@t3tools/client-runtime/nuko/desk";
 import type { HomeFailure } from "@t3tools/client-runtime/nuko/home-brief";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -15,6 +16,7 @@ import { Button } from "../../../components/ui/Button";
 import { scopedThreadKey } from "../../../lib/scopedEntities";
 import { BotAvatar } from "../../bots/BotAvatar";
 import { NukoDecisionBody, nukoDecidesInPlace } from "../home/NukoDecision";
+import { heldRequest } from "../home/heldDecision";
 import { EASE_OUT, SETTLE } from "../home/settle";
 import { useDecisionStatement } from "../home/useDecisionStatement";
 import { useTryAgain } from "../home/useTryAgain";
@@ -183,6 +185,9 @@ function NextBot(props: { readonly item: Item; readonly onOpen: (thread: Shell) 
           if (leaving.current) return;
           leaving.current = true;
           void Haptics.selectionAsync();
+          const { questionId, proposalId } = props.item;
+          const request = questionId ?? proposalId ?? heldRequest(props.item)?.requestId;
+          if (request !== undefined) tapRequest(request);
           props.onOpen(bot);
         }}
       >
