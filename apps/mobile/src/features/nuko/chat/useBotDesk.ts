@@ -1,9 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  nukoAnswersInChat,
-  nukoChatTellsAnswer,
-} from "@t3tools/client-runtime/nuko/answer-reading";
+import { nukoChatTellsAnswer } from "@t3tools/client-runtime/nuko/answer-reading";
 import {
   deskCardsForOwner,
   deskDecisionKey,
@@ -24,15 +21,12 @@ import { AsyncResult } from "effect/reactivity";
 import { useState } from "react";
 
 import { useEnvironmentQuery } from "../../../state/query";
-import {
-  botWorkerRequestsAtom,
-  environmentThreadDetails,
-  environmentThreads,
-} from "../../../state/threads";
+import { botWorkerRequestsAtom, environmentThreads } from "../../../state/threads";
 import { botChatEnvironment } from "../botChat/botChatState";
 import { useLostMachines } from "../home/lostMachines";
 import { useNukoBotOrder } from "../home/useNukoBotRoster";
 import { useNukoDecisions } from "../home/useNukoDecisions";
+import { useAnswersInChat } from "./useAnswersInChat";
 
 type Shell = EnvironmentThreadShell;
 type Item = DeskItem<Shell>;
@@ -57,9 +51,7 @@ export function useBotDesk(botRef: ScopedThreadRef): BotDesk {
       input: { threadId: botRef.threadId },
     }),
   ).data;
-  const answersInChat = useAtomValue(environmentThreadDetails.quietThreadAtom(botRef), (detail) =>
-    nukoAnswersInChat(detail?.projection.visibleTurnItems ?? []).join("\n"),
-  ).split("\n");
+  const answersInChat = useAnswersInChat(botRef);
   const thread = useAtomValue(environmentThreads.stateAtom(botRef.environmentId, botRef.threadId));
   const ready = Option.exists(AsyncResult.value(thread), ({ data }) => Option.isSome(data));
   const botKey = scopedThreadKey(botRef);

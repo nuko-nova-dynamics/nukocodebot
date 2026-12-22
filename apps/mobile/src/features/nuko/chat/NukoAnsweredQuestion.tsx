@@ -1,5 +1,9 @@
 import type { EnvironmentId, NukoBotQuestion, ThreadId } from "@t3tools/contracts";
-import { nukoAnswerReading } from "@t3tools/client-runtime/nuko/answer-reading";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  nukoAnswerReading,
+  nukoChatTellsAnswer,
+} from "@t3tools/client-runtime/nuko/answer-reading";
 import { useGT } from "gt-react-native";
 import { type ReactNode, useState } from "react";
 import { View } from "react-native";
@@ -11,6 +15,7 @@ import { botChatEnvironment } from "../botChat/botChatState";
 import { NukoDraftCard, NukoMailOutcome } from "../botChat/NukoDraftCard";
 import { useNukoLayout } from "../layout/nukoLayout";
 import { NukoOwnBubble } from "./NukoOwnBubble";
+import { useAnswersInChat } from "./useAnswersInChat";
 import { NukoSaidLine } from "./NukoSaidLine";
 
 function useAnswerText(question: NukoBotQuestion | undefined): string | null {
@@ -73,9 +78,10 @@ export function NukoAnsweredQuestion(props: {
   const question = useQuestion(environmentId, bot.threadId, questionId);
   const answer = useAnswerText(question);
   const [reading, setReading] = useState(false);
+  const answersInChat = useAnswersInChat(scopeThreadRef(environmentId, bot.threadId));
   const sent = question?.mail?.state === "sent";
   if (question === undefined || answer === null) return props.fallback;
-  if (question.delivery === "failed") return null;
+  if (!nukoChatTellsAnswer(question, answersInChat)) return null;
   return (
     <View>
       <NukoSaidLine>{question.question}</NukoSaidLine>
