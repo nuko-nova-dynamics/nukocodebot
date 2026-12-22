@@ -4810,6 +4810,11 @@ export default function ChatView(props: ChatViewProps) {
                                                       : null))))
                                 }
                                 nukoQuestionWaits={nukoAnswerTarget?.kind === "answering"}
+                                // nuko: the words change a draft
+                                nukoChangesDraft={
+                                  nukoAnswerTarget?.kind === "answering" &&
+                                  nukoAnswerTarget.changesDraft
+                                }
                                 nukoAnswerOnStart={
                                   isBotThread && !queuedRunEdit.isEditing
                                     ? nukoAnswerOnDraftStart(nukoAnswerTarget)

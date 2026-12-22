@@ -5,6 +5,7 @@ import {
   type EnvironmentId,
   NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
   type NukoBotChatEvent,
+  type NukoBotDraft,
   type NukoBotQuestionAnswer,
   type NukoBotQuestionOption,
   type ThreadId,
@@ -50,6 +51,13 @@ import {
 import { nukoChatTellsAnswer } from "@t3tools/client-runtime/nuko/answer-reading";
 import { useNukoConversations } from "~/nuko/layout/nukoLayout";
 import { DecisionOption } from "./DecisionOption";
+import {
+  nukoDraftEditOnScreen,
+  nukoDraftSendBlock,
+  nukoDraftWithEdit,
+} from "@t3tools/shared/nuko/draftCard";
+import { answerInComposer } from "./answerInComposer";
+import { type DraftWork, keptDraftWork } from "./draftWork";
 import { NukoDraftCard } from "./NukoDraftCard";
 import { botChatEnvironment } from "./state";
 import { useAnswersInChat } from "./useAnswersInChat";
@@ -142,15 +150,6 @@ function OptionRow(props: {
   );
 }
 
-/** Puts the caret in this chat's composer, where typed words answer the card the owner picked. */
-function focusComposer(from: Element | null) {
-  const column = from?.closest("[data-chat-column]");
-  const editor = column?.querySelector<HTMLElement>(
-    "[data-chat-composer-stack] [contenteditable=true]",
-  );
-  editor?.focus();
-}
-
 /**
  * A Bot's question in its chat: the question, its lettered options, and "Something else", which
  * moves to the composer. Every card stays answerable until the owner answers it; then it shows his
@@ -202,9 +201,9 @@ function UntilTold(props: {
   const told =
     question === undefined
       ? listed !== undefined && answersInChat.includes(props.questionId)
-      : question.status === "answered" &&
-        question.closed === undefined &&
-        nukoChatTellsAnswer(question, answersInChat);
+      : question.closed === undefined
+        ? question.status === "answered" && nukoChatTellsAnswer(question, answersInChat)
+        : question.closed.replaced === true;
   return conversations && told ? null : props.children;
 }
 
@@ -311,25 +310,12 @@ function QuestionCard(props: {
       .finally(() => setBusy(false));
   };
   const otherLetter = nukoOptionLetter(props.options.length);
-  const answerInComposer = () => {
-    const threadRef = scopeThreadRef(props.environmentId, props.botThreadId);
-    setChoice(scopedThreadKey(threadRef), {
-      kind: "card",
-      questionId: props.questionId,
-    });
-    // Words already in the composer now answer this card.
-    useComposerDraftStore.getState().setNukoAnswer(threadRef, {
-      kind: "question",
-      questionId: props.questionId,
-      question: props.question,
-      explicit: true,
-    });
-    focusComposer(
-      ownerWindow.document.querySelector(
-        `[data-nuko-question-card="${CSS.escape(props.questionId)}"]`,
-      ),
+  const typeAnswer = () =>
+    answerInComposer(
+      ownerWindow.document,
+      scopeThreadRef(props.environmentId, props.botThreadId),
+      props,
     );
-  };
   const toldInChat =
     conversations &&
     view.status === "answered" &&
@@ -409,14 +395,14 @@ function QuestionCard(props: {
           })`Something else`}
           muted
           disabled={!canOperate}
-          {...(open ? { onPick: answerInComposer } : {})}
+          {...(open ? { onPick: typeAnswer } : {})}
         />
       ) : (
         <OptionRow
           letter={otherLetter}
           muted
           disabled={!canOperate}
-          {...(open ? { onPick: answerInComposer } : {})}
+          {...(open ? { onPick: typeAnswer } : {})}
         >
           <T context="the last choice on a Bot's question card; it moves to the message box">
             Something else
@@ -575,6 +561,7 @@ export type NukoAnswerTarget =
       readonly kind: "answering";
       readonly questionId: string;
       readonly question: string;
+      readonly changesDraft: boolean;
       /** Typed words go out as an ordinary message instead of answering this card. */
       readonly sendAsMessage: () => void;
     }
@@ -658,6 +645,9 @@ export function useNukoAnswerTarget(
       kind: "answering",
       questionId: resolved.questionId,
       question: resolved.question,
+      changesDraft:
+        state?.questions?.find((card) => card.questionId === resolved.questionId)?.draft !==
+        undefined,
       sendAsMessage,
     };
   }
@@ -752,9 +742,13 @@ export function useNukoAnswerBanner(target: NukoAnswerTarget | null) {
       id: NUKO_ANSWER_BANNER_ID,
       variant: "info" as const,
       icon: <MessageCircleQuestionIcon />,
-      title: gt({
-        context: "above the message box: typed words answer this question card",
-      })`Answering: ${{ question: target.question }}`,
+      title: target.changesDraft
+        ? gt({
+            context: "above the message box: typed words tell the Bot what to change in this draft",
+          })`Changing: ${{ question: target.question }}`
+        : gt({
+            context: "above the message box: typed words answer this question card",
+          })`Answering: ${{ question: target.question }}`,
       actions: (
         <Button size="xs" variant="ghost" onClick={target.sendAsMessage}>
           {gt({
@@ -767,15 +761,44 @@ export function useNukoAnswerBanner(target: NukoAnswerTarget | null) {
 }
 
 /** The composer's placeholder while answering a question card chosen via Something else. */
-export function nukoQuestionPlaceholder(gt: ReturnType<typeof useGT>) {
+export function nukoQuestionPlaceholder(gt: ReturnType<typeof useGT>, changesDraft: boolean) {
+  if (changesDraft)
+    return gt({
+      context: "the message field while typed words change a Bot's email or message draft",
+    })`Say what to change`;
   return gt`Type your answer`;
+}
+
+function draftToChange(draft: NukoBotDraft, work: DraftWork | undefined): NukoBotDraft | null {
+  if (work === undefined) return draft;
+  if (work.files.some((file) => file.status !== "ready")) return null;
+  const files = work.files.flatMap((file) => (file.status === "ready" ? [file.attachment] : []));
+  const edit = nukoDraftEditOnScreen(work.edit, work.typed, files);
+  const block = nukoDraftSendBlock(draft, edit);
+  return block === null || block === "no-recipient" ? nukoDraftWithEdit(draft, edit) : null;
 }
 
 /** Sends typed words as the answer to a question card; true once the card holds them. */
 export function useNukoAnswerByText(environmentId: EnvironmentId | null, threadId: ThreadId) {
   const answer = useAtomCommand(botChatEnvironment.answerQuestion, { label: "question answer" });
+  const reply = useAtomCommand(botChatEnvironment.replyToQuestion, { label: "draft change" });
   return async (questionId: string, text: string) => {
     if (environmentId === null) return false;
+    const live = AsyncResult.getOrElse(
+      appAtomRegistry.get(botChatEnvironment.live({ environmentId, input: { threadId } })),
+      () => null,
+    );
+    const draft = live?.questions?.find((card) => card.questionId === questionId)?.draft;
+    if (draft !== undefined) {
+      const key = `${scopedThreadKey(scopeThreadRef(environmentId, threadId))}:${questionId}`;
+      const shown = draftToChange(draft, keptDraftWork(key));
+      if (shown === null) return false;
+      const result = await reply({
+        environmentId,
+        input: { threadId, questionId, text, draft: shown, client: CLIENT },
+      });
+      return result._tag === "Success";
+    }
     const result = await answer({
       environmentId,
       input: {

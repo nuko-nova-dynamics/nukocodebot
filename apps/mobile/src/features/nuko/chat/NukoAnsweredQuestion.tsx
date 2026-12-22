@@ -53,7 +53,8 @@ export function NukoAskedInFeed(props: {
   const answersInChat = useAnswersInChat(chat);
   const question = useQuestion(props.environmentId, props.botThreadId, props.questionId);
   const waits = deskTakes(question);
-  const told = waits && nukoChatTellsAnswer(question, answersInChat);
+  const replaced = question?.closed?.replaced === true;
+  const told = replaced || (waits && nukoChatTellsAnswer(question, answersInChat));
   return feedGivesWay(place, { waits, told }) ? null : props.children;
 }
 

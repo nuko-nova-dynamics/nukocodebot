@@ -14,26 +14,33 @@ import { T, useGT, useMessages, Var } from "gt-react";
 import { MailIcon, MessageSquareIcon } from "lucide-react";
 import { useState } from "react";
 
-import { Button } from "~/components/ui/button";
+import { Button, InlineButton } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Textarea } from "~/components/ui/textarea";
 import { isElectron } from "~/env";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
+import { useNukoConversations } from "~/nuko/layout/nukoLayout";
 import { useEnvironmentQuery } from "~/state/query";
+import { environmentThreadDetails } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import {
   NUKO_DRAFT_DISCARD_ANSWER,
   nukoDraftCardView,
+  nukoDraftEditOnScreen,
   nukoDraftEditOf,
   nukoDraftSendAnswer,
   nukoDraftSendBlock,
-  nukoDraftWithTyped,
+  nukoDraftWithEdit,
   type NukoDraftCardView,
   type NukoDraftEdit,
   type NukoDraftMailEdit,
 } from "@t3tools/shared/nuko/draftCard";
+import { nukoKeyedLines } from "@t3tools/shared/nuko/chatCards";
+import { answerInComposer } from "./answerInComposer";
 import { uploadDraftFile } from "./draftFileUpload";
 import { useDraftWork } from "./draftWork";
+import { useNewVersion } from "./useNewVersion";
 import {
   DraftContextLine,
   DraftFileTray,
@@ -288,6 +295,17 @@ export function NukoDraftCard(props: {
     }),
   );
   const { edit, files, typed, replying, replyText, replied, busy, error } = kept.work;
+  const conversations = useNukoConversations();
+  const ownerWindow = useOwnerWindow();
+  const keepDraft = useAtomCommand(botChatEnvironment.keepDraft, { label: "draft keep" });
+  const changing = question?.change !== undefined;
+  const requests = useAtomValue(
+    environmentThreadDetails.pendingRequestsAtom(
+      scopeThreadRef(props.environmentId, props.botThreadId),
+    ),
+  );
+  const composerWaits =
+    requests !== null && requests.approvals.length + requests.userInputs.length > 0;
   const setEdit = (next: NukoDraftEdit) => kept.change(() => ({ edit: next }));
   const setFiles = (
     next: (files: ReadonlyArray<NukoDraftCardFile>) => ReadonlyArray<NukoDraftCardFile>,
@@ -309,18 +327,17 @@ export function NukoDraftCard(props: {
   );
   const [dragging, setDragging] = useState(false);
   const open = view.status === "open";
-  const fieldsDisabled = !open || !canOperate || busy;
-  const mail: NukoDraftMailEdit | undefined =
-    edit.mail === undefined
-      ? undefined
-      : {
-          ...edit.mail,
-          to: nukoDraftWithTyped(edit.mail.to, typed.to),
-          cc: nukoDraftWithTyped(edit.mail.cc, typed.cc),
-          bcc: nukoDraftWithTyped(edit.mail.bcc, typed.bcc),
-          attachments: files.flatMap((file) => (file.status === "ready" ? [file.attachment] : [])),
-        };
-  const current: NukoDraftEdit = mail === undefined ? edit : { ...edit, mail };
+  const fieldsDisabled = !open || !canOperate || busy || changing;
+  const current = nukoDraftEditOnScreen(
+    edit,
+    typed,
+    files.flatMap((file) => (file.status === "ready" ? [file.attachment] : [])),
+  );
+  const version = useNewVersion(
+    props.questionId,
+    question?.replaces?.draft,
+    nukoDraftWithEdit(draft, current),
+  );
   const block = nukoDraftSendBlock(draft, current);
   const uploading = files.some((file) => file.status === "uploading");
   // A file that did not upload would be left out silently: Send waits until he removes it.
@@ -361,7 +378,13 @@ export function NukoDraftCard(props: {
     setError(null);
     void sendReply({
       environmentId: props.environmentId,
-      input: { threadId: props.botThreadId, questionId: props.questionId, text, client: CLIENT },
+      input: {
+        threadId: props.botThreadId,
+        questionId: props.questionId,
+        text,
+        ...(conversations ? { draft: nukoDraftWithEdit(draft, current) } : {}),
+        client: CLIENT,
+      },
     })
       .then((result) => {
         if (result._tag === "Success") {
@@ -377,6 +400,13 @@ export function NukoDraftCard(props: {
         }
       })
       .finally(() => setBusy(false));
+  };
+  const keepAsItWas = () => {
+    setBusy(true);
+    void keepDraft({
+      environmentId: props.environmentId,
+      input: { threadId: props.botThreadId, questionId: props.questionId },
+    }).finally(() => setBusy(false));
   };
   const sendAgain = () => {
     setBusy(true);
@@ -452,6 +482,21 @@ export function NukoDraftCard(props: {
     cc: gt({ context: "label on a Bot's email draft card: copied recipients" })`Cc`,
     bcc: gt({ context: "label on a Bot's email draft card: blind-copied recipients" })`Bcc`,
   };
+  const fieldNames = {
+    from: gt({ context: "label on a Bot's email draft card: the mailbox it goes from" })`From`,
+    ...labels,
+    subject: gt({
+      context: "label on a Bot's email draft card: the email's subject line",
+    })`Subject`,
+    files: gt({ context: "a Bot's email draft card: the files attached to the email" })`Files`,
+  };
+  const changedNames = [...version.fields].map((field) => fieldNames[field]).join(", ");
+  const changedLabel =
+    changedNames === ""
+      ? ""
+      : gt({
+          context: "a Bot's new version of a draft: which fields besides the text changed",
+        })`Also changed: ${{ fields: changedNames }}`;
   const blockText =
     block === "too-long" ? (
       <T context="a Bot's draft card: the edited text is over the length limit">
@@ -663,7 +708,26 @@ export function NukoDraftCard(props: {
           )}
         </div>
       )}
-      {open ? (
+      {version.parts !== null && open ? (
+        <p
+          data-nuko-draft-changes=""
+          className="rounded-lg border border-input px-2.5 py-1.5 text-sm whitespace-pre-wrap text-foreground"
+        >
+          {nukoKeyedLines(
+            "part",
+            version.parts.map(({ text }) => text),
+          ).map(({ key }, index) => {
+            const part = version.parts![index]!;
+            return part.changed ? (
+              <mark key={key} className="rounded-sm bg-primary/40 font-medium text-foreground">
+                {part.text}
+              </mark>
+            ) : (
+              part.text
+            );
+          })}
+        </p>
+      ) : open ? (
         <Textarea
           size="sm"
           aria-label={
@@ -716,6 +780,28 @@ export function NukoDraftCard(props: {
           </T>
         </div>
       ) : null}
+      {open && version.differs ? (
+        <div className="flex flex-wrap items-center gap-x-3 px-1 text-xs text-muted-foreground">
+          {changedLabel === "" ? null : (
+            <span className="font-medium text-warning-foreground">{changedLabel}</span>
+          )}
+          <InlineButton
+            tone="muted"
+            aria-expanded={version.parts !== null}
+            onClick={version.toggle}
+          >
+            {version.parts === null ? (
+              <T context="button on a Bot's draft card: mark the words the Bot changed">
+                Show changes
+              </T>
+            ) : (
+              <T context="button on a Bot's draft card: stop marking the words the Bot changed, to edit the text">
+                Hide changes
+              </T>
+            )}
+          </InlineButton>
+        </div>
+      ) : null}
       {open && replying ? (
         <label className="flex flex-col gap-1 pt-1">
           <span className="px-1 text-xs font-medium text-muted-foreground">
@@ -746,7 +832,25 @@ export function NukoDraftCard(props: {
           />
         </label>
       ) : null}
-      {open && replying ? (
+      {open && changing ? (
+        <div className="flex items-center justify-end gap-2 pt-0.5" aria-live="polite">
+          <span className="me-auto text-sm text-muted-foreground">
+            <T context="a Bot's draft card: the Bot rewrites the draft as the owner asked; Send is off meanwhile">
+              The Bot is changing it
+            </T>
+          </span>
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            disabled={!canOperate || busy}
+            onClick={keepAsItWas}
+          >
+            <T context="button on a Bot's draft card: stop waiting for the Bot's new version, so the draft can be sent as it is">
+              Keep it as it was
+            </T>
+          </Button>
+        </div>
+      ) : open && replying ? (
         <div className="flex items-center justify-end gap-2 pt-0.5">
           {error === null ? null : (
             <span className="me-auto text-2xs text-warning-foreground">{error}</span>
@@ -796,13 +900,24 @@ export function NukoDraftCard(props: {
             variant="ghost-muted"
             disabled={!canOperate || busy}
             onClick={() => {
-              setReplying(true);
               setError(null);
+              if (!conversations || composerWaits) return setReplying(true);
+              answerInComposer(
+                ownerWindow.document,
+                scopeThreadRef(props.environmentId, props.botThreadId),
+                props,
+              );
             }}
           >
-            <T context="button on a Bot's email or message draft card: reply to the Bot about the draft without sending it">
-              Reply
-            </T>
+            {conversations ? (
+              <T context="button on a Bot's email or message draft card: tell the Bot in the message field what to change">
+                Change it
+              </T>
+            ) : (
+              <T context="button on a Bot's email or message draft card: reply to the Bot about the draft without sending it">
+                Reply
+              </T>
+            )}
           </Button>
           <Button
             size="xs"
@@ -814,7 +929,9 @@ export function NukoDraftCard(props: {
           </Button>
           <Button
             size="xs"
-            disabled={!canOperate || busy || block !== null || uploading || failedFile}
+            disabled={
+              !canOperate || busy || block !== null || uploading || failedFile || version.arriving
+            }
             onClick={() => reply(nukoDraftSendAnswer(draft, current))}
           >
             <T context="button on a Bot's email or message draft card: approve and send it as shown">

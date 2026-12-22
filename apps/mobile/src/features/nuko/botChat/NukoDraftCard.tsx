@@ -21,6 +21,7 @@ import {
   nukoDraftWithEdit,
   type NukoDraftCardView,
   type NukoDraftEdit,
+  type NukoTextPart,
   type NukoDraftMailEdit,
 } from "@t3tools/shared/nuko/draftCard";
 import * as Haptics from "expo-haptics";
@@ -45,6 +46,8 @@ import { scopedThreadKey } from "../../../lib/scopedEntities";
 import { useEnvironmentQuery } from "../../../state/query";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { useNukoLayout } from "../layout/nukoLayout";
+import { nukoKeyedLines } from "@t3tools/shared/nuko/chatCards";
+import { useNewVersion } from "./useNewVersion";
 import { useAnswerGuard } from "../useAnswerGuard";
 import { botChatEnvironment } from "./botChatState";
 import {
@@ -100,12 +103,15 @@ const isLongBody = (body: string) =>
  */
 function DraftBody(props: {
   readonly body: string;
+  readonly parts: ReadonlyArray<NukoTextPart> | null;
   readonly muted: boolean;
   readonly placement: NukoDraftCardPlacement;
   readonly whole: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const long = props.placement === "feed" && !props.whole && isLongBody(props.body);
+  const { parts } = props;
+  const long =
+    props.placement === "feed" && !props.whole && parts === null && isLongBody(props.body);
   return (
     <View className="gap-1">
       <View className="rounded-xl bg-subtle px-3 py-2">
@@ -117,7 +123,21 @@ function DraftBody(props: {
             props.muted ? "text-foreground-muted" : "text-foreground",
           )}
         >
-          {props.body}
+          {parts === null
+            ? props.body
+            : nukoKeyedLines(
+                "part",
+                parts.map(({ text }) => text),
+              ).map(({ key, line }, index) => (
+                <Text
+                  key={key}
+                  className={
+                    parts[index]!.changed ? "bg-primary/40 font-t3-bold text-foreground" : undefined
+                  }
+                >
+                  {line}
+                </Text>
+              ))}
         </Text>
       </View>
       {long ? (
@@ -329,6 +349,7 @@ function DraftEditorSheet(props: {
 
 function DraftReplySheet(props: {
   readonly visible: boolean;
+  readonly changes: boolean;
   readonly busy: boolean;
   readonly error: string | null;
   readonly text: string;
@@ -339,6 +360,13 @@ function DraftReplySheet(props: {
   const gt = useGT();
   const insets = useSafeAreaInsets();
   const empty = props.text.trim() === "";
+  const title = props.changes
+    ? gt({
+        context: "title of the sheet where the owner tells a Bot what to change in its draft",
+      })`What should change?`
+    : gt({
+        context: "title of the sheet where the owner replies to a Bot about its draft",
+      })`Reply to the Bot`;
   return (
     <Modal
       visible={props.visible}
@@ -349,9 +377,7 @@ function DraftReplySheet(props: {
       <View className="flex-1 bg-sheet">
         <SheetHeader
           presentation="inline"
-          title={gt({
-            context: "title of the sheet where the owner replies to a Bot about its draft",
-          })`Reply to the Bot`}
+          title={title}
           onCancel={props.onClose}
           confirm={{
             label: gt({
@@ -373,10 +399,7 @@ function DraftReplySheet(props: {
               </Text>
             )}
             <TextInput
-              accessibilityLabel={gt({
-                context:
-                  "a Bot's draft card: field for the owner's reply to the Bot about the draft",
-              })`Reply to the Bot`}
+              accessibilityLabel={title}
               placeholder={gt({
                 context:
                   "a Bot's draft card: placeholder of the owner's reply to the Bot; the draft is not sent",
@@ -751,6 +774,7 @@ export function NukoDraftCard(props: {
   const uploading = files.some((file) => file.status === "uploading");
   // A file that did not upload would be left out silently: Send waits until he removes it.
   const failedFile = files.some((file) => file.status === "failed");
+  const filesWait = botsFirst && (uploading || failedFile);
   const [editing, setEditing] = useState(false);
   const setBusy = (next: boolean) => changeDraftWork(questionId, () => ({ busy: next }));
   const [error, setError] = useState<string | null>(null);
@@ -764,6 +788,31 @@ export function NukoDraftCard(props: {
     open || ("delivery" in view && view.delivery === "failed"),
   );
 
+  const keepDraft = useAtomCommand(botChatEnvironment.keepDraft, { label: "draft keep" });
+  const changing = question?.change !== undefined;
+  const version = useNewVersion(
+    questionId,
+    question?.replaces?.draft,
+    nukoDraftWithEdit(draft, edit),
+  );
+  const fieldNames = {
+    from: gt({ context: "label on a Bot's email draft card: the mailbox it goes from" })`From`,
+    to: gt({ context: "label on a Bot's email draft card: who gets it" })`To`,
+    cc: gt({ context: "label on a Bot's email draft card: copied recipients" })`Cc`,
+    bcc: gt({ context: "label on a Bot's email draft card: blind-copied recipients" })`Bcc`,
+    subject: gt({
+      context: "label on a Bot's email draft card: the email's subject line",
+    })`Subject`,
+    files: gt({ context: "a Bot's email draft card: the files attached to the email" })`Files`,
+  };
+  const changedNames = [...version.fields].map((field) => fieldNames[field]).join(", ");
+  const keepAsItWas = () => {
+    setBusy(true);
+    return keepDraft({
+      environmentId: props.environmentId,
+      input: { threadId: props.botThreadId, questionId },
+    }).finally(() => setBusy(false));
+  };
   const answering = useRef(false);
   const reply = (picked: NukoBotQuestionAnswer) => {
     if (answering.current || busy) return;
@@ -902,7 +951,13 @@ export function NukoDraftCard(props: {
     setReplyError(null);
     return sendReply({
       environmentId: props.environmentId,
-      input: { threadId: props.botThreadId, questionId: props.questionId, text, client: CLIENT },
+      input: {
+        threadId: props.botThreadId,
+        questionId: props.questionId,
+        text,
+        ...(botsFirst ? { draft: nukoDraftWithEdit(draft, edit) } : {}),
+        client: CLIENT,
+      },
     })
       .then((result) => {
         const sent = result._tag === "Success";
@@ -958,7 +1013,9 @@ export function NukoDraftCard(props: {
   const sendLabel = gt({
     context: "button on a Bot's email or message draft card: approve and send it as shown",
   })`Send`;
-  const sendDisabled = !canOperate || busy || block !== null || uploading || failedFile;
+  const changeWaits = !canOperate || busy || filesWait;
+  const sendDisabled =
+    !canOperate || busy || block !== null || uploading || failedFile || version.arriving;
   const shownFiles: ReadonlyArray<NukoDraftCardFile> = open
     ? files
     : (shown.mail?.attachments ?? []).map((attachment, index) => ({
@@ -1049,6 +1106,7 @@ export function NukoDraftCard(props: {
         </View>
         <DraftBody
           body={shown.body}
+          parts={open ? version.parts : null}
           muted={struck}
           placement={placement}
           whole={props.wholeBody === true}
@@ -1063,7 +1121,52 @@ export function NukoDraftCard(props: {
             : undefined
         }
       >
-        {open ? (
+        {open && version.differs && !changing ? (
+          <View className="flex-row flex-wrap items-center gap-x-3 px-1">
+            {changedNames === "" ? null : (
+              <Text className="font-t3-bold text-sm text-warning-foreground">
+                {gt({
+                  context: "a Bot's new version of a draft: which fields besides the text changed",
+                })`Also changed: ${{ fields: changedNames }}`}
+              </Text>
+            )}
+            <View className={changedNames === "" ? "-ms-3" : undefined}>
+              <Button
+                tone="text"
+                label={
+                  version.parts === null
+                    ? gt({
+                        context: "button on a Bot's draft card: mark the words the Bot changed",
+                      })`Show changes`
+                    : gt({
+                        context:
+                          "button on a Bot's draft card: stop marking the words the Bot changed",
+                      })`Hide changes`
+                }
+                onPress={version.toggle}
+              />
+            </View>
+          </View>
+        ) : null}
+        {open && changing ? (
+          <View className="items-center gap-1" accessibilityLiveRegion="polite">
+            <Text className="text-base text-foreground-muted">
+              <T context="a Bot's draft card: the Bot rewrites the draft as the owner asked; Send is off meanwhile">
+                The Bot is changing it
+              </T>
+            </Text>
+            <Button
+              tone="text"
+              fullWidth
+              disabled={!canOperate || busy}
+              label={gt({
+                context:
+                  "button on a Bot's draft card: stop waiting for the Bot's new version, so the draft can be sent as it is",
+              })`Keep it as it was`}
+              onPress={() => void keepAsItWas()}
+            />
+          </View>
+        ) : open ? (
           <>
             {error === null ? <DraftBlockLine block={block} /> : null}
             {error === null && block === null && failedFile ? (
@@ -1083,7 +1186,7 @@ export function NukoDraftCard(props: {
             {error === null ? null : (
               <Text className="px-1 font-sans text-xs text-warning-foreground">{error}</Text>
             )}
-            {replied && error === null ? (
+            {replied && !botsFirst && error === null ? (
               <Text className="px-1 font-sans text-xs text-foreground-muted">
                 <T context="a Bot's draft card: the owner's reply reached the Bot; the draft is still open">
                   Your reply went to the Bot.
@@ -1139,8 +1242,8 @@ export function NukoDraftCard(props: {
               </Pressable>
               <Pressable
                 accessibilityRole="button"
-                accessibilityState={{ disabled: !canOperate || busy }}
-                disabled={!canOperate || busy}
+                accessibilityState={{ disabled: changeWaits }}
+                disabled={changeWaits}
                 accessibilityHint={guard.hint}
                 onPress={() =>
                   guard.press(() => {
@@ -1151,13 +1254,19 @@ export function NukoDraftCard(props: {
                 }
                 className={cn(
                   "min-h-11 shrink justify-center rounded-xl px-3 active:bg-subtle",
-                  (!canOperate || busy) && "opacity-40",
+                  changeWaits && "opacity-40",
                 )}
               >
                 <Text numberOfLines={1} className="font-t3-bold text-[14px] text-foreground">
-                  <T context="button on a Bot's email or message draft card: reply to the Bot about the draft without sending it">
-                    Reply
-                  </T>
+                  {botsFirst ? (
+                    <T context="button on a Bot's email or message draft card: tell the Bot what to change">
+                      Change it
+                    </T>
+                  ) : (
+                    <T context="button on a Bot's email or message draft card: reply to the Bot about the draft without sending it">
+                      Reply
+                    </T>
+                  )}
                 </Text>
               </Pressable>
               <Pressable
@@ -1217,6 +1326,7 @@ export function NukoDraftCard(props: {
             />
             <DraftReplySheet
               visible={replying}
+              changes={botsFirst}
               busy={busy}
               error={replyError}
               text={replyText}
