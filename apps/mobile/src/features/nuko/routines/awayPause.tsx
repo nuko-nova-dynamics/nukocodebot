@@ -17,6 +17,8 @@ import { Notice } from "../../../components/ui/Notice";
 import { useEnvironmentQuery } from "../../../state/query";
 import { readEnvironmentScope } from "../../../state/session";
 import { useAtomCommand } from "../../../state/use-atom-command";
+import { cn } from "../../../lib/cn";
+import { useAnswerGuard } from "../useAnswerGuard";
 import { alertOnFailure } from "./routineFailure";
 import { routineEnvironment } from "./routinesState";
 
@@ -34,7 +36,7 @@ function useResolveAwayPause(environmentId: EnvironmentId) {
   );
   const [busy, setBusy] = useState(false);
   const run = async (action: AwayPauseAction, botThreadId?: ThreadId) => {
-    if (busy || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
+    if (busy || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return false;
     setBusy(true);
     const result = await resolve({
       environmentId,
@@ -43,38 +45,43 @@ function useResolveAwayPause(environmentId: EnvironmentId) {
     setBusy(false);
     if (result._tag === "Success") {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      return;
+      return true;
     }
     alertOnFailure(
       action === "resume" ? gt`Could not resume routines` : gt`Could not keep routines paused`,
       result,
     );
+    return false;
   };
   return { run, busy, canOperate };
 }
 
 function AwayPauseActions(props: {
+  readonly environmentId: EnvironmentId;
   readonly busy: boolean;
   readonly keepLabel: string;
-  readonly onResume: () => void;
-  readonly onKeep: () => void;
+  readonly onResume: () => Promise<boolean>;
+  readonly onKeep: () => Promise<boolean>;
 }) {
   const gt = useGT();
+  const guard = useAnswerGuard(`away-pause:${props.environmentId}`);
   return (
-    <View className="flex-row flex-wrap gap-2">
+    <View className={cn("flex-row flex-wrap gap-2", guard.dimmed)}>
       <Button
         size="compact"
         icon="play.fill"
         label={gt`Resume routines`}
         disabled={props.busy}
-        onPress={props.onResume}
+        accessibilityHint={guard.hint}
+        onPress={() => guard.press(props.onResume)}
       />
       <Button
         size="compact"
         tone="secondary"
         label={props.keepLabel}
         disabled={props.busy}
-        onPress={props.onKeep}
+        accessibilityHint={guard.hint}
+        onPress={() => guard.press(props.onKeep)}
       />
     </View>
   );
@@ -110,10 +117,11 @@ export function NukoAwayPauseNotice(props: { readonly environmentId: Environment
       </Text>
       {canOperate ? (
         <AwayPauseActions
+          environmentId={props.environmentId}
           busy={busy}
           keepLabel={gt`Keep them paused`}
-          onResume={() => void run("resume")}
-          onKeep={() => void run("keep_paused")}
+          onResume={() => run("resume")}
+          onKeep={() => run("keep_paused")}
         />
       ) : null}
     </View>
@@ -146,10 +154,11 @@ export function AwayPausedRoutinesCard(props: {
       </View>
       {canOperate ? (
         <AwayPauseActions
+          environmentId={props.environmentId}
           busy={busy}
           keepLabel={gt`Keep paused`}
-          onResume={() => void run("resume", props.botThreadId)}
-          onKeep={() => void run("keep_paused", props.botThreadId)}
+          onResume={() => run("resume", props.botThreadId)}
+          onKeep={() => run("keep_paused", props.botThreadId)}
         />
       ) : null}
     </View>

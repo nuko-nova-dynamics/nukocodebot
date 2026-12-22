@@ -39,6 +39,8 @@ import { useEnvironmentScope } from "../../state/session";
 import { threadHandoffEnvironment, useCanMoveThreads } from "../../state/threadHandoff";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { threadHasQueuedMessages, useQueuedThreadKeys } from "../../state/use-thread-outbox";
+import { cn } from "../../lib/cn"; // nuko:
+import { useAnswerGuard } from "../nuko/useAnswerGuard"; // nuko:
 import { useHandoffProject } from "./useHandoffProject";
 import { LINK_ACCESS_CHOICES } from "./LinkRequestCard";
 
@@ -94,6 +96,7 @@ function PendingHandoffRequest(props: {
   const [picked, setPicked] = useState<EnvironmentId | null>(null);
   const [access, setAccess] = useState<AuthMcpClientAccess>(HANDOFF_LINK_DEFAULT_ACCESS);
   const [busy, setBusy] = useState<"move" | "decline" | null>(null);
+  const guard = useAnswerGuard(item.id); // nuko:
   const [error, setError] = useState<string | null>(null);
   // Two taps can land before a re-render; this guard is synchronous.
   const inFlight = useRef(false);
@@ -156,7 +159,7 @@ function PendingHandoffRequest(props: {
       inFlight.current = false;
       setBusy(null);
     });
-    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return result; // nuko:
     const failure = squashAtomCommandFailure(result);
     setError(failure instanceof Error ? failure.message : gt`The thread could not be moved.`);
   };
@@ -200,7 +203,8 @@ function PendingHandoffRequest(props: {
     targets.refresh();
     if (project.clone) project.clone();
     else
-      await answer("move", () =>
+      return await answer("move", () =>
+        // nuko:
         move(machine.environmentId, project.projectId ?? suggestedProject),
       );
   };
@@ -294,47 +298,56 @@ function PendingHandoffRequest(props: {
           {chosen?.reason ?? gt`No project is available on this machine.`}
         </Text>
       ) : null}
-      <Button
-        label={
-          project.clone
-            ? gt`Add project and move`
-            : toLink === undefined
-              ? gt`Move`
-              : gt`Link and move`
-        }
-        tone="primary"
-        fullWidth
-        loading={busy === "move"}
-        disabled={
-          busy !== null ||
-          outboxWaiting ||
-          !canMove ||
-          target === undefined ||
-          (needsProject && !project.projectId && !project.clone)
-        }
-        onPress={() => {
-          if (toLink !== undefined) void linkAndMove(toLink);
-          else if (project.clone) project.clone();
-          else if (chosen !== undefined)
-            void answer("move", () =>
-              move(chosen.environmentId, project.projectId ?? suggestedProject),
-            );
-        }}
-      />
-      <Button
-        label={gt`Not now`}
-        tone="text"
-        loading={busy === "decline"}
-        disabled={busy !== null || !canMove}
-        onPress={() =>
-          void answer("decline", () =>
-            cancel({
-              environmentId: props.environmentId,
-              input: { threadId: item.threadId, turnItemId: item.id },
-            }),
-          )
-        }
-      />
+      {/* nuko: dimmed while another request was just answered */}
+      <View className={cn("gap-3", guard.dimmed)}>
+        <Button
+          label={
+            project.clone
+              ? gt`Add project and move`
+              : toLink === undefined
+                ? gt`Move`
+                : gt`Link and move`
+          }
+          tone="primary"
+          fullWidth
+          loading={busy === "move"}
+          disabled={
+            busy !== null ||
+            outboxWaiting ||
+            !canMove ||
+            target === undefined ||
+            (needsProject && !project.projectId && !project.clone)
+          }
+          accessibilityHint={guard.hint} // nuko:
+          onPress={() =>
+            guard.press(() => {
+              if (toLink !== undefined) return linkAndMove(toLink);
+              if (project.clone) return project.clone();
+              if (chosen !== undefined)
+                return answer("move", () =>
+                  move(chosen.environmentId, project.projectId ?? suggestedProject),
+                );
+            })
+          }
+        />
+        <Button
+          label={gt`Not now`}
+          tone="text"
+          loading={busy === "decline"}
+          disabled={busy !== null || !canMove}
+          accessibilityHint={guard.hint} // nuko:
+          onPress={() =>
+            guard.press(() =>
+              answer("decline", () =>
+                cancel({
+                  environmentId: props.environmentId,
+                  input: { threadId: item.threadId, turnItemId: item.id },
+                }),
+              ),
+            )
+          }
+        />
+      </View>
     </View>
   );
 }

@@ -18,6 +18,8 @@ import * as Dialog from "../../components/ui/Dialog";
 import { useNowMinuteMs } from "../../lib/clock";
 import { formatRelativeTimeSentence, requestedAgo } from "@t3tools/client-runtime/relative-time";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { cn } from "../../lib/cn"; // nuko:
+import { AnswerGuard } from "../nuko/AnswerGuard"; // nuko:
 import {
   decideManagedRelayHostRequestCommand,
   useManagedRelayHostRequests,
@@ -40,7 +42,7 @@ export function HostRequestsSection() {
     setPendingId(request.requestId);
     const result = await decide({ accountId: requests.accountId, request, decision });
     setPendingId(null);
-    if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
+    if (result._tag === "Success" || isAtomCommandInterrupted(result)) return result; // nuko:
     const cause = squashAtomCommandFailure(result);
     Dialog.alert(
       decision === "approve" ? gt`Could not add machine` : gt`Could not reject machine`,
@@ -115,28 +117,41 @@ export function HostRequestsSection() {
               {pendingId === request.requestId ? (
                 <AppActivityIndicator colorClassName="accent-clerk-foreground-muted" size="small" />
               ) : (
-                <>
-                  <Pressable
-                    accessibilityRole="button"
-                    disabled={busy}
-                    onPress={() => void run(request, "reject")}
-                    className="min-h-[44px] min-w-[44px] items-center justify-center active:opacity-60 disabled:opacity-50"
-                  >
-                    <Text className="text-base text-clerk-foreground-muted">{gt`Reject`}</Text>
-                  </Pressable>
-                  {request.status === "pending" && code ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      disabled={busy}
-                      onPress={() => void run(request, "approve")}
-                      className="min-h-[44px] min-w-[44px] items-center justify-center active:opacity-60 disabled:opacity-50"
-                    >
-                      <Text className="text-base font-semibold text-clerk-foreground">
-                        {gt`Add machine`}
-                      </Text>
-                    </Pressable>
-                  ) : null}
-                </>
+                // nuko: an added machine stays listed, so its status makes it a new request.
+                <AnswerGuard request={`${request.requestId}:${request.status}`}>
+                  {(guard) => (
+                    <>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityHint={guard.hint}
+                        disabled={busy}
+                        onPress={() => guard.press(() => run(request, "reject"))}
+                        className={cn(
+                          "min-h-[44px] min-w-[44px] items-center justify-center active:opacity-60 disabled:opacity-50",
+                          guard.dimmed,
+                        )}
+                      >
+                        <Text className="text-base text-clerk-foreground-muted">{gt`Reject`}</Text>
+                      </Pressable>
+                      {request.status === "pending" && code ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityHint={guard.hint} // nuko:
+                          disabled={busy}
+                          onPress={() => guard.press(() => run(request, "approve"))}
+                          className={cn(
+                            "min-h-[44px] min-w-[44px] items-center justify-center active:opacity-60 disabled:opacity-50",
+                            guard.dimmed,
+                          )}
+                        >
+                          <Text className="text-base font-semibold text-clerk-foreground">
+                            {gt`Add machine`}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </>
+                  )}
+                </AnswerGuard>
               )}
             </View>
           </View>

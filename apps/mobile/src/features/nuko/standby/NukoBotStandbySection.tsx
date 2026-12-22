@@ -12,6 +12,7 @@ import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useState } from "react";
+import { View } from "react-native";
 
 import { RelativeTime } from "../../../components/RelativeTime";
 import { AppText as Text } from "../../../components/ui/AppText";
@@ -19,6 +20,7 @@ import * as Dialog from "../../../components/ui/Dialog";
 import { ListActionRow } from "../../../components/ui/ListActionRow";
 import { ListChoiceRow } from "../../../components/ui/ListChoiceRow";
 import { ListSection } from "../../../components/ui/ListSection";
+import { cn } from "../../../lib/cn";
 import { useNowMinuteMs } from "../../../lib/clock";
 import { useEnvironments } from "../../../state/environments";
 import { peerLinkEnvironment, useLinkedEnvironments } from "../../../state/peerLinks";
@@ -26,6 +28,7 @@ import { useEnvironmentQuery } from "../../../state/query";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { standbyEnrollmentEnvironment } from "./enrollmentsState";
 import { standbyEnvironment } from "./standbyState";
+import { AnswerGuard } from "../AnswerGuard";
 import { alertNukoBotFailure } from "../botFailure";
 
 /**
@@ -120,6 +123,7 @@ export function NukoBotStandbySection(props: { readonly threadRef: ScopedThreadR
       environmentId: standbyId,
       result,
     });
+    return result;
   };
 
   const statusKind = status.data?.status ?? "none";
@@ -210,12 +214,19 @@ export function NukoBotStandbySection(props: { readonly threadRef: ScopedThreadR
         )}
       </Text>
       {line?.prompt === "approve" && standbyId !== null ? (
-        <ListActionRow
-          label={gt`Approve on ${{ name: nameOf(standbyId) }}`}
-          disabled={approving}
-          loading={approving}
-          onPress={() => void approve()}
-        />
+        <AnswerGuard request={`${request?.enrollmentId ?? standbyId}:${request?.status ?? "none"}`}>
+          {(guard) => (
+            <View className={cn(guard.dimmed)}>
+              <ListActionRow
+                label={gt`Approve on ${{ name: nameOf(standbyId) }}`}
+                accessibilityHint={guard.hint}
+                disabled={approving}
+                loading={approving}
+                onPress={() => guard.press(approve)}
+              />
+            </View>
+          )}
+        </AnswerGuard>
       ) : null}
     </ListSection>
   );

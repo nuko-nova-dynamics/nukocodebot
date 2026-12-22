@@ -33,6 +33,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentSessionId } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useAnswerGuard } from "../nuko/useAnswerGuard"; // nuko:
 import {
   Card,
   Facts,
@@ -69,6 +70,7 @@ function QuestionCard(props: {
   const view = readWorkflowQuestion(question);
   const gt = useGT();
   const [busy, setBusy] = useState<string | null>(null);
+  const guard = useAnswerGuard(`${question.runId}:${question.name}:${question.askedAt}`); // nuko:
   const answer = useAtomCommand(serverEnvironment.answerWorkflowQuestion, {
     label: "workflow answer",
     reportFailure: false,
@@ -92,6 +94,7 @@ function QuestionCard(props: {
     });
     setBusy(null);
     reportFailure(gt`Could not send the answer`, result);
+    return result; // nuko:
   };
   const thread = question.thread;
   return (
@@ -120,14 +123,15 @@ function QuestionCard(props: {
       ))}
       <View className="gap-2 pt-1">
         {view.choices.map((choice, index) => (
-          <View key={choice.value} className="gap-1">
+          <View key={choice.value} className={cn("gap-1", guard.dimmed)}>
             <Button
               label={choice.value}
               tone={index === 0 ? "primary" : "secondary"}
               fullWidth
               disabled={!props.canAnswer || (busy !== null && busy !== choice.value)}
               loading={busy === choice.value}
-              onPress={() => void choose(choice)}
+              accessibilityHint={guard.hint} // nuko:
+              onPress={() => guard.press(() => choose(choice))}
             />
             {choice.description === null ? null : (
               <Text className="text-xs text-foreground-muted">{choice.description}</Text>

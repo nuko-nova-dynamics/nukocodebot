@@ -76,21 +76,23 @@ export function NukoAlwaysAllowButton(props: {
         }),
       addRule: (text) => editor.add("allow", text),
     });
-    setBusy(false);
+    const unsaved = offer.exists ? undefined : gt`The rule was not saved.`;
     if (outcome.kind === "not-approved") {
       const { environmentId, threadId } = props.worker;
       const now = await checkApproval(environmentId, threadId, props.approval.requestId);
+      setBusy(false);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      if (now === "open") Dialog.alert(gt`Could not approve this request`);
+      if (now === "open") Dialog.alert(gt`Could not approve this request`, unsaved);
       else
         Dialog.alert(
           now === "answered"
             ? gt`This request was already answered`
             : gt`The connection dropped, so your answer may not have gone through. Open the thread to check.`,
-          gt`The rule was not saved.`,
+          unsaved,
         );
       return now === "answered";
     }
+    setBusy(false);
     if (outcome.kind === "not-delivered") {
       const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(props.worker));
       const failed = nukoApprovalDeliveryStatus(thread, props.approval.requestId) === "failed";
@@ -99,7 +101,7 @@ export function NukoAlwaysAllowButton(props: {
         failed
           ? gt`Your answer did not reach the worker`
           : gt`The worker has not confirmed your answer yet`,
-        gt`The rule was not saved.`,
+        unsaved,
       );
     } else if (outcome.kind === "unsaved") {
       // The rule's own failure alert names the cause; the request itself went through.
