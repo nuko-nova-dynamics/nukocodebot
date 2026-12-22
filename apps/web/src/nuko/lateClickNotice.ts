@@ -10,7 +10,7 @@ export function startLateClickGuard(m: MessageResolver): () => void {
     toastManager.add({
       id: "nuko-late-click",
       type: "info",
-      title: m(msg("This is another request. Click or press again to answer it.")),
+      title: m(msg("This button just changed. Click or press again to use it.")),
     });
   });
   const stopGuard = stopLateClicks(document);
