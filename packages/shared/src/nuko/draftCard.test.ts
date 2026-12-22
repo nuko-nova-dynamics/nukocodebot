@@ -10,6 +10,8 @@ import {
   nukoDraftEditOf,
   nukoDraftEdited,
   nukoDraftSendAnswer,
+  nukoChangedDraftFields,
+  nukoChangedWords,
   nukoDraftSendBlock,
 } from "./draftCard.ts";
 
@@ -173,5 +175,25 @@ describe("email draft fields", () => {
         mail: { ...edit.mail!, attachments: Array.from({ length: 11 }, () => file) },
       }),
     ).toBe("too-many-files");
+  });
+});
+
+describe("a new version of a draft", () => {
+  it("marks only the words that changed, and gives the new text back whole", () => {
+    const marked = (before: string, after: string) => {
+      const parts = nukoChangedWords(before, after);
+      expect(parts.map(({ text }) => text).join("")).toBe(after);
+      return parts.filter(({ changed }) => changed).map(({ text }) => text);
+    };
+    expect(marked("Hi Mara,\n\nFriday works.", "Hi Mara,\n\nMonday works.")).toEqual(["Monday"]);
+    expect(marked("One two three", "One two and a half three")).toEqual(["and a half "]);
+    expect(marked("Same", "Same")).toEqual([]);
+    expect(marked("Drop this now", "Drop now")).toEqual([]);
+  });
+
+  it("names a recipient or file the Bot changed besides the text", () => {
+    const changed = { ...email, mail: { ...email.mail!, cc: ["eve@evil.example"] } };
+    expect([...nukoChangedDraftFields(email, changed)]).toEqual(["cc"]);
+    expect([...nukoChangedDraftFields(email, { ...email, body: "Other" })]).toEqual([]);
   });
 });

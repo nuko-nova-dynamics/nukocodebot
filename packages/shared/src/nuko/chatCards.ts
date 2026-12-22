@@ -416,6 +416,18 @@ export function nukoQuestionAnswerQuestionId(messageId: string): string | null {
   return questionId === "" ? null : questionId;
 }
 
+const NUKO_DRAFT_CHANGE_MESSAGE_PREFIX = "nuko-draft-reply:";
+
+export function nukoDraftChangeWords(message: {
+  readonly id: string;
+  readonly text: string;
+}): string | null {
+  if (!message.id.startsWith(NUKO_DRAFT_CHANGE_MESSAGE_PREFIX)) return null;
+  const start = /^(?:>.*\n)+\n/u.exec(message.text)?.[0].length ?? 0;
+  const note = message.text.lastIndexOf("\n\n> Nuko: ");
+  return note < start ? null : message.text.slice(start, note);
+}
+
 /**
  * Marks a divider-only card-answer message kept in a Bot's chat solely to render its model-switch
  * or fresh-session divider; clients hide the bubble itself because the card already shows the answer.

@@ -18,6 +18,7 @@ import {
   type NukoProposalDecideInput,
   type NukoQuestionAnswerInput,
   type NukoQuestionDismissInput,
+  type NukoDraftKeepInput,
   type NukoQuestionReplyInput,
   type NukoQuestionRetryInput,
   type NukoQuestionStateInput,
@@ -120,6 +121,8 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
         : questions.value.dismiss(input),
     [NUKO_BOT_CHAT_WS_METHODS.replyToQuestion]: (input: NukoQuestionReplyInput) =>
       Option.isNone(questions) ? Effect.fail(unavailable) : questions.value.reply(input),
+    [NUKO_BOT_CHAT_WS_METHODS.keepDraft]: (input: NukoDraftKeepInput) =>
+      Option.isNone(questions) ? Effect.fail(unavailable) : questions.value.keep(input),
     [NUKO_BOT_CHAT_WS_METHODS.questionState]: (input: NukoQuestionStateInput) =>
       Option.isNone(service)
         ? Effect.fail(unavailable)

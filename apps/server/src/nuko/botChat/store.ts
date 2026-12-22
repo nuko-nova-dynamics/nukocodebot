@@ -307,6 +307,8 @@ const QUESTION_COLUMNS = [
   ["chief_review_bot_id", "TEXT"],
   ["chief_review_until", "TEXT"],
   ["escalated_at", "TEXT"],
+  ["change_json", "TEXT"],
+  ["replaces_json", "TEXT"],
   ["delivered_at", "TEXT"],
 ] as const;
 
@@ -414,6 +416,14 @@ export interface QuestionRow {
   readonly chief_review_bot_id: string | null;
   readonly chief_review_until: string | null;
   readonly escalated_at: string | null;
+  readonly change_json: string | null;
+  readonly replaces_json: string | null;
+}
+
+export interface QuestionChange {
+  readonly messageId: string;
+  readonly at: string;
+  readonly draft: NukoBotDraft;
 }
 
 /** True for cards marked owner-only (draft sends, RSI safety cards, and held box cards). */
@@ -444,6 +454,7 @@ export const insertQuestion = (
     readonly announcePending?: boolean;
     readonly chiefReviewBotId?: string | null;
     readonly chiefReviewUntil?: string | null;
+    readonly replaces?: { readonly questionId: string; readonly draft: NukoBotDraft };
   },
 ) =>
   // One statement, so a card for a worker question or subject another card still holds is never
@@ -452,13 +463,14 @@ export const insertQuestion = (
     INSERT INTO nuko_bot_questions
       (question_id, bot_thread_id, created_at, question, options_json, asked_run_id, list_only,
         multi_select, source_key, source_json, source_state, announce_pending, draft_json,
-        chief_review_bot_id, chief_review_until)
+        chief_review_bot_id, chief_review_until, replaces_json)
     SELECT ${row.question_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.question},
       ${JSON.stringify(row.options)}, ${row.asked_run_id}, ${row.list_only}, ${row.multi_select},
       ${row.source_key}, ${row.source === null ? null : JSON.stringify(row.source)},
       ${row.source === null ? null : "open"}, ${row.announcePending === true ? 1 : 0},
       ${row.draft === undefined ? null : JSON.stringify(row.draft)},
-      ${row.chiefReviewBotId ?? null}, ${row.chiefReviewUntil ?? null}
+      ${row.chiefReviewBotId ?? null}, ${row.chiefReviewUntil ?? null},
+      ${row.replaces === undefined ? null : JSON.stringify(row.replaces)}
     WHERE ${row.source_key} IS NULL OR NOT EXISTS (
       SELECT 1 FROM nuko_bot_questions
       WHERE source_key = ${row.source_key}
@@ -823,6 +835,7 @@ export const recordAnswerRow = (
           chief_review_bot_id = NULL,
           chief_review_until = NULL
         WHERE question_id = ${questionId} AND status = 'open'
+          AND (change_json IS NULL OR ${"option" in answer && answer.draft !== undefined ? 1 : 0} = 0)
         RETURNING question_id
       `.pipe(Effect.map((rows) => rows.length > 0));
 
@@ -874,6 +887,46 @@ export const closeQuestionRow = (
         WHERE question_id = ${input.questionId} AND status = 'open'
         RETURNING question_id
       `.pipe(Effect.map((rows) => rows.length > 0));
+
+export const beginChangeRow = (
+  sql: SqlClient.SqlClient,
+  questionId: string,
+  change: QuestionChange,
+) =>
+  sql<{ question_id: string }>`
+    UPDATE nuko_bot_questions SET change_json = ${JSON.stringify(change)}
+    WHERE question_id = ${questionId} AND status = 'open' AND draft_json IS NOT NULL
+      AND change_json IS NULL
+    RETURNING question_id
+  `.pipe(Effect.map((rows) => rows.length > 0));
+
+export const endChangeRow = (sql: SqlClient.SqlClient, questionId: string, messageId?: string) =>
+  sql<{ question_id: string }>`
+    UPDATE nuko_bot_questions SET change_json = NULL
+    WHERE question_id = ${questionId} AND status = 'open' AND change_json IS NOT NULL
+      AND json_extract(change_json, '$.messageId') =
+        COALESCE(${messageId ?? null}, json_extract(change_json, '$.messageId'))
+    RETURNING question_id
+  `.pipe(Effect.map((rows) => rows.length > 0));
+
+export const closeChangedRow = (
+  sql: SqlClient.SqlClient,
+  input: { readonly questionId: string; readonly reason: string; readonly at: string },
+) =>
+  sql<{ question_id: string }>`
+    UPDATE nuko_bot_questions
+    SET status = 'closed', answered_at = ${input.at}, delivery = NULL, closed_by = 'bot',
+      closed_reason = ${input.reason}
+    WHERE question_id = ${input.questionId} AND status = 'open' AND change_json IS NOT NULL
+    RETURNING question_id
+  `.pipe(Effect.map((rows) => rows.length > 0));
+
+export const listChangingQuestions = (sql: SqlClient.SqlClient) =>
+  sql<QuestionRow>`
+    SELECT * FROM nuko_bot_questions
+    WHERE status = 'open' AND change_json IS NOT NULL
+    ORDER BY created_at ASC
+  `;
 
 /** Moves one attempt's delivery on; false when the row was not in any of `from`. */
 export const setDeliveryRow = (
@@ -962,7 +1015,8 @@ export const listQuestionsWaiting = (sql: SqlClient.SqlClient) =>
       SUM(CASE WHEN delivery = 'failed' THEN 1 ELSE 0 END) AS failed,
       MIN(CASE WHEN status = 'open' THEN COALESCE(escalated_at, created_at) ELSE answered_at END) AS since
     FROM nuko_bot_questions
-    WHERE (status = 'open' AND announce_pending = 0 AND chief_review_bot_id IS NULL)
+    WHERE (status = 'open' AND announce_pending = 0 AND chief_review_bot_id IS NULL
+        AND change_json IS NULL)
       OR (status IN ('answered', 'shared') AND delivery = 'failed')
     GROUP BY bot_thread_id ORDER BY bot_thread_id
   `;
@@ -985,6 +1039,7 @@ export const listNewestOpenQuestions = (sql: SqlClient.SqlClient) =>
   }>`
     SELECT bot_thread_id, question_id, question, MAX(COALESCE(escalated_at, created_at)) AS created_at, list_only
     FROM nuko_bot_questions WHERE status = 'open' AND announce_pending = 0 AND chief_review_bot_id IS NULL
+      AND change_json IS NULL
     GROUP BY bot_thread_id
   `;
 

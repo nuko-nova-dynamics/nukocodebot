@@ -146,6 +146,10 @@ const Parameters = Schema.Struct({
     description:
       "When you ask to send an email or message you wrote: kind, to, subject (emails), body. The card shows it for {{owner}} to edit, with the options Send and Discard. For an email from a Behest mailbox, add mail instead of to: Nuko then sends it through Behest when {{they}} {{verb:presses|press}} Send, exactly as {{they}} left it, and tells you how it went; never send it yourself. For an email you send another way (such as Resend), give from and to without mail. Without mail, Send reaches you with the text to send exactly as written.",
   }),
+  replaces: Schema.optional(NukoBotQuestionId).annotate({
+    description:
+      "Only for a change {{owner}} asked for on a draft card: that card's questionId. This draft takes its place; mail fields you leave out stay as they are there.",
+  }),
   overrideAlreadyHandled: Schema.optional(Schema.Boolean).annotate({
     description:
       "Set true to post this card even when a recent {{owner}} thread matched this topic.",
@@ -216,11 +220,114 @@ const decodeDraft = Schema.decodeUnknownEffect(NukoBotDraft);
 const flat = (text: string | undefined, max: number) =>
   text === undefined ? undefined : text.replace(/\s+/gu, " ").trim().slice(0, max);
 
+const addresses = (list: ReadonlyArray<string> | undefined) => {
+  const out: string[] = [];
+  for (const raw of list ?? []) {
+    const address = nukoDraftAddress(raw);
+    if (address === null) return raw;
+    out.push(address);
+  }
+  return out;
+};
+
+const filesOf = (mail: NonNullable<AskDraft["mail"]>) =>
+  (mail.attachments ?? []).map((file) =>
+    "uploadId" in file
+      ? {
+          name: file.name ?? file.uploadId.slice(file.uploadId.lastIndexOf("/") + 1),
+          file: { type: "behest-upload" as const, uploadId: file.uploadId },
+        }
+      : {
+          name: file.name,
+          file: {
+            type: "behest-message" as const,
+            messageId: file.messageId,
+            attachmentId: file.attachmentId,
+          },
+        },
+  );
+
+const nukoChangedDraft = Effect.fn("Nuko.botAsk.changedDraft")(function* (
+  callerId: ThreadId,
+  ask: AskDraft,
+  shown: NukoBotDraft,
+) {
+  if (ask.kind !== shown.kind) return yield* failure(`This draft is of kind ${shown.kind}.`);
+  const valid = Effect.mapError((error: { readonly message: string }) =>
+    failure(`The draft is not valid: ${error.message}`),
+  );
+  if (shown.mail === undefined) {
+    if (ask.mail !== undefined) return yield* failure("This draft has no mail. Leave it out.");
+    const from = ask.from === undefined ? shown.from : nukoDraftAddress(ask.from);
+    if (from === null) return yield* failure("from is not an email address.");
+    return yield* decodeDraft({
+      ...shown,
+      to: ask.to ?? shown.to,
+      ...(from === undefined ? {} : { from }),
+      ...(shown.subject === undefined ? {} : { subject: ask.subject ?? shown.subject }),
+      body: ask.body,
+    }).pipe(valid);
+  }
+  const { mail = {} } = ask;
+  const reply = shown.mail.context !== undefined;
+  if (ask.to !== undefined || ask.from !== undefined) {
+    return yield* failure("Change this email's sender or recipients in mail.");
+  }
+  if (mail.replyTo !== undefined) return yield* failure("What an email replies to cannot change.");
+  if (reply && (mail.to !== undefined || mail.from !== undefined || ask.subject !== undefined)) {
+    return yield* failure(
+      "A reply keeps its mailbox, recipient and subject. Leave out subject, mail.from and mail.to; add others with mail.cc.",
+    );
+  }
+  let from = shown.mail.from;
+  if (mail.from !== undefined) {
+    const sender = yield* Effect.serviceOption(NukoDraftMail);
+    if (Option.isNone(sender)) return yield* failure("This server cannot change the mailbox.");
+    from = yield* sender.value
+      .fromMailbox(callerId, mail.from)
+      .pipe(Effect.mapError((reason) => failure(reason)));
+  }
+  const lists: Record<"to" | "cc" | "bcc", ReadonlyArray<string>> = {
+    to: shown.mail.to,
+    cc: shown.mail.cc ?? [],
+    bcc: shown.mail.bcc ?? [],
+  };
+  for (const name of ["to", "cc", "bcc"] as const) {
+    if (mail[name] === undefined) continue;
+    const given = addresses(mail[name]);
+    if (typeof given === "string") return yield* failure(`${given} is not an email address.`);
+    lists[name] = given;
+  }
+  const { cc: _cc, bcc: _bcc, ...kept } = shown.mail;
+  const draft = yield* decodeDraft({
+    ...shown,
+    to: nukoDraftToLine(lists),
+    subject: flat(ask.subject, 300) ?? shown.subject,
+    body: ask.body,
+    mail: {
+      ...kept,
+      from,
+      to: lists.to,
+      ...(lists.cc.length === 0 ? {} : { cc: lists.cc }),
+      ...(lists.bcc.length === 0 ? {} : { bcc: lists.bcc }),
+      ...(mail.attachments === undefined ? {} : { attachments: filesOf(mail) }),
+    },
+  }).pipe(valid);
+  const blocked = nukoDraftSendBlock(draft, nukoDraftEditOf(draft));
+  if (blocked !== null) return yield* failure(`The draft cannot be sent as it is: ${blocked}.`);
+  return draft;
+});
+
 /**
  * The draft as the card stores it. With mail, the From mailbox is checked with the Bot's Behest
  * and the one-line `to` is written from the recipients, so the card shows what will go.
  */
-const nukoAskDraft = Effect.fn("Nuko.botAsk.draft")(function* (callerId: ThreadId, ask: AskDraft) {
+const nukoAskDraft = Effect.fn("Nuko.botAsk.draft")(function* (
+  callerId: ThreadId,
+  ask: AskDraft,
+  shown?: NukoBotDraft,
+) {
+  if (shown !== undefined) return yield* nukoChangedDraft(callerId, ask, shown);
   const subject = ask.subject;
   if (ask.mail === undefined) {
     if (ask.to === undefined || ask.to.trim() === "") {
@@ -268,15 +375,6 @@ const nukoAskDraft = Effect.fn("Nuko.botAsk.draft")(function* (callerId: ThreadI
       : yield* sender.value
           .fromMailbox(callerId, mail.from!)
           .pipe(Effect.mapError((reason) => failure(reason)));
-  const addresses = (list: ReadonlyArray<string> | undefined) => {
-    const out: string[] = [];
-    for (const raw of list ?? []) {
-      const address = nukoDraftAddress(raw);
-      if (address === null) return raw;
-      out.push(address);
-    }
-    return out;
-  };
   // A reply goes to whom Behest's reply goes: the card shows them, and they cannot change.
   const to = reply === null ? addresses(mail.to) : [...reply.to];
   const cc = addresses(mail.cc);
@@ -285,21 +383,7 @@ const nukoAskDraft = Effect.fn("Nuko.botAsk.draft")(function* (callerId: ThreadI
     if (typeof list === "string") return yield* failure(`${list} is not an email address.`);
   }
   const lists = { to: to as string[], cc: cc as string[], bcc: bcc as string[] };
-  const attachments = (mail.attachments ?? []).map((file) =>
-    "uploadId" in file
-      ? {
-          name: file.name ?? file.uploadId.slice(file.uploadId.lastIndexOf("/") + 1),
-          file: { type: "behest-upload" as const, uploadId: file.uploadId },
-        }
-      : {
-          name: file.name,
-          file: {
-            type: "behest-message" as const,
-            messageId: file.messageId,
-            attachmentId: file.attachmentId,
-          },
-        },
-  );
+  const attachments = filesOf(mail);
   const context =
     reply === null || mail.replyTo === undefined
       ? undefined
@@ -359,7 +443,17 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
   if (input.draft !== undefined && (input.multiSelect === true || input.source !== undefined)) {
     return yield* failure("A draft card takes one choice and no source.");
   }
-  const draft = input.draft === undefined ? undefined : yield* nukoAskDraft(callerId, input.draft);
+  if (input.replaces !== undefined && input.draft === undefined) {
+    return yield* failure("Give the whole changed draft with replaces.");
+  }
+  const shownDraft =
+    input.replaces === undefined
+      ? undefined
+      : yield* chat.value
+          .changedDraft(callerId, input.replaces)
+          .pipe(Effect.mapError((error) => failure(error.message)));
+  const draft =
+    input.draft === undefined ? undefined : yield* nukoAskDraft(callerId, input.draft, shownDraft);
   const options = (draft === undefined ? input.options : DRAFT_OPTIONS).map((option) => ({
     label: option.label.trim(),
     ...(option.detail === undefined || option.detail.trim() === ""
@@ -376,7 +470,10 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       "Pass source for a worker's question or subject for an outside item, not both.",
     );
   }
-  const subjectKey = input.subject === undefined ? undefined : nukoSubjectKey(input.subject);
+  const subjectKey =
+    input.subject === undefined || input.replaces !== undefined
+      ? undefined
+      : nukoSubjectKey(input.subject);
   if (subjectKey === null) return yield* failure("Give subject the item's id.");
   // A draft is its own approval: an earlier answer about the mail must not stand in for it.
   const subject =
@@ -519,7 +616,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
     source = { ...target, title: read.title, questions: read.questions };
   }
   // Skip when subscribing to an existing local subject card or retrying an identical open card.
-  let existingOpenSameCard = existingLocalSubject;
+  let existingOpenSameCard = existingLocalSubject || input.replaces !== undefined;
   if (
     !existingOpenSameCard &&
     input.source === undefined &&
@@ -596,6 +693,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       // The owner hears of a card about a subject once linked machines did not make it give way.
       ...(subject === undefined ? {} : { holdAnnounce: true }),
       ...(chiefReview === undefined ? {} : { chiefReviewBotId: chiefReview.id }),
+      ...(input.replaces === undefined ? {} : { replaces: input.replaces }),
     })
     .pipe(Effect.mapError((error) => failure(error.message)));
   let asked = yield* askOnce;

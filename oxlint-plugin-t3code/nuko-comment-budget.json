@@ -774,7 +774,7 @@
   "apps/web/src/nuko/botUi/NukoPeerChat.tsx": 6,
   "apps/web/src/nuko/botUi/NukoQuestionCard.browser.test.tsx": 15,
   "apps/web/src/nuko/botUi/NukoQuestionCard.test.ts": 8,
-  "apps/web/src/nuko/botUi/NukoQuestionCard.tsx": 18,
+  "apps/web/src/nuko/botUi/NukoQuestionCard.tsx": 16,
   "apps/web/src/nuko/botUi/NukoSidebarBotRow.tsx": 21,
   "apps/web/src/nuko/botUi/NukoSystemActivity.browser.test.tsx": 2,
   "apps/web/src/nuko/botUi/routineRunRows.logic.ts": 1,

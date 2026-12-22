@@ -352,6 +352,8 @@ export const NukoBotQuestion = Schema.Struct({
   ),
   /** The email or message the card asks to send, as the Bot wrote it. */
   draft: Schema.optional(NukoBotDraft),
+  change: Schema.optional(Schema.Struct({ at: IsoDateTime })),
+  replaces: Schema.optional(Schema.Struct({ questionId: NukoBotQuestionId, draft: NukoBotDraft })),
   /** After Send: the draft as the owner sent it, edited or not. */
   sentDraft: Schema.optional(NukoBotDraft),
   /** After Send on an email the server sends: where it stands in Behest. */
@@ -385,6 +387,7 @@ export const NukoBotQuestion = Schema.Struct({
     Schema.Struct({
       by: nukoOwnerOr(["bot"]),
       reason: Schema.optional(Line),
+      replaced: Schema.optional(Schema.Boolean),
     }),
   ),
 });
@@ -464,9 +467,16 @@ export const NukoQuestionReplyInput = Schema.Struct({
   threadId: ThreadId,
   questionId: NukoBotQuestionId,
   text: AnswerText,
+  draft: Schema.optional(NukoBotDraft),
   client: NukoQuestionAnswerInput.fields.client,
 });
 export type NukoQuestionReplyInput = typeof NukoQuestionReplyInput.Type;
+
+export const NukoDraftKeepInput = Schema.Struct({
+  threadId: ThreadId,
+  questionId: NukoBotQuestionId,
+});
+export type NukoDraftKeepInput = typeof NukoDraftKeepInput.Type;
 
 /** One card, for a card the chat shows that the live state no longer lists. */
 export const NukoQuestionStateInput = Schema.Struct({
@@ -660,6 +670,7 @@ export const NUKO_BOT_CHAT_WS_METHODS = {
   retryAnswer: "nuko.botChat.retryAnswer",
   dismissQuestion: "nuko.botChat.dismissQuestion",
   replyToQuestion: "nuko.botChat.replyToQuestion",
+  keepDraft: "nuko.botChat.keepDraft",
   questionsWaiting: "nuko.botChat.questionsWaiting",
   proposalsWaiting: "nuko.botChat.proposalsWaiting",
   undoMemory: "nuko.botChat.undoMemory",
@@ -711,6 +722,11 @@ export const NUKO_BOT_CHAT_RPCS = [
   }),
   Rpc.make(NUKO_BOT_CHAT_WS_METHODS.replyToQuestion, {
     payload: NukoQuestionReplyInput,
+    success: NukoBotQuestion,
+    error,
+  }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.keepDraft, {
+    payload: NukoDraftKeepInput,
     success: NukoBotQuestion,
     error,
   }),
@@ -819,6 +835,7 @@ export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.retryAnswer]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.dismissQuestion]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.replyToQuestion]: AuthOrchestrationOperateScope,
+  [NUKO_BOT_CHAT_WS_METHODS.keepDraft]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.dismissListedOpenWork]: AuthOrchestrationOperateScope,
@@ -851,6 +868,7 @@ export const NUKO_BOT_CHAT_RPC_AGGREGATES = {
   [NUKO_BOT_CHAT_WS_METHODS.retryAnswer]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.dismissQuestion]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.replyToQuestion]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.keepDraft]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.dismissListedOpenWork]: "nukoBotChat",
