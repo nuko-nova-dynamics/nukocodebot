@@ -37,6 +37,7 @@ export interface MemoryMatch {
   readonly scope?: MemoryScope | undefined;
   /** Who stated or confirmed this memory, when present. */
   readonly source?: string | undefined;
+  readonly said?: string | undefined;
   /** False when this memory's scope does not apply to the current query. */
   readonly applicable?: boolean | undefined;
   /** Set when the line no longer describes now; turns leave it out, a search ranks it last. */
