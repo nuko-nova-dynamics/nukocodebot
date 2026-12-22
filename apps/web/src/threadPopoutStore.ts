@@ -6,6 +6,7 @@ import { create } from "zustand";
 import { isElectron } from "./env";
 import { readAppliedThemeCss, subscribeThemeCss } from "./themeCss";
 import { trackPenPresses } from "./lib/pressPointer";
+import { stopLateClicks } from "./nuko/lateClick"; // nuko:
 
 export interface ThreadPopout {
   readonly key: string;
@@ -292,9 +293,11 @@ export async function openThreadPopout(
     trackPenPresses(child.document);
     const stopMirroringDocument = mirrorDocumentStyles(child.document);
     const stopTrackingWindowButtons = trackWindowButtons(child.document, name);
+    const stopGuardingClicks = stopLateClicks(child.document); // nuko:
     const stopMirroringStyles = () => {
       stopMirroringDocument();
       stopTrackingWindowButtons();
+      stopGuardingClicks(); // nuko:
     };
     pending = { window: child, stopMirroringStyles };
     // A window closed while it gets ready never reports its styles as loaded.

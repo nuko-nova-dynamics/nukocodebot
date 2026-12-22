@@ -91,7 +91,9 @@ export function NukoAlwaysAllowButton(props: {
       toastManager.add({
         type: "error",
         title: gt`Your answer may not have gone through`,
-        description: gt`Open the thread to check, or try again.`,
+        description: exists
+          ? gt`Open the thread to check, or try again.`
+          : gt`The rule was not saved. Open the thread to check, or try again.`,
       });
     if (outcome.kind === "not-delivered") {
       const detail = appAtomRegistry.get(environmentThreadDetails.threadAtom(props.worker));

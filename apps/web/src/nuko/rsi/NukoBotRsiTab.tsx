@@ -428,7 +428,7 @@ function ImprovementDetailPopover(props: {
         {props.canDecide && (showApproveReject || showRollback) ? (
           <div
             className="flex items-center justify-end gap-1.5 border-t border-border/45 px-4 py-2.5"
-            data-nuko-request={item.id}
+            data-nuko-request={`${item.id}:${item.stage}`}
           >
             {showRollback ? (
               <Button
@@ -522,7 +522,7 @@ function ApprovalRow(props: {
         />
       </Popover>
 
-      <div className="flex items-center gap-1.5" data-nuko-request={item.id}>
+      <div className="flex items-center gap-1.5" data-nuko-request={`${item.id}:${item.stage}`}>
         <Button
           size="xs"
           className="flex-1"
