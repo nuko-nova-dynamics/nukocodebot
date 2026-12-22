@@ -258,7 +258,18 @@ describe("BotAutoSettle Tier 0", () => {
       "settle",
       "worker_reported_and_quiet",
     ]);
+    for (const later of [
+      "Merged.",
+      "PR #701 is merged, and the deploy is done.",
+      "Done. Tests passed!",
+    ])
+      assert.strictEqual(decide(ready, later)[0], "settle", later);
     for (const [later, reason] of [
+      ["Merged. Please approve the production deploy.", "gray:needs_a_yes"],
+      ["Merged. The deployment failed before reaching production.", "gray:reports_a_failure"],
+      ["Merged. Someone with access has to flip the switch.", "gray:unclear_follow_up"],
+      ["Merged but the switch is yours.", "gray:unclear_follow_up"],
+      ["Merged and I'd like your view on the copy.", "gray:unclear_follow_up"],
       ["Merged, but the deploy failed. Which fix do you want?", "gray:asks_something"],
       ["Merged, but the deploy failed.", "gray:reports_a_failure"],
       ["Merged. The deploy is still running.", "gray:still_running"],
@@ -288,6 +299,7 @@ describe("BotAutoSettle Tier 0", () => {
       "Fixed and merged. The new tests fail on main and pass on the branch.",
       "Released. No tests failed.",
       "Merged. The deploy needs no approval.",
+      "Fixed. The build failed before this change.",
       "Fixed and merged. The test failed on `main` before and the run fails when the file is missing.",
     ])
       assert.strictEqual(

@@ -40,7 +40,7 @@ const ASKS_SOMETHING = /\?[\s"'”’)*_`]*(?:$|\n)/u;
 const NOTHING_FAILED =
   /\b(?:0|no|none|zero|nothing|never|without|any)\s+(?:\w+\s+){0,2}(?:fail\w*|errors?)/giu;
 const WHAT_FAILS = String.raw`\b(?:deploy(?:ment)?|build|merge|push|install|migration|publish|release|upload|update|rollback|restart|sign-?in|login|job|run|checks?|CI|suite|tests?)\s+(?:(?:has|have|is|are|still|just|also|then|now)\s+){0,2}`;
-const BEFORE_THE_FIX = String.raw`\s+(?:before|without|earlier|at\s+first|the\s+same|as\s+(?:expected|intended|before)|and\s+(?:is|was|now|then)\s+(?:fixed|passed|passes)|(?:on|with)\s+(?:the\s+)?["'\x60]?(?:origin\/)?(?:main|master|base|upstream|old|previous|original|unpatched|unchanged)\b)`;
+const BEFORE_THE_FIX = String.raw`\s+(?:before(?=\s*(?:$|[.,;:)]|(?:the|this|my|our)\s+(?:fix|change|patch|update)\b))|without|earlier|at\s+first|the\s+same|as\s+(?:expected|intended|before)|and\s+(?:is|was|now|then)\s+(?:fixed|passed|passes)|(?:on|with)\s+(?:the\s+)?["'\x60]?(?:origin\/)?(?:main|master|base|upstream|old|previous|original|unpatched|unchanged)\b)`;
 const FAILED_NOW = new RegExp(
   [
     `${WHAT_FAILS}(?:failed|failing|broke|crashed)\\b(?!${BEFORE_THE_FIX})`,
@@ -53,9 +53,14 @@ const FAILED_NOW = new RegExp(
   "iu",
 );
 const NEEDS_A_YES =
-  /\b(?:needs?|awaits?|requires?|wants?)\s+(?!no\b)(?:\w+\s+){0,2}(?:approval|permission|confirmation|decision|go-ahead|sign-?off)\b/iu;
-const SAYS_DONE =
-  /(?<!\b(?:not|never|isn['’]t|aren['’]t|wasn['’]t|hasn['’]t|haven['’]t|until|once|when|if|be|get|will|should|must|can|to)\s+(?:\w+\s+){0,2})\b(?:done|finished|completed|merged|shipped|deployed|published|released|fixed|resolved|(?:is|are|now)\s+complete|all\s+(?:good|set|green|passed|clean))\b/iu;
+  /\bplease\s+(?:approve|confirm|decide|choose|pick|review|answer|reply|tell\s+me|let\s+me\s+know)\b|\blet\s+me\s+know\s+(?:if|whether|which|what|when|how)\b|\b(?:needs?|awaits?|requires?|wants?)\s+(?!no\b)(?:\w+\s+){0,2}(?:approval|permission|confirmation|decision|go-ahead|sign-?off)\b/iu;
+const CLAUSE_END = /[.!?;:,]+(?:\s+|$)|\n+|\s+(?:and|but|although|however|though|except)\s+/iu;
+const FINISHED =
+  /(?<!\b(?:not|never|isn['’]t|aren['’]t|wasn['’]t|hasn['’]t|haven['’]t|until|once|when|if|be|get|will|should|must|can|to)\s+(?:\w+\s+){0,2})\b(?:done|finished|completed|merged|shipped|deployed|published|released|fixed|resolved|(?:is|are|now)\s+complete|passed|all\s+(?:good|set|green|clean))\b/iu;
+const saysOnlyDone = (report: string) => {
+  const clauses = report.split(CLAUSE_END).filter((clause) => /\p{L}/u.test(clause));
+  return clauses.length > 0 && clauses.every((clause) => FINISHED.test(clause));
+};
 
 const openSignalOf = (report: string) =>
   ASKS_SOMETHING.test(report)
@@ -127,8 +132,8 @@ export interface SubstantiveRunExtraction {
 
 /**
  * The worker's newest report, past `/compact` runs. A turn its Bot's automatic answer started counts
- * too. When that turn's report does not say the work is done, such as a plain "Thanks", the report
- * before it comes along, so neither hides the other.
+ * too. Unless every part of that turn's report says the work is done, the report before it comes
+ * along, so neither hides the other.
  */
 export const extractLastSubstantiveReport = (
   runs: ReadonlyArray<{
@@ -192,7 +197,7 @@ export const extractLastSubstantiveReport = (
     }
     if (starter !== undefined && isAutoBotReplyUserMessage(starter)) {
       const text = texts.at(-1) ?? "";
-      if (SAYS_DONE.test(text))
+      if (saysOnlyDone(text))
         return { substantiveCompletedAt: run.completedAt, finalReportText: text };
       followUp = { completedAt: run.completedAt, text };
       continue;
