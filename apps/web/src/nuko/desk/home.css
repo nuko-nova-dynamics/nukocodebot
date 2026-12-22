@@ -41,7 +41,7 @@
     [data-nuko-bot-in-line] > button,
     [data-nuko-team],
     [data-nuko-activity-row],
-    [data-nuko-sidebar-ask]
+    [data-nuko-speaking]
   )
   > span:first-child {
   filter: drop-shadow(0 1px 1px rgb(0 0 0 / 38%));
@@ -392,25 +392,12 @@ button[data-nuko-option][data-recommended]:hover {
     inset 0 0 0 1px var(--glass-edge-light) !important;
 }
 
-[data-nuko-sidebar-ask] {
-  display: flex;
-  width: 100%;
-  min-width: 0;
-  align-items: flex-start;
-  gap: 0.625rem;
-  border-radius: 0.75rem;
-  padding: 0.5rem;
-  text-align: start;
-  outline: none;
-  transition: background-color 140ms ease-out;
+[data-nuko-speaking] {
+  background-color: color-mix(in srgb, var(--sidebar-foreground) 14%, transparent);
 }
 
-[data-nuko-sidebar-ask]:hover {
-  background-color: var(--sidebar-row-hover);
-}
-
-[data-nuko-sidebar-ask]:focus-visible {
-  box-shadow: inset 0 0 0 2px var(--ring);
+:root[data-nuko-glass]:not(.dark) [data-nuko-speaking] {
+  background-color: rgb(255 255 255 / 75%);
 }
 
 :root[data-nuko-glass] [data-nuko-decision]:focus-visible {

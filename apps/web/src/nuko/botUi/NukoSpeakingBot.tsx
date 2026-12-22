@@ -26,7 +26,7 @@ function Bubble(props: BubbleProps & { readonly text: string; readonly others: s
         render={
           <span
             data-nuko-speaking=""
-            className="flex min-w-0 flex-1 flex-col rounded-2xl rounded-es-sm bg-sidebar-foreground/14 px-3 py-1.5"
+            className="-ms-1 -me-1 flex min-w-0 flex-1 flex-col rounded-2xl rounded-es-sm px-3 py-1.5"
           />
         }
         label={<span className="block max-w-72">{props.text}</span>}

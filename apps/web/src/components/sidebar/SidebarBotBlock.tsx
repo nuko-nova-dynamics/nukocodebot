@@ -49,7 +49,7 @@ type ThreadContextMenuHandler = (
 ) => void;
 
 const NO_KEYS: ReadonlyArray<string> = []; // nuko:
-const SPEAKING_AVATAR_PX = 48; // nuko:
+const SPEAKING_AVATAR_PX = 44; // nuko:
 
 const ROW_CLASS =
   "flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
