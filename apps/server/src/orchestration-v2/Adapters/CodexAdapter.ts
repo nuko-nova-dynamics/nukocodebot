@@ -10451,6 +10451,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const unsentNotes = (turnInput.appContext ?? []).filter(
                 (entry) => sentContext?.[entry.key]?.value !== entry.text,
               );
+              const unsentNoteItems = yield* Effect.forEach(unsentNotes, (entry) =>
+                nukoInertCodexSkills(
+                  `<external_${entry.key}>${entry.text}</external_${entry.key}>`,
+                  [],
+                  activeTurn.input.runtimePolicy.cwd,
+                ).pipe(Effect.map((text) => ({ type: "text" as const, text }))),
+              ); // nuko:
               // Register before sending: Codex can record the steer before it answers the request.
               const clientUserMessageId = turnInput.message.messageId;
               const pendingSteers = (activeTurn.pendingSteers ??= new Map());
@@ -10472,10 +10479,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   clientUserMessageId,
                   expectedTurnId: activeTurn.nativeTurnId,
                   input: [
-                    ...unsentNotes.map((entry) => ({
-                      type: "text" as const,
-                      text: `<external_${entry.key}>${entry.text}</external_${entry.key}>`,
-                    })),
+                    ...unsentNoteItems, // nuko:
                     ...codexInput,
                   ],
                   threadId,

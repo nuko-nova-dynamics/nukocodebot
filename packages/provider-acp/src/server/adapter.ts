@@ -12523,6 +12523,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             : Effect.map(flavor.nukoStartsSkill, (startsSkill) =>
                 nukoInertSkills(text, typed, startsSkill),
               );
+        const nukoAppContextText = (entries: ReadonlyArray<AcpAppContextEntry>) =>
+          Effect.forEach(entries, (entry) => nukoInertText(formatAcpAppContextEntry(entry), []));
         const nukoUserText = ({
           text,
           nukoTypedSkills,
@@ -12623,10 +12625,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           }
           if (appContextEntries.length > 0) {
             prompt.unshift(
-              ...appContextEntries.map((entry) => ({
+              ...(yield* nukoAppContextText(appContextEntries)).map((text) => ({
                 type: "text" as const,
-                text: formatAcpAppContextEntry(entry),
-              })),
+                text,
+              })), // nuko:
             );
           }
           if (sendRuntimeInstructions) {
@@ -13671,10 +13673,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     context.appContextOffered = appContextOffered;
                   }
                   const steerPrompt: Array<EffectAcpSchema.ContentBlock> = [
-                    ...appContextEntries.map((entry) => ({
+                    ...(yield* nukoAppContextText(appContextEntries)).map((text) => ({
                       type: "text" as const,
-                      text: formatAcpAppContextEntry(entry),
-                    })),
+                      text,
+                    })), // nuko:
                     { type: "text", text },
                     ...attachmentBlocks,
                   ];
@@ -14258,12 +14260,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 seenAppContext,
                 isNativeSlashCommand,
               );
+              const appContextText = (yield* nukoAppContextText(appContextEntries)).join("\n"); // nuko:
               const steerText =
                 appContextEntries.length === 0
                   ? text
                   : text.length > 0
-                    ? `${appContextEntries.map(formatAcpAppContextEntry).join("\n")}\n\n${text}`
-                    : appContextEntries.map(formatAcpAppContextEntry).join("\n");
+                    ? `${appContextText}\n\n${text}`
+                    : appContextText;
               const appContextSequence =
                 appContextEntries.length === 0 ? 0 : ++context.appContextSequence;
               const steerId = yield* steering.send(

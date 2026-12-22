@@ -13,13 +13,14 @@ import {
   type RunId,
   ThreadId,
 } from "@t3tools/contracts";
-import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+
+import { nukoRunsAsCommand, type NukoSkillMessage } from "../nuko/messageSkills.ts"; // nuko:
 
 export const CanRememberProjectApproval = Context.Reference<boolean>(
   "t3/orchestration-v2/CanRememberProjectApproval",
@@ -115,8 +116,9 @@ export function resolveMessageDispatch(
   projection: OrchestrationV2ThreadProjection,
   message: Pick<
     Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
-    "dispatchMode" | "deliveryIntent" | "text" | "attachments" | "createdBy" | "nukoBotTurn"
-  >,
+    "dispatchMode" | "deliveryIntent"
+  > &
+    NukoSkillMessage,
 ): MessageDispatchMode {
   const mode = resolveMessageDispatchIntent(
     projection,
@@ -140,7 +142,7 @@ export function resolveMessageDispatch(
       return { type: "queue_after_active" };
   }
   // A provider runs a steered command in place of the turn's task, so commands wait.
-  return mode.type === "steer_active" && isSlashCommand(message)
+  return mode.type === "steer_active" && nukoRunsAsCommand(projection.thread, message)
     ? { type: "queue_after_active" }
     : mode;
 }

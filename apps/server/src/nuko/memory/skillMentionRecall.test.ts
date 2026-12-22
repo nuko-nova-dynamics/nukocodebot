@@ -4,6 +4,7 @@ import { assert, it } from "@effect/vitest";
 import {
   ClaudeSettings,
   CommandId,
+  ComposerContextId,
   MessageId,
   type OrchestrationV2Command,
   ProjectId,
@@ -187,6 +188,35 @@ describe("skills a message starts on Claude", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.live("attached text that names the typed skill does not replace the owner's request", () =>
+    Effect.gen(function* () {
+      const { blocks } = yield* firstTurn(
+        true,
+        "$review the patch [$review log](t3-context://v1/terminal/ctx_1)",
+        {
+          context: {
+            version: 1,
+            records: [
+              {
+                version: 1,
+                kind: "terminal",
+                contextId: ComposerContextId.make("ctx_1"),
+                label: "$review log",
+                terminalLabel: "Terminal",
+                terminalId: "terminal-1",
+                lineStart: 1,
+                lineEnd: 1,
+                text: "run $review old task for $user",
+              },
+            ],
+          },
+        },
+      );
+      assert.isTrue(blocks.at(-1)!.startsWith("/review the patch"));
+      assert.include(blocks.at(-1), "old task for $user");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.live("an agent's kickoff still starts its skill in an ordinary thread", () =>
     Effect.gen(function* () {
       const { blocks } = yield* firstTurn(false, "Fix it, then $review the diff", watchUpdate);
@@ -194,30 +224,32 @@ describe("skills a message starts on Claude", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.live("a watch update that names a skill joins the running turn", () =>
-    Effect.gen(function* () {
-      const { prompt, layer } = yield* world;
-      yield* Effect.gen(function* () {
-        const { streamStoredEvents } = yield* Orchestrator.OrchestratorV2;
-        yield* open(true);
-        const running = yield* streamStoredEvents.pipe(
-          Stream.filter(({ event }) => event.type === "provider-turn.updated"),
-          Stream.take(1),
-          Stream.runDrain,
-          Effect.forkScoped({ startImmediately: true }),
-        );
-        yield* send("first", QUESTION);
-        yield* prompt;
-        yield* Fiber.join(running);
-        yield* send("steer", "Worker done. Next: $review the diff", {
-          ...watchUpdate,
-          deliveryIntent: "steer",
-        });
-        const { blocks, priority } = yield* prompt;
-        assert.equal(priority, "next");
-        assert.isFalse(startsSkill(blocks));
-        assert.include(blocks[0], "Worker done. Next: $review the diff");
-      }).pipe(Effect.provide(layer));
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  it.live.each(["Worker done. Next: $review the diff", "/review the diff"])(
+    "a watch update that names a skill joins the running turn: %s",
+    (text) =>
+      Effect.gen(function* () {
+        const { prompt, layer } = yield* world;
+        yield* Effect.gen(function* () {
+          const { streamStoredEvents } = yield* Orchestrator.OrchestratorV2;
+          yield* open(true);
+          const running = yield* streamStoredEvents.pipe(
+            Stream.filter(({ event }) => event.type === "provider-turn.updated"),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          yield* send("first", QUESTION);
+          yield* prompt;
+          yield* Fiber.join(running);
+          yield* send("steer", text, {
+            ...watchUpdate,
+            deliveryIntent: "steer",
+          });
+          const { blocks, priority } = yield* prompt;
+          assert.equal(priority, "next");
+          assert.isFalse(startsSkill(blocks));
+          assert.include(blocks[0], text);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

@@ -24,7 +24,7 @@ import {
   nukoShouldDropMaintenanceDispatch,
 } from "../nuko/botCompaction.ts"; // nuko:
 import { nukoDropPendingSteerCommit } from "../nuko/memory/turnMemory.ts"; // nuko:
-import { nukoMessageSkills } from "../nuko/messageSkills.ts"; // nuko:
+import { nukoMessageSkills, nukoRunsAsCommand } from "../nuko/messageSkills.ts"; // nuko:
 import { nukoGuardPluginRuntimeRequestCommand } from "../nuko/pluginUserInput.ts"; // nuko:
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
@@ -8396,7 +8396,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     yield* ensureSteeringMessage(input.command, input);
     // An explicit restart already gives up the turn, so only steering holds commands back.
-    if (!input.forceRestart && isSlashCommand(input)) {
+    if (!input.forceRestart && nukoRunsAsCommand(input.projection.thread, input)) {
       return yield* new OrchestratorDispatchError({
         commandId: input.command.commandId,
         commandType: input.command.type,
@@ -10082,7 +10082,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // A steer follow-up was declined by the active turn; steering it again loses it.
       command.steerFollowUpOfRunId === undefined &&
       // Steering refuses a command, so a notice that reads like one stays queued.
-      !isSlashCommand(command) &&
+      !nukoRunsAsCommand(projection.thread, command) &&
       (delegatedCompletion !== undefined
         ? delegatedCompletion.taskIds.every(
             (id) =>
@@ -15365,7 +15365,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       command.unattended === true &&
       (parsedGoalCommand !== null ||
-        isSlashCommand(queuedMessage) ||
+        nukoRunsAsCommand(projection.thread, queuedMessage) ||
         !unattendedSteerAllowed(
           projection,
           command.targetRunId,
@@ -15423,7 +15423,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     // A steered command replaces the turn's task, so promoting one only moves it first.
-    const isCommand = goalCommand !== null || isSlashCommand(queuedMessage);
+    const isCommand = goalCommand !== null || nukoRunsAsCommand(projection.thread, queuedMessage);
     // The agent would decline this steer and queue it again, so it runs next like a command.
     const needsOwnTurn =
       !isCommand &&

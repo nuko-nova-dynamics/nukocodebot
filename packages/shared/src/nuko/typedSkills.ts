@@ -11,32 +11,43 @@ const CODEX_SKILL_LINK_TARGET = /\]\s*\(/y;
 
 const WORD_JOINER = "\u2060";
 
-export function nukoTypedSkills(
-  message: Pick<OrchestrationV2ConversationMessage, "text" | "context">,
-): ReadonlyArray<string> {
-  const { text } = message;
-  const citations = collectAssistantCitations(text);
-  const typed: string[] = [];
+type SkillMessage = Pick<OrchestrationV2ConversationMessage, "text" | "context">;
+
+const skillNames = (parts: ReadonlyArray<string>): ReadonlyArray<string> => [
+  ...new Set(
+    parts.flatMap((part) =>
+      [...part.matchAll(MENTION_ANYWHERE)].flatMap((match) =>
+        isPath(part, match[1]!, match.index + match[0].length) ? [] : [match[2]!],
+      ),
+    ),
+  ),
+];
+
+export function nukoSkillsInOwnWords(text: string): ReadonlyArray<string> {
+  const own: string[] = [];
   let cursor = 0;
-  const quotes = [...collectComposerContextReferences(text), ...citations];
+  const quotes = [...collectComposerContextReferences(text), ...collectAssistantCitations(text)];
   for (const quote of quotes.sort((a, b) => a.start - b.start)) {
-    typed.push(text.slice(cursor, quote.start));
+    own.push(text.slice(cursor, quote.start));
     cursor = quote.end;
   }
-  typed.push(text.slice(cursor));
-  for (const { citation } of citations) typed.push(citation.comment ?? "");
-  for (const record of message.context?.records ?? []) {
-    if ("payload" in record) continue;
-    if (record.kind === "review-comment") typed.push(record.text);
-    if (record.kind === "preview-annotation") typed.push(record.comment);
-  }
-  const names = typed.flatMap((part) =>
-    [...part.matchAll(MENTION_ANYWHERE)].flatMap((match) =>
-      isPath(part, match[1]!, match.index + match[0].length) ? [] : [match[2]!],
-    ),
-  );
-  return [...new Set(names)];
+  return skillNames([...own, text.slice(cursor)]);
 }
+
+export function nukoSkillsInComments({ text, context }: SkillMessage): ReadonlyArray<string> {
+  return skillNames([
+    ...collectAssistantCitations(text).map(({ citation }) => citation.comment ?? ""),
+    ...(context?.records ?? []).map((record) => {
+      if ("payload" in record) return "";
+      if (record.kind === "review-comment") return record.text;
+      return record.kind === "preview-annotation" ? record.comment : "";
+    }),
+  ]);
+}
+
+export const nukoTypedSkills = (message: SkillMessage): ReadonlyArray<string> => [
+  ...new Set([...nukoSkillsInOwnWords(message.text), ...nukoSkillsInComments(message)]),
+];
 
 const isPath = (text: string, sigil: string, end: number) => sigil === "/" && text[end] === "/";
 

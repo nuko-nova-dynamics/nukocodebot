@@ -55,9 +55,10 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
             .toSorted((a, b) => a.ordinal - b.ordinal)
         : [];
     const promptMessages = [...carriedSteers, providerMessage];
+    const nukoTypedSkills = promptMessages.flatMap((part) => nukoMessageSkills(input.thread, part)); // nuko:
     const promptText = promptMessages
       .map((part, index) => {
-        const text = nukoMessagePrompt(input.thread, part); // nuko:
+        const text = nukoMessagePrompt(input.thread, part, nukoTypedSkills); // nuko:
         return part.createdBy === "user" && promptMessages[index - 1]?.createdBy === "agent"
           ? `User message:\n${text}`
           : text;
@@ -67,7 +68,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
     return {
       promptText,
       promptAttachments,
-      nukoTypedSkills: promptMessages.flatMap((part) => nukoMessageSkills(input.thread, part)), // nuko:
+      nukoTypedSkills,
       carriedSteerMessageIds: carriedSteers.map((steer) => steer.messageId),
     };
   },

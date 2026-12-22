@@ -523,9 +523,11 @@ function formatEnvelopeEntry(
 export function projectComposerContextForProvider(input: {
   text: string;
   records: ReadonlyArray<ComposerContextRecord>;
+  nukoQuote?: (added: string) => string; // nuko: reads each piece this adds to the prompt
 }): string {
+  const nukoQuote = input.nukoQuote ?? ((added: string) => added);
   const occurrences = collectComposerContextReferences(input.text);
-  if (occurrences.length === 0) return expandAssistantCitationsForProvider(input.text);
+  if (occurrences.length === 0) return expandAssistantCitationsForProvider(input.text, nukoQuote);
   const recordsById = new Map<ComposerContextId, ComposerContextRecord | undefined>();
   for (const record of input.records) {
     recordsById.set(record.contextId, recordsById.has(record.contextId) ? undefined : record);
@@ -538,12 +540,15 @@ export function projectComposerContextForProvider(input: {
     replaceComposerContextReferences(input.text, (occurrence) =>
       isExample(occurrence)
         ? occurrence.source
-        : formatComposerContextProviderMarker(
-            recordsById.get(occurrence.contextId)?.kind ?? occurrence.kind,
-            occurrence.label,
-            occurrence.contextId,
+        : nukoQuote(
+            formatComposerContextProviderMarker(
+              recordsById.get(occurrence.contextId)?.kind ?? occurrence.kind,
+              occurrence.label,
+              occurrence.contextId,
+            ),
           ),
     ),
+    nukoQuote,
   );
   const seen = new Set<ComposerContextId>();
   const entries: string[] = [];
@@ -556,7 +561,7 @@ export function projectComposerContextForProvider(input: {
       occurrence.contextId,
       record,
     );
-    entries.push(entry);
+    entries.push(nukoQuote(entry));
   }
   if (entries.length === 0) return body;
   return `${body}\n\n<${CONTEXT_ENVELOPE_TAG} version="1">\n${entries.join("\n")}\n</${CONTEXT_ENVELOPE_TAG}>`;

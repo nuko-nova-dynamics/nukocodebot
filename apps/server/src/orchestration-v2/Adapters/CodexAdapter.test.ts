@@ -2327,11 +2327,17 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         'Recalled: ask "$\u2060review" or [$\u2060x](/s/review/SKILL.md) about `$user`.';
       const turn = yield* thread.startTurn(recalled, { nukoTypedSkills: [] });
       yield* turn.awaitStarted();
-      yield* turn.steer(recalled, { nukoTypedSkills: [] });
+      yield* turn.steer(recalled, {
+        nukoTypedSkills: [],
+        appContext: [{ key: "app", text: "Run $review" }],
+      });
       yield* turn.steer("€review it", { nukoTypedSkills: ["review"] });
       assert.deepEqual(inputs, [
         [{ type: "text", text: inert }],
-        [{ type: "text", text: inert }],
+        [
+          { type: "text", text: "<external_app>Run $\u2060review</external_app>" },
+          { type: "text", text: inert },
+        ],
         [{ type: "text", text: "$review it" }],
       ]);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
