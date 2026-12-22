@@ -4204,15 +4204,13 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
           page.setContent(`<button onclick="document.title += 'clicked'">Go</button><p>old</p>
           <select disabled><option>a<option>b</select>
           <script>
-            const [news, choice] = document.querySelectorAll("p, select");
+            const news = document.querySelector("p");
             let changes = 0;
             document.addEventListener("visibilitychange", async () => {
               const current = ++changes;
-              choice.disabled = true;
               for (let frame = 1; !document.hidden && current === changes; frame++) {
                 await new Promise(requestAnimationFrame);
                 if (frame === 10) news.textContent = "new";
-                if (frame === 60) choice.disabled = false;
               }
             });
           </script>`),
@@ -4253,11 +4251,16 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         expect(yield* Effect.promise(() => page.title())).toBe("clicked");
         yield* leaveAlone;
 
-        // Its clock includes the wake-up, so it ends before the dropdown becomes active.
+        // Its clock includes the wake-up, about half a second, so less is left for the dropdown.
         const select = { locator: "select", values: ["b"] };
+        const dropdown = page.locator("select");
+        const choose = vi.spyOn(dropdown, "selectOption");
+        const locate = vi.spyOn(page, "locator").mockReturnValue(dropdown);
         yield* broker
           .invoke<void>({ scope, tabId, operation: "select", input: select, timeoutMs: 900 })
           .pipe(Effect.flip);
+        locate.mockRestore();
+        for (const [, options] of choose.mock.calls) expect(options?.timeout).toBeLessThan(800);
         yield* leaveAlone;
 
         const viewer = yield* browser.attachViewer(viewerInput(tabId, false));
