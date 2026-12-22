@@ -227,6 +227,32 @@ describe("DesktopUpdates", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
+  it.effect("offers but does not download in the background on a metered network", () => {
+    const harness = makeHarness({
+      metered: true,
+      checkForUpdates: Effect.sync(() => harness.emit("update-available", { version: "1.2.4" })),
+      downloadUpdate: Effect.sync(() => harness.emit("update-downloaded", { version: "1.2.4" })),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+
+        yield* TestClock.adjust("15 seconds");
+        harness.emit("resume");
+        yield* TestClock.adjust("1 hour");
+        assert.equal(harness.checkCount(), 4); // nuko: polls every 30 minutes.
+        assert.equal(harness.downloadCount(), 0);
+        assert.equal((yield* updates.getState).availableVersion, "1.2.4");
+
+        assert.isTrue((yield* updates.download).completed);
+        assert.equal(harness.downloadCount(), 1);
+        assert.equal((yield* updates.getState).downloadedVersion, "1.2.4");
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
   it.effect("limits retries for alternating failed offers across restarts", () => {
     let version = "1.2.4";
     const harness = makeHarness({
@@ -1095,6 +1121,25 @@ describe("DesktopUpdates under a managed policy", () => {
         harness.setIdleSeconds(30);
         yield* TestClock.adjust("10 seconds");
         assert.equal(harness.quitAndInstalls(), 1);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("offers but does not download a tailnet update on a metered network", () => {
+    const harness = makeHarness({
+      metered: true,
+      appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/arm64/\n",
+      env: { T3CODE_DESKTOP_MOCK_UPDATES: undefined },
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        harness.emit("update-available", { version: "1.2.4" });
+        yield* flushCallbacks;
+        assert.equal(harness.downloadCount(), 0);
+        assert.equal((yield* updates.getState).availableVersion, "1.2.4");
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });

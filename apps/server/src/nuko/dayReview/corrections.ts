@@ -46,6 +46,7 @@ const CALLS_AT_ONCE = 6;
 const MESSAGES_A_NIGHT = 400;
 const OWNER_CHARS = 500;
 const QUOTES_SHOWN = 8;
+const AFTER_ANY_ID = "\u{10FFFF}";
 const QUOTE_SHOWN_CHARS = 160;
 const LEFT_OUT = "…and more findings.";
 
@@ -149,8 +150,42 @@ const ensureReadTable = (sql: SqlClient.SqlClient) => sql`
   )
 `;
 
-const markReadUntil = (sql: SqlClient.SqlClient, readUntil: string) => sql`
-  UPDATE nuko_rsi_corrections_read SET read_until = MAX(read_until, ${readUntil}) WHERE id = 1
+interface ReadPosition {
+  readonly at: string;
+  readonly messageId: string;
+}
+
+const ensureReadColumns = Effect.fn("DayReview.ensureReadColumns")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  const columns = yield* sql<{ readonly name: string }>`
+    SELECT name FROM pragma_table_info('nuko_rsi_corrections_read')
+  `;
+  const has = (column: string) => columns.some(({ name }) => name === column);
+  if (!has("read_message_id"))
+    yield* sql`ALTER TABLE nuko_rsi_corrections_read ADD COLUMN read_message_id TEXT NOT NULL DEFAULT ''`;
+  if (!has("failing_since"))
+    yield* sql`ALTER TABLE nuko_rsi_corrections_read ADD COLUMN failing_since TEXT`;
+});
+
+export const correctionsFailingSince = Effect.fn("DayReview.correctionsFailingSince")(function* (
+  sql: SqlClient.SqlClient,
+  night: string,
+) {
+  const [read] = yield* sql<{ readonly failing_since: string }>`
+    UPDATE nuko_rsi_corrections_read SET failing_since = COALESCE(failing_since, ${night})
+    WHERE id = 1 RETURNING failing_since
+  `;
+  return read?.failing_since ?? night;
+});
+
+const markReadUntil = (sql: SqlClient.SqlClient, { at, messageId }: ReadPosition) => sql`
+  UPDATE nuko_rsi_corrections_read SET
+    failing_since = NULL,
+    read_message_id = CASE WHEN (read_until, read_message_id) < (${at}, ${messageId})
+      THEN ${messageId} ELSE read_message_id END,
+    read_until = MAX(read_until, ${at})
+  WHERE id = 1
 `;
 
 type Rules = Effect.Success<ReturnType<typeof loadActiveControlRulesReadOnly>>;
@@ -196,6 +231,7 @@ const ownerMessages = Effect.fn("DayReview.ownerMessages")(function* (input: Cor
   `;
   const rows = yield* input.sql<{
     readonly payload_json: string;
+    readonly message_id: string;
     readonly thread_id: string;
     readonly created_at: string;
     readonly title: string;
@@ -205,21 +241,28 @@ const ownerMessages = Effect.fn("DayReview.ownerMessages")(function* (input: Cor
       FROM orchestration_v2_projection_threads t
       JOIN orchestration_v2_projection_messages m ON m.thread_id = t.thread_id
       WHERE t.deleted_at IS NULL AND json_extract(t.payload_json, '$.botConfig.enabled') = 1
-        AND m.role = 'user' AND m.created_at > (SELECT read_until FROM nuko_rsi_corrections_read WHERE id = 1)
+        AND m.role = 'user'
+        AND (m.created_at, m.message_id) >
+          (SELECT read_until, read_message_id FROM nuko_rsi_corrections_read WHERE id = 1)
         AND m.created_at <= ${input.windowEnd}
         AND json_extract(m.payload_json, '$.createdBy') = 'user'
         AND ${notRemoved(input.sql)}
       ORDER BY m.created_at, m.message_id LIMIT ${MESSAGES_A_NIGHT}
     )
-    SELECT m.payload_json, u.thread_id, u.created_at, u.title
+    SELECT m.payload_json, u.message_id, u.thread_id, u.created_at, u.title
     FROM unread u
     JOIN orchestration_v2_projection_messages m ON m.message_id = u.message_id
     ORDER BY u.thread_id, u.created_at, u.message_id
   `;
+  const lastRead = rows
+    .map((row): ReadPosition => ({ at: row.created_at, messageId: row.message_id }))
+    .reduce(
+      (last, next) =>
+        next.at > last.at || (next.at === last.at && next.messageId > last.messageId) ? next : last,
+      { at: "", messageId: "" },
+    );
   const readUntil =
-    rows.length < MESSAGES_A_NIGHT
-      ? input.windowEnd
-      : rows.reduce((latest, row) => (row.created_at > latest ? row.created_at : latest), "");
+    rows.length < MESSAGES_A_NIGHT ? { at: input.windowEnd, messageId: AFTER_ANY_ID } : lastRead;
   const messages = rows
     .flatMap((row): ReadonlyArray<Omit<OwnerMessage, "label">> => {
       const message = Option.getOrNull(decodeMessage(row.payload_json));
@@ -300,6 +343,12 @@ const save = Effect.fn("DayReview.saveCorrection")(function* (
   `;
   if (saved.length === 0) return;
   yield* recordCorrectionOnce(input.sql, botThreadId, message.messageId, message.at);
+  const fingerprint = `owner_correction:${cause}`;
+  const [resolved] = yield* input.sql<{ readonly updated_at: string }>`
+    SELECT updated_at FROM nuko_rsi_weaknesses
+    WHERE bot_thread_id = ${botThreadId} AND fingerprint = ${fingerprint} AND status = 'resolved'
+  `;
+  const historical = resolved !== undefined && message.at <= resolved.updated_at;
   yield* upsertWeakness(input.sql, {
     id: `wk-oc-${message.messageId}`,
     botThreadId,
@@ -307,9 +356,10 @@ const save = Effect.fn("DayReview.saveCorrection")(function* (
     source: "correction",
     title: `Owner correction: ${CAUSES[cause]}`,
     evidence: `${formatOwnerTime(message.at)}: message ${message.messageId}`,
-    fingerprint: `owner_correction:${cause}`,
+    fingerprint,
     severity: 4,
-    nowIso: input.windowEnd,
+    nowIso: historical ? message.at : input.windowEnd,
+    historical,
   });
 });
 
@@ -319,6 +369,7 @@ export const readOwnerCorrections = Effect.fn("DayReview.readOwnerCorrections")(
   yield* ensureRsiTables(input.sql);
   yield* ensureCorrectionsTable(input.sql);
   yield* ensureReadTable(input.sql);
+  yield* ensureReadColumns(input.sql);
   const { messages, readUntil } = yield* ownerMessages(input);
   const { generate, primary, fallback } = input;
   if (messages.length === 0) return yield* markReadUntil(input.sql, readUntil);

@@ -33,7 +33,6 @@ import {
 import { NukoRoutineRunRow } from "../botChat/NukoBotActionRow";
 import { NukoPeerChatRow } from "../botChat/NukoPeerChat";
 import type { BotIdentity } from "../../bots/useBotSenders";
-import { NukoBotBubble } from "./NukoBotBubble";
 import { nukoReplyKind } from "./bubbleMenu";
 import { NukoBubbleMenu, type NukoMessageQuote } from "./NukoBubbleMenu";
 import { NukoChatTime } from "./NukoChatTime";
@@ -172,26 +171,6 @@ function nukoBotRow(bot: BotIdentity, row: FeedRow, rendered: ReactNode, props: 
         )
         .filter((part) => pending || !isMetaRow(part));
       shaped = withChildren(element, next);
-    }
-  } else if (row.message.role === "assistant") {
-    const body = parts.filter(
-      (part) => !(isValidElement(part) && part.type === BotNameLine) && !isMetaRow(part),
-    );
-    if (body.length > 0) {
-      shaped = withChildren(element, [
-        <NukoBotBubble
-          key="nuko-bubble"
-          bot={bot}
-          wide={element.props.className?.includes("w-full") ?? false}
-          text={row.message.text}
-          environmentId={props.environmentId}
-          reply={row.message.projectedItem}
-          threadTitle={props.threadTitle}
-          quote={quoteOf(props, row.message, row.message.text, false)}
-        >
-          {body}
-        </NukoBotBubble>,
-      ]);
     }
   }
   if (props.nukoFeed !== undefined && nukoIsSentMessage(row.message)) {
