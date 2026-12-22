@@ -13,6 +13,7 @@ import {
   RunAttemptId,
   RunId,
   ScheduledTaskId,
+  type ThreadBotConfig, // nuko:
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -87,6 +88,7 @@ const now = DateTime.makeUnsafe("2026-11-11T20:00:00.000Z");
 const seedRunningTurn = Effect.fn("seedRunningTurn")(function* (
   scope: string,
   openSession = false,
+  botConfig?: ThreadBotConfig, // nuko:
 ) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -109,6 +111,7 @@ const seedRunningTurn = Effect.fn("seedRunningTurn")(function* (
     interactionMode: "default",
     branch: null,
     worktreePath: null,
+    ...(botConfig === undefined ? {} : { botConfig }), // nuko:
     createdBy: "user",
     creationSource: "web",
   });
@@ -499,4 +502,46 @@ it.effect(
       );
       yield* orchestrator.awaitActiveSteerDelivery(interrupted.threadId);
     }).pipe(Effect.provide(layerTest)),
+);
+
+// nuko: whoever joins a Bot's turn someone else wrote in is told its answer comes through a tool.
+it.effect("marks an agent's message that joins a Bot's running turn after someone else's", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const bot = { enabled: true, muteChildren: false } as const;
+    const seeded = yield* seedRunningTurn("shared-turn", true, bot);
+    const asker = { senderThreadId: ThreadId.make("thread:asker"), createdBy: "agent" } as const;
+    const owner = { createdBy: "user" } as const;
+    for (const [id, from] of [
+      ["asker-alone", asker],
+      ["owner", owner],
+      ["asker-again", asker],
+    ] as const)
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(id),
+        threadId: seeded.threadId,
+        messageId: MessageId.make(id),
+        text: "Which take?",
+        attachments: [],
+        dispatchMode: { type: "steer_active", targetRunId: seeded.runId },
+        ...from,
+        creationSource: from.createdBy === "agent" ? "mcp" : "web",
+      });
+    const { messages, turnItems } = yield* orchestrator.getThreadProjection(seeded.threadId);
+    const marked = [
+      ...messages.map((message) => `${message.id} ${message.runId} ${message.nukoSharedTurn}`),
+      ...turnItems.flatMap((item) =>
+        item.type === "user_message"
+          ? [`${item.messageId} ${item.runId} ${item.nukoSharedTurn}`]
+          : [],
+      ),
+    ].filter((row) => /^(?:asker|owner)/u.test(row));
+    const once = [
+      `asker-alone ${seeded.runId} undefined`,
+      `owner ${seeded.runId} undefined`,
+      `asker-again ${seeded.runId} true`,
+    ];
+    assert.deepStrictEqual(marked, [...once, ...once]);
+  }).pipe(Effect.provide(layerTest)),
 );

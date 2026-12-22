@@ -64,6 +64,7 @@ export const nukoBotTurnFields = {
   nukoBotTurnNote: Schema.optional(Schema.String.check(Schema.isMaxLength(2048))),
   /** Server-authored group chat provenance on a woken Bot-to-Bot group message. */
   nukoBotGroup: Schema.optional(NukoBotGroupMeta),
+  nukoSharedTurn: Schema.optional(Schema.Literal(true)),
   /** Server-stamped label of the client/device that sent the owner's message. */
   nukoSenderDevice: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
 };
@@ -173,6 +174,7 @@ export function nukoRenderBotTurnNote(
   message: {
     readonly nukoBotTurn?: NukoBotTurn | undefined;
     readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
+    readonly nukoSharedTurn?: true | undefined;
     readonly senderThreadId?: string | undefined;
     readonly linkedSender?:
       | { readonly environmentId: string; readonly threadId: string }
@@ -205,7 +207,12 @@ export function nukoRenderBotTurnNote(
   }
   const turn = message.nukoBotTurn;
   const thread = message.linkedSender?.threadId ?? message.senderThreadId;
+  const environmentId = message.linkedSender?.environmentId;
+  const shared =
+    message.nukoSharedTurn === true && thread !== undefined
+      ? `\n[T3 Code: someone else also wrote in this turn, so your closing text will not go to this thread. Answer it with t3_thread_send (threadId ${JSON.stringify(thread)}${environmentId === undefined ? "" : `, environmentId ${JSON.stringify(environmentId)}`}), with only what is meant for it.]`
+      : "";
   if (turn === undefined || thread === undefined)
-    return body === text ? undefined : `${senderNote}\n\n${body}`;
-  return `${nukoBotTurnLine(turn, thread, message.linkedSender?.environmentId)}\n\n${body}`;
+    return body === text && shared === "" ? undefined : `${senderNote}${shared}\n\n${body}`;
+  return `${nukoBotTurnLine(turn, thread, environmentId)}${shared}\n\n${body}`;
 }

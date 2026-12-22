@@ -492,14 +492,17 @@ export function nukoReadPeerTurnHeader(
 }
 
 export function nukoWithoutBotTurn<T extends object>(input: T): T {
-  if (!("nukoBotTurn" in input) && !("nukoBotGroup" in input)) return input;
+  if (!("nukoBotTurn" in input) && !("nukoBotGroup" in input) && !("nukoSharedTurn" in input))
+    return input;
   const {
     nukoBotTurn: _turn,
     nukoBotGroup: _group,
+    nukoSharedTurn: _shared,
     ...rest
   } = input as T & {
     nukoBotTurn?: unknown;
     nukoBotGroup?: unknown;
+    nukoSharedTurn?: unknown;
   };
   return rest as T;
 }
@@ -577,7 +580,19 @@ const isServerNoticeMessage = (
   (message.delegatedCompletion !== undefined || message.notification !== undefined);
 
 /** A message Nuko or the provider wrote to wake the Bot, never one a person, routine or other Bot sent. */
-const isWakeMessage = (message: OrchestrationV2ConversationMessage) =>
+export const nukoIsWakeMessage = (
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    | "id"
+    | "createdBy"
+    | "creationSource"
+    | "scheduledTaskId"
+    | "senderThreadId"
+    | "linkedSender"
+    | "nukoBotGroup"
+    | "context"
+  >,
+) =>
   (message.creationSource === "server" || message.creationSource === "provider") &&
   message.createdBy !== "user" &&
   message.scheduledTaskId === undefined &&
@@ -830,7 +845,7 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
     /** Sender of an attested the owner-turn Bot message that started and solely drove this run. */
     attestedBotSender,
     /** The run whose background work woke this one, when only wake messages are in it. */
-    wokenByWorkOf: effectiveUserMessages.every(isWakeMessage)
+    wokenByWorkOf: effectiveUserMessages.every(nukoIsWakeMessage)
       ? (run.backgroundContinuationOfRunId ?? delegatedFrom(effectiveUserMessages))
       : undefined,
   };

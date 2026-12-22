@@ -72,7 +72,7 @@ import {
 describe("nukoDeliverBotReply", () => {
   // Regression for #678
   it.effect(
-    "#678 replays 12:53–12:55 PM ET: both replies reach the requester without the owner's screenshot update",
+    "#678 replays 12:53–12:55 PM ET: the requester gets no closing text once the owner joined, and the Bot is told once",
     () => {
       const nukoBotTurn = { bot: "Example Studio", personRunId: "request-1298" };
       const pdf = fromBot(peer, { nukoBotTurn, text: "Restore the PDF?" });
@@ -82,7 +82,7 @@ describe("nukoDeliverBotReply", () => {
       const explanation =
         "Here's what happened, Example Studio. The task was shared.\n\nUse a fresh task.";
       const final = answer("Sent the screenshot.\n\n---\n\n" + explanation, "mail-answer");
-      const { threads, sent } = world({
+      const { threads, sent, toldBot } = world({
         // The steer arrived before the first answer finished. Turn items record when it was read.
         messages: [pdf, behest, restore, owner, final],
         toolCalls: [
@@ -103,56 +103,68 @@ describe("nukoDeliverBotReply", () => {
             [
               peer,
               `nuko-bot-reply:owner:${runId}:${peer}`,
-              `SH Example Health's answer to your message:\n\n${restore.text}\n\n${explanation}\n\nNuko: your reply to this goes to the user, not to SH Example Health. To answer SH Example Health, message it with t3_bot_message.`,
+              `SH Example Health finished the turn your message started. It also answered other requests in it, so read it with t3_thread_read, threadId ${report}.\n\nNuko: your reply to this goes to the user, not to SH Example Health. To answer SH Example Health, message it with t3_bot_message.`,
             ],
           ],
+        );
+        assert.deepStrictEqual(
+          toldBot.map((note) => note.messageId),
+          [`nuko-list-only:shared-turn:${runId}:${peer}`],
         );
       });
     },
   );
 
   // Regression for #678
-  it.effect("#678 routes separate answers and named sections only to their own requesters", () => {
-    const nico = fromBot(chief, { nukoBotTurn: { bot: "Nico" } });
-    const other = fromBot(peer, { id: "peer", nukoBotTurn: { bot: "Peer" } });
-    const separate = world({ messages: [nico, answer("First."), other, answer("Second.")] });
-    const shared = world({
-      messages: [nico, other, answer("**Nico:** First.\n**Peer:** Second.")],
-    });
-    return Effect.gen(function* () {
-      for (const test of [separate, shared]) {
-        yield* reply(test.threads);
-        const [one, two] = test.sent;
-        assert.strictEqual(one?.threadId, chief);
-        assert.strictEqual(two?.threadId, peer);
-        assert.include(one!.text, "First.");
-        assert.notInclude(one!.text, "Second.");
-        assert.include(two!.text, "Second.");
-        assert.notInclude(two!.text, "First.");
-      }
-    });
-  });
+  it.effect(
+    "#678 gives neither of two requesters the other's answer, separate or in named sections",
+    () => {
+      const nico = fromBot(chief, { nukoBotTurn: { bot: "Nico" } });
+      const other = fromBot(peer, { id: "peer", nukoBotTurn: { bot: "Peer" } });
+      const separate = world({ messages: [nico, answer("First."), other, answer("Second.")] });
+      const shared = world({
+        messages: [nico, other, answer("**Nico:** First.\n**Peer:** Second.")],
+      });
+      return Effect.gen(function* () {
+        for (const turn of [separate, shared]) {
+          yield* reply(turn.threads);
+          assert.sameMembers(
+            turn.sent.map((send) => send.threadId),
+            [chief, peer],
+          );
+          for (const send of turn.sent) {
+            assert.notInclude(send.text, "First.");
+            assert.notInclude(send.text, "Second.");
+          }
+          assert.strictEqual(turn.toldBot.length, 2);
+        }
+      });
+    },
+  );
 
   // Regression for #678
-  it.effect("#678 stops a mixed answer at a label for someone outside the turn", () => {
-    const bot = fromBot(peer, { nukoBotTurn: { bot: "Example Studio" } });
-    const { threads, sent } = world({
-      messages: [
-        bot,
-        fromOwner,
-        answer(
-          "Example Studio, Example Church and Behest are idle.\n\n**Example Studio:** Use the PDF.\n\n**Example Church:** Private update.\nMore details.",
-        ),
-      ],
-    });
-    return Effect.gen(function* () {
-      yield* reply(threads);
-      assert.strictEqual(
-        sent[0]?.text,
-        "SH Example Health's answer to your message:\n\n**Example Studio:** Use the PDF.",
-      );
-    });
-  });
+  it.effect(
+    "#678 sends no part of a mixed answer, so nothing labelled for someone else goes out",
+    () => {
+      const bot = fromBot(peer, { nukoBotTurn: { bot: "Example Studio" } });
+      const { threads, sent } = world({
+        messages: [
+          bot,
+          fromOwner,
+          answer(
+            "Example Studio, Example Church and Behest are idle.\n\n**Example Studio:** Use the PDF.\n\n**Example Church:** Private update.\nMore details.",
+          ),
+        ],
+      });
+      return Effect.gen(function* () {
+        yield* reply(threads);
+        assert.strictEqual(
+          sent[0]?.text,
+          `SH Example Health finished the turn your message started. It also answered other requests in it, so read it with t3_thread_read, threadId ${report}.`,
+        );
+      });
+    },
+  );
 
   // Regression for #678
   it.effect("#678 preserves the owner route when the same Bot adds a pending question", () => {

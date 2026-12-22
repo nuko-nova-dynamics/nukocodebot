@@ -3,7 +3,17 @@ import { MessageId, RunId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { describe } from "vite-plus/test";
 
-import { answer, ask, chief, fromBot, peer, reply, runId, world } from "./replyToSender.testkit.ts";
+import {
+  answer,
+  ask,
+  chief,
+  fromBot,
+  peer,
+  reply,
+  report,
+  runId,
+  world,
+} from "./replyToSender.testkit.ts";
 
 describe("Bot reply delivery gaps", () => {
   it.effect("#66 includes commentary progress in the still-working note", () => {
@@ -121,7 +131,7 @@ describe("Bot reply delivery gaps", () => {
           [
             peer,
             `nuko-bot-reply:${wakeRun}:${peer}`,
-            `SH Example Health's answer to your message:\n\n${final.text}`,
+            `SH Example Health finished the turn your message joined. It also answered other requests in it, so read it with t3_thread_read, threadId ${report}.`,
           ],
         ],
       );
@@ -153,7 +163,7 @@ describe("Bot reply delivery gaps", () => {
     });
   });
 
-  it.effect("#66 keeps each asker's progress from the segment where it was sole", () => {
+  it.effect("#66 gives two askers none of the progress while the work goes on", () => {
     const askA = fromBot(chief, {
       id: MessageId.make("ask-nico"),
       nukoBotTurn: { bot: "Nico" },
@@ -188,7 +198,7 @@ describe("Bot reply delivery gaps", () => {
     return Effect.gen(function* () {
       yield* reply(threads);
       const byThread = new Map(sent.map((send) => [send.threadId, send.text]));
-      assert.include(byThread.get(chief), "Checking the first ask.");
+      assert.notInclude(byThread.get(chief), "Checking the first ask.");
       assert.notInclude(byThread.get(chief), "Checking the second ask.");
       assert.notInclude(byThread.get(peer), "Checking the first ask.");
       assert.notInclude(byThread.get(peer), "Checking the second ask.");

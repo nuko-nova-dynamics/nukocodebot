@@ -1,0 +1,354 @@
+import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
+import {
+  EnvironmentId,
+  MessageId,
+  RunId,
+  ThreadId,
+  withMessageSenderNote,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+
+import { nukoRunReplyOwnerFromTurnItems } from "../notifications/messagedKind.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { type NukoLinkedBotReply, NukoLinkedBotReplyHolder } from "./linkedReply.ts";
+import {
+  answer,
+  type Fake,
+  filmThread,
+  fromBot,
+  fromOwner,
+  peer,
+  reply,
+  report,
+  runId,
+  type Send,
+  worker,
+  world,
+} from "./replyToSender.testkit.ts";
+import { nukoSharedTurnField, nukoWithoutOwnerPart } from "./sharedTurn.ts";
+
+const home = EnvironmentId.make("env-home");
+const mac = EnvironmentId.make("env-mac");
+const macWorker = ThreadId.make("thread-mac-worker");
+const macThread = ThreadId.make("thread-on-mac");
+
+const fromLinked = (threadId: ThreadId, title: string, fields: Fake = {}) =>
+  fromBot(peer, {
+    senderThreadId: undefined,
+    linkedSender: { environmentId: mac, threadId, title, ...fields },
+  });
+
+const askers = {
+  worker: {
+    name: "A worker",
+    own: true,
+    threadId: worker,
+    message: fromBot(worker, { nukoBotTurn: { bot: "A worker" } }),
+  },
+  macWorker: {
+    name: "Mac worker",
+    own: true,
+    threadId: macWorker,
+    environmentId: mac,
+    message: fromLinked(macWorker, "Mac worker"),
+  },
+  bot: {
+    name: "Peer",
+    own: false,
+    threadId: peer,
+    message: fromBot(peer, { nukoBotTurn: { bot: "Peer" } }),
+  },
+  film: {
+    name: "Launch film",
+    own: false,
+    threadId: filmThread,
+    message: fromBot(filmThread, { nukoBotTurn: { bot: "Launch film" } }),
+  },
+  macThread: {
+    name: "Mac thread",
+    own: false,
+    threadId: macThread,
+    environmentId: mac,
+    message: fromLinked(macThread, "Mac thread"),
+  },
+} as const;
+type Asker = keyof typeof askers;
+const askerKinds = Object.keys(askers) as ReadonlyArray<Asker>;
+
+const others = {
+  owner: fromOwner,
+  linkedBot: fromLinked(ThreadId.make("thread-mac-bot"), "Mac Bot", { nukoBot: {} }),
+  group: fromBot(peer, { nukoBotGroup: { groupName: "Bots" } }),
+} as const;
+const notice = {
+  id: MessageId.make("message-notice"),
+  runId,
+  role: "user",
+  text: "A build finished.",
+  createdBy: "agent",
+  creationSource: "server",
+};
+
+const random = (seed: number) => {
+  let state = seed;
+  const next = () => {
+    state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
+    return state / 2_147_483_648;
+  };
+  return {
+    chance: (odds: number) => next() < odds,
+    pick: <A>(from: ReadonlyArray<A>) => from[Math.floor(next() * from.length)]!,
+    count: (most: number) => Math.floor(next() * (most + 1)),
+  };
+};
+
+const ownerLabels = [
+  "Alex: ",
+  "**For Alex:** ",
+  "- alex: ",
+  "## Alex:\n",
+  "> For Alex: ",
+  "`Alex`: ",
+  "Alex Kim: ",
+  "   1. **Alex**: ",
+];
+
+const run = <A, E>(
+  effect: Effect.Effect<A, E>,
+  pushed: Array<NukoLinkedBotReply>,
+): Effect.Effect<A, E> =>
+  Effect.gen(function* () {
+    const holder = yield* NukoLinkedBotReplyHolder;
+    const before = { ...holder };
+    Object.assign(holder, {
+      send: (saved: NukoLinkedBotReply) =>
+        Effect.sync(() => {
+          if (!pushed.some(({ requestId }) => requestId === saved.requestId)) pushed.push(saved);
+        }),
+      ownsLinkedWorker: (_bot: ThreadId, _machine: EnvironmentId, threadId: ThreadId) =>
+        Effect.succeed(threadId === macWorker),
+      environmentId: home,
+    });
+    return yield* effect.pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          delete holder.send;
+          delete holder.ownsLinkedWorker;
+          delete holder.environmentId;
+          Object.assign(holder, before);
+        }),
+      ),
+    );
+  });
+
+const generate = (seed: number) => {
+  const { chance, pick, count } = random(seed);
+  const asked = askerKinds.filter(() => chance(0.3));
+  if (asked.length === 0) asked.push(pick(askerKinds));
+  const joined = (Object.keys(others) as ReadonlyArray<keyof typeof others>).filter(() =>
+    chance(0.2),
+  );
+  const users = [
+    ...asked.map((kind) => askers[kind].message),
+    ...joined.map((kind) => others[kind]),
+    ...(chance(0.3) ? [notice] : []),
+  ]
+    .map((message) => ({ message, at: count(1_000) }))
+    .toSorted((left, right) => left.at - right.at)
+    .map(({ message }, index) => ({ ...message, id: MessageId.make(`user-${seed}-${index}`) }));
+  const parts = Array.from({ length: 1 + count(4) }, (_, index) => ({
+    label: pick(["none", "none", "owner", "asker", "inline"] as const),
+    asker: pick(asked),
+    ownerLabel: pick(ownerLabels),
+    token: `TOKEN${seed}x${index}.`,
+    gap: pick(["\n", "\n\n", "\n\n---\n\n"]),
+  }));
+  let owners = false;
+  const forAsker: Array<string> = [];
+  const forOwner: Array<string> = [];
+  let text = "";
+  for (const part of parts) {
+    if (part.label === "owner") owners = true;
+    if (part.label === "asker") owners = false;
+    (owners ? forOwner : forAsker).push(part.token);
+    text +=
+      (part.label === "owner"
+        ? part.ownerLabel
+        : part.label === "asker"
+          ? `**${askers[part.asker].name}:** `
+          : part.label === "inline"
+            ? "As I told Alex: "
+            : "") +
+      part.token +
+      part.gap;
+  }
+  const byTool = asked.filter(() => chance(0.3));
+  const at = count(users.length);
+  const messages =
+    chance(0.3) && at > 0
+      ? [
+          ...users.slice(0, at),
+          answer(text, "message-early"),
+          ...users.slice(at),
+          answer(text, "message-final"),
+        ]
+      : [...users, answer(text, "message-final")];
+  return {
+    asked,
+    byTool,
+    shared: asked.length + joined.length > 1,
+    messages,
+    forAsker,
+    forOwner,
+    restart: chance(0.3),
+  };
+};
+
+describe("a Bot's closing text", () => {
+  let restoreOwner: () => void = () => undefined;
+  beforeAll(() => {
+    restoreOwner = swapNukoOwner({ name: "Alex Kim", pronouns: "they", timeZone: "" });
+  });
+  afterAll(() => restoreOwner());
+
+  it.effect("reaches only a lone asker, without the owner's part, in 3,000 generated turns", () =>
+    Effect.gen(function* () {
+      const seen = { shared: 0, alone: 0, notes: 0, answers: 0, restarts: 0, cut: 0 };
+      for (let seed = 1; seed <= 3_000; seed += 1) {
+        const turn = generate(seed);
+        const input: Parameters<typeof world>[0] & { failFor?: ThreadId } = {
+          messages: turn.messages,
+          toolCalls: turn.byTool.map((kind) => {
+            const asker = askers[kind];
+            return {
+              toolName: "t3_thread_send",
+              input: {
+                threadId: asker.threadId,
+                message: "Sent by tool.",
+                ...("environmentId" in asker ? { environmentId: asker.environmentId } : {}),
+              },
+            };
+          }),
+          ...(turn.restart ? { failFor: report } : {}),
+        };
+        const pushed: Array<NukoLinkedBotReply> = [];
+        const { threads, sent, toldBot } = world(input);
+        yield* run(
+          Effect.gen(function* () {
+            yield* Effect.exit(reply(threads));
+            if (turn.restart) assert.deepStrictEqual(toldBot, [], `${seed}: told while down`);
+            delete input.failFor;
+            yield* reply(threads);
+            yield* reply(threads);
+          }),
+          pushed,
+        );
+        const outgoing = [...sent, ...pushed].map(({ threadId, text }) => ({ threadId, text }));
+        for (const { threadId, text } of outgoing) {
+          for (const token of turn.forOwner)
+            assert.notInclude(text, token, `${seed}: the owner's part reached ${threadId}`);
+          if (turn.shared)
+            for (const token of turn.forAsker)
+              assert.notInclude(text, token, `${seed}: shared text reached ${threadId}`);
+        }
+        const own = outgoing.filter(
+          ({ threadId }) => threadId === worker || threadId === macWorker,
+        );
+        assert.deepStrictEqual(own, [], `${seed}: something reached the Bot's own worker`);
+        const owed = turn.shared ? turn.asked.filter((kind) => !turn.byTool.includes(kind)) : [];
+        assert.sameMembers(
+          toldBot.map(({ messageId }) => String(messageId)),
+          owed.map((kind) => {
+            const asker = askers[kind];
+            const machine = "environmentId" in asker ? `${asker.environmentId}/` : "";
+            return `nuko-list-only:shared-turn:${runId}:${machine}${asker.threadId}`;
+          }),
+          `${seed}: notes`,
+        );
+        const [only] = turn.asked;
+        if (!turn.shared && !askers[only!].own && turn.byTool.length === 0) {
+          const text = outgoing.map((send) => send.text).join("\n");
+          for (const token of turn.forAsker) assert.include(text, token, `${seed}: answer lost`);
+          seen.answers += 1;
+          if (turn.forOwner.length > 0) seen.cut += 1;
+        }
+        seen[turn.shared ? "shared" : "alone"] += 1;
+        seen.notes += toldBot.length;
+        if (turn.restart && owed.length > 0) seen.restarts += 1;
+      }
+      for (const [kind, times] of Object.entries(seen)) assert.isAbove(times, 100, kind);
+    }),
+  );
+
+  it.effect("tells the Bot in a private turn whose own closing text reaches nobody", () =>
+    Effect.gen(function* () {
+      const { threads, toldBot } = world({
+        messages: [fromOwner, fromBot(filmThread, { id: "message-film" }), answer("Both done.")],
+      });
+      yield* reply(threads);
+      const note = toldBot[0] as Send;
+      assert.strictEqual(toldBot.length, 1);
+      assert.include(note.text, `t3_thread_send (threadId ${filmThread})`);
+      assert.notInclude(note.text, "Both done.");
+      const noteRun = RunId.make("run-note");
+      const started = { ...note, id: note.messageId, runId: noteRun, role: "user" };
+      assert.strictEqual(
+        nukoRunReplyOwnerFromTurnItems([
+          {
+            type: "user_message",
+            status: "completed",
+            messageId: note.messageId,
+            createdBy: note.createdBy,
+            creationSource: note.creationSource,
+          } as never,
+        ]),
+        "other",
+      );
+      const joined = world({
+        messages: [
+          started,
+          fromBot(peer, { id: "message-peer", runId: noteRun }),
+          answer("Told the film thread.", "message-note-final", noteRun),
+        ],
+        runs: [{ id: noteRun, status: "completed", userMessageId: note.messageId }],
+      });
+      yield* reply(joined.threads, noteRun);
+      for (const { text } of joined.sent) assert.notInclude(text, "Told the film thread.");
+    }),
+  );
+
+  it("cuts the owner's part by the configured name only", () => {
+    const text = "Use take 2.\nJulio: file it.\nAlex: the rent is due.\nPeer: and take 3.";
+    assert.strictEqual(
+      nukoWithoutOwnerPart(text, "Peer"),
+      "Use take 2.\nJulio: file it.\nPeer: and take 3.",
+    );
+  });
+
+  it("tells whoever joins someone else's turn to expect no closing text", () => {
+    const lineage = { parentThreadId: null } as never;
+    const bot = { id: report, lineage, botConfig: { enabled: true, muteChildren: false } };
+    const join = (before: ReadonlyArray<Fake>, joining: Fake, self: typeof bot = bot) => {
+      const message = { ...joining, id: "message-join" } as never;
+      return withMessageSenderNote(
+        {
+          ...(message as Parameters<typeof withMessageSenderNote>[0]),
+          ...nukoSharedTurnField(self, before as never, message),
+        },
+        "Which take?",
+      );
+    };
+    const line = "your closing text will not go to this thread";
+    const film = fromBot(filmThread);
+    assert.include(join([fromOwner], film), line);
+    assert.include(join([fromBot(peer)], film), `(threadId "${filmThread}")`);
+    assert.include(
+      join([fromOwner], fromLinked(macThread, "Mac thread")),
+      `(threadId "${macThread}", environmentId "${mac}")`,
+    );
+    assert.notInclude(join([film], film), line);
+    assert.notInclude(join([notice], film), line);
+    assert.strictEqual(join([film], fromOwner), "Which take?");
+    assert.notInclude(join([fromOwner], film, { ...bot, botConfig: null } as never), line);
+  });
+});
