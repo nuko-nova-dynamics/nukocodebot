@@ -225,13 +225,17 @@ const sameDraft = (left: NukoBotDraft, right: NukoBotDraft) =>
 const onScreen = (draft: NukoBotDraft) =>
   [
     ...(draft.mail === undefined
-      ? [`To: ${draft.to}`]
+      ? [...(draft.from === undefined ? [] : [`From: ${draft.from}`]), `To: ${draft.to}`]
       : [
+          `From: ${draft.mail.from.address}`,
           `To: ${draft.mail.to.join(", ")}`,
           ...((draft.mail.cc ?? []).length === 0 ? [] : [`Cc: ${draft.mail.cc!.join(", ")}`]),
           ...((draft.mail.bcc ?? []).length === 0 ? [] : [`Bcc: ${draft.mail.bcc!.join(", ")}`]),
         ]),
     ...(draft.subject === undefined ? [] : [`Subject: ${draft.subject}`]),
+    ...((draft.mail?.attachments ?? []).length === 0
+      ? []
+      : [`Files: ${draft.mail!.attachments!.map(({ name }) => name).join(", ")}`]),
     "",
     draft.body,
   ].join("\n");
@@ -244,12 +248,13 @@ function nukoDraftReplyText(question: string, questionId: string, text: string):
 
 function nukoDraftChangeText(
   card: { readonly question: string; readonly questionId: string },
+  changeId: string,
   text: string,
   edited: NukoBotDraft | null,
 ): string {
   const owner = ownerWords();
   const note = [
-    `Nuko: ${owner.Name} ${owner.verb("asks", "ask")} for this change on the draft card (questionId ${card.questionId}). Nothing went out, and Send rests on the card until your turn ends. Post the whole changed draft once with t3_bot_ask and replaces: ${card.questionId}. It takes the card's place, and mail fields you leave out stay as they are. If nothing in the draft changes, answer in words and leave the card. Send nothing until ${owner.they} ${owner.verb("presses", "press")} Send on a card.`,
+    `Nuko: ${owner.Name} ${owner.verb("asks", "ask")} for this change on the draft card (questionId ${card.questionId}). Nothing went out, and Send rests on the card until your turn ends. Post the whole changed draft once with t3_bot_ask and replaces: ${changeId}. It takes the card's place, and mail fields you leave out stay as they are. If nothing in the draft changes, answer in words and leave the card. Send nothing until ${owner.they} ${owner.verb("presses", "press")} Send on a card.`,
     ...(edited === null
       ? []
       : [
@@ -1264,6 +1269,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
           ? nukoDraftReplyText(question.question, question.questionId, input.text)
           : nukoDraftChangeText(
               question,
+              messageId,
               input.text,
               sameDraft(shown, question.draft) ? null : shown,
             ),
@@ -1291,7 +1297,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     if (question === null || question.botThreadId !== input.threadId) {
       return yield* new NukoBotChatError({ message: "That question is not this Bot's." });
     }
-    yield* chat.endChange(input.questionId);
+    yield* chat.endChange(input.questionId, input.changeId);
     const state = yield* chat.questionState(input.questionId);
     if (state === null) return yield* new NukoBotChatError({ message: "That question is gone." });
     return state;

@@ -298,7 +298,8 @@ export function NukoDraftCard(props: {
   const conversations = useNukoConversations();
   const ownerWindow = useOwnerWindow();
   const keepDraft = useAtomCommand(botChatEnvironment.keepDraft, { label: "draft keep" });
-  const changing = question?.change !== undefined;
+  const changeId = question?.change?.id;
+  const changing = changeId !== undefined;
   const requests = useAtomValue(
     environmentThreadDetails.pendingRequestsAtom(
       scopeThreadRef(props.environmentId, props.botThreadId),
@@ -342,6 +343,7 @@ export function NukoDraftCard(props: {
   const uploading = files.some((file) => file.status === "uploading");
   // A file that did not upload would be left out silently: Send waits until he removes it.
   const failedFile = files.some((file) => file.status === "failed");
+  const filesWait = conversations && (uploading || failedFile);
 
   const reply = (picked: NukoBotQuestionAnswer) => {
     setBusy(true);
@@ -373,7 +375,7 @@ export function NukoDraftCard(props: {
   };
   const submitReply = () => {
     const text = replyText.trim();
-    if (text === "" || busy) return;
+    if (text === "" || busy || filesWait) return;
     setBusy(true);
     setError(null);
     void sendReply({
@@ -402,10 +404,11 @@ export function NukoDraftCard(props: {
       .finally(() => setBusy(false));
   };
   const keepAsItWas = () => {
+    if (changeId === undefined) return;
     setBusy(true);
     void keepDraft({
       environmentId: props.environmentId,
-      input: { threadId: props.botThreadId, questionId: props.questionId },
+      input: { threadId: props.botThreadId, questionId: props.questionId, changeId },
     }).finally(() => setBusy(false));
   };
   const sendAgain = () => {
@@ -852,8 +855,8 @@ export function NukoDraftCard(props: {
         </div>
       ) : open && replying ? (
         <div className="flex items-center justify-end gap-2 pt-0.5">
-          {error === null ? null : (
-            <span className="me-auto text-2xs text-warning-foreground">{error}</span>
+          {error === null && !filesWait ? null : (
+            <span className="me-auto text-2xs text-warning-foreground">{error ?? blockText}</span>
           )}
           <Button
             size="xs"
@@ -870,7 +873,7 @@ export function NukoDraftCard(props: {
           </Button>
           <Button
             size="xs"
-            disabled={!canOperate || busy || replyText.trim() === ""}
+            disabled={!canOperate || busy || filesWait || replyText.trim() === ""}
             onClick={submitReply}
           >
             <T context="button on a Bot's draft card: send the owner's reply to the Bot, not to the draft's recipient">

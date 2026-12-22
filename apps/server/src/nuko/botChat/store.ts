@@ -900,24 +900,29 @@ export const beginChangeRow = (
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
 
-export const endChangeRow = (sql: SqlClient.SqlClient, questionId: string, messageId?: string) =>
+export const findChangingQuestion = (sql: SqlClient.SqlClient, changeId: string) =>
+  sql<QuestionRow>`
+    SELECT * FROM nuko_bot_questions
+    WHERE status = 'open' AND json_extract(change_json, '$.messageId') = ${changeId}
+  `.pipe(Effect.map((rows) => rows[0] ?? null));
+
+export const endChangeRow = (sql: SqlClient.SqlClient, questionId: string, changeId: string) =>
   sql<{ question_id: string }>`
     UPDATE nuko_bot_questions SET change_json = NULL
-    WHERE question_id = ${questionId} AND status = 'open' AND change_json IS NOT NULL
-      AND json_extract(change_json, '$.messageId') =
-        COALESCE(${messageId ?? null}, json_extract(change_json, '$.messageId'))
+    WHERE question_id = ${questionId} AND status = 'open'
+      AND json_extract(change_json, '$.messageId') = ${changeId}
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
 
 export const closeChangedRow = (
   sql: SqlClient.SqlClient,
-  input: { readonly questionId: string; readonly reason: string; readonly at: string },
+  input: { readonly changeId: string; readonly reason: string; readonly at: string },
 ) =>
   sql<{ question_id: string }>`
     UPDATE nuko_bot_questions
     SET status = 'closed', answered_at = ${input.at}, delivery = NULL, closed_by = 'bot',
       closed_reason = ${input.reason}
-    WHERE question_id = ${input.questionId} AND status = 'open' AND change_json IS NOT NULL
+    WHERE status = 'open' AND json_extract(change_json, '$.messageId') = ${input.changeId}
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
 

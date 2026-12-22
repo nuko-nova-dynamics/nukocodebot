@@ -92,6 +92,7 @@ import {
   closeChangedRow,
   closeQuestionRow,
   endChangeRow,
+  findChangingQuestion,
   listChangingQuestions,
   type QuestionChange,
   decideProposalRow,
@@ -323,11 +324,11 @@ export class NukoBotChat extends Context.Service<
     }) => Effect.Effect<NukoBotDraft, NukoBotChatError>;
     readonly endChange: (
       questionId: string,
-      messageId?: string,
+      changeId: string,
     ) => Effect.Effect<void, NukoBotChatError>;
     readonly changedDraft: (
       botThreadId: ThreadId,
-      questionId: string,
+      changeId: string,
     ) => Effect.Effect<NukoBotDraft, NukoBotChatError>;
     /** The owner dismisses an open or failed question card without messaging the Bot. */
     readonly dismissQuestion: (
@@ -852,7 +853,9 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
       : {}),
     ...(row.multi_select === 1 ? { multiSelect: true } : {}),
     ...(draft === null ? {} : { draft }),
-    ...(change === null || row.status !== "open" ? {} : { change: { at: change.at } }),
+    ...(change === null || row.status !== "open"
+      ? {}
+      : { change: { id: change.messageId, at: change.at } }),
     ...(replaces === null ? {} : { replaces }),
     ...(sentDraft === null ? {} : { sentDraft }),
     ...(mail === null ? {} : { mail }),
@@ -1285,7 +1288,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
         : input.source !== undefined
           ? nukoAskSourceKey(input.source)
           : (input.subject ?? null);
-    const answeredSince = input.subject === undefined ? "" : yield* subjectHeldSince;
+    const answeredSince = sourceKey?.startsWith("subject:") ? yield* subjectHeldSince : "";
     const relayedCard = Effect.fnUntraced(function* (key: string) {
       const relayed = yield* findQuestionForSource(sql, key, answeredSince).pipe(
         Effect.mapError(unreadable),
@@ -1357,7 +1360,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
         Effect.gen(function* () {
           if (old !== null) {
             const closed = yield* closeChangedRow(sql, {
-              questionId: old.row.question_id,
+              changeId: old.change.messageId,
               reason: "A new version took its place",
               at: createdAt,
             });
@@ -1383,6 +1386,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
             chiefReviewBotId,
             chiefReviewUntil,
           });
+          if (!ok && old !== null) return yield* failure("The new version could not be saved.");
           if (ok && input.holdAnnounce !== true && chiefReviewBotId === null) {
             yield* stageQuestionUserDelivery(sql, {
               botThreadId: input.botThreadId,
@@ -1395,7 +1399,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       )
       .pipe(Effect.mapError(() => failure("The question could not be saved.")));
     if (!inserted) {
-      if (old !== null) yield* changing(input.botThreadId, old.row.question_id);
+      if (old !== null) yield* changing(input.botThreadId, old.change.messageId);
       const relayed =
         sourceKey === null || old !== null ? undefined : yield* relayedCard(sourceKey);
       if (relayed !== undefined) return relayed;
@@ -1729,29 +1733,26 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     },
   );
   const endChange: NukoBotChat["Service"]["endChange"] = Effect.fn("NukoBotChat.endChange")(
-    function* (questionId, messageId) {
-      const ended = yield* endChangeRow(sql, questionId, messageId).pipe(
+    function* (questionId, changeId) {
+      const ended = yield* endChangeRow(sql, questionId, changeId).pipe(
         Effect.mapError(unreadable),
       );
       const row = ended ? yield* readQuestion(questionId) : null;
       if (row !== null) yield* notify(ThreadId.make(row.bot_thread_id));
     },
   );
-  const changing = Effect.fnUntraced(function* (botThreadId: ThreadId, questionId: string) {
-    const row = yield* readQuestion(questionId);
+  const changing = Effect.fnUntraced(function* (botThreadId: ThreadId, changeId: string) {
+    const row = yield* findChangingQuestion(sql, changeId).pipe(Effect.mapError(unreadable));
     const change = parseJson<QuestionChange>(row?.change_json ?? null);
-    if (row === null || row.bot_thread_id !== botThreadId) {
-      return yield* failure("replaces is not one of your question cards.");
-    }
-    if (row.status !== "open" || change === null) {
+    if (row === null || change === null || row.bot_thread_id !== botThreadId) {
       return yield* failure(
-        `${ownerWords().Name} no longer waits for a new version of that draft: ${row.status === "open" ? "the earlier one stands" : "that card is settled"}. Post nothing in its place.`,
+        `${ownerWords().Name} no longer waits for this version: the draft was kept, asked for in another way, or settled. Post nothing in its place. A newer request reaches you as its own message.`,
       );
     }
     return { row, change };
   });
-  const changedDraft: NukoBotChat["Service"]["changedDraft"] = (botThreadId, questionId) =>
-    changing(botThreadId, questionId).pipe(Effect.map(({ change }) => change.draft));
+  const changedDraft: NukoBotChat["Service"]["changedDraft"] = (botThreadId, changeId) =>
+    changing(botThreadId, changeId).pipe(Effect.map(({ change }) => change.draft));
 
   const dismissQuestion: NukoBotChat["Service"]["dismissQuestion"] = Effect.fn(
     "NukoBotChat.dismissQuestion",

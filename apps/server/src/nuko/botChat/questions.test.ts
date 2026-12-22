@@ -957,10 +957,12 @@ it.effect("Send rests while the Bot changes a draft, until Alex keeps it as it w
     });
     assert.isDefined((yield* change("Offer Monday")).change);
     assert.include(world.state.texts[0], "> Hi Dana,\n>\n> It works.");
+    const changeId = (yield* chat.questionState(questionId))!.change!.id;
+    assert.include(world.state.texts[0], `replaces: ${changeId}.`);
     assert.include((yield* Effect.flip(send)).message, "is changing this draft");
     assert.include((yield* Effect.flip(change("And Tuesday"))).message, "already changing");
     assert.strictEqual(world.state.sends, 1);
-    const kept = yield* delivery.keep({ threadId: botId, questionId });
+    const kept = yield* delivery.keep({ threadId: botId, questionId, changeId });
     assert.isUndefined(kept.change);
     assert.isTrue((yield* send).accepted);
   }).pipe(Effect.provide(chatLayer())),
@@ -1009,7 +1011,7 @@ it.effect("a changed draft takes its card's place in one step and keeps what Ale
         nukoBotAskAction({
           question: "Send this reply?",
           options,
-          replaces: questionId,
+          replaces: "m-1",
           draft: { kind: "email", body, ...(mail === undefined ? {} : { mail }) },
         }),
       );
@@ -1037,7 +1039,68 @@ it.effect("a changed draft takes its card's place in one step and keeps what Ale
       source: "mobile",
     });
     assert.isFalse(late.accepted);
-    assert.include((yield* Effect.flip(version("Another"))).message, "that card is settled");
+    assert.include((yield* Effect.flip(version("Another"))).message, "no longer waits");
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+it.effect("a late answer to an earlier request never takes the place of the newer one", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const world = deliveryWorld();
+    const delivery = yield* world.deps(chat);
+    const questionId = yield* askDraft(chat, mailDraft);
+    const onScreen = { ...mailDraft, body: "Please freeze it." };
+    const change = Effect.fnUntraced(function* (text: string) {
+      yield* TestClock.adjust(1_000);
+      const input = { threadId: botId, questionId, text, client: "web" as const };
+      return (yield* delivery.reply({ ...input, draft: onScreen })).change!.id;
+    });
+    const version = (replaces: string, body: string) =>
+      toolWorld(true)(
+        nukoBotAskAction({ question: "Send?", options, replaces, draft: { kind: "email", body } }),
+      );
+    const first = yield* change("Offer Monday");
+    assert.include(world.state.texts[0], "> From: alex@acme.test");
+    assert.include(world.state.texts[0], "> Files: form.pdf");
+    yield* delivery.keep({ threadId: botId, questionId, changeId: first });
+    const second = yield* change("Offer Tuesday");
+    assert.notStrictEqual(second, first);
+    assert.include((yield* Effect.flip(version(first, "Monday"))).message, "no longer waits");
+    const kept = yield* delivery.keep({ threadId: botId, questionId, changeId: first });
+    assert.strictEqual(kept.change?.id, second);
+    const event = (yield* version(second, "Tuesday")).nukoChat;
+    if (event?.kind !== "question") throw new Error("Expected a question card");
+    assert.strictEqual((yield* chat.questionState(event.questionId))?.draft?.body, "Tuesday");
+    assert.strictEqual((yield* chat.openQuestions(botId)).length, 1);
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+it.effect("a new version stands also when its subject was answered long ago", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const ask = (body: string, replaces?: string) =>
+      chat.ask({
+        botThreadId: botId,
+        question: "Send this reply?",
+        options: [{ label: "Send" }, { label: "Discard" }],
+        draft: { ...draft, body },
+        runId: null,
+        ...(replaces === undefined ? { subject: "subject:mail:thr-1" } : { replaces }),
+      });
+    const earlier = yield* ask("Friday");
+    yield* chat.recordAnswer({
+      threadId: botId,
+      questionId: earlier.questionId,
+      answer: { option: 1 },
+      source: "web",
+    });
+    yield* TestClock.adjust("25 hours");
+    const { questionId } = yield* ask("Monday");
+    yield* chat.beginChange({ questionId, messageId: "m-1", draft: { ...draft, body: "Monday" } });
+    const next = yield* ask("Tuesday", "m-1");
+    assert.isTrue((yield* chat.questionState(questionId))?.closed?.replaced);
+    assert.strictEqual((yield* chat.questionState(next.questionId))?.status, "open");
+    assert.strictEqual((yield* chat.openQuestions(botId)).length, 1);
   }).pipe(Effect.provide(chatLayer())),
 );
 

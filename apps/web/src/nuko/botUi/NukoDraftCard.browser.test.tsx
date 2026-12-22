@@ -219,7 +219,7 @@ async function openDraftChat(
     (input: NukoQuestionReplyInput) => {
       replies.push(input);
       if (input.draft !== undefined)
-        push({ ...current, change: { at: "2026-12-09T15:02:00.000Z" } });
+        push({ ...current, change: { id: "change-1", at: "2026-12-09T15:02:00.000Z" } });
       return Effect.succeed(current);
     },
   );
@@ -391,6 +391,20 @@ describe("Bot draft card", () => {
         },
       ]),
     );
+  });
+
+  it("rests Send for a moment when a new version takes the card's place", async () => {
+    await using ctx = await openDraftChat("bot-draft-arrives", draftCard("draft-first"));
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    await expect.element(send).toBeEnabled();
+    ctx.push({
+      ...draftCard("draft-second"),
+      replaces: { questionId: "draft-first", draft },
+      draft: { ...draft, body: "Hi Dana, Monday." },
+    });
+    await expect.element(send).toBeDisabled();
+    await expect.element(send).toBeEnabled();
+    expect(ctx.answers).toHaveLength(0);
   });
 
   it("discards the draft without sending it", async () => {

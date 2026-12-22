@@ -13,6 +13,7 @@ import {
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
+  TrimmedNonEmptyString,
 } from "../baseSchemas.ts";
 import { BOT_FILE_MAX_CHARS } from "../bots.ts";
 import { NukoApprovalRuleId } from "./approvalRules.ts";
@@ -329,6 +330,8 @@ export type NukoBotQuestionAnswer = typeof NukoBotQuestionAnswer.Type;
 export const NukoBotQuestionDelivery = Schema.Literals(["pending", "sent", "delivered", "failed"]);
 export type NukoBotQuestionDelivery = typeof NukoBotQuestionDelivery.Type;
 
+export const NukoDraftChangeId = TrimmedNonEmptyString.check(Schema.isMaxLength(256));
+
 export const NukoBotQuestion = Schema.Struct({
   questionId: NukoBotQuestionId,
   createdAt: IsoDateTime,
@@ -352,7 +355,7 @@ export const NukoBotQuestion = Schema.Struct({
   ),
   /** The email or message the card asks to send, as the Bot wrote it. */
   draft: Schema.optional(NukoBotDraft),
-  change: Schema.optional(Schema.Struct({ at: IsoDateTime })),
+  change: Schema.optional(Schema.Struct({ id: NukoDraftChangeId, at: IsoDateTime })),
   replaces: Schema.optional(Schema.Struct({ questionId: NukoBotQuestionId, draft: NukoBotDraft })),
   /** After Send: the draft as the owner sent it, edited or not. */
   sentDraft: Schema.optional(NukoBotDraft),
@@ -475,6 +478,7 @@ export type NukoQuestionReplyInput = typeof NukoQuestionReplyInput.Type;
 export const NukoDraftKeepInput = Schema.Struct({
   threadId: ThreadId,
   questionId: NukoBotQuestionId,
+  changeId: NukoDraftChangeId,
 });
 export type NukoDraftKeepInput = typeof NukoDraftKeepInput.Type;
 

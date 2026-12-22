@@ -10,6 +10,7 @@ import {
   NukoBotDraft,
   type NukoBotQuestionAnswer as NukoBotQuestionAnswerValue,
   NukoBotQuestionId,
+  NukoDraftChangeId,
   NukoBotQuestionOption,
   NukoChatOutputFields,
   nukoToolText,
@@ -146,9 +147,9 @@ const Parameters = Schema.Struct({
     description:
       "When you ask to send an email or message you wrote: kind, to, subject (emails), body. The card shows it for {{owner}} to edit, with the options Send and Discard. For an email from a Behest mailbox, add mail instead of to: Nuko then sends it through Behest when {{they}} {{verb:presses|press}} Send, exactly as {{they}} left it, and tells you how it went; never send it yourself. For an email you send another way (such as Resend), give from and to without mail. Without mail, Send reaches you with the text to send exactly as written.",
   }),
-  replaces: Schema.optional(NukoBotQuestionId).annotate({
+  replaces: Schema.optional(NukoDraftChangeId).annotate({
     description:
-      "Only for a change {{owner}} asked for on a draft card: that card's questionId. This draft takes its place; mail fields you leave out stay as they are there.",
+      "Only for a change {{owner}} asked for on a draft card: the id that request gives you, copied exactly. This draft takes that card's place; mail fields you leave out stay as they are there.",
   }),
   overrideAlreadyHandled: Schema.optional(Schema.Boolean).annotate({
     description:

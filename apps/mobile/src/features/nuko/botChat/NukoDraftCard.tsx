@@ -789,7 +789,8 @@ export function NukoDraftCard(props: {
   );
 
   const keepDraft = useAtomCommand(botChatEnvironment.keepDraft, { label: "draft keep" });
-  const changing = question?.change !== undefined;
+  const changeId = question?.change?.id;
+  const changing = changeId !== undefined;
   const version = useNewVersion(
     questionId,
     question?.replaces?.draft,
@@ -807,10 +808,11 @@ export function NukoDraftCard(props: {
   };
   const changedNames = [...version.fields].map((field) => fieldNames[field]).join(", ");
   const keepAsItWas = () => {
+    if (changeId === undefined) return;
     setBusy(true);
     return keepDraft({
       environmentId: props.environmentId,
-      input: { threadId: props.botThreadId, questionId },
+      input: { threadId: props.botThreadId, questionId, changeId },
     }).finally(() => setBusy(false));
   };
   const answering = useRef(false);
