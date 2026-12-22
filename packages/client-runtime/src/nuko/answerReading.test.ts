@@ -1,4 +1,5 @@
 import type { NukoBotQuestion } from "@t3tools/contracts";
+import { nukoQuestionAnswerMessageId } from "@t3tools/shared/nuko/chatCards";
 import { expect, it } from "vite-plus/test";
 
 import { nukoAnswerReading, nukoAnswersInChat, nukoChatTellsAnswer } from "./answerReading.ts";
@@ -23,19 +24,20 @@ it("reads an answered question as the words the owner picked, without letters", 
 });
 
 it("leaves an answer on its card until the chat shows it, and again when it did not arrive", () => {
-  const sent = (status: string) =>
-    nukoAnswersInChat([
-      {
+  const sent = (...attempts: ReadonlyArray<string>) =>
+    nukoAnswersInChat(
+      attempts.map((status, attempt) => ({
         item: {
           type: "user_message",
-          messageId: "nuko-question-answer:q:1",
+          messageId: nukoQuestionAnswerMessageId("q", attempt),
           inputIntent: "queued_turn",
           status,
         } as never,
-      },
-    ]);
+      })),
+    );
   expect(nukoChatTellsAnswer(card({ delivery: "sent" }), sent("pending"))).toBe(false);
   expect(nukoChatTellsAnswer(card({ delivery: "sent" }), sent("completed"))).toBe(true);
+  expect(nukoChatTellsAnswer(card({ delivery: "sent" }), sent("completed", "pending"))).toBe(false);
   expect(nukoChatTellsAnswer(card({ delivery: "delivered" }), [])).toBe(true);
   expect(nukoChatTellsAnswer(card({ delivery: "failed" }), sent("completed"))).toBe(false);
 });

@@ -1,4 +1,7 @@
-import { nukoAnswerReading } from "@t3tools/client-runtime/nuko/answer-reading";
+import {
+  nukoAnswerReading,
+  nukoChatTellsAnswer,
+} from "@t3tools/client-runtime/nuko/answer-reading";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards";
 import { T, useGT } from "gt-react";
@@ -10,6 +13,7 @@ import { useEnvironmentQuery } from "~/state/query";
 
 import { NukoDraftCard, NukoMailOutcome } from "./NukoDraftCard";
 import { botChatEnvironment } from "./state";
+import { useAnswersInChat } from "./useAnswersInChat";
 
 interface AnswerRow {
   readonly message: { readonly id: string; readonly text: string };
@@ -38,6 +42,7 @@ function Answered<Row extends AnswerRow>(props: {
   const gt = useGT();
   const { row, chat } = props;
   const [reading, setReading] = useState(false);
+  const answersInChat = useAnswersInChat(chat);
   const input = { threadId: chat.threadId };
   const listed = useEnvironmentQuery(
     botChatEnvironment.live({ environmentId: chat.environmentId, input }),
@@ -54,7 +59,7 @@ function Answered<Row extends AnswerRow>(props: {
   const question = recent ?? older ?? undefined;
   const answer = nukoAnswerReading(question);
   if (question === undefined || answer === null) return props.children(row);
-  if (question.delivery === "failed") return null;
+  if (!nukoChatTellsAnswer(question, answersInChat)) return null;
   const text =
     answer.kind === "text"
       ? answer.text

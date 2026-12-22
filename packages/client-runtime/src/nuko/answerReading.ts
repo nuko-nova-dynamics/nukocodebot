@@ -16,11 +16,14 @@ const said = (text: string | undefined): NukoAnswerReading | null =>
 export function nukoAnswersInChat(
   rows: ReadonlyArray<Pick<ThreadStructureVisibleTurnItem, "item">>,
 ): ReadonlyArray<string> {
-  return rows.flatMap(({ item }) => {
-    if (item.type !== "user_message") return [];
-    if (item.inputIntent === "queued_turn" && item.status === "pending") return [];
-    return nukoQuestionAnswerQuestionId(item.messageId) ?? [];
-  });
+  const shown = new Map<string, boolean>();
+  for (const { item } of rows) {
+    if (item.type !== "user_message") continue;
+    const questionId = nukoQuestionAnswerQuestionId(item.messageId);
+    const waits = item.inputIntent === "queued_turn" && item.status === "pending";
+    if (questionId !== null) shown.set(questionId, !waits);
+  }
+  return [...shown].flatMap(([questionId, last]) => (last ? questionId : []));
 }
 
 export const nukoChatTellsAnswer = (
