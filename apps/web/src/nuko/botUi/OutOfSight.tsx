@@ -38,7 +38,7 @@ function sideOf(
   const middle = rect.top + rect.height / 2 - box.top;
   if (list.scrollTop > 0 && middle < covered.above) return "above";
   const more = list.scrollHeight - list.clientHeight - list.scrollTop > 1;
-  return more && middle > list.clientHeight - covered.below ? "below" : null;
+  return more && middle >= list.clientHeight - covered.below ? "below" : null;
 }
 
 function useOutOfSight(keys: ReadonlyArray<string>, stacks: boolean) {
@@ -65,7 +65,7 @@ function useOutOfSight(keys: ReadonlyArray<string>, stacks: boolean) {
       for (const key of keys) {
         const row = rowOf(scroller, key);
         const side = row === null ? null : sideOf(scroller, row, covered);
-        if (side !== null) sides[key] ??= side;
+        if (side !== null && sides[key] === undefined) sides[key] = side;
       }
     }
     setSeen(JSON.stringify(sides));
