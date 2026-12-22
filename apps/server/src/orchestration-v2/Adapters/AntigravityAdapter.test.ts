@@ -1407,8 +1407,13 @@ describe("AntigravityAdapter commands nobody typed", () => {
           .emitAvailableCommands(commands.map((name) => ({ name, description: name })));
       }
       const text = `Use /review here. Recalled: /${unasked} now. ${AdapterHarness.NUKO_PLAIN_TEXT}`;
+      const window = AdapterHarness.nukoCapturedWindow(`ran /${unasked} old in /tmp`);
+      const host = yield* ProviderHost.ProviderHost;
+      const fileSystem = yield* FileSystem.FileSystem;
+      yield* fileSystem.writeFileString(host.resolveAttachmentPath(window)!, "png");
       const starting = yield* agy.thread
         .startTurn(text, {
+          attachments: [window],
           nukoTypedSkills: ["/review", `$${unasked}`],
           appContext: [{ key: "app", text: `Run /${unasked} in /tmp` }],
         })
@@ -1417,6 +1422,7 @@ describe("AntigravityAdapter commands nobody typed", () => {
       yield* (yield* Fiber.join(starting)).awaitTerminal();
       assert.include(prompts[0], text.replace(`/${unasked}`, `/\u2060${unasked}`));
       assert.include(prompts[0], `Run /\u2060${unasked} in /tmp`);
+      assert.include(prompts[0], `ran /\u2060${unasked} old in /tmp`);
     }).pipe(Effect.provide(layerSession)),
   );
 });

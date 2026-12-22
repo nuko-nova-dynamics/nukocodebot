@@ -3849,10 +3849,20 @@ const nukoAddedFrom = (input: {
   readonly text: string;
   readonly nukoAddedLength?: number | undefined;
 }) => (input.nukoAddedLength ? input.text.trimEnd().length - input.nukoAddedLength : undefined);
-const nukoQuotedAt = (input: {
-  readonly text: string;
-  readonly nukoQuotedMentions?: ReadonlyArray<number> | undefined;
-}) => input.nukoQuotedMentions?.map((fromEnd) => input.text.trimEnd().length - fromEnd);
+const nukoQuotedAt = (
+  input: {
+    readonly text: string;
+    readonly nukoQuotedMentions?: ReadonlyArray<number> | undefined;
+  },
+  prompt = input.text,
+) =>
+  input.nukoQuotedMentions && [
+    ...input.nukoQuotedMentions.map((fromEnd) => input.text.trimEnd().length - fromEnd),
+    ...Array.from(
+      prompt.slice(input.text.length).matchAll(/\p{Sc}/gu),
+      ({ index }) => input.text.length + index,
+    ),
+  ];
 
 // nuko: only the skills the message's author typed can start.
 const nukoStartableSkills = <Skill>(
@@ -4215,7 +4225,7 @@ const makeClaudeUserMessageWithAttachments = Effect.fnUntraced(function* (input:
           input.skills,
           input.skillMentionsFrom,
           nukoAddedFrom(input),
-          nukoQuotedAt(input), // nuko:
+          nukoQuotedAt(input, textWithAttachmentPaths), // nuko:
         );
   const content: Array<ClaudeUserContentBlock> = [];
   // Base64 adds a third to the payload. Leave room below Anthropic's 32 MB

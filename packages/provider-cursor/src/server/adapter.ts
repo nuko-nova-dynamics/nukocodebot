@@ -3068,16 +3068,17 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             return { message: "/compress", prompt: undefined, runtimeInstructions: undefined };
           }
           const newText = t3OrchestrationPrompt({
-            prompt: yield* providerMessageTextWithAttachmentPaths({
-              text: yield* resolveCursorSkillText(
-                rawText,
-                turnInput.runtimePolicy.cwd ?? undefined,
-                turnInput.message, // nuko:
-              ),
-              attachments: turnInput.message.attachments,
-              resolveAttachmentPath: host.resolveAttachmentPath,
-              resolveExtractedTextPath: host.resolveExtractedTextPath,
-            }),
+            // nuko: skills are resolved after attachments, so captured text starts none.
+            prompt: yield* resolveCursorSkillText(
+              yield* providerMessageTextWithAttachmentPaths({
+                text: rawText,
+                attachments: turnInput.message.attachments,
+                resolveAttachmentPath: host.resolveAttachmentPath,
+                resolveExtractedTextPath: host.resolveExtractedTextPath,
+              }),
+              turnInput.runtimePolicy.cwd ?? undefined,
+              turnInput.message,
+            ),
             hasT3Mcp: mcpServers !== undefined,
             hasDeviceTools,
             hasBrowserTools,
@@ -3709,16 +3710,16 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 });
               }
               // The live run already has the runtime instructions from startTurn.
-              const text = yield* providerMessageTextWithAttachmentPaths({
-                text: yield* resolveCursorSkillText(
-                  turnInput.message.text,
-                  context.input.runtimePolicy.cwd ?? undefined,
-                  turnInput.message, // nuko:
-                ),
-                attachments: turnInput.message.attachments,
-                resolveAttachmentPath: host.resolveAttachmentPath,
-                resolveExtractedTextPath: host.resolveExtractedTextPath,
-              });
+              const text = yield* resolveCursorSkillText(
+                yield* providerMessageTextWithAttachmentPaths({
+                  text: turnInput.message.text,
+                  attachments: turnInput.message.attachments,
+                  resolveAttachmentPath: host.resolveAttachmentPath,
+                  resolveExtractedTextPath: host.resolveExtractedTextPath,
+                }),
+                context.input.runtimePolicy.cwd ?? undefined,
+                turnInput.message,
+              ); // nuko:
               if (text.trim().length === 0) {
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                   driver: CursorAgentSdk.CURSOR_PROVIDER,

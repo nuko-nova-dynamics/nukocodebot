@@ -4851,8 +4851,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           Effect.orElseSucceed(() => undefined),
         );
 
-        // nuko: Codex starts any skill whose `$name` the text holds, so the ones nobody typed are
-        // made inert. Without Codex's list, every such name is.
+        // nuko: Codex starts any skill whose `$name`, or `[$name](path to its SKILL.md)`, the text
+        // holds, so the ones nobody typed are made inert. Without Codex's list, every such name is.
         const nukoInertCodexSkills = Effect.fnUntraced(function* (
           text: string,
           message: NukoAuthoredMentions,
@@ -4864,13 +4864,20 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             .request("skills/list", cwd === null ? {} : { cwds: [cwd] })
             .pipe(
               Effect.timeout("10 seconds"),
-              Effect.map(({ data }) => new Set(data.flatMap((e) => e.skills.map((s) => s.name)))),
+              Effect.map(
+                ({ data }) =>
+                  new Set(data.flatMap((e) => e.skills.flatMap((s) => [s.name, s.path]))),
+              ),
               Effect.orElseSucceed(() => null),
             );
           return nukoInertSkills(
             text,
             message,
-            (name, sigil) => sigil === "$" && (skills === null || skills.has(name)),
+            (name, sigil, link) =>
+              sigil === "$" &&
+              (skills === null ||
+                skills.has(name) ||
+                (link !== undefined && skills.has(link.replace(/^skill:\/\//, "")))),
           );
         });
 

@@ -2317,7 +2317,15 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
               inputs.push((params as { readonly input: unknown }).input);
             }
             return method === "skills/list"
-              ? Effect.succeed({ data: [{ cwd: "/", errors: [], skills: [{ name: "review" }] }] })
+              ? Effect.succeed({
+                  data: [
+                    {
+                      cwd: "/",
+                      errors: [],
+                      skills: [{ name: "review", path: "/s/review/SKILL.md" }],
+                    },
+                  ],
+                })
               : defaultHandle();
           },
         },

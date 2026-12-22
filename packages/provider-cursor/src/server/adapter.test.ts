@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- A loopback fake of Cursor's backend drives the real SDK.
-import { NUKO_PLAIN_TEXT } from "@t3tools/provider-testing/adapterHarness"; // nuko:
+import { NUKO_PLAIN_TEXT, nukoCapturedWindow } from "@t3tools/provider-testing/adapterHarness"; // nuko:
 import * as NodeHttp from "node:http";
 
 import { Agent, type InteractionUpdate } from "@cursor/sdk";
@@ -2313,14 +2313,16 @@ describe("CursorAdapter", () => {
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const steered: Array<string> = [];
+        const sent: Array<string> = [];
         let cancelled = 0;
         let outcome: "complete_delivered" | "revert_to_followup" = "complete_delivered";
         const finished = yield* Deferred.make<ReturnType<typeof cursorRunResult>>();
 
         const { workspace, harness, thread } = yield* openCursorHarness({
           agentId: "native-cursor-steer",
-          onSend: ({ agentId }) =>
-            Effect.succeed({
+          onSend: ({ agentId, input }) => {
+            sent.push(typeof input.message === "string" ? input.message : input.message.text);
+            return Effect.succeed({
               agentId,
               runId: "native-cursor-steer-run",
               wait: Deferred.await(finished),
@@ -2337,7 +2339,8 @@ describe("CursorAdapter", () => {
                   steered.push(text);
                   return outcome;
                 }),
-            }),
+            });
+          },
         });
         assert.equal(harness.capabilities.turns.activeSteeringAcceptsAttachments, false);
 
@@ -2353,7 +2356,12 @@ describe("CursorAdapter", () => {
           yield* fileSystem.writeFileString(path.join(dir, "SKILL.md"), body);
         }
 
-        const turn = yield* thread.startTurn("Review the code.");
+        const turn = yield* thread.startTurn("Review the code.", {
+          attachments: [nukoCapturedWindow("ran /grill-me old", "image/tiff")],
+          nukoTypedSkills: [],
+        });
+        assert.include(sent[0], "ran /\u2060grill-me old");
+        assert.notInclude(sent[0], "Ask one question at a time.");
         yield* turn.steer("$review Look at the tests instead.");
         assert.deepEqual(steered, ["/review Look at the tests instead."]);
         assert.equal(cancelled, 0);

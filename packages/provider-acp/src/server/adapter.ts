@@ -12562,10 +12562,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           Effect.forEach(entries, (entry) =>
             nukoInertText(sessionId, formatAcpAppContextEntry(entry), NUKO_NOTHING_AUTHORED),
           );
-        const nukoUserText = (
-          sessionId: string,
-          message: ProviderAdapter.ProviderAdapterTurnMessage,
-        ) => nukoInertText(sessionId, message.text, message);
+        const nukoSteerText = (steer: ProviderAdapter.ProviderAdapterSteerInput, full: string) =>
+          nativeThreadId(driver, steer.providerThread).pipe(
+            Effect.flatMap((sessionId) => nukoInertText(sessionId, full, steer.message)),
+          );
 
         const resolvePromptParts = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
@@ -12589,7 +12589,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   ),
                 }), // nuko:
           } satisfies T3AcpInstructionState;
-          const nukoText = yield* nukoUserText(sessionId, turnInput.message); // nuko:
+          const nukoText = yield* nukoInertText(
+            sessionId,
+            turnInput.message.text,
+            turnInput.message,
+          ); // nuko:
           const userText =
             flavor.rewriteUserText === undefined
               ? nukoText
@@ -12606,7 +12610,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             attachments: turnInput.message.attachments,
             resolveAttachmentPath: host.resolveAttachmentPath,
             resolveExtractedTextPath: host.resolveExtractedTextPath,
-          });
+          }).pipe(
+            Effect.flatMap((full) =>
+              nukoInertText(sessionId, full.slice(userText.length), NUKO_NOTHING_AUTHORED),
+            ),
+            Effect.map((attached) => userText + attached),
+          ); // nuko:
           const isNativeSlashCommand = SLASH_COMMAND_PATTERN.test(userText.trimStart());
           const attachmentBlocks = yield* promptAttachmentBlocks(
             messageText,
@@ -13634,14 +13643,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             turnInput.message.text.trimStart(),
           );
           const text = yield* providerMessageTextWithAttachmentPaths({
-            text: yield* nukoUserText(
-              yield* nativeThreadId(driver, turnInput.providerThread),
-              turnInput.message,
-            ), // nuko:
+            text: turnInput.message.text,
             attachments: turnInput.message.attachments,
             resolveAttachmentPath: host.resolveAttachmentPath,
             resolveExtractedTextPath: host.resolveExtractedTextPath,
-          });
+          }).pipe(Effect.flatMap((full) => nukoSteerText(turnInput, full))); // nuko:
           const attachmentBlocks = yield* promptAttachmentBlocks(
             text,
             turnInput.message.attachments,
@@ -14283,14 +14289,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 );
               }
               const text = yield* providerMessageTextWithAttachmentPaths({
-                text: yield* nukoUserText(
-                  yield* nativeThreadId(driver, turnInput.providerThread),
-                  turnInput.message,
-                ), // nuko:
+                text: turnInput.message.text,
                 attachments: turnInput.message.attachments,
                 resolveAttachmentPath: host.resolveAttachmentPath,
                 resolveExtractedTextPath: host.resolveExtractedTextPath,
-              });
+              }).pipe(Effect.flatMap((full) => nukoSteerText(turnInput, full))); // nuko:
               const images = yield* imageAttachmentBlocks(turnInput.message.attachments);
               const isNativeSlashCommand = SLASH_COMMAND_PATTERN.test(
                 turnInput.message.text.trimStart(),

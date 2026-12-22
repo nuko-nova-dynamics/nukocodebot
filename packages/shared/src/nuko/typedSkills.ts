@@ -7,7 +7,7 @@ const MENTION_ANYWHERE = new RegExp(
   String.raw`(\p{Sc}|(?<=^|\s|${SCRIPT_PUNCTUATION.source})\/)(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9_-]*(?::[a-zA-Z0-9_-]+)*)`,
   "gu",
 );
-const CODEX_SKILL_LINK_TARGET = /\]\s*\(/y;
+const LINK_TARGET = /\]\s*\(([^)]*)\)/y;
 
 const WORD_JOINER = "\u2060";
 const MASK = "\uE000";
@@ -103,7 +103,7 @@ export const NUKO_NOTHING_AUTHORED: NukoAuthoredMentions = { text: "", nukoTyped
 export function nukoInertSkills(
   text: string,
   message: NukoAuthoredMentions,
-  isSkill: (name: string, sigil: string) => boolean,
+  isSkill: (name: string, sigil: string, linkTarget: string | undefined) => boolean,
 ): string {
   const typed = message.nukoTypedSkills;
   if (typed === undefined) return text;
@@ -115,8 +115,8 @@ export function nukoInertSkills(
     const isAuthored =
       index < addedFrom && !quotedAt.has(index) && typed.includes(mentionOf(sigil, name));
     if (isAuthored || isPath(text, sigil, end)) return match;
-    CODEX_SKILL_LINK_TARGET.lastIndex = end;
-    return isSkill(name, sigil) || (sigil !== "/" && CODEX_SKILL_LINK_TARGET.test(text))
+    LINK_TARGET.lastIndex = end;
+    return isSkill(name, sigil, LINK_TARGET.exec(text)?.[1]?.trim())
       ? `${sigil}${WORD_JOINER}${name}`
       : match;
   });

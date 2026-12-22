@@ -1,6 +1,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  ChatAttachmentId,
+  ChatImageAttachment,
   CheckpointId,
   MessageId,
   type ModelSelection,
@@ -92,7 +94,23 @@ const runtimePolicy = (
 
 // nuko: added text that names no command or skill, so every adapter must send it unchanged.
 export const NUKO_PLAIN_TEXT =
-  "ls /tmp && cp /opt/a.sh /tmp/b; curl -s http://localhost:3000/api?x=1 > /ws; GET /api, echo $PWD";
+  "ls /tmp && cp /opt/a.sh /tmp/b; curl -s http://localhost:3000/api?x=1 > /ws; GET /api, echo $PWD, [$HOME](https://example.org/docs)";
+
+export const nukoCapturedWindow = (accessibleText: string, mimeType = "image/png") =>
+  ChatImageAttachment.make({
+    type: "image",
+    id: ChatAttachmentId.make("thread-window-12345678-1234-1234-1234-123456789abc"),
+    name: "window.png",
+    mimeType,
+    sizeBytes: 4,
+    source: {
+      kind: "snap-shot",
+      capturedAt: "2026-08-24T11:00:00.000Z",
+      appName: "Terminal",
+      windowTitle: "zsh",
+      accessibleText,
+    },
+  });
 
 export const turnMessage = (
   text: string,

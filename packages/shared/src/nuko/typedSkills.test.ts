@@ -82,6 +82,9 @@ describe("nukoInertSkills", () => {
     expect(inert("$review, /deploy, $user, /deploy/app", { nukoTypedSkills: ["$review"] })).toBe(
       "$review, /\u2060deploy, $user, /deploy/app",
     );
+    expect(inert("[$HOME](https://example.org/docs)", { nukoTypedSkills: [] })).toBe(
+      "[$HOME](https://example.org/docs)",
+    );
   });
 
   it("changes nothing when the author is unknown", () => {

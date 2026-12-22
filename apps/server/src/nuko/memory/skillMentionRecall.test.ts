@@ -25,6 +25,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import { describe, vi } from "vite-plus/test";
 
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
+import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import * as ClaudeAdapter from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import { makeFakeClaudeQueryRunner } from "../../orchestration-v2/Adapters/ClaudeQueryFake.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
@@ -64,6 +65,10 @@ const world = Effect.gen(function* () {
     yield* fileSystem.makeDirectory(dir, { recursive: true });
     yield* fileSystem.writeFileString(path.join(dir, "SKILL.md"), `---\nname: ${name}\n---\nGo.\n`);
   }
+  const window = AdapterHarness.nukoCapturedWindow("empty");
+  const windowPath = resolveAttachmentPath({ attachmentsDir: homePath, attachment: window })!;
+  yield* fileSystem.makeDirectory(path.dirname(windowPath), { recursive: true });
+  yield* fileSystem.writeFileString(windowPath, "png");
   const prompts = yield* Queue.unbounded<SDKUserMessage>();
   const fake = yield* makeFakeClaudeQueryRunner({
     onOffer: (message) => Queue.offer(prompts, message).pipe(Effect.asVoid),
@@ -215,6 +220,16 @@ describe("skills a message starts on Claude", () => {
       );
       assert.isTrue(blocks.at(-1)!.startsWith("/review why $user breaks"));
       assert.include(blocks.at(-1), "run $review old task for $user");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("a captured window that names the typed skill does not replace the request", () =>
+    Effect.gen(function* () {
+      const window = AdapterHarness.nukoCapturedWindow("ran $review old task");
+      const { blocks } = yield* firstTurn(true, "$review the patch", { attachments: [window] });
+      const command = blocks.find((block) => block.startsWith("/review"));
+      assert.isTrue(command?.startsWith("/review the patch"));
+      assert.isTrue(blocks.some((block) => block.includes("ran $review old task")));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
