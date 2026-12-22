@@ -262,6 +262,7 @@ describe("BotAutoSettle Tier 0", () => {
       "Merged.",
       "PR #701 is merged, and the deploy is done.",
       "Done. Tests passed!",
+      "**PR [#701](https://example.com/pull/701) is merged** and deployed ✅",
     ])
       assert.strictEqual(decide(ready, later)[0], "settle", later);
     for (const [later, reason] of [
@@ -269,6 +270,10 @@ describe("BotAutoSettle Tier 0", () => {
       ["Merged. The deployment failed before reaching production.", "gray:reports_a_failure"],
       ["Merged. Someone with access has to flip the switch.", "gray:unclear_follow_up"],
       ["Merged but the switch is yours.", "gray:unclear_follow_up"],
+      ["Merged — I need your OK to deploy.", "gray:unclear_follow_up"],
+      ["Merged – the copy is still open.", "gray:unclear_follow_up"],
+      ["Merged (the deploy waits for a green light).", "gray:unclear_follow_up"],
+      ["It is merged once you flip the switch.", "gray:unclear_follow_up"],
       ["Merged and I'd like your view on the copy.", "gray:unclear_follow_up"],
       ["Merged, but the deploy failed. Which fix do you want?", "gray:asks_something"],
       ["Merged, but the deploy failed.", "gray:reports_a_failure"],

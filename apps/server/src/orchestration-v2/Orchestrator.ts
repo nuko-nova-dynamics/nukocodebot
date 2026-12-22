@@ -1,5 +1,5 @@
 import { finishedLaunch as launchMarker } from "../nuko/autoSettle/dbGuards.ts"; // nuko:
-import { nukoRefusesAutoReply } from "../nuko/botChat/autoReplyGuard.ts"; // nuko:
+import { nukoAutoReplyRefusal } from "../nuko/botChat/autoReplyGuard.ts"; // nuko:
 import { nukoPlanThreadProjectMove } from "../nuko/threadProjectMove/plan.ts"; // nuko:
 import { nukoIsBot, type NukoBotGroupMeta, type NukoBotTurn } from "@t3tools/contracts"; // nuko:
 import {
@@ -9283,11 +9283,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.nukoAutoBotReply === true) {
       const senderBotId = command.senderThreadId ?? command.linkedSender?.threadId;
       const whole = command.nukoWholeReply === true;
-      if (nukoRefusesAutoReply(projection.thread, { senderBotId, whole })) {
+      const refusal = nukoAutoReplyRefusal(projection.thread, { senderBotId, whole });
+      if (refusal !== undefined) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: `Skipped automatic Bot reply: thread ${command.threadId} is already settled or owned by this Bot.`,
+          cause: refusal,
         });
       }
     }

@@ -35,6 +35,7 @@ import {
 import { runOutcome } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { ownerWords } from "../owner.ts";
+import { nukoAutoReplySkipped, nukoRefusedAnswerNotice } from "./autoReplyGuard.ts";
 import { nukoClip } from "./clip.ts";
 import { NukoLinkedBotReplyHolder } from "./linkedReply.ts";
 
@@ -599,6 +600,22 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       ...(written.get(asker.key) ?? []),
       ...(writtenByName.get(asker.threadId) ?? []),
     ];
+    const closedInThisTurn = new Set(
+      turnItems.flatMap((item) => {
+        if (
+          item.type !== "dynamic_tool" ||
+          item.status !== "completed" ||
+          resolveT3McpToolId(item.toolName) !== "t3_thread_organize" ||
+          compactDynamicToolOutput(item.output)?.isError === true
+        )
+          return [];
+        const { action } = (item.input ?? {}) as { readonly action?: unknown };
+        const closed = sentTo(item.input, linked.environmentId);
+        return closed !== undefined && (action === "settle" || action === "archive")
+          ? [closed]
+          : [];
+      }),
+    );
     // A thread on a linked machine reads this Bot there, so it is told which machine.
     const readFor = (asker: Asker) =>
       asker.environmentId === undefined || linked.environmentId === undefined
@@ -654,6 +671,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         threadId: asker.threadId,
         text,
         ...(nothingNew ? {} : { whole: true }),
+        ...(closedInThisTurn.has(asker.key) ? { closedByBot: true } : {}),
         requestId: `nuko-bot-reply:${runId}:${asker.key}`,
       });
     });
@@ -682,14 +700,22 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         return yield* deliverLinked(asker, answered, nothingNew);
       const recipientId = asker.threadId;
       const recipient = yield* threads.getThreadShell(recipientId);
-      if (
-        recipient === null ||
-        recipient.deletedAt != null ||
-        recipient.archivedAt != null ||
-        ((nothingNew || nukoIsBot(recipient)) &&
-          (recipient.settledOverride === "settled" || recipient.settledAt != null))
-      )
-        return;
+      if (recipient === null || recipient.deletedAt != null) return;
+      const tellBot = (refusal: string) =>
+        nothingNew || closedInThisTurn.has(asker.key)
+          ? Effect.void
+          : threads.sendToThread({
+              projectId: bot.projectId,
+              ...nukoRefusedAnswerNotice({
+                requestId: `nuko-bot-reply:${runId}:${recipientId}`,
+                botThreadId: bot.id,
+                threadId: recipientId,
+                refusal,
+              }),
+            });
+      const settled = recipient.settledOverride === "settled" || recipient.settledAt != null;
+      if (recipient.archivedAt != null) return yield* tellBot("archived");
+      if (settled && (nothingNew || nukoIsBot(recipient))) return yield* tellBot("settled");
       if (nothingNew && !nukoIsBot(recipient) && recipient.groupedUnderThreadId === bot.id) return;
       // One id per run and recipient, so a retried or replayed effect sends it once.
       const relayed = ownerRelay && nukoIsBot(recipient);
@@ -761,7 +787,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
                 typeof error === "object" && error !== null && "cause" in error
                   ? String((error as { readonly cause: unknown }).cause ?? "")
                   : "";
-              if (cause.startsWith("Skipped automatic Bot reply:")) return Effect.void;
+              if (nukoAutoReplySkipped(cause)) return tellBot(cause);
               return Effect.fail(error);
             }),
           ),

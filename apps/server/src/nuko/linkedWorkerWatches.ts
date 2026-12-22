@@ -29,6 +29,7 @@ import * as PeerLinks from "../peer/PeerLinks.ts";
 import { linkedWorkerLaunches, linkedWorkerScope } from "./linkedWorkerLaunches.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
+import { nukoRefusedAnswerNotice } from "./botChat/autoReplyGuard.ts";
 import {
   NUKO_BOT_REPLY_NAMESPACE,
   NukoLinkedBotReplyHolder,
@@ -764,6 +765,15 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
               clientRequestId: reply.requestId,
             },
           ),
+        Effect.fnUntraced(
+          function* (reply, refusal) {
+            const bot = yield* threads.getThreadShell(reply.botThreadId);
+            if (bot === null) return;
+            const notice = nukoRefusedAnswerNotice({ ...reply, refusal });
+            yield* threads.sendToThread({ projectId: bot.projectId, ...notice });
+          },
+          Effect.ignoreCause({ log: true }),
+        ),
       );
       linkedReply.send = (reply) =>
         replies.send(reply).pipe(

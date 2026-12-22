@@ -54,12 +54,20 @@ const FAILED_NOW = new RegExp(
 );
 const NEEDS_A_YES =
   /\bplease\s+(?:approve|confirm|decide|choose|pick|review|answer|reply|tell\s+me|let\s+me\s+know)\b|\blet\s+me\s+know\s+(?:if|whether|which|what|when|how)\b|\b(?:needs?|awaits?|requires?|wants?)\s+(?!no\b)(?:\w+\s+){0,2}(?:approval|permission|confirmation|decision|go-ahead|sign-?off)\b/iu;
-const CLAUSE_END = /[.!?;:,]+(?:\s+|$)|\n+|\s+(?:and|but|although|however|though|except)\s+/iu;
+const CLAUSE_END =
+  /[^\p{L}\p{N}\s'’#/_@%&+.-]+|\.(?=\s|$)|\s-+\s|\n+|\s+(?:and|but|although|however|though|so|then|while|because)\s+/iu;
+const LEAVES_SOMETHING_OPEN =
+  /\b(?:you|yours?|needs?|wants?|wanted|should|must|can|could|please|wait\w*|until|unless|if|except|not|never)\b/iu;
 const FINISHED =
   /(?<!\b(?:not|never|isn['’]t|aren['’]t|wasn['’]t|hasn['’]t|haven['’]t|until|once|when|if|be|get|will|should|must|can|to)\s+(?:\w+\s+){0,2})\b(?:done|finished|completed|merged|shipped|deployed|published|released|fixed|resolved|(?:is|are|now)\s+complete|passed|all\s+(?:good|set|green|clean))\b/iu;
 const saysOnlyDone = (report: string) => {
-  const clauses = report.split(CLAUSE_END).filter((clause) => /\p{L}/u.test(clause));
-  return clauses.length > 0 && clauses.every((clause) => FINISHED.test(clause));
+  const plain = report.replace(/\[([^\]]*)\]\([^)\s]*\)/gu, "$1").replace(/[`*"]/gu, "");
+  const clauses = plain.split(CLAUSE_END).filter((clause) => /\p{L}/u.test(clause));
+  return (
+    clauses.length > 0 &&
+    !LEAVES_SOMETHING_OPEN.test(plain) &&
+    clauses.every((clause) => FINISHED.test(clause))
+  );
 };
 
 const openSignalOf = (report: string) =>

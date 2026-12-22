@@ -951,7 +951,10 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
       });
       return Effect.gen(function* () {
         yield* reply(threads);
-        assert.deepStrictEqual(sent, []);
+        assert.notInclude(
+          sent.map((send) => send.threadId),
+          filmThread,
+        );
       });
     },
   );
@@ -965,7 +968,49 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
     });
     return Effect.gen(function* () {
       yield* reply(threads);
-      assert.deepStrictEqual(sent, []);
+      assert.deepStrictEqual(
+        sent.map((send) => send.threadId),
+        [report],
+      );
+    });
+  });
+
+  // Regression for #223
+  it.effect("#223 tells the Bot when a thread closed on purpose refused its answer", () => {
+    const closed = (fields: Fake = {}) =>
+      world({
+        messages: [fromBot(filmThread), answer("Take the second fix.")],
+        filmSettled: true,
+        ...fields,
+      });
+    const organize = {
+      toolCalls: [
+        {
+          toolName: "t3_thread_organize",
+          input: { threadId: filmThread, action: "settle" },
+        },
+      ],
+    };
+    return Effect.gen(function* () {
+      const byOther = closed();
+      yield* reply(byOther.threads);
+      assert.lengthOf(byOther.sent, 1);
+      const [notice] = byOther.sent;
+      assert.strictEqual(notice?.threadId, report);
+      assert.strictEqual(notice?.creationSource, "server");
+      assert.isUndefined(notice?.senderThreadId);
+      assert.include(notice?.text, "Your answer was not delivered: the thread is settled.");
+      assert.include(notice?.text, `threadId ${filmThread}`);
+
+      const byItself = closed(organize);
+      yield* reply(byItself.threads);
+      const alreadySent = closed({
+        toolCalls: [
+          { toolName: "t3_thread_send", input: { threadId: filmThread, message: "Second fix." } },
+        ],
+      });
+      yield* reply(alreadySent.threads);
+      assert.deepStrictEqual([...byItself.sent, ...alreadySent.sent], []);
     });
   });
 

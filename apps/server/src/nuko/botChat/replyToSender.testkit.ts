@@ -16,7 +16,7 @@ import * as Schema from "effect/Schema";
 import { DispatchModeLimit } from "../../orchestration-v2/DispatchModeLimit.ts";
 import { OrchestratorThreadAboveModeLimitError } from "../../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { nukoRefusesAutoReply } from "./autoReplyGuard.ts";
+import { nukoAutoReplyRefusal } from "./autoReplyGuard.ts";
 import { NukoBotReplyNotDeliveredError, nukoDeliverBotReply } from "./replyToSender.ts";
 
 export const chief = ThreadId.make("bot-nico");
@@ -182,15 +182,14 @@ export const world = (input: {
           return yield* refusal;
         }
         const recipient = shells.get(send.threadId);
-        const refuses =
-          send.nukoAutoBotReply === true &&
-          recipient !== undefined &&
-          nukoRefusesAutoReply(recipient as never, {
-            senderBotId: send.senderThreadId,
-            whole: send.nukoWholeReply === true,
-          });
-        if (refuses)
-          return yield* Effect.fail({ cause: "Skipped automatic Bot reply: it is settled." });
+        const refusal =
+          send.nukoAutoBotReply === true && recipient !== undefined
+            ? nukoAutoReplyRefusal(recipient as never, {
+                senderBotId: send.senderThreadId,
+                whole: send.nukoWholeReply === true,
+              })
+            : undefined;
+        if (refusal !== undefined) return yield* Effect.fail({ cause: refusal });
         sent.push(send);
         return {} as never;
       }),

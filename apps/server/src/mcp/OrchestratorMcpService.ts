@@ -1,7 +1,7 @@
 import { nukoWorkerReplyFields } from "../nuko/workerReplies.ts"; // nuko:
 import { nukoAgentText } from "@t3tools/contracts"; // nuko:
 import { NUKO_BOT_REPLY_NAMESPACE } from "../nuko/botChat/linkedReply.ts"; // nuko:
-import { nukoRefusesAutoReply } from "../nuko/botChat/autoReplyGuard.ts"; // nuko:
+import { nukoAutoReplyRefusal } from "../nuko/botChat/autoReplyGuard.ts"; // nuko:
 import { nukoBotTurn, nukoIncomingBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoMessageSeenOnItems } from "../nuko/botChat/seen.ts"; // nuko:
 import { nukoHandToolsAroundLaunch } from "../nuko/botTools/handTools.ts"; // nuko:
@@ -4414,12 +4414,8 @@ const make = Effect.gen(function* () {
         if (isAutoBotReply) {
           const senderBotId = parent?.thread.id ?? scope.client?.senderThread?.threadId;
           const whole = input.nukoWholeReply === true;
-          if (nukoRefusesAutoReply(target.thread, { senderBotId, whole })) {
-            return yield* failure(
-              "thread_not_sendable",
-              `Skipped automatic Bot reply: thread ${input.threadId} is already settled or owned by this Bot.`,
-            );
-          }
+          const refusal = nukoAutoReplyRefusal(target.thread, { senderBotId, whole });
+          if (refusal !== undefined) return yield* failure("thread_not_sendable", refusal);
         }
 
         const mode = input.mode ?? "auto";

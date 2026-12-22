@@ -11,6 +11,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
+import { nukoAutoReplySkipped } from "./autoReplyGuard.ts";
 import type { NukoLinkedBotReply } from "./linkedReply.ts";
 
 const Entry = Schema.Struct({
@@ -20,6 +21,7 @@ const Entry = Schema.Struct({
   threadId: ThreadId,
   text: Schema.String,
   whole: Schema.optional(Schema.Boolean),
+  closedByBot: Schema.optional(Schema.Boolean),
   requestId: Schema.String,
   firstAt: Schema.Number,
   attempts: Schema.Number,
@@ -43,6 +45,8 @@ const MAX_RETRY_MS = 15 * 60_000;
 export const makeLinkedReplyOutbox = Effect.fn("Nuko.makeLinkedReplyOutbox")(function* (
   dir: string | undefined,
   deliver: (reply: NukoLinkedBotReply) => Effect.Effect<unknown, OrchestratorMcpFailure>,
+  tellBotRefused: (reply: NukoLinkedBotReply, refusal: string) => Effect.Effect<void> = () =>
+    Effect.void,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -105,9 +109,11 @@ export const makeLinkedReplyOutbox = Effect.fn("Nuko.makeLinkedReplyOutbox")(fun
     const transient = failure === undefined || failure.code === "orchestration_error";
     if (!transient || now - entry.firstAt >= LINKED_REPLY_GIVE_UP_MS) {
       const skipped =
-        failure?.code === "thread_not_sendable" &&
-        failure.message.startsWith("Skipped automatic Bot reply:");
-      if (!skipped) {
+        failure?.code === "thread_not_sendable" && nukoAutoReplySkipped(failure.message);
+      if (skipped) {
+        if (entry.whole === true && entry.closedByBot !== true)
+          yield* tellBotRefused(entry, failure.message);
+      } else {
         yield* Effect.logWarning("A Bot's answer did not reach a thread on a linked machine.", {
           environmentId: entry.environmentId,
           threadId: entry.threadId,
