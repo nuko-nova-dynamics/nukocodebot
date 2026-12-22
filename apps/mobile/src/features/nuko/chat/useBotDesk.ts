@@ -30,6 +30,8 @@ import { botChatEnvironment } from "../botChat/botChatState";
 import { useLostMachines } from "../home/lostMachines";
 import { useNukoBotOrder } from "../home/useNukoBotRoster";
 import { useNukoDecisions } from "../home/useNukoDecisions";
+import { useNukoLayout } from "../layout/nukoLayout";
+import type { AskPlace } from "./askPlace";
 import { askWay } from "./askWay";
 import { useAnswersInChat } from "./useAnswersInChat";
 
@@ -168,6 +170,11 @@ export const askKey = (item: Item) => `${deskDecisionKey(item)}:${item.key}`;
 function useChatIsReady(chat: ScopedThreadRef): boolean {
   const thread = useAtomValue(environmentThreads.stateAtom(chat.environmentId, chat.threadId));
   return Option.exists(AsyncResult.value(thread), ({ data }) => Option.isSome(data));
+}
+
+export function useAskPlace(chat: ScopedThreadRef): AskPlace {
+  const deskShows = useBotDeskShows(chat);
+  return { conversations: useNukoLayout().layout === "conversations", deskShows };
 }
 
 export function useBotDeskShows(chat: ScopedThreadRef): boolean {

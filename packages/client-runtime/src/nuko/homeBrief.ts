@@ -62,7 +62,8 @@ export function nukoHandledApproval(board: {
 export function userWroteSinceFailure<T extends EnvironmentThreadShell>(
   failure: Pick<HomeFailure<T>, "bot" | "at">,
 ): boolean {
-  const wrote = failure.bot.latestUserAuthoredMessageAt ?? failure.bot.latestUserMessageAt;
+  const { latestUserAuthoredMessageAt: authored, latestUserMessageAt } = failure.bot;
+  const wrote = authored === undefined ? latestUserMessageAt : authored;
   return wrote !== null && Date.parse(wrote) > Date.parse(failure.at);
 }
 

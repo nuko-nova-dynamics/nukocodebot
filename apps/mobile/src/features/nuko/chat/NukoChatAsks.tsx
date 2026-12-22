@@ -85,6 +85,7 @@ function RoutineAskCard(props: { readonly bot: Shell; readonly now: RoutineAsk }
       <RoutineApprovalCard
         bare
         environmentId={bot.environmentId}
+        botThreadId={bot.id}
         event={ask}
         onOpen={() => nukoShowRoutine(threadOf(bot), ask.routineId)}
       />

@@ -32,7 +32,8 @@ import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { useOpenBotThread } from "../../bots/BotHeaderAvatar";
 import { alertOnFailure } from "../routines/routineFailure";
-import { useNukoLayout } from "../layout/nukoLayout";
+import { feedGivesWay } from "../chat/askPlace";
+import { useAskPlace } from "../chat/useBotDesk";
 import { useAnswerGuard } from "../useAnswerGuard";
 import { nukoShowRoutine } from "../routines/routineFocus";
 import { routineEnvironment } from "../routines/routinesState";
@@ -117,6 +118,7 @@ function RoutineLine(props: {
 /** A Bot's request to run a routine faster than hourly, with Allow and Not now. */
 export function RoutineApprovalCard(props: {
   readonly environmentId: EnvironmentId;
+  readonly botThreadId: ThreadId;
   readonly event: Pick<
     Extract<NukoBotChatEvent, { kind: "routine" }>,
     "routineId" | "title" | "requestId" | "requestedAt"
@@ -125,7 +127,7 @@ export function RoutineApprovalCard(props: {
   readonly bare?: boolean;
 }) {
   const gt = useGT();
-  const asksInChat = useNukoLayout().layout === "conversations";
+  const place = useAskPlace(scopeThreadRef(props.environmentId, props.botThreadId));
   const m = useMessages();
   const locale = useLocale();
   const live = useEnvironmentQuery(
@@ -144,7 +146,7 @@ export function RoutineApprovalCard(props: {
     state.kind === "open",
   );
   if (live.data == null) return null;
-  if (asksInChat && state.kind === "open" && props.bare !== true) return null;
+  if (props.bare !== true && feedGivesWay(place, { waits: state.kind === "open" })) return null;
   const bare = props.bare === true;
   const size = bare ? "default" : "compact";
   const title = state.kind === "open" ? state.change.title : props.event.title;
@@ -724,6 +726,7 @@ export function NukoBotActionRow(props: {
       return action.action === "waiting" ? (
         <RoutineApprovalCard
           environmentId={environmentId}
+          botThreadId={bot.threadId}
           event={action}
           onOpen={() =>
             nukoShowRoutine(scopeThreadRef(environmentId, bot.threadId), action.routineId)

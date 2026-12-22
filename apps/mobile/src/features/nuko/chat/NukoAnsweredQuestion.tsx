@@ -13,9 +13,10 @@ import { useEnvironmentQuery } from "../../../state/query";
 import type { BotIdentity } from "../../bots/useBotSenders";
 import { botChatEnvironment } from "../botChat/botChatState";
 import { NukoDraftCard, NukoMailOutcome } from "../botChat/NukoDraftCard";
-import { useNukoLayout } from "../layout/nukoLayout";
+import { feedGivesWay } from "./askPlace";
 import { NukoOwnBubble } from "./NukoOwnBubble";
 import { useAnswersInChat } from "./useAnswersInChat";
+import { useAskPlace } from "./useBotDesk";
 import { NukoSaidLine } from "./NukoSaidLine";
 
 function useAnswerText(question: NukoBotQuestion | undefined): string | null {
@@ -47,10 +48,13 @@ export function NukoAskedInFeed(props: {
   readonly questionId: string;
   readonly children: ReactNode;
 }) {
-  const asksInChat = useNukoLayout().layout === "conversations";
+  const chat = scopeThreadRef(props.environmentId, props.botThreadId);
+  const place = useAskPlace(chat);
+  const answersInChat = useAnswersInChat(chat);
   const question = useQuestion(props.environmentId, props.botThreadId, props.questionId);
-  const endsElsewhere = question?.closed !== undefined || question?.answeredBy !== undefined;
-  return asksInChat && !endsElsewhere ? null : props.children;
+  const waits = question?.closed === undefined && question?.answeredBy === undefined;
+  const told = waits && nukoChatTellsAnswer(question, answersInChat);
+  return feedGivesWay(place, { waits, told }) ? null : props.children;
 }
 
 export function NukoProposedInFeed(props: {
@@ -59,12 +63,12 @@ export function NukoProposedInFeed(props: {
   readonly proposalId: string;
   readonly children: ReactNode;
 }) {
-  const asksInChat = useNukoLayout().layout === "conversations";
+  const place = useAskPlace(scopeThreadRef(props.environmentId, props.botThreadId));
   const input = { threadId: props.botThreadId };
   const proposal = useEnvironmentQuery(
     botChatEnvironment.live({ environmentId: props.environmentId, input }),
   ).data?.proposals.find((entry) => entry.proposalId === props.proposalId);
-  return asksInChat && proposal?.status === "open" ? null : props.children;
+  return feedGivesWay(place, { waits: proposal?.status === "open" }) ? null : props.children;
 }
 
 export function NukoAnswerOnItsWay(props: {

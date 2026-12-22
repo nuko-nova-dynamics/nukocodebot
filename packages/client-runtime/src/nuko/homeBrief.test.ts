@@ -88,6 +88,14 @@ describe("Home's brief", () => {
     expect(userWroteSinceFailure(failure("2026-11-02T09:01:00.000Z"))).toBe(true);
   });
 
+  it("keeps a failure's card when only automated messages reached a Bot the user never wrote to", () => {
+    const bot = shell("scout", { latestUserMessageAt: "2026-11-02T09:05:00.000Z" });
+    const at = "2026-11-02T09:00:00.000Z";
+    const never = { ...bot, latestUserAuthoredMessageAt: null };
+    expect(userWroteSinceFailure({ bot: never, at })).toBe(false);
+    expect(userWroteSinceFailure({ bot, at })).toBe(true);
+  });
+
   it("asks what holds up a worker first, leaves out messages, and sends a skipped one last", () => {
     const queue = [
       item("question", "question"),
