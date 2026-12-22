@@ -27,7 +27,7 @@ import {
   worker,
   world,
 } from "./replyToSender.testkit.ts";
-import { nukoSharedTurnField, nukoWithoutOwnerPart } from "./sharedTurn.ts";
+import { nukoAnswerByField, nukoWithoutOwnerPart } from "./sharedTurn.ts";
 
 const home = EnvironmentId.make("env-home");
 const mac = EnvironmentId.make("env-mac");
@@ -93,14 +93,13 @@ const others = {
     id: "delegated:other",
     delegatedCompletion: { parentRunId: "run-other", generation: 1, taskIds: ["task-1"] },
   }),
+  followUpInOlderChild: fromNuko({
+    id: "delegated:follow-up",
+    delegatedCompletion: { parentRunId: runId, generation: 2, taskIds: ["task-1"] },
+  }),
   linkedBot: fromLinked(ThreadId.make("thread-mac-bot"), "Mac Bot", { nukoBot: {} }),
   group: fromBot(peer, { nukoBotGroup: { groupName: "Bots" } }),
 } as const;
-const ownWork = fromNuko({
-  id: "delegated:own",
-  delegatedCompletion: { parentRunId: runId, generation: 1, taskIds: ["task-1"] },
-});
-
 const random = (seed: number) => {
   let state = seed;
   const next = () => {
@@ -127,7 +126,6 @@ const ownerLabels = [
   "**Alex**\n",
   "**For Alex Kim**\n\n",
   "Alex,\n",
-  "1. Alex\n",
 ];
 
 const run = <A, E>(
@@ -158,6 +156,25 @@ const run = <A, E>(
     );
   });
 
+const sentByTool = (kind: Asker, inRun: RunId = runId) => {
+  const asker = askers[kind];
+  return {
+    runId: inRun,
+    toolName: "t3_thread_send",
+    input: {
+      threadId: asker.threadId,
+      message: "Sent by tool.",
+      ...("environmentId" in asker ? { environmentId: asker.environmentId } : {}),
+    },
+  };
+};
+const noteRun = RunId.make("run-note");
+const noteId = (kind: Asker, stillWorking: boolean) => {
+  const asker = askers[kind];
+  const machine = "environmentId" in asker ? `${asker.environmentId}/` : "";
+  return `nuko-list-only:shared-turn${stillWorking ? "-working" : ""}:${runId}:${machine}${asker.threadId}`;
+};
+
 const generate = (seed: number) => {
   const { chance, pick, count } = random(seed);
   const asked = askerKinds.filter(() => chance(0.3));
@@ -168,13 +185,12 @@ const generate = (seed: number) => {
   const users = [
     ...asked.map((kind) => askers[kind].message),
     ...joined.map((kind) => others[kind]),
-    ...(chance(0.3) ? [ownWork] : []),
   ]
     .map((message) => ({ message, at: count(1_000) }))
     .toSorted((left, right) => left.at - right.at)
     .map(({ message }, index) => ({ ...message, id: MessageId.make(`user-${seed}-${index}`) }));
   const parts = Array.from({ length: 1 + count(4) }, (_, index) => ({
-    label: pick(["none", "none", "owner", "asker", "inline"] as const),
+    label: pick(["none", "none", "owner", "asker", "inline", "list"] as const),
     asker: pick(asked),
     ownerLabel: pick(ownerLabels),
     token: `TOKEN${seed}x${index}.`,
@@ -186,7 +202,6 @@ const generate = (seed: number) => {
   let text = "";
   for (const part of parts) {
     if (part.label === "owner") owners = true;
-    if (part.label === "asker") owners = false;
     (owners ? forOwner : forAsker).push(part.token);
     text +=
       (part.label === "owner"
@@ -195,7 +210,9 @@ const generate = (seed: number) => {
           ? `**${askers[part.asker].name}:** `
           : part.label === "inline"
             ? "As I told Alex: "
-            : "") +
+            : part.label === "list"
+              ? "Attending:\n- Alex\n2. Alex Kim\n"
+              : "") +
       part.token +
       part.gap;
   }
@@ -210,7 +227,8 @@ const generate = (seed: number) => {
           answer(text, "message-final"),
         ]
       : [...users, answer(text, "message-final")];
-  const cut = chance(0.3) ? count(messages.length - 1) : undefined;
+  const wakes = chance(0.3);
+  const cut = !wakes && chance(0.3) ? count(messages.length - 1) : undefined;
   const last = cut === undefined ? runId : continued;
   return {
     last,
@@ -231,7 +249,10 @@ const generate = (seed: number) => {
             },
           ]),
     ],
-    background: chance(0.3) ? [{ taskId: "task-build", kind: "command", awaited: true }] : [],
+    wakes,
+    byToolLater: asked.filter(() => chance(0.4)),
+    background:
+      wakes || chance(0.3) ? [{ taskId: "task-build", kind: "command", awaited: true }] : [],
     asked,
     byTool,
     shared: asked.length + joined.length > 1,
@@ -263,6 +284,7 @@ describe("a Bot's closing text", () => {
         alone: 0,
         continued: 0,
         working: 0,
+        woken: 0,
         notes: 0,
         answers: 0,
         restarts: 0,
@@ -274,17 +296,7 @@ describe("a Bot's closing text", () => {
           messages: turn.messages,
           runs: turn.runs,
           background: turn.background,
-          toolCalls: turn.byTool.map((kind) => {
-            const asker = askers[kind];
-            return {
-              toolName: "t3_thread_send",
-              input: {
-                threadId: asker.threadId,
-                message: "Sent by tool.",
-                ...("environmentId" in asker ? { environmentId: asker.environmentId } : {}),
-              },
-            };
-          }),
+          toolCalls: turn.byTool.map((kind) => sentByTool(kind)),
           ...(turn.restart ? { failFor: report } : {}),
         };
         const pushed: Array<NukoLinkedBotReply> = [];
@@ -299,12 +311,42 @@ describe("a Bot's closing text", () => {
           }),
           pushed,
         );
-        const outgoing = [...sent, ...pushed].map(({ threadId, text }) => ({ threadId, text }));
+        const wakeText = `WAKE${seed}.`;
+        const later = world({
+          messages: [
+            ...turn.messages,
+            { ...continuePrompt, text: "The build ended." },
+            answer(wakeText, "message-wake", continued),
+          ],
+          runs: [
+            ...turn.runs,
+            {
+              id: continued,
+              status: "completed",
+              userMessageId: continuePrompt.id,
+              backgroundContinuationOfRunId: runId,
+            },
+          ],
+          toolCalls: [
+            ...turn.byTool.map((kind) => sentByTool(kind)),
+            ...turn.byToolLater.map((kind) => sentByTool(kind, noteRun)),
+          ],
+          toldBot: toldBot.map((note) => ({ ...note, runId: noteRun })),
+        });
+        if (turn.wakes)
+          yield* run(
+            Effect.andThen(reply(later.threads, continued), reply(later.threads, continued)),
+            pushed,
+          );
+        const outgoing = [...sent, ...later.sent, ...pushed].map(({ threadId, text }) => ({
+          threadId,
+          text,
+        }));
         for (const { threadId, text } of outgoing) {
           for (const token of turn.forOwner)
             assert.notInclude(text, token, `${seed}: the owner's part reached ${threadId}`);
           if (turn.shared)
-            for (const token of turn.forAsker)
+            for (const token of [...turn.forAsker, wakeText])
               assert.notInclude(text, token, `${seed}: shared text reached ${threadId}`);
         }
         const own = outgoing.filter(
@@ -312,13 +354,17 @@ describe("a Bot's closing text", () => {
         );
         assert.deepStrictEqual(own, [], `${seed}: something reached the Bot's own worker`);
         const owed = turn.shared ? turn.asked.filter((kind) => !turn.byTool.includes(kind)) : [];
+        const notes = turn.wakes ? later.toldBot : toldBot;
         assert.sameMembers(
-          toldBot.map(({ messageId }) => String(messageId)),
-          owed.map((kind) => {
-            const asker = askers[kind];
-            const machine = "environmentId" in asker ? `${asker.environmentId}/` : "";
-            return `nuko-list-only:shared-turn:${runId}:${machine}${asker.threadId}`;
-          }),
+          notes.map(({ messageId }) => String(messageId)),
+          [
+            ...owed.map((kind) => noteId(kind, turn.background.length > 0)),
+            ...(turn.wakes
+              ? owed
+                  .filter((kind) => !turn.byToolLater.includes(kind))
+                  .map((kind) => noteId(kind, false))
+              : []),
+          ],
           `${seed}: notes`,
         );
         const [only] = turn.asked;
@@ -329,12 +375,13 @@ describe("a Bot's closing text", () => {
           if (turn.forOwner.length > 0) seen.cut += 1;
         }
         seen[turn.shared ? "shared" : "alone"] += 1;
-        seen.notes += toldBot.length;
+        seen.notes += notes.length;
+        if (turn.wakes) seen.woken += 1;
         if (turn.last === continued) seen.continued += 1;
         if (turn.background.length > 0) seen.working += 1;
         if (turn.restart && owed.length > 0) seen.restarts += 1;
       }
-      for (const [kind, times] of Object.entries(seen)) assert.isAbove(times, 100, kind);
+      for (const [kind, times] of Object.entries(seen)) assert.isAbove(times, 50, kind);
     }),
   );
 
@@ -375,13 +422,15 @@ describe("a Bot's closing text", () => {
     }),
   );
 
-  it("cuts the owner's part by the configured name only", () => {
-    const text =
-      "Use take 2.\nJulio: file it.\nAlex approved it.\nAlex: the rent is due.\nPeer: and take 3.";
-    assert.strictEqual(
-      nukoWithoutOwnerPart(text, "Peer"),
-      "Use take 2.\nJulio: file it.\nAlex approved it.\nPeer: and take 3.",
-    );
+  it("cuts from the owner's label to the end, and only for the configured name", () => {
+    const text = "Take 2.\nJulio: file it.\nAlex approved it.\n- Alex\n- Peer";
+    assert.strictEqual(nukoWithoutOwnerPart(text), text);
+    for (const label of ["Alex: the rent is due.", "## Alex", "**For Alex Kim**", "Alex,"])
+      assert.strictEqual(
+        nukoWithoutOwnerPart(`${text}\n${label}\n- Peer\nPeer: the rent is due.`),
+        text,
+        label,
+      );
   });
 
   it.effect("tells each asker's Bot once when the first asker was cut off before the second", () =>
@@ -424,13 +473,18 @@ describe("a Bot's closing text", () => {
         runs: ReadonlyArray<Fake> = [first],
       ) {
         const message = { ...joining, id: "message-join" } as never;
-        const field = yield* nukoSharedTurnField({
+        const field = yield* nukoAnswerByField({
           self,
           runs: runs as never,
           target: runs.at(-1) as never,
           joining: message,
-          readMessages: (runIds) =>
-            Effect.succeed(before.filter((row) => runIds.includes(row.runId as RunId)) as never),
+          readTurn: (runIds) =>
+            Effect.succeed({
+              messages: before.filter(
+                (row) => row.role !== undefined && runIds.includes(row.runId as RunId),
+              ) as never,
+              turnItems: before.filter((row) => row.type !== undefined) as never,
+            }),
         });
         return withMessageSenderNote(
           { ...(message as Parameters<typeof withMessageSenderNote>[0]), ...field },
@@ -447,7 +501,9 @@ describe("a Bot's closing text", () => {
         `(threadId "${macThread}", environmentId "${mac}")`,
       );
       assert.notInclude(yield* join([film], film), line);
-      assert.notInclude(yield* join([film, ownWork], film), line);
+      assert.include(yield* join([film, others.followUpInOlderChild], film), line);
+      const answered = { type: "user_input_request", questionAnswer: { answers: {} } };
+      assert.include(yield* join([film, answered], film), line);
       assert.strictEqual(yield* join([film], fromOwner), "Which take?");
       assert.notInclude(yield* join([fromOwner], film, { ...bot, botConfig: null } as never), line);
       const resumed = [

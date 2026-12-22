@@ -677,8 +677,6 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   }),
   /** nuko: marks automatic Bot reply forwarding so settled or Bot-owned targets refuse it under lock. */
   nukoAutoBotReply: Schema.optional(Schema.Boolean),
-  /** nuko: the automatic reply answers only this thread, so the Bot's own worker may get it. */
-  nukoWholeReply: Schema.optional(Schema.Boolean),
   includeOwnerMessage: Schema.optional(
     Schema.Boolean.annotate({ description: NUKO_INCLUDE_OWNER_MESSAGE_DESCRIPTION }),
   ), // nuko:

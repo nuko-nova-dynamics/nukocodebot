@@ -64,7 +64,7 @@ export const nukoBotTurnFields = {
   nukoBotTurnNote: Schema.optional(Schema.String.check(Schema.isMaxLength(2048))),
   /** Server-authored group chat provenance on a woken Bot-to-Bot group message. */
   nukoBotGroup: Schema.optional(NukoBotGroupMeta),
-  nukoSharedTurn: Schema.optional(Schema.Literal(true)),
+  nukoAnswerBy: Schema.optional(Schema.Literals(["reply", "tool"])),
   /** Server-stamped label of the client/device that sent the owner's message. */
   nukoSenderDevice: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
 };
@@ -174,7 +174,7 @@ export function nukoRenderBotTurnNote(
   message: {
     readonly nukoBotTurn?: NukoBotTurn | undefined;
     readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
-    readonly nukoSharedTurn?: true | undefined;
+    readonly nukoAnswerBy?: "reply" | "tool" | undefined;
     readonly senderThreadId?: string | undefined;
     readonly linkedSender?:
       | { readonly environmentId: string; readonly threadId: string }
@@ -208,11 +208,13 @@ export function nukoRenderBotTurnNote(
   const turn = message.nukoBotTurn;
   const thread = message.linkedSender?.threadId ?? message.senderThreadId;
   const environmentId = message.linkedSender?.environmentId;
-  const shared =
-    message.nukoSharedTurn === true && thread !== undefined
-      ? `\n[T3 Code: someone else also wrote in this turn, so your closing text will not go to this thread. Answer it with t3_thread_send (threadId ${JSON.stringify(thread)}${environmentId === undefined ? "" : `, environmentId ${JSON.stringify(environmentId)}`}), with only what is meant for it.]`
-      : "";
+  const answer =
+    message.nukoAnswerBy === undefined || thread === undefined
+      ? ""
+      : message.nukoAnswerBy === "reply"
+        ? `\n[T3 Code: your closing text goes back to this thread as its answer. Send anything for ${nukoBotTurnMarkers().name} with send_to_user instead.]`
+        : `\n[T3 Code: someone else also wrote in this turn, so your closing text will not go to this thread. Answer it with t3_thread_send (threadId ${JSON.stringify(thread)}${environmentId === undefined ? "" : `, environmentId ${JSON.stringify(environmentId)}`}), with only what is meant for it.]`;
   if (turn === undefined || thread === undefined)
-    return body === text && shared === "" ? undefined : `${senderNote}${shared}\n\n${body}`;
-  return `${nukoBotTurnLine(turn, thread, environmentId)}${shared}\n\n${body}`;
+    return body === text && answer === "" ? undefined : `${senderNote}${answer}\n\n${body}`;
+  return `${nukoBotTurnLine(turn, thread, environmentId)}${answer}\n\n${body}`;
 }

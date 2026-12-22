@@ -19,7 +19,6 @@ export interface NukoLinkedBotReply {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly text: string;
-  readonly whole?: boolean | undefined;
   /** Fixed per run and recipient, so a retried delivery is one message there. */
   readonly requestId: string;
 }

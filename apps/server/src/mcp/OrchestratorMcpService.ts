@@ -4382,8 +4382,7 @@ const make = Effect.gen(function* () {
         yield* assertSendableThread(target.thread, parent?.thread.id);
 
         // nuko: an automatic Bot reply ("<Bot>'s answer to your message") must never wake or
-        // unsettle an already-settled/archived thread, nor the sending Bot's own linked worker
-        // unless the whole answer is for it.
+        // unsettle an already-settled/archived thread, nor the sending Bot's own linked worker.
         const isAutoBotReply =
           input.nukoAutoBotReply === true ||
           scope.requestNamespace.startsWith(NUKO_BOT_REPLY_NAMESPACE) ||
@@ -4392,7 +4391,6 @@ const make = Effect.gen(function* () {
           const senderBotId = parent?.thread.id ?? scope.client?.senderThread?.threadId;
           const ownedBySenderBot =
             senderBotId !== undefined &&
-            input.nukoWholeReply !== true && // nuko:
             !nukoIsBot(target.thread) &&
             (target.thread.groupedUnderThreadId === senderBotId ||
               target.thread.linkOrigin?.nukoBotThreadId === senderBotId);
@@ -4448,7 +4446,6 @@ const make = Effect.gen(function* () {
               ? {}
               : { ifLatestMessageId: input.ifLatestMessageId }), // nuko:
             ...(isAutoBotReply ? { nukoAutoBotReply: true } : {}), // nuko:
-            ...(input.nukoWholeReply === true ? { nukoWholeReply: true } : {}), // nuko:
             createdBy: "agent",
             creationSource: "mcp",
           })

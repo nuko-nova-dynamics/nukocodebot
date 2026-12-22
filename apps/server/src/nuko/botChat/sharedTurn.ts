@@ -59,36 +59,38 @@ export const nukoIsSameTurn = (earlier: OrchestrationV2Run, later: Orchestration
 
 const SOMEONE_ELSE = "";
 
-type Written = Parameters<typeof nukoIsHandoff>[1] &
-  Pick<OrchestrationV2ConversationMessage, "delegatedCompletion">;
+type Written = Parameters<typeof nukoIsHandoff>[1];
 
 export const nukoIsSharedTurn = (
   selfId: ThreadId,
-  runIds: ReadonlyArray<RunId>,
   messages: ReadonlyArray<Written>,
-  turnItems: ReadonlyArray<OrchestrationV2TurnItem> = [],
+  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
 ) => {
-  const writers = new Set<string>();
-  for (const message of messages) {
-    if (message.role !== "user") continue;
-    const ownWork = message.delegatedCompletion?.parentRunId;
-    if (ownWork !== undefined && runIds.includes(ownWork)) continue;
-    writers.add(nukoIsHandoff(selfId, message) ? nukoAskerOf(message).key : SOMEONE_ELSE);
-  }
+  const writers = new Set(
+    messages.flatMap((message) =>
+      message.role !== "user"
+        ? []
+        : [nukoIsHandoff(selfId, message) ? nukoAskerOf(message).key : SOMEONE_ELSE],
+    ),
+  );
   if (turnItems.some((item) => item.type === "user_input_request" && item.questionAnswer))
     writers.add(SOMEONE_ELSE);
   return writers.size > 1;
 };
 
-export const nukoSharedTurnField = Effect.fnUntraced(function* <E>(input: {
+export const nukoAnswerByField = Effect.fnUntraced(function* <E>(input: {
   readonly self: Parameters<typeof nukoIsBot>[0] & { readonly id: ThreadId };
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly target: OrchestrationV2Run;
   readonly joining: Omit<Written, "role">;
-  readonly readMessages: (
-    runIds: ReadonlyArray<RunId>,
-  ) => Effect.Effect<ReadonlyArray<OrchestrationV2ConversationMessage>, E>;
-}): Effect.fn.Return<{ readonly nukoSharedTurn?: true }, E> {
+  readonly readTurn: (runIds: ReadonlyArray<RunId>) => Effect.Effect<
+    {
+      readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
+      readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+    },
+    E
+  >;
+}): Effect.fn.Return<{ readonly nukoAnswerBy?: "tool" }, E> {
   const { self, runs, target } = input;
   const joining = { ...input.joining, role: "user" as const };
   if (!nukoIsBot(self) || !nukoIsHandoff(self.id, joining)) return {};
@@ -100,14 +102,16 @@ export const nukoSharedTurnField = Effect.fnUntraced(function* <E>(input: {
     runIds.push(earlier.id);
     run = earlier;
   }
-  const messages = yield* input.readMessages(runIds);
+  const { messages, turnItems } = yield* input.readTurn(runIds);
   const prompts = new Set(
     runs.flatMap((run) =>
       runIds.includes(run.id) && nukoContinues(run) !== undefined ? [run.userMessageId] : [],
     ),
   );
   const written = messages.filter(({ id }) => !prompts.has(id));
-  return nukoIsSharedTurn(self.id, runIds, [...written, joining]) ? { nukoSharedTurn: true } : {};
+  return nukoIsSharedTurn(self.id, [...written, joining], turnItems)
+    ? { nukoAnswerBy: "tool" }
+    : {};
 });
 
 const plainName = (name: string) =>
@@ -116,21 +120,20 @@ const plainName = (name: string) =>
     .replace(/[*_`~]/gu, "")
     .replace(/^(?:[^\p{L}\p{N}]|\d+[.)])+|[^\p{L}\p{N}]+$/gu, "");
 
-const labelOf = (line: string) =>
-  plainName(line.split(/[:：]/u, 1)[0] ?? "").replace(/^for\s+/u, "");
+const LIST_ITEM = /^[\s>]*(?:[-+•*]|\d+[.)])\s/u;
 
-export const nukoWithoutOwnerPart = (text: string, askerName: string | undefined) => {
+export const nukoWithoutOwnerPart = (text: string) => {
   const name = nukoOwner().name.trim() || ownerWords().name;
   const owner = new Set([name, name === "the user" ? name : name.split(/\s+/u)[0]!].map(plainName));
-  const asker = plainName(askerName ?? "");
-  let owners = false;
-  const kept = text.split(/\r?\n/u).filter((line) => {
-    const label = labelOf(line);
-    if (owner.has(label)) owners = true;
-    else if (label !== "" && label === asker) owners = false;
-    return !owners;
+  const lines = text.split(/\r?\n/u);
+  const start = lines.findIndex((line) => {
+    const [label = "", ...rest] = line.split(/[:：]/u);
+    return (
+      (rest.length > 0 || !LIST_ITEM.test(line)) &&
+      owner.has(plainName(label).replace(/^for\s+/u, ""))
+    );
   });
-  return kept.join("\n").trim();
+  return (start === -1 ? lines : lines.slice(0, start)).join("\n").trim();
 };
 
 export const nukoUnsentAnswerNotice = (input: {
@@ -139,7 +142,7 @@ export const nukoUnsentAnswerNotice = (input: {
   readonly asker: NukoAsker;
   readonly stillWorking: boolean;
 }) => {
-  const id = `${NUKO_LIST_ONLY_MESSAGE_PREFIX}shared-turn:${input.turnId}:${input.asker.key}`;
+  const id = `${NUKO_LIST_ONLY_MESSAGE_PREFIX}shared-turn${input.stillWorking ? "-working" : ""}:${input.turnId}:${input.asker.key}`;
   const where =
     input.asker.environmentId === undefined ? "" : `, environmentId ${input.asker.environmentId}`;
   const summary = "Your answer was not sent to a thread that asked you";

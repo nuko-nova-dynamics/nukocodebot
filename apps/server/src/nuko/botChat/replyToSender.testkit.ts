@@ -82,6 +82,7 @@ export const world = (input: {
   /** The modes a live turn of this thread started with, which a limited send cannot steer. */
   readonly liveTurn?: { readonly threadId: ThreadId; readonly runtimeMode: RuntimeMode };
   readonly filmSettled?: boolean;
+  readonly toldBot?: ReadonlyArray<Send & { readonly runId?: RunId }>;
 }) => {
   const shells = new Map([
     [chief, shell(chief, "Nico")],
@@ -116,7 +117,7 @@ export const world = (input: {
     ...call,
   }));
   const sent: Array<Send> = [];
-  const toldBot: Array<Send> = [];
+  const toldBot: Array<Send & { readonly runId?: RunId }> = [...(input.toldBot ?? [])];
   const threads = {
     getThreadShell: (threadId: ThreadId) =>
       threadId === input.unreadable
@@ -150,7 +151,9 @@ export const world = (input: {
                   ? input.messages.filter(
                       (message) => filter.messageRunIds?.includes(message.runId as RunId) ?? true,
                     )
-                  : toldBot.filter((send) => filter.messageIds?.includes(send.messageId)),
+                  : toldBot
+                      .filter((send) => filter.messageIds?.includes(send.messageId))
+                      .map((send) => ({ ...send, id: send.messageId, runId: send.runId ?? null })),
               turnItems: turnItems.filter(
                 (item) =>
                   (filter.turnItemRunIds?.includes(item.runId as RunId) ?? true) &&

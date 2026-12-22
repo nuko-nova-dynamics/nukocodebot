@@ -530,17 +530,17 @@ it.effect("marks an agent's message that joins a Bot's running turn after someon
       });
     const { messages, turnItems } = yield* orchestrator.getThreadProjection(seeded.threadId);
     const marked = [
-      ...messages.map((message) => `${message.id} ${message.runId} ${message.nukoSharedTurn}`),
+      ...messages.map((message) => `${message.id} ${message.runId} ${message.nukoAnswerBy}`),
       ...turnItems.flatMap((item) =>
         item.type === "user_message"
-          ? [`${item.messageId} ${item.runId} ${item.nukoSharedTurn}`]
+          ? [`${item.messageId} ${item.runId} ${item.nukoAnswerBy}`]
           : [],
       ),
     ].filter((row) => /^(?:asker|owner)/u.test(row));
     const once = [
       `asker-alone ${seeded.runId} undefined`,
       `owner ${seeded.runId} undefined`,
-      `asker-again ${seeded.runId} true`,
+      `asker-again ${seeded.runId} tool`,
     ];
     assert.deepStrictEqual(marked, [...once, ...once]);
   }).pipe(Effect.provide(layerTest)),
