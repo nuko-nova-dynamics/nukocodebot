@@ -96,6 +96,19 @@ it.effect("a review that works wakes nobody and starts the count again", () =>
   ),
 );
 
+it.effect("nights in a row count across Bots and stop at a night with no review", () =>
+  run(
+    Effect.gen(function* () {
+      yield* review(14, "bot:a", cannotRun);
+      yield* review(16, "bot:a", cannotRun);
+      yield* review(17, "bot:b", cannotRun);
+      const sent = yield* wakes;
+      assert.include(sent[1]!.text, "The nightly review failed.");
+      assert.include(sent[2]!.text, "has failed 2 nights in a row");
+    }),
+  ),
+);
+
 it.effect("the chief of staff hears of it when there is one", () =>
   run(
     Effect.gen(function* () {

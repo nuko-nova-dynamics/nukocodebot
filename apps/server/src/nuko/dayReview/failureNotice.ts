@@ -1,17 +1,43 @@
 import { ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { makeBotWakeBatch } from "../botWakeBatch.ts";
 import { ownerWords } from "../owner.ts";
-import { recentDayReviews } from "./store.ts";
 import { ownerDayKey } from "./time.ts";
 import type { DayReviewRecord } from "./types.ts";
 
-const NIGHTS_COUNTED = 60;
+const REVIEWS_READ = 200;
 
 const didNotFinish = ({ status }: Pick<DayReviewRecord, "status">) =>
   status === "failed" || status === "timed_out";
+
+const nightBefore = (night: string) =>
+  DateTime.formatIso(
+    DateTime.subtract(DateTime.makeUnsafe(`${night}T12:00:00.000Z`), { days: 1 }),
+  ).slice(0, 10);
+
+const nightsFailedInARow = Effect.fn("DayReview.nightsFailedInARow")(function* (
+  sql: SqlClient.SqlClient,
+  tonight: string,
+) {
+  const reviews = yield* sql<Pick<DayReviewRecord, "status"> & { readonly started_at: string }>`
+    SELECT status, started_at FROM nuko_day_reviews ORDER BY started_at DESC LIMIT ${REVIEWS_READ}
+  `;
+  const allFailed = new Map<string, boolean>();
+  for (const review of reviews) {
+    const night = ownerDayKey(review.started_at);
+    allFailed.set(night, (allFailed.get(night) ?? true) && didNotFinish(review));
+  }
+  let count = 1;
+  let night = nightBefore(tonight);
+  while (allFailed.get(night) === true) {
+    count += 1;
+    night = nightBefore(night);
+  }
+  return count;
+});
 
 const chiefOr = (sql: SqlClient.SqlClient, reviewer: string) =>
   sql<{ readonly thread_id: string }>`
@@ -26,19 +52,11 @@ export const wakeBotForFailedReview = Effect.fn("DayReview.wakeBotForFailedRevie
   function* (sql: SqlClient.SqlClient, record: DayReviewRecord) {
     if (!didNotFinish(record)) return;
     const night = ownerDayKey(record.startedAt);
-    const earlier = yield* recentDayReviews(
-      sql,
-      record.taskId,
-      record.occurrenceId,
-      NIGHTS_COUNTED,
-    );
-    const lastFinished = earlier.findIndex((review) => !didNotFinish(review));
-    const failedBefore = lastFinished === -1 ? earlier : earlier.slice(0, lastFinished);
-    const nights = new Set([night, ...failedBefore.map((review) => ownerDayKey(review.startedAt))]);
+    const nights = yield* nightsFailedInARow(sql, night);
     const summary =
-      nights.size === 1
+      nights === 1
         ? "The nightly review failed."
-        : `The nightly review has failed ${nights.size} nights in a row.`;
+        : `The nightly review has failed ${nights} nights in a row.`;
     const error = (record.error ?? record.status).replace(/["\s]+/gu, " ").trim();
     yield* makeBotWakeBatch(sql).queue(
       yield* chiefOr(sql, record.botThreadId),
