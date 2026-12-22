@@ -669,7 +669,7 @@ it.effect("puts every escalated item on Alex's list, past the cap for others", (
 const endUnreported = Effect.fnUntraced(function* (
   origin: "owner" | "wake",
   listedBeforeFix = false,
-  relayed?: { readonly run: RunId; readonly started: boolean },
+  relayed?: { readonly run: RunId; readonly started: boolean; readonly beforeEndMs?: number },
 ) {
   const w = world();
   (origin === "owner" ? w.ownerRuns : w.wakeRuns).add(botRun);
@@ -683,7 +683,7 @@ const endUnreported = Effect.fnUntraced(function* (
       w.shells.get(bot)!.activeRunId = null;
       if (relayed !== undefined) {
         yield* ensureBotWakeBatch(sql);
-        const at = iso(START);
+        const at = iso(START - (relayed.beforeEndMs ?? 0));
         const turn = JSON.stringify({ startedAt: relayed.started ? at : null });
         yield* sql`INSERT INTO orchestration_v2_projection_runs
           (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
@@ -726,9 +726,10 @@ it.effect.each([
   ["Alex asked for the work", "owner", workerRun, true],
   ["the reply is from an earlier run", "wake", RunId.make("run-earlier"), true],
   ["the Bot has not taken the reply yet", "wake", workerRun, false],
-] as const)("still reminds a Bot when %s", ([, origin, run, started]) =>
+  ["the run's background work ended after the reply", "wake", workerRun, true, 61_000],
+] as const)("still reminds a Bot when %s", ([, origin, run, started, beforeEndMs = 0]) =>
   Effect.gen(function* () {
-    const { wakes } = yield* endUnreported(origin, false, { run, started });
+    const { wakes } = yield* endUnreported(origin, false, { run, started, beforeEndMs });
     assert.strictEqual(wakes, 1);
   }).pipe(provideSql),
 );
