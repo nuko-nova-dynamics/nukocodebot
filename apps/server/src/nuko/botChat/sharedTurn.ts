@@ -114,28 +114,31 @@ export const nukoAnswerByField = Effect.fnUntraced(function* <E>(input: {
     : {};
 });
 
-const plainName = (name: string) =>
-  name
-    .normalize("NFKC")
-    .toLowerCase()
-    .replace(/\p{Cf}/gu, "")
-    .replace(/[\u2018\u2019\u201B\u2032\u02BC]/gu, "'")
-    .replace(/[\u2010-\u2015]/gu, "-")
-    .replace(/\s+/gu, " ")
-    .replace(/[*_`~]/gu, "")
-    .replace(/^(?:[^\p{L}\p{N}]|\d+[.)])+|[^\p{L}\p{N}]+$/gu, "");
+const plainLabel = (label: string) =>
+  label
+    .normalize("NFKD")
+    .replace(/[\p{Cf}\p{DI}\u0300-\u036F\u20D0-\u20FF]/gu, "")
+    .replace(/^(?:[^\p{L}\p{N}]|\d+[.)])+/gu, "");
+
+const nameLetters = (name: string) =>
+  plainLabel(name)
+    .replace(/[^\p{L}\p{M}\p{N}]/gu, "")
+    .toUpperCase()
+    .toLowerCase();
 
 const LIST_ITEM = /^[\s>]*(?:[-+•*]|\d+[.)])\s/u;
 
 const ownerPartStart = (lines: ReadonlyArray<string>) => {
   const name = nukoOwner().name.trim() || ownerWords().name;
-  const names = [name, name === "the user" ? name : name.split(/\s+/u)[0]!].map(plainName);
+  const names = [name, name === "the user" ? name : name.split(/\s+/u)[0]!].map(nameLetters);
   const owner = new Set(names.filter((label) => label !== ""));
   return lines.findIndex((line) => {
     const [label = "", ...rest] = line.split(/[:：]/u);
     return (
       (rest.length > 0 || !LIST_ITEM.test(line)) &&
-      owner.has(plainName(label).replace(/^for\s+/u, ""))
+      [label, plainLabel(label).replace(/^(?:for|para)[^\p{L}\p{N}]+/iu, "")].some((name) =>
+        owner.has(nameLetters(name)),
+      )
     );
   });
 };

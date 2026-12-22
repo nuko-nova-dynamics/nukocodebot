@@ -487,6 +487,41 @@ describe("a Bot's closing text", () => {
       );
   });
 
+  it.each([
+    { owner: "Weiß", labels: ["WEISS: private", "Weiss: private", "**weiß**"] },
+    { owner: "Jean-Luc", labels: ["Jean - Luc: private", "JEAN\u2011LUC: private", "Jean Luc:"] },
+    { owner: "O'Neil", labels: ["O \u2019 Neil: private", "ONEIL: private"] },
+    { owner: "José Núñez", labels: ["JOSE: private", "Jose\u0301 Nunez: private"] },
+    {
+      owner: "Alex Kim",
+      labels: [
+        "Para Alex: privado",
+        "**PARA Alex Kim:** privado",
+        "**For** Alex: private",
+        "Alex \u2764\uFE0F: private",
+      ],
+    },
+    { owner: "Para Singh", labels: ["Para: private", "For Para Singh: private"] },
+  ])("cuts at every spelling of the owner's label for $owner", ({ owner, labels }) => {
+    const restore = swapNukoOwner({ name: owner, pronouns: "they", timeZone: "" });
+    const cut = labels.map(
+      (label) =>
+        nukoWithoutOwnerPart([{ role: "assistant", text: `Take 2.\n${label}\nThe rent is due.` }])
+          .messages[0]!.text,
+    );
+    restore();
+    assert.deepStrictEqual(
+      cut,
+      labels.map(() => "Take 2."),
+    );
+  });
+
+  it("keeps the whole answer when another name or word comes before the colon", () => {
+    const text = "Alexa: take 2.\nPara Alexandra: take 3.\nAlex Kimball: take 4.\nFor all: done.";
+    const messages = [{ role: "assistant", text }];
+    assert.deepStrictEqual(nukoWithoutOwnerPart(messages), { messages, owners: false });
+  });
+
   it("keeps the whole answer when the owner's name has no letters or digits", () => {
     const restore = swapNukoOwner({ name: "🦊", pronouns: "they", timeZone: "" });
     const messages = [{ role: "assistant", text: "Take 2.\n\nIt is on the shelf." }];
