@@ -448,15 +448,16 @@ export function make(
       ]),
     );
     const everyRule = [...rulesByBot.values()].flat();
-    const isVisible = (match: RecallResult["matches"][number]) =>
-      !isHiddenFromSearch(
+    const isVisible = (match: RecallResult["matches"][number]) => {
+      const inferred = evaluateMemoryScope(match.text, query);
+      return !isHiddenFromSearch(
         match.memory === "own" && match.bot !== undefined
           ? [caller, match.bot].flatMap((id) => rulesByBot.get(id) ?? [])
           : everyRule,
         match.text,
-        match.scope,
-        answeredAt,
+        inferred.status === "unscoped" ? match.scope : inferred.scope,
       );
+    };
     const recalls = answers.map((answer) => ({
       ...answer,
       groups: answer.groups.map((group) => group.filter(isVisible)),

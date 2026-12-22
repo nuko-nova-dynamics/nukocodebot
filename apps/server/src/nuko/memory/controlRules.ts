@@ -10,7 +10,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import { retractKnowledge } from "../rsi/knowledge.ts";
 import { encodeRsiJson } from "../rsi/store.ts";
 import { invalidateTurnRecallCache } from "./engines.ts";
-import { factWords, nearDuplicate, stripRecallMetaSuffix } from "./hygiene.ts";
+import { factWords, nearDuplicate, sameFact, stripRecallMetaSuffix } from "./hygiene.ts";
 import {
   type MemoryScope,
   normalizeMemoryScope,
@@ -697,27 +697,67 @@ function matchesControlRule(
   ) {
     return true;
   }
-  const resolvedCandidateScope =
+  if (claimOnly) {
+    return (
+      sameRuleScope(rule, candidateScope, candidateText) &&
+      !(rule.normalizedClaim === "" && rule.topicTokens.length === 0) &&
+      statesClaim(rule, candidateText)
+    );
+  }
+  return matchesCandidate(rule, candidateOf(candidateText), candidateScope);
+}
+
+const sameRuleScope = (
+  rule: MemoryControlRule,
+  candidateScope: MemoryScope | undefined,
+  candidateText: string,
+): boolean => {
+  if (rule.scope === undefined) return true;
+  const scope =
     normalizeMemoryScope(candidateScope) ??
     normalizeMemoryScope(parseScopedMemory(candidateText).scope);
-  if (
-    rule.scope !== undefined &&
-    resolvedCandidateScope !== undefined &&
-    !scopesEqualForRetire(rule.scope, resolvedCandidateScope)
-  ) {
-    return false;
-  }
+  return scope === undefined || scopesEqualForRetire(rule.scope, scope);
+};
+
+const candidateOf = (text: string) => {
+  const body = stripMemoryEnvelope(stripRecallMetaSuffix(text));
+  return {
+    text,
+    normalized: normalizeClaimText(text),
+    words: factWords(body),
+    values: claimValues(body),
+    tokens: new Set(extractControlTopicTokens(text)),
+  };
+};
+
+const ruleFormsCache = new WeakMap<MemoryControlRule, ReturnType<typeof makeRuleForms>>();
+const makeRuleForms = (rule: MemoryControlRule) => ({
+  words: factWords(rule.rawClaim || rule.normalizedClaim),
+  values: claimValues(stripMemoryEnvelope(rule.rawClaim)),
+});
+const ruleForms = (rule: MemoryControlRule) => {
+  const known = ruleFormsCache.get(rule);
+  if (known !== undefined) return known;
+  const forms = makeRuleForms(rule);
+  ruleFormsCache.set(rule, forms);
+  return forms;
+};
+
+function matchesCandidate(
+  rule: MemoryControlRule,
+  candidate: ReturnType<typeof candidateOf>,
+  candidateScope: MemoryScope | undefined,
+): boolean {
+  if (!sameRuleScope(rule, candidateScope, candidate.text)) return false;
   if (rule.normalizedClaim === "" && rule.topicTokens.length === 0) {
     return false;
   }
-  if (claimOnly) return statesClaim(rule, candidateText);
-  const candidateBody = stripMemoryEnvelope(stripRecallMetaSuffix(candidateText));
-  const normalizedCandidate = normalizeClaimText(candidateText);
+  const normalizedCandidate = candidate.normalized;
   if (normalizedCandidate === "") return false;
 
   if (rule.normalizedClaim !== "") {
     if (normalizedCandidate === rule.normalizedClaim) return true;
-    if (nearDuplicate(rule.rawClaim || rule.normalizedClaim, candidateBody)) return true;
+    if (sameFact(ruleForms(rule).words, candidate.words)) return true;
     if (
       rule.normalizedClaim.length >= 10 &&
       (normalizedCandidate.includes(rule.normalizedClaim) ||
@@ -730,16 +770,15 @@ function matchesControlRule(
   // Topic overlap is not the same claim when the values differ: forgetting "retry limit is 500"
   // must not hide the current "retry limit is 600". Withhold rules cover a whole topic.
   if (rule.mode !== "withhold" && rule.rawClaim !== "") {
-    const ruleValues = claimValues(stripMemoryEnvelope(rule.rawClaim));
-    const candidateValues = claimValues(candidateBody);
+    const ruleValues = ruleForms(rule).values;
+    const candidateValues = candidate.values;
     if (ruleValues !== "" && candidateValues !== "" && ruleValues !== candidateValues) return false;
   }
 
   if (rule.topicTokens.length >= 2) {
-    const candidateTokens = new Set(extractControlTopicTokens(candidateText));
     let matchedCount = 0;
     for (const token of rule.topicTokens) {
-      if (candidateTokens.has(token) || normalizedCandidate.includes(token)) {
+      if (candidate.tokens.has(token) || normalizedCandidate.includes(token)) {
         matchedCount += 1;
       }
     }
@@ -751,8 +790,7 @@ function matchesControlRule(
   } else if (rule.mode === "withhold" && rule.topicTokens.length === 1) {
     const single = rule.topicTokens[0]!;
     if (single.length >= 5) {
-      const candidateTokens = new Set(extractControlTopicTokens(candidateText));
-      if (candidateTokens.has(single)) return true;
+      if (candidate.tokens.has(single)) return true;
     }
   }
 
@@ -774,29 +812,96 @@ export function isClaimSuppressedByControlRules(
   return false;
 }
 
-const DATE_OR_REFERENCE =
-  /\b\d{4}-\d{2}-\d{2}\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2}(?:st|nd|rd|th)?\b|\b\d{1,2} (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\b\d{1,2}:\d{2}\b|(?<![$€£]\s?)\b(?:19|20)\d{2}\b(?!\s?(?:dollars|euros|usd|eur)\b)|#\d+|\b(?:pr|v|version|build|run) ?\d[\d.]*/giu;
+const MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
+const MONTH =
+  "(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+const MONTH_DAY = new RegExp(String.raw`\b${MONTH}\.?[ -](\d{1,2})(?:st|nd|rd|th)?\b`, "gu");
+const DAY_MONTH = new RegExp(String.raw`\b(\d{1,2})(?:st|nd|rd|th)?[ -](?:of )?${MONTH}\b`, "gu");
+const DATE_OR_REFERENCE = new RegExp(
+  [
+    String.raw`\b(?:${MONTHS.join("|")}) \d{1,2}\b`,
+    String.raw`\b\d{1,2}:\d{2}\b`,
+    String.raw`(?<=\b(?:in|since|until|during|early|late|mid|en|desde|q[1-4]|${MONTH}|\d{1,2},?)[ -])(?:19|20)\d{2}\b`,
+    String.raw`#\d+`,
+    String.raw`\b(?:pr|v|version|build|run) ?\d[\d.]*`,
+  ].join("|"),
+  "gu",
+);
+const DAY = new RegExp(`^(?:${MONTHS.join("|")}) `, "u");
+const MONTH_NAME = new RegExp(`^${MONTH}$`, "u");
+const VERSIONED_NAME = /(?<![\w./-])[a-z][\w/-]*\d\.\d(?:[\w./-]*\w)?/gu;
+const VALUE_WORD = /^(?:[\d.,:%#]+|dollars?|euros?|pounds?|usd|eur|gbp)$/u;
 
-const VERSIONED_NAME = /\b(?=[^\s,;"']*\d)[a-z][a-z0-9.]*(?:[-_/][a-z0-9.]*[a-z0-9])+/giu;
+const comparableText = (text: string): string =>
+  stripMemoryEnvelope(stripRecallMetaSuffix(text))
+    .normalize("NFKD")
+    .replace(/\p{M}+/gu, "")
+    .toLowerCase()
+    .replace(/[\u2018\u2019]/gu, "'")
+    .replace(/[*`~]/gu, "")
+    .replace(/(?:[$€£]|\b(?:usd|eur|gbp))\s*(?=\d)/gu, "")
+    .replace(/(\d),(?=\d{3}(?!\d))/gu, "$1")
+    .replace(/(\d)\.00(?!\d)/gu, "$1")
+    .replace(/\b(\d+(?:\.\d+)?)k\b/gu, (_, count: string) => String(Number(count) * 1000))
+    .replace(/(\d)\s*(?:dollars?|euros?|pounds?|usd|eur|gbp)\b/gu, "$1")
+    .replace(/\b(\d{4})-(\d{2})-(\d{2})\b/gu, (iso, year: string, month: string, day: string) => {
+      const name = MONTHS[Number(month) - 1];
+      return name === undefined ? iso : `${name} ${Number(day)} ${year}`;
+    })
+    .replace(DAY_MONTH, (_, day: string, month: string) => `${month.slice(0, 3)} ${Number(day)}`)
+    .replace(MONTH_DAY, (_, month: string, day: string) => `${month.slice(0, 3)} ${Number(day)}`);
 
-const versionedNames = (text: string) =>
-  (text.match(VERSIONED_NAME) ?? []).map((name) => name.toLowerCase());
+interface Comparable {
+  readonly days: ReadonlyArray<string>;
+  readonly dates: ReadonlyArray<string>;
+  readonly amounts: ReadonlyArray<string>;
+  readonly versions: ReadonlyArray<string>;
+  readonly written: string;
+  readonly normalized: string;
+  readonly tokens: ReadonlySet<string>;
+}
 
-const plainAmounts = (text: string) =>
-  text.replace(/(\d),(?=\d{3}\b)/gu, "$1").replace(/(\d)\.00\b/gu, "$1");
-
-const splitValues = (text: string) => {
-  const plain = plainAmounts(text);
+const makeComparable = (text: string): Comparable => {
+  const written = comparableText(text);
+  const plain = written.replace(/-(?=\d)/gu, " ");
+  const dates = plain.match(DATE_OR_REFERENCE) ?? [];
   return {
-    dates: (plain.match(DATE_OR_REFERENCE) ?? []).map((date) => date.toLowerCase()),
-    amounts: (plain.replace(DATE_OR_REFERENCE, " ").match(/\d+(?:[.,:]\d+)*/gu) ?? []).map(String),
+    days: dates.filter((date) => DAY.test(date)),
+    dates,
+    amounts: plain.replace(DATE_OR_REFERENCE, " ").match(/\d+(?:[.,:]\d+)*/gu) ?? [],
+    versions: written.match(VERSIONED_NAME) ?? [],
+    written,
+    normalized: normalizeClaimText(plain),
+    tokens: new Set(factWords(plain)),
   };
 };
 
-const statesAnotherValue = (rule: MemoryControlRule, text: string): boolean => {
-  const forgotten = splitValues(stripMemoryEnvelope(rule.rawClaim));
-  const stated = splitValues(stripMemoryEnvelope(stripRecallMetaSuffix(text)));
-  const kind = forgotten.amounts.length > 0 ? "amounts" : "dates";
+const makeSearchForm = (rule: MemoryControlRule) => {
+  const claim = makeComparable(rule.rawClaim || rule.normalizedClaim);
+  const words = [...makeComparable(rule.topicTokens.join(" ")).tokens];
+  return {
+    claim,
+    words: words.filter(
+      (word) => !VALUE_WORD.test(word) && !(claim.days.length > 0 && MONTH_NAME.test(word)),
+    ),
+  };
+};
+const searchForms = new WeakMap<MemoryControlRule, ReturnType<typeof makeSearchForm>>();
+const searchForm = (rule: MemoryControlRule) => {
+  const known = searchForms.get(rule);
+  if (known !== undefined) return known;
+  const form = makeSearchForm(rule);
+  searchForms.set(rule, form);
+  return form;
+};
+
+const statesAnotherValue = (forgotten: Comparable, stated: Comparable): boolean => {
+  const kind =
+    forgotten.amounts.length > 0
+      ? "amounts"
+      : forgotten.days.length > 0 && stated.days.length > 0
+        ? "days"
+        : "dates";
   return (
     forgotten[kind].length > 0 &&
     stated[kind].length > 0 &&
@@ -804,50 +909,38 @@ const statesAnotherValue = (rule: MemoryControlRule, text: string): boolean => {
   );
 };
 
-const NUMBER_TOKEN = /^[\d.,:%$#]+$/u;
-const LONG_CLAIM_CHARS = 400;
-
-const couldMatch = (rule: MemoryControlRule, lowered: string, normalized: string): boolean => {
-  if (rule.normalizedClaim.includes(normalized) || normalized.includes(rule.normalizedClaim)) {
-    return true;
+const restatesForgotten = (rule: MemoryControlRule, line: Comparable): boolean => {
+  const { claim, words } = searchForm(rule);
+  if (claim.normalized.length >= 10 && line.normalized.includes(claim.normalized)) return true;
+  if (statesAnotherValue(claim, line)) return false;
+  if (!claim.versions.every((name) => line.written.includes(name))) return false;
+  if (words.length < 2) {
+    const all = [...words, ...claim.dates, ...claim.amounts];
+    return (
+      all.length >= 2 &&
+      words.every((word) => line.tokens.has(word)) &&
+      [...claim.dates, ...claim.amounts].every((value) => line.normalized.includes(value))
+    );
   }
-  const tokens = rule.topicTokens;
-  const enough =
-    rule.normalizedClaim.length > LONG_CLAIM_CHARS ? 2 : Math.max(2, Math.ceil(tokens.length / 3));
-  const shared = tokens.filter(
-    (token) => NUMBER_TOKEN.test(token) || lowered.includes(token) || normalized.includes(token),
+  const found = words.filter(
+    (word) => line.tokens.has(word) || line.normalized.includes(word),
   ).length;
-  return shared >= Math.min(enough, tokens.length);
+  return found >= (words.length === 2 ? 2 : Math.ceil(words.length * 0.75));
 };
 
 export function isHiddenFromSearch(
   rules: ReadonlyArray<MemoryControlRule>,
   text: string,
   scope: MemoryScope | undefined,
-  nowMs: number,
 ): boolean {
   if (rules.length === 0) return false;
-  const lowered = text.toLowerCase().replace(/’/gu, "'");
-  const normalized = normalizeClaimText(text);
-  return rules.some((rule) => {
-    if (!couldMatch(rule, lowered, normalized)) return false;
-    if (matchesControlRule(rule, text, scope, undefined, nowMs)) return true;
-    if (rule.mode !== "forget" || statesAnotherValue(rule, text)) return false;
-    if (!versionedNames(rule.rawClaim).every((name) => lowered.includes(name))) return false;
-    const words = rule.topicTokens.filter((token) => !NUMBER_TOKEN.test(token));
-    const topicTokens =
-      words.length >= 2 ? words : [...words, ...splitValues(rule.rawClaim).amounts];
-    return (
-      topicTokens.length >= 2 &&
-      matchesControlRule(
-        { ...rule, mode: "withhold", topicTokens },
-        plainAmounts(text),
-        scope,
-        undefined,
-        nowMs,
-      )
-    );
-  });
+  const candidate = candidateOf(text);
+  const line = makeComparable(text);
+  return rules.some(
+    (rule) =>
+      matchesCandidate(rule, candidate, scope) ||
+      (rule.mode === "forget" && sameRuleScope(rule, scope, text) && restatesForgotten(rule, line)),
+  );
 }
 
 // Whole tokens with operators kept, so "3000" is not "30001" and "< 500 ms" is not "> 500 ms".

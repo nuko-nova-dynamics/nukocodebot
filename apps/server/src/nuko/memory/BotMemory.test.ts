@@ -450,6 +450,17 @@ it.live("keeps every copy of what a Bot forgot out of the chief's search", () =>
     expect((yield* memory.recall(otherId, "Acme launch")).matches).toContainEqual(
       own(forgotten, otherId),
     );
+
+    yield* addMemoryControlRule({
+      botThreadId: threadId,
+      mode: "forget",
+      claim: "Use the work browser profile.",
+      scope: { service: "gmail" },
+    });
+    hindsight.texts.set("acme", ["For YouTube, use the work browser profile."]);
+    expect((yield* memory.recall(threadId, "Which browser profile?")).matches).toContainEqual(
+      expect.objectContaining({ text: "For YouTube, use the work browser profile." }),
+    );
   }),
 );
 

@@ -130,25 +130,39 @@ describe("Unified Memory Control Rules (MemCtrl + Faithful Forget Tombstones)", 
       ),
   );
 
-  it.effect("hides a forgotten value beside unrelated numbers, and shows another value", () =>
+  it.effect("hides a forgotten fact however its value is written, and shows another value", () =>
     withTestDb(() =>
       Effect.gen(function* () {
-        const forget = (claim: string) =>
-          addMemoryControlRule({ botThreadId: ThreadId.make("bot-search"), mode: "forget", claim });
-        const budget = yield* forget("The Acme launch budget is $900.");
-        const salary = yield* forget("Salary: $90,000");
-        const model = yield* forget("Alpha workers use the free model relay/alpha-ember-1.1-free.");
-        const hidden = (rule: typeof budget, text: string) =>
-          isHiddenFromSearch([rule], text, undefined, Date.parse("2026-12-22T12:00:00Z"));
-
-        expect(hidden(budget, "Acme launch budget: $900, next review in 2 weeks.")).toBe(true);
-        expect(hidden(budget, "On 2026-12-01 the Acme launch budget was agreed.")).toBe(true);
-        expect(hidden(budget, "The Acme launch budget is $2000.")).toBe(false);
-        expect(hidden(salary, "Salary is 90000 since March 2024.")).toBe(true);
-        expect(hidden(salary, "Salary is 95000 since March 2024.")).toBe(false);
-        expect(
-          hidden(model, "Alpha workers use the free model gateway/alpha-ember-1.1-free, not 2.0."),
-        ).toBe(false);
+        const hidden = Effect.fn(function* (claim: string, text: string) {
+          const rule = yield* addMemoryControlRule({
+            botThreadId: ThreadId.make("bot-search"),
+            mode: "forget",
+            claim,
+          });
+          return isHiddenFromSearch([rule], text, undefined);
+        });
+        for (const [claim, text] of [
+          ["The Acme launch budget is $900.", "Acme launch budget: $900, next review in 2 weeks."],
+          ["budget: $900", "Notes: budget: 900 (confirmed)"],
+          ["Salary: $150,000", "Salary is 150k since March 2024."],
+          ["PIN: 2025", "PIN is 2025 for locker 3."],
+          ["caf\u00e9 budget: USD 1,200", "The cafe\u0301 budget is $1200.00."],
+          ["Client-123 owes Acme money", "Client 123 owes Acme money since 2024."],
+          ["Surgery for Alice is on Mar-15", "Alice has the surgery on 15 March."],
+        ] as const) {
+          expect([text, yield* hidden(claim, text)]).toEqual([text, true]);
+        }
+        for (const [claim, text] of [
+          ["The Acme launch budget is $900.", "The Acme launch budget is USD 2,000."],
+          ["Salary: $150,000", "Salary is 160k since March 2024."],
+          ["Surgery for Alice is on March 15, 2026", "Alice has the surgery on March 20, 2026."],
+          [
+            "Alpha workers use relay/alpha-ember-1.1-free.",
+            "Alpha workers use gateway/alpha-ember-1.1-free.",
+          ],
+        ] as const) {
+          expect([text, yield* hidden(claim, text)]).toEqual([text, false]);
+        }
       }),
     ),
   );
