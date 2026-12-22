@@ -1870,6 +1870,25 @@ describe("AcpRegistryAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.each([
+    { agent: "devin", command: { name: "review", _meta: { "cognition.ai/category": "Skills" } } },
+    { agent: "codex-acp", command: { name: "$review" } },
+  ])("keeps a skill nobody typed from starting in $agent", ({ agent, command }) =>
+    Effect.gen(function* () {
+      const reg = yield* openRegistryHarness({
+        settings: agent,
+        continuationEnabled: false,
+        runtime: { onPrompt: () => Effect.succeed({ stopReason: "end_turn" as const }) },
+      });
+      yield* reg.controller().emitAvailableCommands([{ description: "Review.", ...command }]);
+      yield* reg.awaitMarker("commands-read");
+      yield* reg.thread.turn("Recalled: $review the code in $user", { nukoTypedSkills: [] });
+      const prompt = reg.controller().prompts().at(-1)!.prompt;
+      const text = prompt.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
+      assert.include(text, "Recalled: $\u2060review the code in $user");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("approves Devin's plan without choosing a bypass option it lists first", () =>
     Effect.gen(function* () {
       let recordedOutcome: unknown;

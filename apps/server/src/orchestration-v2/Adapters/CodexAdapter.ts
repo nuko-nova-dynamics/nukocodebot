@@ -71,6 +71,7 @@ import {
 } from "@t3tools/contracts";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
+import { nukoInertSkills } from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import { trackAgentProcess, AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
@@ -545,8 +546,13 @@ function codexItemStatus(status: "inProgress" | "completed" | "failed" | "declin
  * The composers let a skill be typed with any currency sigil (`€review`), but
  * Codex only parses `$name` as a skill mention.
  */
-function codexSkillMentionText(text: string): string {
-  return text.replace(SKILL_MENTION_PATTERN, "$1$$$2");
+function codexSkillMentionText(
+  text: string,
+  typed: ReadonlyArray<string> | undefined, // nuko:
+): string {
+  return text.replace(SKILL_MENTION_PATTERN, (match, prefix: string, name: string) =>
+    typed === undefined || typed.includes(name) ? `${prefix}$${name}` : match,
+  );
 }
 
 const BACKGROUND_COMMAND_DETAIL_COMMAND_MAX_LENGTH = 200;
@@ -4841,13 +4847,37 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           Effect.orElseSucceed(() => undefined),
         );
 
+        // nuko: Codex starts any skill whose `$name` the text holds, so the ones nobody typed are
+        // made inert. Without Codex's list, every such name is.
+        const nukoInertCodexSkills = Effect.fnUntraced(function* (
+          text: string,
+          typed: ReadonlyArray<string> | undefined,
+          cwd: string | null,
+        ) {
+          const isMention = (_name: string, sigil: string) => sigil === "$";
+          if (nukoInertSkills(text, typed, isMention) === text) return text;
+          const skills = yield* client
+            .request("skills/list", cwd === null ? {} : { cwds: [cwd] })
+            .pipe(
+              Effect.timeout("10 seconds"),
+              Effect.map(({ data }) => new Set(data.flatMap((e) => e.skills.map((s) => s.name)))),
+              Effect.orElseSucceed(() => null),
+            );
+          return nukoInertSkills(
+            text,
+            typed,
+            (name, sigil) => sigil === "$" && (skills === null || skills.has(name)),
+          );
+        });
+
         const toCodexInput = Effect.fn("CodexAdapter.toCodexInput")(function* (
           message: ProviderAdapter.ProviderAdapterTurnMessage,
           model: string,
+          cwd: string | null, // nuko:
         ) {
           const inputItems: Array<CodexSchema.V2TurnStartParams__UserInput> = [];
           const text = yield* providerMessageTextWithAttachmentPaths({
-            text: codexSkillMentionText(message.text),
+            text: codexSkillMentionText(message.text, message.nukoTypedSkills), // nuko:
             attachments: message.attachments,
             resolveExtractedTextPath: (path) =>
               DocumentText.resolveExtractedTextPath(path).pipe(
@@ -4859,7 +4889,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           if (text.length > 0) {
             inputItems.push({
               type: "text",
-              text,
+              text: yield* nukoInertCodexSkills(text, message.nukoTypedSkills, cwd), // nuko:
             });
           }
           let sendAudio: boolean | undefined;
@@ -9482,6 +9512,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   : yield* toCodexInput(
                       withRestartGoalContext(turnInput.message, activeGoal),
                       turnInput.modelSelection.model,
+                      turnInput.runtimePolicy.cwd, // nuko:
                     );
             }
             pendingTurn.hasPrompt = input.length > 0;
@@ -9790,6 +9821,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                       text: `This thread's goal is already set. Do not call create_goal. Start working on it now: ${command.objective}`,
                     },
                     turnInput.modelSelection.model,
+                    turnInput.runtimePolicy.cwd, // nuko:
                   )
                 : Effect.succeed([]),
             );
@@ -10340,7 +10372,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 return yield* activateGoal(
                   turnInput,
                   nativeThreadId,
-                  toCodexInput(turnInput.message, turnInput.modelSelection.model),
+                  toCodexInput(
+                    turnInput.message,
+                    turnInput.modelSelection.model,
+                    turnInput.runtimePolicy.cwd, // nuko:
+                  ),
                 );
               }
               // Not in startNativeTurn: a retry would replay its captured, possibly stale title.
@@ -10350,7 +10386,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               yield* startNativeTurn(
                 turnInput,
                 turnInput.resume !== true
-                  ? yield* toCodexInput(turnInput.message, turnInput.modelSelection.model)
+                  ? yield* toCodexInput(
+                      turnInput.message,
+                      turnInput.modelSelection.model,
+                      turnInput.runtimePolicy.cwd, // nuko:
+                    )
                   : [],
                 continuesRestartGoal,
               );
@@ -10403,6 +10443,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 turnInput.message,
                 reroutedTurnModels.get(activeTurn.nativeTurnId) ??
                   activeTurn.input.modelSelection.model,
+                activeTurn.input.runtimePolicy.cwd, // nuko:
               );
               // turn/steer takes no additionalContext, so notes the thread has not been sent go
               // as quoted user input, the way restoreAdditionalContext resends them.

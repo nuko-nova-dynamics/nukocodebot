@@ -70,6 +70,7 @@ import {
 } from "./skills.ts";
 import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
 import { t3OrchestrationPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
+import { nukoInertSkills } from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
@@ -3014,6 +3015,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
         const resolveCursorSkillText = Effect.fn("CursorAdapter.resolveCursorSkillText")(function* (
           rawText: string,
           cwd: string | undefined,
+          typed: ReadonlyArray<string> | undefined, // nuko:
         ) {
           if (
             cursorSkills === undefined &&
@@ -3031,7 +3033,10 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           }
           if (cursorSkills === undefined) return rawText;
           const skillsByName = cursorSkills;
-          const text = rewriteCursorSkillMentions(rawText, new Set(skillsByName.keys()));
+          const text = rewriteCursorSkillMentions(
+            nukoInertSkills(rawText, typed, (name) => skillsByName.has(name)), // nuko:
+            new Set(skillsByName.keys()),
+          );
           const invoked = yield* Effect.forEach(cursorSlashSkillNames(text), (name) => {
             const skill = skillsByName.get(name);
             return skill?.userInvocationOnly === true
@@ -3067,6 +3072,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               text: yield* resolveCursorSkillText(
                 rawText,
                 turnInput.runtimePolicy.cwd ?? undefined,
+                turnInput.message.nukoTypedSkills, // nuko:
               ),
               attachments: turnInput.message.attachments,
               resolveAttachmentPath: host.resolveAttachmentPath,
@@ -3707,6 +3713,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 text: yield* resolveCursorSkillText(
                   turnInput.message.text,
                   context.input.runtimePolicy.cwd ?? undefined,
+                  turnInput.message.nukoTypedSkills, // nuko:
                 ),
                 attachments: turnInput.message.attachments,
                 resolveAttachmentPath: host.resolveAttachmentPath,

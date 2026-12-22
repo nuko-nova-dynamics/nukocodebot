@@ -3844,11 +3844,27 @@ function isSupportedClaudeImageMimeType(
   return supportedClaudeImageMimeTypes.has(mimeType);
 }
 
+// nuko: where the text Nuko added after the message starts, or undefined when it added none.
+const nukoAddedFrom = (input: {
+  readonly text: string;
+  readonly nukoAddedLength?: number | undefined;
+}) => (input.nukoAddedLength ? input.text.length - input.nukoAddedLength : undefined);
+
+// nuko: only the skills the message's author typed can start.
+const nukoStartableSkills = <Skill>(
+  skills: ReadonlyMap<string, Skill>,
+  message: ProviderAdapter.ProviderAdapterTurnMessage,
+): ReadonlyMap<string, Skill> =>
+  message.nukoTypedSkills === undefined
+    ? skills
+    : new Map([...skills].filter(([name]) => message.nukoTypedSkills!.includes(name)));
+
 export function makeClaudeUserMessage(input: {
   readonly text: string;
   readonly priority?: SDKUserMessage["priority"];
   readonly skills?: ReadonlyMap<string, ClaudeSkillTarget>;
   readonly skillMentionsFrom?: number;
+  readonly nukoAddedLength?: number | undefined; // nuko:
   readonly uuid?: SDKUserMessage["uuid"];
 }): SDKUserMessage {
   // Claude expands a skill only when `/name` starts the last text block.
@@ -3856,7 +3872,12 @@ export function makeClaudeUserMessage(input: {
   const dispatch =
     input.skills === undefined
       ? undefined
-      : planClaudeSkillDispatch(input.text, input.skills, input.skillMentionsFrom);
+      : planClaudeSkillDispatch(
+          input.text,
+          input.skills,
+          input.skillMentionsFrom,
+          nukoAddedFrom(input), // nuko:
+        );
   // Claude runs `/goal` only when it opens the prompt, so a goal stays one block.
   const isGoalCommand = parseGoalCommand({ text: input.text }) !== null;
   return {
@@ -4148,6 +4169,7 @@ const makeClaudeUserMessageWithAttachments = Effect.fnUntraced(function* (input:
   readonly pdfReservation: Effect.Success<ReturnType<typeof reserveClaudePdfBudget>>;
   readonly skills?: ReadonlyMap<string, ClaudeSkillTarget>;
   readonly skillMentionsFrom?: number;
+  readonly nukoAddedLength?: number | undefined; // nuko:
 }) {
   if (input.attachments.length === 0) {
     const message = makeClaudeUserMessage({
@@ -4156,6 +4178,7 @@ const makeClaudeUserMessageWithAttachments = Effect.fnUntraced(function* (input:
       ...(input.skillMentionsFrom === undefined
         ? {}
         : { skillMentionsFrom: input.skillMentionsFrom }),
+      nukoAddedLength: input.nukoAddedLength, // nuko:
       ...(input.priority === undefined ? {} : { priority: input.priority }),
       ...(input.uuid === undefined ? {} : { uuid: input.uuid }),
     });
@@ -4179,7 +4202,12 @@ const makeClaudeUserMessageWithAttachments = Effect.fnUntraced(function* (input:
   const dispatch =
     input.skills === undefined
       ? undefined
-      : planClaudeSkillDispatch(textWithAttachmentPaths, input.skills, input.skillMentionsFrom);
+      : planClaudeSkillDispatch(
+          textWithAttachmentPaths,
+          input.skills,
+          input.skillMentionsFrom,
+          nukoAddedFrom(input), // nuko:
+        );
   const content: Array<ClaudeUserContentBlock> = [];
   // Base64 adds a third to the payload. Leave room below Anthropic's 32 MB
   // request limit for text, instructions, and SDK framing. The SDK does not
@@ -17595,7 +17623,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       attachmentsDir,
                       fileSystem,
                       pdfReservation,
-                      ...(skills === undefined ? {} : { skills }),
+                      nukoAddedLength: turnInput.message.nukoAddedLength, // nuko:
+                      ...(skills === undefined
+                        ? {}
+                        : { skills: nukoStartableSkills(skills, turnInput.message) }), // nuko:
                       uuid: promptUuid,
                     }).pipe(
                       Effect.map((message) => {
@@ -18291,7 +18322,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             // A skill expands only from a `/name` block, which Claude Code holds for a turn of its own,
             // so a steer naming one would sit unread until this turn ends. Declining runs it next.
             if (hasClaudeSkillMention(turnInput.message.text)) {
-              const skills = yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd);
+              const skills = nukoStartableSkills(
+                yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd),
+                turnInput.message,
+              ); // nuko:
               if (planClaudeSkillDispatch(turnInput.message.text, skills) !== undefined) {
                 return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
                   driver: CLAUDE_PROVIDER,

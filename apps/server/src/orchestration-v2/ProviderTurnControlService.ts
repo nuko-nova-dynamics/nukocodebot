@@ -1,4 +1,3 @@
-import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
   MessageId,
@@ -9,7 +8,6 @@ import {
   ProviderTurnId,
   RunAttemptId,
   ThreadId,
-  withMessageSenderNote,
 } from "@t3tools/contracts";
 import type * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
@@ -28,6 +26,7 @@ import {
   nukoFinishDeferredSteerOffer,
   nukoPrepareSteerPrompt,
 } from "../nuko/memory/turnMemory.ts"; // nuko:
+import { nukoMessagePrompt, nukoMessageSkills } from "../nuko/messageSkills.ts"; // nuko:
 import * as EventSink from "./EventSink.ts";
 import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -440,17 +439,12 @@ export const layer: Layer.Layer<
             });
           }
           const message = withMessageReferences(storedMessage, loaded.session.value, false);
+          const nukoThread = yield* projections.findThread(input.threadId);
           const nukoSteer = yield* nukoPrepareSteerPrompt(
             projections,
             input.threadId,
             message,
-            withMessageSenderNote(
-              message,
-              projectComposerContextForProvider({
-                text: message.text,
-                records: message.context?.records ?? [],
-              }),
-            ),
+            nukoMessagePrompt(nukoThread, message),
             Option.getOrUndefined(sqlOption),
           ); // nuko:
           const appContext = yield* McpAppModelContext.forProvider(
@@ -483,6 +477,7 @@ export const layer: Layer.Layer<
               message: {
                 messageId: message.id,
                 text: nukoSteer.text,
+                nukoTypedSkills: nukoMessageSkills(nukoThread, message), // nuko:
                 attachments: message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,

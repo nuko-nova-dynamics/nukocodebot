@@ -1,12 +1,12 @@
-import {
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2RunAttempt,
-  withMessageSenderNote,
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2RunAttempt,
 } from "@t3tools/contracts";
 import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
-import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import * as Effect from "effect/Effect";
 
+import { nukoMessagePrompt, nukoMessageSkills } from "../nuko/messageSkills.ts"; // nuko:
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -14,6 +14,7 @@ import { isProviderCommand } from "./runOutput.ts";
 
 export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSteerPrompt")(
   function* (input: {
+    readonly thread: OrchestrationV2AppThread; // nuko:
     readonly attempt: OrchestrationV2RunAttempt;
     readonly attempts: ReadonlyArray<OrchestrationV2RunAttempt>;
     readonly providerMessage: OrchestrationV2ConversationMessage;
@@ -56,13 +57,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
     const promptMessages = [...carriedSteers, providerMessage];
     const promptText = promptMessages
       .map((part, index) => {
-        const text = withMessageSenderNote(
-          part,
-          projectComposerContextForProvider({
-            text: part.text,
-            records: part.context?.records ?? [],
-          }),
-        );
+        const text = nukoMessagePrompt(input.thread, part); // nuko:
         return part.createdBy === "user" && promptMessages[index - 1]?.createdBy === "agent"
           ? `User message:\n${text}`
           : text;
@@ -72,6 +67,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
     return {
       promptText,
       promptAttachments,
+      nukoTypedSkills: promptMessages.flatMap((part) => nukoMessageSkills(input.thread, part)), // nuko:
       carriedSteerMessageIds: carriedSteers.map((steer) => steer.messageId),
     };
   },

@@ -96,6 +96,7 @@ import {
   searchToolLabelParts,
 } from "@t3tools/shared/toolActivity";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
+import { nukoInertSkills } from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import {
   canSuggestPrompt,
@@ -520,6 +521,8 @@ export interface AcpAdapterFlavor {
     text: string,
     turnInput: ProviderAdapter.ProviderAdapterTurnInput,
   ) => Effect.Effect<string, never, ChildProcessSpawner.ChildProcessSpawner>;
+  /** nuko: which mentions the agent itself starts wherever they sit in the prompt. */
+  readonly nukoStartsSkill?: Effect.Effect<(name: string, sigil: string) => boolean>;
   readonly driver: ProviderDriverKind;
   readonly capabilities: OrchestrationV2ProviderCapabilities;
   readonly supportsNativeGoals?: Effect.Effect<boolean>;
@@ -12513,6 +12516,18 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             );
         });
 
+        // nuko: keeps skills the message's author did not type from starting.
+        const nukoInertText = (text: string, typed: ReadonlyArray<string> | undefined) =>
+          flavor.nukoStartsSkill === undefined
+            ? Effect.succeed(text)
+            : Effect.map(flavor.nukoStartsSkill, (startsSkill) =>
+                nukoInertSkills(text, typed, startsSkill),
+              );
+        const nukoUserText = ({
+          text,
+          nukoTypedSkills,
+        }: ProviderAdapter.ProviderAdapterTurnMessage) => nukoInertText(text, nukoTypedSkills);
+
         const resolvePromptParts = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
           sessionId: string,
@@ -12527,13 +12542,19 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ...(toolExposure === undefined ? {} : { toolExposure }),
             ...(turnInput.nukoSessionInstructions === undefined
               ? {}
-              : { nukoSessionInstructions: turnInput.nukoSessionInstructions }), // nuko:
+              : {
+                  nukoSessionInstructions: yield* nukoInertText(
+                    turnInput.nukoSessionInstructions,
+                    [],
+                  ),
+                }), // nuko:
           } satisfies T3AcpInstructionState;
+          const nukoText = yield* nukoUserText(turnInput.message); // nuko:
           const userText =
             flavor.rewriteUserText === undefined
-              ? turnInput.message.text
+              ? nukoText
               : yield* flavor
-                  .rewriteUserText(turnInput.message.text, turnInput)
+                  .rewriteUserText(nukoText, turnInput)
                   .pipe(
                     Effect.provideService(
                       ChildProcessSpawner.ChildProcessSpawner,
@@ -13573,7 +13594,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             turnInput.message.text.trimStart(),
           );
           const text = yield* providerMessageTextWithAttachmentPaths({
-            text: turnInput.message.text,
+            text: yield* nukoUserText(turnInput.message), // nuko:
             attachments: turnInput.message.attachments,
             resolveAttachmentPath: host.resolveAttachmentPath,
             resolveExtractedTextPath: host.resolveExtractedTextPath,
@@ -14217,7 +14238,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 );
               }
               const text = yield* providerMessageTextWithAttachmentPaths({
-                text: turnInput.message.text,
+                text: yield* nukoUserText(turnInput.message), // nuko:
                 attachments: turnInput.message.attachments,
                 resolveAttachmentPath: host.resolveAttachmentPath,
                 resolveExtractedTextPath: host.resolveExtractedTextPath,

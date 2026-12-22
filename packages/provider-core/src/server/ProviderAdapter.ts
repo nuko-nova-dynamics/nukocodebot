@@ -120,6 +120,10 @@ export const ProviderAdapterTurnMessage = Schema.Struct({
   senderThreadId: OrchestrationV2ConversationMessage.fields.senderThreadId,
   /** Pending steers included in this prompt, in delivery order. */
   carriedSteerMessageIds: Schema.optional(Schema.Array(MessageId)),
+  /** nuko: the only skills this prompt may start: those its author typed. Unset, any mention can. */
+  nukoTypedSkills: Schema.optional(Schema.Array(Schema.String)),
+  /** nuko: trailing characters of `text` that Nuko added after the message, such as recall. */
+  nukoAddedLength: Schema.optional(Schema.Number),
 });
 export type ProviderAdapterTurnMessage = typeof ProviderAdapterTurnMessage.Type;
 

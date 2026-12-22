@@ -483,6 +483,8 @@ export function makeAntigravityAcpAdapterFlavor(
   return {
     driver: ANTIGRAVITY_PROVIDER,
     runtimeHarness: "Antigravity",
+    // nuko: agy runs a known command found anywhere in the prompt.
+    nukoStartsSkill: Effect.succeed((_name, sigil) => sigil === "/"),
     capabilities: AntigravityProviderCapabilities,
     supportsNativeGoals: options.supportsNativeGoals ?? Effect.succeed(false),
     // Agents that advertise HTTP MCP skip the stdio bridge process; others keep stdio.

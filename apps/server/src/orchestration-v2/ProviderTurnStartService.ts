@@ -1889,7 +1889,13 @@ export const layer: Layer.Layer<
                 ? { ...item, text: promptMessage.text }
                 : item,
             );
-      const { promptText, promptAttachments, carriedSteerMessageIds } = yield* restartSteerPrompt({
+      const {
+        promptText,
+        promptAttachments,
+        carriedSteerMessageIds,
+        nukoTypedSkills, // nuko:
+      } = yield* restartSteerPrompt({
+        thread: projection.thread, // nuko:
         attempt,
         attempts: projection.attempts,
         providerMessage: promptMessage,
@@ -1936,7 +1942,6 @@ export const layer: Layer.Layer<
         nukoPromptText,
         nukoToolsNote,
         sql,
-        session.driver,
         {
           providerSessionId,
           nativeThreadId: nukoNativeThreadId,
@@ -3500,6 +3505,7 @@ export const layer: Layer.Layer<
                   message: {
                     ...turnInput.message,
                     text,
+                    nukoAddedLength: effectiveUserText.length - nukoPromptText.length, // nuko:
                     ...(missedAttachments.length === 0
                       ? {}
                       : { attachments: [...missedAttachments, ...turnInput.message.attachments] }),
@@ -3759,6 +3765,8 @@ export const layer: Layer.Layer<
         message: {
           messageId: message.id,
           text: userText,
+          nukoTypedSkills,
+          nukoAddedLength: userText.length - nukoPromptText.length, // nuko:
           attachments: promptAttachments,
           ...(carriedSteerMessageIds.length === 0 ? {} : { carriedSteerMessageIds }),
           createdBy: message.createdBy,

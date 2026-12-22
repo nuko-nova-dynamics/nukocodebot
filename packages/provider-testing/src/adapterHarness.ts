@@ -106,6 +106,9 @@ export const turnMessage = (
   ...(overrides.carriedSteerMessageIds === undefined
     ? {}
     : { carriedSteerMessageIds: overrides.carriedSteerMessageIds }),
+  ...(overrides.nukoTypedSkills === undefined
+    ? {}
+    : { nukoTypedSkills: overrides.nukoTypedSkills }),
 });
 
 export const appThread = (input: {
@@ -211,6 +214,7 @@ export interface StartTurnOptions {
   readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
   readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
   readonly inlineContextLength?: number;
+  readonly nukoTypedSkills?: ReadonlyArray<string>;
   readonly nativeThreadHasTurns?: boolean;
   readonly restartContinuationOfRunId?: RunId;
   readonly carriedSteerMessageIds?: ReadonlyArray<MessageId>;
@@ -241,6 +245,7 @@ export interface TurnHandle {
       readonly messageId?: MessageId;
       readonly requeuedIfUnread?: boolean;
       readonly providerTurnId?: ProviderTurnId;
+      readonly nukoTypedSkills?: ReadonlyArray<string>;
       readonly modelSelection?: ModelSelection;
       readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
     },
@@ -759,6 +764,9 @@ export const open = Effect.fn("AdapterHarness.open")(function* (
             ...(turnOptions.carriedSteerMessageIds === undefined
               ? {}
               : { carriedSteerMessageIds: turnOptions.carriedSteerMessageIds }),
+            ...(turnOptions.nukoTypedSkills === undefined
+              ? {}
+              : { nukoTypedSkills: turnOptions.nukoTypedSkills }),
           }),
           modelSelection: turnModel,
           runtimePolicy: turnPolicy,
@@ -869,7 +877,12 @@ export const open = Effect.fn("AdapterHarness.open")(function* (
                     runId: input.runId,
                     providerThread: refreshProviderThread(),
                     providerTurnId,
-                    message: turnMessage(steerText, { messageId }),
+                    message: turnMessage(steerText, {
+                      messageId,
+                      ...(steerOptions.nukoTypedSkills === undefined
+                        ? {}
+                        : { nukoTypedSkills: steerOptions.nukoTypedSkills }),
+                    }),
                     ...(steerOptions.requeuedIfUnread === undefined
                       ? {}
                       : { requeuedIfUnread: steerOptions.requeuedIfUnread }),

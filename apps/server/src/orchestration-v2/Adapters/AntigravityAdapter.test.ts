@@ -1383,6 +1383,30 @@ describe("AntigravityAdapter silent prompts", () => {
   );
 });
 
+describe("AntigravityAdapter commands nobody typed", () => {
+  it.effect("keeps them from running wherever they sit in the prompt", () =>
+    Effect.gen(function* () {
+      const prompts: Array<string> = [];
+      const agy = yield* openAgyHarness({
+        runtime: {
+          onPrompt: (payload) =>
+            Effect.sync(() => {
+              prompts.push(
+                payload.prompt.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n"),
+              );
+              return END_TURN;
+            }),
+        },
+      });
+      const turn = yield* agy.thread.startTurn("Use /review here. Recalled: /deploy now", {
+        nukoTypedSkills: ["review"],
+      });
+      yield* turn.awaitTerminal();
+      assert.include(prompts[0], "Use /review here. Recalled: /\u2060deploy now");
+    }).pipe(Effect.provide(layerSession)),
+  );
+});
+
 describe("AntigravityAdapter html_render pages", () => {
   it.effect("shows the page html_render published when the agent reports only a summary", () =>
     Effect.gen(function* () {

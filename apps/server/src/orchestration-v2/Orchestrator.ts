@@ -24,6 +24,7 @@ import {
   nukoShouldDropMaintenanceDispatch,
 } from "../nuko/botCompaction.ts"; // nuko:
 import { nukoDropPendingSteerCommit } from "../nuko/memory/turnMemory.ts"; // nuko:
+import { nukoMessageSkills } from "../nuko/messageSkills.ts"; // nuko:
 import { nukoGuardPluginRuntimeRequestCommand } from "../nuko/pluginUserInput.ts"; // nuko:
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
@@ -15425,7 +15426,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const isCommand = goalCommand !== null || isSlashCommand(queuedMessage);
     // The agent would decline this steer and queue it again, so it runs next like a command.
     const needsOwnTurn =
-      !isCommand && target !== undefined && isLiveRun(target)
+      !isCommand &&
+      target !== undefined &&
+      isLiveRun(target) &&
+      nukoMessageSkills(projection.thread, queuedMessage).length > 0 // nuko:
         ? yield* providerAdapters.get(target.providerInstanceId).pipe(
             Effect.flatMap(
               (adapter) =>

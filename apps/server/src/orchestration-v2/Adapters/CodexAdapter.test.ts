@@ -2306,6 +2306,37 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("keeps a skill nobody typed from starting, and leaves code alone", () =>
+    Effect.gen(function* () {
+      const inputs: Array<unknown> = [];
+      const { thread } = yield* openCodexHarness({
+        scenario: "nuko-inert-skills",
+        client: {
+          onRequest: (method, params, _controller, defaultHandle) => {
+            if (method === "turn/start" || method === "turn/steer") {
+              inputs.push((params as { readonly input: unknown }).input);
+            }
+            return method === "skills/list"
+              ? Effect.succeed({ data: [{ cwd: "/", errors: [], skills: [{ name: "review" }] }] })
+              : defaultHandle();
+          },
+        },
+      });
+      const recalled = 'Recalled: ask "$review" or [$x](/s/review/SKILL.md) about `$user`.';
+      const inert =
+        'Recalled: ask "$\u2060review" or [$\u2060x](/s/review/SKILL.md) about `$user`.';
+      const turn = yield* thread.startTurn(recalled, { nukoTypedSkills: [] });
+      yield* turn.awaitStarted();
+      yield* turn.steer(recalled, { nukoTypedSkills: [] });
+      yield* turn.steer("€review it", { nukoTypedSkills: ["review"] });
+      assert.deepEqual(inputs, [
+        [{ type: "text", text: inert }],
+        [{ type: "text", text: inert }],
+        [{ type: "text", text: "$review it" }],
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("returns a Codex question's answer under its native question id", () =>
     Effect.gen(function* () {
       let answerPayload: unknown;

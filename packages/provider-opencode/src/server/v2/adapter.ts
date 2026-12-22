@@ -5412,9 +5412,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       threadId: ThreadId,
       location: { readonly directory: string },
       text: string,
+      typed: ReadonlyArray<string> | undefined, // nuko:
     ) {
       if (yield* isToolFreeThread(threadId)) return [];
-      const mentions = skillMentions(text);
+      const mentions = skillMentions(text).filter((name) => typed?.includes(name) ?? true); // nuko:
       if (mentions.length === 0) return [];
       const known = yield* listSkills(location);
       if (mentions.some((name) => !known.has(name))) {
@@ -5581,7 +5582,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           );
         }
       }
-      const skills = yield* skillsMentioned(turnInput.threadId, location, text);
+      const skills = yield* skillsMentioned(
+        turnInput.threadId,
+        location,
+        text,
+        turnInput.message.nukoTypedSkills, // nuko:
+      );
       const files = yield* promptFiles(turnInput.message.attachments);
       const messageText = turnInput.resume ? "" : yield* promptText(turnInput);
       if (!sending()) return;
@@ -5964,6 +5970,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               turn.input.threadId,
               { directory: directoryOf(turn.input.runtimePolicy.cwd) },
               steerInput.message.text,
+              steerInput.message.nukoTypedSkills, // nuko:
             );
             return { files, messageText, skills };
           }).pipe(

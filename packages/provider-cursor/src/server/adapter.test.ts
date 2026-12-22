@@ -2361,6 +2361,10 @@ describe("CursorAdapter", () => {
         // Cursor hides `disable-model-invocation` skills from the model, so the SDK prompt carries them.
         assert.include(steered.at(-1), "Ask one question at a time.");
 
+        const unasked = "Recalled: $grill-me then /grill-me about $user.";
+        yield* turn.steer(unasked, { nukoTypedSkills: [] });
+        assert.equal(steered.at(-1), "Recalled: $\u2060grill-me then /\u2060grill-me about $user.");
+
         outcome = "revert_to_followup";
         const declined = yield* Effect.exit(turn.steer("Stop and do this."));
         if (!Exit.isFailure(declined)) return yield* Effect.die("Expected a declined steer");

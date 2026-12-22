@@ -3953,6 +3953,29 @@ describe("PiAdapter", () => {
   );
 
   piTest(
+    "keeps a skill nobody typed from loading, and leaves code alone",
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi({
+        override: (request, response) =>
+          Effect.succeed(
+            request["type"] === "get_commands"
+              ? { ...response, data: { commands: [{ name: "skill:review", source: "skill" }] } }
+              : response,
+          ),
+      });
+      const { thread } = yield* openPi({ fake });
+      const turn = yield* thread.startTurn("Recalled: $review the $user code", {
+        nukoTypedSkills: [],
+      });
+      const inert = "Recalled: $\u2060review the $user code";
+      assert.equal((yield* fake.takeRequest("prompt"))["message"], inert);
+      yield* fake.emit(pi.agentStart);
+      yield* turn.steer("Recalled: $review the $user code", { nukoTypedSkills: [] });
+      assert.equal((yield* fake.takeRequest("prompt"))["message"], inert);
+    }),
+  );
+
+  piTest(
     "delivers a steer sent during in-turn compaction once it ends",
     Effect.gen(function* () {
       const { fake, harness, thread } = yield* openPi();
