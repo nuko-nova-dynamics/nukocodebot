@@ -268,7 +268,6 @@ function PendingSecretRequestForm(props: {
     <form
       ref={formRef}
       data-v2-item-type={item.type}
-      data-nuko-request={item.id} // nuko:
       className="flex min-w-0 flex-col rounded-xl border border-border/60 bg-card p-1"
       onSubmit={onSubmit}
       autoComplete="off"

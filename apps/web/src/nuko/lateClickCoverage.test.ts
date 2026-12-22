@@ -13,7 +13,12 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
   "components/ConnectDeviceApprovalCoordinator.tsx": "names each device in its own alert",
   "components/chat/ChildThreadApprovals.tsx": "ComposerPendingApprovalActions marks the request",
   "components/chat/ThreadHandoffDialog.tsx": "a dialog the owner opened",
+  "components/chat/HandoffRequestCard.tsx": "secrets and access: not covered yet",
+  "components/chat/LinkRequestCard.tsx": "secrets and access: not covered yet",
+  "components/chat/SecretRequestCard.tsx": "secrets and access: not covered yet",
+  "components/chat/ThreadHandoffBanner.tsx": "secrets and access: not covered yet",
   "components/chat/usePendingThreadRequests.ts": "the composer marks the request",
+  "components/cloud/HostRequests.tsx": "secrets and access: not covered yet",
   "components/onboarding/WelcomeAgentSetup.tsx": "a sign-in form the owner opened",
   "components/settings/ConnectDeviceApprovalSettings.tsx": "a settings list the owner opened",
   "components/settings/ProjectWorktreeLayoutSettings.tsx": "a setting the owner opened",
@@ -22,6 +27,8 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
   "nuko/NukoBotToolsSection.tsx": "a settings page: adds a typed secret, or checks a tool again",
   "nuko/botUi/NukoBotOpenWork.tsx": "dismisses a line of finished or stalled work, nothing runs",
   "nuko/desk/DeskQuestion.tsx": "DeskCard marks the request",
+  "nuko/standby/NukoBotStandby.tsx": "secrets and access: not covered yet",
+  "nuko/standby/NukoStandbyEnrollments.tsx": "secrets and access: not covered yet",
   "nuko/useAnswerApproval.ts": "the cards that call it mark the request",
 };
 

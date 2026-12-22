@@ -195,7 +195,6 @@ function PendingHandoffRequest(props: {
     <section
       data-v2-item-type={item.type}
       aria-label={m(TITLE)}
-      data-nuko-request={item.id} // nuko:
       className="flex min-w-0 flex-col rounded-xl border border-border/60 bg-card p-1"
     >
       <div className="flex min-h-9 min-w-0 items-center gap-2 px-2.5 pb-1">

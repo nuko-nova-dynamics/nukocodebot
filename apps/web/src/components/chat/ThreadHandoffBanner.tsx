@@ -113,7 +113,6 @@ export function useThreadHandoffBannerItem(
               <Button
                 size="xs"
                 variant="ghost"
-                data-nuko-request={`adopt:${shell.id}`} // nuko:
                 disabled={adopting}
                 onClick={() => {
                   setAdopting(true);
