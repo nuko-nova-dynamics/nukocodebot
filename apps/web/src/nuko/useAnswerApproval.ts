@@ -21,7 +21,10 @@ const DELIVERY_WATCH_MS = 15 * 60_000;
 export function useAnswerApproval(
   thread: ScopedThreadRef,
   requestId: RuntimeRequestId,
-  onUndelivered?: () => void,
+  on?: {
+    readonly answered: (decision: ProviderApprovalDecision) => void;
+    readonly undelivered: () => void;
+  },
 ): (decision: ProviderApprovalDecision) => Promise<boolean> {
   const gt = useGT();
   const navigate = useNavigate();
@@ -54,7 +57,7 @@ export function useAnswerApproval(
     });
     if (delivered) return;
     if (nukoApprovalDeliveryStatus(appAtomRegistry.get(atom), requestId) !== "failed") return;
-    onUndelivered?.();
+    on?.undelivered();
     tell(
       gt`Your answer did not reach the worker`,
       gt`It may still be waiting. Open the thread to check.`,
@@ -69,6 +72,7 @@ export function useAnswerApproval(
       tell(gt`Your answer may not have gone through`, gt`Open the thread to check, or try again.`);
       return false;
     }
+    on?.answered(decision);
     void watchDelivery();
     return true;
   };
