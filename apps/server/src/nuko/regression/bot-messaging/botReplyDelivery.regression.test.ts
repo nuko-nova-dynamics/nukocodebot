@@ -47,8 +47,6 @@ import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import { NukoLinkedBotReplyHolder, type NukoLinkedBotReply } from "../../botChat/linkedReply.ts";
 import { nukoDeliverBotReply, nukoStageBotReplies } from "../../botChat/replyToSender.ts";
-import { nukoOwner, setNukoOwner } from "../../owner.ts";
-import { TEST_OWNER } from "../../testOwner.ts";
 import {
   chief,
   peer,
@@ -870,30 +868,6 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
   });
 
   // Regression for #215
-  it.effect("#215 ends a worker's section where the Bot turns to the owner", () => {
-    const pushed: Array<string> = [];
-    const previousOwner = nukoOwner();
-    setNukoOwner(TEST_OWNER);
-    return withLinkedSender(
-      Effect.gen(function* () {
-        const { threads } = world({
-          messages: [
-            fromLinked(),
-            { ...fromOwner, id: "message-owner-steer" },
-            answer("**Launch film:** Use the second box.\n\nAlex, your account update is ready."),
-          ],
-        });
-        yield* reply(threads);
-        assert.deepStrictEqual(pushed, [
-          "SH Example Health's answer to your message:\n\n**Launch film:** Use the second box.",
-        ]);
-      }),
-      (linkedReply) => Effect.sync(() => void pushed.push(linkedReply.text)),
-      macThread,
-    ).pipe(Effect.ensuring(Effect.sync(() => setNukoOwner(previousOwner))));
-  });
-
-  // Regression for #215
   it.effect(
     "#215 gives the Bot's own worker, here or on a linked machine, its written answer once",
     () => {
@@ -934,6 +908,12 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
           yield* reply(forAlex.threads);
           assert.deepStrictEqual([...alreadySent.sent, ...unwritten.sent, ...forAlex.sent], []);
           yield* reply(world({ messages: there, ...sentIt(macThread, mac) }).threads);
+          const shared = "**Launch film:** Use the second box.\n\n- Alex, your account is ready.";
+          for (const other of [
+            { ...fromOwner, id: "message-owner-steer" },
+            fromBot(chief, { id: "message-chief-steer" }),
+          ])
+            yield* reply(world({ messages: [fromLinked(), other, answer(shared)] }).threads);
           yield* reply(world({ messages: [fromLinked()] }).threads);
           assert.strictEqual(pushed.length, 1);
         }),

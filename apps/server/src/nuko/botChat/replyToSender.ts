@@ -285,7 +285,6 @@ function repliesByRequest(
         lines.push(raw);
         continue;
       }
-      if (target && line.startsWith(`${ownerWords().name.toLowerCase()},`)) flush();
       // A direct address at the end of the opening sentence ("Here's why, Bot.")
       // can introduce a section. A list starting with "Bot, ..." cannot.
       const address = /^[^.!?]*, ([^,.!?]+)[.!?]/u.exec(line)?.[1];
@@ -669,7 +668,15 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       const answered = textFor(asker, reply, progress);
       // The Bot's own worker needs only a written answer the Bot did not already send it: the Bot
       // often sends the answer and then writes a summary of it, which would tell the worker twice.
-      const nothingNew = reply === undefined || sentToAsker(asker).length > 0;
+      // An answer to several askers can hold the owner's words, so a worker that shared it gets none.
+      const nothingNew =
+        reply === undefined ||
+        sentToAsker(asker).length > 0 ||
+        messages.some(
+          (message) =>
+            message.role === "user" &&
+            !(isHandoff(bot.id, message) && askerOf(message).key === asker.key),
+        );
       if (asker.environmentId !== undefined)
         return yield* deliverLinked(asker, answered, nothingNew);
       const recipientId = asker.threadId;
