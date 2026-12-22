@@ -1015,7 +1015,7 @@ const reviewStage = Effect.fn("DayReview.stage")(function* (input: DayReviewInpu
     (input.botStandingRules ?? "").trim() === "" || input.computeDeadlineMs === undefined
       ? 0
       : OWN_REVIEW_TIME_CAP_MS;
-  const [reviewed, notRead] = yield* Effect.all(
+  const [reviewed, corrections] = yield* Effect.all(
     [
       computeDayReview(
         input.computeDeadlineMs === undefined
@@ -1023,11 +1023,15 @@ const reviewStage = Effect.fn("DayReview.stage")(function* (input: DayReviewInpu
           : { ...input, computeDeadlineMs: input.computeDeadlineMs - ownReserveMs },
         previous,
       ),
-      correctionsNotRead(input, previous),
+      correctionsStage(input, previous),
     ],
     { concurrency: 2 },
   );
-  const computed = { ...reviewed, notChecked: [...notRead, ...reviewed.notChecked] };
+  const computed = {
+    ...reviewed,
+    calls: [...reviewed.calls, ...corrections.calls],
+    notChecked: [...corrections.notChecked, ...reviewed.notChecked],
+  };
   if (computed.status !== "failed" && computed.status !== "timed_out") {
     yield* saveDayReview(input.sql, {
       ...computed,
@@ -1044,7 +1048,7 @@ const reviewStage = Effect.fn("DayReview.stage")(function* (input: DayReviewInpu
 
 const CORRECTIONS_TIME_CAP_MS = 150_000;
 
-const correctionsNotRead = Effect.fn("DayReview.corrections")(function* (
+const correctionsStage = Effect.fn("DayReview.corrections")(function* (
   input: DayReviewInput,
   previous: DayReviewRecord | null,
 ) {
@@ -1052,6 +1056,7 @@ const correctionsNotRead = Effect.fn("DayReview.corrections")(function* (
     input.computeDeadlineMs === undefined
       ? CORRECTIONS_TIME_CAP_MS
       : input.computeDeadlineMs - (yield* Clock.currentTimeMillis);
+  const calls: Array<DayReviewCall> = [];
   const outcome = yield* readOwnerCorrections({
     sql: input.sql,
     windowStart: reviewWindowStart(input, previous),
@@ -1060,15 +1065,23 @@ const correctionsNotRead = Effect.fn("DayReview.corrections")(function* (
     primary: input.primary,
     fallback: input.fallback,
     generate: input.generate,
+    machine: machineLabel(input.machine),
+    onCall: (call) => calls.push(call),
   }).pipe(
     Effect.timeoutOption(Math.max(0, Math.min(CORRECTIONS_TIME_CAP_MS, remainingMs))),
     Effect.exit,
   );
-  if (outcome._tag === "Failure")
-    return [`not checked: ${ownerWords().possessive} corrections: ${errorText(outcome.cause)}`];
-  return Option.isSome(outcome.value)
-    ? []
-    : [`not checked: ${ownerWords().possessive} corrections: the time ran out`];
+  const problem =
+    outcome._tag === "Failure"
+      ? errorText(outcome.cause)
+      : Option.isNone(outcome.value)
+        ? "the time ran out"
+        : null;
+  return {
+    calls,
+    notChecked:
+      problem === null ? [] : [`not checked: ${ownerWords().possessive} corrections: ${problem}`],
+  };
 });
 
 /** What saving a stage's outcome needs, known before the stage starts. */
@@ -1111,7 +1124,13 @@ export const runDayReviewStage = (input: DayReviewInput): Effect.Effect<string> 
   reviewStage(input).pipe(
     Effect.catchCause((cause) => recordStageFailure(input, errorText(cause))),
     Effect.flatMap((section) =>
-      withOwnCorrections(input.sql, input.botThreadId, ownerDayKey(input.startedAt), section),
+      withOwnCorrections(
+        input.sql,
+        input.botThreadId,
+        ownerDayKey(input.startedAt),
+        section,
+        DAY_REVIEW_SECTION_MAX_CHARS,
+      ),
     ),
   );
 

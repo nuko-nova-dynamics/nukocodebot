@@ -13,9 +13,15 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { addMemoryControlRule, resetMemoryControlStoreForTest } from "../memory/controlRules.ts";
 import { setNukoOwner } from "../owner.ts";
 import { TEST_OWNER } from "../testOwner.ts";
-import { type DayReviewInput, runDayReviewStage } from "./dayReview.ts";
+import { withOwnCorrections } from "./corrections.ts";
+import {
+  DAY_REVIEW_SECTION_MAX_CHARS,
+  type DayReviewInput,
+  runDayReviewStage,
+} from "./dayReview.ts";
 import type { DayReviewGenerate } from "./model.ts";
 import { findDayReview } from "./store.ts";
 
@@ -61,11 +67,12 @@ type Said = { readonly owner: string; readonly kind: string; readonly quote?: st
 
 const reads = (...passes: ReadonlyArray<ReadonlyArray<Said & { readonly sure: number }>>) => {
   const asked: Array<string> = [];
-  const generate: DayReviewGenerate = ({ prompt }) =>
+  const generate: DayReviewGenerate = ({ prompt, onUsage }) =>
     Effect.sync(() => {
       if (!prompt.startsWith("[Corrections, from Nuko]")) return { findings: [] };
       const pass = passes[Math.min(asked.length, passes.length - 1)]!;
       asked.push(prompt);
+      onUsage({ inputTokens: 100, outputTokens: 7 });
       return {
         findings: pass.flatMap(({ owner, kind, quote, sure }) => {
           const line = prompt.split("\n").find((entry) => entry.includes(`"owner":"${owner}`));
@@ -157,6 +164,14 @@ it.effect(
           `Alex corrected you (asked for something already settled): "${ANSWERED}"`,
         );
         assert.notInclude(own, "you never told me it finished");
+        const saved = yield* findDayReview(yield* SqlClient.SqlClient, "occ:bot:a");
+        assert.deepEqual(
+          saved?.calls.map((call) => [call.inputTokens, call.outputTokens, call.findings]),
+          [
+            [100, 7, 3],
+            [100, 7, 3],
+          ],
+        );
       }),
     ),
 );
@@ -256,6 +271,59 @@ it.effect("reads the oldest messages first on a full night and the rest the nigh
       assert.deepEqual(yield* bots, ["bot:a"]);
       yield* review("bot:a", generate, 18);
       assert.deepEqual(yield* bots, ["bot:a", "bot:b"]);
+    }),
+  ),
+);
+
+it.effect("never reads what was off the record or forgotten, nor the Bot's reply to it", () =>
+  run(
+    Effect.gen(function* () {
+      yield* chat("bot:a", [
+        ["owner", "off the record: you keep asking about the marina deal"],
+        ["bot", "Understood, nothing about the harbor gets saved."],
+        ["owner", ANSWERED],
+        ["owner", "you brought up the lighthouse party again"],
+      ]);
+      yield* addMemoryControlRule({
+        botThreadId: ThreadId.make("bot:a"),
+        mode: "forget",
+        claim: "lighthouse party",
+      });
+      const { generate, asked } = reads([{ owner: ANSWERED, kind: "asked_again", sure: 90 }]);
+      yield* review("bot:a", generate);
+      const read = asked.join("\n");
+      assert.include(read, ANSWERED);
+      for (const hidden of ["marina", "harbor", "lighthouse"]) assert.notInclude(read, hidden);
+    }).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
+  ),
+);
+
+it.effect("keeps the section within its limit, corrections before other findings", () =>
+  run(
+    Effect.gen(function* () {
+      const said = Array.from({ length: 9 }, (_, index) => `${index} ${AGAIN} `.padEnd(400, "x"));
+      yield* chat(
+        "bot:a",
+        said.map((text) => ["owner", text] as const),
+      );
+      const { generate } = reads(
+        said.map((owner) => ({ owner, kind: "asked_again", quote: owner.slice(0, 390), sure: 90 })),
+      );
+      yield* review("bot:a", generate);
+      const findings = Array.from({ length: 30 }, (_, index) =>
+        `- [2] finding ${index} `.padEnd(120, "y"),
+      );
+      const section = yield* withOwnCorrections(
+        yield* SqlClient.SqlClient,
+        "bot:a",
+        "2026-12-17",
+        `head\n\n${findings.join("\n")}`,
+        DAY_REVIEW_SECTION_MAX_CHARS,
+      );
+      assert.isAtMost(section.length, DAY_REVIEW_SECTION_MAX_CHARS);
+      assert.lengthOf(section.match(/Alex corrected you/gu) ?? [], 8);
+      assert.include(section, findings[0]!);
+      assert.isTrue(section.endsWith("y\n…and more findings."));
     }),
   ),
 );

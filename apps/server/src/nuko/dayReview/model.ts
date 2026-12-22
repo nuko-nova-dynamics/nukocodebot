@@ -769,6 +769,30 @@ const errorText = (error: TextGenerationError) =>
     ? "[withheld: it held a secret]"
     : clip(maskSecretsIn(error.detail).text.replace(/\s+/gu, " ").trim(), 300);
 
+export const dayReviewCall = ({
+  selection,
+  usage,
+  failure,
+  ...call
+}: Pick<
+  DayReviewCall,
+  "chunk" | "machine" | "fallback" | "inputChars" | "durationMs" | "findings"
+> & {
+  readonly selection: ModelSelection;
+  readonly usage: TextGenerationUsage;
+  readonly failure: TextGenerationError | null;
+}): DayReviewCall => ({
+  ...call,
+  instanceId: selection.instanceId,
+  model: selection.model,
+  variant: selectionVariant(selection),
+  inputTokens: usage.inputTokens ?? null,
+  outputTokens: usage.outputTokens ?? null,
+  reasoningTokens: usage.reasoningTokens ?? null,
+  costUsd: usage.costUsd ?? null,
+  error: failure === null ? null : errorText(failure),
+});
+
 export interface DayReviewModelPassInput {
   readonly plan: DayReviewChunkPlan;
   readonly machines: ReadonlyArray<DayReviewMachine>;
@@ -858,22 +882,17 @@ export const runDayReviewModelPass = Effect.fn("DayReview.modelPass")(function* 
             ];
           })
         : [];
-    const call: DayReviewCall = {
+    const call = dayReviewCall({
       chunk: chunk.index,
       machine: chunk.machine,
-      instanceId: selection.instanceId,
-      model: selection.model,
-      variant: selectionVariant(selection),
+      selection,
       fallback: isFallback,
       inputChars: prompt.length,
-      inputTokens: usage.inputTokens ?? null,
-      outputTokens: usage.outputTokens ?? null,
-      reasoningTokens: usage.reasoningTokens ?? null,
-      costUsd: usage.costUsd ?? null,
+      usage,
       durationMs,
       findings: findings.length,
-      error: result._tag === "Failure" ? errorText(result.failure) : null,
-    };
+      failure: result._tag === "Failure" ? result.failure : null,
+    });
     input.onCall(call, findings);
     return call.error === null ? ("ok" as const) : ("failed" as const);
   });
