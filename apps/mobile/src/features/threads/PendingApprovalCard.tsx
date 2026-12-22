@@ -136,6 +136,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
       {warning ? (
         <Text className="font-sans text-xs leading-normal text-warning-foreground">{warning}</Text>
       ) : null}
+      {/* nuko: dimmed while another request was just answered */}
       <View className={cn("gap-2", guard.dimmed)}>
         {options
           .filter((option) => option.scope !== "project" || canRememberApproval)

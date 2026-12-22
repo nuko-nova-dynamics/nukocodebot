@@ -1713,7 +1713,7 @@ function ThreadDetailBody(
             }
             return (
               props.respondingApprovalId === null &&
-              (await declinePendingApprovals(approvalsToDecline, decline)) &&
+              (await declinePendingApprovals(approvalsToDecline, decline)) && // nuko:
               !scope.aborted &&
               // A draft edited or pasted into during the decline isn't what the user sent.
               stillSendable?.() !== false &&
