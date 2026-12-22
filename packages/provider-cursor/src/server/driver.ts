@@ -218,6 +218,7 @@ export const CursorDriver: ProviderDriver<
     });
     const textGeneration = yield* makeLazyProviderTextGeneration({
       driver: DRIVER_KIND,
+      nukoIsolation: "toolFree", // nuko:
       load: Effect.promise(() => import("./textGeneration.ts")).pipe(
         Effect.flatMap(({ makeCursorTextGeneration }) =>
           makeCursorTextGeneration(

@@ -48,6 +48,10 @@
       "types": "./src/zip/zipErrorMessages.ts",
       "default": "./src/zip/zipErrorMessages.ts"
     },
+    "./zip/tree": {
+      "types": "./src/zip/zipTree.ts",
+      "default": "./src/zip/zipTree.ts"
+    },
     "./project-entry-path": {
       "types": "./src/projectEntryPath.ts",
       "default": "./src/projectEntryPath.ts"
@@ -328,6 +332,10 @@
       "types": "./src/state/auth.ts",
       "default": "./src/state/auth.ts"
     },
+    "./state/asset-image-cache-key": {
+      "types": "./src/state/assetImageCacheKey.ts",
+      "default": "./src/state/assetImageCacheKey.ts"
+    },
     "./state/assets": {
       "types": "./src/state/assets.ts",
       "default": "./src/state/assets.ts"
@@ -395,6 +403,10 @@
     "./state/models": {
       "types": "./src/state/models.ts",
       "default": "./src/state/models.ts"
+    },
+    "./state/new-thread-project": {
+      "types": "./src/state/newThreadProject.ts",
+      "default": "./src/state/newThreadProject.ts"
     },
     "./state/orchestration": {
       "types": "./src/state/orchestration.ts",
@@ -996,6 +1008,10 @@
       "types": "./src/nuko/botRoster.ts",
       "default": "./src/nuko/botRoster.ts"
     },
+    "./nuko/worker-outcome": {
+      "types": "./src/nuko/workerOutcome.ts",
+      "default": "./src/nuko/workerOutcome.ts"
+    },
     "./nuko/bot-failure": {
       "types": "./src/nuko/botFailure.ts",
       "default": "./src/nuko/botFailure.ts"
@@ -1011,6 +1027,10 @@
     "./nuko/bot-peer-chat": {
       "types": "./src/nuko/botPeerChat.ts",
       "default": "./src/nuko/botPeerChat.ts"
+    },
+    "./nuko/answer-guard": {
+      "types": "./src/nuko/answerGuard.ts",
+      "default": "./src/nuko/answerGuard.ts"
     },
     "./nuko/composer-typing": {
       "types": "./src/nuko/composerTyping.ts",

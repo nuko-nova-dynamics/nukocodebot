@@ -1,4 +1,9 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  nukoWorkerFailureReason,
+  nukoWorkerOutcome,
+  type NukoWorkerOutcome,
+} from "@t3tools/client-runtime/nuko/worker-outcome";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { type BotGroups, botWorkersBoard } from "@t3tools/client-runtime/state/thread-grouping";
 import { nukoBotLatestLine, type ScopedThreadRef } from "@t3tools/contracts";
@@ -15,12 +20,13 @@ export type HomeFeedEvent<T> =
       readonly opens: ScopedThreadRef;
     }
   | {
-      readonly kind: "finished" | "started";
+      readonly kind: NukoWorkerOutcome | "started";
       readonly key: string;
       readonly at: string;
       readonly bot: T;
       /** The worker's thread title. */
       readonly text: string;
+      readonly reason?: string;
       readonly opens: ScopedThreadRef;
     };
 
@@ -32,7 +38,7 @@ const validTime = (value: string | null | undefined): value is string =>
 
 /**
  * What the Bots did lately, newest first, from the thread shells this client already holds: each
- * Bot's latest message to the user, and each worker that finished or started. Nothing is fetched
+ * Bot's latest message to the user, and each worker that started or ended, and how it ended. Nothing is fetched
  * for it.
  */
 export function buildHomeFeed<T extends EnvironmentThreadShell>(
@@ -58,12 +64,14 @@ export function buildHomeFeed<T extends EnvironmentThreadShell>(
     for (const worker of board.done) {
       const at = worker.latestRun?.completedAt ?? worker.updatedAt;
       if (!validTime(at)) continue;
+      const reason = nukoWorkerFailureReason(worker);
       events.push({
-        kind: "finished",
-        key: `finished:${worker.environmentId}:${worker.id}`,
+        kind: nukoWorkerOutcome(worker),
+        key: `ended:${worker.environmentId}:${worker.id}`,
         at,
         bot,
         text: worker.title,
+        ...(reason === null ? {} : { reason }),
         opens: scopeThreadRef(worker.environmentId, worker.id),
       });
     }

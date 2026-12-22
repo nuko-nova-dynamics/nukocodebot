@@ -41,7 +41,15 @@ import { cn } from "../../../lib/cn";
 import { scopedThreadKey } from "../../../lib/scopedEntities";
 import { useEnvironmentQuery } from "../../../state/query";
 import { useAtomCommand } from "../../../state/use-atom-command";
+import { useAnswerGuard } from "../useAnswerGuard";
 import { botChatEnvironment } from "./botChatState";
+import {
+  changeDraftWork,
+  clearDraftWork,
+  nextDraftFileKey,
+  settleDraftFile,
+  useDraftWork,
+} from "./draftWork";
 import {
   removePersistedComposerAttachmentFile,
   type DraftComposerAttachment,
@@ -90,9 +98,10 @@ function DraftBody(props: {
   readonly body: string;
   readonly muted: boolean;
   readonly placement: NukoDraftCardPlacement;
+  readonly whole: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const long = props.placement === "feed" && isLongBody(props.body);
+  const long = props.placement === "feed" && !props.whole && isLongBody(props.body);
   return (
     <View className="gap-1">
       <View className="rounded-xl bg-subtle px-3 py-2">
@@ -157,7 +166,9 @@ function DraftEditorSheet(props: {
   const gt = useGT();
   const insets = useSafeAreaInsets();
   const email = props.draft.kind === "email";
-  const [pending, setPending] = useState({ to: "", cc: "", bcc: "" });
+  const { recipients: pending } = useDraftWork(props.questionId);
+  const setPending = (recipients: typeof pending) =>
+    changeDraftWork(props.questionId, () => ({ recipients }));
   const [unparsed, setUnparsed] = useState<string | null>(null);
   /** Typed recipients become chips on Done; text that is not an address keeps the sheet open. */
   const done = () => {
@@ -264,7 +275,7 @@ function DraftEditorSheet(props: {
                 pending={pending}
                 onPendingChange={(field, text) => {
                   setUnparsed(null);
-                  setPending((current) => ({ ...current, [field]: text }));
+                  setPending({ ...pending, [field]: text });
                 }}
                 onAddFiles={props.onAddFiles}
                 onRemoveFile={props.onRemoveFile}
@@ -484,9 +495,11 @@ function DeliveryLine(props: {
   readonly view: Extract<NukoDraftCardView, { delivery: unknown }>;
   readonly canOperate: boolean;
   readonly busy: boolean;
-  readonly onSendAgain: () => void;
+  readonly guard: ReturnType<typeof useAnswerGuard>;
+  readonly onSendAgain: () => Promise<unknown>;
+  readonly onDismiss: () => Promise<unknown>;
 }) {
-  const { view } = props;
+  const { view, guard } = props;
   const waiting = view.delivery === "waiting";
   // One sentence each, so every state translates whole. Approved, not Sent: the Bot sends it, and
   // the mail service may still refuse it.
@@ -547,7 +560,7 @@ function DeliveryLine(props: {
     );
   }
   return (
-    <View className="flex-row items-center gap-3 px-1 pt-0.5">
+    <View className={cn("flex-row items-center gap-3 px-1 pt-0.5", guard.dimmed)}>
       <Text className="min-w-0 flex-1 font-sans text-xs text-warning-foreground">
         <T context="a Bot's draft card: the owner's Send or Discard did not reach the Bot">
           Your answer did not reach the Bot.
@@ -557,12 +570,27 @@ function DeliveryLine(props: {
         accessibilityRole="button"
         accessibilityState={{ disabled: !props.canOperate || props.busy }}
         disabled={!props.canOperate || props.busy}
-        onPress={props.onSendAgain}
+        accessibilityHint={guard.hint}
+        onPress={() => guard.press(props.onSendAgain)}
         className="min-h-11 justify-center rounded-xl px-3 active:bg-subtle"
       >
         <Text className="font-t3-bold text-[13px] text-foreground">
           <T context="button on a Bot's draft card: send the owner's same answer to the Bot again">
             Send again
+          </T>
+        </Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ disabled: !props.canOperate || props.busy }}
+        disabled={!props.canOperate || props.busy}
+        accessibilityHint={guard.hint}
+        onPress={() => guard.press(props.onDismiss)}
+        className="min-h-11 justify-center rounded-xl px-3 active:bg-subtle"
+      >
+        <Text className="font-t3-bold text-[13px] text-foreground-muted">
+          <T context="button on a Bot's draft card whose answer did not reach the Bot: clear the card">
+            Dismiss
           </T>
         </Text>
       </Pressable>
@@ -630,6 +658,7 @@ export function NukoDraftCard(props: {
   readonly draft: NukoBotDraft;
   /** Above the message box: the room the stack of cards has there. */
   readonly composerMaxHeight?: DerivedValue<number>;
+  readonly wholeBody?: boolean;
 }) {
   const gt = useGT();
   const placement: NukoDraftCardPlacement =
@@ -657,20 +686,22 @@ export function NukoDraftCard(props: {
   const view = nukoDraftCardView(question, draft);
   const answer = useAtomCommand(botChatEnvironment.answerQuestion, { label: "draft answer" });
   const retry = useAtomCommand(botChatEnvironment.retryAnswer, { label: "draft answer retry" });
+  const dismiss = useAtomCommand(botChatEnvironment.dismissQuestion, { label: "draft dismiss" });
   const sendReply = useAtomCommand(botChatEnvironment.replyToQuestion, { label: "draft reply" });
   const canOperate = useAtomValue(
     botChatEnvironment.answerQuestion.permissionAtom(props.environmentId),
   );
   // Null until the owner edits: the card shows, and Send sends, the draft as it stands, even when the
   // stored draft arrives after the card first drew.
-  const [edited, setEdited] = useState<NukoDraftEdit | null>(null);
+  const { questionId } = props;
+  const { edit: edited, files: changedFiles, reply: replyText } = useDraftWork(questionId);
+  const setEdited = (next: NukoDraftEdit) => changeDraftWork(questionId, () => ({ edit: next }));
+  const setFiles = (
+    change: (current: ReadonlyArray<NukoDraftCardFile> | null) => ReadonlyArray<NukoDraftCardFile>,
+  ) => changeDraftWork(questionId, (current) => ({ files: change(current.files) }));
+  const setReplyText = (reply: string) => changeDraftWork(questionId, () => ({ reply }));
   const baseEdit = edited ?? nukoDraftEditOf(draft);
-  // Null until the owner adds or removes one: until then the files are the Bot's.
-  const [changedFiles, setFiles] = useState<ReadonlyArray<NukoDraftCardFile> | null>(null);
   const files = changedFiles ?? botFiles(draft);
-  const added = useRef(0);
-  /** Pastes the owner removed before their images were in. */
-  const removedPastes = useRef(new Set<string>());
   const edit: NukoDraftEdit =
     baseEdit.mail === undefined
       ? baseEdit
@@ -690,16 +721,22 @@ export function NukoDraftCard(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [replying, setReplying] = useState(false);
-  const [replyText, setReplyText] = useState("");
   const [replyError, setReplyError] = useState<string | null>(null);
   const [replied, setReplied] = useState(false);
   const open = view.status === "open";
   const block = nukoDraftSendBlock(draft, edit);
+  const guard = useAnswerGuard(
+    questionId,
+    open || ("delivery" in view && view.delivery === "failed"),
+  );
 
+  const answering = useRef(false);
   const reply = (picked: NukoBotQuestionAnswer) => {
+    if (answering.current) return;
+    answering.current = true;
     setBusy(true);
     setError(null);
-    void answer({
+    return answer({
       environmentId: props.environmentId,
       input: {
         threadId: props.botThreadId,
@@ -711,6 +748,7 @@ export function NukoDraftCard(props: {
       .then((result) => {
         const accepted = result._tag === "Success" && result.value.accepted;
         if (accepted) {
+          clearDraftWork(questionId);
           clearNukoAnswerChoice(
             scopedThreadKey(props.environmentId, props.botThreadId),
             props.questionId,
@@ -727,8 +765,12 @@ export function NukoDraftCard(props: {
             ? Haptics.NotificationFeedbackType.Success
             : Haptics.NotificationFeedbackType.Error,
         );
+        return accepted;
       })
-      .finally(() => setBusy(false));
+      .finally(() => {
+        answering.current = false;
+        setBusy(false);
+      });
   };
   const addFiles = (
     picked: ReadonlyArray<DraftComposerAttachment>,
@@ -749,10 +791,7 @@ export function NukoDraftCard(props: {
     ];
     setError(problems.length === 0 ? null : problems.join(" "));
     const kept = picked.filter((file) => !oversized.includes(file));
-    const entries = kept.map((file) => {
-      added.current += 1;
-      return { key: `local-${added.current}`, file };
-    });
+    const entries = kept.map((file) => ({ key: nextDraftFileKey(), file }));
     setFiles((current) => [
       ...(current ?? botFiles(draft)),
       ...entries.map(({ key, file }) => ({
@@ -766,32 +805,27 @@ export function NukoDraftCard(props: {
       void uploadDraftAttachment(props.environmentId, file).then((attachmentId) => {
         // The server holds the upload now; a failed one is picked again.
         releaseLocalCopy(file);
-        setFiles((current) =>
-          (current ?? []).map((entry) =>
-            entry.key !== key
-              ? entry
-              : attachmentId === null
-                ? { key, status: "failed", name: file.name, sizeBytes: file.sizeBytes ?? 0 }
-                : {
-                    key,
-                    status: "ready",
-                    attachment: {
-                      name: file.name,
-                      mimeType: file.mimeType,
-                      ...(file.sizeBytes === undefined ? {} : { sizeBytes: file.sizeBytes }),
-                      file: { type: "nuko", attachmentId },
-                    },
-                  },
-          ),
-        );
+        settleDraftFile(questionId, key, [
+          attachmentId === null
+            ? { key, status: "failed", name: file.name, sizeBytes: file.sizeBytes ?? 0 }
+            : {
+                key,
+                status: "ready",
+                attachment: {
+                  name: file.name,
+                  mimeType: file.mimeType,
+                  ...(file.sizeBytes === undefined ? {} : { sizeBytes: file.sizeBytes }),
+                  file: { type: "nuko", attachmentId },
+                },
+              },
+        ]);
       });
     }
   };
   /** A paste shows at once as a file in progress, so Send waits until its images are in. */
   const addPasted = (converting: Promise<PastedImages>) => {
     if (draft.mail === undefined) return;
-    added.current += 1;
-    const key = `paste-${added.current}`;
+    const key = nextDraftFileKey();
     const name = gt({ context: "a Bot's email draft card: an image being pasted" })`Pasted image`;
     setFiles((current) => [
       ...(current ?? botFiles(draft)),
@@ -799,11 +833,10 @@ export function NukoDraftCard(props: {
     ]);
     const settle = (result: PastedImages) => {
       // Removed while it converted: it does not join, and its copies go.
-      if (removedPastes.current.delete(key)) {
+      if (!settleDraftFile(questionId, key, [])) {
         result.attachments.forEach(releaseLocalCopy);
         return;
       }
-      setFiles((current) => (current ?? []).filter((file) => file.key !== key));
       addFiles(result.attachments, result.error);
     };
     void converting.then(settle, (cause: unknown) =>
@@ -819,7 +852,6 @@ export function NukoDraftCard(props: {
     );
   };
   const removeFile = (key: string) => {
-    if (key.startsWith("paste-")) removedPastes.current.add(key);
     setFiles((current) => (current ?? botFiles(draft)).filter((file) => file.key !== key));
   };
   const submitReply = () => {
@@ -827,7 +859,7 @@ export function NukoDraftCard(props: {
     if (text === "" || busy) return;
     setBusy(true);
     setReplyError(null);
-    void sendReply({
+    return sendReply({
       environmentId: props.environmentId,
       input: { threadId: props.botThreadId, questionId: props.questionId, text, client: CLIENT },
     })
@@ -847,15 +879,33 @@ export function NukoDraftCard(props: {
         void Haptics.notificationAsync(
           sent ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Error,
         );
+        return sent;
       })
       .finally(() => setBusy(false));
   };
   const sendAgain = () => {
     setBusy(true);
-    void retry({
+    return retry({
       environmentId: props.environmentId,
       input: { threadId: props.botThreadId, questionId: props.questionId },
     }).finally(() => setBusy(false));
+  };
+
+  const dismissCard = () => {
+    setBusy(true);
+    return dismiss({
+      environmentId: props.environmentId,
+      input: { threadId: props.botThreadId, questionId },
+    })
+      .then((result) => {
+        const ok = result._tag === "Success";
+        if (ok) clearDraftWork(questionId);
+        void Haptics.notificationAsync(
+          ok ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Error,
+        );
+        return ok;
+      })
+      .finally(() => setBusy(false));
   };
 
   const email = draft.kind === "email";
@@ -940,7 +990,12 @@ export function NukoDraftCard(props: {
             </View>
           )}
         </View>
-        <DraftBody body={shown.body} muted={struck} placement={placement} />
+        <DraftBody
+          body={shown.body}
+          muted={struck}
+          placement={placement}
+          whole={props.wholeBody === true}
+        />
         {shown.mail === undefined ? null : <DraftFileList files={shownFiles} />}
       </DraftPreview>
       <View
@@ -983,16 +1038,20 @@ export function NukoDraftCard(props: {
               className={cn(
                 "flex-row items-center justify-end gap-2",
                 placement === "feed" && "flex-wrap",
+                guard.dimmed,
               )}
             >
               <Pressable
                 accessibilityRole="button"
                 accessibilityState={{ disabled: !canOperate || busy }}
                 disabled={!canOperate || busy}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setEditing(true);
-                }}
+                accessibilityHint={guard.hint}
+                onPress={() =>
+                  guard.press(() => {
+                    void Haptics.selectionAsync();
+                    setEditing(true);
+                  })
+                }
                 className={cn(
                   "mr-auto min-h-11 shrink flex-row items-center gap-1.5 rounded-xl px-3 active:bg-subtle",
                   (!canOperate || busy) && "opacity-40",
@@ -1014,11 +1073,14 @@ export function NukoDraftCard(props: {
                 accessibilityRole="button"
                 accessibilityState={{ disabled: !canOperate || busy }}
                 disabled={!canOperate || busy}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setReplyError(null);
-                  setReplying(true);
-                }}
+                accessibilityHint={guard.hint}
+                onPress={() =>
+                  guard.press(() => {
+                    void Haptics.selectionAsync();
+                    setReplyError(null);
+                    setReplying(true);
+                  })
+                }
                 className={cn(
                   "min-h-11 shrink justify-center rounded-xl px-3 active:bg-subtle",
                   (!canOperate || busy) && "opacity-40",
@@ -1034,7 +1096,8 @@ export function NukoDraftCard(props: {
                 accessibilityRole="button"
                 accessibilityState={{ disabled: !canOperate || busy }}
                 disabled={!canOperate || busy}
-                onPress={() => reply(NUKO_DRAFT_DISCARD_ANSWER)}
+                accessibilityHint={guard.hint}
+                onPress={() => guard.press(() => reply(NUKO_DRAFT_DISCARD_ANSWER))}
                 className={cn(
                   "min-h-11 shrink justify-center rounded-xl px-3 active:bg-subtle",
                   (!canOperate || busy) && "opacity-40",
@@ -1050,9 +1113,10 @@ export function NukoDraftCard(props: {
                 accessibilityRole="button"
                 accessibilityState={{ disabled: sendDisabled }}
                 disabled={sendDisabled}
-                onPress={() => reply(nukoDraftSendAnswer(draft, edit))}
+                accessibilityHint={guard.hint}
+                onPress={() => guard.press(() => reply(nukoDraftSendAnswer(draft, edit)))}
                 className={cn(
-                  "min-h-11 shrink justify-center rounded-xl bg-primary px-4 active:opacity-70",
+                  "ms-3 min-h-11 shrink justify-center rounded-xl bg-primary px-4 active:opacity-70",
                   sendDisabled && "opacity-40",
                 )}
               >
@@ -1088,7 +1152,7 @@ export function NukoDraftCard(props: {
               error={replyError}
               text={replyText}
               onChangeText={setReplyText}
-              onSend={submitReply}
+              onSend={() => guard.press(submitReply)}
               onClose={() => setReplying(false)}
             />
           </>
@@ -1113,7 +1177,14 @@ export function NukoDraftCard(props: {
                 {view.text}
               </Text>
             ) : null}
-            <DeliveryLine view={view} canOperate={canOperate} busy={busy} onSendAgain={sendAgain} />
+            <DeliveryLine
+              view={view}
+              canOperate={canOperate}
+              busy={busy}
+              guard={guard}
+              onSendAgain={sendAgain}
+              onDismiss={dismissCard}
+            />
           </>
         )}
       </View>

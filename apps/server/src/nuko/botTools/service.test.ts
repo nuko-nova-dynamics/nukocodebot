@@ -428,6 +428,46 @@ it.effect("gives a Bot its home project's skills as they change, and only offers
   ),
 );
 
+it.effect("leaves other machines' Nuko servers out of a Bot's session, and out of no other's", () =>
+  withService((service) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureRoutineTables(sql);
+      yield* ensureMorningBriefTable(sql);
+      yield* ensureVoiceCheckTable(sql);
+      const fileSystem = yield* FileSystem.FileSystem;
+      const http = (url: string) => ({ type: "http", url, headers: { Authorization: "Bearer x" } });
+      yield* fileSystem.writeFileString(
+        `${yield* HostProcess.HomeDirectory}/.claude.json`,
+        JSON.stringify({
+          mcpServers: {
+            "nuko-hopper": http("https://hopper.example:4773/mcp"),
+            "nuko-added-later": http("https://later.example:4773/mcp"),
+            "t3-oldmac": http("https://oldmac.example:4773/mcp"),
+            "t3-code": http("http://127.0.0.1:4773/mcp"),
+            "nuko-notes": { command: "notes-mcp" },
+            firecrawl: http("https://firecrawl.example/mcp"),
+          },
+        }),
+      );
+      const base = { ...EMPTY_MCP_PROVIDER_SESSION_TOOLS, disabledAgentMcpServers: ["off"] };
+      const off = (thread: OrchestrationV2AppThread) => {
+        others.set(thread.id, thread);
+        return service
+          .sessionTools(thread.id, base, claudeA)
+          .pipe(Effect.map((tools) => tools.disabledAgentMcpServers));
+      };
+      const machines = ["nuko-added-later", "nuko-hopper", "off", "t3-oldmac"];
+      assert.deepStrictEqual(yield* off(bot({})), machines);
+      assert.deepStrictEqual(yield* off(githubOnly), machines);
+      const picked = bot({ mcpServers: [{ name: "nuko-hopper", from: { kind: "machine" } }] });
+      assert.deepStrictEqual(yield* off(picked), ["nuko-added-later", "off", "t3-oldmac"]);
+      const worker = { ...bot({}), id: ThreadId.make("worker"), botConfig: undefined };
+      assert.deepStrictEqual(yield* off(worker as unknown as OrchestrationV2AppThread), ["off"]);
+    }),
+  ),
+);
+
 it.effect("blocks every home .mcp.json server, and passes a picked one only through Nuko", () =>
   withService((service) =>
     Effect.scoped(
