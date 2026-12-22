@@ -318,31 +318,31 @@ function ApprovalActions(props: ActionsProps & { loaded: boolean }) {
     approval.live &&
     props.loaded;
   const key = use(DeskDecisionContext);
-  const respond = useAnswerApproval(thread, requestId, () => {
-    if (key !== null) forgetDeskConfirmation(key);
-  });
-  const { busy, run } = useDeskDecision();
-  const answer = async (decision: ProviderApprovalDecision) => {
-    if (!canRespond) return;
-    const sent = run(() => respond(decision));
-    if (sent === null) return;
-    if (await sent)
+  const respond = useAnswerApproval(thread, requestId, {
+    answered: (decision) =>
       props.onResolved(
         decision === "accept"
           ? gt({ context: "an approval request was answered" })`Approved`
           : gt({ context: "an approval request was answered" })`Declined`,
-      );
+      ),
+    undelivered: () => {
+      if (key !== null) forgetDeskConfirmation(key);
+    },
+  });
+  const { busy, run } = useDeskDecision();
+  const answer = (decision: ProviderApprovalDecision) => {
+    if (canRespond) void run(() => respond(decision));
   };
   return (
     <ActionRow
       details={props.details}
       primary={
         approval.yes ? (
-          <DeskButton disabled={!canRespond || busy} onClick={() => void answer("accept")}>
+          <DeskButton disabled={!canRespond || busy} onClick={() => answer("accept")}>
             <T>Approve</T>
           </DeskButton>
         ) : (
-          <DeskButton disabled={!canRespond || busy} onClick={() => void answer("decline")}>
+          <DeskButton disabled={!canRespond || busy} onClick={() => answer("decline")}>
             <T>Decline</T>
           </DeskButton>
         )
@@ -352,7 +352,7 @@ function ApprovalActions(props: ActionsProps & { loaded: boolean }) {
           <DeskButton
             variant="ghost-muted"
             disabled={!canRespond || busy}
-            onClick={() => void answer("decline")}
+            onClick={() => answer("decline")}
           >
             <T>Decline</T>
           </DeskButton>

@@ -1652,6 +1652,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? "queue" // nuko: Send answers the card; Steer stays the alternate action
       : settings.followUpBehavior;
   const activePendingUserInput = pendingUserInputs[0] ?? null;
+  // nuko: Send answers this request, a worker's question or the Bot question the text is bound to
+  const nukoRequestSendAnswers =
+    activePendingUserInput?.requestId ??
+    (composerDraft.nukoAnswer?.kind === "question"
+      ? composerDraft.nukoAnswer.questionId
+      : undefined);
   const isChoiceOnlyPendingQuestion =
     activePendingProgress?.activeQuestion?.allowCustomAnswer === false;
   const showComposerTopDrawer = pendingUserInputs.length > 0;
@@ -5060,7 +5066,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerForm = (
     <form
       ref={composerFormRef}
-      data-nuko-request={activePendingUserInput?.requestId} // nuko:
+      data-nuko-request={nukoRequestSendAnswers} // nuko:
       onSubmit={submitComposerStable}
       onKeyDown={(event) => {
         if (
