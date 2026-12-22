@@ -882,15 +882,18 @@ export function make(
           ),
           Effect.ignoreCause({ log: true }),
         );
-      yield* record(text, resolvedScope);
-      for (const item of forgotten) {
-        if (item.text !== text) {
-          yield* record(item.text, parseScopedMemory(item.text).scope ?? resolvedScope);
+      const recordAll = Effect.gen(function* () {
+        yield* record(text, resolvedScope);
+        for (const item of forgotten) {
+          if (item.text !== text) {
+            yield* record(item.text, parseScopedMemory(item.text).scope ?? resolvedScope);
+          }
         }
-      }
+      });
+      yield* recordAll;
       if (copiesKept && forgotten.some((item) => item.text !== text)) {
         copiesKept = false;
-        yield* record(text, resolvedScope);
+        yield* recordAll;
       }
     }
     if (forgotten.length > 0 || !blockedByScopeAmbiguity) {

@@ -469,6 +469,32 @@ it.effect("does not mention copies when the engine's own line was the only one",
   ),
 );
 
+it.effect("mentions a kept copy that only the engine's wording matches", () =>
+  withStores(({ sql, held, forget }) =>
+    Effect.gen(function* () {
+      held.push("Deploy to staging.");
+      yield* addCase(sql, botId, "exact", recallCase("release", "Deploy to staging."));
+      yield* addCase(
+        sql,
+        botId,
+        "longer",
+        recallCase("release", "Deploy to staging before production."),
+      );
+
+      const receipt = yield* forget("deploy staging");
+
+      expect(receipt.forgotten).toHaveLength(1);
+      expect(yield* caseIds(sql)).toContain("longer");
+      expect(receipt.copyNotices).toHaveLength(1);
+      const rules = listActiveControlRules(botId, { modes: ["forget"] });
+      expect(rules.map(({ rawClaim }) => rawClaim)).toEqual([
+        "deploy staging",
+        "Deploy to staging.",
+      ]);
+    }),
+  ),
+);
+
 it.effect("marks an owner's correction as handled when only the copies could not be deleted", () =>
   withStores(({ sql, held, memory }) =>
     Effect.gen(function* () {
