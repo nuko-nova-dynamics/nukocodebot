@@ -357,6 +357,7 @@ import { NukoBotPresenceRow } from "../nuko/chat/NukoBotPresence"; // nuko:
 import { useNukoLoadTurnStart } from "../nuko/chat/useNukoLoadTurnStart"; // nuko:
 import { nukoBubbleMarkdown, nukoTintedBubble } from "../nuko/chat/bubbleTint"; // nuko:
 import { nukoBotRows } from "../nuko/chat/nukoBotRows"; // nuko:
+import { NUKO_FOLLOW_ASKS } from "../nuko/chat/followAsks"; // nuko:
 import { NukoBotBubble } from "../nuko/chat/NukoBotBubble"; // nuko:
 import { useNukoLayout } from "../nuko/layout/nukoLayout"; // nuko:
 import { nukoRowViewAmount, useNukoFeed } from "../nuko/chat/NukoMessageSeen"; // nuko:
@@ -5726,7 +5727,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             // A send with the keyboard open scrolls to the end once the keyboard has closed; following
             // the new row while it closes jumps the feed against the keyboard.
             maintainScrollAtEnd={
-              jumpReady || props.sendingWithKeyboard ? false : THREAD_FEED_MAINTAIN_SCROLL_AT_END
+              jumpReady || props.sendingWithKeyboard
+                ? false
+                : nukoAsksInChat // nuko: what a Bot asks is the footer, and stays in view as it grows
+                  ? NUKO_FOLLOW_ASKS
+                  : THREAD_FEED_MAINTAIN_SCROLL_AT_END
             }
             maintainScrollAtEndThreshold={THREAD_FEED_MAINTAIN_SCROLL_AT_END_THRESHOLD}
             maintainVisibleContentPosition

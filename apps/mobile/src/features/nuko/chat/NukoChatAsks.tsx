@@ -25,6 +25,7 @@ import { useNukoComposerQuoteTarget } from "./nukoComposerQuote";
 import { NukoAnswerOnItsWay } from "./NukoAnsweredQuestion";
 import { NukoOwnBubble } from "./NukoOwnBubble";
 import { NukoSaidLine } from "./NukoSaidLine";
+import { RoutineApprovalCard } from "../botChat/NukoBotActionRow";
 import { nukoShowRoutine } from "../routines/routineFocus";
 import { askWay } from "./askWay";
 import { askKey, useBotDesk } from "./useBotDesk";
@@ -97,23 +98,31 @@ function AskCard(props: {
           label={
             way.kind === "thread"
               ? gt`Open thread`
-              : way.kind !== "page"
+              : way.kind === "page"
                 ? gt({
+                    context: "button: open the page with a Bot's settings and tools",
+                  })`Open settings`
+                : gt({
                     context: "button: open the details of a step the user has to do",
                   })`Show the step`
-                : way.routineId === null
-                  ? gt({
-                      context: "button: open the page with a Bot's settings and tools",
-                    })`Open settings`
-                  : gt({
-                      context: "button: open one of a Bot's routines to approve it",
-                    })`Open routine`
           }
           onPress={() => {
             if (way.kind === "thread") props.onOpen(way.thread);
-            else if (way.kind === "page") nukoShowRoutine(threadOf(item.bot), way.routineId);
+            else if (way.kind === "page") nukoShowRoutine(threadOf(item.bot), null);
             else props.onStep();
           }}
+        />
+      </BotCard>
+    );
+  const routineId = item.routine?.id;
+  if (item.routine !== undefined && routineId !== undefined)
+    return (
+      <BotCard>
+        <RoutineApprovalCard
+          bare
+          environmentId={item.bot.environmentId}
+          event={{ routineId, title: item.routine.title, requestedAt: item.since }}
+          onOpen={() => nukoShowRoutine(threadOf(item.bot), routineId)}
         />
       </BotCard>
     );
@@ -357,7 +366,7 @@ export function NukoChatAsks(props: { readonly botRef: ScopedThreadRef }) {
             label={gt({
               context:
                 "button under a Bot's request: leave it for later and show the next thing this Bot needs",
-            })`Later, show the next of ${{ count: waiting.length }}`}
+            })`Later, show the next one`}
             onPress={skip}
           />
         </View>

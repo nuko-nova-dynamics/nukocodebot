@@ -32,6 +32,7 @@ import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { useOpenBotThread } from "../../bots/BotHeaderAvatar";
 import { alertOnFailure } from "../routines/routineFailure";
+import { useNukoLayout } from "../layout/nukoLayout";
 import { useAnswerGuard } from "../useAnswerGuard";
 import { nukoShowRoutine } from "../routines/routineFocus";
 import { routineEnvironment } from "../routines/routinesState";
@@ -114,12 +115,17 @@ function RoutineLine(props: {
 }
 
 /** A Bot's request to run a routine faster than hourly, with Allow and Not now. */
-function RoutineApprovalCard(props: {
+export function RoutineApprovalCard(props: {
   readonly environmentId: EnvironmentId;
-  readonly event: Extract<NukoBotChatEvent, { kind: "routine" }>;
+  readonly event: Pick<
+    Extract<NukoBotChatEvent, { kind: "routine" }>,
+    "routineId" | "title" | "requestId" | "requestedAt"
+  >;
   readonly onOpen: () => void;
+  readonly bare?: boolean;
 }) {
   const gt = useGT();
+  const asksInChat = useNukoLayout().layout === "conversations";
   const m = useMessages();
   const locale = useLocale();
   const live = useEnvironmentQuery(
@@ -138,6 +144,9 @@ function RoutineApprovalCard(props: {
     state.kind === "open",
   );
   if (live.data == null) return null;
+  if (asksInChat && state.kind === "open" && props.bare !== true) return null;
+  const bare = props.bare === true;
+  const size = bare ? "default" : "compact";
   const title = state.kind === "open" ? state.change.title : props.event.title;
   const answer = async (approve: boolean) => {
     setBusy(approve ? "allow" : "notNow");
@@ -167,17 +176,30 @@ function RoutineApprovalCard(props: {
             ? gt`Not now. It keeps its current settings.`
             : null;
   return (
-    <Card>
+    <Card bare={bare}>
       <Pressable accessibilityRole="button" onPress={props.onOpen}>
-        <CardTitle icon="calendar.badge.clock">
-          <T>
-            Run <Var>{title}</Var> more often?
-          </T>
-        </CardTitle>
+        {bare ? (
+          <Text className="px-1 font-t3-bold text-lg text-foreground">
+            <T>
+              Run <Var>{title}</Var> more often?
+            </T>
+          </Text>
+        ) : (
+          <CardTitle icon="calendar.badge.clock">
+            <T>
+              Run <Var>{title}</Var> more often?
+            </T>
+          </CardTitle>
+        )}
       </Pressable>
       {state.kind === "open" ? (
         <>
-          <Text className="font-sans text-sm text-foreground">
+          {bare ? (
+            <Text className="rounded-xl bg-subtle p-3 text-base text-foreground" numberOfLines={8}>
+              {state.change.prompt}
+            </Text>
+          ) : null}
+          <Text className={cn("font-sans text-foreground", bare ? "px-1 text-base" : "text-sm")}>
             {gt`${{
               rate:
                 state.change.webhookEveryMs === undefined
@@ -189,9 +211,15 @@ function RoutineApprovalCard(props: {
                   : webhookRateLabel(state.change.webhookEveryMs, m),
             }}. Until you allow it, the routine keeps its current settings.`}
           </Text>
-          <View className={cn("flex-row flex-wrap items-center gap-2 pt-1", guard.dimmed)}>
+          <View
+            className={cn(
+              bare ? "gap-2" : "flex-row flex-wrap items-center gap-2 pt-1",
+              guard.dimmed,
+            )}
+          >
             <Button
-              size="compact"
+              size={size}
+              fullWidth={bare}
               tone="primary"
               label={gt({ context: "let a Bot's routine run faster" })`Allow`}
               disabled={!canOperate || busy !== null}
@@ -200,7 +228,8 @@ function RoutineApprovalCard(props: {
               onPress={() => guard.press(() => answer(true))}
             />
             <Button
-              size="compact"
+              size={size}
+              fullWidth={bare}
               tone="secondary"
               label={gt`Not now`}
               disabled={!canOperate || busy !== null}

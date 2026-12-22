@@ -38,6 +38,7 @@ export function WaitingAtSwitch(props: {
 
 export function WaitingFaces(props: {
   readonly label: string;
+  readonly spoken: string;
   readonly bots: ReadonlyArray<EnvironmentThreadShell>;
 }) {
   const [half, setHalf] = useState(0);
@@ -49,6 +50,7 @@ export function WaitingFaces(props: {
       onLayout={(event) => setHalf(event.nativeEvent.layout.width)}
     >
       <Text
+        aria-hidden
         textRole="footnote"
         className="font-t3-bold opacity-0"
         numberOfLines={1}
@@ -59,7 +61,12 @@ export function WaitingFaces(props: {
         {props.label}
       </Text>
       {half === 0 || label === 0 ? null : (
-        <View className="absolute flex-row gap-0.5" style={{ start: (half + label) / 2 + GAP }}>
+        <View
+          accessible
+          accessibilityLabel={props.spoken}
+          className="absolute flex-row gap-0.5"
+          style={{ start: (half + label) / 2 + GAP }}
+        >
           {props.bots.slice(0, facesBeside(half, label)).map((bot) => (
             <BotAvatar
               key={`${bot.environmentId}:${bot.id}`}

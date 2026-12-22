@@ -66,10 +66,6 @@ function NukoHomeModeSwitch(props: {
       />
       {shows ? (
         <View
-          accessible
-          accessibilityLabel={gt({
-            context: "beside the home switch's Bots: names of the Bots that ask something",
-          })`Asking: ${{ names: asking.map((bot) => bot.title).join(", ") }}`}
           pointerEvents="none"
           className={
             props.pane === "sidebar"
@@ -80,7 +76,13 @@ function NukoHomeModeSwitch(props: {
           {asks.map((ask) => (
             <WaitingAtSwitch key={ask.key} ask={ask} onOpen={props.onSelectBot ?? noBot} />
           ))}
-          <WaitingFaces label={botsLabel} bots={asking} />
+          <WaitingFaces
+            label={botsLabel}
+            bots={asking}
+            spoken={gt({
+              context: "beside the home switch's Bots: names of the Bots that ask something",
+            })`Asking: ${{ names: asking.map((bot) => bot.title).join(", ") }}`}
+          />
         </View>
       ) : null}
     </View>

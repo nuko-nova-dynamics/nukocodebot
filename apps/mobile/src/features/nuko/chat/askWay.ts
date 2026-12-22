@@ -1,7 +1,7 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { DeskItem } from "@t3tools/client-runtime/nuko/desk";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { ScheduledTaskId, ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts";
 
 type Item = DeskItem<EnvironmentThreadShell>;
 
@@ -10,9 +10,9 @@ export type AskWay =
   | { readonly kind: "chat" }
   | { readonly kind: "step" }
   | { readonly kind: "thread"; readonly thread: ScopedThreadRef }
-  | { readonly kind: "page"; readonly routineId: ScheduledTaskId | null };
+  | { readonly kind: "page" };
 
-const BOT_PAGE: AskWay = { kind: "page", routineId: null };
+const BOT_PAGE: AskWay = { kind: "page" };
 const OWN_CONTROLS: AskWay = { kind: "chat" };
 
 export function askWay(item: Item): AskWay {
@@ -30,7 +30,7 @@ export function askWay(item: Item): AskWay {
     case "proposal":
       return item.proposalId === undefined ? BOT_PAGE : { kind: "answer" };
     case "routine":
-      return { kind: "page", routineId: item.routine?.id ?? null };
+      return item.routine?.id === undefined ? BOT_PAGE : { kind: "answer" };
     case "tools":
       return BOT_PAGE;
     case "action":

@@ -15,7 +15,7 @@ const routineId = ScheduledTaskId.make("routine-1");
 
 type Way = ReturnType<typeof askWay>;
 const thereabouts: Way = { kind: "thread", thread };
-const settings: Way = { kind: "page", routineId: null };
+const settings: Way = { kind: "page" };
 
 const waiting: Record<Item["kind"], readonly [worker: Way, own: Way]> = {
   approval: [{ kind: "answer" }, { kind: "chat" }],
@@ -37,9 +37,9 @@ it.each(Object.entries(waiting))("gives a waiting %s a way out", (kind, [workers
   expect(askWay(item(kind))).toEqual(own);
 });
 
-it("opens a routine at itself, and work on another computer where it runs", () => {
+it("answers a routine on its card, and opens work on another computer where it runs", () => {
   const routine = { title: "Every minute", id: routineId };
-  expect(askWay(item("routine", { routine }))).toEqual({ kind: "page", routineId });
+  expect(askWay(item("routine", { routine }))).toEqual({ kind: "answer" });
   const work = { id: "w", title: "Far away", thread };
   expect(askWay(item("work", { work }))).toEqual(thereabouts);
 });
