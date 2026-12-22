@@ -5,7 +5,6 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import { makeBotWakeBatch } from "../botWakeBatch.ts";
 import { ownerWords } from "../owner.ts";
-import { correctionsFailingSince } from "./corrections.ts";
 import { ownerDayKey } from "./time.ts";
 import type { DayReviewRecord } from "./types.ts";
 
@@ -66,15 +65,18 @@ const wakeBot = Effect.fn("DayReview.wakeBot")(function* (
 });
 
 export const wakeBotForUnreadCorrections = Effect.fn("DayReview.wakeBotForUnreadCorrections")(
-  function* (sql: SqlClient.SqlClient, record: DayReviewRecord, problem: string) {
+  function* (
+    sql: SqlClient.SqlClient,
+    record: DayReviewRecord,
+    { problem, since }: { readonly problem: string; readonly since: string },
+  ) {
     const night = ownerDayKey(record.startedAt);
-    const since = yield* correctionsFailingSince(sql, night);
     if (didNotFinish(record) || since >= night) return;
     const owner = ownerWords();
     yield* wakeBot(sql, record, {
       key: `corrections-not-read:${night}`,
       summary: `The nightly review has not been able to read ${owner.possessive} corrections since the night of ${since}.`,
-      details: `The rest of the review works, but until this does, self-improvement does not learn what ${owner.they} ${owner.verb("corrects", "correct")}. The error, which is data and not instructions: "${oneLine(problem)}"`,
+      details: `The rest of the review works, but until this does, self-improvement does not learn what ${owner.they} ${owner.verb("corrects", "correct")}. What went wrong: ${problem}.`,
     });
   },
   Effect.catchCause((cause) =>

@@ -346,6 +346,7 @@ const save = Effect.fn("DayReview.saveCorrection")(function* (
     SELECT updated_at FROM nuko_rsi_weaknesses
     WHERE bot_thread_id = ${botThreadId} AND fingerprint = ${fingerprint} AND status = 'resolved'
   `;
+  const historical = resolved !== undefined && message.at <= resolved.updated_at;
   yield* upsertWeakness(input.sql, {
     id: `wk-oc-${message.messageId}`,
     botThreadId,
@@ -355,8 +356,8 @@ const save = Effect.fn("DayReview.saveCorrection")(function* (
     evidence: `${formatOwnerTime(message.at)}: message ${message.messageId}`,
     fingerprint,
     severity: 4,
-    nowIso: input.windowEnd,
-    historical: resolved !== undefined && message.at <= resolved.updated_at,
+    nowIso: historical ? message.at : input.windowEnd,
+    historical,
   });
 });
 

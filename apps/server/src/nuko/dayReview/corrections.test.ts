@@ -461,6 +461,40 @@ it.effect("reads every message when a full page ends between two sent at the sam
   ),
 );
 
+it.effect(
+  "reopens a resolved weakness when one night holds corrections from before and after",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const third = "you asked me the same thing a third time";
+        yield* chat("bot:a", [
+          ["owner", ANSWERED],
+          ["owner", AGAIN],
+          ["owner", third],
+        ]);
+        const sentAt = (id: string, at: string) =>
+          sql`UPDATE orchestration_v2_projection_messages SET created_at = ${at} WHERE message_id = ${id}`;
+        yield* sentAt("bot:a-1", "2026-12-17T18:00:00.000Z");
+        yield* sentAt("bot:a-2", "2026-12-17T20:00:00.000Z");
+        const { generate } = reads(
+          [[ANSWERED], [AGAIN], [third]].map(([owner]) => ({
+            owner: owner!,
+            kind: "asked_again",
+            sure: 90,
+          })),
+        );
+        yield* review("bot:a", generate);
+        yield* sql`UPDATE nuko_rsi_weaknesses
+        SET status = 'resolved', updated_at = '2026-12-17T19:00:00.000Z'`;
+        yield* review("bot:a", generate, 18);
+        const [weakness] = yield* sql<{ readonly status: string; readonly frequency: number }>`
+        SELECT status, frequency FROM nuko_rsi_weaknesses`;
+        assert.deepEqual({ ...weakness }, { status: "open", frequency: 3 });
+      }),
+    ),
+);
+
 it.effect("reopens a resolved weakness only for a correction made after it was resolved", () =>
   run(
     Effect.gen(function* () {
