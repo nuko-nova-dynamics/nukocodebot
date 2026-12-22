@@ -288,7 +288,7 @@ it.effect("reads the oldest messages first on a full night and the rest the nigh
   ),
 );
 
-it.effect("never reads what was off the record or forgotten, nor the Bot's reply to it", () =>
+it.effect("never reads what was off the record, forgotten or removed, nor what the Bot said", () =>
   run(
     Effect.gen(function* () {
       yield* chat("bot:a", [
@@ -296,7 +296,12 @@ it.effect("never reads what was off the record or forgotten, nor the Bot's reply
         ["bot", "Understood, nothing about the harbor gets saved."],
         ["owner", ANSWERED],
         ["owner", "you brought up the lighthouse party again"],
+        ["owner", "you sent the glacier draft without asking"],
       ]);
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES ('run:bot:a-4', 'bot:a', 4, 'opencode', 'rolled_back', '2026-12-17T09:00:04.000Z', '{}')`;
       yield* addMemoryControlRule({
         botThreadId: ThreadId.make("bot:a"),
         mode: "forget",
@@ -306,7 +311,8 @@ it.effect("never reads what was off the record or forgotten, nor the Bot's reply
       yield* review("bot:a", generate);
       const read = asked.join("\n");
       assert.include(read, ANSWERED);
-      for (const hidden of ["marina", "harbor", "lighthouse"]) assert.notInclude(read, hidden);
+      for (const hidden of ["marina", "harbor", "lighthouse", "glacier"])
+        assert.notInclude(read, hidden);
     }).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
   ),
 );
