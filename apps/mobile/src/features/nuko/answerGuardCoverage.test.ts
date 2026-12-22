@@ -5,7 +5,7 @@ import { expect, it } from "vite-plus/test";
 
 const SOURCE = NodePath.resolve(import.meta.dirname, "../..");
 const ANSWERS =
-  /^(threadHandoffEnvironment\.(start|cancel)$|(\w+\.)*(answer|approve|decide|decline|deny|dismiss|reject|resolve|respond))/;
+  /^(threadHandoffEnvironment\.(adopt|start|cancel)$|(\w+\.)*(addToolSecret|answer|approve|confirmSideChatTurn|decide|decline|deny|dismiss|reject|replyToQuestion|resolve|respond|resumeWorkflowRun|retryAnswer|tryToolAgain))/;
 const COMMAND = /useAtomCommand\(\s*([\w.]+)/g;
 const GUARD = /\b(useAnswerGuard|AnswerGuard|noteReply)\b/;
 
@@ -14,12 +14,14 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
     "a system alert, whose buttons the guard cannot reach",
   "features/nuko/NukoBotOpenWorkSection.tsx":
     "dismisses a line of finished or stalled work, nothing runs",
+  "features/nuko/NukoBotToolsSection.tsx":
+    "a settings page: adds a typed secret, or checks a tool again",
   "features/nuko/home/NukoDecision.tsx": "PendingApprovalCard holds the guard",
   "features/projects/AddProjectScreen.tsx": "a move the owner started",
   "features/settings/SettingsProviderAccountsRouteScreen.tsx": "a sign-in form the owner opened",
   "features/threads/ChildThreadApprovals.tsx": "PendingApprovalCard holds the guard",
-  "features/threads/ThreadHandoffCard.tsx": "stops a move already under way",
   "features/threads/ThreadHandoffSheet.tsx": "a sheet the owner opened",
+  "features/threads/useStartSideChat.ts": "looks up a side chat already sent, answers nothing",
   "state/use-selected-thread-requests.ts": "its cards hold the guard",
 };
 

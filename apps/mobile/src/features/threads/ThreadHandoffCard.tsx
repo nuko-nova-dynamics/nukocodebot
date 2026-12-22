@@ -20,6 +20,7 @@ import { useEnvironments } from "../../state/environments";
 import { useConnectLinkedEnvironment } from "../../state/linkedThread";
 import { threadHandoffEnvironment, useCanMoveThreads } from "../../state/threadHandoff";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useAnswerGuard } from "../nuko/useAnswerGuard"; // nuko:
 import { useOpenLinkedThread, useOpenLinkedThreadRead } from "./useOpenLinkedThread";
 
 /** Machines an unasked connect was tried for; a failed one leaves the card's button after that. */
@@ -36,6 +37,7 @@ function AdoptMovedThread(props: {
   const gt = useGT();
   const adopt = useAtomCommand(threadHandoffEnvironment.adopt, { reportFailure: false });
   const [adopting, setAdopting] = useState(false);
+  const guard = useAnswerGuard(`adopt:${props.thread.id}`, props.canAdopt); // nuko:
   const makeNormal = async () => {
     setAdopting(true);
     const result = await adopt({
@@ -43,12 +45,13 @@ function AdoptMovedThread(props: {
       input: { threadId: props.thread.id },
     });
     setAdopting(false);
-    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return result; // nuko:
     const failure = squashAtomCommandFailure(result);
     Dialog.alert(
       gt`Could not make it a normal thread`,
       failure instanceof Error ? failure.message : gt`Try again.`,
     );
+    return result; // nuko:
   };
   return (
     <View className="mx-3 mb-2 gap-2 rounded-xl border border-border-subtle bg-screen p-3">
@@ -59,12 +62,16 @@ function AdoptMovedThread(props: {
         {gt`Its agent can change only what ${{ origin: props.thread.linkOrigin?.label ?? "" }} started here and cannot use this machine's links, until you make it a normal thread.`}
       </Text>
       {props.canAdopt ? (
-        <Button
-          label={gt`Make it a normal thread`}
-          size="compact"
-          loading={adopting}
-          onPress={() => void makeNormal()}
-        />
+        // nuko: dimmed while another request was just answered
+        <View className={cn(guard.dimmed)}>
+          <Button
+            label={gt`Make it a normal thread`}
+            size="compact"
+            loading={adopting}
+            accessibilityHint={guard.hint}
+            onPress={() => guard.press(makeNormal)}
+          />
+        </View>
       ) : null}
     </View>
   );

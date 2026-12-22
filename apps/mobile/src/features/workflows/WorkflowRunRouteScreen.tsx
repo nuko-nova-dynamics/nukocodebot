@@ -33,6 +33,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentSessionId } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { AnswerGuard } from "../nuko/AnswerGuard"; // nuko:
 import { useAnswerGuard } from "../nuko/useAnswerGuard"; // nuko:
 import {
   Card,
@@ -203,17 +204,23 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
   const [openedAtMs] = useState(() => Date.now());
   // Taken in the handler itself: a second tap can land before the busy state renders.
   const acting = useRef(false);
-  const act = async (work: () => Promise<void>) => {
+  // nuko: hands back what the work returned, for the answer guard
+  const act = async <Done,>(work: () => Promise<Done>) => {
     if (acting.current) return;
     acting.current = true;
     setBusy(true);
-    await work();
+    const done = await work(); // nuko:
     acting.current = false;
     setBusy(false);
+    return done; // nuko:
   };
   const target = { environmentId, input: { runId: run.runId } };
   const resumeRun = () =>
-    act(async () => reportFailure(gt`Could not resume the run`, await resume(target)));
+    act(async () => {
+      const result = await resume(target); // nuko:
+      reportFailure(gt`Could not resume the run`, result);
+      return result; // nuko:
+    });
   const cancelRun = () =>
     act(
       () =>
@@ -289,13 +296,21 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
             ? gt`It waits for you to resume it.`
             : gt`It tries again by itself, or resume it now.`}
       </Text>
-      <Button
-        label={gt`Resume now`}
-        tone="primary"
-        disabled={busy || !canOperate || run.retired}
-        loading={busy}
-        onPress={() => void resumeRun()}
-      />
+      {/* nuko: dimmed while another request was just answered */}
+      <AnswerGuard request={`resume:${run.runId}:${run.updatedAt}`}>
+        {(guard) => (
+          <View className={cn(guard.dimmed)}>
+            <Button
+              label={gt`Resume now`}
+              tone="primary"
+              disabled={busy || !canOperate || run.retired}
+              loading={busy}
+              accessibilityHint={guard.hint}
+              onPress={() => guard.press(resumeRun)}
+            />
+          </View>
+        )}
+      </AnswerGuard>
     </Card>
   );
   const ended = run.endedAt !== null;
