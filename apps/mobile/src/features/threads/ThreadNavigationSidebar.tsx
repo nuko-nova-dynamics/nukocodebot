@@ -868,13 +868,6 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       hidden={searchingThreads}
       onSelectBot={handleSelectThread}
       onNewBot={props.onNewBot}
-      // nuko:
-      onShowTop={() =>
-        void listRef.current?.scrollToOffset({
-          offset: Platform.OS === "ios" ? -barInset : 0,
-          animated: true,
-        })
-      }
     />
   );
 

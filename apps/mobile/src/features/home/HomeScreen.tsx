@@ -1073,10 +1073,6 @@ export function HomeScreen(props: HomeScreenProps) {
         hidden={hasSearchQuery}
         onSelectBot={onSelectThread}
         onNewBot={props.onNewBot}
-        // nuko:
-        onShowTop={() =>
-          void listRef.current?.scrollToOffset({ offset: -contentTopInset, animated: true })
-        }
       />
     </>
   );

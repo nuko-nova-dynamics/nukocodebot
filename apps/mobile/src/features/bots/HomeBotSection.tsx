@@ -130,7 +130,6 @@ export function HomeBotSection(props: {
   readonly hidden: boolean;
   readonly onSelectBot: (bot: EnvironmentThreadShell) => void;
   readonly onNewBot: (environmentId: EnvironmentId) => void;
-  readonly onShowTop: () => void;
 }) {
   const machines = useBotMachines();
   const botsFirst = useNukoLayout().layout === "conversations";
@@ -144,7 +143,7 @@ export function HomeBotSection(props: {
   return (
     <View>
       {botsFirst ? (
-        <NukoPhoneHome pane={props.pane} onSelect={props.onSelectBot} onShowTop={props.onShowTop} />
+        <NukoPhoneHome pane={props.pane} onSelect={props.onSelectBot} />
       ) : null}
       <NukoBotRoster
         rows={props.rows}
