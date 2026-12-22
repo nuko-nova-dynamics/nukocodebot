@@ -9,7 +9,7 @@ import {
 import type { ContextMenuSource, ScopedThreadRef } from "@t3tools/contracts";
 import { T } from "gt-react";
 import { PlusIcon } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { contextMenuSourceOf } from "~/contextMenuSource";
 import { useScratchProject } from "~/hooks/useScratchProject";
@@ -81,6 +81,7 @@ function BotRow(props: {
   const speaks = props.ask !== undefined || stopped; // nuko:
   const nudge = useAskNudge(speaks); // nuko: one small rise when it begins to ask, then still
   const avatarPx = speaks ? SPEAKING_AVATAR_PX : NukoBotRow.nukoBotAvatarSize(props.tile, contact); // nuko:
+  const spokenAvatar = (icon: ReactNode) => <span ref={nudge}>{icon}</span>; // nuko:
   const guides = <NukoTreeGuides guide={props.guide} avatarPx={avatarPx} />; // nuko:
   const avatar = nukoTreeIndent(
     props.depth, // nuko:
@@ -138,9 +139,9 @@ function BotRow(props: {
       {
         // nuko: avatar and name with the time and the start of the last message, or a tile.
         props.ask !== undefined ? (
-          <NukoAskingBot bot={props.bot} avatar={avatar} ask={props.ask} nudge={nudge} />
+          <NukoAskingBot bot={props.bot} avatar={spokenAvatar(avatar)} ask={props.ask} />
         ) : stopped ? (
-          <NukoStoppedBot bot={props.bot} avatar={avatar} nudge={nudge} />
+          <NukoStoppedBot bot={props.bot} avatar={spokenAvatar(avatar)} />
         ) : (
           <Body
             bot={props.bot}

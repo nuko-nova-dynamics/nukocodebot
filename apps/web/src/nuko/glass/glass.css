@@ -6,25 +6,22 @@
  *
  * Glass follows the macOS 27 window: an edge-to-edge sidebar and one toolbar band
  * across the top (Apple, WWDC26). Layers, back to front:
- *   1. Sky: a gradient of the preset's colors painted on the root, with a soft light
- *      and a deeper patch so the frost has shapes to soften. It is the desktop seen
- *      through the window; no strip of it shows on its own. In the Mac app with native
- *      vibrancy the real desktop takes its place and the sky becomes a colored wash over
- *      it, with a light tint of the preset's hue on each pane.
- *   2. Window: the sidebar and the workspace are flush with every window edge and with
- *      each other, frosted over the sky. Each pane's frost is a ::before layer behind
- *      it: blur and saturation of the sky, a thin tint, a sheen along the top edge and
- *      a light rim at the very top. The sidebar is the clearer frost, the workspace the
- *      denser one, and the sidebar's own trailing border, lit at the top, is the only
- *      line between them. Nothing draws an outer corner: the window owns it. The frost
- *      is never on the pane itself: a backdrop-filter there would make the pane a
- *      stacking context and a containing block, trapping its overlays (a preview's Find
- *      bar) under sibling layers.
+ *   1. Sky: one picture for the whole window, a gradient of the preset's colors painted on
+ *      the root, already frosted: its clouds are as soft as the frost setting makes them and
+ *      its colors are raised as frosted glass raises them. In the Mac app with native vibrancy
+ *      the real desktop takes its place and the sky becomes a colored wash over it.
+ *   2. Window: the sidebar and the workspace are flush with every window edge and with each
+ *      other. Each pane is a ::before layer behind it: a thin tint over the shared sky, a sheen
+ *      along the top edge and a light rim at the very top. No pane blurs anything live, so
+ *      their number costs nothing. The sidebar's own trailing border, lit at the top, is the
+ *      only line between them. Nothing draws an outer corner: the window owns it.
  *   3. Toolbar band: the stock 52px row at the top of both panes, with no fill of its
  *      own. Its controls are centered on one line; the panel toggles share one glass
  *      capsule and the sidebar toggle is one round glass item, as toolbar items are on
  *      macOS.
- *   4. Composer: denser glass, the one raised sheet you type into.
+ *   4. Sheets: the composer and the details card. They carry their own piece of the shared sky
+ *      under a denser tint, so nothing behind them shows through their text, and an edge lit
+ *      from the top right. Only what floats over changing content blurs live.
  *   5. Overlays (menus, popovers, dialogs) keep the stock glass utilities and the
  *      user's own glass-opacity setting; they paint near-solid over the panes.
  *
@@ -40,15 +37,25 @@
  */
 
 :root[data-nuko-glass] {
-  --glass-sky-1: var(--glass-l-sky-1, #c9b3dc);
-  --glass-sky-2: var(--glass-l-sky-2, #e7c0d5);
-  --glass-sky-3: var(--glass-l-sky-3, #f6d8c4);
-  --glass-sky-deep: var(--glass-l-sky-deep, #ca91b1);
-  --glass-sky-glow: var(--glass-l-sky-glow, #ece4f3);
+  --glass-sky-1: oklch(
+    from var(--glass-l-sky-1, #c9b3dc) l calc(c * var(--glass-frost-saturation)) h
+  );
+  --glass-sky-2: oklch(
+    from var(--glass-l-sky-2, #e7c0d5) l calc(c * var(--glass-frost-saturation)) h
+  );
+  --glass-sky-3: oklch(
+    from var(--glass-l-sky-3, #f6d8c4) l calc(c * var(--glass-frost-saturation)) h
+  );
+  --glass-sky-deep: oklch(
+    from var(--glass-l-sky-deep, #ca91b1) l calc(c * var(--glass-frost-saturation)) h
+  );
+  --glass-sky-glow: oklch(
+    from var(--glass-l-sky-glow, #ece4f3) l calc(c * var(--glass-frost-saturation)) h
+  );
   --glass-tint: var(--glass-l-tint, 255 251 255);
   --glass-sidebar-alpha: var(--glass-l-sidebar-alpha, 0.27);
   --glass-workspace-alpha: var(--glass-l-workspace-alpha, 0.36);
-  --glass-dense-alpha: var(--glass-l-dense-alpha, 0.66);
+  --glass-dense-alpha: var(--glass-l-dense-alpha, 0.58);
   --glass-vib-sky-1: var(--glass-l-vib-sky-1, #cfadec);
   --glass-vib-sky-2: var(--glass-l-vib-sky-2, #f4b8d9);
   --glass-vib-sky-3: var(--glass-l-vib-sky-3, #ffd5b9);
@@ -56,25 +63,26 @@
   --glass-vib-tint: var(--glass-l-vib-tint, 255 238 246);
   --glass-vib-sidebar-alpha: var(--glass-l-vib-sidebar-alpha, 0.07);
   --glass-vib-workspace-alpha: var(--glass-l-vib-workspace-alpha, 0.17);
-  --glass-vib-dense-alpha: var(--glass-l-vib-dense-alpha, 0.71);
+  --glass-vib-dense-alpha: var(--glass-l-vib-dense-alpha, 0.5);
   /* Matches GLASS_FROST_SATURATION and GLASS_VIBRANCY_WASH in glassPresets.ts. */
-  --glass-frost-saturation: 1.7;
+  --glass-frost-saturation: 1.5;
   --glass-wash: 58%;
   --glass-sheen: rgb(255 255 255 / 40%);
   --glass-rim-top: rgb(255 255 255 / 85%);
   --glass-edge: color-mix(in srgb, var(--app-theme-text, #211a2b) 12%, transparent);
-  --glass-edge-light: rgb(255 255 255 / 72%);
+  --glass-edge-light: rgb(255 255 255 / 95%);
+  --glass-corner: rgb(255 255 255 / 30%);
   --glass-shadow: color-mix(in srgb, var(--glass-sky-deep) 55%, rgb(40 20 50 / 60%));
   /* Light from above, two soft cloud banks, and the warm low sky: strata, not spotlights. */
   --glass-sky:
     radial-gradient(ellipse 90% 40% at 88% -6%, var(--glass-sky-glow), transparent 70%),
     radial-gradient(
-      ellipse 82% 11% at 64% 68%,
+      ellipse 82vw calc(8vh + var(--glass-frost-blur, 28px)) at 64% 68%,
       color-mix(in srgb, var(--glass-sky-deep) 85%, transparent),
       transparent 72%
     ),
     radial-gradient(
-      ellipse 66% 7% at 24% 44%,
+      ellipse 66vw calc(4vh + var(--glass-frost-blur, 28px)) at 24% 44%,
       color-mix(in srgb, var(--glass-sky-deep) 55%, transparent),
       transparent 72%
     ),
@@ -87,38 +95,50 @@
 }
 
 :root.dark[data-nuko-glass] {
-  --glass-sky-1: var(--glass-d-sky-1, #170f1f);
-  --glass-sky-2: var(--glass-d-sky-2, #34203a);
-  --glass-sky-3: var(--glass-d-sky-3, #6f3f45);
-  --glass-sky-deep: var(--glass-d-sky-deep, #0b0412);
-  --glass-sky-glow: var(--glass-d-sky-glow, #7e444c);
+  --glass-sky-1: oklch(
+    from var(--glass-d-sky-1, #170f1f) l calc(c * var(--glass-frost-saturation)) h
+  );
+  --glass-sky-2: oklch(
+    from var(--glass-d-sky-2, #34203a) l calc(c * var(--glass-frost-saturation)) h
+  );
+  --glass-sky-3: oklch(
+    from var(--glass-d-sky-3, #6f3f45) l calc(c * var(--glass-frost-saturation)) h
+  );
+  --glass-sky-deep: oklch(
+    from var(--glass-d-sky-deep, #0b0412) l calc(c * var(--glass-frost-saturation)) h
+  );
+  --glass-sky-glow: oklch(
+    from var(--glass-d-sky-glow, #7e444c) l calc(c * var(--glass-frost-saturation)) h
+  );
   --glass-tint: var(--glass-d-tint, 24 18 31);
-  --glass-sidebar-alpha: var(--glass-d-sidebar-alpha, 0.29);
-  --glass-workspace-alpha: var(--glass-d-workspace-alpha, 0.36);
-  --glass-dense-alpha: var(--glass-d-dense-alpha, 0.85);
+  --glass-sidebar-alpha: var(--glass-d-sidebar-alpha, 0.38);
+  --glass-workspace-alpha: var(--glass-d-workspace-alpha, 0.38);
+  --glass-dense-alpha: var(--glass-d-dense-alpha, 0.58);
   --glass-vib-sky-1: var(--glass-d-vib-sky-1, #190c25);
   --glass-vib-sky-2: var(--glass-d-vib-sky-2, #391943);
   --glass-vib-sky-3: var(--glass-d-vib-sky-3, #7e333f);
   --glass-vib-sky-glow: var(--glass-d-vib-sky-glow, #8f3445);
   --glass-vib-tint: var(--glass-d-vib-tint, 37 12 26);
-  --glass-vib-sidebar-alpha: var(--glass-d-vib-sidebar-alpha, 0.28);
-  --glass-vib-workspace-alpha: var(--glass-d-vib-workspace-alpha, 0.34);
-  --glass-vib-dense-alpha: var(--glass-d-vib-dense-alpha, 0.85);
+  --glass-vib-sidebar-alpha: var(--glass-d-vib-sidebar-alpha, 0.39);
+  --glass-vib-workspace-alpha: var(--glass-d-vib-workspace-alpha, 0.45);
+  --glass-vib-dense-alpha: var(--glass-d-vib-dense-alpha, 0.5);
   --glass-wash: 50%;
   --glass-sheen: rgb(255 255 255 / 7%);
   --glass-rim-top: rgb(255 255 255 / 16%);
   --glass-edge: rgb(255 255 255 / 9%);
-  --glass-edge-light: rgb(255 255 255 / 18%);
+  --glass-edge-light: rgb(255 255 255 / 42%);
+  --glass-corner: rgb(255 255 255 / 8%);
   --glass-shadow: rgb(0 0 0 / 70%);
   /* At night the light sits low, on the horizon, under one lit cloud bank. */
   --glass-sky:
     radial-gradient(ellipse 110% 30% at 64% 106%, var(--glass-sky-glow), transparent 72%),
     radial-gradient(
-      ellipse 80% 10% at 40% 60%,
+      ellipse 80vw calc(7vh + var(--glass-frost-blur, 28px)) at 40% 60%,
       color-mix(in srgb, var(--glass-sky-3) 60%, transparent),
       transparent 72%
     ),
     radial-gradient(ellipse 70% 30% at 20% 4%, var(--glass-sky-deep), transparent 72%),
+    linear-gradient(transparent, transparent),
     linear-gradient(178deg, var(--glass-sky-1) 0%, var(--glass-sky-2) 56%, var(--glass-sky-3) 100%);
 }
 
@@ -267,12 +287,11 @@
     }
 
     /*
-     * The frost layer. It fills its pane behind the content at z-index -1 and takes no
-     * pointer events. The sidebar's is drawn by its fixed container (already a stacking
-     * context) inside the container's trailing border, so that border stays the one line
-     * at the seam; the rail and the workspace are positioned but not stacking contexts,
-     * so their layer joins the root's and paints just above the sky. A sheen fades down
-     * from the top edge and a rim lights the edge itself.
+     * The pane's layer fills it behind the content at z-index -1 and takes no pointer events.
+     * The sidebar's is drawn by its fixed container (already a stacking context) inside the
+     * container's trailing border, so that border stays the one line at the seam; the rail and
+     * the workspace are positioned but not stacking contexts, so their layer joins the root's
+     * and paints just above the sky.
      */
     :root[data-nuko-glass] [data-slot="sidebar-container"]::before,
     :root[data-nuko-glass] [data-slot="sidebar-wrapper"] > nav::before,
@@ -285,8 +304,6 @@
       background-color: var(--glass-sidebar);
       background-image: linear-gradient(180deg, var(--glass-sheen), transparent 7rem);
       box-shadow: inset 0 1px 0 var(--glass-rim-top);
-      -webkit-backdrop-filter: var(--glass-frost);
-      backdrop-filter: var(--glass-frost);
       pointer-events: none;
     }
 
@@ -343,11 +360,15 @@
       background-color: transparent;
     }
 
-    /* The edge handles are small fixed layers with no controls inside, so they frost themselves. */
     :root[data-nuko-glass] :is([data-sidebar-collapse-handle], [data-sidebar-open-handle]) {
       background-color: var(--glass-pane-dense);
-      -webkit-backdrop-filter: var(--glass-frost);
-      backdrop-filter: var(--glass-frost);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+
+    :root[data-nuko-glass] .dropdown-glass:has(> [data-thread-details-card]) {
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
     }
 
     :root[data-nuko-glass] :is([data-panel-layout-controls], [data-slot="sidebar-trigger"]) {
@@ -365,23 +386,53 @@
       background-color: var(--toolbar-control-hover);
     }
 
-    /* The thread details card is the same dense glass as the composer, lit along its top. */
-    :root[data-nuko-glass] [data-thread-details-card] {
-      background: var(--glass-pane-dense);
-      box-shadow:
-        inset 0 1px 0 var(--glass-rim-top),
-        0 18px 40px -26px var(--glass-shadow);
+    :root[data-nuko-glass]
+      :is(
+        [data-thread-details-card],
+        [data-chat-composer-main-surface],
+        [data-nuko-next-bot],
+        [data-nuko-composer-cards] > [data-nuko-question-card]
+      ) {
+      border: 1px solid transparent;
+      background-color: transparent;
+      /* Light, tint, the five layers of the sky where the window shows them, then the edge. */
+      background-image:
+        linear-gradient(210deg, var(--glass-corner), transparent 30%),
+        linear-gradient(var(--glass-pane-dense), var(--glass-pane-dense)), var(--glass-sky),
+        linear-gradient(210deg, var(--glass-edge-light), var(--glass-edge) 60%);
+      background-attachment: scroll, scroll, fixed, fixed, fixed, fixed, fixed, scroll;
+      background-origin:
+        padding-box, padding-box, padding-box, padding-box, padding-box, padding-box, padding-box,
+        border-box;
+      background-clip:
+        padding-box, padding-box, padding-box, padding-box, padding-box, padding-box, padding-box,
+        border-box;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      box-shadow: none;
     }
 
-    :root[data-nuko-glass] [data-chat-composer-main-surface] {
-      background-color: var(--glass-pane-dense);
-      background-image: linear-gradient(180deg, var(--glass-sheen), transparent 3rem);
-      -webkit-backdrop-filter: var(--glass-frost);
-      backdrop-filter: var(--glass-frost);
-      box-shadow:
-        inset 0 1px 0 0 var(--glass-rim-top),
-        inset 0 0 0 1px var(--glass-edge-light),
-        0 18px 40px -22px var(--glass-shadow);
+    /* Its panel moves, which would pin the sky to the card; it shows the window's top right. */
+    :root[data-nuko-glass] [data-thread-details-card] {
+      background-attachment: scroll;
+      background-position:
+        0 0,
+        0 0,
+        right -0.75rem top -4rem,
+        right -0.75rem top -4rem,
+        right -0.75rem top -4rem,
+        right -0.75rem top -4rem,
+        right -0.75rem top -4rem,
+        0 0;
+      background-size:
+        auto,
+        auto,
+        100vw 100vh,
+        100vw 100vh,
+        100vw 100vh,
+        100vw 100vh,
+        100vw 100vh,
+        auto;
     }
 
     /*

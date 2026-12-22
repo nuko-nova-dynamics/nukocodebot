@@ -17,8 +17,8 @@ import { GLASS_DARK_COLORS, GLASS_LIGHT_COLORS } from "./glassPalette.ts";
 
 /*
  * Presets and custom picks, resolved into the sky, each pane's tint and the theme colors. A pane's
- * tint never drops below what keeps body text at 4.5:1 and secondary text at 3:1 over the worst
- * sky color it can sit on, so no pick can make text unreadable.
+ * tint never drops below what keeps all text at 4.5:1 over the worst sky color it can sit on, so no
+ * pick can make text unreadable. Quiet text moves toward the body color before the tint grows.
  */
 
 export type GlassAppearance = "light" | "dark";
@@ -139,8 +139,8 @@ export type GlassModeLook = Readonly<{
 
 export type GlassLook = Readonly<{ light: GlassModeLook; dark: GlassModeLook; blur: number }>;
 
-/* The frost's saturate() amount; glass.css uses the same number. */
-export const GLASS_FROST_SATURATION = 1.7;
+/* How much more colorful the sky is painted, as frosted glass shows it; glass.css uses the same number. */
+export const GLASS_FROST_SATURATION = 1.5;
 /* The white sheen along each pane's top edge, by appearance. */
 const SHEEN_ALPHA: Record<GlassAppearance, number> = { light: 0.4, dark: 0.07 };
 /* How strongly the sky tints the native vibrancy material on the Mac; glass.css's --glass-wash. */
@@ -156,9 +156,9 @@ const VIBRANCY_MATERIAL: Record<GlassAppearance, ReadonlyArray<string>> = {
   dark: ["#1e1e1e", "#6a6a6a"],
 };
 
-/* Body text needs 4.5:1 and secondary text 3:1; the margins absorb rounding in the browser. */
+/* All text needs 4.5:1; the margin absorbs rounding in the browser. */
 const BODY_CONTRAST = 4.6;
-const SECONDARY_CONTRAST = 3.1;
+const QUIET_LIMIT = 0.55;
 
 /* Tint per pane at the frosted end (clarity 0) and the clear end (clarity 100), before the floor. */
 const PANE_RANGE: Record<keyof GlassPaneAlphas, readonly [number, number]> = {
@@ -497,13 +497,31 @@ export function paneOverlays(mode: GlassAppearance, colors: ThemeColors): Overla
       ];
 }
 
-function paneInks(colors: ThemeColors, dense: boolean): Ink[] {
-  const body = [colors.text, colors.sidebarForeground, ...(dense ? [colors.placeholder] : [])];
-  const secondary = [colors.textMuted, colors.sidebarMutedForeground];
-  return [
-    ...body.map((color) => ({ color: rgbFromHex(color), minimum: BODY_CONTRAST })),
-    ...secondary.map((color) => ({ color: rgbFromHex(color), minimum: SECONDARY_CONTRAST })),
-  ];
+const QUIET_ROLES = [
+  "textMuted",
+  "mutedForeground",
+  "secondaryLabel",
+  "sidebarMutedForeground",
+  "placeholder",
+] as const;
+
+const inksOf = (colors: ReadonlyArray<string>): Ink[] =>
+  colors.map((color) => ({ color: rgbFromHex(color), minimum: BODY_CONTRAST }));
+
+const bodyInks = (colors: ThemeColors) => inksOf([colors.text, colors.sidebarForeground]);
+
+const paneInks = (colors: ThemeColors) => [
+  ...bodyInks(colors),
+  ...inksOf(QUIET_ROLES.map((role) => colors[role])),
+];
+
+function quietInk(quiet: string, body: string, surfaces: ReadonlyArray<Rgb>): string {
+  for (let amount = 0; amount < QUIET_LIMIT; amount += 0.05) {
+    const ink = mixOklab(rgbFromHex(quiet), rgbFromHex(body), amount);
+    if (surfaces.every((surface) => contrastRatio(ink, surface) >= BODY_CONTRAST))
+      return toHex(ink);
+  }
+  return toHex(mixOklab(rgbFromHex(quiet), rgbFromHex(body), QUIET_LIMIT));
 }
 
 function paneAlphas(
@@ -527,13 +545,12 @@ function vibrancyAlphas(clarity: number, floor: (pane: keyof GlassPaneAlphas) =>
   return { sidebar: eased.sidebar, workspace, dense: Math.max(eased.dense, workspace) };
 }
 
-/** Every color text can land on in this appearance: solid surfaces and each pane's glass. */
-function textSurfaces(
-  colors: ThemeColors,
+/** Every color text can land on over each pane's glass. */
+function glassSurfaces(
   panes: ReadonlyArray<{ backdrops: ReadonlyArray<Rgb>; tint: Rgb; alphas: GlassPaneAlphas }>,
   overlays: ReadonlyArray<Overlay>,
 ): Rgb[] {
-  const glass = panes.flatMap(({ backdrops, tint, alphas }) =>
+  return panes.flatMap(({ backdrops, tint, alphas }) =>
     [alphas.sidebar, alphas.workspace, alphas.dense].flatMap((alpha) =>
       backdrops.flatMap((backdrop) => {
         const pane = over(tint, alpha, backdrop);
@@ -541,7 +558,6 @@ function textSurfaces(
       }),
     ),
   );
-  return [...SOLID_SURFACE_ROLES.map((role) => rgbFromHex(colors[role])), ...glass];
 }
 
 function resolveMode(
@@ -580,24 +596,29 @@ function resolveMode(
   };
   const vibrancyTintRgb = rgbFromHex(vibrancyShape.tint);
   const vibrancy = vibrancyBackdrops(vibrancyShape, mode);
-  const floorOver =
-    (backdrops: ReadonlyArray<Rgb>, paneTint: Rgb) => (pane: keyof GlassPaneAlphas) =>
-      paneFloor(backdrops, paneTint, paneInks(colors, pane === "dense"), overlays);
-  const alphas = paneAlphas(PANE_RANGE, clarity, floorOver(frost, tintRgb));
-  const vibrancyLook = {
-    ...vibrancyShape,
-    alphas: vibrancyAlphas(clarity, floorOver(vibrancy, vibrancyTintRgb)),
+  const alphasFor = (inks: typeof paneInks) => {
+    const floorOver = (backdrops: ReadonlyArray<Rgb>, paneTint: Rgb) => () =>
+      paneFloor(backdrops, paneTint, inks(colors), overlays);
+    return {
+      frost: paneAlphas(PANE_RANGE, clarity, floorOver(frost, tintRgb)),
+      vibrancy: vibrancyAlphas(clarity, floorOver(vibrancy, vibrancyTintRgb)),
+    };
   };
+  const panesAt = (at: ReturnType<typeof alphasFor>) => [
+    { backdrops: frost, tint: tintRgb, alphas: at.frost },
+    { backdrops: vibrancy, tint: vibrancyTintRgb, alphas: at.vibrancy },
+  ];
+  const clearest = glassSurfaces(panesAt(alphasFor(bodyInks)), overlays);
+  for (const role of QUIET_ROLES) colors[role] = quietInk(colors[role], colors.text, clearest);
+  const readableAlphas = alphasFor(paneInks);
+  const alphas = readableAlphas.frost;
+  const vibrancyLook = { ...vibrancyShape, alphas: readableAlphas.vibrancy };
 
   // The pick fills solid controls as is; text and icons in the accent take a readable shade.
-  const surfaces = textSurfaces(
-    colors,
-    [
-      { backdrops: frost, tint: tintRgb, alphas },
-      { backdrops: vibrancy, tint: vibrancyTintRgb, alphas: vibrancyLook.alphas },
-    ],
-    overlays,
-  );
+  const surfaces = [
+    ...SOLID_SURFACE_ROLES.map((role) => rgbFromHex(colors[role])),
+    ...glassSurfaces(panesAt(readableAlphas), overlays),
+  ];
   const fill = accentFill(accent, surfaces);
   colors.messageAction = fill.fill;
   colors.messageActionForeground = fill.ink;

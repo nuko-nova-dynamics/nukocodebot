@@ -1,7 +1,7 @@
 import type { DeskItem } from "@t3tools/client-runtime/nuko/desk";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { useGT } from "gt-react";
-import type { ReactNode, RefObject } from "react";
+import type { ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
 import { NUKO_AVATAR_EDGE_CLASS } from "./NukoBotAvatarPicker";
@@ -17,16 +17,13 @@ export interface BotAsk {
 interface BubbleProps {
   readonly bot: EnvironmentThreadShell;
   readonly avatar: ReactNode;
-  readonly nudge: RefObject<HTMLSpanElement | null>;
 }
 
 function Bubble(props: BubbleProps & { readonly text: string; readonly others: string | null }) {
   const gt = useGT();
   return (
     <>
-      <span ref={props.nudge} className={cn("-mx-1 flex shrink-0", NUKO_AVATAR_EDGE_CLASS)}>
-        {props.avatar}
-      </span>
+      <span className={cn("-mx-1 flex shrink-0", NUKO_AVATAR_EDGE_CLASS)}>{props.avatar}</span>
       <SharedTooltipTrigger
         render={
           <span

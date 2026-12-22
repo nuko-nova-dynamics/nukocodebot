@@ -113,28 +113,6 @@ button[data-nuko-option][data-recommended]:hover {
   --nuko-recommended: var(--app-theme-accent);
 }
 
-@media not (prefers-reduced-transparency: reduce) {
-  @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
-    :root[data-nuko-glass] [data-nuko-composer-cards] > [data-nuko-question-card] {
-      border-color: transparent;
-      background-color: var(--glass-pane-dense);
-      background-image: linear-gradient(180deg, var(--glass-sheen), transparent 6rem);
-      box-shadow:
-        inset 0 1px 0 0 var(--glass-rim-top),
-        inset 0 0 0 1px var(--glass-edge-light),
-        0 24px 48px -28px var(--glass-shadow);
-      -webkit-backdrop-filter: var(--glass-frost);
-      backdrop-filter: var(--glass-frost);
-    }
-  }
-}
-
-:root[data-nuko-glass] [data-nuko-composer-cards] > [data-nuko-question-card] {
-  box-shadow:
-    inset 0 1px 0 0 var(--glass-rim-top),
-    inset 0 0 0 1px var(--glass-edge-light) !important;
-}
-
 [data-nuko-speaking] {
   background-color: color-mix(in srgb, var(--sidebar-foreground) 14%, transparent);
 }
