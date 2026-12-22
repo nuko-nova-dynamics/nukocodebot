@@ -11,6 +11,7 @@ import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
 import { nukoForcePortableFork } from "../nuko/forkAuthority.ts"; // nuko:
 import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
+import { nukoAnswerByField } from "../nuko/botChat/sharedTurn.ts"; // nuko:
 import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
 import { nukoHistorySession } from "../nuko/botChat/answerTaken.ts"; // nuko:
 import { nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
@@ -8378,6 +8379,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly scheduledTaskId?: OrchestrationV2ConversationMessage["scheduledTaskId"];
     readonly senderThreadId?: OrchestrationV2ConversationMessage["senderThreadId"];
     readonly nukoBotTurn?: NukoBotTurn;
+    readonly nukoAnswerBy?: "reply" | "tool"; // nuko: whether a closing text reaches the sender
     readonly nukoBotGroup?: NukoBotGroupMeta;
     readonly nukoSenderDevice?: string | undefined; // nuko:
     readonly linkedSender?: OrchestrationV2ConversationMessage["linkedSender"];
@@ -8525,6 +8527,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly modelSwitch?: OrchestrationV2ModelSwitch | undefined;
         readonly ordinal?: number;
       }) {
+        // nuko: an asker that joins someone else's turn gets its answer only through a tool.
+        const answerBy = yield* nukoAnswerByField({
+          self: input.projection.thread,
+          runs: input.projection.runs,
+          target: targetRun,
+          joining: input,
+          readTurn: (runIds) =>
+            projectionStore
+              .getThreadRecords(input.command.threadId, ["messages", "turnItems"], {
+                messageRunIds: runIds,
+                turnItemRunIds: runIds,
+                turnItemTypes: ["user_input_request"],
+              })
+              .pipe(Effect.orElseSucceed(() => input.projection)),
+        });
         const message: OrchestrationV2ConversationMessage = {
           createdBy: input.createdBy,
           creationSource: input.creationSource,
@@ -8538,6 +8555,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
           ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
           ...nukoCopyBotTurn(input), // nuko:
+          ...answerBy, // nuko:
           ...(input.idleCompaction === undefined ? {} : { idleCompaction: input.idleCompaction }),
           id: input.messageId,
           threadId: input.command.threadId,
@@ -8565,6 +8583,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
           ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
           ...nukoCopyBotTurn(input), // nuko:
+          ...answerBy, // nuko:
           ...(input.idleCompaction === undefined ? {} : { idleCompaction: input.idleCompaction }),
           id: idAllocator.derive.userTurnItem({ messageId: input.messageId }),
           threadId: input.command.threadId,
@@ -9281,13 +9300,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
     // nuko: Automatic Bot replies ("<Bot>'s answer to your message") must never wake or unsettle
-    // an already-settled/archived thread, nor the sending Bot's own worker unless the whole answer
-    // is for it, checked under lock.
+    // an already-settled/archived thread, nor the sending Bot's own worker, checked under lock.
     if (command.nukoAutoBotReply === true) {
       const senderBotId = command.senderThreadId ?? command.linkedSender?.threadId;
       const ownedBySenderBot =
         senderBotId !== undefined &&
-        command.nukoWholeReply !== true &&
         !nukoIsBot(projection.thread) &&
         (projection.thread.groupedUnderThreadId === senderBotId ||
           projection.thread.linkOrigin?.nukoBotThreadId === senderBotId);

@@ -33,9 +33,12 @@ describe("makeLinkedReplyOutbox", () => {
       const open = makeLinkedReplyOutbox(dir, ({ requestId }) =>
         Effect.sync(() => void delivered.push(requestId)),
       );
-      const before = yield* open;
-      yield* before.send({ ...reply, requestId: "whole", whole: true });
-      yield* before.send({ ...reply, requestId: "note" });
+      const saved = { ...reply, firstAt: 0, attempts: 0, nextAt: 0 };
+      const entries = {
+        whole: { ...saved, requestId: "whole", whole: true },
+        note: { ...saved, requestId: "note", firstAt: Number.MAX_SAFE_INTEGER },
+      };
+      yield* fs.writeFileString(`${dir}/linked-bot-replies.json`, JSON.stringify(entries));
       yield* (yield* open).retryDue();
       assert.deepStrictEqual(delivered, ["note"]);
       assert.deepStrictEqual((yield* open).pending(), []);
