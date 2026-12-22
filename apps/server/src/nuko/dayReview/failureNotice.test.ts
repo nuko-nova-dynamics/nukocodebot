@@ -1,6 +1,15 @@
 import { assert, it } from "@effect/vitest";
-import { ProviderInstanceId, TextGenerationError } from "@t3tools/contracts";
+import {
+  MessageId,
+  OrchestrationV2ConversationMessageJson,
+  ProviderInstanceId,
+  RunId,
+  TextGenerationError,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
@@ -126,6 +135,60 @@ it.effect("the chief of staff hears of it when there is one", () =>
         (yield* wakes).map(({ bot }) => bot),
         ["bot:chief"],
       );
+    }),
+  ),
+);
+
+it.effect("wakes a Bot once the corrections alone could not be read two nights in a row", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_threads (
+          thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+          created_at, updated_at, payload_json, provider_instance_id
+        ) VALUES ('bot:a', 'project:demo', 'A', 'opencode', 'full-access', 'default',
+          '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z',
+          '{"botConfig":{"enabled":true}}', 'opencode')
+      `;
+      const encode = Schema.encodeEffect(
+        Schema.fromJsonString(OrchestrationV2ConversationMessageJson),
+      );
+      const at = DateTime.makeUnsafe("2026-12-16T09:00:00.000Z");
+      const payload = yield* encode({
+        id: MessageId.make("m1"),
+        threadId: ThreadId.make("bot:a"),
+        runId: RunId.make("run:m1"),
+        nodeId: null,
+        role: "user",
+        text: "you never told me it finished",
+        attachments: [],
+        streaming: false,
+        createdBy: "user",
+        creationSource: "web",
+        createdAt: at,
+        updatedAt: at,
+      });
+      yield* sql`INSERT INTO orchestration_v2_projection_messages
+        (message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES ('m1', 'bot:a', 'run:m1', NULL, 'user', 0, ${DateTime.formatIso(at)},
+          ${DateTime.formatIso(at)}, ${payload})`;
+      const onlyCorrectionsFail: DayReviewGenerate = (input) =>
+        input.prompt.startsWith("[Corrections, from Nuko]") ? cannotRun(input) : works(input);
+
+      yield* review(16, "bot:a", onlyCorrectionsFail);
+      assert.lengthOf(yield* wakes, 0);
+      yield* review(17, "bot:a", onlyCorrectionsFail);
+      const [sent] = yield* wakes;
+      assert.strictEqual(sent?.bot, "bot:a");
+      assert.include(sent?.text, "read Alex's corrections since the night of 2026-12-16");
+      assert.include(sent?.text, "The selected model cannot run without tools.");
+
+      yield* review(18, "bot:a", works);
+      yield* sql`UPDATE nuko_rsi_corrections_read
+        SET read_until = '2026-12-16T00:00:00.000Z', read_message_id = ''`;
+      yield* review(19, "bot:a", onlyCorrectionsFail);
+      assert.lengthOf(yield* wakes, 1);
     }),
   ),
 );

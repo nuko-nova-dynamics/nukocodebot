@@ -155,20 +155,36 @@ interface ReadPosition {
   readonly messageId: string;
 }
 
-const ensureReadMessageColumn = Effect.fn("DayReview.ensureReadMessageColumn")(function* (
+const ensureReadColumns = Effect.fn("DayReview.ensureReadColumns")(function* (
   sql: SqlClient.SqlClient,
 ) {
   const columns = yield* sql<{ readonly name: string }>`
     SELECT name FROM pragma_table_info('nuko_rsi_corrections_read')
   `;
-  if (columns.some(({ name }) => name === "read_message_id")) return;
-  yield* sql`ALTER TABLE nuko_rsi_corrections_read ADD COLUMN read_message_id TEXT NOT NULL DEFAULT ''`;
+  const has = (column: string) => columns.some(({ name }) => name === column);
+  if (!has("read_message_id"))
+    yield* sql`ALTER TABLE nuko_rsi_corrections_read ADD COLUMN read_message_id TEXT NOT NULL DEFAULT ''`;
+  if (!has("failing_since"))
+    yield* sql`ALTER TABLE nuko_rsi_corrections_read ADD COLUMN failing_since TEXT`;
 });
 
-const markReadUntil = (sql: SqlClient.SqlClient, { at, messageId }: ReadPosition) => sql`
-  UPDATE nuko_rsi_corrections_read SET read_until = ${at}, read_message_id = ${messageId}
-  WHERE id = 1 AND (read_until, read_message_id) < (${at}, ${messageId})
-`;
+export const correctionsFailingSince = Effect.fn("DayReview.correctionsFailingSince")(function* (
+  sql: SqlClient.SqlClient,
+  night: string,
+) {
+  const [read] = yield* sql<{ readonly failing_since: string }>`
+    UPDATE nuko_rsi_corrections_read SET failing_since = COALESCE(failing_since, ${night})
+    WHERE id = 1 RETURNING failing_since
+  `;
+  return read?.failing_since ?? night;
+});
+
+const markReadUntil = (sql: SqlClient.SqlClient, { at, messageId }: ReadPosition) =>
+  Effect.andThen(
+    sql`UPDATE nuko_rsi_corrections_read SET failing_since = NULL WHERE id = 1`,
+    sql`UPDATE nuko_rsi_corrections_read SET read_until = ${at}, read_message_id = ${messageId}
+      WHERE id = 1 AND (read_until, read_message_id) < (${at}, ${messageId})`,
+  );
 
 type Rules = Effect.Success<ReturnType<typeof loadActiveControlRulesReadOnly>>;
 
@@ -350,7 +366,7 @@ export const readOwnerCorrections = Effect.fn("DayReview.readOwnerCorrections")(
   yield* ensureRsiTables(input.sql);
   yield* ensureCorrectionsTable(input.sql);
   yield* ensureReadTable(input.sql);
-  yield* ensureReadMessageColumn(input.sql);
+  yield* ensureReadColumns(input.sql);
   const { messages, readUntil } = yield* ownerMessages(input);
   const { generate, primary, fallback } = input;
   if (messages.length === 0) return yield* markReadUntil(input.sql, readUntil);

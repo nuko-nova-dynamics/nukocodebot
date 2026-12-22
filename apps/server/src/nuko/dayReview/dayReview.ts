@@ -20,7 +20,7 @@ import {
   reviewField,
 } from "./collector.ts";
 import { readOwnerCorrections, withOwnCorrections } from "./corrections.ts";
-import { wakeBotForFailedReview } from "./failureNotice.ts";
+import { wakeBotForFailedReview, wakeBotForUnreadCorrections } from "./failureNotice.ts";
 import { botStandingRuleFindings, mechanicalFindings } from "./findings.ts";
 import {
   DAY_REVIEW_DEFAULT_CHUNK_CHARS,
@@ -1045,6 +1045,8 @@ const reviewStage = Effect.fn("DayReview.stage")(function* (input: DayReviewInpu
   const saved = yield* saveDayReview(input.sql, botRecord(input, computed, computed.calls, own));
   yield* deliverToRsi(input.sql, saved);
   yield* wakeBotForFailedReview(input.sql, saved);
+  if (corrections.problem !== null)
+    yield* wakeBotForUnreadCorrections(input.sql, saved, corrections.problem);
   return dayReviewSection(saved);
 });
 
@@ -1081,6 +1083,7 @@ const correctionsStage = Effect.fn("DayReview.corrections")(function* (
         : null;
   return {
     calls,
+    problem,
     notChecked:
       problem === null ? [] : [`not checked: ${ownerWords().possessive} corrections: ${problem}`],
   };
