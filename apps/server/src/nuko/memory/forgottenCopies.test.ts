@@ -16,12 +16,11 @@ import {
   ensureRsiTables,
   upsertLiveEvalCase,
 } from "../rsi/store.ts";
-import { recordKnowledge } from "../rsi/knowledge.ts";
 import * as BotMemory from "./BotMemory.ts";
 import type { MemoryEngine } from "./engines.ts";
 import {
   attachMemoryControlStore,
-  isClaimSuppressedByControlRules,
+  formatForgetTombstonesForCompaction,
   listActiveControlRules,
   resetMemoryControlStoreForTest,
 } from "./controlRules.ts";
@@ -43,6 +42,9 @@ const forgotten = "The greenhouse alarm calls extension 4410 after 9 PM.";
 const similar = "The greenhouse alarm calls extension 4420 after 9 PM.";
 const related = "The greenhouse alarm calls another extension after dark.";
 
+const saysSame = (a: string, b: string) =>
+  a.toLowerCase().replace(/\.$/u, "") === b.toLowerCase().replace(/\.$/u, "");
+
 const engineHolding = (held: Array<string>): MemoryEngine => ({
   name: "hindsight",
   recall: () => Effect.succeed({ groups: [], down: false, unavailable: [] }),
@@ -51,7 +53,7 @@ const engineHolding = (held: Array<string>): MemoryEngine => ({
       const lines = memory === "own" ? held.map(parseScopedMemory) : [];
       const candidates = lines.map(({ scope, body }) => ({
         scope,
-        sameWords: body === parseScopedMemory(quote).body,
+        sameWords: saysSame(body, parseScopedMemory(quote).body),
       }));
       const named =
         options?.resolveQuote === undefined
@@ -60,7 +62,7 @@ const engineHolding = (held: Array<string>): MemoryEngine => ({
       if (named.kind === "stop") return { retired: [], failure: named.failure };
       const retired = lines.filter(
         ({ scope, body }) =>
-          body === parseScopedMemory(named.text).body &&
+          saysSame(body, parseScopedMemory(named.text).body) &&
           scopesEqualForRetire(scope, parseScopedMemory(named.text).scope),
       );
       for (const line of retired) held.splice(lines.indexOf(line), 1);
@@ -214,21 +216,29 @@ it.effect.each([{ table: "nuko_rsi_live_eval_cases" }, { table: "nuko_memory_rec
         yield* addCase(sql, botId, "main", recallCase("alarm phone", main));
         yield* addCase(sql, botId, "backup", recallCase("alarm phone", backup));
         yield* addStats(sql, botId, main, backup);
-        yield* recordKnowledge(sql, {
-          botThreadId: botId,
-          scope: "private",
-          topic: "backup alarm phone",
-          claim: backup,
-          evidence: ["owner message"],
-          sourceType: "owner",
-          confidence: 0.9,
-        });
+        for (const claim of [forgotten, main, backup]) {
+          yield* sql`
+            INSERT INTO nuko_rsi_knowledge ${sql.insert({
+              id: claim,
+              bot_thread_id: botId,
+              scope: "private",
+              topic: "alarm phone",
+              claim,
+              evidence_json: "[]",
+              source_type: "owner",
+              confidence: 0.9,
+              verified_at: NOW,
+              created_at: NOW,
+              updated_at: NOW,
+            })}
+          `;
+        }
         yield* sql.unsafe(
           `CREATE TRIGGER refuse BEFORE DELETE ON ${table} BEGIN SELECT RAISE(ABORT, 'refused'); END`,
         );
 
         const first = yield* forget(forgotten);
-        expect(first.forgotten).toEqual([{ engine: "hindsight", memory: "own", text: forgotten }]);
+        expect(first.forgotten).toEqual([{ engine: "hindsight", memory: "own", text: main }]);
         expect(first.unavailable).toHaveLength(1);
         yield* sql.unsafe("DROP TRIGGER refuse");
         resetMemoryControlStoreForTest();
@@ -239,25 +249,27 @@ it.effect.each([{ table: "nuko_rsi_live_eval_cases" }, { table: "nuko_memory_rec
         expect(yield* caseIds(sql)).toEqual(["backup"]);
         expect(yield* statLines(sql, botId)).toEqual([backup]);
         const rules = listActiveControlRules(botId, { modes: ["forget"] });
-        expect(rules.map(({ scope }) => scope)).toEqual([{ service: "Main alarm" }]);
-        expect(isClaimSuppressedByControlRules(rules, backup)).toBe(false);
-        expect(
-          yield* sql`SELECT status FROM nuko_rsi_knowledge WHERE bot_thread_id = ${botId}`,
-        ).toEqual([{ status: "active" }]);
+        expect(rules.map(({ scope }) => scope)).toEqual([undefined, { service: "Main alarm" }]);
+        expect(yield* sql`SELECT claim FROM nuko_rsi_knowledge WHERE status = 'active'`).toEqual([
+          { claim: backup },
+        ]);
       }),
     ),
 );
 
-it.effect("saves no second rule when a line longer than a rule keeps is forgotten again", () =>
-  withStores(({ held, forget }) =>
+it.effect("saves no wider rule when a line longer than a rule keeps is forgotten again", () =>
+  withStores(({ sql, held, forget }) =>
     Effect.gen(function* () {
       const long = `${"The irrigation controller waters bed seven at dawn. ".repeat(24)}Ask Robin.`;
       held.push(`[Scope: service=Main alarm] ${long}`);
+      const other = `[Scope: service=Backup alarm] ${long}`.slice(0, 380);
+      yield* addCase(sql, botId, "backup", recallCase("irrigation", other));
       yield* forget(long);
       yield* forget(long);
-      expect(
-        listActiveControlRules(botId, { modes: ["forget"] }).map(({ scope }) => scope),
-      ).toEqual([{ service: "Main alarm" }]);
+      expect(yield* caseIds(sql)).toEqual(["backup"]);
+      const rules = listActiveControlRules(botId, { modes: ["forget"] });
+      expect(rules.map(({ scope }) => scope)).toEqual([undefined, { service: "Main alarm" }]);
+      expect(formatForgetTombstonesForCompaction(rules)?.match(/bed seven/gu)).toHaveLength(1);
     }),
   ),
 );
@@ -284,6 +296,45 @@ it.effect.each([{ word: "greenhouse" }, { word: "irrigation controller" }])(
         expect((yield* forget(word)).unavailable).toEqual([]);
       }),
     ),
+);
+
+it.effect("keeps longer lines when the engine writes a general word with a capital", () =>
+  withStores(({ sql, held, forget }) =>
+    Effect.gen(function* () {
+      held.push("Greenhouse");
+      yield* addCase(sql, botId, "mentions", recallCase("alarm phone", forgotten));
+      yield* addCase(sql, botId, "exact", recallCase("alarm phone", "Greenhouse"));
+
+      expect((yield* forget("greenhouse")).forgotten).toHaveLength(1);
+
+      expect(yield* caseIds(sql)).toEqual(["mentions"]);
+    }),
+  ),
+);
+
+it.effect("keeps another service's copies when a fact with another operator is retried", () =>
+  withStores(({ sql, held, forget }) =>
+    Effect.gen(function* () {
+      const below = "Alert when the latency < 500 ms";
+      const above = "Alert when the latency > 500 ms";
+      const other = `[Scope: service=Backup alarm] ${above}`;
+      yield* forget(`[Scope: service=Main alarm] ${below}`);
+      held.push(`[Scope: service=Main alarm] ${above}`);
+      yield* addCase(sql, botId, "main", recallCase("latency", held[0]!));
+      yield* addCase(sql, botId, "backup", recallCase("latency", other));
+      yield* sql.unsafe(
+        "CREATE TRIGGER refuse BEFORE DELETE ON nuko_rsi_live_eval_cases BEGIN SELECT RAISE(ABORT, 'refused'); END",
+      );
+      expect((yield* forget(above)).unavailable).toHaveLength(1);
+      yield* sql.unsafe("DROP TRIGGER refuse");
+      resetMemoryControlStoreForTest();
+      yield* attachMemoryControlStore(sql);
+
+      expect((yield* forget(above)).unavailable).toEqual([]);
+
+      expect(yield* caseIds(sql)).toEqual(["backup"]);
+    }),
+  ),
 );
 
 it.effect("still deletes lines that hold a forgotten name or address", () =>

@@ -222,14 +222,15 @@ it.effect.each([
           ownOnly: true,
           quoteMayOmitScope: true,
         });
+        const named = withHeader ? rule : formatMemoryWithScope(rule, { scope });
         expect(receipt).toEqual({
           forgotten: [
-            { engine: "hindsight", memory: "own", text: rule },
-            { engine: "graphiti", memory: "own", text: rule },
+            { engine: "hindsight", memory: "own", text: named },
+            { engine: "graphiti", memory: "own", text: named },
           ],
           unavailable: [],
         });
-        for (const saved of listActiveControlRules(botId)) expect(saved.scope).toEqual(scope);
+        expect(listActiveControlRules(botId).map((saved) => saved.scope)).toContainEqual(scope);
 
         yield* TestClock.setTime(Date.parse(FORGOTTEN_AT) + 60_000);
         const current = yield* memory.recall(botId, query, undefined, { includeStale: false });
@@ -305,8 +306,8 @@ it.effect("forgets the current scoped line, not an expired unscoped copy that sa
       });
       expect(receipt).toEqual({
         forgotten: [
-          { engine: "hindsight", memory: "own", text: rule },
-          { engine: "graphiti", memory: "own", text: rule },
+          { engine: "hindsight", memory: "own", text: formatMemoryWithScope(rule, { scope }) },
+          { engine: "graphiti", memory: "own", text: formatMemoryWithScope(rule, { scope }) },
         ],
         unavailable: [],
       });

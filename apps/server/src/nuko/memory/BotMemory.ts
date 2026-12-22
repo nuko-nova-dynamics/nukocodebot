@@ -32,6 +32,7 @@ import {
   getAttachedMemoryControlSql,
   activeForgetScopes,
   isClaimSuppressedByControlRules,
+  isGeneralText,
   listActiveControlRules,
   recordForgetTombstone,
 } from "./controlRules.ts";
@@ -55,6 +56,7 @@ import {
 } from "./provenance.ts";
 import {
   evaluateMemoryScope,
+  formatMemoryWithScope,
   type MemoryScope,
   parseScopedMemory,
   resolveForgetQuote,
@@ -873,22 +875,23 @@ export function make(
         .map((item) => parseScopedMemory(item.text).scope)
         .filter((scope): scope is MemoryScope => scope !== undefined);
       const resolvedScope =
-        explicitScope ??
-        quotedScope ??
-        (forgottenScopes.length === 1 ? forgottenScopes[0] : undefined);
+        explicitScope ?? (forgottenScopes.length === 1 ? forgottenScopes[0] : undefined);
       const earlierScopes =
-        resolvedScope === undefined && forgotten.length === 0
+        resolvedScope === undefined && quotedScope === undefined && forgotten.length === 0
           ? activeForgetScopes(caller, text)
           : [];
+      const exactCopiesOnly = isGeneralText(text) || undefined;
       // Persist unified forget tombstone (and cascade retraction into nuko_rsi_knowledge) so
       // history search, dreaming, compaction, and Tier-0 recall never resurrect forgotten facts.
-      const record = (claim: string, scope: MemoryScope | undefined) =>
+      const save = (claim: string, scope: MemoryScope | undefined, keepCopies = false) =>
         recordForgetTombstone({
           botThreadId: caller,
           claim,
           scope,
           reason,
           ownOnly: options?.ownOnly,
+          keepCopies,
+          exactCopiesOnly,
         }).pipe(
           Effect.tap(({ copiesDeleted, copiesKept }) =>
             Effect.sync(() => {
@@ -900,6 +903,10 @@ export function make(
           ),
           Effect.ignoreCause({ log: true }),
         );
+      const record = (claim: string, scope: MemoryScope | undefined) =>
+        scope === undefined && quotedScope !== undefined
+          ? save(claim, undefined, true).pipe(Effect.andThen(save(claim, quotedScope)))
+          : save(claim, scope);
       for (const scope of earlierScopes.length > 0 ? earlierScopes : [resolvedScope]) {
         yield* record(text, scope);
       }
@@ -913,7 +920,11 @@ export function make(
       invalidateTurnRecallCache(caller, options?.ownOnly === true ? "own" : "both");
     }
     return {
-      forgotten,
+      forgotten: forgotten.map((item) =>
+        quotedScope === undefined || parseScopedMemory(item.text).scope !== undefined
+          ? item
+          : { ...item, text: formatMemoryWithScope(item.text, { scope: quotedScope }) },
+      ),
       unavailable,
     } satisfies ForgetReceipt;
   });

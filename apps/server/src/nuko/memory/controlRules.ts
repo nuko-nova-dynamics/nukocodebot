@@ -500,7 +500,7 @@ const retractKnowledgeMatchingForgetClaim = Effect.fn("MemoryControl.retractMatc
   },
 );
 
-const isGeneralText = (claimText: string): boolean =>
+export const isGeneralText = (claimText: string): boolean =>
   /^\p{Ll}[\p{Ll}\p{M}'\u2019-]*(?:\s+\p{Ll}[\p{Ll}\p{M}'\u2019-]*)?$/u.test(
     stripMemoryEnvelope(stripRecallMetaSuffix(claimText)).replace(
       /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu,
@@ -512,20 +512,23 @@ export const activeForgetScopes = (
   botThreadId: ThreadId,
   claimText: string,
 ): ReadonlyArray<MemoryScope | undefined> => {
-  const claimKey = exactClaimKey(clipClaim(claimText));
-  return listActiveControlRules(botThreadId, { modes: ["forget"] })
-    .filter(({ rawClaim }) => exactClaimKey(rawClaim) === claimKey)
+  const claim = normalizeClaimText(clipClaim(claimText));
+  if (claim === "") return [];
+  const scopes = listActiveControlRules(botThreadId, { modes: ["forget"] })
+    .filter(({ normalizedClaim }) => normalizedClaim === claim)
     .map(({ scope }) => scope);
+  const named = scopes.filter((scope) => scope !== undefined);
+  return named.length > 0 ? named : scopes;
 };
 
 const deleteForgottenCopies = Effect.fn("MemoryControl.deleteForgottenCopies")(function* (
   sql: SqlClient.SqlClient,
   savedRule: MemoryControlRule,
   claimText: string,
+  exactOnly: boolean,
 ) {
   const rule = { ...savedRule, rawClaim: clipClaim(claimText) };
   const claimKey = exactClaimKey(rule.rawClaim);
-  const tooGeneral = isGeneralText(rule.rawClaim);
   let copiesKept = false;
   const states = (text: string) =>
     isClaimSuppressedByControlRules([rule], text) && isClaimForgotten([rule], text);
@@ -533,7 +536,7 @@ const deleteForgottenCopies = Effect.fn("MemoryControl.deleteForgottenCopies")(f
     const key = exactClaimKey(text);
     const cutFromClaim = text.length >= cutAt && key !== claimKey && claimKey.includes(key);
     const stated = states(text) || (cutFromClaim && states(text.replace(/\S+$/u, "")));
-    if (!stated || !tooGeneral || key === claimKey) return stated;
+    if (!stated || !exactOnly || key === claimKey) return stated;
     copiesKept = true;
     return false;
   };
@@ -573,6 +576,8 @@ export const recordForgetTombstone = Effect.fn("MemoryControl.recordForgetTombst
     readonly reason: string;
     readonly createdBy?: string | undefined;
     readonly ownOnly?: boolean | undefined;
+    readonly keepCopies?: boolean | undefined;
+    readonly exactCopiesOnly?: boolean | undefined;
   },
   sqlOverride?: SqlClient.SqlClient | undefined,
 ) {
@@ -600,7 +605,14 @@ export const recordForgetTombstone = Effect.fn("MemoryControl.recordForgetTombst
       input.reason,
       input.ownOnly === true,
     ).pipe(Effect.orElseSucceed(() => 0));
-    copies = yield* deleteForgottenCopies(sql, rule, input.claim);
+    if (input.keepCopies !== true) {
+      copies = yield* deleteForgottenCopies(
+        sql,
+        rule,
+        input.claim,
+        input.exactCopiesOnly ?? isGeneralText(input.claim),
+      );
+    }
   }
   return { rule, knowledgeRetracted, ...copies };
 });
@@ -977,8 +989,12 @@ export function formatForgetTombstonesForCompaction(
   if (forgetRules.length === 0) return null;
   const labels: string[] = [];
   let used = 0;
-  for (const rule of forgetRules.slice(0, 8)) {
-    const label = (rule.rawClaim || rule.normalizedClaim).replace(/\s+/gu, " ").trim().slice(0, 80);
+  const claims = new Set(
+    forgetRules.map((rule) =>
+      (rule.rawClaim || rule.normalizedClaim).replace(/\s+/gu, " ").trim().slice(0, 80),
+    ),
+  );
+  for (const label of [...claims].slice(0, 8)) {
     if (label === "") continue;
     const piece = `"${label}"`;
     if (used + piece.length + 2 > maxChars && labels.length > 0) break;
