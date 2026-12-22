@@ -5415,7 +5415,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       typed: ReadonlyArray<string> | undefined, // nuko:
     ) {
       if (yield* isToolFreeThread(threadId)) return [];
-      const mentions = skillMentions(text).filter((name) => typed?.includes(name) ?? true); // nuko:
+      const mentions = skillMentions(text).filter((name) => typed?.includes(`$${name}`) ?? true); // nuko:
       if (mentions.length === 0) return [];
       const known = yield* listSkills(location);
       if (mentions.some((name) => !known.has(name))) {

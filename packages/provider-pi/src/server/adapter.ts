@@ -4254,25 +4254,24 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
       // typed are made inert. Without Pi's list, every such name is.
       const nukoInertPiSkills = Effect.fnUntraced(function* (
         text: string,
-        typed: ReadonlyArray<string> | undefined,
+        source: ProviderAdapter.ProviderAdapterTurnMessage,
       ) {
-        if (nukoInertSkills(text, typed, (_name, sigil) => sigil !== "/") === text) return text;
+        if (nukoInertSkills(text, source, (_name, sigil) => sigil !== "/") === text) return text;
         const skills = yield* request({ type: "get_commands" }, 2_000).pipe(
           Effect.map((data) => new Set(parsePiDiscoveredCommands(data).skills.map((s) => s.name))),
           Effect.orElseSucceed(() => null),
         );
         return nukoInertSkills(
           text,
-          typed,
+          source,
           (name, sigil) => sigil !== "/" && (skills === null || skills.has(name)),
         );
       });
 
-      const resolvePromptPayload = Effect.fnUntraced(function* ({
-        text,
-        attachments,
-        nukoTypedSkills,
-      }: ProviderAdapter.ProviderAdapterTurnMessage) {
+      const resolvePromptPayload = Effect.fnUntraced(function* (
+        source: ProviderAdapter.ProviderAdapterTurnMessage, // nuko:
+      ) {
+        const { text, attachments } = source;
         const images: Array<{ type: "image"; data: string; mimeType: string }> = [];
         const message = yield* providerMessageTextWithAttachmentPaths({
           text,
@@ -4292,7 +4291,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             });
           }
         }
-        return { message: yield* nukoInertPiSkills(message, nukoTypedSkills), images }; // nuko:
+        return { message: yield* nukoInertPiSkills(message, source), images }; // nuko:
       });
 
       const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {

@@ -71,7 +71,11 @@ import {
 } from "@t3tools/contracts";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
-import { nukoInertSkills } from "@t3tools/shared/nuko/typedSkills"; // nuko:
+import {
+  NUKO_NOTHING_AUTHORED,
+  type NukoAuthoredMentions,
+  nukoInertSkills,
+} from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import { trackAgentProcess, AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
@@ -551,7 +555,7 @@ function codexSkillMentionText(
   typed: ReadonlyArray<string> | undefined, // nuko:
 ): string {
   return text.replace(SKILL_MENTION_PATTERN, (match, prefix: string, name: string) =>
-    typed === undefined || typed.includes(name) ? `${prefix}$${name}` : match,
+    typed === undefined || typed.includes(`$${name}`) ? `${prefix}$${name}` : match,
   );
 }
 
@@ -4851,11 +4855,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         // made inert. Without Codex's list, every such name is.
         const nukoInertCodexSkills = Effect.fnUntraced(function* (
           text: string,
-          typed: ReadonlyArray<string> | undefined,
+          message: NukoAuthoredMentions,
           cwd: string | null,
         ) {
           const isMention = (_name: string, sigil: string) => sigil === "$";
-          if (nukoInertSkills(text, typed, isMention) === text) return text;
+          if (nukoInertSkills(text, message, isMention) === text) return text;
           const skills = yield* client
             .request("skills/list", cwd === null ? {} : { cwds: [cwd] })
             .pipe(
@@ -4865,7 +4869,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             );
           return nukoInertSkills(
             text,
-            typed,
+            message,
             (name, sigil) => sigil === "$" && (skills === null || skills.has(name)),
           );
         });
@@ -4889,7 +4893,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           if (text.length > 0) {
             inputItems.push({
               type: "text",
-              text: yield* nukoInertCodexSkills(text, message.nukoTypedSkills, cwd), // nuko:
+              text: yield* nukoInertCodexSkills(text, message, cwd), // nuko:
             });
           }
           let sendAudio: boolean | undefined;
@@ -10454,7 +10458,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const unsentNoteItems = yield* Effect.forEach(unsentNotes, (entry) =>
                 nukoInertCodexSkills(
                   `<external_${entry.key}>${entry.text}</external_${entry.key}>`,
-                  [],
+                  NUKO_NOTHING_AUTHORED,
                   activeTurn.input.runtimePolicy.cwd,
                 ).pipe(Effect.map((text) => ({ type: "text" as const, text }))),
               ); // nuko:

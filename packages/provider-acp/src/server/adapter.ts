@@ -96,7 +96,11 @@ import {
   searchToolLabelParts,
 } from "@t3tools/shared/toolActivity";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
-import { nukoInertSkills } from "@t3tools/shared/nuko/typedSkills"; // nuko:
+import {
+  NUKO_NOTHING_AUTHORED,
+  type NukoAuthoredMentions,
+  nukoInertSkills,
+} from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import {
   canSuggestPrompt,
@@ -12543,25 +12547,25 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const nukoInertText = Effect.fnUntraced(function* (
           sessionId: string,
           text: string,
-          typed: ReadonlyArray<string> | undefined,
+          message: NukoAuthoredMentions,
         ) {
           const startsSkill = flavor.nukoStartsSkill;
-          if (startsSkill === undefined || nukoInertSkills(text, typed, () => true) === text) {
+          if (startsSkill === undefined || nukoInertSkills(text, message, () => true) === text) {
             return text;
           }
-          return nukoInertSkills(text, typed, startsSkill(yield* nukoCommandsOf(sessionId)));
+          return nukoInertSkills(text, message, startsSkill(yield* nukoCommandsOf(sessionId)));
         });
         const nukoAppContextText = (
           sessionId: string,
           entries: ReadonlyArray<AcpAppContextEntry>,
         ) =>
           Effect.forEach(entries, (entry) =>
-            nukoInertText(sessionId, formatAcpAppContextEntry(entry), []),
+            nukoInertText(sessionId, formatAcpAppContextEntry(entry), NUKO_NOTHING_AUTHORED),
           );
         const nukoUserText = (
           sessionId: string,
-          { text, nukoTypedSkills }: ProviderAdapter.ProviderAdapterTurnMessage,
-        ) => nukoInertText(sessionId, text, nukoTypedSkills);
+          message: ProviderAdapter.ProviderAdapterTurnMessage,
+        ) => nukoInertText(sessionId, message.text, message);
 
         const resolvePromptParts = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
@@ -12581,7 +12585,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   nukoSessionInstructions: yield* nukoInertText(
                     sessionId,
                     turnInput.nukoSessionInstructions,
-                    [],
+                    NUKO_NOTHING_AUTHORED,
                   ),
                 }), // nuko:
           } satisfies T3AcpInstructionState;

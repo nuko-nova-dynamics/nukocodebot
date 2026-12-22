@@ -17,8 +17,8 @@ const fromServer = (text: string) =>
 
 describe("a server message in a Bot's thread", () => {
   it("keeps the app's own controls and drops everything else", () => {
-    expect(nukoMessageSkills(bot, fromServer("/compact"))).toEqual(["compact"]);
-    expect(nukoMessageSkills(bot, fromServer("/goal ship it with $review"))).toEqual(["goal"]);
+    expect(nukoMessageSkills(bot, fromServer("/compact"))).toEqual(["/compact"]);
+    expect(nukoMessageSkills(bot, fromServer("/goal ship it with $review"))).toEqual(["/goal"]);
     expect(nukoRunsAsCommand(bot, fromServer("/compact"))).toBe(true);
     expect(nukoMessageSkills(bot, fromServer("/review the diff"))).toEqual([]);
     expect(nukoRunsAsCommand(bot, fromServer("/review the diff"))).toBe(false);

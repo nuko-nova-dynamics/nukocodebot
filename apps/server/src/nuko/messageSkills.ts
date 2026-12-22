@@ -29,7 +29,7 @@ export const nukoMessageSkills = (
   message: NukoSkillMessage,
 ): ReadonlyArray<string> => {
   if (canStartSkills(thread, message)) return nukoTypedSkills(message);
-  const appControl = isProviderCommand(message) ? /^\s*\/([a-z]+)/iu.exec(message.text)?.[1] : null;
+  const appControl = isProviderCommand(message) ? /^\s*(\/[a-z]+)/iu.exec(message.text)?.[1] : null;
   return appControl == null ? [] : [appControl];
 };
 

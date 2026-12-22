@@ -60,17 +60,22 @@ export function nukoTypedSkills({
   }
   const names = typed.flatMap((part) =>
     [...part.matchAll(MENTION_ANYWHERE)].flatMap((match) =>
-      isPath(part, match[1]!, match.index + match[0].length) ? [] : [match[2]!],
+      isPath(part, match[1]!, match.index + match[0].length)
+        ? []
+        : [mentionOf(match[1]!, match[2]!)],
     ),
   );
   return [...new Set(names)];
 }
 
+const mentionOf = (sigil: string, name: string) => (sigil === "/" ? "/" : "$") + name;
+
 const isPath = (text: string, sigil: string, end: number) => sigil === "/" && text[end] === "/";
 
 const maskMentions = (text: string) =>
-  text.replace(MENTION_ANYWHERE, (match, sigil: string, name: string) =>
-    sigil === "/" ? match : MASK.repeat(sigil.length) + name,
+  text.replace(
+    MENTION_ANYWHERE,
+    (_match, sigil: string, name: string) => MASK.repeat(sigil.length) + name,
   );
 
 export function nukoWithQuotedMentions(build: (quote: (quoted: string) => string) => string): {
@@ -86,15 +91,30 @@ export function nukoWithQuotedMentions(build: (quote: (quoted: string) => string
   return { text, quotedAt };
 }
 
+export interface NukoAuthoredMentions {
+  readonly text: string;
+  readonly nukoTypedSkills?: ReadonlyArray<string> | undefined;
+  readonly nukoAddedLength?: number | undefined;
+  readonly nukoQuotedMentions?: ReadonlyArray<number> | undefined;
+}
+
+export const NUKO_NOTHING_AUTHORED: NukoAuthoredMentions = { text: "", nukoTypedSkills: [] };
+
 export function nukoInertSkills(
   text: string,
-  typed: ReadonlyArray<string> | undefined,
+  message: NukoAuthoredMentions,
   isSkill: (name: string, sigil: string) => boolean,
 ): string {
+  const typed = message.nukoTypedSkills;
   if (typed === undefined) return text;
+  const messageEnd = message.text.trimEnd().length;
+  const addedFrom = messageEnd - (message.nukoAddedLength ?? 0);
+  const quotedAt = new Set(message.nukoQuotedMentions?.map((fromEnd) => messageEnd - fromEnd));
   return text.replace(MENTION_ANYWHERE, (match, sigil: string, name: string, index: number) => {
     const end = index + match.length;
-    if (typed.includes(name) || isPath(text, sigil, end)) return match;
+    const isAuthored =
+      index < addedFrom && !quotedAt.has(index) && typed.includes(mentionOf(sigil, name));
+    if (isAuthored || isPath(text, sigil, end)) return match;
     CODEX_SKILL_LINK_TARGET.lastIndex = end;
     return isSkill(name, sigil) || (sigil !== "/" && CODEX_SKILL_LINK_TARGET.test(text))
       ? `${sigil}${WORD_JOINER}${name}`

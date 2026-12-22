@@ -3015,7 +3015,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
         const resolveCursorSkillText = Effect.fn("CursorAdapter.resolveCursorSkillText")(function* (
           rawText: string,
           cwd: string | undefined,
-          typed: ReadonlyArray<string> | undefined, // nuko:
+          message: ProviderAdapter.ProviderAdapterTurnMessage, // nuko:
         ) {
           if (
             cursorSkills === undefined &&
@@ -3034,7 +3034,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           if (cursorSkills === undefined) return rawText;
           const skillsByName = cursorSkills;
           const text = rewriteCursorSkillMentions(
-            nukoInertSkills(rawText, typed, (name) => skillsByName.has(name)), // nuko:
+            nukoInertSkills(rawText, message, (name) => skillsByName.has(name)), // nuko:
             new Set(skillsByName.keys()),
           );
           const invoked = yield* Effect.forEach(cursorSlashSkillNames(text), (name) => {
@@ -3072,7 +3072,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               text: yield* resolveCursorSkillText(
                 rawText,
                 turnInput.runtimePolicy.cwd ?? undefined,
-                turnInput.message.nukoTypedSkills, // nuko:
+                turnInput.message, // nuko:
               ),
               attachments: turnInput.message.attachments,
               resolveAttachmentPath: host.resolveAttachmentPath,
@@ -3713,7 +3713,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 text: yield* resolveCursorSkillText(
                   turnInput.message.text,
                   context.input.runtimePolicy.cwd ?? undefined,
-                  turnInput.message.nukoTypedSkills, // nuko:
+                  turnInput.message, // nuko:
                 ),
                 attachments: turnInput.message.attachments,
                 resolveAttachmentPath: host.resolveAttachmentPath,

@@ -1409,7 +1409,7 @@ describe("AntigravityAdapter commands nobody typed", () => {
       const text = `Use /review here. Recalled: /${unasked} now. ${AdapterHarness.NUKO_PLAIN_TEXT}`;
       const starting = yield* agy.thread
         .startTurn(text, {
-          nukoTypedSkills: ["review"],
+          nukoTypedSkills: ["/review", `$${unasked}`],
           appContext: [{ key: "app", text: `Run /${unasked} in /tmp` }],
         })
         .pipe(Effect.forkScoped({ startImmediately: true }));

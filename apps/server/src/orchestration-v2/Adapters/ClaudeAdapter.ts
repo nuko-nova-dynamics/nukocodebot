@@ -3861,7 +3861,7 @@ const nukoStartableSkills = <Skill>(
 ): ReadonlyMap<string, Skill> =>
   message.nukoTypedSkills === undefined
     ? skills
-    : new Map([...skills].filter(([name]) => message.nukoTypedSkills!.includes(name)));
+    : new Map([...skills].filter(([name]) => message.nukoTypedSkills!.includes(`$${name}`)));
 
 export function makeClaudeUserMessage(input: {
   readonly text: string;

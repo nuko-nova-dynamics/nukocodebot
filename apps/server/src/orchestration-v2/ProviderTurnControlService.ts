@@ -26,7 +26,8 @@ import {
   nukoFinishDeferredSteerOffer,
   nukoPrepareSteerPrompt,
 } from "../nuko/memory/turnMemory.ts"; // nuko:
-import { nukoMessagePrompt, nukoMessageSkills } from "../nuko/messageSkills.ts"; // nuko:
+import { nukoWithQuotedMentions } from "@t3tools/shared/nuko/typedSkills"; // nuko:
+import { nukoMessagePrompt, nukoMessageSkills, nukoSkillRanges } from "../nuko/messageSkills.ts"; // nuko:
 import * as EventSink from "./EventSink.ts";
 import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -440,11 +441,14 @@ export const layer: Layer.Layer<
           }
           const message = withMessageReferences(storedMessage, loaded.session.value, false);
           const nukoThread = yield* projections.findThread(input.threadId);
+          const nukoPrompt = nukoWithQuotedMentions((quote) =>
+            nukoMessagePrompt(nukoThread, message, quote),
+          );
           const nukoSteer = yield* nukoPrepareSteerPrompt(
             projections,
             input.threadId,
             message,
-            nukoMessagePrompt(nukoThread, message),
+            nukoPrompt.text,
             Option.getOrUndefined(sqlOption),
           ); // nuko:
           const appContext = yield* McpAppModelContext.forProvider(
@@ -477,7 +481,8 @@ export const layer: Layer.Layer<
               message: {
                 messageId: message.id,
                 text: nukoSteer.text,
-                nukoTypedSkills: nukoMessageSkills(nukoThread, message), // nuko:
+                nukoTypedSkills: nukoMessageSkills(nukoThread, message),
+                ...nukoSkillRanges(nukoPrompt.text, nukoPrompt.quotedAt, nukoSteer.text), // nuko:
                 attachments: message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,

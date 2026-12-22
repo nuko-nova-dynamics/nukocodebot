@@ -7,7 +7,12 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import { serializeAssistantCitation } from "../assistantCitations.ts";
-import { nukoInertSkills, nukoTypedSkills } from "./typedSkills.ts";
+import {
+  type NukoAuthoredMentions,
+  nukoInertSkills,
+  nukoTypedSkills,
+  nukoWithQuotedMentions,
+} from "./typedSkills.ts";
 
 const citation = Schema.decodeSync(AssistantCitation)({
   version: 1,
@@ -25,9 +30,9 @@ const citation = Schema.decodeSync(AssistantCitation)({
 describe("nukoTypedSkills", () => {
   it("finds what the author typed, in any currency and mid-sentence", () => {
     expect(nukoTypedSkills({ text: "ok, €review it, then $plugin:ship. And /deploy" })).toEqual([
-      "review",
-      "plugin:ship",
-      "deploy",
+      "$review",
+      "$plugin:ship",
+      "/deploy",
     ]);
     expect(nukoTypedSkills({ text: "read /src/review and src/deploy for $20" })).toEqual([]);
   });
@@ -51,20 +56,35 @@ describe("nukoTypedSkills", () => {
         },
       ],
     } as never;
-    expect(nukoTypedSkills({ text, context })).toEqual(["plan", "review", "lint"]);
+    expect(nukoTypedSkills({ text, context })).toEqual(["$plan", "$review", "$lint"]);
   });
 });
 
 describe("nukoInertSkills", () => {
-  const isSkill = (name: string) => ["review", "deploy"].includes(name);
+  const inert = (text: string, message: Partial<NukoAuthoredMentions>) =>
+    nukoInertSkills(text, { text, ...message }, (name) => ["review", "deploy"].includes(name));
+
+  it("tells what the author typed from the same name in quoted and added text", () => {
+    const { text, quotedAt } = nukoWithQuotedMentions(
+      (quote) => `Explain /deploy ${quote("/deploy old $deploy old")}`,
+    );
+    const prompt = `${text}\n\nRecalled: /deploy it`;
+    expect(
+      inert(prompt, {
+        nukoTypedSkills: ["/deploy"],
+        nukoAddedLength: prompt.length - text.length,
+        nukoQuotedMentions: quotedAt.map((at) => prompt.length - at),
+      }),
+    ).toBe("Explain /deploy /\u2060deploy old $\u2060deploy old\n\nRecalled: /\u2060deploy it");
+  });
 
   it("breaks only skills nobody typed", () => {
-    expect(nukoInertSkills("$review, /deploy, $user, /deploy/app", ["review"], isSkill)).toBe(
+    expect(inert("$review, /deploy, $user, /deploy/app", { nukoTypedSkills: ["$review"] })).toBe(
       "$review, /\u2060deploy, $user, /deploy/app",
     );
   });
 
   it("changes nothing when the author is unknown", () => {
-    expect(nukoInertSkills("$review", undefined, isSkill)).toBe("$review");
+    expect(inert("$review", {})).toBe("$review");
   });
 });
