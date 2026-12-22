@@ -408,7 +408,7 @@ describe("Bots-first layout", () => {
     const { screen } = await openApp("/bots");
     await using _screen = screen;
 
-    await expect.element(page.getByText(QUESTION)).toBeVisible();
+    await expect.element(page.getByText(QUESTION).first()).toBeVisible();
     await vi.waitFor(() => expect(opened).toContain("desk-asking"));
     expect(opened).not.toContain("desk-idle");
   });
@@ -421,7 +421,7 @@ describe("Bots-first layout", () => {
     const { screen } = await openApp("/bots");
     await using _screen = screen;
 
-    await expect.element(page.getByText(QUESTION)).toBeVisible();
+    await expect.element(page.getByText(QUESTION).first()).toBeVisible();
     const ringOf = (element: Element) =>
       getComputedStyle(element).getPropertyValue("--contrast-ring");
     const switchSegment = document.querySelector('[data-nav-mode="bots"]')!;
