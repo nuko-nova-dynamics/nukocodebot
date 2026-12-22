@@ -7,10 +7,12 @@ import * as TestClock from "effect/testing/TestClock";
 import * as BotMemory from "./BotMemory.ts";
 import type { MemorySettings } from "./config.ts";
 import { resetMemoryContentHashesForTest } from "./contentHashes.ts";
+import { listActiveControlRules, resetMemoryControlStoreForTest } from "./controlRules.ts";
 import { formatMemoryWithScope, parseScopedMemory, type MemoryScope } from "./scope.ts";
 
 afterEach(() => {
   resetMemoryContentHashesForTest();
+  resetMemoryControlStoreForTest();
 });
 
 const botId = ThreadId.make("forget-recalled-fixture");
@@ -227,6 +229,7 @@ it.effect.each([
           ],
           unavailable: [],
         });
+        for (const saved of listActiveControlRules(botId)) expect(saved.scope).toEqual(scope);
 
         yield* TestClock.setTime(Date.parse(FORGOTTEN_AT) + 60_000);
         const current = yield* memory.recall(botId, query, undefined, { includeStale: false });

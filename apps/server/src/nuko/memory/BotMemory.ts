@@ -30,6 +30,7 @@ import {
 import {
   clearForgetTombstonesForClaim,
   getAttachedMemoryControlSql,
+  activeForgetScopes,
   isClaimSuppressedByControlRules,
   listActiveControlRules,
   recordForgetTombstone,
@@ -92,6 +93,8 @@ const SCOPE_UNCHECKED =
 
 const COPIES_LEFT =
   "Forgotten, but copies kept for evaluation or recall statistics could not be deleted; forget the same line again to retry.";
+const COPIES_KEPT =
+  "Forgotten, but other copies that mention it, kept for evaluation or recall statistics, were not deleted because the text is too general; quote the whole line to delete its copies.";
 
 export interface ForgetOptions {
   readonly ownOnly?: boolean | undefined;
@@ -821,6 +824,7 @@ export function make(
       !quotesEndedLine(text, yield* Clock.currentTimeMillis)
         ? yield* quoteDecision(text, retirers.length * scopes.length)
         : undefined;
+    let quotedScope: MemoryScope | undefined;
     const results = yield* Effect.forEach(
       retirers.flatMap(({ name, retire }) =>
         scopes.map((memory) => {
@@ -830,7 +834,20 @@ export function make(
             memory,
             text,
             reason,
-            decision === undefined ? undefined : { resolveQuote: decision.report },
+            decision === undefined
+              ? undefined
+              : {
+                  resolveQuote: (found) =>
+                    decision.report(found).pipe(
+                      Effect.tap((resolved) =>
+                        Effect.sync(() => {
+                          if (resolved.kind === "quote") {
+                            quotedScope = parseScopedMemory(resolved.text).scope;
+                          }
+                        }),
+                      ),
+                    ),
+                },
           ).pipe(
             Effect.ensuring(decision?.settle ?? Effect.void),
             Effect.map((result) => ({ name, memory, result })),
@@ -856,7 +873,13 @@ export function make(
         .map((item) => parseScopedMemory(item.text).scope)
         .filter((scope): scope is MemoryScope => scope !== undefined);
       const resolvedScope =
-        explicitScope ?? (forgottenScopes.length === 1 ? forgottenScopes[0] : undefined);
+        explicitScope ??
+        quotedScope ??
+        (forgottenScopes.length === 1 ? forgottenScopes[0] : undefined);
+      const earlierScopes =
+        resolvedScope === undefined && forgotten.length === 0
+          ? activeForgetScopes(caller, text)
+          : [];
       // Persist unified forget tombstone (and cascade retraction into nuko_rsi_knowledge) so
       // history search, dreaming, compaction, and Tier-0 recall never resurrect forgotten facts.
       const record = (claim: string, scope: MemoryScope | undefined) =>
@@ -867,16 +890,19 @@ export function make(
           reason,
           ownOnly: options?.ownOnly,
         }).pipe(
-          Effect.tap(({ copiesDeleted }) =>
+          Effect.tap(({ copiesDeleted, copiesKept }) =>
             Effect.sync(() => {
               if (!copiesDeleted && !unavailable.includes(COPIES_LEFT)) {
                 unavailable.push(COPIES_LEFT);
               }
+              if (copiesKept && !unavailable.includes(COPIES_KEPT)) unavailable.push(COPIES_KEPT);
             }),
           ),
           Effect.ignoreCause({ log: true }),
         );
-      yield* record(text, resolvedScope);
+      for (const scope of earlierScopes.length > 0 ? earlierScopes : [resolvedScope]) {
+        yield* record(text, scope);
+      }
       for (const item of forgotten) {
         if (item.text !== text) {
           yield* record(item.text, parseScopedMemory(item.text).scope ?? resolvedScope);

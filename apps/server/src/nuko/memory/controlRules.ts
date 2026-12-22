@@ -126,6 +126,8 @@ export const INCOGNITO_SESSION_MS = 60 * 60_000;
 const rulesByBot = new Map<string, Map<string, MemoryControlRule>>();
 let attachedSql: SqlClient.SqlClient | undefined;
 
+const clipClaim = (text: string): string => text.trim().slice(0, 1_000);
+
 const normalizeClaimText = (text: string): string =>
   stripMemoryEnvelope(stripRecallMetaSuffix(text))
     .normalize("NFKC")
@@ -316,7 +318,7 @@ export const addMemoryControlRule = Effect.fn("MemoryControl.addRule")(function*
   sqlOverride?: SqlClient.SqlClient | undefined,
 ) {
   const nowMs = input.createdAtMs ?? (yield* Clock.currentTimeMillis);
-  const rawClaim = (input.claim ?? "").trim().slice(0, 1_000);
+  const rawClaim = clipClaim(input.claim ?? "");
   const parsedScope =
     normalizeMemoryScope(input.scope) ??
     (rawClaim !== "" ? normalizeMemoryScope(parseScopedMemory(rawClaim).scope) : undefined);
@@ -498,15 +500,42 @@ const retractKnowledgeMatchingForgetClaim = Effect.fn("MemoryControl.retractMatc
   },
 );
 
+const isGeneralText = (claimText: string): boolean =>
+  /^\p{Ll}[\p{Ll}\p{M}'\u2019-]*(?:\s+\p{Ll}[\p{Ll}\p{M}'\u2019-]*)?$/u.test(
+    stripMemoryEnvelope(stripRecallMetaSuffix(claimText)).replace(
+      /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu,
+      "",
+    ),
+  );
+
+export const activeForgetScopes = (
+  botThreadId: ThreadId,
+  claimText: string,
+): ReadonlyArray<MemoryScope | undefined> => {
+  const claimKey = exactClaimKey(clipClaim(claimText));
+  return listActiveControlRules(botThreadId, { modes: ["forget"] })
+    .filter(({ rawClaim }) => exactClaimKey(rawClaim) === claimKey)
+    .map(({ scope }) => scope);
+};
+
 const deleteForgottenCopies = Effect.fn("MemoryControl.deleteForgottenCopies")(function* (
   sql: SqlClient.SqlClient,
-  rule: MemoryControlRule,
+  savedRule: MemoryControlRule,
+  claimText: string,
 ) {
+  const rule = { ...savedRule, rawClaim: clipClaim(claimText) };
   const claimKey = exactClaimKey(rule.rawClaim);
+  const tooGeneral = isGeneralText(rule.rawClaim);
+  let copiesKept = false;
+  const states = (text: string) =>
+    isClaimSuppressedByControlRules([rule], text) && isClaimForgotten([rule], text);
   const statesForgotten = (text: string, cutAt: number): boolean => {
-    const cutFromClaim = text.length >= cutAt && claimKey.includes(exactClaimKey(text));
-    const whole = cutFromClaim ? text.replace(/\S+$/u, "") : text;
-    return isClaimSuppressedByControlRules([rule], whole) && isClaimForgotten([rule], whole);
+    const key = exactClaimKey(text);
+    const cutFromClaim = text.length >= cutAt && key !== claimKey && claimKey.includes(key);
+    const stated = states(text) || (cutFromClaim && states(text.replace(/\S+$/u, "")));
+    if (!stated || !tooGeneral || key === claimKey) return stated;
+    copiesKept = true;
+    return false;
   };
   const cleaned = yield* Effect.forEach(
     [
@@ -528,7 +557,7 @@ const deleteForgottenCopies = Effect.fn("MemoryControl.deleteForgottenCopies")(f
         ),
       ),
   );
-  return cleaned.every(Boolean);
+  return { copiesDeleted: cleaned.every(Boolean), copiesKept };
 });
 
 /**
@@ -561,7 +590,7 @@ export const recordForgetTombstone = Effect.fn("MemoryControl.recordForgetTombst
   );
   const sql = sqlOverride ?? attachedSql;
   let knowledgeRetracted = 0;
-  let copiesDeleted = true;
+  let copies = { copiesDeleted: true, copiesKept: false };
   if (sql !== undefined) {
     knowledgeRetracted = yield* retractKnowledgeMatchingForgetClaim(
       sql,
@@ -571,9 +600,9 @@ export const recordForgetTombstone = Effect.fn("MemoryControl.recordForgetTombst
       input.reason,
       input.ownOnly === true,
     ).pipe(Effect.orElseSucceed(() => 0));
-    copiesDeleted = yield* deleteForgottenCopies(sql, rule);
+    copies = yield* deleteForgottenCopies(sql, rule, input.claim);
   }
-  return { rule, knowledgeRetracted, copiesDeleted };
+  return { rule, knowledgeRetracted, ...copies };
 });
 
 /**

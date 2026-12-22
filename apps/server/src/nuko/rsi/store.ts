@@ -3329,6 +3329,7 @@ export const deleteForgottenRecallCases = Effect.fn("NukoRsi.deleteForgottenReca
       const payload = liveEvalCaseFromRow(row)?.payload;
       return (
         payload?.kind === "memory_recall" &&
+        row.source !== "owner_correction" &&
         (statesForgotten(payload.query, LIVE_RECALL_QUERY_CHARS) ||
           payload.candidates.some(({ text }) => statesForgotten(text, LIVE_RECALL_LINE_CHARS)))
       );
