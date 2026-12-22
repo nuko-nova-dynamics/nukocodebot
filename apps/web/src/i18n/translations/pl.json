@@ -27103,6 +27103,7 @@
       }
     ]
   ],
+  "02035074e98735d7": ["No connection to ", ["machine"]],
   "7cda14a9e8aaefb0": "Stopped",
   "55a6c05d1e9b90fb": "Zatrzymany. Otwórz jego czat, aby zobaczyć, co się nie udało.",
   "f4d4483a48cbef00": [
@@ -27276,30 +27277,6 @@
   "f080ad587feca762": "Przyznać to uprawnienie?",
   "7cd8ec01c4402f4c": "Dać tej aplikacji dostęp?",
   "e33903826a4fe292": ["Wróć do: ", ["name"]],
-  "7414087d2cdf7d41": [
-    [
-      "count",
-      "plural",
-      {
-        "few": [["count"], " pracują"],
-        "many": [["count"], " pracuje"],
-        "one": [["count"], " pracuje"],
-        "other": [["count"], " pracuje"]
-      }
-    ]
-  ],
-  "81ee74c391234be9": [
-    [
-      "count",
-      "plural",
-      {
-        "few": [["count"], " czekają na Ciebie"],
-        "many": [["count"], " czeka na Ciebie"],
-        "one": [["count"], " czeka na Ciebie"],
-        "other": [["count"], " czeka na Ciebie"]
-      }
-    ]
-  ],
   "620619f0624c69cc": "Zatwierdzono",
   "ae0873fbed218eb3": "Dozwolone w tej sesji",
   "7ccb515f53b87857": "Dozwolone od teraz",
@@ -27326,7 +27303,6 @@
   "2df96870c7fd7fe0": "Gotowe",
   "5f208a8252ef5eca": [["title"], ", ", ["status"], ". Otwórz w Wątkach"],
   "7d9b15e50fc24d43": "Otwórz w Wątkach",
-  "e553843281c38de5": "Żaden worker tego bota nie działa.",
   "ea631f078c020e9b": "Ended",
   "7330cc484fedcba6": [["seconds"], " s"],
   "4631b8f5367da3b9": [["minutes"], " min"],

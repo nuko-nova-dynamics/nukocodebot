@@ -25386,6 +25386,7 @@
       }
     ]
   ],
+  "02035074e98735d7": ["No connection to ", ["machine"]],
   "7cda14a9e8aaefb0": "Stopped",
   "55a6c05d1e9b90fb": "Parou. Abra o chat dele para ver o que falhou.",
   "f4d4483a48cbef00": [
@@ -25559,26 +25560,6 @@
   "f080ad587feca762": "Conceder esta permissão?",
   "7cd8ec01c4402f4c": "Dar acesso a este app?",
   "e33903826a4fe292": ["Voltar para ", ["name"]],
-  "7414087d2cdf7d41": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " trabalhando"],
-        "other": [["count"], " trabalhando"]
-      }
-    ]
-  ],
-  "81ee74c391234be9": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " precisa de você"],
-        "other": [["count"], " precisam de você"]
-      }
-    ]
-  ],
   "620619f0624c69cc": "Aprovado",
   "ae0873fbed218eb3": "Permitido nesta sessão",
   "7ccb515f53b87857": "Permitido daqui em diante",
@@ -25605,7 +25586,6 @@
   "2df96870c7fd7fe0": "Concluído",
   "5f208a8252ef5eca": [["title"], ", ", ["status"], ". Abrir em Threads"],
   "7d9b15e50fc24d43": "Abrir em Threads",
-  "e553843281c38de5": "Nenhum trabalhador em execução para este Bot.",
   "ea631f078c020e9b": "Ended",
   "7330cc484fedcba6": [["seconds"], " s"],
   "4631b8f5367da3b9": [["minutes"], " min"],

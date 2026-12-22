@@ -25078,6 +25078,7 @@
       }
     ]
   ],
+  "02035074e98735d7": ["No connection to ", ["machine"]],
   "7cda14a9e8aaefb0": "Stopped",
   "55a6c05d1e9b90fb": "Stopped. Open its chat to see what failed.",
   "f4d4483a48cbef00": [
@@ -25251,26 +25252,6 @@
   "f080ad587feca762": "Grant this permission?",
   "7cd8ec01c4402f4c": "Give this app access?",
   "e33903826a4fe292": ["Back to ", ["name"]],
-  "7414087d2cdf7d41": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " working"],
-        "other": [["count"], " working"]
-      }
-    ]
-  ],
-  "81ee74c391234be9": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " needs you"],
-        "other": [["count"], " need you"]
-      }
-    ]
-  ],
   "620619f0624c69cc": "Approved",
   "ae0873fbed218eb3": "Allowed for this session",
   "7ccb515f53b87857": "Allowed from now on",
@@ -25297,7 +25278,6 @@
   "2df96870c7fd7fe0": "Done",
   "5f208a8252ef5eca": [["title"], ", ", ["status"], ". Open in Threads"],
   "7d9b15e50fc24d43": "Open in Threads",
-  "e553843281c38de5": "No workers are running for this Bot.",
   "ea631f078c020e9b": "Ended",
   "7330cc484fedcba6": [["seconds"], " sec"],
   "4631b8f5367da3b9": [["minutes"], " min"],

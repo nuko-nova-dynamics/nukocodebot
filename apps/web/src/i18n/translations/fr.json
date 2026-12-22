@@ -25485,6 +25485,7 @@
       }
     ]
   ],
+  "02035074e98735d7": ["No connection to ", ["machine"]],
   "7cda14a9e8aaefb0": "Stopped",
   "55a6c05d1e9b90fb": "Arrêté. Ouvrez sa conversation pour voir ce qui a échoué.",
   "f4d4483a48cbef00": [
@@ -25658,26 +25659,6 @@
   "f080ad587feca762": "Accorder cette autorisation ?",
   "7cd8ec01c4402f4c": "Donner l'accès à cette app ?",
   "e33903826a4fe292": ["Revenir à ", ["name"]],
-  "7414087d2cdf7d41": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " en cours"],
-        "other": [["count"], " en cours"]
-      }
-    ]
-  ],
-  "81ee74c391234be9": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " vous attend"],
-        "other": [["count"], " vous attendent"]
-      }
-    ]
-  ],
   "620619f0624c69cc": "Approuvé",
   "ae0873fbed218eb3": "Autorisé pour cette session",
   "7ccb515f53b87857": "Autorisé désormais",
@@ -25704,7 +25685,6 @@
   "2df96870c7fd7fe0": "Terminé",
   "5f208a8252ef5eca": [["title"], ", ", ["status"], ". Ouvrir dans Conversations"],
   "7d9b15e50fc24d43": "Ouvrir dans Conversations",
-  "e553843281c38de5": "Aucun exécutant en cours pour ce Bot.",
   "ea631f078c020e9b": "Ended",
   "7330cc484fedcba6": [["seconds"], " s"],
   "4631b8f5367da3b9": [["minutes"], " min"],

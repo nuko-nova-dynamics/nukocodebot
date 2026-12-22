@@ -25,14 +25,6 @@ import { useNukoConversations } from "./nukoLayout";
 
 type WorkerStatus = "needsYou" | "working" | "failed" | "stopped" | "finished";
 
-const STATUS_DOT: Record<WorkerStatus, string> = {
-  needsYou: "bg-(--nuko-count)",
-  working: "bg-(--nuko-working)",
-  failed: "bg-destructive",
-  stopped: "bg-muted-foreground/45",
-  finished: "bg-muted-foreground/45",
-};
-
 function useStatusLabel(status: WorkerStatus): string {
   const gt = useGT();
   switch (status) {
@@ -94,18 +86,16 @@ function WorkerCard(props: {
       )}
     >
       <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
-        <span
-          aria-hidden
-          className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT[props.status])}
-        />
-        <span
-          className={cn(
-            "shrink-0 font-medium",
-            props.status === "failed" ? "text-destructive-foreground" : "text-foreground",
-          )}
-        >
-          {statusLabel}
-        </span>
+        {props.status === "working" || props.status === "finished" ? null : (
+          <span
+            className={cn(
+              "shrink-0 font-medium",
+              props.status === "failed" ? "text-destructive-foreground" : "text-foreground",
+            )}
+          >
+            {statusLabel}
+          </span>
+        )}
         <span className="min-w-0 truncate">
           <RelativeTime timestamp={at} />
         </span>
@@ -218,11 +208,7 @@ export function NukoWorkerCards(props: { threadRef: ScopedThreadRef }) {
         <T>Workers</T>
         {active.length === 0 ? null : <span className="tabular-nums">{active.length}</span>}
       </h3>
-      {active.length === 0 ? (
-        <p className="px-1 text-sm text-muted-foreground">
-          <T>No workers are running for this Bot.</T>
-        </p>
-      ) : (
+      {active.length === 0 ? null : (
         <ul className="flex flex-col gap-2">
           <WorkerCardItems botRef={props.threadRef} rows={active} />
         </ul>

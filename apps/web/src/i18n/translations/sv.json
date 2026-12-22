@@ -25221,6 +25221,7 @@
       }
     ]
   ],
+  "02035074e98735d7": ["No connection to ", ["machine"]],
   "7cda14a9e8aaefb0": "Stoppad",
   "55a6c05d1e9b90fb": "Stoppad. Öppna chatten för att se vad som misslyckades.",
   "f4d4483a48cbef00": [
@@ -25394,26 +25395,6 @@
   "f080ad587feca762": "Ge den här behörigheten?",
   "7cd8ec01c4402f4c": "Ge den här appen åtkomst?",
   "e33903826a4fe292": ["Tillbaka till ", ["name"]],
-  "7414087d2cdf7d41": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " arbetar"],
-        "other": [["count"], " arbetar"]
-      }
-    ]
-  ],
-  "81ee74c391234be9": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " behöver dig"],
-        "other": [["count"], " behöver dig"]
-      }
-    ]
-  ],
   "620619f0624c69cc": "Godkänt",
   "ae0873fbed218eb3": "Tillåtet för den här sessionen",
   "7ccb515f53b87857": "Tillåtet från och med nu",
@@ -25440,7 +25421,6 @@
   "2df96870c7fd7fe0": "Klar",
   "5f208a8252ef5eca": [["title"], ", ", ["status"], ". Öppna i Trådar"],
   "7d9b15e50fc24d43": "Öppna i Trådar",
-  "e553843281c38de5": "Inga arbetare körs för den här botten.",
   "ea631f078c020e9b": "Ended",
   "7330cc484fedcba6": [["seconds"], " s"],
   "4631b8f5367da3b9": [["minutes"], " min"],
