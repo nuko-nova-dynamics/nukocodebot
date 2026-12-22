@@ -126,8 +126,6 @@ export const INCOGNITO_SESSION_MS = 60 * 60_000;
 const rulesByBot = new Map<string, Map<string, MemoryControlRule>>();
 let attachedSql: SqlClient.SqlClient | undefined;
 
-const clipClaim = (text: string): string => text.trim().slice(0, 1_000);
-
 const normalizeClaimText = (text: string): string =>
   stripMemoryEnvelope(stripRecallMetaSuffix(text))
     .normalize("NFKC")
@@ -318,7 +316,7 @@ export const addMemoryControlRule = Effect.fn("MemoryControl.addRule")(function*
   sqlOverride?: SqlClient.SqlClient | undefined,
 ) {
   const nowMs = input.createdAtMs ?? (yield* Clock.currentTimeMillis);
-  const rawClaim = clipClaim(input.claim ?? "");
+  const rawClaim = (input.claim ?? "").trim().slice(0, 1_000);
   const parsedScope =
     normalizeMemoryScope(input.scope) ??
     (rawClaim !== "" ? normalizeMemoryScope(parseScopedMemory(rawClaim).scope) : undefined);
@@ -508,37 +506,25 @@ export const isGeneralText = (claimText: string): boolean =>
     ),
   );
 
-export const activeForgetScopes = (
-  botThreadId: ThreadId,
-  claimText: string,
-): ReadonlyArray<MemoryScope | undefined> => {
-  const claim = normalizeClaimText(clipClaim(claimText));
-  if (claim === "") return [];
-  const scopes = listActiveControlRules(botThreadId, { modes: ["forget"] })
-    .filter(({ normalizedClaim }) => normalizedClaim === claim)
-    .map(({ scope }) => scope);
-  const named = scopes.filter((scope) => scope !== undefined);
-  return named.length > 0 ? named : scopes;
-};
-
 const deleteForgottenCopies = Effect.fn("MemoryControl.deleteForgottenCopies")(function* (
   sql: SqlClient.SqlClient,
-  savedRule: MemoryControlRule,
+  rule: MemoryControlRule,
   claimText: string,
   exactOnly: boolean,
 ) {
-  const rule = { ...savedRule, rawClaim: clipClaim(claimText) };
-  const claimKey = exactClaimKey(rule.rawClaim);
+  const claimRule = { ...rule, rawClaim: claimText.trim().slice(0, 1_000) };
+  const claimKey = exactClaimKey(claimRule.rawClaim);
   let copiesKept = false;
   const states = (text: string) =>
-    isClaimSuppressedByControlRules([rule], text) && isClaimForgotten([rule], text);
+    isClaimSuppressedByControlRules([rule], text) && isClaimForgotten([claimRule], text);
   const statesForgotten = (text: string, cutAt: number): boolean => {
     const key = exactClaimKey(text);
+    if (exactOnly && key !== claimKey) {
+      copiesKept ||= isClaimForgotten([claimRule], text);
+      return false;
+    }
     const cutFromClaim = text.length >= cutAt && key !== claimKey && claimKey.includes(key);
-    const stated = states(text) || (cutFromClaim && states(text.replace(/\S+$/u, "")));
-    if (!stated || !exactOnly || key === claimKey) return stated;
-    copiesKept = true;
-    return false;
+    return states(text) || (cutFromClaim && states(text.replace(/\S+$/u, "")));
   };
   const cleaned = yield* Effect.forEach(
     [
@@ -576,7 +562,6 @@ export const recordForgetTombstone = Effect.fn("MemoryControl.recordForgetTombst
     readonly reason: string;
     readonly createdBy?: string | undefined;
     readonly ownOnly?: boolean | undefined;
-    readonly keepCopies?: boolean | undefined;
     readonly exactCopiesOnly?: boolean | undefined;
   },
   sqlOverride?: SqlClient.SqlClient | undefined,
@@ -605,14 +590,12 @@ export const recordForgetTombstone = Effect.fn("MemoryControl.recordForgetTombst
       input.reason,
       input.ownOnly === true,
     ).pipe(Effect.orElseSucceed(() => 0));
-    if (input.keepCopies !== true) {
-      copies = yield* deleteForgottenCopies(
-        sql,
-        rule,
-        input.claim,
-        input.exactCopiesOnly ?? isGeneralText(input.claim),
-      );
-    }
+    copies = yield* deleteForgottenCopies(
+      sql,
+      rule,
+      input.claim,
+      input.exactCopiesOnly === true || isGeneralText(input.claim),
+    );
   }
   return { rule, knowledgeRetracted, ...copies };
 });
@@ -989,12 +972,8 @@ export function formatForgetTombstonesForCompaction(
   if (forgetRules.length === 0) return null;
   const labels: string[] = [];
   let used = 0;
-  const claims = new Set(
-    forgetRules.map((rule) =>
-      (rule.rawClaim || rule.normalizedClaim).replace(/\s+/gu, " ").trim().slice(0, 80),
-    ),
-  );
-  for (const label of [...claims].slice(0, 8)) {
+  for (const rule of forgetRules.slice(0, 8)) {
+    const label = (rule.rawClaim || rule.normalizedClaim).replace(/\s+/gu, " ").trim().slice(0, 80);
     if (label === "") continue;
     const piece = `"${label}"`;
     if (used + piece.length + 2 > maxChars && labels.length > 0) break;

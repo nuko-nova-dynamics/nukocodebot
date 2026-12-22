@@ -884,13 +884,7 @@ it.live.each([{ withHeader: true }, { withHeader: false }])(
         quoteMayOmitScope: true,
       });
       expect(receipt).toEqual({
-        forgotten: [
-          {
-            engine: "hindsight",
-            memory: "own",
-            text: withHeader ? summary : `[Scope: service=OpenAI] ${summary}`,
-          },
-        ],
+        forgotten: [{ engine: "hindsight", memory: "own", text: summary }],
         unavailable: [],
       });
       // The facts it was drawn from say other true things and stay.
