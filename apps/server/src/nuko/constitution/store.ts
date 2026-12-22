@@ -565,13 +565,20 @@ function makeInternalConstitutionStore(
     const before = lines(attested);
     const removedAttested: Array<string> = [];
     const keptByCard = new Set(lines(cardText).map(ruleKey));
+    const isFirstCopy = (line: string, idx: number, all: ReadonlyArray<string>) =>
+      !isRuleLine(line) || all.findIndex((other) => ruleKey(other) === ruleKey(line)) === idx;
     const addedKeys = new Set(added.filter(isRuleLine).map(ruleKey));
     let remaining = before.filter((candidate) => !addedKeys.has(ruleKey(candidate)));
     for (const line of removed) {
       const key = ruleKey(line);
       const copies = before.filter((candidate) => ruleKey(candidate) === key);
       if (copies.length > 0) {
-        if (keptByCard.has(key)) continue;
+        if (keptByCard.has(key)) {
+          remaining = remaining.filter(
+            (candidate, idx, all) => ruleKey(candidate) !== key || isFirstCopy(candidate, idx, all),
+          );
+          continue;
+        }
         removedAttested.push(...copies);
         remaining = remaining.filter((candidate) => ruleKey(candidate) !== key);
         continue;
@@ -582,7 +589,7 @@ function makeInternalConstitutionStore(
       );
       if (old !== undefined) removedAttested.push(...remaining.splice(remaining.indexOf(old), 1));
     }
-    const next = [...remaining, ...added].join("\n").trim();
+    const next = [...remaining, ...added.filter(isFirstCopy)].join("\n").trim();
     return { nextText: next === "" ? "" : `${next}\n`, removedAttested };
   };
 

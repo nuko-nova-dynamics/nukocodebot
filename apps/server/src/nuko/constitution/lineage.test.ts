@@ -822,6 +822,16 @@ describe("Nuko constitution authority and lineage", () => {
 
       yield* card("", "* Report results.");
       expect(store.readAttestedPreferences(botId)?.trim()).toBe("* Report results.");
+
+      yield* card("", "- Verify tests.\n* Verify tests.");
+      expect(store.readAttestedPreferences(botId)?.trim().split("\n")).toEqual([
+        "* Report results.",
+        "- Verify tests.",
+      ]);
+
+      yield* store.attestPreferencesSnapshot(botId, "", "- Verify tests.\n* Verify tests.");
+      yield* card("- Verify tests.\n* Verify tests.", "- Verify tests.");
+      expect(store.readAttestedPreferences(botId)?.trim()).toBe("- Verify tests.");
     }),
   );
 
