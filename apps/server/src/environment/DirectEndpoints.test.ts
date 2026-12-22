@@ -2,7 +2,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, type ServerDirectEndpoint } from "@t3tools/contracts"; // nuko:
 import { it as effectIt } from "@effect/vitest";
 import * as NodeNet from "node:net";
 import type * as NodeOS from "node:os";
@@ -18,7 +18,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test"; // nuko:
 
 import * as ManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts";
 import * as ServerConfig from "../config.ts";
@@ -421,9 +421,31 @@ describe("DirectEndpoints Tailscale Serve", () => {
   );
 });
 
+// nuko: answers the cloud metadata probe, whose real address replies on a cloud VM such as a CI runner.
+const answerCloudMetadata = (onCloudVm: boolean) =>
+  Effect.acquireRelease(
+    Effect.sync(() =>
+      vi.spyOn(NodeNet.Socket.prototype, "connect").mockImplementation(function (
+        this: NodeNet.Socket,
+      ) {
+        process.nextTick(() =>
+          onCloudVm ? this.emit("data", Buffer.from("HTTP/1.0 200 OK\r\n\r\n")) : this.destroy(),
+        );
+        return this;
+      }),
+    ),
+    (connect) => Effect.sync(() => connect.mockRestore()),
+  );
+
 describe("DirectEndpoints over T3 Connect", () => {
-  effectIt.effect("opens a loopback server to private networks only while T3 Connect is on", () =>
+  // nuko: another process holds the port on every address but the one in `opened`.
+  const opensWithConnect = (
+    onCloudVm: boolean,
+    wanted: ReadonlyArray<string>,
+    opened: ServerDirectEndpoint,
+  ) =>
     Effect.gen(function* () {
+      const probe = yield* answerCloudMetadata(onCloudVm);
       const tunnelWanted = yield* Queue.unbounded<boolean>();
       const listened = yield* Queue.unbounded<ReadonlyArray<string>>();
       const service = yield* DirectEndpoints.make.pipe(
@@ -442,10 +464,13 @@ describe("DirectEndpoints over T3 Connect", () => {
               getEnvironmentId: Effect.succeed(EnvironmentId.make("connect-test")),
               getDescriptor: Effect.die("unused"),
             }),
-            // Another process holds the port on the tailnet address.
             layerConnect(Stream.fromQueue(tunnelWanted), (addresses) =>
               Queue.offer(listened, addresses).pipe(
-                Effect.as(new Set(addresses.filter((address) => address === "192.168.1.10"))),
+                Effect.as(
+                  new Set(
+                    addresses.filter((address) => address === new URL(opened.httpBaseUrl).hostname),
+                  ),
+                ),
               ),
             ),
             Layer.succeed(HostProcess.Platform, "darwin"),
@@ -464,15 +489,27 @@ describe("DirectEndpoints over T3 Connect", () => {
 
       // The listeners open with the link, before any device asks for an address.
       yield* Queue.offer(tunnelWanted, true);
-      expect(yield* Queue.take(listened)).toEqual(["192.168.1.10", "100.101.102.103"]);
-      expect(yield* service.resolve()).toEqual([
-        { kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" },
-      ]);
+      expect(yield* Queue.take(listened)).toEqual(wanted); // nuko:
+      expect(yield* service.resolve()).toEqual([opened]);
+      expect(probe).toHaveBeenCalledOnce();
       yield* Queue.take(listened);
 
       yield* Queue.offer(tunnelWanted, false);
       expect(yield* Queue.take(listened)).toEqual([]);
       expect(yield* service.resolve()).toEqual([]);
+    });
+
+  effectIt.effect("opens a loopback server to private networks only while T3 Connect is on", () =>
+    opensWithConnect(false, ["192.168.1.10", "100.101.102.103"], {
+      kind: "lan",
+      httpBaseUrl: "http://192.168.1.10:3773/",
+    }),
+  );
+
+  effectIt.effect("opens only the Tailscale address on a cloud VM", () =>
+    opensWithConnect(true, ["100.101.102.103"], {
+      kind: "tailnet",
+      httpBaseUrl: "http://100.101.102.103:3773/",
     }),
   );
 });
