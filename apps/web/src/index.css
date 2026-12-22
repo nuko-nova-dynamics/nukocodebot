@@ -7,6 +7,7 @@
 @import "./nuko/glass/glass.css";
 /* nuko: the opt-in Conversations layout, in every theme and in Glass. */
 @import "./nuko/layout/conversations-layout.css";
+@import "./nuko/desk/home.css";
 @import "./nuko/glass/conversations.css";
 /* The terminal surface builds its DOM with utility classes from the shared package. */
 @source "../../../packages/terminal-ghostty/src";

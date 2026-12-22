@@ -1,17 +1,22 @@
+import { useAtomValue } from "@effect/atom-react";
+import { AVAILABLE_CONNECTION_STATE } from "@t3tools/client-runtime/connection";
 import { botHasUnseenMessage, botProgressLine } from "@t3tools/client-runtime/state/bot-avatar";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
+  type EnvironmentId,
   nukoBotLatestLine,
   type NukoBotLatestLine,
   nukoWaitingOnCount,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
 import { part, plural, T, useGT, Var } from "gt-react";
 import { type ReactNode, useState, useSyncExternalStore } from "react";
 
 import type { BotStatus } from "~/components/bot/botStatus";
 import { botMarkClass, useBotMarkPresence } from "~/components/bot/useBotMarkPresence";
 import { Badge } from "~/components/ui/badge";
+import { environmentCatalog } from "~/connection/catalog";
 import { cn } from "~/lib/utils";
 import { NukoStandbyRowLabel } from "../standby/NukoStandbyChat";
 import { NUKO_AVATAR_EDGE_CLASS } from "./NukoBotAvatarPicker";
@@ -247,6 +252,7 @@ type RowBodyProps = {
    * count. Classic leaves it out and shows the "Needs you" badge.
    */
   needsYouCount?: number;
+  handling?: string | null | undefined;
 };
 
 /** How many things need the owner, as a screen reader hears it with the count. */
@@ -285,23 +291,54 @@ export function NukoSidebarBotRowBody(props: RowBodyProps) {
   );
 }
 
+function useLostMachine(environmentId: EnvironmentId, ask: boolean): string | null {
+  const gt = useGT();
+  const state = AsyncResult.getOrElse(
+    useAtomValue(environmentCatalog.stateAtom(environmentId)),
+    () => AVAILABLE_CONNECTION_STATE,
+  );
+  const entry = useAtomValue(environmentCatalog.catalogValueAtom).entries.get(environmentId);
+  const starting = state.phase === "connecting" && state.lastFailure === null;
+  if (!ask || entry === undefined || state.phase === "connected" || starting) return null;
+  return gt({
+    context: "a Bot's row: this app has no connection to the computer the Bot runs on",
+  })`Can't reach ${{ machine: entry.target.label }}`;
+}
+
 function RowBody(props: RowBodyProps) {
+  const gt = useGT();
+  const handling = props.handling ?? null;
   const line = nukoBotLatestLine(props.bot.botConfig);
   const contact = props.needsYouCount !== undefined;
   const count = props.needsYouCount ?? 0;
   const countLabel = useNeedsYouLabel(count);
   const unread = contact
-    ? count === 0 && botHasUnseenMessage(props.bot)
+    ? count === 0 && handling === null && botHasUnseenMessage(props.bot)
     : nukoBotRowUnread(props.bot, props.status);
+  const lost = useLostMachine(props.bot.environmentId, contact);
   return (
     <>
-      <AvatarWithDot avatar={props.avatar} unread={unread} contact={contact} />
+      {contact ? (
+        <span
+          className={cn("flex shrink-0", NUKO_AVATAR_EDGE_CLASS, lost !== null && "opacity-40")}
+        >
+          {props.avatar}
+          {unread ? (
+            <span className="sr-only">
+              <T>New message</T>
+            </span>
+          ) : null}
+        </span>
+      ) : (
+        <AvatarWithDot avatar={props.avatar} unread={unread} contact={contact} />
+      )}
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        {/* A name longer than the row wraps instead of being cut; the time stays on its first line. */}
+        {/* Classic wraps a long name; Bots first keeps every row one height and cuts it. */}
         <span className="flex min-w-0 items-baseline gap-2">
           <span
             className={cn(
-              "min-w-0 flex-1 break-words",
+              "min-w-0 flex-1",
+              contact ? "truncate" : "break-words",
               unread ? "font-semibold text-sidebar-foreground" : "font-medium",
             )}
           >
@@ -321,7 +358,17 @@ function RowBody(props: RowBodyProps) {
               unread ? "text-sidebar-foreground" : "text-sidebar-muted-foreground",
             )}
           >
-            {line?.text === undefined ? " " : <LatestLineText line={line} />}
+            {lost !== null ? (
+              lost
+            ) : handling !== null ? (
+              gt({
+                context: "a Bot's row: the Bot deals with a worker's approval itself",
+              })`Handling an approval: ${{ title: handling }}`
+            ) : line?.text === undefined ? (
+              " "
+            ) : (
+              <LatestLineText line={line} />
+            )}
           </span>
           {contact ? (
             <NavCountBadge count={count} {...(countLabel ? { label: countLabel } : {})} />

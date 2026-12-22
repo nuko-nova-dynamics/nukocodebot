@@ -125,9 +125,23 @@ describe("Glass panes", () => {
     const frost = getComputedStyle(main, "::before");
     expect(frost.pointerEvents).toBe("none");
     expect(frost.zIndex).toBe("-1");
-    if (CSS.supports("backdrop-filter", "blur(1px)")) {
-      expect(frost.backdropFilter).toContain("blur");
-    }
+    expect(frost.backdropFilter).toBe("none");
+  });
+
+  it("paints a sheet's own piece of the sky, so nothing behind it shows through its text", () => {
+    using _glass = useGlassTheme();
+    const composer = document.createElement("div");
+    composer.dataset.chatComposerMainSurface = "true";
+    document.body.append(composer);
+    using _composer = { [Symbol.dispose]: () => composer.remove() };
+
+    const sheet = getComputedStyle(composer);
+    expect(sheet.backdropFilter).toBe("none");
+    expect(
+      sheet.backgroundAttachment.split(", ").filter((value) => value === "fixed"),
+    ).toHaveLength(
+      getComputedStyle(root).backgroundImage.split(/, (?=(?:linear|radial)-gradient)/).length,
+    );
   });
 
   it("frosts the phone sidebar sheet on a layer behind its rows, not on the sheet", () => {
@@ -198,19 +212,19 @@ describe("Glass customizer", () => {
 
     const sky = () => getComputedStyle(root).getPropertyValue("--glass-sky-1").trim();
     expect(root.style.getPropertyValue("--glass-l-sky-1")).toBe("#f5c2a0");
-    expect(sky()).toBe("#f5c2a0");
-    if (CSS.supports("backdrop-filter", "blur(1px)")) {
-      expect(getComputedStyle(main, "::before").backdropFilter).toContain("blur(40px)");
-    }
+    expect(sky()).toContain("#f5c2a0");
+    expect(getComputedStyle(root).backgroundImage).toContain(
+      `calc(${window.innerHeight * 0.08 + 40}px`.slice(5),
+    );
 
     // A theme re-apply (appearance change, settings refresh) keeps the picks and the accent.
     applyThemePalette(GLASS_THEME_ID, "light");
-    expect(sky()).toBe("#f5c2a0");
+    expect(sky()).toContain("#f5c2a0");
     expect(root.style.getPropertyValue("--app-theme-message-action")).toBe("#aa3355");
     expect(root.style.getPropertyValue("--app-theme-accent")).toBe(look.light.colors.accent);
     root.classList.add("dark");
     applyThemePalette(GLASS_THEME_ID, "dark");
-    expect(sky()).toBe(look.dark.sky[0]);
+    expect(sky()).toContain(look.dark.sky[0]);
     expect(root.style.getPropertyValue("--app-theme-accent")).toBe(look.dark.colors.accent);
 
     // Saved for the next load, and gone from the page when another theme takes over.

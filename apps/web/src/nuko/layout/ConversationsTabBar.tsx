@@ -6,11 +6,11 @@ import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "~/components/ui/shee
 import { useSidebar } from "~/components/ui/sidebar";
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
+import { useWaitingNames, WaitingFaces } from "~/nuko/botUi/WaitingFaces";
 import {
   NAV_ITEM_ICON_CLASS,
   NAV_ITEM_ICONS,
   NAV_ITEM_ORDER,
-  NavCountBadge,
   useMoreEntries,
   useNavItemLabels,
 } from "./navEntries";
@@ -22,7 +22,6 @@ import {
 } from "./navModel.logic";
 import { useNukoConversations } from "./nukoLayout";
 import { showNavMode, useNavMode } from "./useNavMode";
-import { useNeedsYouCounts } from "./useNeedsYou";
 
 const TABBAR_HEIGHT_VAR = "--nuko-tabbar-height";
 
@@ -91,7 +90,7 @@ export function ConversationsTabBar(props: { placement: "page" | "sheet" }) {
   const { mode } = useNavMode();
   const labels = useNavItemLabels();
   const [moreOpen, setMoreOpen] = useState(false);
-  const needsYou = useNeedsYouCounts();
+  const waiting = useWaitingNames();
   const active = resolveActiveTab({ pathname, mode, sheetOpen: openMobile });
   const select = (id: NavTabId) => {
     if (id === "more") {
@@ -122,7 +121,7 @@ export function ConversationsTabBar(props: { placement: "page" | "sheet" }) {
         {NAV_ITEM_ORDER.map((id) => {
           const Icon = NAV_ITEM_ICONS[id];
           const current = active === id;
-          const count = id === "bots" ? needsYou.total : 0;
+          const calls = id === "bots" && waiting !== "";
           return (
             <button
               key={id}
@@ -130,7 +129,11 @@ export function ConversationsTabBar(props: { placement: "page" | "sheet" }) {
               aria-current={current ? "page" : undefined}
               aria-haspopup={id === "more" ? "dialog" : undefined}
               aria-label={
-                count > 0 ? gt`${{ label: labels[id] }}, ${{ count }} need you` : undefined
+                calls
+                  ? gt({
+                      context: "the Bots tab: the names of the Bots that ask something",
+                    })`${{ label: labels[id] }}. Asking: ${{ names: waiting }}`
+                  : undefined
               }
               onClick={() => select(id)}
               className="flex min-h-12 min-w-16 flex-col items-center justify-center gap-1 rounded-lg px-2 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
@@ -146,7 +149,7 @@ export function ConversationsTabBar(props: { placement: "page" | "sheet" }) {
                   className={cn("size-[1.375rem]", NAV_ITEM_ICON_CLASS[id])}
                   strokeWidth={1.8}
                 />
-                <NavCountBadge count={count} className="absolute -top-1 left-7" />
+                {calls ? <WaitingFaces size={18} className="absolute -top-1.5 left-7" /> : null}
               </span>
               <span
                 className={cn(

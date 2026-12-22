@@ -1,32 +1,19 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import { type ComponentProps, createContext, type ReactNode, use } from "react";
+import { type ComponentProps, type ReactNode } from "react";
 
 import { Button } from "~/components/ui/button";
 import { cn } from "~/lib/utils";
 
-import type { DeskItem } from "./desk.logic";
+import type { DeskItem } from "@t3tools/client-runtime/nuko/desk";
 
 export type DeskCardItem = DeskItem<EnvironmentThreadShell>;
 
 /** Opens a thread from the Desk, through the Bot's machine when this client is not connected. */
 export type DeskOpenThread = (thread: ScopedThreadRef, bot: EnvironmentThreadShell) => void;
 
-/**
- * How roomy a Desk card is: "full" on Bot home, "compact" in the sidebar, where the same cards
- * answer in place at a sidebar's width.
- */
-export type DeskDensity = "full" | "compact";
-
-export const DeskDensityContext = createContext<DeskDensity>("full");
-
-export function useDeskDensity(): DeskDensity {
-  return use(DeskDensityContext);
-}
-
-/** A card's action button, sized for the card's density. */
 export function DeskButton(props: Omit<ComponentProps<typeof Button>, "size">) {
-  return <Button size={useDeskDensity() === "compact" ? "sm" : "lg"} {...props} />;
+  return <Button size="lg" {...props} />;
 }
 
 /** The Desk's controls: the shared Button, with the layout's action color and corner. */

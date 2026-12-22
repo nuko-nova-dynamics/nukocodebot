@@ -1,5 +1,6 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
+  MessageId,
   NUKO_BOT_CHAT_WS_METHODS,
   type NukoBotChatState,
   type NukoBotDraft,
@@ -12,6 +13,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { nukoQuestionAnswerMessageId } from "@t3tools/shared/nuko/chatCards";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
@@ -79,6 +81,7 @@ async function openDraftChat(
   card: NukoBotQuestion,
   options?: {
     readonly timeline?: boolean;
+    readonly answeredInBotsFirst?: boolean;
     readonly contacts?: ReadonlyArray<{ readonly name: string; readonly address: string }>;
   },
 ) {
@@ -118,6 +121,19 @@ async function openDraftChat(
   const bot = {
     ...base,
     ...(options?.timeline === true ? { items: [...base.items, timelineItem] } : {}),
+    ...(options?.answeredInBotsFirst === true
+      ? {
+          items: base.items.map((item) =>
+            item.type === "user_message"
+              ? {
+                  ...item,
+                  messageId: MessageId.make(nukoQuestionAnswerMessageId(card.questionId, 0)),
+                  text: "Nuko: The user pressed Send on this email.",
+                }
+              : item,
+          ),
+        }
+      : {}),
     title: "Nico",
     botConfig: { enabled: true as const, muteChildren: false },
   };
@@ -194,6 +210,7 @@ async function openDraftChat(
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    ...(options?.answeredInBotsFirst === true ? { nukoLayout: "conversations" as const } : {}),
   });
   await page.viewport(1280, 860);
   const router = getRouter(
@@ -250,6 +267,29 @@ describe("Bot draft card", () => {
     await expect
       .element(page.getByRole("button", { name: "Send", exact: true }))
       .not.toBeInTheDocument();
+  });
+
+  it("tells the chat in plain words that the email went out, and still shows exactly what went", async () => {
+    const sentDraft = { ...draft, body: "Hi Dana, yes. See you Sunday." };
+    await using _ctx = await openDraftChat(
+      "bot-draft-told",
+      {
+        ...draftCard("draft-told"),
+        status: "answered",
+        answer: { option: 0 },
+        picked: [0],
+        sentDraft,
+        answeredAt: "2026-12-09T15:01:00.000Z",
+        delivery: "delivered",
+      },
+      { answeredInBotsFirst: true },
+    );
+    await expect.element(page.getByText("Send it", { exact: true })).toBeVisible();
+    expect(document.body.textContent).not.toContain("pressed Send");
+    expect(document.body.textContent).not.toContain(sentDraft.body);
+    await userEvent.click(page.getByRole("button", { name: "Show what was sent" }));
+    await expect.element(page.getByText(sentDraft.body)).toBeVisible();
+    await expect.element(page.getByText(draft.to)).toBeVisible();
   });
 
   it("discards the draft without sending it", async () => {

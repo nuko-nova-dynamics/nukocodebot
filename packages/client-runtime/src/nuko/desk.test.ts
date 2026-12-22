@@ -1,7 +1,7 @@
-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { NukoNeedsYouItem } from "@t3tools/client-runtime/nuko/bot-chain";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
+import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
+import type { NukoNeedsYouItem } from "./botChain.ts";
+import type { EnvironmentThreadShell } from "../state/models.ts";
+import { groupBots } from "../state/threadGrouping.ts";
 import {
   EnvironmentId,
   type NukoBotQuestion,
@@ -36,7 +36,7 @@ import {
   proposalNeedsYouItems,
   pruneDeskConfirmations,
   withDeskQuestionRequests,
-} from "./desk.logic";
+} from "./desk.ts";
 
 const HOME = EnvironmentId.make("home");
 const MAC = EnvironmentId.make("mac");

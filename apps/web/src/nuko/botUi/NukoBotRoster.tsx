@@ -267,9 +267,15 @@ export function NukoBotRoster(props: {
   footer: ReactNode;
   /** A still tile ahead of the pinned Bots that never takes part in pin reordering. */
   pinnedLead?: ReactNode;
+  oneList?: boolean;
+  speaking?: ReadonlySet<string>;
 }) {
   const gt = useGT();
+  const tiles = props.oneList !== true;
   const { roster, canEdit } = props;
+  const asking = (entries: ReadonlyArray<Entry>) =>
+    entries.filter((entry) => props.speaking?.has(entry.key));
+  const hiddenAsking = asking(roster.hidden);
   const reduceMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const { pinThread, reorderPinnedThread } = useThreadActions();
   const [activeKey, setActiveKey] = useState<string | null>(null);
@@ -571,10 +577,15 @@ export function NukoBotRoster(props: {
         {roster.pinned.length > 0 ||
         props.pinnedLead !== undefined ||
         (activeKey !== null && !contextDrag) ? (
-          <DropList container={PINNED} tile label={gt`Pinned Bots`} highlight={crossDrop(PINNED)}>
+          <DropList
+            container={PINNED}
+            tile={tiles}
+            label={gt`Pinned Bots`}
+            highlight={crossDrop(PINNED)}
+          >
             {props.pinnedLead}
             {roster.pinned.length > 0 ? (
-              list(PINNED, roster.pinned, true)
+              list(PINNED, roster.pinned, tiles)
             ) : activeKey !== null && !contextDrag ? (
               <li className="w-full rounded-lg border border-dashed border-sidebar-border px-2 py-3 text-center text-2xs text-sidebar-muted-foreground">
                 <T>Drop here to pin</T>
@@ -609,7 +620,9 @@ export function NukoBotRoster(props: {
                 onContextMenu={(event) => void onSectionContextMenu(event, section.id)}
               />
               <DropList container={container} label={section.name} highlight={crossDrop(container)}>
-                {canEdit && section.collapsed ? null : section.entries.length === 0 ? (
+                {canEdit && section.collapsed ? (
+                  list(container, asking(section.entries))
+                ) : section.entries.length === 0 ? (
                   <EmptyDrop />
                 ) : (
                   list(container, section.entries)
@@ -642,9 +655,9 @@ export function NukoBotRoster(props: {
               count={roster.hidden.length}
               onToggle={() => setShowHidden(!showHidden)}
             />
-            {showHidden ? (
-              <ul className="flex flex-col gap-px opacity-70">
-                {roster.hidden.map((entry) => (
+            {showHidden || hiddenAsking.length > 0 ? (
+              <ul className={cn("flex flex-col gap-px", showHidden && "opacity-70")}>
+                {(showHidden ? roster.hidden : hiddenAsking).map((entry) => (
                   <DraggableBot key={entry.key} id={entry.key}>
                     {props.render.bot(entry, false)}
                   </DraggableBot>

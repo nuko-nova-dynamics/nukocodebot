@@ -1008,6 +1008,22 @@
       "types": "./src/nuko/botRoster.ts",
       "default": "./src/nuko/botRoster.ts"
     },
+    "./nuko/desk": {
+      "types": "./src/nuko/desk.ts",
+      "default": "./src/nuko/desk.ts"
+    },
+    "./nuko/answer-reading": {
+      "types": "./src/nuko/answerReading.ts",
+      "default": "./src/nuko/answerReading.ts"
+    },
+    "./nuko/next-bot": {
+      "types": "./src/nuko/nextBot.ts",
+      "default": "./src/nuko/nextBot.ts"
+    },
+    "./nuko/home-brief": {
+      "types": "./src/nuko/homeBrief.ts",
+      "default": "./src/nuko/homeBrief.ts"
+    },
     "./nuko/worker-outcome": {
       "types": "./src/nuko/workerOutcome.ts",
       "default": "./src/nuko/workerOutcome.ts"

@@ -23513,6 +23513,7 @@
   "f3053df2ecad8b42": "正在思考",
   "0cf014590d69a488": "正在输入…",
   "1c1683f3c66cfd96": "Waiting for you",
+  "683c61791070cccc": [["name"], " asks something"],
   "ad1b88ca3ccd3468": "Open sidebar",
   "a222cc03044c6df6": "收起侧边栏",
   "064031158ffb297d": "分组名称",
@@ -23734,6 +23735,7 @@
       }
     ]
   ],
+  "b0ebe4cb0544607f": ["Can't reach ", ["machine"]],
   "7cda14a9e8aaefb0": "已停止",
   "55a6c05d1e9b90fb": "已停止。打开它的聊天，查看哪里失败了。",
   "f4d4483a48cbef00": [
@@ -23755,6 +23757,7 @@
   "45efdb7c1d96be2e": "复制对话 ID",
   "b986c0982880f74e": "Bot 侧边栏仍在加载",
   "c7e57412c22fa661": "无法保存 Bot 侧边栏",
+  "22a10a34c750b11d": "Change my instructions?",
   "01eed713ceced2ae": "无法切换 Bot 的模型",
   "b6235e42480fefd9": ["Checking this Bot's tools on ", ["provider"], "…"],
   "ded7f81226573348": ["Couldn't check this Bot's tools on ", ["provider"], ": ", ["error"]],
@@ -23823,44 +23826,9 @@
   "f9649beeafec6e58": "新工作继续使用 instabox",
   "6a77dacb8b08077b": "此项目继续使用 instabox",
   "80f48b43a49cbd81": "停止使用 instabox",
-  "a59b666a4750fc28": "目前没有需要你处理的事项。",
-  "c2c09d04e04c26bc": [
-    [
-      "count",
-      "plural",
-      {
-        "other": ["有 ", ["count"], " 件事等你处理。"]
-      }
-    ]
-  ],
-  "7f4e1a520bf41973": "没有正在运行的工作者。",
-  "ce6aea161c6944c1": [
-    [
-      "count",
-      "plural",
-      {
-        "other": ["有 ", ["count"], " 个工作者正在运行。"]
-      }
-    ]
-  ],
-  "b69b776e2ea82a64": ["无法发送给 ", ["name"]],
-  "92403d398e73b3ef": ["给 ", ["name"], " 发消息"],
-  "3c1b66a2c683daa3": "发送",
-  "176f6bfdfddaaa0c": ["现在由另一个同名 Bot ", ["name"], " 接收。"],
-  "5b1b77c1ccb409d8": ["这条消息现在会发给 ", ["name"], "，而不是 ", ["previous"], "。"],
-  "9052ba265117e4c0": ["发送给 ", ["name"]],
-  "d9a65df12368f472": [["name"], "，", ["count"], " 项等你处理"],
-  "7b095dc4fe960a03": ["完成了 ", ["title"]],
-  "c7a2198ca8d269b4": ["Failed: ", ["title"]],
-  "ce973128d75935f6": ["Stopped ", ["title"]],
-  "b390d301bd6f98f3": ["开始了 ", ["title"]],
   "c217dc5d1a28d92c": "首页",
-  "420495e182c8f41c": ["给 ", ["name"], " 发消息"],
   "137bdeba9d9fb504": "还没有 Bot",
   "79883c3019d76eec": "Bot 与你聊天，并替你运行会话。先创建一个吧。",
-  "c7db85f39cf0644e": "Bot 会把下一个需要你决定的事项带到这里。",
-  "b6363a52eb8619d8": "Bot",
-  "41557df2d71f4807": "最近动态",
   "ce97bf46c897b503": [["title"], " 等待你的输入"],
   "eb535a7c68d647a0": "建议修改它的指令",
   "cb1114b72cd05d06": "运行此命令？",
@@ -23899,6 +23867,10 @@
   "6830f355054728df": "返回",
   "dca9524a6b823630": "此回答在聊天中有附件，请在聊天中发送。",
   "d18cf680ff3692ff": "它已无法接收回答。打开它的聊天查看原因。",
+  "e3988b3a9e888fbe": ["Later, open ", ["name"]],
+  "60a0654abe9e8675": ["Next: ", ["name"], ". ", ["ask"]],
+  "05274fefc5f0d5cd": ["Next: ", ["name"]],
+  "afd5138eaa91b2fb": "Later",
   "ec71cad63a8c1070": "玻璃",
   "429439bf4bb0264b": "选择一个预设，再按喜好调整。保存在此设备上。",
   "d764368f0faeeb7f": "预设",
@@ -23925,11 +23897,10 @@
   "1e8441d730a3aadf": [["color"], "的十六进制值"],
   "95109fa805df43dc": "重置为预设",
   "a43810c30daffbf9": "Aa",
-  "728f7e43435562f6": [["label"], "，", ["count"], " 项等你处理"],
-  "fbe03f1483cba4b3": ["查看全部 (", ["count"], ")"],
   "5a06944b3cd8eb05": "已停滞",
   "622a159ad0eabdcb": "运行中",
   "07666d7c51844529": "主导航",
+  "3cb8c4d8866f8b79": [["label"], ". Asking: ", ["names"]],
   "191733cdbbea0571": "更多",
   "d654e0bcbe068dc1": "显示",
   "0ed8f70f9943d977": "运行此命令？",
@@ -23938,24 +23909,6 @@
   "f080ad587feca762": "授予此权限？",
   "7cd8ec01c4402f4c": "允许此应用访问？",
   "e33903826a4fe292": ["返回 ", ["name"]],
-  "7414087d2cdf7d41": [
-    [
-      "count",
-      "plural",
-      {
-        "other": [["count"], " 个工作中"]
-      }
-    ]
-  ],
-  "81ee74c391234be9": [
-    [
-      "count",
-      "plural",
-      {
-        "other": [["count"], " 项等你处理"]
-      }
-    ]
-  ],
   "620619f0624c69cc": "已批准",
   "ae0873fbed218eb3": "已在本次会话中允许",
   "7ccb515f53b87857": "今后均允许",
@@ -23976,13 +23929,12 @@
   "ace106ddac0c2838": "将布局重置为默认值",
   "c68cec0232ee1b47": "布局",
   "e50b22eaface7bf6": "经典（默认）",
-  "b124cc433f991635": "等你处理",
+  "cd9b7db8f51a320f": "Waiting",
   "d3a9b42748b79f97": "工作中",
   "ec46074081542d54": "Stopped",
   "2df96870c7fd7fe0": "完成",
   "5f208a8252ef5eca": [["title"], "，", ["status"], "。在会话中打开"],
   "7d9b15e50fc24d43": "在会话中打开",
-  "e553843281c38de5": "这个 Bot 没有正在运行的工作者。",
   "ea631f078c020e9b": "Ended",
   "7330cc484fedcba6": [["seconds"], " 秒"],
   "4631b8f5367da3b9": [["minutes"], " 分钟"],
@@ -24700,5 +24652,24 @@
       "t": "RelativeTime",
       "i": 1
     }
-  ]
+  ],
+  "e2cddb8992fe0309": "Recommended",
+  "92ebcea9ed9a3625": "Send it",
+  "9c86c5a43dea8e7c": "Discard it",
+  "c338e08eb92dbcbe": "Hide it",
+  "f72e0b5d98e8efe9": "Show what was sent",
+  "53c4fa6009079e5f": "Show the draft",
+  "cd42349c1ff887e4": "Something else",
+  "7ba304df92bea820": ["Handling an approval: ", ["title"]],
+  "c9c3590863143853": ["and ", ["count"], " more"],
+  "96d9ec7c52e6d56d": "Stopped. Open its chat to see what failed.",
+  "0a0aa38317833f47": [["name"], " asks: ", ["ask"]],
+  "7a3e441305f799c8": ["Approve routine: ", ["title"]],
+  "3e939c0ebbcb481a": ["Needs your input: ", ["title"]],
+  "830cf437f48bfe74": ["Your step: ", ["task"]],
+  "f8f745a50f4800a4": ["Approve: ", ["title"]],
+  "f1538fd40d991f7a": ["Guest message: ", ["title"]],
+  "a7f4c7f15b1d5ff2": ["Question about: ", ["title"]],
+  "3ef6ddaaf9da3575": "Bots",
+  "b62f112a3b0d75ae": [["name"], ": ", ["answer"]]
 }

@@ -6,7 +6,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import { botChatEnvironment } from "~/nuko/botUi/state";
 
-import type { DeskBotCards } from "./desk.logic";
+import type { DeskBotCards } from "@t3tools/client-runtime/nuko/desk";
 
 /**
  * Each Bot's chat state, from the same subscription its chat renders.

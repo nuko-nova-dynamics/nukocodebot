@@ -169,6 +169,37 @@ export function nukoBotTint(
   return null;
 }
 
+const OWN_BUBBLE = {
+  light: { lightness: 0.88, chroma: 0.068, ink: 0.24, step: 0.01 },
+  dark: { lightness: 0.45, chroma: 0.095, ink: 1, step: -0.01 },
+} as const;
+
+export interface NukoOwnBubbleColors {
+  readonly background: string;
+  readonly text: string;
+}
+
+export function nukoOwnBubble(
+  botColor: string,
+  appearance: keyof typeof OWN_BUBBLE,
+): NukoOwnBubbleColors | null {
+  const bot = parseCssColor(botColor);
+  if (bot === null) return null;
+  const [, a, b] = rgbToOklab(bot);
+  const chroma = Math.hypot(a, b);
+  if (chroma < MIN_CHROMA) return null;
+  const look = OWN_BUBBLE[appearance];
+  const hue = (lightness: number, amount: number) => {
+    const scale = Math.min(1, amount / chroma);
+    return oklabToRgb([lightness, a * scale, b * scale]);
+  };
+  const ink = look.ink === 1 ? ([1, 1, 1] as const) : hue(look.ink, 0.04);
+  let lightness: number = look.lightness;
+  while (contrastRatio(hue(lightness, look.chroma), ink) < MIN_CONTRAST + 0.2)
+    lightness += look.step;
+  return { background: toHex(hue(lightness, look.chroma)), text: toHex(ink) };
+}
+
 const shadedColors = new Map<string, string>();
 
 /**

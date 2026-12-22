@@ -1,11 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { isDecision } from "@t3tools/client-runtime/nuko/home-brief";
 import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
 import { Atom } from "effect/reactivity";
 import type { ReactNode } from "react";
 
 import { useSidebar } from "~/components/ui/sidebar";
-import { proposalNeedsYouItems } from "~/nuko/desk/desk.logic";
+import { proposalNeedsYouItems } from "@t3tools/client-runtime/nuko/desk";
 import { useNukoNeedsYouItems } from "~/nuko/NukoSidebar";
 import { environmentThreadShells } from "~/state/threads";
 import { ConversationsTabBar } from "./ConversationsTabBar";
@@ -37,11 +38,16 @@ export function NukoNeedsYouScope(props: { children: ReactNode }) {
   const items = [...needsYou, ...proposals].toSorted((left, right) =>
     right.since.localeCompare(left.since),
   );
+  const decisions = items.filter(isDecision);
   return (
     <NeedsYouContext
       value={
         conversations
-          ? { items, total: items.length, countByBot: countNeedsYouByBot(items, botKeyOf) }
+          ? {
+              items,
+              total: decisions.length,
+              countByBot: countNeedsYouByBot(decisions, botKeyOf),
+            }
           : null
       }
     >
@@ -70,8 +76,6 @@ export function NukoSidebarBody(props: { children: ReactNode }) {
 export interface NukoSidebarSections {
   /** Classic's Needs you rows; Bots first answers on cards instead. */
   readonly needsYou: boolean;
-  /** Bots first's Home row and Needs you cards, above the Bots. */
-  readonly botsTop: boolean;
   readonly bots: boolean;
   /** Bots first's live workers, under the Bots. */
   readonly running: boolean;
@@ -82,7 +86,6 @@ export interface NukoSidebarSections {
 
 const CLASSIC_SECTIONS: NukoSidebarSections = {
   needsYou: true,
-  botsTop: false,
   bots: true,
   running: false,
   threads: true,
@@ -100,7 +103,6 @@ export function useNukoSidebarSections(): NukoSidebarSections {
   const bots = mode === "bots";
   return {
     needsYou: false,
-    botsTop: bots,
     bots,
     running: bots,
     threads: !bots,

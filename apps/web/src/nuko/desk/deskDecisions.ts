@@ -7,7 +7,7 @@ import {
   deskDecisionKey,
   type DeskItem,
   pruneDeskConfirmations,
-} from "./desk.logic";
+} from "@t3tools/client-runtime/nuko/desk";
 
 type Confirmations = ReadonlyMap<string, DeskConfirmation<EnvironmentThreadShell>>;
 

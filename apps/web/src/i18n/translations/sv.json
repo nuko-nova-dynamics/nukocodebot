@@ -24998,6 +24998,7 @@
   "f3053df2ecad8b42": "Tänker efter",
   "0cf014590d69a488": "Skriver…",
   "1c1683f3c66cfd96": "Waiting for you",
+  "683c61791070cccc": [["name"], " asks something"],
   "ad1b88ca3ccd3468": "Open sidebar",
   "a222cc03044c6df6": "Fäll ihop sidofältet",
   "064031158ffb297d": "Avsnittets namn",
@@ -25221,6 +25222,7 @@
       }
     ]
   ],
+  "b0ebe4cb0544607f": ["Can't reach ", ["machine"]],
   "7cda14a9e8aaefb0": "Stoppad",
   "55a6c05d1e9b90fb": "Stoppad. Öppna chatten för att se vad som misslyckades.",
   "f4d4483a48cbef00": [
@@ -25242,6 +25244,7 @@
   "45efdb7c1d96be2e": "Kopiera konversations-ID",
   "b986c0982880f74e": "Bot-sidofältet läses fortfarande in",
   "c7e57412c22fa661": "Det gick inte att spara Bot-sidofältet",
+  "22a10a34c750b11d": "Change my instructions?",
   "01eed713ceced2ae": "Det gick inte att byta Botens modell",
   "b6235e42480fefd9": ["Checking this Bot's tools on ", ["provider"], "…"],
   "ded7f81226573348": ["Couldn't check this Bot's tools on ", ["provider"], ": ", ["error"]],
@@ -25310,46 +25313,9 @@
   "f9649beeafec6e58": "Fortsätt använda instaboxar för nytt arbete",
   "6a77dacb8b08077b": "Fortsätt använda instaboxar i det här projektet",
   "80f48b43a49cbd81": "Sluta använda instaboxar",
-  "a59b666a4750fc28": "Inget behöver dig just nu.",
-  "c2c09d04e04c26bc": [
-    [
-      "count",
-      "plural",
-      {
-        "one": "En sak behöver dig.",
-        "other": [["count"], " saker behöver dig."]
-      }
-    ]
-  ],
-  "7f4e1a520bf41973": "Inga arbetare körs.",
-  "ce6aea161c6944c1": [
-    [
-      "count",
-      "plural",
-      {
-        "one": "En arbetare körs.",
-        "other": [["count"], " arbetare körs."]
-      }
-    ]
-  ],
-  "b69b776e2ea82a64": ["Kunde inte skicka till ", ["name"]],
-  "92403d398e73b3ef": ["Skriv till ", ["name"]],
-  "3c1b66a2c683daa3": "Skicka",
-  "176f6bfdfddaaa0c": ["En annan Bot som heter ", ["name"], " får nu detta."],
-  "5b1b77c1ccb409d8": ["Det här går nu till ", ["name"], ", inte ", ["previous"], "."],
-  "9052ba265117e4c0": ["Skicka till ", ["name"]],
-  "d9a65df12368f472": [["name"], ", behöver dig: ", ["count"]],
-  "7b095dc4fe960a03": ["Klar med ", ["title"]],
-  "c7a2198ca8d269b4": ["Failed: ", ["title"]],
-  "ce973128d75935f6": ["Stopped ", ["title"]],
-  "b390d301bd6f98f3": ["Startade ", ["title"]],
   "c217dc5d1a28d92c": "Hem",
-  "420495e182c8f41c": ["Skriv till ", ["name"]],
   "137bdeba9d9fb504": "Inga bottar än",
   "79883c3019d76eec": "En bot chattar med dig och kör trådar åt dig. Skapa en för att börja.",
-  "c7db85f39cf0644e": "Bottarna lämnar nästa beslut här.",
-  "b6363a52eb8619d8": "Bottar",
-  "41557df2d71f4807": "Vad som har hänt",
   "ce97bf46c897b503": [["title"], " väntar på ditt svar"],
   "eb535a7c68d647a0": "Föreslår en ändring i sina instruktioner",
   "cb1114b72cd05d06": "Köra det här kommandot?",
@@ -25388,6 +25354,10 @@
   "6830f355054728df": "Tillbaka",
   "dca9524a6b823630": "Svaret har en bilaga i sin chatt. Skicka det därifrån.",
   "d18cf680ff3692ff": "Den kan inte längre ta emot ett svar. Öppna dess chatt för att se varför.",
+  "e3988b3a9e888fbe": ["Later, open ", ["name"]],
+  "60a0654abe9e8675": ["Next: ", ["name"], ". ", ["ask"]],
+  "05274fefc5f0d5cd": ["Next: ", ["name"]],
+  "afd5138eaa91b2fb": "Later",
   "ec71cad63a8c1070": "Glas",
   "429439bf4bb0264b": "Välj en förinställning och gör den till din. Sparas på den här enheten.",
   "d764368f0faeeb7f": "Förinställning",
@@ -25414,11 +25384,10 @@
   "1e8441d730a3aadf": [["color"], ": hexvärde"],
   "95109fa805df43dc": "Återställ till förinställningen",
   "a43810c30daffbf9": "Aa",
-  "728f7e43435562f6": [["label"], ", behöver dig: ", ["count"]],
-  "fbe03f1483cba4b3": ["Visa alla ", ["count"]],
   "5a06944b3cd8eb05": "Har stannat",
   "622a159ad0eabdcb": "Körs",
   "07666d7c51844529": "Huvudmeny",
+  "3cb8c4d8866f8b79": [["label"], ". Asking: ", ["names"]],
   "191733cdbbea0571": "Mer",
   "d654e0bcbe068dc1": "Visa",
   "0ed8f70f9943d977": "Köra det här kommandot?",
@@ -25427,26 +25396,6 @@
   "f080ad587feca762": "Ge den här behörigheten?",
   "7cd8ec01c4402f4c": "Ge den här appen åtkomst?",
   "e33903826a4fe292": ["Tillbaka till ", ["name"]],
-  "7414087d2cdf7d41": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " arbetar"],
-        "other": [["count"], " arbetar"]
-      }
-    ]
-  ],
-  "81ee74c391234be9": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " behöver dig"],
-        "other": [["count"], " behöver dig"]
-      }
-    ]
-  ],
   "620619f0624c69cc": "Godkänt",
   "ae0873fbed218eb3": "Tillåtet för den här sessionen",
   "7ccb515f53b87857": "Tillåtet från och med nu",
@@ -25467,13 +25416,12 @@
   "ace106ddac0c2838": "Återställ layouten till standard",
   "c68cec0232ee1b47": "Layout",
   "e50b22eaface7bf6": "Klassisk (standard)",
-  "b124cc433f991635": "Behöver dig",
+  "cd9b7db8f51a320f": "Waiting",
   "d3a9b42748b79f97": "Arbetar",
   "ec46074081542d54": "Stopped",
   "2df96870c7fd7fe0": "Klar",
   "5f208a8252ef5eca": [["title"], ", ", ["status"], ". Öppna i Trådar"],
   "7d9b15e50fc24d43": "Öppna i Trådar",
-  "e553843281c38de5": "Inga arbetare körs för den här botten.",
   "ea631f078c020e9b": "Ended",
   "7330cc484fedcba6": [["seconds"], " s"],
   "4631b8f5367da3b9": [["minutes"], " min"],
@@ -26200,5 +26148,24 @@
       "t": "RelativeTime",
       "i": 1
     }
-  ]
+  ],
+  "e2cddb8992fe0309": "Recommended",
+  "92ebcea9ed9a3625": "Send it",
+  "9c86c5a43dea8e7c": "Discard it",
+  "c338e08eb92dbcbe": "Hide it",
+  "f72e0b5d98e8efe9": "Show what was sent",
+  "53c4fa6009079e5f": "Show the draft",
+  "cd42349c1ff887e4": "Something else",
+  "7ba304df92bea820": ["Handling an approval: ", ["title"]],
+  "c9c3590863143853": ["and ", ["count"], " more"],
+  "96d9ec7c52e6d56d": "Stopped. Open its chat to see what failed.",
+  "0a0aa38317833f47": [["name"], " asks: ", ["ask"]],
+  "7a3e441305f799c8": ["Approve routine: ", ["title"]],
+  "3e939c0ebbcb481a": ["Needs your input: ", ["title"]],
+  "830cf437f48bfe74": ["Your step: ", ["task"]],
+  "f8f745a50f4800a4": ["Approve: ", ["title"]],
+  "f1538fd40d991f7a": ["Guest message: ", ["title"]],
+  "a7f4c7f15b1d5ff2": ["Question about: ", ["title"]],
+  "3ef6ddaaf9da3575": "Bots",
+  "b62f112a3b0d75ae": [["name"], ": ", ["answer"]]
 }

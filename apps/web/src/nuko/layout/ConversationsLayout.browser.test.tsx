@@ -6,11 +6,8 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import {
   EnvironmentId,
   NUKO_BOT_CHAT_WS_METHODS,
-  type OrchestrationV2TurnItem,
   type ResolvedKeybindingsConfig,
-  RuntimeRequestId,
   ThreadId,
-  TurnItemId,
 } from "@t3tools/contracts";
 import {
   type ClientSettings,
@@ -37,19 +34,17 @@ import {
   updateClientSettings,
 } from "~/hooks/useSettings";
 import stylesheet from "~/index.css?inline";
-import { questionAttachmentDraftId } from "~/questionAttachments";
 import { getRouter } from "~/router";
 import { AppAtomRegistryProvider, appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentThreadShells } from "~/state/threads";
 import {
-  acceptPendingCommand,
   answerRpc,
   dispatchedCommands,
   ENVIRONMENT_ID,
   type FakeThread,
   installFakeEnvironment,
-  PROJECT_ID,
   replaceFakeThread,
+  PROJECT_ID,
   threadWithApproval,
   threadWithHistory,
   threadWithQuestion,
@@ -103,8 +98,6 @@ const workerThread = () => ({
 });
 
 const QUESTION = "Should this fixture prefer strict schemas or UI flexibility?";
-const NEXT_QUESTION = "When should this ship?";
-const LATER = DateTime.makeUnsafe("2026-03-17T19:20:00.000Z");
 const PUSH_REASON = "Pushing runs the hooks this repository configures.";
 
 /** A Bot waiting on a question with two options, as the replay fixture's Question model asks. */
@@ -136,46 +129,6 @@ const botAskingThread = (name = "bot-asking"): FakeThread => {
   };
 };
 
-/**
- * The same Bot with a second question asked later. The shell names the newest request, as the
- * server's does, while the Desk answers the oldest first.
- */
-const twoQuestionsBot = (): FakeThread => {
-  const base = botAskingThread();
-  const first = base.items.find(
-    (item): item is Extract<OrchestrationV2TurnItem, { type: "user_input_request" }> =>
-      item.type === "user_input_request",
-  )!;
-  const firstRequest = base.runtimeRequests![0]!;
-  const nextId = RuntimeRequestId.make("bot-asking-next");
-  return {
-    ...base,
-    items: [
-      ...base.items,
-      {
-        ...first,
-        id: TurnItemId.make("bot-asking-question-next"),
-        ordinal: first.ordinal + 1,
-        requestId: nextId,
-        questions: [
-          {
-            id: "ship",
-            header: "Ship",
-            question: NEXT_QUESTION,
-            required: true,
-            allowCustomAnswer: false,
-            options: [
-              { label: "Ship today", value: "today", description: "Before the freeze" },
-              { label: "Next week", value: "later", description: "After the freeze" },
-            ],
-          },
-        ],
-      },
-    ],
-    runtimeRequests: [{ ...firstRequest, id: nextId, createdAt: LATER }, firstRequest],
-  };
-};
-
 /** A Bot waiting on its own approval to run a repository's push hooks. */
 const botApprovingThread = (): FakeThread => ({
   ...threadWithApproval("bot-approving", {
@@ -187,30 +140,6 @@ const botApprovingThread = (): FakeThread => ({
   title: "Acme Ops",
   botConfig: BOT,
 });
-
-/** A file staged on a question's answer in its chat, as the chat's attach button stages it. */
-function useStagedQuestionFile(threadId: string, requestId: string, questionId: string) {
-  const draft = questionAttachmentDraftId(
-    ENVIRONMENT_ID,
-    ThreadId.make(threadId),
-    requestId,
-    questionId,
-  );
-  const file = new File(["report"], "report.pdf", { type: "application/pdf" });
-  useComposerDraftStore.getState().addFiles(draft, [
-    {
-      type: "file",
-      id: "staged-report",
-      name: file.name,
-      mimeType: file.type,
-      sizeBytes: file.size,
-      file,
-    },
-  ]);
-  return {
-    [Symbol.dispose]: () => useComposerDraftStore.getState().removeFile(draft, "staged-report"),
-  };
-}
 
 /** Client settings saved on this device, read back as a launch reads them. */
 function useSavedClientSettings(settings: ClientSettings): Disposable {
@@ -254,6 +183,8 @@ const modeSwitch = () => document.querySelector("[data-nuko-mode-switch]");
 const segment = (name: RegExp) =>
   page.getByRole("radiogroup", { name: "Show" }).getByRole("radio", { name });
 
+const speaking = () => [...document.querySelectorAll("[data-nuko-speaking]")];
+
 const isMac = isMacPlatform(navigator.platform);
 const navKey = (digit: 1 | 2) =>
   isMac ? `{Meta>}${digit}{/Meta}` : `{Control>}${digit}{/Control}`;
@@ -284,7 +215,7 @@ describe("Bots-first layout", () => {
     await vi.waitFor(() => expect(router.state.location.pathname).not.toBe("/desk"));
   });
 
-  it("lands on Bot home with a Bot, and switches Bots | Threads by click and shortcut", async () => {
+  it("opens the chief's chat with a Bot, and switches Bots | Threads by click and shortcut", async () => {
     using _style = useStylesheet();
     using _env = installFakeEnvironment([botThread(), plainThread()], { acceptCommands: true });
     using _layout = useLayout("conversations");
@@ -292,8 +223,7 @@ describe("Bots-first layout", () => {
     const { router, screen } = await openApp("/");
     await using _screen = screen;
 
-    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/bots"));
-    await expect.element(page.getByRole("heading", { name: /Needs you/ })).toBeVisible();
+    await vi.waitFor(() => expect(router.state.location.pathname).toContain("bot-layout"));
     await expect.element(page.getByRole("textbox", { name: "Message Acme Ops" })).toBeVisible();
     expect(document.documentElement.dataset.nukoLayout).toBe("conversations");
     await expect.element(segment(/^Bots/)).toHaveAttribute("aria-checked", "true");
@@ -308,17 +238,17 @@ describe("Bots-first layout", () => {
 
     // Ctrl+1 (⌘1 on a Mac) goes back to where Bots was; Ctrl+2 to the thread Threads was on.
     await userEvent.keyboard(navKey(1));
-    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/bots"));
+    await vi.waitFor(() => expect(router.state.location.pathname).toContain("bot-layout"));
     await expect.element(segment(/^Bots/)).toHaveAttribute("aria-checked", "true");
     await userEvent.keyboard(navKey(2));
     await vi.waitFor(() => expect(router.state.location.pathname).toContain("plain-layout"));
 
-    // Take 4's Desk leads to Bot home.
+    // Take 4's Desk leads to the chief's chat.
     await router.navigate({ to: "/desk" });
-    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/bots"));
+    await vi.waitFor(() => expect(router.state.location.pathname).toContain("bot-layout"));
   });
 
-  it("keeps the count of what needs the user on Bots while Threads shows", async () => {
+  it("shows who is asking on Bots while Threads shows", async () => {
     using _style = useStylesheet();
     using _env = installFakeEnvironment([botAskingThread(), plainThread()], {
       acceptCommands: true,
@@ -329,8 +259,40 @@ describe("Bots-first layout", () => {
     await using _screen = screen;
 
     await expect.element(segment(/^Threads/)).toHaveAttribute("aria-checked", "true");
-    await expect.element(segment(/^Bots, 1 need you$/)).toBeVisible();
+    await expect.element(segment(/^Bots\. Asking: /)).toBeVisible();
     expect(router.state.location.pathname).toContain("plain-layout");
+  });
+
+  it("keeps a waiting Bot's face at the edge of the list only while its row is out of sight", async () => {
+    using _style = useStylesheet();
+    const resting = Array.from({ length: 14 }, (_, index) => ({
+      ...threadWithHistory(`resting-${index}`, 1),
+      title: `Resting ${index}`,
+      botConfig: BOT,
+    }));
+    using _env = installFakeEnvironment([...resting, botAskingThread()], { acceptCommands: true });
+    using _layout = useLayout("conversations");
+    await page.viewport(1280, 560);
+    const { router, screen } = await openApp(`/${ENVIRONMENT_ID}/resting-0`);
+    await using _screen = screen;
+
+    const rowOf = (name: string) =>
+      document.querySelector<HTMLElement>(`[data-nuko-bot-key$="${name}"]`)!;
+    await vi.waitFor(() => expect(rowOf("bot-asking")).not.toBeNull());
+    const face = page.getByRole("button", { name: /^Acme Ops asks: / });
+
+    rowOf("bot-asking").scrollIntoView({ block: "center" });
+    await expect.element(face).not.toBeInTheDocument();
+
+    const others = [...document.querySelectorAll<HTMLElement>("[data-nuko-bot-key]")];
+    const far =
+      others.indexOf(rowOf("bot-asking")) < others.length / 2 ? others.at(-1)! : others[0]!;
+    far.scrollIntoView({ block: "center" });
+    await expect.element(face).toBeVisible();
+
+    await userEvent.click(face);
+    await vi.waitFor(() => expect(router.state.location.pathname).toContain("bot-asking"));
+    await expect.element(face).not.toBeInTheDocument();
   });
 
   it("returns to the Bot chat from the back pill after the switch", async () => {
@@ -385,73 +347,7 @@ describe("Bots-first layout", () => {
     await expect.element(page.getByRole("region", { name: "Workers" })).toBeVisible();
   });
 
-  it("answers another Bot's question on its sidebar card", async () => {
-    using _style = useStylesheet();
-    using _env = installFakeEnvironment([botAskingThread(), botThread()], {
-      acceptCommands: true,
-    });
-    using _layout = useLayout("conversations");
-    await page.viewport(1280, 760);
-    const { screen } = await openApp(`/${ENVIRONMENT_ID}/bot-layout`);
-    await using _screen = screen;
-
-    const sidebarCards = page.getByRole("region", { name: "Needs you" });
-    await expect.element(sidebarCards.getByText(QUESTION)).toBeVisible();
-    await userEvent.click(sidebarCards.getByRole("button", { name: /Strict schemas/ }));
-    await vi.waitFor(() =>
-      expect(
-        dispatchedCommands().find((command) => command.type === "runtime-request.respond"),
-      ).toMatchObject({
-        threadId: "bot-asking",
-        requestId: "bot-asking-request",
-        answers: { choice: "strict" },
-      }),
-    );
-    await expect
-      .element(sidebarCards.getByText("Answered: Strict schemas (Recommended)"))
-      .toBeVisible();
-  });
-
-  it("answers a Bot's question on Bot home, through the chat's own call", async () => {
-    using _style = useStylesheet();
-    using _env = installFakeEnvironment([botAskingThread()], { acceptCommands: true });
-    using _layout = useLayout("conversations");
-    await page.viewport(1280, 760);
-    const { screen } = await openApp("/bots");
-    await using _screen = screen;
-
-    // The card shows the question itself and its options, not "Asks you something".
-    await expect.element(page.getByText(QUESTION)).toBeVisible();
-    await expect.element(page.getByText("Fewer surprises")).toBeVisible();
-    // One list, shared: the question counts once on the switch, on Home, on the Bot and here.
-    await expect.element(segment(/^Bots, 1 need you$/)).toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Home, 1 need you" })).toBeVisible();
-    await expect.element(page.getByRole("heading", { name: "Needs you 1" })).toBeVisible();
-    // Bot home lists the cards itself; the sidebar does not repeat them.
-    expect(document.querySelector("[data-nuko-sidebar-needs-you]")).toBeNull();
-    await userEvent.click(page.getByRole("button", { name: /Strict schemas/ }));
-
-    await vi.waitFor(() =>
-      expect(
-        dispatchedCommands().find((command) => command.type === "runtime-request.respond"),
-      ).toMatchObject({
-        threadId: "bot-asking",
-        requestId: "bot-asking-request",
-        answers: { choice: "strict" },
-      }),
-    );
-    // The card folds into one line that says what was answered.
-    await expect.element(page.getByText("Answered: Strict schemas (Recommended)")).toBeVisible();
-    // Folded, its options are inert: they cannot be pressed twice.
-    expect(
-      page
-        .getByRole("button", { name: /UI flexibility/ })
-        .element()
-        .closest("[inert]"),
-    ).not.toBeNull();
-  });
-
-  it("sends a message to the chief from Bot home and opens its chat", async () => {
+  it("opens Bots on the chief's chat, ready to write in", async () => {
     using _style = useStylesheet();
     using _env = installFakeEnvironment([botThread()], { acceptCommands: true });
     using _layout = useLayout("conversations");
@@ -483,7 +379,7 @@ describe("Bots-first layout", () => {
     await using _screen = screen;
 
     const tabBar = page.getByRole("navigation", { name: "Main" });
-    const bots = tabBar.getByRole("button", { name: "Bots, 1 need you" });
+    const bots = tabBar.getByRole("button", { name: /^Bots\. Asking: / });
     await expect.element(bots).toHaveAttribute("aria-current", "page");
     expect(modeSwitch()).toBeNull();
     // Bots is the contact list on a phone, under what needs the user.
@@ -521,100 +417,11 @@ describe("Bots-first layout", () => {
     await userEvent.click(
       page
         .getByRole("navigation", { name: "Main" })
-        .getByRole("button", { name: "Bots, 1 need you" }),
+        .getByRole("button", { name: /^Bots\. Asking: / }),
     );
     await expect.element(page.getByText("Fix the build")).not.toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/bots");
     expect(readNavMode().mode).toBe("bots");
-  });
-
-  it("moves a card on to the next question once the first is answered", async () => {
-    using _style = useStylesheet();
-    using _env = installFakeEnvironment([twoQuestionsBot()], { acceptCommands: true });
-    using _layout = useLayout("conversations");
-    await page.viewport(1280, 760);
-    const { screen } = await openApp("/bots");
-    await using _screen = screen;
-
-    // The oldest request shows first, though the shell names the newest.
-    await expect.element(page.getByText(QUESTION)).toBeVisible();
-    await userEvent.click(page.getByRole("button", { name: /Strict schemas/ }));
-    await vi.waitFor(() =>
-      expect(
-        dispatchedCommands().find((command) => command.type === "runtime-request.respond"),
-      ).toMatchObject({ requestId: "bot-asking-request", answers: { choice: "strict" } }),
-    );
-    await expect.element(page.getByText("Answered: Strict schemas (Recommended)")).toBeVisible();
-
-    // The server resolves the first request; the second still waits.
-    const [newer, older] = twoQuestionsBot().runtimeRequests!;
-    replaceFakeThread({
-      ...twoQuestionsBot(),
-      runtimeRequests: [newer!, { ...older!, status: "resolved", resolvedAt: LATER }],
-    });
-
-    // The next question gets its own card, live, beside the confirmation.
-    const ship = page.getByRole("button", { name: /Ship today/ });
-    await expect.element(page.getByText(NEXT_QUESTION)).toBeVisible();
-    await expect.element(ship).toBeEnabled();
-    expect(ship.element().closest("[inert]")).toBeNull();
-    await expect.element(page.getByText("Answered: Strict schemas (Recommended)")).toBeVisible();
-    const answers = () =>
-      dispatchedCommands().filter((command) => command.type === "runtime-request.respond");
-    await userEvent.click(ship);
-    expect(answers()).toHaveLength(1);
-    await userEvent.hover(page.getByText(NEXT_QUESTION));
-    await userEvent.click(ship);
-    await vi.waitFor(() =>
-      expect(answers()).toMatchObject([
-        { requestId: "bot-asking-request" },
-        { requestId: "bot-asking-next", answers: { ship: "today" } },
-      ]),
-    );
-  });
-
-  it("sends an answer with a file attached in the chat from the chat, not Bot home", async () => {
-    using _style = useStylesheet();
-    using _env = installFakeEnvironment([botAskingThread()], { acceptCommands: true });
-    using _layout = useLayout("conversations");
-    using _file = useStagedQuestionFile("bot-asking", "bot-asking-request", "choice");
-    await page.viewport(1280, 760);
-    const { router, screen } = await openApp("/bots");
-    await using _screen = screen;
-
-    await expect.element(page.getByText(QUESTION)).toBeVisible();
-    await expect
-      .element(page.getByText("This answer has an attachment in its chat. Send it from there."))
-      .toBeVisible();
-    await expect.element(page.getByRole("button", { name: /Strict schemas/ })).toBeDisabled();
-    await userEvent.click(page.getByRole("button", { name: "Answer in chat" }));
-    await vi.waitFor(() => expect(router.state.location.pathname).toContain("bot-asking"));
-    expect(dispatchedCommands().some((command) => command.type === "runtime-request.respond")).toBe(
-      false,
-    );
-  });
-
-  it("shows an approval's push hooks and reason before it can be approved", async () => {
-    using _style = useStylesheet();
-    using _env = installFakeEnvironment([botApprovingThread()], { acceptCommands: true });
-    using _layout = useLayout("conversations");
-    await page.viewport(1280, 760);
-    const { screen } = await openApp("/bots");
-    await using _screen = screen;
-
-    const card = page
-      .getByRole("listitem")
-      .filter({ hasText: "Run this repository's push hooks?" });
-    await expect.element(card).toBeVisible();
-    await expect.element(card.getByText("release/1.4")).toBeVisible();
-    await expect.element(card.getByText(".husky/pre-push")).toBeVisible();
-    await expect.element(card.getByText(PUSH_REASON)).toBeVisible();
-    await userEvent.click(card.getByRole("button", { name: "Approve" }));
-    await vi.waitFor(() =>
-      expect(
-        dispatchedCommands().find((command) => command.type === "runtime-request.respond"),
-      ).toMatchObject({ requestId: "bot-approving-request", decision: "accept" }),
-    );
   });
 
   it("opens only the chats of Bots that need the user", async () => {
@@ -634,7 +441,7 @@ describe("Bots-first layout", () => {
     const { screen } = await openApp("/bots");
     await using _screen = screen;
 
-    await expect.element(page.getByText(QUESTION)).toBeVisible();
+    await expect.element(page.getByText(QUESTION).first()).toBeVisible();
     await vi.waitFor(() => expect(opened).toContain("desk-asking"));
     expect(opened).not.toContain("desk-idle");
   });
@@ -647,7 +454,7 @@ describe("Bots-first layout", () => {
     const { screen } = await openApp("/bots");
     await using _screen = screen;
 
-    await expect.element(page.getByText(QUESTION)).toBeVisible();
+    await expect.element(page.getByText(QUESTION).first()).toBeVisible();
     const ringOf = (element: Element) =>
       getComputedStyle(element).getPropertyValue("--contrast-ring");
     const switchSegment = document.querySelector('[data-nav-mode="bots"]')!;
@@ -689,100 +496,13 @@ describe("Bots-first layout", () => {
     const { router, screen } = await openApp("/");
     await using _screen = screen;
     await vi.waitFor(() => expect(isClientSettingsHydrated()).toBe(true));
-    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/bots"));
+    await vi.waitFor(() => expect(router.state.location.pathname).toContain("bot-layout"));
     expect(modeSwitch()).not.toBeNull();
     // Every frame that drew the sidebar drew it with the switch, under the layout's root marker.
     expect(frames.seen.length).toBeGreaterThan(0);
     expect(
       frames.seen.filter((frame) => !frame.modeSwitch || frame.marker !== "conversations"),
     ).toEqual([]);
-  });
-
-  it("keeps a Home draft for the Bot it was written to when another Bot becomes the addressee", async () => {
-    using _style = useStylesheet();
-    // No chief yet: Home addresses the first Bot until the chief's machine reports in.
-    const standIn = { ...threadWithHistory("bot-stand-in", 1), title: "Pixel", botConfig: BOT };
-    const later = { ...threadWithHistory("bot-chief", 1), title: "Nico", botConfig: BOT };
-    using _env = installFakeEnvironment([standIn, later], { acceptCommands: true });
-    using _layout = useLayout("conversations");
-    await page.viewport(1280, 760);
-    const { router, screen } = await openApp("/bots");
-    await using _screen = screen;
-
-    await userEvent.fill(page.getByRole("textbox", { name: "Message Pixel" }), "Check the build");
-    replaceFakeThread({ ...later, botConfig: { ...BOT, chief: true } });
-    const field = page.getByRole("textbox", { name: "Message Nico" });
-    await expect.element(field).toHaveValue("Check the build");
-    await expect.element(page.getByText("This now goes to Nico, not Pixel.")).toBeVisible();
-    // Enter does not send it on to the new addressee.
-    await userEvent.click(field);
-    await userEvent.keyboard("{Enter}");
-    await expect.element(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
-    expect(dispatchedCommands().some((command) => command.type === "message.dispatch")).toBe(false);
-
-    await userEvent.click(page.getByRole("button", { name: "Send to Nico" }));
-    await vi.waitFor(() =>
-      expect(
-        dispatchedCommands().filter((command) => command.type === "message.dispatch"),
-      ).toMatchObject([{ threadId: "bot-chief" }]),
-    );
-    await vi.waitFor(() =>
-      expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/bot-chief`),
-    );
-  });
-
-  it("leaves the user on the page they opened while a Home message was on its way", async () => {
-    using _style = useStylesheet();
-    using _env = installFakeEnvironment([botThread(), plainThread()], {
-      acceptCommands: true,
-      holdCommand: (command) => command.type === "message.dispatch",
-    });
-    using _layout = useLayout("conversations");
-    await page.viewport(1280, 760);
-    const { router, screen } = await openApp("/bots");
-    await using _screen = screen;
-
-    const field = page.getByRole("textbox", { name: "Message Acme Ops" });
-    await userEvent.fill(field, "Ship it");
-    await userEvent.keyboard("{Enter}");
-    await vi.waitFor(() =>
-      expect(dispatchedCommands().some((command) => command.type === "message.dispatch")).toBe(
-        true,
-      ),
-    );
-    // The user moves on while it is on its way (here to another entry of the same page, so the
-    // composer stays to show when the send landed).
-    await router.navigate({ to: "/bots", hash: "later" });
-    await acceptPendingCommand();
-    await expect.element(field).toHaveValue("");
-    // The send's own navigation would have pushed by now; the user's entry stays.
-    expect(router.history.location.pathname).toBe("/bots");
-    expect(router.history.location.hash).toBe("#later");
-  });
-
-  it("keeps Bot home and the text typed while a Home message was on its way", async () => {
-    using _style = useStylesheet();
-    using _env = installFakeEnvironment([botThread(), plainThread()], {
-      acceptCommands: true,
-      holdCommand: (command) => command.type === "message.dispatch",
-    });
-    using _layout = useLayout("conversations");
-    await page.viewport(1280, 760);
-    const { router, screen } = await openApp("/bots");
-    await using _screen = screen;
-
-    const field = page.getByRole("textbox", { name: "Message Acme Ops" });
-    await userEvent.fill(field, "Ship it");
-    await userEvent.keyboard("{Enter}");
-    await vi.waitFor(() =>
-      expect(dispatchedCommands().some((command) => command.type === "message.dispatch")).toBe(
-        true,
-      ),
-    );
-    await userEvent.type(field, " and tag it");
-    await acceptPendingCommand();
-    await expect.element(field).toHaveValue("Ship it and tag it");
-    expect(router.state.location.pathname).toBe("/bots");
   });
 
   it("leaves ⌘1 and ⌘2 to an open dialog and to a field that takes the key", async () => {
@@ -814,7 +534,7 @@ describe("Bots-first layout", () => {
       field.remove();
     }
     // A switch navigates as the key is handled, so the history would hold it already.
-    expect(router.history.location.pathname).toBe("/bots");
+    expect(router.history.location.pathname).toContain("bot-layout");
     await expect.element(segment(/^Bots/)).toHaveAttribute("aria-checked", "true");
 
     // A dialog keeps the keys while it is open.
@@ -822,7 +542,7 @@ describe("Bots-first layout", () => {
     const dialog = page.getByRole("dialog");
     await expect.element(dialog).toBeVisible();
     await userEvent.keyboard(navKey(2));
-    expect(router.history.location.pathname).toBe("/bots");
+    expect(router.history.location.pathname).toContain("bot-layout");
     // The rest of the page is hidden from the dialog's accessibility tree, so read the switch.
     expect(document.querySelector('[data-nav-mode="bots"]')?.getAttribute("aria-checked")).toBe(
       "true",
@@ -889,32 +609,6 @@ describe("Bots-first layout", () => {
     expect(pathname).toBe(`/${ENVIRONMENT_ID}/plain-layout`);
   });
 
-  it("says a different Bot with the same name now gets a Home draft", async () => {
-    using _style = useStylesheet();
-    const standIn = { ...threadWithHistory("bot-stand-in", 1), title: "New Bot", botConfig: BOT };
-    const later = { ...threadWithHistory("bot-chief", 1), title: "New Bot", botConfig: BOT };
-    using _env = installFakeEnvironment([standIn, later], { acceptCommands: true });
-    using _layout = useLayout("conversations");
-    await page.viewport(1280, 760);
-    const { screen } = await openApp("/bots");
-    await using _screen = screen;
-
-    await userEvent.fill(page.getByRole("textbox", { name: "Message New Bot" }), "Check the build");
-    replaceFakeThread({ ...later, botConfig: { ...BOT, chief: true } });
-    await expect
-      .element(page.getByText("A different Bot named New Bot now gets this."))
-      .toBeVisible();
-    await expect
-      .element(page.getByText("This now goes to New Bot, not New Bot."))
-      .not.toBeInTheDocument();
-    await userEvent.click(page.getByRole("button", { name: "Send to New Bot" }));
-    await vi.waitFor(() =>
-      expect(
-        dispatchedCommands().filter((command) => command.type === "message.dispatch"),
-      ).toMatchObject([{ threadId: "bot-chief" }]),
-    );
-  });
-
   it("returns Threads to a thread whose id the router encodes, not the newest one", async () => {
     using _style = useStylesheet();
     const imported = { ...threadWithHistory("imported:abc", 1), title: "Imported notes" };
@@ -930,7 +624,7 @@ describe("Bots-first layout", () => {
 
     await expect.element(segment(/^Threads/)).toHaveAttribute("aria-checked", "true");
     await userEvent.click(segment(/^Bots/));
-    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/bots"));
+    await vi.waitFor(() => expect(router.state.location.pathname).toContain("bot-layout"));
     await userEvent.click(segment(/^Threads/));
     await vi.waitFor(() =>
       expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/imported%3Aabc`),
@@ -952,49 +646,10 @@ describe("Bots-first layout", () => {
 
     await expect.element(segment(/^Threads/)).toHaveAttribute("aria-checked", "true");
     await userEvent.click(segment(/^Bots/));
-    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/bots"));
+    await vi.waitFor(() => expect(router.state.location.pathname).toContain("bot-layout"));
     useComposerDraftStore.getState().clearDraftThread(draftId);
     await userEvent.click(segment(/^Threads/));
     await vi.waitFor(() => expect(router.state.location.pathname).toContain("plain-layout"));
-  });
-
-  it("names the card's own Bot on the back pill, and shows none on a thread opened directly", async () => {
-    using _style = useStylesheet();
-    const scout = { ...threadWithHistory("bot-scout", 1), title: "Scout", botConfig: BOT };
-    const asking = {
-      ...threadWithQuestion("worker-asking", QUESTION),
-      title: "Pick the schema style",
-      workerOf: ThreadId.make("bot-scout"),
-      pendingInShell: true as const,
-    };
-    using _env = installFakeEnvironment([botThread(), scout, asking, plainThread()], {
-      acceptCommands: true,
-    });
-    using _layout = useLayout("conversations");
-    await page.viewport(1280, 760);
-    {
-      // In Acme Ops's chat, a card for Scout's worker opens the worker; the pill leads to Scout.
-      const { router, screen } = await openApp(`/${ENVIRONMENT_ID}/bot-layout`);
-      await using _screen = screen;
-      const card = page
-        .getByRole("region", { name: "Needs you" })
-        .getByRole("listitem")
-        .filter({ hasText: QUESTION });
-      await userEvent.click(card.getByRole("button", { name: "Details" }));
-      await userEvent.click(card.getByRole("button", { name: "Open thread" }));
-      await vi.waitFor(() => expect(router.state.location.pathname).toContain("worker-asking"));
-      await expect.element(page.getByRole("button", { name: "Back to Scout" })).toBeVisible();
-      expect(document.querySelectorAll("[data-nuko-back-pill]")).toHaveLength(1);
-    }
-
-    // A new window opened straight on a thread has no way back to a Bot.
-    resetNavModeForTests();
-    const { router, screen } = await openApp(`/${ENVIRONMENT_ID}/plain-layout`);
-    await using _screen = screen;
-    await expect.element(segment(/^Threads/)).toHaveAttribute("aria-checked", "true");
-    await expect.element(page.getByText("Fix the build").first()).toBeVisible();
-    expect(router.state.location.pathname).toContain("plain-layout");
-    expect(document.querySelector("[data-nuko-back-pill]")).toBeNull();
   });
 
   it("shows the back pill on a thread read through another machine", async () => {
@@ -1022,86 +677,6 @@ describe("Bots-first layout", () => {
     await vi.waitFor(() =>
       expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/bot-layout`),
     );
-  });
-
-  it("closes a phone's list when a Needs you card's Details opens a chat", async () => {
-    using _style = useStylesheet();
-    const asking = { ...botAskingThread("phone-asking"), title: "Scout" };
-    using _env = installFakeEnvironment([botThread(), asking], { acceptCommands: true });
-    using _layout = useLayout("conversations");
-    await page.viewport(390, 844);
-    const { router, screen } = await openApp(`/${ENVIRONMENT_ID}/bot-layout`);
-    await using _screen = screen;
-
-    await userEvent.click(page.getByRole("button", { name: "Toggle main sidebar" }));
-    const cards = page.getByRole("region", { name: "Needs you" });
-    await expect.element(cards.getByText(QUESTION)).toBeVisible();
-    await userEvent.click(cards.getByRole("button", { name: "Details" }));
-    await userEvent.click(cards.getByRole("button", { name: "Open chat" }));
-    await vi.waitFor(() => expect(router.state.location.pathname).toContain("phone-asking"));
-    // The sheet stays mounted while closed; it is no longer open.
-    const sheet = document.querySelector('[data-mobile="true"][data-sidebar="sidebar"]');
-    await vi.waitFor(() => expect(sheet?.hasAttribute("data-open")).toBe(false));
-  });
-
-  it("dismisses a Bot's message from Needs you, with one Open chat on its card", async () => {
-    using _style = useStylesheet();
-    const messagedAt = "2026-03-17T19:30:00.000Z";
-    const news = {
-      ...threadWithHistory("bot-news", 1),
-      title: "Remi",
-      botConfig: { ...BOT, messagedAt, messagePreview: "Two npm emails came in." },
-    };
-    using _env = installFakeEnvironment([botThread(), news], { acceptCommands: true });
-    using _layout = useLayout("conversations");
-    await page.viewport(1280, 760);
-    const { screen } = await openApp("/bots");
-    await using _screen = screen;
-
-    const card = page.getByRole("list", { name: "Needs you" });
-    await expect.element(card.getByText("Two npm emails came in.")).toBeVisible();
-    await userEvent.click(card.getByRole("button", { name: "Details" }));
-    expect(card.getByRole("button", { name: "Open chat" }).elements()).toHaveLength(1);
-    await userEvent.click(card.getByRole("button", { name: "Dismiss" }));
-    await vi.waitFor(() =>
-      expect(
-        dispatchedCommands().find(
-          (command) => command.type === "thread.visit" && command.threadId === "bot-news",
-        ),
-      ).toMatchObject({ visitedAt: messagedAt }),
-    );
-    await expect.element(card.getByText("Dismissed")).toBeVisible();
-  });
-
-  it("keeps an answer on its way busy everywhere, so Bot home cannot send it again", async () => {
-    using _style = useStylesheet();
-    const asking = { ...botAskingThread("twice-asking"), title: "Scout" };
-    using _env = installFakeEnvironment([botThread(), asking], {
-      acceptCommands: true,
-      holdCommand: (command) => command.type === "runtime-request.respond",
-    });
-    using _layout = useLayout("conversations");
-    await page.viewport(1280, 760);
-    const { router, screen } = await openApp(`/${ENVIRONMENT_ID}/bot-layout`);
-    await using _screen = screen;
-
-    const sidebarCards = page.getByRole("region", { name: "Needs you" });
-    await userEvent.click(sidebarCards.getByRole("button", { name: /Strict schemas/ }));
-    await vi.waitFor(() =>
-      expect(
-        dispatchedCommands().filter((command) => command.type === "runtime-request.respond"),
-      ).toHaveLength(1),
-    );
-    // Home before the server's update: the same card, busy.
-    await router.navigate({ to: "/bots" });
-    await expect.element(page.getByRole("button", { name: /Strict schemas/ })).toBeDisabled();
-    await expect.element(page.getByRole("button", { name: /UI flexibility/ })).toBeDisabled();
-    await acceptPendingCommand();
-    // Once it lands, Home shows the decision too.
-    await expect.element(page.getByText("Answered: Strict schemas (Recommended)")).toBeVisible();
-    expect(
-      dispatchedCommands().filter((command) => command.type === "runtime-request.respond"),
-    ).toHaveLength(1);
   });
 
   it("shows on each worker card the tools its Bot handed it", async () => {
@@ -1177,5 +752,158 @@ describe("Bots-first layout", () => {
       timeout: 6000,
     });
     expect(router.state.location.pathname).not.toBe("/bots");
+  });
+
+  it("lets a Bot that needs the user ask in its row, and opens its chat on the question", async () => {
+    using _style = useStylesheet();
+    const asking = { ...botAskingThread(), title: "Scout" };
+    using _env = installFakeEnvironment([botThread(), asking], { acceptCommands: true });
+    using _layout = useLayout("conversations");
+    await page.viewport(1280, 760);
+    const { router, screen } = await openApp(`/${ENVIRONMENT_ID}/bot-layout`);
+    await using _screen = screen;
+
+    const row = page.getByRole("button", { name: /^Scout/ });
+    await expect.element(row.getByText(QUESTION)).toBeVisible();
+    expect(speaking()).toHaveLength(1);
+    const rows = [...document.querySelectorAll<HTMLElement>("[data-nuko-bot-key]")];
+    expect(rows.map((bot) => bot.dataset.nukoBotKey?.split(":").at(-1))).toEqual([
+      "bot-layout",
+      "bot-asking",
+    ]);
+    expect(new Set(rows.map((bot) => bot.offsetHeight)).size).toBe(1);
+    await userEvent.click(row);
+    await vi.waitFor(() => expect(router.state.location.pathname).toContain("bot-asking"));
+    await expect.element(page.getByText(QUESTION).first()).toBeVisible();
+    await expect.element(page.getByText("Fewer surprises")).toBeVisible();
+  });
+
+  it("offers the next Bot that waits in the chat, by key and by click, and answers nothing itself", async () => {
+    using _style = useStylesheet();
+    const scout = { ...botAskingThread("round-scout"), title: "Scout" };
+    const remi = { ...botAskingThread("round-remi"), title: "Remi" };
+    using _env = installFakeEnvironment([scout, remi], { acceptCommands: true });
+    using _layout = useLayout("conversations");
+    await page.viewport(1280, 900);
+    const { router, screen } = await openApp(`/${ENVIRONMENT_ID}/round-scout`);
+    await using _screen = screen;
+
+    await expect.element(page.getByRole("button", { name: /Later, open Remi/ })).toBeVisible();
+    const pressUntilIn = (bot: string, press: () => Promise<void>) =>
+      vi.waitFor(
+        async () => {
+          const arrived = () => expect(router.state.location.pathname).toContain(bot);
+          if (router.state.location.pathname.includes(bot)) return;
+          await press();
+          await vi.waitFor(arrived, { timeout: 500 });
+        },
+        { timeout: 10_000 },
+      );
+    await pressUntilIn("round-remi", () =>
+      userEvent.keyboard("{ControlOrMeta>}{Enter}{/ControlOrMeta}"),
+    );
+    await expect.element(page.getByRole("button", { name: /Later, open Scout/ })).toBeVisible();
+
+    replaceFakeThread({
+      ...threadWithHistory("round-remi", 1),
+      title: "Remi",
+      botConfig: remi.botConfig,
+    });
+    const next = page.getByRole("button", { name: /Next: Scout/ });
+    await expect.element(next).toBeVisible();
+    await pressUntilIn("round-scout", () => userEvent.click(next, { timeout: 2_000 }));
+    expect(dispatchedCommands().some((command) => command.type === "runtime-request.respond")).toBe(
+      false,
+    );
+  });
+
+  it("answers a worker's question from its Bot's chat, and opens the worker with a way back", async () => {
+    using _style = useStylesheet();
+    const scout = { ...threadWithHistory("bot-scout", 1), title: "Scout", botConfig: BOT };
+    const worker = {
+      ...botAskingThread("worker-asking"),
+      title: "Pick the schema style",
+      botConfig: undefined,
+      workerOf: ThreadId.make("bot-scout"),
+    };
+    using _env = installFakeEnvironment([botThread(), scout, worker], { acceptCommands: true });
+    using _layout = useLayout("conversations");
+    await page.viewport(1280, 900);
+    const { router, screen } = await openApp(`/${ENVIRONMENT_ID}/bot-layout`);
+    await using _screen = screen;
+
+    await userEvent.click(page.getByRole("button", { name: /^Scout/ }));
+    const card = page.getByRole("list", { name: "Needs you" });
+    await expect.element(card.getByText(QUESTION)).toBeVisible();
+    await userEvent.click(card.getByRole("button", { name: "Details" }));
+    await userEvent.click(card.getByRole("button", { name: "Open thread" }));
+    await vi.waitFor(() => expect(router.state.location.pathname).toContain("worker-asking"));
+    await userEvent.click(page.getByRole("button", { name: "Back to Scout" }));
+    await userEvent.click(card.getByRole("button", { name: /Strict schemas/ }));
+    await vi.waitFor(() =>
+      expect(
+        dispatchedCommands().filter((command) => command.type === "runtime-request.respond"),
+      ).toMatchObject([{ threadId: "worker-asking", answers: { choice: "strict" } }]),
+    );
+    await expect.element(card.getByText("Answered: Strict schemas (Recommended)")).toBeVisible();
+  });
+
+  it("shows an approval's push hooks and reason in the chat before it can be approved", async () => {
+    using _style = useStylesheet();
+    using _env = installFakeEnvironment([botApprovingThread()], { acceptCommands: true });
+    using _layout = useLayout("conversations");
+    await page.viewport(1280, 760);
+    const { screen } = await openApp("/bots");
+    await using _screen = screen;
+
+    await expect.element(page.getByText("release/1.4").first()).toBeVisible();
+    await expect.element(page.getByText(".husky/pre-push")).toBeVisible();
+    await expect.element(page.getByText(PUSH_REASON)).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: /^Approve/ }).first());
+    await vi.waitFor(() =>
+      expect(
+        dispatchedCommands().find((command) => command.type === "runtime-request.respond"),
+      ).toMatchObject({ requestId: "bot-approving-request", decision: "accept" }),
+    );
+  });
+
+  it("closes a phone's list when a Bot's row opens its chat", async () => {
+    using _style = useStylesheet();
+    const asking = { ...botAskingThread("phone-asking"), title: "Scout" };
+    using _env = installFakeEnvironment([botThread(), asking], { acceptCommands: true });
+    using _layout = useLayout("conversations");
+    await page.viewport(390, 844);
+    const { router, screen } = await openApp(`/${ENVIRONMENT_ID}/bot-layout`);
+    await using _screen = screen;
+
+    await userEvent.click(page.getByRole("button", { name: "Toggle main sidebar" }));
+    await userEvent.click(page.getByRole("button", { name: /^Scout/ }));
+    await vi.waitFor(() => expect(router.state.location.pathname).toContain("phone-asking"));
+    const sheet = document.querySelector('[data-mobile="true"][data-sidebar="sidebar"]');
+    await vi.waitFor(() => expect(sheet?.hasAttribute("data-open")).toBe(false));
+  });
+
+  it("marks a Bot's message as unread without letting it speak", async () => {
+    using _style = useStylesheet();
+    const news = {
+      ...threadWithHistory("bot-news", 1),
+      title: "Remi",
+      botConfig: {
+        ...BOT,
+        messagedAt: "2026-03-17T19:30:00.000Z",
+        messagePreview: "Two npm emails came in.",
+      },
+    };
+    const asking = { ...botAskingThread("news-asking"), title: "Scout" };
+    using _env = installFakeEnvironment([botThread(), news, asking], { acceptCommands: true });
+    using _layout = useLayout("conversations");
+    await page.viewport(1280, 760);
+    const { screen } = await openApp(`/${ENVIRONMENT_ID}/bot-layout`);
+    await using _screen = screen;
+
+    await expect.element(page.getByRole("button", { name: /New message.*Remi/ })).toBeVisible();
+    expect(speaking().map((bubble) => bubble.textContent)).toEqual([
+      expect.stringContaining("Scout"),
+    ]);
   });
 });

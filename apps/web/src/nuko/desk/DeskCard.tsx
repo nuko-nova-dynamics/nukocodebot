@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { nukoDismissMessageVisit } from "@t3tools/client-runtime/nuko/bot-chain";
 import { clearNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing";
+import { nukoOptionLabel } from "@t3tools/client-runtime/nuko/home-brief";
 import type { ThreadPendingApproval } from "@t3tools/client-runtime/state/thread-requests";
 import {
   AuthOrchestrationOperateScope,
@@ -37,7 +38,7 @@ import { NUKO_DECISION_CARD_SURFACE } from "~/nuko/layout/decisionCard";
 import { NukoApprovalDetails, useNukoApprovalAsk } from "~/nuko/layout/NukoApprovalDetails";
 import { useAnswerApproval } from "~/nuko/useAnswerApproval";
 
-import { deskPendingApproval, deskPreviewMessage } from "./desk.logic";
+import { deskPendingApproval, deskPreviewMessage } from "@t3tools/client-runtime/nuko/desk";
 import {
   ActionRow,
   Clamp,
@@ -46,7 +47,6 @@ import {
   DeskControls,
   type DeskDetails,
   type DeskOpenThread,
-  useDeskDensity,
 } from "./deskParts";
 import { DeskDecisionContext, forgetDeskConfirmation, useDeskDecision } from "./deskDecisions";
 import { DeskPendingQuestion, useDeskQuestionRequests } from "./DeskQuestion";
@@ -119,7 +119,7 @@ function DeskApprovalAsk(props: { approval: ThreadPendingApproval }) {
 const isInformational = (item: Item) => item.kind === "message";
 
 /** The headline for items whose content is a short statement rather than text from the Bot. */
-function useStatement(item: Item): string {
+export function useStatement(item: Item): string {
   const gt = useGT();
   const { worker } = item;
   if (item.answerFailed === true) {
@@ -424,7 +424,11 @@ function QuestionActions(props: ActionsProps) {
         nukoQuestionTicks.clear(questionId);
         clearNukoAnswerChoice(scopedThreadKey(botRef), questionId);
         props.onResolved(
-          gt({ context: "a Bot's question was answered" })`Answered ${{ name: bot.title }}`,
+          "option" in picked && card !== undefined
+            ? gt({
+                context: "a Bot's question was answered, then the answer",
+              })`${{ name: bot.title }}: ${{ answer: nukoOptionLabel(options[picked.option]?.label ?? "").text }}`
+            : gt({ context: "a Bot's question was answered" })`Answered ${{ name: bot.title }}`,
         );
       }
     });
@@ -784,7 +788,6 @@ function useDetails(
  */
 function DeskCardMeta(props: { item: Item; machine: string | undefined }) {
   const { bot } = props.item;
-  const avatarPx = useDeskDensity() === "compact" ? 20 : 24;
   return (
     <div className="flex min-w-0 items-center gap-2.5">
       <span className="flex shrink-0">
@@ -792,7 +795,7 @@ function DeskCardMeta(props: { item: Item; machine: string | undefined }) {
           threadId={bot.id}
           choice={bot.botConfig?.avatar}
           state={isInformational(props.item) ? "idle" : "waiting"}
-          size={avatarPx}
+          size={24}
         />
       </span>
       <span className="text-xs text-muted-foreground tabular-nums min-w-0 truncate font-medium text-foreground">
@@ -894,7 +897,6 @@ function DeskCardBody(props: {
     question === null ? rowOpens(item) : null,
   );
   const resolved = props.resolvedLabel !== null;
-  const compact = useDeskDensity() === "compact";
   return (
     <li
       className="group/card relative"
@@ -910,7 +912,7 @@ function DeskCardBody(props: {
           resolved && "opacity-0",
         )}
       />
-      <div className={cn("relative", compact ? "px-3 py-3" : "px-4 py-4 md:px-6 md:py-5")}>
+      <div className="relative px-4 py-4 md:px-6 md:py-5">
         <div
           inert={resolved}
           className={cn(
@@ -919,7 +921,7 @@ function DeskCardBody(props: {
           )}
         >
           <div className="min-h-0 overflow-hidden">
-            <div className={cn("flex flex-col", compact ? "gap-3" : "gap-4")}>
+            <div className="flex flex-col gap-4">
               <DeskCardMeta item={item} machine={props.machine} />
               {question === null ? (
                 <>
