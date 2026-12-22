@@ -194,6 +194,8 @@ const runId = RunId.make("queued");
 const detail = Atom.make({ projection: { runs: [{ id: runId, status: "queued" }] } }).pipe(
   Atom.keepAlive,
 );
+// nuko: loaded before the tests, so its load time on a slow runner does not count against one.
+await import("./threadRun.ts");
 
 it("keeps a queued message's existing mention when the run starts during the edit", async () => {
   const { appAtomRegistry } = await import("./registry.ts");
