@@ -72,8 +72,9 @@ export function NukoBubbleMenu(props: {
   readonly selectable?: boolean;
   readonly children: ReactElement;
 }) {
-  if (props.bot === null || props.text.trim() === "") return props.children;
+  if (props.bot === null) return props.children;
   if (props.reply === undefined) {
+    if (props.text.trim() === "") return props.children;
     return (
       <BubbleMenu
         text={props.text}
@@ -232,18 +233,21 @@ function BubbleMenu(props: {
     }
   };
   const label = nukoSpokenText(props.text);
+  const actions = nukoBubbleMenuActions({
+    hasText: props.text.trim() !== "",
+    canReply: quoted !== null,
+    // Cite in a selection makes a citation, so only where one can be opened.
+    canSelect: props.selectable && quoted !== null && props.quote?.kind === "citation",
+    canFork: onFork !== null,
+    hasSender: sender !== undefined,
+  });
+  if (actions.length === 0) return props.children;
   return (
     <Menu
       // One element for VoiceOver: the message, with its actions on the long press.
-      accessible
+      accessible={label !== ""}
       accessibilityLabel={label}
-      actions={nukoBubbleMenuActions({
-        canReply: quoted !== null,
-        // Cite in a selection makes a citation, so only where one can be opened.
-        canSelect: props.selectable && quoted !== null && props.quote?.kind === "citation",
-        canFork: onFork !== null,
-        hasSender: sender !== undefined,
-      }).map((id) => ({ id, ...titles[id] }))}
+      actions={actions.map((id) => ({ id, ...titles[id] }))}
       onPressAction={({ nativeEvent }) => {
         const action = nativeEvent.event;
         if (action === "reply") replyWithQuote();

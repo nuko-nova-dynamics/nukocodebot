@@ -2,7 +2,10 @@ import * as NodeFS from "node:fs";
 
 import { expect, it } from "vite-plus/test";
 
-const read = (path: string) => NodeFS.readFileSync(new URL(path, import.meta.url), "utf8");
+const read = (path: string) =>
+  NodeFS.readFileSync(new URL(path, import.meta.url), "utf8")
+    .replace(/\/\/ nuko:[^\n]*/g, "")
+    .replace(/\s+/g, " ");
 const feed = read("../../threads/ThreadFeed.tsx");
 const rows = read("./nukoBotRows.tsx");
 
@@ -16,13 +19,14 @@ const between = (source: string, start: string, end: string) => {
 
 // Regression for c162d8afb1
 it("c162d8afb1 a Bot's reply is drawn inside its bubble, with no row of buttons under it", () => {
-  const reply = between(feed, "function AssistantMessageRow(", "return <FilePreviewGallery");
+  const reply = between(feed, "function AssistantMessageRow(", " function renderFeedEntry(");
   const bubble = between(reply, "<NukoBotBubble", "</NukoBotBubble>");
   expect(bubble).toContain("bot={props.bot}");
   expect(bubble).toContain("<AssistantMarkdownContent");
   expect(bubble).toContain("<MessageAttachmentList");
   expect(reply).toContain("showAssistantMeta && props.bot === null ? (");
   expect(reply).not.toContain("<BotNameLine");
+  expect(between(feed, "<AssistantMessageRow ", "/>")).toContain(" bot={props.bot} ");
 });
 
 // Regression for c162d8afb1
