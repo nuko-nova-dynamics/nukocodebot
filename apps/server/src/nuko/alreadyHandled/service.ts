@@ -1,6 +1,5 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -17,9 +16,7 @@ import { formatMiamiTime } from "../dayReview/time.ts";
 import {
   DEFAULT_LOOKBACK_DAYS,
   DEFAULT_MAX_ENTRIES_PER_MACHINE,
-  dedupeUserActivityEntries,
   makeUserActivityAggregator,
-  MAX_LOOKBACK_DAYS,
   type PeerLinkSummary,
   type UserActivityAggregator,
 } from "./collector.ts";
@@ -40,18 +37,15 @@ import {
 } from "./modelFallback.ts";
 import { NukoPeerUserActivity } from "./peerToolDef.ts";
 import {
-  buildActivityIndex,
   CODE_ONLY_DECISION_THRESHOLD,
   GRAY_ZONE_LOW_THRESHOLD,
   isEntryActionable,
   isEntryInProgress,
-  scoreActivityIndex,
   scoreUserActivity,
   STRONG_MATCH_THRESHOLD,
-  type ActivityCorpusIndex,
   type ScoredActivityCandidate,
 } from "./scorer.ts";
-import { UserActivitySnapshot, UserActivitySource, type UserActivityEntry } from "./types.ts";
+import { UserActivitySource, type UserActivityEntry } from "./types.ts";
 
 export const AlreadyHandledStage = Schema.Literals([
   "code_strong",
@@ -124,6 +118,7 @@ export interface CheckAlreadyHandledInput {
   readonly lookbackDays?: number | undefined;
   readonly limitPerMachine?: number | undefined;
   readonly mode?: "full" | "code_only" | undefined;
+  readonly modelMustConfirm?: boolean | undefined;
   readonly forceRefresh?: boolean | undefined;
   readonly nowMs?: number | undefined;
   /** Thread IDs (or `envId/threadId`) to ignore, such as the requesting/source thread. */
@@ -135,11 +130,10 @@ export const evaluateAlreadyHandledEntries = Effect.fn("AlreadyHandled.evaluateE
   function* (input: {
     readonly topic: string;
     readonly entries: ReadonlyArray<UserActivityEntry>;
-    readonly index?: ActivityCorpusIndex | undefined;
-    readonly sinceMs?: number | undefined;
     readonly unreachableMachines?: ReadonlyArray<string> | undefined;
     readonly truncated?: boolean | undefined;
     readonly mode?: "full" | "code_only" | undefined;
+    readonly modelMustConfirm?: boolean | undefined;
     readonly nowMs?: number | undefined;
     readonly classifier?: GrayZoneClassifier | null | undefined;
     readonly excludeThreadIds?: ReadonlySet<string> | undefined;
@@ -147,19 +141,11 @@ export const evaluateAlreadyHandledEntries = Effect.fn("AlreadyHandled.evaluateE
     const startedMs = yield* Clock.currentTimeMillis;
     const nowMs = input.nowMs ?? startedMs;
     const mode = input.mode ?? "full";
-    const scored =
-      input.index !== undefined
-        ? scoreActivityIndex(input.topic, input.index, {
-            topK: 3,
-            nowMs,
-            sinceMs: input.sinceMs,
-            excludeThreadIds: input.excludeThreadIds,
-          })
-        : scoreUserActivity(input.topic, input.entries, {
-            topK: 3,
-            nowMs,
-            excludeThreadIds: input.excludeThreadIds,
-          });
+    const scored = scoreUserActivity(input.topic, input.entries, {
+      topK: 3,
+      nowMs,
+      excludeThreadIds: input.excludeThreadIds,
+    });
     const summaries = scored.candidates.map(toCandidateSummary);
     const top = scored.candidates[0] ?? null;
     const topSummary = summaries[0] ?? null;
@@ -197,7 +183,7 @@ export const evaluateAlreadyHandledEntries = Effect.fn("AlreadyHandled.evaluateE
         (candidate) => candidate.score >= minScore && isEntryActionable(candidate.entry),
       );
 
-    if (scored.zone === "strong") {
+    if (scored.zone === "strong" && input.modelMustConfirm !== true) {
       const idx = actionableIndex(STRONG_MATCH_THRESHOLD);
       if (idx !== -1) {
         const chosen = scored.candidates[idx]!;
@@ -337,226 +323,12 @@ const checkAlreadyHandled = Effect.fn("AlreadyHandled.check")(function* (
     unreachableMachines: aggregated.unreachableMachines,
     truncated: aggregated.truncated,
     mode: input.mode,
+    modelMustConfirm: input.modelMustConfirm,
     nowMs: input.nowMs,
     classifier,
     excludeThreadIds: input.excludeThreadIds,
   });
 });
-
-const decodeSnapshot = Schema.decodeUnknownOption(Schema.fromJsonString(UserActivitySnapshot));
-const CACHE_READ_MAX_AGE_MS = 24 * 60 * 60_000;
-const cacheIndexBySql = new WeakMap<
-  SqlClient.SqlClient,
-  {
-    readonly signature: string;
-    readonly maxExcludedTs: number;
-    readonly minIncludedTs: number;
-    readonly index: ActivityCorpusIndex;
-  }
->();
-
-/**
- * Ultra-fast (<1 ms) read-only cache check over `nuko_user_activity_cache`: makes zero network
- * calls, zero external filesystem scans, and zero model calls. Used by the turn-prompt hook.
- */
-export const checkAlreadyHandledFromCacheOnly = Effect.fn("AlreadyHandled.checkFromCacheOnly")(
-  function* (
-    sql: SqlClient.SqlClient,
-    input: {
-      readonly topic: string;
-      readonly lookbackDays?: number | undefined;
-      readonly nowMs?: number | undefined;
-      readonly allowedPeerEnvironmentIds?: ReadonlySet<string> | undefined;
-      readonly excludeThreadIds?: ReadonlySet<string> | undefined;
-    },
-  ) {
-    const nowMs = input.nowMs ?? (yield* Clock.currentTimeMillis);
-    const lookbackDays = Math.min(
-      MAX_LOOKBACK_DAYS,
-      Math.max(1, Math.round(input.lookbackDays ?? DEFAULT_LOOKBACK_DAYS)),
-    );
-    const sinceMs = nowMs - lookbackDays * 24 * 60 * 60_000;
-    const minFetchedMs = nowMs - CACHE_READ_MAX_AGE_MS;
-
-    // Single lightweight metadata query (no sqlite_master probe, no JSON blobs on warm hits).
-    const metaRows = yield* sql<{
-      readonly cache_key: string;
-      readonly fetched_at_ms: number;
-      readonly snapshot_len: number;
-    }>`
-      SELECT cache_key, fetched_at_ms, LENGTH(snapshot_json) AS snapshot_len
-      FROM nuko_user_activity_cache
-      WHERE fetched_at_ms >= ${minFetchedMs}
-      ORDER BY fetched_at_ms DESC, cache_key ASC
-    `.pipe(
-      Effect.orElseSucceed(
-        () =>
-          [] as ReadonlyArray<{
-            readonly cache_key: string;
-            readonly fetched_at_ms: number;
-            readonly snapshot_len: number;
-          }>,
-      ),
-    );
-    if (metaRows.length === 0) {
-      return yield* evaluateAlreadyHandledEntries({
-        topic: input.topic,
-        entries: [],
-        mode: "code_only",
-        nowMs,
-      });
-    }
-
-    const hasPeerRows = metaRows.some((row) => row.cache_key.startsWith("peer:"));
-    let allowedPeers: ReadonlySet<string>;
-    if (!hasPeerRows) {
-      allowedPeers = new Set<string>();
-    } else if (input.allowedPeerEnvironmentIds !== undefined) {
-      allowedPeers = input.allowedPeerEnvironmentIds;
-    } else {
-      // Never call PeerLinks.list here: it probes peers over the network (up to 3 s).
-      // Read stored link access and expiry locally from SQLite (or PeerLinks.names/get).
-      const linksOpt = yield* Effect.serviceOption(PeerLinks.PeerLinks);
-      const linksEnabled = Option.isNone(linksOpt) || linksOpt.value.disabled === undefined;
-      if (!linksEnabled) {
-        allowedPeers = new Set<string>();
-      } else {
-        const linkRowsOpt = yield* sql<{
-          readonly environment_id: string;
-          readonly expires_at: string;
-        }>`
-          SELECT environment_id, expires_at
-          FROM peer_environment_links
-          WHERE access = 'full-access'
-        `.pipe(
-          Effect.asSome,
-          Effect.orElseSucceed(() => Option.none()),
-        );
-        if (Option.isSome(linkRowsOpt)) {
-          allowedPeers = new Set<string>(
-            linkRowsOpt.value
-              .filter((row) => {
-                const exp = Date.parse(row.expires_at);
-                return Number.isFinite(exp) && exp > nowMs;
-              })
-              .map((row) => row.environment_id),
-          );
-        } else if (Option.isSome(linksOpt)) {
-          const activeNames = yield* linksOpt.value.names.pipe(
-            Effect.orElseSucceed(
-              () => [] as ReadonlyArray<{ readonly environmentId: EnvironmentId }>,
-            ),
-          );
-          const resolved = yield* Effect.forEach(activeNames, (entry) =>
-            linksOpt.value.get(entry.environmentId).pipe(Effect.orElseSucceed(Option.none)),
-          );
-          allowedPeers = new Set<string>(
-            resolved.flatMap((opt) => {
-              if (Option.isNone(opt)) return [];
-              const link = opt.value;
-              const exp = DateTime.toEpochMillis(link.expiresAt);
-              return link.access === "full-access" && exp > nowMs ? [link.environmentId] : [];
-            }),
-          );
-        } else {
-          allowedPeers = new Set<string>();
-        }
-      }
-    }
-
-    const eligibleKeys: Array<{
-      readonly cache_key: string;
-      readonly fetched_at_ms: number;
-      readonly snapshot_len: number;
-    }> = [];
-    for (const row of metaRows) {
-      if (row.cache_key.startsWith("peer:")) {
-        const peerEnvId = row.cache_key.slice("peer:".length).split(":")[0] ?? "";
-        if (peerEnvId === "" || !allowedPeers.has(peerEnvId)) continue;
-      } else if (!row.cache_key.startsWith("local:")) {
-        continue;
-      }
-      eligibleKeys.push(row);
-    }
-
-    if (eligibleKeys.length === 0) {
-      return yield* evaluateAlreadyHandledEntries({
-        topic: input.topic,
-        entries: [],
-        mode: "code_only",
-        nowMs,
-      });
-    }
-
-    // Exact window-validity bounds avoid minute-rollover rebuilds while keeping IDF strictly in-window.
-    const signature = eligibleKeys
-      .map((row) => `${row.cache_key}:${row.fetched_at_ms}:${row.snapshot_len}`)
-      .join(",");
-    const cached = cacheIndexBySql.get(sql);
-    let index: ActivityCorpusIndex;
-    if (
-      cached !== undefined &&
-      cached.signature === signature &&
-      cached.maxExcludedTs < sinceMs &&
-      sinceMs <= cached.minIncludedTs
-    ) {
-      index = cached.index;
-    } else {
-      const eligibleSet = new Set(eligibleKeys.map((row) => row.cache_key));
-      const rows = yield* sql<{
-        readonly cache_key: string;
-        readonly snapshot_json: string;
-      }>`
-        SELECT cache_key, snapshot_json
-        FROM nuko_user_activity_cache
-        WHERE fetched_at_ms >= ${minFetchedMs}
-        ORDER BY fetched_at_ms DESC
-      `.pipe(
-        Effect.orElseSucceed(
-          () =>
-            [] as ReadonlyArray<{
-              readonly cache_key: string;
-              readonly snapshot_json: string;
-            }>,
-        ),
-      );
-      const rawEntries: Array<UserActivityEntry> = [];
-      for (const row of rows) {
-        if (!eligibleSet.has(row.cache_key)) continue;
-        const decoded = decodeSnapshot(row.snapshot_json);
-        if (Option.isNone(decoded)) continue;
-        for (const entry of decoded.value.entries) {
-          rawEntries.push(entry);
-        }
-      }
-      const inWindow: Array<UserActivityEntry> = [];
-      let maxExcludedTs = Number.NEGATIVE_INFINITY;
-      let minIncludedTs = Number.POSITIVE_INFINITY;
-      for (const entry of rawEntries) {
-        const parsed = Date.parse(entry.updatedAt);
-        const ts = Number.isFinite(parsed) ? parsed : 0;
-        if (ts >= sinceMs) {
-          inWindow.push(entry);
-          if (ts < minIncludedTs) minIncludedTs = ts;
-        } else if (ts > maxExcludedTs) {
-          maxExcludedTs = ts;
-        }
-      }
-      index = buildActivityIndex(dedupeUserActivityEntries(inWindow));
-      cacheIndexBySql.set(sql, { signature, maxExcludedTs, minIncludedTs, index });
-    }
-
-    return yield* evaluateAlreadyHandledEntries({
-      topic: input.topic,
-      entries: index.entries,
-      index,
-      sinceMs,
-      mode: "code_only",
-      nowMs,
-      excludeThreadIds: input.excludeThreadIds,
-    });
-  },
-);
 
 /**
  * Builds the live fleet `UserActivityAggregator` + tool-free gray-zone classifier from the
