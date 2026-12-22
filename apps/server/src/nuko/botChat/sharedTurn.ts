@@ -122,18 +122,33 @@ const plainName = (name: string) =>
 
 const LIST_ITEM = /^[\s>]*(?:[-+•*]|\d+[.)])\s/u;
 
-export const nukoWithoutOwnerPart = (text: string) => {
+const ownerPartStart = (lines: ReadonlyArray<string>) => {
   const name = nukoOwner().name.trim() || ownerWords().name;
   const owner = new Set([name, name === "the user" ? name : name.split(/\s+/u)[0]!].map(plainName));
-  const lines = text.split(/\r?\n/u);
-  const start = lines.findIndex((line) => {
+  return lines.findIndex((line) => {
     const [label = "", ...rest] = line.split(/[:：]/u);
     return (
       (rest.length > 0 || !LIST_ITEM.test(line)) &&
       owner.has(plainName(label).replace(/^for\s+/u, ""))
     );
   });
-  return (start === -1 ? lines : lines.slice(0, start)).join("\n").trim();
+};
+
+export const nukoWithoutOwnerPart = <M extends { readonly role: string; readonly text: string }>(
+  messages: ReadonlyArray<M>,
+  sinceEarlier = false,
+): { readonly messages: ReadonlyArray<M>; readonly owners: boolean } => {
+  let owners = sinceEarlier;
+  const kept = messages.map((message) => {
+    if (message.role !== "assistant") return message;
+    if (owners) return { ...message, text: "" };
+    const lines = message.text.split(/\r?\n/u);
+    const start = ownerPartStart(lines);
+    if (start === -1) return message;
+    owners = true;
+    return { ...message, text: lines.slice(0, start).join("\n").trim() };
+  });
+  return { messages: kept, owners };
 };
 
 export const nukoUnsentAnswerNotice = (input: {
@@ -141,6 +156,7 @@ export const nukoUnsentAnswerNotice = (input: {
   readonly turnId: RunId;
   readonly asker: NukoAsker;
   readonly stillWorking: boolean;
+  readonly shared: boolean;
 }) => {
   const id = `${NUKO_LIST_ONLY_MESSAGE_PREFIX}shared-turn${input.stillWorking ? "-working" : ""}:${input.turnId}:${input.asker.key}`;
   const where =
@@ -150,7 +166,7 @@ export const nukoUnsentAnswerNotice = (input: {
     threadId: input.botThreadId,
     commandId: CommandId.make(id),
     messageId: MessageId.make(id),
-    text: `${summary}: someone else also wrote in that turn, so none of your closing text went to it. If it still needs an answer, send it with t3_thread_send (threadId ${input.asker.threadId}${where}), with only what is meant for that thread.${input.stillWorking ? " Work that turn started still runs, so wait for it if the answer depends on it." : ""} Otherwise do nothing.`,
+    text: `${summary}: ${input.shared ? "someone else also wrote in that turn, so none of your closing text went to it" : `your text from the label for ${ownerWords().name} on did not go to it`}. If it still needs an answer, send it with t3_thread_send (threadId ${input.asker.threadId}${where}), with only what is meant for that thread.${input.stillWorking ? " Work that turn started still runs, so wait for it if the answer depends on it." : ""} Otherwise do nothing.`,
     attachments: [],
     createdBy: "agent" as const,
     creationSource: "server" as const,

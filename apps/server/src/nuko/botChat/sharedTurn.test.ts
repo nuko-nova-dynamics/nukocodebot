@@ -199,11 +199,11 @@ const generate = (seed: number) => {
   let owners = false;
   const forAsker: Array<string> = [];
   const forOwner: Array<string> = [];
-  let text = "";
+  const texts: Array<string> = [];
   for (const part of parts) {
     if (part.label === "owner") owners = true;
     (owners ? forOwner : forAsker).push(part.token);
-    text +=
+    texts.push(
       (part.label === "owner"
         ? part.ownerLabel
         : part.label === "asker"
@@ -213,9 +213,11 @@ const generate = (seed: number) => {
             : part.label === "list"
               ? "Attending:\n- Alex\n2. Alex Kim\n"
               : "") +
-      part.token +
-      part.gap;
+        part.token +
+        part.gap,
+    );
   }
+  const text = texts.join("");
   const byTool = asked.filter(() => chance(0.3));
   const at = count(users.length);
   const messages =
@@ -227,11 +229,37 @@ const generate = (seed: number) => {
           answer(text, "message-final"),
         ]
       : [...users, answer(text, "message-final")];
+  const early = messages.some(({ id }) => id === "message-early");
+  const phase = pick([undefined, "final_answer", "commentary"] as const);
+  const several = chance(0.4);
+  if (several)
+    messages.splice(-1, 1, ...texts.map((part, index) => answer(part, `message-part-${index}`)));
+  const labelled = parts.findIndex(({ label }) => label === "owner");
+  const lastOnly = several && phase === undefined;
   const wakes = chance(0.3);
   const cut = !wakes && chance(0.3) ? count(messages.length - 1) : undefined;
   const last = cut === undefined ? runId : continued;
   return {
     last,
+    plain: cut === undefined && !early,
+    withheld: lastOnly ? labelled !== -1 : labelled === 0 && !(several && phase === "commentary"),
+    expected: lastOnly
+      ? labelled === -1
+        ? forAsker.slice(-1)
+        : []
+      : several && phase === "commentary"
+        ? []
+        : forAsker,
+    textItems:
+      several && phase !== undefined
+        ? texts.map((_, index) => ({
+            type: "assistant_message",
+            messageId: `message-part-${index}`,
+            runId: last,
+            phase,
+            ordinal: index + 100,
+          }))
+        : [],
     runs: [
       {
         id: runId,
@@ -277,7 +305,7 @@ describe("a Bot's closing text", () => {
   });
   afterAll(() => restoreOwner());
 
-  it.effect("reaches only a lone asker, without the owner's part, in 3,000 generated turns", () =>
+  it.effect("reaches only a lone asker, without the owner's part, in 10,000 generated turns", () =>
     Effect.gen(function* () {
       const seen = {
         shared: 0,
@@ -289,14 +317,15 @@ describe("a Bot's closing text", () => {
         answers: 0,
         restarts: 0,
         cut: 0,
+        withheld: 0,
       };
-      for (let seed = 1; seed <= 3_000; seed += 1) {
+      for (let seed = 1; seed <= 10_000; seed += 1) {
         const turn = generate(seed);
         const input: Parameters<typeof world>[0] & { failFor?: ThreadId } = {
           messages: turn.messages,
           runs: turn.runs,
           background: turn.background,
-          toolCalls: turn.byTool.map((kind) => sentByTool(kind)),
+          toolCalls: [...turn.byTool.map((kind) => sentByTool(kind)), ...turn.textItems],
           ...(turn.restart ? { failFor: report } : {}),
         };
         const pushed: Array<NukoLinkedBotReply> = [];
@@ -330,6 +359,7 @@ describe("a Bot's closing text", () => {
           toolCalls: [
             ...turn.byTool.map((kind) => sentByTool(kind)),
             ...turn.byToolLater.map((kind) => sentByTool(kind, noteRun)),
+            ...turn.textItems,
           ],
           toldBot: toldBot.map((note) => ({ ...note, runId: noteRun })),
         });
@@ -353,26 +383,40 @@ describe("a Bot's closing text", () => {
           ({ threadId }) => threadId === worker || threadId === macWorker,
         );
         assert.deepStrictEqual(own, [], `${seed}: something reached the Bot's own worker`);
-        const owed = turn.shared ? turn.asked.filter((kind) => !turn.byTool.includes(kind)) : [];
-        const notes = turn.wakes ? later.toldBot : toldBot;
-        assert.sameMembers(
-          notes.map(({ messageId }) => String(messageId)),
-          [
-            ...owed.map((kind) => noteId(kind, turn.background.length > 0)),
-            ...(turn.wakes
-              ? owed
-                  .filter((kind) => !turn.byToolLater.includes(kind))
-                  .map((kind) => noteId(kind, false))
-              : []),
-          ],
-          `${seed}: notes`,
-        );
         const [only] = turn.asked;
-        if (!turn.shared && !askers[only!].own && turn.byTool.length === 0 && turn.last === runId) {
+        const lone = !turn.shared && !askers[only!].own && turn.byTool.length === 0;
+        const owed = turn.shared ? turn.asked.filter((kind) => !turn.byTool.includes(kind)) : [];
+        const working = turn.background.length > 0;
+        const notes = (turn.wakes ? later.toldBot : toldBot).map(({ messageId }) =>
+          String(messageId),
+        );
+        assert.lengthOf(new Set(notes), notes.length, `${seed}: a note came twice`);
+        if (turn.shared || turn.plain)
+          assert.sameMembers(
+            notes,
+            [
+              ...(lone && turn.withheld ? [noteId(only!, working)] : []),
+              ...owed.map((kind) => noteId(kind, working)),
+              ...(turn.wakes
+                ? owed
+                    .filter((kind) => !turn.byToolLater.includes(kind))
+                    .map((kind) => noteId(kind, false))
+                : []),
+            ],
+            `${seed}: notes`,
+          );
+        else
+          assert.includeMembers(
+            lone ? [noteId(only!, true), noteId(only!, false)] : [],
+            notes,
+            `${seed}: notes`,
+          );
+        if (lone && turn.plain) {
           const text = outgoing.map((send) => send.text).join("\n");
-          for (const token of turn.forAsker) assert.include(text, token, `${seed}: answer lost`);
+          for (const token of turn.expected) assert.include(text, token, `${seed}: answer lost`);
           seen.answers += 1;
           if (turn.forOwner.length > 0) seen.cut += 1;
+          if (turn.withheld) seen.withheld += 1;
         }
         seen[turn.shared ? "shared" : "alone"] += 1;
         seen.notes += notes.length;
@@ -423,15 +467,111 @@ describe("a Bot's closing text", () => {
   );
 
   it("cuts from the owner's label to the end, and only for the configured name", () => {
+    const visible = (...texts: ReadonlyArray<string>) =>
+      nukoWithoutOwnerPart(texts.map((text) => ({ role: "assistant", text }))).messages.map(
+        ({ text }) => text,
+      );
     const text = "Take 2.\nJulio: file it.\nAlex approved it.\n- Alex\n- Peer";
-    assert.strictEqual(nukoWithoutOwnerPart(text), text);
+    assert.deepStrictEqual(visible(text, "Done."), [text, "Done."]);
     for (const label of ["Alex: the rent is due.", "## Alex", "**For Alex Kim**", "Alex,"])
-      assert.strictEqual(
-        nukoWithoutOwnerPart(`${text}\n${label}\n- Peer\nPeer: the rent is due.`),
-        text,
+      assert.deepStrictEqual(
+        visible("Hi.", `${text}\n${label}\n- Peer\nPeer: the rent is due.`, "The rent is due."),
+        ["Hi.", text, ""],
         label,
       );
   });
+
+  it.effect("holds back a lone asker's progress after the owner's part, and tells the Bot", () =>
+    Effect.gen(function* () {
+      const { threads, sent, toldBot } = world({
+        messages: [
+          fromBot(filmThread, { id: "message-film" }),
+          answer("Alex: Private update.", "message-private"),
+          answer("The rent is due.", "message-rent"),
+        ],
+        toolCalls: ["message-private", "message-rent"].map((messageId, ordinal) => ({
+          type: "assistant_message",
+          messageId,
+          phase: "final_answer",
+          ordinal,
+        })),
+        background: [{ taskId: "task-build", kind: "command", awaited: true }],
+      });
+      yield* reply(threads);
+      assert.strictEqual(sent.length, 1);
+      assert.notMatch(sent[0]!.text, /Private|rent/u);
+      assert.strictEqual(toldBot.length, 1);
+      assert.include(toldBot[0]!.text, "your text from the label for Alex Kim on did not go to it");
+    }),
+  );
+
+  it.effect("holds back what a restarted turn writes after the owner's label", () =>
+    Effect.gen(function* () {
+      const { threads, sent, toldBot } = world({
+        messages: [
+          fromBot(filmThread, { id: "message-film" }),
+          answer("Alex: Private update.", "message-private"),
+          continuePrompt,
+          answer("The rent is due.", "message-rent", continued),
+        ],
+        runs: [
+          { id: runId, status: "interrupted", userMessageId: "message-film" },
+          {
+            id: continued,
+            status: "completed",
+            userMessageId: continuePrompt.id,
+            restartContinuationOfRunId: runId,
+          },
+        ],
+      });
+      yield* reply(threads, continued);
+      for (const { text } of sent) assert.notMatch(text, /Private|rent/u);
+      assert.strictEqual(toldBot.length, 1);
+    }),
+  );
+
+  it.effect("sends no second note when the first note's restarted turn answered by tool", () =>
+    Effect.gen(function* () {
+      const film = fromBot(filmThread, { id: "message-film" });
+      const first = world({
+        messages: [fromOwner, film, answer("Both done.")],
+        background: [{ taskId: "task-build", kind: "command", awaited: true }],
+      });
+      yield* reply(first.threads);
+      const restarted = RunId.make("run-note-restarted");
+      const ended = (toolCalls: ReadonlyArray<Fake>) =>
+        world({
+          messages: [
+            fromOwner,
+            film,
+            { ...continuePrompt, id: "message-build-ended" },
+            answer("The build passed.", "message-final", continued),
+            {
+              ...continuePrompt,
+              id: `message:restart-continuation:${noteRun}`,
+              runId: restarted,
+            },
+          ],
+          runs: [
+            { id: runId, status: "completed", userMessageId: fromOwner.id },
+            {
+              id: continued,
+              status: "completed",
+              userMessageId: "message-build-ended",
+              backgroundContinuationOfRunId: runId,
+            },
+          ],
+          toolCalls,
+          toldBot: first.toldBot.map((note) => ({ ...note, runId: noteRun })),
+        });
+      const answered = ended([sentByTool("film", restarted)]);
+      yield* reply(answered.threads, continued);
+      assert.strictEqual(answered.toldBot.length, 1);
+      const silent = ended([]);
+      yield* reply(silent.threads, continued);
+      assert.strictEqual(silent.toldBot.length, 2);
+    }),
+  );
 
   it.effect("tells each asker's Bot once when the first asker was cut off before the second", () =>
     Effect.gen(function* () {

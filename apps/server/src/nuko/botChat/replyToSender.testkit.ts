@@ -151,9 +151,14 @@ export const world = (input: {
                   ? input.messages.filter(
                       (message) => filter.messageRunIds?.includes(message.runId as RunId) ?? true,
                     )
-                  : toldBot
-                      .filter((send) => filter.messageIds?.includes(send.messageId))
-                      .map((send) => ({ ...send, id: send.messageId, runId: send.runId ?? null })),
+                  : [
+                      ...toldBot.map((send) => ({
+                        ...send,
+                        id: send.messageId,
+                        runId: send.runId ?? null,
+                      })),
+                      ...input.messages,
+                    ].filter((message) => filter.messageIds?.includes(message.id as MessageId)),
               turnItems: turnItems.filter(
                 (item) =>
                   (filter.turnItemRunIds?.includes(item.runId as RunId) ?? true) &&
