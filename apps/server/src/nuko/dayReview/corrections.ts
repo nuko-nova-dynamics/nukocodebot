@@ -129,7 +129,22 @@ const ensureCorrectionsTable = (sql: SqlClient.SqlClient) => sql`
   )
 `;
 
+const ensureReadTable = (sql: SqlClient.SqlClient) => sql`
+  CREATE TABLE IF NOT EXISTS nuko_rsi_corrections_read (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    read_until TEXT NOT NULL
+  )
+`;
+
+const markReadUntil = (sql: SqlClient.SqlClient, readUntil: string) => sql`
+  UPDATE nuko_rsi_corrections_read SET read_until = MAX(read_until, ${readUntil}) WHERE id = 1
+`;
+
 const ownerMessages = Effect.fn("DayReview.ownerMessages")(function* (input: CorrectionsInput) {
+  yield* input.sql`
+    INSERT INTO nuko_rsi_corrections_read (id, read_until) VALUES (1, ${input.windowStart})
+    ON CONFLICT (id) DO NOTHING
+  `;
   const rows = yield* input.sql<{
     readonly payload_json: string;
     readonly thread_id: string;
@@ -137,20 +152,30 @@ const ownerMessages = Effect.fn("DayReview.ownerMessages")(function* (input: Cor
     readonly title: string;
     readonly bot_said: string | null;
   }>`
-    SELECT m.payload_json, m.thread_id, m.created_at, t.title,
+    WITH unread AS (
+      SELECT m.message_id, m.thread_id, m.created_at, t.title
+      FROM orchestration_v2_projection_threads t
+      JOIN orchestration_v2_projection_messages m ON m.thread_id = t.thread_id
+      WHERE t.deleted_at IS NULL AND json_extract(t.payload_json, '$.botConfig.enabled') = 1
+        AND m.role = 'user' AND m.created_at > (SELECT read_until FROM nuko_rsi_corrections_read WHERE id = 1)
+        AND m.created_at <= ${input.windowEnd}
+        AND json_extract(m.payload_json, '$.createdBy') = 'user'
+      ORDER BY m.created_at, m.message_id LIMIT ${MESSAGES_A_NIGHT}
+    )
+    SELECT m.payload_json, u.thread_id, u.created_at, u.title,
       (SELECT json_extract(b.payload_json, '$.text')
         FROM orchestration_v2_projection_messages b
-        WHERE b.thread_id = m.thread_id AND b.role = 'assistant' AND b.created_at < m.created_at
+        WHERE b.thread_id = u.thread_id AND b.role = 'assistant' AND b.created_at < u.created_at
         ORDER BY b.created_at DESC, b.message_id DESC LIMIT 1) AS bot_said
-    FROM orchestration_v2_projection_threads t
-    JOIN orchestration_v2_projection_messages m ON m.thread_id = t.thread_id
-    WHERE t.deleted_at IS NULL AND json_extract(t.payload_json, '$.botConfig.enabled') = 1
-      AND m.role = 'user' AND m.created_at > ${input.windowStart}
-      AND m.created_at <= ${input.windowEnd}
-      AND json_extract(m.payload_json, '$.createdBy') = 'user'
-    ORDER BY m.thread_id, m.created_at, m.message_id
+    FROM unread u
+    JOIN orchestration_v2_projection_messages m ON m.message_id = u.message_id
+    ORDER BY u.thread_id, u.created_at, u.message_id
   `;
-  return rows
+  const readUntil =
+    rows.length < MESSAGES_A_NIGHT
+      ? input.windowEnd
+      : rows.reduce((latest, row) => (row.created_at > latest ? row.created_at : latest), "");
+  const messages = rows
     .flatMap((row): ReadonlyArray<Omit<OwnerMessage, "label">> => {
       const message = Option.getOrNull(decodeMessage(row.payload_json));
       if (message === null || !nukoIsOwnerMessage(message)) return [];
@@ -163,15 +188,15 @@ const ownerMessages = Effect.fn("DayReview.ownerMessages")(function* (input: Cor
         {
           messageId: message.id,
           botThreadId: row.thread_id,
-          bot: row.title,
+          bot: holdsSecret(row.title) ? "" : row.title,
           at: row.created_at,
           before: holdsSecret(before) ? "" : before.slice(-BEFORE_CHARS),
           owner: owner.slice(0, OWNER_CHARS),
         },
       ];
     })
-    .slice(-MESSAGES_A_NIGHT)
     .map((message, index): OwnerMessage => ({ ...message, label: `m${index + 1}` }));
+  return { messages, readUntil };
 });
 
 const batchesOf = (messages: ReadonlyArray<OwnerMessage>, size: number) =>
@@ -186,15 +211,15 @@ const readingsIn = (
   findings.flatMap((finding): ReadonlyArray<readonly [string, Reading]> => {
     const message = batch.find(({ label }) => label === finding.threadId.trim());
     const quote = comparable(finding.evidence);
-    const quotesTheOwner = quote !== "" && comparable(message?.owner ?? "").includes(quote);
-    if (message === undefined || !isCause(finding.kind) || !quotesTheOwner) return [];
+    const at = quote === "" ? -1 : (message?.owner.toLowerCase().indexOf(quote) ?? -1);
+    if (message === undefined || !isCause(finding.kind) || at === -1) return [];
     return [
       [
         message.messageId,
         {
           cause: finding.kind,
           confidence: Math.min(100, Math.max(0, finding.severity)),
-          quote: finding.evidence.trim(),
+          quote: message.owner.slice(at, at + quote.length),
         },
       ],
     ];
@@ -244,9 +269,10 @@ export const readOwnerCorrections = Effect.fn("DayReview.readOwnerCorrections")(
 ) {
   yield* ensureRsiTables(input.sql);
   yield* ensureCorrectionsTable(input.sql);
-  const messages = yield* ownerMessages(input);
+  yield* ensureReadTable(input.sql);
+  const { messages, readUntil } = yield* ownerMessages(input);
   const { generate, primary, fallback } = input;
-  if (messages.length === 0) return;
+  if (messages.length === 0) return yield* markReadUntil(input.sql, readUntil);
   if (generate === null || primary === null) return yield* Effect.fail("no model is available");
   const ask = (batch: ReadonlyArray<OwnerMessage>) => {
     const prompt = [
@@ -273,6 +299,7 @@ export const readOwnerCorrections = Effect.fn("DayReview.readOwnerCorrections")(
   for (const correction of agreed(messages, first, second)) {
     yield* input.sql.withTransaction(save(input, correction));
   }
+  yield* markReadUntil(input.sql, readUntil);
 });
 
 export const withOwnCorrections = Effect.fn("DayReview.withOwnCorrections")(function* (

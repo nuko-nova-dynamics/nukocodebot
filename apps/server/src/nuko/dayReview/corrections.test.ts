@@ -35,7 +35,7 @@ const chat = Effect.fn("chat")(function* (
       '{"botConfig":{"enabled":true}}', 'opencode')
   `;
   for (const [index, [who, text]] of lines.entries()) {
-    const at = DateTime.makeUnsafe(`2026-12-17T09:${String(index).padStart(2, "0")}:00.000Z`);
+    const at = DateTime.makeUnsafe(Date.UTC(2026, 11, 17, 9) + index * 1000);
     const message = {
       id: MessageId.make(`${bot}-${index}`),
       threadId: ThreadId.make(bot),
@@ -88,15 +88,15 @@ const reads = (...passes: ReadonlyArray<ReadonlyArray<Said & { readonly sure: nu
   return { generate, asked };
 };
 
-const review = Effect.fn("review")(function* (bot: string, generate: DayReviewGenerate) {
+const review = Effect.fn("review")(function* (bot: string, generate: DayReviewGenerate, day = 17) {
   const sql = yield* SqlClient.SqlClient;
   const input: DayReviewInput = {
     sql,
-    occurrenceId: `occ:${bot}`,
+    occurrenceId: day === 17 ? `occ:${bot}` : `occ:${bot}:${day}`,
     taskId: `dream:${bot}`,
     botThreadId: bot,
-    startedAt: "2026-12-17T10:15:00.000Z",
-    windowStart: "2026-12-16T10:15:00.000Z",
+    startedAt: `2026-12-${day}T10:15:00.000Z`,
+    windowStart: `2026-12-${day - 1}T10:15:00.000Z`,
     machine: "laptop",
     environmentId: null,
     primary: { instanceId: ProviderInstanceId.make("opencode"), model: "demo/model" },
@@ -139,7 +139,7 @@ it.effect(
         ]);
         yield* chat("bot:b", [["owner", "you never told me it finished"]]);
         const { generate } = reads([
-          { owner: ANSWERED, kind: "asked_again", sure: 90 },
+          { owner: ANSWERED, kind: "asked_again", quote: ANSWERED.toUpperCase(), sure: 90 },
           { owner: AGAIN, kind: "asked_again", sure: 80 },
           { owner: "you never told me it finished", kind: "no_follow_up", sure: 85 },
         ]);
@@ -217,6 +217,45 @@ it.effect("a failed reading is reported and leaves the review standing", () =>
       const saved = yield* findDayReview(yield* SqlClient.SqlClient, "occ:bot:a");
       assert.strictEqual(saved?.status, "completed");
       assert.include(section, "not checked: Alex's corrections:");
+    }),
+  ),
+);
+
+it.effect("reads the next night what a failed night could not", () =>
+  run(
+    Effect.gen(function* () {
+      yield* chat("bot:a", [["owner", ANSWERED]]);
+      yield* review("bot:a", ({ prompt }) =>
+        prompt.startsWith("[Corrections, from Nuko]")
+          ? Effect.fail(
+              new TextGenerationError({ operation: "generateDayReview", detail: "no route" }),
+            )
+          : Effect.succeed({ findings: [] }),
+      );
+      const { generate } = reads([{ owner: ANSWERED, kind: "asked_again", sure: 90 }]);
+      yield* review("bot:a", generate, 18);
+      assert.lengthOf(yield* recorded, 1);
+    }),
+  ),
+);
+
+it.effect("reads the oldest messages first on a full night and the rest the night after", () =>
+  run(
+    Effect.gen(function* () {
+      yield* chat("bot:a", [["owner", ANSWERED]]);
+      yield* chat("bot:b", [
+        ...Array.from({ length: 400 }, () => ["owner", REQUEST] as const),
+        ["owner", AGAIN],
+      ]);
+      const { generate } = reads([
+        { owner: ANSWERED, kind: "asked_again", sure: 90 },
+        { owner: AGAIN, kind: "asked_again", sure: 90 },
+      ]);
+      const bots = Effect.map(recorded, (rows) => rows.map(({ bot }) => bot));
+      yield* review("bot:a", generate);
+      assert.deepEqual(yield* bots, ["bot:a"]);
+      yield* review("bot:a", generate, 18);
+      assert.deepEqual(yield* bots, ["bot:a", "bot:b"]);
     }),
   ),
 );
