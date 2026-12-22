@@ -128,7 +128,7 @@ async function openDraftChat(
     ...(options?.timeline === true ? { items: [...base.items, timelineItem] } : {}),
     ...(options?.answeredInBotsFirst === true
       ? {
-          items: base.items.map((item) =>
+          items: [...(options.timeline === true ? [timelineItem] : []), ...base.items].map((item) =>
             item.type === "user_message"
               ? {
                   ...item,
@@ -297,10 +297,13 @@ describe("Bot draft card", () => {
       answeredAt: "2026-12-09T15:01:00.000Z",
       delivery: "delivered",
     };
-    await using ctx = await openDraftChat("bot-draft-told", told, { answeredInBotsFirst: true });
+    await using ctx = await openDraftChat("bot-draft-told", told, {
+      answeredInBotsFirst: true,
+      timeline: true,
+    });
     await expect.element(page.getByText("Send it", { exact: true })).toBeVisible();
     expect(document.body.textContent).not.toContain("pressed Send");
-    expect(document.body.textContent).not.toContain(sentDraft.body);
+    expect(document.querySelector("[data-nuko-draft-card]")).toBeNull();
     await userEvent.click(page.getByRole("button", { name: "Show what was sent" }));
     await expect.element(page.getByText(sentDraft.body)).toBeVisible();
     await expect.element(page.getByText(draft.to)).toBeVisible();

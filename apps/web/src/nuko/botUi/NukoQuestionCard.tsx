@@ -163,13 +163,15 @@ export function NukoQuestionCard(props: {
 }) {
   if (props.event.draft !== undefined) {
     return (
-      <NukoDraftCard
-        environmentId={props.environmentId}
-        botThreadId={props.botThreadId}
-        questionId={props.event.questionId}
-        question={props.event.question}
-        draft={props.event.draft}
-      />
+      <UntilTold {...props} questionId={props.event.questionId}>
+        <NukoDraftCard
+          environmentId={props.environmentId}
+          botThreadId={props.botThreadId}
+          questionId={props.event.questionId}
+          question={props.event.question}
+          draft={props.event.draft}
+        />
+      </UntilTold>
     );
   }
   return (
@@ -182,6 +184,28 @@ export function NukoQuestionCard(props: {
       multiSelect={props.event.multiSelect === true}
     />
   );
+}
+
+function UntilTold(props: {
+  environmentId: EnvironmentId;
+  botThreadId: ThreadId;
+  questionId: string;
+  children: ReactNode;
+}) {
+  const { environmentId, botThreadId } = props;
+  const conversations = useNukoConversations();
+  const answersInChat = useAnswersInChat(scopeThreadRef(environmentId, botThreadId));
+  const listed = useEnvironmentQuery(
+    botChatEnvironment.live({ environmentId, input: { threadId: botThreadId } }),
+  ).data?.questions;
+  const question = listed?.find((card) => card.questionId === props.questionId);
+  const told =
+    question === undefined
+      ? listed !== undefined && answersInChat.includes(props.questionId)
+      : question.status === "answered" &&
+        question.closed === undefined &&
+        nukoChatTellsAnswer(question, answersInChat);
+  return conversations && told ? null : props.children;
 }
 
 function QuestionCard(props: {

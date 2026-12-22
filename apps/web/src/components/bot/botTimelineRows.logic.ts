@@ -519,7 +519,7 @@ export function deriveBotTimelineRows(
     finalReplyIds: peer.humanFinalReplyIds,
   };
   // nuko: a drawn card (in-window or earlier) already displays its answer, so the delivery message
-  // folds. Bots first draws an answered question at its answer, so there only a draft's card folds it.
+  // folds. Bots first draws an answered question at its answer, so nothing folds there.
   const drawnQuestionIds = new Set<string>(foldTurns ? [] : knownFoldedQuestionIds);
   const lastAnswerIds = new Map<string | null, string>();
   for (const entry of input.timelineEntries) {
@@ -532,8 +532,7 @@ export function deriveBotTimelineRows(
           ? entry.projectedItem.item
           : undefined;
     const action = item === undefined ? null : nukoBotActionOf(item);
-    if (action?.kind === "question" && (!foldTurns || action.draft !== undefined))
-      drawnQuestionIds.add(action.questionId);
+    if (action?.kind === "question" && !foldTurns) drawnQuestionIds.add(action.questionId);
   }
   const rows: MessagesTimelineRow[] =
     greeting === null || suppressGreetingRow ? [] : [greetingRow(greeting, threadId)];
