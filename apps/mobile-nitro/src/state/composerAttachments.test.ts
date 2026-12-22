@@ -304,6 +304,8 @@ vi.mock("./threads.ts", () => ({
 
 const runId = RunId.make("queued");
 let saved: EditQueuedRunInput | undefined;
+// nuko: loaded before the tests, so its load time on a slow runner does not count against one.
+await import("./threadRun.ts");
 
 it("saves without the queued file after deleting its last inline chip", async () => {
   const { beginQueuedRunEdit, composerDraftKey, saveQueuedRunEdit } =
