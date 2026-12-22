@@ -9,13 +9,18 @@ import * as Haptics from "expo-haptics";
 import { useGT } from "gt-react-native";
 import { useEffect, useSyncExternalStore } from "react";
 
-export const answerWent = async (reply: Promise<unknown>): Promise<boolean> => {
+const answerWent = async (reply: Promise<unknown>): Promise<boolean> => {
   const result = await reply;
   return (
     result === true ||
     (typeof result === "object" && result !== null && "_tag" in result && result._tag === "Success")
   );
 };
+
+export function noteReply<Reply>(request: string, reply: Promise<Reply>): Promise<Reply> {
+  noteAnswer(request, answerWent(reply));
+  return reply;
+}
 
 export function useAnswerGuard(request: string, open = true) {
   const gt = useGT();
@@ -33,7 +38,7 @@ export function useAnswerGuard(request: string, open = true) {
     press: (answer: () => unknown) => {
       if (!tapRequest(request)) return void Haptics.selectionAsync();
       const reply = answer();
-      if (reply instanceof Promise) noteAnswer(request, answerWent(reply));
+      if (reply instanceof Promise) void noteReply(request, reply);
     },
   };
 }

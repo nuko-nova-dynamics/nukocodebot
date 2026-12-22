@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { noteAnswer } from "@t3tools/client-runtime/nuko/answer-guard";
 import {
   type EnvironmentId,
   NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
@@ -51,7 +50,7 @@ import {
   useComposerDraftNukoAnswerSummary,
 } from "../../../state/use-composer-drafts";
 import { useNukoComposerQuoteTarget } from "../chat/nukoComposerQuote";
-import { answerWent, useAnswerGuard } from "../useAnswerGuard";
+import { noteReply, useAnswerGuard } from "../useAnswerGuard";
 import { botChatEnvironment } from "./botChatState";
 import { NukoDraftCard } from "./NukoDraftCard";
 import { persistNukoQuestionTicks } from "./questionTicksFile";
@@ -854,17 +853,18 @@ export function useNukoAnswerFromComposer(environmentId: EnvironmentId, threadId
     if (draft.nukoAnswer?.kind !== "question" || draft.nukoAnswer.explicit !== true) return false;
     // Stale closure guard: never answer a different card or silently fall through to a message.
     if (draft.nukoAnswer.questionId !== questionId) return true;
-    const reply = answer({
-      environmentId,
-      input: {
-        threadId,
-        questionId,
-        answer: nukoTypedAnswer(nukoQuestionTicks.get(questionId), text),
-        client: CLIENT,
-      },
-    });
-    noteAnswer(questionId, answerWent(reply));
-    const result = await reply;
+    const result = await noteReply(
+      questionId,
+      answer({
+        environmentId,
+        input: {
+          threadId,
+          questionId,
+          answer: nukoTypedAnswer(nukoQuestionTicks.get(questionId), text),
+          client: CLIENT,
+        },
+      }),
+    );
     if (result._tag !== "Success" || !result.value.accepted) return true;
     nukoQuestionTicks.clear(questionId);
     clearNukoAnswerChoice(draftKey, questionId);

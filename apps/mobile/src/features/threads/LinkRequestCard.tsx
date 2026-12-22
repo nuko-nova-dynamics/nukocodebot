@@ -52,7 +52,7 @@ import { SettingsSection } from "../settings/components/SettingsSection";
 import { Button } from "../../components/ui/Button";
 import { Sheet } from "../../components/ui/Sheet";
 import { cn } from "../../lib/cn"; // nuko:
-import { useAnswerGuard } from "../nuko/useAnswerGuard"; // nuko:
+import { noteReply, useAnswerGuard } from "../nuko/useAnswerGuard"; // nuko:
 import { RUNTIME_MODE_CHOICES } from "./thread-settings-options";
 
 /** The same five levels as web's access picker: read-only, then the runtime modes. */
@@ -325,6 +325,7 @@ function LinkRequestSheet(props: {
     } else if (!isAtomCommandInterrupted(result)) {
       setError(linkRequestFailureMessage(squashAtomCommandFailure(result), m));
     }
+    return result; // nuko:
   };
 
   return (
@@ -514,7 +515,7 @@ function LinkRequestSheet(props: {
                 : gt({ context: "verb, confirms linking the machine" })`Link`
           }
           disabled={busy || !ready}
-          onPress={() => void submit()}
+          onPress={() => void noteReply(item.id, submit())} // nuko:
           tone="primary"
           fullWidth
         />

@@ -42,7 +42,7 @@ import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { Button } from "../../components/ui/Button";
 import { Chip } from "../../components/ui/Chip";
 import { cn } from "../../lib/cn"; // nuko:
-import { useAnswerGuard } from "../nuko/useAnswerGuard"; // nuko:
+import { noteReply, useAnswerGuard } from "../nuko/useAnswerGuard"; // nuko:
 
 const LOCK_SYMBOL: AppSymbolName = { ios: "lock", android: "lock" };
 const PRIVATE_SYMBOL: AppSymbolName = { ios: "checkmark.shield", android: "lock" };
@@ -186,11 +186,11 @@ function PendingSecretRequestForm(props: {
   };
   const save = (typed: Readonly<Record<string, string>>) => {
     if (source === null) {
-      void send({ type: "save", values: typed });
+      void noteReply(item.id, send({ type: "save", values: typed })); // nuko:
     } else if (secretRequestReference(source, reference) === undefined) {
       setError(source.invalidReferenceMessage);
     } else {
-      void send({ type: "reference", source, reference });
+      void noteReply(item.id, send({ type: "reference", source, reference })); // nuko:
     }
   };
   const canSave =
@@ -322,7 +322,8 @@ function PendingSecretRequestForm(props: {
         tone="primary"
         fullWidth
         disabled={submitting || !canSave}
-        onPress={() => save(values)}
+        accessibilityHint={guard.hint} // nuko:
+        onPress={() => guard.press(() => save(values))}
       />
       <View className={cn("flex-row items-center justify-between gap-2", guard.dimmed)}>
         <Pressable
