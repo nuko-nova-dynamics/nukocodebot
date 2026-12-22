@@ -890,7 +890,8 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       if (run === null) return;
       if (run.status === "queued") {
         const bot = yield* turns(botThreadId);
-        if (bot.busy || bot.continuing || run.queueHeld !== true || change.paused === true) return;
+        if (bot.busy || bot.continuing || run.queueHeld !== true || change.pausedRunId === run.id)
+          return;
         const start =
           !(yield* deps.stopRequestedSince(botThreadId, Date.parse(change.at))) &&
           (yield* mayStart(botThreadId, bot.latest));
@@ -907,11 +908,11 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
           if (Exit.isSuccess(started)) return;
         }
         const left = yield* projections.getRun(botThreadId, run.id);
-        if (left?.status === "queued") yield* chat.pauseChange(change.messageId, true);
+        if (left?.status === "queued") yield* chat.pauseChange(change.messageId, run.id);
         return;
       }
       if (NUKO_ACTIVE_RUN_STATUSES.includes(run.status))
-        return yield* chat.pauseChange(change.messageId, false);
+        return yield* chat.pauseChange(change.messageId, null);
     }
     yield* chat.endChange(question.questionId, change.messageId);
   });

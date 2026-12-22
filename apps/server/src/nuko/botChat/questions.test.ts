@@ -16,6 +16,7 @@ import {
   nukoQuestionOptions,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -24,6 +25,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { makeOrchestration, provideBots } from "../../bots/BotTestkit.ts";
 import * as ServerConfig from "../../config.ts";
@@ -1047,6 +1049,46 @@ it.effect(
         assert.isTrue((yield* send).accepted);
       }
     }).pipe(Effect.provide(chatLayer())),
+);
+
+it.effect("Send works while a resumed change waits in the queue, until that turn starts", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const sql = yield* SqlClient.SqlClient;
+    const world = deliveryWorld();
+    const delivery = yield* world.deps(chat);
+    const questionId = yield* askDraft(chat);
+    const input = { threadId: botId, questionId, client: "web" as const };
+    yield* delivery.reply({ ...input, text: "Shorter", draft });
+    const store = Effect.fnUntraced(function* (id: string, status: string, ordinal: number) {
+      const manualContinuationOfRunId = id === "run-resumed" ? RunId.make("run-answer") : undefined;
+      world.setRun(id, {
+        status,
+        ordinal,
+        queueHeld: status === "queued",
+        manualContinuationOfRunId,
+      });
+      yield* sql`INSERT OR REPLACE INTO orchestration_v2_projection_runs ${sql.insert({
+        run_id: id,
+        thread_id: botId,
+        ordinal,
+        provider: "codex",
+        status,
+        requested_at: "2026-12-22T00:00:00.000Z",
+        payload_json: "{}",
+      })}`;
+    });
+    yield* store("run-answer", "interrupted", 1);
+    world.state.stops.set("run-answer", yield* Clock.currentTimeMillis);
+    yield* store("run-resumed", "queued", 2);
+    yield* delivery.reconcile;
+    assert.isUndefined((yield* chat.questionState(questionId))?.change);
+    const send = delivery.answer({ ...input, answer: { option: 0, draft } });
+    yield* store("run-resumed", "running", 2);
+    assert.include((yield* Effect.flip(send)).message, "is changing this draft");
+    yield* store("run-resumed", "queued", 2);
+    assert.isTrue((yield* send).accepted);
+  }).pipe(Effect.provide(chatLayer())),
 );
 
 it.effect(

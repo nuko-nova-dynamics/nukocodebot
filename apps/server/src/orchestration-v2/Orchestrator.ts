@@ -20504,7 +20504,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const released = queued.filter(
           (run) =>
             selectedRun === undefined ||
-            !nukoIsCardMessage(selectedRun.userMessageId) ||
+            !nukoIsCardMessage(selectedRun.userMessageId) || // nuko:
             run.id === selectedRun.id,
         );
         // A turn-end capture can defer the start; the selected message stays next in line.

@@ -422,7 +422,7 @@ export interface QuestionRow {
 
 export interface QuestionChange {
   readonly replaced?: boolean;
-  readonly paused?: boolean;
+  readonly pausedRunId?: string;
   readonly messageId: string;
   readonly at: string;
   readonly draft: NukoBotDraft;
@@ -840,12 +840,11 @@ export const recordAnswerRow = (
           AND (
             change_json IS NULL
             OR ${"option" in answer && answer.draft !== undefined ? 1 : 0} = 0
-            OR (json_extract(change_json, '$.paused') = 1 AND EXISTS (
-              SELECT 1 FROM orchestration_v2_projection_messages AS message
-              JOIN orchestration_v2_projection_runs AS run ON run.run_id = message.run_id
-              WHERE message.message_id = json_extract(change_json, '$.messageId')
-                AND message.thread_id = bot_thread_id AND run.status = 'queued'
-            ))
+            OR EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runs AS run
+              WHERE run.run_id = json_extract(change_json, '$.pausedRunId')
+                AND run.thread_id = bot_thread_id AND run.status = 'queued'
+            )
           )
         RETURNING question_id
       `.pipe(Effect.map((rows) => rows.length > 0));
@@ -907,7 +906,7 @@ export const beginChangeRow = (
   sql<{ question_id: string }>`
     UPDATE nuko_bot_questions SET change_json = ${JSON.stringify(change)}
     WHERE question_id = ${questionId} AND status = 'open' AND draft_json IS NOT NULL
-      AND COALESCE(json_extract(change_json, '$.paused'), change_json IS NULL)
+      AND (change_json IS NULL OR json_extract(change_json, '$.pausedRunId') IS NOT NULL)
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
 
@@ -925,12 +924,12 @@ export const endChangeRow = (sql: SqlClient.SqlClient, questionId: string, chang
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
 
-export const pauseChangeRow = (sql: SqlClient.SqlClient, changeId: string, paused: boolean) =>
+export const pauseChangeRow = (sql: SqlClient.SqlClient, changeId: string, runId: string | null) =>
   sql<QuestionRow>`
     UPDATE nuko_bot_questions
-    SET change_json = json_set(change_json, '$.paused', json(${paused ? "true" : "false"}))
+    SET change_json = json_patch(change_json, ${JSON.stringify({ pausedRunId: runId })})
     WHERE status = 'open' AND json_extract(change_json, '$.messageId') = ${changeId}
-      AND COALESCE(json_extract(change_json, '$.paused'), 0) != ${paused ? 1 : 0}
+      AND json_extract(change_json, '$.pausedRunId') IS NOT ${runId}
     RETURNING *
   `.pipe(Effect.map((rows) => rows[0] ?? null));
 
@@ -1041,7 +1040,7 @@ export const listQuestionsWaiting = (sql: SqlClient.SqlClient) =>
       MIN(CASE WHEN status = 'open' THEN COALESCE(escalated_at, created_at) ELSE answered_at END) AS since
     FROM nuko_bot_questions
     WHERE (status = 'open' AND announce_pending = 0 AND chief_review_bot_id IS NULL
-        AND COALESCE(json_extract(change_json, '$.paused'), change_json IS NULL))
+        AND (change_json IS NULL OR json_extract(change_json, '$.pausedRunId') IS NOT NULL))
       OR (status IN ('answered', 'shared') AND delivery = 'failed')
     GROUP BY bot_thread_id ORDER BY bot_thread_id
   `;
@@ -1064,7 +1063,7 @@ export const listNewestOpenQuestions = (sql: SqlClient.SqlClient) =>
   }>`
     SELECT bot_thread_id, question_id, question, MAX(COALESCE(escalated_at, created_at)) AS created_at, list_only
     FROM nuko_bot_questions WHERE status = 'open' AND announce_pending = 0 AND chief_review_bot_id IS NULL
-      AND COALESCE(json_extract(change_json, '$.paused'), change_json IS NULL)
+      AND (change_json IS NULL OR json_extract(change_json, '$.pausedRunId') IS NOT NULL)
     GROUP BY bot_thread_id
   `;
 

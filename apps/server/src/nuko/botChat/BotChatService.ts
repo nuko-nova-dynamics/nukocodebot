@@ -329,7 +329,7 @@ export class NukoBotChat extends Context.Service<
     ) => Effect.Effect<void, NukoBotChatError>;
     readonly pauseChange: (
       changeId: string,
-      paused: boolean,
+      runId: string | null,
     ) => Effect.Effect<void, NukoBotChatError>;
     readonly changedDraft: (
       botThreadId: ThreadId,
@@ -858,7 +858,7 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
       : {}),
     ...(row.multi_select === 1 ? { multiSelect: true } : {}),
     ...(draft === null ? {} : { draft }),
-    ...(change === null || change.paused === true || row.status !== "open"
+    ...(change === null || change.pausedRunId !== undefined || row.status !== "open"
       ? {}
       : { change: { id: change.messageId, at: change.at } }),
     ...(replaces === null ? {} : { replaces }),
@@ -1743,8 +1743,8 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     },
   );
   const pauseChange: NukoBotChat["Service"]["pauseChange"] = Effect.fn("NukoBotChat.pauseChange")(
-    function* (changeId, paused) {
-      const row = yield* pauseChangeRow(sql, changeId, paused).pipe(Effect.mapError(unreadable));
+    function* (changeId, runId) {
+      const row = yield* pauseChangeRow(sql, changeId, runId).pipe(Effect.mapError(unreadable));
       if (row !== null) yield* notify(ThreadId.make(row.bot_thread_id));
     },
   );
