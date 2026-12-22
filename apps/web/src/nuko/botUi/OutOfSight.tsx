@@ -54,7 +54,12 @@ function useOutOfSight(keys: ReadonlyArray<string>, stacks: boolean) {
       const covers = (side: Side) =>
         Math.max(
           EDGE_PX,
-          stacks ? known.filter((other) => other === side).length * STACKED_FACE_PX : 0,
+          stacks
+            ? Math.min(
+                known.filter((other) => other === side).length * STACKED_FACE_PX,
+                scroller.clientHeight / 2,
+              )
+            : 0,
         );
       const covered = { above: covers("above"), below: covers("below") };
       for (const key of keys) {
@@ -164,8 +169,10 @@ export function OutOfSight(props: {
       <div
         data-nuko-out-of-sight={side}
         className={cn(
-          "absolute z-10 flex items-center overflow-hidden rounded-2xl border bg-popover",
-          props.column ? "inset-x-1.5 flex-col py-0.5" : "inset-x-2 gap-1 p-1",
+          "scrollbar-gutter-both absolute z-10 flex items-center rounded-2xl border bg-popover",
+          props.column
+            ? "inset-x-1.5 max-h-1/2 flex-col overflow-y-auto py-0.5"
+            : "inset-x-2 gap-1 overflow-hidden p-1",
           side === "below" ? (props.column ? "-bottom-1" : "bottom-0") : "top-0",
         )}
       >
