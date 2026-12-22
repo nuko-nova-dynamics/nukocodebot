@@ -13,7 +13,7 @@ import { useEnvironmentQuery } from "../../../state/query";
 import type { BotIdentity } from "../../bots/useBotSenders";
 import { botChatEnvironment } from "../botChat/botChatState";
 import { NukoDraftCard, NukoMailOutcome } from "../botChat/NukoDraftCard";
-import { feedGivesWay } from "./askPlace";
+import { deskTakes, feedGivesWay } from "./askPlace";
 import { NukoOwnBubble } from "./NukoOwnBubble";
 import { useAnswersInChat } from "./useAnswersInChat";
 import { useAskPlace } from "./useAskPlace";
@@ -52,7 +52,7 @@ export function NukoAskedInFeed(props: {
   const place = useAskPlace(chat);
   const answersInChat = useAnswersInChat(chat);
   const question = useQuestion(props.environmentId, props.botThreadId, props.questionId);
-  const waits = question?.closed === undefined && question?.answeredBy === undefined;
+  const waits = deskTakes(question);
   const told = waits && nukoChatTellsAnswer(question, answersInChat);
   return feedGivesWay(place, { waits, told }) ? null : props.children;
 }
