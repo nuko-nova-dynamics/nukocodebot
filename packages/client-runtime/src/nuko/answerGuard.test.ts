@@ -66,7 +66,7 @@ describe("the answer guard", () => {
     tapRequest("refund");
     await vi.advanceTimersByTimeAsync(ANSWER_WAKE_MS);
     noteAnswer("refund", went);
-    expect(tapRequest("migrate")).toBe(true);
+    expect(requestSleeps("migrate")).toBe(false);
     hideRefund();
     await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MS + 1_000);
     hideMigrate();
@@ -89,6 +89,25 @@ describe("the answer guard", () => {
     fail(false);
     await vi.advanceTimersByTimeAsync(0);
     expect(tapRequest("migrate")).toBe(true);
+  });
+
+  it("does not take a second answer while the answered card is still there", async () => {
+    showRequest("migrate");
+    noteAnswer("migrate", went);
+    await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MS - 1);
+    expect(tapRequest("migrate")).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(tapRequest("migrate")).toBe(true);
+  });
+
+  it("takes an answer again in the end when a card closed and came back without a reply", async () => {
+    showRequest("stuck")();
+    noteAnswer("stuck", new Promise(() => {}));
+    showRequest("stuck")();
+    await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MAX_MS - 1);
+    expect(tapRequest("stuck")).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(tapRequest("stuck")).toBe(true);
   });
 
   it("ends by itself when no reply ever comes", async () => {

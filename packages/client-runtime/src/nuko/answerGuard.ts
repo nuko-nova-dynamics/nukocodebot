@@ -26,6 +26,18 @@ function finish(request: string): void {
   if (outstanding.delete(request) && outstanding.size === 0) endIn(ANSWER_GUARD_MS);
 }
 
+function release(request: string): void {
+  clearTimeout(sending.get(request));
+  sending.delete(request);
+}
+
+function lock(request: string, ms: number): ReturnType<typeof setTimeout> {
+  release(request);
+  const timer = setTimeout(() => sending.delete(request), ms);
+  sending.set(request, timer);
+  return timer;
+}
+
 export const subscribeAnswerGuard = (listener: () => void): (() => void) => {
   listeners.add(listener);
   return () => void listeners.delete(listener);
@@ -48,15 +60,15 @@ export function noteAnswer(request: string, accepted: Promise<boolean>): void {
   waking.clear();
   clearTimeout(ending);
   clearTimeout(outstanding.get(request));
-  const limit = setTimeout(() => {
-    sending.delete(request);
-    finish(request);
-  }, ANSWER_GUARD_MAX_MS);
+  const limit = setTimeout(() => finish(request), ANSWER_GUARD_MAX_MS);
   outstanding.set(request, limit);
-  sending.set(request, limit);
+  const locked = lock(request, ANSWER_GUARD_MAX_MS);
   change(new Set(outstanding.keys()));
   const settle = (went: boolean) => {
-    if (sending.get(request) === limit) sending.delete(request);
+    if (sending.get(request) === locked) {
+      if (went && shown.has(request)) lock(request, ANSWER_GUARD_MS);
+      else release(request);
+    }
     if (outstanding.get(request) === limit && !(went && shown.has(request))) finish(request);
   };
   void accepted.then(settle, () => settle(false));
@@ -78,7 +90,8 @@ export function tapRequest(request: string): boolean {
 
 export function resetAnswerGuardForTests(): void {
   clearTimeout(ending);
-  for (const timer of [...waking.values(), ...outstanding.values()]) clearTimeout(timer);
+  for (const timer of [...waking.values(), ...outstanding.values(), ...sending.values()])
+    clearTimeout(timer);
   waking.clear();
   outstanding.clear();
   sending.clear();
