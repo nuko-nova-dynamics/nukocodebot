@@ -267,6 +267,38 @@ describe("BotAutoSettle Tier 0", () => {
     assert.strictEqual(decide(automatic, `${ready} May I merge?`, "Ok."), "gray:asks_something");
   });
 
+  it("keeps the last report through several automatic answers and turns without text", () => {
+    const report = "Merged. Waiting for deploy approval.";
+    const automatic = "Peer's answer to your message:\n\nOk.";
+    const read = (...turns: ReadonlyArray<readonly [asked: string, wrote: string]>) =>
+      extractLastSubstantiveReport(
+        turns.map((_, index) => ({
+          id: `run-${index}`,
+          ordinal: index,
+          status: "completed",
+          completedAt: `2026-12-11T00:0${index}:00.000Z`,
+          userMessageId: `u${index}`,
+        })),
+        turns.flatMap(([asked, wrote], index) => [
+          { id: `u${index}`, runId: `run-${index}`, role: "user", text: asked, createdBy: "agent" },
+          { id: `a${index}`, runId: `run-${index}`, role: "assistant", text: wrote },
+        ]),
+      );
+    const first = ["Fix the bug", "The fix is ready."] as const;
+    const waits = [automatic, "Ok, I will wait."] as const;
+    assert.deepStrictEqual(read(first, ["Merge it", report], waits, [automatic, "Thanks."]), {
+      substantiveCompletedAt: "2026-12-11T00:03:00.000Z",
+      finalReportText: `${report}\n\nOk, I will wait.\n\nThanks.`,
+      unclearFollowUp: true,
+    });
+    for (const asked of [automatic, "Merge it"])
+      assert.deepStrictEqual(read(first, ["Merge it", report], [asked, ""], waits), {
+        substantiveCompletedAt: "2026-12-11T00:03:00.000Z",
+        finalReportText: `${report}\n\nOk, I will wait.`,
+        unclearFollowUp: true,
+      });
+  });
+
   it("does not read a finished report's test counts or old failures as a failure", () => {
     for (const finalReportText of [
       "Merged. 40 tests passed, 0 failed.",

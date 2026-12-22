@@ -124,7 +124,7 @@ export interface SubstantiveRunExtraction {
 
 /**
  * The worker's newest report, past `/compact` runs. A turn a Bot's automatic answer started counts
- * too, and the report before it comes along, so neither hides the other.
+ * too, and the last report before such turns comes along, so neither hides the other.
  */
 export const extractLastSubstantiveReport = (
   runs: ReadonlyArray<{
@@ -173,22 +173,28 @@ export const extractLastSubstantiveReport = (
   }
 
   let followUp: { readonly completedAt: string | null; readonly text: string } | undefined;
+  const withFollowUp = (earlier: string | undefined, later: string) =>
+    [earlier ?? "", later].join("\n\n").trim();
   for (const run of completedRuns) {
     const starter =
       (run.userMessageId != null ? userMsgById.get(run.userMessageId) : undefined) ??
       userMsgByRun.get(run.id);
     if (starter !== undefined && isCompactUserMessage(starter)) continue;
     const texts = assistantTextByRun.get(run.id) ?? [];
+    if (starter !== undefined && isAutoBotReplyUserMessage(starter)) {
+      followUp = {
+        completedAt: followUp === undefined ? run.completedAt : followUp.completedAt,
+        text: withFollowUp(texts.at(-1), followUp?.text ?? ""),
+      };
+      continue;
+    }
     if (followUp !== undefined) {
+      if (texts.length === 0) continue;
       return {
         substantiveCompletedAt: followUp.completedAt,
-        finalReportText: [texts.at(-1) ?? "", followUp.text].join("\n\n").trim(),
+        finalReportText: withFollowUp(texts.at(-1), followUp.text),
         unclearFollowUp: true,
       };
-    }
-    if (starter !== undefined && isAutoBotReplyUserMessage(starter)) {
-      followUp = { completedAt: run.completedAt, text: texts.at(-1) ?? "" };
-      continue;
     }
     if (texts.length > 0) {
       return {
