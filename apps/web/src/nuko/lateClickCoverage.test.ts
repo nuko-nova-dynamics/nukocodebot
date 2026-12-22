@@ -15,20 +15,14 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
     "new device sign-ins, which follow in their own change",
   "components/chat/ChildThreadApprovals.tsx OtherThreadApproval":
     "ComposerPendingApprovalActions marks its buttons",
-  "components/chat/HandoffRequestCard.tsx PendingHandoffRequest":
-    "secrets and access: not covered yet",
   "components/chat/LinkRequestCard.tsx LinkRequestDialog": "a dialog the owner opened",
-  "components/chat/LinkRequestCard.tsx PendingLinkRequest": "secrets and access: not covered yet",
-  "components/chat/SecretRequestCard.tsx PendingSecretRequestForm":
-    "secrets and access: not covered yet",
-  "components/chat/ThreadHandoffBanner.tsx useThreadHandoffBannerItem":
-    "secrets and access: not covered yet",
   "components/chat/ThreadHandoffDialog.tsx ThreadHandoffDialog": "a dialog the owner opened",
   "components/chat/usePendingThreadRequests.ts usePendingThreadRequests":
     "the composer and the approval buttons are marked",
   "components/chat/useSideChat.ts useSideChat":
     "looks up a side chat already sent, answers nothing",
-  "components/cloud/HostRequests.tsx useHostRequestDecision": "secrets and access: not covered yet",
+  "components/cloud/HostRequests.tsx useHostRequestDecision":
+    "its dialog and its list mark the request",
   "components/onboarding/WelcomeAgentSetup.tsx StepBody": "a sign-in form the owner opened",
   "components/settings/ConnectDeviceApprovalSettings.tsx ConnectDeviceApprovalSettings":
     "new device sign-ins, which follow in their own change",
@@ -51,9 +45,7 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
   "nuko/desk/DeskCard.tsx useDismissQuestion": "DeskCard marks the card",
   "nuko/rsi/NukoBotRsiTab.tsx useRsiActionsAndPermissions":
     "ApprovalRow and ImprovementDetailPopover mark their buttons",
-  "nuko/standby/NukoBotStandby.tsx NukoBotStandby": "secrets and access: not covered yet",
-  "nuko/standby/NukoStandbyEnrollments.tsx NukoStandbyEnrollments":
-    "secrets and access: not covered yet",
+  "nuko/standby/NukoBotStandby.tsx NukoBotStandby": "NukoStandbyStatus marks Approve",
   "nuko/useAnswerApproval.ts useAnswerApproval": "the cards that call it mark the request",
 };
 
