@@ -831,9 +831,10 @@ const MONTH = `(${MONTHS.map(({ source }) => source.slice(1, -1)).join("|")})\\b
 const DAY = "(0?[1-9]|[12][0-9]|3[01])(?:st|nd|rd|th)?";
 const YEAR = "((?:19|20)[0-9]{2})";
 const DATE = new RegExp(
-  `(?<!\\d-)\\b(?:${[
+  `(?<!\\d-|[/.$])\\b(?:${[
     `${YEAR}-(\\d{2})-(\\d{2})`,
-    `(\\d{1,2})/(\\d{1,2})/${YEAR}`,
+    `(\\d{1,2})/(\\d{1,2})/((?:19|20)?[0-9]{2})`,
+    `(0?[1-9]|1[0-2])/(0?[1-9]|[12][0-9]|3[01])(?!/\\d)`,
     `${MONTH}\\.?[ -]${DAY}(?:(?:-| to )${DAY})?(?:,? ${YEAR})?`,
     `${DAY}[ -](?:of |de )?${MONTH}\\.?(?:,?(?: of| de)? ${YEAR})?`,
   ].join("|")})(?!-?\\d|\\.\\d)`,
@@ -843,12 +844,12 @@ const IN_YEAR = new RegExp(
   `(?<=^|\\b(?:in|since|until|during|early|late|mid|en|desde|q[1-4]|${MONTH})[ -])${YEAR}\\b`,
   "gu",
 );
-const TIME = /\b\d{1,2}:\d{2}\b/gu;
+const TIME = /(?<![\d:.$])\b(?:(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\b|(\d{1,2}):(\d{2})\b)/gu;
 const PHONE = /\(?\b(\d{3})\)?[ .-]?(\d{3})[ .-](\d{4})\b/gu;
 const NUMBER = /\d+(?:[.,:]\d+)*/gu;
 const JOINED_NUMBER = /\d+(?:[.,:]\d+)*(?:-\d+(?:[.,:]\d+)*)*/gu;
 const VERSION = /(?:[a-z][\w.-]*\/[\w./-]*\d\.\d(?:[\w./-]*\w)?|\bv\d+(?:\.\d+)*\b)/gu;
-const VALUE_WORD = /^(?:[\d.,:%#$]+|dollars?|euros?|usd|eur)$/u;
+const VALUE_WORD = /^(?:[\d.,:%#$]+|dollars?|euros?|usd|eur|[ap]\.?m)$/u;
 
 const monthOf = (name: string | undefined): number =>
   name === undefined ? 0 : MONTHS.findIndex((month) => month.test(name)) + 1;
@@ -861,6 +862,11 @@ interface StatedDay {
   readonly year: string | undefined;
 }
 
+interface StatedTime {
+  readonly minute: number;
+  readonly halfKnown: boolean;
+}
+
 const makeComparable = (text: string) => {
   const plain = stripMemoryEnvelope(stripRecallMetaSuffix(text))
     .normalize("NFKD")
@@ -868,36 +874,48 @@ const makeComparable = (text: string) => {
     .replace(/[\u2010-\u2015]/gu, "-")
     .toLowerCase()
     .replace(PHONE, "$1-$2-$3")
+    .replace(/(?:\bus\$|[$€]|\b(?:usd|eur))\s*(?=\d)/gu, " $$")
     .replace(
-      /(?<![\w.,])\d{1,3}(?:,\d{3})+(?!\d)/gu,
-      (grouped) => `$${grouped.replaceAll(",", "")}`,
+      /(?<![\w.,])\$?(\d{1,3}(?:,\d{3})+)(?!\d)/gu,
+      (_, grouped: string) => `$${grouped.replaceAll(",", "")}`,
     )
-    .replace(/(\d)\.00(?!\d)/gu, "$1")
-    .replace(/(?<![\w.])(\d+(?:\.\d+)?)k\b/gu, (_, count: string) => `$${Number(count) * 1000}`)
-    .replace(/(?:[$€]|\b(?:usd|eur))\s*\$?(?=\d)/gu, " $$")
+    .replace(/(?<![\w./-])(\d+)\.0+(?!\d|\.\d)/gu, "$1")
+    .replace(/(\$\d+|(?<![\w./-])\d{3,})(\.\d*[1-9])0+(?!\d|\.\d)/gu, "$1$2")
+    .replace(/(?<![\w.])\$?(\d+(?:\.\d+)?)k\b/gu, (_, count: string) => `$${Number(count) * 1000}`)
     .replace(/(?<![\w.$])(\d[\d.]*)\s*(?:dollars?|euros?|usd|eur)\b/gu, "$$$1");
+  const times: Array<StatedTime> = [];
+  const untimed = plain.replace(TIME, (...found: ReadonlyArray<string | undefined>) => {
+    const hour = Number(found[1] ?? found[4]);
+    const half = found[3] === undefined ? hour : (hour % 12) + (found[3] === "p" ? 12 : 0);
+    times.push({
+      minute: half * 60 + Number(found[2] ?? found[5] ?? 0),
+      halfKnown: found[3] !== undefined || hour === 0 || hour > 12,
+    });
+    return " ";
+  });
   const days: Array<StatedDay> = [];
-  const undated = plain.replace(DATE, (...found: ReadonlyArray<string | undefined>) => {
-    const month = Number(found[2] ?? found[4] ?? monthOf(found[7] ?? found[12]));
-    const day = Number(found[3] ?? found[5] ?? found[8] ?? found[11]);
+  const undated = untimed.replace(DATE, (...found: ReadonlyArray<string | undefined>) => {
+    const month = Number(found[2] ?? found[4] ?? found[7] ?? monthOf(found[9] ?? found[14]));
+    const day = Number(found[3] ?? found[5] ?? found[8] ?? found[10] ?? found[13]);
+    const year = found[1] ?? found[6] ?? found[12] ?? found[15];
     days.push({
       day: month > 12 ? `${day}-${month}` : `${month}-${day}`,
-      end: found[9] === undefined ? undefined : `${month}-${Number(found[9])}`,
-      year: found[1] ?? found[6] ?? found[10] ?? found[13],
+      end: found[11] === undefined ? undefined : `${month}-${Number(found[11])}`,
+      year: year?.length === 2 ? `20${year}` : year,
     });
     return " ";
   });
   const numbered = undated.replace(VERSION, " ");
-  const amounts = every(numbered.replace(IN_YEAR, " ").replace(TIME, " "), JOINED_NUMBER);
+  const amounts = every(numbered.replace(IN_YEAR, " "), JOINED_NUMBER);
   return {
     words: factWords(undated.replace(/-(?=\d)/gu, " ")).join(" "),
     numbers: ` ${every(numbered, NUMBER).join(" ")} `,
     money: every(numbered, /(?<=\$)\d[\d.]*(?<!\.)/gu),
     amounts: amounts.map((amount) => amount.replaceAll("-", " ")),
-    times: every(numbered, TIME),
+    times,
     versions: every(undated, VERSION).map((version) => version.replace(/(?:\.0)+$/u, "")),
     days,
-    years: every(numbered, IN_YEAR),
+    years: [...every(numbered, IN_YEAR), ...days.flatMap(({ year }) => year ?? [])],
   };
 };
 type Comparable = ReturnType<typeof makeComparable>;
@@ -907,6 +925,9 @@ const sameDay = (a: StatedDay, b: StatedDay): boolean => {
   if (a.end !== undefined && b.end !== undefined) return a.day === b.day && a.end === b.end;
   return a.day === b.day || a.end === b.day || a.day === b.end;
 };
+
+const sameTime = (a: StatedTime, b: StatedTime): boolean =>
+  a.halfKnown && b.halfKnown ? a.minute === b.minute : a.minute % 720 === b.minute % 720;
 
 const digits = (value: string): number => value.replace(/\D/gu, "").length;
 
@@ -937,7 +958,7 @@ const statesValue = (forgotten: Comparable, line: Comparable): "same" | "other" 
   if (amount !== undefined && (forgotten.money.length > 0 || longest >= 3)) return amount;
   if (packages.some((name) => !line.versions.includes(name))) return "other";
   const day = compare(forgotten.days, line.days, sameDay);
-  const time = compare(forgotten.times, line.times);
+  const time = compare(forgotten.times, line.times, sameTime);
   if (day === "other" || time === "other") return "other";
   return (
     day ??

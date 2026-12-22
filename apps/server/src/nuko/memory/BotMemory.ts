@@ -433,18 +433,19 @@ export function make(
     const scope: RecallScope = options?.restrictToOwner
       ? { caller, own: [caller], shared: true, archives: true }
       : yield* scopeFor(caller, bot, otherBot);
-    const answers = yield* Effect.forEach(
+    const recalls = yield* Effect.forEach(
       engines,
       (engine) => engine.recall(scope, query, EXPLICIT_BUDGET),
       { concurrency: "unbounded" },
     );
-    const answeredAt = yield* Clock.currentTimeMillis;
+    // An earlier engine can finish just before its fact ages out. Rank at the shared finish.
+    const settledAt = yield* Clock.currentTimeMillis;
     const rulesByBot = new Map(
       [...new Set([caller, ...scope.own])].map((id) => [
         id,
         options?.includeControlSuppressed === true
           ? []
-          : listActiveControlRules(id, { modes: ["forget", "withhold"], nowMs: answeredAt }),
+          : listActiveControlRules(id, { modes: ["forget", "withhold"], nowMs: settledAt }),
       ]),
     );
     const everyRule = [...rulesByBot.values()].flat();
@@ -458,12 +459,6 @@ export function make(
         inferred.status === "unscoped" ? match.scope : inferred.scope,
       );
     };
-    const recalls = answers.map((answer) => ({
-      ...answer,
-      groups: answer.groups.map((group) => group.filter(isVisible)),
-    }));
-    // An earlier engine can finish just before its fact ages out. Rank at the shared finish.
-    const settledAt = yield* Clock.currentTimeMillis;
     const merged = mergeRecalls(
       recalls.map((recall) => ({
         ...recall,
@@ -485,7 +480,7 @@ export function make(
         ),
       })),
       "all",
-      undefined,
+      isVisible,
       settledAt,
     );
     const annotated = merged.matches.map(

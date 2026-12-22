@@ -454,6 +454,20 @@ it.live("keeps every copy of what a Bot forgot out of the chief's search", () =>
     yield* addMemoryControlRule({
       botThreadId: threadId,
       mode: "forget",
+      claim: "The upload worker is live.",
+    });
+    hindsight.texts.set("acme", [
+      { text: "The upload worker is not yet set up.", mentioned_at: "2026-01-01T00:00:00Z" },
+      { text: "The upload worker is live.", mentioned_at: "2026-01-02T00:00:00Z" },
+    ]);
+    const worker = yield* memory.recall(threadId, "upload worker", undefined, {
+      includeStale: false,
+    });
+    expect(worker.matches.filter(({ text }) => text.includes("upload worker"))).toEqual([]);
+
+    yield* addMemoryControlRule({
+      botThreadId: threadId,
+      mode: "forget",
       claim: "Use the work browser profile.",
       scope: { service: "gmail" },
     });
