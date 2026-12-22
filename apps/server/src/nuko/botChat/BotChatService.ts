@@ -94,6 +94,7 @@ import {
   endChangeRow,
   findChangingQuestion,
   listChangingQuestions,
+  pauseChangeRow,
   type QuestionChange,
   decideProposalRow,
   ensureBotChatTables,
@@ -325,6 +326,10 @@ export class NukoBotChat extends Context.Service<
     readonly endChange: (
       questionId: string,
       changeId: string,
+    ) => Effect.Effect<void, NukoBotChatError>;
+    readonly pauseChange: (
+      changeId: string,
+      paused: boolean,
     ) => Effect.Effect<void, NukoBotChatError>;
     readonly changedDraft: (
       botThreadId: ThreadId,
@@ -853,7 +858,7 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
       : {}),
     ...(row.multi_select === 1 ? { multiSelect: true } : {}),
     ...(draft === null ? {} : { draft }),
-    ...(change === null || row.status !== "open"
+    ...(change === null || change.paused === true || row.status !== "open"
       ? {}
       : { change: { id: change.messageId, at: change.at } }),
     ...(replaces === null ? {} : { replaces }),
@@ -892,6 +897,11 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
     unanchored: aboveComposer || options.length > LEGACY_OPTION_MAX + 1,
     aboveComposer,
   };
+};
+
+const runningChange = (row: QuestionRow): QuestionChange | null => {
+  const change = parseJson<QuestionChange>(row.change_json);
+  return change?.paused === true ? null : change;
 };
 
 const parseJson = <T>(json: string | null): T | null => {
@@ -1688,7 +1698,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     }
     if (
       row.status === "open" &&
-      row.change_json !== null &&
+      runningChange(row) !== null &&
       picked.includes(NUKO_DRAFT_SEND_OPTION)
     ) {
       return yield* failure("The Bot is changing this draft. Keep it as it was to send it now.");
@@ -1738,6 +1748,12 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
         Effect.mapError(unreadable),
       );
       const row = ended ? yield* readQuestion(questionId) : null;
+      if (row !== null) yield* notify(ThreadId.make(row.bot_thread_id));
+    },
+  );
+  const pauseChange: NukoBotChat["Service"]["pauseChange"] = Effect.fn("NukoBotChat.pauseChange")(
+    function* (changeId, paused) {
+      const row = yield* pauseChangeRow(sql, changeId, paused).pipe(Effect.mapError(unreadable));
       if (row !== null) yield* notify(ThreadId.make(row.bot_thread_id));
     },
   );
@@ -2105,6 +2121,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     recordAnswer,
     beginChange,
     endChange,
+    pauseChange,
     changedDraft,
     dismissQuestion,
     closeQuestion,

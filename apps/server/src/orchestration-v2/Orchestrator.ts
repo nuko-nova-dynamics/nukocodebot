@@ -12,7 +12,7 @@ import { nukoForcePortableFork } from "../nuko/forkAuthority.ts"; // nuko:
 import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoAnswerByField } from "../nuko/botChat/sharedTurn.ts"; // nuko:
-import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
+import { nukoIsCardMessage, nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
 import { nukoHistorySession } from "../nuko/botChat/answerTaken.ts"; // nuko:
 import { nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
 import {
@@ -20504,7 +20504,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const released = queued.filter(
           (run) =>
             selectedRun === undefined ||
-            !nukoIsQuestionAnswerMessage(selectedRun.userMessageId) ||
+            !nukoIsCardMessage(selectedRun.userMessageId) ||
             run.id === selectedRun.id,
         );
         // A turn-end capture can defer the start; the selected message stays next in line.

@@ -1025,7 +1025,26 @@ it.effect(
         world.setRun("run-busy", { status, completedAt: DateTime.makeUnsafe(1_000) });
         yield* delivery.reconcile;
         assert.strictEqual(world.state.starts, starts);
-        assert.strictEqual((yield* chat.questionState(questionId))?.change !== undefined, changing);
+        const state = chat.questionState(questionId);
+        assert.strictEqual((yield* state)?.change !== undefined, changing);
+        if (changing) continue;
+        world.setRun("run-later", { status: "completed", completedAt: DateTime.makeUnsafe(2_000) });
+        yield* delivery.reconcile;
+        assert.strictEqual(world.state.starts, 0);
+        world.setRun("run-answer", { status: "running" });
+        yield* delivery.reconcile;
+        assert.isDefined((yield* state)?.change);
+        const sent = { ...draft, body: `After a ${status} turn` };
+        const send = chat.recordAnswer({
+          threadId: botId,
+          questionId,
+          answer: { option: 0, draft: sent },
+          source: "web",
+        });
+        assert.include((yield* Effect.flip(send)).message, "is changing this draft");
+        world.setRun("run-answer", { status: "completed" });
+        yield* delivery.reconcile;
+        assert.isTrue((yield* send).accepted);
       }
     }).pipe(Effect.provide(chatLayer())),
 );

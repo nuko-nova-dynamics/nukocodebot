@@ -887,27 +887,31 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         message.runId === null ? undefined : yield* projections.getRun(botThreadId, message.runId);
       if (first === undefined) return;
       const run = yield* continued(botThreadId, first);
-      if (run === null || NUKO_ACTIVE_RUN_STATUSES.includes(run.status)) return;
+      if (run === null) return;
       if (run.status === "queued") {
         const bot = yield* turns(botThreadId);
-        if (bot.busy || bot.continuing || run.queueHeld !== true) return;
+        if (bot.busy || bot.continuing || run.queueHeld !== true || change.paused === true) return;
         const start =
           !(yield* deps.stopRequestedSince(botThreadId, Date.parse(change.at))) &&
           (yield* mayStart(botThreadId, bot.latest));
-        const started = start
-          ? yield* Effect.exit(
-              dispatch({
-                type: "queued-run.start",
-                commandId: CommandId.make(
-                  `nuko-draft-change-start:${run.id}:${yield* Clock.currentTimeMillis}`,
-                ),
-                threadId: botThreadId,
-                runId: run.id,
-              }),
-            )
-          : null;
-        if (started !== null && Exit.isSuccess(started)) return;
+        if (start) {
+          const commandId = `nuko-draft-change-start:${run.id}:${yield* Clock.currentTimeMillis}`;
+          const started = yield* Effect.exit(
+            dispatch({
+              type: "queued-run.start",
+              commandId: CommandId.make(commandId),
+              threadId: botThreadId,
+              runId: run.id,
+            }),
+          );
+          if (Exit.isSuccess(started)) return;
+        }
+        const left = yield* projections.getRun(botThreadId, run.id);
+        if (left?.status === "queued") yield* chat.pauseChange(change.messageId, true);
+        return;
       }
+      if (NUKO_ACTIVE_RUN_STATUSES.includes(run.status))
+        return yield* chat.pauseChange(change.messageId, false);
     }
     yield* chat.endChange(question.questionId, change.messageId);
   });
