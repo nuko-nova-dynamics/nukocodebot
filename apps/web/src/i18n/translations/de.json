@@ -6827,22 +6827,10 @@
     ["product"],
     " verbunden. Warst du das nicht? Prüfe es."
   ],
-  "90cc5d5cf1ea1132": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " Gerät hat"],
-        "other": [["count"], " Geräte haben"]
-      }
-    ],
-    " sich über ",
-    ["product"],
-    " verbunden. Warst du das nicht? Prüfe sie."
-  ],
+  "b5ef4c7c55e99c7d": [["devices"], " connected through ", ["product"], ". Not you? Review them."],
   "941b1f45b9de79b4": "Prüfen",
-  "c9ae01efe6a2940b": ["Ein Gerät möchte sich mit ", ["environmentLabel"], " verbinden"],
-  "ea9f59d3a7aa3392": [["device"], ". Genehmige nur, wenn der Code ", ["code"], " angezeigt wird."],
+  "3358c66feca6fbd3": [["device"], " wants to connect to ", ["environmentLabel"]],
+  "8349daddf75bf599": ["Approve only if it shows code ", ["code"], "."],
   "24cb27df6ff1c9fc": "Genehmigen",
   "72291148e8383f9f": "Das Gerät konnte nicht genehmigt werden",
   "1b724aa461039271": "Ablehnen",
@@ -24040,6 +24028,7 @@
   "c6cc0ba30e36e9fa": "Systemaktivität · Systembenachrichtigung",
   "8c5d71a623ab4169": "Systemaktivität · Hintergrundaktivität",
   "29a0ef2e54ca8aec": "Systemaktivität · Kontextkomprimierung",
+  "c09e0c422b37dfff": [["count"], " more"],
   "51414a3775da96a0": "Running",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",

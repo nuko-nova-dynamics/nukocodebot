@@ -7502,24 +7502,10 @@
     ["product"],
     ". To nie ty? Sprawdź to."
   ],
-  "90cc5d5cf1ea1132": [
-    [
-      "count",
-      "plural",
-      {
-        "few": [["count"], " urządzenia"],
-        "many": [["count"], " urządzeń"],
-        "one": [["count"], " urządzenie"],
-        "other": [["count"], " urządzeń"]
-      }
-    ],
-    " połączyło się przez ",
-    ["product"],
-    ". To nie ty? Sprawdź je."
-  ],
+  "b5ef4c7c55e99c7d": [["devices"], " connected through ", ["product"], ". Not you? Review them."],
   "941b1f45b9de79b4": "Przegląd",
-  "c9ae01efe6a2940b": ["Urządzenie chce połączyć się z ", ["environmentLabel"]],
-  "ea9f59d3a7aa3392": [["device"], ". Zatwierdź tylko wtedy, gdy wyświetla kod ", ["code"], "."],
+  "3358c66feca6fbd3": [["device"], " wants to connect to ", ["environmentLabel"]],
+  "8349daddf75bf599": ["Approve only if it shows code ", ["code"], "."],
   "24cb27df6ff1c9fc": "Zatwierdź",
   "72291148e8383f9f": "Nie udało się zatwierdzić urządzenia",
   "1b724aa461039271": "Odrzuć",
@@ -25682,6 +25668,7 @@
   "c6cc0ba30e36e9fa": "Aktywność systemu · Powiadomienie systemowe",
   "8c5d71a623ab4169": "Aktywność systemu · Aktywność w tle",
   "29a0ef2e54ca8aec": "Aktywność systemu · Kompaktowanie kontekstu",
+  "c09e0c422b37dfff": [["count"], " more"],
   "51414a3775da96a0": "Running",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",

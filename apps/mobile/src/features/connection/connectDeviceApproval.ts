@@ -35,7 +35,7 @@ export function connectDeviceApprovalPrompts(
     )
     .map(({ link, verificationCode, client: device }) => ({
       pairingLinkId: link.id,
-      title: m(msg("Approve this device?")),
+      title: m(msg`Approve ${{ device: describeConnectDevice(device, m) }}?`), // nuko:
       message: m(
         msg`${{ device: describeConnectDevice(device, m) }} wants to connect to ${{ environment: input.environmentLabel }} through ${{ product: "Nuko Connect" }}. It shows code ${{ code: verificationCode }}. Approve it only if that code matches.`,
       ),

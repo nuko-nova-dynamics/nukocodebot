@@ -1,4 +1,4 @@
-import { useMessages, getMessages, msg, plural, part, type M } from "gt-react-native";
+import { useMessages, getLocale, getMessages, msg, plural, part, type M } from "gt-react-native";
 import {
   mergeUnseenConnectDevices,
   unseenConnectDevices,
@@ -9,6 +9,8 @@ import {
   type AuthPairingLink,
   type EnvironmentId,
 } from "@t3tools/contracts";
+import { noteAnswer, whenGuardEnds } from "@t3tools/client-runtime/nuko/answer-guard"; // nuko:
+import { nukoDeviceNames } from "@t3tools/client-runtime/nuko/device-names"; // nuko:
 import { Fragment, useEffect, useEffectEvent } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
@@ -101,8 +103,9 @@ const markConnectDevicesSeen = (
 
 // One alert covers every host, so a device that signed in to all of them is announced once.
 // The notices still queued behind it then find nothing unseen and end without an alert.
+// nuko: never opens under a finger that just answered something
 const newDeviceNotices = createApprovalPromptQueue<NewDeviceNotice>((_notice, answer) => {
-  void (async () => {
+  const open = async () => {
     const m = await getMessages();
     const seen = await loadSeenThrough();
     if (seen === null) return answer("done");
@@ -120,9 +123,10 @@ const newDeviceNotices = createApprovalPromptQueue<NewDeviceNotice>((_notice, an
       ),
     );
     const [firstHost] = notice.hosts;
-    const [firstDevice] = notice.devices.map(({ client: device }) =>
-      describeConnectDevice(device, m),
-    );
+    // nuko: every device by its name, not only how many
+    const described = notice.devices.map(({ client: device }) => describeConnectDevice(device, m));
+    const [firstDevice] = described;
+    const names = nukoDeviceNames(described, getLocale(), m); // nuko:
     if (!firstHost || firstDevice === undefined) return answer("done");
     Dialog.alert(
       notice.hosts.length === 1
@@ -142,31 +146,20 @@ const newDeviceNotices = createApprovalPromptQueue<NewDeviceNotice>((_notice, an
               msg`${{ device: firstDevice }} connected through ${{ product: "Nuko Connect" }}. If this was not you, remove it in Settings → Access in Nuko on that computer.`,
             )
           : m(
-              msg`${plural(
-                { count: notice.devices.length },
-                {
-                  one: part`${{ count: notice.devices.length }} device`,
-                  other: part`${{ count: notice.devices.length }} devices`,
-                },
-              )} connected through ${{ product: "Nuko Connect" }}. If this was not you, remove them in Settings → Access in Nuko on that computer.`,
+              msg`${{ devices: names }} connected through ${{ product: "Nuko Connect" }}. If this was not you, remove them in Settings → Access in Nuko on that computer.`,
             )
         : notice.devices.length === 1
           ? m(
               msg`${{ device: firstDevice }} connected through ${{ product: "Nuko Connect" }}. If this was not you, remove it in Settings → Access in Nuko on each computer.`,
             )
           : m(
-              msg`${plural(
-                { count: notice.devices.length },
-                {
-                  one: part`${{ count: notice.devices.length }} device`,
-                  other: part`${{ count: notice.devices.length }} devices`,
-                },
-              )} connected through ${{ product: "Nuko Connect" }}. If this was not you, remove them in Settings → Access in Nuko on each computer.`,
+              msg`${{ devices: names }} connected through ${{ product: "Nuko Connect" }}. If this was not you, remove them in Settings → Access in Nuko on each computer.`,
             ),
       [
         {
           text: m(msg("OK")),
           onPress: () => {
+            noteAnswer("sign-in-notice", Promise.resolve(true)); // nuko:
             void markConnectDevicesSeen(notice.hosts).then(() => answer("done"));
           },
         },
@@ -174,7 +167,8 @@ const newDeviceNotices = createApprovalPromptQueue<NewDeviceNotice>((_notice, an
       // Another dialog took the screen; the notice shows again on the next update.
       { onDismiss: () => answer("later") },
     );
-  })();
+  };
+  whenGuardEnds(() => void open()); // nuko:
 });
 
 /** Devices approved by hand are already known, so only `announce` hosts that skip approval. */
@@ -241,8 +235,13 @@ const watchedEnvironments = new Set<EnvironmentId>();
 // One queue for every host: a second Android alert would replace an unanswered first one.
 const approvalPrompts = createApprovalPromptQueue<QueuedApprovalPrompt>((prompt, answer) => {
   const m = prompt.resolve;
-  const respond = (action: () => Promise<ApprovalAnswer>, failure: string) => () =>
-    void action().then((outcome) => {
+  const respond = (action: () => Promise<ApprovalAnswer>, failure: string) => () => {
+    const reply = action(); // nuko:
+    noteAnswer(
+      prompt.pairingLinkId,
+      reply.then((outcome) => outcome !== "failed"),
+    ); // nuko:
+    void reply.then((outcome) => {
       // A host that went away or lost access cannot be retried; let the next prompt show.
       if (outcome === "done" || !watchedEnvironments.has(prompt.environmentId)) {
         return answer("done");
@@ -265,22 +264,27 @@ const approvalPrompts = createApprovalPromptQueue<QueuedApprovalPrompt>((prompt,
         { onDismiss: () => answer("later") },
       );
     });
-  Dialog.alert(
-    prompt.title,
-    prompt.message,
-    [
-      {
-        text: m(msg("Deny")),
-        onPress: respond(prompt.deny, m(msg("Could not deny the device"))),
-      },
-      {
-        text: m(msg("Approve")),
-        onPress: respond(prompt.approve, m(msg("Could not approve the device"))),
-      },
-    ],
-    // Another dialog took the screen; offer the request again on the next update.
-    { cancelable: false, onDismiss: () => answer("later") },
-  );
+  };
+  // nuko: never opens under a finger that just answered something
+  whenGuardEnds(() => {
+    if (!watchedEnvironments.has(prompt.environmentId)) return answer("done"); // nuko:
+    Dialog.alert(
+      prompt.title,
+      prompt.message,
+      [
+        {
+          text: m(msg("Deny")),
+          onPress: respond(prompt.deny, m(msg("Could not deny the device"))),
+        },
+        {
+          text: m(msg("Approve")),
+          onPress: respond(prompt.approve, m(msg("Could not approve the device"))),
+        },
+      ],
+      // Another dialog took the screen; offer the request again on the next update.
+      { cancelable: false, onDismiss: () => answer("later") },
+    );
+  });
 });
 
 function EnvironmentApprovalWatcher(props: {

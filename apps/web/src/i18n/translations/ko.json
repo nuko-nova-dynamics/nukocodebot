@@ -6308,21 +6308,10 @@
     ["product"],
     "를 통해 연결되었습니다. 본인이 아니라면 확인하세요."
   ],
-  "90cc5d5cf1ea1132": [
-    [
-      "count",
-      "plural",
-      {
-        "other": ["기기 ", ["count"], "대"]
-      }
-    ],
-    "가 ",
-    ["product"],
-    "를 통해 연결되었습니다. 본인이 아니라면 확인하세요."
-  ],
+  "b5ef4c7c55e99c7d": [["devices"], " connected through ", ["product"], ". Not you? Review them."],
   "941b1f45b9de79b4": "검토",
-  "c9ae01efe6a2940b": ["기기가 ", ["environmentLabel"], "에 연결하려고 합니다"],
-  "ea9f59d3a7aa3392": [["device"], ". 코드 ", ["code"], "이(가) 표시되는 경우에만 승인하세요."],
+  "3358c66feca6fbd3": [["device"], " wants to connect to ", ["environmentLabel"]],
+  "8349daddf75bf599": ["Approve only if it shows code ", ["code"], "."],
   "24cb27df6ff1c9fc": "승인",
   "72291148e8383f9f": "기기를 승인할 수 없습니다",
   "1b724aa461039271": "거부",
@@ -22746,6 +22735,7 @@
   "c6cc0ba30e36e9fa": "시스템 활동 · 시스템 알림",
   "8c5d71a623ab4169": "시스템 활동 · 백그라운드 활동",
   "29a0ef2e54ca8aec": "시스템 활동 · 컨텍스트 압축",
+  "c09e0c422b37dfff": [["count"], " more"],
   "51414a3775da96a0": "Running",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",

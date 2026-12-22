@@ -4,6 +4,8 @@ const LIMIT_MS = 60_000;
 const WAKE_MS = 500;
 const CHECK_MS = 250;
 
+export const answersRequest = (request: string) => ({ "data-nuko-request": request });
+
 interface Answer {
   readonly request: string;
   readonly x: number;
@@ -12,7 +14,7 @@ interface Answer {
   goneAt: number | null;
 }
 
-export function stopLateClicks(page: Document, onStopped: () => void): () => void {
+export function stopLateClicks(page: Document, onStopped: (card: Element) => void): () => void {
   let answer: Answer | null = null;
   let stopped: { readonly request: string; readonly at: number } | null = null;
   let checking: ReturnType<typeof setInterval> | undefined;
@@ -65,7 +67,7 @@ export function stopLateClicks(page: Document, onStopped: () => void): () => voi
       duration: 900,
       easing: "ease-out",
     });
-    onStopped();
+    onStopped(card);
   };
   page.addEventListener("pointermove", onMove, { capture: true, passive: true });
   page.addEventListener("click", onClick, true);

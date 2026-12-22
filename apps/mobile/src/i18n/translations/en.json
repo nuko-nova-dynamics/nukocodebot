@@ -2223,6 +2223,7 @@
   "c6dc5a0c83a29571": "Sign in once to connect to all your computers.",
   "7359ca37864018a9": "Connect locally instead",
   "099277a4acd415fa": "Pair with a QR code or address",
+  "ba030a9dc9c91072": ["Approve ", ["device"], "?"],
   "51152091b17b1cf2": "Connect to all your computers automatically.",
   "f98291ef4a631feb": ["On desktop, open Sharing & access or run ", ["command"], "."],
   "be83fe1c42b81898": "Or enter the address and code",
@@ -14925,6 +14926,7 @@
   "c6cc0ba30e36e9fa": "System activity · System notification",
   "8c5d71a623ab4169": "System activity · Background activity",
   "29a0ef2e54ca8aec": "System activity · Context compaction",
+  "c09e0c422b37dfff": [["count"], " more"],
   "51414a3775da96a0": "Running",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",
@@ -15213,15 +15215,8 @@
     ["product"],
     ". If this was not you, remove it in Settings → Access in Nuko on that computer."
   ],
-  "88d28449f8633846": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " device"],
-        "other": [["count"], " devices"]
-      }
-    ],
+  "2c30e07e744b4797": [
+    ["devices"],
     " connected through ",
     ["product"],
     ". If this was not you, remove them in Settings → Access in Nuko on that computer."
@@ -15232,15 +15227,8 @@
     ["product"],
     ". If this was not you, remove it in Settings → Access in Nuko on each computer."
   ],
-  "993a2e5c2be0d765": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " device"],
-        "other": [["count"], " devices"]
-      }
-    ],
+  "02236bddff1dcc85": [
+    ["devices"],
     " connected through ",
     ["product"],
     ". If this was not you, remove them in Settings → Access in Nuko on each computer."

@@ -6761,22 +6761,10 @@
     ]
   ],
   "2e884d1919abbaa9": [["device"], " se conectou pelo ", ["product"], ". Não foi você? Revise."],
-  "90cc5d5cf1ea1132": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " dispositivo se conectou"],
-        "other": [["count"], " dispositivos se conectaram"]
-      }
-    ],
-    " pelo ",
-    ["product"],
-    ". Não foi você? Revise."
-  ],
+  "b5ef4c7c55e99c7d": [["devices"], " connected through ", ["product"], ". Not you? Review them."],
   "941b1f45b9de79b4": "Revisar",
-  "c9ae01efe6a2940b": ["Um dispositivo quer se conectar a ", ["environmentLabel"]],
-  "ea9f59d3a7aa3392": [["device"], ". Aprove apenas se ele mostrar o código ", ["code"], "."],
+  "3358c66feca6fbd3": [["device"], " wants to connect to ", ["environmentLabel"]],
+  "8349daddf75bf599": ["Approve only if it shows code ", ["code"], "."],
   "24cb27df6ff1c9fc": "Aprovar",
   "72291148e8383f9f": "Não foi possível aprovar o dispositivo",
   "1b724aa461039271": "Negar",
@@ -23978,6 +23966,7 @@
   "c6cc0ba30e36e9fa": "Atividade do sistema · Notificação do sistema",
   "8c5d71a623ab4169": "Atividade do sistema · Atividade em segundo plano",
   "29a0ef2e54ca8aec": "Atividade do sistema · Compactação do contexto",
+  "c09e0c422b37dfff": [["count"], " more"],
   "51414a3775da96a0": "Running",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",

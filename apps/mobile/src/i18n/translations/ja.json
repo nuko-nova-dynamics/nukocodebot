@@ -2140,6 +2140,7 @@
   "c6dc5a0c83a29571": "一度のサインインですべてのコンピュータに接続できます。",
   "7359ca37864018a9": "代わりにローカルで接続",
   "099277a4acd415fa": "QR コードまたはアドレスでペアリング",
+  "ba030a9dc9c91072": ["Approve ", ["device"], "?"],
   "51152091b17b1cf2": "すべてのコンピュータに自動で接続します。",
   "f98291ef4a631feb": [
     "パソコンで「共有とアクセス」を開くか、",
@@ -14372,6 +14373,7 @@
   "c6cc0ba30e36e9fa": "システムアクティビティ · システム通知",
   "8c5d71a623ab4169": "システムアクティビティ · バックグラウンドアクティビティ",
   "29a0ef2e54ca8aec": "システムアクティビティ · コンテキストの圧縮",
+  "c09e0c422b37dfff": [["count"], " more"],
   "51414a3775da96a0": "実行中",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",
@@ -14660,17 +14662,11 @@
     ["product"],
     " 経由で接続しました。心当たりがない場合は、そのコンピューターの Nuko で 設定 → アクセス から削除してください。"
   ],
-  "88d28449f8633846": [
-    [
-      "count",
-      "plural",
-      {
-        "other": [["count"], " 台のデバイス"]
-      }
-    ],
-    "が ",
+  "2c30e07e744b4797": [
+    ["devices"],
+    " connected through ",
     ["product"],
-    " 経由で接続しました。心当たりがない場合は、そのコンピューターの Nuko で 設定 → アクセス から削除してください。"
+    ". If this was not you, remove them in Settings → Access in Nuko on that computer."
   ],
   "91d6d28077edff34": [
     ["device"],
@@ -14678,15 +14674,8 @@
     ["product"],
     ". If this was not you, remove it in Settings → Access in Nuko on each computer."
   ],
-  "993a2e5c2be0d765": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " device"],
-        "other": [["count"], " devices"]
-      }
-    ],
+  "02236bddff1dcc85": [
+    ["devices"],
     " connected through ",
     ["product"],
     ". If this was not you, remove them in Settings → Access in Nuko on each computer."

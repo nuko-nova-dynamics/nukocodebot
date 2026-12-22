@@ -10,12 +10,10 @@ const ANSWERS =
 const COMMAND = /use(?:Atom|Orchestration)Command\(\s*([\w.]+)/g;
 
 const EXCEPTIONS: Readonly<Record<string, string>> = {
-  "components/ConnectDeviceApprovalCoordinator.tsx": "names each device in its own alert",
   "components/chat/ChildThreadApprovals.tsx": "ComposerPendingApprovalActions marks the request",
   "components/chat/ThreadHandoffDialog.tsx": "a dialog the owner opened",
   "components/chat/usePendingThreadRequests.ts": "the composer marks the request",
   "components/onboarding/WelcomeAgentSetup.tsx": "a sign-in form the owner opened",
-  "components/settings/ConnectDeviceApprovalSettings.tsx": "a settings list the owner opened",
   "components/settings/ProjectWorktreeLayoutSettings.tsx": "a setting the owner opened",
   "components/settings/ProviderAuthenticationSection.tsx": "a sign-in form the owner opened",
   "components/chat/useSideChat.ts": "looks up a side chat already sent, answers nothing",
@@ -35,7 +33,7 @@ const answering = NodeFS.readdirSync(SOURCE, { recursive: true, encoding: "utf8"
 
 it("marks every control that answers a request, so a late second click is stopped", () => {
   const open = answering
-    .filter(({ file, text }) => !text.includes("data-nuko-request") && !EXCEPTIONS[file])
+    .filter(({ file, text }) => !/data-nuko-request|answersRequest/.test(text) && !EXCEPTIONS[file])
     .map(({ file }) => file);
   expect(open, "add data-nuko-request, or list the file in EXCEPTIONS with a reason").toEqual([]);
 });

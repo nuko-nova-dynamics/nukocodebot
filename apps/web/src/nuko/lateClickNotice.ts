@@ -6,7 +6,9 @@ import type { MessageResolver } from "~/i18n/messages";
 import { stopLateClicks } from "./lateClick";
 
 export const startLateClickGuard = (m: MessageResolver): (() => void) =>
-  stopLateClicks(document, () => {
+  stopLateClicks(document, (card) => {
+    const wouldMoveTheAlerts = card.closest("[data-slot^=toast]") !== null;
+    if (wouldMoveTheAlerts) return;
     toastManager.add({
       id: "nuko-late-click",
       type: "info",

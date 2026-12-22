@@ -2177,6 +2177,7 @@
   "c6dc5a0c83a29571": "한 번 로그인하면 모든 컴퓨터에 연결할 수 있습니다.",
   "7359ca37864018a9": "대신 로컬로 연결",
   "099277a4acd415fa": "QR 코드 또는 주소로 페어링",
+  "ba030a9dc9c91072": ["Approve ", ["device"], "?"],
   "51152091b17b1cf2": "모든 컴퓨터에 자동으로 연결합니다.",
   "f98291ef4a631feb": ["컴퓨터에서 공유 및 액세스를 열거나 ", ["command"], " 명령을 실행하세요."],
   "be83fe1c42b81898": "또는 주소와 코드를 입력하세요",
@@ -14288,6 +14289,7 @@
   "c6cc0ba30e36e9fa": "시스템 활동 · 시스템 알림",
   "8c5d71a623ab4169": "시스템 활동 · 백그라운드 활동",
   "29a0ef2e54ca8aec": "시스템 활동 · 컨텍스트 압축",
+  "c09e0c422b37dfff": [["count"], " more"],
   "51414a3775da96a0": "실행 중",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",
@@ -14576,17 +14578,11 @@
     ["product"],
     "를 통해 연결되었습니다. 본인이 아니라면 해당 컴퓨터의 Nuko에서 설정 → 액세스에서 제거하세요."
   ],
-  "88d28449f8633846": [
-    [
-      "count",
-      "plural",
-      {
-        "other": ["기기 ", ["count"], "대"]
-      }
-    ],
-    "가 ",
+  "2c30e07e744b4797": [
+    ["devices"],
+    " connected through ",
     ["product"],
-    "를 통해 연결되었습니다. 본인이 아니라면 해당 컴퓨터의 Nuko에서 설정 → 액세스에서 제거하세요."
+    ". If this was not you, remove them in Settings → Access in Nuko on that computer."
   ],
   "91d6d28077edff34": [
     ["device"],
@@ -14594,15 +14590,8 @@
     ["product"],
     ". If this was not you, remove it in Settings → Access in Nuko on each computer."
   ],
-  "993a2e5c2be0d765": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " device"],
-        "other": [["count"], " devices"]
-      }
-    ],
+  "02236bddff1dcc85": [
+    ["devices"],
     " connected through ",
     ["product"],
     ". If this was not you, remove them in Settings → Access in Nuko on each computer."

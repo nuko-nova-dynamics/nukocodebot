@@ -6629,22 +6629,10 @@
     ]
   ],
   "2e884d1919abbaa9": [["device"], " connected through ", ["product"], ". Not you? Review it."],
-  "90cc5d5cf1ea1132": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " device"],
-        "other": [["count"], " devices"]
-      }
-    ],
-    " connected through ",
-    ["product"],
-    ". Not you? Review them."
-  ],
+  "b5ef4c7c55e99c7d": [["devices"], " connected through ", ["product"], ". Not you? Review them."],
   "941b1f45b9de79b4": "Review",
-  "c9ae01efe6a2940b": ["A device wants to connect to ", ["environmentLabel"]],
-  "ea9f59d3a7aa3392": [["device"], ". Approve only if it shows code ", ["code"], "."],
+  "3358c66feca6fbd3": [["device"], " wants to connect to ", ["environmentLabel"]],
+  "8349daddf75bf599": ["Approve only if it shows code ", ["code"], "."],
   "24cb27df6ff1c9fc": "Approve",
   "72291148e8383f9f": "Could not approve the device",
   "1b724aa461039271": "Deny",
@@ -23675,6 +23663,7 @@
   "c6cc0ba30e36e9fa": "System activity · System notification",
   "8c5d71a623ab4169": "System activity · Background activity",
   "29a0ef2e54ca8aec": "System activity · Context compaction",
+  "c09e0c422b37dfff": [["count"], " more"],
   "51414a3775da96a0": "Running",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",
