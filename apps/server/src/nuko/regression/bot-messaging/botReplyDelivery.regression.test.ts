@@ -956,8 +956,8 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
     },
   );
 
-  // Regression for #215
-  it.effect("#215 reaches a thread the sweep settled while its question was open", () => {
+  // Regression for #223
+  it.effect("#223 reaches a thread the sweep settled while its question was open", () => {
     const { threads, sent } = world({
       messages: [fromBot(filmThread), answer("Take the second fix.")],
       filmSettled: true,
