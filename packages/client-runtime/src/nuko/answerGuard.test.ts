@@ -9,6 +9,7 @@ import {
   resetAnswerGuardForTests,
   showRequest,
   tapRequest,
+  whenGuardEnds,
 } from "./answerGuard.ts";
 
 const went = Promise.resolve(true);
@@ -27,6 +28,17 @@ describe("the answer guard", () => {
     await vi.advanceTimersByTimeAsync(3_000);
     expect(tapRequest("refund")).toBe(false);
     expect(tapRequest("migrate")).toBe(true);
+  });
+
+  it("holds back what would open under the finger until the guard ends", async () => {
+    const opened: Array<string> = [];
+    whenGuardEnds(() => opened.push("first"));
+    noteAnswer("first", went);
+    whenGuardEnds(() => opened.push("second"));
+    await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MS - 1);
+    expect(opened).toEqual(["first"]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(opened).toEqual(["first", "second"]);
   });
 
   it("ignores the second half of a double tap on a sleeping request", async () => {

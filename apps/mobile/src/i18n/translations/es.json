@@ -2240,6 +2240,7 @@
   "c6dc5a0c83a29571": "Inicia sesión una vez para conectarte a todos tus ordenadores.",
   "7359ca37864018a9": "Conectar en local",
   "099277a4acd415fa": "Vincula con un código QR o una dirección",
+  "ba030a9dc9c91072": ["Approve ", ["device"], "?"],
   "51152091b17b1cf2": "Conéctate a todos tus ordenadores automáticamente.",
   "f98291ef4a631feb": ["En el ordenador, abre Compartir y acceso o ejecuta ", ["command"], "."],
   "be83fe1c42b81898": "O introduce la dirección y el código",
@@ -15159,6 +15160,7 @@
   "c6cc0ba30e36e9fa": "Actividad del sistema · Notificación del sistema",
   "8c5d71a623ab4169": "Actividad del sistema · Actividad en segundo plano",
   "29a0ef2e54ca8aec": "Actividad del sistema · Compactación del contexto",
+  "c09e0c422b37dfff": [["count"], " more"],
   "51414a3775da96a0": "En ejecución",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",
@@ -15447,18 +15449,11 @@
     ["product"],
     ". Si no fuiste tú, quítalo en Ajustes → Acceso en Nuko en ese ordenador."
   ],
-  "88d28449f8633846": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " dispositivo se conectó"],
-        "other": [["count"], " dispositivos se conectaron"]
-      }
-    ],
-    " a través de ",
+  "2c30e07e744b4797": [
+    ["devices"],
+    " connected through ",
     ["product"],
-    ". Si no fuiste tú, quítalos en Ajustes → Acceso en Nuko en ese ordenador."
+    ". If this was not you, remove them in Settings → Access in Nuko on that computer."
   ],
   "91d6d28077edff34": [
     ["device"],
@@ -15466,15 +15461,8 @@
     ["product"],
     ". If this was not you, remove it in Settings → Access in Nuko on each computer."
   ],
-  "993a2e5c2be0d765": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " device"],
-        "other": [["count"], " devices"]
-      }
-    ],
+  "02236bddff1dcc85": [
+    ["devices"],
     " connected through ",
     ["product"],
     ". If this was not you, remove them in Settings → Access in Nuko on each computer."

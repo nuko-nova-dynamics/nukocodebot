@@ -35,12 +35,15 @@ export function connectDeviceApprovalPrompts(
     )
     .map(({ link, verificationCode, client: device }) => ({
       pairingLinkId: link.id,
-      title: m(msg("Approve this device?")),
+      title: m(msg`Approve ${{ device: describeConnectDevice(device, m) }}?`), // nuko:
       message: m(
         msg`${{ device: describeConnectDevice(device, m) }} wants to connect to ${{ environment: input.environmentLabel }} through ${{ product: "Nuko Connect" }}. It shows code ${{ code: verificationCode }}. Approve it only if that code matches.`,
       ),
     }));
 }
+
+/** nuko: "behind" is "later" for a notice, which never holds back a request waiting after it. */
+export type ApprovalPromptOutcome = "done" | "retry" | "later" | "behind";
 
 /**
  * Shows approval prompts one at a time: an Android alert replaces the one on screen, which
@@ -48,13 +51,21 @@ export function connectDeviceApprovalPrompts(
  * "later" puts it back without showing anything until the next offer.
  */
 export function createApprovalPromptQueue<P extends { readonly pairingLinkId: string }>(
-  present: (prompt: P, answer: (outcome: "done" | "retry" | "later") => void) => void,
+  present: (prompt: P, answer: (outcome: ApprovalPromptOutcome) => void) => void,
+  whenReady: (open: () => void) => void = (open) => open(), // nuko: may hold the next one back
 ) {
   const known = new Set<string>();
   const waiting: P[] = [];
   let showing: { readonly prompt: P; dropped: boolean } | null = null;
+  let opening = false; // nuko:
   const next = () => {
-    if (showing) return;
+    if (showing || opening || waiting.length === 0) return;
+    opening = true;
+    whenReady(open);
+  };
+  // nuko: takes its prompt only now, so one dropped during the wait is not shown
+  const open = () => {
+    opening = false;
     const prompt = waiting.shift();
     if (prompt === undefined) return;
     const current = { prompt, dropped: false };
@@ -65,8 +76,11 @@ export function createApprovalPromptQueue<P extends { readonly pairingLinkId: st
       answered = true;
       showing = null;
       // A dropped prompt is forgotten, so its host can offer it again when it comes back.
-      if (outcome !== "done" && !current.dropped) waiting.unshift(prompt);
-      if (outcome !== "later") next();
+      // nuko: "behind" lets what waits after it go first
+      const steppedBehind = outcome === "behind" && !current.dropped;
+      if (steppedBehind) waiting.push(prompt);
+      else if (outcome !== "done" && !current.dropped) waiting.unshift(prompt);
+      if (outcome !== "later" && !(steppedBehind && waiting.length === 1)) next();
     });
   };
   return {

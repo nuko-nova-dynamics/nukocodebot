@@ -1032,6 +1032,10 @@
       "types": "./src/nuko/answerGuard.ts",
       "default": "./src/nuko/answerGuard.ts"
     },
+    "./nuko/device-names": {
+      "types": "./src/nuko/deviceNames.ts",
+      "default": "./src/nuko/deviceNames.ts"
+    },
     "./nuko/composer-typing": {
       "types": "./src/nuko/composerTyping.ts",
       "default": "./src/nuko/composerTyping.ts"

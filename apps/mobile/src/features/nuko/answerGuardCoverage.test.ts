@@ -7,11 +7,9 @@ const SOURCE = NodePath.resolve(import.meta.dirname, "../..");
 const ANSWERS =
   /^(threadHandoffEnvironment\.(adopt|start|cancel)$|(\w+\.)*(addToolSecret|answer|approve|confirmSideChatTurn|decide|decline|deny|dismiss|reject|replyToQuestion|resolve|respond|resumeWorkflowRun|retryAnswer|tryToolAgain))/;
 const COMMAND = /useAtomCommand\(\s*([\w.]+)/g;
-const GUARD = /\b(useAnswerGuard|AnswerGuard|noteReply)\b/;
+const GUARD = /\b(useAnswerGuard|AnswerGuard|noteReply|whenGuardEnds)\b/;
 
 const EXCEPTIONS: Readonly<Record<string, string>> = {
-  "features/connection/ConnectDeviceApprovalCoordinator.tsx":
-    "a system alert, whose buttons the guard cannot reach",
   "features/nuko/NukoBotOpenWorkSection.tsx":
     "dismisses a line of finished or stalled work, nothing runs",
   "features/nuko/NukoBotToolsSection.tsx":

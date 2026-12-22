@@ -6,6 +6,8 @@ const CHECK_MS = 250;
 const KEY_CLICK_MS = 50;
 const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta"]);
 
+export const answersRequest = (request: string) => ({ "data-nuko-request": request });
+
 type Press =
   | { readonly kind: "pointer"; readonly x: number; readonly y: number }
   | { readonly kind: "key"; readonly code: string; readonly held: boolean };

@@ -2144,6 +2144,7 @@
   "c6dc5a0c83a29571": "只需登录一次，即可连接到你的所有电脑。",
   "7359ca37864018a9": "改为本地连接",
   "099277a4acd415fa": "通过二维码或地址配对",
+  "ba030a9dc9c91072": ["Approve ", ["device"], "?"],
   "51152091b17b1cf2": "自动连接到你的所有电脑。",
   "f98291ef4a631feb": ["在电脑上打开“共享与访问”或运行 ", ["command"], "。"],
   "be83fe1c42b81898": "或输入地址和配对码",
@@ -13962,6 +13963,7 @@
   "c6cc0ba30e36e9fa": "系统活动 · 系统通知",
   "8c5d71a623ab4169": "系统活动 · 后台活动",
   "29a0ef2e54ca8aec": "系统活动 · 上下文压缩",
+  "c09e0c422b37dfff": [["count"], " more"],
   "51414a3775da96a0": "运行中",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",
@@ -14250,17 +14252,11 @@
     ["product"],
     " 连接。如果不是你本人，请在那台电脑的 Nuko 中前往 设置 → 访问权限 将其移除。"
   ],
-  "88d28449f8633846": [
-    [
-      "count",
-      "plural",
-      {
-        "other": [["count"], " 台设备"]
-      }
-    ],
-    "已通过 ",
+  "2c30e07e744b4797": [
+    ["devices"],
+    " connected through ",
     ["product"],
-    " 连接。如果不是你本人，请在那台电脑的 Nuko 中前往 设置 → 访问权限 将其移除。"
+    ". If this was not you, remove them in Settings → Access in Nuko on that computer."
   ],
   "91d6d28077edff34": [
     ["device"],
@@ -14268,15 +14264,8 @@
     ["product"],
     ". If this was not you, remove it in Settings → Access in Nuko on each computer."
   ],
-  "993a2e5c2be0d765": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " device"],
-        "other": [["count"], " devices"]
-      }
-    ],
+  "02236bddff1dcc85": [
+    ["devices"],
     " connected through ",
     ["product"],
     ". If this was not you, remove them in Settings → Access in Nuko on each computer."

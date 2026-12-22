@@ -2305,6 +2305,7 @@
   "c6dc5a0c83a29571": "Войдите один раз, чтобы подключиться ко всем своим компьютерам.",
   "7359ca37864018a9": "Подключиться локально",
   "099277a4acd415fa": "Подключиться с помощью QR-кода или адреса",
+  "ba030a9dc9c91072": ["Approve ", ["device"], "?"],
   "51152091b17b1cf2": "Подключайтесь ко всем своим компьютерам автоматически.",
   "f98291ef4a631feb": ["На компьютере откройте «Общий доступ» или выполните ", ["command"], "."],
   "be83fe1c42b81898": "Или введите адрес и код",
@@ -16069,6 +16070,7 @@
   "c6cc0ba30e36e9fa": "Системная активность · Системное уведомление",
   "8c5d71a623ab4169": "Системная активность · Фоновая активность",
   "29a0ef2e54ca8aec": "Системная активность · Сжатие контекста",
+  "c09e0c422b37dfff": [["count"], " more"],
   "51414a3775da96a0": "Выполняются",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",
@@ -16358,20 +16360,11 @@
     ["product"],
     ". Если это были не вы, удалите его в Nuko на том компьютере: Настройки → Доступ."
   ],
-  "88d28449f8633846": [
-    [
-      "count",
-      "plural",
-      {
-        "few": [["count"], " устройства подключились"],
-        "many": [["count"], " устройств подключились"],
-        "one": [["count"], " устройство подключилось"],
-        "other": [["count"], " устройства подключились"]
-      }
-    ],
-    " через ",
+  "2c30e07e744b4797": [
+    ["devices"],
+    " connected through ",
     ["product"],
-    ". Если это были не вы, удалите их в Nuko на том компьютере: Настройки → Доступ."
+    ". If this was not you, remove them in Settings → Access in Nuko on that computer."
   ],
   "91d6d28077edff34": [
     ["device"],
@@ -16379,15 +16372,8 @@
     ["product"],
     ". If this was not you, remove it in Settings → Access in Nuko on each computer."
   ],
-  "993a2e5c2be0d765": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " device"],
-        "other": [["count"], " devices"]
-      }
-    ],
+  "02236bddff1dcc85": [
+    ["devices"],
     " connected through ",
     ["product"],
     ". If this was not you, remove them in Settings → Access in Nuko on each computer."

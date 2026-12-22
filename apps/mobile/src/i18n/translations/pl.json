@@ -2349,6 +2349,7 @@
   "c6dc5a0c83a29571": "Zaloguj się raz, aby połączyć się ze wszystkimi swoimi komputerami.",
   "7359ca37864018a9": "Zamiast tego połącz lokalnie",
   "099277a4acd415fa": "Sparuj za pomocą kodu QR lub adresu",
+  "ba030a9dc9c91072": ["Approve ", ["device"], "?"],
   "51152091b17b1cf2": "Połącz się automatycznie ze wszystkimi swoimi komputerami.",
   "f98291ef4a631feb": [
     "Na komputerze otwórz Udostępnianie i dostęp lub uruchom ",
@@ -16281,6 +16282,7 @@
   "c6cc0ba30e36e9fa": "Aktywność systemu · Powiadomienie systemowe",
   "8c5d71a623ab4169": "Aktywność systemu · Aktywność w tle",
   "29a0ef2e54ca8aec": "Aktywność systemu · Kompaktowanie kontekstu",
+  "c09e0c422b37dfff": [["count"], " more"],
   "51414a3775da96a0": "Działa",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",
@@ -16569,20 +16571,11 @@
     ["product"],
     ". Jeśli to nie ty, usuń je w Ustawienia → Dostęp w Nuko na tym komputerze."
   ],
-  "88d28449f8633846": [
-    [
-      "count",
-      "plural",
-      {
-        "few": ["Połączono ", ["count"], " urządzenia"],
-        "many": ["Połączono ", ["count"], " urządzeń"],
-        "one": ["Połączono ", ["count"], " urządzenie"],
-        "other": ["Połączono ", ["count"], " urządzeń"]
-      }
-    ],
-    " przez ",
+  "2c30e07e744b4797": [
+    ["devices"],
+    " connected through ",
     ["product"],
-    ". Jeśli to nie ty, usuń je w Ustawienia → Dostęp w Nuko na tym komputerze."
+    ". If this was not you, remove them in Settings → Access in Nuko on that computer."
   ],
   "91d6d28077edff34": [
     ["device"],
@@ -16590,15 +16583,8 @@
     ["product"],
     ". If this was not you, remove it in Settings → Access in Nuko on each computer."
   ],
-  "993a2e5c2be0d765": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " device"],
-        "other": [["count"], " devices"]
-      }
-    ],
+  "02236bddff1dcc85": [
+    ["devices"],
     " connected through ",
     ["product"],
     ". If this was not you, remove them in Settings → Access in Nuko on each computer."

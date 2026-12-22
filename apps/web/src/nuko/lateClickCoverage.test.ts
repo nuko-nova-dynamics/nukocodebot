@@ -10,9 +10,9 @@ const ANSWERS =
 const COMMAND = /use(?:Atom|Orchestration)Command\(\s*([\w.]+)/g;
 const TOP_LEVEL = /^(?:export )?(?:default )?(?:async )?(?:function|const) (\w+)/gm;
 
+const MARKED = /data-nuko-request|answersRequest/;
+
 const EXCEPTIONS: Readonly<Record<string, string>> = {
-  "components/ConnectDeviceApprovalCoordinator.tsx ConnectDeviceRequestToasts":
-    "new device sign-ins, which follow in their own change",
   "components/chat/ChildThreadApprovals.tsx OtherThreadApproval":
     "ComposerPendingApprovalActions marks its buttons",
   "components/chat/LinkRequestCard.tsx LinkRequestDialog": "a dialog the owner opened",
@@ -24,8 +24,6 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
   "components/cloud/HostRequests.tsx useHostRequestDecision":
     "its dialog and its list mark the request",
   "components/onboarding/WelcomeAgentSetup.tsx StepBody": "a sign-in form the owner opened",
-  "components/settings/ConnectDeviceApprovalSettings.tsx ConnectDeviceApprovalSettings":
-    "new device sign-ins, which follow in their own change",
   "components/settings/ProjectWorktreeLayoutSettings.tsx CheckoutWorktreeLayout":
     "a setting the owner opened",
   "components/settings/ProviderAuthenticationSection.tsx ProviderAuthenticationSection":
@@ -63,7 +61,7 @@ const answering = NodeFS.readdirSync(SOURCE, { recursive: true, encoding: "utf8"
 
 it("marks every control that answers a request, so a late second click is stopped", () => {
   const open = answering
-    .filter(({ control, text }) => !text.includes("data-nuko-request") && !EXCEPTIONS[control])
+    .filter(({ control, text }) => !MARKED.test(text) && !EXCEPTIONS[control])
     .map(({ control }) => control);
   expect(open, "add data-nuko-request, or list the control in EXCEPTIONS with a reason").toEqual(
     [],
@@ -72,9 +70,7 @@ it("marks every control that answers a request, so a late second click is stoppe
 
 it("keeps no exception that is no longer needed", () => {
   const needed = new Set(
-    answering
-      .filter(({ text }) => !text.includes("data-nuko-request"))
-      .map(({ control }) => control),
+    answering.filter(({ text }) => !MARKED.test(text)).map(({ control }) => control),
   );
   expect(Object.keys(EXCEPTIONS).filter((control) => !needed.has(control))).toEqual([]);
 });

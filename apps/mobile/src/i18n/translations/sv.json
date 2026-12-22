@@ -2231,6 +2231,7 @@
   "c6dc5a0c83a29571": "Logga in en gång för att ansluta till alla dina datorer.",
   "7359ca37864018a9": "Anslut lokalt i stället",
   "099277a4acd415fa": "Parkoppla med QR-kod eller adress",
+  "ba030a9dc9c91072": ["Approve ", ["device"], "?"],
   "51152091b17b1cf2": "Anslut automatiskt till alla dina datorer.",
   "f98291ef4a631feb": ["Öppna Delning och åtkomst på datorn eller kör ", ["command"], "."],
   "be83fe1c42b81898": "Eller ange adress och kod",
@@ -15014,6 +15015,7 @@
   "c6cc0ba30e36e9fa": "Systemaktivitet · Systemavisering",
   "8c5d71a623ab4169": "Systemaktivitet · Bakgrundsaktivitet",
   "29a0ef2e54ca8aec": "Systemaktivitet · Kontextkomprimering",
+  "c09e0c422b37dfff": [["count"], " more"],
   "51414a3775da96a0": "Körs",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",
@@ -15302,18 +15304,11 @@
     ["product"],
     ". Om det inte var du, ta bort den under Inställningar → Åtkomst i Nuko på den datorn."
   ],
-  "88d28449f8633846": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " enhet"],
-        "other": [["count"], " enheter"]
-      }
-    ],
-    " anslöt via ",
+  "2c30e07e744b4797": [
+    ["devices"],
+    " connected through ",
     ["product"],
-    ". Om det inte var du, ta bort dem under Inställningar → Åtkomst i Nuko på den datorn."
+    ". If this was not you, remove them in Settings → Access in Nuko on that computer."
   ],
   "91d6d28077edff34": [
     ["device"],
@@ -15321,15 +15316,8 @@
     ["product"],
     ". If this was not you, remove it in Settings → Access in Nuko on each computer."
   ],
-  "993a2e5c2be0d765": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " device"],
-        "other": [["count"], " devices"]
-      }
-    ],
+  "02236bddff1dcc85": [
+    ["devices"],
     " connected through ",
     ["product"],
     ". If this was not you, remove them in Settings → Access in Nuko on each computer."

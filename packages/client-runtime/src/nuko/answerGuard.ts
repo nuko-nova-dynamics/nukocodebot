@@ -74,6 +74,15 @@ export function noteAnswer(request: string, accepted: Promise<boolean>): void {
   void accepted.then(settle, () => settle(false));
 }
 
+export function whenGuardEnds(open: () => void): void {
+  if (awake === null) return open();
+  const stop = subscribeAnswerGuard(() => {
+    if (awake !== null) return;
+    stop();
+    open();
+  });
+}
+
 export function tapRequest(request: string): boolean {
   if (sending.has(request)) return false;
   if (!requestSleeps(request)) return true;
