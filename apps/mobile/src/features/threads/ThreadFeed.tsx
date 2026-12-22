@@ -2275,6 +2275,14 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
         messageId={message.id}
         reply={message.projectedItem}
         threadTitle={props.threadTitle}
+        readAloud={
+          showAssistantMeta
+            ? {
+                id: readAloudId,
+                windowsDrivePaths: props.markdownLinkHandlers.windowsDrivePaths,
+              }
+            : undefined
+        }
       >
         {renderedText.trim().length > 0 ? (
           <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>

@@ -11,6 +11,7 @@ import { cn } from "../../../lib/cn";
 import type { BotIdentity } from "../../bots/useBotSenders";
 import { nukoReplyKind } from "./bubbleMenu";
 import { NukoBubbleMenu } from "./NukoBubbleMenu";
+import type { NukoReadAloud } from "./useReadAloudAction";
 
 /**
  * A Bot's reply in its own chat sits in a gray bubble on the left, as in a messaging app. Replies
@@ -26,6 +27,7 @@ export function NukoBotBubble(props: {
   readonly threadTitle: string;
   readonly threadId: ThreadId;
   readonly messageId: MessageId;
+  readonly readAloud: NukoReadAloud | undefined;
   readonly children: ReactNode;
 }) {
   if (props.bot === null) return props.children;
@@ -44,6 +46,7 @@ export function NukoBotBubble(props: {
         },
       }}
       selectable
+      readAloud={props.readAloud}
       {...(props.reply === undefined
         ? {}
         : { reply: { item: props.reply, threadTitle: props.threadTitle } })}
