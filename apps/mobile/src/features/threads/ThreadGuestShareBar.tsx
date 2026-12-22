@@ -21,9 +21,11 @@ import { Button } from "../../components/ui/Button";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
+import { cn } from "../../lib/cn"; // nuko:
 import { useEnvironmentScope } from "../../state/session";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useAnswerGuard } from "../nuko/useAnswerGuard"; // nuko:
 import { GUEST_PENDING_BUBBLE_CLASS_NAME, GuestMessageName } from "./guestMessageStyle";
 
 const NO_GUEST_SHARE_ATOM = Atom.make<ThreadGuestShare | null>(null);
@@ -142,9 +144,10 @@ export function ThreadGuestPendingMessage(props: {
   );
   // One request at a time: a second tap while the first is in flight would double-send.
   const [busy, setBusy] = useState(false);
+  const guard = useAnswerGuard(message.id); // nuko:
 
   const resolve = async (decision: "send" | "dismiss") => {
-    if (busy) return;
+    if (busy) return false;
     setBusy(true);
     const result = await resolveGuestMessage({
       environmentId: threadRef.environmentId,
@@ -161,6 +164,7 @@ export function ThreadGuestPendingMessage(props: {
       result,
       m,
     );
+    return result; // nuko:
   };
 
   return (
@@ -175,20 +179,22 @@ export function ThreadGuestPendingMessage(props: {
         {props.renderAttachments(message.attachments ?? [])}
       </View>
       {canOperate ? (
-        <View className="mt-1.5 flex-row gap-2">
+        <View className={cn("mt-1.5 flex-row gap-2", guard.dimmed)}>
           <Button
             label={gt`Dismiss`}
             tone="secondary"
             accessibilityLabel={gt`Dismiss message from ${{ guestName }}`}
             disabled={busy}
-            onPress={() => void resolve("dismiss")}
+            accessibilityHint={guard.hint} // nuko:
+            onPress={() => guard.press(() => resolve("dismiss"))}
           />
           <Button
             label={gt({ context: "verb, button" })`Send`}
             tone="primary"
             accessibilityLabel={gt`Send message from ${{ guestName }}`}
             disabled={busy}
-            onPress={() => void resolve("send")}
+            accessibilityHint={guard.hint} // nuko:
+            onPress={() => guard.press(() => resolve("send"))}
           />
         </View>
       ) : null}

@@ -41,6 +41,8 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { Button } from "../../components/ui/Button";
 import { Chip } from "../../components/ui/Chip";
+import { cn } from "../../lib/cn"; // nuko:
+import { noteReply, useAnswerGuard } from "../nuko/useAnswerGuard"; // nuko:
 
 const LOCK_SYMBOL: AppSymbolName = { ios: "lock", android: "lock" };
 const PRIVATE_SYMBOL: AppSymbolName = { ios: "checkmark.shield", android: "lock" };
@@ -132,6 +134,7 @@ function PendingSecretRequestForm(props: {
   const [values, setValues] = useState<Readonly<Record<string, string>>>({});
   const [reference, setReference] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const guard = useAnswerGuard(item.id); // nuko:
   const [error, setError] = useState<string | null>(null);
   // Submit then a tap can both run before a re-render; this guard is synchronous.
   const inFlight = useRef(false);
@@ -174,7 +177,7 @@ function PendingSecretRequestForm(props: {
     });
     if (result._tag === "Success") {
       setReference("");
-      return;
+      return true; // nuko: tells the answer guard it went through
     }
     setValues(typed);
     if (!isAtomCommandInterrupted(result)) {
@@ -183,11 +186,11 @@ function PendingSecretRequestForm(props: {
   };
   const save = (typed: Readonly<Record<string, string>>) => {
     if (source === null) {
-      void send({ type: "save", values: typed });
+      void noteReply(item.id, send({ type: "save", values: typed })); // nuko:
     } else if (secretRequestReference(source, reference) === undefined) {
       setError(source.invalidReferenceMessage);
     } else {
-      void send({ type: "reference", source, reference });
+      void noteReply(item.id, send({ type: "reference", source, reference })); // nuko:
     }
   };
   const canSave =
@@ -319,9 +322,10 @@ function PendingSecretRequestForm(props: {
         tone="primary"
         fullWidth
         disabled={submitting || !canSave}
-        onPress={() => save(values)}
+        accessibilityHint={guard.hint} // nuko:
+        onPress={() => guard.press(() => save(values))}
       />
-      <View className="flex-row items-center justify-between gap-2">
+      <View className={cn("flex-row items-center justify-between gap-2", guard.dimmed)}>
         <Pressable
           accessibilityRole="button"
           className="min-h-11 flex-1 flex-row items-center gap-1.5"
@@ -341,7 +345,8 @@ function PendingSecretRequestForm(props: {
           label={gt({ context: "verb, refuses the secret request" })`Decline`}
           tone="text"
           disabled={submitting}
-          onPress={() => void send({ type: "decline" })}
+          accessibilityHint={guard.hint} // nuko:
+          onPress={() => guard.press(() => send({ type: "decline" }))}
         />
       </View>
     </View>
