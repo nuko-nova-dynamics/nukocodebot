@@ -6,6 +6,11 @@ import {
   formatRsiPercent,
   summarizeRsiSnapshot,
 } from "@t3tools/client-runtime/nuko/rsi";
+import {
+  nukoEndedWorkers,
+  nukoWorkerFailureReason,
+  nukoWorkerOutcome,
+} from "@t3tools/client-runtime/nuko/worker-outcome";
 import { noteSlugFromTitle } from "@t3tools/client-runtime/state/bot-files";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
@@ -601,7 +606,9 @@ function NotesSection(props: {
 const STATUS_DOT_CLASS = {
   needsYou: "bg-warning",
   working: "bg-primary",
-  done: "bg-foreground-tertiary",
+  failed: "bg-danger-foreground",
+  stopped: "bg-foreground-tertiary",
+  finished: "bg-foreground-tertiary",
 } as const;
 
 function WorkersSection(props: {
@@ -611,6 +618,7 @@ function WorkersSection(props: {
   const gt = useGT();
   const [doneOpen, setDoneOpen] = useState(false);
   const { needsYou, working, done } = useBotBoard(props.botRef);
+  const ended = nukoEndedWorkers(done);
   if (needsYou.length + working.length + done.length === 0) return null;
   // nuko: rows on screen ask for what their workers were handed, a batch at a time.
   const rows = (entries: ReadonlyArray<WorkerEntry>) =>
@@ -624,15 +632,29 @@ function WorkersSection(props: {
     ));
   return (
     <ListSection title={gt`Workers`}>
-      {rows([...workerEntries("needsYou", needsYou), ...workerEntries("working", working)])}
-      {done.length === 0 ? null : (
+      {rows([
+        ...workerEntries("needsYou", needsYou),
+        ...workerEntries("failed", ended.failed),
+        ...workerEntries("working", working),
+      ])}
+      {ended.rest.length === 0 ? null : (
         <ListActionRow
           icon={doneOpen ? "chevron.down" : "chevron.right"}
-          label={doneOpen ? gt`Done` : gt`Done · ${{ count: done.length }}`}
+          label={
+            doneOpen
+              ? gt({
+                  context: "fold of worker threads that finished, failed or were stopped",
+                })`Ended`
+              : gt({
+                  context: "fold of worker threads that finished, failed or were stopped",
+                })`Ended (${{ count: ended.rest.length }})`
+          }
           onPress={() => setDoneOpen(!doneOpen)}
         />
       )}
-      {doneOpen ? rows(workerEntries("done", done)) : null}
+      {doneOpen
+        ? rows(ended.rest.map((thread) => ({ thread, status: nukoWorkerOutcome(thread) })))
+        : null}
     </ListSection>
   );
 }
@@ -676,16 +698,23 @@ function WorkerRow(props: {
   const gt = useGT();
   const project = useProject(scopeProjectRef(props.thread.environmentId, props.thread.projectId));
   const projectName = project?.isScratch ? gt`No project` : project?.title;
+  const reason = nukoWorkerFailureReason(props.thread);
+  const failed =
+    props.status !== "failed"
+      ? undefined
+      : reason === null
+        ? gt({ context: "a worker thread's status" })`Failed`
+        : gt({ context: "a failed worker thread and why it failed" })`Failed: ${{ reason }}`;
+  const tools =
+    props.handed === undefined || props.handed.length === 0
+      ? undefined
+      : gt`Tools: ${{ names: props.handed.join(", ") }}`;
+  const description = [failed, tools].filter((line) => line !== undefined).join("\n");
   return (
     <ListRow
       leading={<View className={cn("size-2 rounded-full", STATUS_DOT_CLASS[props.status])} />}
       label={props.thread.title}
-      // nuko: the Bot's own tools this worker was handed.
-      description={
-        props.handed === undefined || props.handed.length === 0
-          ? undefined
-          : gt`Tools: ${{ names: props.handed.join(", ") }}`
-      }
+      description={description === "" ? undefined : description}
       detail={projectName}
       onPress={() =>
         props.onOpen({ environmentId: props.thread.environmentId, threadId: props.thread.id })

@@ -60,6 +60,34 @@ describe("nukoBotRowView", () => {
     });
   });
 
+  it("says a Bot's worker failed until the user opens it", () => {
+    const captain = bot("captain", messaged, { lastVisitedAt: "2026-12-06T05:00:00.000Z" });
+    const broken = (lastVisitedAt: string | null) =>
+      makeThreadShellFixture({
+        environmentId: local,
+        id: ThreadId.make("broken"),
+        groupedUnderThreadId: captain.id,
+        lastVisitedAt,
+        latestRun: {
+          runId: "run-1",
+          status: "failed",
+          requestedAt: null,
+          startedAt: "2026-12-06T04:00:00.000Z",
+          completedAt: "2026-12-06T04:01:00.000Z",
+          assistantMessageId: null,
+        },
+      } as unknown as Parameters<typeof makeThreadShellFixture>[0]);
+    const waiting = bot("captain", messaged, { hasPendingUserInput: true });
+    expect(nukoBotRowView(rows([waiting, broken(null)])[0]!)).toMatchObject({
+      mark: { kind: "needs-you", count: 1 },
+      unseenFailedWorkers: 1,
+    });
+    expect(nukoBotRowView(rows([captain, broken("2026-12-06T04:30:00.000Z")])[0]!)).toMatchObject({
+      mark: null,
+      unseenFailedWorkers: 0,
+    });
+  });
+
   it("keeps the time but no words when the server withheld the line", () => {
     const [quiet] = rows([bot("quiet", { chatLine: { at: "2026-12-06T04:00:00.000Z" } })]);
     expect(nukoBotRowView(quiet!)).toMatchObject({

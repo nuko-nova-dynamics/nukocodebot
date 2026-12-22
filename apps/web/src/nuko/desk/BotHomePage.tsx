@@ -330,9 +330,17 @@ function FeedLine(props: { event: HomeFeedEvent<EnvironmentThreadShell> }) {
         ? gt({
             context: "Bot home feed: a worker thread finished",
           })`Finished ${{ title: event.text }}`
-        : gt({
-            context: "Bot home feed: a Bot started a worker thread",
-          })`Started ${{ title: event.text }}`;
+        : event.kind === "failed"
+          ? gt({
+              context: "Bot home feed: a worker thread failed",
+            })`Failed: ${{ title: event.text }}`
+          : event.kind === "stopped"
+            ? gt({
+                context: "Bot home feed: a worker thread was stopped before it finished",
+              })`Stopped ${{ title: event.text }}`
+            : gt({
+                context: "Bot home feed: a Bot started a worker thread",
+              })`Started ${{ title: event.text }}`;
   return (
     <li>
       <button
@@ -353,7 +361,19 @@ function FeedLine(props: { event: HomeFeedEvent<EnvironmentThreadShell> }) {
         </span>
         <span className="flex min-w-0 flex-col gap-0.5">
           <span className="truncate text-sm font-medium text-foreground">{event.bot.title}</span>
-          <span className="line-clamp-2 text-sm break-words text-muted-foreground">{what}</span>
+          <span
+            className={cn(
+              "line-clamp-2 text-sm break-words",
+              event.kind === "failed" ? "text-destructive-foreground" : "text-muted-foreground",
+            )}
+          >
+            {what}
+          </span>
+          {event.kind === "failed" && event.reason !== undefined ? (
+            <span className="line-clamp-2 text-sm break-words text-muted-foreground">
+              {event.reason}
+            </span>
+          ) : null}
         </span>
       </button>
     </li>

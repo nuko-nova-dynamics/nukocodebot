@@ -15380,7 +15380,10 @@
   "816ef1d3aed6f78b": "Cómo prefieres que trabaje el Bot.",
   "5d70d8f4b4a9f151": "Notas",
   "8aee23987f89a680": "Nueva nota",
-  "6ec30ce0d6ff3436": ["Terminados · ", ["count"]],
+  "ecb183a1c608add7": "Ended",
+  "1769417df58dd477": ["Ended (", ["count"], ")"],
+  "bcfdb45e93f05515": "Failed",
+  "8da00e1c0c4010be": ["Failed: ", ["reason"]],
   "1208b38c79edb762": ["Tools: ", ["names"]],
   "cce49a6819116ac9": "Editar nota",
   "58946ec66c244662": "Ponle un título a la nota.",
@@ -16053,6 +16056,16 @@
       {
         "one": "Te necesita",
         "other": [["count"], " te necesitan"]
+      }
+    ]
+  ],
+  "eb4331902d895b04": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Worker failed",
+        "other": [["count"], " workers failed"]
       }
     ]
   ],

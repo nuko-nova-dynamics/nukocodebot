@@ -15423,7 +15423,10 @@
   "816ef1d3aed6f78b": "Wie der Bot arbeiten soll.",
   "5d70d8f4b4a9f151": "Notizen",
   "8aee23987f89a680": "Neue Notiz",
-  "6ec30ce0d6ff3436": ["Erledigt · ", ["count"]],
+  "ecb183a1c608add7": "Ended",
+  "1769417df58dd477": ["Ended (", ["count"], ")"],
+  "bcfdb45e93f05515": "Failed",
+  "8da00e1c0c4010be": ["Failed: ", ["reason"]],
   "1208b38c79edb762": ["Tools: ", ["names"]],
   "cce49a6819116ac9": "Notiz bearbeiten",
   "58946ec66c244662": "Gib der Notiz einen Titel.",
@@ -16097,6 +16100,16 @@
       {
         "one": "Braucht dich",
         "other": [["count"], " brauchen dich"]
+      }
+    ]
+  ],
+  "eb4331902d895b04": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Worker failed",
+        "other": [["count"], " workers failed"]
       }
     ]
   ],
