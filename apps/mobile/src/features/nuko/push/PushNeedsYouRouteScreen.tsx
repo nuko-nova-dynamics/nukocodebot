@@ -77,10 +77,13 @@ function RequestReview(props: { readonly target: PushRequest; readonly openThrea
         bot,
         worker: threadId === botThreadId ? null : worker,
         kind: target.kind,
+        requestId,
         since: DateTime.formatIso(pending.since),
         ...(question === undefined ? {} : { question }),
       }}
       pane="screen"
+      open
+      onToggle={openChat}
       onSelect={openChat}
     />
   );
@@ -119,6 +122,8 @@ function RoutineReview(props: { readonly target: PushRoutine; readonly openThrea
             since: pending.requestedAt,
           }}
           pane="screen"
+          open={false}
+          onToggle={openChat}
           onSelect={openChat}
         />
       ) : null}
