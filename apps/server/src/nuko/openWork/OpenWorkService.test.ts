@@ -16,6 +16,7 @@ import * as BotService from "../../bots/BotService.ts";
 import { McpInvocationContext } from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoRunLive } from "../botCallsInFlight.ts";
+import { ensureBotWakeBatch } from "../botWakeBatch.ts";
 import { nukoCaptureWithThreads } from "../botTurnNote.ts";
 import { followLinkedWorker, LINKED_WORKER_WATCH_INTERVAL } from "../linkedWorkerWatches.ts";
 import { restartContinuations } from "../restartContinuation.testkit.ts";
@@ -668,6 +669,7 @@ it.effect("puts every escalated item on Alex's list, past the cap for others", (
 const endUnreported = Effect.fnUntraced(function* (
   origin: "owner" | "wake",
   listedBeforeFix = false,
+  relayed?: { readonly run: RunId; readonly started: boolean; readonly beforeEndMs?: number },
 ) {
   const w = world();
   (origin === "owner" ? w.ownerRuns : w.wakeRuns).add(botRun);
@@ -679,6 +681,17 @@ const endUnreported = Effect.fnUntraced(function* (
       w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
       yield* service.onMilestone(settled(worker, workerRun));
       w.shells.get(bot)!.activeRunId = null;
+      if (relayed !== undefined) {
+        yield* ensureBotWakeBatch(sql);
+        const at = iso(START - (relayed.beforeEndMs ?? 0));
+        const turn = JSON.stringify({ startedAt: relayed.started ? at : null });
+        yield* sql`INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+          VALUES ('run-relay', ${bot}, 9, 'claudeAgent', 'completed', ${at}, ${turn})`;
+        yield* sql`INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+          VALUES (${`nuko-bot-reply:${relayed.run}:${bot}`}, ${bot}, 'run-relay', 'user', 0, ${at}, ${at}, '{}')`;
+      }
       yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
       yield* service.sweep;
       yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
@@ -698,6 +711,26 @@ it.effect("closes work Alex never asked for instead of putting it on his list", 
       ["closed", "bot", undefined],
     );
     assert.include(item?.reason, "nobody asked for it");
+  }).pipe(provideSql),
+);
+
+it.effect("does not remind a Bot of unasked work whose reply it already took", () =>
+  Effect.gen(function* () {
+    const { wakes, item } = yield* endUnreported("wake", false, { run: workerRun, started: true });
+    assert.strictEqual(wakes, 0);
+    assert.deepStrictEqual([item?.state, item?.closedBy], ["closed", "bot"]);
+  }).pipe(provideSql),
+);
+
+it.effect.each([
+  ["Alex asked for the work", "owner", workerRun, true],
+  ["the reply is from an earlier run", "wake", RunId.make("run-earlier"), true],
+  ["the Bot has not taken the reply yet", "wake", workerRun, false],
+  ["the run's background work ended after the reply", "wake", workerRun, true, 61_000],
+] as const)("still reminds a Bot when %s", ([, origin, run, started, beforeEndMs = 0]) =>
+  Effect.gen(function* () {
+    const { wakes } = yield* endUnreported(origin, false, { run, started, beforeEndMs });
+    assert.strictEqual(wakes, 1);
   }).pipe(provideSql),
 );
 

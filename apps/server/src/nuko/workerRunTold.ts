@@ -1,5 +1,6 @@
 import {
   CommandId,
+  NUKO_OWNER_RELAY_PREFIX,
   nukoIsBot,
   type NukoBotCandidate,
   type EnvironmentId,
@@ -15,6 +16,7 @@ import {
   ThreadManagementService,
   type ThreadManagementServiceShape,
 } from "../orchestration-v2/ThreadManagementService.ts";
+import { NUKO_BOT_REPLY_NAMESPACE } from "./botChat/linkedReply.ts";
 
 export type WorkerRunTold =
   | {
@@ -164,6 +166,26 @@ export const workerEndReachedBot = Effect.fn("Nuko.workerEndReachedBot")(functio
   return (yield* remoteDelegatedTasksOfRun(sql, run)).some((task) =>
     completionReachedBot(task.delivery),
   );
+});
+
+const REPLY_BEFORE_SEEN_END_MS = 60_000;
+
+export const botTookReplyOfEndedRun = Effect.fn("Nuko.botTookReplyOfEndedRun")(function* (
+  sql: SqlClient,
+  ended: { readonly botThreadId: ThreadId; readonly runId: RunId; readonly endedAtMs: number },
+) {
+  const replyIds = [NUKO_BOT_REPLY_NAMESPACE, NUKO_OWNER_RELAY_PREFIX].map(
+    (prefix) => `${prefix}${ended.runId}:${ended.botThreadId}`,
+  );
+  const taken = yield* sql<{ readonly n: number }>`
+    SELECT 1 AS n FROM orchestration_v2_projection_messages AS message
+    JOIN orchestration_v2_projection_runs AS bot_run ON bot_run.run_id = message.run_id
+    WHERE message.thread_id = ${ended.botThreadId} AND ${sql.in("message.message_id", replyIds)}
+      AND message.created_at >= ${isoAt(ended.endedAtMs - REPLY_BEFORE_SEEN_END_MS)}
+      AND json_extract(bot_run.payload_json, '$.startedAt') IS NOT NULL
+    LIMIT 1
+  `;
+  return taken.length > 0;
 });
 
 const acknowledgeReportedRemoteTask = Effect.fn("Nuko.acknowledgeReportedRemoteTask")(function* (
