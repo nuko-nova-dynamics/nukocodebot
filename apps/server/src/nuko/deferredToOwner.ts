@@ -27,8 +27,9 @@ const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
 const deferral = (ownerName: string) => {
   const who = `(?:he|she|they|you|${escape(ownerName)})`;
+  const writingSomethingElse = String.raw`(?!\s+(?:an?|the|your|some|code|tests?|docs?)\b)`;
   return new RegExp(
-    String.raw`\b(?:next time ${who} writes?|${who} next writes?|${who} writes? next)\b`,
+    String.raw`\b(?:next time ${who} writes?|${who} next writes?|${who} writes? next)\b${writingSomethingElse}`,
     "iu",
   );
 };
@@ -43,6 +44,7 @@ export const deferredLines = (text: string, ownerName: string): ReadonlyArray<st
     if (!pattern.test(line)) return [];
     const above = line.length < CHARS_THAT_NAME_THEIR_SUBJECT ? lines[index - 1] : undefined;
     const item = above === undefined ? line : `${above} ${line}`;
+    if (holdsSecret(item)) return [];
     return [item.length <= MAX_ITEM_CHARS ? item : `…${item.slice(1 - MAX_ITEM_CHARS)}`];
   });
 };
@@ -61,7 +63,7 @@ export const deferredToOwnerNote = Effect.fn("Nuko.deferredToOwnerNote")(
         AND json_extract(payload_json, '$.createdBy') = 'user'
       ORDER BY created_at DESC, message_id DESC LIMIT ${OWNER_MESSAGES_SEARCHED}
     `;
-    let lastNotedAt: string | undefined;
+    let lastNotedAt = rows.at(-1)?.created_at ?? "";
     for (const row of rows) {
       const message = yield* decodeMessage(row.payload_json);
       const startedACommandWithNoNote =
@@ -71,7 +73,6 @@ export const deferredToOwnerNote = Effect.fn("Nuko.deferredToOwnerNote")(
         break;
       }
     }
-    if (lastNotedAt === undefined) return "";
     const replies = yield* sql<{ readonly text: string }>`
       SELECT json_extract(payload_json, '$.text') AS text
       FROM orchestration_v2_projection_messages
@@ -86,7 +87,7 @@ export const deferredToOwnerNote = Effect.fn("Nuko.deferredToOwnerNote")(
     for (const { text } of replies) {
       for (const item of deferredLines(text, owner.name)) {
         const couldRunASkill = hasClaudeSkillMention(item);
-        if (holdsSecret(item) || couldRunASkill) continue;
+        if (couldRunASkill) continue;
         if (!items.some((kept) => nearDuplicate(kept, item))) items.push(item);
       }
     }

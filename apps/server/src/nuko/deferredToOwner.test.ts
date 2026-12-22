@@ -131,11 +131,26 @@ it("reads the ways a Bot says it, and adds the line above when the line alone is
   ]) {
     assert.lengthOf(deferredLines(said, "Alex"), 1, said);
   }
-  assert.deepEqual(
-    deferredLines(
-      "A reply could land in the wrong chat when Alex writes while I'm mid-answer.",
-      "Alex",
-    ),
-    [],
-  );
+  for (const said of [
+    "A reply could land in the wrong chat when Alex writes while I'm mid-answer.",
+    "Use this fixture when you next write a test.",
+  ]) {
+    assert.deepEqual(deferredLines(said, "Alex"), [], said);
+  }
 });
+
+it("never quotes a secret, even one that a long line would be cut inside", () => {
+  const value = "hunter2".repeat(45);
+  const said = `The console login changed, password=${value}. I'll raise it when he next writes.`;
+  assert.deepEqual(deferredLines(said, "Alex"), []);
+});
+
+it.effect("reaches the owner's first message to a Bot", () =>
+  Effect.gen(function* () {
+    const text = yield* turnText(
+      message("m1", 0, "assistant", SIMULATORS),
+      message("m2", 1, "user", "Hi, what are you working on?"),
+    );
+    assert.include(text, JSON.stringify(SIMULATORS));
+  }),
+);
