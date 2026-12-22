@@ -868,72 +868,24 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
   });
 
   // Regression for #215
-  it.effect("#215 marks an answer whole only when nobody else asked in the turn", () => {
-    const pushed: Array<NukoLinkedBotReply> = [];
-    const text = "**Launch film:** Use the second box.\n\nAlex, your account is ready.";
-    return withLinkedSender(
-      Effect.gen(function* () {
-        yield* reply(world({ messages: [fromLinked(), answer(text)] }).threads);
-        const alexToo = { ...fromOwner, id: "message-owner-steer" };
-        yield* reply(world({ messages: [fromLinked(), alexToo, answer(text)] }).threads);
-        assert.deepStrictEqual(
-          pushed.map((sent) => sent.whole),
-          [true, undefined],
-        );
-      }),
-      (linkedReply) => Effect.sync(() => void pushed.push(linkedReply)),
-    );
-  });
-
-  // Regression for #215
   it.effect(
-    "#215 gives the Bot's own worker, here or on a linked machine, its written answer once",
+    "#215 sends the Bot's own worker, here or on a linked machine, none of its closing text",
     () => {
-      const text = "Use the second box.";
-      const sentIt = (threadId: ThreadId, environmentId?: EnvironmentId) => ({
-        toolCalls: [
-          {
-            toolName: "t3_thread_send",
-            input: { threadId, environmentId, message: "Second box, please." },
-          },
-        ],
-      });
-      const here = [fromBot(worker), answer(text)];
-      const there = [fromLinked(), answer(text)];
       const pushed: Array<NukoLinkedBotReply> = [];
       return withLinkedSender(
         Effect.gen(function* () {
-          const local = world({ messages: here });
-          yield* reply(local.threads);
-          yield* reply(local.threads);
-          assert.deepStrictEqual(
-            local.sent.map((send) => [send.threadId, send.text]),
-            [[worker, `SH Example Health's answer to your message:\n\n${text}`]],
-          );
-          yield* reply(world({ messages: there }).threads);
-          assert.deepStrictEqual(
-            pushed.map((sent) => [sent.threadId, sent.text, sent.whole]),
-            [[macThread, `SH Example Health's answer to your message:\n\n${text}`, true]],
-          );
-
-          const alreadySent = world({ messages: here, ...sentIt(worker) });
-          yield* reply(alreadySent.threads);
-          const unwritten = world({ messages: [fromBot(worker)] });
-          yield* reply(unwritten.threads);
-          const forAlex = world({
-            messages: [fromOwner, fromBot(worker, { id: "message-steer" }), answer("Filed, Alex.")],
-          });
-          yield* reply(forAlex.threads);
-          assert.deepStrictEqual([...alreadySent.sent, ...unwritten.sent, ...forAlex.sent], []);
-          yield* reply(world({ messages: there, ...sentIt(macThread, mac) }).threads);
-          const shared = "**Launch film:** Use the second box.\n\n- Alex, your account is ready.";
-          for (const other of [
-            { ...fromOwner, id: "message-owner-steer" },
-            fromBot(chief, { id: "message-chief-steer" }),
+          const alex = { ...fromOwner, id: "message-owner-steer" };
+          for (const text of [
+            "Use the second box.",
+            "**A worker:** Use the second box.\n\nAlex, your account is ready.",
           ])
-            yield* reply(world({ messages: [fromLinked(), other, answer(shared)] }).threads);
-          yield* reply(world({ messages: [fromLinked()] }).threads);
-          assert.strictEqual(pushed.length, 1);
+            for (const others of [[], [alex]]) {
+              const local = world({ messages: [fromBot(worker), ...others, answer(text)] });
+              yield* reply(local.threads);
+              assert.deepStrictEqual(local.sent, []);
+              yield* reply(world({ messages: [fromLinked(), ...others, answer(text)] }).threads);
+            }
+          assert.deepStrictEqual(pushed, []);
         }),
         (linkedReply) => Effect.sync(() => void pushed.push(linkedReply)),
         macThread,
