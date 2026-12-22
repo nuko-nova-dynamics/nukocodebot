@@ -131,6 +131,8 @@ export function NeedsYouRow(props: {
   // A worker's approval opens the worker, where every choice the request offers is shown, and a
   // worker's wait opens the worker, which says what to do.
   const inPlace = nukoDecidesInPlace(props.item);
+  const [everOpen, setEverOpen] = useState(props.open);
+  if (props.open && !everOpen) setEverOpen(true);
   const opens = (kind === "approval" || kind === "action") && worker !== null ? worker : bot;
   return (
     <View>
@@ -161,7 +163,7 @@ export function NeedsYouRow(props: {
             {inPlace && props.open && kind === "question" ? null : (
               <Text
                 className={cn("text-xs", appearance.mutedForegroundClassName)}
-                numberOfLines={3}
+                numberOfLines={props.open ? undefined : 3}
               >
                 {detail}
                 {props.item.machine === undefined ? null : ` · ${props.item.machine}`}
@@ -173,8 +175,10 @@ export function NeedsYouRow(props: {
           </Text>
         </View>
       </RowPressable>
-      {inPlace && props.open ? (
-        <NukoDecision item={props.item} onOpen={() => props.onSelect(opens)} />
+      {inPlace && everOpen ? (
+        <View className={props.open ? undefined : "hidden"}>
+          <NukoDecision item={props.item} onOpen={() => props.onSelect(opens)} />
+        </View>
       ) : null}
       <DismissMessageAction item={props.item} pane={props.pane} />
     </View>
