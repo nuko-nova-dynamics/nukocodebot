@@ -145,7 +145,10 @@ vi.mock("expo-video", () => ({
   useVideoPlayer: () => audio.video,
   VideoView: () => null,
 }));
-vi.mock("../components/VideoThumbnailImage", () => ({ VideoThumbnailImage: () => null }));
+vi.mock("../components/VideoThumbnailImage", () => ({
+  VideoThumbnailImage: () => null,
+  useNukoPosterState: () => "idle", // nuko:
+}));
 vi.mock("../features/nuko/rsi/NukoUsageReviewSheet", () => ({ NukoUsageReviewSheet: () => null }));
 vi.mock("../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
 vi.mock("../components/MediaActionsMenu", () => ({
