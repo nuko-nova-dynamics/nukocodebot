@@ -33,6 +33,7 @@ import { useBotAvatarReaction } from "../../bots/useBotAvatarReaction";
 import { useBotFidget, useBotPressGreet } from "../../bots/useBotFidget";
 import { NukoBotRowTime } from "../chat/NukoChatTime";
 import { type NukoBotRowMark, type NukoBotRowView, nukoBotRowView } from "./botHomeView";
+import { useNukoLayout } from "../layout/nukoLayout";
 import type { NukoRosterMenu, NukoSectionMenu } from "./useNukoBotRoster";
 
 type Pane = "screen" | "sidebar";
@@ -331,11 +332,17 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
   const failedText = useFailedWorkersText(view.unseenFailedWorkers);
   const previewText = usePreviewText(view);
   const doing = useDoingText(props.row);
+  const botsFirst = useNukoLayout().layout === "conversations";
+  const work = botsFirst && view.mark === null ? (props.row.nuko?.working ?? []) : [];
   const title = bot.botConfig?.title;
   // At the largest text sizes the name needs the whole line; the title stays in the label.
   const showsTitle = useWindowDimensions().fontScale < LARGE_TEXT_SCALE;
   const hasDetailLine =
-    markText !== null || failedText !== null || previewText !== null || view.unread;
+    markText !== null ||
+    failedText !== null ||
+    previewText !== null ||
+    view.unread ||
+    work.length > 0;
   // The row shows the chat's newest line; what a working Bot does is read after it.
   const label = [
     bot.title,
@@ -376,7 +383,14 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
             sidebar && "px-3",
           )}
         >
-          <NukoAvatarPlate bot={bot} status={props.row.status} size={48} fidget greet={greeting} />
+          <NukoAvatarPlate
+            bot={bot}
+            status={props.row.status}
+            size={48}
+            fidget
+            greet={greeting}
+            live={work.length > 0}
+          />
           <View className="min-w-0 flex-1 gap-0.5">
             <View className="flex-row items-baseline gap-2">
               <Text
@@ -438,17 +452,29 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
                   threadRef={scopeThreadRef(bot.environmentId, bot.id)}
                   className={appearance.mutedForegroundClassName}
                 />
-                <Text
-                  className={cn(
-                    "min-w-0 flex-1 text-sm",
-                    view.unread
-                      ? appearance.foregroundClassName
-                      : appearance.mutedForegroundClassName,
-                  )}
-                  numberOfLines={1}
-                >
-                  {previewText ?? ""}
-                </Text>
+                {work.length === 0 ? (
+                  <Text
+                    className={cn(
+                      "min-w-0 flex-1 text-sm",
+                      view.unread
+                        ? appearance.foregroundClassName
+                        : appearance.mutedForegroundClassName,
+                    )}
+                    numberOfLines={1}
+                  >
+                    {previewText ?? ""}
+                  </Text>
+                ) : (
+                  <Text
+                    className={cn("min-w-0 flex-1 text-sm", appearance.foregroundClassName)}
+                    numberOfLines={1}
+                  >
+                    <Text className="font-t3-medium text-sm text-adaptive-emerald-700-300">
+                      {gt({ context: "a Bot's row: it has work running now" })`Working on`}
+                    </Text>
+                    {` ${work[0]!}`}
+                  </Text>
+                )}
                 {view.unread ? (
                   <View className="size-2.5 shrink-0 rounded-full bg-primary" />
                 ) : null}

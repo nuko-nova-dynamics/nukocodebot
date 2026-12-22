@@ -6,7 +6,7 @@ import { useUniwindTheme } from "../../../lib/useUniwindTheme";
 import { nukoTintedBubble } from "./bubbleTint";
 import { EASE_OUT } from "../home/settle";
 
-const SAID = FadeInDown.duration(260).easing(EASE_OUT).reduceMotion(ReduceMotion.System);
+const SAID = FadeInDown.delay(180).duration(260).easing(EASE_OUT).reduceMotion(ReduceMotion.System);
 
 export function NukoOwnBubble(props: {
   readonly bot: Parameters<typeof nukoTintedBubble>[0];

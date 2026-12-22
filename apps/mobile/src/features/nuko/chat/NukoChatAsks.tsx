@@ -25,8 +25,16 @@ import { askKey, useBotDesk } from "./useBotDesk";
 type Shell = EnvironmentThreadShell;
 type Item = DeskItem<Shell>;
 
-const ARRIVE = FadeInDown.duration(300).easing(EASE_OUT).reduceMotion(ReduceMotion.System);
-const LEAVE = FadeOut.duration(140).reduceMotion(ReduceMotion.System);
+const ARRIVE = FadeInDown.delay(90)
+  .duration(300)
+  .easing(EASE_OUT)
+  .reduceMotion(ReduceMotion.System);
+const FOLLOW = FadeInDown.delay(420)
+  .duration(320)
+  .easing(EASE_OUT)
+  .reduceMotion(ReduceMotion.System);
+const HOLD_MS = 340;
+const LEAVE = FadeOut.duration(80).reduceMotion(ReduceMotion.System);
 
 interface Said {
   readonly key: string;
@@ -167,7 +175,7 @@ function NextBot(props: { readonly item: Item; readonly onOpen: (thread: Shell) 
   const { bot } = props.item;
   const statement = useDecisionStatement(props.item);
   return (
-    <Animated.View layout={SETTLE} entering={ARRIVE} className="mt-3 mb-1 items-center">
+    <Animated.View layout={SETTLE} entering={FOLLOW} className="mt-3 mb-1 items-center">
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={gt({
@@ -207,10 +215,11 @@ export function NukoChatAsks(props: { readonly botRef: ScopedThreadRef }) {
   const navigation = useNavigation();
   const { bot, asks, failures, next } = useBotDesk(props.botRef);
   const [said, setSaid] = useState<ReadonlyArray<Said>>([]);
+  const [held, setHeld] = useState<Item | null>(null);
   if (bot === null) return null;
   const answered = new Set(said.map((entry) => entry.key));
   const waiting = asks.filter((item) => !answered.has(askKey(item)));
-  const open = waiting[0];
+  const open = held ?? waiting[0];
   const push = (thread: Shell) =>
     navigation.dispatch(
       StackActions.push("Thread", { environmentId: thread.environmentId, threadId: thread.id }),
@@ -237,7 +246,11 @@ export function NukoChatAsks(props: { readonly botRef: ScopedThreadRef }) {
           item={open}
           onOpen={push}
           onAnswer={(about, answer) => {
-            setSaid((current) => [...current, { key: askKey(open), about, answer }]);
+            setHeld(open);
+            setTimeout(() => {
+              setSaid((current) => [...current, { key: askKey(open), about, answer }]);
+              setHeld(null);
+            }, HOLD_MS);
             AccessibilityInfo.announceForAccessibility(answer);
           }}
         />

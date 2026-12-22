@@ -8,6 +8,7 @@ export interface NukoHomeBotInfo {
   /** Its depth in the reporting tree. */
   readonly depth: number;
   readonly failedWorkers: number;
+  readonly working: ReadonlyArray<string>;
 }
 
 /** Bots in reporting-tree order, and each one's depth. */
@@ -16,11 +17,16 @@ export function nukoHomeBots(groups: BotGroups<EnvironmentThreadShell>) {
   const depthOf = new Map(tree.map((entry) => [entry.bot, entry.depth] as const));
   return {
     bots: tree.map((entry) => entry.bot),
-    info: (bot: EnvironmentThreadShell): NukoHomeBotInfo => ({
-      depth: depthOf.get(bot) ?? 0,
-      failedWorkers: nukoEndedWorkers(
-        botWorkersBoard(groups, scopedThreadKey(scopeThreadRef(bot.environmentId, bot.id))).done,
-      ).failed.length,
-    }),
+    info: (bot: EnvironmentThreadShell): NukoHomeBotInfo => {
+      const board = botWorkersBoard(
+        groups,
+        scopedThreadKey(scopeThreadRef(bot.environmentId, bot.id)),
+      );
+      return {
+        depth: depthOf.get(bot) ?? 0,
+        failedWorkers: nukoEndedWorkers(board.done).failed.length,
+        working: board.working.map((worker) => worker.title),
+      };
+    },
   };
 }
