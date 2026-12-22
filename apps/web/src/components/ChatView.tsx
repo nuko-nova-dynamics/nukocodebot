@@ -6,6 +6,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { BotWorkerRequests } from "./bot/BotWorkerRequests";
+import { NukoChatDesk, useNukoChatDeskCount } from "~/nuko/desk/NukoChatDesk"; // nuko:
 import {
   NukoApprovalLapses,
   useNukoApprovalLapseCount,
@@ -1383,6 +1384,7 @@ export default function ChatView(props: ChatViewProps) {
     return labels;
   })();
   const activeThreadRef = useActiveThreadRef(activeThread);
+  const nukoDeskCount = useNukoChatDeskCount(activeThreadRef); // nuko: a worker's question or a routine's approval
   const nukoLapseCount = useNukoApprovalLapseCount(activeThreadRef); // nuko:
   const activeThreadKey = activeThreadRef ? scopedThreadKey(activeThreadRef) : null;
   const botWorkerRequests = useAtomValue(
@@ -4144,6 +4146,7 @@ export default function ChatView(props: ChatViewProps) {
   // its lifecycle status, guest messages awaiting you, then your queued messages.
   const timelineFooter =
     botWorkerRequests.length === 0 &&
+    nukoDeskCount === 0 && // nuko: these wait at the end of the chat
     nukoLapseCount === 0 && // nuko:
     !hasThreadNow &&
     threadStatusLine === null &&
@@ -4165,6 +4168,7 @@ export default function ChatView(props: ChatViewProps) {
         ) : null}
         <BotWorkerRequests requests={botWorkerRequests} />
         <NukoApprovalLapses threadRef={activeThreadRef} /> {/* nuko: */}
+        <NukoChatDesk chat={activeThreadRef} /> {/* nuko: */}
         {hasQueuedTurns ? queuedRunsControl : null}
         {missingWorkspace !== null && activeThreadRef !== null ? (
           <MissingWorkspaceWarning

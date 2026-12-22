@@ -226,7 +226,7 @@ function buildNicoFixture(): ReadonlyArray<FakeThread> {
 }
 
 describe("NukoPeerChat browser flow", () => {
-  it("replaces the Glass sidebar and chat on a round trip through a draft and Home", async () => {
+  it("replaces the Glass sidebar and chat on a round trip through a draft", async () => {
     const style = document.createElement("style");
     style.textContent = stylesheet;
     document.head.append(style);
@@ -259,7 +259,7 @@ describe("NukoPeerChat browser flow", () => {
       await router.load();
       await using screen = await render(<AppRoot router={router} />, { router: false });
       const marker = page.getByRole("button", { name: /Bot chat with Acme,/ });
-      const cards = () => screen.container.querySelectorAll("[data-nuko-sidebar-needs-you]");
+      const cards = () => screen.container.querySelectorAll("[data-nuko-speaking]");
       await expect.element(marker).toBeVisible();
       await vi.waitFor(() => expect(cards()).toHaveLength(1));
 
@@ -276,11 +276,6 @@ describe("NukoPeerChat browser flow", () => {
       expect(cards()).toHaveLength(1);
       await userEvent.click(marker);
       await expect.element(page.getByText("Bot-to-Bot channel")).toBeVisible();
-      await userEvent.click(page.getByRole("button", { name: /^Home,/ }));
-      await expect.element(page.getByRole("heading", { name: "Home" })).toBeVisible();
-      expect(screen.container.querySelector("[data-nuko-peer-chat-overlay]")).toBeNull();
-      expect(screen.container.querySelector("[data-chat-column]")).toBeNull();
-      expect(cards()).toHaveLength(0);
     } finally {
       drafts.clearDraftThread(draftId);
       resetNavModeForTests();

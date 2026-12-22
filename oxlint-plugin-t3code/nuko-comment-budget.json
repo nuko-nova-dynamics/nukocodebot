@@ -817,7 +817,7 @@
   "apps/web/src/nuko/layout/BotsSidebarSections.tsx": 4,
   "apps/web/src/nuko/layout/botTurnFold.logic.test.ts": 4,
   "apps/web/src/nuko/layout/botTurnFold.logic.ts": 11,
-  "apps/web/src/nuko/layout/ConversationsLayout.browser.test.tsx": 48,
+  "apps/web/src/nuko/layout/ConversationsLayout.browser.test.tsx": 29,
   "apps/web/src/nuko/layout/ConversationsSidebar.tsx": 7,
   "apps/web/src/nuko/layout/ConversationsTabBar.tsx": 6,
   "apps/web/src/nuko/layout/decisionCard.ts": 1,
