@@ -612,6 +612,22 @@ const toolWorld = (isBot: boolean, messages: ReadonlyArray<object> = []) => {
 };
 
 // Codex round 19: a silent pre-compaction flush turn posted a card, and the card alerted the phone.
+it.effect("a card says it is held until its chief passes it on to Alex", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const { questionId } = yield* chat.ask({
+      botThreadId: botId,
+      question,
+      options,
+      runId: null,
+      chiefReviewBotId: ThreadId.make("bot-chief"),
+    });
+    assert.isTrue((yield* chat.questionState(questionId))?.held);
+    yield* chat.escalateToOwner(questionId);
+    assert.isUndefined((yield* chat.questionState(questionId))?.held);
+  }).pipe(Effect.provide(chatLayer())),
+);
+
 it.effect("t3_bot_ask posts no card during a silent pre-compaction flush", () =>
   Effect.gen(function* () {
     const chat = yield* NukoBotChat.NukoBotChat;

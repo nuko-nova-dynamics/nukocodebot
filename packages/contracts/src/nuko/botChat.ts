@@ -368,6 +368,7 @@ export const NukoBotQuestion = Schema.Struct({
   answeredAt: Schema.NullOr(IsoDateTime),
   /** Null while the card is open. */
   delivery: Schema.NullOr(NukoBotQuestionDelivery),
+  held: Schema.optional(Schema.Boolean),
   /**
    * For older apps: draw the card above the composer. Also true for a card they cannot draw in
    * the chat (multiple choice, or more than 4 options).

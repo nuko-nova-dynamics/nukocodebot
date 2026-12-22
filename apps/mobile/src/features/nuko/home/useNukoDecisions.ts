@@ -2,7 +2,6 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   createNukoBotsWorkerRequestsAtom,
-  type NukoBotQuestionsWaiting,
   nukoLinkedWorkerApprovalItems,
   nukoNeedsYou,
   type NukoNeedsYouItem,
@@ -33,7 +32,6 @@ const environmentsKey = (groups: BotGroups<Shell>) =>
 export function useNukoNeedsYouItems(): {
   readonly groups: BotGroups<Shell>;
   readonly shells: ReadonlyArray<Shell>;
-  readonly questionsWaiting: ReadonlyArray<NukoBotQuestionsWaiting>;
   readonly items: ReadonlyArray<NukoNeedsYouItem<Shell>>;
 } {
   const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
@@ -54,7 +52,6 @@ export function useNukoNeedsYouItems(): {
   return {
     groups,
     shells,
-    questionsWaiting,
     items: nukoNeedsYou(
       groups,
       approvals,
@@ -68,9 +65,8 @@ export function useNukoDecisions(): {
   readonly groups: BotGroups<Shell>;
   readonly shellByKey: ReadonlyMap<string, Shell>;
   readonly queue: ReadonlyArray<DeskItem<Shell>>;
-  readonly questionsWaiting: ReadonlyArray<NukoBotQuestionsWaiting>;
 } {
-  const { groups, shells, items, questionsWaiting } = useNukoNeedsYouItems();
+  const { groups, shells, items } = useNukoNeedsYouItems();
   const proposals = useAtomValue(proposalsWaitingAtom(environmentsKey(groups)));
   const shellByKey = new Map(
     shells.map(
@@ -82,5 +78,5 @@ export function useNukoDecisions(): {
     groups,
     shellByKey,
   });
-  return { groups, shellByKey, queue, questionsWaiting };
+  return { groups, shellByKey, queue };
 }

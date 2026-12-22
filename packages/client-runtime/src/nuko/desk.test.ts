@@ -1,5 +1,5 @@
 import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
-import type { NukoBotQuestionsWaiting, NukoNeedsYouItem } from "./botChain.ts";
+import type { NukoNeedsYouItem } from "./botChain.ts";
 import type { EnvironmentThreadShell } from "../state/models.ts";
 import { groupBots } from "../state/threadGrouping.ts";
 import {
@@ -239,17 +239,22 @@ describe("buildDeskQueue with a linked worker's shell", () => {
   });
 });
 
-it("shows the owner only the cards the server counts for them", () => {
+it("shows the owner every open or failed card but the ones the server still holds", () => {
   const card = (questionId: string, extra: object = {}) =>
     ({ questionId, status: "open", delivery: null, ...extra }) as unknown as NukoBotQuestion;
-  const counted = (count: number, newest: string) =>
-    ({ count, failed: 0, newest: { questionId: newest } }) as unknown as NukoBotQuestionsWaiting;
-  const cards = [card("a"), card("b"), card("c", { status: "answered", closed: { by: "bot" } })];
-  const shown = (waiting: NukoBotQuestionsWaiting | undefined) =>
-    deskCardsForOwner(cards, waiting).map(({ questionId }) => questionId);
-  expect(shown(counted(2, "b"))).toEqual(["a", "b"]);
-  expect(shown(counted(1, "b"))).toEqual(["b"]);
-  expect(shown(undefined)).toEqual([]);
+  const cards = [
+    card("older"),
+    card("chief reads it", { held: true }),
+    card("newer"),
+    card("lost", { status: "answered", delivery: "failed" }),
+    card("done", { status: "answered", delivery: "delivered" }),
+    card("closed", { status: "answered", delivery: "delivered", closed: { by: "bot" } }),
+  ];
+  expect(deskCardsForOwner(cards).map(({ questionId }) => questionId)).toEqual([
+    "older",
+    "newer",
+    "lost",
+  ]);
 });
 
 it("leaves a worker's approval to its Bot's chat, unless the worker is on another machine", () => {

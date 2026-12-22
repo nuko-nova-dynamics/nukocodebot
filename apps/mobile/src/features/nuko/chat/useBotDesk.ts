@@ -49,7 +49,7 @@ export interface BotDesk {
 }
 
 export function useBotDesk(botRef: ScopedThreadRef): BotDesk {
-  const { groups, shellByKey, queue, questionsWaiting } = useNukoDecisions();
+  const { groups, shellByKey, queue } = useNukoDecisions();
   const requests = useAtomValue(botWorkerRequestsAtom(botRef));
   const chat = useEnvironmentQuery(
     botChatEnvironment.live({
@@ -108,10 +108,7 @@ export function useBotDesk(botRef: ScopedThreadRef): BotDesk {
       item.worker.environmentId !== botRef.environmentId &&
       !requests.some(({ approval }) => approval.requestId === item.requestId),
   );
-  const counted = questionsWaiting.find(
-    (entry) => entry.threadId === botRef.threadId && entry.environmentId === botRef.environmentId,
-  );
-  const questions = deskCardsForOwner(chat?.questions ?? [], counted).map((card): Item => ({
+  const questions = deskCardsForOwner(chat?.questions ?? []).map((card): Item => ({
     key: `question:${card.questionId}`,
     bot,
     worker: null,
