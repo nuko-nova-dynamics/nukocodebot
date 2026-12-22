@@ -15,6 +15,7 @@ import {
   type EngineName,
   guardSecrets,
   invalidateTurnRecallCache,
+  matchTimestampMs,
   type MemoryEngine,
   mergeRecalls,
   type RecallResult,
@@ -59,6 +60,7 @@ import {
   resolveForgetQuote,
   sourceScopeCoveredByTarget,
 } from "./scope.ts";
+import { rankAcrossBanks } from "./recallRanking.ts";
 import { restoreRetiredObservations } from "./retiredObservations.ts";
 import { holdsSecret } from "./secrets.ts";
 import { honchoEngine } from "./honcho.ts";
@@ -173,6 +175,8 @@ export interface BotMemoryRecallOptions {
   readonly includeControlSuppressed?: boolean | undefined;
 }
 
+const NAMES_A_DAY =
+  /\b(?:\d{4}-\d{2}-\d{2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? \d{1,2})\b/u;
 const DEFAULT_RECALL_LIMIT = 25;
 const MAX_RECALL_LIMIT = 50;
 const DEFAULT_RECALL_MAX_CHARS = 12_000;
@@ -465,26 +469,32 @@ export function make(
         ),
       );
     };
+    const groups = recalls.flatMap((recall) =>
+      recall.groups.map((group) =>
+        group.map(({ stalenessWitness, ...match }) => {
+          if (stalenessWitness === undefined || match.stale === "ended") return match;
+          // A wall-clock adjustment must not promote already-observed stale evidence.
+          const stale = staleness(stalenessWitness, settledAt) ?? match.stale;
+          return stale === match.stale
+            ? match
+            : {
+                ...match,
+                stale,
+                ...(stale === "ended" && match.endedAt === undefined && match.expiresAt != null
+                  ? { endedAt: match.expiresAt }
+                  : {}),
+              };
+        }),
+      ),
+    );
     const merged = mergeRecalls(
-      recalls.map((recall) => ({
-        ...recall,
-        groups: recall.groups.map((group) =>
-          group.map(({ stalenessWitness, ...match }) => {
-            if (stalenessWitness === undefined || match.stale === "ended") return match;
-            // A wall-clock adjustment must not promote already-observed stale evidence.
-            const stale = staleness(stalenessWitness, settledAt) ?? match.stale;
-            return stale === match.stale
-              ? match
-              : {
-                  ...match,
-                  stale,
-                  ...(stale === "ended" && match.endedAt === undefined && match.expiresAt != null
-                    ? { endedAt: match.expiresAt }
-                    : {}),
-                };
-          }),
-        ),
-      })),
+      [
+        {
+          groups: [rankAcrossBanks(groups, query)],
+          unavailable: recalls.flatMap(({ unavailable }) => unavailable),
+          down: recalls.every(({ down }) => down),
+        },
+      ],
       "all",
       isVisible,
       settledAt,
@@ -492,10 +502,10 @@ export function make(
     const annotated = merged.matches.map(
       ({
         validFrom: _validFrom,
-        reportedAt: _reportedAt,
+        reportedAt,
         expiresAt: _expiresAt,
         endedAt: _endedAt,
-        observedAt: _observedAt,
+        observedAt,
         ...match
       }: (typeof merged.matches)[number] & {
         readonly endedAt?: number | undefined;
@@ -506,8 +516,12 @@ export function make(
         const matchScope = evalResult.status === "unscoped" ? parsed.scope : evalResult.scope;
         const matchSource =
           evalResult.status === "unscoped" ? parsed.source : (evalResult.source ?? parsed.source);
+        const saidAt = matchTimestampMs({ reportedAt, observedAt });
         return {
           ...match,
+          ...(saidAt === undefined || NAMES_A_DAY.test(match.text)
+            ? {}
+            : { said: DateTime.formatIsoDateUtc(DateTime.makeUnsafe(saidAt)) }),
           ...(matchScope === undefined ? {} : { scope: matchScope }),
           ...(matchSource === undefined ? {} : { source: matchSource }),
           ...(evalResult.status === "out_of_scope" ? { applicable: false } : {}),
