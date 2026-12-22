@@ -139,6 +139,7 @@ import {
 } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { nukoBotComposerPlaceholder } from "~/nuko/botUi/NukoBotChat"; // nuko:
 import { nukoQuestionPlaceholder } from "~/nuko/botUi/NukoQuestionCard"; // nuko:
+import { isLateKey } from "~/nuko/lateClick"; // nuko:
 import {
   getNukoAnswerChoice,
   nukoNotifyComposerTyping,
@@ -1652,6 +1653,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? "queue" // nuko: Send answers the card; Steer stays the alternate action
       : settings.followUpBehavior;
   const activePendingUserInput = pendingUserInputs[0] ?? null;
+  // nuko: what Send answers: this part of a worker's question, or the Bot question the text is for
+  const nukoRequestSendAnswers = activePendingUserInput
+    ? `${activePendingUserInput.requestId}:${activePendingProgress?.questionIndex ?? 0}`
+    : composerDraft.nukoAnswer?.kind === "question"
+      ? composerDraft.nukoAnswer.questionId
+      : undefined;
   const isChoiceOnlyPendingQuestion =
     activePendingProgress?.activeQuestion?.allowCustomAnswer === false;
   const showComposerTopDrawer = pendingUserInputs.length > 0;
@@ -3213,6 +3220,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       if (!intent) return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (isLateKey(event, composerFormRef.current)) return; // nuko: it answered another part
       submitComposer(
         undefined,
         resolveComposerDispatchMode({
@@ -3393,6 +3401,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       readComposerSnapshot,
       applyPromptReplacement,
       submitComposer: (submitEvent, mode, intent) =>
+        isLateKey(event, composerFormRef.current) || // nuko: it answered another part or request
         submitComposer(submitEvent, mode, intent, {
           fromShortcut: true,
           ctrlEnter:
@@ -5060,6 +5069,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerForm = (
     <form
       ref={composerFormRef}
+      data-nuko-request={nukoRequestSendAnswers} // nuko:
       onSubmit={submitComposerStable}
       onKeyDown={(event) => {
         if (

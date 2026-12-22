@@ -1946,7 +1946,12 @@ function WorkflowPauseCard({
           </>
         }
         action={
-          <Button size="compact" disabled={disabled} onClick={onResume}>
+          <Button
+            size="compact"
+            data-nuko-request={`resume:${run.runId}`} // nuko:
+            disabled={disabled}
+            onClick={onResume}
+          >
             <T>Resume</T>
           </Button>
         }
@@ -2076,7 +2081,10 @@ function WorkflowQuestionCard({
           ))}
         </div>
       )}
-      <div className="mt-2.5 flex flex-wrap items-start gap-2">
+      <div
+        className="mt-2.5 flex flex-wrap items-start gap-2"
+        data-nuko-request={draftKey} // nuko:
+      >
         {view.choices.map((choice, index) => (
           <div key={choice.value} className="flex flex-col items-start gap-1">
             <Button

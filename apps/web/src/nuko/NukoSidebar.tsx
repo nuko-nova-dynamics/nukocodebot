@@ -33,6 +33,7 @@ import { Button } from "~/components/ui/button";
 import { useEnvironmentScope, usePreparedConnection } from "~/state/session";
 import { botWorkerRequestsAtom, environmentThreadShells, threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { useAnswerApproval } from "~/nuko/useAnswerApproval";
 import { environmentAtomList, environmentIdsKey } from "~/state/environmentAtomList";
 import { cn } from "~/lib/utils";
 import { botChatEnvironment } from "./botUi/state";
@@ -126,19 +127,16 @@ function AnswerApproval(props: { approval: NonNullable<NukoNeedsYouItem<unknown>
     useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope) &&
     connected &&
     props.approval.live;
-  const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
+  const respond = useAnswerApproval(thread, requestId);
   const [responding, setResponding] = useState(false);
   const answer = async (decision: ProviderApprovalDecision) => {
     if (!canRespond || responding) return;
     setResponding(true);
-    await respond({
-      environmentId: thread.environmentId,
-      input: { threadId: thread.threadId, requestId, decision },
-    });
+    await respond(decision);
     setResponding(false);
   };
   return (
-    <div className="flex flex-wrap gap-1.5 ps-8 pe-2 pb-1.5">
+    <div className="flex flex-wrap gap-1.5 ps-8 pe-2 pb-1.5" data-nuko-request={requestId}>
       {props.approval.yes ? (
         <Button
           size="compact"
@@ -194,6 +192,7 @@ function DismissQuestionButton(props: { bot: EnvironmentThreadShell; questionId:
         context: "button: dismiss a question card from the Needs you list",
       })`Dismiss question from ${{ name: bot.title }}`}
       title={gt({ context: "button: remove an item from the Needs you list" })`Dismiss`}
+      data-nuko-request={questionId}
       disabled={!canDismiss || busy}
       onClick={() => {
         setBusy(true);
@@ -230,6 +229,7 @@ function DismissMessageButton(props: { item: NukoNeedsYouItem<EnvironmentThreadS
         context: "button: dismiss a Bot's message from the Needs you list",
       })`Dismiss message from ${{ name: bot.title }}`}
       title={gt({ context: "button: remove an item from the Needs you list" })`Dismiss`}
+      data-nuko-request={`message:${bot.id}:${props.item.since}`}
       disabled={busy}
       onClick={() => {
         setBusy(true);

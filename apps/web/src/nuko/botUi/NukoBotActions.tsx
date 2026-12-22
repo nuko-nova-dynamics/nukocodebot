@@ -333,6 +333,7 @@ function ProposalCard(props: {
     <div
       role="group"
       aria-label={gt`Suggestion from ${{ name: props.botName }}`}
+      data-nuko-request={props.event.proposalId}
       className="flex max-w-xl min-w-0 flex-col gap-1.5 rounded-lg border border-border/70 px-3 py-2 text-xs"
     >
       <div className="flex min-w-0 items-center gap-2">
