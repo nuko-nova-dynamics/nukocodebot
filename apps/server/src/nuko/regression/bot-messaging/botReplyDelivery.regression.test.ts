@@ -867,9 +867,9 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
     );
   });
 
-  // Regression for #214
+  // Regression for #215
   it.effect(
-    "#214 gives the Bot's own worker, here or on a linked machine, its written answer once",
+    "#215 gives the Bot's own worker, here or on a linked machine, its written answer once",
     () => {
       const text = "Use the second box.";
       const sentIt = (threadId: ThreadId, environmentId?: EnvironmentId) => ({
