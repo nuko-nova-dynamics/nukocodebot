@@ -1,4 +1,5 @@
 import { finishedLaunch as launchMarker } from "../nuko/autoSettle/dbGuards.ts"; // nuko:
+import { nukoRefusesAutoReply } from "../nuko/botChat/autoReplyGuard.ts"; // nuko:
 import { nukoPlanThreadProjectMove } from "../nuko/threadProjectMove/plan.ts"; // nuko:
 import { nukoIsBot, type NukoBotGroupMeta, type NukoBotTurn } from "@t3tools/contracts"; // nuko:
 import {
@@ -5761,6 +5762,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     origin: "direct" | "side-chat" | "auto-settle" = "direct",
+    nukoSettledBySweep = false, // nuko:
   ) {
     const thread = yield* projectionStore.getThread(command.threadId).pipe(
       Effect.mapError(
@@ -6591,6 +6593,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...thread,
             settledOverride: "settled",
             settledAt: alreadySettled ? thread.settledAt : (command.settledAt ?? now),
+            nukoSettledBySweep: nukoSettledBySweep || undefined, // nuko:
             // Settled threads refuse recovery, so an armed resume would stay hidden until un-settled.
             limitRecovery: thread.limitRecovery
               ? { ...thread.limitRecovery, autoResume: false, snooze: false }
@@ -9274,23 +9277,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
     }
-    // nuko: Automatic Bot replies ("<Bot>'s answer to your message") must never wake or unsettle
-    // an already-settled/archived thread, nor the sending Bot's own worker unless the whole answer
-    // is for it, checked under lock.
+    // nuko: Automatic Bot replies ("<Bot>'s answer to your message") must never wake or unsettle a
+    // thread closed on purpose, nor the sending Bot's own worker unless the whole answer is for it,
+    // checked under lock.
     if (command.nukoAutoBotReply === true) {
       const senderBotId = command.senderThreadId ?? command.linkedSender?.threadId;
-      const ownedBySenderBot =
-        senderBotId !== undefined &&
-        command.nukoWholeReply !== true &&
-        !nukoIsBot(projection.thread) &&
-        (projection.thread.groupedUnderThreadId === senderBotId ||
-          projection.thread.linkOrigin?.nukoBotThreadId === senderBotId);
-      if (
-        projection.thread.settledOverride === "settled" ||
-        projection.thread.settledAt != null ||
-        projection.thread.archivedAt != null ||
-        ownedBySenderBot
-      ) {
+      const whole = command.nukoWholeReply === true;
+      if (nukoRefusesAutoReply(projection.thread, { senderBotId, whole })) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -20080,6 +20073,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           events,
           effects,
           "auto-settle",
+          command.strictAutoSettle === true, // nuko:
         );
         break;
       }

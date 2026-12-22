@@ -956,6 +956,22 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
     },
   );
 
+  // Regression for #215
+  it.effect("#215 reaches a thread the sweep settled while its question was open", () => {
+    const { threads, sent } = world({
+      messages: [fromBot(filmThread), answer("Take the second fix.")],
+      filmSettled: true,
+      filmSettledBySweep: true,
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads);
+      assert.deepStrictEqual(
+        sent.map((send) => send.threadId),
+        [filmThread],
+      );
+    });
+  });
+
   // Regression for a87c89fef1
   it.effect(
     "a87c89fef1 sends nothing to a thread above the Bot's modes, where it would start a turn",

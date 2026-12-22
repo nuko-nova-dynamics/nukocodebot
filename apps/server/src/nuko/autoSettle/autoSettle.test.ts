@@ -140,7 +140,7 @@ describe("BotAutoSettle Tier 0", () => {
     }
   });
 
-  it("extracts last substantive report past server /compact and auto-reply ack runs", () => {
+  it("reads past server /compact, and keeps the earlier report with an unclear follow-up", () => {
     const extracted = extractLastSubstantiveReport(
       [
         {
@@ -204,8 +204,80 @@ describe("BotAutoSettle Tier 0", () => {
         },
       ],
     );
-    assert.strictEqual(extracted.substantiveCompletedAt, "2026-12-10T18:09:05.000Z");
-    assert.strictEqual(extracted.finalReportText, "PR C is merged as #593 and I've messaged Nico.");
+    assert.deepStrictEqual(extracted, {
+      substantiveCompletedAt: "2026-12-10T18:10:08.000Z",
+      finalReportText:
+        "PR C is merged as #593 and I've messaged Nico.\n\nNico's reply has nothing for this job.",
+      unclearFollowUp: true,
+    });
+  });
+
+  it("decides on what a worker wrote after its Bot's automatic answer", () => {
+    const decide = (first: string, later: string) => {
+      const run = (ordinal: number, completedAt: string) => ({
+        id: `run-${ordinal}`,
+        ordinal,
+        status: "completed",
+        completedAt,
+        userMessageId: `u${ordinal}`,
+      });
+      const said = (ordinal: number, role: "user" | "assistant", text: string) => ({
+        id: `${role === "user" ? "u" : "a"}${ordinal}`,
+        runId: `run-${ordinal}`,
+        role,
+        text,
+        createdBy: "agent",
+        creationSource: role === "user" ? "mcp" : "provider",
+      });
+      const extracted = extractLastSubstantiveReport(
+        [run(1, "2026-12-11T00:10:00.000Z"), run(2, "2026-12-11T01:00:00.000Z")],
+        [
+          said(1, "user", "Ship it"),
+          said(1, "assistant", first),
+          said(2, "user", "Nico's answer to your message:\n\nGo, merge it."),
+          said(2, "assistant", later),
+        ],
+      );
+      const at = (iso: string) =>
+        evaluateTier0(baseCandidate({ ...extracted, deliveredAt: null }), Date.parse(iso), {
+          sweepBotThreadId: BOT_A,
+        });
+      assert.strictEqual(at("2026-12-11T01:09:00.000Z").reason, "quiet_period_not_elapsed");
+      const { action, reason } = at("2026-12-11T01:11:00.000Z");
+      return [action, reason];
+    };
+    const ready = "PR #701 is ready.";
+    assert.deepStrictEqual(decide(`${ready} May I merge?`, "Merged, all good."), [
+      "settle",
+      "worker_reported_and_quiet",
+    ]);
+    for (const [later, reason] of [
+      ["Merged, but the deploy failed. Which fix do you want?", "gray:asks_something"],
+      ["Merged, but the deploy failed.", "gray:reports_a_failure"],
+      ["Merged. The deploy is still running.", "gray:still_running"],
+      ["Merged. I couldn't reach the server.", "gray:reports_a_failure"],
+      ["Thanks.", "gray:unclear_follow_up"],
+      ["It isn't merged yet.", "gray:unclear_follow_up"],
+    ] as const)
+      assert.deepStrictEqual(decide(ready, later), ["gray", reason], later);
+    assert.deepStrictEqual(decide(`${ready} May I merge?`, "Thanks."), [
+      "gray",
+      "gray:asks_something",
+    ]);
+  });
+
+  it("does not read a finished report's test counts or old failures as a failure", () => {
+    for (const finalReportText of [
+      "Merged. 40 tests passed, 0 failed.",
+      "Fixed and merged. The new tests fail on main and pass on the branch.",
+      "Released. No tests failed.",
+    ])
+      assert.strictEqual(
+        evaluateTier0(baseCandidate({ finalReportText }), NOW_MS, { sweepBotThreadId: BOT_A })
+          .action,
+        "settle",
+        finalReportText,
+      );
   });
 });
 

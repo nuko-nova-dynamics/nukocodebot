@@ -4992,6 +4992,9 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup", (it) => {
         assert.equal(yield* Ref.get(sent), 0);
         yield* replyTo(ownLinkedWorker, true);
         assert.equal(yield* Ref.get(sent), 1);
+        const settledBySweep = { nukoSettledBySweep: true };
+        yield* replyTo({ ...settledWorker, ...settledBySweep }, true);
+        assert.equal(yield* Ref.get(sent), 2);
       }),
   );
 

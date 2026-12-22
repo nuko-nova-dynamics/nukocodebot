@@ -5638,7 +5638,7 @@ it.effect(
 );
 
 // nuko: a Bot's automatic answer reaches its own worker only when it is all for that worker.
-it.effect("lets only a whole automatic answer through to the Bot's own worker", () =>
+it.effect("lets a whole automatic answer through, also to a thread the sweep settled", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const botId = ThreadId.make("thread:whole-reply-bot");
@@ -5668,11 +5668,11 @@ it.effect("lets only a whole automatic answer through to the Bot's own worker", 
       title: "Worker",
       groupedUnderThreadId: botId,
     });
-    const answer = (id: string, whole: boolean) =>
+    const answer = (id: string, whole: boolean, to = threadId) =>
       orchestrator.dispatch({
         type: "message.dispatch",
         commandId: CommandId.make(id),
-        threadId,
+        threadId: to,
         messageId: MessageId.make(id),
         text: "Nico's answer to your message:\n\nDone.",
         attachments: [],
@@ -5684,7 +5684,56 @@ it.effect("lets only a whole automatic answer through to the Bot's own worker", 
         creationSource: "mcp",
       });
     assert.isTrue(Result.isFailure(yield* Effect.result(answer("shared-answer", false))));
-    assert.isTrue(Result.isSuccess(yield* Effect.result(answer("whole-answer", true))));
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sweep = (id: string) =>
+      Effect.flatMap(projections.getThread(threadId), ({ updatedAt }) =>
+        orchestrator.dispatch({
+          type: "thread.auto-settle",
+          commandId: CommandId.make(id),
+          threadId,
+          snapshotAt: updatedAt,
+          strictAutoSettle: true,
+        }),
+      );
+    const settledAt = Effect.map(projections.getThread(threadId), (worker) => worker.settledAt);
+    yield* sweep("sweep-worker");
+    assert.isNotNull(yield* settledAt);
+    assert.isTrue(Result.isFailure(yield* Effect.result(answer("shared-after-sweep", false))));
+    yield* orchestrator.dispatch({
+      type: "thread.settle",
+      commandId: CommandId.make("settle-on-purpose"),
+      threadId,
+    });
+    assert.isTrue(Result.isFailure(yield* Effect.result(answer("whole-after-settle", true))));
+    yield* orchestrator.dispatch({
+      type: "thread.unsettle",
+      commandId: CommandId.make("reopen-worker"),
+      threadId,
+      reason: "user",
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.settle",
+      commandId: CommandId.make("settle-again"),
+      threadId,
+    });
+    assert.isTrue(Result.isFailure(yield* Effect.result(answer("whole-after-again", true))));
+    const other = ThreadId.make("thread:whole-reply-swept");
+    yield* orchestrator.dispatch({
+      ...thread,
+      commandId: CommandId.make("create-whole-reply-swept"),
+      threadId: other,
+      title: "Swept worker",
+      groupedUnderThreadId: botId,
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.auto-settle",
+      commandId: CommandId.make("sweep-other"),
+      threadId: other,
+      snapshotAt: (yield* projections.getThread(other)).updatedAt,
+      strictAutoSettle: true,
+    });
+    assert.isTrue(Result.isSuccess(yield* Effect.result(answer("whole-after-sweep", true, other))));
+    assert.isNull((yield* projections.getThread(other)).settledAt);
   }).pipe(Effect.provide(layerTest)),
 );
 

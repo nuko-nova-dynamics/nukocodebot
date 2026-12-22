@@ -36,6 +36,29 @@ const GRAY_SIGNAL_PATTERNS: ReadonlyArray<{ readonly label: string; readonly re:
   },
 ];
 
+const ASKS_SOMETHING = /\?[\s"'”’)*_`]*(?:$|\n)/u;
+const NOTHING_FAILED =
+  /\b(?:0|no|none|zero|nothing|never|without|any)\s+(?:\w+\s+){0,2}(?:fail\w*|errors?)/giu;
+const FAILED_NOW = new RegExp(
+  [
+    String.raw`\b(?:deploy(?:ment)?|build|merge|push|install|migration|publish|release|upload|update|rollback|restart|sign-?in|login|job|run|checks?|CI|suite|tests?)\s+(?:(?:has|have|is|are|still|just|also|then|now)\s+){0,2}(?:failed|failing|fails?|broke|crashed)\b(?!\s+(?:on|before|without|earlier|at\s+first|the\s+same|when|if|until|with|as|there|once|twice|and\s+(?:is|was|now)\s+fixed))`,
+    String.raw`\bstill\s+(?:fail\w*|broken|blocked)`,
+    String.raw`\b(?:I|we)\s+(?:could\s*n(?:o|['’])t|can(?:no|['’])t|was\s*n(?:o|['’])t\s+able\s+to|am\s+unable\s+to|am\s+blocked|am\s+stuck)\b`,
+    String.raw`\b(?:I|we)['’](?:m|re)\s+(?:unable\s+to|blocked|stuck)\b`,
+    String.raw`\bblocked\s+(?:on|by)\b`,
+  ].join("|"),
+  "iu",
+);
+const SAYS_DONE =
+  /(?<!\b(?:not|never|isn['’]t|aren['’]t|wasn['’]t|hasn['’]t|haven['’]t|until|once|when)\s+(?:\w+\s+){0,2})\b(?:done|finished|completed?|merged|shipped|deployed|published|released|fixed|resolved|all\s+(?:good|set|green|passed|clean))\b/iu;
+
+const openSignalOf = (report: string) =>
+  ASKS_SOMETHING.test(report)
+    ? "asks_something"
+    : FAILED_NOW.test(report.replace(NOTHING_FAILED, " "))
+      ? "reports_a_failure"
+      : undefined;
+
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
 const needsDecisionPatterns = new Map<string, RegExp>();
@@ -92,11 +115,13 @@ const isAutoBotReplyUserMessage = (message: {
 export interface SubstantiveRunExtraction {
   readonly substantiveCompletedAt: string | null;
   readonly finalReportText: string;
+  readonly unclearFollowUp?: true;
 }
 
 /**
- * Finds the last substantive (non-`/compact`, non-auto-reply-ack) completed run's timestamp and
- * assistant report text so idle compaction never hides a worker's real report or resets the quiet clock.
+ * The worker's newest report, past `/compact` runs. A turn its Bot's automatic answer started counts
+ * too. When that turn's report does not say the work is done, such as a plain "Thanks", the report
+ * before it comes along, so neither hides the other.
  */
 export const extractLastSubstantiveReport = (
   runs: ReadonlyArray<{
@@ -144,13 +169,27 @@ export const extractLastSubstantiveReport = (
     };
   }
 
+  let followUp: { readonly completedAt: string | null; readonly text: string } | undefined;
   for (const run of completedRuns) {
     const starter =
       (run.userMessageId != null ? userMsgById.get(run.userMessageId) : undefined) ??
       userMsgByRun.get(run.id);
     if (starter !== undefined && isCompactUserMessage(starter)) continue;
-    if (starter !== undefined && isAutoBotReplyUserMessage(starter)) continue;
     const texts = assistantTextByRun.get(run.id) ?? [];
+    if (starter !== undefined && isAutoBotReplyUserMessage(starter)) {
+      const text = texts.at(-1) ?? "";
+      if (followUp === undefined && SAYS_DONE.test(text))
+        return { substantiveCompletedAt: run.completedAt, finalReportText: text };
+      followUp ??= { completedAt: run.completedAt, text };
+      continue;
+    }
+    if (followUp !== undefined) {
+      return {
+        substantiveCompletedAt: followUp.completedAt,
+        finalReportText: [texts.at(-1) ?? "", followUp.text].join("\n\n").trim(),
+        unclearFollowUp: true,
+      };
+    }
     if (texts.length > 0) {
       return {
         substantiveCompletedAt: run.completedAt,
@@ -168,7 +207,15 @@ export const extractLastSubstantiveReport = (
     };
   }
 
-  // Every completed run was `/compact` or an auto-reply ack; fall back to the newest completed run.
+  if (followUp !== undefined) {
+    return {
+      substantiveCompletedAt: followUp.completedAt,
+      finalReportText: followUp.text,
+      unclearFollowUp: true,
+    };
+  }
+
+  // Every completed run was `/compact`; fall back to the newest completed run.
   const newest = completedRuns[0]!;
   const fallbackAssistant = [...messages]
     .reverse()
@@ -329,6 +376,17 @@ export const evaluateTier0 = (
         matchedSignal: pattern.label,
       };
     }
+  }
+
+  const openSignal =
+    openSignalOf(report) ?? (candidate.unclearFollowUp === true ? "unclear_follow_up" : undefined);
+  if (openSignal !== undefined) {
+    return {
+      action: "gray",
+      tier: 0,
+      reason: `gray:${openSignal}`,
+      matchedSignal: openSignal,
+    };
   }
 
   return {

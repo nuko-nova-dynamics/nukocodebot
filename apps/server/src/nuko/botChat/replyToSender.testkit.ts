@@ -16,6 +16,7 @@ import * as Schema from "effect/Schema";
 import { DispatchModeLimit } from "../../orchestration-v2/DispatchModeLimit.ts";
 import { OrchestratorThreadAboveModeLimitError } from "../../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { nukoRefusesAutoReply } from "./autoReplyGuard.ts";
 import { NukoBotReplyNotDeliveredError, nukoDeliverBotReply } from "./replyToSender.ts";
 
 export const chief = ThreadId.make("bot-nico");
@@ -48,6 +49,7 @@ const shell = (
     readonly background?: ReadonlyArray<Fake>;
     readonly groupedUnder?: ThreadId;
     readonly settled?: boolean;
+    readonly settledBySweep?: boolean;
   } = {},
 ) => ({
   id,
@@ -62,6 +64,7 @@ const shell = (
   deletedAt: null,
   settledOverride: fields.settled ? "settled" : null,
   settledAt: fields.settled ? DateTime.makeUnsafe("2026-12-10T18:00:00.000Z") : null,
+  ...(fields.settledBySweep ? { nukoSettledBySweep: true as const } : {}),
   pendingBackgroundTasks: fields.background ?? [],
   groupedUnderThreadId: fields.groupedUnder ?? null,
 });
@@ -82,6 +85,7 @@ export const world = (input: {
   /** The modes a live turn of this thread started with, which a limited send cannot steer. */
   readonly liveTurn?: { readonly threadId: ThreadId; readonly runtimeMode: RuntimeMode };
   readonly filmSettled?: boolean;
+  readonly filmSettledBySweep?: boolean;
 }) => {
   const shells = new Map([
     [chief, shell(chief, "Nico")],
@@ -101,6 +105,7 @@ export const world = (input: {
         bot: false,
         groupedUnder: chief,
         settled: input.filmSettled ?? false,
+        settledBySweep: input.filmSettledBySweep ?? false,
       }),
     ],
   ]);
@@ -175,6 +180,16 @@ export const world = (input: {
           if (limit.refused !== undefined) yield* Ref.set(limit.refused, refusal);
           return yield* refusal;
         }
+        const recipient = shells.get(send.threadId);
+        const refuses =
+          send.nukoAutoBotReply === true &&
+          recipient !== undefined &&
+          nukoRefusesAutoReply(recipient as never, {
+            senderBotId: send.senderThreadId,
+            whole: send.nukoWholeReply === true,
+          });
+        if (refuses)
+          return yield* Effect.fail({ cause: "Skipped automatic Bot reply: it is settled." });
         sent.push(send);
         return {} as never;
       }),

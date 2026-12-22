@@ -686,8 +686,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         recipient === null ||
         recipient.deletedAt != null ||
         recipient.archivedAt != null ||
-        recipient.settledOverride === "settled" ||
-        recipient.settledAt != null
+        (nothingNew && (recipient.settledOverride === "settled" || recipient.settledAt != null))
       )
         return;
       if (nothingNew && !nukoIsBot(recipient) && recipient.groupedUnderThreadId === bot.id) return;

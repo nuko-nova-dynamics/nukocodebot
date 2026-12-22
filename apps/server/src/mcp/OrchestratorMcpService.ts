@@ -1,6 +1,7 @@
 import { nukoWorkerReplyFields } from "../nuko/workerReplies.ts"; // nuko:
-import { nukoAgentText, nukoIsBot } from "@t3tools/contracts"; // nuko:
+import { nukoAgentText } from "@t3tools/contracts"; // nuko:
 import { NUKO_BOT_REPLY_NAMESPACE } from "../nuko/botChat/linkedReply.ts"; // nuko:
+import { nukoRefusesAutoReply } from "../nuko/botChat/autoReplyGuard.ts"; // nuko:
 import { nukoBotTurn, nukoIncomingBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoMessageSeenOnItems } from "../nuko/botChat/seen.ts"; // nuko:
 import { nukoHandToolsAroundLaunch } from "../nuko/botTools/handTools.ts"; // nuko:
@@ -4404,26 +4405,16 @@ const make = Effect.gen(function* () {
         yield* assertSendableThread(target.thread, parent?.thread.id);
 
         // nuko: an automatic Bot reply ("<Bot>'s answer to your message") must never wake or
-        // unsettle an already-settled/archived thread, nor the sending Bot's own linked worker
-        // unless the whole answer is for it.
+        // unsettle a thread closed on purpose, nor the sending Bot's own linked worker unless the
+        // whole answer is for it.
         const isAutoBotReply =
           input.nukoAutoBotReply === true ||
           scope.requestNamespace.startsWith(NUKO_BOT_REPLY_NAMESPACE) ||
           input.clientRequestId?.startsWith(NUKO_BOT_REPLY_NAMESPACE) === true;
         if (isAutoBotReply) {
           const senderBotId = parent?.thread.id ?? scope.client?.senderThread?.threadId;
-          const ownedBySenderBot =
-            senderBotId !== undefined &&
-            input.nukoWholeReply !== true && // nuko:
-            !nukoIsBot(target.thread) &&
-            (target.thread.groupedUnderThreadId === senderBotId ||
-              target.thread.linkOrigin?.nukoBotThreadId === senderBotId);
-          if (
-            target.thread.settledOverride === "settled" ||
-            target.thread.settledAt != null ||
-            target.thread.archivedAt != null ||
-            ownedBySenderBot
-          ) {
+          const whole = input.nukoWholeReply === true;
+          if (nukoRefusesAutoReply(target.thread, { senderBotId, whole })) {
             return yield* failure(
               "thread_not_sendable",
               `Skipped automatic Bot reply: thread ${input.threadId} is already settled or owned by this Bot.`,

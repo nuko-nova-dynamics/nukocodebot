@@ -52,6 +52,7 @@ export interface BotWorkerSettlementCandidate {
   readonly routineHandedOff: boolean;
   /** Last substantive assistant message text (skipping `/compact` and auto-reply acks). */
   readonly finalReportText: string;
+  readonly unclearFollowUp?: boolean | undefined;
 }
 
 export interface SettlementTokenUsage {
