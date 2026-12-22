@@ -127,19 +127,21 @@ const plainLabel = (label: string) =>
     .replace(/\u03C2/gu, "\u03C3")
     .replace(/^(?:[^\p{L}\p{N}]|\d+[.)])+/gu, "");
 
+const withoutSigns = (text: string) => text.replace(/\p{S}/gu, " ");
+
 const nameLetters = (name: string) => plainLabel(name).replace(/[^\p{L}\p{M}\p{N}]/gu, "");
 
 const LIST_ITEM = /^[\s>]*(?:[-+•*]|\d+[.)])\s/u;
 
 const ownerPartStart = (lines: ReadonlyArray<string>) => {
-  const name = nukoOwner().name.trim() || ownerWords().name;
+  const name = withoutSigns(nukoOwner().name).trim() || ownerWords().name;
   const names = [name, name === "the user" ? name : name.split(/\s+/u)[0]!].map(nameLetters);
   const owner = new Set(names.filter((label) => label !== ""));
   return lines.findIndex((line) => {
     const [label = "", ...rest] = line.split(/[:：]/u);
     return (
       (rest.length > 0 || !LIST_ITEM.test(line)) &&
-      [label, label.replace(/\p{S}/gu, " ")].some(
+      [label, withoutSigns(label)].some(
         (written) =>
           owner.has(nameLetters(written)) ||
           owner.has(nameLetters(plainLabel(written).replace(/^(?:for|para)[^\p{L}\p{N}]+/u, ""))),
