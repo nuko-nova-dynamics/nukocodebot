@@ -66,6 +66,7 @@ import {
   saveWorkerTools,
 } from "./workerTools.ts";
 import {
+  nukoOtherMachineServerNames,
   nukoMachineSkillInventory,
   nukoMcpJsonServerNames,
   nukoProjectInventory,
@@ -757,6 +758,26 @@ export const layer = Layer.effect(
             ),
           );
 
+    const otherMachineServersOff = Effect.fn("Nuko.otherMachineServersOff")(function* (
+      thread: OrchestrationV2AppThread,
+      modelSelection: ModelSelection,
+    ) {
+      if (!nukoIsBot(thread, true)) return [];
+      const osHome = yield* HostProcess.HomeDirectory;
+      const environment = yield* HostProcess.Environment;
+      const settings = Option.isSome(settingsService)
+        ? yield* settingsService.value.getSettings.pipe(Effect.orElseSucceed(() => undefined))
+        : undefined;
+      const names = yield* nukoOtherMachineServerNames({
+        driver: (yield* providerOf(modelSelection))?.driver ?? null,
+        instance: settings?.providerInstances?.[modelSelection.instanceId],
+        baseEnvironment: { ...environment, HOME: environment.HOME ?? osHome },
+        osHome,
+      }).pipe(Effect.provideContext(context));
+      const picked = new Set(thread.botConfig.tools?.mcpServers?.map((server) => server.name));
+      return names.filter((name) => !picked.has(name as McpServerName));
+    });
+
     const sessionTools: NukoBotToolsService["Service"]["sessionTools"] = Effect.fn(
       "Nuko.botSessionTools",
     )(
@@ -781,6 +802,10 @@ export const layer = Layer.effect(
           providerInstanceId === undefined
             ? thread.modelSelection
             : ({ ...thread.modelSelection, instanceId: providerInstanceId } as ModelSelection);
+        const serversOff = [
+          ...(base.disabledAgentMcpServers ?? []),
+          ...(yield* otherMachineServersOff(thread, modelSelection)),
+        ];
         const prepared = yield* prepare(thread, modelSelection);
         if (prepared === NUKO_NO_BOT_TOOLS) {
           opened.delete(threadId);
@@ -824,10 +849,12 @@ export const layer = Layer.effect(
           prepared.disabledSkills === undefined &&
           prepared.homeRoot === undefined
         )
-          return base;
+          return serversOff.length === 0
+            ? base
+            : { ...base, ...agentTools(base.servers, base.disabledSkills, serversOff) };
         const merged = nukoMergeBotSessionTools(base, prepared);
         return {
-          ...agentTools(merged.servers, merged.disabledSkills),
+          ...agentTools(merged.servers, merged.disabledSkills, serversOff),
           ...(blocked === null
             ? { nukoStrictMcpConfig: true as const }
             : blocked.length === 0
