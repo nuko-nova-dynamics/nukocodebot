@@ -20,6 +20,7 @@ import {
   reviewField,
 } from "./collector.ts";
 import { readOwnerCorrections, withOwnCorrections } from "./corrections.ts";
+import { wakeBotForFailedReview } from "./failureNotice.ts";
 import { botStandingRuleFindings, mechanicalFindings } from "./findings.ts";
 import {
   DAY_REVIEW_DEFAULT_CHUNK_CHARS,
@@ -1043,6 +1044,7 @@ const reviewStage = Effect.fn("DayReview.stage")(function* (input: DayReviewInpu
   const own = yield* reviewOwnPreferences(input, computed);
   const saved = yield* saveDayReview(input.sql, botRecord(input, computed, computed.calls, own));
   yield* deliverToRsi(input.sql, saved);
+  yield* wakeBotForFailedReview(input.sql, saved);
   return dayReviewSection(saved);
 });
 
@@ -1101,7 +1103,7 @@ const recordStageFailure = Effect.fn("DayReview.recordStageFailure")(function* (
   const previous = yield* previousDayReview(input.sql, input.taskId, input.occurrenceId).pipe(
     Effect.orElseSucceed(() => null),
   );
-  yield* saveDayReview(input.sql, {
+  const record: DayReviewRecord = {
     occurrenceId: input.occurrenceId,
     taskId: input.taskId,
     botThreadId: input.botThreadId,
@@ -1115,7 +1117,9 @@ const recordStageFailure = Effect.fn("DayReview.recordStageFailure")(function* (
     calls: [],
     machines: [],
     notChecked: [],
-  }).pipe(Effect.ignore);
+  };
+  yield* saveDayReview(input.sql, record).pipe(Effect.ignore);
+  yield* wakeBotForFailedReview(input.sql, record);
   yield* Effect.logWarning("The day review failed.", { reason });
   return dayReviewUnavailableSection(reason);
 });

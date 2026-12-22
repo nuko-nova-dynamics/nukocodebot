@@ -1,0 +1,118 @@
+import { assert, it } from "@effect/vitest";
+import { ProviderInstanceId, TextGenerationError } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { ensureBotWakeBatch } from "../botWakeBatch.ts";
+import { setNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
+import { type DayReviewInput, runDayReviewStage } from "./dayReview.ts";
+import type { DayReviewGenerate } from "./model.ts";
+
+const works: DayReviewGenerate = () => Effect.succeed({ findings: [] });
+const cannotRun: DayReviewGenerate = () =>
+  Effect.fail(
+    new TextGenerationError({
+      operation: "generateDayReview",
+      detail: "The selected model cannot run without tools.",
+    }),
+  );
+
+const review = (night: number, bot: string, generate: DayReviewGenerate) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const at = (day: number) => `2026-12-${day}T10:15:00.000Z`;
+    const worked = `worker:${night}:${bot}`;
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_threads (
+        thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+        created_at, updated_at, payload_json, provider_instance_id
+      ) VALUES (${worked}, 'project:demo', 'Fix the login flow', 'opencode', 'full-access', 'default',
+        ${at(night - 1)}, ${at(night - 1)}, '{"createdBy":"user","creationSource":"web"}', 'opencode')
+    `;
+    const input: DayReviewInput = {
+      sql,
+      occurrenceId: `occ:${night}:${bot}`,
+      taskId: `dream:${bot}`,
+      botThreadId: bot,
+      startedAt: at(night),
+      windowStart: at(night - 2),
+      machine: "laptop",
+      environmentId: null,
+      primary: { instanceId: ProviderInstanceId.make("opencode"), model: "demo/model" },
+      fallback: null,
+      generate,
+      linked: null,
+      standingRules: "",
+    };
+    yield* runDayReviewStage(input);
+  });
+
+const wakes = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  return yield* sql<{ readonly bot: string; readonly text: string }>`
+    SELECT bot_thread_id AS bot, text FROM nuko_bot_wakes ORDER BY queued_at
+  `;
+});
+
+const run = <A, E>(test: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+  Effect.gen(function* () {
+    setNukoOwner(TEST_OWNER);
+    yield* ensureBotWakeBatch(yield* SqlClient.SqlClient);
+    return yield* test;
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+
+it.effect(
+  "a failed review wakes one Bot once a night, with the error and how long it has failed",
+  () =>
+    run(
+      Effect.gen(function* () {
+        yield* review(17, "bot:a", cannotRun);
+        yield* review(17, "bot:b", cannotRun);
+        yield* review(18, "bot:a", cannotRun);
+        const sent = yield* wakes;
+        assert.deepEqual(
+          sent.map(({ bot }) => bot),
+          ["bot:a", "bot:a"],
+        );
+        assert.include(sent[0]!.text, "The nightly review failed.");
+        assert.include(sent[0]!.text, "The selected model cannot run without tools.");
+        assert.include(sent[1]!.text, "has failed 2 nights in a row");
+      }),
+    ),
+);
+
+it.effect("a review that works wakes nobody and starts the count again", () =>
+  run(
+    Effect.gen(function* () {
+      yield* review(17, "bot:a", cannotRun);
+      yield* review(18, "bot:a", works);
+      yield* review(19, "bot:a", cannotRun);
+      const sent = yield* wakes;
+      assert.lengthOf(sent, 2);
+      assert.include(sent[1]!.text, "The nightly review failed.");
+    }),
+  ),
+);
+
+it.effect("the chief of staff hears of it when there is one", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_threads (
+          thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+        created_at, updated_at, payload_json, provider_instance_id
+        ) VALUES ('bot:chief', 'project:demo', 'Chief', 'opencode', 'full-access', 'default',
+          '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z',
+          '{"botConfig":{"enabled":true,"chief":true}}', 'opencode')
+      `;
+      yield* review(17, "bot:a", cannotRun);
+      assert.deepEqual(
+        (yield* wakes).map(({ bot }) => bot),
+        ["bot:chief"],
+      );
+    }),
+  ),
+);
