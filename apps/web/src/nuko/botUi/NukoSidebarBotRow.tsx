@@ -297,11 +297,12 @@ function RowBody(props: RowBodyProps) {
     <>
       <AvatarWithDot avatar={props.avatar} unread={unread} contact={contact} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        {/* A name longer than the row wraps instead of being cut; the time stays on its first line. */}
+        {/* Classic wraps a long name; Bots first keeps every row one height and cuts it. */}
         <span className="flex min-w-0 items-baseline gap-2">
           <span
             className={cn(
-              "min-w-0 flex-1 break-words",
+              "min-w-0 flex-1",
+              contact ? "truncate" : "break-words",
               unread ? "font-semibold text-sidebar-foreground" : "font-medium",
             )}
           >
