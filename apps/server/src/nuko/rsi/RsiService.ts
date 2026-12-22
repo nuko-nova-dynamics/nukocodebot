@@ -121,6 +121,8 @@ import {
 import type { RsiBenchmarkDomain } from "./holdoutCases.ts";
 import {
   evaluatePostAdoptionTelemetryDegradation,
+  LIVE_RECALL_LINE_CHARS,
+  LIVE_RECALL_QUERY_CHARS,
   type LiveMemoryReplayCandidate,
   normalizeLiveEvalFingerprint,
   type RsiAdoptionTelemetrySnapshot,
@@ -4725,11 +4727,11 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
     }).pipe(Effect.ignore);
 
     if (input.replay !== undefined) {
-      const cleanQuery = sanitizeLiveEvalText(input.replay.query, 280);
+      const cleanQuery = sanitizeLiveEvalText(input.replay.query, LIVE_RECALL_QUERY_CHARS);
       const cleanCandidates = input.replay.candidates
         .slice(0, 12)
         .map((cand) => {
-          const cleanText = sanitizeLiveEvalText(cand.text, 380);
+          const cleanText = sanitizeLiveEvalText(cand.text, LIVE_RECALL_LINE_CHARS);
           return cleanText === null ? null : { ...cand, text: cleanText };
         })
         .filter((cand): cand is LiveMemoryReplayCandidate => cand !== null);
