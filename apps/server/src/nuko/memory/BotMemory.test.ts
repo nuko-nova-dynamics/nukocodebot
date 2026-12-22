@@ -725,7 +725,7 @@ it.live(
       }
       expect(hindsight.calls.map(({ body }) => body)).toEqual(
         [
-          'Linked worker\'s turn completed. Alex asked it: "Check its thread list for the TestFlight worker."',
+          'Alex asked it: "Check its thread list for the TestFlight worker."',
           "is that on TestFlight? which build? Behest is on build 6",
         ].flatMap((query) => Array.from({ length: 2 }, () => expect.objectContaining({ query }))),
       );

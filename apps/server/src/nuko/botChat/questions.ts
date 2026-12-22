@@ -42,7 +42,7 @@ import * as Stream from "effect/Stream";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE } from "../backgroundWorkRefusal.ts";
+import { nukoIsBackgroundWorkRefusal } from "../backgroundWorkRefusal.ts";
 import { nukoChiefQuestionWakeMessageId, nukoQuestionAnswerMessageId } from "./answerMessage.ts";
 import {
   NukoAskSourceHolder,
@@ -443,7 +443,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         turnItemTypes: ["error"],
       });
       const failure = latestRootProviderFailure(run, failed.turnItems ?? []);
-      if (failure?.message !== NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE) return null;
+      if (!nukoIsBackgroundWorkRefusal(failure?.message)) return null;
       const work = yield* projections.getThreadRecords(
         threadId,
         ["turnItems", "providerThreads", "runs"],

@@ -18,7 +18,6 @@ import * as TestClock from "effect/testing/TestClock";
 import * as BotService from "../../bots/BotService.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
-import * as PeerLinks from "../../peer/PeerLinks.ts";
 import { makeUserActivityAggregator } from "./collector.ts";
 import { ExternalSessionConfig } from "./externalSessions.ts";
 import {
@@ -30,7 +29,7 @@ import {
   scrubModelPromptText,
 } from "./modelFallback.ts";
 import { scoreUserActivity } from "./scorer.ts";
-import { checkAlreadyHandledFromCacheOnly, evaluateAlreadyHandledEntries } from "./service.ts";
+import { evaluateAlreadyHandledEntries } from "./service.ts";
 import { nukoBotAlreadyHandledAction } from "./tool.ts";
 import type { UserActivityEntry } from "./types.ts";
 
@@ -350,7 +349,7 @@ describe("AlreadyHandled scorer, fallback classifier, service, and tool", () => 
   );
 
   it.effect(
-    "filters expired/revoked/disabled peer snapshots without network probing and gates t3_bot_already_handled to Bots",
+    "refuses cached snapshots of expired/revoked/disabled peers and gates t3_bot_already_handled to Bots",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -400,40 +399,6 @@ describe("AlreadyHandled scorer, fallback classifier, service, and tool", () => 
             })}
           )
         `;
-        yield* sql`
-          CREATE TABLE peer_environment_links (
-            environment_id TEXT PRIMARY KEY,
-            access TEXT NOT NULL,
-            expires_at TEXT NOT NULL
-          )
-        `;
-        yield* sql`
-          INSERT INTO peer_environment_links VALUES
-            ('env-active', 'full-access', '2026-06-25T00:00:00.000Z'),
-            ('env-revoked', 'full-access', '2026-06-10T00:00:00.000Z')
-        `;
-
-        // Ensure cache-only never calls PeerLinks.list (which probes peers over the network)
-        const linksLayer = Layer.mock(PeerLinks.PeerLinks)({
-          disabled: undefined,
-          list: Effect.die("checkAlreadyHandledFromCacheOnly must not probe peers via list()"),
-        });
-
-        const activeRes = yield* checkAlreadyHandledFromCacheOnly(sql, {
-          topic: "Polish CartFlow iOS checkout UI and payment sheet transitions",
-          lookbackDays: 7,
-          nowMs: NOW_MS,
-        }).pipe(Effect.provide(linksLayer));
-        expect(activeRes.verdict).toBe("in_progress");
-        expect(activeRes.matched?.id).toBe("nuko-cartflow");
-
-        const revokedRes = yield* checkAlreadyHandledFromCacheOnly(sql, {
-          topic: "Mateo forwarded 3 Northwind Logistics emails; June customs forms due June 19.",
-          lookbackDays: 7,
-          nowMs: NOW_MS,
-        }).pipe(Effect.provide(linksLayer));
-        expect(revokedRes.verdict).toBe("new");
-
         // Full collector refuses stale cache for expired links, capability_denied, and Linked environments turned off (HTTP 403)
         const aggregator = makeUserActivityAggregator({
           sql,

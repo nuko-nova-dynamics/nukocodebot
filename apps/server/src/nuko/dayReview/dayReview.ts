@@ -19,7 +19,12 @@ import {
   type LinkedReader,
   reviewField,
 } from "./collector.ts";
-import { readOwnerCorrections, withOwnCorrections } from "./corrections.ts";
+import {
+  correctionsFailingSince,
+  readOwnerCorrections,
+  withOwnCorrections,
+} from "./corrections.ts";
+import { wakeBotForFailedReview, wakeBotForUnreadCorrections } from "./failureNotice.ts";
 import { botStandingRuleFindings, mechanicalFindings } from "./findings.ts";
 import {
   DAY_REVIEW_DEFAULT_CHUNK_CHARS,
@@ -1043,10 +1048,14 @@ const reviewStage = Effect.fn("DayReview.stage")(function* (input: DayReviewInpu
   const own = yield* reviewOwnPreferences(input, computed);
   const saved = yield* saveDayReview(input.sql, botRecord(input, computed, computed.calls, own));
   yield* deliverToRsi(input.sql, saved);
+  yield* wakeBotForFailedReview(input.sql, saved);
+  if (corrections.failure !== null)
+    yield* wakeBotForUnreadCorrections(input.sql, saved, corrections.failure);
   return dayReviewSection(saved);
 });
 
 const CORRECTIONS_TIME_CAP_MS = 150_000;
+const CORRECTIONS_STORAGE_PROBLEM = "the server could not read or save them";
 
 const correctionsStage = Effect.fn("DayReview.corrections")(function* (
   input: DayReviewInput,
@@ -1068,17 +1077,36 @@ const correctionsStage = Effect.fn("DayReview.corrections")(function* (
     machine: machineLabel(input.machine),
     onCall: (call) => calls.push(call),
   }).pipe(
+    Effect.mapError((error) =>
+      error === "no model is available"
+        ? error
+        : typeof error !== "string" && error._tag === "TextGenerationError"
+          ? "the model calls failed"
+          : CORRECTIONS_STORAGE_PROBLEM,
+    ),
     Effect.timeoutOption(Math.max(0, Math.min(CORRECTIONS_TIME_CAP_MS, remainingMs))),
     Effect.exit,
   );
   const problem =
     outcome._tag === "Failure"
-      ? errorText(outcome.cause)
+      ? (outcome.cause.reasons.find((reason) => reason._tag === "Fail")?.error ??
+        CORRECTIONS_STORAGE_PROBLEM)
       : Option.isNone(outcome.value)
         ? "the time ran out"
         : null;
+  const night = ownerDayKey(input.startedAt);
+  const failure =
+    problem === null
+      ? null
+      : {
+          problem,
+          since: yield* correctionsFailingSince(input.sql, night).pipe(
+            Effect.orElseSucceed(() => night),
+          ),
+        };
   return {
     calls,
+    failure,
     notChecked:
       problem === null ? [] : [`not checked: ${ownerWords().possessive} corrections: ${problem}`],
   };
@@ -1101,7 +1129,7 @@ const recordStageFailure = Effect.fn("DayReview.recordStageFailure")(function* (
   const previous = yield* previousDayReview(input.sql, input.taskId, input.occurrenceId).pipe(
     Effect.orElseSucceed(() => null),
   );
-  yield* saveDayReview(input.sql, {
+  const record: DayReviewRecord = {
     occurrenceId: input.occurrenceId,
     taskId: input.taskId,
     botThreadId: input.botThreadId,
@@ -1115,7 +1143,9 @@ const recordStageFailure = Effect.fn("DayReview.recordStageFailure")(function* (
     calls: [],
     machines: [],
     notChecked: [],
-  }).pipe(Effect.ignore);
+  };
+  yield* saveDayReview(input.sql, record).pipe(Effect.ignore);
+  yield* wakeBotForFailedReview(input.sql, record);
   yield* Effect.logWarning("The day review failed.", { reason });
   return dayReviewUnavailableSection(reason);
 });

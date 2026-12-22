@@ -189,6 +189,7 @@ export const buildAlreadyHandledPrompt = (
     '- "in_progress": one candidate is actively running or waiting on this same specific task right now.',
     '- "related_but_different": same person, project, repo, machine, or theme, but a DIFFERENT specific task, target machine, or question (or a thread that sent briefs requesting this launch rather than performing it).',
     '- "new": unrelated to all candidates.',
+    'When TOPIC asks the owner to decide, approve, merge, send or pay, finished work is not that decision: use "already_handled" only if a candidate shows the owner already decided it.',
     'Return one JSON object with key "findings" containing one element:',
     '{"findings":[{"kind":"already_handled|in_progress|related_but_different|new","severity":90,"machine":"<candidate machine or none>","threadId":"<exact candidate id or empty string>","evidence":"<one short sentence>","suggestedAction":"none"}]}',
     'Set "severity" to your integer confidence from 0 to 100 (use >= 70 only when certain it is the same specific task).',
