@@ -248,7 +248,7 @@ describe("Bots-first layout", () => {
     await vi.waitFor(() => expect(router.state.location.pathname).toContain("bot-layout"));
   });
 
-  it("keeps the count of what needs the user on Bots while Threads shows", async () => {
+  it("shows who is asking on Bots while Threads shows", async () => {
     using _style = useStylesheet();
     using _env = installFakeEnvironment([botAskingThread(), plainThread()], {
       acceptCommands: true,
@@ -259,8 +259,40 @@ describe("Bots-first layout", () => {
     await using _screen = screen;
 
     await expect.element(segment(/^Threads/)).toHaveAttribute("aria-checked", "true");
-    await expect.element(segment(/^Bots, 1 need you$/)).toBeVisible();
+    await expect.element(segment(/^Bots\. Asking: /)).toBeVisible();
     expect(router.state.location.pathname).toContain("plain-layout");
+  });
+
+  it("keeps a waiting Bot's face at the edge of the list only while its row is out of sight", async () => {
+    using _style = useStylesheet();
+    const resting = Array.from({ length: 14 }, (_, index) => ({
+      ...threadWithHistory(`resting-${index}`, 1),
+      title: `Resting ${index}`,
+      botConfig: BOT,
+    }));
+    using _env = installFakeEnvironment([...resting, botAskingThread()], { acceptCommands: true });
+    using _layout = useLayout("conversations");
+    await page.viewport(1280, 560);
+    const { router, screen } = await openApp(`/${ENVIRONMENT_ID}/resting-0`);
+    await using _screen = screen;
+
+    const rowOf = (name: string) =>
+      document.querySelector<HTMLElement>(`[data-nuko-bot-key$="${name}"]`)!;
+    await vi.waitFor(() => expect(rowOf("bot-asking")).not.toBeNull());
+    const face = page.getByRole("button", { name: /^Acme Ops asks: / });
+
+    rowOf("bot-asking").scrollIntoView({ block: "center" });
+    await expect.element(face).not.toBeInTheDocument();
+
+    const others = [...document.querySelectorAll<HTMLElement>("[data-nuko-bot-key]")];
+    const far =
+      others.indexOf(rowOf("bot-asking")) < others.length / 2 ? others.at(-1)! : others[0]!;
+    far.scrollIntoView({ block: "center" });
+    await expect.element(face).toBeVisible();
+
+    await userEvent.click(face);
+    await vi.waitFor(() => expect(router.state.location.pathname).toContain("bot-asking"));
+    await expect.element(face).not.toBeInTheDocument();
   });
 
   it("returns to the Bot chat from the back pill after the switch", async () => {
@@ -347,7 +379,7 @@ describe("Bots-first layout", () => {
     await using _screen = screen;
 
     const tabBar = page.getByRole("navigation", { name: "Main" });
-    const bots = tabBar.getByRole("button", { name: "Bots, 1 need you" });
+    const bots = tabBar.getByRole("button", { name: /^Bots\. Asking: / });
     await expect.element(bots).toHaveAttribute("aria-current", "page");
     expect(modeSwitch()).toBeNull();
     // Bots is the contact list on a phone, under what needs the user.
@@ -385,7 +417,7 @@ describe("Bots-first layout", () => {
     await userEvent.click(
       page
         .getByRole("navigation", { name: "Main" })
-        .getByRole("button", { name: "Bots, 1 need you" }),
+        .getByRole("button", { name: /^Bots\. Asking: / }),
     );
     await expect.element(page.getByText("Fix the build")).not.toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/bots");
@@ -731,7 +763,7 @@ describe("Bots-first layout", () => {
     const { router, screen } = await openApp(`/${ENVIRONMENT_ID}/bot-layout`);
     await using _screen = screen;
 
-    const row = page.getByRole("button", { name: /Scout/ });
+    const row = page.getByRole("button", { name: /^Scout/ });
     await expect.element(row.getByText(QUESTION)).toBeVisible();
     expect(speaking()).toHaveLength(1);
     const rows = [...document.querySelectorAll<HTMLElement>("[data-nuko-bot-key]")];
@@ -794,7 +826,7 @@ describe("Bots-first layout", () => {
     const { router, screen } = await openApp(`/${ENVIRONMENT_ID}/bot-layout`);
     await using _screen = screen;
 
-    await userEvent.click(page.getByRole("button", { name: /Scout/ }));
+    await userEvent.click(page.getByRole("button", { name: /^Scout/ }));
     const card = page.getByRole("list", { name: "Needs you" });
     await expect.element(card.getByText(QUESTION)).toBeVisible();
     await userEvent.click(card.getByRole("button", { name: "Details" }));
@@ -839,7 +871,7 @@ describe("Bots-first layout", () => {
     await using _screen = screen;
 
     await userEvent.click(page.getByRole("button", { name: "Toggle main sidebar" }));
-    await userEvent.click(page.getByRole("button", { name: /Scout/ }));
+    await userEvent.click(page.getByRole("button", { name: /^Scout/ }));
     await vi.waitFor(() => expect(router.state.location.pathname).toContain("phone-asking"));
     const sheet = document.querySelector('[data-mobile="true"][data-sidebar="sidebar"]');
     await vi.waitFor(() => expect(sheet?.hasAttribute("data-open")).toBe(false));

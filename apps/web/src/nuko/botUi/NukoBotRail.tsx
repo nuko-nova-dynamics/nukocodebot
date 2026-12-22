@@ -1,9 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { nukoArrangeRoster } from "@t3tools/client-runtime/nuko/bot-roster";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { botHasUnseenMessage } from "@t3tools/client-runtime/state/bot-avatar";
 import { botWorkersBoard, groupBots } from "@t3tools/client-runtime/state/thread-grouping";
-import { sortPinnedThreadsByOrderKey } from "@t3tools/client-runtime/state/thread-sort";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import type { AvatarMood } from "@t3tools/client-runtime/state/bot-avatar";
 import type { BotAvatarChoice } from "@t3tools/contracts";
@@ -23,10 +22,15 @@ import { useScratchProject } from "~/hooks/useScratchProject";
 import { cn } from "~/lib/utils";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import { botFilesEnvironment } from "~/state/botFiles";
+import { useNukoConversations } from "~/nuko/layout/nukoLayout";
+import { botKeyOf } from "~/nuko/layout/useNeedsYou";
 import { environmentThreadShells } from "~/state/threads";
 import { NUKO_AVATAR_EDGE_CLASS } from "./NukoBotAvatarPicker";
-import { nukoSidebarBotTree } from "./sidebarBotTree.logic";
-import { useNukoSidebarLayout } from "./sidebarLayout";
+import type { BotAsk } from "./NukoSpeakingBot";
+import { OutOfSight } from "./OutOfSight";
+import { useAskLine } from "./useAskLine";
+import { useBotAsks } from "./useBotAsks";
+import { useBotList } from "./useBotList";
 
 const RAIL_AVATAR_PX = 28;
 
@@ -106,6 +110,16 @@ function RailDot(props: { unread: boolean; needsYou: boolean }) {
   );
 }
 
+function RailAsk(props: { readonly ask: BotAsk }) {
+  const line = useAskLine(props.ask.first);
+  return (
+    <span className="block max-w-72">
+      <span className="block font-medium">{props.ask.first.bot.title}</span>
+      {line}
+    </span>
+  );
+}
+
 /**
  * The collapsed sidebar: a narrow column of Bot avatars, pinned ones first, with an unread dot,
  * a handle that opens the sidebar again, and New Bot and Settings at the bottom.
@@ -117,48 +131,49 @@ export function NukoBotRail() {
   const routeThreadId = useParams({ strict: false, select: (params) => params.threadId });
   const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
   const botGroups = groupBots(shells);
-  const { layout } = useNukoSidebarLayout();
+  const { lead, arranged: roster, order } = useBotList(botGroups.bots);
+  const conversations = useNukoConversations();
+  const asks = useBotAsks();
   if (isMobile) return null;
   if (open) return <CollapseHandle onCollapse={() => setOpen(false)} />;
-  const roster = nukoArrangeRoster({
-    tree: nukoSidebarBotTree(botGroups.bots),
-    layout,
-    keyOf: (bot) => scopedThreadKey(scopeThreadRef(bot.environmentId, bot.id)),
-    isPinned: (bot) => bot.pinnedAt !== null,
-    sortPinned: sortPinnedThreadsByOrderKey,
-  });
   const rest = [...roster.sections.flatMap((section) => section.entries), ...roster.unassigned];
+  const pinned = [
+    ...(lead === null ? [] : [{ bot: lead, key: botKeyOf(lead), depth: 0 }]),
+    ...roster.pinned,
+  ];
+  const openBot = (bot: EnvironmentThreadShell) =>
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(scopeThreadRef(bot.environmentId, bot.id)),
+    });
   const avatar = (entry: (typeof rest)[number]) => {
     const { bot, key } = entry;
     const status = resolveBotStatus(bot, botWorkersBoard(botGroups, key));
     const unread = status.needsYou > 0 || botHasUnseenMessage(bot);
     const active = routeThreadId === bot.id;
+    const ask = asks.get(key);
     return (
-      <li key={key}>
+      <li key={key} data-nuko-bot-key={key}>
         <SharedTooltipTrigger
           render={
             <button
               type="button"
-              aria-label={bot.title}
+              aria-label={ask === undefined ? bot.title : gt`${{ name: bot.title }} asks something`}
+              data-nuko-speaking={ask === undefined ? undefined : ""}
               aria-current={active ? "page" : undefined}
               className={cn(
                 "relative flex size-10 items-center justify-center rounded-xl outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                 active && "bg-sidebar-row-active",
               )}
-              onClick={() =>
-                void navigate({
-                  to: "/$environmentId/$threadId",
-                  params: buildThreadRouteParams(scopeThreadRef(bot.environmentId, bot.id)),
-                })
-              }
+              onClick={() => openBot(bot)}
             />
           }
-          label={bot.title}
+          label={ask === undefined ? bot.title : <RailAsk ask={ask} />}
           side="right"
         >
           <span className={cn("relative flex", NUKO_AVATAR_EDGE_CLASS)}>
             <RailBotAvatar bot={bot} state={status.state} mood={status.mood} />
-            <RailDot unread={unread} needsYou={status.needsYou > 0} />
+            {conversations ? null : <RailDot unread={unread} needsYou={status.needsYou > 0} />}
           </span>
         </SharedTooltipTrigger>
       </li>
@@ -169,13 +184,16 @@ export function NukoBotRail() {
       aria-label={gt`Bots`}
       className="relative flex h-dvh w-14 shrink-0 flex-col items-center border-e border-sidebar-border bg-sidebar pt-(--workspace-topbar-height) pb-3"
     >
-      <ul className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto scrollbar-gutter-both pt-1">
-        {roster.pinned.map(avatar)}
-        {roster.pinned.length > 0 && rest.length > 0 ? (
-          <li aria-hidden className="my-1 h-px w-6 bg-sidebar-border" />
-        ) : null}
-        {rest.map(avatar)}
-      </ul>
+      <div className="relative min-h-0 w-full flex-1">
+        <ul className="flex h-full flex-col items-center gap-1 overflow-y-auto scrollbar-gutter-both pt-1">
+          {pinned.map(avatar)}
+          {pinned.length > 0 && rest.length > 0 ? (
+            <li aria-hidden className="my-1 h-px w-6 bg-sidebar-border" />
+          ) : null}
+          {rest.map(avatar)}
+          {conversations ? <OutOfSight column asks={asks} order={order} onOpen={openBot} /> : null}
+        </ul>
+      </div>
       <div className="flex flex-col items-center gap-1 pt-2">
         <RailNewBot />
         <SharedTooltipTrigger

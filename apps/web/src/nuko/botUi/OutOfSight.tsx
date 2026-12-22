@@ -1,0 +1,158 @@
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { useGT } from "gt-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+
+import { BotAvatar } from "~/components/bot/BotAvatar";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { useStableCallback } from "~/hooks/useStableCallback";
+import { observeResize } from "~/lib/observeResize";
+import { cn } from "~/lib/utils";
+
+import { NUKO_AVATAR_EDGE_CLASS } from "./NukoBotAvatarPicker";
+import type { BotAsk } from "./NukoSpeakingBot";
+import { useAskLine } from "./useAskLine";
+
+type Side = "above" | "below";
+
+const EDGE_PX = 52;
+
+const rowOf = (scroller: Element, key: string) =>
+  scroller.querySelector<HTMLElement>(`[data-nuko-bot-key="${CSS.escape(key)}"]`);
+
+function scrollerOf(element: Element | null): HTMLElement | null {
+  for (let node = element?.parentElement ?? null; node !== null; node = node.parentElement)
+    if (/auto|scroll/.test(getComputedStyle(node).overflowY)) return node;
+  return null;
+}
+
+function sideOf(list: HTMLElement, row: HTMLElement): Side | null {
+  const box = list.getBoundingClientRect();
+  const rect = row.getBoundingClientRect();
+  const middle = rect.top + rect.height / 2 - box.top;
+  if (list.scrollTop > 0 && middle < EDGE_PX) return "above";
+  const more = list.scrollHeight - list.clientHeight - list.scrollTop > 1;
+  return more && middle > list.clientHeight - EDGE_PX ? "below" : null;
+}
+
+function useOutOfSight(keys: ReadonlyArray<string>) {
+  const mark = useRef<HTMLSpanElement>(null);
+  const [scroller, setScroller] = useState<HTMLElement | null>(null);
+  const [seen, setSeen] = useState("{}");
+  const measure = useStableCallback(() => {
+    if (scroller === null) return;
+    const sides: Record<string, Side> = {};
+    for (const key of keys) {
+      const row = rowOf(scroller, key);
+      const side = row === null ? null : sideOf(scroller, row);
+      if (side !== null) sides[key] = side;
+    }
+    setSeen(JSON.stringify(sides));
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- where the rows lie after this render is known only to the browser
+  useLayoutEffect(() => {
+    setScroller(scrollerOf(mark.current));
+    measure();
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the list's scrolling and size
+  useEffect(() => {
+    if (scroller === null) return;
+    const inside = scroller.firstElementChild;
+    const stop = observeResize(inside === null ? scroller : [scroller, inside], measure);
+    scroller.addEventListener("scroll", measure, { passive: true });
+    return () => {
+      stop();
+      scroller.removeEventListener("scroll", measure);
+    };
+  }, [scroller, measure]);
+  return { mark, scroller, sides: JSON.parse(seen) as Readonly<Record<string, Side>> };
+}
+
+function Face(props: {
+  readonly ask: BotAsk;
+  readonly alone: boolean;
+  readonly onOpen: () => void;
+}) {
+  const gt = useGT();
+  const { bot } = props.ask.first;
+  const line = useAskLine(props.ask.first);
+  return (
+    <SharedTooltipTrigger
+      render={
+        <button
+          type="button"
+          onClick={props.onOpen}
+          aria-label={gt({
+            context: "button at the edge of the Bot list: a Bot further along that asks something",
+          })`${{ name: bot.title }} asks: ${{ ask: line }}`}
+          className={cn(
+            "flex min-w-0 items-center gap-2 rounded-xl p-1 text-start text-xs font-semibold text-sidebar-foreground outline-none",
+            "hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+            props.alone && "flex-1",
+          )}
+        />
+      }
+      label={<span className="block max-w-72">{line}</span>}
+      side="right"
+    >
+      <span className={cn("flex shrink-0", NUKO_AVATAR_EDGE_CLASS)}>
+        <BotAvatar
+          threadId={bot.id}
+          choice={bot.botConfig?.avatar}
+          state="waiting"
+          mood="neutral"
+          size={28}
+          live
+        />
+      </span>
+      {props.alone ? <span className="min-w-0 flex-1 truncate">{line}</span> : null}
+    </SharedTooltipTrigger>
+  );
+}
+
+export function OutOfSight(props: {
+  readonly asks: ReadonlyMap<string, BotAsk>;
+  readonly order: ReadonlyArray<string>;
+  readonly column?: boolean;
+  readonly onOpen: (bot: EnvironmentThreadShell) => void;
+}) {
+  const waiting = props.order.filter((key) => props.asks.has(key));
+  const { mark, scroller, sides } = useOutOfSight(waiting);
+  const edge = (side: Side) => {
+    const keys = waiting.filter((key) => sides[key] === side);
+    if (keys.length === 0 || scroller?.parentElement == null) return null;
+    return createPortal(
+      <div
+        data-nuko-out-of-sight={side}
+        className={cn(
+          "absolute z-10 flex items-center overflow-hidden rounded-2xl border bg-popover",
+          props.column ? "inset-x-1.5 flex-col py-0.5" : "inset-x-2 gap-1 p-1",
+          side === "below" ? "bottom-0" : "top-0",
+        )}
+      >
+        {keys.map((key) => {
+          const ask = props.asks.get(key)!;
+          return (
+            <Face
+              key={key}
+              ask={ask}
+              alone={keys.length === 1 && props.column !== true}
+              onOpen={() => {
+                rowOf(scroller, key)?.scrollIntoView({ block: "center" });
+                props.onOpen(ask.first.bot);
+              }}
+            />
+          );
+        })}
+      </div>,
+      scroller.parentElement,
+    );
+  };
+  return (
+    <>
+      <span ref={mark} hidden />
+      {edge("above")}
+      {edge("below")}
+    </>
+  );
+}

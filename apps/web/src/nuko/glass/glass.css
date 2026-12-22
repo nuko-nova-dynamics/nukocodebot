@@ -391,6 +391,7 @@
         [data-thread-details-card],
         [data-chat-composer-main-surface],
         [data-nuko-next-bot],
+        [data-nuko-out-of-sight],
         [data-nuko-composer-cards] > [data-nuko-question-card]
       ) {
       border: 1px solid transparent;

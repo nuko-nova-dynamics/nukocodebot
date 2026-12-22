@@ -1,0 +1,21 @@
+import { homeDecisions } from "@t3tools/client-runtime/nuko/home-brief";
+
+import { botKeyOf, useSharedNeedsYou } from "~/nuko/layout/useNeedsYou";
+
+import type { BotAsk } from "./NukoSpeakingBot";
+
+const NOTHING_LEFT: ReadonlyArray<string> = [];
+
+export function useBotAsks(): ReadonlyMap<string, BotAsk> {
+  const items = useSharedNeedsYou()?.items ?? [];
+  const asks = new Map<string, BotAsk>();
+  for (const item of homeDecisions(items, NOTHING_LEFT)) {
+    const key = botKeyOf(item.bot);
+    const ask = asks.get(key);
+    asks.set(
+      key,
+      ask === undefined ? { first: item, more: 0 } : { first: ask.first, more: ask.more + 1 },
+    );
+  }
+  return asks;
+}

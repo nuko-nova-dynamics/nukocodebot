@@ -31,9 +31,11 @@ import type { NukoRosterEntry } from "@t3tools/client-runtime/nuko/bot-roster"; 
 // nuko: the Conversations layout's Chats: the chief first, flat rows, counts of what needs the owner.
 import { useNukoConversations } from "~/nuko/layout/nukoLayout";
 import { botKeyOf, useSharedNeedsYou } from "~/nuko/layout/useNeedsYou";
-import { homeDecisions, nukoHandledApproval } from "@t3tools/client-runtime/nuko/home-brief"; // nuko:
+import { nukoHandledApproval } from "@t3tools/client-runtime/nuko/home-brief"; // nuko:
 import { type BotAsk, NukoAskingBot, NukoStoppedBot } from "~/nuko/botUi/NukoSpeakingBot"; // nuko:
 import { useAskNudge } from "~/nuko/botUi/useAskNudge"; // nuko:
+import { OutOfSight } from "~/nuko/botUi/OutOfSight"; // nuko:
+import { useBotAsks } from "~/nuko/botUi/useBotAsks"; // nuko:
 
 type ThreadContextMenuHandler = (
   threadRef: ScopedThreadRef,
@@ -41,7 +43,6 @@ type ThreadContextMenuHandler = (
   source: ContextMenuSource,
 ) => void;
 
-const NO_KEYS: ReadonlyArray<string> = []; // nuko:
 const SPEAKING_AVATAR_PX = 44; // nuko:
 
 const ROW_CLASS =
@@ -192,19 +193,11 @@ export function SidebarBotBlock(props: {
 }) {
   const bots = props.botGroups.bots;
   // nuko: the owner's arrangement, kept on every machine with a Bot; in Bots first the chief leads it.
-  const { canEdit, lead, arranged } = useBotList(bots);
+  const { canEdit, lead, arranged, order } = useBotList(bots);
   const conversations = useNukoConversations();
   const needsYou = useSharedNeedsYou(); // null in Classic: it counts nothing here
   // nuko: in Bots first, what each Bot wants from the owner, said in its own row and place.
-  const asks = new Map<string, BotAsk>();
-  for (const item of conversations ? homeDecisions(needsYou?.items ?? [], NO_KEYS) : []) {
-    const key = botKeyOf(item.bot);
-    const ask = asks.get(key);
-    asks.set(
-      key,
-      ask === undefined ? { first: item, more: 0 } : { first: ask.first, more: ask.more + 1 },
-    );
-  }
+  const asks = useBotAsks();
   const stopped = conversations
     ? bots.filter(
         (bot) =>
@@ -282,6 +275,16 @@ export function SidebarBotBlock(props: {
             />
           }
           <NewBotRow />
+          {
+            // nuko: a Bot that asks beyond the visible part of the list looks over its edge.
+            conversations ? (
+              <OutOfSight
+                asks={asks}
+                order={order}
+                onOpen={(bot) => props.onNavigate(scopeThreadRef(bot.environmentId, bot.id))}
+              />
+            ) : null
+          }
         </>
       }
     />

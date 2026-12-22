@@ -5,12 +5,12 @@ import { type KeyboardEvent, useRef } from "react";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { useSidebar } from "~/components/ui/sidebar";
 import { cn } from "~/lib/utils";
-import { NavCountBadge, useNavItemLabels } from "./navEntries";
+import { useWaitingNames, WaitingFaces } from "~/nuko/botUi/WaitingFaces";
+import { useNavItemLabels } from "./navEntries";
 import type { NavMode } from "./navModel.logic";
 import { useSwitchNavMode } from "./NavModeTracker";
 import { useNukoConversations } from "./nukoLayout";
 import { useNavMode } from "./useNavMode";
-import { useNeedsYouCounts } from "./useNeedsYou";
 
 const MODES: ReadonlyArray<NavMode> = ["bots", "threads"];
 
@@ -31,14 +31,14 @@ export function NavModeSwitch() {
 
 /**
  * The switch, drawn as a macOS segmented control: one track, the chosen segment raised on it.
- * What needs the user stays counted on Bots while Threads shows. Arrow keys move between the two,
+ * While Threads shows, the Bots that ask look out of the Bots segment. Arrow keys move between the two,
  * as in any radio group.
  */
 function NavModeSegments() {
   const gt = useGT();
   const { mode } = useNavMode();
   const labels = useNavItemLabels();
-  const needsYou = useNeedsYouCounts();
+  const waiting = useWaitingNames();
   const switchMode = useSwitchNavMode();
   const buttons = useRef<Record<NavMode, HTMLButtonElement | null>>({ bots: null, threads: null });
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -59,7 +59,7 @@ function NavModeSegments() {
       >
         {MODES.map((value) => {
           const current = mode === value;
-          const count = value === "bots" && !current ? needsYou.total : 0;
+          const calls = value === "bots" && !current && waiting !== "";
           return (
             <SharedTooltipTrigger
               key={value}
@@ -74,8 +74,10 @@ function NavModeSegments() {
                   tabIndex={current ? 0 : -1}
                   data-nav-mode={value}
                   aria-label={
-                    count > 0
-                      ? gt`${{ label: labels[value] }}, ${{ count }} need you`
+                    calls
+                      ? gt({
+                          context: "the Bots tab: the names of the Bots that ask something",
+                        })`${{ label: labels[value] }}. Asking: ${{ names: waiting }}`
                       : labels[value]
                   }
                   onClick={() => {
@@ -93,7 +95,7 @@ function NavModeSegments() {
               side="bottom"
             >
               <span className="truncate">{labels[value]}</span>
-              <NavCountBadge count={count} />
+              {calls ? <WaitingFaces size={18} /> : null}
             </SharedTooltipTrigger>
           );
         })}
