@@ -173,6 +173,7 @@ function ApprovalDecision(props: {
         requestId,
         requestKind: approval.requestKind,
         detail: approval.detail,
+        options: approval.options,
         live: approval.responseCapability === "live" && connected && !responding,
       }}
       className="w-full"
