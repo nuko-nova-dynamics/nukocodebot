@@ -68,7 +68,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
     return {
       promptText,
       promptAttachments,
-      nukoTypedSkills,
+      nukoTypedSkills, // nuko: skills any part may start
       carriedSteerMessageIds: carriedSteers.map((steer) => steer.messageId),
     };
   },

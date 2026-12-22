@@ -118,7 +118,7 @@ export function resolveMessageDispatch(
     Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     "dispatchMode" | "deliveryIntent"
   > &
-    NukoSkillMessage,
+    NukoSkillMessage, // nuko: who sent it
 ): MessageDispatchMode {
   const mode = resolveMessageDispatchIntent(
     projection,
@@ -142,7 +142,7 @@ export function resolveMessageDispatch(
       return { type: "queue_after_active" };
   }
   // A provider runs a steered command in place of the turn's task, so commands wait.
-  return mode.type === "steer_active" && nukoRunsAsCommand(projection.thread, message)
+  return mode.type === "steer_active" && nukoRunsAsCommand(projection.thread, message) // nuko:
     ? { type: "queue_after_active" }
     : mode;
 }

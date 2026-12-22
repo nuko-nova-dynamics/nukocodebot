@@ -14,7 +14,7 @@ export function hasClaudeSkillMention(text: string): boolean {
 export type ClaudeSkillTarget = Pick<ServerProviderSkill, "path" | "userInvocationOnly">;
 
 export interface ClaudeSkillDispatch {
-  /** The whole prompt with mentions as `/name`; when a mention opens it, only what Nuko added. */
+  /** The whole prompt with mentions as `/name`; when one opens it, only what Nuko added. nuko: */
   readonly leadingText: string | undefined;
   /** `/name` plus the trailing text, ready to be the message's last text block. */
   readonly commandText: string;

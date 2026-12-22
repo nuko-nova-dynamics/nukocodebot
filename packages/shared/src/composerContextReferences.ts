@@ -540,7 +540,8 @@ export function projectComposerContextForProvider(input: {
     replaceComposerContextReferences(input.text, (occurrence) =>
       isExample(occurrence)
         ? occurrence.source
-        : nukoQuote(
+        : // nuko: `nukoQuote`
+          nukoQuote(
             formatComposerContextProviderMarker(
               recordsById.get(occurrence.contextId)?.kind ?? occurrence.kind,
               occurrence.label,

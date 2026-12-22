@@ -4452,7 +4452,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               : parsePiCompactCommand(turnInput.message.text);
             const payload =
               !continuation && compactCommand === null
-                ? yield* resolvePromptPayload(turnInput.message)
+                ? yield* resolvePromptPayload(turnInput.message) // nuko:
                 : null;
             const startedAt = yield* DateTime.now;
             const syntheticNativeTurnId = `${state.providerThread.id}:attempt:${turnInput.attemptId}`;
@@ -4620,7 +4620,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             }
             const compactCommand = parsePiCompactCommand(steerInput.message.text);
             const payload =
-              compactCommand === null ? yield* resolvePromptPayload(steerInput.message) : null;
+              compactCommand === null ? yield* resolvePromptPayload(steerInput.message) : null; // nuko:
             // prompt with steer atomically queues or starts; fire-and-forget under the permit avoids dialog deadlocks.
             // /compact uses its RPC, which aborts the agent first.
             yield* sessionEventPermit.withPermits(1)(

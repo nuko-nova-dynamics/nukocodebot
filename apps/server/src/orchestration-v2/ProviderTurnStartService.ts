@@ -1941,7 +1941,7 @@ export const layer: Layer.Layer<
         recentMessagesBefore(sql, projection.thread.id, providerMessage.id),
         nukoPromptText,
         nukoToolsNote,
-        sql,
+        sql, // nuko:
         {
           providerSessionId,
           nativeThreadId: nukoNativeThreadId,
