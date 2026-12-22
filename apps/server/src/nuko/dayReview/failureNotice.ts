@@ -8,8 +8,6 @@ import { ownerWords } from "../owner.ts";
 import { ownerDayKey } from "./time.ts";
 import type { DayReviewRecord } from "./types.ts";
 
-const REVIEWS_READ = 200;
-
 const didNotFinish = ({ status }: Pick<DayReviewRecord, "status">) =>
   status === "failed" || status === "timed_out";
 
@@ -23,7 +21,7 @@ const nightsFailedInARow = Effect.fn("DayReview.nightsFailedInARow")(function* (
   tonight: string,
 ) {
   const reviews = yield* sql<Pick<DayReviewRecord, "status"> & { readonly started_at: string }>`
-    SELECT status, started_at FROM nuko_day_reviews ORDER BY started_at DESC LIMIT ${REVIEWS_READ}
+    SELECT status, started_at FROM nuko_day_reviews
   `;
   const allFailed = new Map<string, boolean>();
   for (const review of reviews) {
