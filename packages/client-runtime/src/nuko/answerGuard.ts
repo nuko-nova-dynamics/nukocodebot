@@ -63,7 +63,7 @@ export function noteAnswer(request: string, accepted: Promise<boolean>): void {
   const limit = setTimeout(() => finish(request), ANSWER_GUARD_MAX_MS);
   outstanding.set(request, limit);
   const locked = lock(request, ANSWER_GUARD_MAX_MS);
-  change(new Set(outstanding.keys()));
+  change(new Set([request]));
   const settle = (went: boolean) => {
     if (sending.get(request) === locked) {
       if (went && shown.has(request)) lock(request, ANSWER_GUARD_MS);

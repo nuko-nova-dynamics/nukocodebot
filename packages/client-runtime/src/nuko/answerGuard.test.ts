@@ -66,13 +66,23 @@ describe("the answer guard", () => {
     tapRequest("refund");
     await vi.advanceTimersByTimeAsync(ANSWER_WAKE_MS);
     noteAnswer("refund", went);
-    expect(requestSleeps("migrate")).toBe(false);
     hideRefund();
     await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MS + 1_000);
     hideMigrate();
     expect(tapRequest("erase")).toBe(false);
     await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MS + ANSWER_WAKE_MS);
     expect(tapRequest("erase")).toBe(true);
+  });
+
+  it("puts an earlier answered request to sleep too while its card is still there", async () => {
+    showRequest("migrate");
+    noteAnswer("migrate", went);
+    await vi.advanceTimersByTimeAsync(ANSWER_GUARD_MS);
+    tapRequest("refund");
+    await vi.advanceTimersByTimeAsync(ANSWER_WAKE_MS);
+    noteAnswer("refund", went);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(tapRequest("migrate")).toBe(false);
   });
 
   it("counts from a failed answer, whose card stays", async () => {
