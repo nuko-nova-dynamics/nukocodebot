@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { noteAnswer } from "@t3tools/client-runtime/nuko/answer-guard";
 import {
   type EnvironmentId,
   NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
@@ -50,6 +51,7 @@ import {
   useComposerDraftNukoAnswerSummary,
 } from "../../../state/use-composer-drafts";
 import { useNukoComposerQuoteTarget } from "../chat/nukoComposerQuote";
+import { AnswerGuard } from "../AnswerGuard";
 import { botChatEnvironment } from "./botChatState";
 import { NukoDraftCard } from "./NukoDraftCard";
 import { persistNukoQuestionTicks } from "./questionTicksFile";
@@ -246,6 +248,7 @@ function QuestionCard(props: {
   const send = (picked: NukoBotQuestionAnswer) => {
     if (sending.current) return;
     sending.current = true;
+    noteAnswer(props.questionId);
     setBusy(true);
     void answer({
       environmentId: props.environmentId,
@@ -289,6 +292,7 @@ function QuestionCard(props: {
     }).finally(() => setBusy(false));
   };
   const dismissCard = () => {
+    noteAnswer(props.questionId);
     setBusy(true);
     void dismiss({
       environmentId: props.environmentId,
@@ -310,7 +314,11 @@ function QuestionCard(props: {
     context: "the last choice on a Bot's question card; it moves to the message box",
   })`Something else`;
   return (
-    <View className="mb-3 gap-0.5 rounded-[20px] border border-border bg-card-alt px-3 pt-3.5 pb-2">
+    <AnswerGuard
+      request={props.questionId}
+      open={open}
+      className="mb-3 gap-0.5 rounded-[20px] border border-border bg-card-alt px-3 pt-3.5 pb-2"
+    >
       <View className="flex-row items-start gap-2 px-1 pb-1.5">
         <Text selectable className="min-w-0 flex-1 font-t3-bold text-[15px] text-foreground">
           {props.question}
@@ -489,7 +497,7 @@ function QuestionCard(props: {
           )}
         </Text>
       ) : null}
-    </View>
+    </AnswerGuard>
   );
 }
 

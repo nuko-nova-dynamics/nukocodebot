@@ -7,6 +7,7 @@ import {
   type NukoBotQuestionAnswer,
   type ThreadId,
 } from "@t3tools/contracts";
+import { noteAnswer } from "@t3tools/client-runtime/nuko/answer-guard";
 import { clearNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing";
 import {
   NUKO_DRAFT_DISCARD_ANSWER,
@@ -41,6 +42,7 @@ import { cn } from "../../../lib/cn";
 import { scopedThreadKey } from "../../../lib/scopedEntities";
 import { useEnvironmentQuery } from "../../../state/query";
 import { useAtomCommand } from "../../../state/use-atom-command";
+import { AnswerGuard } from "../AnswerGuard";
 import { botChatEnvironment } from "./botChatState";
 import {
   changeDraftWork,
@@ -726,6 +728,7 @@ export function NukoDraftCard(props: {
   const reply = (picked: NukoBotQuestionAnswer) => {
     if (answering.current) return;
     answering.current = true;
+    noteAnswer(questionId);
     setBusy(true);
     setError(null);
     void answer({
@@ -882,6 +885,7 @@ export function NukoDraftCard(props: {
   };
 
   const dismissCard = () => {
+    noteAnswer(questionId);
     setBusy(true);
     void dismiss({
       environmentId: props.environmentId,
@@ -1023,7 +1027,8 @@ export function NukoDraftCard(props: {
               </Text>
             ) : null}
             {/* Above the message box the buttons keep to one row, so the footer always fits. */}
-            <View
+            <AnswerGuard
+              request={questionId}
               className={cn(
                 "flex-row items-center justify-end gap-2",
                 placement === "feed" && "flex-wrap",
@@ -1109,7 +1114,7 @@ export function NukoDraftCard(props: {
                   </T>
                 </Text>
               </Pressable>
-            </View>
+            </AnswerGuard>
             <DraftEditorSheet
               visible={editing}
               environmentId={props.environmentId}

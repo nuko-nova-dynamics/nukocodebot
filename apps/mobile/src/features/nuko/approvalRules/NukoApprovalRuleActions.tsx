@@ -1,3 +1,4 @@
+import { noteAnswer } from "@t3tools/client-runtime/nuko/answer-guard";
 import {
   NUKO_APPROVAL_DELIVERY_WAIT_MS,
   type NukoAlwaysAllowApproval,
@@ -25,6 +26,7 @@ import { appAtomRegistry } from "../../../state/atom-registry";
 import { useEnvironmentScope, usePreparedConnection } from "../../../state/session";
 import { environmentThreadDetails, threadEnvironment } from "../../../state/threads";
 import { useAtomCommand } from "../../../state/use-atom-command";
+import { AnswerGuard } from "../AnswerGuard";
 import { NukoApprovalRuleSheet } from "./NukoApprovalRuleSheet";
 import { useNukoApprovalRules } from "./useNukoApprovalRules";
 
@@ -52,6 +54,7 @@ export function NukoAlwaysAllowButton(props: {
   if (offer === null) return null;
   const tap = async () => {
     if (busy) return;
+    noteAnswer(props.approval.requestId);
     setBusy(true);
     const outcome = await nukoAlwaysAllow(offer, {
       approve: () =>
@@ -85,7 +88,7 @@ export function NukoAlwaysAllowButton(props: {
   };
   return (
     <View className={cn("gap-1.5", props.className)}>
-      <View className="flex-row">
+      <AnswerGuard request={props.approval.requestId} className="flex-row">
         <Button
           size="compact"
           tone="secondary"
@@ -94,7 +97,7 @@ export function NukoAlwaysAllowButton(props: {
           loading={busy}
           onPress={() => void tap()}
         />
-      </View>
+      </AnswerGuard>
       <Text textRole="label" className="text-foreground-muted">
         {offer.exists ? (
           <T>

@@ -54,6 +54,7 @@ function ApprovalDecision(props: { readonly request: HeldRequest }) {
   const botRef = useNukoWorkerBot(thread);
   const answering = useRef(false);
   const [responding, setResponding] = useState(false);
+  const [failed, setFailed] = useState(false);
   if (approval === "loading") return <Loading />;
   if (approval === "gone")
     return (
@@ -67,6 +68,7 @@ function ApprovalDecision(props: { readonly request: HeldRequest }) {
     if (answering.current) return;
     answering.current = true;
     setResponding(true);
+    setFailed(false);
     void Haptics.selectionAsync();
     const result = await respond({
       environmentId: thread.environmentId,
@@ -80,6 +82,7 @@ function ApprovalDecision(props: { readonly request: HeldRequest }) {
     if (result._tag === "Success") return;
     answering.current = false;
     setResponding(false);
+    setFailed(true);
   };
   return (
     <View className="gap-2">
@@ -90,6 +93,15 @@ function ApprovalDecision(props: { readonly request: HeldRequest }) {
         respondingApprovalId={responding ? requestId : null}
         onRespond={answer}
       />
+      {failed ? (
+        <Text
+          accessibilityRole="alert"
+          accessibilityLiveRegion="polite"
+          className="px-4 text-sm text-danger-foreground"
+        >
+          {gt`Your answer did not go through. Try again, or open the thread.`}
+        </Text>
+      ) : null}
       <NukoAlwaysAllowButton
         botRef={botRef}
         worker={thread}

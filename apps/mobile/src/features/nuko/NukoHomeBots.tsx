@@ -7,6 +7,7 @@ import {
   type NukoNeedsYouItem,
   nukoWorkerApprovalItems,
 } from "@t3tools/client-runtime/nuko/bot-chain";
+import { wakeRequest } from "@t3tools/client-runtime/nuko/answer-guard";
 import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { part, plural, useGT } from "gt-react-native";
@@ -29,7 +30,14 @@ import {
 } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { questionsWaitingAtom } from "./botChat/botChatState";
-import { type HeldDecision, heldInRow, openedInRow } from "./home/heldDecision";
+import {
+  type HeldDecision,
+  heldInRow,
+  holdDecision,
+  keepOpenRow,
+  type OpenRow,
+  openedInRow,
+} from "./home/heldDecision";
 import { nukoDecidesInPlace, NukoDecision } from "./home/NukoDecision";
 import { routineApprovalsAtom } from "./routines/routinesState";
 
@@ -226,8 +234,7 @@ export function NukoNeedsYou(props: {
   const questionsWaiting = useAtomValue(questionsWaitingAtom(JSON.stringify(environmentIds)));
   const workerRequests = useAtomValue(botsWorkerRequestsAtom(groups.bots));
   const [nextChangeAt, setNextChangeAt] = useState<number | null>(null);
-  const [chosenKey, setChosenKey] = useState<string | null>(null);
-  const [closed, setClosed] = useState(false);
+  const [openRow, setOpenRow] = useState<OpenRow>("first");
   const now = useNow(nextChangeAt);
   const workerApprovals = nukoWorkerApprovalItems(groups, workerRequests, now);
   const linkedApprovals = nukoLinkedWorkerApprovalItems(groups, shells, now);
@@ -242,12 +249,13 @@ export function NukoNeedsYou(props: {
     [...workerApprovals.items, ...linkedApprovals.items],
     questionsWaiting,
   ).filter((item) => !props.omitMessages || item.kind !== "message");
+  const nextOpenRow = keepOpenRow(
+    openRow,
+    items.filter(nukoDecidesInPlace).map((item) => item.key),
+  );
+  if (nextOpenRow !== openRow) setOpenRow(nextOpenRow);
   if (items.length === 0) return null;
-  const inPlace = items.filter(nukoDecidesInPlace);
-  const openItem = closed
-    ? undefined
-    : (inPlace.find((item) => item.key === chosenKey) ?? inPlace[0]);
-  if (openItem !== undefined && openItem.key !== chosenKey) setChosenKey(openItem.key);
+  const openKey = typeof nextOpenRow === "string" ? null : nextOpenRow.key;
   return (
     <View>
       <ThreadListSectionDivider label={gt`Needs you`} pane={props.pane} />
@@ -256,10 +264,11 @@ export function NukoNeedsYou(props: {
           key={item.key}
           item={item}
           pane={props.pane}
-          open={item === openItem}
+          open={item.key === openKey}
           onToggle={() => {
-            setClosed(item === openItem);
-            setChosenKey(item.key);
+            const request = item.questionId ?? holdDecision(item).request?.requestId;
+            if (request !== undefined) wakeRequest(request);
+            setOpenRow(item.key === openKey ? "none" : { key: item.key });
           }}
           onSelect={props.onSelect}
         />

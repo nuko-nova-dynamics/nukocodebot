@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { noteAnswer } from "@t3tools/client-runtime/nuko/answer-guard";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   type NukoRoutineRun,
@@ -32,6 +33,7 @@ import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { useOpenBotThread } from "../../bots/BotHeaderAvatar";
 import { alertOnFailure } from "../routines/routineFailure";
+import { AnswerGuard } from "../AnswerGuard";
 import { nukoShowRoutine } from "../routines/routineFocus";
 import { routineEnvironment } from "../routines/routinesState";
 import { describeTrigger, webhookRateLabel } from "../routines/routineTrigger";
@@ -135,6 +137,7 @@ function RoutineApprovalCard(props: {
   const state = routineApprovalCardState(routine, props.event);
   const title = state.kind === "open" ? state.change.title : props.event.title;
   const answer = async (approve: boolean) => {
+    noteAnswer(props.event.routineId);
     setBusy(approve ? "allow" : "notNow");
     const result = await decide({
       environmentId: props.environmentId,
@@ -183,7 +186,10 @@ function RoutineApprovalCard(props: {
                   : webhookRateLabel(state.change.webhookEveryMs, m),
             }}. Until you allow it, the routine keeps its current settings.`}
           </Text>
-          <View className="flex-row flex-wrap items-center gap-2 pt-1">
+          <AnswerGuard
+            request={props.event.routineId}
+            className="flex-row flex-wrap items-center gap-2 pt-1"
+          >
             <Button
               size="compact"
               tone="primary"
@@ -200,7 +206,7 @@ function RoutineApprovalCard(props: {
               loading={busy === "notNow"}
               onPress={() => void answer(false)}
             />
-          </View>
+          </AnswerGuard>
         </>
       ) : (
         <Text className="font-sans text-xs text-foreground-muted">{status}</Text>
@@ -480,6 +486,7 @@ function ProposalCard(props: {
   const [diffHeight, setDiffHeight] = useState<number | null>(null);
   const proposal = state?.proposals.find((p) => p.proposalId === props.event.proposalId);
   const answer = (decision: "update" | "dismiss") => {
+    noteAnswer(props.event.proposalId);
     setBusy(decision);
     void request
       .send(
@@ -578,7 +585,10 @@ function ProposalCard(props: {
       {request.unknown ? (
         <UnknownOutcome />
       ) : proposal?.status === "open" ? (
-        <View className="flex-row flex-wrap items-center gap-2 pt-1">
+        <AnswerGuard
+          request={props.event.proposalId}
+          className="flex-row flex-wrap items-center gap-2 pt-1"
+        >
           <Button
             size="compact"
             tone="primary"
@@ -595,7 +605,7 @@ function ProposalCard(props: {
             loading={busy === "dismiss"}
             onPress={() => answer("dismiss")}
           />
-        </View>
+        </AnswerGuard>
       ) : status === null ? null : (
         <Text className="font-sans text-xs text-foreground-muted">{status}</Text>
       )}

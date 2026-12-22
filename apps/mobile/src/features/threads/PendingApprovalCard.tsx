@@ -23,6 +23,8 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import type { PendingApproval } from "@t3tools/client-runtime/work-log/thread-feed";
 import { useEnvironmentScope } from "../../state/session";
+import { noteAnswer } from "@t3tools/client-runtime/nuko/answer-guard"; // nuko:
+import { AnswerGuard } from "../nuko/AnswerGuard"; // nuko:
 
 export interface PendingApprovalCardProps {
   readonly environmentId: EnvironmentId;
@@ -132,7 +134,8 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
       {warning ? (
         <Text className="font-sans text-xs leading-normal text-warning-foreground">{warning}</Text>
       ) : null}
-      <View className="gap-2">
+      {/* nuko: a tap meant for the request just answered never answers this one. */}
+      <AnswerGuard request={props.approval.requestId} className="gap-2">
         {options
           .filter((option) => option.scope !== "project" || canRememberApproval)
           .map((option) => (
@@ -147,11 +150,14 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
                     : "secondary"
               }
               disabled={disabled || !props.canOperateThread}
-              onPress={() => void props.onRespond(props.approval.requestId, option.decision)}
+              onPress={() => {
+                noteAnswer(props.approval.requestId); // nuko:
+                void props.onRespond(props.approval.requestId, option.decision);
+              }}
               fullWidth
             />
           ))}
-      </View>
+      </AnswerGuard>
       {!props.canOperateThread ? (
         <Text className="font-sans text-xs text-foreground-muted">
           {props.unavailableNotice ?? <T>This connection cannot respond to approvals.</T>}
