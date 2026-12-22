@@ -10,6 +10,7 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import type { NukoDraftMailPort } from "../behest/draftMail.ts";
 import {
   answerPrompt,
   cardBotId,
@@ -59,7 +60,10 @@ const acrossRestart = <A>(
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped);
 
 /** A Bot's chat in one server process. */
-const oneServer = (body: (server: CardServer, provider: CardProvider) => Effect.Effect<void>) =>
+const oneServer = <E = never>(
+  body: (server: CardServer, provider: CardProvider) => Effect.Effect<void, E>,
+  mail?: NukoDraftMailPort,
+) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -71,6 +75,7 @@ const oneServer = (body: (server: CardServer, provider: CardProvider) => Effect.
         workspace: yield* checkpointWorkspace("nuko-question-cards"),
         provider,
         restarted: false,
+        ...(mail === undefined ? {} : { mail }),
       },
       (server) => body(server, provider),
     );
@@ -485,4 +490,120 @@ it.live(
         assert.strictEqual(answersReceived(provider, answerPrompt(question, { option: 0 })), 1);
       }),
     ),
+);
+
+const email = {
+  kind: "email" as const,
+  to: "dana@acme.example",
+  subject: "Monday",
+  body: "Hi Dana,\n\nMonday works.\n\nAlex",
+  mail: {
+    from: { mailboxId: "mb_alex", address: "alex@acme.test" },
+    to: ["dana@acme.example"],
+    attachments: [
+      { name: "plan.pdf", file: { type: "behest-upload" as const, uploadId: "uploads/plan.pdf" } },
+    ],
+  },
+};
+const onScreen = {
+  ...email,
+  body: "Hi Dana,\n\nTuesday works.\n\nAlex",
+  mail: { ...email.mail, cc: ["ana@acme.example"] },
+};
+
+const changeHeldInQueue = Effect.fnUntraced(function* (server: CardServer) {
+  yield* server.startTurn("Draft the reply");
+  const { questionId } = yield* server.chat.ask({
+    botThreadId: cardBotId,
+    question: "Send this reply?",
+    options: [{ label: "Send" }, { label: "Discard" }],
+    draft: email,
+    runId: null,
+  });
+  const input = { threadId: cardBotId, questionId, client: "web" as const };
+  const asked = yield* server.delivery.reply({ ...input, text: "Shorter", draft: onScreen });
+  const changeId = asked.change!.id;
+  yield* server.stopTurn;
+  yield* server.look;
+  assert.isUndefined((yield* server.chat.questionState(questionId))?.change);
+  const held = (yield* server.projection).runs.find((run) => run.userMessageId === changeId);
+  assert.strictEqual(held?.status, "queued");
+  return {
+    questionId,
+    start: server.until(
+      (event) =>
+        event.type === "run.updated" &&
+        event.payload.id === held!.id &&
+        event.payload.status !== "queued",
+      server
+        .dispatch({
+          type: "queued-run.start",
+          commandId: CommandId.make("command:email-change:start"),
+          threadId: cardBotId,
+          runId: held!.id,
+        })
+        .pipe(Effect.asVoid, Effect.orDie),
+    ),
+    send: server.delivery.answer({ ...input, answer: { option: 0, draft: onScreen } }),
+    lateVersion: server.chat.ask({
+      botThreadId: cardBotId,
+      question: "Send this reply?",
+      options: [{ label: "Send" }, { label: "Discard" }],
+      draft: { ...email, body: "Tuesday." },
+      runId: null,
+      replaces: changeId,
+    }),
+  };
+});
+
+const mailbox = () => {
+  const sent: Array<unknown> = [];
+  const port: NukoDraftMailPort = {
+    prepare: () => Effect.succeed({ kind: "ready", files: [] }),
+    send: (_bot, _questionId, draft) =>
+      Effect.sync(() => {
+        sent.push(draft);
+        return { kind: "done", id: "msg_sent" };
+      }),
+  };
+  return { sent, port };
+};
+
+it.live(
+  "Send is refused from the moment a held change starts, before the server looks again",
+  () => {
+    const { sent, port } = mailbox();
+    return oneServer(
+      (server) =>
+        Effect.gen(function* () {
+          const change = yield* changeHeldInQueue(server);
+          yield* change.start;
+          assert.include((yield* Effect.flip(change.send)).message, "is changing this draft");
+          assert.strictEqual((yield* server.chat.questionState(change.questionId))?.status, "open");
+          assert.deepStrictEqual(sent, []);
+        }),
+      port,
+    );
+  },
+);
+
+it.live(
+  "an email sent before its held change starts goes as shown, and the late version is refused",
+  () => {
+    const { sent, port } = mailbox();
+    return oneServer(
+      (server) =>
+        Effect.gen(function* () {
+          const change = yield* changeHeldInQueue(server);
+          assert.isTrue((yield* change.send).accepted);
+          yield* change.start;
+          assert.include((yield* Effect.flip(change.lateVersion)).message, "no longer waits");
+          yield* server.look;
+          yield* server.look;
+          assert.deepStrictEqual(sent, [onScreen]);
+          assert.deepStrictEqual(yield* server.chat.openQuestions(cardBotId), []);
+        }),
+      port,
+    );
+  },
 );

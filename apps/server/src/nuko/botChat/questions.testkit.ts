@@ -36,6 +36,7 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import type { NukoDraftMailPort } from "../behest/draftMail.ts";
 import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
 import * as NukoBotChat from "./BotChatService.ts";
 import {
@@ -285,6 +286,8 @@ export interface CardServer {
   ) => Effect.Effect<void>;
   readonly projection: Effect.Effect<OrchestrationV2ThreadProjection>;
   readonly dispatch: Orchestrator.OrchestratorV2["Service"]["dispatch"];
+  readonly chat: NukoBotChat.NukoBotChat["Service"];
+  readonly delivery: Effect.Success<ReturnType<typeof makeNukoQuestionDelivery>>;
 }
 
 /** What the provider took as Alex's answer to this card: his message, quoting the question. */
@@ -309,6 +312,7 @@ export const withCardServer = <A, E>(
      * down closes sessions and settles turns; a crash does not, so the next process opens the copy.
      */
     readonly crashInto?: string;
+    readonly mail?: NukoDraftMailPort;
   },
   body: (server: CardServer) => Effect.Effect<A, E>,
 ) => {
@@ -351,6 +355,7 @@ export const withCardServer = <A, E>(
       dispatch: orchestrator.dispatch,
       continuationPending: nukoContinuationPending(yield* EffectOutbox.EffectOutboxV2),
       stopRequestedSince: nukoStopRequestedSince(yield* SqlClient.SqlClient),
+      mail: () => input.mail,
     });
     if ((yield* projections.findThread(cardBotId)) === null) {
       yield* orchestrator.dispatch({
@@ -525,6 +530,8 @@ export const withCardServer = <A, E>(
       until,
       projection: orchestrator.getThreadProjection(cardBotId).pipe(Effect.orDie),
       dispatch: orchestrator.dispatch,
+      chat,
+      delivery,
     };
     const result = yield* body(server);
     if (input.crashInto !== undefined) {

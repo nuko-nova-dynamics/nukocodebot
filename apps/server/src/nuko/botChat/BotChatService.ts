@@ -899,11 +899,6 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
   };
 };
 
-const runningChange = (row: QuestionRow): QuestionChange | null => {
-  const change = parseJson<QuestionChange>(row.change_json);
-  return change?.paused === true ? null : change;
-};
-
 const parseJson = <T>(json: string | null): T | null => {
   if (json === null) return null;
   try {
@@ -1696,13 +1691,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     if ("options" in answer && row.multi_select !== 1) {
       return yield* failure("That question takes one choice.");
     }
-    if (
-      row.status === "open" &&
-      runningChange(row) !== null &&
-      picked.includes(NUKO_DRAFT_SEND_OPTION)
-    ) {
-      return yield* failure("The Bot is changing this draft. Keep it as it was to send it now.");
-    }
     const drafted = draftAnswer(parseDraft(row.draft_json), answer);
     if (typeof drafted === "string") return yield* failure(drafted);
     answer = drafted;
@@ -1715,6 +1703,9 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       input.answeredBy,
     ).pipe(Effect.mapError(() => failure("Your answer could not be saved. Try again.")));
     const after = (yield* readQuestion(input.questionId)) ?? row;
+    if (!won && after.status === "open" && input.answeredBy === undefined) {
+      return yield* failure("The Bot is changing this draft. Keep it as it was to send it now.");
+    }
     if (won) yield* notify(input.threadId);
     const stored = parseAnswer(after.answer_json);
     const sameAnswerer =

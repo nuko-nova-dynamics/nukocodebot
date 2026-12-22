@@ -837,7 +837,16 @@ export const recordAnswerRow = (
           chief_review_bot_id = NULL,
           chief_review_until = NULL
         WHERE question_id = ${questionId} AND status = 'open'
-          AND (COALESCE(json_extract(change_json, '$.paused'), change_json IS NULL) OR ${"option" in answer && answer.draft !== undefined ? 1 : 0} = 0)
+          AND (
+            change_json IS NULL
+            OR ${"option" in answer && answer.draft !== undefined ? 1 : 0} = 0
+            OR (json_extract(change_json, '$.paused') = 1 AND EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_messages AS message
+              JOIN orchestration_v2_projection_runs AS run ON run.run_id = message.run_id
+              WHERE message.message_id = json_extract(change_json, '$.messageId')
+                AND message.thread_id = bot_thread_id AND run.status = 'queued'
+            ))
+          )
         RETURNING question_id
       `.pipe(Effect.map((rows) => rows.length > 0));
 
