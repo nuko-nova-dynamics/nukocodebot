@@ -1,16 +1,23 @@
 import type { NukoDraftEdit } from "@t3tools/shared/nuko/draftCard";
 import { useSyncExternalStore } from "react";
 
-import type { NukoDraftCardFile } from "./NukoDraftMailFields";
+import type { NukoDraftCardFile, NukoDraftRecipientField } from "./NukoDraftMailFields";
 
 export interface DraftWork {
   readonly edit: NukoDraftEdit | null;
   readonly files: ReadonlyArray<NukoDraftCardFile> | null;
+  readonly recipients: Readonly<Record<NukoDraftRecipientField, string>>;
   readonly reply: string;
 }
 
-const UNTOUCHED: DraftWork = { edit: null, files: null, reply: "" };
+const UNTOUCHED: DraftWork = {
+  edit: null,
+  files: null,
+  recipients: { to: "", cc: "", bcc: "" },
+  reply: "",
+};
 const work = new Map<string, DraftWork>();
+let filesAdded = 0;
 const listeners = new Set<() => void>();
 const notify = () => {
   for (const listener of listeners) listener();
@@ -37,3 +44,21 @@ export function clearDraftWork(questionId: string): void {
 
 export const useDraftWork = (questionId: string): DraftWork =>
   useSyncExternalStore(subscribe, () => getDraftWork(questionId));
+
+export function nextDraftFileKey(): string {
+  filesAdded += 1;
+  return `added-${filesAdded}`;
+}
+
+export function settleDraftFile(
+  questionId: string,
+  key: string,
+  settled: ReadonlyArray<NukoDraftCardFile>,
+): boolean {
+  const files = getDraftWork(questionId).files;
+  if (files === null || !files.some((file) => file.key === key)) return false;
+  changeDraftWork(questionId, () => ({
+    files: files.flatMap((file) => (file.key === key ? settled : [file])),
+  }));
+  return true;
+}

@@ -100,7 +100,7 @@ export function NeedsYouRow(props: {
   const appearance = botRowAppearance(props.pane, false);
   const [opened, setOpened] = useState<HeldDecision | null>(null);
   const { shown: held, newer } = heldInRow(opened, props.item);
-  if (props.open && opened === null) setOpened(held);
+  if (opened === null ? props.open : opened !== held) setOpened(opened === null ? held : null);
   const { item } = held;
   const { bot, worker, kind } = item;
   const detail = item.answerFailed // nuko: a card's answer that did not reach the Bot

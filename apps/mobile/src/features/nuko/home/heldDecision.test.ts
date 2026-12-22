@@ -61,4 +61,11 @@ describe("a decision held in its row", () => {
     expect(row.shown.item.questionId).toBe("draft-being-edited");
     expect(row.newer?.item.questionId).toBe("asked-later");
   });
+
+  it("lets go when the row comes to stand for something answered elsewhere", () => {
+    const opened = holdDecision(waiting(older));
+    const step = waiting(older, { kind: "action", waitingOn: "Sign in to the bank" });
+    expect(heldInRow(opened, step).shown.item).toBe(step);
+    expect(heldInRow(opened, step).newer).toBeNull();
+  });
 });

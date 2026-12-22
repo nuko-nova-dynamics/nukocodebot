@@ -51,6 +51,7 @@ export function heldInRow(
   listed: Item,
 ): { readonly shown: HeldDecision; readonly newer: HeldDecision | null } {
   const current = holdDecision(listed);
-  if (opened === null) return { shown: current, newer: null };
+  const answersHere = current.request !== null || current.item.questionId !== undefined;
+  if (opened === null || !answersHere) return { shown: current, newer: null };
   return { shown: opened, newer: current.id === opened.id ? null : current };
 }

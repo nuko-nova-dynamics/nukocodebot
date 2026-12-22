@@ -42,7 +42,13 @@ import { scopedThreadKey } from "../../../lib/scopedEntities";
 import { useEnvironmentQuery } from "../../../state/query";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { botChatEnvironment } from "./botChatState";
-import { changeDraftWork, clearDraftWork, useDraftWork } from "./draftWork";
+import {
+  changeDraftWork,
+  clearDraftWork,
+  nextDraftFileKey,
+  settleDraftFile,
+  useDraftWork,
+} from "./draftWork";
 import {
   removePersistedComposerAttachmentFile,
   type DraftComposerAttachment,
@@ -159,7 +165,9 @@ function DraftEditorSheet(props: {
   const gt = useGT();
   const insets = useSafeAreaInsets();
   const email = props.draft.kind === "email";
-  const [pending, setPending] = useState({ to: "", cc: "", bcc: "" });
+  const { recipients: pending } = useDraftWork(props.questionId);
+  const setPending = (recipients: typeof pending) =>
+    changeDraftWork(props.questionId, () => ({ recipients }));
   const [unparsed, setUnparsed] = useState<string | null>(null);
   /** Typed recipients become chips on Done; text that is not an address keeps the sheet open. */
   const done = () => {
@@ -266,7 +274,7 @@ function DraftEditorSheet(props: {
                 pending={pending}
                 onPendingChange={(field, text) => {
                   setUnparsed(null);
-                  setPending((current) => ({ ...current, [field]: text }));
+                  setPending({ ...pending, [field]: text });
                 }}
                 onAddFiles={props.onAddFiles}
                 onRemoveFile={props.onRemoveFile}
@@ -690,9 +698,6 @@ export function NukoDraftCard(props: {
   const setReplyText = (reply: string) => changeDraftWork(questionId, () => ({ reply }));
   const baseEdit = edited ?? nukoDraftEditOf(draft);
   const files = changedFiles ?? botFiles(draft);
-  const added = useRef(0);
-  /** Pastes the owner removed before their images were in. */
-  const removedPastes = useRef(new Set<string>());
   const edit: NukoDraftEdit =
     baseEdit.mail === undefined
       ? baseEdit
@@ -777,10 +782,7 @@ export function NukoDraftCard(props: {
     ];
     setError(problems.length === 0 ? null : problems.join(" "));
     const kept = picked.filter((file) => !oversized.includes(file));
-    const entries = kept.map((file) => {
-      added.current += 1;
-      return { key: `local-${added.current}`, file };
-    });
+    const entries = kept.map((file) => ({ key: nextDraftFileKey(), file }));
     setFiles((current) => [
       ...(current ?? botFiles(draft)),
       ...entries.map(({ key, file }) => ({
@@ -794,32 +796,27 @@ export function NukoDraftCard(props: {
       void uploadDraftAttachment(props.environmentId, file).then((attachmentId) => {
         // The server holds the upload now; a failed one is picked again.
         releaseLocalCopy(file);
-        setFiles((current) =>
-          (current ?? []).map((entry) =>
-            entry.key !== key
-              ? entry
-              : attachmentId === null
-                ? { key, status: "failed", name: file.name, sizeBytes: file.sizeBytes ?? 0 }
-                : {
-                    key,
-                    status: "ready",
-                    attachment: {
-                      name: file.name,
-                      mimeType: file.mimeType,
-                      ...(file.sizeBytes === undefined ? {} : { sizeBytes: file.sizeBytes }),
-                      file: { type: "nuko", attachmentId },
-                    },
-                  },
-          ),
-        );
+        settleDraftFile(questionId, key, [
+          attachmentId === null
+            ? { key, status: "failed", name: file.name, sizeBytes: file.sizeBytes ?? 0 }
+            : {
+                key,
+                status: "ready",
+                attachment: {
+                  name: file.name,
+                  mimeType: file.mimeType,
+                  ...(file.sizeBytes === undefined ? {} : { sizeBytes: file.sizeBytes }),
+                  file: { type: "nuko", attachmentId },
+                },
+              },
+        ]);
       });
     }
   };
   /** A paste shows at once as a file in progress, so Send waits until its images are in. */
   const addPasted = (converting: Promise<PastedImages>) => {
     if (draft.mail === undefined) return;
-    added.current += 1;
-    const key = `paste-${added.current}`;
+    const key = nextDraftFileKey();
     const name = gt({ context: "a Bot's email draft card: an image being pasted" })`Pasted image`;
     setFiles((current) => [
       ...(current ?? botFiles(draft)),
@@ -827,11 +824,10 @@ export function NukoDraftCard(props: {
     ]);
     const settle = (result: PastedImages) => {
       // Removed while it converted: it does not join, and its copies go.
-      if (removedPastes.current.delete(key)) {
+      if (!settleDraftFile(questionId, key, [])) {
         result.attachments.forEach(releaseLocalCopy);
         return;
       }
-      setFiles((current) => (current ?? []).filter((file) => file.key !== key));
       addFiles(result.attachments, result.error);
     };
     void converting.then(settle, (cause: unknown) =>
@@ -847,7 +843,6 @@ export function NukoDraftCard(props: {
     );
   };
   const removeFile = (key: string) => {
-    if (key.startsWith("paste-")) removedPastes.current.add(key);
     setFiles((current) => (current ?? botFiles(draft)).filter((file) => file.key !== key));
   };
   const submitReply = () => {
