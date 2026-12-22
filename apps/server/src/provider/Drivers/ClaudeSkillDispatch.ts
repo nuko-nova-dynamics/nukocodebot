@@ -27,12 +27,15 @@ export function planClaudeSkillDispatch(
   mentionsFrom = 0,
   /** nuko: text from here on is Nuko's, such as recall: no mentions, and never ARGUMENTS. */
   mentionsTo = prompt.length,
+  /** nuko: where quoted mentions start; they stay plain text. */
+  quotedAt: ReadonlyArray<number> = [],
 ): ClaudeSkillDispatch | undefined {
   const mentions = [...prompt.matchAll(SKILL_MENTION_PATTERN)].flatMap((match) => {
     const name = match[2] ?? "";
     const skill = skills.get(name);
     const start = (match.index ?? 0) + (match[1]?.length ?? 0);
-    if (!skill || start < mentionsFrom || start >= mentionsTo) return [];
+    if (!skill || start < mentionsFrom || start >= mentionsTo || quotedAt.includes(start))
+      return []; // nuko:
     return [{ name, skill, start, end: (match.index ?? 0) + match[0].length }];
   });
   const last = mentions.at(-1);

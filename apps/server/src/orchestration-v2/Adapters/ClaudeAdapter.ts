@@ -3849,6 +3849,10 @@ const nukoAddedFrom = (input: {
   readonly text: string;
   readonly nukoAddedLength?: number | undefined;
 }) => (input.nukoAddedLength ? input.text.length - input.nukoAddedLength : undefined);
+const nukoQuotedAt = (input: {
+  readonly text: string;
+  readonly nukoQuotedMentions?: ReadonlyArray<number> | undefined;
+}) => input.nukoQuotedMentions?.map((fromEnd) => input.text.length - fromEnd);
 
 // nuko: only the skills the message's author typed can start.
 const nukoStartableSkills = <Skill>(
@@ -3864,7 +3868,8 @@ export function makeClaudeUserMessage(input: {
   readonly priority?: SDKUserMessage["priority"];
   readonly skills?: ReadonlyMap<string, ClaudeSkillTarget>;
   readonly skillMentionsFrom?: number;
-  readonly nukoAddedLength?: number | undefined; // nuko:
+  readonly nukoAddedLength?: number | undefined;
+  readonly nukoQuotedMentions?: ReadonlyArray<number> | undefined; // nuko:
   readonly uuid?: SDKUserMessage["uuid"];
 }): SDKUserMessage {
   // Claude expands a skill only when `/name` starts the last text block.
@@ -3876,7 +3881,8 @@ export function makeClaudeUserMessage(input: {
           input.text,
           input.skills,
           input.skillMentionsFrom,
-          nukoAddedFrom(input), // nuko:
+          nukoAddedFrom(input),
+          nukoQuotedAt(input), // nuko:
         );
   // Claude runs `/goal` only when it opens the prompt, so a goal stays one block.
   const isGoalCommand = parseGoalCommand({ text: input.text }) !== null;
@@ -4169,7 +4175,8 @@ const makeClaudeUserMessageWithAttachments = Effect.fnUntraced(function* (input:
   readonly pdfReservation: Effect.Success<ReturnType<typeof reserveClaudePdfBudget>>;
   readonly skills?: ReadonlyMap<string, ClaudeSkillTarget>;
   readonly skillMentionsFrom?: number;
-  readonly nukoAddedLength?: number | undefined; // nuko:
+  readonly nukoAddedLength?: number | undefined;
+  readonly nukoQuotedMentions?: ReadonlyArray<number> | undefined; // nuko:
 }) {
   if (input.attachments.length === 0) {
     const message = makeClaudeUserMessage({
@@ -4178,7 +4185,8 @@ const makeClaudeUserMessageWithAttachments = Effect.fnUntraced(function* (input:
       ...(input.skillMentionsFrom === undefined
         ? {}
         : { skillMentionsFrom: input.skillMentionsFrom }),
-      nukoAddedLength: input.nukoAddedLength, // nuko:
+      nukoAddedLength: input.nukoAddedLength,
+      nukoQuotedMentions: input.nukoQuotedMentions, // nuko:
       ...(input.priority === undefined ? {} : { priority: input.priority }),
       ...(input.uuid === undefined ? {} : { uuid: input.uuid }),
     });
@@ -4206,7 +4214,8 @@ const makeClaudeUserMessageWithAttachments = Effect.fnUntraced(function* (input:
           textWithAttachmentPaths,
           input.skills,
           input.skillMentionsFrom,
-          nukoAddedFrom(input), // nuko:
+          nukoAddedFrom(input),
+          nukoQuotedAt(input), // nuko:
         );
   const content: Array<ClaudeUserContentBlock> = [];
   // Base64 adds a third to the payload. Leave room below Anthropic's 32 MB
@@ -17623,7 +17632,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       attachmentsDir,
                       fileSystem,
                       pdfReservation,
-                      nukoAddedLength: turnInput.message.nukoAddedLength, // nuko:
+                      nukoAddedLength: turnInput.message.nukoAddedLength,
+                      nukoQuotedMentions: turnInput.message.nukoQuotedMentions, // nuko:
                       ...(skills === undefined
                         ? {}
                         : { skills: nukoStartableSkills(skills, turnInput.message) }), // nuko:

@@ -6,11 +6,7 @@ import {
 } from "@t3tools/contracts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
-import {
-  nukoInertSkills,
-  nukoQuoteRecord,
-  nukoTypedSkills,
-} from "@t3tools/shared/nuko/typedSkills";
+import { nukoQuoteRecord, nukoTypedSkills } from "@t3tools/shared/nuko/typedSkills";
 
 import { isProviderCommand } from "../orchestration-v2/runOutput.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
@@ -40,10 +36,8 @@ export const nukoMessageSkills = (
 export const nukoMessagePrompt = (
   thread: Thread,
   message: NukoSkillMessage,
-  promptSkills = nukoMessageSkills(thread, message),
+  quote = (quoted: string) => quoted,
 ): string => {
-  const quote = (quoted: string) =>
-    nukoInertSkills(quoted, [], (name) => promptSkills.includes(name));
   const text = projectComposerContextForProvider({
     text: message.text,
     records: (message.context?.records ?? []).map((record) => nukoQuoteRecord(record, quote)),
@@ -52,6 +46,18 @@ export const nukoMessagePrompt = (
   if (canStartSkills(thread, message) || isProviderCommand(message)) {
     return withMessageSenderNote(message, text);
   }
-  const inert = quote(text);
-  return withMessageSenderNote(message, LEADING_COMMAND.test(text) ? `Message:\n${inert}` : inert);
+  const quoted = quote(text);
+  return withMessageSenderNote(
+    message,
+    LEADING_COMMAND.test(text) ? `Message:\n${quoted}` : quoted,
+  );
 };
+
+export const nukoSkillRanges = (
+  message: string,
+  quotedAt: ReadonlyArray<number>,
+  prompt: string,
+) => ({
+  nukoAddedLength: prompt.length - message.length,
+  nukoQuotedMentions: quotedAt.map((at) => prompt.trimEnd().length - at),
+});

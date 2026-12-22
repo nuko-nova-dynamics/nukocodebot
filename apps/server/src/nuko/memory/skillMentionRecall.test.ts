@@ -192,7 +192,7 @@ describe("skills a message starts on Claude", () => {
     Effect.gen(function* () {
       const { blocks } = yield* firstTurn(
         true,
-        "$review the patch [$review log](t3-context://v1/terminal/ctx_1)",
+        "$review why $user breaks [$review log](t3-context://v1/terminal/ctx_1)",
         {
           context: {
             version: 1,
@@ -212,8 +212,8 @@ describe("skills a message starts on Claude", () => {
           },
         },
       );
-      assert.isTrue(blocks.at(-1)!.startsWith("/review the patch"));
-      assert.include(blocks.at(-1), "old task for $user");
+      assert.isTrue(blocks.at(-1)!.startsWith("/review why $user breaks"));
+      assert.include(blocks.at(-1), "run $review old task for $user");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -241,7 +241,7 @@ describe("skills a message starts on Claude", () => {
         },
       });
       assert.isTrue(blocks.at(-1)!.startsWith("/review the patch"));
-      assert.include(blocks.at(-1), "old task for $user");
+      assert.include(blocks.at(-1), "+ run $review old task for $user");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

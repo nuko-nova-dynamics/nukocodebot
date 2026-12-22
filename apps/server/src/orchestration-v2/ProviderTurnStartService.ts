@@ -99,6 +99,7 @@ import {
 import { prepareStandbyDelivery } from "../nuko/standby/handBackDelivery.ts"; // nuko:
 import { recentMessagesBefore } from "../nuko/memory/recentMessages.ts"; // nuko:
 import { nukoPrepareTurnPrompt } from "../nuko/memory/turnMemory.ts"; // nuko:
+import { nukoSkillRanges } from "../nuko/messageSkills.ts"; // nuko:
 import { nukoDrainBotCalls } from "../nuko/botCallsInFlight.ts"; // nuko:
 import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
@@ -1894,6 +1895,7 @@ export const layer: Layer.Layer<
         promptAttachments,
         carriedSteerMessageIds,
         nukoTypedSkills, // nuko:
+        nukoQuotedAt,
       } = yield* restartSteerPrompt({
         thread: projection.thread, // nuko:
         attempt,
@@ -3505,7 +3507,7 @@ export const layer: Layer.Layer<
                   message: {
                     ...turnInput.message,
                     text,
-                    nukoAddedLength: effectiveUserText.length - nukoPromptText.length, // nuko:
+                    ...nukoSkillRanges(nukoPromptText, nukoQuotedAt, effectiveUserText), // nuko:
                     ...(missedAttachments.length === 0
                       ? {}
                       : { attachments: [...missedAttachments, ...turnInput.message.attachments] }),
@@ -3766,7 +3768,7 @@ export const layer: Layer.Layer<
           messageId: message.id,
           text: userText,
           nukoTypedSkills,
-          nukoAddedLength: userText.length - nukoPromptText.length, // nuko:
+          ...nukoSkillRanges(nukoPromptText, nukoQuotedAt, userText), // nuko:
           attachments: promptAttachments,
           ...(carriedSteerMessageIds.length === 0 ? {} : { carriedSteerMessageIds }),
           createdBy: message.createdBy,

@@ -10,6 +10,7 @@ const MENTION_ANYWHERE = new RegExp(
 const CODEX_SKILL_LINK_TARGET = /\]\s*\(/y;
 
 const WORD_JOINER = "\u2060";
+const MASK = "\uE000";
 
 const AUTHORED_FIELD: Readonly<Record<string, string>> = {
   "review-comment": "text",
@@ -66,6 +67,24 @@ export function nukoTypedSkills({
 }
 
 const isPath = (text: string, sigil: string, end: number) => sigil === "/" && text[end] === "/";
+
+const maskMentions = (text: string) =>
+  text.replace(MENTION_ANYWHERE, (match, sigil: string, name: string) =>
+    sigil === "/" ? match : MASK.repeat(sigil.length) + name,
+  );
+
+export function nukoWithQuotedMentions(build: (quote: (quoted: string) => string) => string): {
+  readonly text: string;
+  readonly quotedAt: ReadonlyArray<number>;
+} {
+  const text = build((quoted) => quoted);
+  const masked = build(maskMentions);
+  const quotedAt: number[] = [];
+  for (let at = masked.indexOf(MASK); at !== -1; at = masked.indexOf(MASK, at + 1)) {
+    if (text[at] !== MASK) quotedAt.push(at);
+  }
+  return { text, quotedAt };
+}
 
 export function nukoInertSkills(
   text: string,

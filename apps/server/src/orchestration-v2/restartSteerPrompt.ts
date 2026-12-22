@@ -4,6 +4,7 @@ import type {
   OrchestrationV2RunAttempt,
 } from "@t3tools/contracts";
 import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+import { nukoWithQuotedMentions } from "@t3tools/shared/nuko/typedSkills"; // nuko:
 import * as Effect from "effect/Effect";
 
 import { nukoMessagePrompt, nukoMessageSkills } from "../nuko/messageSkills.ts"; // nuko:
@@ -56,19 +57,22 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
         : [];
     const promptMessages = [...carriedSteers, providerMessage];
     const nukoTypedSkills = promptMessages.flatMap((part) => nukoMessageSkills(input.thread, part)); // nuko:
-    const promptText = promptMessages
-      .map((part, index) => {
-        const text = nukoMessagePrompt(input.thread, part, nukoTypedSkills); // nuko:
-        return part.createdBy === "user" && promptMessages[index - 1]?.createdBy === "agent"
-          ? `User message:\n${text}`
-          : text;
-      })
-      .join("\n\n");
+    const { text: promptText, quotedAt: nukoQuotedAt } = nukoWithQuotedMentions((quote) =>
+      promptMessages
+        .map((part, index) => {
+          const text = nukoMessagePrompt(input.thread, part, quote); // nuko:
+          return part.createdBy === "user" && promptMessages[index - 1]?.createdBy === "agent"
+            ? `User message:\n${text}`
+            : text;
+        })
+        .join("\n\n"),
+    );
     const promptAttachments = promptMessages.flatMap((part) => part.attachments);
     return {
       promptText,
       promptAttachments,
       nukoTypedSkills, // nuko: skills any part may start
+      nukoQuotedAt,
       carriedSteerMessageIds: carriedSteers.map((steer) => steer.messageId),
     };
   },
