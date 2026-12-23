@@ -1,6 +1,5 @@
 import type {
   AgentMessage,
-  AgentOptions,
   InteractionUpdate,
   McpServerConfig,
   RunResult,
@@ -32,9 +31,9 @@ import {
   mcpServerVariableRecord,
   type ProviderInstanceId,
   type ServerProviderModel,
-  type ServerProviderSkill,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as Cache from "effect/Cache";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -55,6 +54,7 @@ import { backgroundWorkNotification } from "@t3tools/provider-core/server/notifi
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
+import type { CursorEnabledPlugin } from "./enabledPlugins.ts";
 import { CursorTransportFailure } from "./transportFailure.ts";
 import {
   cursorContextWindowTokens,
@@ -265,7 +265,7 @@ export function makeCursorAgentOptions(input: {
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
   readonly threadId: ThreadId;
   readonly platform: NodeJS.Platform;
-}): AgentOptions {
+}): CursorAgentSdk.CursorAgentSdkOpenInput["options"] {
   const policy = cursorRuntimeAgentPolicy(input.runtimePolicy, input.platform);
   return {
     model: cursorSdkModelSelection(input.modelSelection, input.models, input.sdkModels),
@@ -1058,6 +1058,7 @@ interface CursorLiveAgent {
 export interface CursorAdapterOptions {
   readonly instanceId: ProviderInstanceId;
   readonly environment: NodeJS.ProcessEnv;
+  readonly readEnabledPlugins?: Effect.Effect<ReadonlyArray<CursorEnabledPlugin>>;
   readonly getModels?: () => ReadonlyArray<ServerProviderModel>;
   readonly getSdkModels?: () => ReadonlyArray<SDKModel>;
 }
@@ -3015,28 +3016,36 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           return next;
         });
 
-        let cursorSkills: ReadonlyMap<string, ServerProviderSkill> | undefined;
+        // Coalesce bursts of steers without keeping stale plugin permissions for the whole session.
+        const cursorSkills = yield* Cache.make({
+          capacity: 1,
+          timeToLive: "10 seconds",
+          lookup: (cwd: string | undefined) =>
+            discoverCursorSkills(
+              cwd,
+              adapterOptions.environment,
+              adapterOptions.readEnabledPlugins,
+            ).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.map(
+                (skills) =>
+                  new Map(
+                    skills
+                      .filter((skill) => skill.enabled && skill.userInvocable !== false)
+                      .map((skill) => [skill.name, skill]),
+                  ),
+              ),
+            ),
+        });
         const resolveCursorSkillText = Effect.fn("CursorAdapter.resolveCursorSkillText")(function* (
           rawText: string,
           cwd: string | undefined,
           message: NukoAuthoredMentions, // nuko:
         ) {
-          if (
-            cursorSkills === undefined &&
-            (hasCursorSkillMention(rawText) || cursorSlashSkillNames(rawText).size > 0)
-          ) {
-            const skills = yield* discoverCursorSkills(cwd, adapterOptions.environment).pipe(
-              Effect.provideService(FileSystem.FileSystem, fileSystem),
-              Effect.provideService(Path.Path, path),
-            );
-            cursorSkills = new Map(
-              skills
-                .filter((skill) => skill.enabled && skill.userInvocable !== false)
-                .map((skill) => [skill.name, skill]),
-            );
-          }
-          if (cursorSkills === undefined) return rawText;
-          const skillsByName = cursorSkills;
+          if (!hasCursorSkillMention(rawText) && cursorSlashSkillNames(rawText).size === 0)
+            return rawText;
+          const skillsByName = yield* Cache.get(cursorSkills, cwd);
           const text = rewriteCursorSkillMentions(
             nukoInertSkills(rawText, message, (name) => skillsByName.has(name)), // nuko:
             new Set(skillsByName.keys()),

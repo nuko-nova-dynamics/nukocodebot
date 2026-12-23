@@ -44,6 +44,7 @@ const nukoWithoutRefusedAnswersImpl = Effect.fn("Nuko.withoutRefusedAnswers")(fu
 ): Effect.fn.Return<ReadonlyArray<HistoryItem>, ProjectionStoreV2Error> {
   const answers = items.flatMap((item) =>
     !("skipped" in item) &&
+    !("unread" in item) &&
     item.type === "user_message" &&
     item.runId !== null &&
     nukoIsQuestionAnswerMessage(item.messageId)

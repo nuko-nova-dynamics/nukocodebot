@@ -148,9 +148,13 @@ export const layer = McpToolAccess.toLayer(
               commandId,
               messageId,
               ...(caller === undefined ? {} : { senderThreadId: caller.id }),
+              // A linked environment's agent has no thread here; the link names it.
+              ...(caller === undefined && scope.client?.senderThread !== undefined
+                ? { linkedSender: scope.client.senderThread }
+                : {}),
               ...(yield* nukoAgentPrompt(
                 caller,
-                undefined,
+                scope.client?.senderThread,
                 input.message ?? "",
                 projection.thread,
               )), // nuko:

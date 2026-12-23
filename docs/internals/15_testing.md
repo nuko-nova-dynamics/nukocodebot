@@ -31,6 +31,7 @@ Keep `apps/server/` tests grouped by kind and named in `PascalCase` so duplicate
   - Helpers that render and then await/click wrap the screen in `AsyncDisposableStack` and `move()` it out on success so failures still unmount.
   - `rerender` requires a fresh element each call; avoid module-level mutable state (reset shared mock state via a `setup()` call per test).
   - Pass `router: false` only with a one-line comment explaining why.
+  - A test of the whole app calls `installFakeEnvironment(threads)`, then `await using app = await openApp(path)` from `apps/web/test/openApp.tsx`.
 
 ## Scenarios
 

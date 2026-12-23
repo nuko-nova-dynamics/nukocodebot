@@ -18,11 +18,6 @@ import * as TestConsole from "effect/testing/TestConsole";
 import { runCliWith } from "../binCli.ts";
 import { CLOUD_CLI_DESIRED_LINK_SECRET } from "../cloud/CliState.ts";
 import {
-  CLOUD_ENDPOINT_RUNTIME_CONFIG,
-  CLOUD_LINKED_USER_ID,
-  RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
-} from "../cloud/config.ts";
-import {
   makePersistedServerRuntimeState,
   persistServerRuntimeState,
 } from "../serverRuntimeState.ts";
@@ -70,15 +65,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
   (it) => {
     const runConnect = (
       recordedPid: number,
-      options?: {
-        readonly portFreed?: boolean;
-        readonly command?: "unlink" | "status";
-        readonly linkMode?: "managed" | "publish_only";
-        /** Linked from desktop, web, or mobile: no CLI-desired link is stored. */
-        readonly linkedByApp?: boolean;
-        /** Body the fake server answers a path with, instead of its generic reply. */
-        readonly responses?: Readonly<Record<string, unknown>>;
-      },
+      command: "unlink" | "status" = "unlink",
+      /** nuko: body the fake server answers a path with, instead of its generic reply. */
+      responses: Readonly<Record<string, unknown>> = {},
     ) =>
       Effect.gen(function* () {
         const requests: Array<string> = [];
@@ -90,7 +79,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
               response.writeHead(200, { "content-type": "application/json" });
               response.end(
                 JSON.stringify(
-                  options?.responses?.[request.url ?? ""] ?? {
+                  responses[request.url ?? ""] ?? {
                     ok: true,
                     endpointRuntimeStatus: null,
                   },
@@ -105,11 +94,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
         if (address === null || typeof address === "string") {
           return yield* Effect.die(new Error("Expected a TCP address"));
         }
-        if (options?.portFreed) {
-          yield* Effect.callback<void>((resume) => {
-            server.close(() => resume(Effect.void));
-          });
-        }
 
         const fs = yield* FileSystem.FileSystem;
         const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-connect-unlink-test-" });
@@ -121,31 +105,16 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
           path: `${baseDir}/userdata/server-runtime.json`,
           state: { ...state, pid: recordedPid },
         });
-        if (options?.command === "status") {
+        if (command === "status") {
           // Status asks the server for reachability only for a managed link.
           yield* fs.makeDirectory(`${baseDir}/userdata/secrets`, { recursive: true });
-          yield* options.linkedByApp
-            ? Effect.all([
-                fs.writeFileString(
-                  `${baseDir}/userdata/secrets/${CLOUD_LINKED_USER_ID}.bin`,
-                  "user_app_linked",
-                ),
-                fs.writeFileString(
-                  `${baseDir}/userdata/secrets/${CLOUD_ENDPOINT_RUNTIME_CONFIG}.bin`,
-                  "{}",
-                ),
-                fs.writeFileString(
-                  `${baseDir}/userdata/secrets/${RELAY_ENVIRONMENT_CREDENTIAL_SECRET}.bin`,
-                  "relay_credential",
-                ),
-              ])
-            : fs.writeFileString(
-                `${baseDir}/userdata/secrets/${CLOUD_CLI_DESIRED_LINK_SECRET}.bin`,
-                options.linkMode ?? "managed",
-              );
+          yield* fs.writeFileString(
+            `${baseDir}/userdata/secrets/${CLOUD_CLI_DESIRED_LINK_SECRET}.bin`,
+            "managed",
+          );
         }
 
-        yield* runCliWith(["connect", options?.command ?? "unlink", "--base-dir", baseDir], {
+        yield* runCliWith(["connect", command, "--base-dir", baseDir], {
           version: "0.0.0",
           cloudEnabled: true,
         }).pipe(
@@ -183,7 +152,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
 
     it.effect("status does not send a token to whatever took over a dead server's port", () =>
       Effect.gen(function* () {
-        const { requests } = yield* runConnect(deadPid, { command: "status" });
+        const { requests } = yield* runConnect(deadPid, "status");
 
         assert.deepEqual(requests, []);
       }),
@@ -191,7 +160,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
 
     it.effect("status asks a running server to check reachability", () =>
       Effect.gen(function* () {
-        const { requests } = yield* runConnect(process.pid, { command: "status" });
+        const { requests } = yield* runConnect(process.pid, "status");
 
         assert.deepEqual(requests, ["POST /api/connect/reachability"]);
       }),
@@ -199,23 +168,20 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
 
     it.effect("status prints the tunnel's MCP URL once the tunnel is reachable", () =>
       Effect.gen(function* () {
-        const { requests, printed } = yield* runConnect(process.pid, {
-          command: "status",
-          responses: {
-            "/api/connect/reachability": {
-              status: "reachable",
-              checkedAt: "2026-12-03T00:00:00.000Z",
-              readyConnections: 4,
-              protocol: "quic",
-            },
-            "/api/connect/link-state": {
-              linked: true,
-              cloudUserId: "user_1",
-              relayUrl: "https://relay.example.com",
-              relayIssuer: null,
-              publishAgentActivity: false,
-              tunnelHostname: "prod-abc.t3coderelay.com",
-            },
+        const { requests, printed } = yield* runConnect(process.pid, "status", {
+          "/api/connect/reachability": {
+            status: "reachable",
+            checkedAt: "2026-12-03T00:00:00.000Z",
+            readyConnections: 4,
+            protocol: "quic",
+          },
+          "/api/connect/link-state": {
+            linked: true,
+            cloudUserId: "user_1",
+            relayUrl: "https://relay.example.com",
+            relayIssuer: null,
+            publishAgentActivity: false,
+            tunnelHostname: "prod-abc.t3coderelay.com",
           },
         });
 

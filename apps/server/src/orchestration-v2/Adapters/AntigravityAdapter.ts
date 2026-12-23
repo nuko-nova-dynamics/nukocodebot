@@ -486,7 +486,6 @@ export function makeAntigravityAcpAdapterFlavor(
       startupExternalTokens.set(wrappedRuntime, initialExternalToken);
       return wrappedRuntime;
     },
-    Effect.provideService(SecureRandom.SecureRandom, options.random),
     Effect.mapError((cause): EffectAcpErrors.AcpError =>
       cause._tag === "ProviderSetupError"
         ? new EffectAcpErrors.AcpTransportError({ detail: cause.detail, cause })
