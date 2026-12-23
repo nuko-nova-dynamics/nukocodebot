@@ -12,6 +12,7 @@ const decodeModel = Schema.decodeUnknownOption(Schema.fromJsonString(ModelSelect
 export const loopModels = Effect.fn("RsiLoop.models")(function* (
   sql: SqlClient.SqlClient,
   model: Pick<ToolFreeModel, "providers" | "usable">,
+  first: ReadonlyArray<ModelSelection> = [],
 ) {
   const dreams = yield* sql<{
     readonly own_model: number | null;
@@ -29,7 +30,11 @@ export const loopModels = Effect.fn("RsiLoop.models")(function* (
     ])
     .flatMap((json) => (json === null ? [] : Option.toArray(decodeModel(json))));
   const { primary, fallback } = resolveAlreadyHandledModels(yield* model.providers);
-  const all = [...chosen, ...[primary, fallback].filter((selection) => selection !== null)];
+  const all = [
+    ...first,
+    ...chosen,
+    ...[primary, fallback].filter((selection) => selection !== null),
+  ];
   const distinct = all.filter(
     (one, index) =>
       all.findIndex((other) => other.instanceId === one.instanceId && other.model === one.model) ===

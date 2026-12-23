@@ -22,7 +22,7 @@ export const keepWaiting = Effect.fn("NukoRsi.keepWaiting")(function* (
     verifierModel: input.model,
     verifierVerdict: "pending",
     verifierNotes: input.reason,
-    decisionReason: null,
+    decisionReason: input.reason,
     updatedAt: input.nowIso,
     decidedAt: null,
   };

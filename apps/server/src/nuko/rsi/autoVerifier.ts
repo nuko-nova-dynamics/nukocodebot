@@ -151,7 +151,7 @@ export const makeRsiAutoVerifier =
       if (selections.length === 0) {
         return yield* new NukoRsiError({
           message:
-            "No non-Claude model can verify for this Bot here (the Bot must be live; checked the models of the enabled dream routines, then Ember and DeepSeek Flash, skipping any that is unavailable).",
+            "No non-Claude model can verify for this Bot here (the Bot must be live; checked its own model, the enabled dream routines' models, then Ember and DeepSeek Flash, skipping any that is unavailable).",
         });
       }
       const prompt = rsiAutoVerifierPrompt(item, yield* deps.currentPolicy(item));

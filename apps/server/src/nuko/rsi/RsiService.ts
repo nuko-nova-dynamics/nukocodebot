@@ -892,15 +892,20 @@ const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* 
   const model = yield* makeToolFreeModel();
   if (model === undefined || Option.isNone(projectionsOpt)) return undefined;
   const projections = projectionsOpt.value;
-  const botIsLive = (botThreadId: string) =>
+  const botModel = (botThreadId: string) =>
     projections.findThread(ThreadId.make(botThreadId)).pipe(
-      Effect.map((thread) => thread !== null && thread.deletedAt === null && nukoIsBot(thread)),
-      Effect.orElseSucceed(() => false),
+      Effect.map((thread) =>
+        thread === null || thread.deletedAt !== null || !nukoIsBot(thread)
+          ? null
+          : thread.modelSelection,
+      ),
+      Effect.orElseSucceed(() => null),
     );
   return makeRsiAutoVerifier({
     currentPolicy,
     modelsFor: Effect.fn("RsiAutoVerifier.modelsFor")(function* (item: RsiImprovement) {
-      return (yield* botIsLive(item.botThreadId)) ? yield* loopModels(sql, model) : [];
+      const own = yield* botModel(item.botThreadId);
+      return own === null ? [] : yield* loopModels(sql, model, [own]);
     }),
     generate: model.generate,
   });
@@ -2563,6 +2568,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
             verifierThreadId: input.verifierThreadId,
             verifierModel: input.verifierModel ?? null,
             verifierVerdict: "approved",
+            decisionReason: null,
             verifierNotes: input.notes ?? null,
             updatedAt: nowIso,
           };
