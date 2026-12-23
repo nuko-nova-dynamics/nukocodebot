@@ -180,6 +180,8 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
         env: { ENDPOINT: "user", SHARED: "launch" },
         permissions: { deny: ["Read(./private/**)", "Read(./keys/**)"] },
         disableAllHooks: true,
+        switchModelsOnFlag: false, // nuko:
+        fallbackModel: [], // nuko:
       });
     }),
   );

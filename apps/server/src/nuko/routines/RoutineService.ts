@@ -1111,7 +1111,12 @@ const make = Effect.gen(function* () {
         ? (yield* settings.value.getSettings).providerInstances[run.modelSelection.instanceId]
             ?.config
         : undefined;
+      const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
+        turnItemTypes: ["error"],
+        turnItemRunIds: [run.id],
+      });
       const selection = nukoDreamFallbackSelection({
+        failureCode: latestRootProviderFailure(run, turnItems)?.code,
         providers: providerList,
         failedRun: run,
         occurrenceMessageId: occurrence.messageId ?? "",

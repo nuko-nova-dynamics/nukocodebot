@@ -5932,6 +5932,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       const continued = yield* nextPrompt;
       assert.equal(h.claude.latestOptions()?.model, "claude-sonnet-5-6");
       assert.include(continued, "ask for it again");
+      assert.include(safetyLines(h)[0], "send it again");
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
@@ -6014,6 +6015,179 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       assert.equal((yield* h.finishTurn("Four.")).status, "completed");
       assert.equal(h.lastProviderThread().nativeThreadRef?.nativeId, clean?.sessionId);
       assert.isUndefined(h.lastProviderThread().nativeMetadata?.nukoSafetyStop);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each(["second stop", "failed reopen", "Stop while reopening"] as const)(
+    "tells the next turn once which removed steps already ran, after a %s",
+    (exit) =>
+      Effect.gen(function* () {
+        const prompts = yield* Queue.unbounded<string>();
+        const opening = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        let opens = 0;
+        const h = yield* makeClaudeHarness({
+          modelSelection: chosen,
+          query: {
+            onOffer: (message) => Queue.offer(prompts, encodeJsonString(message)),
+            onOpen: () => {
+              opens += 1;
+              if (opens !== 2 || exit === "second stop") return Effect.void;
+              return exit === "failed reopen"
+                ? Effect.fail(
+                    new ClaudeAdapter.ClaudeAgentSdkQueryRunnerError({
+                      method: "open",
+                      cause: new Error("out of memory"),
+                    }),
+                  )
+                : Deferred.succeed(opening, undefined).pipe(
+                    Effect.andThen(Deferred.await(release)),
+                  );
+            },
+          },
+        });
+        const turn = yield* h.startTurn("Send the note.");
+        yield* Queue.take(prompts);
+        yield* h.claude.emitAll([
+          F.init(),
+          echoed(h),
+          F.assistantToolUse({
+            id: "sent",
+            name: "mcp__mail__send",
+            input: { body: "private words" },
+          }),
+          F.toolResult({ toolUseId: "sent", content: "sent" }),
+          ...refusedTurn,
+        ]);
+        if (exit === "second stop") {
+          yield* Queue.take(prompts);
+          yield* h.claude.emitAll([echoed(h), ...refusedTurn]);
+        }
+        if (exit === "Stop while reopening") {
+          yield* Deferred.await(opening);
+          const stop = yield* h.runtime
+            .interruptTurn({
+              providerThread: turn.providerThread,
+              providerTurnId: h.lastProviderTurn().id,
+            })
+            .pipe(Effect.forkChild({ startImmediately: true }));
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(stop);
+        }
+        yield* h.awaitTerminal(1);
+
+        yield* h.startTurn("What now?", { providerThread: h.lastProviderThread() });
+        const next = yield* Queue.take(prompts);
+        assert.include(next, "What now?");
+        assert.include(next, "already run: mcp__mail__send");
+        assert.notInclude(next, "private words");
+        yield* h.claude.emitAll([F.init(), echoed(h), F.assistantText("Noted.")]);
+        yield* h.finishTurn("Noted.");
+        yield* h.startTurn("And now?", { providerThread: h.lastProviderThread() });
+        assert.notInclude(yield* Queue.take(prompts), "already run");
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("ends the subagents of a process a stop replaces", () =>
+    Effect.gen(function* () {
+      const { h, nextPrompt } = yield* makeSafetyHarness;
+      yield* h.startTurn("Look around.");
+      yield* nextPrompt;
+      yield* h.claude.emitAll([
+        F.init(),
+        echoed(h),
+        F.assistantToolUse({ id: "agent", name: "Agent", input: { description: "Look" } }),
+        F.taskStarted({
+          taskId: "stopped-agent",
+          toolUseId: "agent",
+          description: "Look",
+          taskType: "local_agent",
+          isBackgrounded: true,
+        }),
+        F.toolResult(
+          { toolUseId: "agent", content: "Started in the background." },
+          { toolUseResult: { status: "async_launched", agentId: "stopped-agent" } },
+        ),
+        ...refusedTurn,
+      ]);
+      yield* nextPrompt;
+      const last = h.harness
+        .eventsOf("subagent.updated")
+        .findLast((e) => e.subagent.nativeTaskRef?.nativeId === "stopped-agent");
+      assert.equal(last?.subagent.status, "cancelled");
+      yield* h.claude.emitAll([echoed(h), F.assistantText("Done.")]);
+      yield* h.finishTurn();
+      assert.lengthOf(h.publishedRoster(), 0);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("after a compaction, goes back to the last accepted entry, not to an empty start", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const environment = yield* savedClaudeHome();
+      const prompts = yield* Queue.unbounded<string>();
+      const h = yield* makeClaudeHarness({
+        environment,
+        modelSelection: chosen,
+        query: { onOffer: (message) => Queue.offer(prompts, encodeJsonString(message)) },
+      });
+      yield* h.startTurn("Read the note.");
+      yield* Queue.take(prompts);
+      const [call, output] = readStep("11", "/a.md");
+      yield* fileSystem.writeFileString(
+        path.join(
+          environment.CLAUDE_CONFIG_DIR,
+          "projects",
+          "-workspace",
+          `${NATIVE_SESSION}.jsonl`,
+        ),
+        [
+          { type: "system", subtype: "compact_boundary", uuid: "boundary", parentUuid: null },
+          { type: "user", isCompactSummary: true, uuid: "summary", parentUuid: "boundary" },
+          { type: "attachment", uuid: "attachment", parentUuid: "summary" },
+          { ...call, parentUuid: "attachment" },
+          { ...output, parentUuid: call!.uuid },
+        ]
+          .map((entry) => `${encodeJsonString(entry)}\n`)
+          .join(""),
+      );
+      yield* h.claude.emitAll([
+        F.init(),
+        echoed(h),
+        F.compactBoundary({ trigger: "auto", pre_tokens: 100 }),
+        call!,
+        output!,
+        ...refusedTurn,
+      ]);
+      yield* Queue.take(prompts);
+      assert.equal(h.claude.latestOptions()?.resume, NATIVE_SESSION);
+      assert.equal(h.claude.latestOptions()?.resumeSessionAt, "summary");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("keeps the conversation set aside when the turn that said so fails", () =>
+    Effect.gen(function* () {
+      const { h, nextPrompt } = yield* makeSafetyHarness;
+      yield* h.startTurn("First words.");
+      yield* nextPrompt;
+      yield* h.claude.emitAll([F.init(), echoed(h), ...refusedTurn]);
+      yield* nextPrompt;
+      yield* h.claude.emitAll([echoed(h), F.assistantText("It was stopped.")]);
+      yield* h.finishTurn("It was stopped.");
+      yield* h.startTurn("Second words.", { providerThread: h.lastProviderThread() });
+      yield* nextPrompt;
+      yield* h.claude.emitAll([echoed(h), ...refusedTurn]);
+      yield* nextPrompt;
+      yield* h.claude.emitAll([
+        echoed(h),
+        F.result({ isError: true, apiErrorStatus: 529, terminalReason: "api_error" }),
+      ]);
+      assert.equal((yield* h.awaitTerminal(2)).status, "failed");
+      yield* h.startTurn("Third words.", { providerThread: h.lastProviderThread() });
+      yield* nextPrompt;
+      assert.isUndefined(h.claude.latestOptions()?.resume);
+      assert.notEqual(h.claude.latestOptions()?.sessionId, NATIVE_SESSION);
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
@@ -6130,6 +6304,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       yield* h.startTurn("Third words.", { providerThread: h.lastProviderThread() });
       const sent = yield* nextPrompt;
       assert.isUndefined(h.claude.latestOptions()?.resume);
+      assert.notEqual(h.claude.latestOptions()?.sessionId, NATIVE_SESSION);
       assert.include(sent, "Third words.");
       assert.notInclude(sent, "Second words.");
     }).pipe(Effect.provide(layerAdapterTest)),
