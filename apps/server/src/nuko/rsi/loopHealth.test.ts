@@ -23,6 +23,7 @@ import {
   readLoopDay,
   reportSilentStages,
   silentStages,
+  untriedLessons,
 } from "./loopHealth.ts";
 import * as RsiService from "./RsiService.ts";
 import { encodeRsiJson, listWeaknesses, upsertWeakness } from "./store.ts";
@@ -377,6 +378,38 @@ it.effect("says that a server has no model to read with, without calling the sta
       assert.lengthOf(yield* wakes, 0);
       yield* correction(day(3));
       assert.deepEqual([...(yield* stagesOn(11))], ["corrections"]);
+    }),
+  ),
+);
+
+it.effect(
+  "tells the chief when reading has failed for a day, however few messages there were",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* correction(day(3));
+        yield* messages(day(11, 8), 1);
+        yield* sql`INSERT INTO nuko_rsi_corrections_read (id, read_until, problem, failing_since)
+        VALUES (1, ${iso(day(10))}, 'the model calls failed or took too long', ${iso(day(10, 13))})`;
+        assert.deepEqual([...(yield* stagesOn(11))], []);
+        yield* sql`UPDATE nuko_rsi_corrections_read SET failing_since = ${iso(day(10, 11))}`;
+        assert.deepEqual([...(yield* stagesOn(11))], ["corrections"]);
+      }),
+    ),
+);
+
+it.effect("waits a day before it tries a rule again whose evaluation crashed or timed out", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* unsettled(day(9));
+      yield* idea(day(10), "Autonomous evaluation failed unexpectedly.");
+      yield* sql`UPDATE nuko_rsi_improvements SET holdout_passed = NULL, verifier_verdict = 'pending'`;
+      const open = (at: number) =>
+        Effect.map(untriedLessons(sql, BOT, iso(at)), (lessons) => lessons.length);
+      assert.strictEqual(yield* open(day(10, 20)), 0);
+      assert.strictEqual(yield* open(day(11, 13)), 1);
     }),
   ),
 );

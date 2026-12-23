@@ -1,4 +1,5 @@
 import { type NukoBotQuestionOption, ThreadId } from "@t3tools/contracts";
+import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -54,36 +55,64 @@ export const withholdIncognitoAnswer = Effect.fn("NukoBotChat.withholdIncognitoA
   );
 });
 
+const answerText = (card: CardSource) =>
+  (JSON.parse(card.answer_json ?? "{}") as { readonly text?: string }).text ?? "";
+
+const isHeld = Effect.fn("NukoBotChat.isHeldCard")(function* (
+  sql: SqlClient.SqlClient,
+  card: CardSource,
+) {
+  const rules = yield* loadActiveControlRulesReadOnly(sql, ThreadId.make(card.bot_thread_id));
+  const messages = yield* sql<{ readonly message_id: string; readonly text: string | null }>`
+    SELECT message_id, json_extract(payload_json, '$.text') AS text
+    FROM orchestration_v2_projection_messages
+    WHERE thread_id = ${card.bot_thread_id} AND role = 'user'
+      AND (run_id = ${card.asked_run_id} OR message_id = ${nukoQuestionAnswerMessageId(card.question_id, card.delivery_attempt)})
+  `;
+  const held = (messageId: string | undefined, text: string) =>
+    isPrivateText(text) || isMessageSuppressedByControlRules(rules, messageId, text);
+  return (
+    held(undefined, card.question) ||
+    optionTexts(card).some((text) => held(undefined, text)) ||
+    answerIds(card.question_id, card.delivery_attempt).some((id) => held(id, answerText(card))) ||
+    messages.some(({ message_id, text }) => held(message_id, text ?? ""))
+  );
+});
+
+const withCopies = (sql: SqlClient.SqlClient, questionId: string) => sql<CardSource>`
+  WITH original AS (
+    SELECT COALESCE((SELECT json_extract(shared_json, '$.questionId') FROM nuko_bot_questions
+      WHERE question_id = ${questionId}), ${questionId}) AS id
+  )
+  SELECT question_id, bot_thread_id, question, options_json, answer_json, asked_run_id,
+    delivery_attempt
+  FROM nuko_bot_questions, original
+  WHERE bot_thread_id <> '' AND (question_id IN (${questionId}, original.id)
+    OR json_extract(shared_json, '$.questionId') = original.id)
+`;
+
+const isHeldAnywhere = Effect.fn("NukoBotChat.isHeldAnywhere")(function* (
+  sql: SqlClient.SqlClient,
+  questionId: string,
+) {
+  for (const copy of yield* withCopies(sql, questionId)) if (yield* isHeld(sql, copy)) return true;
+  return false;
+});
+
 export const withoutHeldCards = Effect.fn("NukoBotChat.withoutHeldCards")(function* <
   Card extends CardSource,
 >(sql: SqlClient.SqlClient, cards: ReadonlyArray<Card>) {
-  const rulesOf = new Map<
-    string,
-    Effect.Success<ReturnType<typeof loadActiveControlRulesReadOnly>>
-  >();
-  const kept: Array<Card> = [];
-  for (const card of cards) {
-    const rules =
-      rulesOf.get(card.bot_thread_id) ??
-      (yield* loadActiveControlRulesReadOnly(sql, ThreadId.make(card.bot_thread_id)));
-    rulesOf.set(card.bot_thread_id, rules);
-    const messages = yield* sql<{ readonly message_id: string; readonly text: string | null }>`
-      SELECT message_id, json_extract(payload_json, '$.text') AS text
-      FROM orchestration_v2_projection_messages
-      WHERE thread_id = ${card.bot_thread_id} AND role = 'user'
-        AND (run_id = ${card.asked_run_id} OR message_id = ${nukoQuestionAnswerMessageId(card.question_id, card.delivery_attempt)})
-    `;
-    const held = (messageId: string | undefined, text: string) =>
-      isPrivateText(text) || isMessageSuppressedByControlRules(rules, messageId, text);
-    if (
-      !held(undefined, card.question) &&
-      !optionTexts(card).some((text) => held(undefined, text)) &&
-      !answerIds(card.question_id, card.delivery_attempt).some((id) =>
-        held(id, card.answer_json ?? ""),
-      ) &&
-      !messages.some(({ message_id, text }) => held(message_id, text ?? ""))
-    )
-      kept.push(card);
-  }
-  return kept;
+  return yield* Effect.filter(cards, ({ question_id }) =>
+    Effect.map(isHeldAnywhere(sql, question_id), (held) => !held),
+  );
+});
+
+export const answersHeldCard = Effect.fn("NukoBotChat.answersHeldCard")(function* (
+  sql: SqlClient.SqlClient,
+  messageId: string,
+) {
+  const questionId = nukoQuestionAnswerQuestionId(messageId);
+  if (questionId === null) return false;
+  const table = yield* sql`SELECT 1 FROM sqlite_master WHERE name = 'nuko_bot_questions'`;
+  return table.length > 0 && (yield* isHeldAnywhere(sql, questionId));
 });

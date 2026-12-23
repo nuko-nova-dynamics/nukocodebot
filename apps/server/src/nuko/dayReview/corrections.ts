@@ -24,6 +24,7 @@ import { isPrivateText } from "../memory/privateText.ts";
 import { holdsSecret } from "../memory/secrets.ts";
 import { ownerWords } from "../owner.ts";
 import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
+import { answersHeldCard } from "../botChat/heldCards.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { CORRECTION_CAUSES, type CorrectionCause } from "../rsi/lessons.ts";
 import { clampDayReviewModel } from "./model.ts";
@@ -176,6 +177,8 @@ export const ensureCorrectionTables = Effect.fn("Corrections.ensureTables")(func
     yield* sql`ALTER TABLE nuko_rsi_corrections_read ADD COLUMN failures INTEGER NOT NULL DEFAULT 0`;
   if (yield* missing("nuko_rsi_corrections_read", "problem"))
     yield* sql`ALTER TABLE nuko_rsi_corrections_read ADD COLUMN problem TEXT`;
+  if (yield* missing("nuko_rsi_corrections_read", "failing_since"))
+    yield* sql`ALTER TABLE nuko_rsi_corrections_read ADD COLUMN failing_since TEXT`;
   if (yield* missing("nuko_rsi_corrections_read", "looked_back_at"))
     yield* sql`ALTER TABLE nuko_rsi_corrections_read ADD COLUMN looked_back_at TEXT`;
 });
@@ -202,6 +205,7 @@ const usableWords = Effect.fn("Corrections.usableWords")(function* (
   `;
   const message = Option.getOrNull(decodeMessage(row?.payload_json));
   const rules = yield* loadActiveControlRulesReadOnly(sql, ThreadId.make(botThreadId));
+  if (yield* answersHeldCard(sql, messageId)) return null;
   return message === null ||
     DateTime.formatIso(message.updatedAt) !== revision ||
     isPrivate(rules, message.id, message.text)
@@ -259,7 +263,7 @@ const readable = Effect.fn("Corrections.readable")(function* (
       rulesOf.get(row.thread_id) ??
       (yield* loadActiveControlRulesReadOnly(sql, ThreadId.make(row.thread_id)));
     rulesOf.set(row.thread_id, rules);
-    if (isPrivate(rules, message.id, message.text)) {
+    if (isPrivate(rules, message.id, message.text) || (yield* answersHeldCard(sql, message.id))) {
       leftOut.private += 1;
       continue;
     }
@@ -412,7 +416,8 @@ export const readOwnerCorrections = Effect.fn("Corrections.read")(function* (
     if (problem === OUT_OF_TIME)
       return { read, found, problem: null, caughtUp: false } satisfies CorrectionsRun;
     yield* sql`UPDATE nuko_rsi_corrections_read
-      SET failures = failures + 1, problem = ${problem} WHERE id = 1`;
+      SET failures = failures + 1, problem = ${problem},
+        failing_since = COALESCE(failing_since, ${until}) WHERE id = 1`;
     return { read, found, problem, caughtUp: false } satisfies CorrectionsRun;
   });
 
@@ -494,7 +499,8 @@ export const readOwnerCorrections = Effect.fn("Corrections.read")(function* (
         }
         yield* sql`
           UPDATE nuko_rsi_corrections_read SET read_until = ${last.at},
-            read_message_id = ${last.messageId}, failures = 0, problem = NULL
+            read_message_id = ${last.messageId}, failures = 0, problem = NULL,
+            failing_since = NULL
           WHERE id = 1
         `;
         return saved;

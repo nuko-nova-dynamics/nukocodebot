@@ -39,6 +39,7 @@ export const untriedLessons = Effect.fn("RsiLoop.untriedLessons")(function* (
   SqlError.SqlError
 > {
   const found: Array<{ readonly id: string; readonly lesson: Lesson; readonly score: number }> = [];
+  const dayBefore = DateTime.formatIso(DateTime.makeUnsafe(Date.parse(asOf) - DAY_MS));
   for (const lesson of LESSONS) {
     const [row] = yield* sql<{ readonly id: string; readonly priority_score: number }>`
       SELECT id, priority_score FROM nuko_rsi_weaknesses
@@ -50,7 +51,8 @@ export const untriedLessons = Effect.fn("RsiLoop.untriedLessons")(function* (
           SELECT 1 FROM nuko_rsi_improvements
           WHERE bot_thread_id = ${botThreadId} AND target_artifact = ${lesson.targetArtifact}
             AND created_at <= ${asOf}
-            AND (stage NOT IN ('rejected', 'rolled_back') OR ${judged(sql)})
+            AND (stage NOT IN ('rejected', 'rolled_back') OR ${judged(sql)}
+              OR updated_at > ${dayBefore})
         )
       ORDER BY priority_score DESC, updated_at DESC, id ASC LIMIT 1
     `;
@@ -70,6 +72,7 @@ export interface StageDay {
   readonly input: string;
   readonly output: string;
   readonly silent: boolean;
+  readonly atOnce?: boolean;
 }
 
 export const readLoopDay = Effect.fn("RsiLoop.readDay")(function* (
@@ -98,6 +101,9 @@ export const readLoopDay = Effect.fn("RsiLoop.readDay")(function* (
     WHERE problem = ${NO_MODEL} AND NOT EXISTS (SELECT 1 FROM nuko_rsi_corrections)
   `.pipe(Effect.orElseSucceed(() => []));
   const neverHadReader = (noReader?.n ?? 0) > 0;
+  const failing = yield* count(sql<{ readonly n: number }>`
+    SELECT COUNT(*) AS n FROM nuko_rsi_corrections_read WHERE failing_since <= ${from}`);
+  const failsForADay = !neverHadReader && failing > 0;
 
   const settledCards = yield* countSettledCards(sql, from, to).pipe(Effect.orElseSucceed(() => 0));
   const recordedCards = yield* count(sql<{ readonly n: number }>`
@@ -157,7 +163,10 @@ export const readLoopDay = Effect.fn("RsiLoop.readDay")(function* (
       output: neverHadReader
         ? "not read: this server has no model that may read them"
         : `${corrections} corrections recorded`,
-      silent: !neverHadReader && messages >= MESSAGES_THAT_HOLD_A_CORRECTION && corrections === 0,
+      silent:
+        failsForADay ||
+        (!neverHadReader && messages >= MESSAGES_THAT_HOLD_A_CORRECTION && corrections === 0),
+      atOnce: failsForADay,
     },
     {
       stage: "cards",
@@ -191,8 +200,11 @@ export const silentStages = Effect.fn("RsiLoop.silentStages")(function* (
   const today = yield* readLoopDay(sql, asOfMs);
   const before = yield* readLoopDay(sql, asOfMs - DAY_MS);
   return today.filter(
-    ({ stage, silent }) =>
-      silent && (stage === "verdicts" || before.some((day) => day.stage === stage && day.silent)),
+    ({ stage, silent, atOnce }) =>
+      silent &&
+      (stage === "verdicts" ||
+        atOnce === true ||
+        before.some((day) => day.stage === stage && day.silent)),
   );
 });
 

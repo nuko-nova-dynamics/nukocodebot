@@ -20,6 +20,8 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { addMemoryControlRule, resetMemoryControlStoreForTest } from "../memory/controlRules.ts";
+import { nukoQuestionAnswerMessageId } from "../botChat/answerMessage.ts";
+import { ensureBotChatTables } from "../botChat/store.ts";
 import { isKeptPrivate } from "../memory/privateText.ts";
 import { setNukoOwner } from "../owner.ts";
 import * as RsiService from "../rsi/RsiService.ts";
@@ -673,6 +675,70 @@ it.effect("never takes a quoted title or a citation link for the owner's own wor
       assert.notInclude(prompts.join("\n"), link);
       assert.lengthOf(linesOf(prompts[0]!), 3);
       assert.strictEqual(yield* correctionWords(sql, "m-own"), ANSWERED);
+    }),
+  ),
+);
+
+const PLAIN = { question: "Blue header?", options: ["Yes", "Not yet"] };
+it.effect.each([
+  { name: "that nobody holds", card: PLAIN, turn: "plan the page", attempt: 0, found: 1 },
+  {
+    name: "asked in an incognito turn",
+    card: PLAIN,
+    turn: "go incognito: plan the surprise",
+    attempt: 0,
+  },
+  {
+    name: "with a private option",
+    card: { question: "Which one?", options: ["Yes", "Keep this private: the Mira offer"] },
+    turn: "plan the page",
+    attempt: 0,
+  },
+  { name: "sent again after it was held", card: PLAIN, turn: "plan the page", attempt: 1, hold: 0 },
+  {
+    name: "shared with a Bot that holds it",
+    card: PLAIN,
+    turn: "plan the page",
+    attempt: 0,
+    copy: true,
+  },
+])("reads the answer to a card only when no part of it is held: one $name", (row) =>
+  run(
+    Effect.gen(function* () {
+      const { card, turn, attempt, hold, copy, found = 0 } = row;
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureBotChatTables(sql);
+      yield* bot("bot:a");
+      yield* bot("bot:b");
+      const ask = (id: string, botId: string, runId: string, shared: string | null) =>
+        sql`INSERT INTO nuko_bot_questions (question_id, bot_thread_id, created_at, question,
+            options_json, status, answer_json, asked_run_id, delivery_attempt, shared_json)
+          VALUES (${id}, ${botId}, ${DateTime.formatIso(DateTime.makeUnsafe(NOW - 2 * HOUR))},
+            ${card.question}, ${JSON.stringify(card.options.map((label) => ({ label })))},
+            ${shared === null ? "answered" : "shared"}, ${JSON.stringify({ text: ANSWERED })},
+            ${runId}, ${attempt}, ${shared})`;
+      yield* say("bot:a", turn, NOW - 3 * HOUR, { id: "asked" });
+      yield* ask("q1", "bot:a", "run:asked", null);
+      if (copy === true) {
+        yield* say("bot:b", "go incognito: plan the surprise", NOW - 3 * HOUR, { id: "copied" });
+        yield* ask("q2", "bot:b", "run:copied", JSON.stringify({ questionId: "q1" }));
+      }
+      if (hold !== undefined)
+        yield* addMemoryControlRule(
+          {
+            botThreadId: ThreadId.make("bot:a"),
+            mode: "withhold",
+            excludedMessageIds: [nukoQuestionAnswerMessageId("q1", hold)],
+            createdBy: "owner",
+            reason: "Card answered while incognito",
+            createdAtMs: NOW - HOUR,
+          },
+          sql,
+        );
+      yield* say("bot:a", ANSWERED, NOW - HOUR, { id: nukoQuestionAnswerMessageId("q1", attempt) });
+      const { generate, prompts } = reading([{ said: ANSWERED, kind: "asked_again" }]);
+      assert.strictEqual((yield* read(generate)).found, found);
+      assert.strictEqual(prompts.join("\n").includes(ANSWERED), found === 1);
     }),
   ),
 );

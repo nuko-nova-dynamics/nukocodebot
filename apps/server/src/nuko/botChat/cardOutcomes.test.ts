@@ -248,3 +248,14 @@ it.effect("drops the record of a card the owner later asks to forget", () =>
     }).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
   ),
 );
+
+it.effect("reads an answer's own text, not how it is stored, when it looks for private words", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* card("Which day?", { text: "Friday\nkeep this private" }, START - DAY);
+      yield* card("Which color?", { text: "blue" }, START - DAY + 1);
+      assert.strictEqual(yield* recordCardOutcomes(sql, START), 1);
+    }),
+  ),
+);
