@@ -71,7 +71,8 @@ const isCompletedEntry = (entry: Entry) => {
   );
 };
 
-const blockIds = (entry: Entry, type: "tool_use" | "tool_result") => {
+export const blockIds = (entry: Entry, type: "tool_use" | "tool_result") => {
+  // nuko:
   const content = field(field(entry, "message"), "content");
   if (!Array.isArray(content)) return [];
   return content.flatMap((block) => {
@@ -304,7 +305,8 @@ export function detachClaudeCompactionTask(line: string, sourceSessionId: string
 }
 
 /** The active branch from its first entry to the newest one, following `parentUuid`. */
-function activeChain(entries: ReadonlyArray<Entry>): ReadonlyArray<Entry> | undefined {
+// nuko: also reads where a safety stop cuts a session.
+export function activeChain(entries: ReadonlyArray<Entry>): ReadonlyArray<Entry> | undefined {
   // Other entries with an id, such as progress, can sit between two chain entries; the walk
   // passes through them without keeping them, as Claude's own fork does.
   const byUuid = new Map<string, Entry>();
@@ -334,7 +336,8 @@ const compactedAfter = (entries: ReadonlyArray<Entry>, uuid: string) => {
   return index < 0 || entries.slice(index + 1).some(isCompactionEntry);
 };
 
-const messageIdOf = (entry: Entry) => {
+export const messageIdOf = (entry: Entry) => {
+  // nuko:
   const id = field(field(entry, "message"), "id");
   return field(entry, "type") === "assistant" && typeof id === "string" ? id : undefined;
 };

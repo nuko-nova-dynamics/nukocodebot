@@ -11,6 +11,25 @@ import {
 } from "../../nuko/sessionRules.ts"; // nuko:
 import { nukoClearCarriedPromptCacheTtl } from "../../nuko/cacheTtlCarryForward.ts"; // nuko:
 import {
+  NUKO_SAFETY_NOTICE_PREFIX,
+  NUKO_SAFETY_STOP_CODE,
+  nukoAddRemoved,
+  nukoCarriesNote,
+  nukoClaudeRetriedStop,
+  nukoContinueText,
+  nukoIsSafetyStopChatter,
+  nukoIsSafetyStopResult,
+  nukoModelSwitch,
+  nukoSafetyCut,
+  nukoSafetyLines,
+  nukoSafetyThreadFields,
+  nukoStayOnChosenModel,
+  nukoStoppedPrompt,
+  nukoWithResend,
+  nukoWithSafetyNotes,
+  type NukoSafetyEnd,
+} from "../../nuko/safetyStop.ts"; // nuko:
+import {
   nukoProviderOwnTurn,
   nukoProviderStartedRun,
   nukoTurnNotDelivered,
@@ -3291,8 +3310,9 @@ export function makeClaudeQueryOptions(input: {
     ...(input.attachmentsDir === undefined ? [] : [input.attachmentsDir]),
     ...claudeLaunchArgDirectories(input.settings?.launchArgs),
   ];
+  const nukoOptions = nukoStayOnChosenModel(options); // nuko:
   const withDirectories =
-    additionalDirectories.length === 0 ? options : { ...options, additionalDirectories };
+    additionalDirectories.length === 0 ? nukoOptions : { ...nukoOptions, additionalDirectories }; // nuko:
   return input.cwd === null ? withDirectories : { ...withDirectories, cwd: input.cwd };
 }
 
@@ -4627,15 +4647,7 @@ function withThreadSkillSettings(
 
 const ClaudePromptCacheTtl = Schema.Literals(["5m", "1h"]);
 const decodeClaudePromptCacheTtl = Schema.decodeUnknownOption(ClaudePromptCacheTtl);
-// Claude Code's notice when the organization restricts the picked model; the SDK types omit it.
-const decodeClaudeModelRestriction = Schema.decodeUnknownOption(
-  Schema.Struct({
-    model_restriction: Schema.Struct({
-      requested_model: Schema.String,
-      effective_model: Schema.String,
-    }),
-  }),
-);
+// nuko: the restricted-model notice is read by nukoModelSwitch.
 // A message from another session that Claude Code parked or let expire; the SDK types omit it.
 const ClaudePeerMessageHold = Schema.Struct({
   type: Schema.Literal("system"),
@@ -6475,7 +6487,18 @@ interface ActiveClaudeTurnContext {
   readonly rootModels: Set<string>;
   readonly subagentsByTaskId: Map<string, ActiveClaudeSubagent>;
   readonly subagentsByToolUseId: Map<string, ActiveClaudeSubagent>;
-  readonly promptUuid: string | null;
+  promptUuid: string | null; // nuko: a continue after a safety stop has its own
+  // nuko: what the model's safety filter did to this turn
+  readonly nukoSafety: {
+    selection: ModelSelection;
+    readonly startedAt: string | undefined;
+    stopped?: boolean;
+    continued?: boolean;
+    end?: NukoSafetyEnd;
+    leaves?: NukoSafetyEnd["leaves"];
+    removed?: Parameters<typeof nukoAddRemoved>[1];
+    reopening?: Deferred.Deferred<void>;
+  };
   promptEcho: "pending" | "confirmed";
   // MCP app notes this turn's prompt carries, recorded as delivered only if the turn completes.
   appContextOffered?: ReadonlyMap<string, string> | undefined;
@@ -12716,6 +12739,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   ...input.context.input.providerThread,
                   providerSessionId: session.id,
                   ...(clearConversationHead ? { nativeConversationHeadRef: null } : {}),
+                  ...nukoSafetyThreadLeft(
+                    input.context,
+                    input.status === "completed",
+                    input.promptDropped === true,
+                  ), // nuko:
                   ...(goalsByNativeThread.has(nativeThreadId)
                     ? { goal: goalsByNativeThread.get(nativeThreadId) ?? null }
                     : {}),
@@ -13113,7 +13141,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             message.type === "assistant" ||
             message.type === "user" ||
             message.type === "result" ||
-            message.type === "rate_limit_event";
+            message.type === "rate_limit_event" ||
+            nukoStoppedPrompt(message) !== undefined; // nuko: starts the recovery on replay
           if (!isWakeEvidence) {
             return;
           }
@@ -13869,6 +13898,361 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           return subagent?.task.status === "running" ? settled : null;
         });
 
+        // nuko: a flagged message, or a model Claude Code would swap, never changes the model.
+        const nukoReopened = Ref.get(activeTurn).pipe(
+          Effect.flatMap((turn) =>
+            turn?.nukoSafety.reopening === undefined
+              ? Effect.void
+              : Deferred.await(turn.nukoSafety.reopening),
+          ),
+        );
+        const nukoStoppedWhileReopening = Effect.fnUntraced(function* (
+          providerTurnId: ProviderAdapter.ProviderAdapterInterruptInput["providerTurnId"],
+        ) {
+          const turn = yield* Ref.get(activeTurn);
+          if (turn?.nukoSafety.reopening === undefined || turn.providerTurnId !== providerTurnId)
+            return false;
+          yield* Ref.update(interruptedTurns, (current) => new Set(current).add(providerTurnId));
+          yield* Deferred.await(turn.nukoSafety.reopening);
+          return (yield* Ref.get(activeTurn)) !== turn;
+        });
+        const nukoSafetyNotice = Effect.fnUntraced(function* (
+          context: ActiveClaudeTurnContext,
+          line: string,
+        ) {
+          const now = yield* DateTime.now;
+          const nativeItemId = `${NUKO_SAFETY_NOTICE_PREFIX}${context.providerTurnId}`;
+          yield* emitProviderEvent({
+            type: "turn_item.updated",
+            driver: CLAUDE_PROVIDER,
+            turnItem: {
+              id: idAllocator.derive.turnItemFromProviderItem({
+                driver: CLAUDE_PROVIDER,
+                nativeItemId,
+              }),
+              threadId: context.input.threadId,
+              runId: context.input.runId,
+              nodeId: context.input.rootNodeId,
+              providerThreadId: context.input.providerThread.id,
+              providerTurnId: context.providerTurnId,
+              nativeItemRef: { driver: CLAUDE_PROVIDER, nativeId: nativeItemId, strength: "weak" },
+              parentItemId: null,
+              ordinal: yield* resolveItemOrdinal(context, nativeItemId),
+              type: "system_notice",
+              status: "completed",
+              title: line,
+              message: line,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          });
+        });
+        const nukoDetach = Effect.fnUntraced(function* (
+          live: ClaudeLiveQueryContext,
+          status: "active" | "idle" = "idle",
+        ) {
+          live.stopping = true;
+          live.handedOffSubagents = new Set(
+            [...(yield* Ref.get(sessionSubagentsByTaskId)).values()].filter(
+              (subagent) =>
+                subagent.task.status === "running" &&
+                !live.subagentsFromEarlierProcesses.has(subagent),
+            ),
+          );
+          yield* Ref.update(queryContext, (current) =>
+            current?.query === live.query ? null : current,
+          );
+          yield* resetBackgroundTaskStateForNativeThreadProcess(live.nativeThreadId, { status });
+        });
+        const nukoSafetyThreadLeft = (
+          context: ActiveClaudeTurnContext,
+          completed: boolean,
+          promptDropped: boolean,
+        ) => {
+          const { end, leaves, removed, stopped } = context.nukoSafety;
+          const { providerThread, message, resume } = context.input;
+          const { nukoSafetyStop, nukoRemovedSteps } = providerThread.nativeMetadata ?? {};
+          const ownTurn = !resume && !isClaudeProviderContinuationTurn(context.input);
+          const told =
+            completed && stopped !== true && nukoCarriesNote(message.text, nukoRemovedSteps);
+          return nukoSafetyThreadFields(providerThread, {
+            at: completed ? undefined : end?.at,
+            leaves:
+              end?.leaves ?? leaves ?? (ownTurn && !promptDropped ? undefined : nukoSafetyStop),
+            removed: told ? undefined : nukoAddRemoved(nukoRemovedSteps, removed),
+          });
+        };
+        const nukoEndTurn = Effect.fnUntraced(function* (input: {
+          readonly context: ActiveClaudeTurnContext;
+          readonly line: string;
+          readonly code: string;
+          readonly result?: SDKResultMessage | undefined;
+        }) {
+          if ((yield* Ref.get(activeTurn)) !== input.context) return;
+          yield* finalizeActiveTurn({
+            context: input.context,
+            status: "failed",
+            completedAt: yield* DateTime.now,
+            ...(input.result === undefined ? {} : { result: input.result }),
+            failure: makeProviderFailure({
+              class: "provider_error",
+              code: input.code,
+              message: nukoWithResend(input.line, input.context.nukoSafety.removed),
+            }),
+            providerEnded: true,
+          });
+        });
+        const nukoRecover = Effect.fnUntraced(function* (
+          live: ClaudeLiveQueryContext,
+          context: ActiveClaudeTurnContext,
+          result: SDKResultMessage | undefined,
+        ): Effect.fn.Return<void> {
+          const { nukoSafety: safety, input: turn } = context;
+          const { model } = safety.selection;
+          const reopening = yield* Deferred.make<void>();
+          safety.reopening = reopening;
+          safety.stopped = true;
+          context.promptEcho = "pending";
+          context.nativeMessageCursor = null;
+          yield* clearUnansweredRequestWatch(context);
+          const endsWork = yield* liveProcessRunsBackgroundWork(live);
+          yield* nukoDetach(live, "active");
+          // Left pending, an unread steer runs as the next turn.
+          for (const [, { messageId }] of context.pendingSteers)
+            yield* nukoDropPendingSteerCommit(turn.threadId, messageId);
+          context.pendingSteers.clear();
+          const stoppedByUser = Effect.gen(function* () {
+            if (!(yield* Ref.get(interruptedTurns)).has(context.providerTurnId)) return false;
+            const completedAt = yield* DateTime.now;
+            yield* finalizeActiveTurn({ context, status: "interrupted", completedAt });
+            return true;
+          });
+          yield* Effect.gen(function* () {
+            // nuko: closing alone lets Claude Code run a refused call and ask again meanwhile.
+            const exited = yield* live.query.interrupt.pipe(
+              Effect.timeout("2 seconds"),
+              Effect.ignore,
+              Effect.andThen(live.query.close.pipe(Effect.ignore)),
+              Effect.andThen(Deferred.await(live.closed)),
+              Effect.andThen(live.query.exited ?? Effect.void),
+              Effect.timeoutOption("10 seconds"),
+            );
+            const transcript = Option.isNone(exited)
+              ? undefined
+              : yield* readTranscript(live.nativeThreadId, { live: true }).pipe(
+                  Effect.orElseSucceed(() => undefined),
+                );
+            const cut = nukoSafetyCut(transcript?.entries);
+            if (cut === undefined) {
+              const at = safety.startedAt;
+              safety.end = { at, leaves: at === undefined ? "history" : undefined };
+              if (yield* stoppedByUser) return;
+              const line = at === undefined ? "endedSetAside" : "endedUnopened";
+              const code = NUKO_SAFETY_STOP_CODE;
+              yield* nukoEndTurn({ context, line: nukoSafetyLines[line](model), code, result });
+              return;
+            }
+            const background = isClaudeProviderContinuationTurn(turn);
+            const ownMessage = cut.after === "message" && !background;
+            const again = safety.continued === true;
+            if (cut.tools.length > 0) safety.removed = nukoAddRemoved(safety.removed, cut);
+            const at = again && cut.after === "message" ? undefined : cut.at;
+            safety.end = { at, leaves: at === undefined ? "history" : undefined };
+            context.nativeMessageCursor = at ?? null;
+            if (yield* stoppedByUser) return;
+            if (again || at === undefined) {
+              yield* nukoEndTurn({
+                context,
+                line:
+                  at === undefined
+                    ? nukoSafetyLines.endedSetAside(model)
+                    : nukoSafetyLines.ended(model),
+                code: NUKO_SAFETY_STOP_CODE,
+                result,
+              });
+              return;
+            }
+            safety.continued = true;
+            if (result !== undefined) {
+              context.steeredSegmentUsage.push(result.usage);
+              context.steeredLedgerUsage = addClaudeLedgerUsage(
+                context.steeredLedgerUsage,
+                resultLedgerUsage.get(result),
+              );
+            }
+            const { nukoSafetyStop, nukoRemovedSteps } = turn.providerThread.nativeMetadata ?? {};
+            if (ownMessage) safety.leaves = nukoSafetyStop === "message" ? "history" : "message";
+            yield* nukoSafetyNotice(
+              context,
+              !ownMessage
+                ? nukoWithResend(nukoSafetyLines.removedStep(model, cut.tools), safety.removed)
+                : safety.leaves === "history"
+                  ? nukoSafetyLines.removedMessageAgain(model)
+                  : nukoSafetyLines.removedMessage(model),
+            );
+            const { resume: _resume, ...turnInput } = turn;
+            const opened = yield* openQuery(
+              {
+                ...turnInput,
+                modelSelection: safety.selection,
+                providerThread: {
+                  ...turn.providerThread,
+                  ...nukoSafetyThreadFields(turn.providerThread, {
+                    at,
+                    leaves: nukoSafetyStop,
+                    removed: nukoRemovedSteps,
+                  }),
+                },
+                nativeThreadHasTurns: true,
+              },
+              context.nativeThreadId,
+              context.queryPolicy,
+            );
+            const attached = yield* Ref.modify(queryContext, (current) => {
+              if (current?.query !== opened.query || opened.stopping) return [false, current];
+              opened.lastTurn = context;
+              context.nukoQuery = opened.query;
+              return [true, current];
+            });
+            if (!attached) return yield* Effect.die(CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL);
+            if (yield* stoppedByUser) return;
+            const uuid = yield* random.uuidV4().pipe(Effect.filterOrFail(isClaudePromptUuid));
+            context.promptUuid = uuid;
+            context.promptStarted = false;
+            context.gatedFramesBeforeEcho = 0;
+            context.nukoOpenerPending = false;
+            context.heldRootFrames.length = 0;
+            const content = nukoContinueText(
+              cut,
+              background,
+              endsWork,
+              cut.after === "message"
+                ? nukoAddRemoved(nukoRemovedSteps, safety.removed)
+                : undefined,
+            );
+            yield* opened.query.offer(
+              { type: "user", message: { role: "user", content }, parent_tool_use_id: null, uuid },
+              () => {},
+            );
+          }).pipe(
+            Effect.scoped,
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not carry on after a safety stop.", { cause }).pipe(
+                Effect.andThen(
+                  nukoEndTurn({
+                    context,
+                    line: nukoSafetyLines.endedUnopened(model),
+                    code: NUKO_SAFETY_STOP_CODE,
+                  }),
+                ),
+              ),
+            ),
+            Effect.ensuring(
+              Effect.suspend(() => {
+                delete safety.reopening;
+                return Deferred.succeed(reopening, undefined);
+              }),
+            ),
+            Effect.forkIn(sessionScope),
+          );
+        });
+        const nukoCleanStart = Effect.fnUntraced(function* (
+          turnInput: ProviderAdapter.ProviderAdapterTurnInput,
+        ) {
+          const { nativeMetadata } = turnInput.providerThread;
+          if (turnInput.resume || isClaudeProviderContinuationTurn(turnInput)) return turnInput;
+          const message = nukoWithSafetyNotes(turnInput.message, nativeMetadata);
+          if (nativeMetadata?.nukoSafetyStop !== "history")
+            return message === turnInput.message ? turnInput : { ...turnInput, message };
+          const {
+            claudeAttachmentBudget: _budget,
+            claudeDeliveredAppContext: _delivered,
+            ...metadata
+          } = nativeMetadata;
+          const live = yield* Ref.get(queryContext);
+          if (live !== null) {
+            yield* nukoDetach(live);
+            yield* live.query.close.pipe(Effect.ignore);
+            yield* clearWakeStateForNativeThread(live.nativeThreadId);
+          }
+          const clean: ProviderAdapter.ProviderAdapterTurnInput = {
+            ...turnInput,
+            nativeThreadHasTurns: false,
+            message,
+            providerThread: {
+              ...adoptProviderThread(
+                turnInput.providerThread,
+                yield* queryRunner.allocateSessionId,
+              ),
+              nativeMetadata: {
+                ...metadata,
+                nukoEarlierSessions: [
+                  ...(metadata.nukoEarlierSessions ?? []),
+                  resolveAdoptedNativeThreadId(yield* getNativeThreadId(turnInput.providerThread)),
+                ],
+              },
+            },
+          };
+          return clean;
+        });
+        /** True when the frame was a safety stop or a swapped model, and is dealt with. */
+        const nukoSafetyFrame = Effect.fnUntraced(function* (
+          live: ClaudeLiveQueryContext,
+          context: ActiveClaudeTurnContext,
+          message: SDKMessage,
+          replayed: boolean,
+        ) {
+          if (replayed || context !== (yield* Ref.get(activeTurn))) return false;
+          if (context.promptEcho === "confirmed") delete context.nukoSafety.end;
+          if (nukoClaudeRetriedStop(message)) {
+            context.nukoSafety.stopped = true;
+            yield* nukoSafetyNotice(
+              context,
+              nukoSafetyLines.stoppedPart(context.nukoSafety.selection.model),
+            );
+          }
+          const stopped = nukoStoppedPrompt(message);
+          if (
+            stopped !== undefined &&
+            (context.promptEcho === "confirmed" || stopped === context.promptUuid) &&
+            !(yield* Ref.get(interruptedTurns)).has(context.providerTurnId)
+          ) {
+            yield* nukoRecover(live, context, undefined);
+            return true;
+          }
+          if (nukoIsSafetyStopChatter(message)) return true;
+          const { model } = context.nukoSafety.selection;
+          const swapped = nukoModelSwitch(message);
+          if (swapped !== undefined) {
+            const slug = (id: string) =>
+              resolveClaudeReportedModelSlug(modelCatalog, id.trim().replace(/\[1m\]$/i, ""));
+            const from = slug(swapped.from);
+            if (from === slug(swapped.to) || from !== slug(live.selection.apiModelId)) return false;
+            if (swapped.flagged) {
+              yield* nukoRecover(live, context, undefined);
+              return true;
+            }
+            yield* nukoDetach(live);
+            yield* live.query.close.pipe(Effect.ignore, Effect.forkIn(sessionScope));
+            yield* nukoEndTurn({
+              context,
+              line: nukoSafetyLines.cannotRun(model),
+              code: "model_unavailable",
+            });
+            return true;
+          }
+          if (
+            message.type === "result" &&
+            nukoIsSafetyStopResult(message) &&
+            !(yield* Ref.get(interruptedTurns)).has(context.providerTurnId)
+          ) {
+            yield* nukoRecover(live, context, message);
+            return true;
+          }
+          return false;
+        });
+
         const handleSdkMessageFrame = Effect.fnUntraced(function* (input: {
           readonly query: ClaudeAgentSdkQuerySession;
           readonly message: SDKMessage;
@@ -14189,6 +14573,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               if (reportedStartupPhase !== undefined) yield* reportStartupPhase(undefined);
             }
           }
+          if (yield* nukoSafetyFrame(liveQuery, context, message, input.replayed === true)) return; // nuko:
           const focusedPlugin =
             message.type === "system" ? claudeFocusRequestedPanePlugin(message) : null;
           if (focusedPlugin !== null && context === (yield* Ref.get(activeTurn))) {
@@ -14747,47 +15132,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             (message.subtype === "model_refusal_fallback" ||
               (message.subtype === "informational" && message.level !== "info"))
           ) {
-            const switched =
-              input.replayed === true
-                ? undefined
-                : message.subtype === "model_refusal_fallback"
-                  ? message.scope === "local"
-                    ? undefined
-                    : { from: message.original_model, to: message.fallback_model }
-                  : Option.match(decodeClaudeModelRestriction(message), {
-                      onNone: () => undefined,
-                      onSome: ({ model_restriction: restriction }) => ({
-                        from: restriction.requested_model,
-                        to: restriction.effective_model,
-                      }),
-                    });
-            if (switched !== undefined) {
-              const slug = (id: string) =>
-                resolveClaudeReportedModelSlug(modelCatalog, id.trim().replace(/\[1m\]$/i, ""));
-              const from = slug(switched.from);
-              const to = slug(switched.to);
-              const selection = context.input.modelSelection;
-              if (from && to && from !== to && from === slug(liveQuery.selection.apiModelId)) {
-                // The CLI switched but kept its effort and settings: the next turn applies the thread's.
-                liveQuery.selection = {
-                  ...compileClaudeModelSelection(
-                    { ...selection, model: to },
-                    yield* routedCatalogFor(liveQuery),
-                  ),
-                  queryIdentity: "",
-                };
-                autoCompactThresholds.delete(liveQuery.nativeThreadId);
-                autoCompactThresholdReads.delete(context);
-                yield* emitProviderEvent({
-                  type: "thread_model_selection.updated",
-                  driver: CLAUDE_PROVIDER,
-                  threadId: context.input.threadId,
-                  instanceId: selection.instanceId,
-                  modelChange: { from, to },
-                  changes: [],
-                });
-              }
-            }
+            // nuko: the thread never follows a model Claude Code picked; nukoSafetyFrame stops it.
             context.assistant.noticeTexts.add(message.content);
             // A Stop hook's systemMessage arrives as a passive notice after every turn.
             // Warnings and notices that prevent continuation explain a blocked turn.
@@ -17820,7 +18165,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         });
 
         const startTurn = Effect.fn("ClaudeAdapter.startTurn")(
-          function* (turnInput: ProviderAdapter.ProviderAdapterTurnInput) {
+          function* (nukoTurnInput: ProviderAdapter.ProviderAdapterTurnInput) {
+            const turnInput = yield* nukoCleanStart(nukoTurnInput); // nuko:
             const turnCatalog = yield* loadModelCatalog;
             modelCatalog = turnCatalog;
             const startedAt = yield* DateTime.now;
@@ -18074,6 +18420,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               subagentsByTaskId: new Map(),
               subagentsByToolUseId: new Map(),
               promptUuid,
+              nukoSafety: {
+                selection: turnInput.modelSelection,
+                startedAt:
+                  turnInput.providerThread.nativeConversationHeadRef?.nativeId ??
+                  settledTurnByNativeThread.get(querySession.nativeThreadId)?.nativeMessageCursor ??
+                  undefined,
+              }, // nuko:
               promptEcho:
                 isClaudeProviderContinuationTurn(turnInput) || turnInput.resume
                   ? "confirmed"
@@ -18443,6 +18796,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     return next;
                   });
                 }
+                // nuko: the replay ended this process, so what it started settles the turn.
+                if (querySession.stopping) {
+                  if (leavesLaterWake) yield* offerBufferedWake(nativeThreadId);
+                  return;
+                }
                 if (lastResult !== undefined && !emptyTurnBeforeNextTurn) {
                   yield* handleSdkMessage({ query: querySession.query, message: lastResult });
                   if (leavesLaterWake) yield* offerBufferedWake(nativeThreadId);
@@ -18561,6 +18919,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
         const interruptTurn = Effect.fn("ClaudeAdapter.interruptTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterInterruptInput) {
+            if (yield* nukoStoppedWhileReopening(turnInput.providerTurnId)) return; // nuko:
             const existing = yield* Ref.get(queryContext);
             const currentTurn = yield* Ref.get(activeTurn);
             const requestedNativeThreadId =
@@ -18654,6 +19013,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
         const steerTurn = Effect.fn("ClaudeAdapter.steerTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterSteerInput) {
+            yield* nukoReopened; // nuko:
             modelCatalog = yield* loadModelCatalog;
             const existing = yield* Ref.get(queryContext);
             if (existing === null) {
@@ -18773,6 +19133,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             };
             if (liveSteerSelection !== undefined) {
               yield* applySelectionLive(existing, liveSteerSelection);
+              if (turnInput.modelSelection !== undefined)
+                currentTurn.nukoSafety.selection = turnInput.modelSelection; // nuko:
             }
             // The turn can end while the message is prepared or the selection changes.
             // A steer offered then would start a new turn the orchestrator never
@@ -19070,6 +19432,22 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           },
           Effect.orElseSucceed(() => undefined),
         );
+
+        // nuko: a rollback or fork target can be in a session a safety stop set aside.
+        const nukoSessionHolding = Effect.fnUntraced(function* (
+          providerThread: OrchestrationV2ProviderThread,
+          nativeThreadId: string,
+          cursor: string,
+        ) {
+          const earlier = providerThread.nativeMetadata?.nukoEarlierSessions ?? [];
+          const sessions = [...earlier, nativeThreadId];
+          for (let index = sessions.length - 1; index >= 0; index--) {
+            const held = yield* resolveCopiedCursor(sessions[index]!, cursor);
+            if (held !== undefined)
+              return { id: sessions[index]!, cursor: held, earlier: earlier.slice(0, index) };
+          }
+          return { id: nativeThreadId, cursor, earlier };
+        });
 
         const discardPreparedCompaction = Effect.fn("ClaudeAdapter.discardPreparedCompaction")(
           function* (prepared: ProviderAdapter.ProviderAdapterPreparedCompaction) {
@@ -20094,18 +20472,34 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               deliveredAppContext.set(resolveAdoptedNativeThreadId(nativeThreadId), new Map());
               const now = yield* DateTime.now;
               const recordedCursor = yield* resolveClaudeRollbackResumeSessionAt(rollbackInput);
-              const resumeSessionAt =
+              const nukoHeld =
                 recordedCursor === null
                   ? null
-                  : ((yield* resolveCopiedCursor(nativeThreadId, recordedCursor)) ??
-                    recordedCursor);
+                  : yield* nukoSessionHolding(
+                      rollbackInput.providerThread,
+                      nativeThreadId,
+                      recordedCursor,
+                    ); // nuko:
+              const resumeSessionAt = nukoHeld?.cursor ?? null; // nuko:
+              if (nukoHeld !== null) deliveredAppContext.set(nukoHeld.id, new Map()); // nuko:
               // A turn rollback without a cursor has nothing native to remove.
               if (rollbackInput.target.type === "thread_start" || resumeSessionAt !== null) {
-                yield* undoRemovedAutoMemoryWrites({
+                // nuko: sessions after the target's go whole, newest first, so notes unwind in order.
+                const sessions = [
+                  ...(rollbackInput.providerThread.nativeMetadata?.nukoEarlierSessions ?? []),
                   nativeThreadId,
-                  providerThread: rollbackInput.providerThread,
-                  cursorUuid: resumeSessionAt,
-                });
+                ];
+                const kept = nukoHeld === null ? 0 : sessions.lastIndexOf(nukoHeld.id);
+                for (const session of sessions.slice(kept).toReversed()) {
+                  yield* undoRemovedAutoMemoryWrites({
+                    nativeThreadId: session,
+                    providerThread:
+                      session === nativeThreadId
+                        ? rollbackInput.providerThread
+                        : { ...rollbackInput.providerThread, nativeConversationHeadRef: null },
+                    cursorUuid: session === nukoHeld?.id ? resumeSessionAt : null,
+                  });
+                }
               }
 
               if (rollbackInput.target.type === "thread_start" && resumeSessionAt === null) {
@@ -20133,14 +20527,27 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 };
               }
 
-              const { claudeDeliveredAppContext: _delivered, ...nativeMetadata } =
-                rollbackInput.providerThread.nativeMetadata ?? {};
+              const {
+                claudeDeliveredAppContext: _delivered,
+                nukoSafetyStop: _stop,
+                nukoRemovedSteps: _removed,
+                nukoEarlierSessions: _earlier, // nuko: a rewind leaves the stop behind
+                ...nativeMetadata
+              } = rollbackInput.providerThread.nativeMetadata ?? {};
+              const nukoEarlier = nukoHeld?.earlier ?? _earlier ?? []; // nuko:
               return {
                 providerThread: {
-                  ...rollbackInput.providerThread,
+                  ...(nukoHeld === null || nukoHeld.id === nativeThreadId
+                    ? rollbackInput.providerThread
+                    : adoptProviderThread(rollbackInput.providerThread, nukoHeld.id)), // nuko:
                   ...(rollbackInput.providerThread.nativeMetadata === null
                     ? {}
-                    : { nativeMetadata }),
+                    : {
+                        nativeMetadata: {
+                          ...nativeMetadata,
+                          ...(nukoEarlier.length === 0 ? {} : { nukoEarlierSessions: nukoEarlier }),
+                        },
+                      }), // nuko:
                   providerSessionId: input.providerSessionId,
                   nativeConversationHeadRef:
                     resumeSessionAt === null
@@ -20184,17 +20591,21 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               const sourceNativeThreadId = yield* getNativeThreadId(forkInput.sourceProviderThread);
               yield* closeLiveQueryForNativeThread(sourceNativeThreadId);
               const recordedCursor = yield* resolveClaudeForkUpToMessageId(forkInput);
-              const upToMessageId =
+              const nukoHeld =
                 recordedCursor === undefined
                   ? undefined
-                  : ((yield* resolveCopiedCursor(sourceNativeThreadId, recordedCursor)) ??
-                    recordedCursor);
+                  : yield* nukoSessionHolding(
+                      forkInput.sourceProviderThread,
+                      sourceNativeThreadId,
+                      recordedCursor,
+                    ); // nuko:
+              const upToMessageId = nukoHeld?.cursor; // nuko:
               // A moved project still has its transcript under the original cwd.
               // Let the SDK find the session by ID within this Claude home.
               const forkOptions: ForkSessionOptions =
                 upToMessageId === undefined ? {} : { upToMessageId };
               const forked = yield* queryRunner.forkSession({
-                sessionId: sourceNativeThreadId,
+                sessionId: nukoHeld?.id ?? sourceNativeThreadId, // nuko:
                 options: forkOptions,
                 environment: adapterOptions.environment,
                 threadId: forkInput.targetThreadId,
