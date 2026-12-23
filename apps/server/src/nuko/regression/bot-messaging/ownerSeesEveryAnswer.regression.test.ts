@@ -8,6 +8,7 @@ import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/S
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import {
   answers,
+  assertSearchMisses,
   backgroundWorkReports,
   createsBots,
   linkedTurnEnds,
@@ -368,8 +369,10 @@ it.effect("#256 shows one wake about a turn the owner waits for and a private on
     answers(guide, "Checking the prices."),
     backgroundWorkReports(guide, ["Checking the prices.", "Checking the hall."], "Both ended"),
     Story.turnStarts(guide, /Both ended/),
+    Story.emit(Provider.assistantMessage(guide, "No price changed.")),
     answers(guide, "The opening is on Friday."),
     assertOwnerSees(guide, "The opening is on Friday."),
+    assertSearchMisses(guide, "No price changed."),
   ),
 );
 

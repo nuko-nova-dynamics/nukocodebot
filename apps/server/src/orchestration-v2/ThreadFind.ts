@@ -575,17 +575,32 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
       }
       // nuko:
       const chatRuns = isBot
-        ? (yield* sql<{ readonly run_id: string; readonly joined_by: string | null }>`
-            SELECT run_id, json_extract(payload_json, '$.nukoOwnerJoinedItemId') AS joined_by
+        ? (yield* sql<{
+            readonly run_id: string;
+            readonly joined_by: string | null;
+            readonly answer_only: number;
+            readonly ended: number;
+          }>`
+            SELECT run_id, json_extract(payload_json, '$.nukoOwnerJoinedItemId') AS joined_by,
+              json_extract(payload_json, '$.nukoVisibility') = 'owner_final_only' AS answer_only,
+              completed_at IS NOT NULL AS ended
             FROM orchestration_v2_projection_runs
             WHERE thread_id = ${threadId}
               AND json_extract(payload_json, '$.nukoVisibility') IN ('owner', 'owner_final_only')
-          `).flatMap((run) => {
-            const from =
-              run.joined_by === null
-                ? 0
-                : index.findIndex((row) => row.sourceItemId === run.joined_by);
-            return from < 0 ? [] : [{ runId: run.run_id, from }];
+          `).map((run) => {
+            const joined = index.findIndex((row) => row.sourceItemId === run.joined_by);
+            const whole = run.joined_by === null && run.answer_only === 0;
+            const from = whole ? 0 : joined < 0 ? index.length : joined;
+            const answer =
+              run.answer_only === 1 && run.ended === 1
+                ? index.findLastIndex(
+                    ({ item }, position) =>
+                      position < from &&
+                      item.type === "assistant_message" &&
+                      item.runId === run.run_id,
+                  )
+                : -1;
+            return { runId: run.run_id, from: answer < 0 ? from : answer };
           })
         : [];
       const compactedRunIds = new Set(
@@ -699,9 +714,12 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         // nuko: the runs a Bot's chat shows, each from the input that brought the owner into it.
         const shownFrom = new Map((data.chatRuns ?? []).map((run) => [run.runId, run.from]));
         const isHiddenRun = (runId: string, position: number) => {
-          if (position >= (shownFrom.get(runId) ?? Number.POSITIVE_INFINITY)) return false; // nuko:
+          const from = shownFrom.get(runId); // nuko:
+          if (from !== undefined && position >= from) return false; // nuko:
           const owner = ownerByRun.get(runId);
-          return owner === "peer" || (!includeSystem && owner !== "human");
+          return (
+            owner === "peer" || (!includeSystem && (from !== undefined || owner !== "human")) // nuko:
+          );
         };
         if (data.isBot && data.rendered === undefined) {
           let seenFirstUserMessage = false;

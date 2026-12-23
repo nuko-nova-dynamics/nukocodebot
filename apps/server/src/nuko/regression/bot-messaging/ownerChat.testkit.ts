@@ -336,6 +336,14 @@ export const assertStaysPrivate = (bot: ThreadId, reply: string): Steps =>
     Effect.map(shown(bot, reply), (places) => assert.strictEqual(places, "no", reply)),
   );
 
+export const assertSearchMisses = (bot: ThreadId, text: string): Steps =>
+  Story.perform(
+    `search does not find "${text}"`,
+    Effect.flatMap(ProjectionStore.ProjectionStoreV2, (store) =>
+      store.searchThread({ threadId: bot, query: text }),
+    ).pipe(Effect.map(({ totalMatches }) => assert.strictEqual(totalMatches, 0))),
+  );
+
 export const savedBeforeTheUpdate = (bot: ThreadId): Steps =>
   Story.perform(
     `${bot}'s turns are from before the update`,
