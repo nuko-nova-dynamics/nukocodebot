@@ -1,0 +1,39 @@
+import { ModelSelection } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import type * as SqlClient from "effect/sql/SqlClient";
+
+import { resolveAlreadyHandledModels } from "../alreadyHandled/modelFallback.ts";
+import type { ToolFreeModel } from "./toolFreeModel.ts";
+
+const decodeModel = Schema.decodeUnknownOption(Schema.fromJsonString(ModelSelection));
+
+export const loopModels = Effect.fn("RsiLoop.models")(function* (
+  sql: SqlClient.SqlClient,
+  model: Pick<ToolFreeModel, "providers" | "usable">,
+) {
+  const dreams = yield* sql<{
+    readonly own_model: number | null;
+    readonly model_selection_json: string | null;
+    readonly fallback_model_json: string | null;
+  }>`
+    SELECT r.own_model, s.model_selection_json, r.fallback_model_json
+    FROM nuko_routines r JOIN scheduled_tasks s ON s.task_id = r.task_id
+    WHERE r.kind = 'dream' AND s.enabled = 1
+  `.pipe(Effect.orElseSucceed(() => []));
+  const chosen = dreams
+    .flatMap((row) => [
+      row.own_model === 0 ? null : row.model_selection_json,
+      row.fallback_model_json,
+    ])
+    .flatMap((json) => (json === null ? [] : Option.toArray(decodeModel(json))));
+  const { primary, fallback } = resolveAlreadyHandledModels(yield* model.providers);
+  const all = [...chosen, ...[primary, fallback].filter((selection) => selection !== null)];
+  const distinct = all.filter(
+    (one, index) =>
+      all.findIndex((other) => other.instanceId === one.instanceId && other.model === one.model) ===
+      index,
+  );
+  return yield* model.usable(distinct);
+});

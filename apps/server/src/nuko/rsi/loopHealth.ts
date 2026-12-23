@@ -133,6 +133,12 @@ export const readLoopDay = Effect.fn("RsiLoop.readDay")(function* (
   `.pipe(Effect.orElseSucceed(() => []));
   const unanswered = lastIdeas.filter(({ answered }) => answered === 0).length;
 
+  const [waiting] = yield* sql<{ readonly n: number; readonly why: string | null }>`
+    SELECT COUNT(*) AS n, MAX(verifier_notes) AS why FROM nuko_rsi_improvements
+    WHERE stage = 'evaluated' AND holdout_passed = 1 AND verifier_verdict = 'pending'
+      AND created_at <= ${to}
+  `.pipe(Effect.orElseSucceed(() => []));
+
   return [
     {
       stage: "nightly review",
@@ -161,7 +167,11 @@ export const readLoopDay = Effect.fn("RsiLoop.readDay")(function* (
     {
       stage: "verdicts",
       input: `the last ${lastIdeas.length} ideas that passed evaluation`,
-      output: `${lastIdeas.length - unanswered} got a verdict`,
+      output: `${lastIdeas.length - unanswered} got a verdict${
+        waiting === undefined || waiting.n === 0
+          ? ""
+          : `, ${waiting.n} still wait${waiting.why === null ? "" : `: ${waiting.why.slice(0, 300)}`}`
+      }`,
       silent: unanswered === UNANSWERED_IDEAS,
     },
   ];

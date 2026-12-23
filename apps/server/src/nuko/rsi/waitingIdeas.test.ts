@@ -1,0 +1,194 @@
+import { assert, it } from "@effect/vitest";
+import {
+  NukoRsiError,
+  ProviderInstanceId,
+  type RsiImprovement,
+  TextGenerationError,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { makeRsiAutoVerifier } from "./autoVerifier.ts";
+import { readLoopDay } from "./loopHealth.ts";
+import * as RsiService from "./RsiService.ts";
+import { ensureRsiTables } from "./store.ts";
+import type { RsiVerifierRunResult } from "./verifier.ts";
+
+const BOT = ThreadId.make("bot:worker");
+const START = Date.UTC(2026, 11, 21, 12);
+const iso = (at: number) => DateTime.formatIso(DateTime.makeUnsafe(at));
+const pick = (model: string) => ({ instanceId: ProviderInstanceId.make("opencode"), model });
+const answer = (kind: string) => ({
+  findings: [
+    { kind, severity: 80, machine: "none", threadId: "", evidence: "why", suggestedAction: "none" },
+  ],
+});
+
+const idea = Effect.fn("idea")(function* (
+  id: string,
+  fields: {
+    readonly stage?: string;
+    readonly verdict?: string;
+    readonly reason?: string;
+    readonly title?: string;
+    readonly at?: number;
+  } = {},
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const at = iso(fields.at ?? START);
+  yield* sql`INSERT INTO nuko_rsi_improvements (id, bot_thread_id, domain, stage, risk_tier, title,
+      hypothesis, target_artifact, change_summary, change_payload_json, holdout_passed,
+      requires_owner_approval, verifier_verdict, decision_reason, created_at, updated_at)
+    VALUES (${id}, ${BOT}, 'behavior', ${fields.stage ?? "evaluated"}, 'guarded',
+      ${fields.title ?? id}, 'Say it once.', ${`hypothesis:${fields.title ?? id}`}, 'Say it once.',
+      '{"text":"Say it once."}', 1, 1, ${fields.verdict ?? "pending"}, ${fields.reason ?? null},
+      ${at}, ${at})`;
+});
+
+const stages = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly id: string; readonly stage: string }>`
+    SELECT id, stage FROM nuko_rsi_improvements ORDER BY id`;
+  return Object.fromEntries(rows.map(({ id, stage }) => [id, stage]));
+});
+
+const withVerifier = <A, E>(
+  runVerifier: (item: RsiImprovement) => Effect.Effect<RsiVerifierRunResult, NukoRsiError>,
+  test: Effect.Effect<A, E, SqlClient.SqlClient | RsiService.RsiService>,
+) =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(START);
+    yield* ensureRsiTables(yield* SqlClient.SqlClient);
+    return yield* test;
+  }).pipe(
+    Effect.provide(
+      RsiService.makeLayer({ runVerifier }).pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
+    ),
+  );
+
+const judge = (models: ReadonlyArray<string>, replies: Readonly<Record<string, string>>) =>
+  makeRsiAutoVerifier({
+    currentPolicy: () => Effect.succeed(null),
+    modelsFor: () => Effect.succeed(models.map(pick)),
+    generate: ({ modelSelection }) => {
+      const reply = replies[modelSelection.model];
+      return reply === undefined
+        ? Effect.fail(
+            new TextGenerationError({ operation: "generateDayReview", detail: "no route" }),
+          )
+        : Effect.succeed(answer(reply));
+    },
+  });
+
+const NO_VERDICT: ReadonlyArray<{
+  readonly name: string;
+  readonly runVerifier: (item: RsiImprovement) => Effect.Effect<RsiVerifierRunResult, NukoRsiError>;
+  readonly why: string;
+}> = [
+  {
+    name: "no model is available",
+    runVerifier: judge([], {}),
+    why: "No non-Claude model can verify",
+  },
+  {
+    name: "every model fails",
+    runVerifier: judge(["ember", "flash"], {}),
+    why: "opencode/ember: no route opencode/flash: no route",
+  },
+  {
+    name: "the answer holds no verdict",
+    runVerifier: judge(["ember"], { ember: "maybe" }),
+    why: "no single approve",
+  },
+  { name: "the verifier never ends", runVerifier: () => Effect.never, why: "timed out" },
+];
+
+it.effect.each(NO_VERDICT)(
+  "keeps an idea waiting when $name, says why, and tries again in an hour",
+  ({ runVerifier, why }) => {
+    let calls = 0;
+    return withVerifier(
+      (item) => {
+        calls += 1;
+        return runVerifier(item);
+      },
+      Effect.gen(function* () {
+        const rsi = yield* RsiService.RsiService;
+        const sql = yield* SqlClient.SqlClient;
+        yield* idea("imp");
+        const round = Effect.gen(function* () {
+          const fiber = yield* rsi.reconcile().pipe(Effect.forkChild);
+          yield* TestClock.adjust(Duration.minutes(11));
+          yield* Fiber.join(fiber);
+        });
+        yield* round;
+        assert.deepEqual(yield* stages, { imp: "evaluated" });
+        const day = yield* readLoopDay(sql, START + 3_600_000);
+        assert.include(day.find(({ stage }) => stage === "verdicts")!.output, why);
+        yield* round;
+        assert.strictEqual(calls, 1);
+        yield* TestClock.adjust(Duration.hours(1));
+        yield* round;
+        assert.strictEqual(calls, 2);
+        assert.deepEqual(yield* stages, { imp: "evaluated" });
+      }),
+    );
+  },
+);
+
+it.effect("asks the next model when the first one fails, and a real no still rejects", () =>
+  withVerifier(
+    judge(["ember", "flash"], { flash: "reject" }),
+    Effect.gen(function* () {
+      const rsi = yield* RsiService.RsiService;
+      const sql = yield* SqlClient.SqlClient;
+      yield* idea("imp");
+      yield* rsi.reconcile();
+      const [row] = yield* sql<{
+        readonly verifier_verdict: string;
+        readonly verifier_model: string;
+      }>`
+        SELECT verifier_verdict, verifier_model FROM nuko_rsi_improvements`;
+      assert.deepEqual({ ...row! }, { verifier_verdict: "rejected", verifier_model: "flash" });
+      assert.deepEqual(yield* stages, { imp: "rejected" });
+    }),
+  ),
+);
+
+it.effect("puts back only ideas nobody judged, one of each title", () =>
+  withVerifier(
+    judge([], {}),
+    Effect.gen(function* () {
+      const rsi = yield* RsiService.RsiService;
+      const none = 'Verifier failed while reviewing "x": No non-Claude model can verify here.';
+      const late = "Verifier timed out after 151200s without verdict.";
+      const old = { stage: "rejected", at: START - 86_400_000 };
+      yield* idea("a-old", { ...old, reason: late, title: "twice" });
+      yield* idea("b-new", { stage: "rejected", reason: none, title: "twice" });
+      yield* idea("c-judged", { ...old, verdict: "rejected", reason: "Restates a rule." });
+      yield* idea("d-owner", { ...old, reason: "Rejected by owner." });
+      yield* idea("e-late", { ...old, reason: late, title: "settled" });
+      yield* idea("f-settled", { ...old, verdict: "rejected", reason: "No.", title: "settled" });
+      yield* rsi.reconcile();
+      const expected = {
+        "a-old": "rejected",
+        "b-new": "evaluated",
+        "c-judged": "rejected",
+        "d-owner": "rejected",
+        "e-late": "rejected",
+        "f-settled": "rejected",
+      };
+      assert.deepEqual(yield* stages, expected);
+      yield* TestClock.adjust(Duration.hours(2));
+      yield* rsi.reconcile();
+      assert.deepEqual(yield* stages, expected);
+    }),
+  ),
+);
