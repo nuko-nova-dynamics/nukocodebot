@@ -219,7 +219,7 @@ export function remoteRegenerate(options: {
     NodeFS.readFileSync(NodePath.join(import.meta.dirname, "runtime.sh"), "utf8"),
     // Exit 3 means the host cannot build for us, so a failed command exits 1.
     `regenerate_commands() {\n${commands.map((args) => `  nice -n 10 vp ${args.map(shellQuote).join(" ")} || exit 1`).join("\n")}\n}`,
-    `patch_file=$(mktemp) || exit 3\nbase64 -d > "$patch_file" <<'${end}' || exit 3\n${diffBase64}\n${end}`,
+    `write_patch() {\nbase64 -d > "$1" <<'${end}'\n${diffBase64}\n${end}\n}`,
     NodeFS.readFileSync(NodePath.join(import.meta.dirname, "remote-build.sh"), "utf8"),
   ].join("\n");
   const platform = `${NodeOS.type()} ${NodeOS.machine()}`;

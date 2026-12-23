@@ -186,7 +186,8 @@ function catchUpSandbox(sandbox, { conflict, diverge = false }) {
   git(work, "push", origin, `${mainTip}:refs/heads/main`);
   git(work, "push", upstream, `${upstreamTip}:refs/heads/main`);
   const repo = cloneOrigin(sandbox, origin, upstream, { commit: base, upstream: { main: base } });
-  const phase = (name, extraEnv = {}) => spawnCatchUp(sandbox, repo, name, [], extraEnv);
+  const phase = (name, extraEnv = {}) =>
+    spawnCatchUp(sandbox, repo, name, [], { NUKO_CATCH_UP_LOCK_WAIT_MS: "200", ...extraEnv });
   return {
     sandbox,
     repo,
@@ -485,7 +486,8 @@ NodeTest.test(
         NodeFS.readdirSync(NodePath.join(sandbox, "maintenance-failures")).length,
         1,
       );
-      NodeAssert.match(fallback().stdout, /This cycle's catch-up already finished \(failed\)/);
+      fallback();
+      NodeAssert.strict.equal(json(NodePath.join(folder, "last.json")).gaveUp, true);
     });
 
     withTempDir("nuko-catch-up-clean-", (dir) => {
@@ -498,7 +500,7 @@ NodeTest.test(
       const last = json(NodePath.join(sandbox, "catch-up", "last.json"));
       NodeAssert.strict.equal(last.status, "ok");
       NodeAssert.strict.equal(last.cycle, started);
-      NodeAssert.match(fallback().stdout, /This cycle's catch-up already finished \(ok\)/);
+      NodeAssert.match(fallback().stderr, /This cycle's catch-up already finished \(ok\)/);
     });
   },
 );

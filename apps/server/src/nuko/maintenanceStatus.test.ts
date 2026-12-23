@@ -109,6 +109,19 @@ it.live("returns both maintenance results only to a bot caller or its heartbeat 
         catchUp: { ...report, upstream: { main: report.upstream.main } },
         update: { status: "skipped" },
       });
+      const skip = {
+        ...report,
+        at: "2099-01-01T07:00:00.000Z",
+        status: "skipped",
+        reason: "Busy.",
+      };
+      yield* fs.writeFileString(
+        path.join(home, "catch-up", "last-skip.json"),
+        JSON.stringify(skip),
+      );
+      expect((yield* as(true)).structuredContent).toMatchObject({
+        catchUpSkip: { status: "skipped", reason: "Busy." },
+      });
       const run = (heartbeatOf?: ThreadId) =>
         call.pipe(
           Effect.provideService(McpInvocationContext.McpInvocationContext, {
@@ -130,6 +143,29 @@ it.live("returns both maintenance results only to a bot caller or its heartbeat 
       }
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("tells the chief once that a night failed, and again when its timer stops trying", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const queue = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-stopped-" });
+    const texts: string[] = [];
+    const send = (input: ThreadManagementService.ThreadManagementSendInput) =>
+      Effect.sync(() => {
+        texts.push(input.text);
+      });
+    const cycle = `${night}T01`;
+    const files = [
+      yield* writeFailure(queue, 1, { cycle }),
+      yield* writeFailure(queue, 2, { cycle }),
+      yield* writeFailure(queue, 3, { cycle, gaveUp: true, reason: "It needs Node 26.15.1." }),
+    ];
+    yield* deliverMaintenanceFailures(queue, files, chief, send, new Map());
+    expect(texts).toHaveLength(2);
+    expect(texts[0]).toContain("restart nothing");
+    expect(texts[1]).toContain("It needs Node 26.15.1.");
+    expect(texts[1]).toContain("run ~/.nuko/maintenance/nightly.sh");
+  }).pipe(Effect.provide(Layer.merge(NodeServices.layer, emptyProjection))),
 );
 
 it.effect("delivers failed jobs per cycle/kind and still honors legacy markers", () =>

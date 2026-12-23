@@ -48,6 +48,7 @@ const Result = Schema.Struct({
   logPath: Schema.String,
   commit: Schema.NullOr(Sha),
   upstream: Schema.Struct({ main: Schema.NullOr(Sha) }),
+  gaveUp: Schema.optional(Schema.Boolean),
 });
 const Failure = Schema.Struct({
   ...Result.fields,
@@ -262,6 +263,7 @@ const Status = Tool.make("t3_bot_nuko_status", {
   success: Schema.Struct({
     // Left out for a heartbeat run when the failure is not new to it.
     catchUp: Schema.optional(Schema.NullOr(Result)),
+    catchUpSkip: Schema.optional(Result),
     update: Schema.optional(Schema.NullOr(Result)),
     links: Schema.optional(Schema.Array(NukoLinkHealth)),
   }),
@@ -319,7 +321,19 @@ export const nukoMaintenanceHandlers = McpToolAccess.toLayer(
                 ...(seen.catchUp === undefined ? {} : { catchUp: seen.catchUp }),
                 ...(seen.update === undefined ? {} : { update: seen.update }),
               };
-        return { ...results, ...(links === null ? {} : { links }) };
+        const { baseDir } = yield* ServerConfig.ServerConfig;
+        const path = yield* Path.Path;
+        const skip = yield* readStatus(
+          decodeResult,
+          path.join(baseDir, "catch-up", "last-skip.json"),
+        );
+        const newer =
+          skip !== null && results.catchUp !== undefined && skip.at > (results.catchUp?.at ?? "");
+        return {
+          ...results,
+          ...(newer ? { catchUpSkip: skip } : {}),
+          ...(links === null ? {} : { links }),
+        };
       }),
     ),
   })),
@@ -394,7 +408,7 @@ export const deliverMaintenanceFailures = Effect.fn("NukoMaintenance.deliverFail
   for (const { file, result } of ordered) {
     yield* Effect.gen(function* () {
       const failed = result.status === "failed";
-      const suffix = `${noticeKey(result)}-${failed ? result.kind : "bot-paths"}`;
+      const suffix = `${noticeKey(result)}-${failed ? result.kind : "bot-paths"}${result.gaveUp ? "-stopped" : ""}`;
       const marker = path.join(queue, `sent-${suffix}`);
       // An old marker records the whole night and doesn't identify the job.
       const marked =
@@ -422,6 +436,12 @@ export const deliverMaintenanceFailures = Effect.fn("NukoMaintenance.deliverFail
           const summary = failed
             ? `Nuko ${result.kind} failed at ${result.step ?? "an unknown step"}.`
             : "Nuko catch-up kept ownership of Bot paths changed by upstream.";
+          const next =
+            !failed || result.kind !== "catch-up"
+              ? ""
+              : result.gaveUp
+                ? " The timer stopped for tonight and the merge is kept until the next night. Once that is fixed, run ~/.nuko/maintenance/nightly.sh on the catch-up host to continue it."
+                : " The timer continues it by itself on the half hour until 7:00 AM, for up to 6 tries: fix the cause if it needs a person, and restart nothing.";
           const upstream = result.upstream.main ? ` Upstream main ${result.upstream.main}.` : "";
           yield* send({
             threadId: chief.id,
@@ -429,7 +449,7 @@ export const deliverMaintenanceFailures = Effect.fn("NukoMaintenance.deliverFail
             commandId: CommandId.make(key),
             messageId: id,
             // A later run can replace last.json, so the notice carries this failure's details.
-            text: `${summary}${upstream}${failed && result.reason ? ` Reason: ${result.reason}` : ""} Log: ${result.logPath}. Read t3_bot_nuko_status for the latest result, then use send_to_user to tell ${ownerWords().name}.`,
+            text: `${summary}${upstream}${failed && result.reason ? ` Reason: ${result.reason}` : ""} Log: ${result.logPath}.${next} Read t3_bot_nuko_status for the latest result, then use send_to_user to tell ${ownerWords().name}.`,
             notification: {
               source: { kind: "system" },
               outcome: failed ? "failed" : "updated",

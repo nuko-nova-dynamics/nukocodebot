@@ -8883,6 +8883,16 @@ Check the login screen.
           }
         ]
       },
+      "catchUpSkip": {
+        "anyOf": [
+          {
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "update": {
         "anyOf": [
           {

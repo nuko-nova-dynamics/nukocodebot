@@ -323,16 +323,58 @@ export function windowsNode(cwd: string) {
     throw new Error("The checkout must pin an exact Node version.");
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Resolve the private runtime before dependencies are installed.
   const architecture = process.arch;
-  const node = NodePath.join(
-    installRoot,
-    "tools",
-    `node-v${engines.node}-win-${architecture}`,
-    "node.exe",
+  const tools = NodePath.join(installRoot, "tools");
+  const node = NodePath.join(tools, `node-v${engines.node}-win-${architecture}`, "node.exe");
+  const works = () => {
+    const version = run(cwd, node, ["--version"]);
+    return version.status === 0 && version.stdout.trim() === `v${engines.node}`;
+  };
+  if (works()) return node;
+  let reason = "the installed version does not run";
+  try {
+    installWindowsNode(tools, engines.node, architecture);
+    if (works()) return node;
+  } catch (error) {
+    reason = error instanceof Error ? error.message : String(error);
+  }
+  throw new Error(
+    `Nuko needs Node ${engines.node} on ${NodeOS.hostname()} and could not install it at ${node}: ${reason}`,
   );
-  const version = run(cwd, node, ["--version"]);
-  if (version.status !== 0 || version.stdout.trim() !== `v${engines.node}`)
-    throw new Error(`Install Node ${engines.node} at ${node}.`);
-  return node;
+}
+
+export function installWindowsNode(
+  tools: string,
+  version: string,
+  architecture: string,
+  releases = "https://nodejs.org/dist",
+) {
+  const name = `node-v${version}-win-${architecture}`;
+  NodeFS.mkdirSync(tools, { recursive: true });
+  const stage = NodeFS.mkdtempSync(NodePath.join(tools, ".node-"));
+  try {
+    const download = (file: string) => {
+      const target = NodePath.join(stage, file);
+      const url = `${releases}/v${version}/${file}`;
+      checked(stage, "curl", ["-fsS", "--connect-timeout", "30", "-o", target, url]);
+      return NodeFS.readFileSync(target);
+    };
+    const archive = `${name}.zip`;
+    const listed = download("SHASUMS256.txt")
+      .toString("utf8")
+      .split(/\r?\n/)
+      .find((line) => line.endsWith(`  ${archive}`));
+    const actual = NodeCrypto.createHash("sha256").update(download(archive)).digest("hex");
+    if (listed !== `${actual}  ${archive}`)
+      throw new Error(`${archive} does not match the SHA-256 in its release.`);
+    const tar = windows
+      ? NodePath.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")
+      : "tar";
+    checked(stage, tar, ["-xf", archive]);
+    NodeFS.rmSync(NodePath.join(tools, name), { recursive: true, force: true });
+    NodeFS.renameSync(NodePath.join(stage, name), NodePath.join(tools, name));
+  } finally {
+    NodeFS.rmSync(stage, { recursive: true, force: true });
+  }
 }
 
 export function toolchain(cwd: string) {
@@ -380,7 +422,9 @@ export function toolchain(cwd: string) {
     env,
   );
   if (resolution.status !== 0)
-    throw new Error(`Nuko needs Node ${engines.node}. Set NUKO_NODE in ${config}.`);
+    throw new Error(
+      resolution.stderr.trim().split("\n").at(-1) || `Nuko could not find Node ${engines.node}.`,
+    );
   const node = resolution.stdout.trim();
   env.PATH = `${NodePath.dirname(node)}:${bin}:${env.PATH}`;
   return { node, env, vp: (args: string[]) => checked(cwd, vp, args, env) };
@@ -398,6 +442,7 @@ export function args() {
       "catch-up": { type: "boolean" },
       "no-install": { type: "boolean" },
       night: { type: "string" },
+      scheduled: { type: "boolean" },
       // catch-up.ts review: the last round of the Codex review of hand-resolved paths.
       verdict: { type: "string" },
       round: { type: "string" },
@@ -510,6 +555,7 @@ export type Result = {
   handResolved?: string[] | undefined;
   /** The Codex review `publish` accepted for those paths. */
   review?: ResolutionReview | undefined;
+  gaveUp?: boolean | undefined;
 };
 
 export class Skip extends Error {}
@@ -535,7 +581,13 @@ export function catchUpCycle(date: Date) {
 }
 
 /** A start of the catch-up routine's agent by the fallback: its worker thread, or the server's refusal. */
-export type AgentLaunch = { cycle: string; at: string; threadId?: string; error?: string };
+export type AgentLaunch = {
+  cycle: string;
+  at: string;
+  cause?: string;
+  threadId?: string;
+  error?: string;
+};
 
 /**
  * What the fallback does with a merge only an agent can finish: start the catch-up routine's
@@ -601,6 +653,7 @@ export async function job(
     request,
     requeue,
     beforeLock,
+    lockWaitMs = 0,
   }: {
     alertOnFailure?: boolean;
     record?: (result: Result) => boolean;
@@ -609,6 +662,7 @@ export async function job(
     /** Returns a button request to its mailbox while another job holds the lock. */
     requeue?: () => void;
     beforeLock?: () => void;
+    lockWaitMs?: number;
   } = {},
 ) {
   const folder = NodePath.join(root, kind);
@@ -634,6 +688,7 @@ export async function job(
     upstream: { main: null },
   };
   const note = (message: string) => NodeFS.appendFileSync(logPath, `${message}\n`, { mode: 0o600 });
+  const outcome = () => `${result.status}${result.reason ? `: ${result.reason}` : ""}`;
   const completedFile = NodePath.join(folder, "completed.json");
   let completed = { night, keys: [] as string[] };
   let key: string | undefined;
@@ -651,22 +706,36 @@ export async function job(
 
   try {
     beforeLock?.();
-    // A waiting run would hold the updater past the button request it already skipped reading;
-    // the next 10-minute run tries again instead.
+    // A waiting update would hold the updater past the button request it already skipped reading;
+    // the next 10-minute run tries again instead. The catch-up's next run is half an hour away.
     using lock = new NodeSqlite.DatabaseSync(NodePath.join(root, "maintenance.sqlite"), {
       timeout: 0,
     });
-    try {
-      lock.exec("BEGIN EXCLUSIVE");
-    } catch (error) {
-      if ((error as { errcode?: number }).errcode !== 5) throw error;
+    const held = () => {
+      try {
+        lock.exec("BEGIN EXCLUSIVE");
+        return false;
+      } catch (error) {
+        if ((error as { errcode?: number }).errcode !== 5) throw error;
+        return true;
+      }
+    };
+    let busy = held();
+    if (busy && lockWaitMs > 0) {
+      note("Waiting for another maintenance job to finish.");
+      lock.exec(`PRAGMA busy_timeout = ${lockWaitMs}`);
+      busy = held();
+    }
+    if (busy) {
       if (requeue) {
         // The server starts the job again once the other one ends.
         requeue();
         NodeFS.rmSync(logPath, { force: true });
         return;
       }
-      throw new Skip("Another maintenance job is running.");
+      throw new Skip(
+        `Another maintenance job is running${lockWaitMs > 0 ? `, and still was after ${lockWaitMs / 60_000} minutes` : ""}.`,
+      );
     }
     // The updater runs every 10 minutes, so its logs are kept for a week.
     if (kind === "update") {
@@ -712,7 +781,7 @@ export async function job(
       }
       fail(error);
     }
-    note(`${result.status}${result.reason ? `: ${result.reason}` : ""}`);
+    note(outcome());
     observe?.(result);
     const persist = record(result);
     if (persist) atomicJson(NodePath.join(folder, "last.json"), result);
@@ -733,7 +802,7 @@ export async function job(
     }
   } catch (error) {
     fail(error);
-    note(result.reason!);
+    note(outcome());
     observe?.(result);
     if (requestId) atomicJson(NodePath.join(folder, `${requestId}.json`), result);
   }
