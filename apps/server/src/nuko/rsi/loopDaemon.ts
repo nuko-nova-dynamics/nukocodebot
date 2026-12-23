@@ -9,8 +9,9 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { forkParkedFiber } from "../../serverActivation.ts";
 import { resolveAlreadyHandledModels } from "../alreadyHandled/modelFallback.ts";
+import { recordCardOutcomes } from "../botChat/cardOutcomes.ts";
 import { readOwnerCorrections } from "../dayReview/corrections.ts";
-import { clearWeaknessBacklog, reportSilentStages } from "./loopHealth.ts";
+import { clearWeaknessBacklog, reportMergeQuestions, reportSilentStages } from "./loopHealth.ts";
 import { RsiService } from "./RsiService.ts";
 import { makeToolFreeModel, type ToolFreeModel } from "./toolFreeModel.ts";
 
@@ -61,9 +62,13 @@ export const loopDaemon = Layer.effectDiscard(
       slow: new Set(),
       record: rsi.recordOwnerCorrection,
     });
+    const cards = Effect.flatMap(Clock.currentTimeMillis, (nowMs) =>
+      recordCardOutcomes(sql, nowMs),
+    );
     const check = Effect.gen(function* () {
       const nowMs = yield* Clock.currentTimeMillis;
       yield* reportSilentStages(sql, nowMs);
+      yield* reportMergeQuestions(sql, nowMs);
       yield* clearWeaknessBacklog(sql, nowMs);
     });
     const logged = <A, E>(step: string, effect: Effect.Effect<A, E>) =>
@@ -73,7 +78,8 @@ export const loopDaemon = Layer.effectDiscard(
         ),
       );
     yield* forkParkedFiber(
-      logged("read corrections", read).pipe(
+      logged("record card outcomes", cards).pipe(
+        Effect.andThen(logged("read corrections", read)),
         Effect.andThen(logged("check its own stages", check)),
         Effect.repeat(Schedule.spaced(EVERY)),
       ),

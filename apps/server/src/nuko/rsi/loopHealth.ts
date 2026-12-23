@@ -5,6 +5,11 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
 import { makeBotWakeBatch } from "../botWakeBatch.ts";
+import {
+  countSettledCards,
+  mergeQuestions,
+  mergeQuestionsNotFalling,
+} from "../botChat/cardOutcomes.ts";
 import { sortMessages } from "../dayReview/corrections.ts";
 import { formatOwnerTime } from "../dayReview/time.ts";
 import { ownerWords } from "../owner.ts";
@@ -59,7 +64,7 @@ const judged = (sql: SqlClient.SqlClient) => sql`(
   holdout_passed = 0 OR (verifier_verdict IN ('approved', 'rejected')
     AND NOT ${verifierNeverAnswered(sql, "decision_reason")}))`;
 
-export type LoopStage = "nightly review" | "corrections" | "ideas" | "verdicts";
+export type LoopStage = "nightly review" | "corrections" | "cards" | "ideas" | "verdicts";
 
 export interface StageDay {
   readonly stage: LoopStage;
@@ -88,6 +93,14 @@ export const readLoopDay = Effect.fn("RsiLoop.readDay")(function* (
   const corrections = yield* count(sql<{ readonly n: number }>`
     SELECT COUNT(*) AS n FROM nuko_rsi_corrections
     WHERE recorded_at > ${from} AND recorded_at <= ${to}`);
+
+  const settledCards = yield* countSettledCards(sql, from, to).pipe(Effect.orElseSucceed(() => 0));
+  const recordedCards = yield* count(sql<{ readonly n: number }>`
+    SELECT COUNT(*) AS n FROM nuko_card_outcomes
+    WHERE settled_at > ${from} AND settled_at <= ${to}`);
+  const merges = yield* mergeQuestions(sql, asOfMs - DAY_MS, asOfMs).pipe(
+    Effect.orElseSucceed(() => ({ asked: 0, first: 0 })),
+  );
 
   const bots = yield* sql<{ readonly bot_thread_id: string }>`
     SELECT DISTINCT bot_thread_id FROM nuko_rsi_weaknesses w
@@ -132,6 +145,12 @@ export const readLoopDay = Effect.fn("RsiLoop.readDay")(function* (
       input: `${messages} messages from ${ownerWords().name}`,
       output: `${corrections} corrections recorded`,
       silent: messages >= MESSAGES_THAT_HOLD_A_CORRECTION && corrections === 0,
+    },
+    {
+      stage: "cards",
+      input: `${settledCards} cards settled`,
+      output: `${recordedCards} outcomes recorded, ${merges.asked} of them merge questions ${ownerWords().name} settled`,
+      silent: settledCards > 0 && recordedCards === 0,
     },
     {
       stage: "ideas",
@@ -205,6 +224,23 @@ const tell = Effect.fn("RsiLoop.tell")(function* (
     input.nowMs,
   );
   return true;
+});
+
+export const reportMergeQuestions = Effect.fn("RsiLoop.reportMergeQuestions")(function* (
+  sql: SqlClient.SqlClient,
+  nowMs: number,
+) {
+  const found = yield* mergeQuestionsNotFalling(sql, nowMs);
+  if (found === null) return false;
+  yield* ensureCheckTable(sql);
+  const { perDay, asked, first, bots } = found;
+  const owner = ownerWords();
+  return yield* tell(sql, {
+    subject: "merge questions",
+    summary: `Bots still ask ${owner.name} about merges ${perDay.after.toFixed(1)} times a day.`,
+    details: `It was ${perDay.before.toFixed(1)} a day in the two weeks before this count began. In the last 7 days ${owner.name} settled ${asked} of these cards and picked the first option on ${first}. Most came from: ${bots.map((bot) => `${bot.title} (${bot.asked})`).join(", ")}. Find out why the merge check holds those pull requests.`,
+    nowMs,
+  });
 });
 
 export const reportSilentStages = Effect.fn("RsiLoop.reportSilentStages")(function* (

@@ -16,6 +16,7 @@ import * as Schema from "effect/Schema";
 
 import { clampDayReviewModel } from "../dayReview/model.ts";
 import { formatMiamiTime } from "../dayReview/time.ts";
+import { isKeptPrivate } from "../memory/privateText.ts";
 import { maskActivityText } from "./masking.ts";
 import { isEntryActionable, isEntryInProgress, type ScoredActivityCandidate } from "./scorer.ts";
 
@@ -46,6 +47,7 @@ const PRIVATE_MEDICAL_PATTERN =
 
 /** Masks contacts/secrets and redacts booking, room, guest-name, and medical identifiers before model calls. */
 export const scrubModelPromptText = (raw: string | null | undefined, maxChars: number): string => {
+  if (raw !== null && raw !== undefined && isKeptPrivate(raw)) return "[withheld: private]";
   const masked = maskActivityText(raw, maxChars * 2);
   if (masked === "" || masked === "[withheld: secret]") return masked;
   const scrubbed = masked
