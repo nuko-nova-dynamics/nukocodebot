@@ -2665,7 +2665,8 @@ export const makeClaudeQueryRunner = (
           ),
         ),
         exited: Effect.promise(() => processExit ?? Promise.resolve()),
-      } satisfies ClaudeAgentSdkQuerySession;
+      } satisfies ClaudeAgentSdkQuerySession &
+        Required<Pick<ClaudeAgentSdkQuerySession, "nukoControlResponseWritten">>; // nuko:
     });
 
     const readSubagentMessages = Effect.fnUntraced(function* (

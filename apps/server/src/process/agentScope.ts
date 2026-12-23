@@ -591,7 +591,7 @@ export const make = Effect.gen(function* () {
     kill,
     controlGroups,
     clear,
-  } satisfies AgentScopeShape;
+  } satisfies AgentScopeShape & Required<Pick<AgentScopeShape, "memoryKillReason">>; // nuko:
 });
 
 export const layer = Layer.effect(AgentScope, make).pipe(
