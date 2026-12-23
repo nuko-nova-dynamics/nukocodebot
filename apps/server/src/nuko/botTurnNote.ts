@@ -259,21 +259,18 @@ export const nukoCopyBotTurn = (source: {
   readonly nukoSenderDevice?: string | undefined;
   readonly nukoAnswerBy?: "reply" | "tool" | undefined;
   readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun> | undefined;
-  readonly nukoMaybeSeen?: true | undefined;
 }): {
   readonly nukoBotTurn?: NukoBotTurn;
   readonly nukoBotGroup?: NukoBotGroupMeta;
   readonly nukoSenderDevice?: string;
   readonly nukoAnswerBy?: "reply" | "tool";
   readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun>;
-  readonly nukoMaybeSeen?: true;
 } => ({
   ...(source.nukoBotTurn === undefined ? {} : { nukoBotTurn: source.nukoBotTurn }),
   ...(source.nukoBotGroup === undefined ? {} : { nukoBotGroup: source.nukoBotGroup }),
   ...(source.nukoSenderDevice === undefined ? {} : { nukoSenderDevice: source.nukoSenderDevice }),
   ...(source.nukoAnswerBy === undefined ? {} : { nukoAnswerBy: source.nukoAnswerBy }),
   ...(source.nukoAskingRuns === undefined ? {} : { nukoAskingRuns: source.nukoAskingRuns }),
-  ...(source.nukoMaybeSeen === undefined ? {} : { nukoMaybeSeen: true as const }),
 });
 
 export const nukoLinkedWorkerOrigin = (

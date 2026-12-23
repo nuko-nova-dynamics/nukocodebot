@@ -9971,7 +9971,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 AND json_extract(payload_json, '$.queueHeld') IS NOT 1)
             AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs
               WHERE thread_id = ${threadId}
-                AND status IN ('preparing', 'starting', 'running', 'waiting'))`;
+                AND status IN ('preparing', 'starting', 'running', 'waiting'))
+            AND NOT EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox
+              WHERE thread_id = ${threadId} AND status IN ('pending', 'running')
+                AND effect_type = 'provider-runtime.continue')`; // nuko: nothing starts past a turn a restart cut until it resumed or will not
             return rows.length > 0;
           }),
         )

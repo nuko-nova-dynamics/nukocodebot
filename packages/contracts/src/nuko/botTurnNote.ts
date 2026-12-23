@@ -76,7 +76,6 @@ export const nukoBotTurnFields = {
   nukoBotGroup: Schema.optional(NukoBotGroupMeta),
   nukoAnswerBy: Schema.optional(Schema.Literals(["reply", "tool"])),
   nukoAskingRuns: Schema.optional(Schema.Array(NukoAskingRun)),
-  nukoMaybeSeen: Schema.optional(Schema.Literal(true)),
   /** Server-stamped label of the client/device that sent the owner's message. */
   nukoSenderDevice: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
 };
@@ -181,9 +180,6 @@ function nukoBotTurnLine(
       : "";
   return `[T3 Code: Bot ${quoted(turn.bot)} in ${where} sent this message${role}${words} (verified by Nuko).]`;
 }
-
-export const NUKO_MAYBE_SEEN_NOTE =
-  "[T3 Code: the server restarted while this message was on its way, so you may have seen it already. If you did, do not act on it twice.]";
 
 export function nukoRenderBotTurnNote(
   message: {

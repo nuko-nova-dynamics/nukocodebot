@@ -647,8 +647,8 @@ export const make = Effect.gen(function* () {
           runs.push(run);
           continue;
         }
-        // nuko:
         const holdQueued = nukoShouldHoldQueuedBotRunOnRestart(
+          projection.thread,
           continueAfterRestart,
           run.queueHeld === true,
           activeStoppedByUser,
@@ -665,6 +665,9 @@ export const make = Effect.gen(function* () {
             ...run,
             status: "queued",
             ...(holdQueued ? { queueHeld: true } : {}),
+            ...(holdQueued && run.queueHeld !== true && !activeStoppedByUser
+              ? { nukoHeldByRestart: true as const }
+              : {}), // nuko:
             ...(retryableRuns.length === 0 ? {} : { queuePosition: index + 1 }),
           },
         });

@@ -3,6 +3,7 @@ import {
   MessageId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
+  type OrchestrationV2ThreadShell,
   nukoIsBot,
   type NukoBotCandidate,
   type ProjectId,
@@ -28,51 +29,57 @@ export const nukoShouldAutoResendUnstartedBotRun = (
 ): boolean => continueAfterRestart && nukoIsBot(thread);
 
 /**
- * With restart continuation enabled, queued messages that were not already held
+ * On a Bot thread with restart continuation enabled, queued messages that were not already held
  * before a server restart (and were not stopped by the user) stay unheld so they run automatically
  * after the restart continuation or startup recovery.
  */
 export const nukoShouldHoldQueuedBotRunOnRestart = (
+  thread: NukoBotCandidate | null | undefined,
   continueAfterRestart: boolean,
   alreadyHeld: boolean,
   stoppedByUser: boolean,
-): boolean => alreadyHeld || stoppedByUser || !continueAfterRestart;
+): boolean => alreadyHeld || stoppedByUser || !(continueAfterRestart && nukoIsBot(thread));
 
 /**
- * An unread steer requeued after a server restart cancelled its run runs automatically when
+ * An unread steer requeued after a server restart cancelled its Bot run runs automatically when
  * restart continuation is enabled; otherwise it preserves the restart hold. User Stop already drops
  * unread steers before requeuing.
  */
 export const nukoShouldHoldRequeuedSteerOnRestart = (
+  thread: NukoBotCandidate | null | undefined,
   sourceStatus: string | undefined,
   continueAfterRestart: boolean,
-): boolean => sourceStatus === "cancelled" && !continueAfterRestart;
+): boolean => sourceStatus === "cancelled" && !(continueAfterRestart && nukoIsBot(thread));
 
-export const nukoJoinsRun = (running: OrchestrationV2Run, queued: OrchestrationV2Run) =>
-  queued.queueHeld !== true &&
-  (queued.nukoJoinsNextTurn === true ||
-    (running.restartContinuationOfRunId !== undefined && queued.explicitQueue !== true));
+export const nukoWaitsAfterRestart = (run: OrchestrationV2Run) =>
+  run.status === "queued" && run.queueHeld === true && run.nukoHeldByRestart === true;
 
-export const nukoWaitsAfterRestartNotice = {
-  title: "A message is waiting",
+export const nukoWaitsNotice = (count: number) => ({
+  title: count === 1 ? "A message is waiting" : `${count} messages are waiting`,
   message:
-    "The server restarted before the agent confirmed reading it, and this thread does not continue by itself after a restart. Your next message here sends it along, or resume the queue.",
-};
+    "The server restarted before the agent confirmed reading. Your next message here or resuming the queue sends on what waits. Messages from other agents also run once a turn here completes.",
+});
+
+export const nukoHearsItWaits = (sender: OrchestrationV2ThreadShell | null, resumes: boolean) =>
+  sender !== null &&
+  sender.archivedAt === null &&
+  sender.deletedAt === null &&
+  sender.settledOverride !== "settled" &&
+  sender.settledAt === null &&
+  (nukoIsBot(sender) || sender.activeRunId !== null || resumes);
 
 export const nukoTellSenderItWaits = (
   waiting: OrchestrationV2Run,
   message: OrchestrationV2ConversationMessage,
   title: string,
 ) => {
-  if (message.senderThreadId === undefined || message.senderThreadId === waiting.threadId) return;
-  const id = `nuko-waits-after-restart:${message.id}`;
+  const id = `nuko-waits-after-restart:${waiting.id}`;
   const summary = `Your message to "${title}" is waiting`;
   return {
     type: "message.dispatch" as const,
     commandId: CommandId.make(id),
     messageId: MessageId.make(id),
-    threadId: message.senderThreadId,
-    text: `${summary}: the server restarted before the agent there confirmed reading it, and that thread does not continue by itself after a restart. It goes in with that thread's next turn. If it cannot wait, cancel it with t3_queue (action cancel, threadId ${waiting.threadId}, queuedRunId ${waiting.id}) and send it again.`,
+    text: `${summary}: the server restarted before the agent there confirmed reading it. It runs once the next turn in that thread completes, so you need not send it again. If it cannot wait, read the thread first, because the agent may have seen it already, then cancel it with t3_queue (action cancel, threadId ${waiting.threadId}, queuedRunId ${waiting.id}) and send it again. It began: "${message.text.slice(0, 200)}"`,
     attachments: [],
     dispatchMode: { type: "queue_after_active" as const },
     createdBy: "agent" as const,
@@ -81,6 +88,7 @@ export const nukoTellSenderItWaits = (
       source: { kind: "system" as const },
       outcome: "updated" as const,
       summary,
+      threads: [{ threadId: waiting.threadId }],
     },
   };
 };
