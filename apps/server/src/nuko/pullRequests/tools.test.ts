@@ -26,6 +26,8 @@ it.effect("sends a billing change to Alex with the proof, and lets a footer fix 
     assert.match(refused.reasons.join(" "), /billing/);
     assert.deepStrictEqual(refused.proof, input.proof);
     assert.include(refused.next, "Yes / No");
+    assert.include(refused.next, "After a yes, merge that head");
+    assert.include(refused.next, "t3_bot_merge_recheck");
     assert.strictEqual(billing.calls.length, 5);
     assert.isTrue(billing.calls.some((args) => args.includes(`expression=${BASE}:.github`)));
 

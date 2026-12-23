@@ -1,0 +1,107 @@
+import { assert, it } from "@effect/vitest";
+
+import { setNukoOwner } from "../owner.ts";
+import type { MergeTaskGrant } from "./mergeGate.ts";
+import { nukoMergeGate } from "./mergeGate.ts";
+import { lowRisk } from "./mergeGate.testkit.ts";
+
+const merges = (
+  path: string,
+  taskGrant: MergeTaskGrant | undefined = { kind: "owner" },
+  previousPath?: string,
+) =>
+  nukoMergeGate({
+    ...lowRisk,
+    files: [{ path, additions: 9, deletions: 9, ...(previousPath ? { previousPath } : {}) }],
+    changedFiles: 1,
+    taskGrant,
+  }).autoMerge;
+
+const COVERED = [
+  "src/auth/session.ts",
+  "convex/crm/linksAccess.ts",
+  "packages/ops/src/signin/clerk-oauth.ts",
+  "mobile/app.config.ts",
+  "eas.json",
+];
+
+it("lets one yes to the job cover sign-in code and app settings", () => {
+  for (const path of COVERED) assert.isTrue(merges(path), path);
+  for (const convexSchemaSafety of ["additive", "widened"] as const)
+    assert.isTrue(
+      nukoMergeGate({
+        ...lowRisk,
+        files: [{ path: "convex/schema.ts", additions: 2, deletions: 1 }],
+        changedFiles: 1,
+        taskGrant: { kind: "owner" },
+        convexSchemaSafety,
+      }).autoMerge,
+    );
+});
+
+it("covers none of them on work the owner did not ask for or said not to merge", () => {
+  for (const taskGrant of [
+    { kind: "chief" },
+    { kind: "bugfix" },
+    { kind: "unrequested" },
+    { kind: "withheld" },
+  ] satisfies ReadonlyArray<MergeTaskGrant>)
+    for (const path of COVERED)
+      assert.isFalse(merges(path, taskGrant), `${taskGrant.kind} ${path}`);
+  assert.isFalse(
+    nukoMergeGate({
+      ...lowRisk,
+      files: [{ path: COVERED[0]!, additions: 1, deletions: 0 }],
+      changedFiles: 1,
+    }).autoMerge,
+  );
+});
+
+it("keeps asking about money, giving, secrets, CI, DNS, migrations and the safety rules", () => {
+  for (const path of [
+    "src/billing/card.ts",
+    "src/auth/donorAccess.ts",
+    "site/giving/loginStep.ts",
+    "src/auth/refundAccess.ts",
+    "convex/stripeAuth.ts",
+    "src/secrets/store.ts",
+    "src/auth/apiKeys.ts",
+    "src/auth/tokenStore.ts",
+    ".env",
+    ".env.production",
+    ".env.example",
+    "vercel.json",
+    "workers/video/wrangler.toml",
+    "Dockerfile",
+    "docker-compose.yml",
+    "netlify.toml",
+    "railway.json",
+    "fly.toml",
+    "Procfile",
+    ".github/workflows/ship.yml",
+    "infra/main.tf",
+    "infra/dns/site.ts",
+    "convex/migrations.ts",
+    "db/migrations/1.sql",
+    "apps/server/src/nuko/botRules.ts",
+    "apps/server/src/mcp/McpToolAccess.ts",
+    "apps/server/src/auth/session.ts",
+    "apps/server/src/nuko/pullRequests/mergeGate.ts",
+  ])
+    assert.isFalse(merges(path), path);
+  assert.isFalse(merges("src/auth/a.ts", { kind: "owner" }, "src/billing/a.ts"), "moved");
+});
+
+it("says that a hold inside an approved job is the owner's decision, not an error", () => {
+  setNukoOwner({ name: "Alex", pronouns: "he" });
+  const { reasons, toFix } = nukoMergeGate({
+    ...lowRisk,
+    files: [{ path: "vercel.json", additions: 1, deletions: 0 }],
+    changedFiles: 1,
+    taskGrant: { kind: "owner" },
+  });
+  assert.deepEqual(reasons, [
+    "It touches production config: vercel.json. Alex's yes to the job does not cover these files, so he decides. This is not an error: do not look for a way around it.",
+  ]);
+  assert.isUndefined(toFix);
+});

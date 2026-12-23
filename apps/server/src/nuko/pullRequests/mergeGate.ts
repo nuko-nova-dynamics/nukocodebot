@@ -1,6 +1,7 @@
 import type { ReadOutcome } from "../readOutcome.ts";
 import { isProtectedRsiPath } from "../rsi/guardrails.ts";
 import type { ConvexSchemaSafety } from "./convexSchemaSafety.ts";
+import { jobCovers } from "./jobCovers.ts";
 import { renderOwnerText } from "../owner.ts";
 
 /**
@@ -607,12 +608,14 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
       file.previousPath === undefined &&
       CONVEX_SCHEMA_FILE.test(file.path) &&
       (input.convexSchemaSafety === "comment_only" ||
-        (input.convexSchemaSafety === "additive" && input.taskGrant?.kind === "owner"))
+        ((input.convexSchemaSafety === "additive" || input.convexSchemaSafety === "widened") &&
+          input.taskGrant?.kind === "owner"))
     ) {
       return [];
     }
     return [file.path, file.previousPath].flatMap((path) => {
       if (path === undefined || path === "") return [];
+      if (input.taskGrant?.kind === "owner" && jobCovers(path, sensitiveAreasFor(path))) return [];
       const area = nukoSensitiveArea(path);
       return area === null ? [] : [{ path, area }];
     });
@@ -623,7 +626,11 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
       `It touches ${areas.join(", ")}: ${sensitive.map((file) => file.path).join(", ")}.${
         input.taskGrant?.kind === "bugfix"
           ? renderOwnerText(" A bug fix that touches these still waits for {{owner}}.")
-          : ""
+          : input.taskGrant?.kind === "owner"
+            ? renderOwnerText(
+                " {{Owner's}} yes to the job does not cover these files, so {{they}} {{verb:decides|decide}}. This is not an error: do not look for a way around it.",
+              )
+            : ""
       }`,
     );
   }

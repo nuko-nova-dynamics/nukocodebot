@@ -6,7 +6,7 @@
 
 import { moneyNamesIn } from "./moneyNames.ts";
 
-export type ConvexSchemaSafety = "comment_only" | "additive" | "unsafe";
+export type ConvexSchemaSafety = "comment_only" | "additive" | "widened" | "unsafe";
 
 type Token =
   | {
@@ -472,11 +472,12 @@ const addsBeforeSpreads = (
 const addsOnlyOptionalFields = (
   base: ReadonlyMap<string, ReadonlyArray<Token>>,
   head: ReadonlyMap<string, ReadonlyArray<Token>>,
+  mayWiden: boolean,
 ): boolean =>
   addsBeforeSpreads(base, head) &&
   [...base].every(([name, tokens]) => {
     const now = head.get(name);
-    return now !== undefined && addsToValidator(tokens, now);
+    return now !== undefined && addsToValidator(tokens, now, mayWiden);
   }) &&
   [...head].every(([name, tokens]) => base.has(name) || isOptionalPureValidator(tokens));
 
@@ -484,25 +485,46 @@ const wrappedValidator = (tokens: ReadonlyArray<Token>) => {
   const method = tokens[2]?.value ?? "";
   return tokens[0]?.value === "v" &&
     tokens[1]?.value === "." &&
-    (method === "object" || SINGLE_VALIDATOR_WRAPPERS.has(method)) &&
+    (method === "object" || method === "union" || SINGLE_VALIDATOR_WRAPPERS.has(method)) &&
     findMatchingClose(tokens, 3, "(", ")") === tokens.length - 1
     ? { method, args: splitTopLevelArgs(tokens, 3, tokens.length - 1) }
     : null;
 };
 
-const addsToValidator = (base: ReadonlyArray<Token>, head: ReadonlyArray<Token>): boolean => {
+const flat = (tokens: ReadonlyArray<Token>) => tokens.map(({ value }) => value).join(" ");
+
+const addsToValidator = (
+  base: ReadonlyArray<Token>,
+  head: ReadonlyArray<Token>,
+  mayWiden: boolean,
+): boolean => {
   if (normalizePreservingNewlines(base) === normalizePreservingNewlines(head)) return true;
   const before = wrappedValidator(base);
   const after = wrappedValidator(head);
+  if (mayWiden && after?.method === "optional" && before?.method !== "optional")
+    return after.args?.length === 1 && addsToValidator(base, after.args[0]!, mayWiden);
+  if (before?.method === "union" || after?.method === "union") {
+    const choices = new Set(before?.method === "union" ? before.args?.map(flat) : [flat(base)]);
+    const now = after?.method === "union" ? after.args : null;
+    return (
+      mayWiden &&
+      choices.size > 0 &&
+      now != null &&
+      now.every((choice) => choices.has(flat(choice)) || isPureValidator(choice)) &&
+      [...choices].every((choice) => now.some((tokens) => flat(tokens) === choice))
+    );
+  }
   const inner = before?.args?.[0];
   const now = after?.args?.[0];
   if (before?.method !== after?.method || inner === undefined || now === undefined) return false;
   if (before?.args?.length !== 1 || after?.args?.length !== 1) return false;
-  if (before.method !== "object") return addsToValidator(inner, now);
+  if (before.method !== "object") return addsToValidator(inner, now, mayWiden);
   if (inner[0]?.value !== "{" || now[0]?.value !== "{") return false;
   const fields = parseObjectProperties(inner, 0, inner.length - 1);
   const nowFields = parseObjectProperties(now, 0, now.length - 1);
-  return fields !== null && nowFields !== null && addsOnlyOptionalFields(fields, nowFields);
+  return (
+    fields !== null && nowFields !== null && addsOnlyOptionalFields(fields, nowFields, mayWiden)
+  );
 };
 
 const SCHEMA_NAMES = new Set(["v", "defineSchema", "defineTable"]);
@@ -610,6 +632,7 @@ export const classifyConvexSchemaDiff = (
     return "unsafe";
   }
 
+  let widened = false;
   for (const [tableName, baseTableTokens] of baseSchema.tables) {
     const headTableTokens = headSchema.tables.get(tableName);
     if (headTableTokens === undefined) return "unsafe";
@@ -632,7 +655,10 @@ export const classifyConvexSchemaDiff = (
     }
     if (kept < baseTable.chains.length || unclearIndexNames(headTable)) return "unsafe";
 
-    if (!addsOnlyOptionalFields(baseTable.fields, headTable.fields)) return "unsafe";
+    if (!addsOnlyOptionalFields(baseTable.fields, headTable.fields, false)) {
+      if (!addsOnlyOptionalFields(baseTable.fields, headTable.fields, true)) return "unsafe";
+      widened = true;
+    }
   }
 
   for (const [tableName, headTableTokens] of headSchema.tables) {
@@ -646,5 +672,5 @@ export const classifyConvexSchemaDiff = (
     }
   }
 
-  return "additive";
+  return widened ? "widened" : "additive";
 };

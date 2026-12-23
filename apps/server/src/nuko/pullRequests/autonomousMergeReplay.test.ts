@@ -192,6 +192,27 @@ export default defineSchema({
     }
   });
 
+  it("tells a field that only accepts more from one that is added or narrowed", () => {
+    for (const [from, to] of [
+      ['v.literal("done"))', 'v.literal("done"), v.literal("late"))'],
+      [
+        "place: v.object({ name: v.string() })",
+        "place: v.optional(v.object({ name: v.string() }))",
+      ],
+      ["{ at: v.number() }", "{ at: v.optional(v.number()) }"],
+      ["{ at: v.number() }", "{ at: v.union(v.number(), v.null()) }"],
+    ] as const)
+      expect(spreadDiff(from, to), to).toBe("widened");
+    for (const [from, to] of [
+      ['v.union(v.literal("open"), v.literal("done"))', 'v.literal("open")'],
+      ['v.literal("done"))', 'v.literal("closed"))'],
+      ["{ at: v.number() }", "{ at: v.optional(v.string()) }"],
+      ["{ at: v.number() }", "{ at: v.union(v.string(), v.null()) }"],
+      ["{ at: v.number() }", "{ at: v.union(v.number(), makeOne()) }"],
+    ] as const)
+      expect(spreadDiff(from, to), to).toBe("unsafe");
+  });
+
   it("still holds a change that could replace, narrow or drop something in that schema", () => {
     for (const [from, to] of [
       ["  ...sharedTables,", "  ...sharedTables,\n  notes: defineTable({ text: v.string() }),"],
@@ -376,7 +397,8 @@ type CardDisposition =
   | "non_pr_merge_card"
   | "already_fixed_prior"
   | "removed_by_pr1_pr2"
-  | "kept_gated_risky";
+  | "kept_gated_risky"
+  | "one_yes_covers";
 
 interface CorpusCard {
   readonly id: number;
@@ -635,9 +657,9 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   {
     id: 37,
     bot: "Acme",
-    disposition: "kept_gated_risky",
+    disposition: "one_yes_covers",
     gateCase: baseGate({ files: [{ path: "convex/lib/access.ts", additions: 12, deletions: 2 }] }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   {
     id: 38,
@@ -726,16 +748,16 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   {
     id: 45,
     bot: "Acme",
-    disposition: "kept_gated_risky",
+    disposition: "one_yes_covers",
     gateCase: baseGate({ files: [{ path: "convex/lib/access.ts", additions: 20, deletions: 4 }] }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   {
     id: 46,
     bot: "Acme",
-    disposition: "kept_gated_risky",
+    disposition: "one_yes_covers",
     gateCase: baseGate({ files: [{ path: "convex/crm/oauth.ts", additions: 18, deletions: 6 }] }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   {
     id: 47,
@@ -840,16 +862,16 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   {
     id: 62,
     bot: "Acme",
-    disposition: "kept_gated_risky",
+    disposition: "one_yes_covers",
     gateCase: baseGate({ files: [{ path: "convex/lib/access.ts", additions: 25, deletions: 4 }] }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   {
     id: 63,
     bot: "Acme",
-    disposition: "kept_gated_risky",
+    disposition: "one_yes_covers",
     gateCase: baseGate({ files: [{ path: "convex/lib/access.ts", additions: 10, deletions: 2 }] }),
-    expectAutoMerge: false,
+    expectAutoMerge: true,
   },
   {
     id: 64,
@@ -1031,10 +1053,11 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
       already_fixed_prior: 0,
       removed_by_pr1_pr2: 0,
       kept_gated_risky: 0,
+      one_yes_covers: 0,
     };
     for (const card of DEC_5_TO_9_CORPUS) {
       counts[card.disposition] += 1;
-      if (card.disposition === "removed_by_pr1_pr2" || card.disposition === "kept_gated_risky") {
+      if (card.disposition !== "non_pr_merge_card" && card.disposition !== "already_fixed_prior") {
         expect(
           card.gateCase !== undefined || card.askAllowedCase !== undefined,
           `card ${card.id} must have a real production fixture`,
@@ -1094,7 +1117,8 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
       non_pr_merge_card: 16,
       already_fixed_prior: 10,
       removed_by_pr1_pr2: 13,
-      kept_gated_risky: 41,
+      kept_gated_risky: 36,
+      one_yes_covers: 5,
     });
   });
 
