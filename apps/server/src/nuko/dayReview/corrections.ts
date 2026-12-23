@@ -6,6 +6,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import type { DayReviewModelFinding } from "@t3tools/provider-core/server/textGeneration";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -20,6 +21,7 @@ import {
   detectIncognitoDirective,
   loadActiveControlRulesReadOnly,
 } from "../memory/controlRules.ts";
+import { inferMemoryPrivacy } from "../memory/contextualIntegrity.ts";
 import { holdsSecret } from "../memory/secrets.ts";
 import { ownerWords } from "../owner.ts";
 import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
@@ -30,6 +32,7 @@ import { clampDayReviewModel } from "./model.ts";
 const BATCH_SIZES = [25, 10, 5] as const;
 const RUN_MS = 10 * 60_000;
 const CALL_MS = 3 * 60_000;
+const OUT_OF_TIME = "this run is out of time" as const;
 const FIRST_LOOKBACK_DAYS = 14;
 const COMBINED_CONFIDENCE = 150;
 const OWNER_CHARS = 500;
@@ -176,6 +179,7 @@ type Rules = Effect.Success<ReturnType<typeof loadActiveControlRulesReadOnly>>;
 const isPrivate = (rules: Rules, messageId: string | undefined, text: string) =>
   holdsSecret(text) ||
   detectIncognitoDirective(text) ||
+  inferMemoryPrivacy(text).audience === "owner_only" ||
   isMessageSuppressedByControlRules(rules, messageId, text);
 
 const notRemoved = (sql: SqlClient.SqlClient) => sql`NOT EXISTS (
@@ -219,36 +223,27 @@ const answeredCard = (text: string) => {
         .slice(0, CARD_CHARS);
 };
 
-const nextPage = Effect.fn("Corrections.nextPage")(function* (
+interface MessageRow {
+  readonly payload_json: string;
+  readonly message_id: string;
+  readonly thread_id: string;
+  readonly created_at: string;
+  readonly title: string;
+}
+
+const readable = Effect.fn("Corrections.readable")(function* (
   sql: SqlClient.SqlClient,
-  until: string,
-  size: number,
-): Effect.fn.Return<Page, SqlError.SqlError> {
-  const rows = yield* sql<{
-    readonly payload_json: string;
-    readonly message_id: string;
-    readonly thread_id: string;
-    readonly created_at: string;
-    readonly title: string;
-  }>`
-    SELECT m.payload_json, m.message_id, m.thread_id, m.created_at, t.title
-    FROM orchestration_v2_projection_threads t
-    JOIN orchestration_v2_projection_messages m ON m.thread_id = t.thread_id
-    WHERE t.deleted_at IS NULL AND json_extract(t.payload_json, '$.botConfig.enabled') = 1
-      AND m.role = 'user'
-      AND (m.created_at, m.message_id) >
-        (SELECT read_until, read_message_id FROM nuko_rsi_corrections_read WHERE id = 1)
-      AND m.created_at <= ${until}
-      AND json_extract(m.payload_json, '$.createdBy') = 'user'
-      AND ${notRemoved(sql)}
-    ORDER BY m.created_at, m.message_id LIMIT ${size}
-  `;
-  const last = rows.at(-1);
+  rows: ReadonlyArray<MessageRow>,
+) {
   const messages: Array<OwnerMessage> = [];
+  const rulesOf = new Map<string, Rules>();
   for (const row of rows) {
     const message = Option.getOrNull(decodeMessage(row.payload_json));
     if (message === null || !nukoIsOwnerMessage(message)) continue;
-    const rules = yield* loadActiveControlRulesReadOnly(sql, ThreadId.make(row.thread_id));
+    const rules =
+      rulesOf.get(row.thread_id) ??
+      (yield* loadActiveControlRulesReadOnly(sql, ThreadId.make(row.thread_id)));
+    rulesOf.set(row.thread_id, rules);
     if (isPrivate(rules, message.id, message.text)) continue;
     const owner = ownWords(message.text);
     const onlyAttached = owner.startsWith("[User attached one or more files");
@@ -264,8 +259,40 @@ const nextPage = Effect.fn("Corrections.nextPage")(function* (
       answered: nukoIsQuestionAnswerMessage(message.id) ? answeredCard(message.text) : null,
     });
   }
+  return messages;
+});
+
+const toBots = (sql: SqlClient.SqlClient) => sql`
+  SELECT m.payload_json, m.message_id, m.thread_id, m.created_at, t.title
+  FROM orchestration_v2_projection_threads t
+  JOIN orchestration_v2_projection_messages m ON m.thread_id = t.thread_id
+  WHERE t.deleted_at IS NULL AND json_extract(t.payload_json, '$.botConfig.enabled') = 1
+    AND m.role = 'user' AND json_extract(m.payload_json, '$.createdBy') = 'user'
+    AND ${notRemoved(sql)}`;
+
+export const countReadableMessages = Effect.fn("Corrections.countReadable")(function* (
+  sql: SqlClient.SqlClient,
+  from: string,
+  to: string,
+) {
+  const rows = yield* sql<MessageRow>`${toBots(sql)}
+    AND m.created_at > ${from} AND m.created_at <= ${to}`;
+  return (yield* readable(sql, rows)).length;
+});
+
+const nextPage = Effect.fn("Corrections.nextPage")(function* (
+  sql: SqlClient.SqlClient,
+  until: string,
+  size: number,
+): Effect.fn.Return<Page, SqlError.SqlError> {
+  const rows = yield* sql<MessageRow>`${toBots(sql)}
+    AND (m.created_at, m.message_id) >
+      (SELECT read_until, read_message_id FROM nuko_rsi_corrections_read WHERE id = 1)
+    AND m.created_at <= ${until}
+    ORDER BY m.created_at, m.message_id LIMIT ${size}`;
+  const last = rows.at(-1);
   return {
-    messages,
+    messages: yield* readable(sql, rows),
     last: last === undefined ? null : { at: last.created_at, messageId: last.message_id },
   };
 });
@@ -309,11 +336,14 @@ const agreed = (
     return [[message, one.confidence >= two.confidence ? one : two]];
   });
 
-const bounded = Effect.fn("Corrections.bounded")(function* <A, E>(call: Effect.Effect<A, E>) {
+const bounded = Effect.fn("Corrections.bounded")(function* <A, E>(
+  call: Effect.Effect<A, E>,
+  milliseconds: number,
+) {
   const fiber = yield* Effect.forkDetach(call);
   const stop = Fiber.interrupt(fiber).pipe(Effect.forkDetach, Effect.asVoid);
   const ended = yield* Fiber.await(fiber).pipe(
-    Effect.timeoutOption(CALL_MS),
+    Effect.timeoutOption(milliseconds),
     Effect.onInterrupt(() => stop),
   );
   if (Option.isSome(ended)) return Exit.isSuccess(ended.value) ? ended.value.value : null;
@@ -346,6 +376,8 @@ export const readOwnerCorrections = Effect.fn("Corrections.read")(function* (
   let read = 0;
   let found = 0;
   const stop = Effect.fnUntraced(function* (problem: string) {
+    if (problem === OUT_OF_TIME)
+      return { read, found, problem: null, caughtUp: false } satisfies CorrectionsRun;
     yield* sql`UPDATE nuko_rsi_corrections_read
       SET failures = failures + 1, problem = ${problem} WHERE id = 1`;
     return { read, found, problem, caughtUp: false } satisfies CorrectionsRun;
@@ -364,18 +396,22 @@ export const readOwnerCorrections = Effect.fn("Corrections.read")(function* (
       const lines = batch.map(({ label, bot, owner, answered }) =>
         JSON.stringify({ id: label, bot, owner, ...(answered === null ? {} : { answered }) }),
       );
+      const left = deadline - (yield* Clock.currentTimeMillis);
+      if (left <= 0) return OUT_OF_TIME;
       const result = yield* bounded(
         deps.generate({
           modelSelection: clampDayReviewModel(model),
           prompt: [PROMPT, ...lines].join("\n"),
         }),
+        Math.min(CALL_MS, left),
       );
+      if (result === null && left < CALL_MS) return OUT_OF_TIME;
       if (result !== null) return new Map(readingsIn(batch, result.findings));
     }
     return "the model calls failed or took too long" as const;
   });
 
-  while ((yield* DateTime.now).pipe(DateTime.toEpochMillis) < deadline) {
+  while ((yield* Clock.currentTimeMillis) < deadline) {
     const [position] = yield* sql<{ readonly failures: number }>`
       SELECT failures FROM nuko_rsi_corrections_read WHERE id = 1
     `;

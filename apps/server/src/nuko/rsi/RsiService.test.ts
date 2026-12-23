@@ -2263,7 +2263,7 @@ describe("RsiService persistent lifecycle", () => {
 
         assert.strictEqual(verifyResult.outcome.status, "timed_out");
         assert.strictEqual(verifyResult.improvement.stage, "rejected");
-        assert.strictEqual(verifyResult.improvement.verifierVerdict, "rejected");
+        assert.strictEqual(verifyResult.improvement.verifierVerdict, "pending");
         assert.include(verifyResult.improvement.decisionReason ?? "", "timed out");
 
         const activeTelemetry = yield* sql<{
@@ -2306,7 +2306,7 @@ describe("RsiService persistent lifecycle", () => {
         const snapAfter = yield* rsi.getBotSnapshot(BOT_A);
         const timedOutItem = snapAfter.improvements.find((i) => i.id === pendingProp.id);
         assert.strictEqual(timedOutItem?.stage, "rejected");
-        assert.strictEqual(timedOutItem?.verifierVerdict, "rejected");
+        assert.strictEqual(timedOutItem?.verifierVerdict, "pending");
         assert.include(timedOutItem?.verifierNotes ?? "", "timed out");
 
         const allVerifierTelemetry = yield* sql<{ readonly outcome: string }>`
@@ -2783,7 +2783,7 @@ describe("RsiService persistent lifecycle", () => {
           const snap = yield* rsi.getBotSnapshot(BOT_A);
           const item = snap.improvements.find((i) => i.id === prop.id);
           assert.strictEqual(item?.stage, "rejected");
-          assert.strictEqual(item?.verifierVerdict, "rejected");
+          assert.strictEqual(item?.verifierVerdict, "pending");
           assert.strictEqual(item?.verifierThreadId, VERIFIER_THREAD);
 
           const tel = yield* sql<{ readonly outcome: string; readonly trigger_kind: string }>`
