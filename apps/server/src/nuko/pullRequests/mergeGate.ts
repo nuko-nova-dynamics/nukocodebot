@@ -121,6 +121,7 @@ type Area =
   | "DNS"
   | "database schema"
   | "production config"
+  | "keys"
   | "safety controls";
 
 // Explicit files first: CI, env files, unit files, deploy and app build settings, schema files.
@@ -128,6 +129,7 @@ const AREA_FILES: ReadonlyArray<{ readonly area: Area; readonly pattern: RegExp 
   // CI and build automation run with the repository's secrets and publish its releases.
   { area: "production config", pattern: /(^|\/)\.(github|circleci|buildkite|gitlab-ci)(\/|\.|$)/ },
   { area: "production config", pattern: /(^|\/)\.env(\.|$)/ },
+  { area: "keys", pattern: /\.(pem|p12|pfx|key|jks|keystore|mobileprovision)$/ },
   { area: "production config", pattern: /\.(service|timer|socket)$|(^|\/)render\.ya?ml$/ },
   // An app's build, signing and update settings ship to every installed copy.
   {

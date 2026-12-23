@@ -54,6 +54,27 @@ describe("nukoMergeGate", () => {
     expect(result.sensitive).toEqual([{ path, area }]);
   });
 
+  it.each([
+    "certs/signing.p12",
+    "src/server.pem",
+    "ios/AppStore.mobileprovision",
+    "android/release.KEYSTORE",
+    "android/upload.jks",
+    "certs/site.pfx",
+    "docs/example.key",
+  ])("keeps %s with the owner on every job, also when it is moved", (path) => {
+    for (const taskGrant of [{ kind: "owner" }, { kind: "bugfix" }] as const)
+      for (const file of [{ path }, { path: "src/plain.ts", previousPath: path }])
+        expect(
+          nukoMergeGate({
+            ...lowRisk,
+            files: [{ ...file, additions: 1, deletions: 1 }],
+            changedFiles: 1,
+            taskGrant,
+          }).sensitive,
+        ).toEqual([{ path, area: "keys" }]);
+  });
+
   it("names what the Bot can fix apart from what only Alex decides", () => {
     const held = nukoMergeGate({
       ...lowRisk,
