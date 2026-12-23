@@ -602,9 +602,12 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   // GitHub's Pull Request merge API pins only expectedHeadOid and cannot pin baseRef/baseSha at merge time.
   // A rename is checked at both ends, so moving a migration out of its folder still counts.
   const sensitive = input.files.flatMap((file) => {
-    const money = [file.path, file.previousPath ?? ""].filter((path) => moneyNamesIn(path) > 0);
-    if (money.length > 0)
-      return money.map((path) => ({ path, area: nukoSensitiveArea(path) ?? "money or giving" }));
+    const paths = [file.path, file.previousPath ?? ""];
+    if (paths.some((path) => moneyNamesIn(path) > 0))
+      return paths.flatMap((path) => {
+        const area = nukoSensitiveArea(path) ?? (moneyNamesIn(path) > 0 ? "money or giving" : null);
+        return area === null ? [] : [{ path, area }];
+      });
     if (hasAnchoredTestProof && isTestOnlyMigrationFile(file)) return [];
     if (hasAnchoredTestProof && input.taskGrant?.kind === "owner" && isTestOnlyAccessFile(file)) {
       return [];

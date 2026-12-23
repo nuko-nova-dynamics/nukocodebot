@@ -84,6 +84,16 @@ describe("nukoMergeGate", () => {
         ).toEqual([path]);
   });
 
+  it("names both areas of a file moved from one to another", () => {
+    const files = [
+      { path: "src/refunds.ts", previousPath: "src/auth/login.ts", additions: 1, deletions: 1 },
+    ];
+    expect(nukoMergeGate({ ...lowRisk, files, changedFiles: 1 }).sensitive).toEqual([
+      { path: "src/refunds.ts", area: "money or giving" },
+      { path: "src/auth/login.ts", area: "auth" },
+    ]);
+  });
+
   it("says that a hold inside an approved job is the owner's decision, not an error", () => {
     const held = nukoMergeGate({
       ...lowRisk,

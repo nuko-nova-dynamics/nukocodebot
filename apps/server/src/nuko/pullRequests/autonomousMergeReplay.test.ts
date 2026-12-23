@@ -1311,6 +1311,14 @@ describe("preAction redundant_merge_ask guard", () => {
     const unfixed = ask(12);
     if (unfixed.ok) throw new Error("A card about an unfinished PR was posted.");
     expect(unfixed.message).toContain("Fix those things");
+    const url = "https://github.com/acme/site/pull/14";
+    check(14, { pullRequest: { url, headSha: "" } });
+    const unread = ask(14);
+    if (unread.ok) throw new Error("A card about an unreadable PR was posted.");
+    expect(unread.message).toContain("run the check again");
+    expect(unread.message).toContain("that with the proof, instead of asking for the merge");
+    check(14, { pullRequest: { url, headSha: "a".repeat(40) } });
+    expect(ask(14).ok).toBe(true);
     expect(ask(12, "No auto-merge on this one.").ok).toBe(true);
     for (const said of [
       "Ask me before you merge.",
