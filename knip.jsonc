@@ -72,6 +72,8 @@
         "scripts/verify-background-live.ts",
         // nuko: dry runs of the day review and memory cleanup routines, run by hand.
         "scripts/day-review-dry-run.ts",
+        "scripts/loop-health-replay.ts",
+        "scripts/private-review-counts.ts",
         "scripts/memory-cleanup-dry-run.ts",
         // nuko: upgrades a copy of a Nuko database to the owner-neutral stored values, run by hand.
         "scripts/nuko-owner-upgrade.ts",
