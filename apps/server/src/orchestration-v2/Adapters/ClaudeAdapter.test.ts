@@ -6024,24 +6024,36 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       const environment = yield* savedClaudeHome();
       const replacement = "22222222-2222-4222-8222-222222222222";
       const cursor = "aaaaaaaa-0000-4000-8000-000000000001";
-      yield* fileSystem.writeFileString(
-        path.join(
-          environment.CLAUDE_CONFIG_DIR,
-          "projects",
-          "-workspace",
-          `${NATIVE_SESSION}.jsonl`,
-        ),
-        `${encodeJsonString({
-          type: "assistant",
-          uuid: cursor,
-          parentUuid: null,
-          sessionId: NATIVE_SESSION,
-          cwd: "/workspace",
-          isSidechain: false,
-          timestamp: "2026-12-23T00:00:00.000Z",
-          message: { role: "assistant", content: [{ type: "text", text: "done" }] },
-        })}\n`,
-      );
+      const projectDir = path.join(environment.CLAUDE_CONFIG_DIR, "projects", "-workspace");
+      const note = path.join(projectDir, "memory", "fruit.md");
+      yield* fileSystem.makeDirectory(path.dirname(note), { recursive: true });
+      yield* fileSystem.writeFileString(note, "third");
+      const wrote = (uuid: string, parentUuid: string | null, before: string, after: string) => ({
+        type: "user",
+        uuid,
+        parentUuid,
+        isSidechain: false,
+        toolUseResult: { type: "update", filePath: note, content: after, originalFile: before },
+      });
+      const answered = {
+        type: "assistant",
+        uuid: cursor,
+        parentUuid: null,
+        sessionId: NATIVE_SESSION,
+        cwd: "/workspace",
+        isSidechain: false,
+        timestamp: "2026-12-23T00:00:00.000Z",
+        message: { role: "assistant", content: [{ type: "text", text: "done" }] },
+      };
+      for (const [session, entries] of [
+        [NATIVE_SESSION, [answered, wrote("after-target", cursor, "first", "second")]],
+        [replacement, [wrote("clean-session", null, "second", "third")]],
+      ] as const) {
+        yield* fileSystem.writeFileString(
+          path.join(projectDir, `${session}.jsonl`),
+          entries.map((entry) => `${encodeJsonString(entry)}\n`).join(""),
+        );
+      }
       const h = yield* makeClaudeHarness({
         environment,
         modelSelection: chosen,
@@ -6056,6 +6068,11 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
           driver: ClaudeAdapter.CLAUDE_PROVIDER,
           nativeId: replacement,
           strength: "strong",
+        },
+        nativeConversationHeadRef: {
+          driver: ClaudeAdapter.CLAUDE_PROVIDER,
+          nativeId: "clean-session",
+          strength: "weak",
         },
         nativeMetadata: { nukoEarlierSessions: [NATIVE_SESSION], nukoSafetyStop: "history" },
       };
@@ -6092,6 +6109,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         },
         providerThreadTurns: [providerTurn],
       });
+      assert.equal(yield* fileSystem.readFileString(note), "first");
       yield* h.startTurn("Go on.", { providerThread: rolledBack.providerThread });
       assert.equal(h.claude.latestOptions()?.resume, NATIVE_SESSION);
       assert.equal(h.claude.latestOptions()?.resumeSessionAt, cursor);

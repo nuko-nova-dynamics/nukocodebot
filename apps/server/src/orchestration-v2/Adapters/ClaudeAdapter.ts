@@ -20460,13 +20460,25 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       recordedCursor,
                     ); // nuko:
               const resumeSessionAt = nukoHeld?.cursor ?? null; // nuko:
+              if (nukoHeld !== null) deliveredAppContext.set(nukoHeld.id, new Map()); // nuko:
               // A turn rollback without a cursor has nothing native to remove.
               if (rollbackInput.target.type === "thread_start" || resumeSessionAt !== null) {
-                yield* undoRemovedAutoMemoryWrites({
-                  nativeThreadId: nukoHeld?.id ?? nativeThreadId, // nuko:
-                  providerThread: rollbackInput.providerThread,
-                  cursorUuid: resumeSessionAt,
-                });
+                // nuko: sessions after the target's go whole, newest first, so notes unwind in order.
+                const sessions = [
+                  ...(rollbackInput.providerThread.nativeMetadata?.nukoEarlierSessions ?? []),
+                  nativeThreadId,
+                ];
+                const kept = nukoHeld === null ? 0 : sessions.lastIndexOf(nukoHeld.id);
+                for (const session of sessions.slice(kept).toReversed()) {
+                  yield* undoRemovedAutoMemoryWrites({
+                    nativeThreadId: session,
+                    providerThread:
+                      session === nativeThreadId
+                        ? rollbackInput.providerThread
+                        : { ...rollbackInput.providerThread, nativeConversationHeadRef: null },
+                    cursorUuid: session === nukoHeld?.id ? resumeSessionAt : null,
+                  });
+                }
               }
 
               if (rollbackInput.target.type === "thread_start" && resumeSessionAt === null) {
