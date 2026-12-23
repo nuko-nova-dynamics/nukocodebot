@@ -1,6 +1,6 @@
 import { assert, it } from "@effect/vitest";
 
-import { nukoContinueText, nukoSafetyCut, type NukoSafetyCut } from "./safetyStop.ts";
+import { nukoContinueText, nukoSafetyCut } from "./safetyStop.ts";
 import {
   answered,
   attached,
@@ -13,95 +13,107 @@ import {
   type Entry,
 } from "./safetyStop.testkit.ts";
 
-const queued = (uuid: string, commandMode: string) =>
-  attached(uuid, { type: "queued_command", commandMode });
-const partial = answered("partial", { type: "text", text: "Partial" }, "partial", "refusal");
-const summary = said("summary", { isCompactSummary: true });
+const thinking = answered("thinking", { type: "thinking" }, "refused", null);
+const pieces: Record<string, (id: string) => ReadonlyArray<Entry>> = {
+  prompt: (id) => [said(id)],
+  meta: (id) => [said(id, { isMeta: true })],
+  queued: (id) => [attached(id, { type: "queued_command", commandMode: "prompt" })],
+  progress: (id) => [{ uuid: id, type: "progress" } as Entry],
+  synthetic: (id) => [
+    { uuid: id, type: "assistant", message: { id, model: "<synthetic>", content: [] } } as Entry,
+  ],
+  refusedReply: (id) => [
+    answered(id, { type: "text" }, id, "refusal"),
+    said(`${id}-retry`, { isMeta: true, refusedMessageId: id }),
+  ],
+  call: (id) => [called(id, id), returned(`${id}-result`, id)],
+  parallel: (id) => [
+    called(id, id),
+    called(`${id}-b`, `${id}-b`, id),
+    returned(`${id}-b-result`, `${id}-b`),
+    returned(`${id}-result`, id, { parentUuid: id }),
+  ],
+};
 
-const cases: ReadonlyArray<{ name: string; entries: ReadonlyArray<Entry>; cut: NukoSafetyCut }> = [
-  {
-    name: "a prompt is cut out whole",
-    entries: transcript(said("one"), answered("a", {}), attached("tip"), said("two"), ...refusal()),
-    cut: { after: "message", at: "tip", tools: [], droppedMessage: false },
-  },
-  {
-    name: "a reply refused partway is not an answer",
-    entries: transcript(said("one"), answered("a", {}), said("two"), partial, ...refusal()),
-    cut: { after: "message", at: "a", tools: [], droppedMessage: false },
-  },
-  {
-    name: "parallel calls go together, though their results sit on side branches",
-    entries: transcript(
-      said("one"),
-      attached("tip"),
-      called("p0", "Bash", "call"),
-      called("p1", "Write", "call", { file_path: "/a.md" }),
-      called("p2", "Read", "call"),
-      returned("r2", "p2"),
-      returned("r0", "p0", { parentUuid: "p0" }),
-      returned("r1", "p1", { parentUuid: "p1" }),
-      ...refusal(),
-    ),
-    cut: {
-      after: "tool",
-      at: "tip",
-      tools: ["Bash", "Write /a.md", "Read"],
-      droppedMessage: false,
-    },
-  },
-  {
-    name: "a message that joined the step is reported, a background report is not",
-    entries: transcript(
-      said("one"),
-      called("c", "Bash"),
-      returned("r", "c"),
-      queued("steer", "prompt"),
-      queued("report", "task-notification"),
-      ...refusal(),
-    ),
-    cut: { after: "tool", at: "one", tools: ["Bash"], droppedMessage: true },
-  },
-  {
-    name: "after a compaction the cut keeps what hangs off the entry before the call",
-    entries: transcript(
-      said("old"),
-      boundary,
-      summary,
-      attached("tip"),
-      called("c", "Bash"),
-      returned("r", "c"),
-      ...refusal(),
-    ),
-    cut: { after: "tool", at: "tip", tools: ["Bash"], droppedMessage: false },
-  },
-  {
-    name: "nothing is safe when the summary itself is stopped",
-    entries: transcript(said("old"), boundary, summary, attached("tip"), ...refusal()),
-    cut: { after: "message", at: undefined, tools: [], droppedMessage: false },
-  },
-  {
-    name: "an abandoned branch and a subagent's entries do not count",
-    entries: transcript(
-      said("one"),
-      answered("a", {}),
-      called("gone", "Bash"),
-      returned("gone-result", "gone"),
-      ...refusal("gone-refusal"),
-      said("two", { parentUuid: "a" }),
-      ...refusal(),
-      answered("side", {}),
-    ).map((entry) => (entry.uuid === "side" ? { ...entry, isSidechain: true } : entry)),
-    cut: { after: "message", at: "a", tools: [], droppedMessage: false },
-  },
-  {
-    name: "a file without the stop has no cut",
-    entries: transcript(said("one"), called("c", "Bash"), returned("r", "c")),
-    cut: { after: "message", at: undefined, tools: [], droppedMessage: false },
-  },
-];
+it("cuts every order of entries after an answer to a whole, unflagged conversation", () => {
+  const names = Object.keys(pieces);
+  const wrong: Array<string> = [];
+  const check = (order: ReadonlyArray<string>, ending: ReadonlyArray<Entry>) => {
+    const groups = order.map((name, index) => pieces[name]!(`${name}${index}`));
+    const entries = transcript(said("one"), answered("a", {}), ...groups.flat(), ...ending);
+    const lastCall = order.findLastIndex((name) => name === "call" || name === "parallel");
+    const removed = new Set(
+      [...groups.slice(Math.max(lastCall, 0)).flat(), ...ending].map(({ uuid }) => uuid),
+    );
+    const cut = nukoSafetyCut(entries);
+    const byUuid = new Map(entries.map((entry) => [entry.uuid, entry]));
+    const reached = new Set<string>();
+    for (let at = cut?.at; at != null; at = byUuid.get(at)?.parentUuid ?? undefined)
+      reached.add(at);
+    const kept = (uuid: string) =>
+      reached.has(uuid) || reached.has(byUuid.get(uuid)?.parentUuid ?? "");
+    const named =
+      lastCall < 0 ? [] : groups[lastCall]!.filter(({ uuid }) => !uuid.endsWith("result"));
+    if (
+      !reached.has("a") ||
+      [...removed].some((uuid) => reached.has(uuid)) ||
+      entries.some(
+        ({ uuid }) => byUuid.has(`${uuid}-result`) && reached.has(uuid) && !kept(`${uuid}-result`),
+      ) ||
+      cut?.tools.join() !== named.map(({ uuid }) => uuid).join()
+    )
+      wrong.push(order.join(" > "));
+  };
+  const grow = (order: ReadonlyArray<string>) => {
+    check(order, refusal());
+    check(order, [thinking, ...refusal()]);
+    if (order.length < 5) for (const name of names) grow([...order, name]);
+  };
+  grow([]);
+  assert.deepEqual(wrong.slice(0, 5), []);
+});
 
-it.each(cases)("$name", ({ entries, cut }) => {
-  assert.deepEqual(nukoSafetyCut(entries), cut);
+const step = [called("c", "Write", "c", { file_path: "/a.md" }), returned("r", "c")];
+const queued = attached("steer", { type: "queued_command", commandMode: "prompt" });
+
+it("removes a flagged prompt with everything that joined it", () => {
+  const joined = [said("two"), said("meta", { isMeta: true }), queued];
+  const cut = nukoSafetyCut(transcript(said("one"), answered("a", {}), ...joined, ...refusal()));
+  assert.deepEqual(cut, { after: "message", at: "a", tools: [], droppedMessage: false });
+});
+
+it("never cuts at a progress entry", () => {
+  const entries = transcript(
+    said("one"),
+    answered("a", {}),
+    ...pieces.progress!("p"),
+    said("two"),
+    ...refusal(),
+  );
+  assert.equal(nukoSafetyCut(entries)?.at, "a");
+});
+
+it("does not take a block of the refused reply for an answer, and names the tools", () => {
+  const cut = nukoSafetyCut(transcript(said("one"), ...step, queued, thinking, ...refusal()));
+  assert.deepEqual(cut, { after: "tool", at: "one", tools: ["Write /a.md"], droppedMessage: true });
+});
+
+it.each([
+  { name: "a plain compaction", compactMetadata: {}, at: "summary" },
+  {
+    name: "one that preserved messages",
+    compactMetadata: { preservedMessages: {} },
+    at: undefined,
+  },
+])("goes back to the summary of $name only when nothing is lost", ({ compactMetadata, at }) => {
+  const summary = said("summary", { isCompactSummary: true });
+  const compacted = [said("old"), { ...boundary, compactMetadata }, summary];
+  assert.equal(nukoSafetyCut(transcript(...compacted, said("two"), ...refusal()))?.at, at);
+});
+
+it("has no cut for a file it cannot follow", () => {
+  assert.isUndefined(nukoSafetyCut(undefined));
+  assert.isUndefined(nukoSafetyCut(transcript(said("one", { parentUuid: "missing" }))));
 });
 
 it.each(["message", "tool"] as const)("says background work ended, after a stopped %s", (after) => {

@@ -9,6 +9,11 @@ import { ProviderDriverKind } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import {
+  activeChain,
+  blockIds,
+  messageIdOf,
+} from "../orchestration-v2/Adapters/claudePreparedCompaction.ts";
 import { field, text } from "../orchestration-v2/unknownField.ts";
 
 export const NUKO_SAFETY_STOP_CODE = "safety_stop";
@@ -123,68 +128,60 @@ export interface NukoSafetyCut {
   readonly droppedMessage: boolean;
 }
 
-const uuidOf = (entry: unknown) => text(field(entry, "uuid"));
-const messageId = (entry: unknown) => text(field(field(entry, "message"), "id"));
-const blocks = (entry: unknown): ReadonlyArray<unknown> => {
-  const content = field(field(entry, "message"), "content");
-  return Array.isArray(content) ? content : [];
-};
-const isRefusal = (entry: unknown) =>
-  field(entry, "type") === "assistant"
-    ? field(field(entry, "message"), "stop_reason") === "refusal"
-    : text(field(entry, "subtype"))?.startsWith("model_refusal_") === true;
-const isResult = (entry: unknown) =>
-  blocks(entry).some((block) => field(block, "type") === "tool_result");
-const isQueued = (entry: unknown) => field(field(entry, "attachment"), "type") === "queued_command";
-const isUserSide = (entry: unknown) =>
-  isQueued(entry) || (field(entry, "type") === "user" && field(entry, "refusalRetry") !== true);
-
 const toolLabel = (block: unknown): string => {
   const name = text(field(block, "name")) ?? "a tool";
   const path = text(field(field(block, "input"), "file_path"));
   return path !== undefined && path.length <= 200 ? `${name} ${path}` : name;
 };
 
-export function nukoSafetyCut(entries: ReadonlyArray<unknown>): NukoSafetyCut {
-  const main = entries.filter(
-    (entry) => uuidOf(entry) !== undefined && field(entry, "isSidechain") !== true,
+export function nukoSafetyCut(
+  entries: ReadonlyArray<object> | undefined,
+): NukoSafetyCut | undefined {
+  const whole = entries === undefined ? undefined : activeChain(entries);
+  if (entries === undefined || whole === undefined) return undefined;
+  const boundary = whole.findLastIndex((entry) => field(entry, "subtype") === "compact_boundary");
+  const kept = field(field(whole[boundary], "compactMetadata"), "preservedMessages");
+  const chain = whole.slice(boundary + 1);
+  const refused = new Set(
+    entries.flatMap((entry) => [
+      field(entry, "refusedMessageId"),
+      ...(field(field(entry, "message"), "stop_reason") === "refusal" ? [messageIdOf(entry)] : []),
+    ]),
   );
-  const byUuid = new Map(main.map((entry) => [uuidOf(entry), entry]));
-  const seen = new Set<unknown>();
-  let next = main.at(-1);
-  while (next !== undefined && !seen.has(next) && field(next, "subtype") !== "compact_boundary") {
-    seen.add(next);
-    next = byUuid.get(text(field(next, "parentUuid")));
-  }
-  const chain = [...seen];
-  const marker = chain.findIndex(isRefusal);
-  const refused = marker < 0 ? [] : chain.slice(marker);
-  const answer = refused.findIndex(
-    (entry) => field(entry, "type") === "assistant" && !isRefusal(entry),
-  );
-  const sent = (answer < 0 ? refused : refused.slice(0, answer)).filter(isUserSide);
-  if (answer < 0 || !sent.some(isResult)) {
-    const prompt = sent[0];
-    const before =
-      prompt === undefined || field(prompt, "isCompactSummary") === true
-        ? undefined
-        : chain[chain.indexOf(prompt) + 1];
-    return { after: "message", at: uuidOf(before), tools: [], droppedMessage: false };
-  }
-  const call = messageId(refused[answer]);
-  const isCall = (entry: unknown) =>
-    field(entry, "type") === "assistant" && messageId(entry) === call;
+  const accepted = chain.findLastIndex((entry) => {
+    const id = messageIdOf(entry);
+    return id === undefined
+      ? field(entry, "isCompactSummary") === true && kept === undefined
+      : field(field(entry, "message"), "model") !== "<synthetic>" && !refused.has(id);
+  });
+  const answer = accepted < 0 ? undefined : messageIdOf(chain[accepted]!);
+  const called =
+    answer !== undefined &&
+    entries.some(
+      (entry) => messageIdOf(entry) === answer && blockIds(entry, "tool_use").length > 0,
+    );
+  const last = called ? chain.findIndex((entry) => messageIdOf(entry) === answer) - 1 : accepted;
+  const removed = chain.slice(last + 1);
+  const gone = new Set(removed.flatMap((entry) => messageIdOf(entry) ?? []));
+  const ran = new Set<unknown>(entries.flatMap((entry) => blockIds(entry, "tool_result")));
+  const tools = entries
+    .filter((entry) => gone.has(messageIdOf(entry) ?? ""))
+    .flatMap((entry) => field(field(entry, "message"), "content"))
+    .filter((block) => field(block, "type") === "tool_use" && ran.has(field(block, "id")))
+    .map(toolLabel);
   return {
-    after: "tool",
-    at: uuidOf(chain[chain.findLastIndex(isCall) + 1]),
-    tools: main
-      .filter(isCall)
-      .flatMap(blocks)
-      .filter((block) => field(block, "type") === "tool_use")
-      .map(toolLabel),
-    droppedMessage: sent.some(
-      (entry) => isQueued(entry) && field(field(entry, "attachment"), "commandMode") === "prompt",
-    ),
+    after: tools.length > 0 ? "tool" : "message",
+    at: text(field(chain[last], "uuid")),
+    tools,
+    droppedMessage:
+      tools.length > 0 &&
+      removed.some(
+        (entry) =>
+          field(field(entry, "attachment"), "commandMode") === "prompt" ||
+          (field(entry, "type") === "user" &&
+            field(entry, "isMeta") !== true &&
+            blockIds(entry, "tool_result").length === 0),
+      ),
   };
 }
 

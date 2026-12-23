@@ -14011,6 +14011,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           safety.reopening = reopening;
           safety.stopped = true;
           context.promptEcho = "pending";
+          context.nativeMessageCursor = null;
           yield* clearUnansweredRequestWatch(context);
           const endsWork = yield* liveProcessRunsBackgroundWork(live);
           yield* nukoDetach(live, "active");
@@ -14027,10 +14028,16 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           yield* Effect.gen(function* () {
             yield* live.query.close.pipe(Effect.ignore);
             yield* Deferred.await(live.closed).pipe(Effect.timeoutOption("10 seconds"));
-            const transcript = yield* readTranscript(live.nativeThreadId, { live: true }).pipe(
-              Effect.orElseSucceed(() => undefined),
+            const exited = yield* (live.query.exited ?? Effect.void).pipe(
+              Effect.timeoutOption("10 seconds"),
             );
-            const cut = nukoSafetyCut(transcript?.entries ?? []);
+            const transcript = Option.isNone(exited)
+              ? undefined
+              : yield* readTranscript(live.nativeThreadId, { live: true }).pipe(
+                  Effect.orElseSucceed(() => undefined),
+                );
+            const cut = nukoSafetyCut(transcript?.entries);
+            if (cut === undefined) return yield* Effect.die("The session file could not be read.");
             const background = isClaudeProviderContinuationTurn(turn);
             const ownMessage = cut.after === "message" && !background;
             const again = safety.continued === true;
