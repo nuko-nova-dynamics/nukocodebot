@@ -62,6 +62,7 @@ import {
   runDayReviewModelPass,
   triageDayReviewMachines,
 } from "./model.ts";
+import { makePrivateThreads } from "./privateThreads.ts";
 import { makeDayReviewRunner, withoutClaudeUnderManagedHooks } from "./routine.ts";
 import { ensureDayReviewTable, findDayReview, saveDayReview } from "./store.ts";
 import { ownerDayKey } from "./time.ts";
@@ -414,12 +415,11 @@ describe("day review collector", () => {
         SET payload_json = ${JSON.stringify({ modelSelection: { instanceId: "claude", model: "claude-opus-5-5" } })}
         WHERE run_id = 'run:worker'
       `;
-      const threads = yield* collectLocalThreads(sql, {
-        machine: "laptop",
-        environmentId: null,
-        windowStart: SINCE,
-        windowEnd: UNTIL,
-      });
+      const threads = yield* collectLocalThreads(
+        sql,
+        { machine: "laptop", environmentId: null, windowStart: SINCE, windowEnd: UNTIL },
+        yield* makePrivateThreads(sql, SINCE),
+      );
       assert.deepStrictEqual(
         threads.map((entry) => entry.threadId),
         ["thread:worker"],

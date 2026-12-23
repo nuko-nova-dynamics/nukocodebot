@@ -4,9 +4,10 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { nukoQuestionAnswerMessageId } from "../botChat/answerMessage.ts";
 import { addMemoryControlRule, resetMemoryControlStoreForTest } from "../memory/controlRules.ts";
 import { collectLocalThreads } from "./collector.ts";
-import { countHidden, isRepeated, makePrivateThreads, repeatsOf } from "./privateThreads.ts";
+import { countHidden, makePrivateThreads } from "./privateThreads.ts";
 
 const at = (hour: number, minute = 0) =>
   `2026-12-09T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}:00.000Z`;
@@ -15,7 +16,7 @@ const UNTIL = "2026-12-10T08:00:00.000Z";
 const SECRET = "Keep this private: the lighthouse opens for Mira on the ninth of May";
 const TOLD = "Report: the lighthouse opens for Mira on the ninth of May, page is ready.";
 const PLAIN = "Tidy the settings page.";
-const BOT = "bot:site";
+const INCOGNITO = "Go incognito: plan the surprise";
 
 const thread = Effect.fn("thread")(function* (
   id: string,
@@ -35,58 +36,62 @@ const turn = Effect.fn("turn")(function* (
   threadId: string,
   hour: number,
   said: string,
-  answer = "Done.",
-  by: "user" | "agent" = "user",
+  {
+    answer = "Done.",
+    message = {},
+    run = {},
+    status = "completed",
+  }: {
+    readonly answer?: string;
+    readonly message?: { readonly id?: string; readonly [field: string]: unknown };
+    readonly run?: object;
+    readonly status?: string;
+  } = {},
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const run = `run:${threadId}:${hour}`;
+  const runId = `run:${threadId}:${hour}`;
   yield* sql`INSERT INTO orchestration_v2_projection_runs
       (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
-    VALUES (${run}, ${threadId}, ${hour}, 'opencode', 'completed', ${at(hour)}, ${at(hour, 50)}, '{}')`;
-  for (const [role, text] of [
-    ["user", said],
-    ["assistant", answer],
+    VALUES (${runId}, ${threadId}, ${hour}, 'opencode', ${status}, ${at(hour)},
+      ${status === "completed" ? at(hour, 50) : null}, ${JSON.stringify(run)})`;
+  for (const [role, text, extra] of [
+    ["user", said, { createdBy: "user", creationSource: "web", ...message }],
+    ["assistant", answer, { createdBy: "agent", creationSource: "provider" }],
   ] as const) {
-    const id = `${role}:${threadId}:${hour}`;
     const payload = {
-      id,
+      id: `${role}:${threadId}:${hour}`,
       threadId,
-      runId: run,
+      runId,
       nodeId: null,
       role,
       text,
       attachments: [],
       streaming: false,
-      createdBy: role === "user" ? by : "agent",
-      creationSource: role === "user" && by === "user" ? "web" : "mcp",
       createdAt: at(hour, 1),
       updatedAt: at(hour, 1),
+      ...extra,
     };
     yield* sql`INSERT INTO orchestration_v2_projection_messages
         (message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json)
-      VALUES (${id}, ${threadId}, ${run}, NULL, ${role}, 0, ${at(hour, 1)}, ${at(hour, 1)},
+      VALUES (${payload.id}, ${threadId}, ${runId}, NULL, ${role}, 0, ${at(hour, 1)}, ${at(hour, 1)},
         ${JSON.stringify(payload)})`;
   }
 });
 
-const bot = thread(BOT, 1, {
-  createdBy: "user",
-  botConfig: { enabled: true },
-  lineage: { parentThreadId: null },
-});
-const worker = (id: string, hour: number, parent: string, answer = "Done.") =>
-  thread(id, hour, {
-    createdBy: "agent",
-    lineage: { parentThreadId: parent, relationshipToParent: "subagent" },
-  }).pipe(Effect.andThen(turn(id, hour + 1, PLAIN, answer, "agent")));
+const byAgent = { createdBy: "agent", creationSource: "mcp" };
+const bot = (id: string) => thread(id, 1, { createdBy: "user", botConfig: { enabled: true } });
+const worker = (id: string, hour: number, said = PLAIN, answer = "Done.") =>
+  thread(id, hour, { createdBy: "agent" }).pipe(
+    Effect.andThen(turn(id, hour + 1, said, { answer, message: byAgent })),
+  );
 
 const hidden = Effect.gen(function* () {
-  const threads = yield* collectLocalThreads(yield* SqlClient.SqlClient, {
-    machine: "here",
-    environmentId: "env:here",
-    windowStart: SINCE,
-    windowEnd: UNTIL,
-  });
+  const sql = yield* SqlClient.SqlClient;
+  const threads = yield* collectLocalThreads(
+    sql,
+    { machine: "here", environmentId: "env:here", windowStart: SINCE, windowEnd: UNTIL },
+    yield* makePrivateThreads(sql, SINCE),
+  );
   return Object.fromEntries(threads.map(({ threadId, hiddenBy }) => [threadId, hiddenBy]));
 });
 
@@ -96,131 +101,180 @@ const run = <A, E>(test: Effect.Effect<A, E, SqlClient.SqlClient>) =>
     Effect.provide(SqlitePersistence.layerMemory),
   );
 
-it.effect("judges the owner's own words, not an agent's brief or report that sounds private", () =>
+it.effect("own_words: the owner's message or scheduled prompt, not an agent's private tone", () =>
   run(
     Effect.gen(function* () {
-      const brief = "Do not tell the client yet. Keep this confidential and fix the form.";
       yield* thread("own", 9, { createdBy: "user" });
-      yield* turn("own", 10, SECRET);
-      yield* thread("plain", 9, { createdBy: "user" });
-      yield* turn("plain", 10, PLAIN, "I will not share this secret key.");
-      yield* bot;
-      yield* turn(BOT, 9, "Fix the form");
-      yield* thread("briefed", 9, {
-        createdBy: "agent",
-        lineage: { parentThreadId: BOT, relationshipToParent: "subagent" },
+      yield* turn("own", 12, SECRET);
+      yield* thread("scheduled", 9, { createdBy: "user" });
+      yield* turn("scheduled", 12, SECRET, {
+        message: { creationSource: "server", scheduledTaskId: "task:a" },
       });
-      yield* turn("briefed", 10, brief, "Done, I told nobody.", "agent");
-      assert.deepEqual(yield* hidden, { own: "own_words", plain: null, briefed: null });
+      yield* worker("briefed", 9, "Keep this confidential and fix the form.", "I told nobody.");
+      assert.deepEqual(yield* hidden, { own: "own_words", scheduled: "own_words", briefed: null });
     }),
   ),
 );
 
-it.effect("hides an agent's report that repeats something private the owner said", () =>
+it.effect("forgotten: any Bot's forgotten claim, or a card whose answer is withheld", () =>
   run(
     Effect.gen(function* () {
-      yield* bot;
-      yield* turn(BOT, 9, SECRET);
-      yield* turn(BOT, 12, "Now fix the form");
-      yield* worker("repeats", 12, BOT, TOLD);
-      yield* worker("clean", 12, BOT);
-      assert.deepEqual(yield* hidden, { repeats: "repeated", clean: null });
-    }),
-  ),
-);
-
-it.effect("hides everything launched from a private turn, at any depth", () =>
-  run(
-    Effect.gen(function* () {
-      yield* bot;
-      yield* turn(BOT, 9, "Go incognito: plan the surprise");
-      yield* worker("child", 9, BOT);
-      yield* worker("grandchild", 10, "child");
-      yield* thread("launched", 11, {
-        createdBy: "agent",
-        launchedFrom: { threadId: "grandchild" },
-        lineage: { parentThreadId: null },
-      });
-      yield* turn("launched", 12, PLAIN, "Done.", "agent");
-      yield* turn(BOT, 14, PLAIN);
-      yield* worker("later", 14, BOT);
-      assert.deepEqual(yield* hidden, {
-        child: "private_launch",
-        grandchild: "private_launch",
-        launched: "private_launch",
-        later: null,
-      });
-    }),
-  ),
-);
-
-it.effect(
-  "hides what the launching Bot was asked to forget, and applies every Bot's rules to an unknown launcher",
-  () =>
-    run(
-      Effect.gen(function* () {
-        yield* bot;
-        yield* turn(BOT, 9, PLAIN);
-        yield* worker("known", 9, BOT, "The lighthouse party page is ready.");
-        yield* thread("unknown", 9, { createdBy: "agent", lineage: { parentThreadId: null } });
-        yield* turn("unknown", 10, "Build the lighthouse party page.", "Done.", "agent");
-        yield* thread("own", 9, { createdBy: "user" });
-        yield* turn("own", 10, "Build the lighthouse party page.");
-        yield* addMemoryControlRule(
-          { botThreadId: ThreadId.make(BOT), mode: "forget", claim: "lighthouse party" },
-          yield* SqlClient.SqlClient,
-        );
-        assert.deepEqual(yield* hidden, { known: "forgotten", unknown: "forgotten", own: null });
-      }),
-    ),
-);
-
-it.effect("hides a thread it could not read whole, and counts without any text", () =>
-  run(
-    Effect.gen(function* () {
-      const { hiddenBy } = yield* makePrivateThreads(yield* SqlClient.SqlClient, SINCE);
-      const launched = { by: "nobody", createdAt: at(9) } as const;
-      const unread = yield* hiddenBy({ launched, said: null, texts: [PLAIN] });
-      assert.strictEqual(unread, "unread");
-      assert.deepEqual(countHidden([{ hiddenBy: unread }, { hiddenBy: "unread" }, {}]), {
-        unread: 2,
-      });
-    }),
-  ),
-);
-
-it.effect("hides a thread that states a forgotten claim, not one that shares its topic", () =>
-  run(
-    Effect.gen(function* () {
-      yield* bot;
-      yield* turn(BOT, 9, PLAIN);
-      yield* worker("states", 9, BOT, "Note: the menu page uses the old header font.");
-      yield* worker(
-        "shares",
-        9,
-        BOT,
-        "The menu uses a new font. The old page and its header are gone.",
+      const sql = yield* SqlClient.SqlClient;
+      yield* bot("bot:a");
+      yield* bot("bot:b");
+      yield* worker("states", 9, PLAIN, "Note: the menu page uses the old header font.");
+      yield* worker("shares", 9, PLAIN, "The menu has a new font. The old page header is gone.");
+      yield* thread("resent", 9, { createdBy: "user" });
+      yield* turn("resent", 14, "Blue", { message: { id: nukoQuestionAnswerMessageId("q1", 2) } });
+      yield* addMemoryControlRule(
+        {
+          botThreadId: ThreadId.make("bot:a"),
+          mode: "forget",
+          claim: "The menu page uses the old header font",
+        },
+        sql,
       );
       yield* addMemoryControlRule(
         {
-          botThreadId: ThreadId.make(BOT),
-          mode: "forget",
-          claim: "The menu page uses the old header font",
-          createdBy: "bot",
+          botThreadId: ThreadId.make("bot:b"),
+          mode: "withhold",
+          excludedMessageIds: [nukoQuestionAnswerMessageId("q1", 0)],
         },
-        yield* SqlClient.SqlClient,
+        sql,
       );
-      assert.deepEqual(yield* hidden, { states: "forgotten", shares: null });
+      assert.deepEqual(yield* hidden, { states: "forgotten", shares: null, resent: "forgotten" });
     }),
   ),
 );
 
-it("takes six words in a row for a repeat, or a whole message of four or five", () => {
-  const repeated = (secrets: ReadonlyArray<string>, texts: ReadonlyArray<string>) =>
-    isRepeated([repeatsOf(secrets)], texts);
-  const long = ["Don't tell anyone that the lighthouse opens for Mira in May"];
-  assert.isTrue(repeated(long, ["So: THE lighthouse opens, for Mira in May!"]));
-  assert.isFalse(repeated(long, ["the lighthouse opens for Mira soon"]));
-  assert.isTrue(repeated(["off record: Mira resigned"], ["He wrote: off record, Mira resigned."]));
-  assert.isFalse(repeated(["keep this private"], ["keep this private, please"]));
-});
+it.effect("repeated: private words the owner wrote in a Bot chat or any other thread", () =>
+  run(
+    Effect.gen(function* () {
+      yield* bot("bot:a");
+      yield* turn("bot:a", 9, SECRET);
+      yield* thread("own", 9, { createdBy: "user" });
+      yield* turn("own", 9, "Off the record: Theo sells the blue boat before winter");
+      yield* worker("from-bot", 12, PLAIN, TOLD);
+      yield* worker("from-thread", 12, "Theo sells the blue boat before winter, so plan it.");
+      yield* worker("clean", 12);
+      assert.deepEqual(yield* hidden, {
+        own: "own_words",
+        "from-bot": "repeated",
+        "from-thread": "repeated",
+        clean: null,
+      });
+    }),
+  ),
+);
+
+it.effect("private_time: created or sent an agent's message while a private turn ran", () =>
+  run(
+    Effect.gen(function* () {
+      yield* bot("bot:a");
+      yield* turn("bot:a", 10, INCOGNITO);
+      yield* worker("created", 10);
+      yield* worker("messaged", 9);
+      yield* thread("typed", 9, { createdBy: "user" });
+      yield* turn("typed", 10, PLAIN);
+      yield* worker("after", 11);
+      assert.deepEqual(yield* hidden, {
+        created: "private_time",
+        messaged: "private_time",
+        typed: null,
+        after: null,
+      });
+    }),
+  ),
+);
+
+it.effect("private_time lasts while the private run is still queued", () =>
+  run(
+    Effect.gen(function* () {
+      yield* bot("bot:a");
+      yield* turn("bot:a", 10, INCOGNITO, { status: "queued" });
+      yield* worker("before", 8);
+      yield* worker("during", 14);
+      assert.deepEqual(yield* hidden, { before: null, during: "private_time" });
+    }),
+  ),
+);
+
+it.effect.each([
+  "restartContinuationOfRunId",
+  "usageLimitContinuationOfRunId",
+  "manualContinuationOfRunId",
+])("private_time follows a run continued through %s", (field) =>
+  run(
+    Effect.gen(function* () {
+      yield* bot("bot:a");
+      yield* turn("bot:a", 9, INCOGNITO);
+      yield* turn("bot:a", 12, "Continue.", {
+        message: byAgent,
+        run: { [field]: "run:bot:a:9" },
+      });
+      yield* turn("bot:a", 15, PLAIN);
+      yield* worker("continued", 12);
+      yield* worker("later", 15);
+      assert.deepEqual(yield* hidden, { continued: "private_time", later: null });
+    }),
+  ),
+);
+
+it.effect("a private request forwarded to another Bot hides by time, then only by its words", () =>
+  run(
+    Effect.gen(function* () {
+      yield* bot("bot:a");
+      yield* bot("bot:b");
+      yield* turn("bot:a", 10, SECRET);
+      yield* turn("bot:b", 10, SECRET, { message: { ...byAgent, senderThreadId: "bot:a" } });
+      yield* worker("during", 10);
+      yield* worker("later-repeats", 13, TOLD);
+      yield* worker("later-clean", 13);
+      assert.deepEqual(yield* hidden, {
+        during: "private_time",
+        "later-repeats": "repeated",
+        "later-clean": null,
+      });
+    }),
+  ),
+);
+
+it.effect("unread: a message that cannot be read, or a query that failed", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* worker("broken", 9);
+      yield* worker("whole", 9);
+      yield* sql`UPDATE orchestration_v2_projection_messages SET payload_json = '{}'
+        WHERE thread_id = 'broken' AND role = 'user'`;
+      assert.deepEqual(yield* hidden, { broken: "unread", whole: null });
+      const readable = yield* makePrivateThreads(sql, SINCE);
+      yield* sql`DROP TABLE orchestration_v2_projection_messages`;
+      assert.deepEqual(yield* hidden, { broken: "unread", whole: "unread" });
+      const threads = yield* collectLocalThreads(
+        sql,
+        { machine: "here", environmentId: null, windowStart: SINCE, windowEnd: UNTIL },
+        readable,
+      );
+      assert.deepEqual(countHidden([...threads, {}]), { unread: 2 });
+    }),
+  ),
+);
+
+it.effect("takes six words in a row for a repeat, or a whole message of four or five", () =>
+  run(
+    Effect.gen(function* () {
+      const none = yield* makePrivateThreads(yield* SqlClient.SqlClient, SINCE);
+      const repeated = (secret: string, text: string) => {
+        const said = { id: "a", text: secret, at: 0, byOwner: true, fromAgent: false };
+        const known = none.withWords([said]);
+        return known.hiddenBy({ createdAt: 0, said: [], texts: [text] }) === "repeated";
+      };
+      const long = "Don't tell anyone that the lighthouse opens for Mira in May";
+      assert.isTrue(repeated(long, "So: THE lighthouse opens, for Mira in May!"));
+      assert.isFalse(repeated(long, "the lighthouse opens for Mira soon"));
+      assert.isTrue(repeated("Off the record: Mira resigned", "off the record, Mira resigned."));
+      assert.isFalse(repeated("keep this private", "keep this private, please"));
+    }),
+  ),
+);
