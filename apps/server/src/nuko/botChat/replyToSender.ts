@@ -480,7 +480,8 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       (message) => !unread.has(message.id) && !prompts.has(message.id),
     );
     const shared =
-      run.nukoMixedOriginWake === true || nukoIsSharedTurn(bot.id, messages, turnItems);
+      chain.some((candidate) => candidate.nukoMixedOriginWake === true) ||
+      nukoIsSharedTurn(bot.id, messages, turnItems);
     const runShows = run.nukoVisibility !== undefined && run.nukoVisibility !== "private";
     const recipients = repliesByRequest(bot.id, chain.toReversed(), messages, turnItems, shared);
     const waiting = new Map<ThreadId, Request>();
