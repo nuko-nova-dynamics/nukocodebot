@@ -246,6 +246,7 @@ const runOnServer = Effect.fn("Opencode2TextGeneration.runOnServer")(function* (
       ...(result.cause === undefined ? {} : { cause: result.cause }),
     });
   }
+  // nuko: usage is already reported above, however the generation ended.
   if (result.text.length === 0) {
     return yield* new TextGenerationError({
       operation: input.operation,
