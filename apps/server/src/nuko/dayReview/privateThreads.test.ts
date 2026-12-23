@@ -6,7 +6,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { addMemoryControlRule, resetMemoryControlStoreForTest } from "../memory/controlRules.ts";
 import { collectLocalThreads } from "./collector.ts";
-import { countHidden, makePrivateThreads, repeatsOneOf } from "./privateThreads.ts";
+import { countHidden, isRepeated, makePrivateThreads, repeatsOf } from "./privateThreads.ts";
 
 const at = (hour: number, minute = 0) =>
   `2026-12-09T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}:00.000Z`;
@@ -189,12 +189,38 @@ it.effect("hides a thread it could not read whole, and counts without any text",
   ),
 );
 
+it.effect("hides a thread that states a forgotten claim, not one that shares its topic", () =>
+  run(
+    Effect.gen(function* () {
+      yield* bot;
+      yield* turn(BOT, 9, PLAIN);
+      yield* worker("states", 9, BOT, "Note: the menu page uses the old header font.");
+      yield* worker(
+        "shares",
+        9,
+        BOT,
+        "The menu uses a new font. The old page and its header are gone.",
+      );
+      yield* addMemoryControlRule(
+        {
+          botThreadId: ThreadId.make(BOT),
+          mode: "forget",
+          claim: "The menu page uses the old header font",
+          createdBy: "bot",
+        },
+        yield* SqlClient.SqlClient,
+      );
+      assert.deepEqual(yield* hidden, { states: "forgotten", shares: null });
+    }),
+  ),
+);
+
 it("takes six words in a row for a repeat, or a whole message of four or five", () => {
+  const repeated = (secrets: ReadonlyArray<string>, texts: ReadonlyArray<string>) =>
+    isRepeated([repeatsOf(secrets)], texts);
   const long = ["Don't tell anyone that the lighthouse opens for Mira in May"];
-  assert.isTrue(repeatsOneOf(long, ["So: THE lighthouse opens, for Mira in May!"]));
-  assert.isFalse(repeatsOneOf(long, ["the lighthouse opens for Mira soon"]));
-  assert.isTrue(
-    repeatsOneOf(["off record: Mira resigned"], ["He wrote: off record, Mira resigned."]),
-  );
-  assert.isFalse(repeatsOneOf(["keep this private"], ["keep this private, please"]));
+  assert.isTrue(repeated(long, ["So: THE lighthouse opens, for Mira in May!"]));
+  assert.isFalse(repeated(long, ["the lighthouse opens for Mira soon"]));
+  assert.isTrue(repeated(["off record: Mira resigned"], ["He wrote: off record, Mira resigned."]));
+  assert.isFalse(repeated(["keep this private"], ["keep this private, please"]));
 });
