@@ -1245,9 +1245,9 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.equal(logged.hasMcpServers, true);
     assert.deepEqual(logged.settingKeys, [
       "env",
-      "fallbackModel",
       "showThinkingSummaries",
       "switchModelsOnFlag",
+      "fallbackModel",
     ]); // nuko:
     assert.notInclude(encodeJsonString(logged), "secret-claude-token");
     assert.notInclude(encodeJsonString(logged), "secret-settings-key");
@@ -5836,14 +5836,14 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       stop_reason: "refusal",
     }),
   ];
-  const echoed = (h: ClaudeHarness, text: string) =>
-    F.raw({
-      type: "user",
-      message: { role: "user", content: text },
-      parent_tool_use_id: null,
-      isReplay: true,
-      uuid: h.claude.promptUuid(h.claude.offers().length - 1),
+  const echoed = (h: ClaudeHarness) => {
+    const uuid = h.claude.promptUuid(h.claude.offers().length - 1);
+    return F.raw({
+      ...F.status("requesting"),
+      user_message_uuid: uuid,
+      user_message_uuids: [uuid],
     });
+  };
   const readStep = (id: string, file: string) => [
     F.assistantToolUse(
       { id, name: "Read", input: { file_path: file } },
@@ -5883,7 +5883,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       yield* nextPrompt;
       yield* h.claude.emitAll([
         F.init({ model: chosen.model }),
-        echoed(h, "Read both notes."),
+        echoed(h),
         ...readStep("11", "/a.md"),
         ...readStep("22", "/b.md"),
         retryNotice,
@@ -5900,7 +5900,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       assert.notInclude(continued, "Read both notes.");
 
       yield* h.claude.emitAll([
-        echoed(h, "continue"),
+        echoed(h),
         F.assistantText("Read a.md. I left out b.md.", { model: chosen.model }),
       ]);
       assert.equal((yield* h.finishTurn()).status, "completed");
@@ -5918,20 +5918,32 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("reopens on the model the owner picked with a steer during the turn", () =>
+    Effect.gen(function* () {
+      const { h, nextPrompt } = yield* makeSafetyHarness;
+      const turn = yield* h.startTurn("Read the note.");
+      yield* nextPrompt;
+      yield* h.claude.emitAll([F.init(), echoed(h), ...readStep("11", "/a.md")]);
+      yield* h.steerTurn(turn, "Use Sonnet.", {
+        modelSelection: { ...chosen, model: "claude-sonnet-5-6" },
+      });
+      yield* nextPrompt;
+      yield* h.claude.emitAll([echoed(h), ...refusedTurn]);
+      const continued = yield* nextPrompt;
+      assert.equal(h.claude.latestOptions()?.model, "claude-sonnet-5-6");
+      assert.include(continued, "ask for it again");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("continues at most once, then ends plainly and resumes before the flagged step", () =>
     Effect.gen(function* () {
       const { h, nextPrompt } = yield* makeSafetyHarness;
       yield* h.startTurn("Read the notes.");
       yield* nextPrompt;
-      yield* h.claude.emitAll([
-        F.init(),
-        echoed(h, "Read the notes."),
-        ...readStep("11", "/a.md"),
-        ...refusedTurn,
-      ]);
+      yield* h.claude.emitAll([F.init(), echoed(h), ...readStep("11", "/a.md"), ...refusedTurn]);
       yield* nextPrompt;
       const continuePrompt = h.claude.promptUuid(1);
-      yield* h.claude.emitAll([echoed(h, "continue"), ...readStep("22", "/b.md"), ...refusedTurn]);
+      yield* h.claude.emitAll([echoed(h), ...readStep("22", "/b.md"), ...refusedTurn]);
       const ended = yield* h.awaitTerminal(1);
       assert.equal(ended.status, "failed");
       assert.include(ended.failure?.message, "The model did not change");
@@ -5950,7 +5962,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       const { h, nextPrompt } = yield* makeSafetyHarness;
       yield* h.startTurn("First.");
       yield* nextPrompt;
-      yield* h.claude.emitAll([F.init(), echoed(h, "First."), ...refusedTurn]);
+      yield* h.claude.emitAll([F.init(), echoed(h), ...refusedTurn]);
       const first = yield* h.awaitTerminal(1);
       assert.equal(first.status, "failed");
       assert.include(first.failure?.message, "The model did not change");
@@ -5963,13 +5975,13 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
 
       yield* h.startTurn("First.", { providerThread: h.lastProviderThread() });
       yield* nextPrompt;
-      yield* h.claude.emitAll([echoed(h, "First."), ...refusedTurn]);
+      yield* h.claude.emitAll([echoed(h), ...refusedTurn]);
       yield* h.awaitTerminal(2);
       assert.lengthOf(h.claude.offers(), 2);
 
       yield* h.startTurn("What is two plus two?", { providerThread: h.lastProviderThread() });
       yield* nextPrompt;
-      yield* h.claude.emitAll([echoed(h, "What is two plus two?"), ...refusedTurn]);
+      yield* h.claude.emitAll([echoed(h), ...refusedTurn]);
       const continued = yield* nextPrompt;
       const clean = h.claude.latestOptions();
       assert.isUndefined(clean?.resume);
@@ -5978,7 +5990,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       assert.include(continued, "What is two plus two?");
       yield* h.claude.emitAll([
         F.init({ session_id: clean?.sessionId }),
-        echoed(h, "What is two plus two?"),
+        echoed(h),
         F.assistantText("Four."),
       ]);
       assert.equal((yield* h.finishTurn("Four.")).status, "completed");
@@ -6001,12 +6013,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         },
       });
       const turn = yield* h.startTurn("Read the notes.");
-      yield* h.claude.emitAll([
-        F.init(),
-        echoed(h, "Read the notes."),
-        ...readStep("11", "/a.md"),
-        ...refusedTurn,
-      ]);
+      yield* h.claude.emitAll([F.init(), echoed(h), ...readStep("11", "/a.md"), ...refusedTurn]);
       yield* Deferred.await(opening);
       const stop = yield* h.runtime
         .interruptTurn({
@@ -6032,7 +6039,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       yield* nextPrompt;
       yield* h.claude.emitAll([
         F.init(),
-        echoed(h, "Write the note."),
+        echoed(h),
         retryNotice,
         retryNote,
         F.assistantText("Here is the rest.", { model: chosen.model }),
@@ -6078,7 +6085,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       yield* nextPrompt;
       yield* h.claude.emitAll([
         F.init(),
-        echoed(h, "Hello."),
+        echoed(h),
         frame,
         F.assistantText("From another model.", { model: "claude-sonnet-5" }),
       ]);

@@ -99,7 +99,9 @@ export function nukoIsSafetyStopChatter(message: SDKMessage): boolean {
 }
 
 export const nukoClaudeRetriedStop = (message: SDKMessage): boolean =>
-  message.type === "user" && Reflect.get(message, "refusal_retry") === true;
+  message.type === "user" &&
+  message.parent_tool_use_id === null &&
+  Reflect.get(message, "refusal_retry") === true;
 
 interface Step {
   readonly messageId: string;
@@ -127,13 +129,26 @@ const toolLabel = (name: string, input: unknown): string => {
   return typeof path === "string" && path.length <= 200 ? `${name} ${path}` : name;
 };
 
+const promptUuids = (message: SDKMessage): ReadonlyArray<string> => {
+  const listed: unknown = Reflect.get(message, "user_message_uuids");
+  const one: unknown = Reflect.get(message, "user_message_uuid");
+  return (Array.isArray(listed) ? listed : [one]).filter((uuid) => typeof uuid === "string");
+};
+
 export function makeNukoStepTracker(): NukoStepTracker {
+  const prompts = new Set<string>();
   let turn = 0;
+  let ended = false;
   let tail: string | undefined;
   let step: Step | undefined;
   let previous: { readonly step: Step | undefined; readonly tail: string | undefined } | undefined;
   let streaming: string | undefined;
-  let ended = false;
+  const sawPrompt = (uuid: string) => {
+    if (prompts.has(uuid)) return;
+    prompts.add(uuid);
+    if (step?.turn === turn) step.joined = true;
+    else tail = uuid;
+  };
   return {
     saw: (message) => {
       if (message.type === "result") {
@@ -149,12 +164,16 @@ export function makeNukoStepTracker(): NukoStepTracker {
         previous = undefined;
         return;
       }
+      const opens =
+        message.type === "stream_event" || message.type === "assistant" || message.type === "user";
+      if (opens && message.parent_tool_use_id !== null) return;
+      const named = promptUuids(message);
+      if (ended && (opens || named.length > 0)) {
+        ended = false;
+        turn += 1;
+      }
+      for (const uuid of named) sawPrompt(uuid);
       if (message.type === "stream_event") {
-        if (message.parent_tool_use_id !== null) return;
-        if (ended) {
-          ended = false;
-          turn += 1;
-        }
         if (message.event.type === "message_start") streaming = message.event.message.id;
         if (
           message.event.type === "message_delta" &&
@@ -167,24 +186,15 @@ export function makeNukoStepTracker(): NukoStepTracker {
         }
         return;
       }
-      if (message.type !== "assistant" && message.type !== "user") return;
-      if (message.parent_tool_use_id !== null || message.uuid === undefined) return;
-      if (ended) {
-        ended = false;
-        turn += 1;
-      }
       if (message.type === "user") {
-        if (message.isSynthetic === true) return;
-        const content = message.message.content;
-        if (
-          step?.turn === turn &&
-          (typeof content === "string" || !content.some((block) => block.type === "tool_result"))
-        )
-          step.joined = true;
-        tail = message.uuid;
+        if (message.isSynthetic === true || message.uuid === undefined) return;
+        const { content } = message.message;
+        if (Array.isArray(content) && content.some((block) => block.type === "tool_result"))
+          tail = message.uuid;
+        else sawPrompt(message.uuid);
         return;
       }
-      if (message.message.model === "<synthetic>") return;
+      if (message.type !== "assistant" || message.message.model === "<synthetic>") return;
       if (step?.messageId !== message.message.id) {
         previous = { step, tail };
         step = {

@@ -6488,6 +6488,7 @@ interface ActiveClaudeTurnContext {
   // nuko: what the model's safety filter did to this turn
   readonly nukoSafety: {
     readonly prompt: SDKUserMessage | null;
+    selection: ModelSelection;
     retried: boolean;
     continued: boolean;
     end?: NukoSafetyEnd;
@@ -13959,6 +13960,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           readonly end?: NukoSafetyEnd;
           readonly result?: SDKResultMessage | undefined;
         }) {
+          if ((yield* Ref.get(activeTurn)) !== input.context) return;
           if (input.end !== undefined) input.context.nukoSafety.end = input.end;
           yield* finalizeActiveTurn({
             context: input.context,
@@ -13991,6 +13993,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const opened = yield* openQuery(
               {
                 ...turnInput,
+                modelSelection: context.nukoSafety.selection,
                 providerThread: {
                   ...context.input.providerThread,
                   ...nukoSafetyThreadFields(
@@ -14034,7 +14037,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 Effect.andThen(
                   nukoEndTurn({
                     context,
-                    line: nukoSafetyLines.endedAgain(context.input.modelSelection.model),
+                    line: nukoSafetyLines.endedAgain(context.nukoSafety.selection.model),
                     code: NUKO_SAFETY_STOP_CODE,
                     end: { at: undefined, mark: "*" },
                   }),
@@ -14055,7 +14058,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           context: ActiveClaudeTurnContext,
           result: SDKResultMessage | undefined,
         ) {
-          const { model } = context.input.modelSelection;
+          const { model } = context.nukoSafety.selection;
           const cut = live.nukoSteps.cut();
           const plan = nukoSafetyPlan({
             cut,
@@ -14067,6 +14070,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             stoppedMessage: context.input.providerThread.nativeMetadata?.nukoStoppedMessage,
           });
           yield* clearUnansweredRequestWatch(context);
+          if (plan.do !== "fresh" && plan.at !== undefined) context.nativeMessageCursor = plan.at;
           if (plan.do === "end") {
             if (plan.at !== undefined || result === undefined) {
               yield* nukoDetach(live);
@@ -14104,6 +14108,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               return opened;
             });
             deliveredAppContext.set(freshId, new Map());
+            context.nativeMessageCursor = null;
             yield* nukoSafetyNotice(context, nukoSafetyLines.setAside(model));
             yield* nukoReopen({
               live,
@@ -14137,7 +14142,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           if (replayed || context !== (yield* Ref.get(activeTurn))) return false;
           if (nukoClaudeRetriedStop(message)) context.nukoSafety.retried = true;
           if (nukoIsSafetyStopChatter(message)) return true;
-          const { model } = context.input.modelSelection;
+          const { model } = context.nukoSafety.selection;
           const swapped = nukoModelSwitch(message);
           if (swapped !== undefined) {
             const slug = (id: string) =>
@@ -18347,7 +18352,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               subagentsByTaskId: new Map(),
               subagentsByToolUseId: new Map(),
               promptUuid,
-              nukoSafety: { prompt: userMessage, retried: false, continued: false }, // nuko:
+              nukoSafety: {
+                prompt: userMessage,
+                selection: turnInput.modelSelection,
+                retried: false,
+                continued: false,
+              }, // nuko:
               promptEcho:
                 isClaudeProviderContinuationTurn(turnInput) || turnInput.resume
                   ? "confirmed"
@@ -19049,6 +19059,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             };
             if (liveSteerSelection !== undefined) {
               yield* applySelectionLive(existing, liveSteerSelection);
+              if (turnInput.modelSelection !== undefined)
+                currentTurn.nukoSafety.selection = turnInput.modelSelection; // nuko:
             }
             // The turn can end while the message is prepared or the selection changes.
             // A steer offered then would start a new turn the orchestrator never
