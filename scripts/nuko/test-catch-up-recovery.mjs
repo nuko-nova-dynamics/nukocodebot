@@ -119,6 +119,8 @@ exec bash -c "$2"
 export async function verifyOnMac({ step }) {
   step("Verify on instabox boxes");
   FS.appendFileSync(${JSON.stringify(at("checks.log"))}, "ran\\n");
+  if (FS.existsSync(${JSON.stringify(at("checks-take-an-hour"))})) passAnHour();
+  if (FS.existsSync(${JSON.stringify(at("checks-away"))})) return undefined;
   if (FS.existsSync(${JSON.stringify(checksFail)})) throw new Error(FS.readFileSync(${JSON.stringify(checksFail)}, "utf8"));
   return { passed: true };
 }
@@ -128,7 +130,9 @@ export async function verifyOnMac({ step }) {
     at("hooks.mjs"),
     `import { registerHooks } from "node:module";
 const RealDate = Date;
-const now = () => RealDate.now() + Number(process.env.CLOCK_SHIFT_MS ?? 0);
+let shift = Number(process.env.CLOCK_SHIFT_MS ?? 0);
+globalThis.passAnHour = () => (shift += 3_600_000);
+const now = () => RealDate.now() + shift;
 globalThis.Date = class extends RealDate {
   constructor(...args) { if (args.length > 0) super(...args); else super(now()); }
   static now() { return now(); }
@@ -185,6 +189,7 @@ registerHooks({
   };
   const timer = () =>
     start("bash", [NodePath.join(import.meta.dirname, "nightly.sh"), "--scheduled"]);
+  const byHand = () => start("bash", [NodePath.join(import.meta.dirname, "nightly.sh")]);
   const agent = (thread, phase, ...args) =>
     start(process.execPath, [NodePath.join(import.meta.dirname, "catch-up.ts"), phase, ...args], {
       T3CODE_THREAD_ID: thread,
@@ -226,6 +231,7 @@ registerHooks({
     at,
     folder,
     timer,
+    byHand,
     agent,
     agentEnds,
     last,
@@ -470,6 +476,47 @@ NodeTest.test(
     NodeAssert.deepEqual({ status, gaveUp }, { status: "failed", gaveUp: true });
     NodeAssert.match(reason, /Stopped after 1 try tonight\. .*agent could not start: /);
     NodeAssert.equal(NodeFS.readdirSync(box.at("maintenance-failures")).length, 1);
+  },
+);
+
+NodeTest.test(
+  "a 6:00 AM run that ends after 7:00 AM without a result ends the night with a notice",
+  posix,
+  async (t) => {
+    for (const [stop, needs] of [
+      [(box) => write(box.at("checks-away"), ""), /No Mac or instabox box could run the checks/],
+      [(box) => box.refuseAgents(), /agent could not start: /],
+    ]) {
+      const box = await night(t, 6);
+      await box.firstAgentStops();
+      write(box.online, "");
+      write(box.at("checks-take-an-hour"), "");
+      stop(box);
+      await box.timer();
+      const { status, gaveUp, reason } = box.last();
+      NodeAssert.deepEqual({ status, gaveUp }, { status: "failed", gaveUp: true });
+      NodeAssert.match(reason, needs);
+      NodeAssert.equal(NodeFS.readdirSync(box.at("maintenance-failures")).length, 1);
+    }
+  },
+);
+
+NodeTest.test(
+  "a late timer start leaves a night that gave up alone, and a start by hand continues it",
+  posix,
+  async (t) => {
+    const box = await night(t, 7);
+    await box.firstAgentStops();
+    await box.timer();
+    NodeAssert.equal(box.last().gaveUp, true);
+    const asked = box.fnmCalls().length;
+    const late = await box.timer();
+    NodeAssert.match(late.log, /^skipped: .*already finished \(failed/m);
+    NodeAssert.equal(box.fnmCalls().length, asked);
+
+    write(box.online, "");
+    await box.byHand();
+    NodeAssert.equal(box.started(), 2);
   },
 );
 

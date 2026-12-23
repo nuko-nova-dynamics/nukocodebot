@@ -190,6 +190,9 @@ type Prepared = HandState & {
 const maxMainMoves = 3;
 const maxTriesPerCycle = 6;
 const hourOfLastTimerStart = 7;
+const afterLastTimerStart = () => new Date().getHours() >= hourOfLastTimerStart;
+const isLastTry = (tries: number) =>
+  tries >= maxTriesPerCycle || (values.scheduled === true && afterLastTimerStart());
 const lockWaitMs = Number(process.env.NUKO_CATCH_UP_LOCK_WAIT_MS ?? 10 * 60_000);
 const stepOfAgentWithoutFailedCommand = "Run the catch-up routine";
 
@@ -202,7 +205,6 @@ const causeOf = (step: string | null, reason: string | null) =>
 let terminal = false;
 let handoff = false;
 let clearLease = false;
-let lastTry = false;
 let ended: Result | undefined;
 /** Set while a verification runs, so the fallback hands only its failures to the agent. */
 let verifying = false;
@@ -468,7 +470,7 @@ await job(
       action === "fallback" &&
       done &&
       last.status === "failed" &&
-      (tries < maxTriesPerCycle || !values.scheduled)
+      (!values.scheduled || (tries < maxTriesPerCycle && !last.gaveUp))
         ? last
         : undefined;
     const giveUp = (error: Error, needs: string) => {
@@ -575,10 +577,7 @@ await job(
           throw giveUp(new Error(), last?.cycle === cycle ? last.reason! : "See its last logs.");
         trying = true;
         tries += 1;
-        lastTry =
-          tries >= maxTriesPerCycle ||
-          (values.scheduled === true && new Date(result.at).getHours() >= hourOfLastTimerStart);
-        atomicJson(triesFile, { cycle, tries, last: lastTry });
+        atomicJson(triesFile, { cycle, tries, last: isLastTry(tries) });
         if (resumed)
           note(
             `Try ${tries} of ${maxTriesPerCycle}, after "${resumed.step}" failed: ${resumed.reason}`,
@@ -1080,10 +1079,9 @@ await job(
       NodeFS.unlinkSync(stateFile);
     } catch (error) {
       const noTimerRunLeft =
-        (tried?.cycle === cycle && tried.last === true) ||
-        new Date().getHours() >= hourOfLastTimerStart;
+        (tried?.cycle === cycle && tried.last === true) || afterLastTimerStart();
       if (agentWork && terminal && !(error instanceof Skip) && noTimerRunLeft) result.gaveUp = true;
-      if (!trying || !lastTry || !(error instanceof Error)) throw error;
+      if (!trying || !isLastTry(tries) || !(error instanceof Error)) throw error;
       const known = error.constructor === Error || error instanceof Skip;
       throw giveUp(error, known ? error.message : "See the last recorded step.");
     } finally {
@@ -1148,8 +1146,8 @@ if (handoff) {
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     settle({ error: reason });
-    if (lastTry && ended) {
-      const { tries } = json<{ tries: number }>(triesFile);
+    const { tries } = json<{ tries: number }>(triesFile);
+    if (ended && isLastTry(tries)) {
       const failure: Result = {
         ...ended,
         status: "failed",
