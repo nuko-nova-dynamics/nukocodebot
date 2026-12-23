@@ -12,6 +12,7 @@ import { ownerWords } from "../owner.ts";
 import { holdsSecret } from "../memory/secrets.ts";
 import type { RsiBenchmarkDomain } from "./holdoutCases.ts";
 import { detectClaimRelationship, tokenizeForMatching } from "./knowledge.ts";
+import { isLessonRule } from "./lessons.ts";
 import { type MemoryCandidate, rankAndReconcileMemories } from "./memoryOptimizer.ts";
 
 export const LIVE_RECALL_QUERY_CHARS = 280;
@@ -529,8 +530,9 @@ export const evaluateLiveBehaviorReplayCase = (
     (strategy) => !(typeof strategy.retiredAt === "string" && strategy.retiredAt.trim() !== ""),
   );
   if (payload.kind === "owner_correction") {
-    const violating = activeStrategies.filter((strategy) =>
-      ruleContradictsOwnerCorrection(payload.correctionText, strategy.rule),
+    const violating = activeStrategies.filter(
+      ({ rule }) =>
+        !isLessonRule(rule) && ruleContradictsOwnerCorrection(payload.correctionText, rule),
     );
     if (violating.length > 0) {
       return {

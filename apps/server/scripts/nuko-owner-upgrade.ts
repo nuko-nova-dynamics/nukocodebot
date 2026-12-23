@@ -21,7 +21,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { ensureBotChatTables } from "../src/nuko/botChat/store.ts";
 import { ensureLifetimeTables } from "../src/nuko/boxes/lifetimeStore.ts";
 import { ensureCheckBacksTable } from "../src/nuko/checkBacks/store.ts";
-import { createHydratedRsiCompilerStore } from "../src/nuko/constitution/rsiCompiler.ts";
 import { createHydratedConstitutionStore } from "../src/nuko/constitution/store.ts";
 import { ensureOpenWorkTable } from "../src/nuko/openWork/openWorkStore.ts";
 import { ensurePromisesTable } from "../src/nuko/promises/store.ts";
@@ -52,8 +51,6 @@ const TABLES: ReadonlyArray<readonly [before: string, after: string]> = [
   ["nuko_thread_reminders", "nuko_thread_reminders"],
   ["nuko_attested_rules", "nuko_attested_rules"],
   ["nuko_thread_rule_bundles", "nuko_thread_rule_bundles"],
-  ["nuko_correction_events", "nuko_correction_events"],
-  ["nuko_regression_cases", "nuko_regression_cases"],
   ["nuko_rsi_policy_versions", "nuko_rsi_policy_versions"],
 ];
 
@@ -115,16 +112,6 @@ const LEFTOVERS: ReadonlyArray<readonly [label: string, table: string, sql: stri
     "SELECT COUNT(*) FROM nuko_attested_rules WHERE attestation LIKE 'julio%'",
   ],
   [
-    "nuko_correction_events.category",
-    "nuko_correction_events",
-    "SELECT COUNT(*) FROM nuko_correction_events WHERE category = 'false_julio_rule_attribution'",
-  ],
-  [
-    "nuko_regression_cases.expected_code",
-    "nuko_regression_cases",
-    "SELECT COUNT(*) FROM nuko_regression_cases WHERE expected_code = 'false_julio_rule_attribution'",
-  ],
-  [
     "nuko_rsi_policy_versions aboutJulioBudgetChars",
     "nuko_rsi_policy_versions",
     "SELECT COUNT(*) FROM nuko_rsi_policy_versions WHERE json_valid(policy_json) AND json_type(policy_json, '$.aboutJulioBudgetChars') IS NOT NULL",
@@ -160,7 +147,6 @@ const upgrade = Effect.gen(function* () {
   yield* ensureBotChatTables(sql);
   yield* ensureCheckBacksTable(sql);
   yield* createHydratedConstitutionStore({ sql });
-  yield* createHydratedRsiCompilerStore(sql);
   yield* ensureRsiTables(sql);
 });
 await Effect.runPromise(

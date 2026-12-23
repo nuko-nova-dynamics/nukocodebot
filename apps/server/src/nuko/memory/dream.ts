@@ -41,7 +41,6 @@ import {
   type DreamVerifiedProposals,
   type ParseDreamProposalsOptions,
 } from "./dreamFactCheck.ts";
-import { runDreamSelfPlay } from "../constitution/selfPlay.ts";
 import {
   incrementDreamReportAppliedCount,
   persistDreamSettlement,
@@ -136,7 +135,6 @@ export interface DreamSnapshot {
     readonly outcome: string;
     readonly reason?: string;
   }>;
-  readonly selfPlaySummary?: string | null;
   readonly rsiContextSection?: string | null;
   readonly workerThreadsReviewed?: number;
   /** The nightly day review's findings (or why it is unavailable), read as material. */
@@ -758,7 +756,7 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
     input.minOwnerMessages ?? dreamPolicy.minOwnerMessages ?? DREAM_MIN_OWNER_MESSAGES,
   );
   // Read window exchanges first so zero-message windows skip without touching Bot files,
-  // RSI context, or off-host self-play.
+  // or RSI context.
   const { ownerMessageCount, ownerMessages, exchanges } = yield* readDreamExchanges(
     input.sql,
     input.botThreadId,
@@ -790,15 +788,10 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
     }
   }
 
-  const sinceMs = Date.parse(since);
-  const untilMs = Date.parse(input.startedAt);
-
   // Gather lightweight local SQL signals (<5ms, 0 LLM tokens) for deterministic surprise gating.
   const correctionEventsCount = yield* input.sql<{ readonly count: number }>`
-    SELECT COUNT(*) AS count FROM nuko_correction_events
-    WHERE bot_thread_id = ${input.botThreadId}
-      AND created_at_ms > ${Number.isFinite(sinceMs) ? sinceMs : 0}
-      AND created_at_ms <= ${Number.isFinite(untilMs) ? untilMs : DateTime.toEpochMillis(now)}
+    SELECT COUNT(*) AS count FROM nuko_rsi_corrections
+    WHERE bot_thread_id = ${input.botThreadId} AND said_at > ${since} AND said_at <= ${input.startedAt}
   `.pipe(
     Effect.map((rows) => rows[0]?.count ?? 0),
     Effect.orElseSucceed(() => 0),
@@ -973,12 +966,6 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
           notes: rawNotes,
         };
 
-  // Micro-dreams skip off-host self-play unless authenticated correction events changed in window.
-  const selfPlaySummary =
-    surprise.tier === "micro" && correctionEventsCount === 0
-      ? null
-      : yield* runDreamSelfPlay(input.botThreadId);
-
   const recallPromotionSection = formatRecallPromotionCandidatesForDream(
     listRecallPromotionCandidates(input.botThreadId, {
       minScore: 0.55,
@@ -1006,7 +993,6 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
     preferences: material.preferences,
     notes: material.notes,
     settledWork,
-    ...(selfPlaySummary === null ? {} : { selfPlaySummary }),
     ...(rsiContext?.promptSection ? { rsiContextSection: rsiContext.promptSection } : {}),
     workerThreadsReviewed: rsiContext?.workerSummaries.length ?? 0,
     ...(input.dayReviewSection ? { dayReviewSection: input.dayReviewSection } : {}),
@@ -1117,7 +1103,6 @@ export const dreamRunText = (
     ...workLines,
     ...(dayReviewFindings.length === 0 ? [] : [dayReviewFindings.join("\n\n")]),
     ...(snapshot.rsiContextSection ? [snapshot.rsiContextSection] : []),
-    ...(snapshot.selfPlaySummary ? [snapshot.selfPlaySummary] : []),
   ];
 
   const coreBudget =

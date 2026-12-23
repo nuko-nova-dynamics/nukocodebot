@@ -791,6 +791,10 @@ export const listExperimentLedgerEntries = Effect.fn("NukoRsi.listExperimentLedg
   },
 );
 
+const wasJudged = (sql: SqlClient.SqlClient) => sql`NOT (verdict = 'rejected' AND (
+  evidence_summary LIKE '%without verdict%' OR evidence_summary LIKE '%without a verdict%'
+  OR evidence_summary LIKE 'Verifier %timed out%'))`;
+
 const evaluateReopenCondition = (input: {
   readonly priorEntry: ExperimentLedgerEntry;
   readonly currentWatermark: ExperimentEvidenceWatermark;
@@ -926,6 +930,7 @@ export const checkExperimentLedgerBeforePropose = Effect.fn(
           WHERE bot_thread_id = ${input.botThreadId}
             AND target_artifact = ${normalizedArtifact}
             AND change_payload_hash = ${changePayloadHash}
+            AND ${wasJudged(sql)}
           ORDER BY created_at DESC, id DESC
           LIMIT 1
         `
@@ -936,6 +941,7 @@ export const checkExperimentLedgerBeforePropose = Effect.fn(
     FROM nuko_rsi_experiment_ledger
     WHERE bot_thread_id = ${input.botThreadId}
       AND hypothesis_key = ${hypothesisKey}
+      AND ${wasJudged(sql)}
     ORDER BY created_at DESC, id DESC
     LIMIT 1
   `;

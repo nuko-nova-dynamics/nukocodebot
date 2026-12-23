@@ -12,6 +12,7 @@ import * as CheckBacks from "../checkBacks/CheckBackService.ts";
 import * as CheckBackUntil from "../checkBacks/until.ts";
 import * as HistorySearch from "../memory/HistorySearchService.ts";
 import * as OpenWork from "../openWork/OpenWorkService.ts";
+import { loopDaemon } from "../rsi/loopDaemon.ts";
 import * as Rsi from "../rsi/RsiService.ts";
 import { restartPauseLayer } from "../restartPause.ts";
 import * as Watchers from "../watchers/WatcherService.ts";
@@ -76,7 +77,9 @@ export const withRoutines = <E, R>(bots: Layer.Layer<BotService.BotService, E, R
         Layer.provideMerge(RoutineService.layer),
         Layer.provideMerge(NukoQuestions.layer),
         Layer.provideMerge(
-          Rsi.daemon.pipe(Layer.provideMerge(Rsi.layer.pipe(Layer.provide(restartPauseLayer)))),
+          Layer.mergeAll(Rsi.daemon, loopDaemon).pipe(
+            Layer.provideMerge(Rsi.layer.pipe(Layer.provide(restartPauseLayer))),
+          ),
         ),
         Layer.provideMerge(NukoDraftMail.layer),
         Layer.provideMerge(NukoBotChat.layer),
