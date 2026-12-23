@@ -872,6 +872,8 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     return run;
   });
 
+  const sendingChanges = new Set<string>();
+
   const settleChange = Effect.fn("Nuko.questionDelivery.settleChange")(function* (
     question: NukoStoredQuestion,
   ) {
@@ -879,7 +881,9 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     if (change === null) return;
     const messageId = MessageId.make(change.messageId);
     const message = (yield* projections.getMessagesById(botThreadId, [messageId])).get(messageId);
+    const requestRunId = message?.runId ?? null;
     if (message === undefined) {
+      if (sendingChanges.has(messageId)) return;
       const age = (yield* Clock.currentTimeMillis) - Date.parse(change.at);
       if (age < CHANGE_WITHOUT_MESSAGE_MS) return;
     } else {
@@ -908,13 +912,16 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
           if (Exit.isSuccess(started)) return;
         }
         const left = yield* projections.getRun(botThreadId, run.id);
-        if (left?.status === "queued") yield* chat.pauseChange(change.messageId, run.id);
+        if (left?.status === "queued")
+          yield* chat.pauseChange(change.messageId, run.id, requestRunId);
         return;
       }
       if (NUKO_ACTIVE_RUN_STATUSES.includes(run.status))
-        return yield* chat.pauseChange(change.messageId, null);
+        return yield* chat.pauseChange(change.messageId, null, requestRunId);
+      if (run.status === "failed" || run.status === "interrupted")
+        return yield* chat.pauseChange(change.messageId, run.id, requestRunId);
     }
-    yield* chat.endChange(question.questionId, change.messageId);
+    yield* chat.endChange(question.questionId, change.messageId, { requestRunId });
   });
 
   const reviewForChief = Effect.fn("Nuko.questionDelivery.reviewForChief")(function* (
@@ -1280,6 +1287,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
             draft: input.draft,
           });
     watched = new Set([...watched, question.botThreadId]);
+    sendingChanges.add(messageId);
     yield* dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(messageId),
@@ -1306,8 +1314,12 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         () => new NukoBotChatError({ message: "Your reply did not go through. Try again." }),
       ),
       Effect.onError(() =>
-        quietly(chat.endChange(question.questionId, messageId), question.questionId),
+        quietly(
+          chat.endChange(question.questionId, messageId, { requestRunId: null }),
+          question.questionId,
+        ),
       ),
+      Effect.ensuring(Effect.sync(() => sendingChanges.delete(messageId))),
     );
     const state = yield* chat.questionState(input.questionId);
     if (state === null) return yield* new NukoBotChatError({ message: "That question is gone." });
@@ -1319,7 +1331,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     if (question === null || question.botThreadId !== input.threadId) {
       return yield* new NukoBotChatError({ message: "That question is not this Bot's." });
     }
-    yield* chat.endChange(input.questionId, input.changeId);
+    yield* chat.endChange(input.questionId, input.changeId, "kept");
     const state = yield* chat.questionState(input.questionId);
     if (state === null) return yield* new NukoBotChatError({ message: "That question is gone." });
     return state;

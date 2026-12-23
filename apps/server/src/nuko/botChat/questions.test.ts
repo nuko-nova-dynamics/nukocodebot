@@ -358,6 +358,7 @@ const deliveryWorld = (mail?: NukoDraftMailPort) => {
     stops: new Map<string, number>(),
     sends: 0,
     refuses: false,
+    beforeSend: Effect.void as Effect.Effect<void>,
     starts: 0,
     texts: [] as Array<string>,
   };
@@ -406,7 +407,7 @@ const deliveryWorld = (mail?: NukoDraftMailPort) => {
               setRun("run-answer", { status: "queued", queueHeld: false });
             }
             return Effect.succeed({ sequence: 1 } as never);
-          }),
+          }).pipe((sent) => state.beforeSend.pipe(Effect.andThen(sent))),
         continuationPending: () => Effect.succeed(false),
         stopRequestedSince: (_threadId, since) =>
           Effect.succeed([...state.stops.values()].some((at) => at >= since)),
@@ -1088,6 +1089,131 @@ it.effect("Send works while a resumed change waits in the queue, until that turn
     assert.include((yield* Effect.flip(send)).message, "is changing this draft");
     yield* store("run-resumed", "queued", 2);
     assert.isTrue((yield* send).accepted);
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+const changeStored = Effect.fnUntraced(function* (
+  chat: NukoBotChat.NukoBotChat["Service"],
+  world: ReturnType<typeof deliveryWorld>,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const delivery = yield* world.deps(chat);
+  const questionId = yield* askDraft(chat);
+  const input = { threadId: botId, questionId, client: "web" as const };
+  const at = "2026-12-22T00:00:00.000Z";
+  const store = Effect.fnUntraced(function* (
+    id: string,
+    status: string,
+    ordinal: number,
+    more = {},
+  ) {
+    world.setRun(id, { status, ordinal, ...more });
+    yield* sql`INSERT OR REPLACE INTO orchestration_v2_projection_runs ${sql.insert({
+      run_id: id,
+      thread_id: botId,
+      ordinal,
+      provider: "codex",
+      status,
+      requested_at: at,
+      payload_json: JSON.stringify(more),
+    })}`;
+  });
+  const requestOn = Effect.fnUntraced(function* (messageId: string, runId: string, read: boolean) {
+    world.messages.set(messageId, { runId: RunId.make(runId) });
+    yield* sql`INSERT OR REPLACE INTO orchestration_v2_projection_messages ${sql.insert({
+      message_id: messageId,
+      thread_id: botId,
+      run_id: runId,
+      role: "user",
+      streaming: 0,
+      created_at: at,
+      updated_at: at,
+      payload_json: "{}",
+    })}`;
+    yield* sql`INSERT OR REPLACE INTO orchestration_v2_projection_turn_items ${sql.insert({
+      turn_item_id: `item:${messageId}`,
+      thread_id: botId,
+      run_id: runId,
+      ordinal: 1,
+      type: "user_message",
+      status: read ? "completed" : "pending",
+      updated_at: at,
+      payload_json: JSON.stringify({ messageId, inputIntent: "promoted_queued_to_steer" }),
+    })}`;
+  });
+  return {
+    delivery,
+    store,
+    requestOn,
+    reply: delivery.reply({ ...input, text: "Shorter", draft }),
+    changing: chat
+      .questionState(questionId)
+      .pipe(Effect.map((state) => state?.change !== undefined)),
+    send: delivery.answer({ ...input, answer: { option: 0, draft } }),
+  };
+});
+
+it.effect("a change the Bot has not read when its turn ends is not taken for finished", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const change = yield* changeStored(chat, deliveryWorld());
+    const { id } = (yield* change.reply).change!;
+    yield* change.store("run-answer", "cancelled", 2);
+    yield* change.store("run-busy", "completed", 1);
+    yield* change.requestOn(id, "run-busy", false);
+    yield* change.delivery.reconcile;
+    yield* change.store("run-again", "running", 3);
+    yield* change.requestOn(id, "run-again", true);
+    assert.include((yield* Effect.flip(change.send)).message, "is changing this draft");
+    yield* change.store("run-again", "completed", 3);
+    yield* change.delivery.reconcile;
+    assert.isTrue((yield* change.send).accepted);
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+it.effect("Send rests when a resting change's request moves to a turn that works on it", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const change = yield* changeStored(chat, deliveryWorld());
+    const { id } = (yield* change.reply).change!;
+    yield* change.store("run-answer", "failed", 1);
+    yield* change.requestOn(id, "run-answer", false);
+    yield* change.delivery.reconcile;
+    assert.isFalse(yield* change.changing);
+    yield* change.store("run-again", "running", 2);
+    yield* change.requestOn(id, "run-again", true);
+    assert.include((yield* Effect.flip(change.send)).message, "is changing this draft");
+    yield* change.delivery.reconcile;
+    yield* chat.pauseChange(id, "run-answer", "run-answer");
+    assert.isTrue(yield* change.changing);
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+it.effect("Send rests when the server continues a cut off change after a restart", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const change = yield* changeStored(chat, deliveryWorld());
+    yield* change.reply;
+    yield* change.store("run-answer", "interrupted", 1);
+    yield* change.delivery.reconcile;
+    assert.isFalse(yield* change.changing);
+    const restartContinuationOfRunId = RunId.make("run-answer");
+    yield* change.store("run-next", "running", 2, { restartContinuationOfRunId });
+    assert.include((yield* Effect.flip(change.send)).message, "is changing this draft");
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+it.effect("a change whose request takes long to save is not given up meanwhile", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const world = deliveryWorld();
+    const change = yield* changeStored(chat, world);
+    world.state.beforeSend = TestClock.adjust("2 minutes").pipe(
+      Effect.andThen(change.delivery.reconcile),
+    );
+    yield* change.reply;
+    assert.isTrue(yield* change.changing);
+    assert.include((yield* Effect.flip(change.send)).message, "is changing this draft");
   }).pipe(Effect.provide(chatLayer())),
 );
 

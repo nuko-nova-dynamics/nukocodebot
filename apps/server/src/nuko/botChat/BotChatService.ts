@@ -326,10 +326,12 @@ export class NukoBotChat extends Context.Service<
     readonly endChange: (
       questionId: string,
       changeId: string,
+      seen: Parameters<typeof endChangeRow>[3],
     ) => Effect.Effect<void, NukoBotChatError>;
     readonly pauseChange: (
       changeId: string,
       runId: string | null,
+      requestRunId: string | null,
     ) => Effect.Effect<void, NukoBotChatError>;
     readonly changedDraft: (
       botThreadId: ThreadId,
@@ -1734,8 +1736,8 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     },
   );
   const endChange: NukoBotChat["Service"]["endChange"] = Effect.fn("NukoBotChat.endChange")(
-    function* (questionId, changeId) {
-      const ended = yield* endChangeRow(sql, questionId, changeId).pipe(
+    function* (questionId, changeId, seen) {
+      const ended = yield* endChangeRow(sql, questionId, changeId, seen).pipe(
         Effect.mapError(unreadable),
       );
       const row = ended ? yield* readQuestion(questionId) : null;
@@ -1743,8 +1745,10 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     },
   );
   const pauseChange: NukoBotChat["Service"]["pauseChange"] = Effect.fn("NukoBotChat.pauseChange")(
-    function* (changeId, runId) {
-      const row = yield* pauseChangeRow(sql, changeId, runId).pipe(Effect.mapError(unreadable));
+    function* (changeId, runId, requestRunId) {
+      const row = yield* pauseChangeRow(sql, changeId, runId, requestRunId).pipe(
+        Effect.mapError(unreadable),
+      );
       if (row !== null) yield* notify(ThreadId.make(row.bot_thread_id));
     },
   );

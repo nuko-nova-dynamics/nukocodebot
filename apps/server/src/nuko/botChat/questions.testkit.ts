@@ -229,6 +229,8 @@ export interface CardView {
   readonly drawnAboveComposer: boolean;
 }
 
+export type CardStep = "message" | "run" | "dispatch";
+
 /** One server process over the test's database, with the real orchestrator and the Bot's chat. */
 export interface CardServer {
   /** The Bot stores a card, from its running turn when it has one. */
@@ -259,6 +261,7 @@ export interface CardServer {
   ) => Effect.Effect<void>;
   /** What the server does by itself at startup and on every timer tick. */
   readonly look: Effect.Effect<void>;
+  readonly rightAfter: (step: CardStep, run: Effect.Effect<void>) => Effect.Effect<void>;
   readonly sendAgain: (questionId: string) => Effect.Effect<void>;
   readonly card: (questionId: string) => Effect.Effect<CardView>;
   /** How many of the Bot's cards Needs you lists. */
@@ -349,10 +352,24 @@ export const withCardServer = <A, E>(
       input.provider.opens && input.provider.accepts ? worker.drain() : Effect.void,
     );
     const chat = yield* NukoBotChat.NukoBotChat;
+    let next: { readonly step: CardStep; readonly run: Effect.Effect<void> } | undefined;
+    const at = (step: CardStep) =>
+      Effect.suspend(() => {
+        if (next?.step !== step) return Effect.void;
+        const { run } = next;
+        next = undefined;
+        return run;
+      });
     const delivery = yield* makeNukoQuestionDelivery({
       chat,
-      projections,
-      dispatch: orchestrator.dispatch,
+      projections: {
+        ...projections,
+        getMessagesById: (threadId, ids) =>
+          projections.getMessagesById(threadId, ids).pipe(Effect.tap(() => at("message"))),
+        getRun: (threadId, runId) =>
+          projections.getRun(threadId, runId).pipe(Effect.tap(() => at("run"))),
+      },
+      dispatch: (command) => orchestrator.dispatch(command).pipe(Effect.tap(() => at("dispatch"))),
       continuationPending: nukoContinuationPending(yield* EffectOutbox.EffectOutboxV2),
       stopRequestedSince: nukoStopRequestedSince(yield* SqlClient.SqlClient),
       mail: () => input.mail,
@@ -460,6 +477,10 @@ export const withCardServer = <A, E>(
           return before;
         }).pipe(Effect.asVoid, Effect.orDie),
       look: delivery.reconcile.pipe(Effect.andThen(drain), Effect.orDie),
+      rightAfter: (step, run) =>
+        Effect.sync(() => {
+          next = { step, run };
+        }),
       sendAgain: (questionId) =>
         delivery
           .retry({ threadId: cardBotId, questionId })
