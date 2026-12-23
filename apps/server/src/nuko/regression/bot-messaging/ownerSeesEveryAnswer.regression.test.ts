@@ -216,6 +216,47 @@ it.effect(
     ),
 );
 
+const assertNeverGets = (bot: ThreadId, text: string) =>
+  Story.projection(bot, ({ messages }) =>
+    assert.isFalse(messages.some((message) => message.text.includes(text))),
+  );
+
+// Regression for #256
+describe("what a Bot writes to the owner goes to no other Bot", () => {
+  it.effect("#256 after a delegated task, when the owner joined a turn another Bot waits for", () =>
+    story(
+      "delegates-while-asked",
+      createsBots(guide, studio),
+      routineStarts(guide, "Plan the opening week"),
+      messagesBot(guide, studio, "Which day works?", QUEUE),
+      Story.turnStarts(studio),
+      answers(guide, "I asked the studio."),
+      ownerJoins(studio, "And what does it cost?"),
+      channels["a delegated task"]!(studio, 1, []),
+      answers(studio, "It costs 40."),
+      assertOwnerSees(studio, "It costs 40."),
+      assertNeverGets(guide, "It costs 40."),
+    ),
+  );
+
+  it.effect("#256 after a delegated task, when another Bot's own message started the work", () =>
+    story(
+      "delegates-after-own-message",
+      createsBots(guide, studio),
+      ownerStarts(guide, "Plan the opening week"),
+      messagesBot(guide, studio, "Which day works?", QUEUE),
+      Story.turnStarts(studio),
+      answers(guide, "I asked the studio."),
+      messagesBot(studio, guide, "Friday works.", QUEUE),
+      Story.turnStarts(guide, /Friday works/),
+      channels["a delegated task"]!(guide, 1, []),
+      answers(guide, "The opening is on Friday."),
+      assertOwnerSees(guide, "The opening is on Friday."),
+      assertNeverGets(studio, "The opening is on Friday."),
+    ),
+  );
+});
+
 // Regression for #256
 describe("a Bot that asks a third Bot", () => {
   const hall = Thread.ref("bot-hall");
@@ -266,9 +307,7 @@ describe("a Bot that asks a third Bot", () => {
       ownerJoins(studio, "And what does it cost?"),
       answers(studio, "It costs 40."),
       Story.turnStarts(studio, /Your answer was not sent/),
-      Story.projection(guide, ({ messages }) =>
-        assert.isFalse(messages.some((message) => message.text.includes("It costs 40."))),
-      ),
+      assertNeverGets(guide, "It costs 40."),
     ),
   );
 
@@ -373,6 +412,8 @@ it.effect("#256 shows one wake about a turn the owner waits for and a private on
     answers(guide, "The opening is on Friday."),
     assertOwnerSees(guide, "The opening is on Friday."),
     assertSearchMisses(guide, "No price changed."),
+    assertNeverGets(studio, "The opening is on Friday."),
+    assertNeverGets(studio, "No price changed."),
   ),
 );
 

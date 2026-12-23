@@ -1,7 +1,6 @@
 import {
   CommandId,
   type EnvironmentId,
-  isBotChatReplyInput,
   MessageId,
   type NukoAskingRun,
   NUKO_OWNER_RELAY_PREFIX,
@@ -480,12 +479,11 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     const messages = records.messages.filter(
       (message) => !unread.has(message.id) && !prompts.has(message.id),
     );
-    const shared = nukoIsSharedTurn(bot.id, messages, turnItems);
+    const shared =
+      run.nukoMixedOriginWake === true || nukoIsSharedTurn(bot.id, messages, turnItems);
+    const runShows = run.nukoVisibility !== undefined && run.nukoVisibility !== "private";
     const recipients = repliesByRequest(bot.id, chain.toReversed(), messages, turnItems, shared);
     const waiting = new Map<ThreadId, Request>();
-    const byOwner =
-      messages.some((message) => isBotChatReplyInput(message)) ||
-      turnItems.some((item) => item.type === "user_input_request" && item.questionAnswer);
     const wokenBy = records.messages.find((message) => message.id === run.userMessageId);
     const ownItems = turnItems.filter((item) => item.runId === run.id);
     // The note that an answer was not sent leaves the sending to the Bot: its text there is no answer.
@@ -507,7 +505,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         request.askingRuns.push(asking);
         waiting.set(threadId, request);
       }
-    const sharedTurn = shared || byOwner || waiting.size > 1;
+    const sharedTurn = shared || runShows || waiting.size > 1;
     const lastAnswer = nukoRunAnswerText(
       run.id,
       nukoWithoutOwnerPart(messages.filter((message) => message.runId === run.id)).messages,
