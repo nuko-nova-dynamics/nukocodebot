@@ -5438,6 +5438,10 @@ Check the login screen.
         ],
         "description": "When you ask to send an email or message you wrote: kind, to, subject (emails), body. The card shows it for Alex to edit, with the options Send and Discard. For an email from a Behest mailbox, add mail instead of to: Nuko then sends it through Behest when he presses Send, exactly as he left it, and tells you how it went; never send it yourself. For an email you send another way (such as Resend), give from and to without mail. Without mail, Send reaches you with the text to send exactly as written."
       },
+      "replaces": {
+        "type": "string",
+        "description": "Only for a change Alex asked for on a draft card: the id that request gives you, copied exactly. This draft takes that card's place; mail fields you leave out stay as they are there."
+      },
       "overrideAlreadyHandled": {
         "type": "boolean",
         "description": "Set true to post this card even when a recent Alex thread matched this topic."

@@ -7,6 +7,7 @@ import {
   nukoComposerAnswerState,
   nukoComposerQuestions,
   nukoDraftAnswerMeta,
+  nukoDraftChangeWords,
   nukoDraftCanAnswerByText,
   nukoNextDraftAnswerBinding,
   nukoNormalizeDraftAnswerBinding,
@@ -460,4 +461,13 @@ describe("Nuko chat cards", () => {
       answeredBy: null,
     });
   });
+});
+
+it("shows the words that asked for a change, without the note to the Bot", () => {
+  const text =
+    "> Send this reply?\n\nOffer Monday.\n\n> as he said\n\n> Nuko: Alex asks for this change.\n>\n> Hi Dana";
+  expect(nukoDraftChangeWords({ id: "nuko-draft-reply:q:1", text })).toBe(
+    "Offer Monday.\n\n> as he said",
+  );
+  expect(nukoDraftChangeWords({ id: "message-1", text })).toBeNull();
 });

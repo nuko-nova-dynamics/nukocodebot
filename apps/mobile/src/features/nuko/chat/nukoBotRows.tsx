@@ -20,6 +20,7 @@ import { useMessages } from "gt-react-native";
 import { nukoBotSystemActivityLabel } from "@t3tools/client-runtime/nuko/bot-transcript";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import {
+  nukoDraftChangeWords,
   nukoIsFoldedCardAnswerMessage,
   nukoQuestionAnswerQuestionId,
 } from "@t3tools/shared/nuko/chatCards";
@@ -38,6 +39,7 @@ import { NukoPeerChatRow } from "../botChat/NukoPeerChat";
 import type { BotIdentity } from "../../bots/useBotSenders";
 import { nukoReplyKind } from "./bubbleMenu";
 import { NukoAnsweredQuestion } from "./NukoAnsweredQuestion";
+import { NukoOwnBubble } from "./NukoOwnBubble";
 import { NukoBubbleMenu, type NukoMessageQuote } from "./NukoBubbleMenu";
 import { NukoChatTime } from "./NukoChatTime";
 import { NukoSentMessageSeen } from "./NukoMessageSeen";
@@ -263,6 +265,9 @@ export function nukoBotRows<
     const rendered = render(info, props);
     if (props.bot === null) return rendered;
     const answers = message === undefined ? null : nukoQuestionAnswerQuestionId(message.id);
+    const change = message === undefined ? null : nukoDraftChangeWords(message);
+    if (props.nukoAsksInChat === true && change !== null)
+      return <NukoOwnBubble bot={props.bot} text={change} />;
     if (props.nukoAsksInChat === true && answers !== null)
       return (
         <NukoAnsweredQuestion

@@ -27,7 +27,7 @@ import { NukoOwnBubble } from "./NukoOwnBubble";
 import { NukoSaidLine } from "./NukoSaidLine";
 import { RoutineApprovalCard } from "../botChat/NukoBotActionRow";
 import { nukoShowRoutine } from "../routines/routineFocus";
-import { askLater, askTurns } from "./askTurns";
+import { askLater, type AskShown, askStays, askTurns } from "./askTurns";
 import { askRequest, askWay } from "./askWay";
 import { heldRoutineAsk, type RoutineAsk, routineAsk } from "./routineAsk";
 import { useDeskOnScreen } from "./useAskPlace";
@@ -309,6 +309,7 @@ export function NukoChatAsks(props: { readonly botRef: ScopedThreadRef }) {
   const [asked, setAsked] = useState(false);
   const [later, setLater] = useState(false);
   const [skipped, setSkipped] = useState<ReadonlyArray<string>>([]);
+  const [shown, setShown] = useState<AskShown | null>(null);
   const settling = useRef<{ key: string; timer: ReturnType<typeof setTimeout> }>(undefined);
   useDeskOnScreen(props.botRef, bot !== null && ready);
   if (bot === null || !ready) return null;
@@ -317,7 +318,10 @@ export function NukoChatAsks(props: { readonly botRef: ScopedThreadRef }) {
     (item) => !answered.has(askKey(item)) || item.card?.delivery === "failed",
   );
   const { fresh, order } = askTurns(waiting, skipped, askKey);
-  const open = held ?? order[0];
+  const open =
+    held ?? askStays(waiting, shown, askKey, (item) => item.card?.replaces?.questionId) ?? order[0];
+  if (open !== undefined && askKey(open) !== shown?.key)
+    setShown({ key: askKey(open), questionId: open.questionId });
   const others = (list: ReadonlyArray<Item>) => list.find((item) => item !== open) ?? null;
   const nextHere = others(fresh) ?? (next === null ? others(order) : null);
   const busy = open !== undefined || ownControls;
@@ -326,6 +330,7 @@ export function NukoChatAsks(props: { readonly botRef: ScopedThreadRef }) {
     void Haptics.selectionAsync();
     noteNext(nextHere);
     setSkipped(askLater(skipped, askKey(open)));
+    setShown(null);
   };
   if (busy && !asked) setAsked(true);
   if (busy && later) setLater(false);

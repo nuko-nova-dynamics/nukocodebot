@@ -75,6 +75,15 @@ export function createBotChatEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.questionId]),
       },
     }),
+    keepDraft: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:nuko:bot-chat:keep-draft",
+      tag: NUKO_BOT_CHAT_WS_METHODS.keepDraft,
+      scheduler,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.questionId]),
+      },
+    }),
     replyToQuestion: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:nuko:bot-chat:reply-to-question",
       tag: NUKO_BOT_CHAT_WS_METHODS.replyToQuestion,

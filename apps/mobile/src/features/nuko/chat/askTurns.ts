@@ -13,3 +13,20 @@ export const askLater = (skipped: ReadonlyArray<string>, key: string): ReadonlyA
   ...skipped.filter((other) => other !== key),
   key,
 ];
+
+export interface AskShown {
+  readonly key: string;
+  readonly questionId: string | undefined;
+}
+
+export function askStays<T>(
+  waiting: ReadonlyArray<T>,
+  shown: AskShown | null,
+  keyOf: (item: T) => string,
+  replacedBy: (item: T) => string | undefined,
+): T | undefined {
+  if (shown === null) return undefined;
+  const same = waiting.find((item) => keyOf(item) === shown.key);
+  if (same !== undefined || shown.questionId === undefined) return same;
+  return waiting.find((item) => replacedBy(item) === shown.questionId);
+}

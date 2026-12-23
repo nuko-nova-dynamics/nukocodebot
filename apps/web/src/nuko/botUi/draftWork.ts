@@ -29,6 +29,8 @@ const subscribe = (listener: () => void) => {
   return () => void listeners.delete(listener);
 };
 
+export const keptDraftWork = (key: string) => kept.get(key);
+
 export function useDraftWork(key: string, begin: () => DraftWork) {
   const [untouched] = useState(begin);
   const work = useSyncExternalStore(subscribe, () => kept.get(key) ?? untouched);

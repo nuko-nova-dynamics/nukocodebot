@@ -3,7 +3,7 @@ import {
   nukoChatTellsAnswer,
 } from "@t3tools/client-runtime/nuko/answer-reading";
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards";
+import { nukoDraftChangeWords, nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards";
 import { T, useGT } from "gt-react";
 import { type ReactNode, useState } from "react";
 
@@ -25,7 +25,10 @@ export function NukoAnsweredQuestion<Row extends AnswerRow>(props: {
   readonly children: (row: Row) => ReactNode;
 }) {
   const conversations = useNukoConversations();
-  const questionId = nukoQuestionAnswerQuestionId(props.row.message.id);
+  const { row } = props;
+  const questionId = nukoQuestionAnswerQuestionId(row.message.id);
+  const words = conversations ? nukoDraftChangeWords(row.message) : null;
+  if (words !== null) return props.children({ ...row, message: { ...row.message, text: words } });
   return conversations && questionId !== null && props.chat != null ? (
     <Answered {...props} chat={props.chat} questionId={questionId} />
   ) : (

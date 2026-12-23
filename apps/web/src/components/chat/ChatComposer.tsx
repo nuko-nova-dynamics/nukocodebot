@@ -554,6 +554,7 @@ export interface ChatComposerProps {
   isRevertingCheckpoint?: boolean;
   sendDisabledReason: string | null;
   nukoQuestionWaits?: boolean;
+  nukoChangesDraft?: boolean; // nuko: the words change a draft
   nukoAnswerOnStart?: NukoDraftAnswerBinding | undefined;
   isPreparingWorktree: boolean;
   canSteer: boolean;
@@ -787,6 +788,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isRevertingCheckpoint = false,
     sendDisabledReason: externalSendDisabledReason,
     nukoQuestionWaits = false,
+    nukoChangesDraft = false, // nuko:
     nukoAnswerOnStart,
     isPreparingWorktree,
     canSteer,
@@ -5432,7 +5434,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                             : showProviderUnavailable
                               ? gt`Enable a provider in Settings to send a message`
                               : (offeredPromptSuggestion ??
-                                (nukoQuestionWaits ? nukoQuestionPlaceholder(gt) : null) ?? // nuko: a question card waits
+                                (nukoQuestionWaits
+                                  ? nukoQuestionPlaceholder(gt, nukoChangesDraft)
+                                  : null) ?? // nuko: a question card waits
                                 nukoBotComposerPlaceholder(gt, activeThread) ?? // nuko: "Message Nico"
                                 m(DEFAULT_COMPOSER_PLACEHOLDER))
                     }

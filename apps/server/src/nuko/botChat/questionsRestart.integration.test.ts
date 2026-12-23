@@ -10,6 +10,7 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import type { NukoDraftMailPort } from "../behest/draftMail.ts";
 import {
   answerPrompt,
   cardBotId,
@@ -59,7 +60,10 @@ const acrossRestart = <A>(
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped);
 
 /** A Bot's chat in one server process. */
-const oneServer = (body: (server: CardServer, provider: CardProvider) => Effect.Effect<void>) =>
+const oneServer = <E = never>(
+  body: (server: CardServer, provider: CardProvider) => Effect.Effect<void, E>,
+  mail?: NukoDraftMailPort,
+) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -71,6 +75,7 @@ const oneServer = (body: (server: CardServer, provider: CardProvider) => Effect.
         workspace: yield* checkpointWorkspace("nuko-question-cards"),
         provider,
         restarted: false,
+        ...(mail === undefined ? {} : { mail }),
       },
       (server) => body(server, provider),
     );
@@ -486,3 +491,306 @@ it.live(
       }),
     ),
 );
+
+const email = {
+  kind: "email" as const,
+  to: "dana@acme.example",
+  subject: "Monday",
+  body: "Hi Dana,\n\nMonday works.\n\nAlex",
+  mail: {
+    from: { mailboxId: "mb_alex", address: "alex@acme.test" },
+    to: ["dana@acme.example"],
+    attachments: [
+      { name: "plan.pdf", file: { type: "behest-upload" as const, uploadId: "uploads/plan.pdf" } },
+    ],
+  },
+};
+const onScreen = {
+  ...email,
+  body: "Hi Dana,\n\nTuesday works.\n\nAlex",
+  mail: { ...email.mail, cc: ["ana@acme.example"] },
+};
+
+const changeHeldInQueue = Effect.fnUntraced(function* (server: CardServer) {
+  yield* server.startTurn("Draft the reply");
+  const { questionId } = yield* server.chat.ask({
+    botThreadId: cardBotId,
+    question: "Send this reply?",
+    options: [{ label: "Send" }, { label: "Discard" }],
+    draft: email,
+    runId: null,
+  });
+  const input = { threadId: cardBotId, questionId, client: "web" as const };
+  const asked = yield* server.delivery.reply({ ...input, text: "Shorter", draft: onScreen });
+  const changeId = asked.change!.id;
+  yield* server.stopTurn;
+  yield* server.look;
+  assert.isUndefined((yield* server.chat.questionState(questionId))?.change);
+  const held = (yield* server.projection).runs.find((run) => run.userMessageId === changeId);
+  assert.strictEqual(held?.status, "queued");
+  return {
+    questionId,
+    start: server.until(
+      (event) =>
+        event.type === "run.updated" &&
+        event.payload.id === held!.id &&
+        event.payload.status !== "queued",
+      server
+        .dispatch({
+          type: "queued-run.start",
+          commandId: CommandId.make("command:email-change:start"),
+          threadId: cardBotId,
+          runId: held!.id,
+        })
+        .pipe(Effect.asVoid, Effect.orDie),
+    ),
+    send: server.delivery.answer({ ...input, answer: { option: 0, draft: onScreen } }),
+    lateVersion: server.chat.ask({
+      botThreadId: cardBotId,
+      question: "Send this reply?",
+      options: [{ label: "Send" }, { label: "Discard" }],
+      draft: { ...email, body: "Tuesday." },
+      runId: null,
+      replaces: changeId,
+    }),
+  };
+});
+
+const mailbox = () => {
+  const sent: Array<unknown> = [];
+  const port: NukoDraftMailPort = {
+    prepare: () => Effect.succeed({ kind: "ready", files: [] }),
+    send: (_bot, _questionId, draft) =>
+      Effect.sync(() => {
+        sent.push(draft);
+        return { kind: "done", id: "msg_sent" };
+      }),
+  };
+  return { sent, port };
+};
+
+it.live(
+  "Send is refused from the moment a held change starts, before the server looks again",
+  () => {
+    const { sent, port } = mailbox();
+    return oneServer(
+      (server) =>
+        Effect.gen(function* () {
+          const change = yield* changeHeldInQueue(server);
+          yield* change.start;
+          assert.include((yield* Effect.flip(change.send)).message, "is changing this draft");
+          assert.strictEqual((yield* server.chat.questionState(change.questionId))?.status, "open");
+          assert.deepStrictEqual(sent, []);
+        }),
+      port,
+    );
+  },
+);
+
+it.live(
+  "an email sent before its held change starts goes as shown, and the late version is refused",
+  () => {
+    const { sent, port } = mailbox();
+    return oneServer(
+      (server) =>
+        Effect.gen(function* () {
+          const change = yield* changeHeldInQueue(server);
+          assert.isTrue((yield* change.send).accepted);
+          yield* change.start;
+          assert.include((yield* Effect.flip(change.lateVersion)).message, "no longer waits");
+          yield* server.look;
+          yield* server.look;
+          assert.deepStrictEqual(sent, [onScreen]);
+          assert.deepStrictEqual(yield* server.chat.openQuestions(cardBotId), []);
+        }),
+      port,
+    );
+  },
+);
+
+const changeQueuedBehindTurn = Effect.fnUntraced(function* (server: CardServer) {
+  yield* server.startTurn("Draft the reply");
+  const { questionId } = yield* server.chat.ask({
+    botThreadId: cardBotId,
+    question: "Send this reply?",
+    options: [{ label: "Send" }, { label: "Discard" }],
+    draft: email,
+    runId: null,
+  });
+  const input = { threadId: cardBotId, questionId, client: "web" as const };
+  const reply = (text: string) => server.delivery.reply({ ...input, text, draft: onScreen });
+  const runs = server.projection.pipe(Effect.map((thread) => thread.runs));
+  const changeId = server.projection.pipe(
+    Effect.map((thread) => thread.messages.findLast((m) => m.id.startsWith("nuko-draft-reply:"))!),
+    Effect.map((message) => message.id),
+  );
+  const command = (command: Parameters<CardServer["dispatch"]>[0]) =>
+    server.dispatch(command).pipe(Effect.asVoid, Effect.orDie);
+  return {
+    questionId,
+    reply,
+    runs,
+    changeId,
+    command,
+    changing: server.chat
+      .questionState(questionId)
+      .pipe(Effect.map((state) => state?.change !== undefined)),
+    send: server.delivery.answer({ ...input, answer: { option: 0, draft: onScreen } }),
+    version: changeId.pipe(
+      Effect.flatMap((replaces) =>
+        server.chat.ask({
+          botThreadId: cardBotId,
+          question: "Send this reply?",
+          options: [{ label: "Send" }, { label: "Discard" }],
+          draft: { ...email, body: "Tuesday." },
+          runId: null,
+          replaces,
+        }),
+      ),
+    ),
+    start: (runId: RunId) =>
+      server.until(
+        (event) =>
+          event.type === "run.updated" &&
+          event.payload.id === runId &&
+          event.payload.status !== "queued",
+        command({
+          type: "queued-run.start",
+          commandId: CommandId.make(`command:email-change:start:${runId}`),
+          threadId: cardBotId,
+          runId,
+        }),
+      ),
+  };
+});
+
+const refusesSend = Effect.fnUntraced(function* (
+  change: Effect.Success<ReturnType<typeof changeQueuedBehindTurn>>,
+) {
+  assert.include((yield* Effect.flip(change.send)).message, "is changing this draft");
+});
+
+it.live("a change sent into the running turn while the server looks at it goes on there", () => {
+  const { sent, port } = mailbox();
+  return oneServer(
+    (server) =>
+      Effect.gen(function* () {
+        const change = yield* changeQueuedBehindTurn(server);
+        yield* change.reply("Shorter");
+        const runs = yield* change.runs;
+        yield* server.rightAfter(
+          "message",
+          change.command({
+            type: "queued-message.promote-to-steer",
+            commandId: CommandId.make("command:email-change:promote"),
+            threadId: cardBotId,
+            queuedRunId: runs.find((run) => run.status === "queued")!.id,
+            targetRunId: runs.find((run) => run.status === "running")!.id,
+          }),
+        );
+        yield* server.look;
+        assert.isTrue(yield* change.changing);
+        yield* refusesSend(change);
+        yield* change.version;
+        assert.deepStrictEqual(sent, []);
+      }),
+    port,
+  );
+});
+
+it.live("a change whose request was saved stays on when its sending is cut off after that", () => {
+  const { sent, port } = mailbox();
+  return oneServer(
+    (server) =>
+      Effect.gen(function* () {
+        const change = yield* changeQueuedBehindTurn(server);
+        yield* server.rightAfter("dispatch", Effect.interrupt);
+        yield* Effect.exit(change.reply("Shorter"));
+        assert.isTrue((yield* change.runs).some((run) => run.status === "queued"));
+        yield* server.look;
+        yield* refusesSend(change);
+        yield* change.version;
+        assert.deepStrictEqual(sent, []);
+      }),
+    port,
+  );
+});
+
+it.live("a held change that starts while the server looks at it is not shown as resting", () => {
+  const { sent, port } = mailbox();
+  return oneServer(
+    (server) =>
+      Effect.gen(function* () {
+        const change = yield* changeQueuedBehindTurn(server);
+        yield* change.reply("Shorter");
+        const held = (yield* change.runs).find((run) => run.status === "queued")!;
+        yield* server.stopTurn;
+        yield* server.rightAfter("run", server.rightAfter("run", change.start(held.id)));
+        yield* server.look;
+        assert.isTrue(yield* change.changing);
+        yield* refusesSend(change);
+        assert.deepStrictEqual(sent, []);
+      }),
+    port,
+  );
+});
+
+it.live("a second change is refused from the moment a held one starts", () => {
+  const { sent, port } = mailbox();
+  return oneServer(
+    (server) =>
+      Effect.gen(function* () {
+        const change = yield* changeQueuedBehindTurn(server);
+        yield* change.reply("Shorter");
+        const held = (yield* change.runs).find((run) => run.status === "queued")!;
+        yield* server.stopTurn;
+        yield* server.look;
+        yield* change.start(held.id);
+        assert.include(
+          (yield* Effect.flip(change.reply("Warmer"))).message,
+          "already changing this draft",
+        );
+        yield* change.version;
+        assert.deepStrictEqual(sent, []);
+      }),
+    port,
+  );
+});
+
+it.live("Send rests again when the turn that carried a change is continued", () => {
+  const { sent, port } = mailbox();
+  return oneServer(
+    (server) =>
+      Effect.gen(function* () {
+        const change = yield* changeQueuedBehindTurn(server);
+        yield* change.reply("Shorter");
+        const carrying = (yield* change.runs).find((run) => run.status === "queued")!;
+        yield* server.finishTurn;
+        yield* server.look;
+        yield* server.stopTurn;
+        yield* server.look;
+        assert.isFalse(yield* change.changing);
+        yield* server.until(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          change.command({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("command:email-change:continue"),
+            threadId: cardBotId,
+            messageId: MessageId.make("message:email-change:continue"),
+            text: "",
+            attachments: [],
+            manualContinuationOfRunId: carrying.id,
+            dispatchMode: { type: "start_immediately" },
+          }),
+        );
+        yield* refusesSend(change);
+        yield* server.look;
+        assert.isTrue(yield* change.changing);
+        yield* change.version;
+        assert.deepStrictEqual(sent, []);
+      }),
+    port,
+  );
+});

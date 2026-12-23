@@ -344,6 +344,20 @@ describe("NukoDraftCard (mobile)", () => {
     ui.unmount();
   });
 
+  it("offers to show changes only when the text changed", () => {
+    const version = (questionId: string, before: Partial<NukoBotDraft>) => {
+      const replaces = { questionId: "old", draft: { ...draft, ...before } };
+      return mount(card({ questionId, replaces }));
+    };
+    const subject = version("draft-new-subject", { subject: "Livestream" });
+    expect(subject.container.textContent).toContain("Also changed: Subject");
+    expect(subject.container.innerHTML).not.toMatch(/(Hide|Show) changes/);
+    subject.unmount();
+    const text = version("draft-new-text", { body: "Hi Dana" });
+    expect(text.container.innerHTML).toMatch(/Hide changes/);
+    text.unmount();
+  });
+
   it("answers Discard with the discard option", async () => {
     const ui = mount(card());
     await ui.press("Discard");

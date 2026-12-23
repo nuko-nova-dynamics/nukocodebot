@@ -269,3 +269,97 @@ export function nukoDraftCardView(
   }
   return { status: "answered", text: view.text ?? "", delivery: view.delivery };
 }
+
+export function nukoDraftEditOnScreen(
+  edit: NukoDraftEdit,
+  typed: Readonly<Record<"to" | "cc" | "bcc", string>>,
+  attachments: ReadonlyArray<NukoBotDraftAttachment>,
+): NukoDraftEdit {
+  if (edit.mail === undefined) return edit;
+  return {
+    ...edit,
+    mail: {
+      ...edit.mail,
+      to: nukoDraftWithTyped(edit.mail.to, typed.to),
+      cc: nukoDraftWithTyped(edit.mail.cc, typed.cc),
+      bcc: nukoDraftWithTyped(edit.mail.bcc, typed.bcc),
+      attachments,
+    },
+  };
+}
+
+export interface NukoTextPart {
+  readonly text: string;
+  readonly changed: boolean;
+}
+
+const WORDS = /\s+|[^\s]+/gu;
+const COMPARED_MAX = 4_000_000;
+
+export function nukoChangedWords(before: string, after: string): ReadonlyArray<NukoTextPart> {
+  const old = before.match(WORDS) ?? [];
+  const now = after.match(WORDS) ?? [];
+  let start = 0;
+  while (start < old.length && start < now.length && old[start] === now[start]) start += 1;
+  let end = 0;
+  while (
+    end < old.length - start &&
+    end < now.length - start &&
+    old[old.length - 1 - end] === now[now.length - 1 - end]
+  )
+    end += 1;
+  const left = old.slice(start, old.length - end);
+  const right = now.slice(start, now.length - end);
+  const kept = new Set<number>();
+  if (left.length * right.length <= COMPARED_MAX) {
+    const width = right.length + 1;
+    const same = new Uint32Array((left.length + 1) * width);
+    for (let i = left.length - 1; i >= 0; i -= 1)
+      for (let j = right.length - 1; j >= 0; j -= 1)
+        same[i * width + j] =
+          left[i] === right[j]
+            ? same[(i + 1) * width + j + 1]! + 1
+            : Math.max(same[(i + 1) * width + j]!, same[i * width + j + 1]!);
+    for (let i = 0, j = 0; i < left.length && j < right.length;) {
+      if (left[i] === right[j]) {
+        kept.add(j);
+        i += 1;
+        j += 1;
+      } else if (same[(i + 1) * width + j]! >= same[i * width + j + 1]!) i += 1;
+      else j += 1;
+    }
+  }
+  const parts: Array<NukoTextPart> = [];
+  const add = (text: string, changed: boolean) => {
+    const last = parts.at(-1);
+    if (last?.changed === changed) parts[parts.length - 1] = { text: last.text + text, changed };
+    else if (text !== "") parts.push({ text, changed });
+  };
+  add(now.slice(0, start).join(""), false);
+  for (const [index, word] of right.entries())
+    add(word, !kept.has(index) && (word.trim() !== "" || parts.at(-1)?.changed === true));
+  add(now.slice(now.length - end).join(""), false);
+  return parts;
+}
+
+export type NukoDraftField = "from" | "to" | "cc" | "bcc" | "subject" | "files";
+
+export function nukoChangedDraftFields(
+  before: NukoBotDraft,
+  after: NukoBotDraft,
+): ReadonlySet<NukoDraftField> {
+  const fields = (draft: NukoBotDraft): Readonly<Record<NukoDraftField, unknown>> => ({
+    from: draft.mail?.from.address ?? draft.from,
+    to: draft.mail?.to ?? draft.to,
+    cc: draft.mail?.cc ?? [],
+    bcc: draft.mail?.bcc ?? [],
+    subject: draft.subject,
+    files: (draft.mail?.attachments ?? []).map(({ name, file }) => ({ name, file })),
+  });
+  const [old, now] = [fields(before), fields(after)];
+  return new Set(
+    (Object.keys(now) as Array<NukoDraftField>).filter(
+      (field) => JSON.stringify(old[field]) !== JSON.stringify(now[field]),
+    ),
+  );
+}
